@@ -380,6 +380,18 @@ Deno.test('url: format object brackets IPv6 hostname', () => {
         nodeUrl.format({ protocol: 'http:', hostname: '::1', pathname: 'a' }),
         'http://[::1]/a',
     );
+
+    const originalCharCodeAt = String.prototype.charCodeAt;
+    let ordinaryHost: string;
+    try {
+        String.prototype.charCodeAt = () => {
+            throw new Error('Ordinary hostnames do not require bracket inspection');
+        };
+        ordinaryHost = nodeUrl.format({ protocol: 'http:', hostname: 'example.com', pathname: 'a' });
+    } finally {
+        String.prototype.charCodeAt = originalCharCodeAt;
+    }
+    strictEqual(ordinaryHost, 'http://example.com/a');
 });
 
 Deno.test('url: format object escapes URL delimiters in pathname', () => {
