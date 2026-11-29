@@ -155,6 +155,35 @@ Deno.test('bun: UUIDv5 validates types, encodings and namespace in Bun order', (
     const boxed = (value: string, label: string) => Object.assign(new String(value), { toString() { order.push(label); return value; } });
     call(boxed('x', 'name'), boxed(namespace, 'namespace'), boxed('hex', 'encoding'));
     deepStrictEqual(order, ['name', 'namespace', 'encoding']);
+    for (const hook of [Symbol.toPrimitive, 'toString']) {
+        for (let index = 0; index < 3; index++) {
+            const failure = new Error('string conversion failed');
+            const args: any[] = ['www.widgets.com', namespace, 'hex'];
+            args[index] = Object.defineProperty(new String(args[index]), hook, { value() { throw failure; } });
+            throws(() => call(...args), caught => caught === failure);
+        }
+    }
+    if (typeof ArrayBuffer.prototype.resize !== 'function') return;
+    const namespaceBytes = Uint8Array.from(namespace.replaceAll('-', '').match(/../g)!, value => parseInt(value, 16));
+    for (const createNamespace of [
+        (buffer: ArrayBuffer) => buffer,
+        (buffer: ArrayBuffer) => new Uint8Array(buffer),
+        (buffer: ArrayBuffer) => new DataView(buffer),
+    ]) {
+        for (const [before, after] of [[16, 32], [32, 16], [0, 16]]) {
+            const buffer = new ArrayBuffer(before, { maxByteLength: 32 });
+            const binaryNamespace = createNamespace(buffer);
+            const encoding = Object.assign(new String('hex'), {
+                toString() {
+                    buffer.resize(after);
+                    new Uint8Array(buffer).set(namespaceBytes);
+                    return 'hex';
+                },
+            });
+            if (after === 16) strictEqual(call('www.widgets.com', binaryNamespace, encoding), expected);
+            else throws(() => call('www.widgets.com', binaryNamespace, encoding), { code: 'ERR_INVALID_ARG_VALUE' });
+        }
+    }
 });
 
 Deno.test('bun: UUIDv5 uses captured string intrinsics', () => {
