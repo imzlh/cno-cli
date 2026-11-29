@@ -543,6 +543,34 @@ Deno.test('structuredClone: the ordinary-object fast path preserves clone semant
         ok(descriptor && !descriptor.get, `${name}: the accessor must NOT be copied as an accessor`);
         strictEqual(descriptor!.writable, true, `${name}: and must be a writable data property`);
 
+        const savedReflectGet = Reflect.get;
+        const replacements: Array<typeof Reflect.get> = [
+            () => 99,
+            () => { throw new Error('Reflect.get must not read cloned properties'); },
+        ];
+        for (const replacement of replacements) {
+            const reads: string[] = [];
+            const source = {
+                get first() {
+                    reads.push('first');
+                    Reflect.get = replacement;
+                    return 1;
+                },
+                get second() {
+                    reads.push('second');
+                    return this === source ? 2 : 3;
+                },
+            };
+            let afterGetters: typeof source;
+            try {
+                afterGetters = clone(source);
+            } finally {
+                Reflect.get = savedReflectGet;
+            }
+            deepStrictEqual(reads, ['first', 'second'], `${name}: getters run in key order`);
+            deepStrictEqual(afterGetters, { first: 1, second: 2 }, `${name}: getters retain their receiver`);
+        }
+
         // non-enumerable properties are skipped
         const hidden: Record<string, unknown> = {};
         Object.defineProperty(hidden, 'hidden', { value: 1, enumerable: false });
