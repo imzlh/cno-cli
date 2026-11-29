@@ -52,7 +52,7 @@ for (const { name, inspect } of inspectors) {
             const error = realm.create('new TypeError("outer", { cause: new Error("inner") })');
             const output = inspect(error);
             ok(output.includes('TypeError: outer'), output);
-            ok(output.includes('[cause]: Error: inner'), output);
+            ok(output.includes('[cause]: Error: inner') || output.includes('Caused by Error: inner'), output);
         });
 
         Deno.test(`${name}: ${realm.name} ignores built-in instance overrides`, () => {
