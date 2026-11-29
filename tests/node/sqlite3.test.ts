@@ -11,12 +11,6 @@ function stmtGet(stmt: any, ...args: any[]): Promise<any> {
     });
 }
 
-function stmtAll(stmt: any, ...args: any[]): Promise<any[]> {
-    return new Promise((resolve, reject) => {
-        stmt.all(...args, (err: Error | null, rows: any[]) => err ? reject(err) : resolve(rows));
-    });
-}
-
 function dbGet(db: any, sql: string, ...args: any[]): Promise<any> {
     return new Promise((resolve, reject) => {
         db.get(sql, ...args, (err: Error | null, row: any) => err ? reject(err) : resolve(row));
@@ -69,31 +63,95 @@ Deno.test('sqlite3: Statement.run returns result metadata', () => {
     db.close();
 });
 
-// --- 5. Statement.get returns one row --------------------------------------
+// --- 5–6. Reusable Statement query callbacks -------------------------------
 
-Deno.test('sqlite3: Statement.get callback returns first row', async () => {
-    const db = new Database(DB);
-    db.exec('CREATE TABLE IF NOT EXISTS t4 (id INTEGER, v TEXT)');
-    db.exec('INSERT INTO t4 VALUES (1, "x")');
-    const stmt = db.prepare('SELECT * FROM t4 WHERE id = ?');
-    const row = await stmtGet(stmt, 1);
-    ok(row);
-    strictEqual(row.id, 1);
-    strictEqual(row.v, 'x');
-    db.close();
-});
+Deno.test('sqlite3: Statement get/all/map preserve results, callback context and ordering', async () => {
+    const db = new Database(':memory:');
+    try {
+        db.exec('CREATE TABLE rows (id INTEGER, v TEXT); INSERT INTO rows VALUES (1, "x"), (2, "y")');
+        const stmt = db.prepare('SELECT id, v FROM rows WHERE id >= ? ORDER BY id');
+        const rows = [{ id: 1, v: 'x' }, { id: 2, v: 'y' }];
+        rows.forEach(row => Object.setPrototypeOf(row, null));
+        const events: string[] = [];
+        let executingSql = '';
+        db.configure('trace', (sql: string) => {
+            strictEqual(sql, executingSql);
+            events.push('trace');
+        });
+        db.configure('profile', (sql: string, ms: number) => {
+            strictEqual(sql, executingSql);
+            ok(Number.isFinite(ms) && ms >= 0);
+            events.push('profile');
+        });
 
-// --- 6. Statement.all returns all rows -------------------------------------
+        const query = async (statement: Statement, method: 'get' | 'all' | 'map', minId: number, expected: unknown): Promise<void> => {
+            events.length = 0;
+            executingSql = statement.sql;
+            let context: unknown;
+            let error: unknown;
+            let calls = 0;
+            const result = await new Promise<unknown>(resolve => {
+                strictEqual(statement[method](minId, function(this: Statement, err: unknown, value: unknown) {
+                    context = this;
+                    error = err;
+                    calls++;
+                    events.push('callback');
+                    resolve(value);
+                }), statement);
+                events.push('returned');
+            });
+            await Promise.resolve();
+            strictEqual(error, null);
+            strictEqual(context, statement);
+            strictEqual(calls, 1);
+            deepStrictEqual(result, expected);
+            deepStrictEqual(events, ['trace', 'profile', 'returned', 'callback']);
+        };
 
-Deno.test('sqlite3: Statement.all callback returns all rows', async () => {
-    const db = new Database(DB);
-    db.exec('CREATE TABLE IF NOT EXISTS t5 (id INTEGER)');
-    db.exec('INSERT INTO t5 VALUES (1), (2), (3)');
-    const stmt = db.prepare('SELECT * FROM t5 ORDER BY id');
-    const rows = await stmtAll(stmt);
-    ok(Array.isArray(rows));
-    ok(rows.length >= 3);
-    db.close();
+        await query(stmt, 'get', 1, rows[0]);
+        await query(stmt, 'all', 1, rows);
+        await query(stmt, 'map', 1, { 1: 'x', 2: 'y' });
+        await query(stmt, 'get', 3, undefined);
+        await query(stmt, 'all', 3, []);
+        await query(stmt, 'map', 3, {});
+        await query(stmt, 'get', 2, rows[1]);
+
+        const fullRow = { id: 2, v: 'y', extra: 'value' };
+        Object.setPrototypeOf(fullRow, null);
+        await query(db.prepare('SELECT id, v, "value" AS extra FROM rows WHERE id >= ? ORDER BY id'), 'map', 2, { 2: fullRow });
+
+        const arrayIndex = Object.getOwnPropertyDescriptor(Array.prototype, '0');
+        let emptyRow: unknown;
+        let emptyError: unknown;
+        let profiles = 0;
+        db.configure('trace', null);
+        db.configure('profile', () => {
+            profiles++;
+            Object.defineProperty(Array.prototype, '0', {
+                value: 'profile-injected', writable: true, configurable: true,
+            });
+        });
+        try {
+            const pending = new Promise<void>(resolve => {
+                stmt.get(3, (err: unknown, row: unknown) => {
+                    emptyError = err;
+                    emptyRow = row;
+                    resolve();
+                });
+            });
+            if (arrayIndex) Object.defineProperty(Array.prototype, '0', arrayIndex);
+            else Reflect.deleteProperty(Array.prototype, '0');
+            await pending;
+        } finally {
+            if (arrayIndex) Object.defineProperty(Array.prototype, '0', arrayIndex);
+            else Reflect.deleteProperty(Array.prototype, '0');
+        }
+        strictEqual(profiles, 1);
+        strictEqual(emptyError, null);
+        strictEqual(emptyRow, undefined);
+    } finally {
+        db.close();
+    }
 });
 
 // --- 7. Statement.each visits rows -----------------------------------------
