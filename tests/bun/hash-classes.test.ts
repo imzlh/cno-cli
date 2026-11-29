@@ -332,6 +332,17 @@ Deno.test('bun hash classes: digest outputs', () => {
 
         throws(() => Hash.hash('abc', new Uint8Array(size - 1)), (error: unknown) => error instanceof TypeError && error.message === `TypedArray must be at least ${size} bytes` && code('ERR_INVALID_ARG_TYPE')(error));
         throws(() => new Hash().digest(new ArrayBuffer(size - 1)), /must be at least/);
+        const detached = new Uint8Array(size);
+        structuredClone(detached.buffer, { transfer: [detached.buffer] });
+        const hasher = new Hash().update('abc');
+        for (const digest of [() => Hash.hash('abc', detached), () => hasher.digest(detached)]) {
+            throws(digest, {
+                name: 'TypeError',
+                code: 'ERR_INVALID_ARG_TYPE',
+                message: `TypedArray must be at least ${size} bytes`,
+            });
+        }
+        strictEqual(hasher.digest('hex'), abcVectors[name]);
     }
 });
 
