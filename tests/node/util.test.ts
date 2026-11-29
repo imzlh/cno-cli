@@ -71,6 +71,14 @@ Deno.test('util: terminal helpers normalize control sequences and text styles', 
     // Verified against Node v24.18.
     strictEqual(styleText(['bold', 'underline'], 'x', { validateStream: false }), '\x1B[1m\x1B[4mx\x1B[24m\x1B[22m');
     strictEqual(styleText(['red', 'green'], 'error', { validateStream: false }), '\x1B[31m\x1B[32merror\x1B[39m\x1B[39m');
+    for (const name of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+        for (const format of [name, ['bold', name]]) {
+            throws(() => styleText(format, 'x', { validateStream: false }), (error: TypeError & { code?: string }) => {
+                strictEqual(error.code, 'ERR_INVALID_ARG_VALUE');
+                return true;
+            });
+        }
+    }
 });
 
 Deno.test('util: toUSVString replaces unpaired surrogates', () => {
