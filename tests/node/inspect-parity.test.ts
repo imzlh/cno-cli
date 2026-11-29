@@ -127,6 +127,9 @@ test('inspect: an object merely shaped like a builtin does not throw', () => {
     const o = new C() as unknown as Record<string, unknown>;
     o.a = 1;
     assert.strictEqual(util.inspect(o), 'C [WeakMap] { a: 1 }');
+    const typedArray = { [Symbol.toStringTag]: 'Uint8Array' };
+    Object.defineProperty(typedArray, Symbol.iterator, { value: function* () { yield 1; } });
+    assert.strictEqual(util.inspect(typedArray), "{ Symbol(Symbol.toStringTag): 'Uint8Array' }");
 });
 
 test('inspect: maxStringLength applies to boxed String contents', () => {

@@ -52,6 +52,33 @@ Deno.test('util: formatWithOptions and inspect options affect object formatting'
     ok(out.includes('z'));
 });
 
+Deno.test('util: cno inspect defaults preserve known option property lookups', () => {
+    const defaults = inspect.defaultOptions;
+    const depth = Object.getOwnPropertyDescriptor(defaults, 'depth')!;
+    const prototype = Object.getPrototypeOf(defaults);
+    const output: string[] = [];
+    let unrelatedReads = 0;
+    try {
+        Object.defineProperty(defaults, 'depth', { ...depth, value: null, enumerable: false });
+        output.push(inspect({ a: { b: { c: 1 } } }));
+        Reflect.deleteProperty(defaults, 'depth');
+        Object.setPrototypeOf(defaults, { depth: null });
+        output.push(inspect({ a: { b: { c: 1 } } }));
+        Object.defineProperty(defaults, 'unrelatedDefault', {
+            configurable: true,
+            enumerable: true,
+            get() { unrelatedReads++; return true; },
+        });
+        output.push(inspect(1));
+    } finally {
+        Reflect.deleteProperty(defaults, 'unrelatedDefault');
+        Object.setPrototypeOf(defaults, prototype);
+        Object.defineProperty(defaults, 'depth', depth);
+    }
+    deepStrictEqual(output, ['{ a: { b: { c: 1 } } }', '{ a: { b: { c: 1 } } }', '1']);
+    strictEqual(unrelatedReads, 0);
+});
+
 Deno.test('util upstream: default export debug aliases inspect custom symbol and text coders', () => {
     strictEqual(inspect.custom, Symbol.for('nodejs.util.inspect.custom'));
     strictEqual(debuglog, debug);
