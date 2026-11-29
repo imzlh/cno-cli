@@ -13,8 +13,8 @@ Deno.test('fs errors: UV operations preserve the native error domain without fil
     for (const syscall of ['rename', 'copyFile', 'readlink', 'rmdir', 'unlink', 'rm', 'link', 'symlink', 'readdir', 'scandir', 'opendir']) {
         for (const code of [nativeError.errno.EXDEV, nativeError.errno.EEXIST, nativeError.errno.EACCES, nativeError.errno.UNKNOWN]) {
             const source = nativeError.Error(code);
-            strictEqual(correctSyncErrno(code, syscall, '/unrelated', '/unrelated'), code);
-            strictEqual(fixSyncError(source, syscall, '/unrelated', '/unrelated'), source);
+            strictEqual(correctSyncErrno(code, syscall, '/unrelated'), code);
+            strictEqual(fixSyncError(source, syscall, '/unrelated'), source);
             strictEqual(toSyncErrnoException(source, syscall).errno, code);
         }
     }
