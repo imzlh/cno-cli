@@ -70,3 +70,34 @@ Deno.test('readline: an already aborted interface does not write its prompt', ()
         output.destroy();
     }
 });
+
+Deno.test('readline: questionAsync rejects listener errors before the next cleanup microtask', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const rl = createInterface({ input, output, terminal: false });
+    const sentinel = new Error('line listener failed');
+    const order: string[] = [];
+    rl.on('newListener', (name: string | symbol) => {
+        if (name === 'line') throw sentinel;
+    });
+    try {
+        const settled = rl.questionAsync('? ').then(
+            () => { throw new Error('questionAsync must reject'); },
+            (error: unknown) => {
+                strictEqual(error, sentinel);
+                order.push('catch');
+            },
+        );
+        queueMicrotask(() => {
+            order.push('microtask-1');
+            queueMicrotask(() => order.push('microtask-2'));
+        });
+        await settled;
+        await Promise.resolve();
+        deepStrictEqual(order, ['microtask-1', 'catch', 'microtask-2']);
+    } finally {
+        rl.close();
+        input.destroy();
+        output.destroy();
+    }
+});
