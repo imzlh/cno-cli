@@ -81,7 +81,16 @@ Deno.test('dns.promises: Resolver getServers reflects setServers', () => {
     strictEqual(resolver.getServers().join(','), '127.0.0.1');
 });
 
-Deno.test('dns.promises: getServers and setServers mirror callback API state', () => {
+Deno.test('dns.promises: independent server entry points share callback API state', () => {
+    const marker = Symbol('server-entry');
+    for (const name of ['getServers', 'setServers'] as const) {
+        try {
+            strictEqual(Reflect.set(dns[name], marker, true), true, name);
+            strictEqual(Object.hasOwn(dnsp[name], marker), false, name);
+        } finally {
+            Reflect.deleteProperty(dns[name], marker);
+        }
+    }
     const previous = dns.getServers();
     try {
         dnsp.setServers(['127.0.0.1']);
