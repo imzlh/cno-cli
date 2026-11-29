@@ -406,6 +406,37 @@ Deno.test({ name: 'bun.net: argument and option validation' }, async () => {
     throws(() => listen({ hostname: '127.0.0.1', port: 0, socket: { binaryType: 'dataview' } as never }), TypeError);
     await rejects(() => connect(null as never), TypeError);
     throws(() => listen(null as never), TypeError);
+
+    for (const operation of [listen, connect]) {
+        for (const mode of ['valid', 'binary-throws', 'half-throws', 'both-invalid']) {
+            const reads: string[] = [];
+            const getterError = new Error('socket option getter failed');
+            const options = {
+                hostname: '127.0.0.1',
+                port: 70000,
+                socket: {
+                    get binaryType() {
+                        reads.push('binaryType');
+                        if (mode === 'binary-throws') throw getterError;
+                        return mode === 'both-invalid' ? 'invalid' : 'buffer';
+                    },
+                },
+                get allowHalfOpen() {
+                    reads.push('allowHalfOpen');
+                    if (mode === 'half-throws') throw getterError;
+                    return mode === 'both-invalid' ? 'invalid' : false;
+                },
+            };
+            await rejects(async () => { await operation(options as never); }, error => {
+                if (mode === 'binary-throws' || mode === 'half-throws') return error === getterError;
+                if (mode === 'both-invalid') return error instanceof TypeError && /binaryType/.test(error.message);
+                return error instanceof RangeError;
+            });
+            deepStrictEqual(reads, mode === 'binary-throws' || mode === 'both-invalid'
+                ? ['binaryType']
+                : ['binaryType', 'allowHalfOpen']);
+        }
+    }
 });
 
 Deno.test({ name: 'bun.net: Unix sockets preserve half-close, reload, graceful stop and path ownership', ignore: Deno.build.os === 'windows', timeout: 10000 }, async () => {
