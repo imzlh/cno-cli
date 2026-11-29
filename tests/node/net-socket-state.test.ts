@@ -201,20 +201,28 @@ Deno.test({ name: 'net: socket.destroy sets destroyed and closes', timeout: 1000
 
 // --- 7. connectListener argument attaches once ------------------------------
 
-Deno.test({ name: 'net: connect(port, host, listener) fires listener exactly once', timeout: 10000 }, async () => {
+Deno.test({ name: 'net: connect factories share their alias and listener behavior', timeout: 10000 }, async () => {
+    strictEqual(net.createConnection, net.connect);
     const server = net.createServer((s) => s.end());
     await listen(server);
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
 
-        const count = await new Promise<number>((resolve, reject) => {
-            let n = 0;
-            const sock = net.connect(addr.port, '127.0.0.1', () => { n++; });
-            sock.on('error', reject);
-            sock.on('close', () => resolve(n));
-        });
-        strictEqual(count, 1, 'connectListener must fire exactly once');
+        for (const factory of [net.connect, net.createConnection]) {
+            for (const form of ['port', 'options'] as const) {
+                const count = await new Promise<number>((resolve, reject) => {
+                    let calls = 0;
+                    const connected = () => { calls++; };
+                    const sock = form === 'port'
+                        ? factory(addr.port, '127.0.0.1', connected)
+                        : factory({ port: addr.port, host: '127.0.0.1' }, connected);
+                    sock.on('error', reject);
+                    sock.on('close', () => resolve(calls));
+                });
+                strictEqual(count, 1, `${form} connectListener must fire exactly once`);
+            }
+        }
     } finally {
         await close(server);
     }
