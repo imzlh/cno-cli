@@ -7,10 +7,9 @@ import { tryLoadOxc } from '../../cts/src/oxc.ts';
 // The native oxc transpiler rejects non-UTF-8 input (std::str::from_utf8 in
 // ext-oxc/src/lib.rs), and OxcTranspiler collapses that failure into `null`,
 // which is indistinguishable from "oxc declined". Historically the byte path
-// then fell through to Sucrase, which silently ERASES `namespace` bodies and
-// decorated classes. Net effect: one stray cp1252 byte anywhere in a .ts file
-// (including inside a comment) silently deleted every namespace in that file
-// and the process exited 0 with wrong output.
+// then fell through to Sucrase, which could silently ERASE `namespace` bodies.
+// A stray cp1252 byte anywhere in a .ts file could therefore delete its
+// namespaces while the process exited 0 with incorrect output.
 //
 // Regression guard: the transformer must throw a located TransformError.
 

@@ -35,6 +35,11 @@ jobs:
         run: pnpm run type-check
       - if: inputs.run-tests
         run: node --test tests/ci/*.test.mjs tests/bun/semver-unit.test.mjs tests/cts/cli-startup-loading.test.mjs tests/cts/setup-polyfill.test.mjs tests/cts/cli-lifecycle.test.mjs tests/node/util-source.test.mjs
+      - name: Check Sucrase transforms
+        if: inputs.run-tests
+        run: |
+          npm ci --prefix cts/deps/sucrase/test --no-audit --no-fund
+          npm --prefix cts/deps/sucrase run test-decorators
       - run: pnpm run bundle:min
 
   native:
@@ -129,6 +134,10 @@ jobs:
       - name: Build cno and OXC
         id: native-build
         run: node scripts/ci/build.mjs
+
+      - name: Check OXC transforms
+        if: inputs.run-tests && matrix.target == 'linux-x86_64'
+        run: cargo test --manifest-path ext-oxc/Cargo.toml --locked --lib --target-dir build/oxc-ci/cargo -j2 -- --test-threads=1
 
       - name: Check cycle guards and packing against the staged runtime
         if: inputs.run-tests

@@ -3,32 +3,6 @@ import { Transformer } from '../../cts/src/source/transform.ts';
 
 const engine = import.meta.use('engine');
 
-Deno.test('cts: fallback decorator scan preserves TypeScript angle-bracket assertions', () => {
-    const transformer = new Transformer({ sourceMaps: false });
-    transformer.setOxcLoader(() => null);
-    const source = 'export const value = <number>1; // contact a@b\n';
-
-    const output = transformer.transform(source, 'typed.ts');
-    ok(output.includes('value = 1'), output);
-
-    const captured = transformer.transformCapture(source, 'typed-capture.ts').code;
-    ok(captured.includes('value = 1'), captured);
-
-    const bytes = transformer.transformBytes(engine.encodeString(source), 'typed-bytes.ts');
-    const bytesOutput = typeof bytes === 'string' ? bytes : engine.decodeString(bytes);
-    ok(bytesOutput.includes('value = 1'), bytesOutput);
-});
-
-Deno.test('cts: fallback still rejects decorators in TS and TSX sources', () => {
-    const transformer = new Transformer({ sourceMaps: false });
-    transformer.setOxcLoader(() => null);
-
-    throws(() => transformer.transform('@dec class Decorated {}', 'decorated.ts'),
-        /standard decorators require native OXC transformation/);
-    throws(() => transformer.transform('const view = <div />; @dec class Decorated {}', 'decorated.tsx'),
-        /standard decorators require native OXC transformation/);
-});
-
 Deno.test('cts: fallback still rejects bun:bundle imports', () => {
     const transformer = new Transformer({ sourceMaps: false });
     transformer.setOxcLoader(() => null);
