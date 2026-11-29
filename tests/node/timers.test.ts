@@ -372,12 +372,70 @@ Deno.test('timers upstream: refresh after firing reschedules the callback', asyn
 // --- 20. argument validation shape ---------------------------------------
 
 Deno.test('timers upstream: callback validation uses ERR_INVALID_ARG_TYPE', () => {
-    for (const bad of [1, null, undefined, {}]) {
-        try {
-            timers.setTimeout(bad as unknown as () => void);
-            ok(false, 'should throw');
-        } catch (e) {
-            strictEqual((e as { code?: string }).code, 'ERR_INVALID_ARG_TYPE');
+    for (const method of ['setTimeout', 'setInterval', 'setImmediate'] as const) {
+        const validate = (value: unknown) => timers[method](value as () => void);
+        for (const bad of [1, null, undefined, {}]) {
+            throws(() => validate(bad), (error: Error & { code?: string }) => {
+                strictEqual(error.code, 'ERR_INVALID_ARG_TYPE', method);
+                return true;
+            });
+        }
+
+        const sentinel = new Error(`${method} validation sentinel`);
+        let prototypeReads = 0;
+        let constructorReads = 0;
+        const proxy = new Proxy({}, {
+            getPrototypeOf() {
+                prototypeReads++;
+                throw sentinel;
+            },
+            get(target, key, receiver) {
+                if (key === 'constructor') constructorReads++;
+                return Reflect.get(target, key, receiver);
+            },
+        });
+        throws(() => validate(proxy), (error: Error & { code?: string }) => {
+            strictEqual(error.code, 'ERR_INVALID_ARG_TYPE', method);
+            return true;
+        });
+        strictEqual(prototypeReads, 0, `${method} must not inspect the prototype`);
+        strictEqual(constructorReads, 1, `${method} constructor reads`);
+
+        let nameReads = 0;
+        constructorReads = 0;
+        const constructor = Object.defineProperty(function NamedValue() {}, 'name', {
+            get() {
+                if (++nameReads > 1) throw sentinel;
+                return 'NamedValue';
+            },
+        });
+        const named = {
+            get constructor() {
+                constructorReads++;
+                return constructor;
+            },
+        };
+        throws(() => validate(named), (error: Error & { code?: string }) => {
+            strictEqual(error.code, 'ERR_INVALID_ARG_TYPE', method);
+            ok(error.message.endsWith('Received an instance of NamedValue'), method);
+            return true;
+        });
+        strictEqual(constructorReads, 1, `${method} constructor reads`);
+        strictEqual(nameReads, 1, `${method} constructor.name reads`);
+
+        for (const prototype of [Object.prototype, null]) {
+            constructorReads = 0;
+            const throwing = Object.defineProperty(Object.create(prototype), 'constructor', {
+                get() {
+                    constructorReads++;
+                    throw sentinel;
+                },
+            });
+            throws(() => validate(throwing), (error) => {
+                strictEqual(error, sentinel, `${method} constructor exception identity`);
+                return true;
+            });
+            strictEqual(constructorReads, 1, `${method} throwing constructor reads`);
         }
     }
     try {
