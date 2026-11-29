@@ -356,25 +356,36 @@ Deno.test('fs opendir: concurrent disposal waits for the shared native close res
     for (const initiator of ['close', 'callback', 'dispose'] as const) {
         for (const failClose of [false, true]) {
             const failure = new Error('deferred directory close failed');
-            let resolveClose!: () => void;
-            let rejectClose!: (error: Error) => void;
-            const nativeClose = new Promise<void>((resolve, reject) => {
-                resolveClose = resolve;
-                rejectClose = reject;
+            let releaseClose!: () => void;
+            const nativeClose = new Promise<void>(resolve => {
+                releaseClose = resolve;
             });
-            const releaseClose = () => failClose ? rejectClose(failure) : resolveClose();
+            let markCloseStarted!: () => void;
+            const closeStarted = new Promise<void>(resolve => {
+                markCloseStarted = resolve;
+            });
             let closeCalls = 0;
+            const completionOrder: string[] = [];
             const handle: CModuleAsyncFS.DirHandle = {
                 path: 'deferred-dir',
                 close() {
                     closeCalls++;
-                    return nativeClose;
+                    markCloseStarted();
+                    return nativeClose.then(() => {
+                        if (failClose) throw failure;
+                    });
                 },
-                async next() { return { done: true, value: undefined }; },
+                next() {
+                    return nativeClose.then(() => ({ done: true as const, value: undefined }));
+                },
                 async *[Symbol.asyncIterator]() {},
                 [Symbol.toStringTag]: 'DirHandle',
             };
             const dir = createAsyncDir(handle.path, handle);
+            const reading = dir.read().then(entry => {
+                strictEqual(entry, null);
+                completionOrder.push('read');
+            });
             const first = initiator === 'dispose'
                 ? dir[Symbol.asyncDispose]()
                 : initiator === 'close'
@@ -385,13 +396,15 @@ Deno.test('fs opendir: concurrent disposal waits for the shared native close res
             const settled: number[] = [];
             const results = Promise.all([first, dir[Symbol.asyncDispose](), dir[Symbol.asyncDispose]()]
                 .map((pending, index) => pending.then(
-                    () => { settled.push(index); return null; },
-                    error => { settled.push(index); return error; },
+                    () => { settled.push(index); completionOrder.push('close'); return null; },
+                    error => { settled.push(index); completionOrder.push('close'); return error; },
                 )));
             try {
+                await closeStarted;
                 await new Promise<void>(resolve => setTimeout(resolve, 0));
                 strictEqual(closeCalls, 1);
                 deepStrictEqual(settled, []);
+                deepStrictEqual(completionOrder, []);
                 await rejects(dir.close(), error => {
                     strictEqual((error as NodeJS.ErrnoException).code, 'ERR_DIR_CLOSED');
                     return true;
@@ -401,6 +414,8 @@ Deno.test('fs opendir: concurrent disposal waits for the shared native close res
                 deepStrictEqual(settled, []);
                 releaseClose();
                 for (const result of await results) strictEqual(result, failClose ? failure : null);
+                await reading;
+                deepStrictEqual(completionOrder, ['read', 'close', 'close', 'close']);
                 strictEqual(closeCalls, 1);
                 if (failClose) {
                     await rejects(dir[Symbol.asyncDispose](), error => {
@@ -413,6 +428,7 @@ Deno.test('fs opendir: concurrent disposal waits for the shared native close res
             } finally {
                 releaseClose();
                 await results;
+                await reading;
             }
         }
     }
