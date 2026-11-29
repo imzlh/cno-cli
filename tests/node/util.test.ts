@@ -210,6 +210,37 @@ Deno.test('util: parseArgs handles strings booleans defaults negation and tokens
     deepStrictEqual(parsed.values.tag, ['one']);
     deepStrictEqual(parsed.positionals, ['pos']);
     strictEqual(parsed.tokens?.at(-1)?.kind, 'positional');
+    const short = parseArgs({
+        args: ['-fVALUE', '-a=1', '-vfGROUP'],
+        options: {
+            file: { type: 'string', short: 'f', multiple: true },
+            argument: { type: 'string', short: 'a' },
+            verbose: { type: 'boolean', short: 'v' },
+        },
+        tokens: true,
+    });
+    deepStrictEqual({ ...short.values }, { file: ['VALUE', 'GROUP'], argument: '=1', verbose: true });
+    deepStrictEqual(short.tokens, [
+        { kind: 'option', name: 'file', rawName: '-f', index: 0, value: 'VALUE', inlineValue: true },
+        { kind: 'option', name: 'argument', rawName: '-a', index: 1, value: '=1', inlineValue: true },
+        { kind: 'option', name: 'verbose', rawName: '-v', index: 2 },
+        { kind: 'option', name: 'file', rawName: '-f', index: 2, value: 'GROUP', inlineValue: true },
+    ]);
+    let typeReads = 0;
+    const changingType = parseArgs({
+        args: ['-vx', 'VALUE'],
+        allowPositionals: true,
+        options: {
+            verbose: {
+                short: 'v',
+                get type(): 'boolean' | 'string' {
+                    return ++typeReads === 1 ? 'boolean' : 'string';
+                },
+            },
+        },
+    });
+    deepStrictEqual({ ...changingType.values }, { verbose: 'x' });
+    deepStrictEqual(changingType.positionals, ['VALUE']);
     throws(() => parseArgs({ args: ['--unknown'], options: {} }), (err: Error & { code?: string }) => {
         strictEqual(err.code, 'ERR_PARSE_ARGS_UNKNOWN_OPTION');
         return true;
