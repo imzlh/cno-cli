@@ -686,6 +686,8 @@ Deno.test('process: rawListeners exposes once wrapper and removeAllListeners cle
 
     try {
         strictEqual(process.listenerCount(event), 2);
+        strictEqual(process.listenerCount(event, regular), 1);
+        strictEqual(process.listenerCount(event, once), 1);
         const raw = process.rawListeners(event);
         strictEqual(raw.length, 2);
         strictEqual(raw[0], regular);
