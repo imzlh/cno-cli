@@ -530,6 +530,19 @@ Deno.test('buffer upstream: transcode converts between UTF-8 single-byte and UTF
     strictEqual(utf16.toString('hex'), '640065006e006f00');
     strictEqual(buffer.transcode(utf16, 'utf16le', 'utf8').toString(), 'deno');
 
+    const shadowedByteLength = Buffer.from([65, 0, 66, 0]);
+    let byteLengthReads = 0;
+    Object.defineProperty(shadowedByteLength, 'byteLength', {
+        get() { byteLengthReads++; throw new Error('byteLength must not be read'); },
+    });
+    strictEqual(buffer.transcode(shadowedByteLength, 'utf16le', 'utf8').toString(), 'AB');
+    strictEqual(byteLengthReads, 0);
+    const shadowedLength = Buffer.from([65, 0, 66, 0]);
+    let lengthReads = 0;
+    Object.defineProperty(shadowedLength, 'length', { get() { lengthReads++; return 0; } });
+    strictEqual(buffer.transcode(shadowedLength, 'utf16le', 'utf8').toString(), '');
+    strictEqual(lengthReads, 1);
+
     strictEqual(buffer.transcode(Buffer.from('é', 'utf8'), 'utf8', 'ascii').toString('hex'), '3f');
     throws(() => buffer.transcode(Buffer.from('x'), 'not-real' as buffer.TranscodeEncoding, 'utf8'), TypeError);
 });
