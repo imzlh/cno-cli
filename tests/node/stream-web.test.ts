@@ -1,6 +1,6 @@
-import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import { Buffer } from 'node:buffer';
-import { Duplex, Readable, Writable } from 'node:stream';
+import { Duplex, isDisturbed, Readable, Writable } from 'node:stream';
 import * as web from 'node:stream/web';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 
@@ -22,6 +22,52 @@ Deno.test('stream.web: exports Web Stream constructors from global scope', () =>
     strictEqual(web.WritableStreamDefaultWriter, globalThis.WritableStreamDefaultWriter);
     strictEqual(web.ByteLengthQueuingStrategy, globalThis.ByteLengthQueuingStrategy);
     strictEqual(web.CountQueuingStrategy, globalThis.CountQueuingStrategy);
+});
+
+Deno.test('stream.web: disturbed records read, cancel and pipe independently of stream state', async () => {
+    for (const state of ['readable', 'closed', 'errored'] as const) {
+        for (const operation of ['read', 'cancel'] as const) {
+            const reason = new Error('source failed');
+            let controller!: ReadableStreamDefaultController;
+            const stream = new ReadableStream({
+                start(source) {
+                    controller = source;
+                    if (state === 'closed') source.close();
+                    if (state === 'errored') source.error(reason);
+                },
+            });
+            strictEqual(isDisturbed(stream), false, state);
+            const reader = stream.getReader();
+            strictEqual(isDisturbed(stream), false, 'acquiring a reader does not consume');
+            await rejects(() => stream.cancel(), TypeError);
+            strictEqual(isDisturbed(stream), false, 'a locked cancellation does not consume');
+            const pending = operation === 'read' ? reader.read() : reader.cancel();
+            strictEqual(isDisturbed(stream), true, `${operation} starts consumption immediately`);
+            if (state === 'errored') {
+                await rejects(() => pending, (error: unknown) => error === reason);
+                await rejects(() => reader.closed, (error: unknown) => error === reason);
+            } else {
+                if (state === 'readable' && operation === 'read') controller.close();
+                await pending;
+            }
+            reader.releaseLock();
+            strictEqual(isDisturbed(stream), true);
+        }
+    }
+    const stream = new ReadableStream();
+    const reader = stream.getReader();
+    reader.releaseLock();
+    await rejects(() => reader.read(), TypeError);
+    await rejects(() => reader.cancel(), TypeError);
+    strictEqual(isDisturbed(stream), false, 'released readers cannot consume');
+
+    const piped = new ReadableStream();
+    const reason = new Error('pipe aborted');
+    await rejects(() => piped.pipeTo(new WritableStream(), {
+        signal: AbortSignal.abort(reason), preventCancel: true,
+    }), (error: unknown) => error === reason);
+    strictEqual(piped.locked, false);
+    strictEqual(isDisturbed(piped), true, 'piping disturbs even when abort prevents its first read');
 });
 
 Deno.test('stream.web: readableFromWeb converts Web ReadableStream to Node Readable', async () => {

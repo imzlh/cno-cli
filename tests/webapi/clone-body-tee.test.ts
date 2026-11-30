@@ -1,19 +1,8 @@
 // Response.clone() / Request.clone() must not consume the ORIGINAL's body.
 //
-// The defect these cover: `trackBodyStream` installs a wrapping `getReader` as an
-// own property of the body stream to mark the body used. `clone()` then called
-// `tee()` on that already-patched stream, and cno's tee acquires its single source
-// reader through the public `getReader` (cno/src/webapi/streams.ts:604). So every
-// pull the CLONE made ran the ORIGINAL's markUsed, and the original threw
-// "Already read" with its bytes still intact.
-//
-// Order-dependent, which is why it hid: reading the original first was fine.
-// Reading the clone first destroyed the original -- exactly what a service-worker
-// style `cache.put(req, res.clone()); return res;` does.
-//
 // Every expectation below was measured against node v24.18.0.
 
-import { strictEqual } from 'node:assert';
+import { rejects, strictEqual, throws } from 'node:assert';
 
 /** A stream body, so the clone path cannot short-circuit through a buffer. */
 function streamOf(...parts: string[]): ReadableStream<Uint8Array> {
@@ -88,8 +77,7 @@ Deno.test({ name: 'Response.clone: a stream body clone does not disturb the orig
 });
 
 // ---------------------------------------------------------------- unchanged rows
-// These already matched node before the fix. They are here so that a future change
-// to teeUntracked cannot quietly relax them.
+// These already matched node before the fix.
 
 Deno.test({ name: 'Response.clone: cloning a consumed body still rejects', timeout: 10000 }, async () => {
     const r = new Response('PAYLOAD');
@@ -123,8 +111,6 @@ Deno.test({ name: 'Response.clone: a null body clones to a null body', timeout: 
 });
 
 Deno.test({ name: 'Response.body: a direct tee still marks the body used', timeout: 10000 }, async () => {
-    // Load-bearing: consumption tracking must stay visible to a caller who tees the
-    // body themselves. Only clone()'s internal tee bypasses it.
     const r = new Response('PAYLOAD');
     const [a, b] = r.body!.tee();
     strictEqual(r.bodyUsed, false);
@@ -148,6 +134,91 @@ Deno.test({ name: 'Request.clone: a stream body clone does not consume the origi
     strictEqual(await c.text(), 'REQBODY');
     strictEqual(q.bodyUsed, false);
     strictEqual(await q.text(), 'REQBODY');
+});
+
+Deno.test('Body: stream consumption is shared while clone branches remain independent', async () => {
+    const constructors = [
+        (body: ReadableStream<Uint8Array> | null) => new Response(body),
+        (body: ReadableStream<Uint8Array> | null) => new Request('http://x/', {
+            method: 'POST', body, duplex: 'half',
+        } as RequestInit),
+    ];
+    for (const construct of constructors) {
+        for (const action of ['locked', 'read', 'cancel', 'closed', 'errored'] as const) {
+            const stream = new ReadableStream<Uint8Array>({
+                start(controller) {
+                    if (action === 'errored') controller.error(new Error('source failed'));
+                    else controller.close();
+                },
+            });
+            let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+            if (action === 'locked' || action === 'read') reader = stream.getReader();
+            if (action === 'read') {
+                await reader!.read();
+                reader!.releaseLock();
+            }
+            if (action === 'cancel') await stream.cancel();
+            if (action === 'locked' || action === 'read' || action === 'cancel') {
+                throws(() => construct(stream), TypeError, action);
+            } else {
+                const body = construct(stream);
+                strictEqual(body.bodyUsed, false, action);
+                if (action === 'errored') await rejects(() => body.text(), /source failed/);
+                else strictEqual(await body.text(), '');
+                strictEqual(body.bodyUsed, true, action);
+            }
+            if (action === 'locked') reader!.releaseLock();
+        }
+
+        for (const source of [null, streamOf('PAYLOAD')]) {
+            const body = construct(source);
+            if (!source) {
+                strictEqual(await body.text(), '');
+                strictEqual(await body.text(), '');
+                strictEqual(body.bodyUsed, false);
+                strictEqual(body.clone().body, null);
+                continue;
+            }
+            const reader = body.body!.getReader();
+            await rejects(() => body.text(), TypeError);
+            await rejects(() => body.body!.cancel(), TypeError);
+            throws(() => body.clone(), TypeError);
+            strictEqual(body.bodyUsed, false);
+            reader.releaseLock();
+            const clone = body.clone();
+            strictEqual(await clone.text(), 'PAYLOAD');
+            strictEqual(body.bodyUsed, false);
+            strictEqual(await body.text(), 'PAYLOAD');
+        }
+    }
+
+    const stream = streamOf('SHARED');
+    const response = new Response(stream);
+    const request = new Request('http://x/', { method: 'POST', body: stream, duplex: 'half' } as RequestInit);
+    const reader = ReadableStream.prototype.getReader.call(stream);
+    const read = Object.getPrototypeOf(reader).read;
+    await read.call(reader);
+    reader.releaseLock();
+    strictEqual(response.bodyUsed, true);
+    strictEqual(request.bodyUsed, true);
+    await rejects(() => response.text(), TypeError);
+    await rejects(() => request.text(), TypeError);
+
+    for (const bufferedBody of ['BUFFERED', new FormData()]) {
+        const buffered = new Request('http://x/', { method: 'POST', body: bufferedBody });
+        const shared = new Response(buffered.body);
+        const reader = buffered.body!.getReader();
+        await rejects(() => buffered.text(), TypeError);
+        throws(() => buffered.clone(), TypeError);
+        strictEqual(buffered.bodyUsed, false);
+        reader.releaseLock();
+        if (typeof bufferedBody === 'string') strictEqual(await buffered.text(), bufferedBody);
+        else await buffered.formData();
+        strictEqual(buffered.bodyUsed, true);
+        strictEqual(shared.bodyUsed, true);
+        throws(() => new Response(buffered.body), TypeError);
+        await rejects(() => shared.text(), TypeError);
+    }
 });
 
 Deno.test({ name: 'Request.clone: a string body clone works in either order', timeout: 10000 }, async () => {
