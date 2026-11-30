@@ -33,7 +33,7 @@ Deno.test('cts: OXC string and byte failures retry through Sucrase', () => {
 });
 
 Deno.test('cts: OXC receives the resolved format through every transform API', () => {
-    const source = '@decorate class Subject {}';
+    const source = "import { feature } from 'bun:bundle';\nclass Subject {}";
     const bytes = engine.encodeString(source);
     for (const api of ['compat', 'fast', 'bytes', 'shared'] as const) {
         const formats: Array<boolean | undefined> = [];
