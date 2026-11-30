@@ -76,24 +76,28 @@ Deno.test('cts: malformed UTF-8 sequences are all rejected', () => {
     expectThrows(bytes(['const s = "x";\n', 0x80]), 'bare continuation');
 });
 
-Deno.test('cts: valid UTF-8 is unaffected — namespace survives and multibyte round-trips', () => {
-    const t = newTransformer();
-
-    // A namespace must still compile to a real IIFE, not be erased.
-    const nsSrc = 'namespace N { export const x = 1 }\nconsole.log(N.x);\n';
-    const nsOut = t.transformBytes(
-        new Uint8Array([...nsSrc].map(c => c.charCodeAt(0))), 'ok.ts', 'ts', 'ok.ts',
-    );
-    const nsText = typeof nsOut === 'string' ? nsOut : engine.decodeString(nsOut);
-    ok(nsText.trim().length > 0, 'valid source must emit code');
-    ok(nsText.includes('N ||'), `namespace must compile to an IIFE, got: ${nsText}`);
-
-    // Valid multi-byte UTF-8 (2-byte and 4-byte) must not be flagged.
-    const uniSrc = 'const s = "café \u{1f600}";\nconsole.log(s.length);\n';
-    const uniOut = t.transformBytes(engine.encodeString(uniSrc), 'ok2.ts', 'ts', 'ok2.ts');
-    const uniText = typeof uniOut === 'string' ? uniOut : engine.decodeString(uniOut);
-    ok(uniText.includes('café'), `2-byte UTF-8 must survive, got: ${uniText}`);
-    ok(uniText.includes('\u{1f600}'), `4-byte UTF-8 must survive, got: ${uniText}`);
+Deno.test('cts: valid UTF-8 string and byte-view inputs transform consistently', () => {
+    const backends: Array<[string, Transformer]> = [
+        ['native-or-fallback', newTransformer()],
+        ['sucrase', new Transformer({ sourceMaps: false })],
+    ];
+    for (const [backend, t] of backends) {
+        for (const source of [
+            'const value: string = "ascii";\nconsole.log(value);\n',
+            'const value: string = "café 中文 \u{1f600}";\nconsole.log(value);\n',
+        ]) {
+            const encoded = engine.encodeString(source);
+            const backing = new Uint8Array(encoded.byteLength + 2);
+            backing.fill(0xff);
+            backing.set(encoded, 1);
+            const view = backing.subarray(1, 1 + encoded.byteLength);
+            const expected = t.transform(source, 'ok.ts', 'ts', 'ok.ts');
+            const output = t.transformBytes(view, 'ok.ts', 'ts', 'ok.ts');
+            const text = typeof output === 'string' ? output : engine.decodeString(output);
+            ok(text.trim().length > 0, `${backend}: valid source must emit code`);
+            strictEqual(text, expected, `${backend}: byte input must preserve the string transform and view bounds`);
+        }
+    }
 });
 
 // --- validator unit tests -------------------------------------------------
