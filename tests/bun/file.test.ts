@@ -177,7 +177,8 @@ Deno.test('bun: descriptor streams and nonnegative slices use positional reads',
             strictEqual(await new Response(file(fd).slice(-Infinity, 3).stream()).text(), '012');
             strictEqual(readFromCurrentOffset(fd), '456789');
             throws(() => file(fd).slice(-1), /Negative slices/);
-            await rejects(() => file(fd).slice(1, 3).text(), /cannot seek a borrowed descriptor/);
+            strictEqual(await file(fd).slice(1, 3).text(), '12');
+            strictEqual(readFromCurrentOffset(fd), '3456789');
         } finally {
             closeSync(fd);
         }
