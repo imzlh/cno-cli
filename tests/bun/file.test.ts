@@ -448,6 +448,52 @@ Deno.test('bun: file slices use byte bounds, including nested slices and negativ
     });
 });
 
+Deno.test('bun: file slice dispatches overloads without coercing arguments', async () => {
+    await withTempDir('bun-file-slice-arguments', async (root) => {
+        const path = join(root, 'letters.txt');
+        await write(path, 'abcdef');
+        const source = file(path);
+        const cases: readonly [readonly unknown[], string, string][] = [
+            [['text/first'], 'abcdef', 'text/first'],
+            [['text/first', 3, 'text/third'], 'abcdef', 'text/first'],
+            [['text/first', 'text/second', 'text/third'], 'abcdef', 'text/first'],
+            [[1, 'text/second', 'text/third'], 'bcdef', 'text/second'],
+            [[1, 3, 'text/third'], 'bc', 'text/third'],
+        ];
+        for (const [args, text, type] of cases) {
+            const sliced = Reflect.apply(source.slice, source, args);
+            strictEqual(await sliced.text(), text);
+            strictEqual(sliced.type, type);
+        }
+        strictEqual(await Reflect.apply(source.slice, source, ['', 3, 'text/third']).text(), 'abcdef');
+        strictEqual(await Reflect.apply(source.slice, source, [1, '', 'text/third']).text(), 'bcdef');
+
+        const uncoercible = {
+            [Symbol.toPrimitive]() { throw new Error('slice coerced an argument'); },
+        };
+        for (const value of [undefined, null, false, true, 1n, Symbol('slice'), new Number(1), uncoercible]) {
+            for (const [args, text] of [
+                [[value, 3], 'abc'],
+                [[1, value], 'bcdef'],
+                [[1, 3, value], 'bc'],
+                [['text/first', value, value], 'abcdef'],
+                [[1, 'text/second', value], 'bcdef'],
+            ] as const) {
+                const sliced = Reflect.apply(source.slice, source, args);
+                strictEqual(await sliced.text(), text);
+                const type = typeof args[0] === 'string' ? args[0]
+                    : typeof args[1] === 'string' ? args[1] : source.type;
+                strictEqual(sliced.type, type);
+            }
+        }
+
+        const blob = new Blob(['abcdef']);
+        strictEqual(await Reflect.apply(source.slice, blob, [true, 3]).text(), 'bc');
+        strictEqual(await Reflect.apply(source.slice, blob, [1, null]).text(), '');
+        throws(() => Reflect.apply(source.slice, blob, [uncoercible, 3]), /slice coerced an argument/);
+    });
+});
+
 Deno.test('bun: slices stay lazy when files appear or change after slicing', async () => {
     await withTempDir('bun-file-lazy-slice', async (root) => {
         const path = join(root, 'later.txt');
