@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, statSync, accessSync, constants } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, statSync, accessSync, symlinkSync, constants } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
@@ -40,11 +41,8 @@ runInNewContext(source, {
 const { which } = module.exports;
 
 const posix = process.platform !== 'win32';
-const fixtureRoot = fileURLToPath(new URL('../../build/bun-polyfill-VFyMWN5X/agent-which/tmp/', import.meta.url));
-mkdirSync(fixtureRoot, { recursive: true });
-
 function fixture() {
-    const root = mkdtempSync(join(fixtureRoot, 'which-unit-'));
+    const root = mkdtempSync(join(tmpdir(), 'cno-which-unit-'));
     const bin = join(root, 'bin');
     mkdirSync(bin);
     return { root, bin, cleanup: () => rmSync(root, { recursive: true, force: true }) };
@@ -106,6 +104,60 @@ test('which resolves a path-like command against cwd without searching PATH', { 
         assert.equal(which('./run.sh', { cwd: root, PATH: bin }), resolve(root, 'run.sh'));
         assert.equal(which('bin/other', { cwd: root, PATH: bin }), join(bin, 'other'));
         assert.equal(which('./missing', { cwd: root, PATH: bin }), null);
+    } finally {
+        cleanup();
+    }
+});
+
+test('which lets the filesystem resolve symlinks before parent path segments', { skip: !posix }, () => {
+    const { root, cleanup } = fixture();
+    try {
+        const left = join(root, 'left');
+        const right = join(root, 'right');
+        mkdirSync(join(left, 'bin'), { recursive: true });
+        mkdirSync(join(right, 'leaf'), { recursive: true });
+        mkdirSync(join(right, 'bin'));
+        symlinkSync(join(right, 'leaf'), join(left, 'link'));
+        writeExecutable(join(right, 'bin', 'tool'));
+
+        const cwd = relative(process.cwd(), left);
+        const lookups = [
+            ['tool', { PATH: `${left}/link/../bin` }, `${left}/link/../bin/tool`],
+            ['./tool', { PATH: '', cwd: `${left}/link/../bin` }, `${left}/link/../bin/tool`],
+            ['link/../bin/tool', { PATH: '', cwd: left }, `${left}/link/../bin/tool`],
+            ['tool', { PATH: 'link/../bin', cwd: left }, `${left}/link/../bin/tool`],
+            ['link/../bin/tool', { PATH: '', cwd }, `${cwd}/link/../bin/tool`],
+            ['tool', { PATH: 'link/../bin', cwd }, null],
+        ];
+        for (const shadowExists of [false, true]) {
+            if (shadowExists) writeExecutable(join(left, 'bin', 'tool'));
+            for (const [command, options, expected] of lookups) {
+                assert.equal(which(command, options), expected, JSON.stringify({ command, options, shadowExists }));
+            }
+        }
+    } finally {
+        cleanup();
+    }
+});
+
+test('which preserves Bun path spelling without resolving dot segments', { skip: !posix }, () => {
+    const { root, bin, cleanup } = fixture();
+    try {
+        writeExecutable(join(bin, 'tool'));
+        const cwd = relative(process.cwd(), root);
+        const lookups = [
+            ['././bin/tool', { PATH: '', cwd: root }, `${root}/./bin/tool`],
+            ['bin//tool', { PATH: '', cwd: `${root}//` }, `${root}/bin//tool`],
+            ['tool', { PATH: `${bin}//` }, `${bin}//tool`],
+            ['tool', { PATH: './bin', cwd: root }, `${root}/./bin/tool`],
+            ['./bin/tool', { PATH: '', cwd }, `${cwd}/bin/tool`],
+            ['tool', { PATH: `${cwd}/bin`, cwd: '.' }, `${cwd}/bin/tool`],
+            ['tool', { PATH: `${cwd}/bin`, cwd: '' }, `${cwd}/bin/tool`],
+            [`${cwd}/bin/tool`, { PATH: '', cwd: '' }, null],
+        ];
+        for (const [command, options, expected] of lookups) {
+            assert.equal(which(command, options), expected, JSON.stringify({ command, options }));
+        }
     } finally {
         cleanup();
     }
