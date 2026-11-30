@@ -2,6 +2,7 @@
 import { deepStrictEqual, ok, strictEqual, throws, rejects } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import { basename, join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { withTempDir } from '../_helpers/temp.ts';
 
 Deno.test('deno fs upstream: writeFileSync honors create createNew append and URL paths', async () => {
@@ -779,28 +780,130 @@ Deno.test('deno fs upstream: chmod follows symlink targets and accepts file URLs
     });
 });
 
-Deno.test('deno fs upstream: utime accepts number seconds Date objects and URL paths', async () => {
+type UtimeTarget = {
+    name: string;
+    asynchronous: boolean;
+    file: boolean;
+    write(atime: number | Date, mtime: number | Date): void | Promise<void>;
+};
+
+function utimeTargets(path: string | URL, handle: Deno.FsFile): UtimeTarget[] {
+    return [
+        { name: 'utimeSync', asynchronous: false, file: false, write: (atime, mtime) => Deno.utimeSync(path, atime, mtime) },
+        { name: 'utime', asynchronous: true, file: false, write: (atime, mtime) => Deno.utime(path, atime, mtime) },
+        { name: 'FsFile.utimeSync', asynchronous: false, file: true, write: (atime, mtime) => handle.utimeSync(atime, mtime) },
+        { name: 'FsFile.utime', asynchronous: true, file: true, write: (atime, mtime) => handle.utime(atime, mtime) },
+    ];
+}
+
+async function assertUtimeFailure(
+    target: UtimeTarget, atime: unknown, mtime: unknown, expected: (error: unknown) => boolean,
+): Promise<void> {
+    const invoke = () => target.write(atime as number | Date, mtime as number | Date);
+    if (target.asynchronous) {
+        const result = invoke();
+        ok(result instanceof Promise, `${target.name} must return a Promise`);
+        await rejects(result, expected, target.name);
+    } else {
+        throws(invoke, expected, target.name);
+    }
+}
+
+Deno.test('deno fs upstream: utime preserves Date brands and quantizes number seconds through all four APIs', async () => {
     await withTempDir('deno-upstream-fs', async (root) => {
         const file = join(root, 'utime.txt');
         Deno.writeTextFileSync(file, 'time');
-
-        const assertMtime = async (expectedMs: number) => {
-            const info = await Deno.stat(file);
-            ok(Math.abs((info.mtime?.getTime() ?? 0) - expectedMs) < 1500);
-        };
-
-        Deno.utimeSync(new URL(`file://${file}`), 1_700_000_000, 1_700_000_123);
-        ok(Math.abs((Deno.statSync(file).mtime?.getTime() ?? 0) - 1_700_000_123_000) < 1500);
-
-        await Deno.utime(file, new Date(2_000_000), new Date(3_000_000));
-        await assertMtime(3_000_000);
-
-        const handle = await Deno.open(file, { read: true, write: true });
+        const poisonedGetTime = { get() { throw new Error('getTime must not be observed'); } };
+        const foreignDate = runInNewContext('new Date(4501)') as Date;
+        strictEqual(foreignDate instanceof Date, false);
+        const cases: Array<[string, unknown, number]> = [
+            ['whole seconds', 1_700_000_123, 1_700_000_123_000],
+            ['positive fraction', 1.0005, 1000], ['negative fraction', -1.0005, -1001],
+            ['positive binary fraction', 1.001, 1000], ['negative binary fraction', -1.001, -1001],
+            ['positive submillisecond', 0.0005, 0], ['negative submillisecond', -0.0005, -1],
+            ['positive Date', new Date(1001), 1001], ['negative Date', new Date(-1001), -1001],
+            ['overridden getTime', Object.assign(new Date(2501), { getTime: () => 0 }), 2501],
+            ['throwing getTime', Object.defineProperty(new Date(3501), 'getTime', poisonedGetTime), 3501],
+            ['null Date prototype', Object.setPrototypeOf(new Date(4001), null), 4001],
+            ['foreign Date', foreignDate, 4501], ['invalid Date', new Date(NaN), 0],
+            ['NaN', NaN, 0], ['numeric string', '1.25', 1250], ['null', null, 0],
+            ['fake Date', Object.defineProperty({}, 'getTime', poisonedGetTime), 0],
+        ];
+        const handle = Deno.openSync(file, { read: true, write: true });
         try {
-            await handle.utime(4_000, 5_000);
-            await assertMtime(5_000_000);
-            handle.utimeSync(new Date(6_000_000), new Date(7_000_000));
-            await assertMtime(7_000_000);
+            for (const target of utimeTargets(new URL(`file://${file}`), handle)) {
+                for (const [label, input, expected] of cases) {
+                    await target.write(input as number | Date, input as number | Date);
+                    const info = Deno.statSync(file);
+                    deepStrictEqual([info.atime?.getTime(), info.mtime?.getTime()], [expected, expected], `${target.name}: ${label}`);
+                }
+            }
+        } finally {
+            handle.close();
+        }
+    });
+});
+
+Deno.test('deno fs upstream: utime preserves conversion order and asynchronous rejection semantics', async () => {
+    await withTempDir('deno-upstream-fs', async (root) => {
+        const file = join(root, 'utime-order.txt');
+        Deno.writeTextFileSync(file, 'time');
+        const handle = Deno.openSync(file, { read: true, write: true });
+        const events: string[] = [];
+        const reasonA = new Error('atime conversion');
+        const reasonM = new Error('mtime conversion');
+        const coercible = (label: string, value: number, reason?: Error) => ({
+            [Symbol.toPrimitive](hint: string) {
+                events.push(`${label}:${hint}`);
+                if (reason) throw reason;
+                return value;
+            },
+        });
+        try {
+            for (const target of utimeTargets(file, handle)) {
+                for (const [atime, mtime, expected] of [[1.25, 2.5, [1250, 2500]], [NaN, NaN, [0, 0]]] as const) {
+                    events.length = 0;
+                    await target.write(coercible('a', atime) as unknown as number, coercible('m', mtime) as unknown as number);
+                    deepStrictEqual(events, ['a:number', 'a:number', 'm:number', 'm:number'], target.name);
+                    const info = Deno.statSync(file);
+                    deepStrictEqual([info.atime?.getTime(), info.mtime?.getTime()], expected, target.name);
+                }
+                for (const invalid of [1n, new Proxy(new Date(0), {}), Object.create(Date.prototype)]) {
+                    await assertUtimeFailure(target, invalid, 0, (error) => error instanceof TypeError);
+                    await assertUtimeFailure(target, 0, invalid, (error) => error instanceof TypeError);
+                }
+            }
+        } finally {
+            handle.close();
+        }
+
+        for (const target of utimeTargets(new URL('https://example.com/utime'), handle)) {
+            events.length = 0;
+            await assertUtimeFailure(target, coercible('a', 0, reasonA), coercible('m', 0, reasonM), (error) => error === reasonA);
+            deepStrictEqual(events, ['a:number'], target.name);
+            events.length = 0;
+            await assertUtimeFailure(target, coercible('a', 1), coercible('m', 0, reasonM), (error) => error === reasonM);
+            deepStrictEqual(events, ['a:number', 'a:number', 'm:number'], target.name);
+            events.length = 0;
+            await assertUtimeFailure(target, coercible('a', 1), coercible('m', 2),
+                (error) => error instanceof (target.file ? Deno.errors.BadResource : TypeError));
+            deepStrictEqual(events, ['a:number', 'a:number', 'm:number', 'm:number'], target.name);
+        }
+    });
+});
+
+Deno.test({ name: 'cno deno fs: utime rejects unrepresentable seconds before native conversion', ignore: !('CNO' in globalThis) }, async () => {
+    await withTempDir('deno-upstream-fs', async (root) => {
+        const file = join(root, 'utime-range.txt');
+        Deno.writeTextFileSync(file, 'time');
+        const handle = Deno.openSync(file, { read: true, write: true });
+        try {
+            for (const target of utimeTargets(file, handle)) {
+                for (const invalid of [Infinity, -Infinity, Number.MAX_VALUE, -Number.MAX_VALUE]) {
+                    await assertUtimeFailure(target, invalid, 0, (error) => error instanceof RangeError);
+                    await assertUtimeFailure(target, 0, invalid, (error) => error instanceof RangeError);
+                }
+            }
         } finally {
             handle.close();
         }
