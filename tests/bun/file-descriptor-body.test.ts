@@ -18,6 +18,63 @@ function readCurrent(fd: number, length: number): Buffer {
     return buffer.subarray(0, readSync(fd, buffer, 0, length, null));
 }
 
+Deno.test('bun: descriptor streams retain identity and terminal state per file view', async () => {
+    await withTempDir('bun-fd-stream-identity', async root => {
+        const path = join(root, 'source.txt');
+        writeFileSync(path, '0123456789');
+        await withDescriptor(path, async fd => {
+            const source = file(fd);
+            const stream = source.stream();
+            strictEqual(source.stream(), stream);
+            const reader = stream.getReader();
+            strictEqual(source.stream(), stream);
+            strictEqual(source.stream(Symbol('ignored') as never), stream);
+            strictEqual(source.stream().locked, true);
+            const chunks: Buffer[] = [];
+            try {
+                while (true) {
+                    const next = await reader.read();
+                    if (next.done) break;
+                    chunks.push(Buffer.from(next.value));
+                }
+            } finally {
+                reader.releaseLock();
+            }
+            strictEqual(Buffer.concat(chunks).toString(), '0123456789');
+            strictEqual(source.stream(), stream);
+            const finishedReader = source.stream().getReader();
+            deepStrictEqual(await finishedReader.read(), { value: undefined, done: true });
+            finishedReader.releaseLock();
+
+            const sliced = source.slice(2, 5);
+            const sliceStream = sliced.stream();
+            strictEqual(sliced.stream(), sliceStream);
+            strictEqual(sliceStream === stream, false);
+            strictEqual(await new Response(sliceStream).text(), '234');
+
+            const separate = file(fd);
+            strictEqual(separate.stream() === stream, false);
+            strictEqual(await new Response(separate.stream()).text(), '0123456789');
+            const cancelled = file(fd);
+            const cancelledStream = cancelled.stream();
+            await cancelledStream.cancel();
+            strictEqual(cancelled.stream(), cancelledStream);
+            const cancelledReader = cancelled.stream().getReader();
+            deepStrictEqual(await cancelledReader.read(), { value: undefined, done: true });
+            cancelledReader.releaseLock();
+            strictEqual(fstatSync(fd).size, 10);
+            strictEqual(readCurrent(fd, 10).toString(), '0123456789');
+
+            const pathSource = file(path);
+            const pathStream = pathSource.stream();
+            const otherPathStream = pathSource.stream();
+            strictEqual(pathStream === otherPathStream, false);
+            await pathStream.cancel();
+            await otherPathStream.cancel();
+        });
+    });
+});
+
 Deno.test('bun: sliced descriptor bodies seek, bound reads, and keep the descriptor borrowed', async () => {
     await withTempDir('bun-fd-sliced-bodies', async root => {
         const path = join(root, 'source.txt');
