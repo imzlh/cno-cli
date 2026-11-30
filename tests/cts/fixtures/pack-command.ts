@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, notDeepStrictEqual, strictEqual, throws } from 'node:assert';
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../../_helpers/temp.ts';
@@ -603,7 +603,7 @@ Deno.test({ name: 'pack runtime: memory asset load and atomic pack overwrite', t
     const runDir = makePosixTempDir('pack-asset-integrity-run');
     const cacheDir = makePosixTempDir('pack-asset-integrity-cache');
     try {
-        writeFileSync(join(projectDir, 'marker.json'), JSON.stringify({ tag: 'ASSET_MARKER_OK__' }));
+        writeFileSync(join(projectDir, 'marker.json'), JSON.stringify({ tag: 'ASSET_MARKER_OLD_' }));
         writeFileSync(join(projectDir, 'entry.ts'), `
 import data from './marker.json' with { type: 'json' };
 console.log('ASSET_JSON', data.tag);
@@ -611,13 +611,12 @@ console.log('ASSET_JSON', data.tag);
 
         const packed = await runCno(['pack', 'entry.ts', '-q', '-o', 'asset.jspack', '--no-oxc'], projectDir);
         strictEqual(packed.code, 0, packed.output);
-        // Re-pack onto the same path: writer must replace via temp+fsync+rename
-        // (Windows-style non-overwriting rename is handled by unlink+retry).
+        const first = new Uint8Array(readFileSync(join(projectDir, 'asset.jspack')));
+        writeFileSync(join(projectDir, 'marker.json'), JSON.stringify({ tag: 'ASSET_MARKER_OK__' }));
         const repacked = await runCno(['pack', 'entry.ts', '-q', '-o', 'asset.jspack', '--no-oxc'], projectDir);
         strictEqual(repacked.code, 0, repacked.output);
-        const first = new Uint8Array(readFileSync(join(projectDir, 'asset.jspack')));
         const second = new Uint8Array(readFileSync(join(projectDir, 'asset.jspack')));
-        deepStrictEqual(second, first);
+        notDeepStrictEqual(second, first);
 
         Deno.copyFileSync(join(projectDir, 'asset.jspack'), join(runDir, 'asset.jspack'));
         const packBytes = new Uint8Array(readFileSync(join(runDir, 'asset.jspack')));
