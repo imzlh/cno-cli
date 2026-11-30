@@ -91,8 +91,24 @@ Deno.test('ReadableStream upstream: releaseLock rejects pending read', async () 
     const rs = new ReadableStream({ start() {} });
     const reader = rs.getReader();
     const pending = reader.read();
+    const checks = [rejects(pending, TypeError), rejects(reader.closed, TypeError)];
     reader.releaseLock();
-    await rejects(pending, TypeError);
+    for (const receiver of [reader, {}, undefined, null]) {
+        const result = Reflect.apply(reader.read, receiver, []);
+        ok(result instanceof Promise, 'released and invalid readers return rejected promises');
+        checks.push(rejects(result, TypeError));
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        await Promise.race([
+            Promise.all(checks),
+            new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => reject(new Error('reader rejection timed out')), 1000);
+            }),
+        ]);
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+    }
     const next = rs.getReader();
     await next.cancel();
 });
@@ -225,19 +241,95 @@ Deno.test('TransformStream: transforms chunks', async () => {
     await w.close();
 });
 
-Deno.test('TransformStream: default readable side applies backpressure', async () => {
-    const stream = new TransformStream<string, string>();
-    const writer = stream.writable.getWriter();
-    const reader = stream.readable.getReader();
-    let state = 'pending';
-    const write = writer.write('held').then(() => { state = 'resolved'; });
+Deno.test('TransformStream: readable backpressure preserves demand and capacity', async () => {
+    async function within<T>(promise: Promise<T>, label: string): Promise<T> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            return await Promise.race([
+                promise,
+                new Promise<never>((_resolve, reject) => {
+                    timer = setTimeout(() => reject(new Error(`${label} timed out`)), 1000);
+                }),
+            ]);
+        } finally {
+            if (timer !== undefined) clearTimeout(timer);
+        }
+    }
 
-    await Promise.resolve();
-    await Promise.resolve();
-    strictEqual(state, 'pending');
-    deepStrictEqual(await reader.read(), { value: 'held', done: false });
-    await write;
-    strictEqual(state, 'resolved');
+    for (const highWaterMark of [undefined, 0, 2]) {
+        for (const mode of ['identity', 'filter', 'pending-reads', 'async-enqueue'] as const) {
+            const label = `${mode}, readable HWM: ${highWaterMark ?? 'default'}`;
+            const transformer: Transformer<number, number> = {
+                flush(controller) { controller.enqueue(9); },
+            };
+            if (mode === 'filter') {
+                transformer.transform = (chunk, controller) => {
+                    if (chunk % 2 === 0) controller.enqueue(chunk);
+                };
+            } else if (mode === 'async-enqueue') {
+                transformer.transform = async (chunk, controller) => {
+                    await Promise.resolve();
+                    controller.enqueue(chunk);
+                };
+            }
+            const stream = new TransformStream(transformer, {}, { highWaterMark });
+            const writer = stream.writable.getWriter();
+            const reader = stream.readable.getReader();
+            let written = 0;
+            const production = (async () => {
+                for (const chunk of [1, 2, 3, 4]) {
+                    await writer.write(chunk);
+                    written++;
+                }
+                await writer.close();
+            })();
+            const values: number[] = [];
+            const consumption = (async () => {
+                await new Promise(resolve => setTimeout(resolve, 0));
+                if (!highWaterMark) strictEqual(written, 0, `${label}: writes wait for demand`);
+                if (mode === 'pending-reads') {
+                    const initial = await Promise.all([reader.read(), reader.read()]);
+                    for (const item of initial) {
+                        strictEqual(item.done, false);
+                        values.push(item.value!);
+                    }
+                }
+                for (;;) {
+                    const item = await reader.read();
+                    if (item.done) break;
+                    values.push(item.value!);
+                }
+            })();
+            await within(Promise.all([production, consumption]), label);
+            strictEqual(written, 4);
+            deepStrictEqual(values, mode === 'filter' ? [2, 4, 9] : [1, 2, 3, 4, 9], label);
+        }
+    }
+
+    for (const highWaterMark of [1, 2]) {
+        const label = `partial refill, readable HWM: ${highWaterMark}`;
+        const stream = new TransformStream<number, number>({}, {}, { highWaterMark });
+        const writer = stream.writable.getWriter();
+        const reader = stream.readable.getReader();
+        for (let chunk = 0; chunk < highWaterMark; chunk++) {
+            await within(writer.write(chunk), label);
+        }
+        for (let consumed = 0; consumed < 2; consumed++) {
+            let settled = false;
+            const write = writer.write(highWaterMark + consumed).then(() => { settled = true; });
+            await new Promise(resolve => setTimeout(resolve, 0));
+            strictEqual(settled, false, `${label}: filling capacity restores backpressure`);
+            deepStrictEqual(await within(reader.read(), label), { value: consumed, done: false });
+            await within(write, label);
+            strictEqual(settled, true);
+        }
+        const close = writer.close();
+        for (let chunk = 2; chunk < highWaterMark + 2; chunk++) {
+            deepStrictEqual(await within(reader.read(), label), { value: chunk, done: false });
+        }
+        strictEqual((await within(reader.read(), label)).done, true);
+        await within(close, label);
+    }
 });
 
 Deno.test('TransformStream: abort rejects a backpressured write without deadlock', async () => {

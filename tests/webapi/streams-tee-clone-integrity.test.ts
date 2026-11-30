@@ -1,18 +1,7 @@
-import { strictEqual, ok, rejects, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 import { createHash } from 'node:crypto';
 
-// ============================================================================
-// Byte-integrity regression tests for tee() and Response/Request.clone().
-//
-// Both paths previously shipped real defects (Response.clone() was broken and
-// fixed via tee), and both are silent failure modes: a dropped or duplicated
-// chunk still produces a plausible body that passes a "did it throw?" test.
-// Every assertion below compares a sha256 against a same-source baseline, so a
-// truncated or reordered stream fails loudly.
-//
-// Verified against node v24.18.0 as the control; every expected value here was
-// produced identically by both runtimes.
-// ============================================================================
+// Byte integrity and terminal-state behavior for tee() and body cloning.
 
 const sha = (b: Uint8Array | string): string =>
     createHash('sha256').update(b as never).digest('hex').slice(0, 16);
@@ -46,6 +35,20 @@ async function drain(s: ReadableStream<Uint8Array>) {
     let off = 0;
     for (const p of parts) { all.set(p, off); off += p.byteLength; }
     return { chunks: parts.length, total, hash: sha(all) };
+}
+
+async function within<T>(promise: Promise<T>, label: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => reject(new Error(`${label} timed out`)), 1000);
+            }),
+        ]);
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+    }
 }
 
 // --- tee(): both branches must equal the original, byte for byte -------------
@@ -117,15 +120,48 @@ Deno.test('tee: abandoning one branch still completes the other', async () => {
 });
 
 Deno.test('tee: underlying cancel runs only after BOTH branches cancel', async () => {
-    const seen: unknown[] = [];
-    const [a, b] = makeSource(50, 128, (r) => seen.push(r)).tee();
-    void a.cancel('reasonA');
-    // Cancelling one branch must not cancel the source.
-    await new Promise((r) => setTimeout(r, 20));
-    strictEqual(seen.length, 0, 'source cancel must not run after one branch');
-    void b.cancel('reasonB');
-    await new Promise((r) => setTimeout(r, 20));
-    strictEqual(seen.length, 1, 'source cancel must run once both branches cancel');
+    for (const pendingRead of [false, true]) {
+        for (const outcome of ['fulfilled', 'undefined', 'object'] as const) {
+            const label = `${outcome}, pending read: ${pendingRead}`;
+            const reason = outcome === 'undefined' ? undefined : { failed: 'cancel' };
+            const underlying = Promise.withResolvers<void>();
+            const pulling = Promise.withResolvers<void>();
+            const seen: unknown[] = [];
+            const source = new ReadableStream({
+                pull() { pulling.resolve(); },
+                cancel(value) {
+                    seen.push(value);
+                    return underlying.promise;
+                },
+            }, { highWaterMark: 0 });
+            const readers = source.tee().map(branch => branch.getReader());
+            const reads = pendingRead ? readers.map(reader => reader.read()) : [];
+            if (pendingRead) await within(pulling.promise, label);
+            const settled = [false, false];
+            const first = readers[0]!.cancel('reasonA');
+            void first.then(() => { settled[0] = true; }, () => { settled[0] = true; });
+            await Promise.resolve();
+            strictEqual(seen.length, 0, 'one cancelled branch must preserve the source');
+            strictEqual(settled[0], false, 'one cancellation must wait for the other branch');
+
+            const second = readers[1]!.cancel('reasonB');
+            void second.then(() => { settled[1] = true; }, () => { settled[1] = true; });
+            const result = Promise.all([first, second].map(promise => outcome === 'fulfilled'
+                ? promise
+                : rejects(promise, error => Object.is(error, reason))));
+            const completedReads = await within(Promise.all(reads), label);
+            for (const read of completedReads) strictEqual(read.done, true);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            deepStrictEqual(settled, [false, false], 'in-flight reads must not settle cancellation');
+            deepStrictEqual(seen, [['reasonA', 'reasonB']], 'source cancellation runs once with ordered reasons');
+
+            if (outcome === 'fulfilled') underlying.resolve();
+            else underlying.reject(reason);
+            await within(result, label);
+            deepStrictEqual(settled, [true, true], 'both cancellations adopt the underlying result');
+            await within(Promise.all(readers.map(reader => reader.closed)), label);
+        }
+    }
 });
 
 Deno.test('tee: locks the source and hands out unlocked branches', () => {
@@ -137,16 +173,119 @@ Deno.test('tee: locks the source and hands out unlocked branches', () => {
 });
 
 Deno.test('tee: source error reaches both branches', async () => {
-    let i = 0;
-    const rs = new ReadableStream<Uint8Array>({
-        pull(ctrl) {
-            if (i++ < 2) ctrl.enqueue(new Uint8Array([i]));
-            else ctrl.error(new Error('tee-src-boom'));
-        },
-    });
-    const [a, b] = rs.tee();
-    await rejects(() => drain(a), /tee-src-boom/, 'branch A must reject');
-    await rejects(() => drain(b), /tee-src-boom/, 'branch B must reject');
+    const reasons = [undefined, null, false, 0, '', NaN, new Error('tee-src-boom')];
+    for (const reason of reasons) {
+        for (const clone of [false, true]) {
+            for (const mode of ['idle', 'pending', 'buffered'] as const) {
+                const label = `${String(reason)}, ${clone ? 'Response.clone' : 'tee'}, ${mode}`;
+                let controller!: ReadableStreamDefaultController<Uint8Array>;
+                const pulling = Promise.withResolvers<void>();
+                const source = new ReadableStream<Uint8Array>({
+                    start(value) { controller = value; },
+                    pull() { pulling.resolve(); },
+                }, { highWaterMark: 0 });
+                const response = clone ? new Response(source) : null;
+                const copied = response?.clone();
+                const branches = response
+                    ? [response.body!, copied!.body!]
+                    : source.tee();
+                const readers = branches.map(branch => branch.getReader());
+                const closed = readers.map(reader => rejects(reader.closed, error => Object.is(error, reason)));
+                let reads: Array<Promise<ReadableStreamReadResult<Uint8Array>>>;
+                if (mode === 'pending') {
+                    reads = readers.map(reader => reader.read());
+                    await within(pulling.promise, label);
+                } else {
+                    reads = [];
+                    if (mode === 'buffered') {
+                        const first = readers[0]!.read();
+                        await within(pulling.promise, label);
+                        controller.enqueue(new Uint8Array([42]));
+                        strictEqual((await within(first, label)).value![0], 42);
+                    }
+                }
+                controller.error(reason);
+                if (mode !== 'pending') {
+                    await within(Promise.all(closed), label);
+                    reads = readers.map(reader => reader.read());
+                }
+                await within(Promise.all([
+                    ...closed,
+                    ...reads.map(read => rejects(read, error => Object.is(error, reason))),
+                ]), label);
+                await within(Promise.all(readers.map(reader =>
+                    rejects(reader.read(), error => Object.is(error, reason)))), label);
+            }
+        }
+    }
+
+    for (const pendingRead of [false, true]) {
+        for (const reason of [undefined, new Error('tee-cancelled-source')]) {
+            let controller!: ReadableStreamDefaultController;
+            let cancelCalls = 0;
+            const pulling = Promise.withResolvers<void>();
+            const source = new ReadableStream({
+                start(value) { controller = value; },
+                pull() { pulling.resolve(); },
+                cancel() { cancelCalls++; },
+            }, { highWaterMark: 0 });
+            const [cancelled, active] = source.tee();
+            const cancellation = cancelled.cancel('left');
+            const reader = active.getReader();
+            const closed = rejects(reader.closed, error => Object.is(error, reason));
+            const read = pendingRead ? reader.read() : null;
+            if (pendingRead) await within(pulling.promise, 'cancelled branch source error');
+            controller.error(reason);
+            await within(Promise.all([
+                cancellation,
+                closed,
+                rejects(read ?? reader.read(), error => Object.is(error, reason)),
+            ]), 'cancelled branch source error');
+            strictEqual(cancelCalls, 0, 'source errors must fulfill a single branch cancellation');
+        }
+    }
+
+    for (const tee of [false, true]) {
+        for (const enqueue of [false, true]) {
+            const reason = new Error('tee-sync-pull');
+            const start = Promise.withResolvers<void>();
+            const source = new ReadableStream<string>({
+                start() { return start.promise; },
+                pull(controller) {
+                    if (enqueue) controller.enqueue('chunk');
+                    throw reason;
+                },
+            }, { highWaterMark: 0 });
+            const readers = (tee ? source.tee() : [source]).map(branch => branch.getReader());
+            const reads = readers.map(reader => reader.read());
+            const closed = readers.map(reader => rejects(reader.closed, error => error === reason));
+            start.resolve();
+            await within(Promise.all(reads.map(async read => {
+                if (enqueue) deepStrictEqual(await read, { value: 'chunk', done: false });
+                else await rejects(read, error => error === reason);
+            })), 'synchronous source pull error');
+            await within(Promise.all(closed), 'synchronous source pull closed');
+            await within(Promise.all(readers.map(reader =>
+                rejects(reader.read(), error => error === reason))), 'synchronous source pull after error');
+        }
+    }
+
+    let controller!: ReadableStreamDefaultController<string>;
+    const pulling = Promise.withResolvers<void>();
+    const reason = new Error('tee-delivered-chunk');
+    const source = new ReadableStream<string>({
+        start(value) { controller = value; },
+        pull() { pulling.resolve(); },
+    }, { highWaterMark: 0 });
+    const readers = source.tee().map(branch => branch.getReader());
+    const reads = readers.map(reader => reader.read());
+    const closed = readers.map(reader => rejects(reader.closed, error => error === reason));
+    await within(pulling.promise, 'source read must be pending');
+    controller.enqueue('chunk');
+    controller.error(reason);
+    const delivered = await within(Promise.all(reads), 'already delivered source chunk');
+    for (const chunk of delivered) deepStrictEqual(chunk, { value: 'chunk', done: false });
+    await within(Promise.all(closed), 'source errors after delivering a chunk');
 });
 
 // --- Response.clone() / Request.clone(): both halves must be readable -------
