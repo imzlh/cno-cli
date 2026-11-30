@@ -543,7 +543,9 @@ Deno.test({
                 result.nullOptions = error.name;
             }
             file.setRaw(false);
+            const writes = [file.write(new Uint8Array([86])), file.write(new Uint8Array([87]))];
             file.close();
+            result.acceptedWrites = await Promise.all(writes);
             result.closedTerminal = file.isTerminal();
             try {
                 file.setRaw(false);
@@ -566,6 +568,7 @@ Deno.test({
             asyncWrite: 1,
             primitiveOptions: 'accepted',
             nullOptions: 'TypeError',
+            acceptedWrites: [1, 1],
             closedTerminal: false,
             closedRaw: 'BadResource',
         });
