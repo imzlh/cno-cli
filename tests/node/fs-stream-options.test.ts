@@ -1,7 +1,7 @@
 /**
  * fs stream / metadata parity guards.
  *
- * Every expectation here was measured against real Node v24.18.0 on Windows.
+ * Compatibility baselines: Node v24.18.0 on Windows and v24.22.3 on Linux.
  * The headline regressions this file locks down:
  *
  *  1. A ReadStream whose consumer attached one macrotask late (setTimeout 0 /
@@ -442,10 +442,6 @@ Deno.test('fs utimes: Date, numeric string and fractional seconds all round-trip
         const p = join(root, 'a.txt');
         fs.writeFileSync(p, 'x');
 
-        const when = new Date('2021-03-04T05:06:07.500Z');
-        fs.utimesSync(p, when, when);
-        strictEqual(fs.statSync(p).mtimeMs, when.getTime(), 'Date form');
-
         const stringTimes: Array<[string, number]> = [
             ['1614834367', 1614834367000],
             ['123456789.0', 123456789000],
@@ -456,28 +452,81 @@ Deno.test('fs utimes: Date, numeric string and fractional seconds all round-trip
             [' ', 0],
             ['-1.0', -1000],
         ];
+        const vm = await import('node:vm');
+        const whenMs = 1614834367500;
+        const when = new Date(whenMs);
+        const overridden = new Date(whenMs);
+        Object.defineProperty(overridden, 'getTime', { get() { throw new Error('getTime must not be read'); } });
+        const dateTimes: Array<[string, Date]> = [
+            ['Date', when],
+            ['cross-realm Date', vm.runInNewContext(`new Date(${whenMs})`)],
+            ['overridden getTime', overridden],
+            ['null prototype Date', Object.setPrototypeOf(new Date(whenMs), null)],
+            ['reparented Date', Object.setPrototypeOf(new Date(whenMs), {})],
+        ];
         const handle = await fsp.open(p, 'r+');
         try {
-            const updates: Array<[string, (time: string) => void | Promise<void>]> = [
-                ['utimesSync', time => fs.utimesSync(p, time, time)],
-                ['fs.utimes callback', time => new Promise<void>((resolve, reject) => {
-                    fs.utimes(p, time, time, error => error ? reject(error) : resolve());
+            type TimeLike = string | number | Date;
+            const updates: Array<[string, (atime: TimeLike, mtime: TimeLike) => void | Promise<void>]> = [
+                ['utimesSync', (atime, mtime) => fs.utimesSync(p, atime, mtime)],
+                ['fs.utimes callback', (atime, mtime) => new Promise<void>((resolve, reject) => {
+                    fs.utimes(p, atime, mtime, error => error ? reject(error) : resolve());
                 })],
-                ['fsp.utimes', time => fsp.utimes(p, time, time)],
-                ['FileHandle.utimes', time => handle.utimes(time, time)],
+                ['fsp.utimes', (atime, mtime) => fsp.utimes(p, atime, mtime)],
+                ['FileHandle.utimes', (atime, mtime) => handle.utimes(atime, mtime)],
+                ['lutimesSync', (atime, mtime) => fs.lutimesSync(p, atime, mtime)],
+                ['fs.lutimes callback', (atime, mtime) => new Promise<void>((resolve, reject) => {
+                    fs.lutimes(p, atime, mtime, error => error ? reject(error) : resolve());
+                })],
+                ['fsp.lutimes', (atime, mtime) => fsp.lutimes(p, atime, mtime)],
             ];
             for (const [name, update] of updates) {
                 for (const [value, expectedMs] of stringTimes) {
-                    await update(value);
+                    await update(value, value);
                     const stat = fs.statSync(p);
                     strictEqual(stat.atimeMs, expectedMs, `${name} atime ${JSON.stringify(value)}`);
                     strictEqual(stat.mtimeMs, expectedMs, `${name} mtime ${JSON.stringify(value)}`);
                 }
-                await rejects(async () => update('NaN'), { code: 'ERR_INVALID_ARG_TYPE' }, `${name} rejects NaN`);
+                for (const value of ['NaN', NaN, Infinity, -Infinity]) {
+                    await rejects(async () => update(value, value), { code: 'ERR_INVALID_ARG_TYPE' }, `${name} rejects ${value}`);
+                }
+                for (const [label, value] of dateTimes) {
+                    await update(value, value);
+                    const stat = fs.statSync(p);
+                    strictEqual(stat.atimeMs, whenMs, `${name} atime ${label}`);
+                    strictEqual(stat.mtimeMs, whenMs, `${name} mtime ${label}`);
+                }
+                await update(new Date(NaN), new Date(NaN));
+                const preserved = fs.statSync(p);
+                strictEqual(preserved.atimeMs, whenMs, `${name} Invalid Date preserves atime`);
+                strictEqual(preserved.mtimeMs, whenMs, `${name} Invalid Date preserves mtime`);
+                for (const value of [Object.create(Date.prototype), new Proxy(when, {})]) {
+                    await rejects(async () => update(value, value), { code: 'ERR_INVALID_ARG_TYPE' }, `${name} rejects a fake Date`);
+                }
+                for (const value of [Number.MAX_VALUE, String(Number.MAX_VALUE), String(-Number.MAX_VALUE)]) {
+                    for (const [atime, mtime] of [[value, when], [when, value]] as const) {
+                        await rejects(async () => update(atime, mtime), (error: unknown) => {
+                            ok(error instanceof RangeError, `${name} rejects ${String(value)} as a range error`);
+                            strictEqual((error as NodeJS.ErrnoException).code, undefined);
+                            return true;
+                        });
+                        const unchanged = fs.statSync(p);
+                        strictEqual(unchanged.atimeMs, whenMs, `${name} rejected atime stays unchanged`);
+                        strictEqual(unchanged.mtimeMs, whenMs, `${name} rejected mtime stays unchanged`);
+                    }
+                }
+                await rejects(async () => update(Number.MAX_VALUE, 'NaN'), { code: 'ERR_INVALID_ARG_TYPE' }, `${name} validates mtime before the native range check`);
+                for (const value of [-Number.MAX_VALUE, 'Infinity', '-Infinity', '1e1000']) {
+                    await update(value, value);
+                    const now = fs.statSync(p);
+                    ok(Math.abs(now.atimeMs - Date.now()) < 60000, `${name} ${value} atime means now`);
+                    ok(Math.abs(now.mtimeMs - Date.now()) < 60000, `${name} ${value} mtime means now`);
+                }
             }
         } finally {
             await handle.close();
         }
+        await rejects(() => handle.utimes(Number.MAX_VALUE, 'NaN'), { code: 'EBADF' });
 
         fs.utimesSync(p, 1614834367.25, 1614834367.75);
         strictEqual(fs.statSync(p).mtimeMs, 1614834367750, 'fractional seconds keep ms');
