@@ -12,9 +12,10 @@ import {
     type PackManifest,
 } from '../../cts/src/pack/format.ts';
 import { bytesEqual, hasExpectedContent, safeExtractBaseName } from '../../cts/src/pack/integrity.ts';
-import { attributeViewId, specScheme } from '../../cts/src/pack/identity.ts';
+import { attributeViewId } from '../../cts/src/pack/identity.ts';
 import { sizeBucketForModule, summarizePackSizes } from '../../cts/src/pack/size.ts';
 import { moduleViewRef } from '../../cts/src/types.ts';
+import { schemeId } from '../../cts/src/utils/path.ts';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -46,10 +47,10 @@ Deno.test('pack identity: attribute views use ctsview, not path suffixes', () =>
     strictEqual(attributeViewId(base, 'source', { type: 'bytes' }), moduleViewRef(base, 'binary'));
     strictEqual(attributeViewId(base, 'source', { type: 'json' }), moduleViewRef(base, 'json'));
     strictEqual(attributeViewId(base, 'source', undefined), base);
-    strictEqual(specScheme('pack:/x'), 'pack');
-    strictEqual(specScheme('npm:foo@1'), 'npm');
-    strictEqual(specScheme('./rel'), null);
-    strictEqual(specScheme('C:/win'), null);
+    strictEqual(schemeId('pack:/x'), 'pack');
+    strictEqual(schemeId('npm:foo@1'), 'npm');
+    strictEqual(schemeId('./rel'), null);
+    strictEqual(schemeId('C:/win'), null);
 });
 
 Deno.test('pack size: buckets and unique-range aggregation', () => {
