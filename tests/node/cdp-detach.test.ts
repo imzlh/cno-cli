@@ -125,6 +125,33 @@ Deno.test('fetch detach: Fetch.disable releases paused requests too', async () =
     strictEqual(settled[0]?.result, null);
 });
 
+Deno.test('fetch abort: cancel removes worker state and ignores a late fulfill', async () => {
+    const dispatcher = new CDPDispatcher();
+    const settled: Array<{ requestId: string; result: unknown }> = [];
+    const domain = new FetchDomain(dispatcher, () => {}, recordingRpc(settled));
+
+    await dispatcher.dispatch('Fetch.enable', {});
+    domain.onInterceptRequest(intercept('aborted'));
+    const pending = Reflect.get(domain, 'pending') as Set<string>;
+    const bodyCache = Reflect.get(domain, 'bodyCache') as Map<string, Uint8Array>;
+    ok(pending.has('aborted'), 'request starts paused');
+    bodyCache.set('aborted', new Uint8Array([1, 2, 3]));
+
+    domain.onInterceptCanceled('aborted');
+    strictEqual(pending.has('aborted'), false, 'cancel removes the worker waiter');
+    strictEqual(bodyCache.has('aborted'), false, 'cancel clears any cached response body');
+
+    await dispatcher.dispatch('Fetch.fulfillRequest', {
+        requestId: 'aborted',
+        responseCode: 200,
+        body: 'bGF0ZQ==',
+    });
+
+    strictEqual(pending.has('aborted'), false, 'late fulfill must not recreate pending state');
+    strictEqual(bodyCache.has('aborted'), false, 'late fulfill must not retain an orphan response body');
+    strictEqual(settled.length, 0, 'late fulfill must not settle an already canceled native request');
+});
+
 Deno.test('fetch: Fetch.enable with no patterns intercepts everything', async () => {
     const dispatcher = new CDPDispatcher();
     const settled: Array<{ requestId: string; result: unknown }> = [];

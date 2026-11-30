@@ -131,6 +131,7 @@ export class FetchDomain extends Domain {
 		})
 		this.on('Fetch.fulfillRequest', (p) => {
 			const q = this.extract<FetchFulfillRequestParams>(p)
+			if (!this.pending.has(q.requestId)) return {}
 			const body = q.body ? this.decodeBase64(q.body) : new Uint8Array(0)
 			// Bounded: DevTools never releases fulfilled bodies explicitly.
 			if (this.bodyCache.size >= FetchDomain.MAX_CACHED_BODIES) {
@@ -173,6 +174,11 @@ export class FetchDomain extends Domain {
 	/** Detach: release every paused request, or the program hangs forever. */
 	setConnected(connected: boolean): void {
 		if (!connected) this.disable()
+	}
+
+	onInterceptCanceled(requestId: string): void {
+		this.pending.delete(requestId)
+		this.bodyCache.delete(requestId)
 	}
 
 	private disable(): void {

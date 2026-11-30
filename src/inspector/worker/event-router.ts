@@ -13,6 +13,7 @@ import type {
 	BindingCalledPayload,
 	ConsolePayload,
 	FetchInterceptPayload,
+	FetchInterceptCanceledPayload,
 	NetFetchEvent,
 	NetServeEvent,
 	NetWSEvent,
@@ -82,6 +83,10 @@ export function createEventRouter(deps: EventRouterDeps): (event: WorkerEvent, p
 			}
 			case WorkerEvent.FetchIntercept: {
 				fetchDomain.onInterceptRequest(params as FetchInterceptPayload)
+				break
+			}
+			case WorkerEvent.FetchInterceptCanceled: {
+				fetchDomain.onInterceptCanceled((params as FetchInterceptCanceledPayload).requestId)
 				break
 			}
 		}

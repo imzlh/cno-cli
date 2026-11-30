@@ -1,5 +1,11 @@
 import { rejects, strictEqual } from 'node:assert';
-import { setFetchInterceptHook } from '../../cno/src/utils/network-hooks.ts';
+import {
+    getFetchHook,
+    getFetchInterceptHook,
+    setFetchHook,
+    setFetchInterceptHook,
+    type InterceptResult,
+} from '../../cno/src/utils/network-hooks.ts';
 
 /**
  * A rejected CDP interception happens before curl.perform() creates its
@@ -46,4 +52,55 @@ Deno.test({ name: 'fetch cleanup: rejected interception detaches the request abo
         proto.addEventListener = originalAdd;
         proto.removeEventListener = originalRemove;
     }
+});
+
+Deno.test({ name: 'fetch abort: cancellation wins over a late intercepted result', timeout: 10000 }, async () => {
+    const previousFetchHook = getFetchHook();
+    const previousInterceptHook = getFetchInterceptHook();
+    try {
+        for (const lateResult of [
+            {
+                action: 'fulfill',
+                responseCode: 200,
+                responseHeaders: [],
+                body: new TextEncoder().encode('too late'),
+            },
+            { action: 'continue' },
+            { action: 'fail', reason: 'BlockedByClient' },
+        ] satisfies InterceptResult[]) {
+            const controller = new AbortController();
+            const started = Promise.withResolvers<void>();
+            const response = Promise.withResolvers<InterceptResult | null>();
+            let cancelCalls = 0;
+            let transferStarted = 0;
+            setFetchHook({ onRequest() { transferStarted++; } });
+            setFetchInterceptHook({
+                onRequest() {
+                    started.resolve();
+                    return response.promise;
+                },
+                cancelRequest() { cancelCalls++; },
+            });
+
+            const pending = fetch('http://127.0.0.1:1/', { signal: controller.signal });
+            await started.promise;
+            const failure = new Error('cancel while interception is pending');
+            controller.abort(failure);
+            await rejects(pending, (error: unknown) => error === failure);
+            strictEqual(cancelCalls, 1, 'aborting cancels the pending interception');
+
+            response.resolve(lateResult);
+            await Promise.resolve();
+            strictEqual(transferStarted, 0, `late ${lateResult.action} must not start a transfer`);
+        }
+    } finally {
+        setFetchHook(previousFetchHook);
+        setFetchInterceptHook(previousInterceptHook);
+    }
+});
+
+Deno.test('fetch abort: explicit null reason is preserved', async () => {
+    const controller = new AbortController();
+    controller.abort(null);
+    await rejects(fetch('http://127.0.0.1:1/', { signal: controller.signal }), (error: unknown) => error === null);
 });

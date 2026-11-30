@@ -26,6 +26,7 @@ export enum WorkerEvent {
 	NetWs,
 	FetchIntercept,
 	NetServe,
+	FetchInterceptCanceled,
 }
 
 export function isWorkerEvent(value: unknown): value is WorkerEvent {
@@ -93,6 +94,10 @@ export interface FetchInterceptPayload {
 	postData?: Uint8Array
 	callFrames?: ConsoleCallFrame[]
 	resourceType?: string
+}
+
+export interface FetchInterceptCanceledPayload {
+	requestId: string
 }
 
 /** Curl-derived timing stamps (seconds); converted to CDP offsets. */

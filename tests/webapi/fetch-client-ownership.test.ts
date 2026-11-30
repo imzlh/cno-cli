@@ -415,3 +415,43 @@ Deno.test({
         else Reflect.deleteProperty(globalThis, hookKey);
     }
 });
+
+Deno.test({
+    name: 'fetch client ownership: aborting a pending interception releases its lease',
+    timeout: 20000,
+    ignore: !('use' in import.meta),
+}, async () => {
+    const hookKey = Symbol.for('cno.fetchInterceptHook');
+    const previousHook = Reflect.get(globalThis, hookKey);
+    const hadHook = Object.prototype.hasOwnProperty.call(globalThis, hookKey);
+    const origin = await startOrigin();
+    const client = Deno.createHttpClient({ http2: false });
+    const controller = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    const lateResult = Promise.withResolvers<unknown>();
+    try {
+        const idleId = await connectionId(origin.url, client);
+        Reflect.set(globalThis, hookKey, {
+            onRequest() {
+                entered.resolve();
+                return lateResult.promise;
+            },
+        });
+        const failure = new Error('abort while interception is pending');
+        const pending = fetch(`${origin.url}/aborted`, { client, signal: controller.signal });
+        await within(entered.promise, 'interception hook starts');
+        controller.abort(failure);
+        await within(rejects(pending, (error: unknown) => error === failure), 'fetch rejects on abort');
+
+        client.close();
+        await within(origin.connections[idleId - 1].closed, 'abort releases the admitted client lease');
+        lateResult.resolve({ action: 'continue' });
+        await Promise.resolve();
+        strictEqual(origin.hits.length, 1, 'a late continue must not start a transfer');
+    } finally {
+        if (hadHook) Reflect.set(globalThis, hookKey, previousHook);
+        else Reflect.deleteProperty(globalThis, hookKey);
+        client[Symbol.dispose]();
+        await origin.stop();
+    }
+});

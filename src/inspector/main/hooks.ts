@@ -38,6 +38,7 @@ import {
 	type ConsoleCallFrame,
 	type ConsolePayload,
 	type FetchInterceptPayload,
+	type FetchInterceptCanceledPayload,
 	type LoadPayload,
 	type NetFetchDone,
 	type NetFetchReq,
@@ -377,7 +378,19 @@ export class Hooks {
 					} satisfies FetchInterceptPayload)
 					this.pendingIntercepts.set(info.requestId, resolve)
 				}),
+			cancelRequest: (requestId) => this.cancelIntercept(requestId),
 		})
+	}
+
+	private cancelIntercept(requestId: string): void {
+		const resolve = this.pendingIntercepts.get(requestId)
+		if (resolve) {
+			this.pendingIntercepts.delete(requestId)
+			resolve(null)
+		}
+		this.safeEmit(WorkerEvent.FetchInterceptCanceled, {
+			requestId,
+		} satisfies FetchInterceptCanceledPayload)
 	}
 
 	private captureNetworkCallFrames(): HookNetworkCallFrame[] | undefined {

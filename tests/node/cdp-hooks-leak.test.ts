@@ -9,6 +9,8 @@
 
 import { ok, strictEqual } from 'node:assert';
 import { Hooks } from '../../src/inspector/main/hooks';
+import { getFetchInterceptHook } from '../../cno/src/utils/network-hooks';
+import { WorkerEvent } from '../../src/inspector/shared/wire';
 import type { MainEndpoint } from '../../src/inspector/transport/main-endpoint';
 import type { Serializer } from '../../src/inspector/main/remote-object';
 
@@ -24,9 +26,13 @@ interface BodySourceState {
 /** The private shape these tests measure. */
 interface HooksInternals {
     bodySources: { fetch: BodySourceState; serve: BodySourceState };
+    pendingIntercepts: Map<string, (result: unknown) => void>;
     streamRegisteredAt: Map<string, number>;
     lastBufferCleanupTime: number;
     cleanupStaleBodyBuffers(): void;
+    installNetwork(): void;
+    resolveIntercept(requestId: string, result: unknown): void;
+    teardown(): void;
 }
 
 function newHooks(): { hooks: Hooks; priv: HooksInternals } {
@@ -193,4 +199,47 @@ Deno.test('hooks: releasing pending interceptions resumes every request exactly 
 
     pending.releasePendingIntercepts();
     strictEqual(results.length, 2, 'releasing an already-empty map must be idempotent');
+});
+
+Deno.test('hooks: canceling an interception resolves its waiter and notifies worker cleanup', async () => {
+    const { hooks, priv } = newHooks();
+    const emitted: Array<{ event: number; params: unknown }> = [];
+    const endpoint = Reflect.get(hooks, 'endpoint') as { emit(event: number, params: unknown): void };
+    endpoint.emit = (event, params) => emitted.push({ event, params });
+
+    priv.installNetwork();
+    try {
+        const interceptHook = getFetchInterceptHook();
+        ok(interceptHook?.onRequest);
+        const waiting = interceptHook.onRequest({
+            requestId: 'cancel-me',
+            url: 'https://example.test/',
+            method: 'GET',
+            headers: {},
+        });
+        strictEqual(priv.pendingIntercepts.size, 1);
+
+        interceptHook.cancelRequest?.('cancel-me');
+        strictEqual(await waiting, null, 'cancel must settle the native hook promise');
+        strictEqual(priv.pendingIntercepts.size, 0, 'cancel must remove the main-thread waiter');
+        strictEqual(emitted.filter(({ event }) => event === WorkerEvent.FetchInterceptCanceled).length, 1);
+
+        const settledResult = { action: 'fulfill', responseCode: 200, responseHeaders: [], body: new Uint8Array() };
+        const raced = interceptHook.onRequest({
+            requestId: 'result-raced-abort',
+            url: 'https://example.test/race',
+            method: 'GET',
+            headers: {},
+        });
+        priv.resolveIntercept('result-raced-abort', settledResult);
+        interceptHook.cancelRequest?.('result-raced-abort');
+        strictEqual(await raced, settledResult);
+        strictEqual(
+            emitted.filter(({ event }) => event === WorkerEvent.FetchInterceptCanceled).length,
+            2,
+            'worker cleanup must still be sent if the result already left the main pending map',
+        );
+    } finally {
+        priv.teardown();
+    }
 });
