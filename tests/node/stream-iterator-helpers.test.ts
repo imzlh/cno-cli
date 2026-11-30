@@ -495,6 +495,93 @@ Deno.test('stream helpers: iterator({destroyOnReturn:false}) leaves the stream a
     deepStrictEqual(rest, [3, 4]);
 });
 
+Deno.test('stream helpers: returning a preserving iterator closes only that iterator', async () => {
+    for (const started of [false, true]) {
+        const src = Readable.from([1, 2, 3]);
+        const iterator = src.iterator({ destroyOnReturn: false });
+        if (started) deepStrictEqual(await iterator.next(), { done: false, value: 1 });
+        deepStrictEqual(await iterator.return!('returned'), { done: true, value: 'returned' });
+        deepStrictEqual(await iterator.next(), { done: true, value: undefined });
+        const error = new Error('already closed');
+        await rejects(() => iterator.throw!(error), (thrown: unknown) => thrown === error);
+        deepStrictEqual(await iterator.return!('again'), { done: true, value: 'again' });
+        strictEqual(src.destroyed, false);
+        deepStrictEqual(await src.iterator({ destroyOnReturn: false }).next(), {
+            done: false, value: started ? 2 : 1,
+        });
+        src.destroy();
+    }
+});
+
+Deno.test('stream helpers: throwing into a preserving iterator respects autoDestroy', async () => {
+    for (const started of [false, true]) {
+        for (const autoDestroy of [false, true]) {
+            for (const error of [new Error('iterator failed'), undefined]) {
+                const src = Readable.from([1, 2, 3], { autoDestroy });
+                const iterator = src.iterator({ destroyOnReturn: false });
+                if (started) deepStrictEqual(await iterator.next(), { done: false, value: 1 });
+                await rejects(() => iterator.throw!(error), (thrown: unknown) => thrown === error);
+                deepStrictEqual(await iterator.next(), { done: true, value: undefined });
+                await tick();
+                const destroyed = started && autoDestroy && !!error;
+                strictEqual(src.destroyed, destroyed);
+                strictEqual(src.listenerCount('error'), 0, 'iterator error listener was removed');
+                if (destroyed) {
+                    strictEqual((src.errored as Error & { code?: string }).code, 'ABORT_ERR');
+                } else {
+                    deepStrictEqual(await src.iterator({ destroyOnReturn: false }).next(), {
+                        done: false, value: started ? 2 : 1,
+                    });
+                }
+                src.destroy();
+            }
+        }
+    }
+});
+
+Deno.test('stream helpers: iterator termination waits for pending next requests', async () => {
+    for (const operation of ['return', 'throw'] as const) {
+        const src = new Readable({ objectMode: true, autoDestroy: false, read() {} });
+        const iterator = src.iterator({ destroyOnReturn: false });
+        const events: string[] = [];
+        const pending = iterator.next().then((result) => {
+            events.push('next');
+            return result;
+        });
+        const error = new Error('queued throw');
+        const termination = (operation === 'return'
+            ? iterator.return!('returned')
+            : iterator.throw!(error)
+        ).then((result) => {
+            events.push(operation);
+            return result;
+        }, (thrown: unknown) => {
+            events.push(operation);
+            strictEqual(thrown, error);
+            return undefined;
+        });
+        const afterTermination = iterator.next();
+        await tick();
+        deepStrictEqual(events, [], 'termination must wait for the earlier next request');
+        src.push(1);
+        deepStrictEqual(await pending, { done: false, value: 1 });
+        deepStrictEqual(await termination, operation === 'return'
+            ? { done: true, value: 'returned' }
+            : undefined);
+        deepStrictEqual(events, ['next', operation]);
+        deepStrictEqual(await afterTermination, { done: true, value: undefined });
+        strictEqual(src.destroyed, false);
+        strictEqual(src.listenerCount('error'), 0);
+        strictEqual(src.listenerCount('readable'), 0);
+        strictEqual(src.listenerCount('close'), 0);
+        src.push(2);
+        deepStrictEqual(await src.iterator({ destroyOnReturn: false }).next(), {
+            done: false, value: 2,
+        });
+        src.destroy();
+    }
+});
+
 Deno.test('stream helpers: iterator() and iterator({destroyOnReturn:true}) destroy', async () => {
     for (const options of [undefined, { destroyOnReturn: true }]) {
         const src = Readable.from([1, 2, 3, 4]);
