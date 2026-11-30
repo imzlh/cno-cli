@@ -446,8 +446,38 @@ Deno.test('fs utimes: Date, numeric string and fractional seconds all round-trip
         fs.utimesSync(p, when, when);
         strictEqual(fs.statSync(p).mtimeMs, when.getTime(), 'Date form');
 
-        fs.utimesSync(p, '1614834367', '1614834367');
-        strictEqual(fs.statSync(p).mtimeMs, 1614834367000, 'numeric string form');
+        const stringTimes: Array<[string, number]> = [
+            ['1614834367', 1614834367000],
+            ['123456789.0', 123456789000],
+            ['1e3', 1000000],
+            [' 1.0 ', 1000],
+            ['', 0],
+            ['0x10', 16000],
+            [' ', 0],
+            ['-1.0', -1000],
+        ];
+        const handle = await fsp.open(p, 'r+');
+        try {
+            const updates: Array<[string, (time: string) => void | Promise<void>]> = [
+                ['utimesSync', time => fs.utimesSync(p, time, time)],
+                ['fs.utimes callback', time => new Promise<void>((resolve, reject) => {
+                    fs.utimes(p, time, time, error => error ? reject(error) : resolve());
+                })],
+                ['fsp.utimes', time => fsp.utimes(p, time, time)],
+                ['FileHandle.utimes', time => handle.utimes(time, time)],
+            ];
+            for (const [name, update] of updates) {
+                for (const [value, expectedMs] of stringTimes) {
+                    await update(value);
+                    const stat = fs.statSync(p);
+                    strictEqual(stat.atimeMs, expectedMs, `${name} atime ${JSON.stringify(value)}`);
+                    strictEqual(stat.mtimeMs, expectedMs, `${name} mtime ${JSON.stringify(value)}`);
+                }
+                await rejects(async () => update('NaN'), { code: 'ERR_INVALID_ARG_TYPE' }, `${name} rejects NaN`);
+            }
+        } finally {
+            await handle.close();
+        }
 
         fs.utimesSync(p, 1614834367.25, 1614834367.75);
         strictEqual(fs.statSync(p).mtimeMs, 1614834367750, 'fractional seconds keep ms');
