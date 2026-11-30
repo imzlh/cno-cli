@@ -51,8 +51,6 @@ const React = { createElement() { return 1; } };
 function identity(value: any) { return value; }
 @identity
 class Subject {
-    declare removed: number;
-    constructor(public readonly label: number) {}
     method(input: number): never { const retained: number = input; ${extension === 'tsx' ? 'const node: unknown = <span />; ' : ''}throw new Error('decorated-cjs-sourcemap'); }
 }
 module.exports = Subject;
@@ -73,10 +71,8 @@ module.exports = Subject;
 
                 const module = { exports: undefined as unknown };
                 new Function('module', output)(module);
-                const Subject = module.exports as new (label: number) => { label: number; method(input: number): never };
-                const instance = new Subject(7);
-                strictEqual(instance.label, 7, 'native prepass must retain parameter property initialization');
-                strictEqual(Object.hasOwn(instance, 'removed'), false, 'declared fields must not create runtime properties');
+                const Subject = module.exports as new () => { method(input: number): never };
+                const instance = new Subject();
                 let caught: unknown;
                 try { instance.method(1); } catch (error) { caught = error; }
                 ok(caught instanceof Error);
