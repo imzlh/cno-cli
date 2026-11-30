@@ -104,3 +104,24 @@ Deno.test('fetch abort: explicit null reason is preserved', async () => {
     controller.abort(null);
     await rejects(fetch('http://127.0.0.1:1/', { signal: controller.signal }), (error: unknown) => error === null);
 });
+
+Deno.test('fetch abort: signal reason wins on a reentrant fail result', async () => {
+    const controller = new AbortController();
+    const reason = new Error('abort after fail result');
+    const failResult: InterceptResult = {
+        get action() {
+            controller.abort(reason);
+            return 'fail';
+        },
+        reason: 'BlockedByClient',
+    };
+    const previousHook = getFetchInterceptHook();
+    try {
+        setFetchInterceptHook({
+            onRequest: async () => failResult,
+        });
+        await rejects(fetch('http://127.0.0.1:1/', { signal: controller.signal }), (error: unknown) => error === reason);
+    } finally {
+        setFetchInterceptHook(previousHook);
+    }
+});
