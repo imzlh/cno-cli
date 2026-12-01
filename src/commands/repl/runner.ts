@@ -5,7 +5,7 @@ import { HistoryStore } from './history';
 import { openReplOutput } from './file-stdio';
 import type { ReplOutputHandle } from './file-stdio';
 import { LineEditor } from './line-editor';
-import type { EditorCommandResult, KeyCommand, LineEditorHost } from './line-editor';
+import type { KeyCommand, LineEditorHost } from './line-editor';
 import { readEnv } from '../../env';
 
 const os = import.meta.use('os');
@@ -122,7 +122,7 @@ export class CnoRepl implements LineEditorHost {
         });
 
         // Cleanup on exit (TTY restore + close history DB)
-        this.#onExit(() => {
+        this.#exitCallback = () => {
             this.#history.close();
             this.#settleExitCode();
             this.#sigintHandle?.close();
@@ -134,7 +134,7 @@ export class CnoRepl implements LineEditorHost {
                     this.#editor.setTerminalMode(streams.TTY_MODE_NORMAL);
                 } catch {}
             }
-        });
+        };
     }
 
     async start(): Promise<void> {
@@ -189,8 +189,6 @@ export class CnoRepl implements LineEditorHost {
 
     // Pending async command queue — ensures onread callbacks are serialised
     #cmdQueue: Promise<void> = Promise.resolve();
-    /** True while draining a read chunk; key cmds run inline (no re-queue). */
-    #processingInput = false;
     #syncKeyCmds: Array<{ cmd: KeyCommand; input: string }> = [];
 
     // LineEditorHost surface
@@ -202,18 +200,6 @@ export class CnoRepl implements LineEditorHost {
     get multilineText() { return this.#multilineExpr; }
     get braceLevel() { return this.#braceLevel; }
     get pstate() { return this.#pstate; }
-
-    get commandQueue(): Promise<void> {
-        return this.#cmdQueue;
-    }
-
-    set commandQueue(queue: Promise<void>) {
-        this.#cmdQueue = queue;
-    }
-
-    get processingInput(): boolean {
-        return this.#processingInput;
-    }
 
     get syncKeyCommands() {
         return this.#syncKeyCmds;
@@ -295,21 +281,16 @@ export class CnoRepl implements LineEditorHost {
             }
             const bytes = res.slice(); // copy before async gap
             this.#cmdQueue = this.#cmdQueue.then(async () => {
-                this.#processingInput = true;
-                try {
-                    for (let i = 0; i < bytes.length && this.#running; i++) {
-                        const byte = bytes[i];
-                        if (byte !== undefined) this.#editor.readBytes(bytes.subarray(i, i + 1));
-                        // Flush key commands before the next byte so a piped
-                        // "line\\n.q\\n" chunk does not glue into one #cmd.
-                        while (this.#syncKeyCmds.length > 0 && this.#running) {
-                            const item = this.#syncKeyCmds.shift();
-                            if (!item) break;
-                            await this.#executeCommand(item.cmd, item.input);
-                        }
+                for (let i = 0; i < bytes.length && this.#running; i++) {
+                    const byte = bytes[i];
+                    if (byte !== undefined) this.#editor.readBytes(bytes.subarray(i, i + 1));
+                    // Flush key commands before the next byte so a piped
+                    // "line\\n.q\\n" chunk does not glue into one #cmd.
+                    while (this.#syncKeyCmds.length > 0 && this.#running) {
+                        const item = this.#syncKeyCmds.shift();
+                        if (!item) break;
+                        await this.#executeCommand(item.cmd, item.input);
                     }
-                } finally {
-                    this.#processingInput = false;
                 }
                 if (!this.#running) this.#stopReadingQuietly();
             }).catch((e) => {
@@ -320,12 +301,8 @@ export class CnoRepl implements LineEditorHost {
         this.#startReadingQuietly();
     }
 
-    executeKeyCommand(cmd: KeyCommand, input: string): Promise<EditorCommandResult | void> {
-        return this.#editor.executeKeyCommand(cmd, input);
-    }
-
     async #executeCommand(cmd: KeyCommand, input: string): Promise<void> {
-        const result = await this.#editor.executeKeyCommand(cmd, input);
+        const result = this.#editor.executeKeyCommand(cmd, input);
 
         switch (result?.type) {
             case 'submit':
@@ -585,7 +562,6 @@ export class CnoRepl implements LineEditorHost {
         }
     }
 
-    #onExit(callback: () => void): void { this.#exitCallback = callback; }
     #exitCallback: (() => void) | null = null;
 
     /** Restore terminal state (TTY mode, bracketed paste). Call before exit. */
@@ -623,16 +599,4 @@ export class CnoRepl implements LineEditorHost {
         this.#braceLevel = 0;
     }
 
-    exportHistory() {
-        return this.#history.lines();
-    }
-
-    importHistory(history: string[]) {
-        this.#history.importLines(history);
-    }
-
-    /** Underlying history store (for migrate / tests). */
-    get historyStore(): HistoryStore {
-        return this.#history;
-    }
 }

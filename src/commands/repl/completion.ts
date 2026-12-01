@@ -20,9 +20,9 @@ export class CompletionEngine {
     }
 
     #getContextWord(line: string, pos: number): string {
-        let s = '';
-        while (pos > 0 && this.#isWordChar(line[pos - 1] ?? '')) s = line[--pos] + s;
-        return s;
+        const end = pos;
+        while (pos > 0 && this.#isWordChar(line[pos - 1] ?? '')) pos--;
+        return line.slice(pos, end);
     }
 
     #getContextObject(line: string, pos: number): unknown {

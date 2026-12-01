@@ -87,7 +87,7 @@ export class JSColorizer {
                     if (this.#isDigit(char)) {
                         this.#parseNumber();
                         this.#canBeRegex = false;
-                    } else if (this.#isWordChar(char) || char === '$') {
+                    } else if (this.#isWordChar(char)) {
                         this.#parseIdentifier();
                     } else {
                         this.#canBeRegex = true;
@@ -215,22 +215,15 @@ export class JSColorizer {
     }
 
     #parseIdentifier() {
-        if (this.#start > 0 && this.#str[this.#start - 1] === '.' && this.#braceLevel === 0) {
-            this.#canBeRegex = true;
-            while (this.#index < this.#length && this.#isWordChar(this.#str[this.#index] ?? '')) this.#index ++;
-
-            const word = this.#str.substring(this.#start, this.#index);
-            if (JSColorizer.#DIRECTIVES.has(word)) {
-                this.#currentStyle = 'directive';
-                return;
-            }
-            this.#index = this.#start;
-        }
-
         this.#canBeRegex = true;
         while (this.#index < this.#length && this.#isWordChar(this.#str[this.#index] ?? '')) this.#index++;
 
         const word = this.#str.substring(this.#start, this.#index);
+        if (this.#start > 0 && this.#str[this.#start - 1] === '.' && this.#braceLevel === 0
+            && JSColorizer.#DIRECTIVES.has(word)) {
+            this.#currentStyle = 'directive';
+            return;
+        }
         if (JSColorizer.#KEYWORDS.has(word)) {
             this.#currentStyle = 'keyword';
             if (JSColorizer.#NO_REGEX.has(word)) this.#canBeRegex = false;

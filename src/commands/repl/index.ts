@@ -24,10 +24,6 @@ function homeDir(): string | null {
         return v;
     }
 }
-function exists(path: string): boolean {
-    return fs.exists(path);
-}
-
 export async function runRepl(
     commandFlags: Record<string, string | boolean>,
     kernel: KernelContext,
@@ -62,9 +58,9 @@ export async function runRepl(
             historyPath: histPath,
         });
 
-        if (legacyText && exists(legacyText)) {
+        if (legacyText && fs.exists(legacyText)) {
             try {
-                repl.historyStore.migrateFromTextFile(legacyText);
+                repl.history.migrateFromTextFile(legacyText);
             } catch { /* best-effort */ }
         }
         await repl.start();

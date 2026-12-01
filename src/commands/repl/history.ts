@@ -71,8 +71,6 @@ export class HistoryStore {
             this.#loadFromDb();
         } catch {
             this.#closeDbQuietly();
-            this.#db = null;
-            this.#insert = null;
             // Keep whatever is already in memory; continue without disk.
         }
     }

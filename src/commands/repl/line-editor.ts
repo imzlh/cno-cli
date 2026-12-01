@@ -8,7 +8,7 @@ import type { ReplInputHandle, ReplOutputHandle } from './file-stdio';
 
 // ==================== Types ====================
 
-export type KeyCommand = () => Promise<EditorCommandResult | void> | EditorCommandResult | void;
+export type KeyCommand = () => EditorCommandResult | void;
 
 export type TerminalSize =
     | { width?: number; columns?: number }
@@ -44,12 +44,7 @@ export interface LineEditorHost {
     readonly braceLevel: number;
     readonly pstate: string;
 
-    /** True inside a read chunk; key commands run from the queue instead. */
-    readonly processingInput: boolean;
-    get commandQueue(): Promise<void>;
-    set commandQueue(queue: Promise<void>);
     readonly syncKeyCommands: Array<{ cmd: KeyCommand; input: string }>;
-    executeKeyCommand(cmd: KeyCommand, input: string): Promise<EditorCommandResult | void>;
     ctrlC(): void;
 
     print(str: string): void;
@@ -77,7 +72,6 @@ export class LineEditor {
 
     #stdin: RawInput;
     #stdout: RawOutput;
-    #stdoutIsatty: boolean = false;
     #termWidth = 80;
     #termCursorX = 0;   // cursor X after prompt (start of input area)
     #inputRows = 0;     // rendered rows below the prompt line
@@ -99,7 +93,6 @@ export class LineEditor {
         const streams = import.meta.use('streams');
         if (os.guessHandle(os.STDOUT_FILENO) === 'tty') {
             this.#stdout = new streams.TTY(os.STDOUT_FILENO, false) as RawOutput;
-            this.#stdoutIsatty = true;
         } else {
             this.#stdout = openReplOutput(os.STDOUT_FILENO);
         }
@@ -120,8 +113,7 @@ export class LineEditor {
     // ==================== Line State ====================
 
     beginLine(): void {
-        this.#cmd = '';
-        this.#cursorPos = 0;
+        this.clearLine();
         this.#host.history.resetCursor();
         this.#inputRows = 0;
         this.#cursorRow = 0;
@@ -149,8 +141,7 @@ export class LineEditor {
         const rowsToStart = Math.max(this.#cursorRow, this.#inputRows);
         if (rowsToStart > 0) this.#host.print(`\x1b[${rowsToStart}A`);
         this.#host.print('\r\x1b[J' + message);
-        this.#cmd = '';
-        this.#cursorPos = 0;
+        this.clearLine();
         this.#host.history.resetCursor();
         this.#inputRows = 0;
         this.#cursorRow = 0;
@@ -160,10 +151,7 @@ export class LineEditor {
     // ==================== Raw Input ====================
 
     readBytes(bytes: Uint8Array): void {
-        for (let i = 0; i < bytes.length; i++) {
-            const byte = bytes[i];
-            if (byte !== undefined) this.#handleByte(byte);
-        }
+        for (const byte of bytes) this.#handleByte(byte);
     }
 
     #handleByte(byte: number): void {
@@ -203,9 +191,7 @@ export class LineEditor {
                 this.#escState = 'normal';
                 this.#inPasteMode = false;
                 // Insert the pasted content, stripping \r from Windows CRLF
-                for (const c of content) {
-                    if (c !== '\r') this.#insert(c);
-                }
+                this.#insert(content.replace(/\r/g, ''));
                 this.#update();
             }
             return;
@@ -252,18 +238,18 @@ export class LineEditor {
 
     #processChar(char: string): void {
         if (this.#quoteFlag) {
-            if ([...char].length === 1) this.#insert(char);
+            this.#insert(char);
             this.#quoteFlag = false;
-            this.#scheduleUpdate();
+            this.#update();
             return;
         }
 
         const cmd = this.#keyMap.get(char);
         if (cmd) {
-            this.#queueKeyCommand(cmd, char);
-        } else if ([...char].length === 1 && char >= ' ') {
+            this.#host.syncKeyCommands.push({ cmd, input: char });
+        } else if (char >= ' ') {
             this.#insert(char);
-            this.#scheduleUpdate();
+            this.#update();
         } else {
             this.#alert();
         }
@@ -274,24 +260,16 @@ export class LineEditor {
         const key = seq.startsWith('\x1bO') ? '\x1b[' + seq.slice(2) : seq;
         const cmd = this.#keyMap.get(key) ?? this.#keyMap.get(key.slice(1));
         if (cmd) {
-            this.#queueKeyCommand(cmd, seq);
+            this.#host.syncKeyCommands.push({ cmd, input: seq });
         } else {
             this.#alert();
         }
     }
 
-    #queueKeyCommand(cmd: KeyCommand, input: string): void {
-        if (this.#host.processingInput) {
-            this.#host.syncKeyCommands.push({ cmd, input });
-            return;
-        }
-        this.#host.commandQueue = this.#host.commandQueue.then(async () => { await this.#host.executeKeyCommand(cmd, input); });
-    }
-
     /** Run a key command, remembering it for the "show completions" retry. */
-    async executeKeyCommand(cmd: KeyCommand, input: string): Promise<EditorCommandResult | void> {
+    executeKeyCommand(cmd: KeyCommand, input: string): EditorCommandResult | void {
         const previousValue = this.#cmd;
-        const result = await cmd();
+        const result = cmd();
         this.#lastCommand = input === '\t' && this.#cmd !== previousValue ? '' : input;
         return result;
     }
@@ -306,7 +284,7 @@ export class LineEditor {
                 this.#host.ctrlC();
                 return { type: 'continue' } as const;
             }],
-            ['\x04', async () => {                                        // ^D
+            ['\x04', () => {                                              // ^D
                 if (this.#cmd.length === 0) return { type: 'exit' } as const;
                 this.#deleteChar(1);
             }],
@@ -385,6 +363,7 @@ export class LineEditor {
     }
 
     #insert(str: string): void {
+        if (!str) return;
         this.#cmd = this.#cmd.slice(0, this.#cursorPos) + str + this.#cmd.slice(this.#cursorPos);
         this.#cursorPos += str.length;
         this.#lastCommand = '';
@@ -462,11 +441,7 @@ export class LineEditor {
         }
 
         if (common.length > position) {
-            for (let i = position; i < common.length; i++) {
-                const ch = common[i];
-                if (ch !== undefined) this.#insert(ch);
-            }
-            this.#lastCommand = '';
+            this.#insert(common.slice(position));
             return;
         }
 
@@ -514,11 +489,6 @@ export class LineEditor {
     }
 
     // ==================== Display ====================
-
-    #scheduleUpdate(): void {
-        if (this.#host.processingInput) this.#update();
-        else this.#host.commandQueue = this.#host.commandQueue.then(() => this.#update());
-    }
 
     #printPrompt(): void {
         this.#refreshTermWidth();

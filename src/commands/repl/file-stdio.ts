@@ -72,10 +72,6 @@ export class FileInput implements ReplInputHandle {
         this.#reading = false;
     }
 
-    cancelRead(): void {
-        this.#reading = false;
-    }
-
     close(): void {
         this.#closed = true;
         this.#reading = false;
