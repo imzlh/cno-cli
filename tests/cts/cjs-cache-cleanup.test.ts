@@ -76,6 +76,26 @@ Deno.test('cts cjs: clearLoadedModules drops cache and cycle bookkeeping', () =>
     strictEqual(state.mainModule, null, 'main module reference must be released');
 });
 
+Deno.test('cts cjs: clearLoadedModules drops detached cache entries after replacement', () => {
+    const deps: CjsDeps = {
+        resolveBuiltin: unused,
+        loadEsmSync: unused,
+        resolveExternal: () => null,
+    };
+    const loader = new CjsLoader(deps);
+    const filename = '/virtual/replaced-cache.cjs';
+    loader.loadSourceAndGet('module.exports = { payload: "held" };\n', filename);
+
+    const replacement = Object.create(null) as Record<string, unknown>;
+    loader.replaceCache(replacement);
+    strictEqual(loader.cache.size, 0, 'the replacement cache starts empty');
+
+    loader.clearLoadedModules();
+    loader.resetCache();
+    strictEqual(loader.cache.size, 0, 'resetting after cleanup must not restore the detached graph');
+    strictEqual(Object.keys(loader.cache.view()).length, 0);
+});
+
 Deno.test('cts cjs: failed inline source cleans the original parent and can retry', () => {
     const deps: CjsDeps = {
         resolveBuiltin: unused,
