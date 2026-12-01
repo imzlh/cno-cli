@@ -1,4 +1,4 @@
-import { strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import { EventEmitter } from 'node:events';
 import * as stream from 'node:stream';
 import { Readable, Writable, Duplex, Transform, PassThrough, pipeline, compose, getDefaultHighWaterMark, setDefaultHighWaterMark, isDisturbed, isErrored, isReadable } from 'node:stream';
@@ -194,6 +194,8 @@ Deno.test('stream: Readable.from propagates async iterable errors after yielded 
 
     const chunks: string[] = [];
     let err: Error | null = null;
+    let errorEvents = 0;
+    r.on('error', () => errorEvents++);
     try {
         for await (const chunk of r) chunks.push(String(chunk));
     } catch (e) {
@@ -203,6 +205,134 @@ Deno.test('stream: Readable.from propagates async iterable errors after yielded 
     strictEqual(chunks.join(''), 'a');
     ok(err, 'iterator error must surface to the consumer');
     strictEqual(err!.message, 'boom');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    strictEqual(errorEvents, 1, 'iterator error must be emitted exactly once');
+});
+
+Deno.test('stream: Readable.from throws into a pending iterator without waiting for next', async () => {
+    const calls: string[] = [];
+    let started!: () => void;
+    const nextStarted = new Promise<void>(resolve => { started = resolve; });
+    const iterator = {
+        next(): Promise<IteratorResult<unknown>> {
+            calls.push('next');
+            started();
+            return new Promise(() => {});
+        },
+        throw(error: Error): Promise<IteratorResult<unknown>> {
+            calls.push(`throw:${error.message}`);
+            return Promise.resolve({ done: true, value: undefined });
+        },
+        [Symbol.asyncIterator]() { return this; },
+    } as AsyncIterable<unknown>;
+    const readable = Readable.from(iterator);
+    readable.on('error', () => {});
+    const closed = new Promise<void>(resolve => readable.once('close', resolve));
+    readable.resume();
+    await nextStarted;
+    readable.destroy(new Error('stop'));
+    await Promise.race([
+        closed,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('destroy timed out')), 1000)),
+    ]);
+    deepStrictEqual(calls, ['next', 'throw:stop']);
+});
+
+Deno.test('stream: Readable.from throws into an iterator after next rejects', async () => {
+    const calls: string[] = [];
+    const nextError = new Error('next-failure');
+    const iterator = {
+        next(): Promise<IteratorResult<unknown>> {
+            calls.push('next');
+            return Promise.reject(nextError);
+        },
+        throw(error: Error): Promise<IteratorResult<unknown>> {
+            calls.push(`throw:${error.message}`);
+            return Promise.resolve({ done: true, value: undefined });
+        },
+        [Symbol.asyncIterator]() { return this; },
+    } as AsyncIterable<unknown>;
+    const readable = Readable.from(iterator);
+    readable.on('error', () => {});
+    const closed = new Promise<void>(resolve => readable.once('close', resolve));
+    readable.resume();
+    await Promise.race([
+        closed,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('destroy timed out')), 1000)),
+    ]);
+    deepStrictEqual(calls, ['next', 'throw:next-failure']);
+});
+
+Deno.test('stream: Readable.from waits for early-break iterator cleanup and emits its error', async () => {
+    const events: string[] = [];
+    const cleanupError = new Error('cleanup-failure');
+    const readable = Readable.from((async function* () {
+        try {
+            yield 'value';
+            await new Promise(resolve => setTimeout(resolve, 20));
+            yield 'later';
+        } finally {
+            events.push('cleanup-start');
+            await new Promise(resolve => setTimeout(resolve, 5));
+            events.push('cleanup-end');
+            throw cleanupError;
+        }
+    })());
+    let emittedError: Error | null = null;
+    readable.on('error', error => {
+        emittedError = error as Error;
+        events.push('error');
+    });
+    const closed = new Promise<void>(resolve => readable.once('close', () => {
+        events.push('close');
+        resolve();
+    }));
+
+    for await (const _chunk of readable) break;
+    await closed;
+
+    ok(emittedError, 'iterator cleanup rejection must be emitted');
+    strictEqual(emittedError!.message, 'cleanup-failure');
+    deepStrictEqual(events, ['cleanup-start', 'cleanup-end', 'error', 'close']);
+});
+
+Deno.test('stream: Readable.from preserves destroy hooks and combines cleanup errors', async () => {
+    const events: string[] = [];
+    const destroyError = new Error('destroy-reason');
+    const hookError = new Error('hook-failure');
+    const cleanupError = new Error('cleanup-failure');
+    const readable = Readable.from((async function* () {
+        try {
+            yield 'value';
+        } finally {
+            events.push('cleanup-start');
+            await new Promise(resolve => setTimeout(resolve, 5));
+            events.push('cleanup-end');
+            throw cleanupError;
+        }
+    })(), {
+        destroy(error, callback) {
+            events.push(`hook:${error?.message}`);
+            callback(hookError);
+        },
+    });
+    let emittedError: Error | null = null;
+    readable.on('error', error => {
+        emittedError = error as Error;
+        events.push('error');
+    });
+    const closed = new Promise<void>(resolve => readable.once('close', () => {
+        events.push('close');
+        resolve();
+    }));
+
+    readable.once('data', () => readable.destroy(destroyError));
+    await closed;
+
+    ok(emittedError instanceof AggregateError, 'hook and cleanup errors must be combined');
+    strictEqual(emittedError!.message, 'cleanup-failure');
+    deepStrictEqual((emittedError as AggregateError).errors, [cleanupError, hookError]);
+    deepStrictEqual(events, ['hook:destroy-reason', 'cleanup-start', 'cleanup-end', 'error', 'close']);
 });
 
 // --- 12. unpipe emits on the destination with the original source ---------
