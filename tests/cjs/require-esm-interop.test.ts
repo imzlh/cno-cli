@@ -181,6 +181,12 @@ Deno.test('cjs: new Function dynamic import resolves relative to current module'
     strictEqual(await mod.value, 42);
 });
 
+Deno.test('cjs: new Function coerces parameters before its dynamic-import body', async () => {
+    const mod = require('./fixtures/cjs-dynamic-import-function/coercion-order.cjs');
+    deepStrictEqual(mod.order, ['parameter', 'body']);
+    strictEqual(await mod.value, 42);
+});
+
 Deno.test('cjs: JSDoc import comments do not break Function.prototype exports', () => {
     const call = require('./fixtures/cjs-jsdoc-import-function-prototype/function-call.cjs');
     strictEqual(call, Function.prototype.call);
