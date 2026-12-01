@@ -35,20 +35,12 @@ interface RunOpts {
     onEvaluated?: (namespace: Record<string, unknown>) => void | Promise<void>;
 }
 
-function isJspackFile(entry: string): boolean {
-    return extname(entry).toLowerCase() === '.jspack';
-}
-
 function shouldLoadSourceEntry(entry: string, explicitExt: string | undefined): boolean {
     if (explicitExt !== undefined) return true;
     // Extensionless local files default to TypeScript; URL-like entries use the
     // normal module loader.
     if (hasUrlScheme(entry)) return false;
     return extname(entry) === '';
-}
-
-function readEntrySource(entry: string): string {
-    return engine.decodeString(fs.readFile(resolveFile(entry)));
 }
 
 interface NpmRunSpec {
@@ -58,39 +50,14 @@ interface NpmRunSpec {
 
 function parseNpmRunSpec(spec: string): NpmRunSpec | null {
     if (!spec.startsWith('npm:')) return null;
-    let rest = spec.slice(4);
-    while (rest.startsWith('/')) rest = rest.slice(1);
+    const rest = spec.slice(4).replace(/^\/+/, '');
     if (!rest) return null;
 
-    if (rest.startsWith('@')) {
-        const scopeSlash = rest.indexOf('/');
-        if (scopeSlash <= 1) return null;
-        const scope = rest.slice(0, scopeSlash);
-        const tail = rest.slice(scopeSlash + 1);
-        const versionAt = tail.indexOf('@');
-        const subSlash = tail.indexOf('/');
-        if (versionAt !== -1 && (subSlash === -1 || versionAt < subSlash)) {
-            const pkg = tail.slice(0, versionAt);
-            const after = tail.slice(versionAt + 1);
-            const versionSlash = after.indexOf('/');
-            const version = versionSlash === -1 ? after : after.slice(0, versionSlash);
-            return { root: `npm:${scope}/${pkg}@${version}`, hasSubpath: versionSlash !== -1 };
-        }
-        if (subSlash !== -1) return { root: `npm:${scope}/${tail.slice(0, subSlash)}`, hasSubpath: true };
-        return { root: `npm:${scope}/${tail}`, hasSubpath: false };
-    }
-
-    const versionAt = rest.indexOf('@');
-    const subSlash = rest.indexOf('/');
-    if (versionAt !== -1 && (subSlash === -1 || versionAt < subSlash)) {
-        const pkg = rest.slice(0, versionAt);
-        const after = rest.slice(versionAt + 1);
-        const versionSlash = after.indexOf('/');
-        const version = versionSlash === -1 ? after : after.slice(0, versionSlash);
-        return { root: `npm:${pkg}@${version}`, hasSubpath: versionSlash !== -1 };
-    }
-    if (subSlash !== -1) return { root: `npm:${rest.slice(0, subSlash)}`, hasSubpath: true };
-    return { root: `npm:${rest}`, hasSubpath: false };
+    const scopeSlash = rest.startsWith('@') ? rest.indexOf('/') : -1;
+    if (rest.startsWith('@') && scopeSlash <= 1) return null;
+    const subpathSlash = rest.indexOf('/', scopeSlash + 1);
+    const packageSpec = subpathSlash === -1 ? rest : rest.slice(0, subpathSlash);
+    return { root: `npm:${packageSpec}`, hasSubpath: subpathSlash !== -1 };
 }
 
 function resolveNpmRunEntry(runtime: ReturnType<typeof createRuntime>, entry: string, dir: string): { entry: string; npmBin: boolean } {
@@ -155,7 +122,7 @@ export async function runFile(opts: RunOpts): Promise<void> {
             }
         } catch { /* keep original entry */ }
     }
-    const isPack = !isStdin && isJspackFile(entry);
+    const isPack = !isStdin && extname(entry).toLowerCase() === '.jspack';
     // Packs contain their own graph and must not inherit project settings.
     const fileCfg = isPack ? {} : loadConfigFile(dir);
     const cliCfg  = flagsToConfig(flags);
@@ -209,7 +176,7 @@ export async function runFile(opts: RunOpts): Promise<void> {
             mod = isStdin
                 ? runtime.loadSourceEntry(await readStdinSource(), entry, {}, { lang: sourceLang, main: asMain })
                 : useSourceEntry
-                ? runtime.loadSourceEntry(readEntrySource(runEntry), runEntry, {}, sourceOpts)
+                ? runtime.loadSourceEntry(engine.decodeString(fs.readFile(resolveFile(runEntry))), runEntry, {}, sourceOpts)
                 : asMain
                 ? await runtime.loadEntry(runEntry, {}, entryLang)
                 : await runtime.loadModule(runEntry, {}, entryLang);

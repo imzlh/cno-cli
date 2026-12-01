@@ -277,7 +277,7 @@ function* walkSync(dir: string, matchers: ExcludeMatcher[], visited = new Set<st
         if (!s) continue;
         if (s.isDirectory) {
             yield* walkSync(full, matchers, visited);
-        } else if (s.isFile && TEST_RE.test(e) && !isExcluded(full, matchers)) {
+        } else if (s.isFile && TEST_RE.test(e)) {
             yield full;
         }
     }
@@ -586,18 +586,17 @@ async function runAll(
     scriptArgs: string[],
 ): Promise<TestResult[]> {
     const results: TestResult[] = [];
-    const queue = [...files];
+    let nextIndex = 0;
     const workers: Promise<void>[] = [];
     const failFast = flags['fail-fast'] === true;
 
     async function worker(): Promise<void> {
-        while (queue.length) {
-            const file = queue.shift();
-            if (file === undefined) continue;
-            const result = await runOne(file, timeoutMs, flags, invocation, scriptArgs);
-            results.push(result);
+        while (nextIndex < files.length) {
+            const index = nextIndex++;
+            const result = await runOne(files[index]!, timeoutMs, flags, invocation, scriptArgs);
+            results[index] = result;
             if (failFast && !result.passed) {
-                queue.length = 0;
+                nextIndex = files.length;
                 return;
             }
         }
@@ -607,9 +606,6 @@ async function runAll(
         workers.push(worker());
     }
     await Promise.all(workers);
-    // Workers finish in timing order; sort by discovery order for stable output.
-    const order = new Map(files.map((file, index) => [file, index]));
-    results.sort((a, b) => (order.get(a.file) ?? 0) - (order.get(b.file) ?? 0));
     return results;
 }
 

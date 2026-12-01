@@ -18,21 +18,11 @@ interface EvalOpts {
     config?: Partial<ConfigOptions>;
 }
 
-function formatForExt(ext: string): 'esm' | 'cjs' {
-    return ext === 'cjs' || ext === 'cts' ? 'cjs' : 'esm';
-}
-
-function printableCode(code: string, format: 'esm' | 'cjs'): string {
-    return format === 'cjs'
-        ? `console.log(${code})`
-        : `console.log(await (${code}))`;
-}
-
 export async function runEval(opts: EvalOpts): Promise<void> {
     const flags = effectiveRuntimeFlags(opts.kernel, opts.flags);
     const cwd      = os.cwd;
     const ext      = sourceExtension(flags.ext) ?? 'ts';
-    const format   = formatForExt(ext);
+    const format   = ext === 'cjs' || ext === 'cts' ? 'cjs' : 'esm';
     const evalPath = joinPaths(cwd, `<eval>.${ext}`);
     const fileCfg  = loadConfigFile(cwd);
 
@@ -53,7 +43,9 @@ export async function runEval(opts: EvalOpts): Promise<void> {
         await session.initialize(opts.rawArgs);
 
         publishChannel(CHANNEL_MAIN_SCRIPT, entryUrl(evalPath));
-        const code = flags.print === true ? printableCode(opts.code, format) : opts.code;
+        const code = flags.print === true
+            ? format === 'cjs' ? `console.log(${opts.code})` : `console.log(await (${opts.code}))`
+            : opts.code;
         const mod = runtime.loadSourceEntry(code, evalPath, { main: true }, { lang: ext, format });
         // evalTracked: a self-require() of <eval> aborts the process otherwise.
         await runtime.compiler.evalTracked(mod);

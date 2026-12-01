@@ -6,7 +6,6 @@ import { LockStore } from '../../cts/src/lock.ts';
 import { parseShellCommand, isShellOperator, resolveUnixBinEntry, resolveWinBinEntry } from '../../cts/src/shell.ts';
 import {
     applyShellBuiltin,
-    emulateShellBuiltin,
     planLifecycleScript,
     resolveLifecycleCommandArgv,
     runLifecyclePlan,
@@ -124,10 +123,11 @@ Deno.test('cts lifecycle: plans node -e || exit 0 with emulatable exit builtin',
         { argv: ['/bin/cno', '-e', "try{require('./_postinstall')}catch(e){}"], op: '||' },
         { argv: ['exit', '0'] },
     ]);
-    strictEqual(emulateShellBuiltin(['exit', '0']), 0);
-    strictEqual(emulateShellBuiltin(['true']), 0);
-    strictEqual(emulateShellBuiltin(['false']), 1);
-    strictEqual(emulateShellBuiltin(['node-gyp']), null);
+    const session: LifecycleSession = { cwd: '.', env: {} };
+    strictEqual(applyShellBuiltin(['exit', '0'], session), 0);
+    strictEqual(applyShellBuiltin(['true'], session), 0);
+    strictEqual(applyShellBuiltin(['false'], session), 1);
+    strictEqual(applyShellBuiltin(['node-gyp'], session), null);
 });
 
 // cd/export/unset stay in multi-seg plans (no whole-script shell fallback).

@@ -1,22 +1,14 @@
 import { loadConfigFile } from '../../cts/src/config';
 import { createRuntime } from '../../cts/src/runtime/index';
-import { cwd, dirname, fileUrlToPath, joinPaths } from '../../cts/src/utils/path';
+import { cwd, dirname, fileUrlToPath } from '../../cts/src/utils/path';
 import { C } from '../help';
 import { entryAndDir, hasUrlScheme } from '../utils';
 import { CliExit } from '../command-error';
-import { buildCacheConfig, collectSpecifiers } from './cache-utils';
+import { buildCacheConfig, collectSpecifiers, findProjectConfigDir } from './cache-utils';
 import { ensureNodePolyfills } from './setup';
 import { effectiveRuntimeFlags, type KernelContext } from '../kernel';
 
 const console = import.meta.use('console');
-const fs = import.meta.use('fs');
-
-const PROJECT_MANIFESTS = ['deno.json', 'deno.jsonc', 'tsconfig.json', 'package.json'] as const;
-
-function isProjectEntry(entry: string): boolean {
-    return !hasUrlScheme(entry) || /^file:/i.test(entry);
-}
-
 function localEntryDirectory(entry: string): string | null {
     if (!hasUrlScheme(entry)) return dirname(entry);
     if (!/^file:/i.test(entry)) return null;
@@ -24,17 +16,6 @@ function localEntryDirectory(entry: string): string | null {
         return dirname(fileUrlToPath(entry));
     } catch {
         return null;
-    }
-}
-
-/** Nearest project manifest root, if this local entry belongs to one. */
-function findProjectDir(start: string): string | null {
-    let dir = start;
-    for (;;) {
-        if (PROJECT_MANIFESTS.some(name => fs.exists(joinPaths(dir, name)))) return dir;
-        const parent = dirname(dir);
-        if (parent === dir) return null;
-        dir = parent;
     }
 }
 
@@ -49,8 +30,8 @@ function cacheProjectDir(entries: readonly string[], invocationDir: string): str
     if (localDirs.length === 0) return invocationDir;
 
     const projectDirs = new Set<string>();
-    for (const dir of localDirs) {
-        const projectDir = findProjectDir(dir);
+    for (const dir of new Set(localDirs)) {
+        const projectDir = findProjectConfigDir(dir);
         if (projectDir) projectDirs.add(projectDir);
     }
     if (projectDirs.size > 1) {
@@ -81,21 +62,18 @@ export async function runCache(
     const runtime = createRuntime(cfg, projectDir);
 
     try {
-        const entries: string[] = [];
-        let hasProjectEntry = false;
         for (const entry of parsedEntries) {
             try {
                 runtime.resolver.resolve(entry, `${projectDir}/<cache-cmd>`);
-                entries.push(entry);
-                if (isProjectEntry(entry)) hasProjectEntry = true;
             } catch (e) {
                 console.error(`${C.warn('⚠')} Cannot resolve entry: ${entry}`);
                 console.error(`  ${(e instanceof Error ? e.message : String(e))}`);
                 throw new CliExit(1);
             }
         }
+        const entries = parsedEntries.slice();
         // Local entries seed package deps (incl. dev tools) for import-map aliases.
-        if (files.length === 0 || hasProjectEntry) {
+        if (files.length === 0 || parsedEntries.some(entry => !hasUrlScheme(entry) || /^file:/i.test(entry))) {
             entries.push(...collectSpecifiers(projectDir, { denoImports: files.length === 0 }));
         }
         if (entries.length === 0) {

@@ -3,12 +3,12 @@ import type { PackManifest } from '../../cts/src/pack/format';
 import { summarizePackSizes } from '../../cts/src/pack/size';
 import { writePack } from '../../cts/src/pack/writer';
 import { createRuntime } from '../../cts/src/runtime/index';
-import { basename, cwd, dirname, extname, isAbsolute, joinPaths, resolvePath } from '../../cts/src/utils/path';
+import { basename, cwd, extname, isAbsolute, resolvePath, schemeId } from '../../cts/src/utils/path';
 import { fmtBytes } from '../../cts/src/utils/misc';
 import { C } from '../help';
 import { entryAndDir, sourceExtension } from '../utils';
 import { CliExit } from '../command-error';
-import { buildCacheConfig } from './cache-utils';
+import { buildCacheConfig, findProjectConfigDir } from './cache-utils';
 import { effectiveRuntimeFlags, type KernelContext } from '../kernel';
 
 const console = import.meta.use('console');
@@ -26,14 +26,12 @@ function isExistingDirectory(path: string): boolean {
 }
 
 function defaultOutPath(entry: string, dir: string): string {
-    const colon = entry.indexOf(':');
-    const hasProtocol = colon >= 2 && /^[a-z][a-z0-9+.-]*$/i.test(entry.slice(0, colon));
-    const scheme = hasProtocol ? entry.slice(0, colon).toLowerCase() : '';
+    const scheme = schemeId(entry);
     let candidate = entry;
     if (scheme === 'data' || scheme === 'blob' || scheme === 'node') {
         candidate = `${scheme}-module`;
-    } else if (hasProtocol) {
-        candidate = entry.slice(colon + 1);
+    } else if (scheme) {
+        candidate = entry.slice(scheme.length + 1);
     }
     const suffix = candidate.search(/[?#]/);
     if (suffix !== -1) candidate = candidate.slice(0, suffix);
@@ -73,7 +71,7 @@ export async function runPack(
 
     const outputDir = cwd();
     const { entry, dir: entryDir } = entryAndDir(file);
-    const projectDir = findProjectDir(entryDir);
+    const projectDir = findProjectConfigDir(entryDir) ?? entryDir;
     const fileCfg = loadConfigFile(projectDir);
     const cfg = buildCacheConfig(fileCfg, flags, kernel?.config);
     // Precache may populate the shared cache, but lock persistence and
@@ -152,16 +150,4 @@ ${C.bold('OPTIONS')}
 Only statically discoverable module edges are included. A computed import that
 is absent from the manifest fails at runtime instead of reading the source tree.
     `.trim());
-}
-
-function findProjectDir(start: string): string {
-    let dir = start;
-    for (;;) {
-        for (const name of ['deno.json', 'deno.jsonc', 'tsconfig.json', 'package.json']) {
-            if (fs.exists(joinPaths(dir, name))) return dir;
-        }
-        const parent = dirname(dir);
-        if (parent === dir) return start;
-        dir = parent;
-    }
 }

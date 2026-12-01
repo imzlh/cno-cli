@@ -298,9 +298,11 @@ Deno.test('cts bin resolver: rejects path-like names and resolves direct JS lock
         const lock = new LockStore(root, false);
         try {
             lock.addBin('cli', entry, 'pkg');
+            lock.addBin('.hidden-cli', entry, 'pkg');
             lock.flush();
             const resolver = new BinResolver(lock);
             strictEqual(resolver.resolve('./cli', root), null);
+            strictEqual(resolver.resolve('.hidden-cli', root), null);
             strictEqual(resolver.resolve('pkg/cli', root), null);
             strictEqual(resolver.resolve('--flag', root), null);
             deepStrictEqual(resolver.resolve('cli', root), {
@@ -413,6 +415,41 @@ Deno.test('cts bin resolver: global lookup ignores local bins and lock bins', ()
     }
 });
 
+Deno.test('cts bin resolver: direct package bins beat earlier custom bin matches', () => {
+    const root = makePosixTempDir('bin-cache-priority');
+    const cacheDir = joinPaths(root, 'cache');
+    const customDir = joinPaths(cacheDir, 'npm', 'custom-package@1.0.0');
+    const directDir = joinPaths(cacheDir, 'npm', 'chosen-tool@1.0.0');
+    const customEntry = joinPaths(customDir, 'custom.js');
+    const directEntry = joinPaths(directDir, 'direct.js');
+    try {
+        mkdirSync(customDir, { recursive: true });
+        mkdirSync(directDir, { recursive: true });
+        writeFileSync(join(root, 'package.json'), JSON.stringify({
+            dependencies: { 'custom-package': '1.0.0' },
+            devDependencies: { 'chosen-tool': '1.0.0' },
+        }));
+        writeFileSync(join(customDir, 'package.json'), JSON.stringify({
+            name: 'custom-package', version: '1.0.0', bin: { 'chosen-tool': './custom.js' },
+        }));
+        writeFileSync(customEntry, 'console.log("custom");\n');
+        writeFileSync(join(directDir, 'package.json'), JSON.stringify({
+            name: 'chosen-tool', version: '1.0.0', bin: { 'chosen-tool': './direct.js' },
+        }));
+        writeFileSync(directEntry, 'console.log("direct");\n');
+
+        const lock = new LockStore(root, true);
+        try {
+            const resolver = new BinResolver(lock, { cacheDir });
+            strictEqual(resolver.resolve('chosen-tool', root)?.entry, directEntry);
+        } finally {
+            lock.close();
+        }
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
 Deno.test('cts bin resolver: automatic cache specs preserve package identity', () => {
     const root = makePosixTempDir('bin-cache-spec');
     const lock = new LockStore(root, true);
@@ -420,8 +457,28 @@ Deno.test('cts bin resolver: automatic cache specs preserve package identity', (
         const resolver = new BinResolver(lock);
         strictEqual(resolver.npmPackageSpecifier('tsc'), 'npm:tsc@latest');
         strictEqual(resolver.npmPackageSpecifier('npm:typescript@6.0.3/tsc'), 'npm:typescript@6.0.3');
+        for (const [specifier, expected] of [
+            ['npm:typescript/tsc@beta', 'npm:typescript@latest'],
+            ['npm:@scope/tool', 'npm:@scope/tool@latest'],
+            ['npm:@scope/tool/build', 'npm:@scope/tool@latest'],
+            ['npm:@scope/tool@1.2.3/build', 'npm:@scope/tool@1.2.3'],
+            ['npm:////@scope/tool@1.2.3/build', 'npm:@scope/tool@1.2.3'],
+            ['npm:@scope/tool/build@beta', 'npm:@scope/tool@latest'],
+        ] as const) {
+            strictEqual(resolver.npmPackageSpecifier(specifier), expected, specifier);
+        }
+        for (const specifier of [
+            'npm:', 'npm:@scope', 'npm:@/tool', 'npm:@scope/',
+            'npm:tool@', 'npm:@scope/tool@', 'npm:tool/', 'npm:@scope/tool/',
+            'npm:tool@/build', 'npm:@scope/tool@/build',
+            'npm:tool/build/more', 'npm:@scope/tool/build/more',
+            'npm:tool@1\\2/build', 'npm:@scope/tool@1:2/build',
+        ]) {
+            strictEqual(resolver.npmPackageSpecifier(specifier), null, specifier);
+        }
         strictEqual(resolver.npmPackageSpecifier('typescript/tsc'), null);
         strictEqual(resolver.npmPackageSpecifier('./tsc'), null);
+        strictEqual(resolver.npmPackageSpecifier('.hidden-tool'), null);
     } finally {
         lock.close();
         rmSync(root, { recursive: true, force: true });

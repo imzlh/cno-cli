@@ -27,14 +27,27 @@ function taskLookup(flags: Record<string, string | boolean>): {
     return { invocationCwd, requestedConfigPath, runCwd, startDir };
 }
 
+function loadTaskConfig(
+    lookup: ReturnType<typeof taskLookup>,
+    lockStore: LockStore,
+    kernelArgs: string[],
+) {
+    return loadTasks(lookup.startDir, lockStore, {
+        forwardedArgs: kernelArgs.slice(),
+        configPath: lookup.requestedConfigPath,
+        runCwd: lookup.runCwd,
+        initCwd: lookup.invocationCwd,
+    });
+}
+
 export async function runTask(
     args: string[],
     flags: Record<string, string | boolean> = {},
     kernelArgs: string[] = [],
 ): Promise<void> {
-    const { invocationCwd, requestedConfigPath, runCwd, startDir } = taskLookup(flags);
+    const lookup = taskLookup(flags);
+    const { invocationCwd, runCwd, startDir } = lookup;
     const evalFlag = flags['eval'];
-    const forwardedArgs = kernelArgs.slice();
 
     // specs/task/eval: `cno task --eval <shell-cmd>` runs ad-hoc shell.
     if (evalFlag !== undefined) {
@@ -52,12 +65,7 @@ export async function runTask(
 
     const lockStore = new LockStore(startDir, true);
     try {
-        const result = loadTasks(startDir, lockStore, {
-            forwardedArgs,
-            configPath: requestedConfigPath,
-            runCwd,
-            initCwd: invocationCwd,
-        });
+        const result = loadTaskConfig(lookup, lockStore, kernelArgs);
         if (evalFlag !== undefined) {
             if (result) {
                 const code = await result.runner.runEval(evalFlag, args);
@@ -65,7 +73,7 @@ export async function runTask(
                 return;
             }
             // No tasks config: still run ad-hoc shell (Deno allows task --eval without named tasks).
-            const argv = isWindows ? ['cmd.exe', '/c', evalFlag] : taskShellArgv(evalFlag, forwardedArgs);
+            const argv = isWindows ? ['cmd.exe', '/c', evalFlag] : taskShellArgv(evalFlag, kernelArgs);
             const cwd = runCwd ?? startDir;
             console.log(`Task  ${evalFlag}`);
             const code = await runTaskChild(
@@ -111,15 +119,11 @@ export async function runTaskIfMatched(
     flags: Record<string, string | boolean> = {},
     kernelArgs: string[] = [],
 ): Promise<boolean> {
-    const { invocationCwd, requestedConfigPath, runCwd, startDir } = taskLookup(flags);
+    const lookup = taskLookup(flags);
+    const { startDir } = lookup;
     const lockStore = new LockStore(startDir, true);
     try {
-        const result = loadTasks(startDir, lockStore, {
-            forwardedArgs: kernelArgs.slice(),
-            configPath: requestedConfigPath,
-            runCwd,
-            initCwd: invocationCwd,
-        });
+        const result = loadTaskConfig(lookup, lockStore, kernelArgs);
         if (!result) return false;
         const matched = result.runner.matchNames(name);
         for (const taskName of matched) {
@@ -136,15 +140,11 @@ export function printTaskList(
     flags: Record<string, string | boolean> = {},
     kernelArgs: string[] = [],
 ): boolean {
-    const { invocationCwd, requestedConfigPath, runCwd, startDir } = taskLookup(flags);
+    const lookup = taskLookup(flags);
+    const { startDir } = lookup;
     const lockStore = new LockStore(startDir, true);
     try {
-        const result = loadTasks(startDir, lockStore, {
-            forwardedArgs: kernelArgs.slice(),
-            configPath: requestedConfigPath,
-            runCwd,
-            initCwd: invocationCwd,
-        });
+        const result = loadTaskConfig(lookup, lockStore, kernelArgs);
         if (!result) return false;
         console.log(`${C.dim('Tasks from')} ${result.configPath}`);
         result.runner.list();

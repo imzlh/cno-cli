@@ -1,5 +1,5 @@
 import { isRecord } from '../../cts/src/utils/misc';
-import { joinPaths, stripJsonc } from '../../cts/src/utils';
+import { dirname, joinPaths, stripJsonc } from '../../cts/src/utils';
 import type { ConfigOptions } from '../../cts/src/types';
 import { flagsToConfig } from '../config';
 
@@ -7,6 +7,7 @@ const fs = import.meta.use('fs');
 const engine = import.meta.use('engine');
 
 type JsonObject = Record<string, unknown>;
+const PROJECT_MANIFESTS = ['deno.json', 'deno.jsonc', 'tsconfig.json', 'package.json'] as const;
 
 
 function readJsonObject(path: string): JsonObject | null {
@@ -15,6 +16,16 @@ function readJsonObject(path: string): JsonObject | null {
         return isRecord(value) ? value : null;
     } catch {
         return null;
+    }
+}
+
+export function findProjectConfigDir(start: string): string | null {
+    let dir = start;
+    for (;;) {
+        if (PROJECT_MANIFESTS.some(name => fs.exists(joinPaths(dir, name)))) return dir;
+        const parent = dirname(dir);
+        if (parent === dir) return null;
+        dir = parent;
     }
 }
 
@@ -58,9 +69,9 @@ export function collectSpecifiers(dir: string, opts: CollectSpecifiersOptions = 
             const dc = readJsonObject(p);
             if (isRecord(dc?.imports)) {
                 for (const [, value] of Object.entries(dc.imports)) {
-                    if (typeof value === 'string' && value.trim() && !isPrefixMapping(value)) {
-                        specs.add(value);
-                    }
+                    if (typeof value !== 'string') continue;
+                    const target = value.trim();
+                    if (target && !target.endsWith('/')) specs.add(value);
                 }
             }
         }
@@ -75,9 +86,9 @@ export function collectSpecifiers(dir: string, opts: CollectSpecifiersOptions = 
                     const deps = pkg[field];
                     if (!isRecord(deps)) continue;
                     for (const [name, version] of Object.entries(deps)) {
-                        if (typeof version === 'string' && isRegistryDependencyRange(version)) {
-                            specs.add(dependencySpecifier(name, version));
-                        }
+                        if (typeof version !== 'string') continue;
+                        const specifier = dependencySpecifier(name, version);
+                        if (specifier) specs.add(specifier);
                     }
                 }
             }
@@ -85,21 +96,6 @@ export function collectSpecifiers(dir: string, opts: CollectSpecifiersOptions = 
     }
 
     return specs;
-}
-
-/**
- * Trailing-slash import-map targets are directory prefixes, not modules:
- * precaching one verbatim fails the whole scan. Reachable subpaths arrive via
- * the entry graph.
- */
-function isPrefixMapping(value: string): boolean {
-    return value.trim().endsWith('/');
-}
-
-function dependencySpecifier(name: string, value: string): string {
-    const range = value.trim();
-    if (range.startsWith('npm:')) return `npm:${range.slice(4)}`;
-    return `npm:${name}@${range}`;
 }
 
 const REGISTRY_PROTOCOLS = ['workspace:', 'file:', 'link:', 'portal:', 'git:', 'github:', 'gitlab:', 'bitbucket:'];
@@ -115,13 +111,12 @@ function isTarballUrlRange(value: string): boolean {
         || path.endsWith('.tar.bz2');
 }
 
-function isRegistryDependencyRange(value: string): boolean {
+function dependencySpecifier(name: string, value: string): string | null {
     const range = value.trim();
-    if (!range) return false;
-    if (range.startsWith('.') || range.startsWith('/') || range.startsWith('~/')) return false;
-    if (REGISTRY_PROTOCOLS.some(p => range.startsWith(p))) return false;
+    if (!range) return null;
+    if (range.startsWith('.') || range.startsWith('/') || range.startsWith('~/')) return null;
+    if (REGISTRY_PROTOCOLS.some(p => range.startsWith(p))) return null;
     // Direct http(s) tarball URLs (sheetjs CDN, etc.) are installable.
-    if (isTarballUrlRange(range)) return true;
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(range)) return false;
-    return true;
+    if (!isTarballUrlRange(range) && /^[a-z][a-z0-9+.-]*:\/\//i.test(range)) return null;
+    return range.startsWith('npm:') ? range : `npm:${name}@${range}`;
 }

@@ -257,20 +257,20 @@ Deno.test('cts jsc cache: local freshness and remote sidecar paths are observabl
         const mod = new engine.Module('export const value = 1;', localPath);
         mod.resolve();
         cache.persistLocal(localPath, mod);
-        strictEqual(cache.hasFresh(localPath, false), true);
+        strictEqual(cache.checkFreshness(localPath, false).fresh, true);
         ok(cache.load(localPath, false));
 
         writeFileSync(localPath, 'export const value = 2;\n');
-        strictEqual(cache.hasFresh(localPath, false, -1), false);
+        strictEqual(cache.checkFreshness(localPath, false, -1).fresh, false);
         strictEqual(cache.load(localPath, false, -1), null);
 
         const remotePath = join(cacheDir, 'remote.ts').replaceAll('\\', '/');
         writeFileSync(remotePath, 'export const remote = 1;\n');
         cache.persistBytecode(remotePath, new engine.Module('export const remote = 1;', remotePath).dump(), true);
-        strictEqual(cache.hasFresh(remotePath, true), true);
+        strictEqual(cache.checkFreshness(remotePath, true).fresh, true);
         ok(existsSync(`${remotePath}.jsc`));
         ok(existsSync(`${remotePath}.jsc.mt`));
-        strictEqual(cache.hasFresh(remotePath, true, -1), false);
+        strictEqual(cache.checkFreshness(remotePath, true, -1).fresh, false);
         strictEqual(cache.load(remotePath, true, -1), null);
         strictEqual(existsSync(`${remotePath}.jsc`), false);
         strictEqual(existsSync(`${remotePath}.jsc.mt`), false);
@@ -301,7 +301,7 @@ Deno.test('cts jsc cache: a cold check captures freshness for the first bytecode
         mod.resolve();
         cache.persistBytecode(localPath, mod.dump(), true, undefined, snapshot.freshness);
         ok(existsSync(`${localPath}.jsc`));
-        strictEqual(cache.hasFresh(localPath, true), true);
+        strictEqual(cache.checkFreshness(localPath, true).fresh, true);
     });
 });
 
@@ -436,7 +436,7 @@ Deno.test('cts jsc cache: persistence keeps the pre-compile source stamp', async
         const changedAt = Math.floor(Date.now() / 1000) + 2;
         fs.utimes(localPath, changedAt, changedAt);
         cache.persistBytecode(localPath, oldBytecode, false, localPath, source);
-        strictEqual(cache.hasFresh(localPath, false, undefined, localPath), false);
+        strictEqual(cache.checkFreshness(localPath, false, undefined, localPath).fresh, false);
         strictEqual(cache.load(localPath, false, undefined, localPath), null);
     });
 });
@@ -461,14 +461,14 @@ Deno.test('cts jsc cache: same-size edits invalidate when the mtime moves within
         const mod = new engine.Module(original, localPath);
         mod.resolve();
         cache.persistLocal(localPath, mod, localPath, source);
-        strictEqual(cache.hasFresh(localPath, false, undefined, localPath), true);
+        strictEqual(cache.checkFreshness(localPath, false, undefined, localPath).fresh, true);
 
         // Same size, mtime still inside the same wall-clock second. The stamp
         // keeps full precision, so the stat-only fast tier declines and the
         // slow tier's content hash rejects the edit.
         writeFileSync(localPath, edited);
         fs.utimes(localPath, 1785640800.9, 1785640800.9);
-        strictEqual(cache.hasFresh(localPath, false, undefined, localPath), false);
+        strictEqual(cache.checkFreshness(localPath, false, undefined, localPath).fresh, false);
     });
 });
 
@@ -492,14 +492,14 @@ Deno.test('cts jsc cache: content identity decides — a restored-mtime same-siz
 
         // Unchanged content stays fresh: the hash is recomputed on every disk
         // hit and has to agree with the stamp, otherwise every run recompiles.
-        strictEqual(cache.hasFresh(localPath, false, undefined, localPath), true);
+        strictEqual(cache.checkFreshness(localPath, false, undefined, localPath).fresh, true);
         ok(cache.load(localPath, false, undefined, localPath));
 
         // A touch-restored same-content edit stays fresh: the hash re-decides
         // in the content's favor instead of recompiling.
         writeFileSync(localPath, original);
         fs.utimes(localPath, pinnedAt + 5, pinnedAt + 5);
-        strictEqual(cache.hasFresh(localPath, false, undefined, localPath), true);
+        strictEqual(cache.checkFreshness(localPath, false, undefined, localPath).fresh, true);
         ok(cache.load(localPath, false, undefined, localPath));
 
         // The stat cannot see this edit: a same-size write with the mtime
@@ -507,7 +507,7 @@ Deno.test('cts jsc cache: content identity decides — a restored-mtime same-siz
         // content hash is the authority on every disk hit and invalidates.
         writeFileSync(localPath, sameSizeEdit);
         fs.utimes(localPath, pinnedAt, pinnedAt);
-        strictEqual(cache.hasFresh(localPath, false, undefined, localPath), false);
+        strictEqual(cache.checkFreshness(localPath, false, undefined, localPath).fresh, false);
         strictEqual(cache.load(localPath, false, undefined, localPath), null);
         strictEqual(existsSync(`${localPath}.jsc`), false);
         strictEqual(existsSync(`${localPath}.jsc.mt`), false);
@@ -515,7 +515,7 @@ Deno.test('cts jsc cache: content identity decides — a restored-mtime same-siz
         // After the invalidation the next check is a cold miss.
         writeFileSync(localPath, original);
         fs.utimes(localPath, pinnedAt + 15, pinnedAt + 15);
-        strictEqual(cache.hasFresh(localPath, false, undefined, localPath), false);
+        strictEqual(cache.checkFreshness(localPath, false, undefined, localPath).fresh, false);
     });
 });
 
@@ -535,8 +535,8 @@ Deno.test('cts jsc cache: an untouched source still hits the cache after the sta
 
         // Repeated checks must stay fresh: the hash is recomputed on every check and
         // has to agree with itself, otherwise every run would recompile.
-        strictEqual(cache.hasFresh(localPath, false, undefined, localPath), true);
-        strictEqual(cache.hasFresh(localPath, false, undefined, localPath), true);
+        strictEqual(cache.checkFreshness(localPath, false, undefined, localPath).fresh, true);
+        strictEqual(cache.checkFreshness(localPath, false, undefined, localPath).fresh, true);
         ok(cache.load(localPath, false, undefined, localPath));
 
         // mtime stays part of the stamp so a resolver-supplied mtime can still force
@@ -545,7 +545,7 @@ Deno.test('cts jsc cache: an untouched source still hits the cache after the sta
         // favor instead of recompiling.
         const laterAt = Math.floor(Date.now() / 1000) + 5;
         fs.utimes(localPath, laterAt, laterAt);
-        strictEqual(cache.hasFresh(localPath, false, undefined, localPath), true);
+        strictEqual(cache.checkFreshness(localPath, false, undefined, localPath).fresh, true);
         ok(cache.load(localPath, false, undefined, localPath));
     });
 });
@@ -568,8 +568,8 @@ Deno.test('cts jsc cache: module identity invalidates same-file bytecode and ext
         const oldBytecode = new engine.Module('export const socket = 1;', oldId).dump();
         cache.persistBytecode(localPath, oldBytecode, true, oldId);
 
-        strictEqual(cache.hasFresh(localPath, true, undefined, oldId), true);
-        strictEqual(cache.hasFresh(localPath, true, undefined, currentId), false);
+        strictEqual(cache.checkFreshness(localPath, true, undefined, oldId).fresh, true);
+        strictEqual(cache.checkFreshness(localPath, true, undefined, currentId).fresh, false);
         strictEqual(cache.load(localPath, true, undefined, currentId), null);
         strictEqual(existsSync(`${localPath}.jsc`), false);
         strictEqual(existsSync(`${localPath}.jsc.mt`), false);
@@ -608,7 +608,7 @@ Deno.test('cts jsc cache: sidecar and bytecode cross-pairs are rejected by the b
         // the second writer. Source freshness and module identity alone do not
         // detect it; the bytecode digest must.
         writeFileSync(`${localPath}.jsc.mt`, firstSidecar);
-        strictEqual(cache.hasFresh(localPath, true, undefined, firstId), false);
+        strictEqual(cache.checkFreshness(localPath, true, undefined, firstId).fresh, false);
         strictEqual(cache.load(localPath, true, undefined, firstId), null);
         ok(existsSync(`${localPath}.jsc`), 'a raced pair is left for its writer to repair');
         ok(existsSync(`${localPath}.jsc.mt`));
@@ -636,7 +636,7 @@ Deno.test('cts jsc cache: remote ownership follows a retargeted symlink', async 
         symlinkSync(outside, link, 'file');
         cache.persistBytecode(link, new engine.Module('export const value = 2;', link).dump(), true, link);
         strictEqual(existsSync(`${link}.jsc`), false, 'a retargeted outside target uses the hashed cache');
-        strictEqual(cache.hasFresh(link, true, undefined, link), true);
+        strictEqual(cache.checkFreshness(link, true, undefined, link).fresh, true);
     });
 });
 
@@ -658,7 +658,7 @@ Deno.test('cts esm compiler: local .json modules persist and warm-load through t
         engine.promiseResult(compiled.eval());
         deepStrictEqual(compiled.namespace.default, { value: 1 });
         const moduleId = info.specPath;
-        ok(first.jsc.hasFresh(localPath, false, undefined, moduleId), 'fresh .json module is a cache candidate');
+        ok(first.jsc.checkFreshness(localPath, false, undefined, moduleId).fresh, 'fresh .json module is a cache candidate');
 
         // A second compiler shares only the L2 disk cache: the wrapper bytecode
         // is served without re-reading or re-parsing the source.

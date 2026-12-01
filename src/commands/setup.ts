@@ -32,23 +32,22 @@ async function loadRemoteFetch(): Promise<FetchAsync> {
     return (await import('../../cno/src/webapi/fetch')).fetchAsync;
 }
 
-function isNotFound(value: unknown): boolean {
+function hasErrorCode(value: unknown, code: number, name: string): boolean {
     if (value === null || typeof value !== 'object') return false;
-    const code = (value as { code?: unknown }).code;
-    return code === sysError.errno.ENOENT || code === 'ENOENT';
+    const actual = (value as { code?: unknown }).code;
+    return actual === code || actual === name;
+}
+
+function isNotFound(value: unknown): boolean {
+    return hasErrorCode(value, sysError.errno.ENOENT, 'ENOENT');
 }
 
 function isMissingDirectoryCandidate(value: unknown): boolean {
-    if (isNotFound(value)) return true;
-    if (value === null || typeof value !== 'object') return false;
-    const code = (value as { code?: unknown }).code;
-    return code === sysError.errno.ENOTDIR || code === 'ENOTDIR';
+    return isNotFound(value) || hasErrorCode(value, sysError.errno.ENOTDIR, 'ENOTDIR');
 }
 
 function isAlreadyExists(value: unknown): boolean {
-    if (value === null || typeof value !== 'object') return false;
-    const code = (value as { code?: unknown }).code;
-    return code === sysError.errno.EEXIST || code === 'EEXIST';
+    return hasErrorCode(value, sysError.errno.EEXIST, 'EEXIST');
 }
 
 function symlinkRefused(path: string): Error {
@@ -125,12 +124,6 @@ function removeTree(path: string): void {
     fs.unlink(path);
 }
 
-function removeTreeContents(path: string): void {
-    if (!pathExists(path)) return;
-    assertNoSymlinksInTree(path);
-    for (const name of fs.readdir(path)) removeTree(join(path, name));
-}
-
 function copyTree(src: string, dst: string): void {
     let stat: ReturnType<typeof fs.lstat>;
     try {
@@ -164,7 +157,6 @@ function clearSourceBytecode(path: string): void {
     unlinkIfPresent(path + '.jsc');
     unlinkIfPresent(path + '.jsc.mt');
 }
-
 
 function parseGitHubTreeResponse(raw: string): GitHubTreeResponse {
     const parsed: unknown = JSON.parse(raw);
@@ -240,28 +232,16 @@ async function withSetupLock<T>(cacheDir: string, fn: () => Promise<T>): Promise
 
 let tempSequence = 0;
 
-function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
-    if (left.byteLength !== right.byteLength) return false;
-    for (let i = 0; i < left.byteLength; i++) {
-        if (left[i] !== right[i]) return false;
-    }
-    return true;
-}
-
 function hasContent(path: string, expected: Uint8Array): boolean {
     try {
         const stat = fs.lstat(path);
-        return stat.isFile
-            && stat.size === expected.byteLength
-            && bytesEqual(new Uint8Array(fs.readFile(path)), expected);
-    } catch {
-        return false;
-    }
-}
-
-function isExistingDirectory(path: string): boolean {
-    try {
-        return fs.stat(path).isDirectory;
+        if (!stat.isFile || stat.size !== expected.byteLength) return false;
+        const actual = new Uint8Array(fs.readFile(path));
+        if (actual.byteLength !== expected.byteLength) return false;
+        for (let i = 0; i < actual.byteLength; i++) {
+            if (actual[i] !== expected[i]) return false;
+        }
+        return true;
     } catch {
         return false;
     }
@@ -269,9 +249,9 @@ function isExistingDirectory(path: string): boolean {
 
 function commitFileTransaction(dst: string, bytes: Uint8Array): void {
     assertNoSymlinkPath(dst);
-    if (isExistingDirectory(dst)) {
-        throw new Error(`Cannot replace directory with file: ${dst}`);
-    }
+    let isDirectory = false;
+    try { isDirectory = fs.stat(dst).isDirectory; } catch {}
+    if (isDirectory) throw new Error(`Cannot replace directory with file: ${dst}`);
     assertNoSymlinkPath(dirname(dst));
     ensureDirectorySync(dirname(dst), 0o755);
     assertNoSymlinkPath(dirname(dst));
@@ -328,20 +308,22 @@ function walkManagedSourceFiles(
     dir: string,
     isManagedSource: (path: string) => boolean,
     skipDirectory: (name: string) => boolean = () => false,
-    prefix = '',
 ): string[] {
     const out: string[] = [];
-    for (const name of fs.readdir(dir).sort()) {
-        const full = join(dir, name);
-        const rel  = prefix ? join(prefix, name) : name;
-        const st   = fs.lstat(full);
-        if (st.isSymbolicLink) continue;
-        if (st.isDirectory) {
-            if (!skipDirectory(name)) out.push(...walkManagedSourceFiles(full, isManagedSource, skipDirectory, rel));
-            continue;
+    const visit = (currentDir: string, prefix: string): void => {
+        for (const name of fs.readdir(currentDir).sort()) {
+            const full = join(currentDir, name);
+            const rel = prefix ? join(prefix, name) : name;
+            const stat = fs.lstat(full);
+            if (stat.isSymbolicLink) continue;
+            if (stat.isDirectory) {
+                if (!skipDirectory(name)) visit(full, rel);
+            } else if (stat.isFile && isManagedSource(rel)) {
+                out.push(rel);
+            }
         }
-        if (st.isFile && isManagedSource(rel)) out.push(rel);
-    }
+    };
+    visit(dir, '');
     return out;
 }
 
@@ -363,12 +345,6 @@ function copyTreeIfChanged(srcBase: string, dstBase: string, files: string[]): {
     return { copied, skip };
 }
 
-function sourceForBytecode(path: string): string | null {
-    if (path.endsWith('.jsc.mt')) return path.slice(0, -'.jsc.mt'.length);
-    if (path.endsWith('.jsc')) return path.slice(0, -'.jsc'.length);
-    return null;
-}
-
 function managedPathKey(path: string): string {
     return path.replaceAll('\\', '/');
 }
@@ -385,23 +361,13 @@ function pruneStaleManagedFiles(
             const full = join(dir, name);
             const rel = prefix ? join(prefix, name) : name;
             const key = managedPathKey(rel);
-            const bytecodeSource = sourceForBytecode(key);
+            const source = key.replace(/\.jsc(?:\.mt)?$/, '');
             try {
                 const st = fs.lstat(full);
                 if (st.isSymbolicLink) throw symlinkRefused(full);
                 if (st.isDirectory) {
                     visit(full, rel);
-                } else if (
-                    st.isFile
-                    && (
-                        (isManagedSource(key) && !expected.has(key))
-                        || (
-                            bytecodeSource !== null
-                            && isManagedSource(bytecodeSource)
-                            && !expected.has(bytecodeSource)
-                        )
-                    )
-                ) {
+                } else if (st.isFile && isManagedSource(source) && !expected.has(source)) {
                     if (unlinkIfPresent(full)) count++;
                 }
             } catch (error) {
@@ -434,10 +400,8 @@ interface LocalPolyfillSource {
 
 function findLocalPolyfillSource(start: string): LocalPolyfillSource | null {
     let dir = normalize(start);
-    const seen = new Set<string>();
 
-    while (dir && !seen.has(dir)) {
-        seen.add(dir);
+    while (dir) {
         for (const rel of ['src', 'cno/src']) {
             const root = join(dir, rel);
             const candidate = join(root, 'node');
@@ -445,11 +409,15 @@ function findLocalPolyfillSource(start: string): LocalPolyfillSource | null {
                 if (fs.stat(candidate).isDirectory) {
                     const bun = join(root, 'bun');
                     const utils = join(root, 'utils');
+                    let hasBun = false;
+                    let hasUtils = false;
+                    try { hasBun = fs.stat(bun).isDirectory; } catch {}
+                    try { hasUtils = fs.stat(utils).isDirectory; } catch {}
                     return {
                         root,
                         node: candidate,
-                        bun: isExistingDirectory(bun) ? bun : null,
-                        utils: isExistingDirectory(utils) ? utils : null,
+                        bun: hasBun ? bun : null,
+                        utils: hasUtils ? utils : null,
                     };
                 }
             } catch (error) {
@@ -843,10 +811,6 @@ function isRegularFile(path: string): boolean {
     }
 }
 
-function clearNodePolyfillMarker(cacheDir: string): void {
-    unlinkIfPresent(nodePolyfillMarker(cacheDir));
-}
-
 function writeNodePolyfillMarker(cacheDir: string, revision: string | null, files?: readonly string[], digest?: string): void {
     const metadata = {
         version: 3,
@@ -907,20 +871,15 @@ export async function runSetup(flags: Record<string, string | boolean>): Promise
         const nodeDst = join(cacheDir, 'node');
         const bunDst = join(cacheDir, 'bun');
         const utilsDst = join(cacheDir, 'utils');
-        assertNoSymlinkPath(nodeDst);
-        assertNoSymlinkPath(bunDst);
-        assertNoSymlinkPath(utilsDst);
-        assertNoSymlinksInTree(nodeDst);
-        assertNoSymlinksInTree(bunDst);
-        assertNoSymlinksInTree(utilsDst);
-        ensureDirectorySync(nodeDst, 0o755);
-        ensureDirectorySync(bunDst, 0o755);
-        ensureDirectorySync(utilsDst, 0o755);
+        const destinations = [nodeDst, bunDst, utilsDst];
+        for (const destination of destinations) assertNoSymlinkPath(destination);
+        for (const destination of destinations) assertNoSymlinksInTree(destination);
+        for (const destination of destinations) ensureDirectorySync(destination, 0o755);
 
         if (localSrc) {
             // Local workspace refreshes keep the existing per-file transaction
             // semantics; invalidate readiness before their first live mutation.
-            clearNodePolyfillMarker(cacheDir);
+            unlinkIfPresent(nodePolyfillMarker(cacheDir));
             if (!localSrc.bun) throw new Error(`No Bun polyfill sources found beside ${localSrc.node}`);
             if (!localSrc.utils) throw new Error(`No shared polyfill sources found beside ${localSrc.node}`);
             log.debug('setup', () => `Installing from local source: ${localSrc.root}`);

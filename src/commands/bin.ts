@@ -13,12 +13,6 @@ const asyncfs = import.meta.use('asyncfs');
 
 type BinaryInvocation = Pick<ParsedCli, 'kernelArgs' | 'kernelFlags' | 'flags' | 'commandOptions'>;
 
-/** Map a native wait result to the shell exit-code convention. */
-export function childExitCode(info: CModuleProcess.ExitInfo): number {
-    if (info.term_signal === null) return info.exit_status;
-    return 128 + info.term_signal;
-}
-
 async function chmodExecutableQuietly(path: string): Promise<void> {
     try {
         await asyncfs.chmod(path, 0o755);
@@ -39,9 +33,9 @@ export async function spawnBinary(
     const requestedCacheDir = cacheDir ?? (typeof flags['cache-dir'] === 'string' ? flags['cache-dir'] : undefined);
     // --lock-dir controls lock persistence only; the executable resolves from cwd.
     const lockDir = typeof flags['lock-dir'] === 'string' ? flags['lock-dir'] : cwd;
-    let resolved = resolveCachedBinary(binName, cwd, requestedCacheDir);
+    let resolved = withBinResolver(cwd, requestedCacheDir, resolver => resolver.resolve(binName, cwd, { global: true }));
     if (!resolved) {
-        const packageSpec = npmPackageSpecifier(binName, cwd, requestedCacheDir);
+        const packageSpec = withBinResolver(cwd, requestedCacheDir, resolver => resolver.npmPackageSpecifier(binName));
         if (!packageSpec) {
             console.error(`Command '${binName}' could not be resolved.`);
             return 1;
@@ -60,9 +54,9 @@ export async function spawnBinary(
         const cacheCode = await rawExec(cacheArgs, cacheEnv, os.tmpDir);
         if (cacheCode !== 0) return cacheCode;
 
-        resolved = resolveCachedBinary(binName, cwd, requestedCacheDir);
+        resolved = withBinResolver(cwd, requestedCacheDir, resolver => resolver.resolve(binName, cwd, { global: true }));
         if (!resolved) {
-            console.error(explainBinary(binName, cwd, requestedCacheDir) ?? `Command '${binName}' could not be resolved.`);
+            console.error(withBinResolver(cwd, requestedCacheDir, resolver => resolver.explain(binName)) ?? `Command '${binName}' could not be resolved.`);
             return 1;
         }
     }
@@ -95,23 +89,11 @@ function withBinResolver<T>(cwd: string, cacheDir: string | undefined, fn: (reso
     }
 }
 
-function resolveCachedBinary(binName: string, cwd: string, cacheDir?: string) {
-    return withBinResolver(cwd, cacheDir, resolver => resolver.resolve(binName, cwd, { global: true }));
-}
-
-function npmPackageSpecifier(binName: string, cwd: string, cacheDir?: string): string | null {
-    return withBinResolver(cwd, cacheDir, resolver => resolver.npmPackageSpecifier(binName));
-}
-
-function explainBinary(binName: string, cwd: string, cacheDir?: string): string | null {
-    return withBinResolver(cwd, cacheDir, resolver => resolver.explain(binName));
-}
-
 async function rawExec(argv: string[], env: Record<string, string>, cwd: string): Promise<number> {
     const child = process.spawn(argv, {
         stdin: 'inherit', stdout: 'inherit', stderr: 'inherit',
         env, cwd,
     });
     const info = await child.wait();
-    return childExitCode(info);
+    return info.term_signal === null ? info.exit_status : 128 + info.term_signal;
 }
