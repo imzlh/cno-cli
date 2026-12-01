@@ -14,15 +14,15 @@
 
 ### 当前状态与验证边界
 
-- 根仓 HEAD 为 `0889d8b`（包含前一提交的 Inspector network wire 重构与本节交接文档）；当前根还保留 `src/commands/run.ts`、`src/commands/test-result-pipe.ts` 的未提交改动。已提交 `cno` HEAD 为 `3fa5ebf`、`ext-oxc` 为 `4b176b9`、`http` 为 `4409c01`，`cts` 为 `6a0f736`，Sucrase 为 `54c13f7`。CTS 另有 `src/resolve/pkg.ts` 未提交改动。
-- 共享工作区 `cno` 仅 `src/node/url/mod.ts` 仍未提交；其余刚完成的 timer/crypto/stream/Request 改动已有上述独立提交。保留 url 改动，确认归属后再单独验证/提交。`http`、`ext-oxc` 和 Sucrase 工作树干净。当前根、cno 的 direct TypeScript 检查均通过；`pnpm run type-check` 包装器因 registry 没有可获取的 `@pnpm/linux-x64@12.18.0` 而失败，需后续检查本机 pnpm 选择/registry 配置。
+- 根仓 HEAD 为 `acf1f65`（包含 Inspector network wire、CLI stdin/result-pipe、以及本节交接文档）；当前根工作树干净。已提交 `cno` HEAD 为 `1f21424`、`ext-oxc` 为 `4b176b9`、`http` 为 `4409c01`，`cts` 为 `65fca66`，Sucrase 为 `54c13f7`。本轮 cno URL 与 CTS resolver 改动均已独立提交并同步 gitlink。
+- 当前根及已初始化嵌套仓工作树均干净；未提交的并行改动已由后续批次收录。根、cno 的 direct TypeScript 检查均通过；`pnpm run type-check` 包装器曾因 registry 没有可获取的 `@pnpm/linux-x64@12.18.0` 而失败，需后续检查本机 pnpm 选择/registry 配置。
 - Node assert/process 与 H1/H2 测试使用 Dec 2 00:05 的 staged native binary，并刷新了 setup/polyfill；本轮没有 native rebuild，也没有全仓 full suite。直接 TypeScript 检查通过，但 pnpm wrapper 未通过。进程 report 的默认文件名/序号边界、跨平台运行仍需后续维护者补齐。
 - REPL CPU 忙循环无法被 SIGINT 打断已在 PTY 复现，但未实现修复。临时 `sigaction` chain/独立 `sigwait` 会与 libuv 进程级 signal owner 争用，不是可接受的小补丁。若继续实现，先设计 libuv Unix/Windows embedder signal hook 与 QuickJS owned eval/cancellation API；跨 await 要确保取消后底层 Promise 不能恢复原 coroutine，并先补 native lifecycle/runtime 隔离测试。此项不要宣称已经支持。
 
 ### 接手顺序
 
-1. 先逐个检查根 `src/commands/run.ts`、`src/commands/test-result-pipe.ts`，`cno/src/node/url/mod.ts` 与 `cts/src/resolve/pkg.ts` 的 dirty diff，确认作者/边界后再为每个独立改动做 focused test、type-check 与单独提交；不要 reset、clean 或 blanket-stage。
-2. 已知 `pathApi` 诊断在随后的 url dirty 迭代中消失，根/cno direct TypeScript 检查已通过；再用可用的本地 pnpm/registry 配置恢复 `pnpm run type-check` 命令验证，网络失败按需使用代理 `http://localhost:7897`。
+1. 保持逐仓、逐批审查；当前工作树干净，下一批若出现 dirty，先确认文件归属再做 focused test、type-check 与单独提交，不要 reset、clean 或 blanket-stage。
+2. `pathApi` 诊断已随 URL 重构消失，根/cno direct TypeScript 检查已通过；再用可用的本地 pnpm/registry 配置恢复 `pnpm run type-check` 命令验证，网络失败按需使用代理 `http://localhost:7897`。
 3. Decorator 后续对齐放在 Sucrase 与 `ext-oxc` 各自语法/转换测试中；`tests/cts` 只覆盖后端选择、诊断/source-map、CJS/ESM 等集成契约。按 TypeScript oracle 对照 parser 和 runtime 语义，不以表面输出代替 decorator evaluation 顺序/异常语义验证。
 4. 维护边界覆盖根 CLI/Inspector、CTS、Web/Deno/Node/Bun、HTTP、circu.js/native、OXC/QUIC、测试与文档。嵌套仓先提交，再更新根 gitlink；每次只提交已核实的独立批次。
 5. 再次暂停时只在本文件顶部追加日期交接，保留以下历史章节。
