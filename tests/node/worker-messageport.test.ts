@@ -2,6 +2,11 @@ import { deepStrictEqual, strictEqual, ok } from 'node:assert';
 import { MessageChannel, MessagePort, receiveMessageOnPort } from 'node:worker_threads';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 
+Deno.test('worker_threads: MessagePort listener method aliases match EventEmitter', () => {
+    strictEqual(MessagePort.prototype.addListener, MessagePort.prototype.on);
+    strictEqual(MessagePort.prototype.off, MessagePort.prototype.removeListener);
+});
+
 // --- 1. receiveMessageOnPort returns undefined on empty port -----------------
 
 Deno.test('worker_threads: receiveMessageOnPort returns undefined when empty', () => {
