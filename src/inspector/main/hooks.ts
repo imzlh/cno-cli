@@ -177,10 +177,6 @@ export class Hooks {
 
 	/** Map a physical file to the scriptId/url announced via scriptParsed. */
 	frameLocationFor(file: string): { scriptId: string; url: string } {
-		return this.scriptFrameLocation(file)
-	}
-
-	private scriptFrameLocation(file: string): { scriptId: string; url: string } {
 		for (const [specPath, sourcePath] of this.scriptSourcePaths) {
 			if (sameScriptPath(file, specPath) || sameScriptPath(file, sourcePath)) {
 				return { scriptId: specPath, url: devtoolsScriptUrl(specPath, sourcePath) }
@@ -202,7 +198,7 @@ export class Hooks {
 					lineNumber: frame.lineNumber,
 					columnNumber: frame.columnNumber,
 				}
-			const loc = this.scriptFrameLocation(mapped.filePath)
+			const loc = this.frameLocationFor(mapped.filePath)
 			normalized.push({
 				functionName: frame.functionName,
 				scriptId: loc.scriptId,
@@ -489,7 +485,7 @@ export class Hooks {
 						columnNumber: info.column - 1,
 					}
 				if (!isUserFile(mapped.filePath)) continue
-				const loc = this.scriptFrameLocation(mapped.filePath)
+				const loc = this.frameLocationFor(mapped.filePath)
 				callFrames.push({
 					functionName: fname,
 					scriptId: loc.scriptId,
@@ -538,9 +534,9 @@ export class Hooks {
 			state.bytes = 0
 			state.live.clear()
 			state.dropped.clear()
+			state.completed.clear()
 		}
 		this.streamRegisteredAt.clear()
-		for (const state of Object.values(this.bodySources)) state.completed.clear()
 		this.scriptHookInstalled = false
 		this.scriptInitHook = null
 		if (this.consoleOriginals) {
@@ -749,7 +745,7 @@ function devtoolsScriptUrl(specPath: string, sourcePath: string): string {
 	if (specPath.startsWith('jsr:')) return jsrDevtoolsUrl(specPath)
 	if (specPath.startsWith('npm:')) return npmDevtoolsUrl(specPath)
 	if (/^[A-Za-z]{2,}:/.test(specPath)) return `cno://modules/${encodePath(specPath)}`
-	return fileUrl(sourcePath)
+	return toFileUrl(sourcePath)
 }
 
 function jsrDevtoolsUrl(specPath: string): string {
@@ -762,10 +758,6 @@ function jsrDevtoolsUrl(specPath: string): string {
 function npmDevtoolsUrl(specPath: string): string {
 	const rest = specPath.slice(4).replace(/^\/+/, '')
 	return `npm://registry/${encodePath(rest)}`
-}
-
-function fileUrl(path: string): string {
-	return toFileUrl(path)
 }
 
 function sameScriptPath(a: string, b: string): boolean {
