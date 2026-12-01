@@ -233,29 +233,22 @@ Deno.test('DecompressionStream: binary payload round-trips byte-for-byte', async
 
 // --- 9. A throwing or junk-returning size() must error the stream ---------
 
-Deno.test('ReadableStream: throwing size() errors the stream instead of wedging it', async () => {
-    const rs = new ReadableStream({ start(c) { c.enqueue('a'); } },
-        { size: () => { throw new RangeError('boom'); }, highWaterMark: 1 });
-    const reader = rs.getReader();
-    // All three used to stay pending forever with the stream still 'readable'.
-    await rejects(() => withTimeout(reader.read(), 3000, 'first read'), RangeError);
-    await rejects(() => withTimeout(reader.read(), 3000, 'second read'), RangeError);
-    await rejects(() => withTimeout(reader.closed, 3000, 'closed'), RangeError);
+Deno.test('ReadableStream: throwing size() in start escapes construction', () => {
+    const reason = new RangeError('boom');
+    throws(() => new ReadableStream({ start(c) { c.enqueue('a'); } },
+        { size: () => { throw reason; }, highWaterMark: 1 }), error => error === reason);
 });
 
-Deno.test('ReadableStream: junk size() values error the stream', async () => {
+Deno.test('ReadableStream: junk size() values in start throw during construction', () => {
     for (const [label, size] of [
         ['NaN', () => NaN],
         ['-1', () => -1],
         ['string', () => 'x' as unknown as number],
         ['Infinity', () => Infinity],
     ] as const) {
-        const rs = new ReadableStream({ start(c) { c.enqueue('a'); } },
-            { size: size as (c: unknown) => number, highWaterMark: 1 });
-        const reader = rs.getReader();
-        await rejects(() => withTimeout(reader.read(), 3000, `read after size=${label}`), RangeError,
-            `size returning ${label} must error the stream`);
-        await rejects(() => withTimeout(reader.closed, 3000, `closed after size=${label}`), RangeError);
+        throws(() => new ReadableStream({ start(c) { c.enqueue('a'); } },
+            { size, highWaterMark: 1 }), RangeError,
+            `size returning ${label} in start must throw during construction`);
     }
 });
 
@@ -303,6 +296,300 @@ Deno.test('WritableStream: unawaited writes then close reach the sink', async ()
         await withTimeout(closing, 4000, `close hwm=${hwm}`);
         strictEqual(seen.length, n, `hwm=${hwm} must observe all ${n} writes`);
     }
+});
+
+Deno.test('Streams: startup and erroring preserve lifecycle gates and first reasons', async () => {
+    const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+    const observe = (promise: Promise<unknown>) => {
+        const state = { settled: false, fulfilled: false, value: undefined as unknown, reason: undefined as unknown };
+        const done = promise.then(value => {
+            Object.assign(state, { settled: true, fulfilled: true, value });
+        }, reason => {
+            Object.assign(state, { settled: true, reason });
+        });
+        return { state, done };
+    };
+    const expectRejected = async (result: ReturnType<typeof observe>, reason: unknown, label: string) => {
+        await withTimeout(result.done, 3000, label);
+        strictEqual(result.state.fulfilled, false, label);
+        strictEqual(result.state.reason, reason, label);
+    };
+    const reasons = [undefined, null, false, { marker: 'startup-first' }];
+
+    for (const kind of ['readable', 'writable', 'transform'] as const) {
+        for (const reason of reasons) {
+            let called = false;
+            let threw = false;
+            const configuration = {
+                start() {
+                    called = true;
+                    strictEqual(this, configuration, `${kind}: start receiver`);
+                    throw reason;
+                },
+            };
+            try {
+                if (kind === 'readable') new ReadableStream(configuration);
+                else if (kind === 'writable') new WritableStream(configuration);
+                else new TransformStream(configuration);
+            } catch (error) {
+                threw = true;
+                strictEqual(error, reason, `${kind}: synchronous throw identity`);
+            }
+            strictEqual(called, true, `${kind}: start is synchronous`);
+            strictEqual(threw, true, `${kind}: start throw escapes construction`);
+        }
+    }
+
+    for (const reason of reasons) {
+        const source = new ReadableStream({ start() { return Promise.reject(reason); } });
+        const reader = source.getReader();
+        await Promise.all([
+            expectRejected(observe(reader.closed), reason, 'rejected readable start: closed'),
+            expectRejected(observe(reader.read()), reason, 'rejected readable start: read'),
+        ]);
+        const sink = new WritableStream({ start() { return Promise.reject(reason); } });
+        const writer = sink.getWriter();
+        await Promise.all([
+            expectRejected(observe(writer.closed), reason, 'rejected writable start: closed'),
+            expectRejected(observe(writer.write(1)), reason, 'rejected writable start: write'),
+        ]);
+    }
+
+    for (const operation of ['write', 'close'] as const) {
+        for (const enqueue of [false, true]) {
+            const gate = Promise.withResolvers<void>();
+            const calls: string[] = [];
+            const transformer = {
+                start(controller: TransformStreamDefaultController<string>) {
+                    strictEqual(this, transformer, 'transform start receiver');
+                    if (enqueue) controller.enqueue('seed');
+                    return gate.promise;
+                },
+                transform(chunk: string, controller: TransformStreamDefaultController<string>) {
+                    calls.push('transform');
+                    controller.enqueue(chunk);
+                },
+                flush() { calls.push('flush'); },
+            };
+            const stream = new TransformStream(transformer);
+            const reader = stream.readable.getReader();
+            const writer = stream.writable.getWriter();
+            if (enqueue) {
+                deepStrictEqual(await withTimeout(reader.read()), { value: 'seed', done: false });
+            }
+            const reading = observe(reader.read());
+            const pending = observe(operation === 'write' ? writer.write('chunk') : writer.close());
+            const closed = observe(writer.closed);
+            await tick();
+            deepStrictEqual(calls, [], `${operation}: start gates user algorithms`);
+            strictEqual(pending.state.settled, false, `${operation}: start gates operation`);
+            strictEqual(reading.state.settled, false, `${operation}: no premature output`);
+            gate.resolve();
+            await withTimeout(Promise.all([pending.done, reading.done]));
+            strictEqual(pending.state.fulfilled, true);
+            deepStrictEqual(calls, [operation === 'write' ? 'transform' : 'flush']);
+            deepStrictEqual(reading.state.value, operation === 'write'
+                ? { value: 'chunk', done: false } : { value: undefined, done: true });
+            if (operation === 'write') await withTimeout(writer.close());
+            await withTimeout(closed.done);
+            strictEqual(closed.state.fulfilled, true);
+        }
+    }
+
+    for (const kind of ['writable', 'transform'] as const) {
+        for (const mode of ['reject', 'error-close', 'error-abort', 'abort', 'terminate'] as const) {
+            if (kind === 'writable' && mode === 'terminate') continue;
+            for (const reason of reasons) {
+                for (const rejectStart of [false, true]) {
+                    const gate = Promise.withResolvers<void>();
+                    const second = { marker: 'startup-second' };
+                    const calls: unknown[] = [];
+                    let terminationReason: unknown;
+                    const configuration = {
+                        start(controller: WritableStreamDefaultController | TransformStreamDefaultController) {
+                            if (mode.startsWith('error')) controller.error(reason);
+                            if (mode === 'terminate' && 'terminate' in controller) controller.terminate();
+                            return gate.promise;
+                        },
+                        write() { calls.push('write'); },
+                        transform() { calls.push('transform'); },
+                        close() { calls.push('close'); },
+                        flush() { calls.push('flush'); },
+                        abort(value: unknown) { calls.push(value); },
+                    };
+                    const stream = kind === 'writable'
+                        ? new WritableStream(configuration) : new TransformStream(configuration);
+                    const writer = ('writable' in stream ? stream.writable : stream).getWriter();
+                    const closed = observe(writer.closed);
+                    const writing = observe(writer.write(1));
+                    const ready = observe(writer.ready);
+                    const pending = mode === 'error-close' ? observe(writer.close())
+                        : mode.endsWith('abort') || mode === 'abort' || mode === 'terminate'
+                            ? observe(writer.abort(mode === 'abort' ? reason : second)) : null;
+                    let reading: ReturnType<typeof observe> | null = null;
+                    if ('readable' in stream) {
+                        const reader = stream.readable.getReader();
+                        observe(reader.closed);
+                        reading = observe(reader.read());
+                    }
+                    await tick();
+                    strictEqual(closed.state.settled, false, `${kind}/${mode}: closed waits for start`);
+                    if (pending) strictEqual(pending.state.settled, false, `${kind}/${mode}: terminal operation waits`);
+                    deepStrictEqual(calls, [], `${kind}/${mode}: no user algorithm before start`);
+                    if (mode === 'terminate') {
+                        strictEqual(writing.state.reason instanceof TypeError, true);
+                        terminationReason = writing.state.reason;
+                    }
+                    if (rejectStart || mode === 'reject') gate.reject(second);
+                    else gate.resolve();
+                    const expected = mode === 'terminate' ? terminationReason : mode === 'reject' ? second : reason;
+                    await Promise.all([
+                        expectRejected(closed, expected, `${kind}/${mode}: closed reason`),
+                        expectRejected(writing, expected, `${kind}/${mode}: write reason`),
+                    ]);
+                    if (mode !== 'reject') await expectRejected(ready, expected, `${kind}/${mode}: ready reason`);
+                    if (pending) {
+                        if (mode === 'abort') {
+                            await withTimeout(pending.done);
+                            if (kind === 'transform' && rejectStart) {
+                                await expectRejected(pending, second, 'transform abort observes readable startup error');
+                            } else strictEqual(pending.state.fulfilled, true);
+                        } else await expectRejected(pending, expected, `${kind}/${mode}: terminal reason`);
+                    }
+                    deepStrictEqual(calls, kind === 'writable' && mode === 'abort' ? [reason] : []);
+                    if (reading) {
+                        if (mode === 'terminate') {
+                            await withTimeout(reading.done);
+                            deepStrictEqual(reading.state.value, { value: undefined, done: true });
+                        } else {
+                            const readableReason = mode === 'abort' && rejectStart ? second : expected;
+                            await expectRejected(reading, readableReason, `${kind}/${mode}: readable reason`);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (const operation of ['write', 'close'] as const) {
+        for (const action of ['error', 'abort', 'error-abort'] as const) {
+            for (const rejectOperation of [false, true]) {
+                const gate = Promise.withResolvers<void>();
+                const entered = Promise.withResolvers<void>();
+                const first = { marker: 'inflight-first' };
+                const second = { marker: 'inflight-second' };
+                const aborted: unknown[] = [];
+                let controller!: WritableStreamDefaultController;
+                const stream = new WritableStream({
+                    start(value) { controller = value; },
+                    write() { entered.resolve(); return gate.promise; },
+                    close() { entered.resolve(); return gate.promise; },
+                    abort(reason) { aborted.push(reason); },
+                });
+                const writer = stream.getWriter();
+                const closed = observe(writer.closed);
+                const pending = observe(operation === 'write' ? writer.write(1) : writer.close());
+                await withTimeout(entered.promise);
+                if (action.startsWith('error')) controller.error(first);
+                const abort = action.endsWith('abort')
+                    ? observe(writer.abort(action === 'abort' ? first : second)) : null;
+                const ready = observe(writer.ready);
+                await tick();
+                strictEqual(closed.state.settled, false, `${operation}/${action}: closed waits for sink`);
+                if (abort) strictEqual(abort.state.settled, false, `${operation}/${action}: abort waits for sink`);
+                await expectRejected(ready, first, `${operation}/${action}: ready is replaced after error`);
+                if (rejectOperation) gate.reject(second);
+                else gate.resolve();
+                await withTimeout(pending.done);
+                if (rejectOperation) await expectRejected(pending, second, `${operation}: sink rejection`);
+                else strictEqual(pending.state.fulfilled, true, `${operation}: in-flight success`);
+                if (operation === 'close' && !rejectOperation) {
+                    await withTimeout(closed.done);
+                    strictEqual(closed.state.fulfilled, true, 'successful in-flight close wins');
+                    if (abort) {
+                        await withTimeout(abort.done);
+                        strictEqual(abort.state.fulfilled, true);
+                    }
+                } else {
+                    await expectRejected(closed, first, `${operation}: first closed reason`);
+                    if (abort) {
+                        if (operation === 'close' && rejectOperation) {
+                            await expectRejected(abort, second, 'failed in-flight close rejects abort');
+                        } else if (action === 'error-abort') {
+                            await expectRejected(abort, first, 'abort preserves prior error');
+                        } else {
+                            await withTimeout(abort.done);
+                            strictEqual(abort.state.fulfilled, true);
+                        }
+                    }
+                }
+                deepStrictEqual(aborted, operation === 'write' && action === 'abort' ? [first] : []);
+            }
+        }
+    }
+
+    for (const rejectAbort of [false, true]) {
+        const gate = Promise.withResolvers<void>();
+        const abortGate = Promise.withResolvers<void>();
+        const first = { marker: 'abort-first' };
+        const second = { marker: 'abort-second' };
+        const calls: unknown[] = [];
+        const stream = new WritableStream({
+            start() { return gate.promise; },
+            abort(reason) { calls.push(reason); return abortGate.promise; },
+        });
+        const writer = stream.getWriter();
+        const closed = observe(writer.closed);
+        const abort = observe(writer.abort(first));
+        await tick();
+        strictEqual(closed.state.settled, false, 'abort waits for startup');
+        strictEqual(abort.state.settled, false);
+        deepStrictEqual(calls, []);
+        gate.resolve();
+        await tick();
+        deepStrictEqual(calls, [first]);
+        strictEqual(closed.state.settled, false, 'closed waits for sink abort');
+        strictEqual(abort.state.settled, false, 'abort waits for sink abort');
+        await withTimeout(writer.abort(second));
+        writer.releaseLock();
+        await withTimeout(closed.done);
+        strictEqual(closed.state.reason instanceof TypeError, true, 'release rejects old closed promise');
+        const reacquired = stream.getWriter();
+        await expectRejected(observe(reacquired.closed), first, 'reacquired writer observes terminal error');
+        if (rejectAbort) abortGate.reject(second);
+        else abortGate.resolve();
+        if (rejectAbort) await expectRejected(abort, second, 'sink abort rejection');
+        else {
+            await withTimeout(abort.done);
+            strictEqual(abort.state.fulfilled, true);
+        }
+        await withTimeout(reacquired.abort(second));
+        deepStrictEqual(calls, [first], 'terminal abort does not call sink again');
+    }
+
+    const gate = Promise.withResolvers<void>();
+    const first = { marker: 'signal-first' };
+    const second = { marker: 'signal-second' };
+    let abortCalls = 0;
+    const stream = new WritableStream({
+        start(controller) {
+            controller.signal.addEventListener('abort', () => controller.error(first));
+            return gate.promise;
+        },
+        abort() { abortCalls++; },
+    });
+    const writer = stream.getWriter();
+    const closed = observe(writer.closed);
+    const abort = observe(writer.abort(second));
+    await tick();
+    strictEqual(closed.state.settled, false, 'signal listener error waits for startup');
+    strictEqual(abort.state.settled, false);
+    gate.resolve();
+    await Promise.all([
+        expectRejected(closed, first, 'signal listener preserves first error'),
+        expectRejected(abort, first, 'signal listener error rejects abort'),
+    ]);
+    strictEqual(abortCalls, 0, 'signal listener error prevents sink abort');
 });
 
 Deno.test('WritableStream: errors preserve queued reasons without canceling an in-flight sink write', async () => {
