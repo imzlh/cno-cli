@@ -209,6 +209,22 @@ Deno.test('stream: Readable.from propagates async iterable errors after yielded 
     strictEqual(errorEvents, 1, 'iterator error must be emitted exactly once');
 });
 
+Deno.test('stream: async iterator does not retain an error listener after close', async () => {
+    const readable = new Readable({ read() {} });
+    const destroyError = new Error('destroyed');
+    readable.on('error', () => {});
+    const closed = new Promise<void>(resolve => readable.once('close', resolve));
+    readable.destroy(destroyError);
+    await closed;
+
+    const listenerCount = readable.listenerCount('error');
+    await readable[Symbol.asyncIterator]().next().then(
+        () => { throw new Error('iterator next should reject'); },
+        error => strictEqual(error, destroyError),
+    );
+    strictEqual(readable.listenerCount('error'), listenerCount);
+});
+
 Deno.test('stream: Readable.from throws into a pending iterator without waiting for next', async () => {
     const calls: string[] = [];
     let started!: () => void;
@@ -261,6 +277,37 @@ Deno.test('stream: Readable.from throws into an iterator after next rejects', as
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('destroy timed out')), 1000)),
     ]);
     deepStrictEqual(calls, ['next', 'throw:next-failure']);
+});
+
+Deno.test('stream: Readable.from does not rethrow a late next rejection after destroy', async () => {
+    const calls: string[] = [];
+    let rejectNext!: (error: Error) => void;
+    let resolveNextStarted!: () => void;
+    const nextStarted = new Promise<void>(resolve => { resolveNextStarted = resolve; });
+    const iterator = {
+        next(): Promise<IteratorResult<unknown>> {
+            calls.push('next');
+            resolveNextStarted();
+            return new Promise((_, reject) => { rejectNext = reject; });
+        },
+        throw(error: Error): Promise<IteratorResult<unknown>> {
+            calls.push(`throw:${error.message}`);
+            return Promise.resolve({ done: true, value: undefined });
+        },
+        [Symbol.asyncIterator]() { return this; },
+    } as AsyncIterable<unknown>;
+    const readable = Readable.from(iterator);
+    readable.on('error', () => {});
+    const closed = new Promise<void>(resolveClose => readable.once('close', resolveClose));
+    readable.resume();
+    await nextStarted;
+    readable.destroy(new Error('stop'));
+    rejectNext(new Error('late-next-failure'));
+    await Promise.race([
+        closed,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('destroy timed out')), 1000)),
+    ]);
+    deepStrictEqual(calls, ['next', 'throw:stop']);
 });
 
 Deno.test('stream: Readable.from waits for early-break iterator cleanup and emits its error', async () => {
