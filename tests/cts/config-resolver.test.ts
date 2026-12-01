@@ -1112,7 +1112,7 @@ Deno.test('cts source cache: remote detection and empty local cache are stable',
         strictEqual(isRemote(spec), false);
     }
     const cache = new JscCache();
-    strictEqual(cache.hasFresh('/tmp/nope.ts', false), false);
+    strictEqual(cache.checkFreshness('/tmp/nope.ts', false).fresh, false);
     strictEqual(cache.load('/tmp/nope.ts', false), null);
 });
 

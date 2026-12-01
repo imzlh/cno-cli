@@ -197,6 +197,46 @@ Deno.test('cts linker: hard mode uses virtual store; store read-only', async () 
     }
 });
 
+Deno.test('cts linker: npm aliases resolve through their install slot', async () => {
+    for (const mode of ['soft', 'hard'] as const) {
+        const root = makePosixTempDir(`linker-npm-alias-${mode}`);
+        try {
+            const cacheDir = joinPaths(root, 'cache');
+            const projectDir = joinPaths(root, 'project');
+            const realDir = seedPkg(cacheDir, 'real-package', '1.2.3', { 'index.js': 'export {}\n' });
+            const hostDir = seedPkg(cacheDir, 'host-package', '1.0.0', { 'index.js': 'export {}\n' }, {
+                dependencies: { alias: 'npm:real-package@^1.0.0' },
+            });
+            mkdirSync(join(hostDir, 'node_modules'), { recursive: true });
+            symlinkSync(realDir, join(hostDir, 'node_modules', 'alias'));
+            mkdirSync(join(projectDir), { recursive: true });
+            const edges = [edge(
+                `${projectDir}/<entry>`,
+                'host-package',
+                'npm:host-package@1.0.0/index.js',
+                joinPaths(hostDir, 'index.js'),
+            )];
+
+            const views = buildInstallViewEdges(edges, joinPaths(cacheDir, 'npm'));
+            const aliasView = views.find(view => view.parentName === 'host-package' && view.depName === 'alias');
+            ok(aliasView, 'the alias slot must remain in the dependency graph');
+            strictEqual(aliasView!.depDir, realDir);
+
+            await materializeNodeModules(edges, mode, cacheDir, projectDir);
+            ok(existsSync(join(projectDir, 'node_modules', 'host-package')));
+            if (mode === 'hard') {
+                const aliasLink = join(projectDir, 'node_modules', '.cts', 'host-package@1.0.0',
+                    'node_modules', 'alias');
+                ok(lstatSync(aliasLink).isSymbolicLink());
+                strictEqual(rl(aliasLink), toPosixPath(join(projectDir, 'node_modules', '.cts',
+                    'real-package@1.2.3', 'node_modules', 'real-package')));
+            }
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    }
+});
+
 Deno.test('cts linker: hard diamond shares one body (unique packages, soft edges)', async () => {
     // Diamond: a→b, a→c, b→d, c→d. Unique pkgs=4; d body hardlinked once.
     const root = makePosixTempDir('linker-hard-diamond');
