@@ -143,54 +143,66 @@ export interface FetchConnection {
 
 export type NetworkSource = 'fetch' | 'serve'
 
-export interface NetFetchReq {
-	ev: NetFetchKind.Req
-	source: 'fetch'
+interface NetworkRequestBase {
 	requestId: string
 	timestamp: number
 	url: string
 	method: string
 	headers: Record<string, string>
-	status?: number
 	postData?: Uint8Array
 	callFrames?: ConsoleCallFrame[]
-	resourceType?: 'Fetch' | 'XHR'
 }
 
-export interface NetFetchRes {
-	ev: NetFetchKind.Res
-	source: 'fetch'
+interface NetworkResponseBase {
 	requestId: string
 	timestamp: number
-	url?: string
 	status: number
 	headers: Record<string, string>
-	requestHeaders?: Record<string, string>
-	resourceType?: 'Fetch' | 'XHR'
-	connection?: FetchConnection
 }
 
-export interface NetFetchData {
-	ev: NetFetchKind.Data
-	source: 'fetch'
+interface NetworkDataBase {
 	requestId: string
 	timestamp: number
 	data: Uint8Array
 	byteLength: number
 }
 
-export interface NetFetchDone {
-	ev: NetFetchKind.Done
-	source: 'fetch'
+interface NetworkDoneBase {
 	requestId: string
 	timestamp: number
 	success: boolean
 	errorText?: string
-	connection?: FetchConnection
 	/** Accumulated response body (main-thread buffered). Undefined if no data received. */
 	body?: Uint8Array[]
 	/** Total byte length of all body chunks. */
 	totalBytes?: number
+}
+
+export interface NetFetchReq extends NetworkRequestBase {
+	ev: NetFetchKind.Req
+	source: 'fetch'
+	status?: number
+	resourceType?: 'Fetch' | 'XHR'
+}
+
+export interface NetFetchRes extends NetworkResponseBase {
+	ev: NetFetchKind.Res
+	source: 'fetch'
+	url?: string
+	requestHeaders?: Record<string, string>
+	resourceType?: 'Fetch' | 'XHR'
+	connection?: FetchConnection
+}
+
+export interface NetFetchData extends NetworkDataBase {
+	ev: NetFetchKind.Data
+	source: 'fetch'
+}
+
+export interface NetFetchDone extends NetworkDoneBase {
+	ev: NetFetchKind.Done
+	source: 'fetch'
+	connection?: FetchConnection
 }
 
 export type NetFetchEvent = NetFetchReq | NetFetchRes | NetFetchData | NetFetchDone
@@ -202,49 +214,26 @@ export enum NetServeKind {
 	Done = 3,
 }
 
-export interface NetServeReq {
+export interface NetServeReq extends NetworkRequestBase {
 	ev: NetServeKind.Req
 	source: 'serve'
-	requestId: string
-	timestamp: number
-	url: string
-	method: string
-	headers: Record<string, string>
-	postData?: Uint8Array
-	callFrames?: ConsoleCallFrame[]
 }
 
-export interface NetServeRes {
+export interface NetServeRes extends NetworkResponseBase {
 	ev: NetServeKind.Res
 	source: 'serve'
-	requestId: string
-	timestamp: number
 	url: string
-	status: number
 	statusText?: string
-	headers: Record<string, string>
 }
 
-export interface NetServeData {
+export interface NetServeData extends NetworkDataBase {
 	ev: NetServeKind.Data
 	source: 'serve'
-	requestId: string
-	timestamp: number
-	data: Uint8Array
-	byteLength: number
 }
 
-export interface NetServeDone {
+export interface NetServeDone extends NetworkDoneBase {
 	ev: NetServeKind.Done
 	source: 'serve'
-	requestId: string
-	timestamp: number
-	success: boolean
-	errorText?: string
-	/** Accumulated response body (main-thread buffered). Undefined if no data received. */
-	body?: Uint8Array[]
-	/** Total byte length of all body chunks. */
-	totalBytes?: number
 }
 
 export type NetServeEvent = NetServeReq | NetServeRes | NetServeData | NetServeDone
