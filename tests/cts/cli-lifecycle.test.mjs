@@ -237,48 +237,66 @@ test('REPL preserves read ownership when stopRead fails', { timeout: 1000 }, asy
     assert.equal(stops, 2);
 });
 
-test('REPL pauses redirected input while evaluating a submitted line', { timeout: 1000 }, async t => {
-    let release;
-    const evaluation = new Promise(resolve => { release = resolve; });
-    const chunks = [
-        new TextEncoder().encode('await slow()\n'),
-        new TextEncoder().encode('.exit\n'),
-    ];
-    let reads = 0;
-    const native = {
-        os: {
-            STDIN_FILENO: 0, STDOUT_FILENO: 1,
-            guessHandle: () => 'file',
-            uname: () => ({ sysname: 'Linux' }),
-            getenv() { throw new Error('unset'); },
-            exit(code) { throw new Error(`unexpected exit: ${code}`); },
-        },
-        streams: {},
-        signals: { signals: { SIGINT: 2 }, signal() { return { close() {} }; } },
-        console: { log() {}, warn() {}, error() {} },
-        engine: {
-            encodeString: value => new TextEncoder().encode(value),
-            eval: () => evaluation.then(() => ({ value: 1 })),
-            gc: { run() {} },
-        },
-        error: { errno: { EIO: -5 } },
-        fs: {
-            write(_fd, bytes) { return bytes.length; },
-            read(_fd, buffer) {
+for (const mode of ['file', 'tty']) {
+    test(`REPL limits ${mode} input to one chunk during evaluation and reaches EOF`, { timeout: 1000 }, async t => {
+        let release;
+        let evalCount = 0;
+        const evaluation = new Promise(resolve => { release = resolve; });
+        const chunks = [
+            new TextEncoder().encode('await slow()\n'),
+            new TextEncoder().encode('1+1\n'),
+        ];
+        let reads = 0;
+        let input;
+        class TTY {
+            size = [80, 24];
+            mode = 0;
+            constructor(fd, readable) { if (fd === 0 && readable) input = this; }
+            startRead() {
                 const chunk = chunks[reads++];
-                if (!chunk) return 0;
-                buffer.set(chunk);
-                return chunk.length;
+                setImmediate(() => this.onread?.(chunk ?? null, undefined));
+            }
+            stopRead() {}
+            write() {}
+        }
+        const native = {
+            os: {
+                STDIN_FILENO: 0, STDOUT_FILENO: 1,
+                guessHandle: () => mode,
+                uname: () => ({ sysname: 'Linux' }),
+                getenv() { throw new Error('unset'); },
+                exit(code) { throw new Error(`unexpected exit: ${code}`); },
             },
-        },
-    };
-    const { CnoRepl } = await fixture('src/commands/repl/runner.ts', { __test_use__: name => native[name] });
-    const repl = new CnoRepl({ history: { resetCursor() {}, append() {}, close() {} } });
-    t.after(() => repl.cleanup());
-    const session = repl.start();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(reads, 1, 'input must stop after the line whose evaluation is pending');
-    release();
-    await session;
-    assert.equal(reads, 2, 'the next chunk may be read after evaluation resumes');
-});
+            streams: { TTY, TTY_MODE_RAW_VT: 2, TTY_MODE_NORMAL: 0 },
+            signals: { signals: { SIGINT: 2 }, signal() { return { close() {} }; } },
+            console: { log() {}, warn() {}, error() {} },
+            engine: {
+                encodeString: value => new TextEncoder().encode(value),
+                eval: () => ++evalCount === 1
+                    ? evaluation.then(() => ({ value: 1 }))
+                    : Promise.resolve({ value: 2 }),
+                gc: { run() {} },
+            },
+            error: { errno: { EIO: -5 } },
+            fs: {
+                write(_fd, bytes) { return bytes.length; },
+                read(_fd, buffer) {
+                    const chunk = chunks[reads++];
+                    if (!chunk) return 0;
+                    buffer.set(chunk);
+                    return chunk.length;
+                },
+            },
+        };
+        const { CnoRepl } = await fixture('src/commands/repl/runner.ts', { __test_use__: name => native[name] });
+        const repl = new CnoRepl({ history: { resetCursor() {}, append() {}, close() {} } });
+        t.after(() => repl.cleanup());
+        const session = repl.start();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(reads, 1, `${mode}: input must stop after the line whose evaluation is pending`);
+        if (mode === 'tty') assert.ok(input, 'interactive input handle must be installed');
+        release();
+        await session;
+        assert.equal(reads, 3, `${mode}: second chunk and EOF must be reachable after evaluation`);
+    });
+}

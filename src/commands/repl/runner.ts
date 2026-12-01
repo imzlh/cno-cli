@@ -281,9 +281,7 @@ export class CnoRepl implements LineEditorHost {
                 throw 0;    // fallback
             }
             const bytes = res.slice(); // copy before async gap
-            // Stop the native source before queueing this chunk. Evaluation can
-            // await indefinitely; allowing another read during that pause would
-            // enqueue the entire redirected input (and its copies) in memory.
+            // Keep one input chunk in flight while submitted code awaits.
             this.#stopReadingQuietly();
             this.#processingInput = true;
             this.#cmdQueue = this.#cmdQueue.then(async () => {
