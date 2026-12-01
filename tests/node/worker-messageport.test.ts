@@ -87,6 +87,21 @@ Deno.test('worker_threads: postMessage without transfer', async () => {
     port2.close();
 });
 
+Deno.test('worker_threads upstream: addListener starts a MessagePort', async () => {
+    const { port1, port2 } = new MessageChannel();
+    try {
+        const got = new Promise<unknown>((resolve) => {
+            port2.addListener('message', resolve);
+        });
+        strictEqual(port2.hasRef(), true);
+        port1.postMessage('via-add-listener');
+        strictEqual(await got, 'via-add-listener');
+    } finally {
+        port1.close();
+        port2.close();
+    }
+});
+
 Deno.test('worker_threads upstream: MessagePort.off removes a message listener', async () => {
     const { port1, port2 } = new MessageChannel();
     try {
