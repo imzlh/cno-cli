@@ -185,11 +185,11 @@ export class NetworkDomain extends Domain {
 			}
 			return {}
 		})
-		for (const method of [
+		this.onNoop(
 			'Network.setCacheDisabled', 'Network.setBypassServiceWorker',
 			'Network.setAcceptedEncodings', 'Network.clearAcceptedEncodingsOverride',
 			'Network.setAttachDebugStack', 'Network.replayXHR',
-		]) this.on(method, () => ({}))
+		)
 		this.on('Network.streamResourceContent', async (p) => {
 			const requestId = this.reqStr(p, 'requestId')
 			// MEASURED against node v24.18: streaming an id that was never seen
@@ -301,7 +301,7 @@ export class NetworkDomain extends Domain {
 			for (const c of p.cookies.filter(isRecord)) this.cookies.push(this.makeCookie(c))
 			return {}
 		})
-		this.on('Network.clearBrowserCache', () => ({}))
+		this.onNoop('Network.clearBrowserCache')
 
 		// Bodies.
 		this.on('Network.getResponseBody', (p) => {

@@ -152,7 +152,7 @@ export class FetchDomain extends Domain {
 			this.settle(q.requestId, { action: 'fail', reason: q.errorReason ?? q.reason ?? 'BlockedByClient' })
 			return {}
 		})
-		this.on('Fetch.continueWithAuth', () => ({}))
+		this.onNoop('Fetch.continueWithAuth')
 		this.on('Fetch.continueResponse', (p) => {
 			const q = this.extract<FetchContinueResponseParams>(p)
 			this.settle(q.requestId, { action: 'continue' })

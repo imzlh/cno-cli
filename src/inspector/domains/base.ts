@@ -16,6 +16,10 @@ export abstract class Domain {
 		this.dispatcher.register(method, handler)
 	}
 
+	protected onNoop(...methods: string[]): void {
+		for (const method of methods) this.on(method, () => ({}))
+	}
+
 	/** Read a string field from decoded CDP params (undefined when absent). */
 	protected str(params: CdpParams, key: string): string | undefined {
 		const v = params[key]

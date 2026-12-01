@@ -213,15 +213,15 @@ export class DebuggerDomain extends Domain {
 		})
 
 		// Stubs — acknowledged so DevTools doesn't error, but unsupported by cno.
-		for (const method of [
+		this.onNoop(
 			'Debugger.setAsyncCallStackDepth', 'Debugger.setBlackboxPatterns',
 			'Debugger.setBlackboxedRanges', 'Debugger.setSkipAllPauses',
-		]) this.on(method, () => ({}))
+		)
 		this.on('Debugger.setScriptSource', () => ({ status: 'CompileError' }))
 		this.on('Debugger.searchInContent', () => ({ result: [] }))
 		this.on('Debugger.getStackTrace', () => ({ stackTrace: { callFrames: [] } }))
 		this.on('Debugger.restartFrame', () => ({ callFrames: [] }))
-		this.on('Debugger.setReturnValue', () => ({}))
+		this.onNoop('Debugger.setReturnValue')
 		this.on('Debugger.getPossibleBreakpoints', (p) => {
 			const start = isRecord(p.start) ? p.start : undefined
 			const end = isRecord(p.end) ? p.end : undefined

@@ -53,11 +53,11 @@ export class TargetDomain extends Domain {
 		this.on('Target.getBrowserContexts', () => ({ browserContextIds: [] }))
 		this.on('Target.createBrowserContext', () => ({ browserContextId: '' }))
 		this.on('Target.sendMessageToTarget', (p) => this.sendMessageToTarget(p))
-		for (const method of [
+		this.onNoop(
 			'Target.activateTarget', 'Target.detachFromTarget',
 			'Target.disposeBrowserContext', 'Target.setRemoteLocations',
 			'Target.exposeDevToolsProtocol',
-		]) this.on(method, () => ({}))
+		)
 	}
 
 	setEntryUrl(url: string): void {

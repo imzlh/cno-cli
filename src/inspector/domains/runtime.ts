@@ -156,10 +156,10 @@ export class RuntimeDomain extends Domain {
 				objectGroup: q.objectGroup,
 			})
 		})
-		for (const method of [
+		this.onNoop(
 			'Runtime.terminateExecution', 'Runtime.setMaxCallStackSizeToCapture',
 			'Runtime.setCustomObjectFormatterEnabled',
-		]) this.on(method, () => ({}))
+		)
 
 		this.on('Runtime.addBinding', (p) => {
 			const name = this.reqStr(p, 'name')
