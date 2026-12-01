@@ -799,6 +799,15 @@ Deno.test({ name: 'Worker: terminate interrupts blocked worker execution', timeo
             };`,
             expected: 'terminated',
         },
+        {
+            name: 'busy exit listener',
+            workerSource: `import process from 'node:process';
+                process.on('exit', () => {
+                    while (true) {}
+                });
+                self.onmessage = () => self.postMessage('ready');`,
+            expected: 'terminated',
+        },
     ];
 
     for (const testCase of cases) {
