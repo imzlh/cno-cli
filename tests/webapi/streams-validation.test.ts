@@ -13,13 +13,19 @@ import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
 // A hang is the failure mode these streams defects actually produce, and an awaited
 // promise that never settles reads as a pass to a test runner. Everything that could
 // wedge goes through this.
-const withTimeout = <T>(p: Promise<T>, ms = 4000, label = 'operation'): Promise<T> =>
-    Promise.race([
-        p,
-        new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error(`TIMEOUT: ${label} never settled within ${ms}ms`)), ms)
-        ),
-    ]);
+const withTimeout = async <T>(p: Promise<T>, ms = 4000, label = 'operation'): Promise<T> => {
+    let timer!: ReturnType<typeof setTimeout>;
+    try {
+        return await Promise.race([
+            p,
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`TIMEOUT: ${label} never settled within ${ms}ms`)), ms);
+            }),
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
+};
 
 const collect = async (rs: ReadableStream<Uint8Array>): Promise<Uint8Array> => {
     const parts: Uint8Array[] = [];
@@ -299,6 +305,47 @@ Deno.test('WritableStream: unawaited writes then close reach the sink', async ()
     }
 });
 
+Deno.test('WritableStream: errors preserve queued reasons without canceling an in-flight sink write', async () => {
+    for (const reason of [undefined, null, false, { marker: 'writable-error' }]) {
+        for (const mode of ['queued', 'in-flight'] as const) {
+            const entered = Promise.withResolvers<void>();
+            const unblock = Promise.withResolvers<void>();
+            const seen: string[] = [];
+            let controller!: WritableStreamDefaultController;
+            const stream = new WritableStream<string>({
+                start(value) {
+                    controller = value;
+                    if (mode === 'queued') return unblock.promise;
+                },
+                write(chunk) {
+                    seen.push(chunk);
+                    entered.resolve();
+                    return unblock.promise;
+                },
+            });
+            const writer = stream.getWriter();
+            const expectReason = (promise: Promise<unknown>, label: string): Promise<void> =>
+                rejects(withTimeout(promise, 3000, `${mode}: ${label}`), error => {
+                    strictEqual(error, reason, `${mode}: ${label}`);
+                    return true;
+                });
+            const checks = [expectReason(writer.closed, 'closed')];
+            const first = writer.write('first');
+            checks.push(mode === 'queued'
+                ? expectReason(first, 'first write')
+                : withTimeout(first, 3000, 'in-flight sink write'));
+            checks.push(expectReason(writer.write('second'), 'queued write'));
+            if (mode === 'in-flight') await withTimeout(entered.promise, 3000, 'sink entered');
+            controller.error(reason);
+            checks.push(expectReason(writer.write('after error'), 'write after error'));
+            checks.push(expectReason(writer.ready, 'ready after error'));
+            unblock.resolve();
+            await Promise.all(checks);
+            deepStrictEqual(seen, mode === 'queued' ? [] : ['first']);
+        }
+    }
+});
+
 Deno.test('ReadableStream: sized backpressure buffer drains on close', async () => {
     let controller: ReadableStreamDefaultController<string>;
     const n = 50;
@@ -535,13 +582,68 @@ Deno.test('pipeTo: piping a locked source rejects', async () => {
     await rejects(() => withTimeout(rs.pipeTo(new WritableStream({})), 4000, 'locked pipeTo'), TypeError);
 });
 
-Deno.test('TransformStream: a throwing transform errors both ends', async () => {
-    const ts = new TransformStream({ transform() { throw new Error('t-boom'); } });
-    const writer = ts.writable.getWriter();
-    const reader = ts.readable.getReader();
-    void writer.write('a').catch(() => {});
-    await rejects(() => withTimeout(reader.read(), 3000, 'transform throw read'), /t-boom/);
-    await rejects(() => withTimeout(writer.closed, 3000, 'transform throw closed'), /t-boom/);
+Deno.test('TransformStream: errors preserve both ends and prevent transforms after error', async () => {
+    for (const reason of [undefined, null, false, { marker: 'transform-error' }]) {
+        for (const mode of [
+            'before-write', 'queued-write', 'parked-identity', 'parked-filter', 'pending-read', 'throwing-transform',
+            'parked-cancel-identity', 'parked-cancel-filter', 'parked-abort-identity', 'parked-abort-filter',
+        ] as const) {
+            const canceled = mode === 'parked-cancel-identity' || mode === 'parked-cancel-filter';
+            const aborted = mode === 'parked-abort-identity' || mode === 'parked-abort-filter';
+            let controller!: TransformStreamDefaultController<number>;
+            let transformCalls = 0;
+            const transformer: Transformer<number, number> = {
+                start(value) { controller = value; },
+            };
+            if (!mode.endsWith('identity')) {
+                transformer.transform = (chunk, value) => {
+                    transformCalls++;
+                    if (mode === 'throwing-transform') throw reason;
+                    if (!mode.endsWith('filter')) value.enqueue(chunk);
+                };
+            }
+            const stream = new TransformStream(transformer);
+            const writer = stream.writable.getWriter();
+            const reader = stream.readable.getReader();
+            const expectReason = (promise: Promise<unknown>, label: string): Promise<void> =>
+                rejects(withTimeout(promise, 3000, `${mode}: ${label}`), error => {
+                    strictEqual(error, reason, `${mode}: ${label}`);
+                    return true;
+                });
+            const checks = [
+                canceled
+                    ? withTimeout(reader.closed, 3000, `${mode}: readable closed`)
+                    : expectReason(reader.closed, 'readable closed'),
+                expectReason(writer.closed, 'writable closed'),
+            ];
+            if (mode === 'pending-read' || mode === 'throwing-transform') {
+                checks.push(expectReason(reader.read(), 'pending read'));
+            }
+            if (mode !== 'before-write' && mode !== 'pending-read') {
+                checks.push(expectReason(writer.write(1), 'first write'));
+            }
+            if (mode.startsWith('parked-')) {
+                await new Promise(resolve => setTimeout(resolve, 0));
+            }
+            if (canceled) checks.push(withTimeout(reader.cancel(reason), 3000, `${mode}: cancel`));
+            else if (aborted) {
+                checks.push(withTimeout(writer.abort(reason), 3000, `${mode}: abort`));
+                checks.push(expectReason(reader.read(), 'abort read'));
+            } else if (mode !== 'throwing-transform') controller.error(reason);
+            await Promise.all(checks);
+            if (canceled) {
+                deepStrictEqual(await withTimeout(reader.read(), 3000, `${mode}: canceled read`),
+                    { value: undefined, done: true });
+            } else {
+                await expectReason(reader.read(), 'read after error');
+            }
+            await Promise.all([
+                expectReason(writer.write(2), 'write after error'),
+                expectReason(writer.ready, 'ready after error'),
+            ]);
+            strictEqual(transformCalls, mode === 'throwing-transform' ? 1 : 0, mode);
+        }
+    }
 });
 
 Deno.test('TransformStream: a throwing flush rejects close and errors the readable', async () => {
