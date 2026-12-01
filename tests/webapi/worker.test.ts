@@ -775,6 +775,90 @@ Deno.test('Worker upstream: terminate is idempotent and Worker has web toStringT
     }
 });
 
+Deno.test({ name: 'Worker: terminate interrupts blocked worker execution', timeout: 15000 }, async () => {
+    const cases = [
+        {
+            name: 'Atomics.wait',
+            workerSource: `self.onmessage = ({ data }) => {
+                self.postMessage('ready');
+                const state = new Int32Array(data);
+                try {
+                    Atomics.wait(state, 0, 0);
+                } catch {
+                    Atomics.store(state, 1, 1);
+                }
+                Atomics.store(state, 2, 1);
+            };`,
+            expected: 'terminated 0 0',
+        },
+        {
+            name: 'busy JavaScript loop',
+            workerSource: `self.onmessage = () => {
+                self.postMessage('ready');
+                while (true) {}
+            };`,
+            expected: 'terminated',
+        },
+    ];
+
+    for (const testCase of cases) {
+        const source = `
+            const workerSource = ${JSON.stringify(testCase.workerSource)};
+            const worker = new Worker('data:application/typescript;base64,' + btoa(workerSource), { type: 'module' });
+            const state = new Int32Array(new SharedArrayBuffer(12));
+            worker.onmessage = () => {
+                setTimeout(() => {
+                    worker.terminate();
+                    console.log('terminated' + (${JSON.stringify(testCase.name)} === 'Atomics.wait'
+                        ? ' ' + Atomics.load(state, 1) + ' ' + Atomics.load(state, 2)
+                        : ''));
+                }, 25);
+            };
+            worker.postMessage(${JSON.stringify(testCase.name)} === 'Atomics.wait' ? state.buffer : 'start');
+        `;
+        const result = await runWorkerProcess(source, 3000);
+        strictEqual(result.timedOut, false, `${testCase.name}: termination did not hang`);
+        strictEqual(result.code, 0, `${testCase.name}: ${result.stderr}`);
+        strictEqual(result.stdout.trim(), testCase.expected, `${testCase.name}: ${result.stdout}`);
+        ok(!result.stderr.includes('InternalError: interrupted'), `${testCase.name}: ${result.stderr}`);
+    }
+
+    const isolation = await runWorkerProcess(`
+        const source = ${JSON.stringify(`self.onmessage = ({ data }) => {
+            self.postMessage('ready');
+            Atomics.wait(new Int32Array(data), 0, 0);
+            self.postMessage('awake');
+        };`)};
+        const shared = new SharedArrayBuffer(4);
+        const first = new Worker('data:application/typescript;base64,' + btoa(source), { type: 'module' });
+        const second = new Worker('data:application/typescript;base64,' + btoa(source), { type: 'module' });
+        let ready = 0;
+        let secondAwoke = false;
+        const checkReady = () => {
+            ready++;
+            if (ready !== 2) return;
+            setTimeout(() => {
+                first.terminate();
+                setTimeout(() => {
+                    second.terminate();
+                    console.log(secondAwoke ? 'cross-runtime wake' : 'isolated');
+                }, 25);
+            }, 25);
+        };
+        first.onmessage = (event) => event.data === 'ready' ? checkReady() : undefined;
+        second.onmessage = (event) => {
+            if (event.data === 'ready') checkReady();
+            else if (event.data === 'awake') secondAwoke = true;
+        };
+        first.postMessage(shared);
+        second.postMessage(shared);
+    `, 3000);
+    strictEqual(isolation.timedOut, false, `runtime targeting: termination did not hang`);
+    strictEqual(isolation.code, 0, `runtime targeting: ${isolation.stderr}`);
+    strictEqual(isolation.stdout.trim(), 'isolated', `runtime targeting: ${isolation.stdout}`);
+    ok(!isolation.stderr.includes('InternalError: interrupted'), `runtime targeting: ${isolation.stderr}`);
+});
+
 Deno.test({ name: 'Worker: nested workers can exchange messages', timeout: 10000 }, async () => {
     const dir = Deno.makeTempDirSync({ prefix: 'cno-web-worker-nested-' });
     const childFile = `${dir}/child.ts`;
