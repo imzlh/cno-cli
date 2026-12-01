@@ -47,17 +47,17 @@ export class TargetDomain extends Domain {
 		})
 		this.on('Target.getTargets', () => ({ targetInfos: [this.makeTarget()] }))
 		this.on('Target.getTargetInfo', () => ({ targetInfo: this.makeTarget() }))
-		this.on('Target.activateTarget', () => ({}))
 		this.on('Target.closeTarget', () => ({ success: false }))
-		this.on('Target.detachFromTarget', () => ({}))
 		this.on('Target.attachToTarget', () => ({ sessionId: SESSION_ID }))
 		this.on('Target.createTarget', () => ({ targetId: TARGET_ID }))
 		this.on('Target.getBrowserContexts', () => ({ browserContextIds: [] }))
 		this.on('Target.createBrowserContext', () => ({ browserContextId: '' }))
-		this.on('Target.disposeBrowserContext', () => ({}))
-		this.on('Target.setRemoteLocations', () => ({}))
 		this.on('Target.sendMessageToTarget', (p) => this.sendMessageToTarget(p))
-		this.on('Target.exposeDevToolsProtocol', () => ({}))
+		for (const method of [
+			'Target.activateTarget', 'Target.detachFromTarget',
+			'Target.disposeBrowserContext', 'Target.setRemoteLocations',
+			'Target.exposeDevToolsProtocol',
+		]) this.on(method, () => ({}))
 	}
 
 	setEntryUrl(url: string): void {

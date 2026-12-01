@@ -156,9 +156,10 @@ export class RuntimeDomain extends Domain {
 				objectGroup: q.objectGroup,
 			})
 		})
-		this.on('Runtime.terminateExecution', () => ({}))
-		this.on('Runtime.setMaxCallStackSizeToCapture', () => ({}))
-		this.on('Runtime.setCustomObjectFormatterEnabled', () => ({}))
+		for (const method of [
+			'Runtime.terminateExecution', 'Runtime.setMaxCallStackSizeToCapture',
+			'Runtime.setCustomObjectFormatterEnabled',
+		]) this.on(method, () => ({}))
 
 		this.on('Runtime.addBinding', (p) => {
 			const name = this.reqStr(p, 'name')

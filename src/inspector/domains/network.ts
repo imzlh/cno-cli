@@ -185,12 +185,11 @@ export class NetworkDomain extends Domain {
 			}
 			return {}
 		})
-		this.on('Network.setCacheDisabled', () => ({}))
-		this.on('Network.setBypassServiceWorker', () => ({}))
-		this.on('Network.setAcceptedEncodings', () => ({}))
-		this.on('Network.clearAcceptedEncodingsOverride', () => ({}))
-		this.on('Network.setAttachDebugStack', () => ({}))
-		this.on('Network.replayXHR', () => ({}))
+		for (const method of [
+			'Network.setCacheDisabled', 'Network.setBypassServiceWorker',
+			'Network.setAcceptedEncodings', 'Network.clearAcceptedEncodingsOverride',
+			'Network.setAttachDebugStack', 'Network.replayXHR',
+		]) this.on(method, () => ({}))
 		this.on('Network.streamResourceContent', async (p) => {
 			const requestId = this.reqStr(p, 'requestId')
 			// MEASURED against node v24.18: streaming an id that was never seen

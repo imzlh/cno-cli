@@ -28,17 +28,15 @@ export class CdpChannel {
 	takeSocket(ws: WebSocket): WebSocket | null {
 		const previous = this.socket === ws ? null : this.socket
 		this.socket = ws
+		// Clear the old sink before the displaced session is released. Domain
+		// teardown may emit events, which must never reach the replacement.
+		this.sink = null
 		return previous
 	}
-	clearSocket(ws: WebSocket): void {
-		if (this.socket === ws) this.socket = null
-	}
-	clearSink(sink: CdpSink): void {
-		if (this.sink === sink) this.sink = null
-	}
-	/** Unconditional detach, for a displaced connection whose caller has no sink ref. */
-	dropSink(): void {
+	detach(ws: WebSocket, sink: CdpSink): void {
+		if (this.sink !== sink) return
 		this.sink = null
+		if (this.socket === ws) this.socket = null
 	}
 	isActive(sink: CdpSink): boolean {
 		return this.sink === sink
@@ -76,14 +74,11 @@ export function handleDevToolsConnection(ws: WebSocket, deps: ConnectionDeps): v
 		rpc.notify('setConnected', { connected: false })
 	}
 
-	const thisSend: CdpSink = (msg) => ws.send(JSON.stringify(msg))
 	// Only one client can own the domains; drop the previous socket instead of
 	// leaving it half-attached (its commands would be silently ignored forever).
+	const thisSend: CdpSink = (msg) => ws.send(JSON.stringify(msg))
 	const superseded = channel.takeSocket(ws)
 	if (superseded) {
-		// The displaced socket's own onclose early-returns once it is inactive, so
-		// drop the sink FIRST here: teardown events must not reach the new client.
-		channel.dropSink()
 		releaseSession()
 		try { superseded.close() } catch { /* already gone */ }
 	}
@@ -141,8 +136,7 @@ export function handleDevToolsConnection(ws: WebSocket, deps: ConnectionDeps): v
 		// Ignore a close from a socket that has already been superseded; the
 		// incoming connection released the session on its behalf.
 		if (!channel.isActive(thisSend)) return
-		channel.clearSink(thisSend)
-		channel.clearSocket(ws)
+		channel.detach(ws, thisSend)
 		releaseSession()
 	}
 

@@ -30,12 +30,6 @@ export class ChannelServer {
 		}
 	}
 
-	private replyQuietly(id: number, resp: ReplyPayload): void {
-		try {
-			this.dc.reply(id, resp);
-		} catch {}
-	}
-
 	// waitRequest applies control operations in C while waiting for inspect/resume.
 	service(dispatchSync: SyncDispatch): StepCode {
 		while (true) {
@@ -64,7 +58,9 @@ export class ChannelServer {
 				try { resp = { result: dispatchSync(method, params) }; }
 				catch (e) { resp = { error: e instanceof Error ? e.message : String(e) }; }
 			}
-			if (typeof id === 'number') this.replyQuietly(id, resp);
+			if (typeof id === 'number') {
+				try { this.dc.reply(id, resp); } catch {}
+			}
 		}
 	}
 }

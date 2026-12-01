@@ -16,16 +16,10 @@ const engine = import.meta.use('engine')
 const fs = import.meta.use('fs')
 const os = import.meta.use('os')
 
-/** Disk or active pack/VFS overlay (same path key as ModuleInfo.localPath). */
-function readScriptBytes(path: string): Uint8Array {
-	const mem = getMemoryFile(path)
-	if (mem !== undefined) return mem
-	return new Uint8Array(fs.readFile(path))
-}
-
 function readScriptText(path: string): string {
 	try {
-		return engine.decodeString(readScriptBytes(path))
+		const mem = getMemoryFile(path)
+		return engine.decodeString(mem !== undefined ? mem : new Uint8Array(fs.readFile(path)))
 	} catch {
 		return ''
 	}
