@@ -7,7 +7,11 @@
 export type CdpParams = Record<string, unknown>
 
 /** A CDP command handler. Returns the command result (or a promise of it). */
-export type CDPHandler = (params: CdpParams) => unknown | Promise<unknown>
+export interface CDPSessionContext {
+	isCurrent(): boolean
+}
+
+export type CDPHandler = (params: CdpParams, session?: CDPSessionContext) => unknown | Promise<unknown>
 
 /** Emits a CDP event (`{ method, params }`) toward the connected front-end. */
 export type EmitEvent = (method: string, params: unknown) => void
@@ -53,9 +57,9 @@ export class CDPDispatcher {
 	}
 
 	/** Returns the handler result, or throws for unknown methods. */
-	async dispatch(method: string, params: CdpParams): Promise<unknown> {
+	async dispatch(method: string, params: CdpParams, session?: CDPSessionContext): Promise<unknown> {
 		const h = this.handlers.get(method)
 		if (!h) throw new CDPError(CdpErrorCode.MethodNotFound, `Unknown CDP method: ${method}`)
-		return await h(params)
+		return await h(params, session)
 	}
 }

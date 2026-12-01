@@ -6,7 +6,7 @@ import { RuntimeDomain } from '../../src/inspector/domains/runtime';
 import { TargetDomain } from '../../src/inspector/domains/target';
 import { ConsoleDomain } from '../../src/inspector/domains/console';
 import { InspectorProtocolClient } from '../../cno/src/node/inspector/client';
-import type { DebuggerDomain } from '../../src/inspector/domains/debugger';
+import { DebuggerDomain } from '../../src/inspector/domains/debugger';
 import { FetchDomain } from '../../src/inspector/domains/fetch';
 import type { NetworkDomain } from '../../src/inspector/domains/network';
 import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
@@ -120,6 +120,156 @@ Deno.test('cdp: superseded DevTools sockets cannot dispatch commands', async () 
     await tick();
     strictEqual(dispatches, 1);
     strictEqual(JSON.parse(activeSocket.sent[0]!).result.value, 1);
+});
+
+Deno.test('cdp: detached socket invalidates in-flight command context', async () => {
+    const channel = new CdpChannel();
+    const dispatcher = new CDPDispatcher();
+    let observed: { isCurrent(): boolean } | undefined;
+    let finish!: () => void;
+    dispatcher.register('Runtime.evaluate', (_params, session) => {
+        observed = session;
+        return new Promise<void>((resolve) => { finish = resolve; });
+    });
+    const socket = newFakeSocket();
+    handleDevToolsConnection(socket as unknown as WebSocket, newDeps(channel, dispatcher));
+
+    socket.receive({ id: 1, method: 'Runtime.evaluate' });
+    await tick();
+    ok(observed, 'the command must receive a session context');
+    socket.onclose?.();
+    strictEqual(observed?.isCurrent(), false, 'closing the active socket must invalidate its context');
+    finish();
+    await tick();
+    strictEqual(socket.sent.length, 0, 'a detached command must not send a late response');
+});
+
+Deno.test('cdp: a superseded resume cannot resume a later session pause', async () => {
+    const channel = new CdpChannel();
+    const dispatcher = new CDPDispatcher();
+    const releaseCalls: Array<() => void> = [];
+    let resumes = 0;
+    const pausedFlips: boolean[] = [];
+    const rpc = {
+        call: (method: string) => method === 'releaseObjectGroup'
+            ? new Promise((resolve) => releaseCalls.push(() => resolve({})))
+            : Promise.resolve({}),
+        notify: () => {},
+        setPaused: (paused: boolean) => pausedFlips.push(paused),
+        beginResume: () => { resumes++; },
+        signalInterrupt: () => {},
+        isPaused: () => false,
+    } as unknown as WorkerEndpoint;
+    const debuggerDomain = new DebuggerDomain(dispatcher, channel.emit, rpc);
+    const deps: ConnectionDeps = {
+        ...newDeps(channel, dispatcher, [], rpc),
+        debuggerDomain,
+    };
+
+    const first = newFakeSocket();
+    handleDevToolsConnection(first as unknown as WebSocket, deps);
+    await dispatcher.dispatch('Debugger.enable', {});
+    debuggerDomain.onPaused({ reason: 'other', hitFilename: '/a.ts', hitLine: 1, callFrames: [] });
+    strictEqual(pausedFlips.at(-1), true, 'the first pause must be held');
+
+    first.receive({ id: 1, method: 'Debugger.resume' });
+    await tick();
+    strictEqual(releaseCalls.length, 1, 'the first resume must wait on its backtrace release');
+
+    const second = newFakeSocket();
+    handleDevToolsConnection(second as unknown as WebSocket, deps);
+    await dispatcher.dispatch('Debugger.enable', {});
+    await tick();
+    strictEqual(releaseCalls.length, 1, 'detach must share the in-flight release for the first pause');
+
+    // The detach-owned cleanup corresponds to the real native resume before B
+    // can receive a subsequent Paused event. It must not emit A's resumed event.
+    releaseCalls[0]!();
+    await tick();
+    strictEqual(resumes, 1);
+    strictEqual(pausedFlips.at(-1), false);
+
+    second.receive({ id: 2, method: 'Debugger.pause' });
+    await tick();
+    debuggerDomain.onPaused({ reason: 'other', hitFilename: '/b.ts', hitLine: 2, callFrames: [] });
+    strictEqual(pausedFlips.at(-1), true, 'the new native pause must be held for B');
+
+    const firstRepliesBeforeStaleResume = first.sent.length;
+    await tick();
+    strictEqual(resumes, 1, 'the stale A resume must not resume B native execution');
+    strictEqual(pausedFlips.at(-1), true, 'the stale A resume must not clear B pause mode');
+    strictEqual(
+        JSON.parse(JSON.stringify(second.sent.map((raw) => JSON.parse(raw)))).filter((message: Record<string, unknown>) => message.method === 'Debugger.resumed').length,
+        0,
+        'the stale A resume must not emit Debugger.resumed to B',
+    );
+    strictEqual(first.sent.length, firstRepliesBeforeStaleResume, 'A must not receive a reply after replacement');
+
+    second.receive({ id: 3, method: 'Debugger.resume' });
+    await tick();
+    strictEqual(releaseCalls.length, 2, 'B resume must use its own pending backtrace release');
+    releaseCalls[1]!();
+    await tick();
+    strictEqual(resumes, 2, 'B must still be able to resume its pause');
+    strictEqual(pausedFlips.at(-1), false);
+    strictEqual(
+        second.sent.map((raw) => JSON.parse(raw) as Record<string, unknown>).filter((message) => message.method === 'Debugger.resumed').length,
+        1,
+        'B receives only its own resumed event',
+    );
+});
+
+Deno.test('cdp: concurrent resumes share one release and commit once', async () => {
+    const dispatcher = new CDPDispatcher();
+    const releaseCalls: Array<() => void> = [];
+    let resumes = 0;
+    const events: string[] = [];
+    const rpc = {
+        call: (method: string) => method === 'releaseObjectGroup'
+            ? new Promise((resolve) => releaseCalls.push(() => resolve({})))
+            : Promise.resolve({}),
+        notify: () => {},
+        setPaused: () => {},
+        beginResume: () => { resumes++; },
+        signalInterrupt: () => {},
+    } as unknown as WorkerEndpoint;
+    const domain = new DebuggerDomain(dispatcher, (method) => events.push(method), rpc);
+    domain.setConnected(true);
+    await dispatcher.dispatch('Debugger.enable', {});
+    domain.onPaused({ reason: 'other', hitFilename: '/same.ts', hitLine: 1, callFrames: [] });
+    const first = dispatcher.dispatch('Debugger.resume', {});
+    const second = dispatcher.dispatch('Debugger.stepOver', {});
+    await tick();
+    strictEqual(releaseCalls.length, 1);
+    releaseCalls[0]!();
+    await Promise.all([first, second]);
+    strictEqual(resumes, 1, 'only one native resume may commit');
+    strictEqual(events.filter((method) => method === 'Debugger.resumed').length, 1);
+});
+
+Deno.test('cdp: nested target commands inherit and gate the session context', async () => {
+    const dispatcher = new CDPDispatcher();
+    const events: string[] = [];
+    const target = new TargetDomain(dispatcher, (method) => events.push(method));
+    let finish!: () => void;
+    let observed: unknown;
+    dispatcher.register('Runtime.evaluate', (_params, session) => {
+        observed = session;
+        return new Promise<void>((resolve) => { finish = resolve; });
+    });
+    let active = true;
+    const context = { isCurrent: () => active };
+    const request = dispatcher.dispatch('Target.sendMessageToTarget', {
+        sessionId: 'nested-session',
+        message: JSON.stringify({ id: 7, method: 'Runtime.evaluate', params: {} }),
+    }, context);
+    await tick();
+    strictEqual(observed, context, 'nested dispatch must inherit the outer session context');
+    active = false;
+    finish();
+    await request;
+    strictEqual(events.length, 0, 'a stale nested command must not emit a response event');
+    void target;
 });
 
 Deno.test('cdp: a socket error detaches every domain, like a close', () => {

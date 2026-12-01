@@ -16,7 +16,7 @@ import { Step, type StepCode } from '../shared/native'
 import type { PauseOnExceptionsState } from '../shared/rpc-contract'
 import type { ScriptParsedPayload } from '../shared/wire'
 import type { WorkerEndpoint } from '../transport/worker-endpoint'
-import { CDPError, CdpErrorCode, type CDPDispatcher, type EmitEvent } from '../worker/dispatcher'
+import { CDPError, CdpErrorCode, type CDPDispatcher, type EmitEvent, type CDPSessionContext } from '../worker/dispatcher'
 import { Domain } from './base'
 
 const timers = import.meta.use('timers')
@@ -51,10 +51,24 @@ interface CdpBreakpoint {
 	col?: number
 }
 
+interface ResumeOwner {
+	step: StepCode
+	cleanup: boolean
+	session?: CDPSessionContext
+}
+
+interface ResumeJob {
+	epoch: number
+	owner: ResumeOwner
+	promise: Promise<Record<string, never>>
+}
+
 export class DebuggerDomain extends Domain {
 	private enabled = false
 	private connected = false
 	private paused = false
+	private pauseEpoch = 0
+	private pendingResume: ResumeJob | null = null
 	private pauseOnExceptionsState: PauseOnExceptionsState = 'none'
 	private breakpointsActive = true
 	private nextBpId = 1
@@ -92,19 +106,27 @@ export class DebuggerDomain extends Domain {
 			this.flushPendingPausedSoon()
 			return { debuggerId: 'cno-debugger-1' }
 		})
-		this.on('Debugger.disable', async () => {
+		this.on('Debugger.disable', async (_p, session) => {
+			if (session && !session.isCurrent()) return {}
 			this.enabled = false
 			this.clearPendingPaused()
-			for (const bp of this.cdpBreakpoints.values()) await this.removeNativeBreakpoint(bp)
+			for (const bp of this.cdpBreakpoints.values()) {
+				await this.removeNativeBreakpoint(bp)
+				if (session && !session.isCurrent()) return {}
+			}
 			this.cdpBreakpoints.clear()
 			if (this.pauseOnExceptionsState !== 'none') {
 				this.pauseOnExceptionsState = 'none'
 				await this.rpc.call('setExceptionBreakpoint', { state: 'none' })
+				if (session && !session.isCurrent()) return {}
 			}
 			// Disabling while paused must let the program continue (V8 does);
 			// otherwise the main thread stays parked at the safepoint forever.
-			if (this.paused) await this.doResume(Step.None)
-			else await this.rpc.call('releaseObjectGroup', { objectGroup: 'backtrace' })
+			if (this.paused) await this.doResume(Step.None, session)
+			else {
+				await this.rpc.call('releaseObjectGroup', { objectGroup: 'backtrace' })
+				if (session && !session.isCurrent()) return {}
+			}
 			return {}
 		})
 
@@ -112,10 +134,10 @@ export class DebuggerDomain extends Domain {
 			if (!this.paused) this.rpc.signalInterrupt()
 			return {}
 		})
-		this.on('Debugger.resume', () => this.doResume(Step.None))
-		this.on('Debugger.stepOver', () => this.doResume(Step.Over))
-		this.on('Debugger.stepInto', () => this.doResume(Step.Into))
-		this.on('Debugger.stepOut', () => this.doResume(Step.Out))
+		this.on('Debugger.resume', (_p, session) => this.doResume(Step.None, session))
+		this.on('Debugger.stepOver', (_p, session) => this.doResume(Step.Over, session))
+		this.on('Debugger.stepInto', (_p, session) => this.doResume(Step.Into, session))
+		this.on('Debugger.stepOut', (_p, session) => this.doResume(Step.Out, session))
 
 		this.on('Debugger.setBreakpointsActive', async (p) => {
 			const active = this.bool(p, 'active')
@@ -252,18 +274,60 @@ export class DebuggerDomain extends Domain {
 		}
 	}
 
-	private async doResume(step: StepCode): Promise<Record<string, never>> {
-		if (!this.paused) return {}
-		this.clearPendingPaused()
-		try {
-			await this.releaseBacktraceQuietly()
-		} finally {
-			this.paused = false
-			this.rpc.setPaused(false)
-			this.rpc.beginResume(step)
-			if (this.connected) this.event('Debugger.resumed', {})
+	private doResume(
+		step: StepCode,
+		session?: CDPSessionContext,
+		detachCleanup = false,
+	): Promise<Record<string, never>> {
+		if (!this.paused) return Promise.resolve({})
+		const owner: ResumeOwner = { step, cleanup: detachCleanup, session }
+		const existing = this.pendingResume
+		if (existing?.epoch === this.pauseEpoch) {
+			if (this.canReplaceResumeOwner(existing.owner, owner)) existing.owner = owner
+			return existing.promise
 		}
-		return {}
+
+		let resolveJob!: (value: Record<string, never>) => void
+		let rejectJob!: (error: unknown) => void
+		const promise = new Promise<Record<string, never>>((resolve, reject) => {
+			resolveJob = resolve
+			rejectJob = reject
+		})
+		const job: ResumeJob = { epoch: this.pauseEpoch, owner, promise }
+		this.pendingResume = job
+		void this.releaseBacktraceQuietly().then(() => this.finishResume(job)).then(resolveJob, rejectJob)
+		return promise
+	}
+
+	private canReplaceResumeOwner(current: ResumeOwner, incoming: ResumeOwner): boolean {
+		if (incoming.cleanup) {
+			return current.cleanup || (current.session !== undefined && !current.session.isCurrent())
+		}
+		if (current.cleanup) return true
+		return current.session !== undefined && !current.session.isCurrent()
+	}
+
+	private finishResume(job: ResumeJob): Record<string, never> {
+		try {
+			const owner = job.owner
+			if (
+				this.pendingResume !== job
+				|| job.epoch !== this.pauseEpoch
+				|| !this.paused
+				|| (!owner.cleanup && owner.session !== undefined && !owner.session.isCurrent())
+			) return {}
+			this.paused = false
+			this.pauseEpoch++
+			this.rpc.setPaused(false)
+			if (this.pauseEpoch !== job.epoch + 1 || this.pendingResume !== job || this.paused) return {}
+			this.rpc.beginResume(owner.step)
+			if (!owner.cleanup && this.connected && (!owner.session || owner.session.isCurrent())) {
+				this.event('Debugger.resumed', {})
+			}
+			return {}
+		} finally {
+			if (this.pendingResume === job) this.pendingResume = null
+		}
 	}
 
 	private urlFromRegex(regex?: string): string {
@@ -386,7 +450,7 @@ export class DebuggerDomain extends Domain {
 		// doResume awaits releaseObjectGroup over the pipe, and this path runs when
 		// the socket is going away — an orphan rejection is reported as a crash.
 		if (this.paused) {
-			this.doResume(Step.None).catch((e: unknown) => {
+			this.doResume(Step.None, undefined, true).catch((e: unknown) => {
 				log.debug('debug', () => `resume on detach failed: ${e instanceof Error ? e.message : String(e)}`)
 			})
 		}
@@ -430,6 +494,7 @@ export class DebuggerDomain extends Domain {
 	}
 
 	onPaused(p: PausedEvent): void {
+		this.pauseEpoch++
 		log.debug('debug', () => `onPaused: connected=${this.connected} reason=${p.reason} file=${p.hitFilename} line=${p.hitLine} bps=${this.cdpBreakpoints.size}`)
 		if (!this.connected) {
 			// No DevTools attached — don't strand the worker at a safepoint.

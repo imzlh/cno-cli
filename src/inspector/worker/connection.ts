@@ -4,7 +4,7 @@
  */
 
 import { isRecord, parseCDPMessage, type CDPMessage } from '../shared/cdp'
-import { CdpErrorCode, formatCdpError, type EmitEvent, type CDPDispatcher, type CdpParams } from './dispatcher'
+import { CdpErrorCode, formatCdpError, type EmitEvent, type CDPDispatcher, type CdpParams, type CDPSessionContext } from './dispatcher'
 import type { WorkerEndpoint } from '../transport/worker-endpoint'
 import type { ConsoleDomain } from '../domains/console'
 import type { DebuggerDomain } from '../domains/debugger'
@@ -20,23 +20,27 @@ type CdpSink = (msg: CDPMessage) => void
 export class CdpChannel {
 	private sink: CdpSink | null = null
 	private socket: WebSocket | null = null
+	private session: object | null = null
 
 	setSink(sink: CdpSink): void {
 		this.sink = sink
 	}
-	/** Install `ws` as the owner and return the socket it displaced, if any. */
-	takeSocket(ws: WebSocket): WebSocket | null {
+	/** Install `ws` as the owner and return its session plus any displaced socket. */
+	takeSocket(ws: WebSocket): { superseded: WebSocket | null; context: CDPSessionContext } {
 		const previous = this.socket === ws ? null : this.socket
+		const session = {}
+		this.session = session
 		this.socket = ws
 		// Clear the old sink before the displaced session is released. Domain
 		// teardown may emit events, which must never reach the replacement.
 		this.sink = null
-		return previous
+		return { superseded: previous, context: { isCurrent: () => this.session === session } }
 	}
 	detach(ws: WebSocket, sink: CdpSink): void {
-		if (this.sink !== sink) return
+		if (this.socket !== ws || this.sink !== sink) return
+		this.session = null
 		this.sink = null
-		if (this.socket === ws) this.socket = null
+		this.socket = null
 	}
 	isActive(sink: CdpSink): boolean {
 		return this.sink === sink
@@ -76,8 +80,10 @@ export function handleDevToolsConnection(ws: WebSocket, deps: ConnectionDeps): v
 
 	// Only one client can own the domains; drop the previous socket instead of
 	// leaving it half-attached (its commands would be silently ignored forever).
-	const thisSend: CdpSink = (msg) => ws.send(JSON.stringify(msg))
-	const superseded = channel.takeSocket(ws)
+	const { superseded, context } = channel.takeSocket(ws)
+	const thisSend: CdpSink = (msg) => {
+		if (context.isCurrent() && channel.isActive(thisSend)) ws.send(JSON.stringify(msg))
+	}
 	if (superseded) {
 		releaseSession()
 		try { superseded.close() } catch { /* already gone */ }
@@ -123,7 +129,7 @@ export function handleDevToolsConnection(ws: WebSocket, deps: ConnectionDeps): v
 		}
 		const normalizedParams: CdpParams = isRecord(params) ? params : {}
 		dispatcher
-			.dispatch(method, normalizedParams)
+			.dispatch(method, normalizedParams, context)
 			.then((result) => {
 				thisSend({ id, result: result ?? {}, sessionId })
 			})

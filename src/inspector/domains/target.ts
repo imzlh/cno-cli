@@ -8,6 +8,7 @@ import {
 	type CDPDispatcher,
 	type CdpParams,
 	type EmitEvent,
+	type CDPSessionContext,
 } from '../worker/dispatcher'
 import { Domain } from './base'
 
@@ -52,7 +53,7 @@ export class TargetDomain extends Domain {
 		this.on('Target.createTarget', () => ({ targetId: TARGET_ID }))
 		this.on('Target.getBrowserContexts', () => ({ browserContextIds: [] }))
 		this.on('Target.createBrowserContext', () => ({ browserContextId: '' }))
-		this.on('Target.sendMessageToTarget', (p) => this.sendMessageToTarget(p))
+		this.on('Target.sendMessageToTarget', (p, session) => this.sendMessageToTarget(p, session))
 		this.onNoop(
 			'Target.activateTarget', 'Target.detachFromTarget',
 			'Target.disposeBrowserContext', 'Target.setRemoteLocations',
@@ -64,10 +65,11 @@ export class TargetDomain extends Domain {
 		this.entryUrl = url
 	}
 
-	private async sendMessageToTarget(p: CdpParams): Promise<Record<string, never>> {
+	private async sendMessageToTarget(p: CdpParams, session?: CDPSessionContext): Promise<Record<string, never>> {
 		const sessionId = this.str(p, 'sessionId') ?? SESSION_ID
 		const raw = this.reqStr(p, 'message')
-		const response = await this.dispatchNestedMessage(raw)
+		const response = await this.dispatchNestedMessage(raw, session)
+		if (session && !session.isCurrent()) return {}
 		if (response) {
 			this.event('Target.receivedMessageFromTarget', {
 				sessionId,
@@ -78,7 +80,7 @@ export class TargetDomain extends Domain {
 		return {}
 	}
 
-	private async dispatchNestedMessage(raw: string): Promise<CDPMessage | null> {
+	private async dispatchNestedMessage(raw: string, session?: CDPSessionContext): Promise<CDPMessage | null> {
 		let message: CDPMessage | null
 		try {
 			message = parseCDPMessage(raw)
@@ -96,7 +98,8 @@ export class TargetDomain extends Domain {
 			if (!isRecord(nestedParams)) {
 				throw new CDPError(CdpErrorCode.InvalidParams, 'CDP params must be an object')
 			}
-			const result = await this.dispatcher.dispatch(method, nestedParams)
+			const result = await this.dispatcher.dispatch(method, nestedParams, session)
+			if (session && !session.isCurrent()) return null
 			return { id, result: result ?? {} }
 		} catch (error) {
 			return { id, error: formatCdpError(error) }
