@@ -12,6 +12,7 @@
  * assert that short-circuiting happens at all, which is the real contract.
  */
 import { strictEqual, deepStrictEqual, ok, throws, rejects } from 'node:assert';
+import { getEventListeners } from 'node:events';
 import { Readable, Duplex, Transform, PassThrough, Writable } from 'node:stream';
 
 const tick = () => new Promise<void>((r) => { setImmediate(r); });
@@ -341,6 +342,14 @@ Deno.test('stream helpers: reduce receives (acc, value, { signal })', async () =
         return (acc as string) + (v as string);
     }, 'Z');
     deepStrictEqual(seen, [['Z', 'a', true], ['Za', 'b', true]]);
+});
+
+Deno.test('stream helpers: reduce releases its external AbortSignal listener', async () => {
+    const controller = new AbortController();
+    await Readable.from([1, 2]).reduce((a, b) => (a as number) + (b as number), 0, {
+        signal: controller.signal,
+    });
+    strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
 });
 
 Deno.test('stream helpers: map callback receives (value, { signal })', async () => {
