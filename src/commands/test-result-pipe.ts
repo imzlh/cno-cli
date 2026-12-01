@@ -59,7 +59,7 @@ export function readTestChildResult(pipe: CModuleStreams.Pipe): TestResultPipeRe
             }
             return;
         }
-        const delimiter = chunk.indexOf(NEWLINE);
+        const delimiter = algorithm.bytesIndexOf(chunk, NEWLINE);
         const part = delimiter < 0 ? chunk : chunk.subarray(0, delimiter);
         if (length + part.length > MAX_RESULT_BYTES) {
             finish({ kind: 'error', error: new RangeError('test worker result exceeds 64 MiB') });
