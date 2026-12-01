@@ -8,7 +8,6 @@ import type {
 	EvaluateResponse,
 	ExceptionDetails,
 	RemoteObject,
-	RemoteObjectType,
 	RpcCallArgument,
 } from '../shared/cdp'
 import type { RpcParams } from '../shared/rpc-contract'
@@ -43,12 +42,12 @@ async function evalWithCapturedCompletion(expression: string, sourceURL = '<devt
 	const slot = `${DEVTOOLS_EVAL_SLOT_PREFIX}${++nextDevtoolsEvalSlot}`
 	try {
 		try {
-			await engine.eval(`${slotRef(slot)} = (${expression})`, sourceURL, engine.EVAL_ASYNC | engine.EVAL_NEW_BACKTRACE)
+			await engine.eval(`globalThis[${JSON.stringify(slot)}] = (${expression})`, sourceURL, engine.EVAL_ASYNC | engine.EVAL_NEW_BACKTRACE)
 		} catch (e) {
 			if (!isSyntaxLikeError(e)) throw e
 			// The fallback IIFE is async so the body may use top-level await; that
 			// makes its return value adopted too, so the box must be built INSIDE it.
-			await engine.eval(`${slotRef(slot)} = await (async () => {\n${returnifyLastStatement(expression, true)}\n})()`, sourceURL, engine.EVAL_ASYNC | engine.EVAL_NEW_BACKTRACE)
+			await engine.eval(`globalThis[${JSON.stringify(slot)}] = await (async () => {\n${returnifyLastStatement(expression)}\n})()`, sourceURL, engine.EVAL_ASYNC | engine.EVAL_NEW_BACKTRACE)
 			return { v: unboxCaptured(Reflect.get(globalThis, slot)) }
 		}
 		return { v: Reflect.get(globalThis, slot) }
@@ -63,10 +62,6 @@ function unboxCaptured(boxed: unknown): unknown {
 	return undefined
 }
 
-function slotRef(slot: string): string {
-	return `globalThis[${JSON.stringify(slot)}]`
-}
-
 function isSyntaxLikeError(e: unknown): boolean {
 	const name = typeof e === 'object' && e !== null ? Reflect.get(e, 'name') : undefined
 	const message = e instanceof Error ? e.message : String(e)
@@ -75,15 +70,15 @@ function isSyntaxLikeError(e: unknown): boolean {
 		|| /\b(?:SyntaxError|Transform Error|Unexpected|Missing|Invalid|Unterminated)\b/i.test(message)
 }
 
-/** `box` wraps the return, because the async IIFE would otherwise adopt a promise. */
-function returnifyLastStatement(source: string, box = false): string {
+/** Wrap the return because the async IIFE would otherwise adopt a promise. */
+function returnifyLastStatement(source: string): string {
 	const trimmed = source.trim()
 	if (!trimmed) return ''
 	const split = lastTopLevelStatementStart(trimmed)
 	const head = trimmed.slice(0, split).trimEnd()
 	const tail = trimmed.slice(split).trim().replace(/;+\s*$/, '')
 	if (!tail || isStatementOnly(tail)) return trimmed
-	const returned = box ? `{${JSON.stringify(CAPTURE_KEY)}: (${tail})}` : `(${tail})`
+	const returned = `{${JSON.stringify(CAPTURE_KEY)}: (${tail})}`
 	return `${head ? `${head}\n` : ''}return ${returned};`
 }
 
@@ -99,8 +94,7 @@ function lastTopLevelStatementStart(source: string): number {
 		if (quote) {
 			if (escaped) { escaped = false; continue }
 			if (ch === '\\') { escaped = true; continue }
-			if (quote !== '`' && ch === quote) { quote = null; continue }
-			if (quote === '`' && ch === '`') { quote = null; continue }
+			if (ch === quote) { quote = null; continue }
 			continue
 		}
 		if (ch === '/' && next === '/') {
@@ -191,9 +185,7 @@ function byValue(val: unknown): RemoteObject {
 	if (typeof val === 'bigint') return { type: 'bigint', unserializableValue: `${val}n`, description: `${val}n` }
 	if (typeof val === 'symbol') return { type: 'symbol', description: safeString(val) }
 	if (typeof val === 'function') return { type: 'function', description: safeFnString(val) }
-	const t = typeof val
-	const type: RemoteObjectType = val === null ? 'object' : (t as RemoteObjectType)
-	return { type, value: jsonSafeValue(val) }
+	return { type: 'object', value: jsonSafeValue(val) }
 }
 
 export class Evaluator {
