@@ -26,7 +26,7 @@
 
 - 根当前只剩 `cts` gitlink 因嵌套 `deps/sucrase/yarn.lock` dirty 而显示 `-dirty`；该锁文件约 640 增/1083 删，禁止 reset、clean、整体提交或据此宣称 Sucrase 依赖已收口。
 - 纯 decorator/parser grammar 与 lowering 测试归 `cts/deps/sucrase/test/`、`ext-oxc`；当前两端是 Stage-3 实现，不等于 legacy parameter decorator 或所有表达式上下文完全对齐。未发现旧 `decorate` 翻译残留；生产中的 `decorator/decorate` 标识属于现有实现/诊断，不要机械删除。
-- 根仍有外部 Inspector dirty（以及 cno 历史 fs/streams 归属改动）；不要为“干净”而 reset、clean、覆盖或混合提交。当前 `git diff --check` 通过。
+- 当前根 status 仅保留 `cts` gitlink 因 Sucrase lock dirty；`cno`、`circu.js` 和根已提交文件均无本轮未提交改动。不要为“干净”而 reset、clean、覆盖或混合提交。当前 `git diff --check` 通过。
 - 本轮没有运行全仓 full suite；Node/Bun 完整 oracle、Windows 真实 socket、用户事件钩子抛异常和 native 真实跨线程锁路径仍是验证边界。后续按依赖顺序逐个提交，网络失败使用代理 `http://localhost:7897`。
 
 ## Claude 交接（2026-12-01）
