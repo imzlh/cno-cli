@@ -1,5 +1,28 @@
 # TODO
 
+## 维护交接增量（2026-12-02，本轮 Inspector/Stream 收口）
+
+本轮继续维护整个 `cno-cli`，不是只维护转换器；所有修改按嵌套仓与根仓文件归属逐批提交，未覆盖全仓 fresh build/full suite。
+
+### 本轮提交与验证
+
+- `cno`：`ebd5c6a` 让 `Readable.from` 的异步迭代器清理使用单一 `open|closing|closed` 状态和共享 cleanup Promise，避免 destroy/迟到 `next()` rejection 重复调用 `throw`。
+- 根仓：`6499426` 增加 listener 泄漏、pending `next()`、迟到 rejection 的 Stream 回归；`b53b275` 修复 Inspector CDP session token 失效、Debugger 单一 pending-resume owner、detach cleanup 事件抑制、同 epoch 单次 native resume，以及 Target nested command context 传递与门控。
+- Stream focused：独立 setup cache 后 `tests/node/stream-advanced.test.ts` 1/1 文件通过（31 项）。CDP focused：`tests/node/cdp-protocol.test.ts` 1/1 文件通过（18 项）。根 `pnpm run type-check`、`cno` `pnpm run type-check` 与相关 `git diff --check` 均通过。
+
+### 当前保留的并行 dirty
+
+- `cno/src/webapi/streams.ts`：既有 TextEncoderStream/TextDecoderStream 内联赋值重构，未与本轮 Node Stream 修复混合提交。
+- `cts/src/task.ts`：既有 task 路径简化，保留给其维护批次。
+- 根 `src/inspector/main/hooks.ts`：既有 Inspector hooks 简化，保留给其维护批次。
+- 根 `cts` gitlink 因上述嵌套 dirty 显示 `-dirty`；禁止 reset、clean 或 blanket-stage。
+
+### 后续维护边界
+
+1. 继续按 `circu.js`/扩展、Sucrase/OXC、`cno`/CTS、根集成的依赖顺序逐个审查和提交；网络失败使用本地代理 `http://localhost:7897`。
+2. Decorator 语法与 lowering 测试继续归 `cts/deps/sucrase/test/` 与 `ext-oxc`；本轮扫描未发现旧 `__decorate`/`__param`/`__metadata`/`Reflect.decorate` 生产翻译或 stub，勿机械删除有效 Stage-3 helper、诊断和测试名称。
+3. 本轮没有 native rebuild 或全仓 suite 结论；后续涉及 native、CTS、Web/Deno/CLI 或扩展时，按变更层级刷新产物并运行最窄公共面测试。
+
 ## 维护交接增量（2026-12-02，本轮收口）
 
 本轮继续维护整个 `cno-cli`，不是只维护转换器。各仓按文件归属复核、聚焦验证后逐批提交；以下窄测试不能代表全仓完整性。
