@@ -1,5 +1,40 @@
 # TODO
 
+## 维护交接增量（2026-12-02，本轮收口）
+
+本轮继续维护整个 `cno-cli`，不是只维护转换器。各仓按文件归属复核、聚焦验证后逐批提交；以下窄测试不能代表全仓完整性。
+
+### 本轮提交
+
+- Sucrase：`93a1ba2` 修复 Stage-3 decorator `context.access.get` 原始 primitive receiver 语义。
+- CTS：`c90eb95` 收录 Sucrase gitlink；`92e2ac3` 提取同步/异步 resolver 的精确缓存读取 helper。
+- OXC：`9ea7de1` 对齐同一 getter receiver 语义；移除 public `access.get` 不应有的对象预检、保留 `set`/`has` 校验，并扩展 primitive receiver runtime cases。
+- cno：`4d773d1` 移除 Web Streams 重复类型断言；`890abd5` 共用 Node util 数值格式化；`889bd47` 共用 DNS lookup/service 错误规范化；`3bb4de0` 清理 HTTP Server 重复终态状态转发。
+- 根仓：`9253105` 修正 TextDecoderStream 上游取消测试的时序假设；`9b2bd88` 更新 cno/cts gitlink；`fea8cf0` 更新 ext-oxc gitlink。
+
+### 验证记录
+
+- Sucrase decorator/parser focused 套件 401/401；OXC `cargo test decorator_ -- --nocapture` 67/67，另外 Stage-3 parser 边界测试 4/4。OXC `context.access.get` 的 primitive/object/null/undefined 语义已对齐 Sucrase，但这不代表装饰器所有语法、运行时细节完全 parity。
+- 根 `pnpm run type-check`、`pnpm --dir cno run type-check`、CTS 仓 `pnpm run type-check` 通过。
+- CTS `resolver-cache.test.ts` 与 `config-resolver.test.ts` 2/2 files 通过。
+- 使用独立 fresh setup cache 后，`tests/node/errno-errors.test.ts`、`dns.test.ts`、`http-net-edge.test.ts`、`http-onheaders-writehead-hook.test.ts`、`worker-messageport.test.ts`、`worker-threads.test.ts`、`util.test.ts`、`inspect-parity.test.ts` 共 8 个 Node 文件全部通过；`streams-validation.test.ts` 与 `text-encoding-upstream.test.ts` 2/2 通过。
+- `text-encoding-upstream.test.ts` 的 manual reader cancel 断言等待一个 event-loop task 后再检查上游 cancellation。`reader.cancel()` 不要求等待由 `pipeThrough` 启动且隐藏的 `pipeTo` 完成源取消；这是测试时序修正，没有扩大流实现的 Promise/取消承诺。
+- `cmake --build build --target cno -j2` 返回 `ninja: no work to do`，不是 fresh native rebuild。本轮未运行全仓 suite；native 与跨平台行为未因此获得新验证。
+
+### 当前仓库快照
+
+- 根 HEAD `fea8cf0`；`cno` `3bb4de0`；`cts` `92e2ac3`；`cts/deps/sucrase` `93a1ba2`；`ext-oxc` `9ea7de1`；`http` `4409c01`；`circu.js` `0b173ff`；QuickJS `ece8644`；`ext-quic` `d1ce8ec`。收口时根仓及所有已初始化嵌套仓工作树干净。
+- Stage-3 decorator 自定义 lowering 仍是 OXC/Sucrase 的生产实现；OXC parser 支持语法并不表示 OXC transformer 自带 lowering。旧 `__decorate`/`__param`/`__metadata`/`Reflect.decorate` 翻译残留扫描没有发现待删除的生产实现；测试中的 `decorate`、diagnostic 名称和 Stage-3 helper 都是有效内容，勿机械删除。
+- 语法与后端转换语义测试继续分别维护在 `cts/deps/sucrase/test/` 和 `ext-oxc`；`tests/cts` 保持 loader 后端选择、诊断、source-map、CJS/ESM 的集成测试职责。
+
+### 后续维护
+
+1. 覆盖范围继续包含根 CLI/Inspector、CTS、Web/Deno/Node/Bun、HTTP、circu.js/native、OXC/QUIC、测试与文档；先确认 dirty 文件归属，逐仓/逐批提交，先提交嵌套仓再更新根 gitlink。
+2. OXC/Sucrase 继续按 TypeScript oracle 对齐 Stage-3 parser 与 runtime 语义；每次边界测试放在对应后端，避免把表面输出相似误认为 evaluation order、receiver coercion 或异常行为一致。
+3. REPL CPU busy loop 无法被 SIGINT 打断是既有未修项，尚无合适架构修复；动手前设计 libuv Unix/Windows signal integration 与 QuickJS owned evaluation/cancellation，并覆盖 await 取消及生命周期隔离。
+4. 既有维护记录提过 `domainToASCII` 的 Unicode/UTS-46 Node 差异；后续应先对当前代码与 Node 版本重新验证，再评估完整 mapper、依赖及 setup/bundle 边界，不以单独 NFC/NFKC 近似补丁替代标准行为。
+5. 下次暂停只在此文件顶部追加日期交接，保留本节及历史记录；不要为让状态干净而 reset、clean 或覆盖其他维护者的工作。
+
 ## 维护交接增量（2026-12-02）
 
 本轮继续覆盖整个项目，不限于转换器。只记录已验证的分批提交；没有全仓 fresh build/full suite 结论。
