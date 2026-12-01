@@ -1,4 +1,4 @@
-import assert, { AssertionError, deepStrictEqual, doesNotReject, doesNotThrow, rejects, strictEqual, throws } from 'node:assert';
+import assert, { AssertionError, deepStrictEqual, doesNotReject, doesNotThrow, ok, rejects, strictEqual, throws } from 'node:assert';
 import * as assertNS from 'node:assert';
 
 Deno.test('assert: default function behaves like ok for falsy values', () => {
@@ -134,6 +134,23 @@ Deno.test('assert upstream: strictEqual message matches equivalent AssertionErro
     throws(() => {
         assert.strictEqual(1, 2);
     }, { message });
+});
+
+Deno.test('assert: shared failure helpers stay out of assertion stacks', () => {
+    for (const check of [
+        () => assert.strictEqual(1, 2),
+        () => assert.throws(() => { throw new Error('boom'); }, () => false),
+    ]) {
+        try {
+            check();
+            throw new Error('expected assertion failure');
+        } catch (error) {
+            ok(error instanceof AssertionError);
+            const stack = (error as Error).stack ?? '';
+            ok(!stack.includes('assertComparison'), stack);
+            ok(!stack.includes('throwMatcherFailure'), stack);
+        }
+    }
 });
 
 Deno.test('assert upstream: deepStrictEqual distinguishes -0 and boxed numbers', () => {
