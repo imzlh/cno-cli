@@ -78,7 +78,7 @@ Deno.test({ name: 'bun: spawn exposes stable lifecycle state and drains output',
     strictEqual(await child.exited, 3);
     strictEqual(child.exitCode, 3);
     strictEqual(child.signalCode, null);
-    strictEqual(child.killed, true);
+    strictEqual(child.killed, false);
     // Partial: libuv reaps async children internally, so no per-child rusage
     // exists. undefined is reported rather than a fabricated or shared snapshot.
     strictEqual(child.resourceUsage(), undefined);
@@ -365,6 +365,8 @@ Deno.test({ name: 'bun: spawn reports signal termination with Bun exit semantics
         stdout: 'ignore',
         stderr: 'ignore',
     });
+    child.kill(0);
+    strictEqual(child.killed, false);
     child.kill('SIGTERM');
     strictEqual(await child.exited, 143);
     strictEqual(child.exitCode, null);
