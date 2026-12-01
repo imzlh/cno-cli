@@ -962,8 +962,6 @@ export class NetworkDomain extends Domain {
 
 	private normalizeTiming(timing: Record<string, number>): Record<string, number> {
 		const out = { ...timing }
-		delete out.pushStart
-		delete out.pushEnd
 
 		if (out.dnsEnd >= 0 && out.dnsStart < 0) out.dnsStart = 0
 		if (out.connectEnd >= 0) {
