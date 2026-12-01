@@ -21,6 +21,7 @@ const console = import.meta.use('console');
 const engine = import.meta.use('engine');
 const streams = import.meta.use('streams');
 const fs = import.meta.use('fs');
+const algorithm = import.meta.use('algorithm');
 
 interface RunOpts {
     file: string;
@@ -85,14 +86,7 @@ async function readStdinSource(): Promise<string> {
         if (n === null || n === 0) break;
         chunks.push(buf.slice(0, n));
     }
-    const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
-    const all = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-        all.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    return engine.decodeString(all);
+    return engine.decodeString(algorithm.bytesConcat(chunks));
 }
 
 function isInternalWorkerClose(value: unknown): boolean {

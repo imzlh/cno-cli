@@ -1,5 +1,8 @@
+import { isRecord } from '../../cts/src/utils/misc';
+
 const engine = import.meta.use('engine');
 const streams = import.meta.use('streams');
+const algorithm = import.meta.use('algorithm');
 
 const NEWLINE = 0x0a;
 const MAX_RESULT_BYTES = 64 * 1024 * 1024;
@@ -19,32 +22,6 @@ export interface TestResultPipeReader {
     readonly outcome: Promise<TestResultPipeOutcome>;
     readonly message: TestChildMessage | undefined;
     close(): void;
-}
-
-function isMessage(value: unknown): value is TestChildMessage {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function findNewline(bytes: Uint8Array): number {
-    for (let i = 0; i < bytes.length; i++) {
-        if (bytes[i] === NEWLINE) return i;
-    }
-    return -1;
-}
-
-function joinChunks(chunks: Uint8Array[], length: number): Uint8Array {
-    const frame = new Uint8Array(length);
-    let offset = 0;
-    for (const chunk of chunks) {
-        frame.set(chunk, offset);
-        offset += chunk.length;
-    }
-    return frame;
-}
-
-function stopAndClose(pipe: CModuleStreams.Pipe): void {
-    pipe.stopRead();
-    pipe.close();
 }
 
 // fd 3 carries one one-way JSON result frame, not a Node IPC channel.
@@ -82,7 +59,7 @@ export function readTestChildResult(pipe: CModuleStreams.Pipe): TestResultPipeRe
             }
             return;
         }
-        const delimiter = findNewline(chunk);
+        const delimiter = chunk.indexOf(NEWLINE);
         const part = delimiter < 0 ? chunk : chunk.subarray(0, delimiter);
         if (length + part.length > MAX_RESULT_BYTES) {
             finish({ kind: 'error', error: new RangeError('test worker result exceeds 64 MiB') });
@@ -93,8 +70,8 @@ export function readTestChildResult(pipe: CModuleStreams.Pipe): TestResultPipeRe
         if (delimiter < 0) return;
 
         try {
-            const value: unknown = JSON.parse(engine.decodeString(joinChunks(chunks, length)));
-            if (!isMessage(value)) throw new TypeError('test worker result must be a JSON object');
+            const value: unknown = JSON.parse(engine.decodeString(algorithm.bytesConcat(chunks)));
+            if (!isRecord(value)) throw new TypeError('test worker result must be a JSON object');
             if (delimiter + 1 !== chunk.length) {
                 throw new TypeError('test worker wrote more than one result frame');
             }
@@ -117,7 +94,8 @@ export function readTestChildResult(pipe: CModuleStreams.Pipe): TestResultPipeRe
         },
         close(): void {
             finish({ kind: 'closed' });
-            stopAndClose(pipe);
+            pipe.stopRead();
+            pipe.close();
         },
     };
 }
