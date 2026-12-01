@@ -66,16 +66,10 @@ Deno.test('precache policy: compileModules uses stub loader (no full-graph resol
 });
 
 /** Native addons are not JS source — never enqueue for bytecode precompile. */
-Deno.test('precache policy: isPrecompilePath rejects .node', () => {
+Deno.test('precache policy: excludes native addons and type declarations', () => {
     const runtimeSrc = readFileSync(new URL('../../cts/src/runtime/index.ts', import.meta.url), 'utf8');
-    const fn = runtimeSrc.indexOf('function isPrecompilePath');
-    ok(fn > 0, 'isPrecompilePath defined');
-    // The policy is a pure delegation: the scan allow-list rejects ".node"
-    // (and every unlisted suffix) by fall-through, and type declarations
-    // are excluded explicitly.
-    const body = runtimeSrc.slice(fn, fn + 300);
-    ok(body.includes('isScannablePath'), 'precompile set = scan extension allow-list');
-    ok(body.includes('isTypeDecl'), 'type declarations excluded via isTypeDecl');
+    ok(runtimeSrc.includes('!isScannablePath(m.localPath) || isTypeDecl(m.localPath)'),
+        'precompile filter uses the scan allow-list and excludes type declarations');
     // .mts/.cts are TS-family runtime sources (not only plain .ts).
     const scanSrc = readFileSync(new URL('../../cts/src/scan.ts', import.meta.url), 'utf8');
     ok(scanSrc.includes('third === 109') && scanSrc.includes('third === 99'),
