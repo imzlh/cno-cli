@@ -324,12 +324,33 @@ Deno.test('webapi fetch upstream: fetch supports data and blob local protocols',
     }
 });
 
-Deno.test('webapi fetch upstream: Request constructed from consumed Request keeps override body independent', async () => {
+Deno.test('webapi fetch upstream: Request applies header overrides and keeps replacement body independent', async () => {
     const original = new Request('https://example.com', {
         method: 'POST',
         body: 'foo',
         headers: { 'x-original': 'yes' },
     });
+    for (const input of [original.url, new URL(original.url), original]) {
+        let headerReads = 0;
+        const withHeaders = new Request(input, {
+            method: 'POST',
+            body: new Uint8Array([1]),
+            get headers() {
+                headerReads++;
+                return headerReads === 1 ? { 'x-replacement': 'yes' } : undefined;
+            },
+        });
+        strictEqual(headerReads, 1);
+        deepStrictEqual([...withHeaders.headers], [['x-replacement', 'yes']]);
+
+        const failure = new Error('headers getter failed');
+        throws(() => new Request(input, {
+            get headers() {
+                throw failure;
+            },
+        }), error => error === failure);
+    }
+    strictEqual(original.headers.get('x-replacement'), null);
     strictEqual(await original.text(), 'foo');
     await rejects(() => original.text(), TypeError);
 
@@ -431,12 +452,18 @@ Deno.test('webapi fetch upstream: Response readers blob formData and bodyUsed', 
 
 Deno.test('webapi fetch upstream: Response init validation and clone semantics', async () => {
     throws(() => new Response('', 0 as unknown as ResponseInit), TypeError);
+    throws(() => new Response(null, { status: 101 }), RangeError);
     for (const status of [0, 100, 199, 600, NaN, '', null] as unknown as number[]) {
         throws(() => new Response('', { status }), RangeError);
     }
     for (const status of [204, 205, 304]) {
         throws(() => new Response('body', { status }), TypeError);
         strictEqual(new Response(null, { status }).body, null);
+    }
+    for (const [status, expectedOk] of [[200, true], [299, true], [300, false], [599, false]] as const) {
+        const response = new Response(null, { status });
+        strictEqual(response.ok, expectedOk);
+        strictEqual(response.clone().ok, expectedOk);
     }
     strictEqual(new Response('', null as unknown as ResponseInit).status, 200);
     strictEqual(new Response('', { status: undefined }).status, 200);
@@ -446,6 +473,19 @@ Deno.test('webapi fetch upstream: Response init validation and clone semantics',
     strictEqual(await original.text(), 'clone-body');
     strictEqual(await clone.text(), 'clone-body');
     strictEqual(clone.headers.get('x-test'), 'yes');
+
+    const switchingProtocols = Deno.upgradeWebSocket(new Request('http://localhost/ws', {
+        headers: {
+            upgrade: 'websocket',
+            connection: 'Upgrade',
+            'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+        },
+    })).response;
+    strictEqual(switchingProtocols.status, 101);
+    const clonedSwitchingProtocols = switchingProtocols.clone();
+    strictEqual(clonedSwitchingProtocols.status, 101);
+    strictEqual(clonedSwitchingProtocols.statusText, 'Switching Protocols');
+    strictEqual(clonedSwitchingProtocols.headers.get('upgrade'), 'websocket');
 
     const used = new Response('body');
     strictEqual(used.bodyUsed, false);
@@ -507,6 +547,14 @@ Deno.test('webapi fetch upstream: Response static constructors preserve status h
     strictEqual(error.body, null);
     strictEqual(error.bodyUsed, false);
     deepStrictEqual([...error.headers], []);
+    const clonedError = error.clone();
+    strictEqual(clonedError.status, 0);
+    strictEqual(clonedError.ok, false);
+    throws(() => clonedError.headers.set('a', 'b'), TypeError);
+    const clonedRedirect = Response.redirect('https://example.com/').clone();
+    strictEqual(clonedRedirect.status, 302);
+    strictEqual(clonedRedirect.ok, false);
+    throws(() => clonedRedirect.headers.set('a', 'b'), TypeError);
 });
 
 Deno.test('webapi fetch upstream: error and redirect responses have immutable headers', () => {
@@ -546,6 +594,25 @@ Deno.test('webapi fetch upstream: Request parses and normalizes its URL', () => 
     // A relative reference has no base to resolve against.
     throws(() => new Request('/foo'), TypeError);
     throws(() => new Request('not a url'), TypeError);
+
+    const original = new Request('https://example.com/path?query=1');
+    const href = Object.getOwnPropertyDescriptor(URL.prototype, 'href')!;
+    let copied: Request;
+    let hrefReads = 0;
+    try {
+        Object.defineProperty(URL.prototype, 'href', {
+            ...href,
+            get() {
+                hrefReads++;
+                throw new Error('unexpected URL reparsing');
+            },
+        });
+        copied = new Request(original);
+    } finally {
+        Object.defineProperty(URL.prototype, 'href', href);
+    }
+    strictEqual(hrefReads, 0);
+    strictEqual(copied.url, original.url);
 });
 
 Deno.test('webapi fetch upstream: formData decodes malformed bytes as U+FFFD', async () => {
@@ -588,6 +655,10 @@ Deno.test('webapi fetch upstream: string bodies encode lone surrogates as U+FFFD
 Deno.test('webapi fetch compatibility: Request and Response survive transparent proxies', async () => {
     const response = new Proxy(new Response('proxied', { status: 201 }), {});
     strictEqual(response.ok, true);
+    strictEqual(response.bodyUsed, false);
+    const clonedResponse = response.clone();
+    strictEqual(clonedResponse.ok, true);
+    strictEqual(await clonedResponse.text(), 'proxied');
     strictEqual(response.bodyUsed, false);
     strictEqual(await response.text(), 'proxied');
     strictEqual(response.bodyUsed, true);

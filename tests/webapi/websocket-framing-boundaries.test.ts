@@ -1,6 +1,7 @@
 import { strictEqual, ok } from 'node:assert';
 import type { Server as NetServer } from 'node:net';
 import { isLoopbackPermissionError } from '../_helpers/network.ts';
+import { createWebSocketFromConnection, WebSocket as SourceWebSocket, type ServerWebSocketConnection } from '../../cno/src/webapi/websocket.ts';
 
 // ============================================================================
 // WebSocket framing — payload-length encoding boundaries and frame validation
@@ -72,7 +73,7 @@ function buildFrame(opcode: number, payload: Uint8Array, opts: { fin?: boolean; 
 }
 
 /** Raw TCP server that performs the upgrade then writes caller-supplied frames. */
-function startServer(onOpen: (write: (b: Buffer) => void) => void): Promise<{ server: NetServer; port: number } | null> {
+function startServer(onOpen: (write: (b: Buffer) => void, onData: (listener: (b: Buffer) => void) => void) => void): Promise<{ server: NetServer; port: number } | null> {
     return new Promise((resolve, reject) => {
         const net = require('node:net') as typeof import('node:net');
         const crypto = require('node:crypto') as typeof import('node:crypto');
@@ -80,8 +81,9 @@ function startServer(onOpen: (write: (b: Buffer) => void) => void): Promise<{ se
             socket.on('error', () => {});
             let buf = Buffer.alloc(0);
             let upgraded = false;
+            let onData: ((b: Buffer) => void) | null = null;
             socket.on('data', (chunk: Buffer) => {
-                if (upgraded) return;
+                if (upgraded) { onData?.(chunk); return; }
                 buf = Buffer.concat([buf, chunk]);
                 if (!buf.includes(Buffer.from('\r\n\r\n'))) return;
                 upgraded = true;
@@ -93,7 +95,10 @@ function startServer(onOpen: (write: (b: Buffer) => void) => void): Promise<{ se
                     + 'Upgrade: websocket\r\nConnection: Upgrade\r\n'
                     + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
                 );
-                onOpen((b) => { try { socket.write(b); } catch { /* peer gone */ } });
+                onOpen(
+                    (b) => { try { socket.write(b); } catch { /* peer gone */ } },
+                    (listener) => { onData = listener; },
+                );
             });
         });
         srv.on('error', (err) => {
@@ -102,6 +107,87 @@ function startServer(onOpen: (write: (b: Buffer) => void) => void): Promise<{ se
         srv.listen(0, '127.0.0.1', () => {
             resolve({ server: srv, port: (srv.address() as { port: number }).port });
         });
+    });
+}
+
+const MAX_SEND_BYTES = 8 * 1024 * 1024;
+type OutFrame = { opcode: number; fin: boolean; masked: boolean; length: number; wireLength: number };
+
+function frameInfo(data: Uint8Array, wireLength = data.length): OutFrame {
+    const bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    const marker = bytes[1]! & 0x7f;
+    return {
+        opcode: bytes[0]! & 0x0f, fin: (bytes[0]! & 0x80) !== 0, masked: (bytes[1]! & 0x80) !== 0,
+        length: marker < 126 ? marker : marker === 126 ? bytes.readUInt16BE(2) : Number(bytes.readBigUInt64BE(2)),
+        wireLength,
+    };
+}
+
+function payload(opcode: 1 | 2, size: number): string | Uint8Array {
+    return opcode === 1 ? 'a'.repeat(size) : new Uint8Array(size).fill(0x61);
+}
+
+for (const opcode of [1, 2] as const) {
+    const name = opcode === 1 ? 'text' : 'binary';
+    Deno.test({ name: `WebSocket send ${name}: client M-14 succeeds, M-13 fails`, timeout: 20000 }, async () => {
+        let received: OutFrame | null = null;
+        let wireBytes = 0;
+        let header = Buffer.alloc(0);
+        const started = await startServer((_write, onData) => onData((data) => {
+            wireBytes += data.length;
+            if (header.length < 14) header = Buffer.concat([header, data]).subarray(0, 14);
+            if (!received && wireBytes >= MAX_SEND_BYTES) received = frameInfo(header, MAX_SEND_BYTES);
+        }));
+        if (!started) return;
+        const ws = new SourceWebSocket(`ws://127.0.0.1:${started.port}/`);
+        try {
+            await withTimeout(new Promise<void>((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error('open failed')); }), 5000, 'open');
+            ws.send(payload(opcode, MAX_SEND_BYTES - 14));
+            const deadline = Date.now() + 10000;
+            while (!received && Date.now() < deadline) await new Promise<void>((resolve) => setTimeout(resolve, 1));
+            ok(received);
+            strictEqual(received!.opcode, opcode);
+            strictEqual(received!.fin, true);
+            strictEqual(received!.masked, true);
+            strictEqual(received!.length, MAX_SEND_BYTES - 14);
+            strictEqual(received!.wireLength, MAX_SEND_BYTES);
+            received = null;
+            wireBytes = 0;
+            ws.send(payload(opcode, MAX_SEND_BYTES - 13));
+            await withTimeout(new Promise<void>((resolve) => { ws.onclose = () => resolve(); }), 10000, 'over-limit close');
+            strictEqual(received, null);
+            strictEqual(wireBytes, 0, 'over-limit frame must not reach the socket');
+        } finally {
+            started.server.close();
+        }
+    });
+
+    Deno.test(`WebSocket send ${name}: server M-12 fragments, M-11 fails`, async () => {
+        const writes: OutFrame[] = [];
+        const socket: ServerWebSocketConnection['socket'] = {
+            onReadable() {}, stopReading() {}, close() {},
+            write(data) { writes.push(frameInfo(data)); return Promise.resolve(); },
+        };
+        const ws = createWebSocketFromConnection(Promise.resolve({ socket }));
+        await new Promise<void>((resolve) => { ws.onopen = resolve; });
+        ws.send(payload(opcode, MAX_SEND_BYTES - 12));
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        strictEqual(writes.map(({ opcode }) => opcode).join(','), `${opcode},0`);
+        strictEqual(writes[0]!.fin, false);
+        strictEqual(writes[0]!.masked, false);
+        strictEqual(writes[0]!.length, MAX_SEND_BYTES - 14);
+        strictEqual(writes[1]!.fin, true);
+        strictEqual(writes[1]!.length, 2);
+        strictEqual(writes.reduce((sum, frame) => sum + frame.wireLength, 0), MAX_SEND_BYTES);
+        ws.close();
+
+        const rejectedWrites: OutFrame[] = [];
+        const rejectedSocket: ServerWebSocketConnection['socket'] = { ...socket, write(data) { rejectedWrites.push(frameInfo(data)); return Promise.resolve(); } };
+        const rejected = createWebSocketFromConnection(Promise.resolve({ socket: rejectedSocket }));
+        await new Promise<void>((resolve) => { rejected.onopen = resolve; });
+        rejected.send(payload(opcode, MAX_SEND_BYTES - 11));
+        await withTimeout(new Promise<void>((resolve) => { rejected.onclose = () => resolve(); }), 5000, 'over-limit close');
+        strictEqual(rejectedWrites.length, 0);
     });
 }
 

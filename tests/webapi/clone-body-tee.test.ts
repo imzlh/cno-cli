@@ -101,6 +101,32 @@ Deno.test({ name: 'Response.clone: cloning after text() rejects', timeout: 10000
     strictEqual(threw, 'TypeError');
 });
 
+Deno.test('Response: consumed bodies release the combined byte result', async () => {
+    const engine = import.meta.use('engine');
+    const timers = import.meta.use('timers');
+    const tick = () => new Promise<void>(resolve => timers.setTimeout(resolve, 5));
+    async function consume(): Promise<{ response: Response; ref: WeakRef<Uint8Array> }> {
+        const response = new Response(new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.enqueue(new Uint8Array(64 * 1024));
+                controller.enqueue(new Uint8Array(64 * 1024));
+                controller.close();
+            },
+        }));
+        const bytes = await response.bytes();
+        strictEqual(bytes.byteLength, 128 * 1024);
+        return { response, ref: new WeakRef(bytes) };
+    }
+    const { response, ref } = await consume();
+    for (let index = 0; index < 6; index++) {
+        await tick();
+        engine.gc.run();
+    }
+    await tick();
+    strictEqual(ref.deref(), undefined);
+    strictEqual(response.bodyUsed, true);
+});
+
 Deno.test({ name: 'Response.clone: a null body clones to a null body', timeout: 10000 }, async () => {
     const r = new Response(null);
     const c = r.clone();

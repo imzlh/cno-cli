@@ -324,6 +324,12 @@ Deno.test('URL: href setter re-parses entire URL', () => {
     strictEqual(u.hash, '#d');
 });
 
+Deno.test('URL: href setter stringifies non-string inputs', () => {
+    const url = new URL('http://x.com/a');
+    (url as unknown as { href: unknown }).href = { toString: () => 'https://y.com/123' };
+    strictEqual(url.href, 'https://y.com/123');
+});
+
 Deno.test('URL upstream: Deno.inspect preserves explicit empty query without exposing searchParams', () => {
     const url = new URL('http://example.com/?');
     strictEqual(url.href, 'http://example.com/?');

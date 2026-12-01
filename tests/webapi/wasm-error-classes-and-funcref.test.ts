@@ -366,6 +366,20 @@ Deno.test('wasm: Memory sizes use WebAssembly numeric conversion', () => {
     throws(() => new WebAssembly.Memory({ initial: 3, maximum: 2 }), RangeError);
 });
 
+Deno.test('wasm: Memory reads maximum once', () => {
+    let reads = 0;
+    const descriptor = {
+        initial: 1,
+        get maximum() {
+            reads++;
+            return reads === 1 ? 2 : undefined;
+        },
+    };
+    const memory = new WebAssembly.Memory(descriptor);
+    strictEqual(reads, 1);
+    throws(() => memory.grow(2), RangeError);
+});
+
 Deno.test('wasm: a Global of type f32 rounds its value to f32 precision', () => {
     const g = new WebAssembly.Global({ value: 'f32', mutable: true }, 0.1);
     strictEqual(g.value, 0.10000000149011612, 'an f32 global cannot hold the f64 0.1');
@@ -384,6 +398,24 @@ Deno.test('wasm: an i32 Global applies ToInt32 conversion', () => {
     strictEqual(g.value, 0);
     g.value = Number.POSITIVE_INFINITY;
     strictEqual(g.value, 0);
+});
+
+Deno.test('wasm: Global converts an object value only once', () => {
+    let conversions = 0;
+    const value = {
+        [Symbol.toPrimitive]() {
+            conversions++;
+            return 3.9;
+        },
+    };
+    const global = new WebAssembly.Global({ value: 'i32', mutable: true }, value as unknown as number);
+    strictEqual(global.value, 3);
+    strictEqual(conversions, 1);
+
+    conversions = 0;
+    global.value = value as unknown as number;
+    strictEqual(global.value, 3);
+    strictEqual(conversions, 1);
 });
 
 Deno.test('wasm: an immutable Global refuses assignment', () => {

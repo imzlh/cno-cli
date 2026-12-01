@@ -61,6 +61,18 @@ Deno.test('webcrypto: HMAC sign then verify succeeds', async () => {
     strictEqual(valid, true);
 });
 
+Deno.test('webcrypto: HMAC SHA-384 sign then verify succeeds', async () => {
+    const key = await crypto.subtle.generateKey(
+        { name: 'HMAC', hash: 'SHA-384' },
+        true,
+        ['sign', 'verify'],
+    );
+    const data = encodeUtf8('sha384 message');
+    const signature = await crypto.subtle.sign('HMAC', key, data);
+    strictEqual(signature.byteLength, 48);
+    strictEqual(await crypto.subtle.verify('HMAC', key, signature, data), true);
+});
+
 Deno.test('webcrypto: HMAC verify fails on tampered data', async () => {
     const key = await crypto.subtle.generateKey(
         { name: 'HMAC', hash: 'SHA-256' },
@@ -208,6 +220,26 @@ Deno.test('webcrypto upstream: AES-GCM tagLength is measured in bits', async () 
     await rejects(
         () => crypto.subtle.encrypt({ name: 'AES-GCM', iv, tagLength: 24 }, key, plaintext),
         DOMException,
+    );
+});
+
+Deno.test('webcrypto upstream: AES-GCM rejects ciphertext shorter than its tag', async () => {
+    const key = await crypto.subtle.importKey(
+        'raw',
+        new Uint8Array(16),
+        'AES-GCM',
+        false,
+        ['decrypt'],
+    );
+    const iv = new Uint8Array(12);
+
+    await rejects(
+        () => crypto.subtle.decrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, new Uint8Array(15)),
+        (error: unknown) => {
+            ok(error instanceof DOMException);
+            strictEqual((error as DOMException).name, 'OperationError');
+            return true;
+        },
     );
 });
 

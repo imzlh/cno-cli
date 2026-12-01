@@ -536,15 +536,15 @@ Deno.test('ReadableStream.from upstream: cancel calls iterator return', async ()
     const from = (ReadableStream as typeof ReadableStream & {
         from<T>(iterable: Iterable<T> | AsyncIterable<T>): ReadableStream<T>;
     }).from;
-    let returned = false;
+    let returnReason: unknown;
     const source = {
         [Symbol.iterator]() {
             return {
                 next() {
                     return { done: false, value: 'chunk' };
                 },
-                return() {
-                    returned = true;
+                return(reason: unknown) {
+                    returnReason = reason;
                     return { done: true, value: undefined };
                 },
             };
@@ -554,7 +554,50 @@ Deno.test('ReadableStream.from upstream: cancel calls iterator return', async ()
     const reader = from(source).getReader();
     strictEqual((await reader.read()).value, 'chunk');
     await reader.cancel('stop');
-    strictEqual(returned, true);
+    strictEqual(returnReason, 'stop');
+});
+
+Deno.test('ReadableStream.from: cancellation waits for async iterator cleanup and adopts its outcome', async () => {
+    const from = (ReadableStream as typeof ReadableStream & {
+        from<T>(iterable: Iterable<T> | AsyncIterable<T>): ReadableStream<T>;
+    }).from;
+    for (const outcome of ['fulfilled', 'rejected', 'invalid'] as const) {
+        const cleanup = Promise.withResolvers<IteratorResult<string>>();
+        const cancelReason = { stopped: outcome };
+        const cleanupError = { cleanup: outcome };
+        const seen: unknown[] = [];
+        const iterator = {
+            next() { return Promise.resolve({ done: false, value: 'chunk' }); },
+            return(reason: unknown) {
+                strictEqual(this, iterator);
+                seen.push(reason);
+                return cleanup.promise;
+            },
+        };
+        const reader = from({ [Symbol.asyncIterator]() { return iterator; } }).getReader();
+        strictEqual((await reader.read()).value, 'chunk');
+        let settled = false;
+        const cancelled = reader.cancel(cancelReason);
+        void cancelled.then(() => { settled = true; }, () => { settled = true; });
+        try {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            strictEqual(settled, false, 'cancellation must wait for iterator cleanup');
+            deepStrictEqual(seen, [cancelReason]);
+            await reader.closed;
+            strictEqual((await reader.read()).done, true);
+            const checked = outcome === 'rejected'
+                ? rejects(cancelled, error => error === cleanupError)
+                : outcome === 'invalid' ? rejects(cancelled, TypeError) : cancelled;
+            if (outcome === 'rejected') cleanup.reject(cleanupError);
+            else cleanup.resolve(outcome === 'invalid'
+                ? null as unknown as IteratorResult<string>
+                : { done: true, value: undefined });
+            await checked;
+        } finally {
+            cleanup.resolve({ done: true, value: undefined });
+            reader.releaseLock();
+        }
+    }
 });
 
 Deno.test('ReadableStream.from: rejects primitive inputs', () => {
