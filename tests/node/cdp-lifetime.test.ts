@@ -171,13 +171,12 @@ Deno.test('inspector: stale worker callbacks cannot stop or reap a newer session
     ) => void;
     handleClosed.call(inspector, 1, oldSession.worker);
 
-    const handleFailure = Reflect.get(inspector, 'handleWorkerFailure') as (
-        error: Error,
-        stopWorker: boolean,
+    const beginStop = Reflect.get(inspector, 'beginStop') as (
         generation: number,
         worker: CModuleWorker.Worker,
-    ) => void;
-    handleFailure.call(inspector, new Error('old worker failed'), true, 1, oldSession.worker);
+        error: Error,
+    ) => Promise<void> | null;
+    void beginStop.call(inspector, 1, oldSession.worker, new Error('old worker failed'));
 
     strictEqual(Reflect.get(inspector, 'worker'), currentSession.worker);
     strictEqual(Reflect.get(inspector, 'state'), 'active');
@@ -254,7 +253,8 @@ Deno.test('inspector: reset rejects pending waiters instead of reporting success
         (error: unknown) => error instanceof Error ? error.message : String(error),
     ));
 
-    (Reflect.get(inspector, 'reset') as () => void).call(inspector);
+    (Reflect.get(inspector, 'reset') as (generation: number, worker: CModuleWorker.Worker | null) => void)
+        .call(inspector, 0, null);
     const results = await Promise.all(waiters);
     for (const result of results) {
         ok(result.includes('Inspector stopped'), `waiter must reject on reset, got ${result}`);
@@ -290,8 +290,11 @@ Deno.test('inspector: a worker error tears down hooks before the worker is reape
     Reflect.set(inspector, 'worker', debugWorker);
     Reflect.set(inspector, 'hooks', { teardown: () => { teardowns++; } });
 
-    (Reflect.get(inspector, 'handleWorkerFailure') as (error: Error) => void)
-        .call(inspector, new Error('debug worker failed'));
+    void (Reflect.get(inspector, 'beginStop') as (
+        generation: number,
+        worker: CModuleWorker.Worker,
+        error: Error,
+    ) => Promise<void> | null).call(inspector, 0, debugWorker, new Error('debug worker failed'));
 
     strictEqual(stopped, 1, 'failure must request a non-blocking worker stop');
     strictEqual(terminated, 0, 'failure callback must not synchronously join the worker');
@@ -301,8 +304,8 @@ Deno.test('inspector: a worker error tears down hooks before the worker is reape
         ok(result.includes('debug worker failed'), `waiter must receive the worker error, got ${result}`);
     }
 
-    (Reflect.get(inspector, 'handleWorkerClosed') as (worker: CModuleWorker.Worker) => void)
-        .call(inspector, debugWorker);
+    (Reflect.get(inspector, 'handleWorkerClosed') as (generation: number, worker: CModuleWorker.Worker) => void)
+        .call(inspector, 0, debugWorker);
     strictEqual(terminated, 1, 'worker is joined only after its pipe closes');
     strictEqual(Reflect.get(inspector, 'worker'), null);
 });

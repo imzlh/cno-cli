@@ -31,23 +31,15 @@ export function consoleAPICalledType(method: string): string {
 		case 'groupEnd':
 			return 'endGroup'
 		case 'timeEnd':
-			return 'timeEnd'
 		case 'count':
-			return 'count'
 		case 'trace':
-			return 'trace'
 		case 'assert':
-			return 'assert'
 		case 'table':
-			return 'table'
 		case 'dir':
-			return 'dir'
 		case 'error':
-			return 'error'
 		case 'info':
-			return 'info'
 		case 'debug':
-			return 'debug'
+			return method
 		default:
 			return 'log'
 	}
@@ -69,25 +61,7 @@ export function buildConsoleStackTrace(
 	}
 }
 
-/**
- * Map a native console frame into CDP coordinates: QuickJS lines are 1-based,
- * CDP 0-based; the sourcemap module expects the generated line 1-based.
- */
-export function remapConsoleFrame(
-	filePath: string,
-	line: number,
-	column: number,
-	sourcemap?: SourceMapLookup,
-	zeroBasedInput = false,
-): { filePath: string; lineNumber: number; columnNumber: number } {
-	const remapped = remapConsoleFrameDetailed(filePath, line, column, sourcemap, zeroBasedInput)
-	return {
-		filePath: remapped.filePath,
-		lineNumber: remapped.lineNumber,
-		columnNumber: remapped.columnNumber,
-	}
-}
-
+/** Map a native console frame into CDP coordinates and report whether a map applied. */
 export function remapConsoleFrameDetailed(
 	filePath: string,
 	line: number,
@@ -96,19 +70,18 @@ export function remapConsoleFrameDetailed(
 	zeroBasedInput = false,
 ): RemappedFrame {
 	const generatedLine = zeroBasedInput ? line + 1 : line
-	const generatedColumn = zeroBasedInput ? column : column
 	let nextFile = filePath
 	let nextLine = zeroBasedInput ? line : line - 1
 	let nextColumn = zeroBasedInput ? column : column - 1
 	let found = false
 
-	if (!sourcemap || !filePath || generatedLine <= 0 || generatedColumn < 0) {
+	if (!sourcemap || !filePath || generatedLine <= 0 || column < 0) {
 		return { filePath: nextFile, lineNumber: nextLine, columnNumber: nextColumn, found }
 	}
 
 	try {
 		for (const candidate of sourceMapLookupCandidates(filePath)) {
-			const mapped = sourcemap.getMapping(candidate, generatedLine, generatedColumn)
+			const mapped = sourcemap.getMapping(candidate, generatedLine, column)
 			if (mapped.found && typeof mapped.original_line === 'number') {
 				found = true
 				if (typeof mapped.original_file === 'string' && mapped.original_file) {
@@ -140,7 +113,6 @@ function sourceMapLookupCandidates(filePath: string): string[] {
 		out.add(normalized.slice('file:///'.length))
 	} else if (normalized.startsWith('/')) {
 		out.add(`file://${normalized}`)
-		out.add(`file:///${normalized.slice(1)}`)
 	}
 
 	return [...out]

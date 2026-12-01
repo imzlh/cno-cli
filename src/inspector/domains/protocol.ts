@@ -21,23 +21,18 @@ export class ProtocolDomain extends Domain {
 			].map((name) => ({ name, version: '1.3' })),
 		}))
 
-		this.noop('Log.enable')
-		this.noop('Log.disable')
-		this.noop('Log.clear')
-		this.noop('Log.startViolationsReport')
-		this.noop('Log.stopViolationsReport')
+		for (const method of [
+			'Log.enable', 'Log.disable', 'Log.clear',
+			'Log.startViolationsReport', 'Log.stopViolationsReport',
+		]) this.noop(method)
 
-		this.noop('Profiler.enable')
-		this.noop('Profiler.disable')
-		this.noop('Profiler.start')
+		for (const method of ['Profiler.enable', 'Profiler.disable', 'Profiler.start']) this.noop(method)
 		this.on('Profiler.stop', () => ({ profile: emptyProfile() }))
 		this.on('Profiler.takePreciseCoverage', () => ({ result: [], timestamp: Date.now() / 1000 }))
 		this.on('Profiler.startPreciseCoverage', () => ({ timestamp: Date.now() / 1000 }))
-		this.noop('Profiler.stopPreciseCoverage')
-		this.noop('Profiler.setSamplingInterval')
+		for (const method of ['Profiler.stopPreciseCoverage', 'Profiler.setSamplingInterval']) this.noop(method)
 
-		this.noop('HeapProfiler.enable')
-		this.noop('HeapProfiler.disable')
+		for (const method of ['HeapProfiler.enable', 'HeapProfiler.disable']) this.noop(method)
 		this.on('HeapProfiler.collectGarbage', () => this.rpc.call('collectGarbage', {}))
 		for (const method of ['startTrackingHeapObjects', 'stopTrackingHeapObjects', 'takeHeapSnapshot']) {
 			this.on(`HeapProfiler.${method}`, () => {

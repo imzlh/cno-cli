@@ -52,17 +52,6 @@ export class CDPDispatcher {
 		this.handlers.set(method, handler)
 	}
 
-	registerMany(table: Record<string, CDPHandler>): void {
-		for (const method of Object.keys(table)) {
-			const handler = table[method]
-			if (handler) this.handlers.set(method, handler)
-		}
-	}
-
-	has(method: string): boolean {
-		return this.handlers.has(method)
-	}
-
 	/** Returns the handler result, or throws for unknown methods. */
 	async dispatch(method: string, params: CdpParams): Promise<unknown> {
 		const h = this.handlers.get(method)

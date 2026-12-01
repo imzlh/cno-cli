@@ -18,7 +18,6 @@ export interface RpcParams {
 
 	// inspect (pipe while running, channel while paused)
 	getScriptSource: { scriptId: string }
-	getResourceContent: { url: string }
 	evaluate: {
 		expression: string
 		callFrameId?: string | number
@@ -76,10 +75,8 @@ export interface RpcParams {
 	// control (channel; valid running or paused)
 	addBreakpoint: { url: string; line: number; col?: number }
 	removeBreakpoint: { url: string; line: number }
-	clearBreakpoints: Record<string, never>
 	setBreakpointsActive: { active: boolean }
 	setExceptionBreakpoint: { state: PauseOnExceptionsState }
-	requestPause: Record<string, never>
 }
 
 /** Every RPC method name, derived from the param table so the two never drift. */
@@ -95,7 +92,6 @@ export const RPC_TRANSPORT: Record<RpcMethod, RpcTransport> = {
 	workerError: 'lifecycle',
 
 	getScriptSource: 'inspect',
-	getResourceContent: 'inspect',
 	evaluate: 'inspect',
 	getProperties: 'inspect',
 	callFunctionOn: 'inspect',
@@ -117,10 +113,8 @@ export const RPC_TRANSPORT: Record<RpcMethod, RpcTransport> = {
 
 	addBreakpoint: 'control',
 	removeBreakpoint: 'control',
-	clearBreakpoints: 'control',
 	setBreakpointsActive: 'control',
 	setExceptionBreakpoint: 'control',
-	requestPause: 'control',
 }
 
 /** Transport class for a method. */
@@ -132,14 +126,3 @@ export function transportOf(method: RpcMethod): RpcTransport {
 export function isRpcMethod(method: string): method is RpcMethod {
 	return Object.prototype.hasOwnProperty.call(RPC_TRANSPORT, method)
 }
-
-/** True for control-class methods (breakpoints / stepping / pause). */
-export function isControlMethod(method: RpcMethod): boolean {
-	return RPC_TRANSPORT[method] === 'control'
-}
-
-/** Arbitrary CDP JSON; producers know the concrete shape, callers forward it verbatim. */
-export type RpcResult = unknown
-
-/** A main-thread handler for one RPC method, typed by its parameter shape. */
-export type RpcHandler<M extends RpcMethod> = (params: RpcParams[M]) => RpcResult | Promise<RpcResult>

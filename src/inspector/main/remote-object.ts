@@ -112,7 +112,7 @@ export class Serializer {
 
 			let keys: string[] = [];
 			if (!value || (typeof value !== 'object' && typeof value !== 'function')) return preview;
-			keys = safeObjectKeys(value);
+			keys = safePropertyNames(value, true);
 			/* Object.keys returns only own enumerable properties, but built-ins
 			 * (Response, Request, URL, ...) keep theirs as prototype getters.
 			 * Walk one level up to surface those in the preview. */
@@ -138,10 +138,13 @@ export class Serializer {
 			const obj = this.resolve(objectId);
 			const out: PropertyDescriptor[] = [];
 			if (obj === undefined || obj === null) return { result: out };
-			const names = safeOwnPropertyNames(obj);
+			const names = safePropertyNames(obj);
 			for (const name of names) {
 				if (out.length >= MAX_PROPS) break;
-				const d = safeOwnPropertyDescriptor(obj, name);
+				let d: PropertyDescriptorRaw | undefined;
+				try {
+					d = Object.getOwnPropertyDescriptor(obj, name);
+				} catch {}
 				if (!d) continue;
 				const pd: PropertyDescriptor = { name, configurable: !!d.configurable, enumerable: !!d.enumerable, isOwn: true };
 			if ('value' in d) {
@@ -193,9 +196,9 @@ function classNameOf(value: unknown): string {
 	return safeClassTag(value);
 }
 
-function safeObjectKeys(value: object): string[] {
+function safePropertyNames(value: unknown, enumerable = false): string[] {
 	try {
-		return Object.keys(value);
+		return enumerable ? Object.keys(value as object) : Object.getOwnPropertyNames(value as object);
 	} catch {
 		return [];
 	}
@@ -218,22 +221,6 @@ function safePropertyValue(value: object | Function, key: string): { ok: true; v
 		return { ok: true, value: (value as Indexable)[key] };
 	} catch {
 		return { ok: false };
-	}
-}
-
-function safeOwnPropertyNames(value: unknown): string[] {
-	try {
-		return Object.getOwnPropertyNames(value);
-	} catch {
-		return [];
-	}
-}
-
-function safeOwnPropertyDescriptor(value: unknown, name: string): PropertyDescriptorRaw | undefined {
-	try {
-		return Object.getOwnPropertyDescriptor(value, name);
-	} catch {
-		return undefined;
 	}
 }
 

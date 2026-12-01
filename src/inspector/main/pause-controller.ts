@@ -12,8 +12,6 @@ import type { Serializer } from './remote-object'
 const BACKTRACE_GROUP = 'backtrace'
 const sourcemap = import.meta.use('sourcemap') as SourceMapLookup
 
-const createScopeObject = (): Record<string, unknown> => Object.create(null)
-
 interface TopFrame {
 	file: string
 	func: string
@@ -112,8 +110,8 @@ export class PauseController {
 			frameInfo = native.getFrameInfo(level + FrameOffset.OnBreak)
 		} catch { }
 
-		const localObj = createScopeObject()
-		const closureObj = createScopeObject()
+		const localObj: Record<string, unknown> = Object.create(null)
+		const closureObj: Record<string, unknown> = Object.create(null)
 		let hasClosure = false
 		for (const v of locals) {
 			if (v.isUninitialized) continue  // TDZ: declared in bytecode but not yet reached at this PC

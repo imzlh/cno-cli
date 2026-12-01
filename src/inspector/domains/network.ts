@@ -16,7 +16,11 @@ import {
 	NetWSKind,
 	type ConsoleCallFrame,
 	type NetFetchEvent,
+	type NetFetchReq,
+	type NetFetchRes,
 	type NetServeEvent,
+	type NetServeReq,
+	type NetServeRes,
 	type NetWSEvent,
 	type FetchConnection,
 	type NetworkSource,
@@ -27,7 +31,6 @@ const nativeCrypto = import.meta.use('crypto');
 const curl = import.meta.use('curl');
 const algorithm = import.meta.use('algorithm');
 const http = import.meta.use('http');
-const os = import.meta.use('os');
 
 const tier = getTierLimits()
 const MAX_CACHED_BODIES = { low: 20, normal: 100, high: 200 }[getMemoryTier()] ?? 100
@@ -62,8 +65,6 @@ interface RequestMeta {
 	method: string
 	requestHeaders: Record<string, string>
 	responseHeaders: Record<string, string>
-	status: number
-	initiator: Record<string, unknown>
 	resourceType: string
 }
 
@@ -76,8 +77,6 @@ interface BodyEntry {
 }
 
 interface WSRequestMeta {
-	source: NetworkSource
-	url: string
 	requestHeaders: Record<string, string>
 	requestHeadersText: string
 }
@@ -158,7 +157,11 @@ export class NetworkDomain extends Domain {
 			}
 			// Non-string VALUES inside a well-formed record stay best-effort: they
 			// are skipped, not rejected.
-			setExtraHTTPHeaders(this.stringHeadersFromRecord(p.headers))
+			const headers: Record<string, string> = {}
+			for (const [name, value] of Object.entries(p.headers)) {
+				if (typeof value === 'string') headers[name] = value
+			}
+			setExtraHTTPHeaders(headers)
 			return {}
 		})
 		this.on('Network.canEmulateNetworkConditions', () => ({ result: false }))
@@ -198,9 +201,10 @@ export class NetworkDomain extends Domain {
 			}
 			const pending = this.pendingBodies.get(requestId)
 			const workerData = pending && pending.total > 0
-				? this.copyBytes(this.mergeBody(pending))
+				? this.mergeChunks(pending.chunks, pending.total)
 				: new Uint8Array(0)
-			this.enableLiveStreamingForRequest(requestId, false)
+			this.streamedBodies.add(requestId)
+			this.dropPendingBody(requestId)
 			const reply = await this.rpc.call('streamResourceContent', {
 				requestId,
 				source: this.reqMeta.get(requestId)?.source,
@@ -251,7 +255,7 @@ export class NetworkDomain extends Domain {
 				const needle = caseSensitive ? query : query.toLowerCase()
 				matches = (line) => (caseSensitive ? line : line.toLowerCase()).includes(needle)
 			}
-			const text = engine.decodeString(this.mergeBody(entry))
+			const text = engine.decodeString(this.mergeChunks(entry.chunks, entry.total))
 			const result: Array<{ lineNumber: number; lineContent: string }> = []
 			const lines = text.split('\n')
 			for (let i = 0; i < lines.length; i++) {
@@ -339,15 +343,6 @@ export class NetworkDomain extends Domain {
 		this.lastSeen.clear()
 	}
 
-	private stringHeadersFromRecord(value: unknown): Record<string, string> {
-		const rawHeaders = isRecord(value) ? value : {}
-		const headers: Record<string, string> = {}
-		for (const [name, rawValue] of Object.entries(rawHeaders)) {
-			if (typeof rawValue === 'string') headers[name] = rawValue
-		}
-		return headers
-	}
-
 	private makeCookie(p: Record<string, unknown>): Cookie {
 		const name = typeof p.name === 'string' ? p.name : ''
 		const value = typeof p.value === 'string' ? p.value : ''
@@ -370,49 +365,7 @@ export class NetworkDomain extends Domain {
 		if (!this.enabled) return
 		switch (data.ev) {
 			case NetFetchKind.Req: {
-				const timestamp = data.timestamp
-				const initiator = this.buildInitiator(data.callFrames)
-				const resourceType = data.resourceType ?? 'Fetch'
-				this.cacheRequestBody(data.requestId, data.postData)
-				this.reqStartTimes.set(data.requestId, timestamp)
-				this.announced.add(data.requestId)
-				this.lastSeen.set(data.requestId, timestamp)
-				this.reqMeta.set(data.requestId, {
-					source: data.source,
-					url: data.url,
-					method: data.method,
-					requestHeaders: data.headers,
-					responseHeaders: {},
-					status: 0,
-					initiator,
-					resourceType,
-				})
-				const context = this.contextForSource(data.source)
-				this.event('Network.requestWillBeSent', {
-					requestId: data.requestId,
-					loaderId: context.loaderId,
-					documentURL: data.url,
-					request: {
-						url: data.url,
-						method: data.method,
-						headers: data.headers,
-						hasPostData: data.postData != null,
-						postData: data.postData ? this.truncateUtf8(data.postData, 1024) : undefined,
-						initialPriority: 'High',
-						referrerPolicy: 'strict-origin-when-cross-origin',
-						isLinkPreload: false,
-					},
-					timestamp,
-					wallTime: data.timestamp,
-					initiator,
-					hasExtraInfo: true,
-					redirectHasExtraInfo: false,
-					type: resourceType,
-					frameId: context.frameId,
-				})
-				// Evict here too: a workload where nothing completes never reaches
-				// handleNetworkDoneEvent and would grow these maps forever.
-				this.cleanupStaleEntries(timestamp)
+				this.handleNetworkRequest(data, data.resourceType ?? 'Fetch')
 				break
 			}
 			case NetFetchKind.Res: {
@@ -421,10 +374,7 @@ export class NetworkDomain extends Domain {
 				const start = this.reqStartTimes.get(data.requestId) ?? timestamp
 				const meta = this.reqMeta.get(data.requestId)
 				const resourceType = meta?.resourceType ?? 'Fetch'
-				if (meta) {
-					meta.responseHeaders = data.headers
-					meta.status = data.status
-				}
+				if (meta) meta.responseHeaders = data.headers
 				const conn = data.connection
 				const t = conn?.timing
 				const url = data.url ?? meta?.url ?? ''
@@ -439,43 +389,20 @@ export class NetworkDomain extends Domain {
 					connectTiming: { requestTime: start },
 					siteHasCookieInOtherPartition: false,
 				})
-				const context = this.contextForSource(data.source)
-				this.event('Network.responseReceived', {
-					requestId: data.requestId,
-					loaderId: context.loaderId,
-					timestamp,
-					type: resourceType,
-					frameId: context.frameId,
-					hasExtraInfo: true,
-					response: {
-						url,
-						status: data.status,
-						statusText: statusText(data.status),
-						headers: data.headers,
-						headersText: responseHeadersText,
-						requestHeaders: actualRequestHeaders,
-						requestHeadersText,
-						mimeType: t?.contentType ?? this.headerValue(data.headers, 'content-type') ?? '',
-						connectionReused: (t?.numConnects ?? 1) === 0,
-						connectionId: conn ? this.connectionId(conn) : 0,
-						remoteIPAddress: conn?.remoteIPAddress ?? '',
-						remotePort: conn?.remotePort ?? 0,
-						fromDiskCache: false,
-						fromServiceWorker: false,
-						encodedDataLength: 0,
-						protocol: protocolFromVersion(conn?.httpVersion),
-						securityState: this.securityState(url, t?.sslVerifyResult),
-						timing: this.normalizeTiming(this.buildTiming(start, conn)),
-					},
-				})
-				this.event('Network.responseReceivedExtraInfo', {
-					requestId: data.requestId,
-					blockedCookies: [],
-					headers: data.headers,
+				this.emitNetworkResponse(data, resourceType, {
+					url,
+					statusText: statusText(data.status),
 					headersText: responseHeadersText,
-					resourceIPAddressSpace: 'Unknown',
-					statusCode: data.status,
-					exemptedCookies: [],
+					requestHeaders: actualRequestHeaders,
+					requestHeadersText,
+					mimeType: t?.contentType ?? this.headerValue(data.headers, 'content-type') ?? '',
+					connectionReused: (t?.numConnects ?? 1) === 0,
+					connectionId: conn ? this.connectionId(conn) : 0,
+					remoteIPAddress: conn?.remoteIPAddress ?? '',
+					remotePort: conn?.remotePort ?? 0,
+					protocol: protocolFromVersion(conn?.httpVersion),
+					securityState: this.securityState(url, t?.sslVerifyResult),
+					timing: this.normalizeTiming(this.buildTiming(start, conn)),
 				})
 				break
 			}
@@ -495,74 +422,16 @@ export class NetworkDomain extends Domain {
 		if (!this.enabled) return
 		switch (data.ev) {
 			case NetServeKind.Req: {
-				const timestamp = data.timestamp
-				const initiator = this.buildServeInitiator(data.callFrames)
-				const resourceType = this.classifyServeResourceType(data.url, data.method, data.headers)
-				this.cacheRequestBody(data.requestId, data.postData)
-				this.reqStartTimes.set(data.requestId, timestamp)
-				this.reqMeta.set(data.requestId, {
-					source: data.source,
-					url: data.url,
-					method: data.method,
-					requestHeaders: data.headers,
-					responseHeaders: {},
-					status: 0,
-					initiator,
-					resourceType,
-				})
-				// WebSocket upgrades: the WS hook emits requestWillBeSent and
-				// webSocketCreated for the same requestId, so HTTP events here would
-				// leave a phantom pending entry.
-				if (resourceType === 'WebSocket') {
-					this.wsUpgradeRequests.add(data.requestId)
-					this.lastSeen.set(data.requestId, timestamp)
-				} else {
-					this.announced.add(data.requestId)
-					this.lastSeen.set(data.requestId, timestamp)
-					const context = this.contextForSource(data.source)
-					this.event('Network.requestWillBeSent', {
-						requestId: data.requestId,
-						loaderId: context.loaderId,
-						documentURL: data.url,
-						request: {
-							url: data.url,
-							method: data.method,
-							headers: data.headers,
-							hasPostData: data.postData != null,
-							postData: data.postData ? this.truncateUtf8(data.postData, 1024) : undefined,
-							initialPriority: 'High',
-							referrerPolicy: 'no-referrer',
-							isLinkPreload: false,
-						},
-						timestamp,
-						wallTime: data.timestamp,
-						initiator,
-						hasExtraInfo: true,
-						redirectHasExtraInfo: false,
-						type: resourceType,
-						frameId: context.frameId,
-					})
-					this.event('Network.requestWillBeSentExtraInfo', {
-						requestId: data.requestId,
-						associatedCookies: [],
-						headers: data.headers,
-						connectTiming: { requestTime: timestamp },
-						siteHasCookieInOtherPartition: false,
-					})
-				}
-				// Same reason as the fetch Req path: eviction must not depend on
-				// some other request completing.
-				this.cleanupStaleEntries(timestamp)
+				this.handleNetworkRequest(data, this.classifyServeResourceType(data.url, data.headers))
 				break
 			}
 			case NetServeKind.Res: {
 				const timestamp = data.timestamp
 				const start = this.reqStartTimes.get(data.requestId) ?? timestamp
 				const meta = this.reqMeta.get(data.requestId)
-				const resourceType = this.classifyServeResourceType(data.url, meta?.method ?? 'GET', meta?.requestHeaders ?? {}, data.headers)
+				const resourceType = this.classifyServeResourceType(data.url, meta?.requestHeaders ?? {}, data.headers)
 				if (meta) {
 					meta.responseHeaders = data.headers
-					meta.status = data.status
 					meta.resourceType = resourceType
 				}
 				// Detect WebSocket upgrade — mark so HTTP lifecycle doesn't close the entry.
@@ -574,43 +443,20 @@ export class NetworkDomain extends Domain {
 				const requestHeadersText = this.buildRequestHeadersText(meta?.method ?? 'GET', data.url, requestHeaders)
 				const isWsUpgrade = this.wsUpgradeRequests.has(data.requestId)
 				if (!isWsUpgrade && this.announced.has(data.requestId)) {
-					const context = this.contextForSource(data.source)
-					this.event('Network.responseReceived', {
-						requestId: data.requestId,
-						loaderId: context.loaderId,
-						timestamp,
-						type: resourceType,
-						frameId: context.frameId,
-						hasExtraInfo: true,
-						response: {
-							url: data.url,
-							status: data.status,
-							statusText: data.statusText ?? statusText(data.status),
-							headers: data.headers,
-							headersText: responseHeadersText,
-							requestHeaders,
-							requestHeadersText,
-							mimeType: this.headerValue(data.headers, 'content-type') ?? '',
-							connectionReused: false,
-							connectionId: 0,
-							remoteIPAddress: '',
-							remotePort: 0,
-							fromDiskCache: false,
-							fromServiceWorker: false,
-							encodedDataLength: 0,
-							protocol: 'http/1.1',
-							securityState: data.url.startsWith('https:') ? 'secure' : 'neutral',
-							timing: this.normalizeTiming(this.buildServeTiming(start, timestamp)),
-						},
-					})
-					this.event('Network.responseReceivedExtraInfo', {
-						requestId: data.requestId,
-						blockedCookies: [],
-						headers: data.headers,
+					this.emitNetworkResponse(data, resourceType, {
+						url: data.url,
+						statusText: data.statusText ?? statusText(data.status),
 						headersText: responseHeadersText,
-						resourceIPAddressSpace: 'Unknown',
-						statusCode: data.status,
-						exemptedCookies: [],
+						requestHeaders,
+						requestHeadersText,
+						mimeType: this.headerValue(data.headers, 'content-type') ?? '',
+						connectionReused: false,
+						connectionId: 0,
+						remoteIPAddress: '',
+						remotePort: 0,
+						protocol: 'http/1.1',
+						securityState: data.url.startsWith('https:') ? 'secure' : 'neutral',
+						timing: this.normalizeTiming(this.buildServeTiming(start, timestamp)),
 					})
 				}
 				break
@@ -630,41 +476,37 @@ export class NetworkDomain extends Domain {
 		if (!this.enabled) return
 		this.lastSeen.set(data.requestId, data.timestamp)
 		switch (data.ev) {
-			case NetWSKind.Created:
+			case NetWSKind.Created: {
 				const wsHeaders = data.requestHeaders ? this.headerEntriesToRecord(data.requestHeaders) : {}
+				const requestHeadersText = data.requestHeaders ? this.buildRequestHeadersText('GET', data.url, wsHeaders, data.source === 'fetch' ? 2 : undefined) : ''
 				this.wsMeta.set(data.requestId, {
-					source: data.source,
-					url: data.url,
 					requestHeaders: wsHeaders,
-					requestHeadersText: data.requestHeaders ? this.buildRequestHeadersText('GET', data.url, wsHeaders, data.source === 'fetch' ? 2 : undefined) : '',
+					requestHeadersText,
 				})
 				this.reqStartTimes.set(data.requestId, data.timestamp)
 				this.announced.add(data.requestId)
-				this.lastSeen.set(data.requestId, data.timestamp)
 				this.event('Network.webSocketCreated', {
 					requestId: data.requestId,
 					url: data.url,
-					initiator: this.buildInitiatorForSource(data.source, data.callFrames),
+					initiator: this.buildInitiator(data.callFrames, data.source === 'serve' ? 'other' : 'script'),
 				})
 				if (data.requestHeaders) {
-					const meta = this.wsMeta.get(data.requestId)
-					const headers = meta?.requestHeaders ?? this.headerEntriesToRecord(data.requestHeaders)
 					this.event('Network.webSocketWillSendHandshakeRequest', {
 						requestId: data.requestId,
 						timestamp: data.timestamp,
 						wallTime: data.timestamp,
 						request: {
-							headers,
-							headersText: meta?.requestHeadersText ?? this.buildRequestHeadersText('GET', data.url, headers, data.source === 'fetch' ? 2 : undefined),
+							headers: wsHeaders,
+							headersText: requestHeadersText,
 						},
 					})
 				}
 				break
+			}
 			case NetWSKind.Handshake: {
 				const timestamp = data.timestamp
-				const hdrs: Record<string, string> = {}
+				const hdrs = this.headerEntriesToRecord(data.headers)
 				const meta = this.wsMeta.get(data.requestId)
-				for (const [k, v] of data.headers) hdrs[k] = v
 				const headersText = this.buildHeadersText(hdrs, data.status, data.source === 'fetch' ? 2 : undefined)
 				this.event('Network.webSocketHandshakeResponseReceived', {
 					requestId: data.requestId,
@@ -680,20 +522,11 @@ export class NetworkDomain extends Domain {
 				})
 				break
 			}
-			case NetWSKind.Recv: {
-				const timestamp = data.timestamp
-				this.event('Network.webSocketFrameReceived', {
-					requestId: data.requestId,
-					timestamp,
-					response: { opcode: data.opcode, mask: data.masked, payloadData: data.payloadData },
-				})
-				break
-			}
+			case NetWSKind.Recv:
 			case NetWSKind.Sent: {
-				const timestamp = data.timestamp
-				this.event('Network.webSocketFrameSent', {
+				this.event(data.ev === NetWSKind.Recv ? 'Network.webSocketFrameReceived' : 'Network.webSocketFrameSent', {
 					requestId: data.requestId,
-					timestamp,
+					timestamp: data.timestamp,
 					response: { opcode: data.opcode, mask: data.masked, payloadData: data.payloadData },
 				})
 				break
@@ -722,6 +555,95 @@ export class NetworkDomain extends Domain {
 		this.cleanupStaleEntries(data.timestamp)
 	}
 
+	private handleNetworkRequest(data: NetFetchReq | NetServeReq, resourceType: string): void {
+		this.cacheRequestBody(data.requestId, data.postData)
+		this.reqStartTimes.set(data.requestId, data.timestamp)
+		this.lastSeen.set(data.requestId, data.timestamp)
+		this.reqMeta.set(data.requestId, {
+			source: data.source,
+			url: data.url,
+			method: data.method,
+			requestHeaders: data.headers,
+			responseHeaders: {},
+			resourceType,
+		})
+		// The WS hook announces upgrades; an HTTP announcement would leave a
+		// phantom pending entry for the same requestId.
+		if (data.source === 'serve' && resourceType === 'WebSocket') {
+			this.wsUpgradeRequests.add(data.requestId)
+		} else {
+			this.announced.add(data.requestId)
+			const context = this.contextForSource(data.source)
+			this.event('Network.requestWillBeSent', {
+				requestId: data.requestId,
+				loaderId: context.loaderId,
+				documentURL: data.url,
+				request: {
+					url: data.url,
+					method: data.method,
+					headers: data.headers,
+					hasPostData: data.postData != null,
+					postData: data.postData ? this.truncateUtf8(data.postData, 1024) : undefined,
+					initialPriority: 'High',
+					referrerPolicy: data.source === 'serve' ? 'no-referrer' : 'strict-origin-when-cross-origin',
+					isLinkPreload: false,
+				},
+				timestamp: data.timestamp,
+				wallTime: data.timestamp,
+				initiator: this.buildInitiator(data.callFrames, data.source === 'serve' ? 'other' : 'script'),
+				hasExtraInfo: true,
+				redirectHasExtraInfo: false,
+				type: resourceType,
+				frameId: context.frameId,
+			})
+			// Fetch reports the actual wire request headers with its response.
+			if (data.source === 'serve') {
+				this.event('Network.requestWillBeSentExtraInfo', {
+					requestId: data.requestId,
+					associatedCookies: [],
+					headers: data.headers,
+					connectTiming: { requestTime: data.timestamp },
+					siteHasCookieInOtherPartition: false,
+				})
+			}
+		}
+		// A workload where nothing completes must still evict stale requests.
+		this.cleanupStaleEntries(data.timestamp)
+	}
+
+	private emitNetworkResponse(
+		data: NetFetchRes | NetServeRes,
+		resourceType: string,
+		response: Record<string, unknown> & { headersText: string },
+	): void {
+		const context = this.contextForSource(data.source)
+		this.event('Network.responseReceived', {
+			requestId: data.requestId,
+			loaderId: context.loaderId,
+			timestamp: data.timestamp,
+			type: resourceType,
+			frameId: context.frameId,
+			hasExtraInfo: true,
+			response: {
+				status: data.status,
+				headers: data.headers,
+				fromDiskCache: false,
+				fromServiceWorker: false,
+				encodedDataLength: 0,
+				...response,
+			},
+		})
+		this.event('Network.responseReceivedExtraInfo', {
+			requestId: data.requestId,
+			blockedCookies: [],
+			headers: data.headers,
+			headersText: response.headersText,
+			resourceIPAddressSpace: 'Unknown',
+			statusCode: data.status,
+			exemptedCookies: [],
+		})
+	}
+
 	// ── shared body buffering (used by both fetch and serve) ───────
 	private handleNetworkDataEvent(data: { requestId: string; timestamp: number; data: Uint8Array; byteLength: number }): void {
 		// No requestWillBeSent for this id in this session → DevTools would get a
@@ -743,7 +665,7 @@ export class NetworkDomain extends Domain {
 		if (entry.liveStreamed) {
 			// Live bytes are carried on dataReceived below and need no second copy.
 		} else if (!entry.truncated && this.shouldBufferResponseBody(data.requestId) && entry.total + data.byteLength <= MAX_BODY_PREVIEW_BYTES && this.ensurePendingBodyCapacity(data.requestId, data.byteLength)) {
-			const chunk = this.copyBytes(data.data)
+			const chunk = data.data.slice()
 			entry.chunks.push(chunk)
 			entry.total += chunk.byteLength
 			this.pendingBodyBytes += chunk.byteLength
@@ -757,7 +679,7 @@ export class NetworkDomain extends Domain {
 			dataLength: data.byteLength,
 			encodedDataLength: data.byteLength,
 		}
-		if (this.streamedBodies.has(data.requestId)) params.data = nativeCrypto.base64Encode(new Uint8Array(data.data))
+		if (this.streamedBodies.has(data.requestId)) params.data = nativeCrypto.base64Encode(data.data)
 		this.event('Network.dataReceived', params)
 	}
 
@@ -839,7 +761,6 @@ export class NetworkDomain extends Domain {
 
 	private classifyServeResourceType(
 		url: string,
-		method: string,
 		requestHeaders: Record<string, string>,
 		responseHeaders?: Record<string, string>,
 	): string {
@@ -908,13 +829,6 @@ export class NetworkDomain extends Domain {
 			this.pendingBodyBytes = Math.max(0, this.pendingBodyBytes - entry.total)
 			entry.total = 0
 		}
-	}
-
-	private enableLiveStreamingForRequest(requestId: string, syncMain = true): void {
-		const alreadyStreaming = this.streamedBodies.has(requestId)
-		this.streamedBodies.add(requestId)
-		this.dropPendingBody(requestId)
-		if (syncMain && !alreadyStreaming) this.rpc.notify('streamResourceContent', { requestId, source: this.reqMeta.get(requestId)?.source })
 	}
 
 	private ensurePendingBodyCapacity(requestId: string, incomingBytes: number): boolean {
@@ -1083,20 +997,10 @@ export class NetworkDomain extends Domain {
 		return out
 	}
 
-	private buildInitiator(callFrames?: ConsoleCallFrame[]): Record<string, unknown> {
+	private buildInitiator(callFrames?: ConsoleCallFrame[], emptyType = 'script'): Record<string, unknown> {
 		const frames = this.limitCallFrames(callFrames)
-		if (frames.length === 0) return { type: 'script' }
+		if (frames.length === 0) return { type: emptyType }
 		return this.scriptInitiator(frames)
-	}
-
-	private buildServeInitiator(callFrames?: ConsoleCallFrame[]): Record<string, unknown> {
-		const frames = this.limitCallFrames(callFrames)
-		if (frames.length === 0) return { type: 'other' }
-		return this.scriptInitiator(frames)
-	}
-
-	private buildInitiatorForSource(source: NetworkSource, callFrames?: ConsoleCallFrame[]): Record<string, unknown> {
-		return source === 'serve' ? this.buildServeInitiator(callFrames) : this.buildInitiator(callFrames)
 	}
 
 	private contextForSource(source: NetworkSource): { frameId: string; loaderId: string } {
@@ -1189,15 +1093,11 @@ export class NetworkDomain extends Domain {
 	}
 
 	private encodeBody(entry: BodyEntry): { body: string; base64Encoded: boolean } {
-		const body = this.mergeBody(entry)
+		const body = this.mergeChunks(entry.chunks, entry.total)
 		if (this.shouldTreatAsText(entry.mimeType, body)) {
 			return { body: engine.decodeString(body), base64Encoded: false }
 		}
-		return { body: nativeCrypto.base64Encode(new Uint8Array(body)), base64Encoded: true }
-	}
-
-	private mergeBody(entry: BodyEntry): Uint8Array {
-		return this.mergeChunks(entry.chunks, entry.total)
+		return { body: nativeCrypto.base64Encode(body), base64Encoded: true }
 	}
 
 	private mergeChunks(chunks: Uint8Array[], totalBytes?: number): Uint8Array {
@@ -1209,12 +1109,6 @@ export class NetworkDomain extends Domain {
 			offset += chunk.byteLength
 		}
 		return body
-	}
-
-	private copyBytes(data: Uint8Array): Uint8Array {
-		const copy = new Uint8Array(data.byteLength)
-		copy.set(data)
-		return copy
 	}
 
 	private shouldTreatAsText(mimeType: string | undefined, body: Uint8Array): boolean {
@@ -1263,26 +1157,24 @@ export class NetworkDomain extends Domain {
 		for (const [id, seen] of this.lastSeen) {
 			if (seen >= cutoff) continue
 			this.lastSeen.delete(id)
-			this.reqStartTimes.delete(id)
-			this.reqMeta.delete(id)
-			this.dropPendingBody(id)
-			this.streamedBodies.delete(id)
-			this.wsUpgradeRequests.delete(id)
-			this.wsMeta.delete(id)
-			this.announced.delete(id)
+			this.dropStaleRequest(id)
 		}
 		// Ids that never made it into lastSeen (or outlived it) must not pin memory.
 		for (const [id, start] of this.reqStartTimes) {
 			if (start < cutoff && !this.lastSeen.has(id)) {
-				this.reqStartTimes.delete(id)
-				this.reqMeta.delete(id)
-				this.dropPendingBody(id)
-				this.streamedBodies.delete(id)
-				this.wsUpgradeRequests.delete(id)
-				this.wsMeta.delete(id)
-				this.announced.delete(id)
+				this.dropStaleRequest(id)
 			}
 		}
+	}
+
+	private dropStaleRequest(id: string): void {
+		this.reqStartTimes.delete(id)
+		this.reqMeta.delete(id)
+		this.dropPendingBody(id)
+		this.streamedBodies.delete(id)
+		this.wsUpgradeRequests.delete(id)
+		this.wsMeta.delete(id)
+		this.announced.delete(id)
 	}
 }
 

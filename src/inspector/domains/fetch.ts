@@ -125,14 +125,14 @@ export class FetchDomain extends Domain {
 				url: q.url,
 				method: q.method,
 				headers: this.headersToMap(q.headers),
-				postData: q.postData ? this.decodeBase64(q.postData) : undefined,
+				postData: q.postData ? new Uint8Array(nativeCrypto.base64Decode(q.postData)) : undefined,
 			})
 			return {}
 		})
 		this.on('Fetch.fulfillRequest', (p) => {
 			const q = this.extract<FetchFulfillRequestParams>(p)
 			if (!this.pending.has(q.requestId)) return {}
-			const body = q.body ? this.decodeBase64(q.body) : new Uint8Array(0)
+			const body = q.body ? new Uint8Array(nativeCrypto.base64Decode(q.body)) : new Uint8Array(0)
 			// Bounded: DevTools never releases fulfilled bodies explicitly.
 			if (this.bodyCache.size >= FetchDomain.MAX_CACHED_BODIES) {
 				const oldest = this.bodyCache.keys().next().value
@@ -161,7 +161,7 @@ export class FetchDomain extends Domain {
 		this.on('Fetch.getResponseBody', (p) => {
 			const body = this.bodyCache.get(this.reqStr(p, 'requestId'))
 			if (!body) return { body: '', base64Encoded: true }
-			return { body: this.encodeBase64(body), base64Encoded: true }
+			return { body: nativeCrypto.base64Encode(body), base64Encoded: true }
 		})
 	}
 
@@ -176,6 +176,7 @@ export class FetchDomain extends Domain {
 		if (!connected) this.disable()
 	}
 
+	/** Drop a request canceled by the native fetch before DevTools replied. */
 	onInterceptCanceled(requestId: string): void {
 		this.pending.delete(requestId)
 		this.bodyCache.delete(requestId)
@@ -202,7 +203,7 @@ export class FetchDomain extends Domain {
 			headers: data.headers,
 			initialPriority: 'High',
 			referrerPolicy: 'strict-origin-when-cross-origin',
-			postData: data.postData ? this.encodeBase64(data.postData) : undefined,
+			postData: data.postData ? nativeCrypto.base64Encode(data.postData) : undefined,
 		}
 		this.event('Fetch.requestPaused', {
 			requestId: data.requestId,
@@ -227,13 +228,5 @@ export class FetchDomain extends Domain {
 		const out: Record<string, string> = {}
 		for (const h of headers) out[h.name] = h.value
 		return out
-	}
-
-	private encodeBase64(bytes: Uint8Array): string {
-		return nativeCrypto.base64Encode(bytes)
-	}
-
-	private decodeBase64(value: string): Uint8Array {
-		return new Uint8Array(nativeCrypto.base64Decode(value))
 	}
 }

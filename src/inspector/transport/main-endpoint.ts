@@ -7,12 +7,10 @@ import { WorkerEvent } from '../shared/wire';
 
 type Pipe = CModuleWorker.MessagePipe;
 
-export type MainEndpointLifecycle = PipeLifecycle;
-
 /** A handler for a single RPC method, strongly typed by its params. */
 export type RpcHandler<M extends RpcMethod> = (params: RpcParams[M]) => unknown | Promise<unknown>;
 
-/** A partial table of handlers, used by registerMany. */
+/** A partial table of handlers keyed by the shared RPC method set. */
 export type RpcHandlerTable = { [M in RpcMethod]?: RpcHandler<M> };
 
 /** Internal erased handler shape stored in the registry. */
@@ -21,25 +19,16 @@ type ErasedHandler = (params: Record<string, unknown>) => unknown | Promise<unkn
 export class MainEndpoint {
 	private pipeServer: PipeServer;
 	private channelServer: ChannelServer;
-	private handlers = new Map<string, ErasedHandler>();
+	private handlers: RpcHandlerTable = {};
 
-	constructor(pipe: Pipe, dc: DebugChannelMain, lifecycle?: MainEndpointLifecycle) {
+	constructor(pipe: Pipe, dc: DebugChannelMain, lifecycle?: PipeLifecycle) {
 		this.pipeServer = new PipeServer(pipe, lifecycle);
-		this.pipeServer.onRequest = (method, params) => this.dispatchAsync(method, params);
+		this.pipeServer.onRequest = (method, params) => this.dispatch(method, params);
 		this.channelServer = new ChannelServer(dc);
 	}
 
-	/** Register an RPC method. Handlers may be async (used only while RUNNING). */
-	register<M extends RpcMethod>(method: M, handler: RpcHandler<M>): void {
-		this.handlers.set(method, handler as ErasedHandler);
-	}
-
 	registerMany(table: RpcHandlerTable): void {
-		for (const key of Object.keys(table)) {
-			if (!isRpcMethod(key)) continue;
-			const h = table[key];
-			if (h) this.handlers.set(key, h as ErasedHandler);
-		}
+		this.handlers = table;
 	}
 
 	/** False means Paused was dropped; the caller must not wait for a resume. */
@@ -56,16 +45,15 @@ export class MainEndpoint {
 		return this.channelServer.service((method, params) => this.dispatchSync(method, params));
 	}
 
-	private dispatchAsync(method: string, params: unknown): unknown | Promise<unknown> {
-		const h = this.handlers.get(method);
+	private dispatch(method: string, params: unknown): unknown | Promise<unknown> {
+		if (!isRpcMethod(method)) throw new Error(`unknown rpc method: ${method}`);
+		const h = this.handlers[method] as ErasedHandler | undefined;
 		if (!h) throw new Error(`unknown rpc method: ${method}`);
 		return h(isRecord(params) ? params : {});
 	}
 
 	private dispatchSync(method: string, params: Record<string, unknown>): unknown {
-		const h = this.handlers.get(method);
-		if (!h) throw new Error(`unknown rpc method: ${method}`);
-		const r = h(params);
+		const r = this.dispatch(method, params);
 		if (r && (typeof r === 'object' || typeof r === 'function') && typeof Reflect.get(r, 'then') === 'function') {
 			throw new Error(`rpc method ${method} returned a Promise during pause (must be synchronous)`);
 		}

@@ -3,7 +3,7 @@
 
 import { PipeClient } from './pipe-rpc';
 import { ChannelClient } from './channel-rpc';
-import { isControlMethod, transportOf, type RpcMethod, type RpcParams } from '../shared/rpc-contract';
+import { transportOf, type RpcMethod, type RpcParams } from '../shared/rpc-contract';
 import { DebugState } from '../shared/native';
 import { log } from '../../../cts/src/utils/log';
 import { errMsg } from '../../../cts/src/utils/misc';
@@ -41,7 +41,8 @@ export class WorkerEndpoint {
 
 	/** Invoke a main-thread handler (inspect) or apply a control op. */
 	call<M extends RpcMethod>(method: M, params: RpcParams[M]): Promise<unknown> {
-		if (isControlMethod(method)) {
+		const transport = transportOf(method)
+		if (transport === 'control') {
 			try {
 				this.channel.applyControl(method, params)
 			} catch (e) {
@@ -49,7 +50,6 @@ export class WorkerEndpoint {
 			}
 			return Promise.resolve({})
 		}
-		const transport = transportOf(method)
 		if (transport === 'lifecycle') return this.pipe.call(method, params)
 		return this.paused ? this.channel.send(method, params) : this.pipe.call(method, params);
 	}

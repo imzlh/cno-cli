@@ -23,6 +23,14 @@ function readScriptBytes(path: string): Uint8Array {
 	return new Uint8Array(fs.readFile(path))
 }
 
+function readScriptText(path: string): string {
+	try {
+		return engine.decodeString(readScriptBytes(path))
+	} catch {
+		return ''
+	}
+}
+
 export interface RpcHandlerDeps {
 	serializer: Serializer
 	evaluator: Evaluator
@@ -56,20 +64,8 @@ export function registerRpcHandlers(endpoint: MainEndpoint, deps: RpcHandlerDeps
 		},
 
 		getScriptSource: (q) => {
-			try {
-				return { scriptSource: engine.decodeString(readScriptBytes(hooks.scriptSourcePath(q.scriptId))) }
-			} catch {
-				return { scriptSource: '' }
-			}
+			return { scriptSource: readScriptText(hooks.scriptSourcePath(q.scriptId)) }
 		},
-		getResourceContent: (q) => {
-			try {
-				return { content: engine.decodeString(readScriptBytes(hooks.scriptSourcePath(q.url))), base64Encoded: false }
-			} catch {
-				return { content: '', base64Encoded: false }
-			}
-		},
-
 		evaluate: (q) => q.paused ? evaluator.evaluateSync(q) : evaluator.evaluate(q),
 		callFunctionOn: (q) => q.paused ? evaluator.callFunctionOnSync(q) : evaluator.callFunctionOn(q),
 		awaitPromise: (q) => q.paused ? evaluator.awaitPromiseSync(q) : evaluator.awaitPromise(q),

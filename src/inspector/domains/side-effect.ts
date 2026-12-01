@@ -9,21 +9,16 @@ import { ContextualKeyword } from '../../../cts/deps/sucrase/src/parser/tokenize
 
 type Token = ReturnType<typeof parse>['tokens'][number]
 
-function tokenText(src: string, tok: Token): string {
-	return src.slice(tok.start, tok.end)
-}
-
 /** Walk forward from a `_new` token to collect the dotted constructor name. */
 function extractNewTarget(tokens: Token[], src: string, newIdx: number): string {
 	const parts: string[] = []
 	let i = newIdx + 1
-	while (i < tokens.length && tokens[i].isType) i++
 	let phase: 'name' | 'dot' = 'name'
 	while (i < tokens.length) {
 		const tok = tokens[i]
 		if (tok.isType) { i++; continue }
 		if (phase === 'name' && tok.type === TokenType.name) {
-			parts.push(tokenText(src, tok)); phase = 'dot'; i++
+			parts.push(src.slice(tok.start, tok.end)); phase = 'dot'; i++
 		} else if (phase === 'dot' && tok.type === TokenType.dot) {
 			phase = 'name'; i++
 		} else {
@@ -37,14 +32,13 @@ function extractNewTarget(tokens: Token[], src: string, newIdx: number): string 
 function extractCallee(tokens: Token[], src: string, parenLIdx: number): string {
 	const parts: string[] = []
 	let j = parenLIdx - 1
-	while (j >= 0 && tokens[j].isType) j--
 	let phase: 'name' | 'dot' = 'name'
 	while (j >= 0) {
 		while (j >= 0 && tokens[j].isType) j--
 		if (j < 0) break
 		const tok = tokens[j]
 		if (phase === 'name' && tok.type === TokenType.name) {
-			parts.unshift(tokenText(src, tok)); phase = 'dot'; j--
+			parts.unshift(src.slice(tok.start, tok.end)); phase = 'dot'; j--
 		} else if (phase === 'dot' && tok.type === TokenType.dot) {
 			phase = 'name'; j--
 		} else {
@@ -66,13 +60,6 @@ const DANGEROUS_CALLEES = new Set([
 	'Function',
 	'setTimeout', 'setInterval', 'setImmediate', 'queueMicrotask',
 	'require',
-])
-
-const CALL_CALLEE = new Set<number>([
-	TokenType.name,
-	TokenType.parenR,
-	TokenType.bracketR,
-	TokenType.nonNullAssertion,
 ])
 
 /** Scan a JS expression for a top-level `await` keyword (not inside a nested function). */
@@ -162,14 +149,12 @@ export function isSideEffectFree(expr: string): boolean {
 			const prev = tokens[j]
 			// Optional chaining call ?.() — reject (uncertain null-side-effects)
 			if (prev.type === TokenType.questionDot) return false
-			if (CALL_CALLEE.has(prev.type)) {
-				if (prev.type === TokenType.name) {
-					// If the token before the name is `new`, this parenL belongs
-					// to a new-expression already vetted above — skip.
-					let k = j - 1
-					while (k >= 0 && tokens[k].isType) k--
-					if (k >= 0 && tokens[k].type === TokenType._new) continue
-				}
+			if (prev.type === TokenType.name) {
+				// If the token before the name is `new`, this parenL belongs
+				// to a new-expression already vetted above — skip.
+				let k = j - 1
+				while (k >= 0 && tokens[k].isType) k--
+				if (k >= 0 && tokens[k].type === TokenType._new) continue
 				const callee = extractCallee(tokens, src, i)
 				if (callee && DANGEROUS_CALLEES.has(callee)) return false
 			}

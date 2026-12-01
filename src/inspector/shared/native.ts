@@ -32,8 +32,6 @@ export const ExceptionBreakMode = {
 	All: native.EXCEPTION_ALL,
 } as const;
 
-export type ExceptionBreakModeCode = (typeof ExceptionBreakMode)[keyof typeof ExceptionBreakMode];
-
 export const DebugState = {
 	Idle: native.STATE_IDLE,
 	Running: native.STATE_RUNNING,
@@ -78,10 +76,5 @@ export interface LocalVariable {
 	scopeLevel: number
 }
 
-/** Non-null result of native.getFrameInfo(level). */
-export type FrameInfo = NonNullable<ReturnType<typeof native.getFrameInfo>>;
-
-/** The pair returned by native.createDebugChannel(). */
-export type DebugChannelPair = CModuleDebug.DebugChannelPair;
 export type DebugChannelMain = CModuleDebug.DebugChannelMain;
 export type DebugChannelWorker = CModuleDebug.DebugChannelWorker;

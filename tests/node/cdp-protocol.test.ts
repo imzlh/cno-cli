@@ -37,7 +37,6 @@ function newDeps(
         // inside the connection setup, which is exactly the stale-stub failure this
         // helper exists to make impossible to miss.
         rpc: rpc ?? ({ call: () => ({}), notify: () => {} } as unknown as WorkerEndpoint),
-        entryUrl: 'about:blank',
         debuggerDomain: stub('debugger') as unknown as DebuggerDomain,
         runtimeDomain: stub('runtime') as unknown as RuntimeDomain,
         consoleDomain: stub('console') as unknown as ConsoleDomain,

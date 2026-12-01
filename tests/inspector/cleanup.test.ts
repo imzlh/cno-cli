@@ -13,50 +13,48 @@ function newHooks(): Hooks {
     return new Hooks({ emit: () => true } as never, new Serializer());
 }
 
-for (const failingResource of ['load listener', 'console']) {
-    Deno.test(`inspector cleanup: a throwing ${failingResource} cannot retain other hooks`, () => {
-        const hooks = newHooks();
-        const originalConsole = Object.getOwnPropertyDescriptor(globalThis.console, 'log')!;
-        const originalRemove = Object.getOwnPropertyDescriptor(globalThis, 'removeEventListener')!;
-        const originals = new Map<PropertyKey, PropertyDescriptor>();
+Deno.test('inspector cleanup: a throwing console restore cannot retain network hooks', () => {
+    const hooks = newHooks();
+    const originalConsole = Object.getOwnPropertyDescriptor(globalThis.console, 'log')!;
+    const originals = new Map<PropertyKey, PropertyDescriptor>();
+    for (const key of Reflect.ownKeys(globalThis.console)) {
+        originals.set(key, Object.getOwnPropertyDescriptor(globalThis.console, key)!);
+    }
+    hooks.installAll();
+    let failure: unknown;
+    try {
+        for (const [source, hook] of [['fetch', getFetchHook()], ['serve', getServeHook()]] as const) {
+            const data = { requestId: `${source}-pending`, timestamp: 1, data: new Uint8Array([1, 2, 3]) };
+            hook!.onData!(data);
+            hooks.enableStreamingForRequest(`${source}-stream`, source);
+            hook!.onData!({ ...data, requestId: `${source}-stream` });
+        }
+        const retained = hooks.memoryUsage();
+        strictEqual(retained.fetchBodyBufferBytes, 3);
+        strictEqual(retained.serveBodyBufferBytes, 3);
+        strictEqual(retained.liveFetchStreamCount, 1);
+        strictEqual(retained.liveServeStreamCount, 1);
+        Object.defineProperty(globalThis.console, 'log', {
+            configurable: true,
+            get: () => originalConsole.value,
+            set: () => { throw new Error('console restoration failed'); },
+        });
+        try { hooks.teardown(); } catch (error) { failure = error; }
+        ok(failure, 'cleanup failures must remain observable');
+        strictEqual(getFetchHook(), null);
+        strictEqual(getServeHook(), null);
+        strictEqual(getWebSocketHook(), null);
+        strictEqual(getFetchInterceptHook(), null);
+        strictEqual(import.meta.use('evbus').get('cno.inspector', 'networkHooks'), undefined);
+        for (const count of Object.values(hooks.memoryUsage())) strictEqual(count, 0);
+    } finally {
         for (const key of Reflect.ownKeys(globalThis.console)) {
-            originals.set(key, Object.getOwnPropertyDescriptor(globalThis.console, key)!);
+            if (!originals.has(key)) Reflect.deleteProperty(globalThis.console, key);
         }
-        hooks.installAll();
-        const loadListener = Reflect.get(hooks, 'loadListener');
-        let failure: unknown;
-        try {
-            if (failingResource === 'load listener') {
-                Object.defineProperty(globalThis, 'removeEventListener', {
-                    configurable: true,
-                    value: () => { throw new Error('listener removal failed'); },
-                });
-            } else {
-                Object.defineProperty(globalThis.console, 'log', {
-                    configurable: true,
-                    get: () => originalConsole.value,
-                    set: () => { throw new Error('console restoration failed'); },
-                });
-            }
-            try { hooks.teardown(); } catch (error) { failure = error; }
-            ok(failure, 'cleanup failures must remain observable');
-            strictEqual(getFetchHook(), null);
-            strictEqual(getServeHook(), null);
-            strictEqual(getWebSocketHook(), null);
-            strictEqual(getFetchInterceptHook(), null);
-            strictEqual(import.meta.use('evbus').get('cno.inspector', 'networkHooks'), undefined);
-            for (const count of Object.values(hooks.memoryUsage())) strictEqual(count, 0);
-        } finally {
-            Object.defineProperty(globalThis, 'removeEventListener', originalRemove);
-            Reflect.apply(originalRemove.value, globalThis, ['load', loadListener]);
-            for (const key of Reflect.ownKeys(globalThis.console)) {
-                if (!originals.has(key)) Reflect.deleteProperty(globalThis.console, key);
-            }
-            for (const [key, descriptor] of originals) Object.defineProperty(globalThis.console, key, descriptor);
-            hooks.teardown();
-        }
-    });
-}
+        for (const [key, descriptor] of originals) Object.defineProperty(globalThis.console, key, descriptor);
+        hooks.teardown();
+    }
+});
 
 Deno.test('inspector cleanup: a hook failure still stops the worker and rejects lifecycle waiters', async () => {
     const inspector = new Inspector({ port: 0, entryFile: 'cleanup.ts' });

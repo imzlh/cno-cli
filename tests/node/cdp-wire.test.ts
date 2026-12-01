@@ -135,7 +135,6 @@ async function withHarness(fn: (h: Harness) => Promise<void>): Promise<void> {
             channel,
             dispatcher,
             rpc: { call: () => ({}), notify: () => {}, isPaused: () => false } as unknown as WorkerEndpoint,
-            entryUrl: 'about:blank',
             debuggerDomain: stub('debugger') as unknown as DebuggerDomain,
             runtimeDomain: stub('runtime') as unknown as RuntimeDomain,
             consoleDomain: stub('console') as unknown as ConsoleDomain,

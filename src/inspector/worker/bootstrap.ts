@@ -115,7 +115,6 @@ export function bootstrapDebugWorker(): void {
 
 	endpoint.onEvent = createEventRouter({
 		endpoint,
-		emit,
 		debuggerDomain,
 		runtimeDomain,
 		consoleDomain,
@@ -132,7 +131,6 @@ export function bootstrapDebugWorker(): void {
 				channel,
 				dispatcher,
 				rpc: endpoint,
-				entryUrl,
 				debuggerDomain,
 				runtimeDomain,
 				consoleDomain,

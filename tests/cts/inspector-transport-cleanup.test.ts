@@ -41,7 +41,7 @@ Deno.test('inspector endpoint closes both transports when the pipe closes', asyn
         const paused = rejects(endpoint.call('evaluate', { expression: '2' }), /pipe closed/);
         pipe.onclose!();
         await Promise.all([running, paused]);
-        await rejects(endpoint.call('requestPause', {}), /pipe closed/);
+        await rejects(endpoint.call('setBreakpointsActive', { active: true }), /pipe closed/);
         await rejects(endpoint.call('evaluate', { expression: '3' }), /pipe closed/);
     } finally {
         endpoint.dispose();

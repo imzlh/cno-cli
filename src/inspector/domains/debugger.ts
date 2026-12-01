@@ -145,12 +145,7 @@ export class DebuggerDomain extends Domain {
 			const lineNumber = this.requireLineNumber(q.lineNumber)
 			const columnNumber = q.columnNumber
 			const resolved = this.resolveScriptPath(rawUrl)
-			const breakpointId = `bp-${this.nextBpId++}`
-			const line = lineNumber + 1
-			const col = columnNumber != null && columnNumber > 0 ? columnNumber + 1 : undefined
-			const bp = this.makeBreakpoint(resolved.path, resolved.altPath, line, col)
-			this.cdpBreakpoints.set(breakpointId, bp)
-			if (this.breakpointsActive) this.installNativeBreakpointSafely(bp)
+			const breakpointId = this.addBreakpoint(resolved, lineNumber, columnNumber)
 			return {
 				breakpointId,
 				locations: [{ scriptId: resolved.scriptId, lineNumber, columnNumber: columnNumber ?? 0 }],
@@ -161,12 +156,7 @@ export class DebuggerDomain extends Domain {
 			const loc = this.parseLocation(q.location)
 			this.requireLineNumber(loc.lineNumber)
 			const resolved = this.resolveScriptPath(loc.scriptId)
-			const breakpointId = `bp-${this.nextBpId++}`
-			const line = loc.lineNumber + 1
-			const col = loc.columnNumber != null && loc.columnNumber > 0 ? loc.columnNumber + 1 : undefined
-			const bp = this.makeBreakpoint(resolved.path, resolved.altPath, line, col)
-			this.cdpBreakpoints.set(breakpointId, bp)
-			if (this.breakpointsActive) this.installNativeBreakpointSafely(bp)
+			const breakpointId = this.addBreakpoint(resolved, loc.lineNumber, loc.columnNumber)
 			return { breakpointId, actualLocation: loc }
 		})
 		this.on('Debugger.removeBreakpoint', async (p) => {
@@ -340,6 +330,23 @@ export class DebuggerDomain extends Domain {
 			line,
 			col,
 		}
+	}
+
+	private addBreakpoint(
+		resolved: { path: string; altPath?: string },
+		lineNumber: number,
+		columnNumber?: number,
+	): string {
+		const id = `bp-${this.nextBpId++}`
+		const breakpoint = this.makeBreakpoint(
+			resolved.path,
+			resolved.altPath,
+			lineNumber + 1,
+			columnNumber != null && columnNumber > 0 ? columnNumber + 1 : undefined,
+		)
+		this.cdpBreakpoints.set(id, breakpoint)
+		if (this.breakpointsActive) this.installNativeBreakpointSafely(breakpoint)
+		return id
 	}
 
 	/**

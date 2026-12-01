@@ -17,16 +17,15 @@ export type PipeMsg =
 /** Main-thread worker event names. Single source of truth for emitter & router. */
 export enum WorkerEvent {
 	Paused = 0,
-	Resumed,
-	ScriptParsed,
-	Console,
-	Load,
-	BindingCalled,
-	NetFetch,
-	NetWs,
-	FetchIntercept,
-	NetServe,
-	FetchInterceptCanceled,
+	Resumed = 1,
+	ScriptParsed = 2,
+	Console = 3,
+	BindingCalled = 5,
+	NetFetch = 6,
+	NetWs = 7,
+	FetchIntercept = 8,
+	NetServe = 9,
+	FetchInterceptCanceled = 10,
 }
 
 export function isWorkerEvent(value: unknown): value is WorkerEvent {
@@ -75,10 +74,6 @@ export interface ConsolePayload {
 	args: ConsoleArg[]
 	timestamp: number
 	callFrames?: ConsoleCallFrame[]
-}
-
-export interface LoadPayload {
-	timestamp: number
 }
 
 export interface BindingCalledPayload {

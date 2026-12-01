@@ -5,13 +5,10 @@
 
 import { CDPError, CdpErrorCode, type CDPDispatcher, type CdpParams, type CDPHandler, type EmitEvent } from '../worker/dispatcher'
 
-/** Emits a CDP event toward the front-end. */
-export type EventFn = EmitEvent
-
 export abstract class Domain {
 	protected constructor(
 		protected readonly dispatcher: CDPDispatcher,
-		protected readonly event: EventFn,
+		protected readonly event: EmitEvent,
 	) {}
 
 	/** Register a CDP command handler owned by this domain. */
@@ -37,14 +34,7 @@ export abstract class Domain {
 		return params[key] === true
 	}
 
-	/** Read a numeric field from decoded CDP params (undefined when absent). */
-	protected num(params: CdpParams, key: string): number | undefined {
-		const v = params[key]
-		return typeof v === 'number' ? v : undefined
-	}
-
-	/** Reinterpret raw CDP params as a known structure: one cast instead of one per field. */
 	protected extract<T extends object>(params: CdpParams): T {
-		return params as T
+		return params as unknown as T
 	}
 }

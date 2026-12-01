@@ -26,10 +26,7 @@ function isExceptionBreakpointState(value: unknown): value is ExceptionBreakpoin
 
 function toStepCode(value: unknown): StepCode {
 	const step = typeof value === 'number' ? value | 0 : Step.None
-	if (step === Step.Into) return Step.Into
-	if (step === Step.Over) return Step.Over
-	if (step === Step.Out) return Step.Out
-	return Step.None
+	return step === Step.Into || step === Step.Over || step === Step.Out ? step : Step.None
 }
 
 function exceptionBreakModeFromState(state: RpcParams['setExceptionBreakpoint']['state']): number {
@@ -39,16 +36,6 @@ function exceptionBreakModeFromState(state: RpcParams['setExceptionBreakpoint'][
 		case 'uncaught': return ExceptionBreakMode.Uncaught;
 		case 'all': return ExceptionBreakMode.All;
 	}
-}
-
-function emitEventQuietly(
-	sink: ((event: WorkerEvent, params: unknown) => void) | null,
-	event: WorkerEvent,
-	params: unknown
-): void {
-	try {
-		sink?.(event, params);
-	} catch {}
 }
 
 // ───────────────── Worker side ─────────────────
@@ -103,9 +90,6 @@ export class ChannelClient {
 				this.dc.removeBreakpoint(url, line);
 				break;
 			}
-			case 'clearBreakpoints':
-				this.dc.clearBreakpoints();
-				break;
 			case 'setBreakpointsActive': {
 				this.dc.setBreakpointsActive(!!record?.active);
 				break;
@@ -116,10 +100,6 @@ export class ChannelClient {
 				this.dc.setExceptionBreakpoint(exceptionBreakModeFromState(state));
 				break;
 			}
-			case 'requestPause':
-				log.debug('debug', () => 'channel.control: requestPause (interrupt)');
-				this.dc.interrupt();
-				break;
 			default:
 				log.debug('debug', () => `channel.control: ignoring non-control method ${method}`);
 		}
@@ -159,7 +139,7 @@ export class ChannelClient {
 				}
 			} else if (m.kind === ChannelRecv.Event) {
 				if (!isWorkerEvent(m.type)) continue;
-				emitEventQuietly(this.onEvent, m.type, m.payload);
+				try { this.onEvent?.(m.type, m.payload); } catch {}
 			}
 		}
 	}

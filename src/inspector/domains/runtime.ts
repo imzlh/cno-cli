@@ -25,7 +25,6 @@ const MAX_CONSOLE_BACKLOG = { low: 100, normal: 300, high: 500 }[getMemoryTier()
 
 export class RuntimeDomain extends Domain {
 	private enabled = false
-	private connected = false
 	private activeBindings = new Set<string>()
 	private consoleBacklog: ConsolePayload[] = []
 
@@ -199,13 +198,11 @@ export class RuntimeDomain extends Domain {
 	}
 
 	setConnected(connected: boolean): void {
-		this.connected = connected
-		if (!connected) {
-			// `enabled` is per-session state in V8: leaving it set would emit into a
-			// dead sink and drop everything a reattaching frontend missed.
-			this.enabled = false
-			this.rpc.notify('releaseObjectGroup', { objectGroup: 'console' })
-			this.rpc.notify('releaseObjectGroup', { objectGroup: 'runtime' })
-		}
+		if (connected) return
+		// `enabled` is per-session state in V8: leaving it set would emit into a
+		// dead sink and drop everything a reattaching frontend missed.
+		this.enabled = false
+		this.rpc.notify('releaseObjectGroup', { objectGroup: 'console' })
+		this.rpc.notify('releaseObjectGroup', { objectGroup: 'runtime' })
 	}
 }

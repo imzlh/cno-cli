@@ -4,7 +4,7 @@
  */
 
 import { isRecord, parseCDPMessage, type CDPMessage } from '../shared/cdp'
-import { CDPError, CdpErrorCode, formatCdpError, type EmitEvent, type CDPDispatcher, type CdpParams } from './dispatcher'
+import { CdpErrorCode, formatCdpError, type EmitEvent, type CDPDispatcher, type CdpParams } from './dispatcher'
 import type { WorkerEndpoint } from '../transport/worker-endpoint'
 import type { ConsoleDomain } from '../domains/console'
 import type { DebuggerDomain } from '../domains/debugger'
@@ -43,13 +43,9 @@ export class CdpChannel {
 	isActive(sink: CdpSink): boolean {
 		return this.sink === sink
 	}
-	send(msg: CDPMessage): void {
-		this.sink?.(msg)
-	}
-
 	/** Stable, bound emitter handed to every domain. */
 	readonly emit: EmitEvent = (method: string, params: unknown): void => {
-		this.send({ method, params: isRecord(params) ? params : {} })
+		this.sink?.({ method, params: isRecord(params) ? params : {} })
 	}
 }
 
@@ -57,7 +53,6 @@ export interface ConnectionDeps {
 	channel: CdpChannel
 	dispatcher: CDPDispatcher
 	rpc: WorkerEndpoint
-	entryUrl: string
 	debuggerDomain: DebuggerDomain
 	runtimeDomain: RuntimeDomain
 	consoleDomain: ConsoleDomain
@@ -123,18 +118,20 @@ export function handleDevToolsConnection(ws: WebSocket, deps: ConnectionDeps): v
 			thisSend({ id, error: { code: CdpErrorCode.InvalidRequest, message: 'CDP command method is required' }, sessionId })
 			return
 		}
-		let normalizedParams: CdpParams
-		try {
-			normalizedParams = normalizeParams(params)
-		} catch (error) {
-			thisSend({ id, error: formatCdpError(error), sessionId })
+		if (params != null && !isRecord(params)) {
+			thisSend({
+				id,
+				error: { code: CdpErrorCode.InvalidParams, message: 'CDP params must be an object' },
+				sessionId,
+			})
 			return
 		}
-			void dispatcher
-				.dispatch(method, normalizedParams)
-				.then((result) => {
-					thisSend({ id, result: result ?? {}, sessionId })
-				})
+		const normalizedParams: CdpParams = isRecord(params) ? params : {}
+		dispatcher
+			.dispatch(method, normalizedParams)
+			.then((result) => {
+				thisSend({ id, result: result ?? {}, sessionId })
+			})
 			.catch((err: unknown) => {
 				thisSend({ id, error: formatCdpError(err), sessionId })
 			})
@@ -153,12 +150,4 @@ export function handleDevToolsConnection(ws: WebSocket, deps: ConnectionDeps): v
 	// A transport error may never produce a clean close; treat it as a detach so
 	// paused execution and intercepted requests are never stranded.
 	ws.onerror = detach
-}
-
-function normalizeParams(params: unknown): CdpParams {
-	if (params == null) return {}
-	if (!isRecord(params)) {
-		throw new CDPError(CdpErrorCode.InvalidParams, 'CDP params must be an object')
-	}
-	return params
 }

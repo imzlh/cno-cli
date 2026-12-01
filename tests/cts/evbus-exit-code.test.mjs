@@ -38,7 +38,7 @@ async function script(source) {
     return new Script(result.code);
 }
 
-const channelNames = ['evbus', 'RUNTIME_CHANNEL_NAMESPACE', 'CHANNEL_REQUEST_EXIT_CODE', 'publishChannel', 'readChannel'];
+const channelNames = ['evbus', 'RUNTIME_CHANNEL_NAMESPACE', 'CHANNEL_REQUEST_EXIT_CODE', 'publishChannel'];
 const cliSource = await declarations('../../src/channels.ts', channelNames) + '\n' + await declarations('../../src/main.ts', [
     'requestedExitCode', 'currentProcessExitCode', 'syncExitCode', 'requestExitCode',
     'installRequestExitCodeHandler', 'TEST_CHILD_ENV_NAME', 'mainEntry',
@@ -63,7 +63,7 @@ function createBus() {
     };
 }
 
-function cliRealm(bus, { isWorker = false, testInvocation = null } = {}) {
+function cliRealm(bus, { isWorker = false, testInvocation = undefined } = {}) {
     const calls = { exitCodes: [], unset: [], dispatch: 0, worker: 0, testChild: 0 };
     const context = createContext({
         __test_use__: () => bus,

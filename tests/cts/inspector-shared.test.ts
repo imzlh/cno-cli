@@ -1,5 +1,5 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
-import { buildConsoleStackTrace, consoleAPICalledType, remapConsoleFrame } from '../../src/inspector/shared/console-utils.ts';
+import { buildConsoleStackTrace, consoleAPICalledType, remapConsoleFrameDetailed } from '../../src/inspector/shared/console-utils.ts';
 import { CDPDispatcher, CDPError, CdpErrorCode, formatCdpError } from '../../src/inspector/worker/dispatcher.ts';
 
 Deno.test('inspector shared: consoleAPICalledType maps raw console methods to CDP types', () => {
@@ -44,9 +44,9 @@ Deno.test('inspector shared: buildConsoleStackTrace converts frames without muta
     strictEqual(buildConsoleStackTrace(undefined), undefined);
 });
 
-Deno.test('inspector shared: remapConsoleFrame maps native console frames through sourcemap', () => {
+Deno.test('inspector shared: remapConsoleFrameDetailed maps native console frames through sourcemap', () => {
     const calls: Array<{ filePath: string; line: number; column: number }> = [];
-    const mapped = remapConsoleFrame('/tmp/out.js', 207, 27, {
+    const mapped = remapConsoleFrameDetailed('/tmp/out.js', 207, 27, {
         getMapping(filePath, line, column) {
             calls.push({ filePath, line, column });
             return {
@@ -63,12 +63,13 @@ Deno.test('inspector shared: remapConsoleFrame maps native console frames throug
         filePath: '/tmp/src.ts',
         lineNumber: 237,
         columnNumber: 6,
+        found: true,
     });
 });
 
-Deno.test('inspector shared: remapConsoleFrame accepts zero-based network frames', () => {
+Deno.test('inspector shared: remapConsoleFrameDetailed accepts zero-based network frames', () => {
     const calls: Array<{ filePath: string; line: number; column: number }> = [];
-    const mapped = remapConsoleFrame('/tmp/out.js', 206, 26, {
+    const mapped = remapConsoleFrameDetailed('/tmp/out.js', 206, 26, {
         getMapping(filePath, line, column) {
             calls.push({ filePath, line, column });
             return {
@@ -85,26 +86,25 @@ Deno.test('inspector shared: remapConsoleFrame accepts zero-based network frames
         filePath: '/tmp/src.ts',
         lineNumber: 237,
         columnNumber: 6,
+        found: true,
     });
 });
 
-Deno.test('inspector shared: remapConsoleFrame preserves negative fallback coordinates', () => {
-    const mapped = remapConsoleFrame('/tmp/out.js', 0, -1, undefined);
+Deno.test('inspector shared: remapConsoleFrameDetailed preserves negative fallback coordinates', () => {
+    const mapped = remapConsoleFrameDetailed('/tmp/out.js', 0, -1, undefined);
     deepStrictEqual(mapped, {
         filePath: '/tmp/out.js',
         lineNumber: -1,
         columnNumber: -2,
+        found: false,
     });
 });
 
-Deno.test('inspector dispatcher: registerMany dispatches sync and async handlers', async () => {
+Deno.test('inspector dispatcher dispatches sync and async handlers', async () => {
     const dispatcher = new CDPDispatcher();
-    dispatcher.registerMany({
-        'Runtime.evaluate': (params) => ({ value: params.expression }),
-        'Runtime.await': async () => ({ done: true }),
-    });
+    dispatcher.register('Runtime.evaluate', (params) => ({ value: params.expression }));
+    dispatcher.register('Runtime.await', async () => ({ done: true }));
 
-    strictEqual(dispatcher.has('Runtime.evaluate'), true);
     deepStrictEqual(await dispatcher.dispatch('Runtime.evaluate', { expression: '1 + 1' }), { value: '1 + 1' });
     deepStrictEqual(await dispatcher.dispatch('Runtime.await', {}), { done: true });
 });

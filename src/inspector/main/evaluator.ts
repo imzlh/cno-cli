@@ -213,8 +213,7 @@ export class Evaluator {
 			const level = Number(q.callFrameId ?? 0) || 0
 			// FrameOffset.PausedEval: service loop + evaluateSync (see shared/native).
 			const val = native.evalInFrame(level + FrameOffset.PausedEval, q.expression)
-			if (q.returnByValue) return { result: byValue(val) }
-			return { result: this.serializer.serialize(val, group, { preview: !!q.generatePreview }) }
+			return this.result(val, group, q)
 		} catch (e) {
 			return this.errorResult(e)
 		}
@@ -235,8 +234,7 @@ export class Evaluator {
 				val = (await evalWithCapturedCompletion(q.expression)).v
 				if (q.awaitPromise && isThenable(val)) val = await val
 			}
-			if (q.returnByValue) return { result: byValue(val) }
-			return { result: this.serializer.serialize(val, group, { preview: !!q.generatePreview }) }
+			return this.result(val, group, q)
 		} catch (e) {
 			return this.errorResult(e)
 		}
@@ -251,8 +249,7 @@ export class Evaluator {
 			if (typeof fn !== 'function') throw new TypeError('callFunctionOn: declaration is not a function')
 			let val: unknown = Reflect.apply(fn as InspectorCallable, target, args)
 			if (isThenable(val)) val = await val
-			if (q.returnByValue) return { result: byValue(val) }
-			return { result: this.serializer.serialize(val, group, { preview: !!q.generatePreview }) }
+			return this.result(val, group, q)
 		} catch (e) {
 			return this.errorResult(e)
 		}
@@ -267,8 +264,7 @@ export class Evaluator {
 			const fn = unwrapEvalResult(factory)
 			if (typeof fn !== 'function') throw new TypeError('callFunctionOn: declaration is not a function')
 			let val: unknown = Reflect.apply(fn as InspectorCallable, target, args)
-			if (q.returnByValue) return { result: byValue(val) }
-			return { result: this.serializer.serialize(val, group, { preview: !!q.generatePreview }) }
+			return this.result(val, group, q)
 		} catch (e) {
 			return this.errorResult(e)
 		}
@@ -282,8 +278,7 @@ export class Evaluator {
 				throw new TypeError('awaitPromise: objectId does not resolve to a Promise')
 			}
 			const val = await promise
-			if (q.returnByValue) return { result: byValue(val) }
-			return { result: this.serializer.serialize(val, group, { preview: !!q.generatePreview }) }
+			return this.result(val, group, q)
 		} catch (e) {
 			return this.errorResult(e)
 		}
@@ -343,8 +338,7 @@ export class Evaluator {
 			// under returnByValue serialises to `{}` — silently wrong, not an error.
 			if (q.awaitPromise && isThenable(val)) val = await val
 			if (!entry.persist) this.compiledScripts.delete(q.scriptId)
-			if (q.returnByValue) return { result: byValue(val) }
-			return { result: this.serializer.serialize(val, group, { preview: !!q.generatePreview }) }
+			return this.result(val, group, q)
 		} catch (e) {
 			return this.errorResult(e)
 		}
@@ -390,6 +384,17 @@ export class Evaluator {
 			result: exception,
 			exceptionDetails: { text: message, exceptionId: 1, lineNumber: 0, columnNumber: 0, exception },
 		}
+	}
+
+	private result(
+		value: unknown,
+		group: string,
+		options: { returnByValue?: boolean; generatePreview?: boolean },
+	): EvaluateResponse {
+		const result = options.returnByValue
+			? byValue(value)
+			: this.serializer.serialize(value, group, { preview: !!options.generatePreview })
+		return { result }
 	}
 }
 

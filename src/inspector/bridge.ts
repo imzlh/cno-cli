@@ -44,12 +44,6 @@ export function uninstallInspectorBridge(bridge: InspectorBridge): void {
 	}
 }
 
-// `Inspector` is the heavy part of the CDP tree and most runs never open it,
-// so it is imported on first use rather than with this module.
-async function loadInspector(): Promise<typeof Inspector> {
-	return (await import('./main/inspector')).Inspector
-}
-
 function createInspectorBridge(options: InspectorBridgeInstallOptions): InstalledInspectorBridge {
 	let opening: Promise<Inspector> | null = null
 	let closing: Promise<void> | null = null
@@ -73,7 +67,8 @@ function createInspectorBridge(options: InspectorBridgeInstallOptions): Installe
 		// Track loading as part of opening so concurrent callers share it and
 		// close() can cancel before the inspector has been constructed.
 		opening = (async () => {
-			const PendingInspector = await loadInspector()
+			// Keep the CDP implementation out of runs that never open the inspector.
+			const PendingInspector = (await import('./main/inspector')).Inspector
 			if (disposed || closing) throw new Error('Inspector bridge is closed')
 			const inspector = new PendingInspector({
 				port: openOptions.port ?? 9229,

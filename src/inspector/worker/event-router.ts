@@ -21,12 +21,9 @@ import type {
 } from '../shared/wire'
 import { WorkerEvent } from '../shared/wire'
 import type { WorkerEndpoint } from '../transport/worker-endpoint'
-import type { EmitEvent } from './dispatcher'
 
 export interface EventRouterDeps {
 	endpoint: WorkerEndpoint
-	/** For domains needing a direct emitter; Runtime.consoleAPICalled is gated, so not one. */
-	emit: EmitEvent
 	debuggerDomain: DebuggerDomain
 	runtimeDomain: RuntimeDomain
 	consoleDomain: ConsoleDomain
@@ -44,10 +41,6 @@ export function createEventRouter(deps: EventRouterDeps): (event: WorkerEvent, p
 				debuggerDomain.onPaused(params as PausedEvent)
 				break
 			}
-			case WorkerEvent.Resumed: {
-				// Resume is driven by DevTools via Debugger.resume; nothing to route.
-				break
-			}
 			case WorkerEvent.ScriptParsed: {
 				const payload = params as ScriptParsedPayload
 				debuggerDomain.onScriptParsed(payload)
@@ -59,9 +52,6 @@ export function createEventRouter(deps: EventRouterDeps): (event: WorkerEvent, p
 				// Runtime owns its own half of console forwarding: it must be gated on
 				// Runtime.enable and buffered until then. See RuntimeDomain.onConsole.
 				runtimeDomain.onConsole(payload)
-				break
-			}
-			case WorkerEvent.Load: {
 				break
 			}
 			case WorkerEvent.BindingCalled: {

@@ -18,12 +18,6 @@ export interface PipeLifecycle {
 	onClose?: () => void
 }
 
-function emitEventQuietly(sink: EventSink | null, event: WorkerEvent, params: unknown): void {
-	try {
-		sink?.(event, params);
-	} catch {}
-}
-
 /** Worker side: RPC client + event receiver. */
 export class PipeClient {
 	private nextId = 1;
@@ -49,15 +43,10 @@ export class PipeClient {
 		this.pipe.onmessageerror = undefined;
 		this.pipe.onclose = undefined;
 		this.onEvent = null;
-		this.failAllPending(reason);
-		this.onClose?.(reason);
-	}
-
-	/** Reject every outstanding request; for when the transport can no longer reply. */
-	failAllPending(reason: string): void {
 		const error = new Error(reason);
 		for (const pending of this.pending.values()) pending.reject(error);
 		this.pending.clear();
+		this.onClose?.(reason);
 	}
 
 	call(method: RpcMethod, params: unknown): Promise<unknown> {
@@ -89,7 +78,7 @@ export class PipeClient {
 		} else if (kind === PipeKind.Event) {
 			const method = Reflect.get(msg, 'method');
 			if (!isWorkerEvent(method)) return;
-			emitEventQuietly(this.onEvent, method, Reflect.get(msg, 'params'));
+			try { this.onEvent?.(method, Reflect.get(msg, 'params')); } catch {}
 		}
 	}
 }

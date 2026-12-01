@@ -90,32 +90,28 @@ export class TargetDomain extends Domain {
 		if (id == null) return null
 		if (!method) {
 			return { id, error: { code: CdpErrorCode.InvalidRequest, message: 'CDP command method is required' } }
+		}
+		try {
+			const nestedParams = params ?? {}
+			if (!isRecord(nestedParams)) {
+				throw new CDPError(CdpErrorCode.InvalidParams, 'CDP params must be an object')
 			}
-			try {
-				const result = await this.dispatcher.dispatch(method, normalizeNestedParams(params))
-				return { id, result: result ?? {} }
-			} catch (error) {
+			const result = await this.dispatcher.dispatch(method, nestedParams)
+			return { id, result: result ?? {} }
+		} catch (error) {
 			return { id, error: formatCdpError(error) }
 		}
 	}
 
-	private makeTarget(attached = true): TargetInfo {
+	private makeTarget(): TargetInfo {
 		return {
 			targetId: TARGET_ID,
 			type: TARGET_TYPE,
 			title: 'cno',
 			url: this.entryUrl,
-			attached,
+			attached: true,
 			canAccessOpener: false,
 			browserContextId: '',
 		}
 	}
-}
-
-function normalizeNestedParams(params: unknown): CdpParams {
-	if (params == null) return {}
-	if (!isRecord(params)) {
-		throw new CDPError(CdpErrorCode.InvalidParams, 'CDP params must be an object')
-	}
-	return params
 }

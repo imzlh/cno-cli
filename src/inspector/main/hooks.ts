@@ -27,7 +27,7 @@ import { getMemoryFile } from '../../../cts/src/utils/memfs'
 import { fileUrlToPath, toFileUrl, toPosixPath } from '../../../cts/src/utils/path'
 import type { ModuleInfo } from '../../../cts/src/types'
 import { native } from '../shared/native'
-import { remapConsoleFrame, type SourceMapLookup } from '../shared/console-utils'
+import { remapConsoleFrameDetailed, type SourceMapLookup } from '../shared/console-utils'
 import { isUserFile } from '../shared/user-files'
 import {
 	NetFetchKind,
@@ -39,7 +39,6 @@ import {
 	type ConsolePayload,
 	type FetchInterceptPayload,
 	type FetchInterceptCanceledPayload,
-	type LoadPayload,
 	type NetFetchDone,
 	type NetFetchReq,
 	type NetFetchRes,
@@ -59,8 +58,6 @@ import { readEnv } from '../../env'
 const engine = import.meta.use('engine')
 const fs = import.meta.use('fs')
 const sourcemap = import.meta.use('sourcemap') as SourceMapLookup
-const debug = import.meta.use('debug')
-const console = import.meta.use('console')
 
 const kOrigin = Symbol('console.origin')
 const { inspectorPreviewBodyBytes, maxPendingBodyBytes } = getTierLimits()
@@ -109,7 +106,6 @@ export class Hooks {
 	/** Streaming drops the body buffer, so these ids need their own reaper map. */
 	private readonly streamRegisteredAt = new Map<string, number>()
 	private scriptHookInstalled = false
-	private loadListener: (() => void) | null = null
 	private consoleOriginals: Record<string, ConsoleMethod> | null = null
 
 	/** Set by installScript(); run.ts wires this into runtime.addInitHook(). */
@@ -140,7 +136,6 @@ export class Hooks {
 	installAll(): void {
 		this.installScript()
 		this.installNetwork()
-		this.installLifecycle()
 		this.installConsole()
 	}
 
@@ -201,7 +196,7 @@ export class Hooks {
 			const frame = callFrames[index]
 			if (!frame?.scriptId && !frame?.url) continue
 			const mapped = index === 0
-				? remapConsoleFrame(frame.scriptId || frame.url, frame.lineNumber, frame.columnNumber, sourcemap, true)
+				? remapConsoleFrameDetailed(frame.scriptId || frame.url, frame.lineNumber, frame.columnNumber, sourcemap, true)
 				: {
 					filePath: frame.scriptId || frame.url,
 					lineNumber: frame.lineNumber,
@@ -436,22 +431,6 @@ export class Hooks {
 		return this.mergeChunks([fetchData, serveData])
 	}
 
-	// ── lifecycle ───────────────────────────────────────────────────
-	private installLifecycle(): void {
-		if (this.loadListener) return
-		const add = Reflect.get(globalThis, 'addEventListener')
-		if (typeof add !== 'function') return
-		this.loadListener = () => {
-			this.loadListener = null
-			this.safeEmit(WorkerEvent.Load, { timestamp: Date.now() / 1000 } satisfies LoadPayload)
-		}
-		Reflect.apply(add, globalThis, [
-			'load',
-			this.loadListener,
-			{ once: true },
-		])
-	}
-
 	// ── console ─────────────────────────────────────────────────────
 	private installConsole(): void {
 		// Without this guard a second install captures the FIRST install's wrappers
@@ -503,7 +482,7 @@ export class Hooks {
 				if (!info) continue
 				const fname = info.func?.name || ''
 				const mapped = level === CONSOLE_HOOK_OFFSET
-					? remapConsoleFrame(info.file, info.line, info.column, sourcemap)
+					? remapConsoleFrameDetailed(info.file, info.line, info.column, sourcemap)
 					: {
 						filePath: info.file,
 						lineNumber: info.line - 1,
@@ -545,14 +524,6 @@ export class Hooks {
 		const errors: unknown[] = []
 		// Resolve all pending intercepts so native hooks don't hang.
 		this.releasePendingIntercepts()
-		if (this.loadListener) {
-			const listener = this.loadListener
-			this.loadListener = null
-			try {
-				const remove = Reflect.get(globalThis, 'removeEventListener')
-				if (typeof remove === 'function') Reflect.apply(remove, globalThis, ['load', listener])
-			} catch (error) { errors.push(error) }
-		}
 		// Delete the properties, not just forget the names: clearing the set alone
 		// left every Runtime.addBinding function alive on globalThis after detach,
 		// each closing over a dead endpoint. removeBinding() already does this.
@@ -561,19 +532,15 @@ export class Hooks {
 		}
 		this.installedBindings.clear()
 		this.scriptSourcePaths.clear()
-		this.bodySources.fetch.buffers.clear()
-		this.bodySources.serve.buffers.clear()
-		this.bodySources.fetch.totals.clear()
-		this.bodySources.serve.totals.clear()
-		this.bodySources.fetch.bytes = 0
-		this.bodySources.serve.bytes = 0
-		this.bodySources.fetch.live.clear()
-		this.bodySources.serve.live.clear()
-		this.bodySources.fetch.dropped.clear()
-		this.bodySources.serve.dropped.clear()
+		for (const state of Object.values(this.bodySources)) {
+			state.buffers.clear()
+			state.totals.clear()
+			state.bytes = 0
+			state.live.clear()
+			state.dropped.clear()
+		}
 		this.streamRegisteredAt.clear()
-		this.bodySources.fetch.completed.clear()
-		this.bodySources.serve.completed.clear()
+		for (const state of Object.values(this.bodySources)) state.completed.clear()
 		this.scriptHookInstalled = false
 		this.scriptInitHook = null
 		if (this.consoleOriginals) {
@@ -722,22 +689,14 @@ export class Hooks {
 		this.lastBufferCleanupTime = now
 		const staleCutoff = now - 120_000
 		const truncCutoff = now - 30_000
-		for (const [id, buf] of this.bodySources.fetch.buffers) {
-			if (buf.createdAt < staleCutoff || (buf.total === 0 && buf.createdAt < truncCutoff)) {
-				this.bodySources.fetch.bytes = Math.max(0, this.bodySources.fetch.bytes - buf.total)
-				this.bodySources.fetch.buffers.delete(id)
-				this.bodySources.fetch.totals.delete(id)
-				this.bodySources.fetch.live.delete(id)
-				this.bodySources.fetch.dropped.delete(id)
-			}
-		}
-		for (const [id, buf] of this.bodySources.serve.buffers) {
-			if (buf.createdAt < staleCutoff || (buf.total === 0 && buf.createdAt < truncCutoff)) {
-				this.bodySources.serve.bytes = Math.max(0, this.bodySources.serve.bytes - buf.total)
-				this.bodySources.serve.buffers.delete(id)
-				this.bodySources.serve.totals.delete(id)
-				this.bodySources.serve.live.delete(id)
-				this.bodySources.serve.dropped.delete(id)
+		for (const state of Object.values(this.bodySources)) {
+			for (const [id, buf] of state.buffers) {
+				if (buf.createdAt < staleCutoff || (buf.total === 0 && buf.createdAt < truncCutoff)) {
+					this.dropBodyBuffer(state, id)
+					state.totals.delete(id)
+					state.live.delete(id)
+					state.dropped.delete(id)
+				}
 			}
 		}
 		// Live-streamed ids hold no body buffer, so the loops above never see them;
@@ -753,11 +712,10 @@ export class Hooks {
 			this.bodySources.fetch.totals.delete(id)
 			this.bodySources.serve.totals.delete(id)
 		}
-		for (const [id, entry] of this.bodySources.fetch.completed) {
-			if (entry.createdAt < staleCutoff) this.bodySources.fetch.completed.delete(id)
-		}
-		for (const [id, entry] of this.bodySources.serve.completed) {
-			if (entry.createdAt < staleCutoff) this.bodySources.serve.completed.delete(id)
+		for (const state of Object.values(this.bodySources)) {
+			for (const [id, entry] of state.completed) {
+				if (entry.createdAt < staleCutoff) state.completed.delete(id)
+			}
 		}
 	}
 

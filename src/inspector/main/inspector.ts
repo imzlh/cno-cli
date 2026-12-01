@@ -48,7 +48,6 @@ export class Inspector {
 
 	private dc: DebugChannelMain | null = null
 	private worker: CModuleWorker.Worker | null = null
-	private endpoint: MainEndpoint | null = null
 	private serializer: Serializer | null = null
 	private hooks: Hooks | null = null
 
@@ -63,7 +62,6 @@ export class Inspector {
 	private connectedWaiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>()
 	private runtimeReady = false
 	private runtimeReadyWaiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>()
-	private stoppingWorker = false
 	private state: InspectorState = 'idle'
 	private generation = 0
 	private stopPromise: Promise<void> | null = null
@@ -88,7 +86,6 @@ export class Inspector {
 		const generation = this.generation + 1
 		this.generation = generation
 		this.state = 'attaching'
-		this.stoppingWorker = false
 		this.everConnected = false
 		this.disconnectError = null
 		this.stopPromise = new Promise<void>((resolve) => { this.stopResolve = resolve })
@@ -133,7 +130,7 @@ export class Inspector {
 			const endpoint = new MainEndpoint(debugWorker.messagePipe, pair.dc, {
 				onMessageError: (error) => {
 					if (!isCurrent()) return
-					this.handleWorkerFailure(new Error(`inspector worker pipe failed: ${errMsg(error)}`), true, generation, debugWorker)
+					void this.beginStop(generation, debugWorker, new Error(`inspector worker pipe failed: ${errMsg(error)}`))
 				},
 				onClose: () => {
 					if (isCurrent()) this.handleWorkerClosed(generation, debugWorker!)
@@ -143,7 +140,6 @@ export class Inspector {
 			const evaluator = new Evaluator(serializer)
 			const hooks = new Hooks(endpoint, serializer)
 			const pause = new PauseController(endpoint, serializer, () => this.connected, (file) => hooks.frameLocationFor(file))
-			this.endpoint = endpoint
 			this.serializer = serializer
 			this.hooks = hooks
 
@@ -187,7 +183,7 @@ export class Inspector {
 					const phase = error.phase ? ` during ${error.phase}` : ''
 					log.error('inspector', () => `debug worker crashed${phase}: ${errMsg(error)}`)
 					const workerError = new Error(`inspector worker failed${phase}: ${error.message}`)
-					this.handleWorkerFailure(workerError, true, generation, debugWorker)
+					void this.beginStop(generation, debugWorker, workerError)
 				},
 			})
 			this.inspectorUrl = (await ready).wsUrl
@@ -302,7 +298,7 @@ export class Inspector {
 		this.beginStop(generation, debugWorker, new Error('Inspector force-stopped'))
 		// This path is explicitly synchronous (Ctrl-C/TTY shutdown). It may join
 		// a worker that ignores stop(), unlike the normal asynchronous detach path.
-		if (debugWorker && this.state === 'stopping') this.completeStop(generation, debugWorker, true)
+		if (debugWorker && this.state === 'stopping') this.completeStop(generation, debugWorker)
 	}
 
 	private stopInfrastructure(): void {
@@ -349,7 +345,6 @@ export class Inspector {
 		}
 		if (this.state !== 'stopping') {
 			this.state = 'stopping'
-			this.stoppingWorker = true
 			this.stopInfrastructure()
 			this.rejectWaiters(error)
 			this.connected = false
@@ -368,53 +363,35 @@ export class Inspector {
 		return this.stopPromise
 	}
 
-	private handleWorkerFailure(
-		error: Error,
-		stopWorker = true,
-		generation?: number,
-		debugWorker?: CModuleWorker.Worker | null,
-	): void {
-		const currentGeneration = generation ?? this.generation
-		const currentWorker = debugWorker === undefined ? this.worker : debugWorker
-		if (generation !== undefined && !this.isCurrentSession(currentGeneration, currentWorker)) return
-		if (stopWorker) void this.beginStop(currentGeneration, currentWorker, error)
-	}
-
 	private handleWorkerClosed(
-		generationOrWorker: number | CModuleWorker.Worker,
-		workerArg?: CModuleWorker.Worker,
+		generation: number,
+		debugWorker: CModuleWorker.Worker,
 	): void {
-		const generation = typeof generationOrWorker === 'number' ? generationOrWorker : this.generation
-		const debugWorker = typeof generationOrWorker === 'number' ? workerArg : generationOrWorker
-		if (!debugWorker || !this.isCurrentSession(generation, debugWorker)) return
+		if (!this.isCurrentSession(generation, debugWorker)) return
 		if (this.state !== 'stopping') {
 			this.beginStop(generation, debugWorker, new Error('inspector worker stopped unexpectedly'))
 		}
-		this.completeStop(generation, debugWorker, true)
+		this.completeStop(generation, debugWorker)
 	}
 
 	private completeStop(
 		generation: number,
 		debugWorker: CModuleWorker.Worker | null,
-		join: boolean,
 	): void {
 		if (!this.isCurrentSession(generation, debugWorker)) return
 		if (debugWorker) {
 			try { debugWorker.messagePipe.onclose = undefined } catch { /* already closed */ }
 			try { debugWorker.messagePipe.onmessage = undefined } catch { /* already closed */ }
 			try { debugWorker.messagePipe.onmessageerror = undefined } catch { /* already closed */ }
-			if (join) {
-				// EOF or an explicit force-stop makes this the only remaining join site.
-				try { debugWorker.terminate() } catch { /* already reaped */ }
-			}
+			// EOF or an explicit force-stop makes this the only remaining join site.
+			try { debugWorker.terminate() } catch { /* already reaped */ }
 		}
 		this.reset(generation, debugWorker)
 	}
 
-	private reset(generation = this.generation, debugWorker: CModuleWorker.Worker | null = this.worker): void {
+	private reset(generation: number, debugWorker: CModuleWorker.Worker | null): void {
 		if (generation !== this.generation || (debugWorker !== null && this.worker !== debugWorker)) return
 		this.worker = null
-		this.endpoint = null
 		this.dc = null
 		this.serializer = null
 		this.hooks = null
@@ -422,7 +399,6 @@ export class Inspector {
 		this.rejectWaiters(terminationError)
 		this.connected = false
 		this.runtimeReady = false
-		this.stoppingWorker = false
 		this.state = 'idle'
 		this.disconnectError = null
 		this.everConnected = false
