@@ -1,5 +1,34 @@
 # TODO
 
+## Claude 交接增量（2026-12-01，收口核对）
+
+本轮维护范围仍是整个 `cno-cli`，不是只做转换器。以下是当前可复核的提交、产物和边界；不要把本节的窄测试扩展解释成全仓完成。
+
+### 已独立提交
+
+- 根 `45c8951`：更新 `circu.js` gitlink 至 native `c1253eff`，并加入真实 Web Worker busy `exit` listener 终止回归。
+- 根 `3912a5f`：加入 TCP/pipe `net.Server.listen({ signal })` 关闭、重监听、预取消、失败绑定和参数契约回归。
+- 根 `ba0a2f9`：更新 `cno` gitlink 至 `db20f2a`；随后已有维护提交 `bb5c8ed` 将该 gitlink 随 CLI completion 清理推进到 `d63a362`。需注意 `d63a362` 同时包含此前 cno 工作区已有的 fs/streams 维护改动，不能在本轮重新拆分或回滚。
+- 根 `bb5c8ed`：删除 REPL completion 返回值中未消费的 `context` 状态。
+- `circu.js`：`c1253eff` `fix(worker): preserve termination through exit callbacks`，仅六个 native 文件。
+- `cno`：`db20f2a` `fix(net): release server listen abort listeners`；当前 cno HEAD 为 `d63a362`。
+
+### Fresh 产物与验证
+
+- 单一 native owner 使用 `cmake --build build --target cno -j1` 完成 fresh staged binary（2026-12-01 20:13，Debug/H2/QUIC/minify 配置）。没有并行 native 构建，也未使用 Box。
+- `build/stage/cno setup` 使用独立临时 cache 成功安装 218 Node、66 Bun、24 shared 文件和 `@cnojs/http`。
+- Worker：`tests/webapi/worker.test.ts --filter='terminate interrupts blocked worker execution'` 1/1；`tests/node/worker-exit-code-reporting.test.ts tests/node/worker-terminate-lifetime.test.ts` 2/2；覆盖 busy exit listener、Atomics.wait、跨 runtime isolation、退出码和自然 teardown。
+- 网络：`tests/node/network-resource-cleanup.test.ts` 10/10；`tests/node/net-lifecycle-edge.test.ts` 11/11；`pnpm --dir cno run type-check` 通过。另有 Node/esbuild VM source harness：HEAD→worktree listener 数 `[1,1,2,2,3,3]`→`[1,0,1,0,1,0]`，constructor signal 从 1→0，pre-abort 只发 `close`，失败 bind 清理和非法端口保持。
+- CTS：独立 cache fresh setup 后，`tests/cts/protocol-source-cache.test.ts`, `pack-layout-integrity.test.ts`, `pack-tamper-evidence.test.ts`, `pack-resolver.test.ts`, `resolver-cache.test.ts` 共 5/5 通过。第一次失败只是复用了已被另一进程清理的临时 cache，随后重新 setup 后通过。
+- circu.js native：独立 `cmake --build circu.js/build --target worker_runtime_test teardown_runtime_test -j1` 与对应 CTest 2/2 通过；三态 native 测试本身不替代真实跨线程证明，真实父子 Worker 回归已在根测试覆盖。
+
+### 仍需保留和交接
+
+- 根当前只剩 `cts` gitlink 因嵌套 `deps/sucrase/yarn.lock` dirty 而显示 `-dirty`；该锁文件约 640 增/1083 删，禁止 reset、clean、整体提交或据此宣称 Sucrase 依赖已收口。
+- 纯 decorator/parser grammar 与 lowering 测试归 `cts/deps/sucrase/test/`、`ext-oxc`；当前两端是 Stage-3 实现，不等于 legacy parameter decorator 或所有表达式上下文完全对齐。未发现旧 `decorate` 翻译残留；生产中的 `decorator/decorate` 标识属于现有实现/诊断，不要机械删除。
+- 根仍有外部 Inspector dirty（以及 cno 历史 fs/streams 归属改动）；不要为“干净”而 reset、clean、覆盖或混合提交。当前 `git diff --check` 通过。
+- 本轮没有运行全仓 full suite；Node/Bun 完整 oracle、Windows 真实 socket、用户事件钩子抛异常和 native 真实跨线程锁路径仍是验证边界。后续按依赖顺序逐个提交，网络失败使用代理 `http://localhost:7897`。
+
 ## Claude 交接（2026-12-01）
 
 本轮交接范围是整个 `cno-cli`，不是只维护 OXC/Sucrase 转换器。继续按边界维护根 CLI/Inspector（`src/`）、CTS（`cts/`）、Web/Deno/Node/Bun 兼容层（`cno/`）、协议传输（`http/`）、QuickJS/libuv native runtime（`circu.js/`）、`ext-oxc/`、`ext-quic/`、测试和文档。纯 Sucrase/OXC parser/transform 测试放在各自后端；`tests/cts` 只保留加载、诊断、source-map、CJS/ESM 等集成契约。
