@@ -657,6 +657,17 @@ Deno.test('stream helpers: compose pipes through a transform', async () => {
     deepStrictEqual(await src.compose(t).toArray(), [3, 6, 9]);
 });
 
+Deno.test('stream helpers: compose releases its external AbortSignal listener', async () => {
+    const controller = new AbortController();
+    const composed = Readable.from([1, 2]).compose(new PassThrough({ objectMode: true }), {
+        signal: controller.signal,
+    });
+    strictEqual(getEventListeners(controller.signal, 'abort').length, 1);
+    deepStrictEqual(await composed.toArray(), [1, 2]);
+    await tick();
+    strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
+});
+
 Deno.test('stream helpers: compose result is a Duplex, not writable when head is a Readable', async () => {
     const c = Readable.from([1, 2, 3]).compose(new PassThrough({ objectMode: true }));
     ok(c instanceof Duplex, 'compose returns a Duplex');
