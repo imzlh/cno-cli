@@ -2,6 +2,7 @@ import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import { Duplex, isDisturbed, Readable, Writable } from 'node:stream';
 import * as web from 'node:stream/web';
+import { setImmediate } from 'node:timers';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 
 type StreamWebExtensions = typeof web & {
@@ -106,19 +107,20 @@ Deno.test('stream.web: writableFromWeb forwards Node writes into Web WritableStr
 });
 
 Deno.test('stream.web: writableFromWeb preserves lifecycle ownership and destroy reasons', async () => {
-    const waitForClose = (stream: Writable): Promise<void> => new Promise((resolve) => {
-        if (stream.closed) {
-            resolve();
-            return;
-        }
-        stream.once('close', resolve);
-    });
-    const observe = (stream: Writable): string[] => {
+    const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+    const watch = (stream: Writable) => {
         const events: string[] = [];
-        stream.on('error', error => events.push(`error:${error.message}`));
+        const errors: unknown[] = [];
+        stream.on('error', error => {
+            errors.push(error);
+            events.push('error');
+        });
         stream.on('finish', () => events.push('finish'));
-        stream.on('close', () => events.push('close'));
-        return events;
+        const closed = new Promise<void>(resolve => stream.once('close', () => {
+            events.push('close');
+            resolve();
+        }));
+        return { events, errors, closed };
     };
     const assertLocked = (stream: WritableStream): void => {
         strictEqual(stream.locked, true, 'the adapter retains the Web writer lock');
@@ -127,147 +129,167 @@ Deno.test('stream.web: writableFromWeb preserves lifecycle ownership and destroy
 
     {
         const chunks: string[] = [];
-        let sinkClosed = 0;
+        const closeEntered = Promise.withResolvers<void>();
+        const closeGate = Promise.withResolvers<void>();
         const webStream = new WritableStream({
             write(chunk) { chunks.push(decodeUtf8(chunk as Uint8Array)); },
-            close() { sinkClosed++; },
+            close() {
+                closeEntered.resolve();
+                return closeGate.promise;
+            },
         });
         const nodeStream = streamWeb.writableFromWeb(webStream);
-        const events = observe(nodeStream);
-        const closed = waitForClose(nodeStream);
-        await new Promise<void>((resolve, reject) => nodeStream.end('done', error => error ? reject(error) : resolve()));
-        await closed;
+        const observed = watch(nodeStream);
+        let endSettled = false;
+        const ended = new Promise<Error | null | undefined>(resolve => nodeStream.end('done', error => {
+            endSettled = true;
+            resolve(error);
+        }));
+        await closeEntered.promise;
+        await turn();
+        strictEqual(endSettled, false, 'end callback waits for Web close');
+        strictEqual(nodeStream.closed, false, 'Node close waits for Web close');
+        deepStrictEqual(observed.events, [], 'finish and close wait for the sink close gate');
+        closeGate.resolve();
+        strictEqual((await ended) == null, true);
+        await observed.closed;
         deepStrictEqual(chunks, ['done']);
-        strictEqual(sinkClosed, 1);
-        deepStrictEqual(events, ['finish', 'close']);
+        deepStrictEqual(observed.events, ['finish', 'close']);
+        deepStrictEqual(observed.errors, []);
         assertLocked(webStream);
     }
 
     {
         const reason = new Error('web writer closed');
         let controller!: WritableStreamDefaultController;
-        let releaseStart!: () => void;
-        const startGate = new Promise<void>(resolve => { releaseStart = resolve; });
+        const startGate = Promise.withResolvers<void>();
         const webStream = new WritableStream({
             start(value) {
                 controller = value;
-                return startGate;
+                return startGate.promise;
             },
         });
         const nodeStream = streamWeb.writableFromWeb(webStream);
-        const events: string[] = [];
-        let emittedError: unknown;
-        nodeStream.on('error', error => {
-            emittedError = error;
-            events.push('error');
-        });
-        nodeStream.on('close', () => events.push('close'));
-        const closed = waitForClose(nodeStream);
-        let endError: Error | null | undefined;
-        const ended = new Promise<void>(resolve => nodeStream.end('pending', error => {
-            endError = error;
-            resolve();
-        }));
+        const observed = watch(nodeStream);
+        const ended = new Promise<Error | null | undefined>(resolve => nodeStream.end('pending', resolve));
         strictEqual(nodeStream.writableEnded, true, 'end marks the Node wrapper ended before Web rejection');
         controller.error(reason);
-        releaseStart();
-        await ended;
-        await closed;
-        strictEqual(endError, reason, 'end callback preserves the Web writer rejection');
-        strictEqual(emittedError, reason, 'writer.closed rejection destroys with the original reason');
-        deepStrictEqual(events, ['error', 'close']);
+        await turn();
+        deepStrictEqual(observed.events, [], 'Web erroring waits for startup');
+        strictEqual(nodeStream.closed, false);
+        startGate.resolve();
+        strictEqual(await ended, reason, 'end callback preserves the Web writer rejection');
+        await observed.closed;
+        strictEqual(observed.errors.length, 1);
+        strictEqual(observed.errors[0], reason);
+        deepStrictEqual(observed.events, ['error', 'close']);
         strictEqual(nodeStream.destroyed, true);
         assertLocked(webStream);
     }
 
-    for (const [label, reason] of [['without reason', undefined], ['with an Error', new Error('destroyed')]] as const) {
-        const abortReasons: unknown[] = [];
+    for (const terminal of ['closed', 'aborted'] as const) {
+        const reason = new Error('external writer aborted');
+        const sinkCalls: string[] = [];
         const webStream = new WritableStream({
-            abort(value) { abortReasons.push(value); },
+            close() { sinkCalls.push('close'); },
+            abort() { sinkCalls.push('abort'); },
+        });
+        const externalWriter = webStream.getWriter();
+        if (terminal === 'closed') await externalWriter.close();
+        else await externalWriter.abort(reason);
+        externalWriter.releaseLock();
+        const nodeStream = streamWeb.writableFromWeb(webStream);
+        const observed = watch(nodeStream);
+        await observed.closed;
+        deepStrictEqual(observed.events, ['error', 'close'], terminal);
+        strictEqual(observed.errors.length, 1, terminal);
+        if (terminal === 'closed') {
+            const error = observed.errors[0];
+            ok(error instanceof Error);
+            strictEqual(Reflect.get(error, 'code'), 'ERR_STREAM_PREMATURE_CLOSE');
+        } else {
+            strictEqual(observed.errors[0], reason, 'pre-aborted input preserves the external reason');
+        }
+        deepStrictEqual(sinkCalls, [terminal === 'closed' ? 'close' : 'abort'], 'adapting terminal input does not repeat sink algorithms');
+        strictEqual(nodeStream.destroyed, true);
+        assertLocked(webStream);
+    }
+
+    for (const { reason, rejectAbort } of [
+        { reason: undefined, rejectAbort: false },
+        { reason: new Error('destroy reason'), rejectAbort: false },
+        { reason: new Error('destroy reason with abort failure'), rejectAbort: true },
+    ]) {
+        const startGate = Promise.withResolvers<void>();
+        const terminalEntered = Promise.withResolvers<void>();
+        const terminalGate = Promise.withResolvers<void>();
+        const terminalCalls: unknown[] = [];
+        const webStream = new WritableStream({
+            start() { return startGate.promise; },
+            close() {
+                terminalCalls.push('close');
+                terminalEntered.resolve();
+                return terminalGate.promise;
+            },
+            abort(value) {
+                terminalCalls.push(value);
+                terminalEntered.resolve();
+                return terminalGate.promise;
+            },
         });
         const nodeStream = streamWeb.writableFromWeb(webStream);
-        const events = observe(nodeStream);
-        let emittedError: unknown;
-        nodeStream.on('error', error => { emittedError = error; });
-        const closed = waitForClose(nodeStream);
+        const observed = watch(nodeStream);
         nodeStream.destroy(reason);
-        await closed;
-        strictEqual(nodeStream.destroyed, true, label);
-        if (reason === undefined) {
-            deepStrictEqual(abortReasons, [], `${label}: destroy() must not abort the Web sink`);
-            deepStrictEqual(events, ['close'], `${label}: destroy() emits only close`);
-        } else {
-            strictEqual(abortReasons.length, 1, `${label}: destroy() aborts once`);
-            strictEqual(abortReasons[0], reason, `${label}: abort receives the destroy reason`);
-            strictEqual(emittedError, reason, `${label}: error preserves the destroy reason`);
-            deepStrictEqual(events, [`error:${reason.message}`, 'close'], `${label}: error precedes close`);
-        }
+        await turn();
+        deepStrictEqual(terminalCalls, [], 'sink termination waits for startup');
+        deepStrictEqual(observed.events, [], 'Node error and close wait for startup');
+        strictEqual(nodeStream.closed, false);
+        startGate.resolve();
+        await terminalEntered.promise;
+        await turn();
+        strictEqual(terminalCalls.length, 1);
+        strictEqual(terminalCalls[0], reason === undefined ? 'close' : reason);
+        deepStrictEqual(observed.events, [], 'Node error and close wait for sink termination');
+        strictEqual(nodeStream.closed, false);
+        if (rejectAbort) terminalGate.reject(new Error('abort failure'));
+        else terminalGate.resolve();
+        await observed.closed;
+        deepStrictEqual(observed.events, reason === undefined ? ['close'] : ['error', 'close']);
+        strictEqual(observed.errors.length, reason === undefined ? 0 : 1);
+        if (reason !== undefined) strictEqual(observed.errors[0], reason, 'abort failure cannot replace the destroy reason');
+        strictEqual(terminalCalls.length, 1, 'the sink terminates once');
+        strictEqual(nodeStream.destroyed, true);
         assertLocked(webStream);
     }
 
     for (const reason of [undefined, new Error('pending destroy')] as const) {
+        const entered = Promise.withResolvers<void>();
+        const writeGate = Promise.withResolvers<void>();
         const abortReasons: unknown[] = [];
-        let enterWrite!: () => void;
-        const entered = new Promise<void>(resolve => { enterWrite = resolve; });
-        let releaseWrite!: () => void;
-        const writeGate = new Promise<void>(resolve => { releaseWrite = resolve; });
         const webStream = new WritableStream({
             write() {
-                enterWrite();
-                return writeGate;
+                entered.resolve();
+                return writeGate.promise;
             },
             abort(value) { abortReasons.push(value); },
         });
         const nodeStream = streamWeb.writableFromWeb(webStream);
-        const events = observe(nodeStream);
-        let closeSettled = false;
-        nodeStream.once('close', () => { closeSettled = true; });
-        let writeError: Error | null | undefined;
-        const writeDone = new Promise<void>(resolve => nodeStream.write('pending', error => {
-            writeError = error;
-            resolve();
-        }));
-        await entered;
-        const closed = waitForClose(nodeStream);
+        const observed = watch(nodeStream);
+        const writing = new Promise<Error | null | undefined>(resolve => nodeStream.write('pending', resolve));
+        await entered.promise;
         nodeStream.destroy(reason);
-        strictEqual(abortReasons.length, 0, 'destroy waits for an in-flight Web write');
-        strictEqual(closeSettled, false, 'destroy waits for the in-flight Web write before close');
-        assertLocked(webStream);
-        releaseWrite();
-        await writeDone;
-        await closed;
-        strictEqual(writeError == null, true, 'a fulfilled in-flight write keeps its callback success');
-        if (reason === undefined) strictEqual(abortReasons.length, 0, 'plain destroy skips sink abort');
-        else {
-            strictEqual(abortReasons.length, 1, 'error destroy aborts after the write settles');
-            strictEqual(abortReasons[0], reason);
-        }
-        deepStrictEqual(events, reason === undefined ? ['close'] : [`error:${reason.message}`, 'close']);
-    }
-
-    {
-        const abortFailure = new Error('abort failure');
-        const destroyReason = new Error('destroy reason');
-        const abortReasons: unknown[] = [];
-        const webStream = new WritableStream({
-            abort(value) {
-                abortReasons.push(value);
-                return Promise.reject(abortFailure);
-            },
-        });
-        const nodeStream = streamWeb.writableFromWeb(webStream);
-        const events = observe(nodeStream);
-        let emittedError: unknown;
-        nodeStream.on('error', error => { emittedError = error; });
-        const closed = waitForClose(nodeStream);
-        nodeStream.destroy(destroyReason);
-        await closed;
-        strictEqual(abortReasons.length, 1);
-        strictEqual(abortReasons[0], destroyReason);
-        strictEqual(emittedError, destroyReason);
-        deepStrictEqual(events, [`error:${destroyReason.message}`, 'close'],
-            'abort rejection must not replace the original destroy reason');
-        ok(!events.includes(`error:${abortFailure.message}`));
+        await turn();
+        deepStrictEqual(abortReasons, [], 'abort waits for the in-flight Web write');
+        deepStrictEqual(observed.events, [], 'Node error and close wait for the in-flight Web write');
+        strictEqual(nodeStream.closed, false);
+        writeGate.resolve();
+        strictEqual((await writing) == null, true, 'a fulfilled in-flight write keeps its callback success');
+        await observed.closed;
+        strictEqual(abortReasons.length, reason === undefined ? 0 : 1);
+        if (reason !== undefined) strictEqual(abortReasons[0], reason);
+        strictEqual(observed.errors.length, reason === undefined ? 0 : 1);
+        if (reason !== undefined) strictEqual(observed.errors[0], reason);
+        deepStrictEqual(observed.events, reason === undefined ? ['close'] : ['error', 'close']);
         assertLocked(webStream);
     }
 
@@ -278,9 +300,9 @@ Deno.test('stream.web: writableFromWeb preserves lifecycle ownership and destroy
             'writableFromWeb rejects an already-locked Web stream');
         externalWriter.releaseLock();
         const nodeStream = streamWeb.writableFromWeb(webStream);
-        const closed = waitForClose(nodeStream);
+        const observed = watch(nodeStream);
         nodeStream.destroy();
-        await closed;
+        await observed.closed;
         assertLocked(webStream);
     }
 });
