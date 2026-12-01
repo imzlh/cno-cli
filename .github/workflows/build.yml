@@ -34,7 +34,7 @@ jobs:
       - if: inputs.run-tests
         run: pnpm run type-check
       - if: inputs.run-tests
-        run: node --test tests/ci/*.test.mjs tests/bun/semver-unit.test.mjs tests/cts/cli-startup-loading.test.mjs tests/cts/setup-polyfill.test.mjs tests/cts/cli-lifecycle.test.mjs tests/node/util-source.test.mjs
+        run: node --test tests/ci/*.test.mjs tests/bun/semver-unit.test.mjs tests/cts/cli-startup-loading.test.mjs tests/cts/setup-polyfill.test.mjs tests/cts/cli-lifecycle.test.mjs tests/node/util-source.test.mjs tests/cts/bun-payload-boundary.test.mjs
       - name: Check Sucrase transforms
         if: inputs.run-tests
         run: |
