@@ -25,7 +25,7 @@ type EnvProxyConfigs = {
 const NO_PROXIES: ProxyConfigPair = { http: null, https: null };
 
 let config:  ProxyConfig | null = null;
-let rawConfigs: ProxyConfigPair = { http: null, https: null };
+let rawConfigs: ProxyConfigPair = NO_PROXIES;
 let watcher: CModuleWin32.RegWatch | null = null;
 let skipCertVerify = false;
 
@@ -135,7 +135,7 @@ function refreshConfig(registry: NonNullable<typeof win32> | null): void {
     const fromEnv = readEnvConfigs();
 
     if (!fromRegistry && !fromEnv) {
-        rawConfigs = { ...NO_PROXIES };
+        rawConfigs = NO_PROXIES;
         config = null;
         return;
     }
@@ -224,7 +224,7 @@ export function stopNetwork(): void {
     // RegWatch close/finalize blocks; retain the unreferenced process-lifetime handle.
     watcher?.unref();
     config = null;
-    rawConfigs = { ...NO_PROXIES };
+    rawConfigs = NO_PROXIES;
     setNetworkCurlHooks(null);
     setRawConnectionHook(null);
 }

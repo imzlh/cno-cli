@@ -81,11 +81,6 @@ function makeRunArgs(
     });
 }
 
-function isEvalEntry(entry: string): boolean {
-    return entry.startsWith('eval:');
-}
-
-
 function isNodeWorkerData(value: unknown): value is Record<string, unknown> {
     return isRecord(value) && '__node_workerData' in value;
 }
@@ -114,7 +109,7 @@ async function runEntry(
     kernel: KernelContext,
     config?: Partial<ConfigOptions>,
 ): Promise<void> {
-    if (isEvalEntry(entry)) {
+    if (entry.startsWith('eval:')) {
         const { runEval } = await import('./commands/eval');
         return runEval({
             code: entry.slice(5),

@@ -20,9 +20,9 @@ function expand(value: string, vars: Record<string, string>): string {
     );
 }
 
-function closingDoubleQuote(value: string): number {
+function closingDoubleQuote(value: string, start = 0): number {
     let escaped = false;
-    for (let i = 0; i < value.length; i++) {
+    for (let i = start; i < value.length; i++) {
         const char = value[i]!;
         if (escaped) {
             escaped = false;
@@ -57,15 +57,17 @@ function parseEnvFile(
         let value = match[2] ?? '';
         if (value.startsWith('"')) {
             value = value.slice(1);
-            while (closingDoubleQuote(value) === -1) {
+            let end = closingDoubleQuote(value);
+            while (end === -1) {
                 const next = lines[++i];
                 if (next === undefined) {
                     warn?.(`Failed to parse env file "${path}" at line ${i + 1}`);
                     return null;
                 }
+                const start = value.length + 1;
                 value += `\n${next}`;
+                end = closingDoubleQuote(value, start);
             }
-            const end = closingDoubleQuote(value);
             const rest = value.slice(end + 1).trim();
             if (rest !== '' && !rest.startsWith('#')) {
                 warn?.(`Failed to parse env file "${path}" at line ${i + 1}`);

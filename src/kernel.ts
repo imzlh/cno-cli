@@ -62,7 +62,8 @@ export async function prepareKernel(
         config,
         inspect: inspectOptions(kernelFlags),
         initializeGlobals: async () => { await import('../cno/src/main'); },
-        modules: await loadInspectorBridge(),
+        // The bridge is cheap; the inspector subtree loads on demand below.
+        modules: await import('./inspector/bridge'),
         runtimeModule,
         runtimeFlags: flagsFromOptions(cli.kernelOptions.filter(option => {
             const definition = OPTION_REGISTRY.get(option.name);
@@ -71,12 +72,6 @@ export async function prepareKernel(
         preloads: optionValues(runtimeOptions, ['preload']),
         nodePreloads,
     };
-}
-
-// The bridge is cheap and always installed; the inspector subtree is large and
-// only an --inspect run reaches it, so it loads on demand below.
-async function loadInspectorBridge(): Promise<BridgeModule> {
-    return await import('./inspector/bridge');
 }
 
 let runtimeModulePromise: Promise<RuntimeModule> | null = null;

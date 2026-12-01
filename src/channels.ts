@@ -21,8 +21,3 @@ export const CHANNEL_BLOB_URL_RESOLVER = 'blobUrlResolver';
 export function publishChannel<T>(key: string, value: T): void {
     evbus.set(RUNTIME_CHANNEL_NAMESPACE, key, value);
 }
-
-/** Read one runtime value; `undefined` when this runtime never published it. */
-export function readChannel<T>(key: string): T | undefined {
-    return evbus.get<T>(RUNTIME_CHANNEL_NAMESPACE, key);
-}
