@@ -6,10 +6,10 @@
 
 ### 本轮已完成
 
-- 根仓当前为 `3fde1d2`，已分批收录 CLI/Inspector、CTS、Web API、CJS、MessagePort 和 worker termination 回归；`b17e60b` 已更新 cno/cts gitlink。
+- 根仓当前为 `3fde1d2`，已分批收录 CLI/Inspector、CTS、Web API、CJS、MessagePort 和 worker termination 回归；`b17e60b` 已更新 cno/cts gitlink，native gitlink 待本节收口。
 - `cno` 当前为 `a36b8ac`（含 `dc8d2ab` MessagePort、`b0c61a5` SHA-384 HMAC、`dcac642` stream cancellation）；`cts` 当前为 `04b2a80`（含 `5fb1503` Function coercion、`7c54b8f` npm alias、`04b2a80` store lookup）；`http` 为 `499c6ce`；`ext-oxc` 为 `59cd05c`；`ext-quic` 为 `d1ce8ec`。
 - `circu.js` 当前为 `44392a2`，QuickJS 为 `ece8644`；worker terminate 已加入 runtime interrupt/wakeup 与静默主动终止，根回归为 `3fde1d2`。
-- 已有验证记录：OXC parser 16/16、Sucrase decorator/parser 42/42（更广套件 400/400）、HTTP lifecycle 7/7、linker 2/2、CJS interop 1/1；worker/native 变更完成 fresh `cmake --build build --target cno -j2`，worker focused/full 套件与 native runtime tests 通过。以上不是全仓 fresh full-suite 结论。
+- 已有验证记录：OXC parser 16/16、Sucrase decorator/parser 42/42（更广套件 400/400）、HTTP lifecycle 7/7、linker 2/2、CJS interop 1/1；worker 回归 1/1、主构建命令返回 no-op，随后重新链接的 `worker_runtime_test`/`teardown_runtime_test` 在主构建与独立 circu.js 构建各 2/2 通过。以上不是全仓 fresh full-suite 结论。
 - 扫描未发现旧的 `decorate` 翻译残留；现有 `decorator` 文本属于实现、诊断或有效后端测试，不要机械删除。
 
 ### 当前工作树（必须保留）
