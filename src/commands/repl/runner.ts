@@ -65,6 +65,7 @@ export class CnoRepl implements LineEditorHost {
     /** stdout TTY state controls color independently of interactive input. */
     #stdoutIsatty: boolean = false;
     #reading = false;
+    #processingInput = false;
     #sigintHandle: CModuleSignals.SignalHandler | undefined;
 
     // Input handling
@@ -234,7 +235,7 @@ export class CnoRepl implements LineEditorHost {
     }
 
     #startReadingQuietly(): void {
-        if (!this.#running || this.#reading) return;
+        if (!this.#running || this.#reading || this.#processingInput) return;
         try {
             this.#editor.stdin.startRead();
             this.#reading = true;
@@ -280,6 +281,11 @@ export class CnoRepl implements LineEditorHost {
                 throw 0;    // fallback
             }
             const bytes = res.slice(); // copy before async gap
+            // Stop the native source before queueing this chunk. Evaluation can
+            // await indefinitely; allowing another read during that pause would
+            // enqueue the entire redirected input (and its copies) in memory.
+            this.#stopReadingQuietly();
+            this.#processingInput = true;
             this.#cmdQueue = this.#cmdQueue.then(async () => {
                 for (let i = 0; i < bytes.length && this.#running; i++) {
                     const byte = bytes[i];
@@ -296,6 +302,9 @@ export class CnoRepl implements LineEditorHost {
             }).catch((e) => {
                 this.#printError(e);
                 this.#releaseInputQueue();
+            }).finally(() => {
+                this.#processingInput = false;
+                this.#startReadingQuietly();
             });
         };
         this.#startReadingQuietly();
