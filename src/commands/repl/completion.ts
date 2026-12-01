@@ -2,7 +2,6 @@
 export interface CompletionResult {
     completions: string[];
     position: number;
-    context: unknown;
 }
 
 export class CompletionEngine {
@@ -11,11 +10,11 @@ export class CompletionEngine {
         try {
             const ctxObj = this.#getContextObject(line, pos - word.length);
             const completions = this.#enumerateProperties(ctxObj, word);
-            return { completions, position: word.length, context: ctxObj };
+            return { completions, position: word.length };
         } catch {
             // Completion must never make the input queue unusable when a
             // proxy trap or accessor throws while resolving a property path.
-            return { completions: [], position: word.length, context: undefined };
+            return { completions: [], position: word.length };
         }
     }
 
