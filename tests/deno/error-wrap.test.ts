@@ -30,8 +30,7 @@ class ErrorWrapFixture {
     }
 }
 
-// The test loader does not transpile decorator syntax, so invoke the method
-// decorator's replacement directly while production methods use @wrapDenoError.
+// Invoke the replacement directly to isolate wrapper behavior from decorator lowering.
 function wrapFixtureMethod<Args extends unknown[], Return>(
     method: (this: ErrorWrapFixture, ...args: Args) => Return
 ): (this: ErrorWrapFixture, ...args: Args) => Return {

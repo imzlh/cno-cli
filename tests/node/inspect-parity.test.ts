@@ -185,6 +185,19 @@ test('inspect: never throws, even on a hostile proxy trap', () => {
     }
 });
 
+test('inspect: enumerable symbols do not enumerate proxy keys repeatedly', () => {
+    let calls = 0;
+    const value = new Proxy({ [Symbol('visible')]: 1 }, {
+        ownKeys(target) {
+            calls++;
+            return Reflect.ownKeys(target);
+        },
+    });
+
+    util.inspect(value);
+    assert.strictEqual(calls, 2);
+});
+
 test('inspect: a revoked proxy renders as <Revoked Proxy>', () => {
     const r = Proxy.revocable({ a: 1 }, {});
     r.revoke();

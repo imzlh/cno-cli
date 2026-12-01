@@ -1,15 +1,18 @@
 import { ok, rejects, strictEqual, throws } from 'node:assert';
 import { getEventListeners } from 'node:events';
 import * as http2 from 'node:http2';
+import { fileURLToPath } from 'node:url';
 import { h2Available } from '@cnojs/http/h2-native';
+import type { ServeHook, ServeResponseInfo } from '../../cno/src/utils/network-hooks';
+import type { InspectorBridge } from '../../src/inspector/bridge';
 
-async function deadline<T>(promise: Promise<T>, message: string): Promise<T> {
+async function deadline<T>(promise: Promise<T>, message: string, timeout = 2000): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
         return await Promise.race([
             promise,
             new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error(message)), 2000);
+                timer = setTimeout(() => reject(new Error(message)), timeout);
             }),
         ]);
     } finally {
@@ -343,6 +346,102 @@ Deno.test('Deno.serve: a rejected upgrade response fails the returned WebSocket'
     } finally {
         connection.close();
         await server.shutdown();
+    }
+});
+
+Deno.test('Deno.serve: response observers report normal and upgrade headers exactly once', async () => {
+    const bus = import.meta.use('evbus');
+    const bridge = bus.get<InspectorBridge>('cno.inspector', 'bridge');
+    ok(bridge, 'CLI inspector bridge must be installed');
+    // Inspector hooks must attach before the test runtime installs engine hooks.
+    if (!bridge.isActive()) {
+        const child = new Deno.Command(Deno.execPath(), {
+            args: ['--inspect=127.0.0.1:0', 'test', fileURLToPath(import.meta.url),
+                '--filter=response observers', '--concurrency=1'],
+            stdout: 'piped', stderr: 'piped',
+        }).spawn();
+        try {
+            const output = await deadline(child.output(), 'response observer child did not exit', 10000);
+            strictEqual(output.code, 0, new TextDecoder().decode(output.stderr));
+            ok(new TextDecoder().decode(output.stdout).includes('ok Deno.serve: response observers'));
+        } finally {
+            try { child.kill('SIGKILL'); } catch { /* Already exited. */ }
+        }
+        return;
+    }
+    let restoreHook: (() => void) | undefined;
+    let server: Deno.HttpServer | undefined;
+    let connection: Deno.TcpConn | undefined;
+    let socket: WebSocket | undefined;
+    try {
+        const hook = bus.get<{ getServeHook(): ServeHook | null }>('cno.inspector', 'networkHooks')?.getServeHook();
+        ok(hook, 'inspector must publish the active serve hook');
+        const responses: ServeResponseInfo[] = [];
+        const completed: Promise<void>[] = [];
+        const originalResponse = hook.onResponse;
+        hook.onResponse = info => { responses.push(info); originalResponse?.(info); };
+        restoreHook = () => { hook.onResponse = originalResponse; };
+        server = Deno.serve({ hostname: '127.0.0.1', port: 0 }, (request, info) => {
+            completed.push(info.completed);
+            if (new URL(request.url).pathname === '/upgrade') {
+                const upgrade = Deno.upgradeWebSocket(request);
+                socket = upgrade.socket;
+                upgrade.response.headers.set('x-observed', 'upgrade');
+                return upgrade.response;
+            }
+            return new Response('observed', {
+                status: 201, statusText: 'Created', headers: { 'x-observed': 'normal' },
+            });
+        });
+        const normal = await deadline(fetch(`${address(server)}/normal`), 'normal response did not arrive');
+        strictEqual(normal.status, 201);
+        strictEqual(await normal.text(), 'observed');
+        const addr = server.addr as Deno.NetAddr;
+        connection = await Deno.connect({ hostname: addr.hostname, port: addr.port });
+        await connection.write(new TextEncoder().encode(
+            'GET /upgrade HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+            + 'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==\r\n\r\n',
+        ));
+        const buffer = new Uint8Array(1024);
+        let handshake = '';
+        while (!handshake.includes('\r\n\r\n')) {
+            const size: number | null = await deadline(connection.read(buffer), 'upgrade response did not arrive');
+            ok(size !== null, 'upgrade connection closed before its response');
+            handshake += new TextDecoder().decode(buffer.subarray(0, size));
+        }
+        ok(handshake.startsWith('HTTP/1.1 101 '), handshake);
+        const upgradeHeaders = new Headers();
+        for (const line of handshake.split('\r\n').slice(1)) {
+            const colon = line.indexOf(':');
+            if (colon > 0) upgradeHeaders.set(line.slice(0, colon), line.slice(colon + 1).trim());
+        }
+        await deadline(Promise.all(completed), 'response completion did not finish');
+        strictEqual(completed.length, 2);
+        strictEqual(responses.length, 2, 'each response must be observed once');
+        const normalEvent = responses.find(info => new URL(info.url).pathname === '/normal');
+        const upgradeEvent = responses.find(info => new URL(info.url).pathname === '/upgrade');
+        ok(normalEvent && upgradeEvent, 'both response paths must be observed');
+        strictEqual(normalEvent.status, 201);
+        strictEqual(normalEvent.headers['x-observed'], 'normal');
+        strictEqual(normalEvent.headers['transfer-encoding'], 'chunked');
+        strictEqual(normalEvent.headers['x-observed'], normal.headers.get('x-observed'));
+        strictEqual(normalEvent.headers['transfer-encoding'], normal.headers.get('transfer-encoding'));
+        strictEqual(normalEvent.headers['content-type'], normal.headers.get('content-type'));
+        strictEqual(upgradeEvent.status, 101);
+        strictEqual(upgradeEvent.headers['x-observed'], 'upgrade');
+        for (const name of ['upgrade', 'connection', 'sec-websocket-accept']) {
+            ok(upgradeHeaders.has(name), `upgrade response omitted ${name}`);
+            strictEqual(upgradeEvent.headers[name], upgradeHeaders.get(name));
+        }
+        strictEqual(upgradeEvent.headers['transfer-encoding'], undefined);
+    } finally {
+        try {
+            connection?.close();
+            socket?.close();
+            await server?.shutdown();
+        } finally {
+            restoreHook?.();
+        }
     }
 });
 
