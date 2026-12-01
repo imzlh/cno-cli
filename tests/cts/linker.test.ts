@@ -204,6 +204,7 @@ Deno.test('cts linker: npm aliases resolve through their install slot', async ()
             const cacheDir = joinPaths(root, 'cache');
             const projectDir = joinPaths(root, 'project');
             const realDir = seedPkg(cacheDir, 'real-package', '1.2.3', { 'index.js': 'export {}\n' });
+            seedPkg(cacheDir, 'real-package', '1.9.0', { 'index.js': 'export {}\n' });
             const hostDir = seedPkg(cacheDir, 'host-package', '1.0.0', { 'index.js': 'export {}\n' }, {
                 dependencies: { alias: 'npm:real-package@^1.0.0' },
             });
