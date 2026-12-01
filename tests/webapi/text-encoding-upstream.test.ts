@@ -152,6 +152,7 @@ Deno.test('webapi upstream: TextDecoderStream cancels the source when iteration 
     const reader = manual.getReader();
     await reader.read();
     await reader.cancel();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     strictEqual(manualCancelled, true);
 });
 
