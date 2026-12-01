@@ -95,10 +95,7 @@ export class DebuggerDomain extends Domain {
 		this.on('Debugger.disable', async () => {
 			this.enabled = false
 			this.clearPendingPaused()
-			for (const id of this.cdpBreakpoints.keys()) {
-				const bp = this.cdpBreakpoints.get(id)
-				if (bp) await this.removeNativeBreakpoint(bp)
-			}
+			for (const bp of this.cdpBreakpoints.values()) await this.removeNativeBreakpoint(bp)
 			this.cdpBreakpoints.clear()
 			if (this.pauseOnExceptionsState !== 'none') {
 				this.pauseOnExceptionsState = 'none'

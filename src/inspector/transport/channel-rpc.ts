@@ -1,16 +1,11 @@
-// Paused execution cannot pump the main event loop. Inspect RPC uses the
-// native channel; control operations also use it while execution is running.
+// Paused execution cannot pump the main event loop; service inspect RPC
+// synchronously until the worker resumes execution.
 
 import { log } from '../../../cts/src/utils/log';
 import { isRecord } from '../shared/cdp';
-import type { DebugChannelMain, DebugChannelWorker } from '../shared/native';
-import { ChannelRecv, ChannelReq, ExceptionBreakMode, Step, type StepCode } from '../shared/native';
-import { isRpcMethod, type RpcMethod, type RpcParams } from '../shared/rpc-contract';
-import { WorkerEvent, isWorkerEvent } from '../shared/wire';
-
-const timers = import.meta.use('timers');
-
-type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
+import { ChannelReq, Step, type DebugChannelMain, type StepCode } from '../shared/native';
+import { isRpcMethod } from '../shared/rpc-contract';
+import type { WorkerEvent } from '../shared/wire';
 
 /** A registered RPC handler resolved synchronously while paused. */
 export type SyncDispatch = (method: string, params: Record<string, unknown>) => unknown;
@@ -18,183 +13,11 @@ export type SyncDispatch = (method: string, params: Record<string, unknown>) => 
 /** Shape of a reply payload carried back over the channel. */
 interface ReplyPayload { result?: unknown; error?: string }
 
-type ExceptionBreakpointState = RpcParams['setExceptionBreakpoint']['state'];
-
-function isExceptionBreakpointState(value: unknown): value is ExceptionBreakpointState {
-	return value === 'none' || value === 'caught' || value === 'uncaught' || value === 'all'
-}
-
 function toStepCode(value: unknown): StepCode {
 	const step = typeof value === 'number' ? value | 0 : Step.None
 	return step === Step.Into || step === Step.Over || step === Step.Out ? step : Step.None
 }
 
-function exceptionBreakModeFromState(state: RpcParams['setExceptionBreakpoint']['state']): number {
-	switch (state) {
-		case 'none': return ExceptionBreakMode.None;
-		case 'caught': return ExceptionBreakMode.Caught;
-		case 'uncaught': return ExceptionBreakMode.Uncaught;
-		case 'all': return ExceptionBreakMode.All;
-	}
-}
-
-// ───────────────── Worker side ─────────────────
-export class ChannelClient {
-	private nextId = 1;
-	private pending = new Map<number, Pending>();
-	private active = false;
-	private pollTimer: number | null = null;
-	private closed: Error | null = null;
-
-	/** Main-thread -> worker events delivered over the pause channel. */
-	onEvent: ((event: WorkerEvent, params: unknown) => void) | null = null;
-
-	constructor(private dc: DebugChannelWorker) {
-		this.pollTimer = timers.setTimeout(this.poll, 0);
-	}
-
-	dispose(reason = 'debug channel closed'): void {
-		if (this.closed) return;
-		this.closed = new Error(reason);
-		if (this.pollTimer !== null) timers.clearTimeout(this.pollTimer);
-		this.pollTimer = null;
-		this.onEvent = null;
-		this.failAllPending(this.closed);
-		this.dc.stop();
-	}
-
-	private failAllPending(error: Error): void {
-		for (const pending of this.pending.values()) pending.reject(error);
-		this.pending.clear();
-	}
-
-	/** Control-class op: applied in C at a safepoint; valid RUNNING or PAUSED. */
-	applyControl(method: RpcMethod, params: unknown): void {
-		if (this.closed) throw this.closed;
-		const record = isRecord(params) ? params : null
-		switch (method) {
-			case 'addBreakpoint': {
-				const url = record && typeof record.url === 'string' ? record.url : null
-				const line = record && typeof record.line === 'number' ? record.line : null
-				const col = record && typeof record.col === 'number' ? record.col : -1
-				if (url === null || line === null) break
-				log.debug('debug', () => `channel.control: addBreakpoint ${url}:${line}`);
-				this.dc.addBreakpoint(url, line, col);
-				break;
-			}
-			case 'removeBreakpoint': {
-				const url = record && typeof record.url === 'string' ? record.url : null
-				const line = record && typeof record.line === 'number' ? record.line : null
-				if (url === null || line === null) break
-				log.debug('debug', () => `channel.control: removeBreakpoint ${url}:${line}`);
-				this.dc.removeBreakpoint(url, line);
-				break;
-			}
-			case 'setBreakpointsActive': {
-				this.dc.setBreakpointsActive(!!record?.active);
-				break;
-			}
-			case 'setExceptionBreakpoint': {
-				const state = record?.state
-				if (!isExceptionBreakpointState(state)) break
-				this.dc.setExceptionBreakpoint(exceptionBreakModeFromState(state));
-				break;
-			}
-			default:
-				log.debug('debug', () => `channel.control: ignoring non-control method ${method}`);
-		}
-	}
-
-	/** Inspect-class op while PAUSED: send + correlate over the channel. */
-	send(method: RpcMethod, params: unknown): Promise<unknown> {
-		if (this.closed) return Promise.reject(this.closed);
-		const id = this.nextId++;
-		return new Promise<unknown>((resolve, reject) => {
-			this.pending.set(id, { resolve, reject });
-			try {
-				const ok = this.dc.send(id, method, params);
-				if (!ok) {
-					this.pending.delete(id);
-					reject(new Error('debug channel send failed (queue full)'));
-				}
-			} catch (e) {
-				this.pending.delete(id);
-				reject(e instanceof Error ? e : new Error(String(e)));
-			}
-		});
-	}
-
-	private drainInbox(): void {
-		while (!this.closed) {
-			const m = this.dc.recv();
-			if (!m) break;
-			if (m.kind === ChannelRecv.Reply) {
-				const p = this.pending.get(m.id);
-				if (p) {
-					this.pending.delete(m.id);
-					const payload = isRecord(m.payload) ? m.payload : {};
-					const error = payload.error;
-					if (typeof error === 'string' && error.length > 0) p.reject(new Error(error));
-					else p.resolve(payload.result);
-				}
-			} else if (m.kind === ChannelRecv.Event) {
-				if (!isWorkerEvent(m.type)) continue;
-				try { this.onEvent?.(m.type, m.payload); } catch {}
-			}
-		}
-	}
-
-	private drainInboxQuietly(): void {
-		try {
-			this.drainInbox();
-		} catch {
-			this.dispose();
-		}
-	}
-
-	// Yield between drains so the WebSocket server can process requests.
-	private poll = (): void => {
-		if (this.closed) return;
-		try {
-			this.dc.waitRecv(this.active ? 1 : 20);
-		} catch {
-			this.dispose();
-			return;
-		}
-		this.drainInboxQuietly();
-		if (!this.closed) this.pollTimer = timers.setTimeout(this.poll, 0);
-	};
-
-	/** Toggle the paused poll loop; driven by WorkerEndpoint.setPaused. */
-	setActive(v: boolean): void {
-		if (this.closed || this.active === v) return;
-		this.active = v;
-		log.debug('debug', () => `channel.setActive: ${v} pending=${this.pending.size}`);
-		if (!v) {
-			this.drainInboxQuietly();
-			this.failAllPending(new Error('Execution resumed'));
-		}
-	}
-
-	/** Request a pause at the next safepoint (works while RUNNING). */
-	interrupt(): void {
-		try {
-			this.dc.interrupt();
-		} catch {}
-	}
-
-	/** Read the native run-state from the shared debug control block. */
-	state(): number { return this.dc.state() }
-
-	/** Resume the paused main thread, optionally stepping (a Step code). */
-	resume(step: StepCode): void {
-		try {
-			this.dc.resume(step);
-		} catch {}
-	}
-}
-
-// ───────────────── Main side ─────────────────
 export class ChannelServer {
 	constructor(private dc: DebugChannelMain) {}
 

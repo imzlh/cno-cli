@@ -1,5 +1,5 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
-import { ProtocolDomain } from '../../src/inspector/domains/protocol';
+import { registerProtocolHandlers } from '../../src/inspector/domains/protocol';
 import { Evaluator } from '../../src/inspector/main/evaluator';
 import { Hooks } from '../../src/inspector/main/hooks';
 import { PauseController } from '../../src/inspector/main/pause-controller';
@@ -43,7 +43,7 @@ Deno.test('cdp memory: counters and collection route to the inspected runtime', 
             return method === 'getMemoryUsage' ? sample : {};
         },
     } as unknown as WorkerEndpoint;
-    new ProtocolDomain(dispatcher, () => {}, rpc);
+    registerProtocolHandlers(dispatcher, rpc);
 
     strictEqual(await dispatcher.dispatch('CNO.getMemoryUsage', {}), sample);
     deepStrictEqual(await dispatcher.dispatch('HeapProfiler.collectGarbage', {}), {});
@@ -54,7 +54,7 @@ Deno.test('cdp memory: counters and collection route to the inspected runtime', 
 
 Deno.test('cdp memory: unsupported heap snapshots and tracking return an explicit error', async () => {
     const dispatcher = new CDPDispatcher();
-    new ProtocolDomain(dispatcher, () => {}, { call: () => ({}) } as unknown as WorkerEndpoint);
+    registerProtocolHandlers(dispatcher, { call: () => ({}) } as unknown as WorkerEndpoint);
     for (const method of ['takeHeapSnapshot', 'startTrackingHeapObjects', 'stopTrackingHeapObjects']) {
         await rejects(() => dispatcher.dispatch(`HeapProfiler.${method}`, {}), (error: unknown) =>
             error instanceof CDPError && error.code === CdpErrorCode.ServerError && /not supported by QuickJS/.test(error.message));

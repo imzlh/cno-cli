@@ -1,9 +1,8 @@
 import { rejects, strictEqual } from 'node:assert';
-import { ChannelClient } from '../../src/inspector/transport/channel-rpc.ts';
 import { PipeClient } from '../../src/inspector/transport/pipe-rpc.ts';
 import { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint.ts';
 import { ChannelRecv } from '../../src/inspector/shared/native.ts';
-import { WorkerEvent } from '../../src/inspector/shared/wire.ts';
+import { PipeKind, WorkerEvent } from '../../src/inspector/shared/wire.ts';
 
 class FakePipe {
     sent = 0;
@@ -48,64 +47,81 @@ Deno.test('inspector endpoint closes both transports when the pipe closes', asyn
     }
 });
 
-Deno.test('inspector channel dispose cancels polling and rejects requests', async () => {
+Deno.test('inspector endpoint dispose cancels channel polling and rejects requests', async () => {
     let polls = 0;
     let stops = 0;
+    const pipe = new FakePipe();
     const channel = {
         send: () => true,
         waitRecv: () => { polls++; },
         recv: () => null,
         stop: () => { stops++; },
     } as unknown as CModuleDebug.DebugChannelWorker;
-    const client = new ChannelClient(channel);
-    const pending = rejects(client.send('evaluate', {}), /channel closed/);
-    client.dispose();
-    client.dispose();
+    const endpoint = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, channel);
+    endpoint.setPaused(true);
+    const pending = rejects(endpoint.call('evaluate', { expression: '1' }), /inspector pipe closed/);
+    endpoint.dispose();
+    endpoint.dispose();
     await pending;
-    await rejects(client.send('evaluate', {}), /channel closed/);
+    await rejects(endpoint.call('evaluate', { expression: '2' }), /inspector pipe closed/);
     await delay();
     strictEqual(polls, 0);
     strictEqual(stops, 1);
 });
 
-Deno.test('inspector channel receive failure stops polling and settles requests', async () => {
+Deno.test('inspector endpoint channel receive failure stops polling and settles requests', async () => {
     let polls = 0;
+    let stops = 0;
+    let received: { event: WorkerEvent; params: unknown } | undefined;
+    const pipe = new FakePipe();
     const channel = {
         send: () => true,
         waitRecv: () => { polls++; },
         recv: () => { throw new Error('channel stopped'); },
-        stop() {},
+        stop: () => { stops++; },
     } as unknown as CModuleDebug.DebugChannelWorker;
-    const client = new ChannelClient(channel);
+    const endpoint = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, channel);
+    endpoint.onEvent = (event, params) => { received = { event, params }; };
+    endpoint.setPaused(true);
+    const pending = rejects(endpoint.call('evaluate', { expression: '1' }), /debug channel closed/);
     try {
-        await rejects(client.send('evaluate', {}), /channel closed/);
+        await pending;
         await delay();
         strictEqual(polls, 1);
+        strictEqual(stops, 1);
+        await rejects(endpoint.call('evaluate', { expression: '2' }), /debug channel closed/);
+        const payload = { method: 'log' };
+        pipe.onmessage!({ kind: PipeKind.Event, method: WorkerEvent.Console, params: payload });
+        strictEqual(received?.event, WorkerEvent.Console);
+        strictEqual(received?.params, payload);
     } finally {
-        client.dispose();
+        endpoint.dispose();
     }
 });
 
-Deno.test('inspector channel disposal during an event does not restart polling', async () => {
+Deno.test('inspector endpoint disposal during a channel event does not restart polling', async () => {
     let polls = 0;
+    let stops = 0;
     let received = false;
+    const pipe = new FakePipe();
     const channel = {
         waitRecv: () => { polls++; },
-        stop() {},
+        stop: () => { stops++; },
         recv: () => {
             if (received) return null;
             received = true;
             return { kind: ChannelRecv.Event, type: WorkerEvent.Resumed, payload: {} };
         },
     } as unknown as CModuleDebug.DebugChannelWorker;
-    const client = new ChannelClient(channel);
-    client.onEvent = () => client.dispose();
+    const endpoint = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, channel);
+    endpoint.onEvent = () => endpoint.dispose();
     try {
         await delay();
         strictEqual(received, true);
         strictEqual(polls, 1);
-        strictEqual(client.onEvent, null);
+        strictEqual(stops, 1);
+        strictEqual(endpoint.onEvent, null);
     } finally {
-        client.dispose();
+        endpoint.dispose();
     }
 });

@@ -21,7 +21,7 @@ import { connect, type Socket } from 'node:net';
 import { startServer, type ServerHandle } from '../../src/inspector/worker/server';
 import { CdpChannel, handleDevToolsConnection, type ConnectionDeps } from '../../src/inspector/worker/connection';
 import { CDPDispatcher } from '../../src/inspector/worker/dispatcher';
-import { ProtocolDomain } from '../../src/inspector/domains/protocol';
+import { registerProtocolHandlers } from '../../src/inspector/domains/protocol';
 import type { ConsoleDomain } from '../../src/inspector/domains/console';
 import type { DebuggerDomain } from '../../src/inspector/domains/debugger';
 import type { FetchDomain } from '../../src/inspector/domains/fetch';
@@ -115,7 +115,7 @@ interface Harness {
 /**
  * Start a real endpoint whose onConnect runs the real `handleDevToolsConnection`
  * over a real dispatcher. Domains are stubs (the point is the wire, not the
- * domains), but ProtocolDomain is real so there is a command with a known reply.
+ * domains), but protocol handlers are real so there is a command with a known reply.
  */
 async function withHarness(fn: (h: Harness) => Promise<void>): Promise<void> {
     let lastError: unknown = null;
@@ -124,7 +124,7 @@ async function withHarness(fn: (h: Harness) => Promise<void>): Promise<void> {
         const dispatcher = new CDPDispatcher();
         const channel = new CdpChannel();
         const h: Harness = { port, handle: null as unknown as ServerHandle, connections: 0, detached: [], dispatcher };
-        new ProtocolDomain(dispatcher, (method, params) => channel.emit(method, params), {
+        registerProtocolHandlers(dispatcher, {
             call: () => ({}),
         } as unknown as WorkerEndpoint);
 

@@ -4,15 +4,27 @@ import { ConsoleDomain } from '../domains/console'
 import { DebuggerDomain } from '../domains/debugger'
 import { FetchDomain } from '../domains/fetch'
 import { NetworkDomain } from '../domains/network'
-import { ProtocolDomain } from '../domains/protocol'
+import { registerProtocolHandlers } from '../domains/protocol'
 import { RuntimeDomain } from '../domains/runtime'
 import { TargetDomain } from '../domains/target'
+import type { PausedEvent } from '../shared/cdp'
 import { native, type DebugChannelWorker } from '../shared/native'
-import { PipeKind, type PipeMsg } from '../shared/wire'
+import {
+	PipeKind,
+	WorkerEvent,
+	type BindingCalledPayload,
+	type ConsolePayload,
+	type FetchInterceptPayload,
+	type FetchInterceptCanceledPayload,
+	type NetFetchEvent,
+	type NetServeEvent,
+	type NetWSEvent,
+	type PipeMsg,
+	type ScriptParsedPayload,
+} from '../shared/wire'
 import { WorkerEndpoint } from '../transport/worker-endpoint'
 import { CdpChannel, handleDevToolsConnection } from './connection'
 import { CDPDispatcher } from './dispatcher'
-import { createEventRouter } from './event-router'
 import { startServer } from './server'
 
 const worker = import.meta.use('worker');
@@ -110,17 +122,56 @@ export function bootstrapDebugWorker(): void {
 	const networkDomain = new NetworkDomain(dispatcher, emit, endpoint)
 	const fetchDomain = new FetchDomain(dispatcher, emit, endpoint)
 	const targetDomain = new TargetDomain(dispatcher, emit)
-	new ProtocolDomain(dispatcher, emit, endpoint)
+	registerProtocolHandlers(dispatcher, endpoint)
 	targetDomain.setEntryUrl(entryUrl)
 
-	endpoint.onEvent = createEventRouter({
-		endpoint,
-		debuggerDomain,
-		runtimeDomain,
-		consoleDomain,
-		networkDomain,
-		fetchDomain,
-	})
+	endpoint.onEvent = (event: WorkerEvent, params: unknown): void => {
+		switch (event) {
+			case WorkerEvent.Paused: {
+				endpoint.setPaused(true)
+				debuggerDomain.onPaused(params as PausedEvent)
+				break
+			}
+			case WorkerEvent.ScriptParsed: {
+				const payload = params as ScriptParsedPayload
+				debuggerDomain.onScriptParsed(payload)
+				break
+			}
+			case WorkerEvent.Console: {
+				const payload = params as ConsolePayload
+				consoleDomain.onConsole(payload.method, payload.args, payload.timestamp, payload.callFrames)
+				// Runtime owns its own half of console forwarding: it must be gated on
+				// Runtime.enable and buffered until then. See RuntimeDomain.onConsole.
+				runtimeDomain.onConsole(payload)
+				break
+			}
+			case WorkerEvent.BindingCalled: {
+				const payload = params as BindingCalledPayload
+				runtimeDomain.onBindingCalled(payload.name, payload.payload)
+				break
+			}
+			case WorkerEvent.NetFetch: {
+				networkDomain.onFetchEvent(params as NetFetchEvent)
+				break
+			}
+			case WorkerEvent.NetWs: {
+				networkDomain.onWSEvent(params as NetWSEvent)
+				break
+			}
+			case WorkerEvent.NetServe: {
+				networkDomain.onServeEvent(params as NetServeEvent)
+				break
+			}
+			case WorkerEvent.FetchIntercept: {
+				fetchDomain.onInterceptRequest(params as FetchInterceptPayload)
+				break
+			}
+			case WorkerEvent.FetchInterceptCanceled: {
+				fetchDomain.onInterceptCanceled((params as FetchInterceptCanceledPayload).requestId)
+				break
+			}
+		}
+	}
 
 	void startServer({
 		port: workerData.port,

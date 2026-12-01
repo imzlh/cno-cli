@@ -1,7 +1,7 @@
 import { ok, strictEqual } from 'node:assert';
 import { CdpChannel, handleDevToolsConnection, type ConnectionDeps } from '../../src/inspector/worker/connection';
 import { CDPDispatcher, CDPError, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
-import { ProtocolDomain } from '../../src/inspector/domains/protocol';
+import { registerProtocolHandlers } from '../../src/inspector/domains/protocol';
 import { RuntimeDomain } from '../../src/inspector/domains/runtime';
 import { TargetDomain } from '../../src/inspector/domains/target';
 import { ConsoleDomain } from '../../src/inspector/domains/console';
@@ -61,7 +61,7 @@ Deno.test('cdp: unknown methods use protocol method-not-found code', async () =>
 
 Deno.test('cdp: protocol support domain answers common DevTools probes', async () => {
     const dispatcher = new CDPDispatcher();
-    new ProtocolDomain(dispatcher, () => {}, { call: () => ({}) } as unknown as WorkerEndpoint);
+    registerProtocolHandlers(dispatcher, { call: () => ({}) } as unknown as WorkerEndpoint);
 
     const schema = await dispatcher.dispatch('Schema.getDomains', {}) as { domains: Array<{ name: string }> };
     ok(schema.domains.some((domain) => domain.name === 'Runtime'));
