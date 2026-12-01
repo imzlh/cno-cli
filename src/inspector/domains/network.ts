@@ -854,24 +854,31 @@ export class NetworkDomain extends Domain {
 	}
 
 	private cacheUnavailableResponseBody(requestId: string, mimeType?: string): void {
-		const existing = this.responseBodyCache.get(requestId)
-		if (existing) this.responseBodyCacheBytes -= existing.total
+		this.removeCachedResponseBodyBytes(requestId)
 		this.responseBodyCache.delete(requestId)
-		while (this.responseBodyCache.size >= MAX_CACHED_BODIES && this.responseBodyCache.size > 0) {
-			const oldest = this.responseBodyCache.keys().next().value
-			if (oldest === undefined) break
-			const removed = this.responseBodyCache.get(oldest)
-			if (removed) this.responseBodyCacheBytes -= removed.total
-			this.responseBodyCache.delete(oldest)
-		}
+		this.evictResponseBodies(0)
 		this.responseBodyCache.set(requestId, { chunks: [], total: 0, truncated: true, mimeType })
 	}
 
 	private cacheResponseBody(requestId: string, body: BodyEntry): void {
+		if (body.total > MAX_BODY_PREVIEW_BYTES) {
+			this.cacheUnavailableResponseBody(requestId, body.mimeType)
+			return
+		}
+		this.removeCachedResponseBodyBytes(requestId)
+		this.evictResponseBodies(body.total)
+		this.responseBodyCache.set(requestId, body)
+		this.responseBodyCacheBytes += body.total
+	}
+
+	private removeCachedResponseBodyBytes(requestId: string): void {
 		const existing = this.responseBodyCache.get(requestId)
 		if (existing) this.responseBodyCacheBytes -= existing.total
+	}
+
+	private evictResponseBodies(incomingBytes: number): void {
 		while (
-			(this.responseBodyCache.size >= MAX_CACHED_BODIES || this.responseBodyCacheBytes + body.total > MAX_BODY_PREVIEW_BYTES)
+			(this.responseBodyCache.size >= MAX_CACHED_BODIES || this.responseBodyCacheBytes + incomingBytes > MAX_BODY_PREVIEW_BYTES)
 			&& this.responseBodyCache.size > 0
 		) {
 			const oldest = this.responseBodyCache.keys().next().value
@@ -880,12 +887,6 @@ export class NetworkDomain extends Domain {
 			if (removed) this.responseBodyCacheBytes -= removed.total
 			this.responseBodyCache.delete(oldest)
 		}
-		if (body.total > MAX_BODY_PREVIEW_BYTES) {
-			this.cacheUnavailableResponseBody(requestId, body.mimeType)
-			return
-		}
-		this.responseBodyCache.set(requestId, body)
-		this.responseBodyCacheBytes += body.total
 	}
 
 	private buildTiming(start: number, conn?: FetchConnection): Record<string, number> {

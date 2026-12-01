@@ -175,6 +175,32 @@ Deno.test('network: an oversized body reports unavailable rather than a wrong bo
     ok(!body.body.includes(' '), 'must not hand back raw truncated bytes');
 });
 
+Deno.test('network: an oversized completed body does not evict readable cached bodies', async () => {
+    const { net, dispatcher } = newDomain();
+    await dispatcher.dispatch('Network.enable', {});
+
+    fetchReq(net, 'small');
+    fetchRes(net, 'small');
+    net.onFetchEvent({
+        ev: NetFetchKind.Data, source: 'fetch', requestId: 'small', timestamp: 3,
+        data: new TextEncoder().encode('small body'), byteLength: 10,
+    });
+    fetchDone(net, 'small', true);
+
+    const over = PREVIEW_CAP + 1;
+    fetchReq(net, 'big-complete');
+    fetchRes(net, 'big-complete');
+    net.onFetchEvent({
+        ev: NetFetchKind.Done, source: 'fetch', requestId: 'big-complete', timestamp: 4,
+        success: true, body: [new Uint8Array(over)], totalBytes: over,
+    } as Parameters<NetworkDomain['onFetchEvent']>[0]);
+
+    const small = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'small' }) as { body: string };
+    strictEqual(small.body, 'small body', 'an oversized response must not discard an existing readable body');
+    const big = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'big-complete' }) as { body: string };
+    strictEqual(big.body, 'Content too large to display');
+});
+
 // ── 3. getResponseBody / getRequestPostData on ids that do not exist ──
 
 Deno.test('network: getResponseBody on a requestId that never existed is an error', async () => {
