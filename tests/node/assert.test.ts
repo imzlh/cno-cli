@@ -137,18 +137,27 @@ Deno.test('assert upstream: strictEqual message matches equivalent AssertionErro
 });
 
 Deno.test('assert: shared failure helpers stay out of assertion stacks', () => {
-    for (const check of [
-        () => assert.strictEqual(1, 2),
-        () => assert.throws(() => { throw new Error('boom'); }, () => false),
-    ]) {
+    function comparisonCaller() {
+        assert.strictEqual(1, 2);
+    }
+    function matcherCaller() {
+        assert.throws(() => { throw new Error('boom'); }, () => false);
+    }
+
+    for (const [check, callerName, helperName] of [
+        [comparisonCaller, 'comparisonCaller', 'assertComparison'],
+        [matcherCaller, 'matcherCaller', 'throwMatcherFailure'],
+    ] as const) {
         try {
             check();
             throw new Error('expected assertion failure');
         } catch (error) {
             ok(error instanceof AssertionError);
-            const stack = (error as Error).stack ?? '';
-            ok(!stack.includes('assertComparison'), stack);
-            ok(!stack.includes('throwMatcherFailure'), stack);
+            const stack = (error as Error).stack;
+            ok(typeof stack === 'string' && stack.length > 0, String(stack));
+            if (typeof stack !== 'string') return;
+            ok(stack.includes(callerName), stack);
+            ok(!stack.includes(helperName), stack);
         }
     }
 });
