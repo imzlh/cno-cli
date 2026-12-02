@@ -6,8 +6,6 @@ const console = import.meta.use('console');
 const fs = import.meta.use('fs');
 const engine = import.meta.use('engine');
 
-type ServeExport = Record<string, unknown>;
-
 const MISSING_FETCH_ERROR = 'cno serve requires export default { fetch } in the main module';
 
 function servePort(flags: Record<string, string | boolean>): number {
@@ -85,7 +83,7 @@ function startServe(
         throw new TypeError(MISSING_FETCH_ERROR);
     }
 
-    const serverExport = exported as ServeExport;
+    const serverExport = exported as Record<string, unknown>;
     if (!Reflect.has(serverExport, 'fetch')) {
         throw new TypeError(MISSING_FETCH_ERROR);
     }
@@ -149,14 +147,12 @@ function startServe(
 
 export function runServe(
     file: string,
-    args: string[],
     flags: Record<string, string | boolean>,
     rawArgs: Args,
     kernel: KernelContext,
 ): Promise<void> {
     return runFile({
         file,
-        args,
         flags,
         rawArgs,
         kernel,

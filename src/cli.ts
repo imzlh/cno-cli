@@ -1,5 +1,6 @@
-const os = import.meta.use('os');
 import { SUBCOMMANDS, normalizeArgs, type NormalizedArgs, type Args, type Subcommand as CnoSubcommand } from '../cno/src/utils/args';
+
+const os = import.meta.use('os');
 
 export type Subcommand = CnoSubcommand | null;
 export type Flags = Record<string, string | boolean>;
@@ -342,5 +343,3 @@ export function missingOptionValues(options: readonly ParsedOption[]): string[] 
 export function missingFlagValues(cli: ParsedCli): string[] {
     return missingOptionValues([...cli.kernelOptions, ...cli.commandOptions]);
 }
-
-export function readArgv(): string[] { return os.args.slice(1); }

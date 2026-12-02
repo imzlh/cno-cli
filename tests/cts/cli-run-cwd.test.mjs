@@ -20,7 +20,7 @@ assert.equal(declarations.length, names.length);
 const compiled = await build({
     stdin: {
         contents: `
-            import { parseArgv, readArgv, unknownFlags, missingFlagValues } from './cli';
+            import { parseArgv, unknownFlags, missingFlagValues } from './cli';
             import { cwd, isAbsolute, joinPaths, resolvePath, toPosixPath } from '../cts/src/utils/path';
             import { CliExit } from './command-error';
             const os = import.meta.use('os');
@@ -76,9 +76,9 @@ function fixture(t, argv, { taskMatches = false } = {}) {
         prepareKernel: async () => { calls.push(['prepare', currentDir]); return {}; },
         effectiveRuntimeFlags: (_kernel, flags) => flags,
         applyNetworkFlags: async () => {},
-        runEntry: async (entry, args, _flags, rawArgs) => {
+        runEntry: async (entry, _flags, rawArgs) => {
+            const args = Array.from(rawArgs.scriptArgs);
             calls.push(['file', currentDir, entry, ...args]);
-            assert.deepEqual(Array.from(rawArgs.scriptArgs), Array.from(args));
         },
         __host__: {
             runTaskIfMatched: async (name, _args, flags) => {

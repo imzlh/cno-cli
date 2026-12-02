@@ -43,7 +43,7 @@ import { resolveObjectURLBytes } from '../cno/src/webapi/object-url';
 import '../cno/src/webapi/console';
 import { registerExtensions } from './bootstrap';
 import { CliExit, commandErrorInfo } from './command-error';
-import { missingFlagValues, parseArgv, readArgv, unknownFlags, type ParsedCli } from './cli';
+import { missingFlagValues, parseArgv, unknownFlags, type ParsedCli } from './cli';
 import { effectiveRuntimeFlags, prepareKernel, type KernelContext } from './kernel';
 import { decodeWorkerRuntimeConfig } from './config';
 import { readEnv } from './env';
@@ -51,11 +51,11 @@ import { C, showHelp, showVersion } from './help';
 import { publishChannel, CHANNEL_BLOB_URL_RESOLVER, CHANNEL_REQUEST_EXIT_CODE } from './channels';
 import type { TestChildMessage } from './commands/test-result-pipe';
 
-publishChannel(CHANNEL_BLOB_URL_RESOLVER, resolveObjectURLBytes);
 const fs = import.meta.use('fs');
 const console = import.meta.use('console');
 const worker = import.meta.use('worker');
 const os = import.meta.use('os');
+publishChannel(CHANNEL_BLOB_URL_RESOLVER, resolveObjectURLBytes);
 
 function looksLikeFileTarget(raw: string, dir = cwd()): boolean {
     const normalized = toPosixPath(raw);
@@ -103,7 +103,6 @@ function nodeWorkerErrorInfo(error: unknown): { name: string; message: string; s
 
 async function runEntry(
     entry: string,
-    args: string[],
     flags: Record<string, string | boolean>,
     rawArgs: Args,
     kernel: KernelContext,
@@ -122,7 +121,7 @@ async function runEntry(
 
     const { runFile } = await import('./commands/run');
     return runFile({
-        file: entry, args, flags,
+        file: entry, flags,
         rawArgs,
         kernel,
         config,
@@ -222,7 +221,7 @@ async function applyNetworkFlags(flags: Record<string, string | boolean>): Promi
 }
 
 async function dispatch(): Promise<void> {
-    const cli = parseArgv(readArgv());
+    const cli = parseArgv(os.args.slice(1));
 
     // Help/version complete before runtime preparation or other side effects.
     if (cli.cmd === 'help' || (cli.cmd !== 'pack' && cli.flags.help === true)) return showHelp();
@@ -298,13 +297,13 @@ async function dispatch(): Promise<void> {
         return runSetup(flags);
     }
     case 'serve': {
-        const [file, ...args] = cli.positional;
+        const [file] = cli.positional;
         if (!file) {
             console.error(`Usage: ${C.cyan('cno serve')} ${C.cyan('<file>')} [args…]`);
             exitWithCode(1);
         }
         const { runServe } = await import('./commands/serve');
-        return runServe(file, args, cli.flags, cli.rawArgs, kernel);
+        return runServe(file, cli.flags, cli.rawArgs, kernel);
     }
     case 'run':
     case null: {
@@ -329,7 +328,7 @@ async function dispatch(): Promise<void> {
         // Task lookup keeps the invocation cwd for --config and INIT_CWD.
         // File execution changes the real cwd before resolving the entry.
         if (typeof flags.cwd === 'string') os.chdir(runCwd);
-        return runEntry(file, args, cli.flags, cli.rawArgs, kernel);
+        return runEntry(file, cli.flags, cli.rawArgs, kernel);
     }
     default:
         showHelp();
@@ -373,7 +372,7 @@ async function runTestChild(
         // Deno test modules are not "main"; import.meta.main is false under `deno test`.
         const rawArgs = makeRunArgs(file, scriptArgs, cli);
         const { runFile } = await import('./commands/run');
-        await runFile({ file, args: scriptArgs, flags: cli.flags, rawArgs, kernel, asMain: false });
+        await runFile({ file, flags: cli.flags, rawArgs, kernel, asMain: false });
         // Use the module-level startTest / getFailedTests exports directly
         const { startTest, getFailedTests } = await import('../cno/src/deno/index');
         const passed = await startTest(file, true, true, {
@@ -430,7 +429,7 @@ async function workerEntry(): Promise<void> {
         if (isNodeWorker) worker.pipe?.unref();
         try {
             const kernel = await prepareKernel({ kernelOptions: [], commandOptions: [] }, { inheritNodeOptions: false });
-            await runEntry(file, [], {}, makeRunArgs(file), kernel, decodeWorkerRuntimeConfig(workerData?.__cts_runtime_config));
+            await runEntry(file, {}, makeRunArgs(file), kernel, decodeWorkerRuntimeConfig(workerData?.__cts_runtime_config));
         } catch (e) {
             if (!isWorkerCloseError(e)) throw e;
         }

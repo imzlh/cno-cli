@@ -25,7 +25,6 @@ const algorithm = import.meta.use('algorithm');
 
 interface RunOpts {
     file: string;
-    args: string[];
     flags: Record<string, string | boolean>;
     rawArgs: Args;
     kernel: KernelContext;

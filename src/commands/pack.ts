@@ -37,12 +37,7 @@ function defaultOutPath(entry: string, dir: string): string {
     if (suffix !== -1) candidate = candidate.slice(0, suffix);
     const base = basename(candidate);
     const rawStem = basename(base, extname(base)) || 'app';
-    let stem = '';
-    for (let i = 0; i < rawStem.length; i++) {
-        const ch = rawStem[i]!;
-        const code = ch.charCodeAt(0);
-        stem += code < 32 || '<>:"/\\|?*'.includes(ch) ? '-' : ch;
-    }
+    let stem = rawStem.replace(/[\x00-\x1F<>:"\/\\|?*]/g, '-');
     stem = stem.replace(/[. ]+$/, '') || 'app';
     if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem)) stem = `_${stem}`;
     return `${dir}/${stem}.jspack`;
