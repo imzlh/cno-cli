@@ -34,15 +34,12 @@ function flattenCarriageReturns(value: string): string {
     return value.split('\n').map((line) => line.replace(/.*\r/, '')).join('\n');
 }
 
-function countEscapes(value: string): number {
-    return (value.match(/\x1b\[/g) ?? []).length;
-}
-
 interface ReplRun {
     code: number;
     stdout: string;
     stderr: string;
     rawStdoutBytes: number;
+    rawEscapeSequences: number;
 }
 
 /**
@@ -100,6 +97,7 @@ async function runRepl(
         stdout: stripAnsi(flattenCarriageReturns(raw)),
         stderr: stripAnsi(flattenCarriageReturns(new TextDecoder().decode(output.stderr))),
         rawStdoutBytes: raw.length,
+        rawEscapeSequences: (raw.match(/\x1b\[/g) ?? []).length,
     };
 }
 
@@ -137,36 +135,8 @@ for (const combo of COMBOS) {
             ok(run.stdout.includes('cno REPL'), `banner missing from stdout: ${JSON.stringify(run.stdout.slice(0, 200))}`);
             // `1+1` must actually have been read, evaluated and printed.
             ok(/(^|\W)2(\W|$)/.test(run.stdout), `evaluated result missing: ${JSON.stringify(run.stdout.slice(0, 200))}`);
+            ok(run.rawStdoutBytes < 1500, `${run.rawStdoutBytes} bytes for a 2-line session — echo storm is back`);
+            ok(run.rawEscapeSequences < 150, `${run.rawEscapeSequences} escape sequences — echo storm is back`);
         });
     });
 }
-
-/**
- * The non-TTY re-render guard in runner.ts `#update()` must stay in force for
- * every non-TTY combination, files included. Before that guard a piped 48-char
- * line emitted 3764 bytes / 506 escape sequences; the caps here sit far below
- * that and far above the ~75-400 bytes / 2-56 escapes a correct run produces,
- * so this catches a re-introduced echo storm without pinning an exact count.
- */
-Deno.test({ name: 'repl stdio: no escape storm on any non-TTY combination', timeout: 60000 }, async () => {
-    await withTempDir('repl-stdio-storm', async (dir) => {
-        for (const combo of COMBOS) {
-            const run = await runRepl(dir, combo.stdin, combo.stdout);
-            const label = `stdin=${combo.stdin} stdout=${combo.stdout}`;
-            // Without this the test passes vacuously: a REPL that dies before
-            // the banner writes 0 bytes, which trivially satisfies any cap.
-            strictEqual(run.code, 0, `${label}: repl did not run, so the byte budget proves nothing`);
-            ok(run.stdout.includes('cno REPL'), `${label}: no banner, so the byte budget proves nothing`);
-            ok(
-                run.rawStdoutBytes < 1500,
-                `${label}: ${run.rawStdoutBytes} bytes for a 2-line session — echo storm is back`,
-            );
-            const escapes = countEscapes(
-                combo.stdout === 'file'
-                    ? Deno.readTextFileSync(join(dir, `out-${combo.stdin}-${combo.stdout}.txt`))
-                    : run.stdout,
-            );
-            ok(escapes < 150, `${label}: ${escapes} escape sequences — echo storm is back`);
-        }
-    });
-});

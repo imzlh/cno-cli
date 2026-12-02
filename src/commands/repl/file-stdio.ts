@@ -106,31 +106,25 @@ export class FileInput implements ReplInputHandle {
 
 /** Use a native pipe when possible; otherwise write directly to the fd. */
 export function openReplOutput(fd: number): ReplOutputHandle {
-    const kind = guessKind(fd);
-    if (kind === 'pipe' || kind === 'tcp') {
-        const pipe = new streams.Pipe();
-        try {
-            pipe.open(fd);
-            return pipe;
-        } catch {
-            try { pipe.close(); } catch { /* nothing left to do */ }
-        }
-    }
-    return new FileOutput(fd);
+    return tryOpenReplPipe(fd) ?? new FileOutput(fd);
 }
 
 export function openReplInput(fd: number): ReplInputHandle {
+    const pipe = tryOpenReplPipe(fd);
+    return pipe ? pipe as unknown as ReplInputHandle : new FileInput(fd);
+}
+
+function tryOpenReplPipe(fd: number): CModuleStreams.Pipe | undefined {
     const kind = guessKind(fd);
-    if (kind === 'pipe' || kind === 'tcp') {
-        const pipe = new streams.Pipe();
-        try {
-            pipe.open(fd);
-            return pipe as unknown as ReplInputHandle;
-        } catch {
-            try { pipe.close(); } catch { /* nothing left to do */ }
-        }
+    if (kind !== 'pipe' && kind !== 'tcp') return undefined;
+    const pipe = new streams.Pipe();
+    try {
+        pipe.open(fd);
+        return pipe;
+    } catch {
+        try { pipe.close(); } catch {}
     }
-    return new FileInput(fd);
+    return undefined;
 }
 
 function guessKind(fd: number): string {
