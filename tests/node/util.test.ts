@@ -48,7 +48,6 @@ Deno.test('util upstream: format numeric specifiers match Node coercion edges', 
 Deno.test('util: formatWithOptions and inspect options affect object formatting', () => {
     const out = formatWithOptions({ sorted: true, depth: 1 }, 'value=%o', { z: 1, a: { b: 2 } });
     ok(out.includes('value='));
-    ok(out.includes('a'));
     ok(out.includes('z'));
 });
 

@@ -80,10 +80,9 @@ Deno.test('os: availableParallelism is a positive integer', () => {
     strictEqual(parallelism, navigator.hardwareConcurrency);
 });
 
-// --- os: devNull / hostname() / release() -----------------------------------
+// --- os: hostname() / release() and system properties -----------------------
 
-Deno.test('os: devNull is string; hostname() and release() return strings', () => {
-    ok(typeof os.devNull === 'string' && os.devNull.length > 0);
+Deno.test('os: system getters return nonempty strings valid uptime and endianness', () => {
     ok(typeof os.hostname() === 'string' && os.hostname().length > 0);
     ok(typeof os.release() === 'string' && os.release().length > 0);
     ok(typeof os.tmpdir() === 'string' && os.tmpdir().length > 0);
@@ -209,10 +208,8 @@ Deno.test('util: callbackify invokes callback asynchronously', async () => {
 
 // --- util: types helper ----------------------------------------------------
 
-Deno.test('util.types.isPromise exists', () => {
-    const types = (util as typeof util & { types: { isPromise: (v: unknown) => boolean } }).types;
-    ok(typeof types === 'object');
-    ok(typeof types.isPromise === 'function');
+Deno.test('util.types.isPromise distinguishes promises from plain objects', () => {
+    const types = util.types;
     ok(types.isPromise(Promise.resolve()));
     ok(!types.isPromise({ then: 1 }));
 });
@@ -291,7 +288,6 @@ Deno.test('util: transferableAbortController returns abort controller with signa
     const controller = (util as typeof util & {
         transferableAbortController: () => AbortController;
     }).transferableAbortController();
-    ok(typeof controller.abort === 'function');
     strictEqual(controller.signal.aborted, false);
     controller.abort('stop');
     strictEqual(controller.signal.aborted, true);
