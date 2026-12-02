@@ -1,15 +1,7 @@
 import { deepStrictEqual, strictEqual, ok } from 'node:assert';
 import process from 'node:process';
 import { BroadcastChannel, MessageChannel, MessagePort, Worker, parentPort, isMainThread, postMessageToThread, resourceLimits, threadId, workerData } from 'node:worker_threads';
-
-const ADD_WASM = new Uint8Array([
-    0x00, 0x61, 0x73, 0x6d,
-    0x01, 0x00, 0x00, 0x00,
-    0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
-    0x03, 0x02, 0x01, 0x00,
-    0x07, 0x07, 0x01, 0x03, 0x61, 0x64, 0x64, 0x00, 0x00,
-    0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b,
-]);
+import { ADD_WASM } from '../_helpers/wasm.ts';
 
 // worker_threads: the edge cases are (1) MessageChannel two-way round-trip,
 // (2) postMessage between ports with onmessage, (3) isMainThread/threadId

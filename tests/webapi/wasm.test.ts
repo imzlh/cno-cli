@@ -1,23 +1,9 @@
 import { rejects, strictEqual, ok, throws } from 'node:assert';
+import { ADD_WASM } from '../_helpers/wasm.ts';
 
 // ============================================================================
 // WebAssembly — Module/Instance/Memory/Table
 // ============================================================================
-
-// Minimal wasm binary: a module exporting a function `add(i32,i32)->i32`
-// that returns a + b.
-const ADD_WASM = new Uint8Array([
-    0x00, 0x61, 0x73, 0x6d, // magic
-    0x01, 0x00, 0x00, 0x00, // version
-    // type section
-    0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
-    // func section
-    0x03, 0x02, 0x01, 0x00,
-    // export section
-    0x07, 0x07, 0x01, 0x03, 0x61, 0x64, 0x64, 0x00, 0x00,
-    // code section
-    0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b,
-]);
 
 // Imports env.value(): i32 and exports run(), which calls that import.
 const FUNCTION_IMPORT_WASM = new Uint8Array([
