@@ -46,7 +46,7 @@ async function abortedRejection(reason?: unknown): Promise<Error & Record<string
     throw new Error('timers/promises.setTimeout resolved instead of rejecting on abort');
 }
 
-Deno.test('timers/promises: abort rejects with a real AbortError class, not a stamped Error', async () => {
+Deno.test('timers/promises: abort rejects with a real AbortError and Node error shape', async () => {
     const err = await abortedRejection();
 
     // The two cells a plain `Object.assign(new Error(...))` gets wrong.
@@ -56,11 +56,6 @@ Deno.test('timers/promises: abort rejects with a real AbortError class, not a st
         'AbortError',
         'Object.getPrototypeOf(err).constructor.name',
     );
-});
-
-Deno.test('timers/promises: AbortError keeps the rest of Node\'s error shape', async () => {
-    const err = await abortedRejection();
-
     strictEqual(err.name, 'AbortError', 'err.name');
     strictEqual(err.code, 'ABORT_ERR', 'err.code');
     strictEqual(err.message, 'The operation was aborted', 'err.message');

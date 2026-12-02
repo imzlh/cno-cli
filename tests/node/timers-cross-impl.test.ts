@@ -57,37 +57,20 @@ Deno.test('timers cross-impl: timeout and interval cancellation works across fac
     }
 });
 
-Deno.test('timers cross-impl: global clear functions accept raw native timer ids', () => {
-    for (const schedule of [nativeTimers.setTimeout, nativeTimers.setInterval]) {
-        for (const clear of [g.clearTimeout, g.clearInterval]) {
-            for (const asString of [false, true]) {
-                const id = schedule(() => {}, 60_000);
-                try {
-                    strictEqual(nativeTimers.hasRef(id), true);
-                    clear(asString ? String(id) as never : id);
-                    throws(() => nativeTimers.hasRef(id), /timer not found/);
-                } finally {
-                    nativeTimers.clearTimeout(id);
+Deno.test('timers cross-impl: clear functions accept raw native timer ids across facades', () => {
+    for (const [facade, representations] of [[g, [false, true]], [timers, [false]]] as const) {
+        for (const schedule of [nativeTimers.setTimeout, nativeTimers.setInterval]) {
+            for (const clearer of ['clearTimeout', 'clearInterval'] as const) {
+                for (const asString of representations) {
+                    const id = schedule(() => {}, 60_000);
+                    try {
+                        strictEqual(nativeTimers.hasRef(id), true);
+                        facade[clearer](asString ? String(id) as never : id);
+                        throws(() => nativeTimers.hasRef(id), /timer not found/);
+                    } finally {
+                        nativeTimers.clearTimeout(id);
+                    }
                 }
-            }
-        }
-    }
-});
-
-Deno.test('timers cross-impl: module clear functions accept raw native timer ids', () => {
-    const clears: Array<(id: number) => void> = [
-        id => timers.clearTimeout(id),
-        id => timers.clearInterval(id),
-    ];
-    for (const schedule of [nativeTimers.setTimeout, nativeTimers.setInterval]) {
-        for (const clear of clears) {
-            const id = schedule(() => {}, 60_000);
-            try {
-                strictEqual(nativeTimers.hasRef(id), true);
-                clear(id);
-                throws(() => nativeTimers.hasRef(id), /timer not found/);
-            } finally {
-                nativeTimers.clearTimeout(id);
             }
         }
     }
