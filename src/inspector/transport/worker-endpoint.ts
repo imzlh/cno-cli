@@ -49,14 +49,22 @@ export class WorkerEndpoint {
 		pipe.onclose = () => this.dispose();
 	}
 
-	private sendPipe(method: RpcMethod, params: unknown): Promise<unknown> {
-		if (this.pipeClosed) return Promise.reject(this.pipeClosed);
-		const id = this.nextPipeId++;
+	private send(method: RpcMethod, params: unknown, paused = false): Promise<unknown> {
+		const closed = paused ? this.channelClosed : this.pipeClosed;
+		if (closed) return Promise.reject(closed);
+		const pending = paused ? this.channelPending : this.pipePending;
+		const id = paused ? this.nextChannelId++ : this.nextPipeId++;
 		return new Promise<unknown>((resolve, reject) => {
-			this.pipePending.set(id, { resolve, reject });
-			try { this.pipe.postMessage({ kind: PipeKind.RpcReq, id, method, params }); }
+			pending.set(id, { resolve, reject });
+			try {
+				if (paused) {
+					if (!this.dc.send(id, method, params)) throw new Error('debug channel send failed (queue full)');
+				} else {
+					this.pipe.postMessage({ kind: PipeKind.RpcReq, id, method, params });
+				}
+			}
 			catch (error) {
-				this.pipePending.delete(id);
+				pending.delete(id);
 				reject(error instanceof Error ? error : new Error(String(error)));
 			}
 		});
@@ -130,23 +138,6 @@ export class WorkerEndpoint {
 		}
 	}
 
-	private sendChannel(method: RpcMethod, params: unknown): Promise<unknown> {
-		if (this.channelClosed) return Promise.reject(this.channelClosed);
-		const id = this.nextChannelId++;
-		return new Promise<unknown>((resolve, reject) => {
-			this.channelPending.set(id, { resolve, reject });
-			try {
-				if (!this.dc.send(id, method, params)) {
-					this.channelPending.delete(id);
-					reject(new Error('debug channel send failed (queue full)'));
-				}
-			} catch (e) {
-				this.channelPending.delete(id);
-				reject(e instanceof Error ? e : new Error(String(e)));
-			}
-		});
-	}
-
 	private drainChannel(): void {
 		while (!this.channelClosed) {
 			const message = this.dc.recv();
@@ -201,8 +192,7 @@ export class WorkerEndpoint {
 			}
 			return Promise.resolve({})
 		}
-		if (transport === 'lifecycle') return this.sendPipe(method, params)
-		return this.paused ? this.sendChannel(method, params) : this.sendPipe(method, params);
+		return this.send(method, params, transport !== 'lifecycle' && this.paused);
 	}
 
 	// Notifications must not turn transport failures into worker crash reports.

@@ -59,7 +59,7 @@ export const FrameOffset = {
 	OnBreak: 4,
 	/** From setVariableValue while serviceWhilePaused is blocked. */
 	PausedSetVariable: 6,
-	/** From evaluateSync / evaluate(paused) while serviceWhilePaused is blocked. */
+	/** From evaluateSync while serviceWhilePaused is blocked. */
 	PausedEval: 7,
 } as const;
 

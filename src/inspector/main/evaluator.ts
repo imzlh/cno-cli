@@ -212,20 +212,10 @@ export class Evaluator {
 	}
 
 	async evaluate(q: RpcParams['evaluate']): Promise<EvaluateResponse> {
-		const paused = !!q.paused
-		const group = q.objectGroup ?? (paused ? 'backtrace' : 'runtime')
+		const group = q.objectGroup ?? 'runtime'
 		try {
-			let val: unknown
-			if (paused) {
-				if (containsAwait(q.expression)) {
-					return this.errorResult(new Error('Cannot evaluate `await` expression while paused'))
-				}
-				const level = Number(q.callFrameId ?? 0) || 0
-				val = native.evalInFrame(level + FrameOffset.PausedEval, q.expression)
-			} else {
-				val = (await evalWithCapturedCompletion(q.expression)).v
-				if (q.awaitPromise && isThenable(val)) val = await val
-			}
+			let val = (await evalWithCapturedCompletion(q.expression)).v
+			if (q.awaitPromise && isThenable(val)) val = await val
 			return this.result(val, group, q)
 		} catch (e) {
 			return this.errorResult(e)

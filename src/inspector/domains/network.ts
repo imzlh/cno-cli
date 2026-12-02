@@ -69,9 +69,7 @@ interface RequestMeta {
 }
 
 interface BodyEntry {
-	chunks: Uint8Array[]
-	total: number
-	truncated: boolean
+	data: Uint8Array | null
 	mimeType?: string
 }
 
@@ -230,7 +228,7 @@ export class NetworkDomain extends Domain {
 			// A truncated entry holds no bytes — only the "too large" placeholder.
 			// Answering `[]` would claim a search of content we never had, and
 			// searching the placeholder text would invent matches. Say so instead.
-			if (entry.truncated) {
+			if (entry.data === null) {
 				throw new CDPError(CdpErrorCode.InvalidParams, BODY_PREVIEW_UNAVAILABLE)
 			}
 			const caseSensitive = p.caseSensitive === true
@@ -251,7 +249,7 @@ export class NetworkDomain extends Domain {
 				const needle = caseSensitive ? query : query.toLowerCase()
 				matches = (line) => (caseSensitive ? line : line.toLowerCase()).includes(needle)
 			}
-			const text = engine.decodeString(algorithm.bytesConcat(entry.chunks))
+			const text = engine.decodeString(entry.data)
 			const result: Array<{ lineNumber: number; lineContent: string }> = []
 			const lines = text.split('\n')
 			for (let i = 0; i < lines.length; i++) {
@@ -309,8 +307,12 @@ export class NetworkDomain extends Domain {
 			if (!entry) {
 				throw new CDPError(CdpErrorCode.InvalidParams, 'Request not found')
 			}
-			if (entry.truncated) return { body: BODY_PREVIEW_UNAVAILABLE, base64Encoded: false }
-			return this.encodeBody(entry)
+			if (entry.data === null) return { body: BODY_PREVIEW_UNAVAILABLE, base64Encoded: false }
+			const base64Encoded = !this.shouldTreatAsText(entry.mimeType, entry.data)
+			return {
+				body: base64Encoded ? nativeCrypto.base64Encode(entry.data) : engine.decodeString(entry.data),
+				base64Encoded,
+			}
 		})
 		this.on('Network.getRequestPostData', (p) => {
 			const requestId = this.reqStr(p, 'requestId')
@@ -689,18 +691,13 @@ export class NetworkDomain extends Domain {
 		}
 		let bodyEntry: BodyEntry | undefined
 		if (data.body && data.body.length > 0) {
-			const merged = algorithm.bytesConcat(data.body)
 			bodyEntry = {
-				chunks: [merged],
-				total: merged.byteLength,
-				truncated: false,
+				data: algorithm.bytesConcat(data.body),
 				mimeType: this.headerValue(meta?.responseHeaders, 'content-type'),
 			}
 		} else if (pendingEntry && !pendingEntry.liveStreamed) {
 			bodyEntry = {
-				chunks: [],
-				total: 0,
-				truncated: pendingEntry.truncated,
+				data: pendingEntry.truncated ? null : new Uint8Array(0),
 				mimeType: !pendingEntry.mimeType && meta
 					? this.headerValue(meta.responseHeaders, 'content-type')
 					: pendingEntry.mimeType,
@@ -708,18 +705,14 @@ export class NetworkDomain extends Domain {
 		}
 
 		if (bodyEntry && this.shouldBufferResponseBody(data.requestId)) {
-			if (!bodyEntry.truncated) {
-				this.cacheResponseBody(data.requestId, bodyEntry)
-			} else {
-				this.cacheUnavailableResponseBody(data.requestId, bodyEntry.mimeType)
-			}
+			this.cacheResponseBody(data.requestId, bodyEntry)
 		}
 		const isWsUpgrade = this.wsUpgradeRequests.has(data.requestId)
 		if (!isWsUpgrade) {
 			if (data.success) {
 				const encodedDataLength = source === 'fetch'
-					? (data.connection?.timing?.sizeDownload ?? data.connection?.downloadSize ?? data.totalBytes ?? bodyEntry?.total ?? 0)
-					: (bodyEntry?.total ?? 0)
+					? (data.connection?.timing?.sizeDownload ?? data.connection?.downloadSize ?? data.totalBytes ?? bodyEntry?.data?.byteLength ?? 0)
+					: (bodyEntry?.data?.byteLength ?? 0)
 				this.event('Network.loadingFinished', {
 					requestId: data.requestId,
 					timestamp: data.timestamp,
@@ -799,30 +792,14 @@ export class NetworkDomain extends Domain {
 		return resourceType !== 'WebSocket'
 	}
 
-	private cacheUnavailableResponseBody(requestId: string, mimeType?: string): void {
-		this.removeCachedResponseBodyBytes(requestId)
-		this.responseBodyCache.delete(requestId)
-		this.evictResponseBodies(0)
-		this.responseBodyCache.set(requestId, { chunks: [], total: 0, truncated: true, mimeType })
-	}
-
 	private cacheResponseBody(requestId: string, body: BodyEntry): void {
-		if (body.total > MAX_BODY_PREVIEW_BYTES) {
-			this.cacheUnavailableResponseBody(requestId, body.mimeType)
-			return
+		if (body.data && body.data.byteLength > MAX_BODY_PREVIEW_BYTES) {
+			body = { data: null, mimeType: body.mimeType }
 		}
-		this.removeCachedResponseBodyBytes(requestId)
-		this.evictResponseBodies(body.total)
-		this.responseBodyCache.set(requestId, body)
-		this.responseBodyCacheBytes += body.total
-	}
-
-	private removeCachedResponseBodyBytes(requestId: string): void {
 		const existing = this.responseBodyCache.get(requestId)
-		if (existing) this.responseBodyCacheBytes -= existing.total
-	}
-
-	private evictResponseBodies(incomingBytes: number): void {
+		this.responseBodyCacheBytes -= existing?.data?.byteLength ?? 0
+		if (body.data === null) this.responseBodyCache.delete(requestId)
+		const incomingBytes = body.data?.byteLength ?? 0
 		while (
 			(this.responseBodyCache.size >= MAX_CACHED_BODIES || this.responseBodyCacheBytes + incomingBytes > MAX_BODY_PREVIEW_BYTES)
 			&& this.responseBodyCache.size > 0
@@ -830,9 +807,11 @@ export class NetworkDomain extends Domain {
 			const oldest = this.responseBodyCache.keys().next().value
 			if (oldest === undefined) break
 			const removed = this.responseBodyCache.get(oldest)
-			if (removed) this.responseBodyCacheBytes -= removed.total
+			this.responseBodyCacheBytes -= removed?.data?.byteLength ?? 0
 			this.responseBodyCache.delete(oldest)
 		}
+		this.responseBodyCache.set(requestId, body)
+		this.responseBodyCacheBytes += incomingBytes
 	}
 
 	private buildTiming(start: number, conn?: FetchConnection): Record<string, number> {
@@ -1031,14 +1010,6 @@ export class NetworkDomain extends Domain {
 			if (key.toLowerCase() === lowerName) return headers[key]
 		}
 		return undefined
-	}
-
-	private encodeBody(entry: BodyEntry): { body: string; base64Encoded: boolean } {
-		const body = algorithm.bytesConcat(entry.chunks)
-		if (this.shouldTreatAsText(entry.mimeType, body)) {
-			return { body: engine.decodeString(body), base64Encoded: false }
-		}
-		return { body: nativeCrypto.base64Encode(body), base64Encoded: true }
 	}
 
 	private shouldTreatAsText(mimeType: string | undefined, body: Uint8Array): boolean {

@@ -217,7 +217,7 @@ export class Hooks {
 		import.meta.use('evbus').set('cno.inspector', 'networkHooks', {
 			getFetchHook: () => getFetchHook(),
 			getServeHook: () => getServeHook(),
-			captureCallFrames: () => this.captureNetworkCallFrames(),
+			captureCallFrames: captureUserNetworkCallFrames,
 		})
 		setFetchHook({
 			onRequest: (i: FetchRequestInfo) =>
@@ -370,23 +370,13 @@ export class Hooks {
 					} satisfies FetchInterceptPayload)
 					this.pendingIntercepts.set(info.requestId, resolve)
 				}),
-			cancelRequest: (requestId) => this.cancelIntercept(requestId),
+			cancelRequest: (requestId) => {
+				this.resolveIntercept(requestId, null)
+				this.safeEmit(WorkerEvent.FetchInterceptCanceled, {
+					requestId,
+				} satisfies FetchInterceptCanceledPayload)
+			},
 		})
-	}
-
-	private cancelIntercept(requestId: string): void {
-		const resolve = this.pendingIntercepts.get(requestId)
-		if (resolve) {
-			this.pendingIntercepts.delete(requestId)
-			resolve(null)
-		}
-		this.safeEmit(WorkerEvent.FetchInterceptCanceled, {
-			requestId,
-		} satisfies FetchInterceptCanceledPayload)
-	}
-
-	private captureNetworkCallFrames(): HookNetworkCallFrame[] | undefined {
-		return captureUserNetworkCallFrames()
 	}
 
 	/** Resolve a pending interception (called from the fetchInterceptResult RPC). */

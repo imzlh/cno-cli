@@ -57,7 +57,6 @@ export class Inspector {
 	/** ws:// URL of the worker's DevTools endpoint; populated during attach(). */
 	inspectorUrl = ''
 
-	private readyResolve: ((v: { wsUrl: string }) => void) | null = null
 	private readyReject: ((e: Error) => void) | null = null
 	private connectedWaiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>()
 	private runtimeReady = false
@@ -108,7 +107,6 @@ export class Inspector {
 					if (timeout !== null) timers.clearTimeout(timeout)
 					reject(error)
 				}
-				this.readyResolve = readyResolve
 				this.readyReject = readyReject
 				timeout = timers.setTimeout(
 					() => readyReject(new Error('inspector attach timed out waiting for worker ready')),
@@ -151,7 +149,6 @@ export class Inspector {
 				onReady: (q) => {
 					if (!isCurrent()) return
 					readyResolve({ wsUrl: q.wsUrl ?? `ws://127.0.0.1:${this.port}/ws/unknown` })
-					if (this.readyResolve === readyResolve) this.readyResolve = null
 					if (this.readyReject === readyReject) this.readyReject = null
 				},
 				onConnectedChange: (connected) => {
@@ -319,7 +316,6 @@ export class Inspector {
 
 	private rejectWaiters(error: Error): void {
 		const rejectReady = this.readyReject
-		this.readyResolve = null
 		this.readyReject = null
 		rejectReady?.(error)
 		for (const waiter of this.connectedWaiters) waiter.reject(error)
