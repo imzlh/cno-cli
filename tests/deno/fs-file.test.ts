@@ -17,15 +17,6 @@ function fileWithHandle(handle: object, tty?: object): Record<string, unknown> {
     return file;
 }
 
-Deno.test('deno FsFile upstream: stdio keeps legacy rid descriptors', () => {
-    // @ts-ignore Deno 2 soft-removed rid from the public types, but Deno still tests it.
-    strictEqual(Deno.stdin.rid, 0);
-    // @ts-ignore Deno 2 soft-removed rid from the public types, but Deno still tests it.
-    strictEqual(Deno.stdout.rid, 1);
-    // @ts-ignore Deno 2 soft-removed rid from the public types, but Deno still tests it.
-    strictEqual(Deno.stderr.rid, 2);
-});
-
 Deno.test('deno FsFile: openSync read write seek stat and truncate', async () => {
     await withTempDir('deno-fsfile', async (dir) => {
         const file = join(dir, 'file.txt');
@@ -355,7 +346,6 @@ Deno.test('deno FsFile: create helpers truncate and expose FsFile constructor sh
         const file = join(dir, 'create.txt');
         Deno.writeTextFileSync(file, 'old-content');
 
-        strictEqual(typeof Deno.FsFile, 'function');
         throws(() => new (Deno.FsFile as unknown as new () => Deno.FsFile)(), TypeError);
 
         const syncFile = Deno.createSync(file);

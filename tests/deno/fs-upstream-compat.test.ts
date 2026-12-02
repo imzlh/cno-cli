@@ -177,12 +177,7 @@ Deno.test('deno fs upstream: writeFile propagates queued abort reasons', async (
 
         const primitiveAbort = new AbortController();
         queueMicrotask(() => primitiveAbort.abort('write primitive'));
-        try {
-            await Deno.writeTextFile(file, 'nope', { signal: primitiveAbort.signal });
-            throw new Error('expected writeTextFile to reject with primitive abort reason');
-        } catch (error) {
-            strictEqual(error, 'write primitive');
-        }
+        await rejects(async () => Deno.writeTextFile(file, 'nope', { signal: primitiveAbort.signal }), (error) => error === 'write primitive');
     });
 });
 
@@ -206,16 +201,11 @@ Deno.test('deno fs upstream: readFile and readTextFile propagate abort reasons',
 
         const primitiveAbort = new AbortController();
         queueMicrotask(() => primitiveAbort.abort('plain reason'));
-        try {
-            await Deno.readFile(file, { signal: primitiveAbort.signal });
-            throw new Error('expected readFile to reject with primitive abort reason');
-        } catch (error) {
-            strictEqual(error, 'plain reason');
-        }
+        await rejects(async () => Deno.readFile(file, { signal: primitiveAbort.signal }), (error) => error === 'plain reason');
     });
 });
 
-Deno.test('deno fs upstream: writeFile mode and temp naming are observable', async () => {
+Deno.test('deno fs upstream: writeFile mode is observable', async () => {
     await withTempDir('deno-upstream-fs', async (root) => {
         const file = join(root, 'mode.txt');
         Deno.writeFileSync(file, Buffer.from('mode'), { mode: 0o755 });
@@ -232,11 +222,6 @@ Deno.test('deno fs upstream: writeFile mode and temp naming are observable', asy
             await Deno.writeTextFile(file, 'mode', { mode: 0o640 });
             strictEqual(Deno.statSync(file).mode! & 0o777, 0o640);
         }
-
-        const tempFile = await Deno.makeTempFile({ dir: root, prefix: 'pre-', suffix: '.tmp' });
-        ok(basename(tempFile).startsWith('pre-'));
-        ok(basename(tempFile).endsWith('.tmp'));
-        strictEqual((await Deno.stat(tempFile)).isFile, true);
     });
 });
 
@@ -350,21 +335,8 @@ Deno.test('deno fs upstream: readDir yields stable entry shapes', async () => {
 Deno.test('deno fs upstream: readFile errors expose Deno error code fields', async () => {
     await withTempDir('deno-upstream-fs', async (root) => {
         const missing = join(root, 'missing.json');
-        try {
-            await Deno.readFile(missing);
-            throw new Error('expected readFile to fail');
-        } catch (error) {
-            ok(error instanceof Deno.errors.NotFound);
-            strictEqual((error as { code?: string }).code, 'ENOENT');
-        }
-
-        try {
-            Deno.readTextFileSync(root);
-            throw new Error('expected readTextFileSync to fail');
-        } catch (error) {
-            ok(error instanceof Deno.errors.IsADirectory);
-            strictEqual((error as { code?: string }).code, 'EISDIR');
-        }
+        await rejects(async () => Deno.readFile(missing), (error) => error instanceof Deno.errors.NotFound && Reflect.get(error, 'code') === 'ENOENT');
+        throws(() => Deno.readTextFileSync(root), (error) => error instanceof Deno.errors.IsADirectory && Reflect.get(error, 'code') === 'EISDIR');
     });
 });
 
@@ -628,6 +600,9 @@ Deno.test('deno fs upstream: makeTempDir and makeTempFile create unique entries 
         ok(file1 !== file2);
         ok(basename(file1).startsWith('file-'));
         ok(basename(file1).endsWith('.tmp'));
+        ok(basename(file2).startsWith('file-'));
+        ok(basename(file2).endsWith('.tmp'));
+        strictEqual((await Deno.stat(file2)).isFile, true);
         if (Deno.build.os !== 'windows') {
             strictEqual(Deno.statSync(file1).mode! & 0o777, 0o600 & ~Deno.umask());
         }

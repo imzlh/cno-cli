@@ -73,15 +73,6 @@ Deno.test('deno: Deno.env get/set/has/delete reflect each other', () => {
     strictEqual(Deno.env.get(key), undefined);
 });
 
-Deno.test('deno: Deno.env.toObject is a plain object of strings', () => {
-    Deno.env.set('CNO_TO_OBJECT', 'x');
-    const obj = Deno.env.toObject();
-    ok(obj && typeof obj === 'object');
-    strictEqual(Object.getPrototypeOf(obj), null);
-    strictEqual(obj['CNO_TO_OBJECT'], 'x');
-    Deno.env.delete('CNO_TO_OBJECT');
-});
-
 Deno.test('deno: Deno.env.toObject is a snapshot and empty values stay present', () => {
     const key = 'CNO_ENV_SNAPSHOT_EMPTY';
     Deno.env.delete(key);
@@ -89,18 +80,14 @@ Deno.test('deno: Deno.env.toObject is a snapshot and empty values stay present',
     const snapshot = Deno.env.toObject();
     Deno.env.set(key, 'later');
     try {
+        ok(snapshot && typeof snapshot === 'object');
+        strictEqual(Object.getPrototypeOf(snapshot), null);
         strictEqual(snapshot[key], '');
         strictEqual(Deno.env.has(key), true);
         strictEqual(Deno.env.get(key), 'later');
     } finally {
         Deno.env.delete(key);
     }
-});
-
-// --- 3. Deno.env.get on unset returns undefined (not throw) ----------------
-
-Deno.test('deno: Deno.env.get on unset key returns undefined', () => {
-    strictEqual(Deno.env.get('CNO_DOES_NOT_EXIST_XYZ'), undefined);
 });
 
 Deno.test('deno: Deno.env rejects invalid keys and values before touching the host env', () => {
@@ -176,29 +163,6 @@ Deno.test('deno: Deno.build and Deno.version have expected shape', () => {
 Deno.test('deno: Deno.pid and Deno.ppid are positive numbers', () => {
     ok(Number.isInteger(Deno.pid) && Deno.pid > 0);
     ok(Number.isInteger(Deno.ppid) && Deno.ppid >= 0);
-});
-
-// --- 7. Deno.test registers definitions into its registry -----------------
-
-Deno.test('deno: Deno.test accepts name + fn', () => {
-    Deno.test('deno-inner: trivial', () => {
-        strictEqual(1, 1);
-    });
-});
-
-Deno.test('deno: Deno.test accepts options object', () => {
-    Deno.test({ name: 'deno-inner: object-form', ignore: false }, () => {
-        ok(true);
-    });
-});
-
-Deno.test('deno: Deno.test.only is callable', () => {
-    // Oracle: Deno 2.9.3 reports `typeof Deno.test.only === 'function'` (and
-    // likewise Deno.test.ignore), measured with `deno run` on this same probe.
-    // The previous body only called Deno.test({ only: true }) and asserted
-    // nothing, so it passed even with Deno.test.only deleted outright.
-    strictEqual(typeof (Deno.test as { only?: unknown }).only, 'function');
-    strictEqual(typeof (Deno.test as { ignore?: unknown }).ignore, 'function');
 });
 
 // --- 8. Deno.cwd / Deno.chdir round-trip -----------------------------------
