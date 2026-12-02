@@ -378,18 +378,6 @@ for (const signal of ['SIGHUP', 'SIGABRT', 'SIGBREAK', 'SIGWINCH', 1] as const) 
     });
 }
 
-Deno.test({ name: 'child_process: kill() with an unknown signal name throws ERR_UNKNOWN_SIGNAL', timeout: 20000 }, () => {
-    const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},8000)'], { stdio: ['ignore', 'ignore', 'ignore'] });
-    try {
-        throws(
-            () => child.kill('NOTASIGNAL'),
-            (err: NodeJS.ErrnoException) => err.code === 'ERR_UNKNOWN_SIGNAL',
-        );
-    } finally {
-        child.kill('SIGKILL');
-    }
-});
-
 Deno.test({ name: 'child_process: kill() accepts a lowercase signal name like Node', timeout: 20000 }, async () => {
     const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},15000)'], { stdio: ['ignore', 'ignore', 'ignore'] });
     await new Promise((r) => setTimeout(r, 300));
@@ -438,12 +426,12 @@ Deno.test({ name: 'process: signal listeners accept Node aliases', timeout: 2000
     }
 });
 
-Deno.test({ name: 'child_process: invalid numeric signals throw before changing killed', timeout: 20000 }, () => {
+Deno.test({ name: 'child_process: unknown signal names and invalid numbers throw before changing killed', timeout: 20000 }, () => {
     const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},8000)'], { stdio: ['ignore', 'ignore', 'ignore'] });
     try {
-        for (const signal of [-1, 999]) {
+        for (const signal of ['NOTASIGNAL', -1, 999]) {
             throws(
-                () => child.kill(signal),
+                () => Reflect.apply(child.kill, child, [signal]),
                 (error: NodeJS.ErrnoException) => error.code === 'ERR_UNKNOWN_SIGNAL',
             );
             strictEqual(child.killed, false);
@@ -534,7 +522,7 @@ Deno.test({ name: 'child_process: timeout + killSignal terminates the child', ti
 
 // ── fork / IPC ──────────────────────────────────────────────────────────────
 
-Deno.test({ name: 'child_process: fork exposes child.channel with ref/unref', timeout: 20000 }, async () => {
+Deno.test({ name: 'child_process: fork exposes a refable channel and rejects handles without breaking messages', timeout: 20000 }, async () => {
     await withTempDir('cp-ipc', async (dir) => {
         const script = scriptIn(dir, 'echo.js', 'process.on("message",(m)=>process.send({echo:m}));process.send({ready:true});');
         const child = fork(script, [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
@@ -543,28 +531,10 @@ Deno.test({ name: 'child_process: fork exposes child.channel with ref/unref', ti
                 const timer = setTimeout(() => reject(new Error('no ready message')), 9000);
                 child.once('message', () => { clearTimeout(timer); resolve(); });
             });
-            // child.channel.unref() is the documented way to stop the IPC channel
-            // holding the parent open; libraries call it unguarded, and it was
-            // missing entirely.
             const channel = Reflect.get(child, 'channel') as { ref?: unknown; unref?: unknown } | null;
             ok(channel, 'child.channel is missing');
             strictEqual(typeof channel?.ref, 'function');
             strictEqual(typeof channel?.unref, 'function');
-        } finally {
-            child.kill('SIGKILL');
-        }
-    });
-});
-
-Deno.test({ name: 'child_process: send() refuses a handle instead of silently dropping it', timeout: 20000 }, async () => {
-    await withTempDir('cp-ipc', async (dir) => {
-        const script = scriptIn(dir, 'echo.js', 'process.on("message",(m)=>process.send({echo:m}));process.send({ready:true});');
-        const child = fork(script, [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
-        try {
-            await new Promise<void>((resolve, reject) => {
-                const timer = setTimeout(() => reject(new Error('no ready message')), 9000);
-                child.once('message', () => { clearTimeout(timer); resolve(); });
-            });
             // Handle passing is not implemented. It used to return true while the
             // child's listener received `undefined` for the handle — silent loss.
             // Node's own code for a handle it cannot serialise is

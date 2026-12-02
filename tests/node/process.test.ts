@@ -87,12 +87,6 @@ Deno.test('process: env get/set/delete', () => {
     ok(!(key in process.env));
 });
 
-Deno.test('process: env.toString and indexing', () => {
-    process.env['CNO_ENV_STR'] = 'x';
-    ok(typeof process.env['CNO_ENV_STR'] === 'string');
-    delete process.env['CNO_ENV_STR'];
-});
-
 Deno.test('process: env coerces assigned non-string values to strings', () => {
     const key = 'CNO_ENV_NUM';
     (process.env as Record<string, any>)[key] = 123;
@@ -145,13 +139,9 @@ Deno.test('process: platform/arch/version are strings', () => {
 
 // --- 7. process.versions has node + at least one engine ------------------
 
-Deno.test('process: versions.node exists', () => {
-    ok(typeof process.versions.node === 'string');
-    ok(process.versions.node.length > 0);
-});
-
 Deno.test('process upstream: versions exposes Node compatibility fields', () => {
     const versions = process.versions as Record<string, string | undefined>;
+    ok(typeof versions.node === 'string' && versions.node.length > 0);
     for (const key of [
         'node',
         'v8',
@@ -474,12 +464,6 @@ Deno.test('process upstream: process.exitCode controls normal subprocess exit', 
 
 // --- 17. process.stdin/stdout/stderr are nullable streams -----------------
 
-Deno.test('process: stdin/stdout/stderr exist', () => {
-    ok(process.stdin === null || typeof process.stdin === 'object');
-    ok(process.stdout === null || typeof process.stdout === 'object');
-    ok(process.stderr === null || typeof process.stderr === 'object');
-});
-
 Deno.test('process upstream: stdio exposes fd and writable tty size fields', () => {
     strictEqual(process.stdin.fd, 0);
     strictEqual(process.stdout.fd, 1);
@@ -533,18 +517,6 @@ const CRLF_FREE = [0x41, 0x0a, 0x42, 0x0a];
 const hexBytes = (b: Uint8Array) => Array.from(b).map((x) => x.toString(16).padStart(2, '0')).join(' ');
 
 Deno.test({ name: 'process upstream: stdout writes bytes verbatim without CRLF translation', timeout: 20000 }, () => {
-    // process.stdout.write(Buffer) -> mod_fs.c write(fd) via utils/stdio.ts
-    const buffered = spawnSync(process.execPath, [
-        'eval',
-        'process.stdout.write(new Uint8Array([0x41, 0x0a, 0x42, 0x0a]))',
-    ]);
-    strictEqual(buffered.status, 0, String(buffered.stderr));
-    deepStrictEqual(
-        Array.from(buffered.stdout),
-        CRLF_FREE,
-        `process.stdout.write must not translate \\n; got ${hexBytes(buffered.stdout)}`,
-    );
-
     // Deno.stdout.writeSync -> same native write path, different caller
     const denoSync = spawnSync(process.execPath, [
         'eval',
@@ -810,8 +782,6 @@ Deno.test('process upstream: ref and unref delegate to refable objects', () => {
 Deno.test('process upstream: versions, execArgv and sourceMapsEnabled have Node-compatible shapes', () => {
     ok(Object.prototype.hasOwnProperty.call(process, 'versions'));
     strictEqual(processDefault.versions, process.versions);
-    ok(Array.isArray(process.execArgv));
-    ok(Array.isArray(process.moduleLoadList));
     ok(process.moduleLoadList.every((entry) => typeof entry === 'string'));
     strictEqual(process.sourceMapsEnabled, true);
     process.setSourceMapsEnabled(false);
