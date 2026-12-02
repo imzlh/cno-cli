@@ -57,6 +57,7 @@ import { readEnv } from '../../env'
 
 const engine = import.meta.use('engine')
 const fs = import.meta.use('fs')
+const algorithm = import.meta.use('algorithm')
 const sourcemap = import.meta.use('sourcemap') as SourceMapLookup
 
 const kOrigin = Symbol('console.origin')
@@ -718,12 +719,7 @@ export class Hooks {
 	private mergeChunks(chunks: Uint8Array[]): Uint8Array {
 		const first = chunks[0]
 		if (chunks.length === 1 && first !== undefined) return first
-		let total = 0
-		for (const c of chunks) total += c.byteLength
-		const merged = new Uint8Array(total)
-		let offset = 0
-		for (const c of chunks) { merged.set(c, offset); offset += c.byteLength }
-		return merged
+		return algorithm.bytesConcat(chunks)
 	}
 
 	private copyBytes(data: Uint8Array): Uint8Array {

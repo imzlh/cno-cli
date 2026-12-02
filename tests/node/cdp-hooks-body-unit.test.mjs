@@ -26,6 +26,23 @@ function fixture({ preview = 16, budget = 8 } = {}) {
     const copies = [];
     const control = { budget: String(budget), throwEmit: false };
     const bus = { set() {}, delete() {} };
+    const trackedUint8Array = new Proxy(Uint8Array, {
+        construct(target, args) {
+            allocations.push(args[0]);
+            return Reflect.construct(target, args);
+        },
+    });
+    const algorithm = {
+        bytesConcat(chunks) {
+            const merged = new trackedUint8Array(chunks.reduce((total, chunk) => total + chunk.byteLength, 0));
+            let offset = 0;
+            for (const chunk of chunks) {
+                merged.set(chunk, offset);
+                offset += chunk.byteLength;
+            }
+            return merged;
+        },
+    };
     const modules = {
         '../../../cno/src/utils/memory-tier': {
             getTierLimits: () => ({ inspectorPreviewBodyBytes: preview, maxPendingBodyBytes: 8 }),
@@ -54,14 +71,9 @@ function fixture({ preview = 16, budget = 8 } = {}) {
             assert.ok(Object.hasOwn(modules, path), `unexpected dependency: ${path}`);
             return modules[path];
         },
-        __useNative: name => name === 'evbus' ? bus : {},
+        __useNative: name => name === 'evbus' ? bus : name === 'algorithm' ? algorithm : {},
         Date: { now: () => clock.now },
-        Uint8Array: new Proxy(Uint8Array, {
-            construct(target, args) {
-                allocations.push(args[0]);
-                return Reflect.construct(target, args);
-            },
-        }),
+        Uint8Array: trackedUint8Array,
     });
     const hooks = new module.exports.Hooks({
         emit(ev, params) {

@@ -200,7 +200,7 @@ export class NetworkDomain extends Domain {
 			}
 			const pending = this.pendingBodies.get(requestId)
 			const workerData = pending && pending.total > 0
-				? this.mergeChunks(pending.chunks, pending.total)
+				? algorithm.bytesConcat(pending.chunks)
 				: new Uint8Array(0)
 			this.streamedBodies.add(requestId)
 			this.dropPendingBody(requestId)
@@ -212,7 +212,7 @@ export class NetworkDomain extends Domain {
 				? reply.bufferedData
 				: new Uint8Array(0)
 			const buffered = mainData.byteLength > 0 && workerData.byteLength > 0
-				? this.mergeChunks([mainData, workerData])
+				? algorithm.bytesConcat([mainData, workerData])
 				: mainData.byteLength > 0 ? mainData : workerData
 			const bufferedData = buffered.byteLength > 0 ? nativeCrypto.base64Encode(buffered) : ''
 			return { bufferedData }
@@ -254,7 +254,7 @@ export class NetworkDomain extends Domain {
 				const needle = caseSensitive ? query : query.toLowerCase()
 				matches = (line) => (caseSensitive ? line : line.toLowerCase()).includes(needle)
 			}
-			const text = engine.decodeString(this.mergeChunks(entry.chunks, entry.total))
+			const text = engine.decodeString(algorithm.bytesConcat(entry.chunks))
 			const result: Array<{ lineNumber: number; lineContent: string }> = []
 			const lines = text.split('\n')
 			for (let i = 0; i < lines.length; i++) {
@@ -704,7 +704,7 @@ export class NetworkDomain extends Domain {
 		}
 		let bodyEntry: BodyEntry | undefined
 		if (data.body && data.body.length > 0) {
-			const merged = this.mergeChunks(data.body)
+			const merged = algorithm.bytesConcat(data.body)
 			bodyEntry = {
 				chunks: [merged],
 				total: merged.byteLength,
@@ -1087,22 +1087,11 @@ export class NetworkDomain extends Domain {
 	}
 
 	private encodeBody(entry: BodyEntry): { body: string; base64Encoded: boolean } {
-		const body = this.mergeChunks(entry.chunks, entry.total)
+		const body = algorithm.bytesConcat(entry.chunks)
 		if (this.shouldTreatAsText(entry.mimeType, body)) {
 			return { body: engine.decodeString(body), base64Encoded: false }
 		}
 		return { body: nativeCrypto.base64Encode(body), base64Encoded: true }
-	}
-
-	private mergeChunks(chunks: Uint8Array[], totalBytes?: number): Uint8Array {
-		const total = totalBytes ?? chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
-		const body = new Uint8Array(total)
-		let offset = 0
-		for (const chunk of chunks) {
-			body.set(chunk, offset)
-			offset += chunk.byteLength
-		}
-		return body
 	}
 
 	private shouldTreatAsText(mimeType: string | undefined, body: Uint8Array): boolean {
