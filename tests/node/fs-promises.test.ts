@@ -1,216 +1,125 @@
-import { strictEqual, ok } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, rejects } from 'node:assert';
 import { Buffer } from 'node:buffer';
-import { Dirent } from 'node:fs';
+import { Dirent, realpathSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { withTempDir } from '../_helpers/temp.ts';
 
-const TMP = join(tmpdir(), `cno-fsp-${process.pid}`);
-
-Deno.test('fsp: readFile/writeFile round-trip', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        const p = join(TMP, 'a.txt');
+Deno.test('fsp: read/write/append round-trip', async () => {
+    await withTempDir('fsp-basic', async (root) => {
+        const p = join(root, 'a.txt');
         await fsp.writeFile(p, 'hello-fsp');
         strictEqual(await fsp.readFile(p, 'utf8'), 'hello-fsp');
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true });
-    }
-});
-
-Deno.test('fsp: appendFile appends', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        const p = join(TMP, 'b.txt');
-        await fsp.writeFile(p, 'a');
-        await fsp.appendFile(p, 'b');
-        strictEqual(await fsp.readFile(p, 'utf8'), 'ab');
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true });
-    }
+        await fsp.appendFile(p, '-append');
+        strictEqual(await fsp.readFile(p, 'utf8'), 'hello-fsp-append');
+    });
 });
 
 Deno.test('fsp: writeFile accepts Uint8Array and readFile returns Buffer by default', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        const p = join(TMP, 'bytes.bin');
+    await withTempDir('fsp-bytes', async (root) => {
+        const p = join(root, 'bytes.bin');
         await fsp.writeFile(p, new Uint8Array([0x61, 0x62, 0x63]));
         const data = await fsp.readFile(p);
         ok(Buffer.isBuffer(data), 'readFile without encoding must return a Buffer');
         strictEqual(data.toString('utf8'), 'abc');
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('fsp: stat returns file info', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        const p = join(TMP, 'c.txt');
+    await withTempDir('fsp-stat', async (root) => {
+        const p = join(root, 'c.txt');
         await fsp.writeFile(p, 'xyz');
+        await fsp.chmod(p, 0o755);
         const st = await fsp.stat(p);
         ok(st.isFile());
         strictEqual(st.size, 3);
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true });
-    }
+        ok('mode' in st);
+    });
 });
 
-Deno.test('fsp: lstat on symlink returns isSymbolicLink', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        const target = join(TMP, 'target.txt');
-        const link = join(TMP, 'link.txt');
+Deno.test('fsp: symlink metadata and target resolution', async () => {
+    await withTempDir('fsp-links', async (root) => {
+        const target = join(root, 'target.txt');
+        const link = join(root, 'link.txt');
         await fsp.writeFile(target, 't');
         await fsp.symlink(target, link);
         const st = await fsp.lstat(link);
         ok(st.isSymbolicLink(), 'lstat of symlink must report isSymbolicLink');
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true });
-    }
-});
-
-Deno.test('fsp: readlink returns symlink target', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        const target = join(TMP, 'readlink-target.txt');
-        const link = join(TMP, 'readlink-link.txt');
-        await fsp.writeFile(target, 'target');
-        await fsp.symlink(target, link);
         strictEqual(await fsp.readlink(link), target);
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true });
-    }
+        strictEqual(await fsp.realpath(link), realpathSync(target));
+    });
 });
 
 Deno.test('fsp: mkdir recursive creates nested dirs', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        const nested = join(TMP, 'a', 'b', 'c');
+    await withTempDir('fsp-mkdir', async (root) => {
+        const nested = join(root, 'a', 'b', 'c');
         await fsp.mkdir(nested, { recursive: true });
         const st = await fsp.stat(nested);
         ok(st.isDirectory());
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('fsp: readdir with withFileTypes returns Dirent objects', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        await fsp.writeFile(join(TMP, 'f1'), '1');
-        await fsp.writeFile(join(TMP, 'f2'), '2');
-        await fsp.mkdir(join(TMP, 'd'));
-        const ents = await fsp.readdir(TMP, { withFileTypes: true });
-        ok(Array.isArray(ents));
-        ok(ents.length >= 3);
+    await withTempDir('fsp-readdir', async (root) => {
+        await fsp.writeFile(join(root, 'f1'), '1');
+        await fsp.writeFile(join(root, 'f2'), '2');
+        await fsp.mkdir(join(root, 'd'));
+        const ents = await fsp.readdir(root, { withFileTypes: true });
+        deepStrictEqual(ents.map((entry) => entry.name).sort(), ['d', 'f1', 'f2']);
         for (const e of ents) {
             ok(e instanceof Dirent);
-            ok(typeof e.name === 'string');
         }
         ok(ents.find((e) => e.name === 'd')?.isDirectory());
         ok(ents.find((e) => e.name === 'f1')?.isFile());
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true });
-    }
+    });
 });
 
-Deno.test('fsp: rm recursive removes tree', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        const nested = join(TMP, 'x', 'y');
+Deno.test('fsp: rm recursive removes trees and force ignores missing paths', async () => {
+    await withTempDir('fsp-rm', async (root) => {
+        const nested = join(root, 'x', 'y');
         await fsp.mkdir(nested, { recursive: true });
         await fsp.writeFile(join(nested, 'z'), 'z');
-        await fsp.rm(TMP, { recursive: true, force: true });
-        let gone = false;
-        try { await fsp.stat(TMP); } catch { gone = true; }
-        ok(gone);
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true }).catch(() => {});
-    }
-});
-
-Deno.test('fsp: rm force ignores missing paths', async () => {
-    strictEqual(await fsp.rm(join(TMP, 'missing.txt'), { force: true }), undefined);
+        await fsp.rm(root, { recursive: true, force: true });
+        await rejects(() => fsp.stat(root));
+        strictEqual(await fsp.rm(join(root, 'missing.txt'), { force: true }), undefined);
+    });
 });
 
 Deno.test('fsp: access succeeds for existing, throws for missing', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        const p = join(TMP, 'ok.txt');
+    await withTempDir('fsp-access', async (root) => {
+        const p = join(root, 'ok.txt');
         await fsp.writeFile(p, 'ok');
-        await fsp.access(p); // should not throw
-
-        let threw = false;
-        try { await fsp.access(join(TMP, 'nope.txt')); } catch { threw = true; }
-        ok(threw, 'access on missing file must throw');
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true });
-    }
+        await fsp.access(p);
+        await rejects(() => fsp.access(join(root, 'nope.txt')), 'access on missing file must throw');
+    });
 });
 
 Deno.test('fsp: rename moves file', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        const a = join(TMP, 'from.txt');
-        const b = join(TMP, 'to.txt');
+    await withTempDir('fsp-rename', async (root) => {
+        const a = join(root, 'from.txt');
+        const b = join(root, 'to.txt');
         await fsp.writeFile(a, 'content');
         await fsp.rename(a, b);
-        let gone = false;
-        try { await fsp.stat(a); } catch { gone = true; }
-        ok(gone, 'old path must not exist after rename');
+        await rejects(() => fsp.stat(a), 'old path must not exist after rename');
         strictEqual(await fsp.readFile(b, 'utf8'), 'content');
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('fsp: copyFile copies file contents', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        const src = join(TMP, 'copy-src.txt');
-        const dst = join(TMP, 'copy-dst.txt');
+    await withTempDir('fsp-copy', async (root) => {
+        const src = join(root, 'copy-src.txt');
+        const dst = join(root, 'copy-dst.txt');
         await fsp.writeFile(src, 'copy-content');
         await fsp.copyFile(src, dst);
         strictEqual(await fsp.readFile(dst, 'utf8'), 'copy-content');
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('fsp: truncate shortens an existing file', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        const p = join(TMP, 'truncate.txt');
+    await withTempDir('fsp-truncate', async (root) => {
+        const p = join(root, 'truncate.txt');
         await fsp.writeFile(p, 'abcdef');
         await fsp.truncate(p, 3);
         strictEqual(await fsp.readFile(p, 'utf8'), 'abc');
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true });
-    }
-});
-
-Deno.test('fsp: realpath resolves path', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        const p = join(TMP, 'rp.txt');
-        await fsp.writeFile(p, 'x');
-        const r = await fsp.realpath(p);
-        ok(typeof r === 'string' && r.length > 0);
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true });
-    }
-});
-
-Deno.test('fsp: chmod sets permissions', async () => {
-    await fsp.mkdir(TMP, { recursive: true });
-    try {
-        const p = join(TMP, 'perm.txt');
-        await fsp.writeFile(p, 'x');
-        await fsp.chmod(p, 0o755);
-        const st = await fsp.stat(p);
-        ok('mode' in st);
-    } finally {
-        await fsp.rm(TMP, { recursive: true, force: true });
-    }
+    });
 });
