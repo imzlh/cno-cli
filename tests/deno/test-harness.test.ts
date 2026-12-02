@@ -22,6 +22,15 @@ function resultLine(stdout: string): any {
     return JSON.parse(line.slice('RESULT '.length));
 }
 
+async function runTestFiles(...files: string[]): Promise<{ code: number; text: string }> {
+    const output = await new Deno.Command(Deno.execPath(), {
+        args: ['test', ...files, '--concurrency=1'],
+        stdout: 'piped',
+        stderr: 'piped',
+    }).output();
+    return { code: output.code, text: new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr) };
+}
+
 Deno.test({ name: 'deno test harness: hooks steps each and benches run in order', timeout: 10000 }, async () => {
     const child = await runEval(`
         const order = [];
@@ -459,13 +468,8 @@ Deno.test('check values', () => {
   console.log('import.meta.url: ' + url);
 });
 `);
-        const output = await new Deno.Command(Deno.execPath(), {
-            args: ['test', file, '--concurrency=1'],
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-        const text = new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr);
-        strictEqual(output.code, 0, text);
+        const { code, text } = await runTestFiles(file);
+        strictEqual(code, 0, text);
         ok(text.includes('import.meta.main: false'), text);
         ok(text.includes('main.ts'), text);
     });
@@ -481,13 +485,8 @@ Deno.test('test 1', () => {});
 Deno.test('test 2', () => {});
 Deno.test('test 3', () => {});
 `);
-        const output = await new Deno.Command(Deno.execPath(), {
-            args: ['test', file, '--concurrency=1'],
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-        const text = new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr);
-        strictEqual(output.code, 0, text);
+        const { code, text } = await runTestFiles(file);
+        strictEqual(code, 0, text);
         ok(/PASS|3\/|ok/i.test(text), text);
     });
 });
@@ -499,11 +498,8 @@ Deno.test({ name: 'deno test upstream: Deno.exitCode sanitizer fails tests and s
         await Deno.writeTextFile(exit1, `
 Deno.test("Deno.exitCode", () => { Deno.exitCode = 42; });
 `);
-        const r1 = await new Deno.Command(Deno.execPath(), {
-            args: ['test', exit1, '--concurrency=1'], stdout: 'piped', stderr: 'piped',
-        }).output();
-        const t1 = new TextDecoder().decode(r1.stdout) + new TextDecoder().decode(r1.stderr);
-        strictEqual(r1.code, 1, t1);
+        const { code: code1, text: t1 } = await runTestFiles(exit1);
+        strictEqual(code1, 1, t1);
         ok(/exit code set to 42|fail Deno\.exitCode/i.test(t1), t1);
 
         const exit2 = join(root, 'exit2.js');
@@ -511,11 +507,8 @@ Deno.test("Deno.exitCode", () => { Deno.exitCode = 42; });
 Deno.test("Deno.exitCode", () => { Deno.exitCode = 5; throw new Error(""); });
 Deno.test("success", () => {});
 `);
-        const r2 = await new Deno.Command(Deno.execPath(), {
-            args: ['test', exit2, '--concurrency=1'], stdout: 'piped', stderr: 'piped',
-        }).output();
-        const t2 = new TextDecoder().decode(r2.stdout) + new TextDecoder().decode(r2.stderr);
-        strictEqual(r2.code, 1, t2);
+        const { code: code2, text: t2 } = await runTestFiles(exit2);
+        strictEqual(code2, 1, t2);
         ok(/fail Deno\.exitCode/i.test(t2), t2);
         ok(/fail success|exit code set to 5/i.test(t2), t2);
 
@@ -524,11 +517,8 @@ Deno.test("success", () => {});
 Deno.test("Deno.exitCode", () => { Deno.exitCode = 42; });
 Deno.test("success", () => {});
 `);
-        const r3 = await new Deno.Command(Deno.execPath(), {
-            args: ['test', exit3, '--concurrency=1'], stdout: 'piped', stderr: 'piped',
-        }).output();
-        const t3 = new TextDecoder().decode(r3.stdout) + new TextDecoder().decode(r3.stderr);
-        strictEqual(r3.code, 1, t3);
+        const { code: code3, text: t3 } = await runTestFiles(exit3);
+        strictEqual(code3, 1, t3);
         ok(/fail Deno\.exitCode|exit code set to 42/i.test(t3), t3);
         ok(/ok success/i.test(t3), t3);
     });
@@ -544,11 +534,8 @@ Deno.test({ only: true, name: "only", fn() {} });
 Deno.test.only({ name: "only2", fn() {} });
 Deno.test({ name: "after", fn() {} });
 `);
-        const output = await new Deno.Command(Deno.execPath(), {
-            args: ['test', file, '--concurrency=1'], stdout: 'piped', stderr: 'piped',
-        }).output();
-        const text = new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr);
-        strictEqual(output.code, 1, text);
+        const { code, text } = await runTestFiles(file);
+        strictEqual(code, 1, text);
         ok(/ok only/i.test(text), text);
         ok(/ok only2/i.test(text), text);
         ok(!/ok before/i.test(text) && !/ok after/i.test(text), text);
@@ -574,8 +561,6 @@ Deno.test({ name: 'deno test upstream: hooks order before FIFO after LIFO', time
     `);
     strictEqual(child.code, 0, child.stderr);
     const result = resultLine(child.stdout);
-    // only option not used → but we didn't use only; hooks-only suite should pass
-    // Wait: if no only, passed true. after LIFO means afterEach 2 before afterEach 1.
     deepStrictEqual(result.logs, [
         'beforeAll 1', 'beforeAll 2',
         'beforeEach 1', 'beforeEach 2', 'test 1', 'afterEach 2', 'afterEach 1',
@@ -604,11 +589,8 @@ Deno.test("test", () => {
   if (!interval) throw new Error("Interval was not set");
 });
 `);
-        const output = await new Deno.Command(Deno.execPath(), {
-            args: ['test', file, '--concurrency=1'], stdout: 'piped', stderr: 'piped',
-        }).output();
-        const text = new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr);
-        strictEqual(output.code, 0, text);
+        const { code, text } = await runTestFiles(file);
+        strictEqual(code, 0, text);
         const loadAt = text.indexOf('load');
         const testAt = text.indexOf('\ntest') >= 0 ? text.indexOf('\ntest') : text.indexOf('test');
         const unloadAt = text.indexOf('unload');
@@ -628,11 +610,8 @@ Deno.test("foo", () => {
 });
 Deno.test("bar", () => {});
 `);
-        const output = await new Deno.Command(Deno.execPath(), {
-            args: ['test', file, '--concurrency=1'], stdout: 'piped', stderr: 'piped',
-        }).output();
-        const text = new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr);
-        strictEqual(output.code, 1, text);
+        const { code, text } = await runTestFiles(file);
+        strictEqual(code, 1, text);
         ok(/fail|FAILED|error/i.test(text), text);
     });
 });
@@ -648,11 +627,8 @@ Deno.test("error", function () {
 });
 Deno.test("success", function () {});
 `);
-        const r1 = await new Deno.Command(Deno.execPath(), {
-            args: ['test', finallyFile, '--concurrency=1'], stdout: 'piped', stderr: 'piped',
-        }).output();
-        const t1 = new TextDecoder().decode(r1.stdout) + new TextDecoder().decode(r1.stderr);
-        strictEqual(r1.code, 1, t1);
+        const { code: code1, text: t1 } = await runTestFiles(finallyFile);
+        strictEqual(code1, 1, t1);
         ok(/fail error|Error: fail/i.test(t1), t1);
         ok(/ok success/i.test(t1), t1);
 
@@ -667,11 +643,8 @@ Deno.test.ignore({ name: "test ignore", fn() { throw new Error("unreachable"); }
         await Deno.writeTextFile(intervalFile, `setInterval(function () {}, 0);`);
         // Both files pass: one boot runs each as its own child suite, and the
         // failing finally.ts case above must stay on its own (exit code 1).
-        const r2 = await new Deno.Command(Deno.execPath(), {
-            args: ['test', ignoreFile, intervalFile, '--concurrency=1'], stdout: 'piped', stderr: 'piped',
-        }).output();
-        const t2 = new TextDecoder().decode(r2.stdout) + new TextDecoder().decode(r2.stderr);
-        strictEqual(r2.code, 0, t2);
+        const { code: code2, text: t2 } = await runTestFiles(ignoreFile, intervalFile);
+        strictEqual(code2, 0, t2);
         ok(/skip|ignored|PASS/i.test(t2), t2);
     });
 });

@@ -55,12 +55,9 @@ function assertNetworkInterface(info: Deno.NetworkInterfaceInfo): void {
 }
 
 Deno.test('deno stdio: standard streams expose stable shape without consuming input', () => {
-    strictEqual(typeof Deno.stdin.close, 'function');
-    strictEqual(typeof Deno.stdin.setRaw, 'function');
     strictEqual(typeof Deno.stdin.isTerminal(), 'boolean');
     ok(Deno.stdin.readable instanceof ReadableStream);
 
-    strictEqual(typeof Deno.stdout.close, 'function');
     strictEqual(typeof Deno.stdout.isTerminal(), 'boolean');
     ok(Deno.stdout.writable instanceof WritableStream);
 

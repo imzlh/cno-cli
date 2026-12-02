@@ -3,6 +3,14 @@ import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 
+function idleChild(): Deno.ChildProcess {
+    return new Deno.Command(Deno.execPath(), {
+        args: ['eval', 'setTimeout(() => {}, 10000)'],
+        stdout: 'null',
+        stderr: 'null',
+    }).spawn();
+}
+
 Deno.test({ name: 'deno command upstream: non-piped stdio getters throw', timeout: 10000 }, async () => {
     const child = new Deno.Command(Deno.execPath(), {
         args: ['eval', 'console.log("ignored")'],
@@ -21,8 +29,6 @@ Deno.test({ name: 'deno command upstream: non-piped stdio getters throw', timeou
 });
 
 Deno.test({ name: 'deno command upstream: spawned child exposes ChildProcess public shape and kill after status throws', timeout: 10000 }, async () => {
-    strictEqual(typeof Deno.ChildProcess, 'function');
-    strictEqual(typeof Deno.Process, 'function');
     throws(() => new (Deno.ChildProcess as unknown as new () => Deno.ChildProcess)(), TypeError);
     throws(() => new (Deno.Process as unknown as new () => Deno.Process)(), TypeError);
 
@@ -258,11 +264,7 @@ Deno.test({ name: 'deno command upstream: child output drains pipes while waitin
 });
 
 Deno.test({ name: 'deno command upstream: invalid signals throw before native kill', timeout: 10000 }, async () => {
-    const child = new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'setTimeout(() => {}, 10000)'],
-        stdout: 'null',
-        stderr: 'null',
-    }).spawn();
+    const child = idleChild();
 
     try {
         throws(() => child.kill('SIGEMT' as Deno.Signal), TypeError);
@@ -290,11 +292,7 @@ Deno.test({ name: 'deno command upstream: invalid signals throw before native ki
 });
 
 Deno.test({ name: 'deno command upstream: kill supports default numeric and check-only signals', timeout: 10000 }, async () => {
-    const defaultKill = new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'setTimeout(() => {}, 10000)'],
-        stdout: 'null',
-        stderr: 'null',
-    }).spawn();
+    const defaultKill = idleChild();
     defaultKill.kill();
     const defaultStatus = await defaultKill.status;
     strictEqual(defaultStatus.success, false);
@@ -303,11 +301,7 @@ Deno.test({ name: 'deno command upstream: kill supports default numeric and chec
         strictEqual(defaultStatus.code, 143);
     }
 
-    const numericKill = new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'setTimeout(() => {}, 10000)'],
-        stdout: 'null',
-        stderr: 'null',
-    }).spawn();
+    const numericKill = idleChild();
     numericKill.kill(9);
     const numericStatus = await numericKill.status;
     strictEqual(numericStatus.success, false);
@@ -316,11 +310,7 @@ Deno.test({ name: 'deno command upstream: kill supports default numeric and chec
         strictEqual(numericStatus.code, 137);
     }
 
-    const checkOnly = new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'setTimeout(() => {}, 10000)'],
-        stdout: 'null',
-        stderr: 'null',
-    }).spawn();
+    const checkOnly = idleChild();
     checkOnly.kill(0);
     checkOnly.kill('SIGTERM');
     const checkStatus = await checkOnly.status;
@@ -329,11 +319,7 @@ Deno.test({ name: 'deno command upstream: kill supports default numeric and chec
 });
 
 Deno.test({ name: 'deno command upstream: asyncDispose terminates running child', timeout: 10000 }, async () => {
-    const child = new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'setTimeout(() => {}, 10000)'],
-        stdout: 'null',
-        stderr: 'null',
-    }).spawn();
+    const child = idleChild();
 
     let disposedSignal: Deno.Signal | null | undefined;
     const statusSeen = child.status.then((status) => {

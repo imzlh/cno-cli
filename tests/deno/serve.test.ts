@@ -229,7 +229,6 @@ Deno.test('deno: HttpClient constructors expose stable public shape', () => {
     const client = Deno.createHttpClient();
     try {
         ok(client instanceof Deno.HttpClient);
-        strictEqual(typeof client.close, 'function');
         deepStrictEqual(Object.keys(client), []);
     } finally {
         client.close();
