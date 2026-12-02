@@ -3,7 +3,7 @@
 import { Domain } from './base'
 import type { CDPDispatcher, EmitEvent } from '../worker/dispatcher'
 import type { RemoteObject } from '../shared/cdp'
-import type { ConsoleCallFrame } from '../shared/wire'
+import type { ConsoleCallFrame, ConsolePayload } from '../shared/wire'
 import { buildConsoleStackTrace } from '../shared/console-utils'
 import { getMemoryTier } from '../../../cno/src/utils/memory-tier'
 
@@ -16,16 +16,9 @@ const CDP_LEVEL: Record<string, string> = {
 
 const MAX_BACKLOG = { low: 100, normal: 300, high: 500 }[getMemoryTier()] ?? 300
 
-interface ConsoleEntry {
-	method: string
-	args: RemoteObject[]
-	timestamp: number
-	callFrames?: ConsoleCallFrame[]
-}
-
 export class ConsoleDomain extends Domain {
 	private enabled = false
-	private backlog: ConsoleEntry[] = []
+	private backlog: ConsolePayload[] = []
 
 	constructor(dispatcher: CDPDispatcher, event: EmitEvent) {
 		super(dispatcher, event)
