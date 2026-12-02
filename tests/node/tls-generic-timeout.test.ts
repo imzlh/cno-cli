@@ -75,12 +75,23 @@ Deno.test({ name: 'tls: generic TLSSocket timeout emits once and can be disabled
         strictEqual(events, 1);
         strictEqual(callbacks, 1);
 
-        socket.setTimeout(30, () => callbacks++);
-        socket.setTimeout(0, () => callbacks++);
+        let retainedCalls = 0;
+        let cancelledCalls = 0;
+        const retained = () => retainedCalls++;
+        const cancelled = () => cancelledCalls++;
+        socket.setTimeout(30, retained);
+        socket.setTimeout(30, cancelled);
+        socket.setTimeout(0, cancelled);
         strictEqual(socket.timeout, 0);
         await new Promise<void>((resolve) => setTimeout(resolve, 60));
         strictEqual(events, 1);
         strictEqual(callbacks, 1);
+
+        socket.setTimeout(30);
+        await waitForTimeout(socket);
+        strictEqual(events, 2);
+        strictEqual(retainedCalls, 1);
+        strictEqual(cancelledCalls, 0);
     } finally {
         socket.destroy();
     }
@@ -120,12 +131,27 @@ Deno.test({ name: 'tls: generic TLSSocket timeout validates duration and clears 
             () => socket.setTimeout(timeout),
             (error: Error & { code?: string }) => error.code === 'ERR_OUT_OF_RANGE',
         );
+        strictEqual(socket.timeout, timeout);
     }
     for (const timeout of ['10', null]) {
         throws(
             () => socket.setTimeout(timeout as never),
             (error: Error & { code?: string }) => error.code === 'ERR_INVALID_ARG_TYPE',
         );
+        strictEqual(socket.timeout, timeout);
+    }
+    for (const timeout of [0, 30]) {
+        for (const callback of [null, false, 'callback']) {
+            throws(
+                () => socket.setTimeout(timeout, callback as never),
+                (error: Error & { code?: string }) => {
+                    strictEqual(error.code, 'ERR_INVALID_ARG_TYPE');
+                    ok(error.message.startsWith('The "callback" argument must be of type function.'));
+                    return true;
+                },
+            );
+            strictEqual(socket.timeout, timeout);
+        }
     }
 
     socket.setTimeout(30);
@@ -134,4 +160,39 @@ Deno.test({ name: 'tls: generic TLSSocket timeout validates duration and clears 
     strictEqual(events, 0);
     strictEqual(socket.timeout, 30);
     ok(socket.destroyed);
+    strictEqual(socket.setTimeout(-1, null as never), socket);
+    strictEqual(socket.timeout, 30);
+});
+
+Deno.test({ name: 'tls: timeout overflow warns only when configured, not on activity', timeout: 5000 }, async () => {
+    const { client, server } = await createTlsPair();
+    const originalEmitWarning = process.emitWarning;
+    const warnings: { message: string; name: unknown }[] = [];
+    process.emitWarning = ((message: string, name?: unknown) => {
+        warnings.push({ message, name });
+    }) as typeof process.emitWarning;
+    try {
+        const duration = 2 ** 31;
+        client.setTimeout(duration);
+        strictEqual(client.timeout, duration);
+        strictEqual(warnings.length, 1);
+        strictEqual(warnings[0]?.name, 'TimeoutOverflowWarning');
+        ok(warnings[0]?.message.startsWith(`${duration} does not fit into a 32-bit signed integer.\n`));
+        ok(warnings[0]?.message.includes(String(2 ** 31 - 1)));
+
+        client.write(Buffer.from('write activity'));
+        const received = new Promise<void>((resolve) => client.once('data', () => resolve()));
+        server.write(Buffer.from('read activity'));
+        await received;
+        strictEqual(warnings.length, 1);
+
+        client.setTimeout(duration);
+        strictEqual(warnings.length, 2);
+        client.setTimeout(0);
+        strictEqual(client.timeout, 0);
+    } finally {
+        process.emitWarning = originalEmitWarning;
+        client.destroy();
+        server.destroy();
+    }
 });
