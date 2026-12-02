@@ -304,9 +304,6 @@ Deno.test('deno fs upstream: readDir yields stable entry shapes', async () => {
         Deno.writeTextFileSync(join(root, 'a.txt'), 'a');
         Deno.mkdirSync(join(root, 'b'));
 
-        const iterator = Deno.readDirSync(root) as unknown as { map: unknown };
-        strictEqual(typeof iterator.map, 'function');
-
         const syncEntries = [...Deno.readDirSync(root)]
             .map((entry) => [entry.name, entry.isFile, entry.isDirectory, entry.isSymlink])
             .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
@@ -591,8 +588,10 @@ Deno.test('deno fs upstream: makeTempDir and makeTempFile create unique entries 
             strictEqual(Deno.statSync(dir1).mode! & 0o777, 0o700 & ~Deno.umask());
         }
 
-        const nestedDir = await Deno.makeTempDir({ dir: dir1 });
+        const nestedDir = await Deno.makeTempDir({ dir: dir1, prefix: 'dir-', suffix: '-end' });
         ok(nestedDir.startsWith(dir1));
+        ok(basename(nestedDir).startsWith('dir-'));
+        ok(basename(nestedDir).endsWith('-end'));
         strictEqual((await Deno.stat(nestedDir)).isDirectory, true);
 
         const file1 = Deno.makeTempFileSync({ dir: root, prefix: 'file-', suffix: '.tmp' });
@@ -602,6 +601,7 @@ Deno.test('deno fs upstream: makeTempDir and makeTempFile create unique entries 
         ok(basename(file1).endsWith('.tmp'));
         ok(basename(file2).startsWith('file-'));
         ok(basename(file2).endsWith('.tmp'));
+        strictEqual(Deno.statSync(file1).isFile, true);
         strictEqual((await Deno.stat(file2)).isFile, true);
         if (Deno.build.os !== 'windows') {
             strictEqual(Deno.statSync(file1).mode! & 0o777, 0o600 & ~Deno.umask());

@@ -1,5 +1,5 @@
 import { ok, strictEqual, deepStrictEqual } from 'node:assert';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { Buffer } from 'node:buffer';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withTempDir } from '../_helpers/temp.ts';
@@ -35,7 +35,6 @@ Deno.test('deno errors: extended error classes expose stable names', () => {
         'NotADirectory',
     ]) {
         const Ctor = Deno.errors[name];
-        ok(typeof Ctor === 'function', `Deno.errors.${name} must exist`);
         const err = new Ctor('message');
         ok(err instanceof Error);
         strictEqual(err.name, name);
@@ -83,25 +82,6 @@ Deno.test('deno fs: async write/copy/rename/readDir/remove round-trip', async ()
 
         await Deno.remove(c);
         strictEqual(Deno.readDirSync(root).next().value?.isFile, true);
-    });
-});
-
-Deno.test('deno fs: makeTempFile and makeTempDir honor prefix and suffix', async () => {
-    await withTempDir('deno-api', async (root) => {
-        const file = Deno.makeTempFileSync({ dir: root, prefix: 'pre-', suffix: '.tmp' });
-        ok(basename(file).startsWith('pre-'));
-        ok(basename(file).endsWith('.tmp'));
-        strictEqual(Deno.statSync(file).isFile, true);
-
-        const dir = await Deno.makeTempDir({ dir: root, prefix: 'dir-', suffix: '-end' });
-        ok(basename(dir).startsWith('dir-'));
-        ok(basename(dir).endsWith('-end'));
-        strictEqual((await Deno.stat(dir)).isDirectory, true);
-
-        const syncDir = Deno.makeTempDirSync({ dir: root, prefix: 'sync-', suffix: '-done' });
-        ok(basename(syncDir).startsWith('sync-'));
-        ok(basename(syncDir).endsWith('-done'));
-        strictEqual(Deno.statSync(syncDir).isDirectory, true);
     });
 });
 

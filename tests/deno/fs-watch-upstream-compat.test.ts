@@ -21,6 +21,17 @@ async function nextEvent(watcher: Deno.FsWatcher, timeout = 3000): Promise<Deno.
     return result.value;
 }
 
+async function eventsThrough(watcher: Deno.FsWatcher, name: string): Promise<Deno.FsEvent[]> {
+    const seen: Deno.FsEvent[] = [];
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+        const event = await nextEvent(watcher, Math.max(200, deadline - Date.now()));
+        seen.push(event);
+        if (event.paths.some(path => basename(path) === name)) break;
+    }
+    return seen;
+}
+
 Deno.test({ name: 'deno fs upstream: watchFs yields file events and close ends iteration', timeout: 10000 }, async () => {
     await withTempDir('deno-watchfs', async (root) => {
         const watcher = Deno.watchFs(root);
@@ -48,20 +59,13 @@ Deno.test({ name: 'deno fs upstream: watchFs ignore filters contained paths', ti
         const ignored = join(root, 'ignored');
         Deno.mkdirSync(ignored);
         const watcher = Deno.watchFs(root, { ignore: ignored });
-        const seen: Deno.FsEvent[] = [];
         try {
             await sleep(150);
             Deno.writeTextFileSync(join(ignored, 'hidden.txt'), 'hidden');
             const visible = join(root, 'visible.txt');
             Deno.writeTextFileSync(visible, 'visible');
 
-            const deadline = Date.now() + 3000;
-            while (Date.now() < deadline) {
-                const event = await nextEvent(watcher, Math.max(200, deadline - Date.now()));
-                seen.push(event);
-                if (event.paths.some(path => basename(path) === 'visible.txt')) break;
-            }
-
+            const seen = await eventsThrough(watcher, 'visible.txt');
             ok(seen.some(event => event.paths.some(path => basename(path) === 'visible.txt')));
             ok(seen.every(event => event.paths.every(path => !path.includes(`${ignored}/`))));
         } finally {
@@ -139,19 +143,12 @@ Deno.test({ name: 'deno fs upstream: watchFs recursive false excludes nested fil
         const nested = join(root, 'nested');
         Deno.mkdirSync(nested);
         const watcher = Deno.watchFs(root, { recursive: false });
-        const seen: Deno.FsEvent[] = [];
         try {
             await sleep(150);
             Deno.writeTextFileSync(join(nested, 'hidden.txt'), 'hidden');
             Deno.writeTextFileSync(join(root, 'visible.txt'), 'visible');
 
-            const deadline = Date.now() + 3000;
-            while (Date.now() < deadline) {
-                const event = await nextEvent(watcher, Math.max(200, deadline - Date.now()));
-                seen.push(event);
-                if (event.paths.some(path => basename(path) === 'visible.txt')) break;
-            }
-
+            const seen = await eventsThrough(watcher, 'visible.txt');
             ok(seen.some(event => event.paths.some(path => basename(path) === 'visible.txt')));
             ok(seen.every(event => event.paths.every(path => basename(path) !== 'hidden.txt')));
         } finally {

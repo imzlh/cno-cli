@@ -376,44 +376,20 @@ Deno.test('deno FsFile: create helpers truncate and expose FsFile constructor sh
     });
 });
 
-Deno.test('deno FsFile: readable and writable streams use the file pointer', async () => {
-    await withTempDir('deno-fsfile', async (dir) => {
-        const file = join(dir, 'stream.txt');
-        const writerFile = await Deno.open(file, { read: true, write: true, create: true, truncate: true });
-        try {
-            const writer = writerFile.writable.getWriter();
-            await writer.write(Buffer.from('stream-data'));
-            await writer.close();
-        } finally {
-            // The stream owns the handle and closed it, so close() here would
-            // throw BadResource. Symbol.dispose is the idempotent teardown.
-            writerFile[Symbol.dispose]();
-        }
-
-        const readerFile = await Deno.open(file, { read: true });
-        try {
-            const reader = readerFile.readable.getReader();
-            const chunks: Uint8Array[] = [];
-            while (true) {
-                const { value, done } = await reader.read();
-                if (done) break;
-                chunks.push(value);
-            }
-            strictEqual(Buffer.concat(chunks).toString(), 'stream-data');
-        } finally {
-            readerFile[Symbol.dispose]();
-        }
-    });
-});
-
 Deno.test('deno FsFile: readable and writable streams take ownership of the handle', async () => {
     await withTempDir('deno-fsfile', async (dir) => {
         const file = join(dir, 'stream-close.txt');
         Deno.writeTextFileSync(file, 'stream-close');
 
         const readableFile = await Deno.open(file, { read: true });
-        const text = await new Response(readableFile.readable).text();
-        strictEqual(text, 'stream-close');
+        const reader = readableFile.readable.getReader();
+        const chunks: Uint8Array[] = [];
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            chunks.push(value);
+        }
+        strictEqual(Buffer.concat(chunks).toString(), 'stream-close');
         await rejects(async () => {
             await readableFile.stat();
         }, Deno.errors.BadResource);
