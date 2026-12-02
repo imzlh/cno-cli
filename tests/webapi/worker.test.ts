@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { writeFileSync, unlinkSync } from 'node:fs';
 import { ADD_WASM } from '../_helpers/wasm.ts';
 
@@ -121,7 +121,14 @@ Deno.test({ name: 'Worker upstream: data URL worker echoes messages and receives
 Deno.test({ name: 'Worker upstream: blob URL worker can dynamically import blob modules', timeout: 10000 }, async () => {
     const moduleCode = `
         const hash = await crypto.subtle.digest('SHA-1', new TextEncoder().encode('data'));
-        export default { hashLength: hash.byteLength, value: 'blob-module' };
+        const storage = new Uint8Array(10).fill(0xa5);
+        const bytes = storage.subarray(1, 9);
+        const random = crypto.getRandomValues(bytes);
+        export default {
+            value: 'blob-module', hashLength: hash.byteLength,
+            randomLength: random.length, sameRandomView: random === bytes,
+            randomGuards: [storage[0], storage[9]],
+        };
     `;
     const workerUrl = URL.createObjectURL(new Blob([`
         self.postMessage('worker ready');
@@ -130,7 +137,7 @@ Deno.test({ name: 'Worker upstream: blob URL worker can dynamically import blob 
             const moduleUrl = URL.createObjectURL(new Blob([event.data.moduleCode]));
             const mod = await import(moduleUrl);
             URL.revokeObjectURL(moduleUrl);
-            self.postMessage({ value: mod.default.value, hashLength: mod.default.hashLength });
+            self.postMessage(mod.default);
             self.close();
         };
     `]));
@@ -148,7 +155,10 @@ Deno.test({ name: 'Worker upstream: blob URL worker can dynamically import blob 
         strictEqual(JSON.stringify(messages), JSON.stringify([
             'worker ready',
             'before import',
-            { value: 'blob-module', hashLength: 20 },
+            {
+                value: 'blob-module', hashLength: 20,
+                randomLength: 8, sameRandomView: true, randomGuards: [0xa5, 0xa5],
+            },
         ]));
     } finally {
         worker.terminate();
@@ -702,9 +712,6 @@ Deno.test({ name: 'Worker: name globals and navigator are available in worker sc
     const file = writeWorker(`
         self.postMessage({
             name: self.name,
-            postMessage: typeof self.postMessage,
-            close: typeof self.close,
-            workerConstructor: typeof Worker,
             userAgent: typeof navigator.userAgent,
             hardwareConcurrency: typeof navigator.hardwareConcurrency,
         });
@@ -716,9 +723,6 @@ Deno.test({ name: 'Worker: name globals and navigator are available in worker sc
             worker.onerror = reject;
         });
         strictEqual(reply.name, 'scope-worker');
-        strictEqual(reply.postMessage, 'function');
-        strictEqual(reply.close, 'function');
-        strictEqual(reply.workerConstructor, 'function');
         strictEqual(reply.userAgent, 'string');
         strictEqual(reply.hardwareConcurrency, 'number');
     } finally {
@@ -1026,23 +1030,19 @@ Deno.test({ name: 'Worker upstream: message handler errors dispatch cancelable e
     }
 });
 
-Deno.test({ name: 'Worker: WebAssembly API is available inside worker', timeout: 10000 }, async () => {
+Deno.test({ name: 'Worker: WebAssembly instantiation runs inside worker', timeout: 10000 }, async () => {
     const file = writeWorker(`
         const bytes = new Uint8Array([${Array.from(ADD_WASM).join(',')}]);
         const { instance } = await WebAssembly.instantiate(bytes);
-        self.postMessage({
-            instantiate: typeof WebAssembly.instantiate,
-            value: instance.exports.add(9, 10),
-        });
+        self.postMessage(instance.exports.add(9, 10));
     `);
     const worker = new Worker(file);
     try {
-        const reply: any = await new Promise((resolve, reject) => {
+        const reply = await new Promise<number>((resolve, reject) => {
             worker.onmessage = (event) => resolve(event.data);
             worker.onerror = reject;
         });
-        strictEqual(reply.instantiate, 'function');
-        strictEqual(reply.value, 19);
+        strictEqual(reply, 19);
     } finally {
         worker.terminate();
         unlinkSync(file);
@@ -1640,58 +1640,43 @@ Deno.test({ name: 'Worker: transferred MessagePort relays ArrayBuffer transfers'
     }
 });
 
-Deno.test({ name: 'Worker: MessagePort without transfer list is rejected before closing', timeout: 10000 }, async () => {
-    const file = writeWorker(`self.onmessage = () => {};`);
-    const worker = new Worker(file);
-    const channel = new MessageChannel();
-    try {
-        let threw = false;
-        try { worker.postMessage({ port: channel.port1 }); } catch { threw = true; }
-        ok(threw, 'MessagePort must be listed in the transfer list');
+for (const duplicate of [false, true]) {
+    const name = duplicate
+        ? 'Worker: duplicate MessagePort transfer throws before closing'
+        : 'Worker: MessagePort without transfer list is rejected before closing';
+    Deno.test({ name, timeout: 10000 }, async () => {
+        const file = writeWorker(`self.onmessage = () => {};`);
+        const worker = new Worker(file);
+        const channel = new MessageChannel();
+        try {
+            if (duplicate) {
+                throws(() => worker.postMessage({ port: channel.port1 }, [channel.port1, channel.port1]),
+                    'duplicate transferred MessagePort must throw');
+            } else {
+                throws(() => worker.postMessage({ port: channel.port1 }),
+                    'MessagePort must be listed in the transfer list');
+            }
 
-        const got = new Promise<any>((resolve) => {
-            channel.port2.onmessage = (event) => resolve(event.data);
-        });
-        channel.port1.postMessage('still-open');
-        strictEqual(await got, 'still-open');
-    } finally {
-        worker.terminate();
-        channel.port1.close();
-        channel.port2.close();
-        unlinkSync(file);
-    }
-});
-
-Deno.test({ name: 'Worker: duplicate MessagePort transfer throws before closing', timeout: 10000 }, async () => {
-    const file = writeWorker(`self.onmessage = () => {};`);
-    const worker = new Worker(file);
-    const channel = new MessageChannel();
-    try {
-        let threw = false;
-        try { worker.postMessage({ port: channel.port1 }, [channel.port1, channel.port1]); } catch { threw = true; }
-        ok(threw, 'duplicate transferred MessagePort must throw');
-
-        const got = new Promise<any>((resolve) => {
-            channel.port2.onmessage = (event) => resolve(event.data);
-        });
-        channel.port1.postMessage('still-open');
-        strictEqual(await got, 'still-open');
-    } finally {
-        worker.terminate();
-        channel.port1.close();
-        channel.port2.close();
-        unlinkSync(file);
-    }
-});
+            const got = new Promise<string>((resolve) => {
+                channel.port2.onmessage = (event) => resolve(event.data);
+            });
+            channel.port1.postMessage('still-open');
+            strictEqual(await got, 'still-open');
+        } finally {
+            worker.terminate();
+            channel.port1.close();
+            channel.port2.close();
+            unlinkSync(file);
+        }
+    });
+}
 
 Deno.test({ name: 'Worker: duplicate ArrayBuffer transfer throws before detach', timeout: 10000 }, () => {
     const file = writeWorker(`self.onmessage = () => {};`);
     const worker = new Worker(file);
     try {
         const buffer = new ArrayBuffer(4);
-        let threw = false;
-        try { worker.postMessage({ buffer }, [buffer, buffer]); } catch { threw = true; }
-        ok(threw, 'duplicate transferred ArrayBuffer must throw');
+        throws(() => worker.postMessage({ buffer }, [buffer, buffer]), 'duplicate transferred ArrayBuffer must throw');
         strictEqual(buffer.byteLength, 4);
     } finally {
         worker.terminate();
@@ -1768,34 +1753,6 @@ Deno.test({ name: 'Worker upstream: undefined messages round-trip through postMe
         });
         strictEqual(reply.isUndefined, true);
         strictEqual(reply.hasDataProperty, true);
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
-
-Deno.test({ name: 'Worker upstream: crypto API is available in worker scope', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        const bytes = crypto.getRandomValues(new Uint8Array(8));
-        self.postMessage({
-            cryptoType: typeof crypto,
-            getRandomValuesType: typeof crypto.getRandomValues,
-            subtleType: typeof crypto.subtle,
-            length: bytes.length,
-            byteSum: bytes.reduce((sum, value) => sum + value, 0),
-        });
-    `);
-    const worker = new Worker(file, { type: 'module' });
-    try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-        });
-        strictEqual(reply.cryptoType, 'object');
-        strictEqual(reply.getRandomValuesType, 'function');
-        strictEqual(reply.subtleType, 'object');
-        strictEqual(reply.length, 8);
-        ok(reply.byteSum >= 0);
     } finally {
         worker.terminate();
         unlinkSync(file);

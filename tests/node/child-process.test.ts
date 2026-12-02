@@ -282,33 +282,20 @@ Deno.test({ name: 'child_process: spawnSync writes input to child stdin', timeou
 });
 
 Deno.test({ name: 'child_process upstream: process.execPath handles Node CLI eval print and warning flags', timeout: 10000 }, () => {
-    const evalShort = spawnSync(process.execPath, ['-e', 'console.log("eval-test-1")'], { encoding: 'utf8' });
-    strictEqual(evalShort.status, 0, evalShort.stderr);
-    strictEqual(evalShort.stdout.trim(), 'eval-test-1');
-
-    const evalLong = spawnSync(process.execPath, ['--eval', 'console.log("eval-test-2")'], { encoding: 'utf8' });
-    strictEqual(evalLong.status, 0, evalLong.stderr);
-    strictEqual(evalLong.stdout.trim(), 'eval-test-2');
-
-    const printShort = spawnSync(process.execPath, ['-p', '1 + 1'], { encoding: 'utf8' });
-    strictEqual(printShort.status, 0, printShort.stderr);
-    strictEqual(printShort.stdout.trim(), '2');
-
-    const printLong = spawnSync(process.execPath, ['--print', '"hello"'], { encoding: 'utf8' });
-    strictEqual(printLong.status, 0, printLong.stderr);
-    strictEqual(printLong.stdout.trim(), 'hello');
-
-    const printEval = spawnSync(process.execPath, ['-pe', '2 * 3'], { encoding: 'utf8' });
-    strictEqual(printEval.status, 0, printEval.stderr);
-    strictEqual(printEval.stdout.trim(), '6');
-
-    const noWarnings = spawnSync(process.execPath, ['--no-warnings', '-e', 'console.log("no-warnings-ok")'], { encoding: 'utf8' });
-    strictEqual(noWarnings.status, 0, noWarnings.stderr);
-    strictEqual(noWarnings.stdout.trim(), 'no-warnings-ok');
-
-    const v8Flag = spawnSync(process.execPath, ['--max-old-space-size=100', '-e', 'console.log("v8-flags-ok")'], { encoding: 'utf8' });
-    strictEqual(v8Flag.status, 0, v8Flag.stderr);
-    strictEqual(v8Flag.stdout.trim(), 'v8-flags-ok');
+    const cases: [string[], string][] = [
+        [['-e', 'console.log("eval-test-1")'], 'eval-test-1'],
+        [['--eval', 'console.log("eval-test-2")'], 'eval-test-2'],
+        [['-p', '1 + 1'], '2'],
+        [['--print', '"hello"'], 'hello'],
+        [['-pe', '2 * 3'], '6'],
+        [['--no-warnings', '-e', 'console.log("no-warnings-ok")'], 'no-warnings-ok'],
+        [['--max-old-space-size=100', '-e', 'console.log("v8-flags-ok")'], 'v8-flags-ok'],
+    ];
+    for (const [args, expected] of cases) {
+        const result = spawnSync(process.execPath, args, { encoding: 'utf8' });
+        strictEqual(result.status, 0, result.stderr);
+        strictEqual(result.stdout.trim(), expected);
+    }
 });
 
 Deno.test({ name: 'child_process: spawn emits spawn before stdio and exit events', timeout: 10000 }, async () => {

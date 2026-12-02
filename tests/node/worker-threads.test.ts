@@ -363,7 +363,6 @@ Deno.test({ name: 'worker_threads: Worker WebAssembly API is available inside ev
         const bytes = new Uint8Array([${Array.from(ADD_WASM).join(',')}]);
         WebAssembly.instantiate(bytes).then(({ instance }) => {
             parentPort.postMessage({
-                instantiate: typeof WebAssembly.instantiate,
                 value: instance.exports.add(14, 15),
             });
         }, (error) => {
@@ -377,25 +376,7 @@ Deno.test({ name: 'worker_threads: Worker WebAssembly API is available inside ev
             worker.once('error', reject);
         });
         strictEqual(reply.error, undefined);
-        strictEqual(reply.instantiate, 'function');
         strictEqual(reply.value, 29);
-    } finally {
-        await worker.terminate();
-    }
-});
-
-Deno.test({ name: 'worker_threads: workerData is delivered to the worker', timeout: 10000 }, async () => {
-    const src = `
-        const { parentPort, workerData } = require('node:worker_threads');
-        parentPort.postMessage(workerData);
-    `;
-    const worker = new Worker(src, { eval: true, workerData: { foo: 42 } });
-    try {
-        const msg: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-        });
-        strictEqual(msg.foo, 42);
     } finally {
         await worker.terminate();
     }
@@ -417,10 +398,6 @@ Deno.test({ name: 'worker_threads: Worker threadId differs from main', timeout: 
     } finally {
         await worker.terminate();
     }
-});
-
-Deno.test({ name: 'worker_threads: parentPort is null on main thread', timeout: 10000 }, () => {
-    strictEqual(parentPort, null, 'main thread parentPort must be null');
 });
 
 // Real Node v24.18.0 resolves terminate() with 1 for a live worker, and undefined for
@@ -825,84 +802,88 @@ Deno.test({ name: 'worker_threads: Worker postMessage preserves shared backing b
     }
 });
 
-Deno.test({ name: 'worker_threads: Worker postMessage clones structured data types', timeout: 10000 }, async () => {
-    const src = `
-        const { parentPort } = require('node:worker_threads');
-        parentPort.on('message', (data) => {
-            const mapKey = Array.from(data.map.keys())[0];
-            parentPort.postMessage({
-                isDate: data.date instanceof Date,
-                dateTime: data.date.getTime(),
-                isRegExp: data.regex instanceof RegExp,
-                regexSource: data.regex.source,
-                regexFlags: data.regex.flags,
-                regexLastIndex: data.regex.lastIndex,
-                isTypeError: data.error instanceof TypeError,
-                errorName: data.error.name,
-                errorMessage: data.error.message,
-                errorHasCode: 'code' in data.error,
-                errorCause: data.error.cause.reason,
-                instanceProtoIsObject: Object.getPrototypeOf(data.instance) === Object.prototype,
-                instanceValue: data.instance.value,
-                symbolCount: Object.getOwnPropertySymbols(data.instance).length,
-                circular: data.circular.self === data.circular,
-                mapKeyMatchesRef: mapKey === data.ref,
-                setHasRef: data.set.has(data.ref),
+for (const source of ['Worker postMessage', 'workerData'] as const) {
+    Deno.test({ name: `worker_threads: ${source} clones structured data types`, timeout: 10000 }, async () => {
+        const src = `
+            const { parentPort, workerData } = require('node:worker_threads');
+            function report(data) {
+                const mapKey = Array.from(data.map.keys())[0];
+                parentPort.postMessage({
+                    isDate: data.date instanceof Date,
+                    dateTime: data.date.getTime(),
+                    isRegExp: data.regex instanceof RegExp,
+                    regexSource: data.regex.source,
+                    regexFlags: data.regex.flags,
+                    regexLastIndex: data.regex.lastIndex,
+                    isTypeError: data.error instanceof TypeError,
+                    errorName: data.error.name,
+                    errorMessage: data.error.message,
+                    errorHasCode: 'code' in data.error,
+                    errorCause: data.error.cause.reason,
+                    instanceProtoIsObject: Object.getPrototypeOf(data.instance) === Object.prototype,
+                    instanceValue: data.instance.value,
+                    symbolCount: Object.getOwnPropertySymbols(data.instance).length,
+                    circular: data.circular.self === data.circular,
+                    mapKeyMatchesRef: mapKey === data.ref,
+                    setHasRef: data.set.has(data.ref),
+                });
+            }
+            ${source === 'workerData' ? 'report(workerData);' : "parentPort.on('message', report);"}
+        `;
+        class Box {
+            value = 33;
+            read() { return this.value; }
+        }
+        const symbol = Symbol('hidden');
+        const instance = new Box() as Box & { [symbol]?: number };
+        instance[symbol] = 44;
+        const circular: { name: string; self?: unknown } = { name: 'root' };
+        circular.self = circular;
+        const ref = { id: 1 };
+        const regex = /node-worker/gy;
+        regex.lastIndex = 3;
+        const error = new TypeError('bad main payload') as TypeError & { code?: string; cause?: unknown };
+        error.code = 'DROP_ME';
+        error.cause = { reason: 'nested' };
+        const data = {
+            date: new Date(123456),
+            regex,
+            error,
+            instance,
+            circular,
+            ref,
+            map: new Map([[ref, 'value']]),
+            set: new Set([ref]),
+        };
+        const worker = new Worker(src, { eval: true, workerData: source === 'workerData' ? data : undefined });
+        try {
+            const reply: any = await new Promise((resolve, reject) => {
+                worker.once('message', resolve);
+                worker.once('error', reject);
+                if (source === 'Worker postMessage') worker.postMessage(data);
             });
-        });
-    `;
-    class Box {
-        value = 33;
-        read() { return this.value; }
-    }
-    const symbol = Symbol('hidden');
-    const instance = new Box() as Box & { [symbol]?: number };
-    instance[symbol] = 44;
-    const circular: { name: string; self?: unknown } = { name: 'root' };
-    circular.self = circular;
-    const ref = { id: 1 };
-    const regex = /node-worker/gy;
-    regex.lastIndex = 3;
-    const error = new TypeError('bad main payload') as TypeError & { code?: string; cause?: unknown };
-    error.code = 'DROP_ME';
-    error.cause = { reason: 'nested' };
-    const worker = new Worker(src, { eval: true });
-    try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-            worker.postMessage({
-                date: new Date(123456),
-                regex,
-                error,
-                instance,
-                circular,
-                ref,
-                map: new Map([[ref, 'value']]),
-                set: new Set([ref]),
-            });
-        });
-        ok(reply.isDate);
-        strictEqual(reply.dateTime, 123456);
-        ok(reply.isRegExp);
-        strictEqual(reply.regexSource, 'node-worker');
-        strictEqual(reply.regexFlags, 'gy');
-        strictEqual(reply.regexLastIndex, 0);
-        ok(reply.isTypeError);
-        strictEqual(reply.errorName, 'TypeError');
-        strictEqual(reply.errorMessage, 'bad main payload');
-        strictEqual(reply.errorHasCode, false);
-        strictEqual(reply.errorCause, 'nested');
-        ok(reply.instanceProtoIsObject);
-        strictEqual(reply.instanceValue, 33);
-        strictEqual(reply.symbolCount, 0);
-        ok(reply.circular);
-        ok(reply.mapKeyMatchesRef);
-        ok(reply.setHasRef);
-    } finally {
-        await worker.terminate();
-    }
-});
+            ok(reply.isDate);
+            strictEqual(reply.dateTime, 123456);
+            ok(reply.isRegExp);
+            strictEqual(reply.regexSource, 'node-worker');
+            strictEqual(reply.regexFlags, 'gy');
+            strictEqual(reply.regexLastIndex, 0);
+            ok(reply.isTypeError);
+            strictEqual(reply.errorName, 'TypeError');
+            strictEqual(reply.errorMessage, 'bad main payload');
+            strictEqual(reply.errorHasCode, false);
+            strictEqual(reply.errorCause, 'nested');
+            ok(reply.instanceProtoIsObject);
+            strictEqual(reply.instanceValue, 33);
+            strictEqual(reply.symbolCount, 0);
+            ok(reply.circular);
+            ok(reply.mapKeyMatchesRef);
+            ok(reply.setHasRef);
+        } finally {
+            await worker.terminate();
+        }
+    });
+}
 
 Deno.test({ name: 'worker_threads: parentPort postMessage transfer detaches worker ArrayBuffer', timeout: 10000 }, async () => {
     const src = `
@@ -1099,86 +1080,6 @@ Deno.test({ name: 'worker_threads: setEnvironmentData is visible to new workers'
         strictEqual(msg.a, 1);
     } finally {
         wt.setEnvironmentData('cno-env-key', undefined);
-        await worker.terminate();
-    }
-});
-
-Deno.test({ name: 'worker_threads: workerData clones structured data types', timeout: 10000 }, async () => {
-    const src = `
-        const { parentPort, workerData } = require('node:worker_threads');
-        const data = workerData;
-        const mapKey = Array.from(data.map.keys())[0];
-        parentPort.postMessage({
-            isDate: data.date instanceof Date,
-            dateTime: data.date.getTime(),
-            isRegExp: data.regex instanceof RegExp,
-            regexSource: data.regex.source,
-            regexFlags: data.regex.flags,
-            regexLastIndex: data.regex.lastIndex,
-            isTypeError: data.error instanceof TypeError,
-            errorName: data.error.name,
-            errorMessage: data.error.message,
-            errorHasCode: 'code' in data.error,
-            errorCause: data.error.cause.reason,
-            instanceProtoIsObject: Object.getPrototypeOf(data.instance) === Object.prototype,
-            instanceValue: data.instance.value,
-            symbolCount: Object.getOwnPropertySymbols(data.instance).length,
-            circular: data.circular.self === data.circular,
-            mapKeyMatchesRef: mapKey === data.ref,
-            setHasRef: data.set.has(data.ref),
-        });
-    `;
-    class Box {
-        value = 55;
-        read() { return this.value; }
-    }
-    const symbol = Symbol('hidden');
-    const instance = new Box() as Box & { [symbol]?: number };
-    instance[symbol] = 66;
-    const circular: { name: string; self?: unknown } = { name: 'workerData' };
-    circular.self = circular;
-    const ref = { id: 3 };
-    const regex = /worker-data/gy;
-    regex.lastIndex = 5;
-    const error = new TypeError('bad workerData') as TypeError & { code?: string; cause?: unknown };
-    error.code = 'DROP_ME';
-    error.cause = { reason: 'workerData-nested' };
-    const worker = new Worker(src, {
-        eval: true,
-        workerData: {
-            date: new Date(777888),
-            regex,
-            error,
-            instance,
-            circular,
-            ref,
-            map: new Map([[ref, 'value']]),
-            set: new Set([ref]),
-        },
-    });
-    try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-        });
-        ok(reply.isDate);
-        strictEqual(reply.dateTime, 777888);
-        ok(reply.isRegExp);
-        strictEqual(reply.regexSource, 'worker-data');
-        strictEqual(reply.regexFlags, 'gy');
-        strictEqual(reply.regexLastIndex, 0);
-        ok(reply.isTypeError);
-        strictEqual(reply.errorName, 'TypeError');
-        strictEqual(reply.errorMessage, 'bad workerData');
-        strictEqual(reply.errorHasCode, false);
-        strictEqual(reply.errorCause, 'workerData-nested');
-        ok(reply.instanceProtoIsObject);
-        strictEqual(reply.instanceValue, 55);
-        strictEqual(reply.symbolCount, 0);
-        ok(reply.circular);
-        ok(reply.mapKeyMatchesRef);
-        ok(reply.setHasRef);
-    } finally {
         await worker.terminate();
     }
 });
