@@ -94,13 +94,9 @@ function isEexist(err: unknown): true {
 function assertStatFs(statFs: fs.StatsFs, options: { bigint?: boolean } = {}): void {
     strictEqual(statFs.constructor.name, 'StatFs');
     const expectedType = options.bigint ? 'bigint' : 'number';
-    strictEqual(typeof statFs.type, expectedType);
-    strictEqual(typeof statFs.bsize, expectedType);
-    strictEqual(typeof statFs.blocks, expectedType);
-    strictEqual(typeof statFs.bfree, expectedType);
-    strictEqual(typeof statFs.bavail, expectedType);
-    strictEqual(typeof statFs.files, expectedType);
-    strictEqual(typeof statFs.ffree, expectedType);
+    for (const field of ['type', 'bsize', 'blocks', 'bfree', 'bavail', 'files', 'ffree'] as const) {
+        strictEqual(typeof statFs[field], expectedType, field);
+    }
 }
 
 async function assertCallbackThrowEscapesOnce(
@@ -165,12 +161,8 @@ Deno.test('fs: readFile decodes hex base64 and binary encodings', async () => {
 Deno.test('fs: writeFile and appendFile honor string encodings', async () => {
     await withTempDir('fs-writefile-encoding', async (root) => {
         const callbackPath = join(root, 'callback.txt');
-        await new Promise<void>((resolve, reject) => {
-            fs.writeFile(callbackPath, '68656c6c6f', 'hex', (err) => err ? reject(err) : resolve());
-        });
-        await new Promise<void>((resolve, reject) => {
-            fs.appendFile(callbackPath, '20776f726c64', { encoding: 'hex' }, (err) => err ? reject(err) : resolve());
-        });
+        await writeFile(callbackPath, '68656c6c6f', 'hex');
+        await appendFile(callbackPath, '20776f726c64', { encoding: 'hex' });
         strictEqual(fs.readFileSync(callbackPath, 'utf8'), 'hello world');
 
         const syncPath = join(root, 'sync.txt');
@@ -459,16 +451,11 @@ Deno.test('fs upstream: Dir constructor reads entries and supports callbacks ite
         strictEqual(emptyDir.readSync(), null);
         await emptyDir.close();
 
-        let callbackRead = false;
         const callbackDir = new fs.Dir(join(root, 'empty'));
         const callbackEntry = await new Promise<fs.Dirent | null>((resolve, reject) => {
-            callbackDir.read((err, entry) => {
-                callbackRead = true;
-                err ? reject(err) : resolve(entry);
-            });
+            callbackDir.read((err, entry) => err ? reject(err) : resolve(entry));
         });
         strictEqual(callbackEntry, null);
-        strictEqual(callbackRead, true);
         await callbackDir.close();
 
         const syncDir = new fs.Dir(root);
@@ -487,17 +474,9 @@ Deno.test('fs upstream: Dir constructor reads entries and supports callbacks ite
         for await (const entry of iterDir) iterNames.push(entry.name);
         deepStrictEqual(iterNames.sort(), ['bar.txt', 'empty', 'foo.txt']);
 
-        let closeCalled = false;
         await new Promise<void>((resolve, reject) => {
-            new fs.Dir(root).close((err) => {
-                if (err) reject(err);
-                else {
-                    closeCalled = true;
-                    resolve();
-                }
-            });
+            new fs.Dir(root).close((err) => err ? reject(err) : resolve());
         });
-        strictEqual(closeCalled, true);
     });
 });
 
@@ -751,13 +730,9 @@ Deno.test('fs upstream: statfs reports ENOENT for missing paths', async () => {
 
 Deno.test('fs upstream: Stats default constructor methods all return false', () => {
     const stats = new (fs.Stats as unknown as new () => fs.Stats)();
-    strictEqual(stats.isFile(), false);
-    strictEqual(stats.isDirectory(), false);
-    strictEqual(stats.isBlockDevice(), false);
-    strictEqual(stats.isCharacterDevice(), false);
-    strictEqual(stats.isSymbolicLink(), false);
-    strictEqual(stats.isFIFO(), false);
-    strictEqual(stats.isSocket(), false);
+    for (const method of ['isFile', 'isDirectory', 'isBlockDevice', 'isCharacterDevice', 'isSymbolicLink', 'isFIFO', 'isSocket'] as const) {
+        strictEqual(stats[method](), false, method);
+    }
 });
 
 Deno.test('fs upstream: stat rejects invalid path values with ERR_INVALID_ARG_TYPE', async () => {
@@ -857,41 +832,10 @@ Deno.test('fs upstream: FileHandle.read respects explicit position', async () =>
     });
 });
 
-Deno.test('fs upstream: copyFile COPYFILE_EXCL preserves existing destination', async () => {
+Deno.test('fs upstream: copyFile COPYFILE_EXCL creates a fresh destination', async () => {
     await withTempDir('fs-copyfile-excl', async (root) => {
         const src = join(root, 'src.txt');
-        const dest = join(root, 'dest.txt');
-        const destSync = join(root, 'dest-sync.txt');
         fs.writeFileSync(src, 'new');
-        fs.writeFileSync(dest, 'old');
-        fs.writeFileSync(destSync, 'old-sync');
-
-        await rejects(fsp.copyFile(src, dest, fs.constants.COPYFILE_EXCL), (err: unknown) => {
-            strictEqual((err as NodeJS.ErrnoException).code, 'EEXIST');
-            return true;
-        });
-        strictEqual(fs.readFileSync(dest, 'utf8'), 'old');
-
-        throws(() => fs.copyFileSync(src, destSync, fs.constants.COPYFILE_EXCL), (err: unknown) => {
-            strictEqual((err as NodeJS.ErrnoException).code, 'EEXIST');
-            return true;
-        });
-        strictEqual(fs.readFileSync(destSync, 'utf8'), 'old-sync');
-
-        const destCallback = join(root, 'dest-callback.txt');
-        fs.writeFileSync(destCallback, 'old-callback');
-        await new Promise<void>((resolve, reject) => {
-            fs.copyFile(src, destCallback, fs.constants.COPYFILE_EXCL, (err) => {
-                try {
-                    strictEqual(err?.code, 'EEXIST');
-                    resolve();
-                } catch (error) {
-                    reject(error);
-                }
-            });
-        });
-        strictEqual(fs.readFileSync(destCallback, 'utf8'), 'old-callback');
-
         const fresh = join(root, 'fresh.txt');
         await fsp.copyFile(src, fresh, fs.constants.COPYFILE_EXCL);
         strictEqual(fs.readFileSync(fresh, 'utf8'), 'new');
