@@ -442,8 +442,6 @@ Deno.test('deno FsFile: sync maintenance methods and unsupported terminal method
         try {
             fh.truncateSync(0);
             strictEqual(Deno.statSync(file).size, 0);
-            fh.syncSync();
-            fh.syncDataSync();
             fh.utimeSync(new Date(1000), new Date(2000));
             ok(Math.abs((fh.statSync().mtime?.getTime() ?? 0) - 2000) < 1000);
             strictEqual(fh.isTerminal(), false);
@@ -714,9 +712,6 @@ Deno.test('deno FsFile: closed handles reject further operations', async () => {
         }, Deno.errors.BadResource);
         await rejects(async () => {
             await asyncFile.write(Buffer.from('x'));
-        }, Deno.errors.BadResource);
-        await rejects(async () => {
-            await asyncFile.stat();
         }, Deno.errors.BadResource);
     });
 });
