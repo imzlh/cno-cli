@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import Bun, { spawn, spawnSync } from 'bun';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -403,11 +403,8 @@ Deno.test({ name: 'bun: process validation throws synchronously without launchin
     const controller = new AbortController();
     controller.abort('cancelled');
     throws(() => spawn(['/bin/sh'], { signal: controller.signal }), (error: Error) => error.name === 'AbortError');
-    await rejects(async () => {
-        const child = spawn(['/bin/sh', '-c', 'sleep 5'], { timeout: 5, stdout: 'ignore', stderr: 'ignore' });
-        strictEqual(await child.exited, 143);
-        throw new Error('timeout-observed');
-    }, /timeout-observed/);
+    const child = spawn(['/bin/sh', '-c', 'sleep 5'], { timeout: 5, stdout: 'ignore', stderr: 'ignore' });
+    strictEqual(await child.exited, 143);
 });
 
 Deno.test({ name: 'bun: process rejects NUL bytes, unknown killSignal, and sync-only unsupported argv0', ignore: isWindows, timeout: 10000 }, () => {

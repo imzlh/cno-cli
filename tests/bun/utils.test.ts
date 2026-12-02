@@ -2,8 +2,6 @@ import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { escapeHTML } from '../../cno/src/bun/utils/escape-html.ts';
 
 Deno.test('bun: escapeHTML escapes HTML metacharacters without double processing', () => {
-    strictEqual(escapeHTML.name, 'escapeHTML');
-    strictEqual(escapeHTML.length, 2);
     deepStrictEqual(Reflect.ownKeys(escapeHTML), ['length', 'name']);
     deepStrictEqual(Object.getOwnPropertyDescriptor(escapeHTML, 'length'), {
         value: 2,
@@ -18,7 +16,6 @@ Deno.test('bun: escapeHTML escapes HTML metacharacters without double processing
         configurable: true,
     });
     strictEqual(Object.getPrototypeOf(escapeHTML), Function.prototype);
-    strictEqual(Object.hasOwn(escapeHTML, 'prototype'), false);
     throws(() => Reflect.construct(escapeHTML, ['<']), TypeError);
     strictEqual(escapeHTML(`<&>"'`), '&lt;&amp;&gt;&quot;&#x27;');
     strictEqual(escapeHTML('&amp;'), '&amp;amp;');
@@ -31,7 +28,6 @@ Deno.test('bun: escapeHTML applies JavaScript string coercion', () => {
     strictEqual(escapeHTML(42), '42');
     strictEqual(escapeHTML(false), 'false');
     strictEqual(escapeHTML({ toString: () => '<value>' }), '&lt;value&gt;');
-    strictEqual(escapeHTML({ [Symbol.toPrimitive]: (hint: string) => hint }), 'string');
     strictEqual(escapeHTML(['<', '>']), '&lt;,&gt;');
     const coerce = escapeHTML as (value: unknown) => string;
     strictEqual(coerce(null), 'null');

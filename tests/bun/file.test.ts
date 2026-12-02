@@ -55,7 +55,6 @@ Deno.test({ name: 'bun: file lazily reads paths and local file URLs', timeout: 1
         strictEqual(Bun.file, file);
         strictEqual(fromPath.name, path);
         strictEqual(fromUrl.name, path);
-        deepStrictEqual(Object.keys(fromPath), []);
         deepStrictEqual(Reflect.ownKeys(fromPath), []);
         Reflect.set(fromPath, 'path', join(root, 'not-the-source.txt'));
         Reflect.set(fromPath, 'rangeStart', 999);
@@ -308,10 +307,7 @@ Deno.test('bun: descriptor BunFiles stream as write sources and expose deletion 
 });
 
 Deno.test('bun: descriptor construction validates eagerly but use stays lazy', async () => {
-    for (const value of [-1, 2 ** 31]) {
-        throws(() => file(value), { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' });
-    }
-    for (const value of [1.5, NaN, Infinity]) {
+    for (const value of [-1, 2 ** 31, 1.5, NaN, Infinity]) {
         throws(() => file(value), { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' });
     }
 
@@ -755,16 +751,10 @@ Deno.test({ name: 'bun: write recognizes Blob inputs by intrinsic slots', timeou
         strictEqual(getterCalls, 0);
 
         for (const value of [Object.create(Blob.prototype), new Proxy(new Blob(['proxy']), {})]) {
-            strictEqual(await write(path, value), 13);
-            strictEqual(await file(path).text(), '[object Blob]');
-            strictEqual(await file(path).write(value), 13);
-            strictEqual(await file(path).text(), '[object Blob]');
+            await writeBoth(value, '[object Blob]');
         }
         const custom = { toString: () => 'custom' };
-        strictEqual(await write(path, custom as never), 6);
-        strictEqual(await file(path).text(), 'custom');
-        strictEqual(await file(path).write(custom as never), 6);
-        strictEqual(await file(path).text(), 'custom');
+        await writeBoth(custom as never, 'custom');
 
         const blobDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Blob')!;
         const fileDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'File')!;
