@@ -323,6 +323,29 @@ Deno.test('url: domainToUnicode leaves non-punycode ASCII labels unchanged', () 
 Deno.test('url: domainToUnicode preserves bracketed IPv6 literals', () => {
     strictEqual(nodeUrl.domainToUnicode('[::1]'), '[::1]');
     strictEqual(nodeUrl.domainToUnicode('[2001:db8::1]'), '[2001:db8::1]');
+    strictEqual(nodeUrl.domainToUnicode('[2001:DB8:0:0:1:0:0:1]'), '[2001:db8::1:0:0:1]');
+    strictEqual(nodeUrl.domainToUnicode('[1:0:0:2:0:0:0:4]'), '[1:0:0:2::4]');
+    strictEqual(nodeUrl.domainToUnicode('[::ffff:192.0.2.128]'), '[::ffff:c000:280]');
+    strictEqual(nodeUrl.domainToUnicode('[::192.0.2.128]'), '[::c000:280]');
+    strictEqual(nodeUrl.domainToUnicode('[2001:0DB8:0000:0000:0000:0000:0000:0001]'), '[2001:db8::1]');
+});
+
+Deno.test('url: domainToUnicode rejects malformed bracketed IPv6 literals', () => {
+    for (const address of [
+        '[abcd]',
+        '[1:2:3:4:5:6:7]',
+        '[1:2:3:4:5:6:7:8:9]',
+        '[1::2::3]',
+        '[:::1]',
+        '[::g]',
+        '[192.0.2.1::]',
+        '[fe80::1%25eth0]',
+        '[::ffff:192.000.2.1]',
+        '[::ffff:256.0.2.1]',
+        '[[::1]]',
+    ]) {
+        strictEqual(nodeUrl.domainToUnicode(address), '');
+    }
 });
 
 // UTS-46 runs with VerifyDnsLength=false and UseSTD3ASCIIRules=false, so a long

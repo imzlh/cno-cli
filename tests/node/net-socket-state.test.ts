@@ -791,6 +791,8 @@ Deno.test('net: IP validators and SocketAddress reject malformed input', () => {
     strictEqual(net.isIPv4('01.2.3.4'), false);
     strictEqual(net.isIPv6('1:2:3'), false);
     strictEqual(net.isIPv6('1::2::3'), false);
+    strictEqual(net.isIPv6('192.0.2.1::'), false);
+    strictEqual(net.isIPv6('192.0.2.1::1'), false);
     strictEqual(net.isIPv6('::ffff:192.0.2.1'), true);
     strictEqual(net.isIPv6('fe80::1%eth0'), true);
     throws(() => new net.SocketAddress({ address: '::1', family: 'ipv4' }));
