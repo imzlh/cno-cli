@@ -8,93 +8,69 @@
  * second wedges DevTools with no error shown.
  */
 
-import { ok, rejects, strictEqual } from 'node:assert';
-import { ObjectStore } from '../../src/inspector/main/object-store';
+import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
+import { Serializer } from '../../src/inspector/main/remote-object';
 import { Inspector } from '../../src/inspector/main/inspector';
 import { MainEndpoint } from '../../src/inspector/transport/main-endpoint';
 import { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
 import { PipeKind } from '../../src/inspector/shared/wire';
 
-/** Reach the private groups map; there is no public accessor and none is wanted. */
-function groupCount(store: ObjectStore): number {
-    return (Reflect.get(store, 'groups') as Map<string, Set<string>>).size;
-}
-
-function storeSize(store: ObjectStore): number {
-    return (Reflect.get(store, 'store') as Map<string, unknown>).size;
-}
-
-Deno.test('object-store: releasing the last member drops the group', () => {
-    const store = new ObjectStore();
-    const id = store.add({ a: 1 }, 'group-1');
-    strictEqual(groupCount(store), 1);
-
-    store.release(id);
-    strictEqual(storeSize(store), 0);
-    // Group names come straight from DevTools' objectGroup param. Before this was
-    // fixed an emptied group left its Set behind forever, so a session that used
-    // many group names grew the map without bound.
-    strictEqual(groupCount(store), 0, 'an emptied group must not linger');
-});
-
-Deno.test('object-store: many distinct groups do not accumulate once released', () => {
-    const store = new ObjectStore();
+Deno.test('serializer: many distinct groups do not accumulate once released', () => {
+    const serializer = new Serializer();
     const ids: string[] = [];
-    for (let i = 0; i < 500; i++) ids.push(store.add({ i }, `group-${i}`));
-    strictEqual(groupCount(store), 500);
+    for (let i = 0; i < 500; i++) ids.push(serializer.add({ i }, `group-${i}`));
+    deepStrictEqual(serializer.memoryUsage(), { objectCount: 500, objectGroupCount: 500 });
 
-    for (const id of ids) store.release(id);
-    strictEqual(storeSize(store), 0);
-    strictEqual(groupCount(store), 0, 'releasing every object must leave no groups');
+    for (const id of ids) serializer.release(id);
+    deepStrictEqual(serializer.memoryUsage(), { objectCount: 0, objectGroupCount: 0 });
 });
 
-Deno.test('object-store: releaseGroup clears both the entries and the group', () => {
-    const store = new ObjectStore();
-    const a = store.add({ a: 1 }, 'backtrace');
-    const b = store.add({ b: 2 }, 'backtrace');
-    const keep = store.add({ c: 3 }, 'console');
+Deno.test('serializer: releaseGroup clears both the entries and the group', () => {
+    const serializer = new Serializer();
+    const a = serializer.add({ a: 1 }, 'backtrace');
+    const b = serializer.add({ b: 2 }, 'backtrace');
+    const keep = serializer.add({ c: 3 }, 'console');
 
-    store.releaseGroup('backtrace');
-    strictEqual(store.resolve(a), undefined);
-    strictEqual(store.resolve(b), undefined);
+    serializer.releaseGroup('backtrace');
+    strictEqual(serializer.resolve(a), undefined);
+    strictEqual(serializer.resolve(b), undefined);
     // Releasing one group must not touch another.
-    ok(store.resolve(keep) !== undefined, 'an unrelated group must survive');
-    strictEqual(groupCount(store), 1);
-    strictEqual(storeSize(store), 1);
+    ok(serializer.resolve(keep) !== undefined, 'an unrelated group must survive');
+    deepStrictEqual(serializer.memoryUsage(), { objectCount: 1, objectGroupCount: 1 });
 
     // Releasing an unknown group is a no-op, not a throw: DevTools sends stale ids.
-    store.releaseGroup('never-existed');
-    strictEqual(storeSize(store), 1);
+    serializer.releaseGroup('never-existed');
+    deepStrictEqual(serializer.memoryUsage(), { objectCount: 1, objectGroupCount: 1 });
 });
 
-Deno.test('object-store: releasing an unknown id is a no-op', () => {
-    const store = new ObjectStore();
-    const id = store.add({ a: 1 }, 'g');
-    store.release('obj:99999');
-    store.release(id);
-    store.release(id); // double release must not throw or corrupt the maps
-    strictEqual(storeSize(store), 0);
-    strictEqual(groupCount(store), 0);
+Deno.test('serializer: releasing an unknown id is a no-op', () => {
+    const serializer = new Serializer();
+    const id = serializer.add({ a: 1 }, 'g');
+    serializer.release('obj:99999');
+    serializer.release(id);
+    serializer.release(id);
+    deepStrictEqual(serializer.memoryUsage(), { objectCount: 0, objectGroupCount: 0 });
 });
 
-Deno.test('object-store: the store is bounded and eviction keeps groups consistent', () => {
-    const store = new ObjectStore();
+Deno.test('serializer: the store is bounded and eviction keeps groups consistent', () => {
+    const serializer = new Serializer();
     // MAX_STORE_SIZE is memory-tier dependent (1000/3000/10000), so drive well past
     // the largest tier and assert the invariant rather than a specific cap.
-    for (let i = 0; i < 12_000; i++) store.add({ i }, `g-${i % 8}`);
+    for (let i = 0; i < 12_000; i++) serializer.add({ i }, `g-${i % 8}`);
 
-    ok(storeSize(store) <= 10_000, `store must stay bounded, got ${storeSize(store)}`);
+    const { objectCount } = serializer.memoryUsage();
+    ok(objectCount <= 10_000, `store must stay bounded, got ${objectCount}`);
     // Eviction goes through release(), so an evicted id must never be left behind in
     // a group Set — otherwise the group map grows even though the store is capped.
-    const groups = Reflect.get(store, 'groups') as Map<string, Set<string>>;
+    const groups = Reflect.get(serializer, 'groups') as Map<string, Set<string>>;
     let tracked = 0;
     for (const ids of groups.values()) {
         for (const id of ids) {
-            ok(store.has(id), `group holds ${id} which is no longer in the store`);
+            ok(serializer.has(id), `group holds ${id} which is no longer in the store`);
             tracked++;
         }
     }
-    strictEqual(tracked, storeSize(store), 'group membership must match the store exactly');
+    strictEqual(tracked, objectCount, 'group membership must match the store exactly');
 });
 
 /** Minimal MessagePipe stand-in; records what was posted and lets a test inject. */

@@ -1,6 +1,7 @@
 /** Serialize live JS values into CDP RemoteObjects, minting objectIds. */
 
-import { ObjectStore } from './object-store';
+import { getMemoryTier } from '../../../cno/src/utils/memory-tier';
+import { serializeNumber, safeFnString, safeString } from '../shared/cdp';
 import type {
 	GetPropertiesResponse,
 	ObjectPreview,
@@ -13,24 +14,70 @@ import type {
 
 const MAX_PREVIEW_PROPS = 5;
 const MAX_STR = 100;
-import { serializeNumber, safeFnString, safeString } from '../shared/cdp';
 type InspectableFunction = object & { name?: string };
 const MAX_PROPS = 500; // cap getProperties to avoid oversized WS frames
+interface Entry { value: unknown; group: string }
+
+const MAX_STORE_SIZE = { low: 1000, normal: 3000, high: 10000 }[getMemoryTier()] ?? 3000;
 
 /** Index access helper that never throws on primitives. */
 type Indexable = Record<PropertyKey, unknown>;
 
 export class Serializer {
-	constructor(private store: ObjectStore = new ObjectStore()) {}
+	private objSeq = 0;
+	private store = new Map<string, Entry>();
+	private groups = new Map<string, Set<string>>();
 
-	// ── object-store delegation ───────────────────────────────────────
-	add(value: unknown, group = 'default'): string { return this.store.add(value, group); }
-	resolve(objectId: string): unknown { return this.store.resolve(objectId); }
-	has(objectId: string): boolean { return this.store.has(objectId); }
-	groupOf(objectId: string): string | undefined { return this.store.groupOf(objectId); }
-	release(objectId: string): void { this.store.release(objectId); }
-	releaseGroup(group: string): void { this.store.releaseGroup(group); }
-	memoryUsage(): { objectCount: number; objectGroupCount: number } { return this.store.memoryUsage(); }
+	add(value: unknown, group = 'default'): string {
+		if (this.store.size >= MAX_STORE_SIZE) this.evictOldest();
+		const id = `obj:${++this.objSeq}`;
+		this.store.set(id, { value, group });
+		let ids = this.groups.get(group);
+		if (!ids) {
+			ids = new Set<string>();
+			this.groups.set(group, ids);
+		}
+		ids.add(id);
+		return id;
+	}
+
+	resolve(objectId: string): unknown {
+		return this.store.get(objectId)?.value;
+	}
+
+	has(objectId: string): boolean {
+		return this.store.has(objectId);
+	}
+
+	groupOf(objectId: string): string | undefined {
+		return this.store.get(objectId)?.group;
+	}
+
+	memoryUsage(): { objectCount: number; objectGroupCount: number } {
+		return { objectCount: this.store.size, objectGroupCount: this.groups.size };
+	}
+
+	release(objectId: string): void {
+		const entry = this.store.get(objectId);
+		if (!entry) return;
+		this.store.delete(objectId);
+		const ids = this.groups.get(entry.group);
+		if (!ids) return;
+		ids.delete(objectId);
+		if (ids.size === 0) this.groups.delete(entry.group);
+	}
+
+	releaseGroup(group: string): void {
+		const ids = this.groups.get(group);
+		if (!ids) return;
+		for (const id of ids) this.store.delete(id);
+		this.groups.delete(group);
+	}
+
+	private evictOldest(): void {
+		const oldest = this.store.keys().next().value;
+		if (oldest !== undefined) this.release(oldest);
+	}
 
 	// ── serialization ────────────────────────────────────────────
 	serialize(value: unknown, group = 'default', opts: { preview?: boolean } = {}): RemoteObject {

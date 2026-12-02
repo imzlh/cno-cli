@@ -1,5 +1,4 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
-import { ObjectStore } from '../../src/inspector/main/object-store.ts';
 import { Serializer } from '../../src/inspector/main/remote-object.ts';
 import { MainEndpoint } from '../../src/inspector/transport/main-endpoint.ts';
 import { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint.ts';
@@ -139,22 +138,21 @@ Deno.test('inspector channel rpc: invalid methods and asynchronous handlers repl
     ]);
 });
 
-Deno.test('inspector object store: release object and group are idempotent', () => {
-    const store = new ObjectStore();
-    const first = store.add({ a: 1 }, 'console');
-    const second = store.add({ b: 2 }, 'console');
-    const other = store.add({ c: 3 }, 'watch');
+Deno.test('inspector serializer: release object and group are idempotent', () => {
+    const serializer = new Serializer();
+    const first = serializer.add({ a: 1 }, 'console');
+    const second = serializer.add({ b: 2 }, 'console');
+    const other = serializer.add({ c: 3 }, 'watch');
 
-    strictEqual(store.has(first), true);
-    strictEqual(store.groupOf(first), 'console');
-    store.release(first);
-    strictEqual(store.has(first), false);
-    store.release(first);
+    strictEqual(serializer.groupOf(first), 'console');
+    serializer.release(first);
+    strictEqual(serializer.has(first), false);
+    serializer.release(first);
 
-    store.releaseGroup('console');
-    strictEqual(store.has(second), false);
-    strictEqual(store.has(other), true);
-    store.releaseGroup('missing');
+    serializer.releaseGroup('console');
+    strictEqual(serializer.has(second), false);
+    strictEqual(serializer.has(other), true);
+    serializer.releaseGroup('missing');
 });
 
 Deno.test('inspector serializer: primitives and object ids match CDP RemoteObject shape', () => {

@@ -1,9 +1,9 @@
 /**
  * In-process tests for `src/inspector/main/evaluator.ts` (compileScript/runScript)
- * and the released-handle contract in `src/inspector/main/object-store.ts`.
+ * and the released-handle contract in `src/inspector/main/remote-object.ts`.
  *
  * `Evaluator` and `Serializer` are both trivially constructible (Serializer
- * defaults its own ObjectStore), so this imports them by relative path and drives
+ * owns its object handles), so this imports them by relative path and drives
  * the working-tree TypeScript with no rebuild.
  *
  * The compileScript diff (`export default (...)` plus a counter-based scriptId) had
@@ -14,7 +14,6 @@
 import { ok, strictEqual } from 'node:assert';
 import { Evaluator } from '../../src/inspector/main/evaluator';
 import { Serializer } from '../../src/inspector/main/remote-object';
-import { ObjectStore } from '../../src/inspector/main/object-store';
 import type { RpcParams } from '../../src/inspector/shared/rpc-contract';
 
 function newEvaluator(): { evaluator: Evaluator; serializer: Serializer } {
@@ -167,54 +166,42 @@ Deno.test('evaluator: callFunctionOn with no objectId still runs (global receive
     strictEqual(res.result?.value, 5, `expected 5, got ${JSON.stringify(res)}`);
 });
 
-Deno.test('object-store: a released id does not resolve to a live value', () => {
-    const store = new ObjectStore();
+Deno.test('serializer: a released id does not resolve to a live value', () => {
+    const serializer = new Serializer();
     const target = { a: 1 };
-    const id = store.add(target, 'grp');
-    strictEqual(store.resolve(id), target);
-    store.release(id);
-    strictEqual(store.has(id), false, 'a released id must not be present');
-    strictEqual(store.resolve(id), undefined, 'a released id must not resolve');
+    const id = serializer.add(target, 'grp');
+    strictEqual(serializer.resolve(id), target);
+    serializer.release(id);
+    strictEqual(serializer.has(id), false, 'a released id must not be present');
+    strictEqual(serializer.resolve(id), undefined, 'a released id must not resolve');
 });
 
-Deno.test('object-store: ids are never reused after release', () => {
-    const store = new ObjectStore();
+Deno.test('serializer: ids are never reused after release', () => {
+    const serializer = new Serializer();
     // A reused id would let a stale DevTools reference silently address a DIFFERENT
     // object — the released-handle-reuse hazard. The seq counter only ever advances.
-    const first = store.add({ tag: 'first' }, 'grp');
-    store.release(first);
+    const first = serializer.add({ tag: 'first' }, 'grp');
+    serializer.release(first);
     const seen = new Set<string>([first]);
     for (let i = 0; i < 100; i++) {
-        const id = store.add({ i }, 'grp');
+        const id = serializer.add({ i }, 'grp');
         ok(!seen.has(id), `id ${id} was reused after release`);
         seen.add(id);
-        store.release(id);
+        serializer.release(id);
     }
 });
 
-Deno.test('object-store: releasing by group leaves no resolvable handles behind', () => {
-    const store = new ObjectStore();
-    const ids = [store.add({ a: 1 }, 'g'), store.add({ b: 2 }, 'g'), store.add({ c: 3 }, 'g')];
-    const other = store.add({ d: 4 }, 'other');
-    store.releaseGroup('g');
+Deno.test('serializer: releasing by group leaves no resolvable handles behind', () => {
+    const serializer = new Serializer();
+    const ids = [serializer.add({ a: 1 }, 'g'), serializer.add({ b: 2 }, 'g'), serializer.add({ c: 3 }, 'g')];
+    const other = serializer.add({ d: 4 }, 'other');
+    serializer.releaseGroup('g');
     for (const id of ids) {
-        strictEqual(store.has(id), false, `${id} must be gone`);
-        strictEqual(store.resolve(id), undefined, `${id} must not resolve`);
-        strictEqual(store.groupOf(id), undefined, `${id} must have no group`);
+        strictEqual(serializer.has(id), false, `${id} must be gone`);
+        strictEqual(serializer.resolve(id), undefined, `${id} must not resolve`);
+        strictEqual(serializer.groupOf(id), undefined, `${id} must have no group`);
     }
-    strictEqual((store.resolve(other) as { d: number }).d, 4, 'unrelated groups survive');
-    ok(store.has(other), 'a different group must be untouched');
-});
-
-Deno.test('object-store: a released id is still released after its group is dropped', () => {
-    const store = new ObjectStore();
-    // The diff deletes an empty group from `groups`. Releasing the same id again
-    // afterwards must stay a no-op rather than throwing on the missing group.
-    const id = store.add({ a: 1 }, 'solo');
-    store.release(id);
-    store.release(id);
-    store.releaseGroup('solo');
-    strictEqual(store.has(id), false);
+    strictEqual((serializer.resolve(other) as { d: number }).d, 4, 'unrelated groups survive');
 });
 
 Deno.test('serializer: getProperties on a released id is empty, not an error', () => {
