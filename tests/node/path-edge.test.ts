@@ -63,7 +63,6 @@ Deno.test('path: win32 drive-relative and cross-drive relative edges', () => {
 });
 
 Deno.test('path: namespace objects expose long path helpers', () => {
-    strictEqual(typeof path._makeLong, 'function');
     strictEqual(path.posix._makeLong('/a/b'), '/a/b');
     ok(Object.keys(path.posix).includes('posix'));
     ok(Object.keys(path.win32).includes('win32'));

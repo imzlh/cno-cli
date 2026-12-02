@@ -15,17 +15,15 @@ Deno.test('url: urlToHttpOptions returns a null-prototype object', () => {
 });
 
 Deno.test('url: urlToHttpOptions strips IPv6 brackets from hostname', () => {
+    const options = nodeUrl.urlToHttpOptions(new URL('http://[::1]:8/x'));
     // hostname feeds net.connect/dns, which reject the bracketed form.
-    strictEqual(nodeUrl.urlToHttpOptions(new URL('http://[::1]:8/x')).hostname, '::1');
-    strictEqual(
-        nodeUrl.urlToHttpOptions(new URL('http://[2001:db8::1]/x')).hostname,
-        '2001:db8::1',
-    );
+    strictEqual(options.hostname, '::1');
+    strictEqual(nodeUrl.urlToHttpOptions(new URL('http://[2001:db8::1]/x')).hostname, '2001:db8::1');
     // host/href keep the brackets — only hostname is unwrapped.
-    strictEqual(nodeUrl.urlToHttpOptions(new URL('http://[::1]:8/x')).href, 'http://[::1]:8/x');
+    strictEqual(options.href, 'http://[::1]:8/x');
     // A normal hostname is untouched, and a leading '[' is the only trigger.
     strictEqual(nodeUrl.urlToHttpOptions(new URL('http://example.com/')).hostname, 'example.com');
-    strictEqual(nodeUrl.urlToHttpOptions(new URL('http://[::1]:8/x')).port, 8);
+    strictEqual(options.port, 8);
 });
 
 Deno.test('url: urlToHttpOptions preserves a subclass own property', () => {

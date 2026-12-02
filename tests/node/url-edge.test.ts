@@ -161,16 +161,15 @@ Deno.test('url: URLSearchParams set replaces all existing values', () => {
     strictEqual(sp.toString(), 'a=4&b=3');
 });
 
-Deno.test('url: URLSearchParams sort orders keys', () => {
-    const sp = new URLSearchParams('b=2&a=1&c=3');
-    sp.sort();
-    strictEqual(sp.toString(), 'a=1&b=2&c=3');
-});
-
-Deno.test('url: URLSearchParams sort is stable for duplicate keys', () => {
-    const sp = new URLSearchParams('b=2&a=1&a=0');
-    sp.sort();
-    strictEqual(sp.toString(), 'a=1&a=0&b=2');
+Deno.test('url: URLSearchParams sort orders keys and preserves duplicates', () => {
+    for (const [input, expected] of [
+        ['b=2&a=1&c=3', 'a=1&b=2&c=3'],
+        ['b=2&a=1&a=0', 'a=1&a=0&b=2'],
+    ]) {
+        const sp = new URLSearchParams(input);
+        sp.sort();
+        strictEqual(sp.toString(), expected, input);
+    }
 });
 
 Deno.test('url: URLSearchParams toString encodes special chars', () => {
@@ -293,17 +292,13 @@ Deno.test('url upstream: resolve falls back to the legacy resolver for a bare pa
     strictEqual(url.resolve('/a/b/c', 'd'), '/a/b/d');
 });
 
-Deno.test('url: domainToASCII punycode-encodes international domain', () => {
-    strictEqual(nodeUrl.domainToASCII('中文.com'), 'xn--fiq228c.com');
-    strictEqual(nodeUrl.domainToASCII('münchen.de'), 'xn--mnchen-3ya.de');
-});
-
-Deno.test('url: domainToASCII preserves ASCII labels around the IDN label', () => {
-    strictEqual(nodeUrl.domainToASCII('www.中文.com'), 'www.xn--fiq228c.com');
-});
-
-Deno.test('url: domainToASCII normalizes unicode dot separators', () => {
-    strictEqual(nodeUrl.domainToASCII('中文。com'), 'xn--fiq228c.com');
+Deno.test('url: domainToASCII handles international domains and separators', () => {
+    for (const [input, expected] of [
+        ['中文.com', 'xn--fiq228c.com'],
+        ['münchen.de', 'xn--mnchen-3ya.de'],
+        ['www.中文.com', 'www.xn--fiq228c.com'],
+        ['中文。com', 'xn--fiq228c.com'],
+    ]) strictEqual(nodeUrl.domainToASCII(input), expected, input);
 });
 
 Deno.test('url: domainToASCII normalizes bracketed IPv6 literals', () => {
@@ -346,12 +341,11 @@ Deno.test('url: domainToASCII rejects malformed bracketed IPv6 literals', () => 
     strictEqual(nodeUrl.domainToASCII('xn--iñvalid.com'), '');
 });
 
-Deno.test('url: domainToUnicode decodes punycoded labels', () => {
-    strictEqual(nodeUrl.domainToUnicode('xn--fiq228c.com'), '中文.com');
-});
-
-Deno.test('url: domainToUnicode leaves non-punycode ASCII labels unchanged', () => {
-    strictEqual(nodeUrl.domainToUnicode('example.com'), 'example.com');
+Deno.test('url: domainToUnicode decodes punycode and preserves ASCII', () => {
+    for (const [input, expected] of [
+        ['xn--fiq228c.com', '中文.com'],
+        ['example.com', 'example.com'],
+    ]) strictEqual(nodeUrl.domainToUnicode(input), expected, input);
 });
 
 Deno.test('url: domainToUnicode preserves bracketed IPv6 literals', () => {
@@ -483,12 +477,9 @@ Deno.test('url: urlToHttpOptions exposes request options from URL', () => {
 
 // --- 10. URLSearchParams from object dedups via append ---------------------
 
-Deno.test('url: URLSearchParams constructor from object takes first value', () => {
-    const sp = new URLSearchParams({ a: '1' });
-    strictEqual(sp.get('a'), '1');
-});
-
-Deno.test('url: URLSearchParams object constructor stringifies array values', () => {
-    const sp = new URLSearchParams({ a: ['1', '2'] as unknown as string });
-    strictEqual(sp.get('a'), '1,2');
+Deno.test('url: URLSearchParams object constructor stringifies values', () => {
+    for (const [value, expected] of [['1', '1'], [['1', '2'], '1,2']] as const) {
+        const sp = new URLSearchParams({ a: value as unknown as string });
+        strictEqual(sp.get('a'), expected);
+    }
 });

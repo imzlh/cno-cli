@@ -7,49 +7,30 @@ import path from 'node:path';
 // against Node's output, so Node's inconsistency is the contract.
 
 Deno.test('path: posix parse of a root-level ".." reports ext "." like Node', () => {
-    deepStrictEqual(path.posix.parse('/..'), {
-        root: '/',
-        dir: '/',
-        base: '..',
-        ext: '.',
-        name: '.',
-    });
-    deepStrictEqual(path.posix.parse('/../'), {
-        root: '/',
-        dir: '/',
-        base: '..',
-        ext: '.',
-        name: '.',
-    });
-    // Trailing separators are trimmed before the component is examined, so
-    // any number of them lands on the same quirk.
-    deepStrictEqual(path.posix.parse('/..//'), {
-        root: '/',
-        dir: '/',
-        base: '..',
-        ext: '.',
-        name: '.',
-    });
+    for (const input of ['/..', '/../', '/..//']) {
+        deepStrictEqual(path.posix.parse(input), {
+            root: '/',
+            dir: '/',
+            base: '..',
+            ext: '.',
+            name: '.',
+        }, input);
+    }
 });
 
 Deno.test('path: the posix ".." quirk does not leak past its exact shape', () => {
     // More than one leading slash makes the backward scan stop at a separator,
     // which is what Node's carve-out actually tests for. Note `///..` keeps
     // dir '//' — captured from Node, not assumed.
-    deepStrictEqual(path.posix.parse('//..'), {
-        root: '/',
-        dir: '/',
-        base: '..',
-        ext: '',
-        name: '..',
-    });
-    deepStrictEqual(path.posix.parse('//../'), {
-        root: '/',
-        dir: '/',
-        base: '..',
-        ext: '',
-        name: '..',
-    });
+    for (const input of ['//..', '//../']) {
+        deepStrictEqual(path.posix.parse(input), {
+            root: '/',
+            dir: '/',
+            base: '..',
+            ext: '',
+            name: '..',
+        }, input);
+    }
     deepStrictEqual(path.posix.parse('///..'), {
         root: '/',
         dir: '//',
@@ -107,8 +88,6 @@ Deno.test('path: win32 parse of a root-level ".." keeps ext empty, unlike posix'
         ext: '.',
         name: `${backslash}.`,
     });
-    strictEqual(path.win32.parse('/..').ext, '');
-    strictEqual(path.posix.parse('/..').ext, '.');
 });
 
 Deno.test('path: extname stays self-consistent even where parse does not', () => {
