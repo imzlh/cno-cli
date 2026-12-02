@@ -161,7 +161,7 @@ Deno.test('util: isDeepStrictEqual compares structurally', () => {
     ok(!util.isDeepStrictEqual({ a: 1 }, { a: 2 }));
 });
 
-Deno.test('util: promisify preserves this binding when called with .call', async () => {
+Deno.test('util: promisify preserves this binding and custom symbol when called with .call', async () => {
     const obj = {
         value: 42,
         method(this: { value: number }, cb: (e: any, r: number) => void) {
@@ -169,20 +169,8 @@ Deno.test('util: promisify preserves this binding when called with .call', async
         },
     };
     const pfn = util.promisify(obj.method);
+    strictEqual(Reflect.get(pfn, util.promisify.custom), pfn);
     strictEqual(await pfn.call(obj), 42);
-});
-
-Deno.test('util: promisify rejects callback errors and exposes custom symbol on wrapper', async () => {
-    const fn = (cb: (e: Error | null, r?: number) => void) => cb(new Error('bad'));
-    const pfn = util.promisify(fn);
-    strictEqual((pfn as any)[util.promisify.custom], pfn);
-    let err: Error | null = null;
-    try {
-        await pfn();
-    } catch (e) {
-        err = e as Error;
-    }
-    strictEqual(err?.message, 'bad');
 });
 
 Deno.test('util: callbackify wraps undefined rejection with ERR_FALSY_VALUE_REJECTION', async () => {

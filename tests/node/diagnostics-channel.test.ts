@@ -1,74 +1,32 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import * as dc from 'node:diagnostics_channel';
 
-// --- 1. channel() returns a Channel -----------------------------------------
-
-Deno.test('diagnostics_channel: channel returns Channel', () => {
-    const ch = dc.channel('test.ch');
-    ok(ch);
-    strictEqual(typeof ch.publish, 'function');
-    ok(typeof ch.subscribe === 'function');
-    ok(typeof ch.unsubscribe === 'function');
-    strictEqual(typeof ch.hasSubscribers, 'boolean');
-});
-
-// --- 2. same name returns same channel (singleton) -------------------------
-
-Deno.test('diagnostics_channel: same name returns same channel', () => {
-    const a = dc.channel('singleton.ch');
-    const b = dc.channel('singleton.ch');
-    strictEqual(a, b, 'channel must be a singleton per name');
-});
-
-// --- 3. subscribe then hasSubscribers returns true -------------------------
-
-Deno.test('diagnostics_channel: subscribe then hasSubscribers true', () => {
-    const ch = dc.channel('sub.ch');
-    const fn = () => {};
-    strictEqual(ch.subscribe(fn), undefined);
-    ok(ch.hasSubscribers, 'must have subscribers after subscribe');
-    ch.unsubscribe(fn);
-    ok(!dc.hasSubscribers('sub.ch'), 'must not have subscribers after unsubscribe');
-});
-
-// --- 4. hasSubscribers for unknown channel is false ------------------------
-
-Deno.test('diagnostics_channel: hasSubscribers false for unknown', () => {
-    ok(!dc.hasSubscribers('no.such.channel.xyz'));
-});
-
-// --- 5. publish delivers message and channel name to each subscriber -------
-
 Deno.test('diagnostics_channel: publish notifies subscribers in subscription order', () => {
     const ch = dc.channel('publish.ch');
     const seen: Array<[string, unknown, string | symbol]> = [];
     const a = (message: unknown, name: string | symbol) => seen.push(['a', message, name]);
     const b = (message: unknown, name: string | symbol) => seen.push(['b', message, name]);
 
-    ch.subscribe(a);
-    ch.subscribe(b);
+    strictEqual(ch.name, 'publish.ch');
+    strictEqual(dc.channel('publish.ch'), ch, 'channel must be a singleton per name');
+    strictEqual(ch.hasSubscribers, false);
+    strictEqual(dc.hasSubscribers('unknown.publish.ch'), false);
+    strictEqual(ch.subscribe(a), undefined);
+    strictEqual(ch.subscribe(b), undefined);
+    strictEqual(ch.hasSubscribers, true);
     strictEqual(ch.publish({ ok: true }), undefined);
-    ch.unsubscribe(a);
-    ch.unsubscribe(b);
+
+    strictEqual(ch.unsubscribe(a), true);
+    strictEqual(ch.hasSubscribers, true);
+    strictEqual(ch.unsubscribe(b), true);
+    strictEqual(ch.hasSubscribers, false);
+    strictEqual(dc.hasSubscribers('publish.ch'), false);
+    strictEqual(ch.unsubscribe(() => {}), false);
 
     deepStrictEqual(seen, [
         ['a', { ok: true }, 'publish.ch'],
         ['b', { ok: true }, 'publish.ch'],
     ]);
-});
-
-// --- 6. channel name is stored ----------------------------------------------
-
-Deno.test('diagnostics_channel: Channel has name', () => {
-    const ch = dc.channel('named.ch');
-    ok(ch.name === 'named.ch' || (ch as any)._name === 'named.ch');
-});
-
-// --- 7. unsubscribe non-subscriber is safe ---------------------------------
-
-Deno.test('diagnostics_channel: unsubscribe non-subscriber is safe', () => {
-    const ch = dc.channel('safe.ch');
-    strictEqual(ch.unsubscribe(() => {}), false);
 });
 
 // --- 8. top-level subscribe/unsubscribe pair works -------------------------
@@ -118,9 +76,9 @@ Deno.test('diagnostics_channel: subscribe requires a function', () => {
     }, TypeError);
 });
 
-// --- 9. tracingChannel exposes phase channels with stable names ------------
+// --- 2. tracingChannel exposes phase channels with stable names -------------
 
-Deno.test('diagnostics_channel: tracingChannel exposes the five tracing phases', () => {
+Deno.test('diagnostics_channel: tracingChannel exposes phases and starts unsubscribed', () => {
     const trace = dc.tracingChannel('work');
     const names = [
         trace.start.name,
@@ -137,28 +95,9 @@ Deno.test('diagnostics_channel: tracingChannel exposes the five tracing phases',
         'tracing:work:asyncEnd',
         'tracing:work:error',
     ]);
-});
-
-Deno.test('diagnostics_channel: tracingChannel starts without subscribers', () => {
-    const trace = dc.tracingChannel('work-empty');
     strictEqual(trace.hasSubscribers, false);
     strictEqual(trace.start.hasSubscribers, false);
     strictEqual(trace.end.hasSubscribers, false);
-});
-
-// --- 10. multiple subscribers all tracked ----------------------------------
-
-Deno.test('diagnostics_channel: multiple subscribers tracked', () => {
-    const ch = dc.channel('multi.ch');
-    const fn1 = () => {};
-    const fn2 = () => {};
-    ch.subscribe(fn1);
-    ch.subscribe(fn2);
-    ok(ch.hasSubscribers);
-    strictEqual(ch.unsubscribe(fn1), true);
-    ok(ch.hasSubscribers, 'still has one subscriber');
-    strictEqual(ch.unsubscribe(fn2), true);
-    ok(!ch.hasSubscribers, 'no subscribers after all unsubscribed');
 });
 
 Deno.test('diagnostics_channel: duplicate subscriber is removed one subscription at a time', () => {

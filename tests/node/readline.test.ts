@@ -3,17 +3,6 @@ import * as readline from 'node:readline';
 import * as readlinePromises from 'node:readline/promises';
 import { PassThrough, Readable, Writable } from 'node:stream';
 
-// --- 1. createInterface accepts a Readable stream ---------------------------
-
-Deno.test('readline: createInterface accepts a Readable stream', () => {
-    const input = Readable.from(['line1', 'line2']);
-    const rl = readline.createInterface(input);
-    ok(rl, 'createInterface must return an Interface');
-    rl.close();
-});
-
-// --- 2. createInterface emits 'line' for each input ------------------------
-
 Deno.test('readline: createInterface emits line events', async () => {
     const input = Readable.from(['a\nb\nc\n']);
     const rl = readline.createInterface(input);
@@ -33,8 +22,6 @@ Deno.test('readline: createInterface normalizes CRLF and flushes unterminated fi
     await new Promise<void>((resolve) => rl.on('close', () => resolve()));
     strictEqual(lines.join(','), 'a,b,last');
 });
-
-// --- 3. rl.question writes prompt and resolves on answer --------------------
 
 Deno.test('readline: question resolves with answer', async () => {
     const input = Readable.from(['my-answer\n']);
@@ -57,113 +44,56 @@ Deno.test('readline: question writes prompt to provided output', async () => {
     strictEqual(out, 'prompt> ');
 });
 
-// --- 4. rl.pause / resume are callable --------------------------------------
-
-Deno.test('readline: pause/resume toggle input paused state', () => {
-    const input = new PassThrough();
-    const rl = readline.createInterface({ input, terminal: false });
-    strictEqual(input.isPaused(), false);
-    rl.pause();
-    strictEqual(input.isPaused(), true);
-    rl.resume();
-    strictEqual(input.isPaused(), false);
-    rl.close();
-});
-
-Deno.test('readline: pause and resume emit once per state transition', () => {
+Deno.test('readline: pause and resume update input state and emit once per transition', () => {
     const input = new PassThrough();
     const rl = readline.createInterface({ input, terminal: false });
     const events: string[] = [];
     rl.on('pause', () => events.push('pause'));
     rl.on('resume', () => events.push('resume'));
 
+    strictEqual(input.isPaused(), false);
     rl.pause();
+    strictEqual(input.isPaused(), true);
     rl.pause();
     rl.resume();
+    strictEqual(input.isPaused(), false);
     rl.resume();
     rl.close();
 
     strictEqual(events.join(','), 'pause,resume');
 });
 
-// --- 5. rl.write writes to output -------------------------------------------
-
-Deno.test('readline: write echoes data to terminal output', async () => {
-    let out = '';
-    const input = new PassThrough();
-    const output = new Writable({ write(c: Buffer, _e, cb) { out += c.toString(); cb(); } });
-    const rl = readline.createInterface({ input, output, terminal: true });
-    rl.write('output-data');
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    rl.close();
-    strictEqual(out, 'output-data');
-});
-
-// --- 6. createInterface with output option ----------------------------------
-
-Deno.test('readline: createInterface accepts output option', () => {
-    const input = Readable.from([]);
-    const output = new Writable({ write(_c, _e, cb) { cb(); } });
-    const rl = readline.createInterface({ input, output });
-    ok(rl);
-    rl.close();
-});
-
 Deno.test('readline: prompt uses current prompt string in non-terminal mode', async () => {
     let out = '';
     const output = new Writable({ write(c: Buffer, _e, cb) { out += c.toString(); cb(); } });
     const rl = readline.createInterface({ input: Readable.from([]), output, prompt: 'p> ', terminal: false });
-    rl.prompt();
-    rl.setPrompt('q> ');
-    rl.prompt();
-    await new Promise((r) => setTimeout(r, 0));
-    rl.close();
-    strictEqual(out, 'p> q> ');
-});
-
-Deno.test('readline: getPrompt returns configured prompt string', () => {
-    const rl = readline.createInterface({ input: Readable.from([]), output: new Writable({ write(_c, _e, cb) { cb(); } }), prompt: 'p> ', terminal: false });
     try {
         strictEqual(rl.getPrompt(), 'p> ');
+        rl.prompt();
+        rl.setPrompt('q> ');
+        strictEqual(rl.getPrompt(), 'q> ');
+        rl.prompt();
+        await new Promise((r) => setTimeout(r, 0));
+        strictEqual(out, 'p> q> ');
     } finally {
         rl.close();
     }
 });
 
-Deno.test('readline: write updates line state in terminal mode', async () => {
+Deno.test('readline: write echoes output and updates line state in terminal mode', async () => {
+    let out = '';
     const input = new PassThrough();
-    const output = new Writable({ write(_c, _e, cb) { cb(); } });
+    const output = new Writable({ write(chunk: Buffer, _encoding, callback) { out += chunk.toString(); callback(); } });
     const rl = readline.createInterface({ input, output, terminal: true });
     try {
         strictEqual(rl.line, '');
         rl.write('abc');
         await new Promise((resolve) => setTimeout(resolve, 20));
         strictEqual(rl.line, 'abc');
+        strictEqual(out, 'abc');
     } finally {
         rl.close();
     }
-});
-
-// --- 7. Interface extends EventEmitter --------------------------------------
-
-Deno.test('readline: Interface extends EventEmitter', () => {
-    const input = Readable.from([]);
-    const rl = readline.createInterface(input);
-    ok(typeof rl.on === 'function');
-    ok(typeof rl.emit === 'function');
-    rl.close();
-});
-
-// --- 8. rl.close emits 'close' ---------------------------------------------
-
-Deno.test('readline: close emits close event', async () => {
-    const input = Readable.from([]);
-    const rl = readline.createInterface(input);
-    let closed = false;
-    rl.on('close', () => { closed = true; });
-    rl.close();
-    await new Promise((r) => setTimeout(r, 20));
-    ok(closed, 'close must emit');
 });
 
 Deno.test('readline: close is idempotent and removes input listeners', () => {
