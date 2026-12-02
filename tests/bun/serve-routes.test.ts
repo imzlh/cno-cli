@@ -1,15 +1,12 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
-import Bun, { serve } from 'bun';
-
-const start = (options: Parameters<typeof serve>[0]): ReturnType<typeof serve> => serve(options);
+import { serve } from 'bun';
 
 Deno.test({ name: 'bun: exact static routes preserve responses across repeated HTTP requests', timeout: 15000 }, async () => {
-    strictEqual(Bun.serve, serve);
     const source = new Response('static-payload', {
         status: 203,
         headers: { 'content-type': 'text/plain', 'x-snapshot': 'original' },
     });
-    const server = start({
+    const server = serve({
         hostname: '127.0.0.1',
         port: 0,
         routes: {
@@ -44,7 +41,7 @@ Deno.test({ name: 'bun: exact static routes preserve responses across repeated H
 
 Deno.test({ name: 'bun: method routes dispatch HTTP bodies and support explicit or implicit HEAD', timeout: 15000 }, async () => {
     const seen: string[] = [];
-    const server = start({
+    const server = serve({
         hostname: '127.0.0.1',
         port: 0,
         routes: {
@@ -110,7 +107,7 @@ Deno.test({ name: 'bun: route handlers retain server context, streaming and erro
     let routeServer: unknown;
     let errorThis: unknown;
     const errors: string[] = [];
-    const server = start({
+    const server = serve({
         hostname: '127.0.0.1',
         port: 0,
         routes: {
@@ -161,7 +158,7 @@ Deno.test({ name: 'bun: route handlers retain server context, streaming and erro
 });
 
 Deno.test({ name: 'bun: route reload replaces tables atomically without changing the listener', timeout: 15000 }, async () => {
-    const server = start({
+    const server = serve({
         hostname: '127.0.0.1',
         port: 0,
         routes: {
@@ -210,7 +207,7 @@ Deno.test({ name: 'bun: route reload replaces tables atomically without changing
 Deno.test({ name: 'bun: route reload leaves an in-flight handler intact', timeout: 15000 }, async () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const server = start({
+    const server = serve({
         hostname: '127.0.0.1',
         port: 0,
         routes: {

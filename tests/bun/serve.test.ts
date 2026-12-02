@@ -1,14 +1,12 @@
 import { ok, strictEqual, throws } from 'node:assert';
 import Bun, { serve } from 'bun';
 
-const start = (options: Parameters<typeof serve>[0]): ReturnType<typeof serve> => serve(options);
-
 Deno.test({ name: 'bun: serve exposes TCP metadata and passes its handle to fetch', timeout: 5000 }, async () => {
     strictEqual(Bun, globalThis.Bun);
     strictEqual(serve, Bun.serve);
 
     let receivedServer: ReturnType<typeof serve> | undefined;
-    const server = start({
+    const server = serve({
         hostname: '127.0.0.1',
         port: 0,
         fetch(request, currentServer) {
@@ -35,13 +33,15 @@ Deno.test({ name: 'bun: serve exposes TCP metadata and passes its handle to fetc
 Deno.test({ name: 'bun: serve exposes localhost while binding its IPv4 loopback', timeout: 5000 }, async () => {
     let fetchThis: unknown;
     let errorThis: unknown;
-    const server = start({
+    let errors = 0;
+    const server = serve({
         port: 0,
         fetch() {
             fetchThis = this;
             throw new Error('receiver-probe');
         },
         error(error) {
+            errors++;
             errorThis = this;
             return new Response((error as Error).message, { status: 503 });
         },
@@ -50,9 +50,12 @@ Deno.test({ name: 'bun: serve exposes localhost while binding its IPv4 loopback'
     try {
         strictEqual(server.hostname, 'localhost');
         strictEqual(server.url.hostname, 'localhost');
-        const response = await fetch(`http://127.0.0.1:${server.port}/`);
-        strictEqual(response.status, 503);
-        strictEqual(await response.text(), 'receiver-probe');
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const response = await fetch(`http://127.0.0.1:${server.port}/`);
+            strictEqual(response.status, 503);
+            strictEqual(await response.text(), 'receiver-probe');
+        }
+        strictEqual(errors, 2);
         strictEqual(fetchThis, server);
         strictEqual(errorThis, server);
     } finally {
@@ -61,7 +64,7 @@ Deno.test({ name: 'bun: serve exposes localhost while binding its IPv4 loopback'
 });
 
 Deno.test({ name: 'bun: serve supports async handlers and streaming responses', timeout: 5000 }, async () => {
-    const server = start({
+    const server = serve({
         hostname: '127.0.0.1',
         port: 0,
         async fetch() {
@@ -91,30 +94,6 @@ Deno.test({ name: 'bun: serve supports async handlers and streaming responses', 
     }
 });
 
-Deno.test({ name: 'bun: serve routes handler errors through error and keeps serving', timeout: 5000 }, async () => {
-    let errors = 0;
-    const server = start({
-        hostname: '127.0.0.1',
-        port: 0,
-        fetch() {
-            throw new Error('bun-test-error');
-        },
-        error(error) {
-            errors++;
-            return new Response(`handled:${(error as Error).message}`, { status: 418 });
-        },
-    });
-
-    try {
-        const response = await fetch(server.url);
-        strictEqual(response.status, 418);
-        strictEqual(await response.text(), 'handled:bun-test-error');
-        strictEqual(errors, 1);
-    } finally {
-        await server.stop();
-    }
-});
-
 Deno.test('bun: serve rejects unsupported transport and development options', () => {
     const fetch = () => new Response('unused');
     for (const option of ['development', 'reload']) {
@@ -131,7 +110,7 @@ Deno.test('bun: serve rejects unsupported transport and development options', ()
 Deno.test({ name: 'bun: serve reload replaces handlers atomically without rebinding', timeout: 5000 }, async () => {
     let fetchThis: unknown;
     let errorThis: unknown;
-    const server = start({
+    const server = serve({
         hostname: '127.0.0.1',
         port: 0,
         fetch() { return new Response('original'); },
@@ -189,7 +168,7 @@ Deno.test({ name: 'bun: serve reload replaces handlers atomically without rebind
 Deno.test({ name: 'bun: stop is graceful and does not claim force-close support', timeout: 5000 }, async () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const server = start({
+    const server = serve({
         hostname: '127.0.0.1',
         port: 0,
         async fetch() {

@@ -1,73 +1,7 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withTempDir } from '../_helpers/temp.ts';
-
-interface CommandResult {
-    code: number;
-    stdout: string;
-    stderr: string;
-}
-
-function commandEnv(cacheDir: string): Record<string, string> {
-    const env = Deno.env.toObject();
-    env.CTS_CACHE_DIR = cacheDir;
-    env.CTS_LOCK_DIR = '';
-    env.CTS_SILENT = 'true';
-    env.NODE_OPTIONS = '';
-    delete env.__CNO_TEST_CHILD;
-    env.ALL_PROXY = '';
-    env.HTTP_PROXY = '';
-    env.HTTPS_PROXY = '';
-    env.all_proxy = '';
-    env.http_proxy = '';
-    env.https_proxy = '';
-    env.no_proxy = '*';
-    env.NO_PROXY = '*';
-    return env;
-}
-
-async function runCno(args: string[], cwd: string, cacheDir: string): Promise<CommandResult> {
-    const executable = Deno.execPath().replace(/ \(deleted\)$/, '');
-    const output = await new Deno.Command(executable, {
-        args,
-        cwd,
-        env: commandEnv(cacheDir),
-        stdout: 'piped',
-        stderr: 'piped',
-    }).output();
-    return {
-        code: output.code,
-        stdout: decodeUtf8(output.stdout),
-        stderr: decodeUtf8(output.stderr),
-    };
-}
-
-function outputOf(result: CommandResult): string {
-    return `${result.stdout}\n${result.stderr}`;
-}
-
-function copyPolyfillSource(src: string, dst: string): void {
-    Deno.mkdirSync(dst, { recursive: true });
-    for (const entry of Deno.readDirSync(src)) {
-        const from = join(src, entry.name);
-        const to = join(dst, entry.name);
-        if (entry.isDirectory) copyPolyfillSource(from, to);
-        else if (entry.isFile && entry.name.endsWith('.ts')) Deno.copyFileSync(from, to);
-    }
-}
-
-function prepareCache(cacheDir: string): void {
-    for (const name of ['node', 'bun', 'utils']) {
-        copyPolyfillSource(join(Deno.cwd(), 'cno', 'src', name), join(cacheDir, name));
-    }
-}
-
-function jsonLine(result: CommandResult, prefix: string): Record<string, unknown> {
-    const line = result.stdout.split(/\r?\n/).find((value) => value.startsWith(prefix));
-    ok(line, `missing ${prefix} line in:\n${outputOf(result)}`);
-    return JSON.parse(line.slice(prefix.length)) as Record<string, unknown>;
-}
+import { jsonLine, outputOf, prepareCache, runCno } from '../_helpers/bun-cli.ts';
 
 Deno.test({ name: 'bun module: static, dynamic, and CJS views share API identity', timeout: 110000 }, async () => {
     await withTempDir('bun-module-identity', async (root) => {

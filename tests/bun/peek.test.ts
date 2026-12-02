@@ -13,21 +13,12 @@ Deno.test('bun: peek returns non-promise values unchanged', () => {
     strictEqual(peek.status(null), 'fulfilled');
 });
 
-Deno.test('bun: peek returns the value of a fulfilled promise', () => {
-    strictEqual(peek(Promise.resolve(42)), 42);
-    strictEqual(peek.status(Promise.resolve(42)), 'fulfilled');
-});
-
-Deno.test('bun: peek returns null for a promise fulfilled with null', () => {
-    const promise = Promise.resolve(null);
-    strictEqual(peek(promise), null);
-    strictEqual(peek.status(promise), 'fulfilled');
-});
-
-Deno.test('bun: peek treats a fulfilled string that looks like pending as fulfilled', () => {
-    const promise = Promise.resolve('<pending>');
-    strictEqual(peek(promise), '<pending>');
-    strictEqual(peek.status(promise), 'fulfilled');
+Deno.test('bun: peek reads fulfilled values without confusing null or pending-like strings', () => {
+    for (const value of [42, null, '<pending>']) {
+        const promise = Promise.resolve(value);
+        strictEqual(peek(promise), value);
+        strictEqual(peek.status(promise), 'fulfilled');
+    }
 });
 
 Deno.test('bun: peek returns the rejection reason without throwing', () => {
