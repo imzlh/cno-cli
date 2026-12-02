@@ -391,7 +391,7 @@ Deno.test('fs streams: pipe() is byte-exact including a sliced source', async ()
     });
 });
 
-Deno.test('fs utimes: a bare number is seconds on every entry point', async () => {
+Deno.test('fs utimes: numeric seconds survive FileHandle and raw fd close', async () => {
     await withTempDir('fs-utimes-units', async (root) => {
         // 1614834367s == 2021-03-04T05:06:07Z. Every path below used to stamp
         // 1970-01-19 because seconds were written as milliseconds.
@@ -402,18 +402,6 @@ Deno.test('fs utimes: a bare number is seconds on every entry point', async () =
             fs.writeFileSync(p, 'x');
             return p;
         };
-
-        const syncPath = target('sync.txt');
-        fs.utimesSync(syncPath, seconds, seconds);
-        strictEqual(fs.statSync(syncPath).mtimeMs, wantMs, 'utimesSync');
-
-        const cbPath = target('cb.txt');
-        await new Promise<void>((resolve, reject) => fs.utimes(cbPath, seconds, seconds, (e) => e ? reject(e) : resolve()));
-        strictEqual(fs.statSync(cbPath).mtimeMs, wantMs, 'fs.utimes callback');
-
-        const promPath = target('prom.txt');
-        await fsp.utimes(promPath, seconds, seconds);
-        strictEqual(fs.statSync(promPath).mtimeMs, wantMs, 'fsp.utimes');
 
         const fhPath = target('fh.txt');
         const handle = await fsp.open(fhPath, 'r+');
@@ -427,13 +415,6 @@ Deno.test('fs utimes: a bare number is seconds on every entry point', async () =
         fs.closeSync(fd);
         strictEqual(fs.statSync(futPath).mtimeMs, wantMs, 'futimesSync');
 
-        const lutPath = target('lut.txt');
-        fs.lutimesSync(lutPath, seconds, seconds);
-        strictEqual(fs.statSync(lutPath).mtimeMs, wantMs, 'lutimesSync');
-
-        const lutPromPath = target('lutprom.txt');
-        await fsp.lutimes(lutPromPath, seconds, seconds);
-        strictEqual(fs.statSync(lutPromPath).mtimeMs, wantMs, 'fsp.lutimes');
     });
 });
 
@@ -442,7 +423,8 @@ Deno.test('fs utimes: Date, numeric string and fractional seconds all round-trip
         const p = join(root, 'a.txt');
         fs.writeFileSync(p, 'x');
 
-        const stringTimes: Array<[string, number]> = [
+        const scalarTimes: Array<[string | number, number]> = [
+            [1614834367, 1614834367000],
             ['1614834367', 1614834367000],
             ['123456789.0', 123456789000],
             ['1e3', 1000000],
@@ -481,7 +463,7 @@ Deno.test('fs utimes: Date, numeric string and fractional seconds all round-trip
                 ['fsp.lutimes', (atime, mtime) => fsp.lutimes(p, atime, mtime)],
             ];
             for (const [name, update] of updates) {
-                for (const [value, expectedMs] of stringTimes) {
+                for (const [value, expectedMs] of scalarTimes) {
                     await update(value, value);
                     const stat = fs.statSync(p);
                     strictEqual(stat.atimeMs, expectedMs, `${name} atime ${JSON.stringify(value)}`);

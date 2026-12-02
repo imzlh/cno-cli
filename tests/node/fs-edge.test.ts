@@ -561,32 +561,6 @@ Deno.test('fs upstream: mkdtemp honors buffer encoding and missing parent errors
     });
 });
 
-Deno.test('fs upstream: cp creates parent dirs and promises cp applies filters per entry', async () => {
-    await withTempDir('fs-cp', async (root) => {
-        const sourceFile = join(root, 'source.txt');
-        fs.writeFileSync(sourceFile, 'copy me');
-        const nestedDest = join(root, 'nested', 'child', 'out.txt');
-        fs.cpSync(sourceFile, nestedDest);
-        strictEqual(fs.readFileSync(nestedDest, 'utf8'), 'copy me');
-
-        const srcDir = join(root, 'src-dir');
-        const destDir = join(root, 'dest-dir');
-        fs.mkdirSync(srcDir);
-        fs.writeFileSync(join(srcDir, 'keep.txt'), 'keep');
-        fs.writeFileSync(join(srcDir, 'drop.txt'), 'drop');
-
-        await fsp.cp(srcDir, destDir, {
-            recursive: true,
-            filter(src) {
-                return !src.endsWith('drop.txt');
-            },
-        });
-
-        strictEqual(await fsp.readFile(join(destDir, 'keep.txt'), 'utf8'), 'keep');
-        strictEqual(fs.existsSync(join(destDir, 'drop.txt')), false);
-    });
-});
-
 Deno.test('fs upstream: promises cp can repeat recursive directory copy into same target', async () => {
     await withTempDir('fs-cp-repeat', async (root) => {
         const src = join(root, 'source');
@@ -1039,17 +1013,25 @@ Deno.test('fs upstream: cp honors overwrite options and callback timing', async 
         });
         strictEqual(fs.readFileSync(destination, 'utf8'), 'new');
 
+        const nestedDest = join(root, 'nested', 'child', 'out.txt');
+        fs.cpSync(source, nestedDest);
+        strictEqual(fs.readFileSync(nestedDest, 'utf8'), 'new');
+
         const sourceDirectory = join(root, 'tree');
-        const destinationDirectory = join(root, 'copied-tree');
         fs.mkdirSync(sourceDirectory);
         fs.writeFileSync(join(sourceDirectory, 'keep.txt'), 'keep');
         fs.writeFileSync(join(sourceDirectory, 'drop.txt'), 'drop');
-        await fsp.cp(sourceDirectory, destinationDirectory, {
-            recursive: true,
-            async filter(path) { return !path.endsWith('drop.txt'); },
-        });
-        strictEqual(await fsp.readFile(join(destinationDirectory, 'keep.txt'), 'utf8'), 'keep');
-        strictEqual(fs.existsSync(join(destinationDirectory, 'drop.txt')), false);
+        for (const useAsyncFilter of [false, true]) {
+            const destinationDirectory = join(root, `copied-tree-${useAsyncFilter ? 'async' : 'sync'}`);
+            await fsp.cp(sourceDirectory, destinationDirectory, {
+                recursive: true,
+                filter: useAsyncFilter
+                    ? async path => !path.endsWith('drop.txt')
+                    : path => !path.endsWith('drop.txt'),
+            });
+            strictEqual(await fsp.readFile(join(destinationDirectory, 'keep.txt'), 'utf8'), 'keep');
+            strictEqual(fs.existsSync(join(destinationDirectory, 'drop.txt')), false);
+        }
 
         await rejects(
             fsp.cp(sourceDirectory, join(sourceDirectory, 'nested'), { recursive: true }),
