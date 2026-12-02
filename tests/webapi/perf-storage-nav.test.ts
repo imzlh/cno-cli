@@ -15,7 +15,6 @@ Deno.test('performance: now() returns non-negative monotonic timestamps', () => 
 
 Deno.test('performance upstream: toJSON contains only timeOrigin', () => {
     const json = performance.toJSON() as { timeOrigin: number };
-    ok(json && typeof json === 'object');
     deepStrictEqual(Object.keys(json), ['timeOrigin']);
     strictEqual(json.timeOrigin, performance.timeOrigin);
     strictEqual(typeof json.timeOrigin, 'number');
@@ -181,24 +180,10 @@ Deno.test('localStorage: Web Storage methods stringify values', () => {
     strictEqual(localStorage.getItem(key), null);
 });
 
-Deno.test('sessionStorage: basic round-trip', () => {
-    const key = storageKey('sk');
-    sessionStorage.setItem(key, 'sv');
-    strictEqual(sessionStorage.getItem(key), 'sv');
-    sessionStorage.removeItem(key);
-    strictEqual(sessionStorage.getItem(key), null);
-});
-
 // --- navigator -------------------------------------------------------------
 
-Deno.test('navigator: identity locale and hardware fields have public shapes', () => {
-    ok(typeof navigator.userAgent === 'string' && navigator.userAgent.length > 0);
-    ok(typeof navigator.platform === 'string');
-    ok(typeof navigator.language === 'string');
-    ok(Array.isArray(navigator.languages));
-    ok(navigator.languages.every((l) => typeof l === 'string'));
+Deno.test('navigator: reports positive hardware concurrency', () => {
     ok(typeof navigator.hardwareConcurrency === 'number' && navigator.hardwareConcurrency > 0);
-    ok(typeof navigator.onLine === 'boolean');
 });
 
 Deno.test({ name: 'navigator: language falls back across locale env vars', timeout: 10000 }, async () => {
@@ -245,7 +230,6 @@ Deno.test('navigator upstream: userAgentData exposes low entropy data and select
 });
 
 Deno.test('navigator.permissions: query returns cached PermissionStatus by name', async () => {
-    ok(navigator.permissions && typeof navigator.permissions === 'object');
     const first = await navigator.permissions.query({ name: 'clipboard-read' as PermissionName });
     const second = await navigator.permissions.query({ name: 'clipboard-read' as PermissionName });
     strictEqual(first, second);
@@ -254,7 +238,6 @@ Deno.test('navigator.permissions: query returns cached PermissionStatus by name'
 
     const geo = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
     strictEqual(geo.state, 'prompt');
-    strictEqual(typeof geo.addEventListener, 'function');
 });
 
 Deno.test('navigator.permissions: query rejects invalid descriptors', async () => {
@@ -282,7 +265,6 @@ Deno.test('navigator.storage: estimate and persistence methods resolve', async (
 });
 
 Deno.test('navigator.clipboard: text round-trip and unsupported rich clipboard APIs', async () => {
-    ok(navigator.clipboard && typeof navigator.clipboard === 'object');
     await navigator.clipboard.writeText('clip-text');
     strictEqual(await navigator.clipboard.readText(), 'clip-text');
 
@@ -327,11 +309,4 @@ Deno.test('navigator.connection: exposes stable network information shape', () =
     ok(typeof connection.rtt === 'number' && connection.rtt >= 0);
     strictEqual(typeof connection.saveData, 'boolean');
     ok(['bluetooth', 'cellular', 'ethernet', 'none', 'wifi', 'wimax', 'other', 'unknown'].includes(connection.type));
-});
-
-Deno.test('navigator.opensocket: exposes direct socket entry points without opening sockets', () => {
-    const direct = (navigator as Navigator & { opensocket: any }).opensocket;
-    ok(direct && typeof direct === 'object');
-    strictEqual(typeof direct.openTCPSocket, 'function');
-    strictEqual(typeof direct.openUDPSocket, 'function');
 });

@@ -21,20 +21,11 @@ const runIsolatedStorageEval = async (source: string) => {
     }
 };
 
-Deno.test('webapi: localStorage set/get round-trip', () => {
+Deno.test('webapi: localStorage set/get/remove round-trip', () => {
     const key = uniqueKey('round-trip');
+    strictEqual(localStorage.getItem(key), null);
     localStorage.setItem(key, 'value-1');
     strictEqual(localStorage.getItem(key), 'value-1');
-    localStorage.removeItem(key);
-});
-
-Deno.test('webapi: localStorage getItem returns null for missing', () => {
-    strictEqual(localStorage.getItem(uniqueKey('missing')), null);
-});
-
-Deno.test('webapi: localStorage removeItem removes', () => {
-    const key = uniqueKey('remove');
-    localStorage.setItem(key, 'value-2');
     localStorage.removeItem(key);
     strictEqual(localStorage.getItem(key), null);
 });
@@ -64,12 +55,12 @@ Deno.test('webapi: localStorage length and key indices in an isolated storage di
     `);
 });
 
-Deno.test('webapi: sessionStorage exists and works', () => {
+Deno.test('webapi: sessionStorage set/get/remove round-trip', () => {
     const key = uniqueKey('session');
-    ok(typeof sessionStorage === 'object');
     sessionStorage.setItem(key, 'sess-value');
     strictEqual(sessionStorage.getItem(key), 'sess-value');
     sessionStorage.removeItem(key);
+    strictEqual(sessionStorage.getItem(key), null);
 });
 
 Deno.test('webapi: localStorage and sessionStorage are independent', () => {

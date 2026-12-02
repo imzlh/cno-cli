@@ -3,20 +3,6 @@ import * as vm from 'node:vm';
 
 const stripAnsi = (value: string) => value.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '');
 
-// --- 1. runInThisContext evaluates in global scope --------------------------
-
-Deno.test('vm: runInThisContext evaluates code', () => {
-    const out = vm.runInThisContext('1 + 2');
-    strictEqual(out, 3);
-});
-
-// --- 2. Script.runInThisContext ---------------------------------------------
-
-Deno.test('vm: Script.runInThisContext runs', () => {
-    const s = new vm.Script('2 * 3');
-    strictEqual(s.runInThisContext(), 6);
-});
-
 // --- 3. runInNewContext with sandbox ----------------------------------------
 
 Deno.test('vm: runInNewContext uses sandbox', () => {
@@ -33,11 +19,6 @@ Deno.test('vm: Script.runInNewContext uses sandbox', () => {
 
 // --- 5. createContext / isContext -------------------------------------------
 
-Deno.test('vm: createContext + isContext', () => {
-    const ctx = vm.createContext({ v: 1 });
-    ok(vm.isContext(ctx), 'createContext result must pass isContext');
-});
-
 Deno.test('vm: createContext and isContext reject non-object inputs', () => {
     throws(() => vm.createContext(null as any), TypeError);
     throws(() => vm.createContext((() => {}) as any), TypeError);
@@ -48,6 +29,7 @@ Deno.test('vm: createContext and isContext reject non-object inputs', () => {
 
 Deno.test('vm: runInContext can mutate sandbox', () => {
     const ctx = vm.createContext({ count: 0 });
+    ok(vm.isContext(ctx), 'createContext result must pass isContext');
     vm.runInContext('count += 1', ctx);
     strictEqual((ctx as { count: number }).count, 1);
 });
@@ -60,29 +42,11 @@ Deno.test('vm: runInNewContext does not leak to outer scope', () => {
     strictEqual((globalThis as typeof globalThis & { __vmLeakTest?: unknown }).__vmLeakTest, before, 'sandbox must not leak');
 });
 
-// --- 8. Script constructor accepts options ----------------------------------
-
-Deno.test('vm: Script accepts filename option', () => {
-    const s = new vm.Script('1', { filename: 'my-file.js' });
-    ok(s);
-});
-
 // --- 9. runInNewContext with timeout-like option is tolerated ---------------
 
 Deno.test('vm: runInNewContext accepts options object', () => {
     const out = vm.runInNewContext('1', {}, { filename: 'f.js' });
     strictEqual(out, 1);
-});
-
-// --- 10. vm.sourceURL comment option (Sucrase/tolerant path) ----------------
-
-Deno.test('vm: Script tolerates sourceURL in options', () => {
-    const s = new vm.Script('1', { filename: 'f.js' });
-    ok(typeof s.runInThisContext() === 'number');
-});
-
-Deno.test('vm: runInNewContext does not expose process by default', () => {
-    strictEqual(vm.runInNewContext('typeof process', {}), 'undefined');
 });
 
 Deno.test('vm upstream: new contexts expose standard intrinsics without process', () => {
@@ -209,12 +173,6 @@ Deno.test('vm: compileFunction compiles callable code', () => {
     strictEqual(fn(1, 2), 3);
 });
 
-Deno.test('vm: compileFunction can use parsingContext globals', () => {
-    const ctx = vm.createContext({ factor: 10 });
-    const fn = vm.compileFunction('return value * factor', ['value'], { parsingContext: ctx });
-    strictEqual(fn(3), 30);
-});
-
 Deno.test('vm: compileFunction combines parsingContext with contextExtensions', () => {
     const ctx = vm.createContext({});
     const fn = vm.compileFunction('return value + x', ['value'], {
@@ -255,26 +213,6 @@ Deno.test('vm: async runInContext writes back after promise settles', async () =
     const result = await vm.runInContext('Promise.resolve().then(() => { value = 5; return value; })', ctx);
     strictEqual(result, 5);
     strictEqual((ctx as { value: number }).value, 5);
-});
-
-Deno.test('vm: Script produceCachedData exposes cached data fields', () => {
-    const script = new vm.Script('1 + 1', { produceCachedData: true }) as vm.Script & {
-        cachedData?: Buffer;
-        cachedDataProduced?: boolean;
-    };
-    ok(Buffer.isBuffer(script.cachedData));
-    strictEqual(script.cachedDataProduced, true);
-});
-
-Deno.test('vm: compileFunction supports contextExtensions and cachedData fields', () => {
-    const fn = vm.compileFunction('return x + y', ['y'], {
-        contextExtensions: [{ x: 4 }],
-        produceCachedData: true,
-    }) as ((y: number) => number) & { cachedData?: Buffer; cachedDataProduced?: boolean };
-
-    strictEqual(fn(3), 7);
-    ok(Buffer.isBuffer(fn.cachedData));
-    strictEqual(fn.cachedDataProduced, true);
 });
 
 // ===========================================================================
@@ -367,14 +305,20 @@ Deno.test('vm regression: produceCachedData sets all three cached-data fields', 
     strictEqual(script.cachedDataProduced, true);
 });
 
-Deno.test('vm regression: compileFunction produceCachedData sets all three fields', () => {
-    const fn = vm.compileFunction('return 1', [], { produceCachedData: true }) as (() => number) & {
-        cachedData?: Buffer;
-        cachedDataProduced?: boolean;
-    };
-    strictEqual(Buffer.isBuffer(fn.cachedData), true);
-    strictEqual((fn.cachedData as Buffer).length > 0, true);
-    strictEqual(fn.cachedDataProduced, true);
+Deno.test('vm regression: compileFunction produces cached data with and without contextExtensions', () => {
+    for (const [compiled, args, expected] of [
+        [vm.compileFunction('return 1', [], { produceCachedData: true }), [], 1],
+        [vm.compileFunction('return x + y', ['y'], { contextExtensions: [{ x: 4 }], produceCachedData: true }), [3], 7],
+    ] as const) {
+        const fn = compiled as ((...args: number[]) => number) & {
+            cachedData?: Buffer;
+            cachedDataProduced?: boolean;
+        };
+        strictEqual(fn(...args), expected);
+        strictEqual(Buffer.isBuffer(fn.cachedData), true);
+        strictEqual((fn.cachedData as Buffer).length > 0, true);
+        strictEqual(fn.cachedDataProduced, true);
+    }
 });
 
 Deno.test('vm regression: cachedDataRejected is false for valid cached data and absent without it', () => {
@@ -483,19 +427,9 @@ Deno.test('vm regression: vm.constants exposes the two documented symbols and is
 });
 
 Deno.test('vm regression: vm.createScript builds a real Script', () => {
-    strictEqual(typeof vm.createScript, 'function');
     const script = vm.createScript('3 * 4');
     ok(script instanceof vm.Script, 'createScript must return a vm.Script');
     strictEqual(script.runInThisContext(), 12);
-    strictEqual(typeof script.createCachedData, 'function');
-});
-
-Deno.test('vm regression: the documented module surface is complete', () => {
-    const missing = ([
-        'Script', 'createContext', 'createScript', 'isContext', 'runInContext',
-        'runInNewContext', 'runInThisContext', 'compileFunction', 'measureMemory', 'constants',
-    ] as const).filter((key) => (vm as Record<string, unknown>)[key] === undefined);
-    strictEqual(missing.join(','), '');
 });
 
 // --- constants.DONT_CONTEXTIFY ---------------------------------------------

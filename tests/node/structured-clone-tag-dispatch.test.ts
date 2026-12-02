@@ -34,45 +34,17 @@
  * esbuild-bundled into cno.exe -- so it carries a BAKED copy of this module and does not
  * observe edits to the source until a rebuild. The direct import below loads
  * `cno/src/node/_internal/structured-clone.ts` from the working tree, so it exercises the
- * live source today. Both are checked: if they ever disagree, the binary is stale rather
- * than the logic being wrong, and `assertBothAgree` says so in the failure message.
+ * live source today. Both entry points are checked against the same explicit expectations.
  */
 import { strictEqual, deepStrictEqual, ok, throws } from 'node:assert';
 import { structuredCloneWithTransfer } from '../../cno/src/node/_internal/structured-clone.ts';
 
 type CloneFn = <T>(value: T) => T;
 
-/** The live working-tree source. */
-const cloneSource: CloneFn = (value) => structuredCloneWithTransfer(value);
-/** The public global (BAKED into cno.exe; refreshed only by a rebuild). */
-const cloneGlobal: CloneFn = (value) => structuredClone(value);
-
 const ENTRIES: ReadonlyArray<readonly [string, CloneFn]> = [
-    ['source', cloneSource],
-    ['global', cloneGlobal],
+    ['source', structuredCloneWithTransfer],
+    ['global', structuredClone],
 ];
-
-/**
- * Run `probe` through both entry points and require an identical result from each.
- * `probe` must return a JSON-comparable summary so a mismatch prints usefully.
- */
-function assertBothAgree(what: string, probe: (clone: CloneFn) => unknown): void {
-    const results = ENTRIES.map(([name, fn]) => {
-        try {
-            return [name, JSON.stringify(probe(fn))] as const;
-        } catch (e) {
-            return [name, `THREW ${(e as Error).name}: ${(e as Error).message}`] as const;
-        }
-    });
-    const [[, first], [, second]] = results;
-    strictEqual(
-        second,
-        first,
-        `${what}: the baked global and the working-tree source disagree, which means the ` +
-        `binary predates the source (rebuild) or the dispatch changed behaviour.\n` +
-        results.map(([n, r]) => `  ${n}: ${r}`).join('\n'),
-    );
-}
 
 const tagOf = (v: unknown): string => Object.prototype.toString.call(v);
 
@@ -96,10 +68,6 @@ Deno.test('structuredClone: @@toStringTag spoof does not fabricate a Map', () =>
             `${name}: no symbol keys may survive the clone`,
         );
     }
-    assertBothAgree('spoof Map', (clone) => {
-        const out = clone({ [Symbol.toStringTag]: 'Map', real: 1 }) as Record<string, unknown>;
-        return { isMap: out instanceof Map, real: out.real, tag: tagOf(out) };
-    });
 });
 
 Deno.test('structuredClone: @@toStringTag spoof does not fabricate a boxed Number or a view', () => {
@@ -211,11 +179,7 @@ Deno.test('structuredClone: a boxed Symbol still throws DataCloneError', () => {
     for (const [name, clone] of ENTRIES) {
         throws(
             () => clone(Object(Symbol('s'))),
-            (e: Error & { code?: number }) => {
-                strictEqual(e.name, 'DataCloneError', `${name}: error name`);
-                strictEqual(e.code, 25, `${name}: DOMException code`);
-                return true;
-            },
+            { name: 'DataCloneError', code: 25 },
             `${name}: a Symbol object must not become cloneable`,
         );
     }
@@ -379,11 +343,7 @@ Deno.test('structuredClone: an own ENUMERABLE valueOf still throws, because it i
     for (const [name, clone] of ENTRIES) {
         throws(
             () => clone({ real: 9, valueOf: () => 123 }),
-            (e: Error & { code?: number }) => {
-                strictEqual(e.name, 'DataCloneError', `${name}: error name`);
-                strictEqual(e.code, 25, `${name}: DOMException code`);
-                return true;
-            },
+            { name: 'DataCloneError', code: 25 },
             `${name}: an own enumerable function property must still throw`,
         );
     }
@@ -408,11 +368,7 @@ Deno.test('structuredClone: uncloneable values still throw DataCloneError', () =
         for (const [label, make] of uncloneable) {
             throws(
                 () => clone(make()),
-                (e: Error & { code?: number }) => {
-                    strictEqual(e.name, 'DataCloneError', `${name}/${label}: error name`);
-                    strictEqual(e.code, 25, `${name}/${label}: DOMException code`);
-                    return true;
-                },
+                { name: 'DataCloneError', code: 25 },
                 `${name}: ${label} must still throw DataCloneError`,
             );
         }
@@ -429,7 +385,7 @@ Deno.test('structuredClone: a Proxy in the prototype chain cannot run has traps'
     });
     const source = Object.create(proxyPrototype) as { value: number };
     source.value = 7;
-    const clone = cloneSource(source) as { value: number };
+    const clone = structuredCloneWithTransfer(source);
     strictEqual(clone.value, 7);
     strictEqual(hits, 0);
 });
@@ -459,11 +415,7 @@ Deno.test('structuredClone: platform objects with internal slots still throw', (
             }
             throws(
                 () => clone(instance),
-                (e: Error & { code?: number }) => {
-                    strictEqual(e.name, 'DataCloneError', `${name}/${label}: error name`);
-                    strictEqual(e.code, 25, `${name}/${label}: code`);
-                    return true;
-                },
+                { name: 'DataCloneError', code: 25 },
                 `${name}: ${label} must still be rejected`,
             );
         }
@@ -478,10 +430,8 @@ Deno.test('structuredClone: a subclass of a rejected platform class is still rej
     for (const [name, clone] of ENTRIES) {
         throws(
             () => clone(new MyUrl('https://e.x/')),
-            (e: Error & { code?: number }) => {
-                strictEqual(e.name, 'DataCloneError', `${name}: subclass must be rejected too`);
-                return true;
-            },
+            { name: 'DataCloneError' },
+            `${name}: subclass must be rejected too`,
         );
     }
 });
@@ -718,10 +668,8 @@ Deno.test('structuredClone: Promise and WeakMap still throw with their prototype
             strictEqual(tagOf(promise), '[object Object]', `${name}: precondition, Promise tag deleted`);
             throws(
                 () => clone(promise),
-                (e: Error) => {
-                    strictEqual(e.name, 'DataCloneError', `${name}: Promise must still be rejected`);
-                    return true;
-                },
+                { name: 'DataCloneError' },
+                `${name}: Promise must still be rejected`,
             );
         });
         withoutToStringTag(WeakMap.prototype, () => {
@@ -729,10 +677,8 @@ Deno.test('structuredClone: Promise and WeakMap still throw with their prototype
             strictEqual(tagOf(weak), '[object Object]', `${name}: precondition, WeakMap tag deleted`);
             throws(
                 () => clone(weak),
-                (e: Error) => {
-                    strictEqual(e.name, 'DataCloneError', `${name}: WeakMap must still be rejected`);
-                    return true;
-                },
+                { name: 'DataCloneError' },
+                `${name}: WeakMap must still be rejected`,
             );
         });
     }
@@ -788,10 +734,8 @@ Deno.test('structuredClone: boxed BigInt and Symbol survive their prototype tags
             strictEqual(tagOf(boxed), '[object Object]', `${name}: precondition, Symbol tag deleted`);
             throws(
                 () => clone(boxed),
-                (e: Error) => {
-                    strictEqual(e.name, 'DataCloneError', `${name}: a Symbol object must still throw`);
-                    return true;
-                },
+                { name: 'DataCloneError' },
+                `${name}: a Symbol object must still throw`,
             );
         });
     }

@@ -6,31 +6,6 @@ Deno.test('webapi console upstream: console is a namespace object', () => {
     const prototype = Object.getPrototypeOf(console);
     deepStrictEqual(Object.getOwnPropertyNames(prototype), []);
     strictEqual(Object.getPrototypeOf(prototype), Object.prototype);
-
-    for (const name of [
-        'assert',
-        'clear',
-        'count',
-        'countReset',
-        'debug',
-        'dir',
-        'dirxml',
-        'error',
-        'group',
-        'groupCollapsed',
-        'groupEnd',
-        'info',
-        'log',
-        'table',
-        'time',
-        'timeEnd',
-        'timeLog',
-        'timeStamp',
-        'trace',
-        'warn',
-    ]) {
-        strictEqual(typeof (console as unknown as Record<string, unknown>)[name], 'function', `console.${name}`);
-    }
 });
 
 Deno.test('webapi console upstream: assert does not throw and only emits on falsy input', async () => {

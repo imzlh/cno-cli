@@ -1,4 +1,4 @@
-import { ok, strictEqual } from 'node:assert';
+import { ok, rejects, strictEqual } from 'node:assert';
 import { CdpChannel, handleDevToolsConnection, type ConnectionDeps } from '../../src/inspector/worker/connection';
 import { CDPDispatcher, CDPError, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
 import { registerProtocolHandlers } from '../../src/inspector/domains/protocol';
@@ -45,18 +45,30 @@ function newDeps(
     };
 }
 
+function newFetchConnection() {
+    const channel = new CdpChannel();
+    const dispatcher = new CDPDispatcher();
+    const settled: Array<{ requestId: string; result: unknown }> = [];
+    const record = (method: string, params: unknown): void => {
+        if (method === 'fetchInterceptResult') settled.push(params as { requestId: string; result: unknown });
+    };
+    const rpc = {
+        call: (method: string, params: unknown) => { record(method, params); return Promise.resolve({}); },
+        notify: (method: string, params: unknown) => { record(method, params); },
+        isPaused: () => false,
+        setPaused: () => {},
+        beginResume: () => {},
+        signalInterrupt: () => {},
+    } as unknown as WorkerEndpoint;
+    const fetchDomain = new FetchDomain(dispatcher, channel.emit, rpc);
+    const deps: ConnectionDeps = { ...newDeps(channel, dispatcher, [], rpc), fetchDomain };
+    return { dispatcher, settled, fetchDomain, deps };
+}
+
 Deno.test('cdp: unknown methods use protocol method-not-found code', async () => {
     const dispatcher = new CDPDispatcher();
-    let caught: unknown;
-    try {
-        await dispatcher.dispatch('Nope.missing', {});
-    } catch (error) {
-        caught = error;
-    }
-    // `ok()` carries no assertion signature in this project (typeRoots is empty, so
-    // there are no node ambients), so narrow with a real check before reading .code.
-    if (!(caught instanceof CDPError)) throw new Error(`expected a CDPError, got ${String(caught)}`);
-    strictEqual(caught.code, CdpErrorCode.MethodNotFound);
+    await rejects(() => dispatcher.dispatch('Nope.missing', {}),
+        (error: unknown) => error instanceof CDPError && error.code === CdpErrorCode.MethodNotFound);
 });
 
 Deno.test('cdp: protocol support domain answers common DevTools probes', async () => {
@@ -101,8 +113,8 @@ Deno.test('cdp: superseded DevTools sockets cannot dispatch commands', async () 
 
     const deps = newDeps(channel, dispatcher);
 
-    const oldSocket = newFakeSocket();
-    const activeSocket = newFakeSocket();
+    const oldSocket = new FakeSocket();
+    const activeSocket = new FakeSocket();
     handleDevToolsConnection(oldSocket as unknown as WebSocket, deps);
     handleDevToolsConnection(activeSocket as unknown as WebSocket, deps);
 
@@ -131,7 +143,7 @@ Deno.test('cdp: detached socket invalidates in-flight command context', async ()
         observed = session;
         return new Promise<void>((resolve) => { finish = resolve; });
     });
-    const socket = newFakeSocket();
+    const socket = new FakeSocket();
     handleDevToolsConnection(socket as unknown as WebSocket, newDeps(channel, dispatcher));
 
     socket.receive({ id: 1, method: 'Runtime.evaluate' });
@@ -166,7 +178,7 @@ Deno.test('cdp: a superseded resume cannot resume a later session pause', async 
         debuggerDomain,
     };
 
-    const first = newFakeSocket();
+    const first = new FakeSocket();
     handleDevToolsConnection(first as unknown as WebSocket, deps);
     await dispatcher.dispatch('Debugger.enable', {});
     debuggerDomain.onPaused({ reason: 'other', hitFilename: '/a.ts', hitLine: 1, callFrames: [] });
@@ -176,7 +188,7 @@ Deno.test('cdp: a superseded resume cannot resume a later session pause', async 
     await tick();
     strictEqual(releaseCalls.length, 1, 'the first resume must wait on its backtrace release');
 
-    const second = newFakeSocket();
+    const second = new FakeSocket();
     handleDevToolsConnection(second as unknown as WebSocket, deps);
     await dispatcher.dispatch('Debugger.enable', {});
     await tick();
@@ -278,7 +290,7 @@ Deno.test('cdp: a socket error detaches every domain, like a close', () => {
     const detached: string[] = [];
     const deps = newDeps(channel, dispatcher, detached);
 
-    const socket = newFakeSocket();
+    const socket = new FakeSocket();
     handleDevToolsConnection(socket as unknown as WebSocket, deps);
     strictEqual(detached.length, 0);
 
@@ -303,28 +315,9 @@ Deno.test('cdp: superseding a socket releases the displaced session, not just th
     // socket's onclose runs (and FakeSocket.close, like a real close handshake, does
     // not fire onclose synchronously at all). So a reconnect left every paused Fetch
     // request from the previous client held forever with nobody able to continue it.
-    const channel = new CdpChannel();
-    const dispatcher = new CDPDispatcher();
-    const settled: Array<{ requestId: string; result: unknown }> = [];
-    const record = (method: string, params: unknown): void => {
-        if (method === 'fetchInterceptResult') settled.push(params as { requestId: string; result: unknown });
-    };
-    const rpc = {
-        call: (method: string, params: unknown) => { record(method, params); return Promise.resolve({}); },
-        notify: (method: string, params: unknown) => { record(method, params); },
-        isPaused: () => false,
-        setPaused: () => {},
-        beginResume: () => {},
-        signalInterrupt: () => {},
-    } as unknown as WorkerEndpoint;
+    const { dispatcher, settled, fetchDomain, deps } = newFetchConnection();
 
-    const fetchDomain = new FetchDomain(dispatcher, channel.emit, rpc);
-    const deps: ConnectionDeps = {
-        ...newDeps(channel, dispatcher, [], rpc),
-        fetchDomain,
-    };
-
-    const first = newFakeSocket();
+    const first = new FakeSocket();
     handleDevToolsConnection(first as unknown as WebSocket, deps);
     await dispatcher.dispatch('Fetch.enable', {});
     fetchDomain.onInterceptRequest({ requestId: 'held', url: 'http://example.test/x', method: 'GET', headers: {} } as unknown as Parameters<FetchDomain['onInterceptRequest']>[0]);
@@ -332,7 +325,7 @@ Deno.test('cdp: superseding a socket releases the displaced session, not just th
 
     // A second DevTools attaches. The first client is gone; its held request must be
     // let go, or the program waits on that fetch for the rest of its life.
-    const second = newFakeSocket();
+    const second = new FakeSocket();
     handleDevToolsConnection(second as unknown as WebSocket, deps);
     strictEqual(first.closed, true);
     strictEqual(settled.length, 1, 'the displaced session\'s paused request must be released');
@@ -344,28 +337,12 @@ Deno.test('cdp: a new session does not inherit the previous session\'s Fetch int
     // Fetch.enable is per-session state in CDP. If it survives a supersede, the new
     // client starts pausing requests it never asked to intercept and never continues
     // them, because it has no idea they exist.
-    const channel = new CdpChannel();
-    const dispatcher = new CDPDispatcher();
-    const settled: Array<{ requestId: string; result: unknown }> = [];
-    const record = (method: string, params: unknown): void => {
-        if (method === 'fetchInterceptResult') settled.push(params as { requestId: string; result: unknown });
-    };
-    const rpc = {
-        call: (method: string, params: unknown) => { record(method, params); return Promise.resolve({}); },
-        notify: (method: string, params: unknown) => { record(method, params); },
-        isPaused: () => false,
-        setPaused: () => {},
-        beginResume: () => {},
-        signalInterrupt: () => {},
-    } as unknown as WorkerEndpoint;
+    const { dispatcher, settled, fetchDomain, deps } = newFetchConnection();
 
-    const fetchDomain = new FetchDomain(dispatcher, channel.emit, rpc);
-    const deps: ConnectionDeps = { ...newDeps(channel, dispatcher, [], rpc), fetchDomain };
-
-    handleDevToolsConnection(newFakeSocket() as unknown as WebSocket, deps);
+    handleDevToolsConnection(new FakeSocket() as unknown as WebSocket, deps);
     await dispatcher.dispatch('Fetch.enable', {});
 
-    handleDevToolsConnection(newFakeSocket() as unknown as WebSocket, deps);
+    handleDevToolsConnection(new FakeSocket() as unknown as WebSocket, deps);
     settled.length = 0;
     // The new client has sent no Fetch.enable, so this must pass straight through.
     fetchDomain.onInterceptRequest({ requestId: 'after', url: 'http://example.test/y', method: 'GET', headers: {} } as unknown as Parameters<FetchDomain['onInterceptRequest']>[0]);
@@ -382,7 +359,7 @@ Deno.test('cdp: malformed params return InvalidParams instead of dispatching wit
         return {};
     });
 
-    const socket = newFakeSocket();
+    const socket = new FakeSocket();
     handleDevToolsConnection(socket as unknown as WebSocket, newDeps(channel, dispatcher));
 
     socket.receive({ id: 1, method: 'Runtime.evaluate', params: ['not-object'] });
@@ -486,10 +463,6 @@ class FakeSocket {
     receive(message: Record<string, unknown>): void {
         this.onmessage?.({ data: JSON.stringify(message) });
     }
-}
-
-function newFakeSocket(): FakeSocket {
-    return new FakeSocket();
 }
 
 async function tick(): Promise<void> {

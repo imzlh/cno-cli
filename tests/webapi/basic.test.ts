@@ -486,22 +486,24 @@ Deno.test('structuredClone: preserves ArrayBuffer identity without transfer', ()
     strictEqual(ab.byteLength, 4);
 });
 
-Deno.test('structuredClone: preserves shared backing buffer across views without transfer', () => {
-    const ab = new ArrayBuffer(8);
-    const a = new Uint8Array(ab, 0, 4);
-    const b = new Uint8Array(ab, 2, 4);
-    a.set([1, 2, 3, 4]);
-    b.set([5, 6], 2);
-    const cloned = structuredClone({ a, b });
-    ok(cloned.a instanceof Uint8Array);
-    ok(cloned.b instanceof Uint8Array);
-    strictEqual(cloned.a.buffer, cloned.b.buffer);
-    ok(cloned.a.buffer !== ab);
-    strictEqual(cloned.a.byteOffset, 0);
-    strictEqual(cloned.b.byteOffset, 2);
-    strictEqual(cloned.b[3], 6);
-    strictEqual(ab.byteLength, 8);
-});
+for (const transfer of [false, true]) {
+    Deno.test(`structuredClone: preserves shared backing buffer across views (${transfer ? 'transfer' : 'clone'})`, () => {
+        const ab = new ArrayBuffer(8);
+        const a = new Uint8Array(ab, 0, 4);
+        const b = new Uint8Array(ab, 2, 4);
+        a.set([1, 2, 3, 4]);
+        b.set([5, 6], 2);
+        const cloned = transfer ? structuredClone({ a, b }, { transfer: [ab] }) : structuredClone({ a, b });
+        ok(cloned.a instanceof Uint8Array);
+        ok(cloned.b instanceof Uint8Array);
+        strictEqual(cloned.a.buffer, cloned.b.buffer);
+        if (!transfer) ok(cloned.a.buffer !== ab);
+        strictEqual(cloned.a.byteOffset, 0);
+        strictEqual(cloned.b.byteOffset, 2);
+        strictEqual(cloned.b[3], 6);
+        strictEqual(ab.byteLength, transfer ? 0 : 8);
+    });
+}
 
 Deno.test('structuredClone: built-in clones use internal slots, not shadowed properties', () => {
     const date = new Date(123);
@@ -594,22 +596,6 @@ Deno.test('structuredClone: transfer preserves BigInt typed arrays', () => {
     strictEqual(ab.byteLength, 0);
 });
 
-Deno.test('structuredClone: transfer preserves shared backing buffer across views', () => {
-    const ab = new ArrayBuffer(8);
-    const a = new Uint8Array(ab, 0, 4);
-    const b = new Uint8Array(ab, 2, 4);
-    a.set([1, 2, 3, 4]);
-    b.set([5, 6], 2);
-    const cloned = structuredClone({ a, b }, { transfer: [ab] });
-    ok(cloned.a instanceof Uint8Array);
-    ok(cloned.b instanceof Uint8Array);
-    strictEqual(cloned.a.buffer, cloned.b.buffer);
-    strictEqual(cloned.a.byteOffset, 0);
-    strictEqual(cloned.b.byteOffset, 2);
-    strictEqual(cloned.b[3], 6);
-    strictEqual(ab.byteLength, 0);
-});
-
 Deno.test('structuredClone: transfer preserves DataView metadata', () => {
     const ab = new ArrayBuffer(8);
     const view = new DataView(ab, 2, 4);
@@ -674,9 +660,7 @@ Deno.test('structuredClone: transfer uses ArrayBuffer internal slots, not an ins
 Deno.test('structuredClone: ArrayBuffer view is not transferable', () => {
     const ab = new ArrayBuffer(4);
     const view = new Uint8Array(ab);
-    let threw = false;
-    try { structuredClone({ view }, { transfer: [view as unknown as Transferable] }); } catch { threw = true; }
-    ok(threw, 'typed array views must not be accepted as transfer entries');
+    throws(() => structuredClone({ view }, { transfer: [view as unknown as Transferable] }), 'typed array views must not be accepted as transfer entries');
     strictEqual(ab.byteLength, 4);
 });
 
@@ -692,9 +676,7 @@ Deno.test('structuredClone: SharedArrayBuffer is cloneable but not transferable'
     strictEqual(new Uint8Array(cloned.sabA)[0], 77);
     new Uint8Array(cloned.sabA)[0] = 88;
     strictEqual(new Uint8Array(sab)[0], 88);
-    let threw = false;
-    try { structuredClone({ sab }, { transfer: [sab as unknown as Transferable] }); } catch { threw = true; }
-    ok(threw, 'SharedArrayBuffer must not be accepted as a transfer entry');
+    throws(() => structuredClone({ sab }, { transfer: [sab as unknown as Transferable] }), 'SharedArrayBuffer must not be accepted as a transfer entry');
 });
 
 Deno.test('structuredClone: transfers buffers nested in Map and Set', () => {
@@ -869,17 +851,13 @@ Deno.test('structuredClone: Error reads stack once and ignores message/cause acc
 
 Deno.test('structuredClone: duplicate transfer list throws before detach', () => {
     const ab = new ArrayBuffer(4);
-    let threw = false;
-    try { structuredClone({ ab }, { transfer: [ab, ab] }); } catch { threw = true; }
-    ok(threw, 'duplicate transfer list entries must throw');
+    throws(() => structuredClone({ ab }, { transfer: [ab, ab] }), 'duplicate transfer list entries must throw');
     strictEqual(ab.byteLength, 4);
 });
 
 Deno.test('structuredClone: invalid transfer list entry throws before detach', () => {
     const ab = new ArrayBuffer(4);
-    let threw = false;
-    try { structuredClone({ ab }, { transfer: [ab, {} as Transferable] }); } catch { threw = true; }
-    ok(threw, 'invalid transfer list entries must throw');
+    throws(() => structuredClone({ ab }, { transfer: [ab, {} as Transferable] }), 'invalid transfer list entries must throw');
     strictEqual(ab.byteLength, 4);
 });
 

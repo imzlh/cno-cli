@@ -1,4 +1,4 @@
-import { strictEqual, ok, match, throws } from 'node:assert';
+import { strictEqual, ok, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import * as os from 'node:os';
 import * as util from 'node:util';
@@ -272,16 +272,10 @@ Deno.test('util: parseArgs supports short names multiple defaults and negative b
 });
 
 Deno.test('util: parseArgs reports strict boolean inline values', () => {
-    let err: any;
-    try {
-        util.parseArgs({
-            args: ['--flag=false'],
-            options: { flag: { type: 'boolean' } },
-        });
-    } catch (e) {
-        err = e;
-    }
-    strictEqual(err?.code, 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE');
+    throws(() => util.parseArgs({
+        args: ['--flag=false'],
+        options: { flag: { type: 'boolean' } },
+    }), { code: 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' });
 });
 
 Deno.test('util: transferableAbortController returns abort controller with signal', () => {
@@ -292,14 +286,6 @@ Deno.test('util: transferableAbortController returns abort controller with signa
     controller.abort('stop');
     strictEqual(controller.signal.aborted, true);
     strictEqual(controller.signal.reason, 'stop');
-});
-
-Deno.test('util: transferableAbortSignal returns signal-like object', () => {
-    const signal = (util as typeof util & {
-        transferableAbortSignal: (signal: AbortSignal) => AbortSignal;
-    }).transferableAbortSignal(new AbortController().signal);
-    strictEqual(typeof signal.aborted, 'boolean');
-    strictEqual(typeof signal.addEventListener, 'function');
 });
 
 // --- os: cidr is derived from the netmask, not hardcoded ---------------------

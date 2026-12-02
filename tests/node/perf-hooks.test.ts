@@ -10,8 +10,7 @@ const {
 } = perfHooks;
 
 Deno.test({ name: 'perf_hooks: createHistogram records count min and max', timeout: 10000 }, () => {
-    const h = createHistogram?.();
-    if (!h) return;
+    const h = createHistogram();
     h.record(5);
     h.record(10);
     strictEqual(h.count, 2);
@@ -20,8 +19,7 @@ Deno.test({ name: 'perf_hooks: createHistogram records count min and max', timeo
 });
 
 Deno.test({ name: 'perf_hooks upstream: monitorEventLoopDelay records samples while enabled', timeout: 10000 }, async () => {
-    const monitor = monitorEventLoopDelay?.({ resolution: 10 });
-    if (!monitor) return;
+    const monitor = monitorEventLoopDelay({ resolution: 10 });
     strictEqual(monitor.count, 0);
     monitor.enable();
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -32,8 +30,7 @@ Deno.test({ name: 'perf_hooks upstream: monitorEventLoopDelay records samples wh
     ok(monitor.minBigInt > 0n);
 });
 
-Deno.test({ name: 'perf_hooks: constants object exists', timeout: 10000 }, () => {
-    ok(constants && typeof constants === 'object');
+Deno.test({ name: 'perf_hooks: constants match documented GC values', timeout: 10000 }, () => {
     strictEqual(constants.NODE_PERFORMANCE_GC_MAJOR, 4);
     strictEqual(constants.NODE_PERFORMANCE_GC_MINOR, 1);
     strictEqual(constants.NODE_PERFORMANCE_GC_FLAGS_FORCED, 4);
@@ -92,15 +89,10 @@ Deno.test({ name: 'perf_hooks: measure throws for missing marks', timeout: 10000
     // Real Node v24.18 throws a DOMException whose `.name` is 'SyntaxError' and
     // whose `.code` is 12 — it is NOT an instanceof SyntaxError, so
     // `throws(fn, SyntaxError)` fails there too.
-    let thrown: unknown;
-    try {
-        performance.measure('missing-measure', 'does-not-exist');
-    } catch (error) {
-        thrown = error;
-    }
-    strictEqual((thrown as Error | undefined)?.name, 'SyntaxError');
-    strictEqual(thrown instanceof SyntaxError, false);
-    strictEqual((thrown as { code?: number } | undefined)?.code, 12);
+    throws(() => performance.measure('missing-measure', 'does-not-exist'), (error: unknown) => {
+        const actual = error as Error & { code?: number };
+        return actual.name === 'SyntaxError' && !(error instanceof SyntaxError) && actual.code === 12;
+    });
 });
 
 Deno.test({ name: 'perf_hooks: timerify wraps function and emits function entry', timeout: 10000 }, async () => {

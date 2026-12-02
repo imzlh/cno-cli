@@ -53,10 +53,10 @@ function fetchRes(net: NetworkDomain, id: string, t = 2, status = 200): void {
         url: 'https://example.test/a', status, headers: { 'content-type': 'text/plain' },
     });
 }
-function fetchData(net: NetworkDomain, id: string, n: number, t = 3): void {
+function fetchData(net: NetworkDomain, id: string, n: number, t = 3, data: Uint8Array = new Uint8Array(0)): void {
     net.onFetchEvent({
         ev: NetFetchKind.Data, source: 'fetch', requestId: id, timestamp: t,
-        data: new Uint8Array(0), byteLength: n,
+        data, byteLength: n,
     });
 }
 function fetchDone(net: NetworkDomain, id: string, success = true, t = 4, errorText?: string, body?: Uint8Array[]): void {
@@ -67,7 +67,6 @@ function fetchDone(net: NetworkDomain, id: string, success = true, t = 4, errorT
     } as Parameters<NetworkDomain['onFetchEvent']>[0]);
 }
 
-const methods = (events: Rec[]): string[] => events.map((e) => e.method);
 const forId = (events: Rec[], id: string): string[] =>
     events.filter((e) => e.params.requestId === id).map((e) => e.method);
 
@@ -289,14 +288,7 @@ Deno.test('network: streamResourceContent returns main-thread buffered history',
     strictEqual(new TextDecoder().decode(decoded), 'history-before-streaming');
     strictEqual(calls[0]?.method, 'streamResourceContent');
 
-    net.onFetchEvent({
-        ev: NetFetchKind.Data,
-        source: 'fetch',
-        requestId: 'streamed',
-        timestamp: 3,
-        data: new TextEncoder().encode('live'),
-        byteLength: 4,
-    });
+    fetchData(net, 'streamed', 4, 3, new TextEncoder().encode('live'));
     const dataEvent = events.find(e => e.method === 'Network.dataReceived' && e.params.requestId === 'streamed');
     ok(typeof dataEvent?.params.data === 'string' && dataEvent.params.data.length > 0,
         'subsequent chunks must be carried inline after streaming starts');
@@ -679,19 +671,13 @@ Deno.test('network: a long-running request is not evicted while still active', a
     fetchRes(net, 'slow', 1);
     await dispatcher.dispatch('Network.streamResourceContent', { requestId: 'slow' });
     for (let t = 10; t <= 190; t += 10) {
-        net.onFetchEvent({
-            ev: NetFetchKind.Data, source: 'fetch', requestId: 'slow', timestamp: t,
-            data: new TextEncoder().encode('ab'), byteLength: 2,
-        });
+        fetchData(net, 'slow', 2, t, new TextEncoder().encode('ab'));
     }
     // An unrelated request completing at t=200 drives the cleanup tick (cutoff=80).
     fetchReq(net, 'other', 200);
     fetchDone(net, 'other', true, 200);
     for (let t = 210; t <= 290; t += 10) {
-        net.onFetchEvent({
-            ev: NetFetchKind.Data, source: 'fetch', requestId: 'slow', timestamp: t,
-            data: new TextEncoder().encode('ab'), byteLength: 2,
-        });
+        fetchData(net, 'slow', 2, t, new TextEncoder().encode('ab'));
     }
     fetchDone(net, 'slow', true, 300);
 
@@ -712,10 +698,7 @@ Deno.test('network: a stream survives the request-path cleanup ticks the fix add
     fetchRes(net, 'stream', 1);
     await dispatcher.dispatch('Network.streamResourceContent', { requestId: 'stream' });
     for (let t = 10; t <= 300; t += 10) {
-        net.onFetchEvent({
-            ev: NetFetchKind.Data, source: 'fetch', requestId: 'stream', timestamp: t,
-            data: new TextEncoder().encode('ab'), byteLength: 2,
-        });
+        fetchData(net, 'stream', 2, t, new TextEncoder().encode('ab'));
         // Unrelated request STARTING (not completing) now drives a tick too.
         fetchReq(net, `noise-${t}`, t);
     }

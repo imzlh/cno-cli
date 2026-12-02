@@ -23,26 +23,8 @@ Deno.test('tty: isatty on stdio fds matches process stdio isTTY flags', () => {
     strictEqual(tty.isatty(2), !!process.stderr?.isTTY);
 });
 
-// --- 4. ReadStream and WriteStream are exported ---------------------------
-
-Deno.test('tty: ReadStream and WriteStream exist', () => {
-    ok(typeof tty.ReadStream === 'function');
-    ok(typeof tty.WriteStream === 'function');
-});
-
-// --- 5. ReadStream.prototype has setRawMode -----------------------------
-
-Deno.test('tty: ReadStream has setRawMode', () => {
-    ok('setRawMode' in tty.ReadStream.prototype);
+Deno.test('tty: stream prototypes have upstream isTTY defaults', () => {
     strictEqual((tty.ReadStream.prototype as typeof tty.ReadStream.prototype & { isTTY?: unknown }).isTTY, undefined);
-});
-
-// --- 6. WriteStream.prototype has cursorTo / clearLine / getWindowSize ---
-
-Deno.test('tty: WriteStream has cursor/clear/window methods', () => {
-    for (const m of ['cursorTo', 'clearLine', 'clearScreenDown', 'getWindowSize', 'columns', 'rows']) {
-        ok(m in tty.WriteStream.prototype, `WriteStream must have ${m}`);
-    }
     strictEqual((tty.WriteStream.prototype as typeof tty.WriteStream.prototype & { isTTY?: unknown }).isTTY, true);
 });
 

@@ -1,8 +1,6 @@
 import { ok, strictEqual, throws } from 'node:assert';
 import * as inspector from 'node:inspector';
 
-// --- 1. inspector.url() is inactive by default -----------------------------
-
 Deno.test('inspector: url() is undefined when inactive', () => {
     strictEqual(inspector.url(), undefined);
 });
@@ -15,27 +13,8 @@ Deno.test('inspector: waitForDebugger rejects inactive inspector without startin
     strictEqual(inspector.url(), undefined);
 });
 
-// --- 4. inspector.console is an object -------------------------------------
-
-Deno.test('inspector: console object exists', () => {
-    ok(inspector.console && typeof inspector.console === 'object');
-    ok(typeof inspector.console.log === 'function');
-});
-
 Deno.test('inspector: close returns undefined when inspector is not active', () => {
     strictEqual(inspector.close(), undefined);
-});
-
-// --- 6. Session.post / on / connect / disconnect ---------------------------
-
-Deno.test('inspector: Session methods exist', () => {
-    const S = inspector.Session;
-    ok(typeof S.prototype.post === 'function');
-    ok(typeof S.prototype.connect === 'function');
-    ok(typeof S.prototype.disconnect === 'function');
-    ok(typeof S.prototype.on === 'function');
-    ok(typeof S.prototype.once === 'function');
-    ok(typeof S.prototype.removeListener === 'function');
 });
 
 Deno.test('inspector: Session.connect and disconnect return undefined', () => {
@@ -44,17 +23,20 @@ Deno.test('inspector: Session.connect and disconnect return undefined', () => {
     strictEqual(session.disconnect(), undefined);
 });
 
-Deno.test('inspector: Session.post before connect throws ERR_INSPECTOR_NOT_CONNECTED', () => {
-    const session = new inspector.Session();
-    let caught: NodeJS.ErrnoException | null = null;
-    try {
-        session.post('Runtime.enable', () => {});
-    } catch (error) {
-        caught = error as NodeJS.ErrnoException;
-    }
-    ok(caught instanceof Error);
-    strictEqual(caught?.code, 'ERR_INSPECTOR_NOT_CONNECTED');
-});
+for (const state of ['before connect', 'after disconnect']) {
+    Deno.test(`inspector: Session.post ${state} throws ERR_INSPECTOR_NOT_CONNECTED`, () => {
+        const session = new inspector.Session();
+        if (state === 'after disconnect') {
+            session.connect();
+            session.disconnect();
+        }
+        throws(
+            () => session.post('Runtime.enable', () => {}),
+            (error: unknown) => error instanceof Error &&
+                (error as NodeJS.ErrnoException).code === 'ERR_INSPECTOR_NOT_CONNECTED',
+        );
+    });
+}
 
 Deno.test('inspector: Session.post evaluates expressions after connect', async () => {
     const session = new inspector.Session();
@@ -71,22 +53,6 @@ Deno.test('inspector: Session.post evaluates expressions after connect', async (
         session.disconnect();
     }
 });
-
-Deno.test('inspector: Session.post after disconnect throws ERR_INSPECTOR_NOT_CONNECTED', () => {
-    const session = new inspector.Session();
-    session.connect();
-    session.disconnect();
-    let caught: NodeJS.ErrnoException | null = null;
-    try {
-        session.post('Runtime.enable', () => {});
-    } catch (error) {
-        caught = error as NodeJS.ErrnoException;
-    }
-    ok(caught instanceof Error);
-    strictEqual(caught?.code, 'ERR_INSPECTOR_NOT_CONNECTED');
-});
-
-// --- 7. inspector.open with wait=true returns a handle ---------------------
 
 Deno.test('inspector: open returns a handle with dispose', () => {
     let handle: any;

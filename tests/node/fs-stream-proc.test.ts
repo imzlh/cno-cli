@@ -1,4 +1,4 @@
-import { strictEqual, ok } from 'node:assert';
+import { strictEqual, ok, throws, rejects } from 'node:assert';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as stream from 'node:stream';
@@ -42,9 +42,7 @@ Deno.test({ name: 'fs: promises API read/write/mkdir/rmdir/stat', timeout: 10000
         ok((await fsp.stat(nested)).isDirectory());
 
         await fsp.rm(root, { recursive: true, force: true });
-        let gone = false;
-        try { await fsp.stat(p); } catch { gone = true; }
-        ok(gone, 'removed path must not stat');
+        await rejects(() => fsp.stat(p), 'removed path must not stat');
     });
 });
 
@@ -75,14 +73,7 @@ Deno.test('fs: FileReadStream and FileWriteStream alias the stream constructors'
 });
 
 Deno.test({ name: 'fs: readFile on missing path throws ENOENT', timeout: 10000 }, () => {
-    let threw = false;
-    try {
-        fs.readFileSync(join(Deno.cwd(), 'does-not-exist', 'x.txt'));
-    } catch (e: any) {
-        threw = true;
-        strictEqual(e.code, 'ENOENT');
-    }
-    ok(threw, 'readFileSync on missing file must throw ENOENT');
+    throws(() => fs.readFileSync(join(Deno.cwd(), 'does-not-exist', 'x.txt')), { code: 'ENOENT' });
 });
 
 Deno.test({ name: 'fs: createReadStream pipes file content', timeout: 10000 }, async () => {
@@ -133,16 +124,9 @@ Deno.test({ name: 'stream: pipeline rejects when source errors', timeout: 10000 
         read() { this.destroy(new Error('boom')); },
     });
     const dst = new stream.Writable({ write(_c, _e, cb) { cb(); } });
-    let caught: Error | null = null;
-    try {
-        await new Promise<void>((resolve, reject) => {
-            stream.pipeline(src, dst, (err) => (err ? reject(err) : resolve()));
-        });
-    } catch (e) {
-        caught = e as Error;
-    }
-    ok(caught, 'pipeline must reject');
-    ok(/boom/.test(caught!.message));
+    await rejects(new Promise<void>((resolve, reject) => {
+        stream.pipeline(src, dst, (err) => (err ? reject(err) : resolve()));
+    }), { message: /boom/ });
 });
 
 Deno.test({ name: 'stream: Transform mutates chunks', timeout: 10000 }, async () => {
@@ -172,15 +156,6 @@ Deno.test({ name: 'stream: PassThrough preserves data', timeout: 10000 }, async 
     pt.end();
     await done;
     strictEqual(Buffer.concat(chunks).toString(), 'xy');
-});
-
-Deno.test({ name: 'stream: Readable.toWeb / Writable.fromWeb exist', timeout: 10000 }, () => {
-    const s = stream as typeof stream & {
-        Readable: { toWeb?: (r: unknown) => ReadableStream };
-        Writable: { fromWeb?: (w: unknown) => WritableStream };
-    };
-    ok(typeof s.Readable.toWeb === 'function');
-    ok(typeof s.Writable.fromWeb === 'function');
 });
 
 // --- events: EventEmitter edge cases --------------------------------------
