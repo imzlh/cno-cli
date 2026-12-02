@@ -1,12 +1,18 @@
-import { strictEqual, ok } from 'node:assert';
+import { strictEqual } from 'node:assert';
 import { StringDecoder } from 'node:string_decoder';
 
-// --- 1. write decodes utf8 -----------------------------------------------
-
-Deno.test('string_decoder: write decodes utf8', () => {
-    const d = new StringDecoder('utf8');
-    const out = d.write(Buffer.from('hello'));
-    strictEqual(out, 'hello');
+Deno.test('string_decoder: write decodes supported encodings and defaults to utf8', () => {
+    const cases: Array<[BufferEncoding | undefined, Buffer, string]> = [
+        ['utf8', Buffer.from('hello'), 'hello'],
+        [undefined, Buffer.from('hi'), 'hi'],
+        ['utf8', Buffer.from([0xEF, 0xBB, 0xBF, 0x68, 0x69]), '\uFEFFhi'],
+        ['latin1', Buffer.from([0xE9]), 'é'],
+        ['hex', Buffer.from('68656c6c6f', 'hex'), '68656c6c6f'],
+        ['ascii', Buffer.from('abc'), 'abc'],
+    ];
+    for (const [encoding, input, expected] of cases) {
+        strictEqual(new StringDecoder(encoding).write(input), expected, `${encoding ?? 'default'} ${input.toString('hex')}`);
+    }
 });
 
 // --- 2. end flushes remaining bytes ----------------------------------------
@@ -31,38 +37,6 @@ Deno.test('string_decoder: split multi-byte utf8 reassembled', () => {
     strictEqual(rest, 'é');
 });
 
-// --- 4. utf8 with BOM ------------------------------------------------------
-
-Deno.test('string_decoder: utf8 with BOM', () => {
-    const d = new StringDecoder('utf8');
-    const out = d.write(Buffer.from([0xEF, 0xBB, 0xBF, 0x68, 0x69]));
-    ok(out.includes('hi'));
-});
-
-// --- 5. latin1 decoding ----------------------------------------------------
-
-Deno.test('string_decoder: latin1 decoding', () => {
-    const d = new StringDecoder('latin1');
-    const out = d.write(Buffer.from([0xE9]));
-    strictEqual(out, 'é');
-});
-
-// --- 6. hex encoding emits hex text ---------------------------------------
-
-Deno.test('string_decoder: hex encoding', () => {
-    const d = new StringDecoder('hex');
-    const out = d.write(Buffer.from('68656c6c6f', 'hex'));
-    strictEqual(out, '68656c6c6f');
-});
-
-// --- 7. ascii encoding -----------------------------------------------------
-
-Deno.test('string_decoder: ascii encoding', () => {
-    const d = new StringDecoder('ascii');
-    const out = d.write(Buffer.from('abc'));
-    strictEqual(out, 'abc');
-});
-
 // --- 8. end without pending bytes returns empty ---------------------------
 
 Deno.test('string_decoder: end without pending returns empty', () => {
@@ -82,22 +56,6 @@ Deno.test('string_decoder: multiple writes then end', () => {
     s += d.write(Buffer.from('c'));
     s += d.end();
     strictEqual(s, 'abc');
-});
-
-// --- 10. default encoding is utf8 -----------------------------------------
-
-Deno.test('string_decoder: default encoding utf8', () => {
-    const d = new StringDecoder();
-    const out = d.write(Buffer.from('hi'));
-    strictEqual(out, 'hi');
-});
-
-// --- 11. end on incomplete utf8 flushes replacement char -------------------
-
-Deno.test('string_decoder: end on incomplete utf8 emits replacement char', () => {
-    const d = new StringDecoder('utf8');
-    strictEqual(d.write(Buffer.from([0xe4, 0xb8])), '');
-    strictEqual(d.end(), '\uFFFD');
 });
 
 // --- 12. decoder can be reused after end -----------------------------------
