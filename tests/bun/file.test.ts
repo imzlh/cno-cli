@@ -590,6 +590,67 @@ Deno.test({
     });
 });
 
+Deno.test({
+    name: 'bun: descriptor FIFO streams read delayed writes and retain the caller fd',
+    ignore: Deno.build.os === 'windows',
+    timeout: 10000,
+}, async () => {
+    await withTempDir('bun-file-fd-fifo', async (root) => {
+        const path = join(root, 'pipe');
+        const created = await new Deno.Command('mkfifo', { args: [path] }).output();
+        strictEqual(created.code, 0);
+        const writer = new Deno.Command('/bin/sh', {
+            args: ['-c', 'exec 3>"$1"; sleep 0.1; printf abcdef >&3', 'sh', path],
+            stdout: 'null',
+            stderr: 'null',
+        }).spawn();
+        const fd = openSync(path, 'r');
+        try {
+            const source = file(fd);
+            const stream = source.stream();
+            strictEqual(source.stream(), stream);
+            strictEqual(await new Response(stream).text(), 'abcdef');
+            strictEqual(fstatSync(fd).isFIFO(), true);
+        } finally {
+            closeSync(fd);
+        }
+        strictEqual((await writer.status).code, 0);
+    });
+});
+
+Deno.test({
+    name: 'bun: cancelling a descriptor FIFO stream keeps its fd readable',
+    ignore: Deno.build.os === 'windows',
+    timeout: 10000,
+}, async () => {
+    await withTempDir('bun-file-fd-fifo-cancel', async (root) => {
+        const path = join(root, 'pipe');
+        const created = await new Deno.Command('mkfifo', { args: [path] }).output();
+        strictEqual(created.code, 0);
+        const writer = new Deno.Command('/bin/sh', {
+            args: ['-c', 'exec 3>"$1"; sleep 0.2; printf abcdef >&3', 'sh', path],
+            stdout: 'null',
+            stderr: 'null',
+        }).spawn();
+        const fd = openSync(path, 'r');
+        try {
+            const reader = file(fd).stream().getReader();
+            const pendingRead = reader.read();
+            await new Promise(resolve => setTimeout(resolve, 20));
+            await reader.cancel();
+            strictEqual((await pendingRead).done, true);
+            strictEqual((await writer.status).code, 0);
+
+            const buffer = Buffer.alloc(6);
+            strictEqual(readSync(fd, buffer, 0, buffer.byteLength, null), buffer.byteLength);
+            strictEqual(buffer.toString(), 'abcdef');
+            strictEqual(fstatSync(fd).isFIFO(), true);
+        } finally {
+            closeSync(fd);
+        }
+    });
+});
+
 Deno.test({ name: 'bun: write preserves typed-array offsets and accepts Blob/Response inputs', timeout: 10000 }, async () => {
     await withTempDir('bun-file-write-inputs', async (root) => {
         const path = join(root, 'output.bin');
