@@ -110,13 +110,9 @@ function startServe(
         console.log(`cno serve: Listening on ${formatListenUrl(addr, tls !== undefined)}`);
     };
 
-    // Each branch matches a declared Deno.serve overload; in the unix mode the
-    // runtime ignores hostname/port.
     const server = unixPath !== undefined
         ? Deno.serve({ path: unixPath, onListen: listen }, handler)
-        : tls
-          ? Deno.serve({ hostname: serveHost(flags), port: servePort(flags), ...tls, onListen: listen }, handler)
-          : Deno.serve({ hostname: serveHost(flags), port: servePort(flags), onListen: listen }, handler);
+        : Deno.serve({ hostname: serveHost(flags), port: servePort(flags), ...tls, onListen: listen }, handler);
 
     let shuttingDown = false;
     const installedSignals = new Set<Deno.Signal>();

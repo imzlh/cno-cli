@@ -242,10 +242,9 @@ function compileExcludeMatchers(patterns: string[], base: string): ExcludeMatche
         ));
         return {
             matches(path: string): boolean {
-                let candidate: string | null = path;
+                let candidate = path;
                 while (true) {
-                    if (candidate === null) return false;
-                    if (patterns.some(pattern => pattern.test(candidate!))) return true;
+                    if (patterns.some(pattern => pattern.test(candidate))) return true;
                     const slash = candidate.lastIndexOf('/');
                     if (slash < 0) return false;
                     candidate = candidate.slice(0, slash);
@@ -522,10 +521,9 @@ async function runOne(
             const failedTests = parseFailedTests(received.failedTests);
             return { file, passed: received.passed === true, duration: performance.now() - start, error: received.error, failedTests };
         };
-        const timeout = timeoutMs;
         let timeoutId: number | undefined;
         const timeoutPromise = new Promise<{ kind: 'timeout' }>((resolve) => {
-            timeoutId = timers.setTimeout(() => resolve({ kind: 'timeout' }), timeout);
+            timeoutId = timers.setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs);
         });
         let outcome = await Promise.race([
             report,
@@ -542,7 +540,7 @@ async function runOne(
                 // Cleanup runs in finally; the timeout itself remains the
                 // useful duration rather than signal/reap grace time.
                 duration: performance.now() - start,
-                error: `test worker timed out after ${timeout}ms without reporting a result`,
+                error: `test worker timed out after ${timeoutMs}ms without reporting a result`,
                 failedTests: [],
             };
         }
