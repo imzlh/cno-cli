@@ -184,60 +184,30 @@ Deno.test('sqlite: DatabaseSync isOpen follows open and close lifecycle', () => 
     strictEqual(db.isOpen, false);
 });
 
-Deno.test('sqlite: DatabaseSync get returns first row object', () => {
+Deno.test('sqlite: statement metadata, object rows, array rows and ordered iteration', () => {
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
     try {
         db.exec('CREATE TABLE g (id INTEGER PRIMARY KEY, val TEXT)');
         db.prepare('INSERT INTO g (val) VALUES (?)').run('x');
+
+        const metadata = db.prepare('SELECT id, val FROM g');
+        strictEqual(metadata.sourceSQL, 'SELECT id, val FROM g');
+        deepStrictEqual(metadata.columns().map((column: { name: string }) => column.name), ['id', 'val']);
+
+        const arrayStatement = db.prepare('SELECT id, val FROM g');
+        arrayStatement.setReturnArrays(true);
+        deepStrictEqual(arrayStatement.get(), [1, 'x']);
+
         db.prepare('INSERT INTO g (val) VALUES (?)').run('y');
         const row = db.prepare('SELECT id, val FROM g ORDER BY id').get();
         strictEqual(row.id, 1);
         strictEqual(row.val, 'x');
-    } finally {
-        db.close();
-    }
-});
 
-Deno.test('sqlite: DatabaseSync iterate yields rows in order', () => {
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    try {
-        db.exec('CREATE TABLE i (id INTEGER PRIMARY KEY, val TEXT)');
-        db.prepare('INSERT INTO i (val) VALUES (?)').run('x');
-        db.prepare('INSERT INTO i (val) VALUES (?)').run('y');
-        const iter = db.prepare('SELECT val FROM i ORDER BY id').iterate();
+        const iter = db.prepare('SELECT val FROM g ORDER BY id').iterate();
         const rows = Array.from(iter);
         deepStrictEqual(rows, [{ val: 'x', __proto__: null }, { val: 'y', __proto__: null }]);
         deepStrictEqual(iter.next(), { done: true, value: null });
-    } finally {
-        db.close();
-    }
-});
-
-Deno.test('sqlite: StatementSync sourceSQL and columns reflect the statement', () => {
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    try {
-        db.exec('CREATE TABLE c (id INTEGER PRIMARY KEY, val TEXT)');
-        db.prepare('INSERT INTO c (val) VALUES (?)').run('x');
-        const stmt = db.prepare('SELECT id, val FROM c');
-        strictEqual(stmt.sourceSQL, 'SELECT id, val FROM c');
-        deepStrictEqual(stmt.columns().map((column: { name: string }) => column.name), ['id', 'val']);
-    } finally {
-        db.close();
-    }
-});
-
-Deno.test('sqlite: StatementSync setReturnArrays converts rows to arrays', () => {
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    try {
-        db.exec('CREATE TABLE arr (id INTEGER PRIMARY KEY, val TEXT)');
-        db.prepare('INSERT INTO arr (val) VALUES (?)').run('x');
-        const stmt = db.prepare('SELECT id, val FROM arr');
-        stmt.setReturnArrays(true);
-        deepStrictEqual(stmt.get(), [1, 'x']);
     } finally {
         db.close();
     }
@@ -424,7 +394,7 @@ Deno.test('sqlite: DatabaseSync.function registers UDF and SELECT uses it', () =
     }
 });
 
-Deno.test('sqlite: DatabaseSync.function rejects missing function argument', () => {
+Deno.test('sqlite: function validates arguments and boolean options', () => {
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
     try {
@@ -432,15 +402,7 @@ Deno.test('sqlite: DatabaseSync.function rejects missing function argument', () 
         throws(() => (db.function as any)('', () => 1), TypeError);
         throws(() => (db.function as any)('null_options', null, () => 1), TypeError);
         throws(() => (db.function as any)('undefined_options', undefined, () => 1), TypeError);
-    } finally {
-        db.close();
-    }
-});
 
-Deno.test('sqlite: function options match Node boolean validation', () => {
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    try {
         for (const name of ['deterministic', 'directOnly', 'varargs', 'useBigIntArguments']) {
             for (const value of [null, 0, 1, 'true', {}]) {
                 throws(() => (db.function as any)(`invalid_${name}`, { [name]: value }, () => 1), TypeError);
@@ -604,22 +566,14 @@ Deno.test('sqlite: DatabaseSync.aggregate registers UDF and SELECT uses it', () 
     }
 });
 
-Deno.test('sqlite: DatabaseSync.aggregate rejects missing step', () => {
+Deno.test('sqlite: aggregate validates arguments and options and coerces results', () => {
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
     try {
         throws(() => (db.aggregate as any)('x', { start: 0 }), TypeError);
         throws(() => (db.aggregate as any)('', { start: 0, step: () => 0 }), TypeError);
         throws(() => (db.aggregate as any)('null_inverse', { start: 0, step: () => 0, inverse: null }), TypeError);
-    } finally {
-        db.close();
-    }
-});
 
-Deno.test('sqlite: aggregate options match Node validation and result coercion', () => {
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    try {
         for (const name of ['directOnly', 'varargs', 'useBigIntArguments']) {
             for (const value of [null, 0, 1, 'true', {}]) {
                 throws(() => (db.aggregate as any)(`invalid_${name}`, {
