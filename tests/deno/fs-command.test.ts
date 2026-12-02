@@ -1,4 +1,4 @@
-import { ok, strictEqual, deepStrictEqual } from 'node:assert';
+import { strictEqual, deepStrictEqual } from 'node:assert';
 import { join } from 'node:path';
 import { Buffer } from 'node:buffer';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
@@ -18,28 +18,6 @@ Deno.test('deno permissions: query/request/revoke always return granted status',
     strictEqual((await Deno.permissions.revoke({ name: 'run' as Deno.PermissionName })).state, 'granted');
     strictEqual(Deno.permissions.requestSync({ name: 'net' as Deno.PermissionName }).state, 'granted');
     strictEqual(Deno.permissions.revokeSync({ name: 'ffi' as Deno.PermissionName }).state, 'granted');
-});
-
-Deno.test('deno errors: extended error classes expose stable names', () => {
-    for (const name of [
-        'TimedOut',
-        'WriteZero',
-        'WouldBlock',
-        'UnexpectedEof',
-        'Http',
-        'Busy',
-        'NotSupported',
-        'FilesystemLoop',
-        'IsADirectory',
-        'NetworkUnreachable',
-        'NotADirectory',
-    ]) {
-        const Ctor = Deno.errors[name];
-        const err = new Ctor('message');
-        ok(err instanceof Error);
-        strictEqual(err.name, name);
-        strictEqual(err.message, 'message');
-    }
 });
 
 Deno.test('deno fs: sync text file operations accept string and file URL paths', () => {

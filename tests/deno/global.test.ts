@@ -114,20 +114,7 @@ Deno.test('deno upstream: Deno.env coerces non-symbol keys and values to strings
     throws(() => Deno.env.set('CNO_ENV_SYMBOL_VALUE', Symbol('value') as unknown as string), TypeError);
 });
 
-Deno.test('deno upstream: Deno.errors constructors preserve cause and errno-style codes', () => {
-    const cause = new Error('root-cause');
-    for (const name of Object.keys(Deno.errors)) {
-        const Ctor = Deno.errors[name as keyof typeof Deno.errors] as new (
-            message?: string,
-            options?: { cause?: unknown },
-        ) => Error & { cause?: unknown; code?: string };
-        const error = new Ctor('with-cause', { cause });
-        ok(error instanceof Error, `Deno.errors.${name} must extend Error`);
-        strictEqual(error.name, name);
-        strictEqual(error.message, 'with-cause');
-        strictEqual(error.cause, cause);
-    }
-
+Deno.test('deno upstream: Deno.errors constructors preserve errno-style codes', () => {
     strictEqual(new Deno.errors.NotFound().code, 'ENOENT');
     strictEqual(new Deno.errors.AlreadyExists().code, 'EEXIST');
     strictEqual(new Deno.errors.PermissionDenied().code, 'EACCES');

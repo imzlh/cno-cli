@@ -1,8 +1,8 @@
 // Derived from Deno upstream unit/signal_test.ts public signal semantics.
-import { ok, strictEqual } from 'node:assert';
+import { strictEqual } from 'node:assert';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 
-async function runSignalEval(code: string): Promise<{ code: number; signal: Deno.Signal | null; stdout: string; stderr: string }> {
+async function runSignalEval(code: string, stdout: string): Promise<void> {
     const output = await new Deno.Command(Deno.execPath(), {
         args: ['eval', `
             const fail = setTimeout(() => {
@@ -18,12 +18,9 @@ async function runSignalEval(code: string): Promise<{ code: number; signal: Deno
         stdout: 'piped',
         stderr: 'piped',
     }).output();
-    return {
-        code: output.code,
-        signal: output.signal,
-        stdout: decodeUtf8(output.stdout),
-        stderr: decodeUtf8(output.stderr),
-    };
+    strictEqual(output.code, 0, decodeUtf8(output.stderr));
+    strictEqual(output.signal, null);
+    strictEqual(decodeUtf8(output.stdout), stdout);
 }
 
 const waitFor = `
@@ -37,7 +34,7 @@ Deno.test({
     ignore: Deno.build.os === 'windows',
     timeout: 10000,
 }, async () => {
-    const child = await runSignalEval(`
+    await runSignalEval(`
         ${waitFor}
         let count = 0;
         const listener = () => count++;
@@ -48,10 +45,7 @@ Deno.test({
         }
         Deno.removeSignalListener('SIGUSR1', listener);
         console.log(count);
-    `);
-    strictEqual(child.code, 0, child.stderr);
-    strictEqual(child.signal, null);
-    strictEqual(child.stdout, '3\n');
+    `, '3\n');
 });
 
 Deno.test({
@@ -59,7 +53,7 @@ Deno.test({
     ignore: Deno.build.os === 'windows',
     timeout: 10000,
 }, async () => {
-    const child = await runSignalEval(`
+    await runSignalEval(`
         ${waitFor}
         let text = '';
         const first = () => { text += '0'; };
@@ -73,10 +67,7 @@ Deno.test({
         await waitFor(() => text.length === 3);
         Deno.removeSignalListener('SIGUSR2', first);
         console.log(text);
-    `);
-    strictEqual(child.code, 0, child.stderr);
-    strictEqual(child.signal, null);
-    strictEqual(child.stdout, '010\n');
+    `, '010\n');
 });
 
 Deno.test({
@@ -84,7 +75,7 @@ Deno.test({
     ignore: Deno.build.os === 'windows',
     timeout: 10000,
 }, async () => {
-    const child = await runSignalEval(`
+    await runSignalEval(`
         ${waitFor}
         let count = 0;
         const listener = () => count++;
@@ -94,10 +85,7 @@ Deno.test({
         await waitFor(() => count === 1);
         Deno.removeSignalListener('SIGUSR1', listener);
         console.log(count);
-    `);
-    strictEqual(child.code, 0, child.stderr);
-    strictEqual(child.signal, null);
-    strictEqual(child.stdout, '1\n');
+    `, '1\n');
 });
 
 Deno.test({
@@ -105,7 +93,7 @@ Deno.test({
     ignore: Deno.build.os === 'windows',
     timeout: 10000,
 }, async () => {
-    const child = await runSignalEval(`
+    await runSignalEval(`
         ${waitFor}
         let count = 0;
         const listener = () => count++;
@@ -116,10 +104,7 @@ Deno.test({
         await waitFor(() => count === 1);
         Deno.removeSignalListener('SIGUSR1', listener);
         console.log(count);
-    `);
-    strictEqual(child.code, 0, child.stderr);
-    strictEqual(child.signal, null);
-    strictEqual(child.stdout, '1\n');
+    `, '1\n');
 });
 
 Deno.test({
@@ -133,5 +118,4 @@ Deno.test({
     }).output();
     strictEqual(output.code, 0, decodeUtf8(output.stderr));
     strictEqual(output.signal, null);
-    ok(output.success);
 });

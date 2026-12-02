@@ -136,13 +136,11 @@ Deno.test('Deno error wrappers map foreign promise rejections without reading th
 });
 
 Deno.test('Deno error wrappers map synchronous native failures', () => {
-    try {
-        wrappedFixture.failSync();
-        throw new Error('expected the method to fail');
-    } catch (error) {
+    throws(() => wrappedFixture.failSync(), (error: unknown) => {
         strictEqual(error instanceof sourceErrors.NotFound, true);
         strictEqual(Reflect.get(error as Error, 'code'), 'ENOENT');
-    }
+        return true;
+    });
 });
 
 Deno.test('Deno error wrappers map asynchronous native failures', async () => {
@@ -154,12 +152,7 @@ Deno.test('Deno error wrappers map asynchronous native failures', async () => {
 });
 
 Deno.test('Deno error wrappers preserve non-Error thrown values', () => {
-    try {
-        wrappedMethods.failWithValue.call(new ErrorWrapFixture());
-        throw new Error('expected the method to fail');
-    } catch (error) {
-        strictEqual(error, thrownValue);
-    }
+    throws(() => wrappedMethods.failWithValue.call(new ErrorWrapFixture()), error => error === thrownValue);
 });
 
 Deno.test('Error propagation preserves captured stacks without invoking formatters', async () => {
@@ -289,15 +282,13 @@ Deno.test('Deno error wrappers preserve stack formatter identity and results', a
                 return stack;
             };
             Error.prepareStackTrace = formatter;
-            try {
-                failSync.call(wrappedFixture);
-                throw new Error('expected the method to fail');
-            } catch (error) {
+            throws(() => failSync.call(wrappedFixture), (error: unknown) => {
                 strictEqual(error instanceof sourceErrors.NotFound, true);
                 strictEqual((error as Error).message, failure.message);
                 strictEqual((error as Error).stack, stack);
                 strictEqual(error, formattedError);
-            }
+                return true;
+            });
             await rejects(() => failAsync.call(wrappedFixture), (error: unknown) => {
                 strictEqual(error instanceof sourceErrors.NotFound, true);
                 strictEqual((error as Error).stack, stack);
@@ -366,7 +357,7 @@ Deno.test('Deno error wrappers preserve method receivers and return values', () 
     strictEqual(wrappedFixture.receiverValue(), 'fixture');
 });
 
-Deno.test('Deno.readLinkSync preserves application failures without a second filesystem call', () => {
+Deno.test('Deno.readLinkSync preserves application failures and maps errno without probing lstat', () => {
     const fs = import.meta.use('fs');
     const { readlink, lstat } = Object.getOwnPropertyDescriptors(fs);
     let probes = 0;
@@ -379,24 +370,10 @@ Deno.test('Deno.readLinkSync preserves application failures without a second fil
             Object.defineProperty(fs, 'readlink', { ...readlink, value: () => { throw failure; } });
             throws(() => Deno.readLinkSync(Deno.execPath()), error => error === failure);
         }
-        strictEqual(probes, 0);
-    } finally {
-        Object.defineProperty(fs, 'lstat', lstat!);
-        Object.defineProperty(fs, 'readlink', readlink!);
-    }
-});
-
-Deno.test('Deno.readLinkSync maps native errno without probing lstat', () => {
-    const fs = import.meta.use('fs');
-    const { readlink, lstat } = Object.getOwnPropertyDescriptors(fs);
-    const failures = [
-        [nativeError.errno.ENOENT, 'NotFound'],
-        [nativeError.errno.EACCES, 'PermissionDenied'],
-    ] as const;
-    let probes = 0;
-    try {
-        Object.defineProperty(fs, 'lstat', { ...lstat, value: () => { probes++; throw new Error('unexpected probe'); } });
-        for (const [code, name] of failures) {
+        for (const [code, name] of [
+            [nativeError.errno.ENOENT, 'NotFound'],
+            [nativeError.errno.EACCES, 'PermissionDenied'],
+        ] as const) {
             Object.defineProperty(fs, 'readlink', { ...readlink, value: () => { throw nativeError.Error(code); } });
             throws(() => Deno.readLinkSync(Deno.execPath()), error => error instanceof Error && error.name === name);
         }

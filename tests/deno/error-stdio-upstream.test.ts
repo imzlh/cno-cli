@@ -32,10 +32,11 @@ Deno.test('deno upstream: Deno.errors constructors preserve cause', () => {
     for (const name of errorNames) {
         const Ctor = Deno.errors[name];
         const cause = { name };
-        const error = new Ctor('msg', { cause });
+        const error = new Ctor(`${name}-message`, { cause });
         ok(error instanceof Error);
+        ok(error instanceof Ctor);
         strictEqual(error.name, name);
-        strictEqual(error.message, 'msg');
+        strictEqual(error.message, `${name}-message`);
         strictEqual(error.cause, cause);
     }
 });

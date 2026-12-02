@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 
 const {
     UnsafePointer,
@@ -203,13 +203,7 @@ Deno.test('deno ffi: nonblocking UnsafeFnPointer rejects without executing nativ
             result: 'void',
             nonblocking: true,
         });
-        await fnPointer.call().then(
-            () => { throw new Error('Expected nonblocking FFI call to reject'); },
-            (error: Error) => {
-                strictEqual(error.name, 'NotSupported');
-                ok(/Nonblocking FFI calls/.test(error.message));
-            },
-        );
+        await rejects(fnPointer.call(), { name: 'NotSupported', message: /Nonblocking FFI calls/ });
         strictEqual(called, false);
     } finally {
         callback.close();
@@ -249,18 +243,9 @@ Deno.test('deno ffi: nonblocking dlopen symbols reject without executing and ret
         close(): void;
     };
 
-    await library.symbols.abs(-42).then(
-        () => { throw new Error('Expected nonblocking FFI call to reject'); },
-        (error: Error) => {
-            strictEqual(error.name, 'NotSupported');
-            ok(/Nonblocking FFI calls/.test(error.message));
-        },
-    );
+    await rejects(library.symbols.abs(-42), { name: 'NotSupported', message: /Nonblocking FFI calls/ });
     library.close();
-    await library.symbols.abs(-42).then(
-        () => { throw new Error('Expected closed nonblocking FFI call to reject'); },
-        (error: Error) => ok(/Library is closed/.test(error.message)),
-    );
+    await rejects(library.symbols.abs(-42), /Library is closed/);
 });
 
 Deno.test('deno ffi: dlopen validates symbol definitions before loading', () => {
