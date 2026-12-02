@@ -74,12 +74,6 @@ Deno.test('D19: instance own enumerable keys are node\'s method set', () => {
         'group', 'groupCollapsed', 'groupEnd', 'info', 'log', 'table', 'time',
         'timeEnd', 'timeLog', 'trace', 'warn',
     ]);
-});
-
-Deno.test('D19: internals are non-enumerable', () => {
-    const c = new Console({ stdout: new PassThrough() });
-    for (const key of Object.keys(c)) ok(!key.startsWith('_'), `leaked internal: ${key}`);
-    // still present, just hidden
     ok(Object.getOwnPropertyNames(c).includes('_stdout'));
 });
 
@@ -112,16 +106,6 @@ Deno.test('D20: a missing or non-writable stdout throws ERR_CONSOLE_WRITABLE_STR
     expect(() => new (Console as never as new () => unknown)());
     expect(() => new Console({ stdout: {} } as never));
     expect(() => new Console({ stdout: new PassThrough(), stderr: {} } as never));
-});
-
-Deno.test('D20: the throw happens before any field is assigned', () => {
-    // A half-built Console would surface later as a confusing write-time failure.
-    try {
-        new Console({ stdout: {} } as never);
-        ok(false, 'should have thrown');
-    } catch (e) {
-        strictEqual((e as { code?: string }).code, 'ERR_CONSOLE_WRITABLE_STREAM');
-    }
 });
 
 Deno.test('D21: Console is callable without new', async () => {

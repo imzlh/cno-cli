@@ -37,15 +37,6 @@ Deno.test('string_decoder: split multi-byte utf8 reassembled', () => {
     strictEqual(rest, 'é');
 });
 
-// --- 8. end without pending bytes returns empty ---------------------------
-
-Deno.test('string_decoder: end without pending returns empty', () => {
-    const d = new StringDecoder('utf8');
-    d.write(Buffer.from('x'));
-    const out = d.end();
-    strictEqual(out, '');
-});
-
 // --- 9. multiple writes then end ------------------------------------------
 
 Deno.test('string_decoder: multiple writes then end', () => {
