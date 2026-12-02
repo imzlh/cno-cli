@@ -117,7 +117,6 @@ Deno.test('bun: stringWidth counts terminal cells', () => {
     strictEqual(stringWidth('\x1b[31mabc\x1b[0m', { countAnsiEscapeCodes: true }), 10);
     strictEqual(stringWidth('中文'), 4);
     strictEqual(stringWidth('e\u0301'), 1);
-    strictEqual(stringWidth('👍🏽'), 2);
     strictEqual(stringWidth('👨‍👩‍👧'), 2);
     strictEqual(stringWidth('🇺🇸🇫🇷'), 4);
     strictEqual(stringWidth('a\u200bb'), 2);

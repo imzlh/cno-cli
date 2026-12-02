@@ -2,11 +2,9 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import Bun, { embeddedFiles, isStandaloneExecutable, shrink, sleep } from 'bun';
 
 Deno.test({ name: 'bun: gc and enableANSIColors globals', timeout: 5000 }, () => {
-    strictEqual(typeof Bun.gc, 'function');
     strictEqual(Bun.gc, globalThis.Bun.gc);
     Bun.gc();
     Bun.gc(true);
-    strictEqual(typeof Bun.shrink, 'function');
     strictEqual(Bun.shrink, shrink);
     strictEqual(globalThis.Bun.shrink, shrink);
     shrink();
@@ -21,12 +19,6 @@ Deno.test({ name: 'bun: gc and enableANSIColors globals', timeout: 5000 }, () =>
     throws(() => Reflect.construct(Bun.gc as never, []), TypeError);
 
     strictEqual(typeof Bun.enableANSIColors, 'boolean');
-    // The value is a replaceable snapshot of stdout's terminal status, not a
-    // live getter re-reading the fd on every access.
-    const descriptor = Object.getOwnPropertyDescriptor(Bun, 'enableANSIColors');
-    ok(descriptor && 'value' in descriptor && descriptor.writable === true);
-    const shrinkDescriptor = Object.getOwnPropertyDescriptor(Bun, 'shrink');
-    ok(shrinkDescriptor && 'value' in shrinkDescriptor && shrinkDescriptor.writable === true);
 });
 
 Deno.test('bun: standalone feature detection remains truthful for cno executables', () => {
@@ -37,10 +29,6 @@ Deno.test('bun: standalone feature detection remains truthful for cno executable
     strictEqual(embeddedFiles, Bun.embeddedFiles);
     strictEqual(Bun.embeddedFiles.length, 0);
     ok(Object.isFrozen(Bun.embeddedFiles));
-    const standaloneDescriptor = Object.getOwnPropertyDescriptor(Bun, 'isStandaloneExecutable');
-    ok(standaloneDescriptor && 'value' in standaloneDescriptor && standaloneDescriptor.writable === false);
-    const embeddedDescriptor = Object.getOwnPropertyDescriptor(Bun, 'embeddedFiles');
-    ok(embeddedDescriptor && 'value' in embeddedDescriptor && embeddedDescriptor.writable === true);
 });
 
 Deno.test('bun: namespace slots match Bun descriptors and lifecycle replacement', () => {
@@ -57,6 +45,7 @@ Deno.test('bun: namespace slots match Bun descriptors and lifecycle replacement'
     for (const name of ['fetch', 'isMainThread', 'isStandaloneExecutable', 'Cookie', 'CookieMap', 'dns', 'JSONL', 'semver']) {
         const descriptor = Object.getOwnPropertyDescriptor(Bun, name);
         ok(descriptor && 'value' in descriptor && descriptor.writable === false, name);
+        strictEqual(descriptor.configurable, false, name);
     }
     for (const name of ['stdout', 'gc', 'shrink', 'enableANSIColors', 'embeddedFiles', 'unsafe']) {
         const descriptor = Object.getOwnPropertyDescriptor(Bun, name);
