@@ -3,12 +3,6 @@ import { join } from 'node:path';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
-// --- 1. Deno exists on globalThis ------------------------------------------
-
-Deno.test('deno: globalThis.Deno is defined', () => {
-    ok(Deno, 'Deno must be installed on globalThis');
-});
-
 Deno.test('deno upstream: selected global object descriptors and aliases match Deno', () => {
     strictEqual(globalThis.self, globalThis);
     // Deno main-thread public API: window is present but undefined.
@@ -143,22 +137,6 @@ Deno.test('deno upstream: Deno.env coerces non-symbol keys and values to strings
     throws(() => Deno.env.set('CNO_ENV_SYMBOL_VALUE', Symbol('value') as unknown as string), TypeError);
 });
 
-// --- 4. Deno.errors: each is an Error subclass with the right name ---------
-
-Deno.test('deno: Deno.errors classes are Error subclasses with names', () => {
-    for (const name of ['NotFound', 'PermissionDenied', 'ConnectionRefused',
-        'ConnectionReset', 'ConnectionAborted', 'NotConnected', 'AddrInUse',
-        'AddrNotAvailable', 'BrokenPipe', 'AlreadyExists', 'InvalidData',
-        'BadResource', 'Interrupted', 'NotCapable']) {
-        const Ctor = Deno.errors[name];
-        ok(typeof Ctor === 'function', `errors.${name} must be a constructor`);
-        const e = new Ctor('boom');
-        ok(e instanceof Error, `errors.${name} must extend Error`);
-        strictEqual(e.name, name);
-        strictEqual(e.message, 'boom');
-    }
-});
-
 Deno.test('deno upstream: Deno.errors constructors preserve cause and errno-style codes', () => {
     const cause = new Error('root-cause');
     for (const name of Object.keys(Deno.errors)) {
@@ -270,14 +248,6 @@ Deno.test({
 Deno.test('deno upstream: chdir rejects missing directories', () => {
     const missing = `${Deno.makeTempDirSync({ prefix: 'cno-chdir-missing-' })}-missing`;
     throws(() => Deno.chdir(missing), Deno.errors.NotFound);
-});
-
-// --- 9: Deno.mainModule is string; Deno.execPath is function ---------------
-
-Deno.test('deno: Deno.mainModule is string and Deno.execPath is function', () => {
-    ok(typeof Deno.mainModule === 'string');
-    ok(typeof Deno.execPath === 'function');
-    ok(Deno.execPath().length > 0);
 });
 
 // --- 10. Deno.memoryUsage returns the shape -------------------------------

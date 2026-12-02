@@ -4,17 +4,6 @@ import { deepStrictEqual, rejects, strictEqual, ok, throws } from 'node:assert';
 // Web API — Scheduler (scheduler.postTask)
 // ============================================================================
 
-Deno.test('webapi: scheduler.postTask exists', () => {
-    ok(typeof scheduler === 'object');
-    ok(typeof scheduler.postTask === 'function');
-    ok(typeof scheduler.yield === 'function');
-});
-
-Deno.test('webapi: scheduler.postTask resolves', async () => {
-    const result = await scheduler.postTask(() => 42);
-    strictEqual(result, 42);
-});
-
 Deno.test('webapi: scheduler.postTask with priority option', async () => {
     const result = await scheduler.postTask(() => 'done', { priority: 'user-blocking' });
     strictEqual(result, 'done');
@@ -80,40 +69,19 @@ Deno.test('scheduler upstream: postTask validates callback priority and delay', 
     throws(() => scheduler.postTask(() => {}, { delay: Infinity }), TypeError);
 });
 
-Deno.test('webapi: scheduler.yield resolves', async () => {
+Deno.test('webapi: scheduler.yield resolves with default and background priorities', async () => {
     await scheduler.yield();
-    ok(true);
-});
-
-Deno.test('webapi: scheduler.yield with options', async () => {
     await scheduler.yield({ priority: 'background' });
-    ok(true);
-});
-
-Deno.test('webapi: TaskController exists and works', () => {
-    ok(typeof TaskController === 'function');
-    const tc = new TaskController();
-    ok(typeof tc.signal === 'object');
-    ok(tc.signal.priority === 'user-visible');
-    ok(typeof tc.abort === 'function');
-});
-
-Deno.test('webapi: TaskController with priority', () => {
-    const tc = new TaskController({ priority: 'background' });
-    ok(tc.signal.priority === 'background');
 });
 
 Deno.test('scheduler upstream: TaskController validates priority and exposes web shape', () => {
     throws(() => new TaskController({ priority: 'urgent' as TaskPriority }), TypeError);
+    strictEqual(new TaskController().signal.priority, 'user-visible');
+    strictEqual(new TaskController({ priority: 'background' }).signal.priority, 'background');
     const tc = new TaskController({ priority: 'user-blocking' });
     strictEqual(Object.prototype.toString.call(tc), '[object TaskController]');
     strictEqual(Object.prototype.toString.call(tc.signal), '[object TaskSignal]');
     strictEqual(tc.signal.priority, 'user-blocking');
-});
-
-Deno.test('webapi: TaskSignal readonly priority', () => {
-    const tc = new TaskController({ priority: 'user-blocking' });
-    ok(tc.signal.priority === 'user-blocking');
 });
 
 Deno.test('webapi: TaskController.abort sets aborted', () => {

@@ -7,10 +7,6 @@ import { decodeUtf8 } from '../_helpers/bytes.ts';
 
 const uniqueKey = (name: string) => `cno-storage-${Deno.pid}-${Date.now()}-${name}`;
 
-const removeKey = (storage: Storage, key: string) => {
-    storage.removeItem(key);
-};
-
 const runIsolatedStorageEval = async (source: string) => {
     const dir = Deno.makeTempDirSync({ prefix: 'cno-storage-' });
     try {
@@ -25,19 +21,11 @@ const runIsolatedStorageEval = async (source: string) => {
     }
 };
 
-Deno.test('webapi: localStorage exists', () => {
-    ok(typeof localStorage === 'object');
-    ok(typeof localStorage.getItem === 'function');
-    ok(typeof localStorage.setItem === 'function');
-    ok(typeof localStorage.removeItem === 'function');
-    ok(typeof localStorage.clear === 'function');
-});
-
 Deno.test('webapi: localStorage set/get round-trip', () => {
     const key = uniqueKey('round-trip');
     localStorage.setItem(key, 'value-1');
     strictEqual(localStorage.getItem(key), 'value-1');
-    removeKey(localStorage, key);
+    localStorage.removeItem(key);
 });
 
 Deno.test('webapi: localStorage getItem returns null for missing', () => {
@@ -97,8 +85,8 @@ Deno.test('webapi: localStorage and sessionStorage are independent', () => {
     sessionStorage.setItem(key, 'session-value');
     strictEqual(localStorage.getItem(key), 'local-value');
     strictEqual(sessionStorage.getItem(key), 'session-value');
-    removeKey(localStorage, key);
-    removeKey(sessionStorage, key);
+    localStorage.removeItem(key);
+    sessionStorage.removeItem(key);
 });
 
 Deno.test('webapi upstream: storage globals are assignable without replacing storage objects', () => {

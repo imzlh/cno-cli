@@ -13,7 +13,6 @@ Deno.test('deno.permissions: async and sync methods return stable granted status
         ok(status instanceof Deno.PermissionStatus);
         strictEqual(status.state, 'granted');
         strictEqual(status.partial, false);
-        strictEqual(typeof status.addEventListener, 'function');
     }
     strictEqual(queried, queriedSync);
     strictEqual(queried, requested);
@@ -121,8 +120,6 @@ Deno.test('deno.permissions: PermissionStatus dispatches EventTarget listeners a
 });
 
 Deno.test('deno.permissions: Permissions and PermissionStatus constructors expose native-style shape', () => {
-    strictEqual(typeof Deno.Permissions, 'function');
-    strictEqual(typeof Deno.PermissionStatus, 'function');
     ok(Deno.permissions instanceof Deno.Permissions);
     ok(Deno.permissions.querySync({ name: 'read' }) instanceof Deno.PermissionStatus);
     strictEqual(Deno.Permissions.length, 0);
@@ -163,7 +160,6 @@ Deno.test('deno.errors: exported constructors cover common filesystem and networ
 
     for (const name of names) {
         const Ctor = (Deno.errors as Record<string, new (message: string, options?: { cause?: unknown }) => Error>)[name];
-        ok(typeof Ctor === 'function', `Deno.errors.${name} must exist`);
         const cause = { source: name };
         const err = new Ctor(`${name}-message`, { cause });
         ok(err instanceof Error);
