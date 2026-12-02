@@ -194,9 +194,14 @@ one-line forwarding functions. Preserve error shapes and cleanup paths.
 Generated binaries, caches, lock changes, and unrelated worktree edits should
 not be included in a focused source change.
 
+Maintainer-facing handoff and TODO documentation must be written in English.
+Keep code comments and user-facing strings in their established local language
+unless the owning subsystem or an explicit task requires otherwise.
+
 Do not add documentation, comment essays, or memory entries for each bug fix.
-Use a concise commit message to explain the change; keep any separately
-requested historical record in its own commit.
+Use a concise commit message to explain the change. Include requested handoff
+and TODO updates with related maintenance changes unless the user explicitly
+asks for a separate documentation commit.
 
 ## circu.js: Native Runtime
 

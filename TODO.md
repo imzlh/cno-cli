@@ -1,221 +1,256 @@
 # TODO
 
-## 维护交接增量（2026-12-02，本轮 Node 兼容性收口）
+## Handoff Update (2026-12-02, Project-Wide Maintenance and TLS Closure)
 
-本轮继续维护整个项目，不限转换器；按代码审查、Oracle 对照、聚焦测试和所属仓提交收口。
+This turn continued maintenance across all of `cno-cli`: CLI/Inspector, CTS, Web/Deno/Node/Bun, HTTP, circu.js/native, OXC/QUIC, tests, and documentation—not just the transformer. Work stayed local and was committed in independent owning-repository batches. A fresh native build and focused runtime tests passed; no full-suite result is claimed.
 
-### 本轮提交与验证
+### Commits and Validation
 
-- `cno`：`8b74c99` 修正 `dns.lookupService()` 地址类型错误，`4e39a43` 对齐 HTTP 原始 header 值校验及失败时状态不变，`b85bc60` 对齐 `SocketAddress` 参数验证、字段读取顺序、端口/flowlabel 范围及 IPv6 规范化。
-- 根仓：`8095db2`、`546de20`、`021534c` 分别补 DNS、HTTP、SocketAddress 合同测试；`400bbae` 更新 `cno` gitlink。`SocketAddress` 用例覆盖 IPv4-compatible 十六进制地址 `::c000:201`，规范输出为 `::192.0.2.1`。
-- 独立 setup cache 刷新后，`tests/node/net-socket-state.test.ts`、`tests/node/dns.test.ts`、`tests/node/http-client-lifecycle.test.ts` 3/3 通过；`pnpm --dir cno run type-check` 和根 `pnpm run type-check` 通过；根仓及 `cno` 的 `git diff --check` 通过。
-- 初次运行 SocketAddress 新用例曾使用旧 setup cache 失败；刷新 polyfill 后复跑即通过。不要把旧 cache 下的失败当成源代码回归，也不要忽略刷新产物这一步。
+- `cno`: `00bbd6a` closes the generic Duplex idle-timeout behavior of `TLSSocket.setTimeout()` against Node v24.22.3. Activity reuses the timer with `refresh()` to avoid repeated overflow warnings; overflow clamps to Node's `TIMEOUT_MAX` and warns only in the setter; a zero timeout validates and removes the same callback; and the public `.timeout` is updated before validation, matching Node.
+- Root: `ea6a031` extends the focused TLS tests for one-shot/reconfigured timers, callback cancellation, invalid callbacks, timeout property state, overflow warning count, and destroy cleanup. `c38a193` synchronized the Sucrase/OXC test commits and their CTS/root gitlinks. Root `c93a3e0` separately synchronized the TLS `cno` commit as a gitlink update.
+- Using `Node v24.22.3` as the oracle, after setup with isolated cache `/tmp/cno-maint-tls-20261202.Rs9oKr/cache`, `tests/node/tls-generic-timeout.test.ts` and `tests/node/tls.test.ts` passed (2/2 files). Root and cno `pnpm run type-check`, plus `git diff --check` in both repositories, passed.
+- The focused test for Inspector commit `18943c1`, `tests/cts/inspector-main-transport.test.ts`, previously passed (1/1 file, 8/8 cases). It used the existing staged binary to load current TypeScript; this was not a fresh native build.
+- This cleanup turn added cno commits `158b2b3` (WebSocket queue guard removal) and `e709cf2` (Fetch request-body union removal), HTTP commit `c99bd19` (native multi-chunk concatenation), root commit `19063e4` (BOM host-marker and symlink glob exclusions), Sucrase commit `348c54c`, OXC commit `45189e0`, CTS commit `b0def60`, and root gitlink commits `7bda615`, `e913ea7`, and `44084b7`.
+- Fresh validation for those changes: `cmake --build build --target cno -j2` completed; `build/stage/cno setup --cache-dir=/tmp/cno-cleanup-verify-20261202` refreshed the test cache; nine focused files passed (Fetch, WebSocket, HTTP, H2, and CLI discovery, 9/9). Root and cno `pnpm run type-check` passed. Sucrase's two focused decorator parser files passed 47/47, OXC's `stage3_decorator_parser` tests passed 5/5, and HTTP `protocol-lifecycle.test.mjs` passed 8/8. No full-suite run was performed.
+- Current maintenance state: root functional changes and the `cno`, `http`, `cts`, and `ext-oxc` gitlinks are committed. The Inspector audit found no further high-confidence net reduction: recent changes already removed routing/forwarding layers, while remaining transport, pause, and session ownership boundaries are behavioral contracts.
 
-### 当前状态与边界
+### Decorator and OXC/Sucrase Boundaries
 
-- 根代码/测试 HEAD `400bbae`，交接文档随后单独提交；`cno` HEAD `b85bc60`。收口时根仓和 `cno` 工作树干净。其他嵌套仓按本轮状态复核，未纳入这些提交。
-- 兼容性对照使用 Node v24.22.3；本轮只运行指定 Node 测试与两层 TypeScript 检查，没有 fresh native build 或全仓套件结论。
-- 本轮 `decorate` 扫描未发现生产代码中的旧 `__decorate`、`__param`、`__metadata` 或 `Reflect.decorate` lowering/stub；OXC 测试中的负向断言、Stage-3 helper/诊断以及 Bun YAML 业务方法 `decorate` 都是有效用例/实现，不要按关键词机械删除。
+- Sucrase parser tests are committed as `88bdd3a`; OXC parser tests as `37ac516`. The CTS Sucrase gitlink=`88bdd3a`, root CTS gitlink=`b83c651`, and OXC gitlink=`37ac516` are synchronized. The new syntax tests passed Sucrase 37/37 and OXC parser-boundary tests 4/4 (reported by the respective agents; this turn only rechecked commits and ownership).
+- The boundary cases show parity for the parser samples tested, not complete parity across all syntax or Stage-3 runtime behavior. OXC parser/AST support and its legacy-decorator transformer option do not replace this project's Stage-3 lowering. `ext-oxc` currently maintains a SWC-derived pass, while Sucrase maintains independent parser/lowering/helpers.
+- The `decorate` scan found no legacy `__decorate`/`__param`/`__metadata`/`Reflect.decorate` lowering or stub. Negative `__decorate` test assertions, valid Stage-3 helpers/transforms/runtime, and ordinary business names containing `decorate` are not legacy translation residue; do not remove them by keyword matching.
+- Per the user's direction, syntax and lowering-semantic tests belong in Sucrase and `ext-oxc`; root `tests/cts` should cover CTS integration contracts such as backend selection, diagnostics/source maps, and CJS/ESM.
 
-### 后续维护
+### Current State and Boundaries
 
-1. 维护范围继续覆盖根 CLI/Inspector、CTS、Web/Deno/Node/Bun、HTTP、circu.js/native、OXC/QUIC、测试和文档；先确认文件归属，独立验证和提交，不 blanket-stage 并行改动。
-2. 继续检查 SocketAddress、DNS、HTTP 等 Node 表面与当前 Node oracle 的边缘语义；修改 polyfill 后用独立缓存运行 focused tests，并按层执行 type-check/build。
-3. Decorator parser/lowering 语法测试继续归 Sucrase 与 `ext-oxc`，`tests/cts` 只保留后端选择、诊断/source-map、CJS/ESM 等集成测试；所有语义对齐仍需按 TypeScript oracle 检查求值顺序、receiver 和异常。
-4. 再次暂停只在本文件顶部追加日期交接，保留历史章节；不要为清理状态而 reset、clean、覆盖或混合提交其他维护者的工作。
+- TLS implementation/test commits are `00bbd6a`/`ea6a031`; root `c93a3e0` synchronizes the cno gitlink to `00bbd6a`. Other repositories reviewed this turn (`cts`, Sucrase, `ext-oxc`, `circu.js`) are clean. Existing local branches have ahead/behind divergence; do not pull/rebase/push as part of this handoff.
+- The latest root and cno `pnpm run type-check` passed. `build/stage/cno` was freshly rebuilt for the cleanup changes and the focused polyfill tests used an isolated cache refreshed from that binary. No full-suite run was performed.
+- Preserve other maintainer/concurrent work: the independent `cno/src/node/process/mod.ts` change in the cno repository is committed as `2480fe5`; do not fold it into the TLS change.
+- At this snapshot, the root branch is 185 commits ahead and 24 behind; cno is 127 commits ahead. Commits are local only; do not push. Do not reset, clean, or mix unrelated work.
 
-## 维护交接增量（2026-12-02，本轮 decorator parser 对齐）
+### Next Maintenance Steps
 
-本轮继续维护整个 `cno-cli`，不是只维护转换器；按 Sucrase → CTS → OXC → 根仓顺序收口，未运行 native rebuild 或全仓 suite。
+1. Verify that root `c93a3e0` and cno `00bbd6a` remain aligned, then recheck all repository statuses and nested gitlinks before the next change.
+2. Continue in dependency order from lower-level/native/extensions through Sucrase/OXC, cno/CTS, and finally root integration. Identify each owning repository and staged/unstaged ownership first; never blanket-stage parallel work.
+3. Full UTS-46 parity for `domainToASCII`, REPL busy-loop SIGINT cancellation, and FFI closure lifetime remain broader items. Recheck current source, Node/host oracles, and architecture before changing them; do not claim closure with a narrow approximation.
+4. Use `http://localhost:7897` if ordinary network access is unreliable. Keep lightweight work local; do not use Box. When pausing again, append a dated handoff at the top of this file and preserve prior history.
 
-### 本轮提交与验证
+## Handoff Update (2026-12-02, Node Compatibility Closure)
 
-- Sucrase：`ee30328` 修复 `@super.foo?.bar` 被错误拒绝的 parser 分支；仍拒绝非法的 `@super?.foo`，新增 class/member 及 TypeScript 5.9 oracle 回归。
-- CTS：`162abe1` 收录 Sucrase `ee30328`；此前 `324d3a5` 的 runtime module-key 内联已通过 CTS type-check 与 `tests/cts/import-error-code.test.ts` 20 项验证。
-- OXC：`adca788` 增加相同 optional-super 接受/拒绝边界测试；当前 OXC 生产 parser 无需源修复。
-- 根仓：`7c8767b` 更新 `cts` 与 `ext-oxc` gitlink。
-- 验证：Sucrase `test/parser-decorators.test.mjs` 37/37；OXC `stage3_decorator_parser_` 4/4（`CARGO_BUILD_JOBS=1`、单线程）；根与 CTS `pnpm run type-check` 通过；相关仓 `git diff --check` 通过。
+This turn continued maintenance across the whole project, not only the transformer. The work was closed through code review, oracle comparison, focused tests, and owning-repository commits.
 
-### 当前状态与边界
+### Commits and Validation
 
-- 根及已初始化嵌套仓工作树干净；当前根 HEAD `7c8767b`，CTS `162abe1`，Sucrase `ee30328`，OXC `adca788`。现有 staged binary 未因本轮 parser/CTS 改动重建，不能据此宣称 native 或全仓 fresh suite 通过。
-- `decorate` 残留扫描未发现旧 `__decorate`、`__param`、`__metadata` 或 `Reflect.decorate` 生产 lowering/stub；Stage-3 helper、诊断和测试名称均为有效实现，不要机械删除。
-- Node v24.22.3 实测与当前 async spawn ENOENT `error → close(errno, null)`、`exitCode === errno` 一致，未提交此前的 null 状态候选。Bun 1.4.4 可执行 runtime 不在本机，现有 `Subprocess.killed` 修复与 focused 测试已覆盖，但没有官方 runtime differential 证据。
+- `cno`: `8b74c99` corrected the address-type error in `dns.lookupService()`; `4e39a43` aligned raw HTTP header validation and preserved state on failure; `b85bc60` aligned `SocketAddress` argument validation, field-read order, port/flowlabel ranges, and IPv6 normalization.
+- Root: `8095db2`, `546de20`, and `021534c` added DNS, HTTP, and SocketAddress contract tests; `400bbae` updated the `cno` gitlink. The `SocketAddress` case covers the IPv4-compatible hexadecimal address `::c000:201`, whose canonical output is `::192.0.2.1`.
+- After refreshing an isolated setup cache, `tests/node/net-socket-state.test.ts`, `tests/node/dns.test.ts`, and `tests/node/http-client-lifecycle.test.ts` passed (3/3); `pnpm --dir cno run type-check` and root `pnpm run type-check` passed; `git diff --check` passed in root and cno.
+- The first SocketAddress run used a stale setup cache and failed; rerunning after refreshing the polyfills passed. Do not treat the stale-cache failure as a source regression, and do not omit the artifact-refresh step.
 
-### 后续维护
+### Current State and Boundaries
 
-1. 继续按嵌套仓依赖顺序逐批审查和提交；涉及 CTS、Web/Deno/CLI、native 或扩展时刷新对应产物，网络失败使用 `http://localhost:7897`。
-2. Decorator 继续在 Sucrase/OXC 各自 parser/lowering 测试维护，按 TypeScript oracle 检查 evaluation order、receiver 和异常语义；`tests/cts` 保持 loader/backend 集成职责。
-3. `domainToASCII` 的完整 UTS-46 parity、REPL 忙循环 SIGINT 取消、FFI 裸 closure 生命周期仍未闭合；不要以局部近似或无契约的 atomic 改动代替根因设计。
-4. 再次暂停时只在本文件顶部追加日期章节，保留历史记录；禁止 reset、clean、覆盖或 blanket-stage 其他维护者改动。
+- Root code/test HEAD was `400bbae`; the handoff document was committed separately afterward; cno HEAD was `b85bc60`. At closure, root and cno worktrees were clean. Other nested repositories were reviewed at their current state and were not included in these commits.
+- Compatibility comparisons used Node v24.22.3. This turn ran only the specified Node tests and two TypeScript checks; no fresh native build or full-suite conclusion is established.
+- The `decorate` scan found no legacy `__decorate`, `__param`, `__metadata`, or `Reflect.decorate` lowering/stub in production code. Negative assertions in OXC tests, Stage-3 helpers/diagnostics, and the Bun YAML business method named `decorate` are valid uses; do not remove them mechanically by keyword.
 
-## 维护交接增量（2026-12-02，本轮 Inspector/Stream 收口）
+### Follow-up Maintenance
 
-本轮继续维护整个 `cno-cli`，不是只维护转换器；所有修改按嵌套仓与根仓文件归属逐批提交，未覆盖全仓 fresh build/full suite。
+1. Continue maintaining root CLI/Inspector, CTS, Web/Deno/Node/Bun, HTTP, circu.js/native, OXC/QUIC, tests, and documentation. Confirm file ownership first; validate and commit independently, and never blanket-stage parallel work.
+2. Continue checking edge semantics of Node surfaces such as SocketAddress, DNS, and HTTP against the current Node oracle. After polyfill changes, run focused tests with an isolated cache and perform the appropriate layer type-check/build.
+3. Keep decorator parser/lowering syntax tests in Sucrase and `ext-oxc`; keep `tests/cts` for backend selection, diagnostics/source maps, CJS/ESM, and other integration tests. Semantic parity still requires TypeScript-oracle checks for evaluation order, receiver, and exceptions.
+4. When pausing again, append a dated handoff at the top of this file and preserve the history. Do not reset, clean, overwrite, or mix another maintainer's work merely to obtain a clean status.
 
-### 本轮提交与验证
+## Handoff Update (2026-12-02, Decorator Parser Alignment)
 
-- `cno`：`ebd5c6a` 让 `Readable.from` 的异步迭代器清理使用单一 `open|closing|closed` 状态和共享 cleanup Promise，避免 destroy/迟到 `next()` rejection 重复调用 `throw`。
-- 根仓：`6499426` 增加 listener 泄漏、pending `next()`、迟到 rejection 的 Stream 回归；`b53b275` 修复 Inspector CDP session token 失效、Debugger 单一 pending-resume owner、detach cleanup 事件抑制、同 epoch 单次 native resume，以及 Target nested command context 传递与门控。
-- Stream focused：独立 setup cache 后 `tests/node/stream-advanced.test.ts` 1/1 文件通过（31 项）。CDP focused：`tests/node/cdp-protocol.test.ts` 1/1 文件通过（18 项）。根 `pnpm run type-check`、`cno` `pnpm run type-check` 与相关 `git diff --check` 均通过。
+This turn continued maintaining the whole `cno-cli`, not only the transformer. Closure followed the Sucrase → CTS → OXC → root order. No native rebuild or full-suite run was performed.
 
-### 当前保留的并行 dirty
+### Commits and Validation
 
-- `cno/src/webapi/streams.ts`：既有 TextEncoderStream/TextDecoderStream 内联赋值重构，未与本轮 Node Stream 修复混合提交。
-- `cts/src/task.ts`：既有 task 路径简化，保留给其维护批次。
-- 根 `src/inspector/main/hooks.ts`：既有 Inspector hooks 简化，保留给其维护批次。
-- 根 `cts` gitlink 因上述嵌套 dirty 显示 `-dirty`；禁止 reset、clean 或 blanket-stage。
+- Sucrase: `ee30328` fixed the parser branch that incorrectly rejected `@super.foo?.bar`; invalid `@super?.foo` remains rejected, with new class/member cases and TypeScript 5.9 oracle regressions.
+- CTS: `162abe1` recorded the Sucrase `ee30328` revision. The earlier `324d3a5` runtime module-key inlining passed CTS type-check and 20 cases in `tests/cts/import-error-code.test.ts`.
+- OXC: `adca788` added matching optional-super accept/reject boundary tests; no OXC production parser source fix was needed.
+- Root: `7c8767b` updated the `cts` and `ext-oxc` gitlinks.
+- Validation: Sucrase `test/parser-decorators.test.mjs` passed 37/37; OXC `stage3_decorator_parser_` passed 4/4 (`CARGO_BUILD_JOBS=1`, single-threaded); root and CTS `pnpm run type-check` passed; `git diff --check` passed in the relevant repositories.
 
-### 后续维护边界
+### Current State and Boundaries
 
-1. 继续按 `circu.js`/扩展、Sucrase/OXC、`cno`/CTS、根集成的依赖顺序逐个审查和提交；网络失败使用本地代理 `http://localhost:7897`。
-2. Decorator 语法与 lowering 测试继续归 `cts/deps/sucrase/test/` 与 `ext-oxc`；本轮扫描未发现旧 `__decorate`/`__param`/`__metadata`/`Reflect.decorate` 生产翻译或 stub，勿机械删除有效 Stage-3 helper、诊断和测试名称。
-3. 本轮没有 native rebuild 或全仓 suite 结论；后续涉及 native、CTS、Web/Deno/CLI 或扩展时，按变更层级刷新产物并运行最窄公共面测试。
+- Root and initialized nested worktrees were clean. The recorded heads were root `7c8767b`, CTS `162abe1`, Sucrase `ee30328`, and OXC `adca788`. The existing staged binary was not rebuilt for these parser/CTS changes; this does not establish a fresh native or full-suite result.
+- The `decorate` scan found no legacy `__decorate`, `__param`, `__metadata`, or `Reflect.decorate` production lowering/stub. Stage-3 helpers, diagnostics, and test names are valid implementation coverage; do not delete them mechanically.
+- Node v24.22.3 probing matched the current async-spawn ENOENT sequence (`error → close(errno, null)`) and `exitCode === errno`; the earlier null-state candidate was not committed. A Bun 1.4.4 executable runtime was unavailable locally. The existing `Subprocess.killed` fix and focused tests are covered, but there is no official runtime differential evidence.
 
-## 维护交接增量（2026-12-02，本轮收口）
+### Follow-up Maintenance
 
-本轮继续维护整个 `cno-cli`，不是只维护转换器。各仓按文件归属复核、聚焦验证后逐批提交；以下窄测试不能代表全仓完整性。
+1. Continue reviewing and committing in nested-repository dependency order. Refresh artifacts when touching CTS, Web/Deno/CLI, native code, or extensions; use `http://localhost:7897` when the network fails.
+2. Keep decorator work in the respective Sucrase/OXC parser and lowering tests. Use the TypeScript oracle for evaluation order, receiver, and exception semantics; keep `tests/cts` focused on loader/backend integration.
+3. Full `domainToASCII` UTS-46 parity, REPL busy-loop SIGINT cancellation, and raw FFI closure lifetime remain unresolved. Do not substitute a local approximation or an unsupported atomic change for root-cause design.
+4. When pausing again, append a dated section at the top of this file and preserve the history. Never reset, clean, overwrite, or blanket-stage another maintainer's work.
 
-### 本轮提交
+## Handoff Update (2026-12-02, Inspector/Stream Closure)
 
-- Sucrase：`93a1ba2` 修复 Stage-3 decorator `context.access.get` 原始 primitive receiver 语义。
-- CTS：`c90eb95` 收录 Sucrase gitlink；`92e2ac3` 提取同步/异步 resolver 的精确缓存读取 helper。
-- OXC：`9ea7de1` 对齐同一 getter receiver 语义；移除 public `access.get` 不应有的对象预检、保留 `set`/`has` 校验，并扩展 primitive receiver runtime cases。
-- cno：`4d773d1` 移除 Web Streams 重复类型断言；`890abd5` 共用 Node util 数值格式化；`889bd47` 共用 DNS lookup/service 错误规范化；`3bb4de0` 清理 HTTP Server 重复终态状态转发。
-- 根仓：`9253105` 修正 TextDecoderStream 上游取消测试的时序假设；`9b2bd88` 更新 cno/cts gitlink；`fea8cf0` 更新 ext-oxc gitlink。
+This turn continued maintaining the whole `cno-cli`, not only the transformer. All changes were committed in batches by nested-repository and root ownership. No full fresh build or full-suite result is claimed.
 
-### 验证记录
+### Commits and Validation
 
-- Sucrase decorator/parser focused 套件 401/401；OXC `cargo test decorator_ -- --nocapture` 67/67，另外 Stage-3 parser 边界测试 4/4。OXC `context.access.get` 的 primitive/object/null/undefined 语义已对齐 Sucrase，但这不代表装饰器所有语法、运行时细节完全 parity。
-- 根 `pnpm run type-check`、`pnpm --dir cno run type-check`、CTS 仓 `pnpm run type-check` 通过。
-- CTS `resolver-cache.test.ts` 与 `config-resolver.test.ts` 2/2 files 通过。
-- 使用独立 fresh setup cache 后，`tests/node/errno-errors.test.ts`、`dns.test.ts`、`http-net-edge.test.ts`、`http-onheaders-writehead-hook.test.ts`、`worker-messageport.test.ts`、`worker-threads.test.ts`、`util.test.ts`、`inspect-parity.test.ts` 共 8 个 Node 文件全部通过；`streams-validation.test.ts` 与 `text-encoding-upstream.test.ts` 2/2 通过。
-- `text-encoding-upstream.test.ts` 的 manual reader cancel 断言等待一个 event-loop task 后再检查上游 cancellation。`reader.cancel()` 不要求等待由 `pipeThrough` 启动且隐藏的 `pipeTo` 完成源取消；这是测试时序修正，没有扩大流实现的 Promise/取消承诺。
-- `cmake --build build --target cno -j2` 返回 `ninja: no work to do`，不是 fresh native rebuild。本轮未运行全仓 suite；native 与跨平台行为未因此获得新验证。
+- `cno`: `ebd5c6a` made `Readable.from` async-iterator cleanup use one `open|closing|closed` state and a shared cleanup Promise, preventing duplicate `throw` calls from destroy/late `next()` rejections.
+- Root: `6499426` added Stream regressions for listener leaks, pending `next()`, and late rejection; `b53b275` fixed Inspector CDP session-token invalidation, the single Debugger pending-resume owner, detach-cleanup event suppression, one native resume per epoch, and Target nested-command context propagation/gating.
+- Focused Stream validation: after an isolated setup-cache refresh, `tests/node/stream-advanced.test.ts` passed (1/1 file, 31 cases). Focused CDP validation: `tests/node/cdp-protocol.test.ts` passed (1/1 file, 18 cases). Root `pnpm run type-check`, cno `pnpm run type-check`, and the relevant `git diff --check` commands passed.
 
-### 当前仓库快照
+### Parallel Dirty Work Preserved
 
-- 根 HEAD `fea8cf0`；`cno` `3bb4de0`；`cts` `92e2ac3`；`cts/deps/sucrase` `93a1ba2`；`ext-oxc` `9ea7de1`；`http` `4409c01`；`circu.js` `0b173ff`；QuickJS `ece8644`；`ext-quic` `d1ce8ec`。收口时根仓及所有已初始化嵌套仓工作树干净。
-- Stage-3 decorator 自定义 lowering 仍是 OXC/Sucrase 的生产实现；OXC parser 支持语法并不表示 OXC transformer 自带 lowering。旧 `__decorate`/`__param`/`__metadata`/`Reflect.decorate` 翻译残留扫描没有发现待删除的生产实现；测试中的 `decorate`、diagnostic 名称和 Stage-3 helper 都是有效内容，勿机械删除。
-- 语法与后端转换语义测试继续分别维护在 `cts/deps/sucrase/test/` 和 `ext-oxc`；`tests/cts` 保持 loader 后端选择、诊断、source-map、CJS/ESM 的集成测试职责。
+- `cno/src/webapi/streams.ts`: pre-existing TextEncoderStream/TextDecoderStream inline-assignment refactor, not mixed into this Node Stream fix.
+- `cts/src/task.ts`: pre-existing task-path simplification, retained for its own maintenance batch.
+- Root `src/inspector/main/hooks.ts`: pre-existing Inspector-hooks simplification, retained for its own maintenance batch.
+- The root `cts` gitlink showed `-dirty` because of the nested changes above; do not reset, clean, or blanket-stage them.
 
-### 后续维护
+### Follow-up Boundaries
 
-1. 覆盖范围继续包含根 CLI/Inspector、CTS、Web/Deno/Node/Bun、HTTP、circu.js/native、OXC/QUIC、测试与文档；先确认 dirty 文件归属，逐仓/逐批提交，先提交嵌套仓再更新根 gitlink。
-2. OXC/Sucrase 继续按 TypeScript oracle 对齐 Stage-3 parser 与 runtime 语义；每次边界测试放在对应后端，避免把表面输出相似误认为 evaluation order、receiver coercion 或异常行为一致。
-3. REPL CPU busy loop 无法被 SIGINT 打断是既有未修项，尚无合适架构修复；动手前设计 libuv Unix/Windows signal integration 与 QuickJS owned evaluation/cancellation，并覆盖 await 取消及生命周期隔离。
-4. 既有维护记录提过 `domainToASCII` 的 Unicode/UTS-46 Node 差异；后续应先对当前代码与 Node 版本重新验证，再评估完整 mapper、依赖及 setup/bundle 边界，不以单独 NFC/NFKC 近似补丁替代标准行为。
-5. 下次暂停只在此文件顶部追加日期交接，保留本节及历史记录；不要为让状态干净而 reset、clean 或覆盖其他维护者的工作。
+1. Continue reviewing and committing individually in dependency order: `circu.js`/extensions, Sucrase/OXC, `cno`/CTS, then root integration. Use the local proxy `http://localhost:7897` when the network fails.
+2. Keep decorator syntax and lowering tests in `cts/deps/sucrase/test/` and `ext-oxc`. This turn's scan found no legacy `__decorate`/`__param`/`__metadata`/`Reflect.decorate` production translation or stub; do not remove valid Stage-3 helpers, diagnostics, or test names mechanically.
+3. This turn established no native rebuild or full-suite result. For future native, CTS, Web/Deno/CLI, or extension changes, refresh the artifact layer required by the change and run the narrowest public-surface tests.
 
-## 维护交接增量（2026-12-02）
+## Handoff Update (2026-12-02, Turn Closure)
 
-本轮继续覆盖整个项目，不限于转换器。只记录已验证的分批提交；没有全仓 fresh build/full suite 结论。
+This turn continued maintenance across all of `cno-cli`, including the transformer. Each repository's changes were reviewed by file ownership, validated with focused checks, and committed in separate batches. The narrow tests below do not establish repository-wide correctness.
 
-### 本轮提交与验证
+### Commits This Turn
 
-- `cno`：`1ec14dc` 去掉 assert comparison 成功路径的闭包分配；`e62f160` 修复共享失败 helper 泄漏到栈；`0b316a2` 精简 process report 收集，后续 `0946a51`、`433fb68`、`faec106`、`3fa5ebf` 完成 timer/crypto/stream/Request 重构。根 `3b84d61` 更新到 assert/process HEAD；后续 cno gitlink 尚待同步至 `3fa5ebf`。根 `42465cc` 加强 assert 栈测试，要求保留具名 caller 且隐藏内部 helper。`cno` type-check 与 assert 17 项通过；刷新 polyfill setup 后，根 `tests/node/assert.test.ts` 17/17、`tests/node/process.test.ts` 全部通过。process 变更经只读复核，未发现常规输入行为回归。
-- `ext-oxc`：`4b176b9` 增加装饰器计算成员表达式的括号接受/无括号拒绝用例；根 `9316bba` 更新 gitlink。`cargo test stage3_decorator_parser_` 4/4 通过。
-- Sucrase parser grammar 未更改；`cts/deps/sucrase/test/parser-decorators.test.mjs` 36/36 通过。
-- `http`：`4409c01` 将 H1/H2 共用的 buffered body 上限移入协议模块；根 `2699760` 更新 gitlink。根 H1/H2 body-cap 测试 2 个文件、19 项通过。行为阈值未改变。
-- `decorate` 残留扫描未发现旧 `__decorate`/`__param`/`__metadata` 或 `Reflect.decorate` lowering/stub。Stage-3 实现、名称、helper 和诊断属于有效实现，不要用关键词匹配机械删除。新 parser 用例只闭合两条表达式边界，不代表 OXC/Sucrase 所有语法与运行时语义已完全对齐。
+- Sucrase: `93a1ba2` fixes primitive receiver semantics for Stage-3 decorator `context.access.get`.
+- CTS: `c90eb95` records the Sucrase gitlink; `92e2ac3` extracts a helper for exact cache reads shared by the synchronous and asynchronous resolvers.
+- OXC: `9ea7de1` aligns the same getter receiver semantics; it removes the inappropriate object precheck from public `access.get`, retains validation for `set`/`has`, and expands runtime cases for primitive receivers.
+- cno: `4d773d1` removes redundant Web Streams type assertions; `890abd5` shares Node util number formatting; `889bd47` shares DNS lookup/service error normalization; `3bb4de0` removes duplicate HTTP Server terminal-state forwarding.
+- Root: `9253105` corrects a timing assumption in the TextDecoderStream upstream cancellation test; `9b2bd88` updates the cno/cts gitlinks; `fea8cf0` updates the ext-oxc gitlink.
 
-### 当前状态与验证边界
+### Validation Record
 
-- 根仓 HEAD 为 `acf1f65`（包含 Inspector network wire、CLI stdin/result-pipe、以及本节交接文档）；当前根工作树干净。已提交 `cno` HEAD 为 `1f21424`、`ext-oxc` 为 `4b176b9`、`http` 为 `4409c01`，`cts` 为 `65fca66`，Sucrase 为 `54c13f7`。本轮 cno URL 与 CTS resolver 改动均已独立提交并同步 gitlink。
-- 当前根及已初始化嵌套仓工作树均干净；未提交的并行改动已由后续批次收录。根、cno 的 direct TypeScript 检查均通过；`pnpm run type-check` 包装器曾因 registry 没有可获取的 `@pnpm/linux-x64@12.18.0` 而失败，需后续检查本机 pnpm 选择/registry 配置。
-- Node assert/process 与 H1/H2 测试使用 Dec 2 00:05 的 staged native binary，并刷新了 setup/polyfill；本轮没有 native rebuild，也没有全仓 full suite。直接 TypeScript 检查通过，但 pnpm wrapper 未通过。进程 report 的默认文件名/序号边界、跨平台运行仍需后续维护者补齐。
-- REPL CPU 忙循环无法被 SIGINT 打断已在 PTY 复现，但未实现修复。临时 `sigaction` chain/独立 `sigwait` 会与 libuv 进程级 signal owner 争用，不是可接受的小补丁。若继续实现，先设计 libuv Unix/Windows embedder signal hook 与 QuickJS owned eval/cancellation API；跨 await 要确保取消后底层 Promise 不能恢复原 coroutine，并先补 native lifecycle/runtime 隔离测试。此项不要宣称已经支持。
+- The focused Sucrase decorator/parser suite passed 401/401; OXC `cargo test decorator_ -- --nocapture` passed 67/67, with an additional 4/4 Stage-3 parser boundary tests. OXC `context.access.get` semantics for primitive/object/null/undefined receivers now align with Sucrase; this does not establish complete parity for all decorator syntax and runtime details.
+- Root `pnpm run type-check`, `pnpm --dir cno run type-check`, and `pnpm run type-check` in CTS passed.
+- CTS `resolver-cache.test.ts` and `config-resolver.test.ts` passed, 2/2 files.
+- After setup with an isolated fresh cache, all eight Node files passed: `tests/node/errno-errors.test.ts`, `dns.test.ts`, `http-net-edge.test.ts`, `http-onheaders-writehead-hook.test.ts`, `worker-messageport.test.ts`, `worker-threads.test.ts`, `util.test.ts`, and `inspect-parity.test.ts`. `streams-validation.test.ts` and `text-encoding-upstream.test.ts` also passed, 2/2.
+- The manual reader-cancel assertion in `text-encoding-upstream.test.ts` waits for one event-loop task before checking upstream cancellation. `reader.cancel()` does not have to wait for the hidden `pipeTo` started by `pipeThrough` to finish cancelling the source. This corrects test timing without expanding the stream implementation's Promise/cancellation guarantees.
+- `cmake --build build --target cno -j2` returned `ninja: no work to do`; it was not a fresh native rebuild. No repository-wide suite ran this turn, so native and cross-platform behavior received no new validation from that command.
 
-### 接手顺序
+### Repository Snapshot
 
-1. 保持逐仓、逐批审查；当前工作树干净，下一批若出现 dirty，先确认文件归属再做 focused test、type-check 与单独提交，不要 reset、clean 或 blanket-stage。
-2. `pathApi` 诊断已随 URL 重构消失，根/cno direct TypeScript 检查已通过；再用可用的本地 pnpm/registry 配置恢复 `pnpm run type-check` 命令验证，网络失败按需使用代理 `http://localhost:7897`。
-3. Decorator 后续对齐放在 Sucrase 与 `ext-oxc` 各自语法/转换测试中；`tests/cts` 只覆盖后端选择、诊断/source-map、CJS/ESM 等集成契约。按 TypeScript oracle 对照 parser 和 runtime 语义，不以表面输出代替 decorator evaluation 顺序/异常语义验证。
-4. 维护边界覆盖根 CLI/Inspector、CTS、Web/Deno/Node/Bun、HTTP、circu.js/native、OXC/QUIC、测试与文档。嵌套仓先提交，再更新根 gitlink；每次只提交已核实的独立批次。
-5. 再次暂停时只在本文件顶部追加日期交接，保留以下历史章节。
+- Root HEAD `fea8cf0`; `cno` `3bb4de0`; `cts` `92e2ac3`; `cts/deps/sucrase` `93a1ba2`; `ext-oxc` `9ea7de1`; `http` `4409c01`; `circu.js` `0b173ff`; QuickJS `ece8644`; `ext-quic` `d1ce8ec`. The root and all initialized nested repositories were clean at closure.
+- Custom Stage-3 decorator lowering remains the production implementation in OXC/Sucrase. OXC parser support for the syntax does not mean the OXC transformer includes the required lowering. Scanning for legacy `__decorate`/`__param`/`__metadata`/`Reflect.decorate` translation residue found no production implementation requiring removal. Test references to `decorate`, diagnostic names, and Stage-3 helpers are valid content; do not delete them mechanically.
+- Syntax and backend transformation-semantic tests continue to live in `cts/deps/sucrase/test/` and `ext-oxc`, respectively. `tests/cts` retains responsibility for loader integration tests covering backend selection, diagnostics, source maps, and CJS/ESM.
 
-## Claude 交接增量（2026-12-01，收口核对）
+### Follow-Up Maintenance
 
-本轮维护范围仍是整个 `cno-cli`，不是只做转换器。以下是当前可复核的提交、产物和边界；不要把本节的窄测试扩展解释成全仓完成。
+1. Continue covering root CLI/Inspector, CTS, Web/Deno/Node/Bun, HTTP, circu.js/native, OXC/QUIC, tests, and documentation. Identify ownership of dirty files first, commit each repository/batch separately, and commit nested repositories before updating root gitlinks.
+2. Continue aligning OXC/Sucrase Stage-3 parser and runtime semantics against the TypeScript oracle. Put boundary tests in the corresponding backend, and do not treat similar output as proof of matching evaluation order, receiver coercion, or exception behavior.
+3. REPL CPU busy loops still cannot be interrupted by SIGINT, and a suitable architectural fix has not been implemented. Before implementation, design libuv Unix/Windows signal integration and QuickJS-owned evaluation/cancellation, including cancellation across await and lifecycle isolation.
+4. Earlier maintenance records noted Node Unicode/UTS-46 differences in `domainToASCII`. Recheck the current code against the available Node version before assessing a complete mapper, dependencies, and setup/bundle boundaries. Do not substitute an isolated NFC/NFKC approximation for standard behavior.
+5. At the next pause, prepend a dated handoff to this file and retain this section and the historical record. Do not reset, clean, or overwrite another maintainer's work merely to obtain a clean status.
 
-### 已独立提交
+## Handoff Update (2026-12-02)
 
-- 根 `45c8951`：更新 `circu.js` gitlink 至 native `c1253eff`，并加入真实 Web Worker busy `exit` listener 终止回归。
-- 根 `3912a5f`：加入 TCP/pipe `net.Server.listen({ signal })` 关闭、重监听、预取消、失败绑定和参数契约回归。
-- 根 `ba0a2f9`：更新 `cno` gitlink 至 `db20f2a`；随后已有维护提交 `bb5c8ed` 将该 gitlink 随 CLI completion 清理推进到 `d63a362`。需注意 `d63a362` 同时包含此前 cno 工作区已有的 fs/streams 维护改动，不能在本轮重新拆分或回滚。
-- 根 `bb5c8ed`：删除 REPL completion 返回值中未消费的 `context` 状态。
-- `circu.js`：`c1253eff` `fix(worker): preserve termination through exit callbacks`，仅六个 native 文件。
-- `cno`：`db20f2a` `fix(net): release server listen abort listeners`；当前 cno HEAD 为 `d63a362`。
+This turn continued project-wide maintenance, including the transformer. This record covers validated commits made in separate batches; it does not claim a fresh repository-wide build or full-suite result.
 
-### Fresh 产物与验证
+### Commits and Validation
 
-- 单一 native owner 使用 `cmake --build build --target cno -j1` 完成 fresh staged binary（2026-12-01 20:13，Debug/H2/QUIC/minify 配置）。没有并行 native 构建，也未使用 Box。
-- `build/stage/cno setup` 使用独立临时 cache 成功安装 218 Node、66 Bun、24 shared 文件和 `@cnojs/http`。
-- Worker：`tests/webapi/worker.test.ts --filter='terminate interrupts blocked worker execution'` 1/1；`tests/node/worker-exit-code-reporting.test.ts tests/node/worker-terminate-lifetime.test.ts` 2/2；覆盖 busy exit listener、Atomics.wait、跨 runtime isolation、退出码和自然 teardown。
-- 网络：`tests/node/network-resource-cleanup.test.ts` 10/10；`tests/node/net-lifecycle-edge.test.ts` 11/11；`pnpm --dir cno run type-check` 通过。另有 Node/esbuild VM source harness：HEAD→worktree listener 数 `[1,1,2,2,3,3]`→`[1,0,1,0,1,0]`，constructor signal 从 1→0，pre-abort 只发 `close`，失败 bind 清理和非法端口保持。
-- CTS：独立 cache fresh setup 后，`tests/cts/protocol-source-cache.test.ts`, `pack-layout-integrity.test.ts`, `pack-tamper-evidence.test.ts`, `pack-resolver.test.ts`, `resolver-cache.test.ts` 共 5/5 通过。第一次失败只是复用了已被另一进程清理的临时 cache，随后重新 setup 后通过。
-- circu.js native：独立 `cmake --build circu.js/build --target worker_runtime_test teardown_runtime_test -j1` 与对应 CTest 2/2 通过；三态 native 测试本身不替代真实跨线程证明，真实父子 Worker 回归已在根测试覆盖。
+- `cno`: `1ec14dc` removes closure allocation from the successful assert-comparison path; `e62f160` prevents the shared failure helper from leaking into stacks; `0b316a2` simplifies process report collection. Later commits `0946a51`, `433fb68`, `faec106`, and `3fa5ebf` complete timer/crypto/stream/Request refactoring. Root `3b84d61` updates to the assert/process HEAD; the later cno gitlink update to `3fa5ebf` remained pending. Root `42465cc` strengthens assert stack tests to retain the named caller while hiding internal helpers. The cno type-check and 17 assert cases passed; after refreshing polyfills with setup, root `tests/node/assert.test.ts` passed 17/17 and all of `tests/node/process.test.ts` passed. Read-only review of the process changes found no behavior regression for ordinary inputs.
+- `ext-oxc`: `4b176b9` adds cases accepting parenthesized computed-member decorator expressions and rejecting unparenthesized forms; root `9316bba` updates the gitlink. `cargo test stage3_decorator_parser_` passed 4/4.
+- Sucrase parser grammar was unchanged; `cts/deps/sucrase/test/parser-decorators.test.mjs` passed 36/36.
+- `http`: `4409c01` moves the shared H1/H2 buffered-body limit into the protocol module; root `2699760` updates the gitlink. Root H1/H2 body-cap tests passed across two files and 19 cases. The behavioral limit was unchanged.
+- The `decorate` residue scan found no legacy `__decorate`/`__param`/`__metadata` or `Reflect.decorate` lowering/stub. Stage-3 implementations, names, helpers, and diagnostics remain valid; do not remove them through mechanical keyword matching. The new parser cases close only two expression boundaries and do not establish complete OXC/Sucrase syntax and runtime parity.
 
-### 仍需保留和交接
+### State and Validation Boundaries
 
-- 根当前只剩 `cts` gitlink 因嵌套 `deps/sucrase/yarn.lock` dirty 而显示 `-dirty`；该锁文件约 640 增/1083 删，禁止 reset、clean、整体提交或据此宣称 Sucrase 依赖已收口。
-- 纯 decorator/parser grammar 与 lowering 测试归 `cts/deps/sucrase/test/`、`ext-oxc`；当前两端是 Stage-3 实现，不等于 legacy parameter decorator 或所有表达式上下文完全对齐。未发现旧 `decorate` 翻译残留；生产中的 `decorator/decorate` 标识属于现有实现/诊断，不要机械删除。
-- 当前根 status 仅保留 `cts` gitlink 因 Sucrase lock dirty；`cno`、`circu.js` 和根已提交文件均无本轮未提交改动。不要为“干净”而 reset、clean、覆盖或混合提交。当前 `git diff --check` 通过。
-- 本轮没有运行全仓 full suite；Node/Bun 完整 oracle、Windows 真实 socket、用户事件钩子抛异常和 native 真实跨线程锁路径仍是验证边界。后续按依赖顺序逐个提交，网络失败使用代理 `http://localhost:7897`。
+- Root HEAD was `acf1f65`, including Inspector network wiring, CLI stdin/result-pipe changes, and this handoff section; the root worktree was clean. Committed HEADs were `cno` `1f21424`, `ext-oxc` `4b176b9`, `http` `4409c01`, `cts` `65fca66`, and Sucrase `54c13f7`. The cno URL and CTS resolver changes from this turn were independently committed and their gitlinks synchronized.
+- The root and all initialized nested repositories were clean; later batches had incorporated the uncommitted parallel changes. Direct TypeScript checks passed in root and cno. The `pnpm run type-check` wrapper had failed because the registry had no retrievable `@pnpm/linux-x64@12.18.0`; follow-up was needed to inspect local pnpm selection and registry configuration.
+- Node assert/process and H1/H2 tests used the staged native binary from Dec 2 00:05 with refreshed setup/polyfills. This turn performed no native rebuild or repository-wide full suite. Direct TypeScript checks passed, but the pnpm wrapper did not. Process report default-filename/sequence boundaries and cross-platform execution still required follow-up validation.
+- The inability to interrupt a REPL CPU busy loop with SIGINT was reproduced in a PTY, but no fix was implemented. A temporary `sigaction` chain or separate `sigwait` would contend with libuv's process-wide signal ownership and is not an acceptable small patch. Before continuing, design a libuv Unix/Windows embedder signal hook and a QuickJS-owned eval/cancellation API. Across await boundaries, cancellation must prevent the underlying Promise from resuming the original coroutine; add native lifecycle/runtime isolation tests first. Do not claim this is supported.
 
-## Claude 交接（2026-12-01）
+### Resumption Order
 
-本轮交接范围是整个 `cno-cli`，不是只维护 OXC/Sucrase 转换器。继续按边界维护根 CLI/Inspector（`src/`）、CTS（`cts/`）、Web/Deno/Node/Bun 兼容层（`cno/`）、协议传输（`http/`）、QuickJS/libuv native runtime（`circu.js/`）、`ext-oxc/`、`ext-quic/`、测试和文档。纯 Sucrase/OXC parser/transform 测试放在各自后端；`tests/cts` 只保留加载、诊断、source-map、CJS/ESM 等集成契约。
+1. Continue reviewing each repository and batch separately. The worktrees were clean at this snapshot; if the next batch introduces dirty files, identify ownership before focused tests, type-checks, and an independent commit. Do not reset, clean, or blanket-stage.
+2. The URL refactor removed the `pathApi` diagnostic, and direct TypeScript checks passed in root/cno. Restore validation through `pnpm run type-check` using a working local pnpm/registry configuration; use `http://localhost:7897` as needed if network access fails.
+3. Continue decorator alignment in Sucrase and `ext-oxc` syntax/transformation tests. `tests/cts` should cover integration contracts such as backend selection, diagnostics/source maps, and CJS/ESM. Compare parser and runtime semantics against the TypeScript oracle; output shape does not replace validation of decorator evaluation order and exception semantics.
+4. Maintenance covers root CLI/Inspector, CTS, Web/Deno/Node/Bun, HTTP, circu.js/native, OXC/QUIC, tests, and documentation. Commit nested repositories before updating root gitlinks; commit only independently verified batches.
+5. At the next pause, prepend a dated handoff to this file and preserve the historical sections below.
 
-### 本轮已完成
+## Claude Handoff Update (2026-12-01, Closure Verification)
 
-- 根仓当前为 `3fde1d2`，已分批收录 CLI/Inspector、CTS、Web API、CJS、MessagePort 和 worker termination 回归；`b17e60b` 已更新 cno/cts gitlink，native gitlink 待本节收口。
-- `cno` 当前为 `a36b8ac`（含 `dc8d2ab` MessagePort、`b0c61a5` SHA-384 HMAC、`dcac642` stream cancellation）；`cts` 当前为 `04b2a80`（含 `5fb1503` Function coercion、`7c54b8f` npm alias、`04b2a80` store lookup）；`http` 为 `499c6ce`；`ext-oxc` 为 `59cd05c`；`ext-quic` 为 `d1ce8ec`。
-- `circu.js` 当前为 `44392a2`，QuickJS 为 `ece8644`；worker terminate 已加入 runtime interrupt/wakeup 与静默主动终止，根回归为 `3fde1d2`。
-- 已有验证记录：OXC parser 16/16、Sucrase decorator/parser 42/42（更广套件 400/400）、HTTP lifecycle 7/7、linker 2/2、CJS interop 1/1；worker 回归 1/1、主构建命令返回 no-op，随后重新链接的 `worker_runtime_test`/`teardown_runtime_test` 在主构建与独立 circu.js 构建各 2/2 通过。以上不是全仓 fresh full-suite 结论。
-- 扫描未发现旧的 `decorate` 翻译残留；现有 `decorator` 文本属于实现、诊断或有效后端测试，不要机械删除。
+Maintenance this turn still covered all of `cno-cli`, including more than the transformers. The following commits, artifacts, and validation boundaries can be checked; the focused tests in this section do not establish completion of the entire repository.
 
-### 当前工作树（必须保留）
+### Separate Commits
 
-- 根仓只剩本文件未提交，以及 `cts` gitlink 因嵌套依赖 dirty 而显示 `-dirty`；`cno`、`http`、`ext-oxc`、`ext-quic`、`circu.js` 当前 clean。
-- `cts/deps/sucrase` 仅有 `yarn.lock`（约 1842 行变更）。它与 `test/package.json` 的 `esbuild@0.24.2`、`typescript-5.9-oracle` 等 manifest/依赖声明存在待核对差异；不得单独提交、reset 或 clean，须由 Sucrase 所有者结合 manifest 决定并重新生成。
-- 本轮不使用 Box；native 构建保持单一 owner、最多 `-j2`。网络失败时使用 `http://localhost:7897`。
+- Root `45c8951`: updated the `circu.js` gitlink to native commit `c1253eff` and added a real Web Worker termination regression with a busy `exit` listener.
+- Root `3912a5f`: added TCP/pipe `net.Server.listen({ signal })` regressions for closure, relistening, pre-aborted signals, failed binds, and argument contracts.
+- Root `ba0a2f9`: updated the `cno` gitlink to `db20f2a`; the subsequent maintenance commit `bb5c8ed` advanced that gitlink to `d63a362` alongside CLI completion cleanup. Note that `d63a362` also includes pre-existing fs/streams maintenance changes from the cno worktree; do not split or revert them during this turn.
+- Root `bb5c8ed`: removed unused `context` state from REPL completion return values.
+- `circu.js`: `c1253eff` `fix(worker): preserve termination through exit callbacks`, limited to six native files.
+- `cno`: `db20f2a` `fix(net): release server listen abort listeners`; cno HEAD was `d63a362` at this handoff.
 
-### 已知待闭合项
+### Fresh Artifacts and Validation
 
-1. 本文件提交后，确认根仓和全部嵌套仓的 status、gitlink 与 dirty roll-up；`cts` 只有在 Sucrase lock 归属明确后才能收口。
-2. 对 `cts`、`cno`、`http`、native 最新 HEAD 做按层 fresh build/type-check/focused runtime test；目前没有覆盖全部最新源码的 fresh full suite 证据。
-3. 若继续 parser 对齐，保持 OXC/Sucrase 后端测试与 CTS 集成测试边界，不改动有效 decorator 实现或诊断文本。
-4. 继续维护其他高体量模块时按功能边界逐个提交，禁止把无关 dirty 文件混入提交。
+- A single native build owner produced a fresh staged binary with `cmake --build build --target cno -j1` (2026-12-01 20:13, Debug/H2/QUIC/minify configuration). There were no concurrent native builds, and Box was not used.
+- `build/stage/cno setup` successfully installed 218 Node, 66 Bun, and 24 shared files, plus `@cnojs/http`, into an isolated temporary cache.
+- Worker: `tests/webapi/worker.test.ts --filter='terminate interrupts blocked worker execution'` passed 1/1; `tests/node/worker-exit-code-reporting.test.ts tests/node/worker-terminate-lifetime.test.ts` passed 2/2. Coverage included busy exit listeners, Atomics.wait, isolation across runtimes, exit codes, and natural teardown.
+- Networking: `tests/node/network-resource-cleanup.test.ts` passed 10/10; `tests/node/net-lifecycle-edge.test.ts` passed 11/11; `pnpm --dir cno run type-check` passed. A Node/esbuild VM source harness also showed listener counts from HEAD to worktree changing from `[1,1,2,2,3,3]` to `[1,0,1,0,1,0]`, constructor signal listeners from 1 to 0, pre-abort emitting only `close`, failed-bind cleanup, and unchanged invalid-port behavior.
+- CTS: after fresh setup in an isolated cache, `tests/cts/protocol-source-cache.test.ts`, `pack-layout-integrity.test.ts`, `pack-tamper-evidence.test.ts`, `pack-resolver.test.ts`, and `resolver-cache.test.ts` passed 5/5. The first run failed only because it reused a temporary cache already removed by another process; fresh setup resolved that failure.
+- circu.js native: the separate `cmake --build circu.js/build --target worker_runtime_test teardown_runtime_test -j1` and corresponding CTest run passed 2/2. The native three-state test alone does not establish real cross-thread behavior; root tests also covered real parent/child Worker regressions.
 
-### 推荐接手顺序
+### Items to Preserve and Hand Off
 
-1. 先读本节、`cts/AGENT.md` 和根 `AGENTS.md`，再分别检查各仓 `git status --short`、`git diff` 和 gitlink；不得 reset/clean/覆盖其他 Agent 的 dirty 文件。
-2. 先处理 Sucrase/底层/native/http，再处理 `cno`/`cts`，最后更新根 gitlink 与集成测试；每批独立验证、独立提交。
-3. Node/Bun/utils 改动先运行 staged binary 的 `setup`；CTS、Web/Deno/CLI/bootstrap 改动通常需重建；native/http/ext 改动需对应窄测试。不要用旧 artifact、no-op build 或历史日志宣称全套通过。
-4. 每次提交前运行 `git diff --check`，提交后核对所属仓 HEAD、gitlink、产物时间和 dirty roll-up；网络失败时重试并使用代理 `7897`。
-5. 再次暂停时只在本文件顶部追加新的日期章节，不覆盖历史记录。
+- The root's only remaining change was the `cts` gitlink showing `-dirty` because nested `deps/sucrase/yarn.lock` was dirty. The lockfile had approximately 640 additions/1083 deletions. Do not reset, clean, commit the whole change, or claim that Sucrase dependencies are settled on this basis.
+- Pure decorator/parser grammar and lowering tests belong in `cts/deps/sucrase/test/` and `ext-oxc`. Both backends currently implement Stage-3 decorators; this does not establish full parity for legacy parameter decorators or every expression context. No legacy `decorate` translation residue was found; production `decorator/decorate` identifiers belong to the current implementation/diagnostics and must not be deleted mechanically.
+- Root status retained only the `cts` gitlink because of the dirty Sucrase lockfile; `cno`, `circu.js`, and committed root files had no uncommitted changes from this turn. Do not reset, clean, overwrite, or mix commits merely to obtain a clean tree. `git diff --check` passed at this handoff.
+- No full repository suite ran this turn. Complete Node/Bun oracle coverage, real Windows sockets, exceptions thrown by user event hooks, and native lock paths exercised across real threads remained validation boundaries. Continue committing in dependency order; use proxy `http://localhost:7897` if networking fails.
 
-## 当前状态（2026-11-27）
+## Claude Handoff (2026-12-01)
 
-本文件只记录当前工作区的收口事项；历史审查记录不再作为当前状态依据。
+This handoff covers all of `cno-cli`, including more than the OXC/Sucrase transformers. Continue maintaining the root CLI/Inspector (`src/`), CTS (`cts/`), Web/Deno/Node/Bun compatibility layer (`cno/`), protocol transport (`http/`), QuickJS/libuv native runtime (`circu.js/`), `ext-oxc/`, `ext-quic/`, tests, and documentation within their ownership boundaries. Pure Sucrase/OXC parser/transform tests belong in their respective backends; `tests/cts` should retain integration contracts such as loading, diagnostics, source maps, and CJS/ESM.
 
-### 已提交并验证
+### Completed This Turn
 
-- 根仓 OXC decorators/Bun bundle 测试与锁文件：`6cf6d92`；`ext-oxc`：`471575f`。
-- `circu.js` native teardown、asyncfs、streams、process 等改动：`1b98fca`。
-- `ext-quic` handshake/socket cleanup 与跨 runtime class ID：`d1ce8ec`；独立 runtime-class 测试已通过。
-- 根与 CTS type-check、根 CTest 15/15、Deno QUIC 集成测试通过。
-- Bun CLI cache 测试（显式延长超时）及 fs errno parity 测试通过。
+- Root HEAD was `3fde1d2`, with CLI/Inspector, CTS, Web API, CJS, MessagePort, and worker termination regressions incorporated in separate batches. `b17e60b` updated the cno/cts gitlinks; the native gitlink remained to be synchronized when closing this section.
+- `cno` was at `a36b8ac` (including `dc8d2ab` MessagePort, `b0c61a5` SHA-384 HMAC, and `dcac642` stream cancellation); `cts` was at `04b2a80` (including `5fb1503` Function coercion, `7c54b8f` npm aliases, and `04b2a80` store lookup); `http` was at `499c6ce`; `ext-oxc` was at `59cd05c`; `ext-quic` was at `d1ce8ec`.
+- `circu.js` was at `44392a2`, and QuickJS at `ece8644`. Worker termination gained runtime interruption/wakeup and silent explicit termination; the root regression was `3fde1d2`.
+- Recorded validation: OXC parser 16/16; Sucrase decorator/parser 42/42 (broader suite 400/400); HTTP lifecycle 7/7; linker 2/2; CJS interop 1/1; worker regression 1/1. The main build command returned a no-op; subsequently relinked `worker_runtime_test`/`teardown_runtime_test` passed 2/2 in both the main build and separate circu.js build. These results do not establish a fresh full-suite pass for the entire repository.
+- The scan found no legacy `decorate` translation residue. Existing `decorator` text belongs to implementations, diagnostics, or valid backend tests; do not delete it mechanically.
 
-### 当前工作区
+### Worktree State to Preserve
 
-- 当前提交批次已收口，根仓与已初始化嵌套仓工作区干净。
-- OOM fixture headroom 未通过 32/64 MB 复现，已撤回，不纳入提交。
+- The root retained only this uncommitted file and a `cts` gitlink showing `-dirty` because of a dirty nested dependency. `cno`, `http`, `ext-oxc`, `ext-quic`, and `circu.js` were clean.
+- `cts/deps/sucrase` had only a dirty `yarn.lock` (approximately 1842 changed lines). Differences from manifest/dependency declarations in `test/package.json`, including `esbuild@0.24.2` and `typescript-5.9-oracle`, still needed checking. Do not commit it alone, reset, or clean it; the Sucrase owner must reconcile it with the manifests and regenerate it.
+- Do not use Box this turn. Keep a single native build owner and use at most `-j2`. Use `http://localhost:7897` if networking fails.
 
-### 提交与验证规则
+### Known Open Items
 
-1. 先提交并验证嵌套仓，再更新根仓 gitlink。
-2. 只暂存所属批次；保留无关 dirty 改动，不重置、不清理、不提交生成物。
-3. native 构建保持单一 owner，最多使用 `-j2`；测试结果需对应当前源码和新鲜产物。
-4. 最终检查根仓及全部嵌套仓状态、`git diff --check`，确认没有遗漏未跟踪测试或混入无关文件。
+1. After committing this file, verify status, gitlinks, and the aggregate dirty state across the root and all nested repositories. CTS can be closed out only after ownership of the Sucrase lockfile is clear.
+2. Run fresh builds, type checks, and focused runtime tests appropriate to the latest `cts`, `cno`, `http`, and native HEADs. There is no fresh full-suite evidence covering all latest source changes.
+3. If parser parity work continues, preserve the boundary between OXC/Sucrase backend tests and CTS integration tests; do not change valid decorator implementation or diagnostic text.
+4. As maintenance continues in other large modules, commit by functional boundary and keep unrelated dirty files out of each commit.
+
+### Recommended Handoff Sequence
+
+1. Read this section, `cts/AGENT.md`, and root `AGENTS.md`, then inspect each repository's `git status --short`, `git diff`, and gitlinks separately. Do not reset, clean, or overwrite another agent's dirty files.
+2. Handle Sucrase/lower-level/native/http changes first, then `cno`/`cts`, and finally root gitlinks and integration tests. Validate and commit each batch independently.
+3. For Node/Bun/utils edits, first run `setup` with the staged binary. CTS, Web/Deno/CLI/bootstrap changes generally require a rebuild; native/http/extension changes require the corresponding focused tests. Do not claim a complete pass from stale artifacts, no-op builds, or historical logs.
+4. Before each commit, run `git diff --check`; afterward, verify the owning repository's HEAD, gitlinks, artifact timestamps, and aggregate dirty state. Retry network failures using proxy `7897`.
+5. When pausing again, add a new dated section at the top of this file without overwriting history.
+
+## Current State (2026-11-27)
+
+This file records only closure work for the current worktree. Historical review notes are no longer evidence of current state.
+
+### Committed and Validated
+
+- Root OXC decorators/Bun bundle tests and lockfile: `6cf6d92`; `ext-oxc`: `471575f`.
+- `circu.js` native teardown, asyncfs, streams, process, and related changes: `1b98fca`.
+- `ext-quic` handshake/socket cleanup and class IDs across runtimes: `d1ce8ec`; the standalone runtime-class test passed.
+- Root and CTS type checks, root CTest 15/15, and Deno QUIC integration tests passed.
+- Bun CLI cache tests (with explicitly extended timeouts) and fs errno parity tests passed.
+
+### Worktree State
+
+- The current commit batch was closed out; the root and initialized nested repository worktrees were clean.
+- OOM fixture headroom was not reproduced at 32/64 MB; that change was withdrawn and excluded from the commits.
+
+### Commit and Validation Rules
+
+1. Commit and validate nested repositories before updating root gitlinks.
+2. Stage only the owning batch. Preserve unrelated dirty changes; do not reset, clean, or commit generated artifacts.
+3. Keep a single native build owner and use at most `-j2`. Test results must correspond to current source and fresh artifacts.
+4. Finally, check the root and all nested repository statuses and `git diff --check`, confirming that no untracked tests were omitted or unrelated files included.
