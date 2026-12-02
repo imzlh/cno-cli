@@ -14,10 +14,14 @@
 
 import { deepEqual, ok, strictEqual } from 'node:assert';
 import { NetworkDomain } from '../../src/inspector/domains/network';
+import { Hooks } from '../../src/inspector/main/hooks';
+import type { Serializer } from '../../src/inspector/main/remote-object';
 import { CDPDispatcher, CDPError, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
+import type { MainEndpoint } from '../../src/inspector/transport/main-endpoint';
 import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
-import { NetFetchKind, NetServeKind, NetWSKind } from '../../src/inspector/shared/wire';
+import { NetFetchKind, NetServeKind, NetWSKind, WorkerEvent } from '../../src/inspector/shared/wire';
 import { getTierLimits } from '../../cno/src/utils/memory-tier';
+import { getFetchHook, getServeHook } from '../../cno/src/utils/network-hooks';
 
 const PREVIEW_CAP = getTierLimits().inspectorPreviewBodyBytes;
 
@@ -52,13 +56,14 @@ function fetchRes(net: NetworkDomain, id: string, t = 2, status = 200): void {
 function fetchData(net: NetworkDomain, id: string, n: number, t = 3): void {
     net.onFetchEvent({
         ev: NetFetchKind.Data, source: 'fetch', requestId: id, timestamp: t,
-        data: new Uint8Array(n), byteLength: n,
+        data: new Uint8Array(0), byteLength: n,
     });
 }
-function fetchDone(net: NetworkDomain, id: string, success = true, t = 4, errorText?: string): void {
+function fetchDone(net: NetworkDomain, id: string, success = true, t = 4, errorText?: string, body?: Uint8Array[]): void {
     net.onFetchEvent({
         ev: NetFetchKind.Done, source: 'fetch', requestId: id, timestamp: t,
-        success, errorText,
+        success, errorText, body,
+        totalBytes: body?.reduce((total, chunk) => total + chunk.byteLength, 0),
     } as Parameters<NetworkDomain['onFetchEvent']>[0]);
 }
 
@@ -73,6 +78,61 @@ async function expectError(fn: () => Promise<unknown>, code: number, label: stri
         throw new Error(`${label}: expected a CDPError, got ${caught === undefined ? 'no throw' : String(caught)}`);
     }
     strictEqual(caught.code, code, `${label}: wrong error code`);
+}
+
+for (const source of ['fetch', 'serve'] as const) {
+    Deno.test(`network: real ${source} hooks hand off cached and live bodies once`, async () => {
+        let hooks: Hooks;
+        const { net, dispatcher, events } = newDomain((method, params) => {
+            strictEqual(method, 'streamResourceContent');
+            const request = params as { requestId: string; source: 'fetch' | 'serve' };
+            strictEqual(request.source, source);
+            return { bufferedData: hooks.enableStreamingForRequest(request.requestId, request.source) };
+        });
+        const endpoint = {
+            emit(event: WorkerEvent, params: unknown) {
+                if (event === WorkerEvent.NetFetch) net.onFetchEvent(params as Parameters<NetworkDomain['onFetchEvent']>[0]);
+                if (event === WorkerEvent.NetServe) net.onServeEvent(params as Parameters<NetworkDomain['onServeEvent']>[0]);
+            },
+        } as unknown as MainEndpoint;
+        hooks = new Hooks(endpoint, {} as Serializer);
+        try {
+            (hooks as unknown as { installNetwork(): void }).installNetwork();
+            await dispatcher.dispatch('Network.enable', {});
+            const hook = source === 'fetch' ? getFetchHook() : getServeHook();
+            ok(hook);
+            const start = (requestId: string) => {
+                const request = { requestId, timestamp: 1, url: 'https://example.test/a', method: 'GET', headers: {} };
+                hook.onRequest?.(request);
+                hook.onResponse?.({ ...request, timestamp: 2, status: 200, statusText: 'OK', headers: { 'content-type': 'text/plain' } });
+            };
+            const history = new TextEncoder().encode('history');
+            start('cached');
+            hook.onData?.({ requestId: 'cached', timestamp: 3, data: history });
+            strictEqual(events.filter(event => event.method === 'Network.dataReceived').length, 0);
+            hook.onFinished?.({ requestId: 'cached', timestamp: 4, success: true });
+            const cached = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'cached' }) as { body: string };
+            strictEqual(cached.body, 'history');
+            strictEqual(events.find(event => event.method === 'Network.loadingFinished')?.params.encodedDataLength, history.byteLength);
+
+            start('live');
+            hook.onData?.({ requestId: 'live', timestamp: 3, data: history });
+            const stream = await dispatcher.dispatch('Network.streamResourceContent', { requestId: 'live' }) as { bufferedData: string };
+            strictEqual(atob(stream.bufferedData), 'history');
+            const live = new TextEncoder().encode('live');
+            hook.onData?.({ requestId: 'live', timestamp: 5, data: live });
+            const received = events.filter(event => event.method === 'Network.dataReceived');
+            strictEqual(received.length, 1);
+            strictEqual(atob(String(received[0].params.data)), 'live');
+            hook.onFinished?.({ requestId: 'live', timestamp: 6, success: true });
+            const finished = events.find(event => event.method === 'Network.loadingFinished' && event.params.requestId === 'live');
+            strictEqual(finished?.params.encodedDataLength, source === 'fetch' ? history.byteLength + live.byteLength : 0);
+            await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId: 'live' }),
+                CdpErrorCode.InvalidParams, 'live body is not retained twice');
+        } finally {
+            hooks.teardown();
+        }
+    });
 }
 
 // ── 1. lifecycle: every started request reaches a terminal event ──────
@@ -155,34 +215,20 @@ Deno.test('network: an unannounced request still releases its requestId-keyed st
         CdpErrorCode.InvalidParams, 'released orphan body');
 });
 
-// ── 2. the eviction hang ─────────────────────────────────────────────
-
-Deno.test('network: a chunk over the eviction budget does not hang the worker', async () => {
-    // Regression, OBSERVED as a real hang before the fix: ensurePendingBodyCapacity
-    // re-read the map head each iteration while dropBufferedBodyForRequest zeroed the
-    // entry without removing its key, so once the head had nothing left to reclaim the
-    // loop spun forever, wedging the inspector worker thread at 100% CPU.
-    // Reachable from ordinary traffic: two concurrent responses where one chunk
-    // exceeds half the preview cap.
+Deno.test('network: dropped-body metadata preserves the unavailable threshold', async () => {
     const { net, dispatcher } = newDomain();
     await dispatcher.dispatch('Network.enable', {});
     fetchReq(net, 'A');
     fetchReq(net, 'B');
-    fetchData(net, 'A', 1024);
-    fetchData(net, 'B', Math.floor(PREVIEW_CAP * 0.75));   // hung here
+    fetchData(net, 'A', Math.floor(PREVIEW_CAP / 2));
+    fetchData(net, 'B', Math.floor(PREVIEW_CAP / 2) + 1);
+    fetchData(net, 'B', 1);
     fetchDone(net, 'A', true);
     fetchDone(net, 'B', true);
-    ok(true, 'returned instead of spinning');
-});
-
-Deno.test('network: an already-truncated head entry does not hang the evictor', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
-    fetchReq(net, 'A');
-    fetchReq(net, 'B');
-    fetchData(net, 'A', PREVIEW_CAP + 1024);                // truncates A, key stays
-    fetchData(net, 'B', Math.floor(PREVIEW_CAP * 0.75));    // hung here
-    ok(true, 'returned instead of spinning');
+    const empty = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'A' }) as { body: string };
+    strictEqual(empty.body, '');
+    const unavailable = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'B' }) as { body: string };
+    strictEqual(unavailable.body, 'Content too large to display');
 });
 
 Deno.test('network: an oversized body reports unavailable rather than a wrong body', async () => {
@@ -203,11 +249,7 @@ Deno.test('network: an oversized completed body does not evict readable cached b
 
     fetchReq(net, 'small');
     fetchRes(net, 'small');
-    net.onFetchEvent({
-        ev: NetFetchKind.Data, source: 'fetch', requestId: 'small', timestamp: 3,
-        data: new TextEncoder().encode('small body'), byteLength: 10,
-    });
-    fetchDone(net, 'small', true);
+    fetchDone(net, 'small', true, 4, undefined, [new TextEncoder().encode('small body')]);
 
     const over = PREVIEW_CAP + 1;
     fetchReq(net, 'big-complete');
@@ -313,11 +355,7 @@ Deno.test('network: a buffered body round-trips through getResponseBody', async 
     await dispatcher.dispatch('Network.enable', {});
     fetchReq(net, 'ok1');
     fetchRes(net, 'ok1');
-    net.onFetchEvent({
-        ev: NetFetchKind.Data, source: 'fetch', requestId: 'ok1', timestamp: 3,
-        data: new TextEncoder().encode('hello body'), byteLength: 10,
-    });
-    fetchDone(net, 'ok1', true);
+    fetchDone(net, 'ok1', true, 4, undefined, [new TextEncoder().encode('hello body')]);
     const res = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'ok1' }) as
         { body: string; base64Encoded: boolean };
     strictEqual(res.body, 'hello body');
@@ -334,11 +372,7 @@ Deno.test('network: searchInResponseBody finds a string the cached body contains
     const body = 'first line\nNEEDLE is present in this body\nthird line\nneedle again lowercase\n';
     fetchReq(net, 'srch');
     fetchRes(net, 'srch');
-    net.onFetchEvent({
-        ev: NetFetchKind.Data, source: 'fetch', requestId: 'srch', timestamp: 3,
-        data: new TextEncoder().encode(body), byteLength: new TextEncoder().encode(body).byteLength,
-    });
-    fetchDone(net, 'srch', true);
+    fetchDone(net, 'srch', true, 4, undefined, [new TextEncoder().encode(body)]);
 
     // Precondition: the body really is readable for this id.
     const got = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'srch' }) as { body: string };
@@ -362,11 +396,7 @@ Deno.test('network: searchInResponseBody honours caseSensitive and isRegex', asy
     const body = 'alpha\nNEEDLE upper\nneedle lower\nbeta\n';
     fetchReq(net, 'srch2');
     fetchRes(net, 'srch2');
-    net.onFetchEvent({
-        ev: NetFetchKind.Data, source: 'fetch', requestId: 'srch2', timestamp: 3,
-        data: new TextEncoder().encode(body), byteLength: new TextEncoder().encode(body).byteLength,
-    });
-    fetchDone(net, 'srch2', true);
+    fetchDone(net, 'srch2', true, 4, undefined, [new TextEncoder().encode(body)]);
 
     const sensitive = await dispatcher.dispatch('Network.searchInResponseBody',
         { requestId: 'srch2', query: 'NEEDLE', caseSensitive: true }) as { result: unknown[] };
@@ -415,11 +445,7 @@ Deno.test('network: searchInResponseBody rejects an invalid regex rather than re
     await dispatcher.dispatch('Network.enable', {});
     fetchReq(net, 'srch3');
     fetchRes(net, 'srch3');
-    net.onFetchEvent({
-        ev: NetFetchKind.Data, source: 'fetch', requestId: 'srch3', timestamp: 3,
-        data: new TextEncoder().encode('body'), byteLength: 4,
-    });
-    fetchDone(net, 'srch3', true);
+    fetchDone(net, 'srch3', true, 4, undefined, [new TextEncoder().encode('body')]);
     await expectError(() => dispatcher.dispatch('Network.searchInResponseBody',
         { requestId: 'srch3', query: '([unclosed', isRegex: true }),
         CdpErrorCode.InvalidParams, 'invalid regex');
@@ -434,10 +460,7 @@ Deno.test('network: searchInResponseBody on a truncated body says so instead of 
     fetchReq(net, 'big');
     fetchRes(net, 'big');
     const over = PREVIEW_CAP + 1024;
-    net.onFetchEvent({
-        ev: NetFetchKind.Data, source: 'fetch', requestId: 'big', timestamp: 3,
-        data: new Uint8Array(over), byteLength: over,
-    });
+    fetchData(net, 'big', over);
     fetchDone(net, 'big', true);
     // Precondition: getResponseBody reports it as unavailable rather than real bytes.
     const got = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'big' }) as { body: string };
@@ -634,11 +657,7 @@ Deno.test('network: session 1 response bodies are not readable by session 2', as
     await dispatcher.dispatch('Network.enable', {});
     fetchReq(net, 'secret');
     fetchRes(net, 'secret');
-    net.onFetchEvent({
-        ev: NetFetchKind.Data, source: 'fetch', requestId: 'secret', timestamp: 3,
-        data: new TextEncoder().encode('session-1 payload'), byteLength: 17,
-    });
-    fetchDone(net, 'secret', true);
+    fetchDone(net, 'secret', true, 4, undefined, [new TextEncoder().encode('session-1 payload')]);
     // Session 1 can read it.
     const own = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'secret' }) as { body: string };
     strictEqual(own.body, 'session-1 payload');
@@ -751,16 +770,11 @@ Deno.test('network: websocket events for an unknown id do not crash', async () =
 // ── 7. staleness eviction must not evict a live long request ─────────
 
 Deno.test('network: a long-running request is not evicted while still active', async () => {
-    // Regression, OBSERVED on the pre-fix code: eviction was keyed on START time
-    // and only ever ran from a Done event, so a still-streaming request could be
-    // evicted by an UNRELATED request completing. Baseline measured 28 dataReceived
-    // events but a recovered body of only 9 chunks -- silent mid-flight body loss,
-    // plus loss of reqMeta (so a subsequent loadingFailed reported type 'Other').
-    // Now keyed on last activity.
     const { net, dispatcher, events } = newDomain();
     await dispatcher.dispatch('Network.enable', {});
     fetchReq(net, 'slow', 0);
     fetchRes(net, 'slow', 1);
+    await dispatcher.dispatch('Network.streamResourceContent', { requestId: 'slow' });
     for (let t = 10; t <= 190; t += 10) {
         net.onFetchEvent({
             ev: NetFetchKind.Data, source: 'fetch', requestId: 'slow', timestamp: t,
@@ -781,22 +795,19 @@ Deno.test('network: a long-running request is not evicted while still active', a
     const seq = forId(events, 'slow');
     const chunks = seq.filter((m) => m === 'Network.dataReceived').length;
     ok(seq.includes('Network.loadingFinished'), 'a still-active request must reach its terminal event');
-    const body = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'slow' }) as { body: string };
-    strictEqual(body.body.length, chunks * 2,
-        `body must hold every chunk received (${chunks} chunks = ${chunks * 2} bytes), got ${body.body.length}`);
+    strictEqual(chunks, 28);
+    const streamed = events.filter((event) => event.method === 'Network.dataReceived' && event.params.requestId === 'slow');
+    ok(streamed.every((event) => atob(String(event.params.data)) === 'ab'));
+    await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId: 'slow' }),
+        CdpErrorCode.InvalidParams, 'live bytes are not retained twice');
 });
 
 Deno.test('network: a stream survives the request-path cleanup ticks the fix added', async () => {
-    // Specific to FIX 1. Eviction now also runs from the REQUEST path, so a
-    // long-lived stream is exposed to many more ticks than before -- the old test
-    // above drives exactly one (from a single unrelated Done). Here unrelated
-    // traffic ARRIVES continuously for 300 simulated seconds alongside the stream,
-    // so ticks fire throughout its life. It must keep every chunk: eviction is
-    // keyed on last activity, and each data chunk refreshes it.
     const { net, dispatcher, events } = newDomain();
     await dispatcher.dispatch('Network.enable', {});
     fetchReq(net, 'stream', 0);
     fetchRes(net, 'stream', 1);
+    await dispatcher.dispatch('Network.streamResourceContent', { requestId: 'stream' });
     for (let t = 10; t <= 300; t += 10) {
         net.onFetchEvent({
             ev: NetFetchKind.Data, source: 'fetch', requestId: 'stream', timestamp: t,
@@ -811,13 +822,10 @@ Deno.test('network: a stream survives the request-path cleanup ticks the fix add
     const chunks = seq.filter((m) => m === 'Network.dataReceived').length;
     strictEqual(chunks, 30, 'precondition: every chunk was reported');
     ok(seq.includes('Network.loadingFinished'), 'the stream must still reach its terminal event');
-    const body = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'stream' }) as { body: string };
-    strictEqual(body.body.length, chunks * 2,
-        `no chunk may be lost to a request-path tick (${chunks * 2} bytes expected), got ${body.body.length}`);
-    // Deliberately NO assertion on the noise ids here. This test is a regression
-    // GUARD -- it must pass both before and against the fix, because its job is to
-    // show the extra ticks are harmless. The leak itself is asserted by the two
-    // growth tests in section 8, which is where a bound belongs.
+    const streamed = events.filter((event) => event.method === 'Network.dataReceived' && event.params.requestId === 'stream');
+    ok(streamed.every((event) => atob(String(event.params.data)) === 'ab'));
+    await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId: 'stream' }),
+        CdpErrorCode.InvalidParams, 'live bytes are not retained twice');
 });
 
 Deno.test('network: an abandoned request is evicted once it goes stale', async () => {

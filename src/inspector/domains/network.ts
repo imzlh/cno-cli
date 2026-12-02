@@ -72,7 +72,12 @@ interface BodyEntry {
 	chunks: Uint8Array[]
 	total: number
 	truncated: boolean
-	liveStreamed?: boolean
+	mimeType?: string
+}
+
+interface PendingBody {
+	truncated: boolean
+	liveStreamed: boolean
 	mimeType?: string
 }
 
@@ -102,8 +107,7 @@ export class NetworkDomain extends Domain {
 	private responseBodyCache = new Map<string, BodyEntry>()
 	private responseBodyCacheBytes = 0
 	private requestBodyCache = new Map<string, Uint8Array>()
-	private pendingBodies = new Map<string, BodyEntry>()
-	private pendingBodyBytes = 0
+	private pendingBodies = new Map<string, PendingBody>()
 	private streamedBodies = new Set<string>()
 	private reqStartTimes = new Map<string, number>()
 	private reqMeta = new Map<string, RequestMeta>()
@@ -198,12 +202,8 @@ export class NetworkDomain extends Domain {
 			if (!this.announced.has(requestId)) {
 				throw new CDPError(CdpErrorCode.InvalidParams, 'Request not found')
 			}
-			const pending = this.pendingBodies.get(requestId)
-			const workerData = pending && pending.total > 0
-				? algorithm.bytesConcat(pending.chunks)
-				: new Uint8Array(0)
 			this.streamedBodies.add(requestId)
-			this.dropPendingBody(requestId)
+			this.pendingBodies.delete(requestId)
 			const reply = await this.rpc.call('streamResourceContent', {
 				requestId,
 				source: this.reqMeta.get(requestId)?.source,
@@ -211,10 +211,7 @@ export class NetworkDomain extends Domain {
 			const mainData = isRecord(reply) && reply.bufferedData instanceof Uint8Array
 				? reply.bufferedData
 				: new Uint8Array(0)
-			const buffered = mainData.byteLength > 0 && workerData.byteLength > 0
-				? algorithm.bytesConcat([mainData, workerData])
-				: mainData.byteLength > 0 ? mainData : workerData
-			const bufferedData = buffered.byteLength > 0 ? nativeCrypto.base64Encode(buffered) : ''
+			const bufferedData = mainData.byteLength > 0 ? nativeCrypto.base64Encode(mainData) : ''
 			return { bufferedData }
 		})
 		/**
@@ -331,7 +328,6 @@ export class NetworkDomain extends Domain {
 		this.reqStartTimes.clear()
 		this.reqMeta.clear()
 		this.pendingBodies.clear()
-		this.pendingBodyBytes = 0
 		this.responseBodyCache.clear()
 		this.responseBodyCacheBytes = 0
 		this.requestBodyCache.clear()
@@ -643,7 +639,6 @@ export class NetworkDomain extends Domain {
 		})
 	}
 
-	// ── shared body buffering (used by both fetch and serve) ───────
 	private handleNetworkDataEvent(data: { requestId: string; timestamp: number; data: Uint8Array; byteLength: number }): void {
 		// No requestWillBeSent for this id in this session → DevTools would get a
 		// dataReceived for an unknown request. Also avoids buffering a body that
@@ -653,23 +648,13 @@ export class NetworkDomain extends Domain {
 		let entry = this.pendingBodies.get(data.requestId)
 		if (!entry) {
 			entry = {
-				chunks: [],
-				total: 0,
 				truncated: false,
 				liveStreamed: this.streamedBodies.has(data.requestId),
 				mimeType: this.headerValue(this.reqMeta.get(data.requestId)?.responseHeaders, 'content-type'),
 			}
 			this.pendingBodies.set(data.requestId, entry)
 		}
-		if (entry.liveStreamed) {
-			// Live bytes are carried on dataReceived below and need no second copy.
-		} else if (!entry.truncated && this.shouldBufferResponseBody(data.requestId) && entry.total + data.byteLength <= MAX_BODY_PREVIEW_BYTES && this.ensurePendingBodyCapacity(data.requestId, data.byteLength)) {
-			const chunk = data.data.slice()
-			entry.chunks.push(chunk)
-			entry.total += chunk.byteLength
-			this.pendingBodyBytes += chunk.byteLength
-		} else {
-			this.dropBufferedBodyForRequest(data.requestId)
+		if (!entry.liveStreamed && (!this.shouldBufferResponseBody(data.requestId) || data.byteLength > MAX_BODY_PREVIEW_BYTES / 2)) {
 			entry.truncated = true
 		}
 		const params: Record<string, unknown> = {
@@ -689,7 +674,7 @@ export class NetworkDomain extends Domain {
 		const announced = this.announced.has(data.requestId)
 		const meta = this.reqMeta.get(data.requestId)
 		const pendingEntry = this.pendingBodies.get(data.requestId)
-		this.dropPendingBody(data.requestId)
+		this.pendingBodies.delete(data.requestId)
 		// Unannounced (started before Network.enable, or belonging to a previous
 		// session): emit nothing, but still release every map keyed by this id so a
 		// request that spans an enable boundary cannot leak.
@@ -711,18 +696,19 @@ export class NetworkDomain extends Domain {
 				truncated: false,
 				mimeType: this.headerValue(meta?.responseHeaders, 'content-type'),
 			}
-		} else if (pendingEntry) {
-			bodyEntry = pendingEntry
-			if (!bodyEntry.mimeType && meta) {
-				bodyEntry.mimeType = this.headerValue(meta.responseHeaders, 'content-type')
+		} else if (pendingEntry && !pendingEntry.liveStreamed) {
+			bodyEntry = {
+				chunks: [],
+				total: 0,
+				truncated: pendingEntry.truncated,
+				mimeType: !pendingEntry.mimeType && meta
+					? this.headerValue(meta.responseHeaders, 'content-type')
+					: pendingEntry.mimeType,
 			}
 		}
 
 		if (bodyEntry && this.shouldBufferResponseBody(data.requestId)) {
-			if (bodyEntry.liveStreamed) {
-				// Live-streamed bodies were already sent via dataReceived;
-				// nothing to cache.
-			} else if (!bodyEntry.truncated) {
+			if (!bodyEntry.truncated) {
 				this.cacheResponseBody(data.requestId, bodyEntry)
 			} else {
 				this.cacheUnavailableResponseBody(data.requestId, bodyEntry.mimeType)
@@ -811,45 +797,6 @@ export class NetworkDomain extends Domain {
 	private shouldBufferResponseBody(requestId: string): boolean {
 		const resourceType = this.reqMeta.get(requestId)?.resourceType
 		return resourceType !== 'WebSocket'
-	}
-
-	private dropPendingBody(requestId: string): void {
-		const entry = this.pendingBodies.get(requestId)
-		if (!entry) return
-		this.pendingBodyBytes = Math.max(0, this.pendingBodyBytes - entry.total)
-		this.pendingBodies.delete(requestId)
-	}
-
-	private dropBufferedBodyForRequest(requestId: string): void {
-		const entry = this.pendingBodies.get(requestId)
-		if (entry) {
-			entry.truncated = true
-			entry.chunks = []
-			this.pendingBodyBytes = Math.max(0, this.pendingBodyBytes - entry.total)
-			entry.total = 0
-		}
-	}
-
-	private ensurePendingBodyCapacity(requestId: string, incomingBytes: number): boolean {
-		const maxBytes = MAX_BODY_PREVIEW_BYTES / 2;
-		// A single chunk bigger than the whole eviction budget can never be made to
-		// fit, so evicting other requests' buffers would discard them for nothing.
-		if (incomingBytes > maxBytes) {
-			this.dropBufferedBodyForRequest(requestId)
-			return false
-		}
-		// Evict oldest-first, iterating: `dropBufferedBodyForRequest` keeps the key
-		// of an emptied entry, so re-reading the map head would spin forever.
-		for (const candidate of this.pendingBodies.keys()) {
-			if (this.pendingBodyBytes + incomingBytes <= maxBytes) break
-			if (candidate === requestId) continue
-			const entry = this.pendingBodies.get(candidate)
-			if (!entry || entry.total === 0) continue
-			this.dropBufferedBodyForRequest(candidate)
-		}
-		if (this.pendingBodyBytes + incomingBytes <= maxBytes) return true
-		this.dropBufferedBodyForRequest(requestId)
-		return false
 	}
 
 	private cacheUnavailableResponseBody(requestId: string, mimeType?: string): void {
@@ -1153,7 +1100,7 @@ export class NetworkDomain extends Domain {
 	private dropStaleRequest(id: string): void {
 		this.reqStartTimes.delete(id)
 		this.reqMeta.delete(id)
-		this.dropPendingBody(id)
+		this.pendingBodies.delete(id)
 		this.streamedBodies.delete(id)
 		this.wsUpgradeRequests.delete(id)
 		this.wsMeta.delete(id)
