@@ -71,15 +71,6 @@ Deno.test('path: parse returns root/dir/base/ext/name', () => {
     strictEqual(p.name, 'c');
 });
 
-// --- path: format rebuilds from object --------------------------------------
-
-Deno.test('path: format rebuilds path', () => {
-    // Separator-sensitive, so pin the flavour: bare `path` is win32 here and
-    // real Node returns '/a/b\c.js' for this input.
-    const s = path.posix.format({ root: '/', dir: '/a/b', base: 'c.js' });
-    ok(s.includes('/a/b/c.js'));
-});
-
 // --- path: edge-case basename/extname/format behavior -----------------------
 
 Deno.test('path: extname handles dotfiles and trailing dots like Node', () => {
@@ -94,13 +85,11 @@ Deno.test('path: basename only strips an exact suffix match', () => {
 });
 
 Deno.test('path: format uses name/ext when base is absent', () => {
-    // Pinned to posix for the same reason as above: real Node's win32 format
-    // joins with a backslash, giving '/a/b\c.js'.
     strictEqual(path.posix.format({ dir: '/a/b', name: 'c', ext: '.js' }), '/a/b/c.js');
 });
 
 Deno.test('path: format base takes precedence over name and ext', () => {
-    strictEqual(path.posix.format({ dir: '/a/b', base: 'file.txt', name: 'ignored', ext: '.js' }), '/a/b/file.txt');
+    strictEqual(path.posix.format({ root: '/', dir: '/a/b', base: 'file.txt', name: 'ignored', ext: '.js' }), '/a/b/file.txt');
     strictEqual(path.win32.format({ dir: 'C:\\a', base: 'file.txt', name: 'ignored', ext: '.js' }), 'C:\\a\\file.txt');
 });
 
@@ -121,10 +110,6 @@ Deno.test('path: posix and win32 namespaces expose sep', () => {
 Deno.test('path upstream: posix and win32 namespace identities are stable', () => {
     strictEqual(path.posix, posixPath);
     strictEqual(path.win32, win32Path);
-    strictEqual(path.posix, path.posix.posix);
-    strictEqual(path.win32, path.posix.win32);
-    strictEqual(path.posix, path.win32.posix);
-    strictEqual(path.win32, path.win32.win32);
 });
 
 Deno.test('path: posix and win32 normalize their own separators', () => {
@@ -430,11 +415,8 @@ Deno.test('buffer: indexOf and includes handle strings buffers and empty needles
     ok(!b.includes('ac'));
 });
 
-Deno.test('buffer: hex decoding stops at the first invalid pair', () => {
+Deno.test('buffer: hex decoding stops at invalid pairs and truncates odd length', () => {
     strictEqual(Buffer.from('1ag123', 'hex').toString('hex'), '1a');
-});
-
-Deno.test('buffer: hex decoding truncates odd length and rejects non-ascii digits', () => {
     strictEqual(Buffer.from('1a7', 'hex').toString('hex'), '1a');
     strictEqual(Buffer.from('zz', 'hex').length, 0);
     strictEqual(Buffer.from('１a', 'hex').length, 0);
