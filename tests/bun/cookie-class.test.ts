@@ -15,6 +15,7 @@ Deno.test('supports init objects, parsing and from', () => {
         const parsed = Cookie.parse('a=b%20c; Domain=EXAMPLE.COM; Path=/x; Secure; SameSite=None');
         strictEqual(parsed.toString(), 'a=b%2520c; Domain=example.com; Path=/x; Secure; SameSite=None');
         deepStrictEqual(parsed.toJSON(), Object.assign(Object.create(null), { name: 'a', value: 'b%20c', domain: 'example.com', path: '/x', secure: true, sameSite: 'none', httpOnly: false, partitioned: false }));
+        doesNotThrow(() => Cookie.from('a' as string, undefined as never));
     });
 Deno.test('matches Bun constructor coercion and option handling', () => {
         strictEqual(new Cookie({ name: undefined } as never).name, 'undefined');
@@ -36,6 +37,7 @@ Deno.test('parses attributes and enforces expiration precedence', () => {
         strictEqual(Cookie.parse('x=y; Path=é').path, '/');
         strictEqual(Cookie.parse('x=y\t; Secure').secure, true);
         throws(() => Cookie.parse('='), { name: 'TypeError', message: 'Invalid cookie string: empty' });
+        throws(() => Cookie.parse('invalid'), TypeError);
         throws(() => { cookie.expires = NaN; }, RangeError);
         throws(() => { cookie.path = 'é'; }, TypeError);
         cookie.expires = 1e20;
@@ -45,9 +47,15 @@ Deno.test('preserves Bun JSON and prototype descriptor behavior', () => {
         const cookie = new Cookie('a', 'b');
         strictEqual(Object.getPrototypeOf(cookie.toJSON()), null);
         strictEqual(Cookie.length, 2);
-        const getter = Object.getOwnPropertyDescriptor(Cookie.prototype, 'name')!.get!;
-        strictEqual(getter.name, 'get name');
-        throws(() => getter.call({}), { name: 'TypeError', message: 'Can only call Cookie.name on instances of Cookie', code: 'ERR_INVALID_THIS' });
+        const descriptor = Object.getOwnPropertyDescriptor(Cookie.prototype, 'name')!;
+        strictEqual(descriptor.enumerable, true);
+        strictEqual(descriptor.set, undefined);
+        strictEqual(descriptor.get!.name, 'get name');
+        throws(() => descriptor.get!.call({}), (error: unknown) => error instanceof TypeError
+            && error.name === 'TypeError'
+            && error.message === 'Can only call Cookie.name on instances of Cookie'
+            && (error as TypeError & { code?: string }).code === 'ERR_INVALID_THIS');
+        strictEqual(Object.prototype.toString.call(cookie), '[object Cookie]');
         cookie.serialize = () => 'overridden';
         strictEqual(cookie.toString(), 'a=b; Path=/; SameSite=Lax');
     });
@@ -62,16 +70,6 @@ Deno.test('validates mutable attributes and converts numeric expiry as seconds',
         throws(() => { cookie.sameSite = 'invalid' as never; }, TypeError);
         throws(() => { cookie.maxAge = Infinity; }, TypeError);
     });
-Deno.test('exposes prototype descriptors and rejects incompatible receivers', () => {
-        const descriptor = Object.getOwnPropertyDescriptor(Cookie.prototype, 'name')!;
-        strictEqual(descriptor.enumerable, true);
-        strictEqual(descriptor.set, undefined);
-        throws(() => descriptor.get!.call({}), TypeError);
-        strictEqual(Object.prototype.toString.call(new Cookie('a', 'b')), '[object Cookie]');
-        doesNotThrow(() => Cookie.from('a' as string, undefined as never));
-        throws(() => Cookie.parse('invalid'), TypeError);
-    });
-
 Deno.test('brands setters and methods before coercion or private state access', () => {
     let coerced = 0;
     const value = { [Symbol.toPrimitive]() { coerced++; return 'x'; } };

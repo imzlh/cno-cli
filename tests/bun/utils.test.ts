@@ -80,19 +80,13 @@ Deno.test('bun: escapeHTML follows string-hint ordinary coercion order', () => {
 
     const sentinel = new RangeError('primitive getter');
     let fallbackRead = false;
-    let thrown: unknown;
-    try {
-        escapeHTML({
-            get [Symbol.toPrimitive](): never { throw sentinel; },
-            get toString() {
-                fallbackRead = true;
-                return () => '<never>';
-            },
-        });
-    } catch (error) {
-        thrown = error;
-    }
-    strictEqual(thrown, sentinel);
+    throws(() => escapeHTML({
+        get [Symbol.toPrimitive](): never { throw sentinel; },
+        get toString() {
+            fallbackRead = true;
+            return () => '<never>';
+        },
+    }), error => error === sentinel);
     strictEqual(fallbackRead, false);
 });
 
@@ -117,13 +111,7 @@ Deno.test('bun: escapeHTML preserves coercion effects and errors without consult
     strictEqual(coercions, 1);
 
     const sentinel = new RangeError('sentinel');
-    let thrown: unknown;
-    try {
-        escapeHTML({ toString: () => { throw sentinel; } });
-    } catch (error) {
-        thrown = error;
-    }
-    strictEqual(thrown, sentinel);
+    throws(() => escapeHTML({ toString: () => { throw sentinel; } }), error => error === sentinel);
 
     const replaceDescriptor = Object.getOwnPropertyDescriptor(String.prototype, 'replace')!;
     try {

@@ -17,6 +17,7 @@ Deno.test('bun: CookieMap parses string, pair-array and record inits', () => {
     deepStrictEqual(fromRecord.toJSON(), { k: 'v', n: '3' });
 
     strictEqual(new CookieMap().size, 0);
+    strictEqual(new CookieMap().get('missing'), null);
     strictEqual(new CookieMap(undefined).size, 0);
 });
 
@@ -161,20 +162,6 @@ Deno.test('bun: CookieMap emits changed headers in last-touch order', () => {
         'b=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax',
         'a=4; Path=/; SameSite=Lax',
     ]);
-});
-
-Deno.test('bun: CookieMap get/has/set/delete and last-write-wins', () => {
-    const map = new CookieMap('a=1');
-    strictEqual(map.get('missing'), null);
-    map.set('a', 'updated');
-    map.set('b', '2');
-    strictEqual(map.get('a'), 'updated');
-    strictEqual(map.size, 2);
-    map.delete('a');
-    strictEqual(map.has('a'), false);
-    strictEqual(map.get('a'), null);
-    map.set({ name: 'c', value: '3', path: '/x' });
-    strictEqual(map.get('c'), '3');
 });
 
 Deno.test('bun: CookieMap iteration follows insertion order and supports forEach', () => {
@@ -352,6 +339,7 @@ Deno.test('bun: CookieMap follows constructor and method coercion order', () => 
         sameSite: value('sameSite', 'strict') as unknown as 'strict',
     });
     deepStrictEqual(log, ['set-name:string', 'set-value:string', 'path:string', 'sameSite:string']);
+    strictEqual(map.get('b'), '2');
     deepStrictEqual(map.toSetCookieHeaders(), ['b=2; Path=/p; SameSite=Strict']);
     throws(() => (map.set as Function)('x'), { name: 'TypeError', message: 'Not enough arguments', code: 'ERR_MISSING_ARGS' });
     throws(() => (map.set as Function)('x', 'y', 1), { name: 'TypeError', message: 'Options must be an object' });
