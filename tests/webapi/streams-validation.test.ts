@@ -808,30 +808,28 @@ Deno.test('pipeTo: preventClose leaves the destination open', async () => {
     strictEqual(state.closed, false, 'preventClose must not close the destination');
 });
 
-Deno.test('pipeTo: preventAbort leaves the destination unaborted on source error', async () => {
-    const state = { aborted: 'no' };
-    const ws = new WritableStream({ abort(r) { state.aborted = String(r); } });
-    const rs = new ReadableStream({ start(c) { c.enqueue(0); c.error(new Error('src-bad')); } });
-    await rejects(() => withTimeout(rs.pipeTo(ws, { preventAbort: true }), 4000, 'pipeTo preventAbort'),
-        /src-bad/);
-    strictEqual(state.aborted, 'no');
+Deno.test('pipeTo: source errors abort the destination unless preventAbort is set', async () => {
+    for (const preventAbort of [false, true]) {
+        const reason = new Error('src-bad');
+        let aborted: unknown;
+        const ws = new WritableStream({ abort(value) { aborted = value; } });
+        const rs = new ReadableStream({ start(c) { c.enqueue(0); c.error(reason); } });
+        await rejects(() => withTimeout(rs.pipeTo(ws, preventAbort ? { preventAbort } : undefined), 4000, 'pipeTo source error'),
+            error => error === reason);
+        strictEqual(aborted, preventAbort ? undefined : reason);
+    }
 });
 
-Deno.test('pipeTo: preventCancel leaves the source uncancelled on destination error', async () => {
-    let cancelled = 'no';
-    const rs = new ReadableStream({ start(c) { c.enqueue(1); }, cancel(r) { cancelled = String(r); } });
-    const ws = new WritableStream({ write() { throw new Error('dest-bad'); } });
-    await rejects(() => withTimeout(rs.pipeTo(ws, { preventCancel: true }), 4000, 'pipeTo preventCancel'),
-        /dest-bad/);
-    strictEqual(cancelled, 'no');
-});
-
-Deno.test('pipeTo: source error aborts the destination by default', async () => {
-    const state = { aborted: 'no' };
-    const ws = new WritableStream({ abort(r) { state.aborted = String(r); } });
-    const rs = new ReadableStream({ start(c) { c.enqueue(0); c.error(new Error('src-bad')); } });
-    await rejects(() => withTimeout(rs.pipeTo(ws), 4000, 'pipeTo default abort'), /src-bad/);
-    ok(state.aborted.includes('src-bad'), `destination must be aborted, got ${state.aborted}`);
+Deno.test('pipeTo: destination errors cancel the source unless preventCancel is set', async () => {
+    for (const preventCancel of [false, true]) {
+        const reason = new Error('dest-bad');
+        let cancelled: unknown;
+        const rs = new ReadableStream({ start(c) { c.enqueue(1); }, cancel(value) { cancelled = value; } });
+        const ws = new WritableStream({ write() { throw reason; } });
+        await rejects(() => withTimeout(rs.pipeTo(ws, preventCancel ? { preventCancel } : undefined), 4000, 'pipeTo destination error'),
+            error => error === reason);
+        strictEqual(cancelled, preventCancel ? undefined : reason);
+    }
 });
 
 Deno.test('pipeTo: an AbortSignal aborts the pipe and the destination', async () => {
@@ -854,12 +852,16 @@ Deno.test('pipeTo: an already-aborted signal rejects immediately', async () => {
         'pre-aborted pipeTo'));
 });
 
-Deno.test('pipeTo: locks both streams and releases them on completion', async () => {
-    const ws = new WritableStream({ write() {} });
-    const rs = new ReadableStream({ start(c) { c.enqueue(1); c.close(); } });
+Deno.test('pipeTo: forwards chunks, closes the sink and releases both locks', async () => {
+    const chunks: string[] = [];
+    let closed = false;
+    const ws = new WritableStream<string>({ write(chunk) { chunks.push(chunk); }, close() { closed = true; } });
+    const rs = new ReadableStream<string>({ start(c) { c.enqueue('p'); c.enqueue('q'); c.close(); } });
     const piped = rs.pipeTo(ws);
     ok(rs.locked && ws.locked, 'pipeTo must lock both ends');
     await withTimeout(piped, 4000, 'pipeTo completion');
+    deepStrictEqual(chunks, ['p', 'q']);
+    strictEqual(closed, true);
     ok(!rs.locked && !ws.locked, 'both ends must unlock when the pipe finishes');
 });
 

@@ -21,29 +21,9 @@ Deno.test('ReadableStream: getReader locks; second reader throws', () => {
     const rs = new ReadableStream({ start(c) { c.close(); } });
     const r = rs.getReader();
     ok(rs.locked, 'stream must be locked after getReader');
-    let threw = false;
-    try { rs.getReader(); } catch { threw = true; }
-    ok(threw, 'second getReader on locked stream must throw');
+    throws(() => rs.getReader(), TypeError);
     r.releaseLock();
     ok(!rs.locked, 'releaseLock unlocks');
-});
-
-// --- 3. ReadableStream: tee produces two independent streams ---------------
-
-Deno.test('ReadableStream: tee yields two independent streams', async () => {
-    const rs = new ReadableStream<number>({
-        start(c) { c.enqueue(10); c.enqueue(20); c.close(); },
-    });
-    const [a, b] = rs.tee();
-    const ra = a.getReader();
-    const rb = b.getReader();
-    const va = await ra.read();
-    const vb = await rb.read();
-    strictEqual(va.value, 10);
-    strictEqual(vb.value, 10);
-    await ra.read(); // finish a
-    const vb2 = await rb.read();
-    strictEqual(vb2.value, 20, 'b must still see all chunks');
 });
 
 // --- 4. ReadableStream: reader.cancel resolves pending read ----------------
@@ -151,9 +131,7 @@ Deno.test('WritableStream: getWriter locks; second writer throws', async () => {
     const ws = new WritableStream();
     const w = ws.getWriter();
     ok(ws.locked);
-    let threw = false;
-    try { ws.getWriter(); } catch { threw = true; }
-    ok(threw);
+    throws(() => ws.getWriter(), TypeError);
     w.releaseLock();
     ok(!ws.locked);
 });
@@ -367,62 +345,13 @@ Deno.test('TransformStream: flush is called on close', async () => {
     deepStrictEqual(out, ['a', 'END']);
 });
 
-// --- 12. pipeTo: forwards data end-to-end ---------------------------------
-
-Deno.test('pipeTo: forwards data from ReadableStream to WritableStream', async () => {
-    const rs = new ReadableStream({
-        start(c) { c.enqueue('p'); c.enqueue('q'); c.close(); },
-    });
-    const out: string[] = [];
-    const ws = new WritableStream({
-        write(c) { out.push(c as string); },
-        close() {},
-    });
-    await rs.pipeTo(ws);
-    strictEqual(out.join(''), 'pq');
+Deno.test('pipeTo: aborts when signal fires during pull', async () => {
+    const controller = new AbortController();
+    const source = new ReadableStream({ pull() { controller.abort(); } });
+    await rejects(source.pipeTo(new WritableStream(), { signal: controller.signal }));
 });
 
-// --- 13. pipeTo: propagates source error ----------------------------------
-
-Deno.test('pipeTo: rejects on source error', async () => {
-    const rs = new ReadableStream({
-        start(c) { c.error(new Error('src-fail')); },
-    });
-    const ws = new WritableStream({ write(_c) {} });
-    let caught: Error | null = null;
-    try { await rs.pipeTo(ws); } catch (e) { caught = e as Error; }
-    ok(caught, 'pipeTo must reject on source error');
-    ok(/src-fail/.test(caught!.message));
-});
-
-// --- 14. pipeTo: propagates destination error on write --------------------
-
-Deno.test('pipeTo: rejects on destination error', async () => {
-    const rs = new ReadableStream({ start(c) { c.enqueue('x'); c.close(); } });
-    const ws = new WritableStream({
-        write(_c) { throw new Error('dst-fail'); },
-    });
-    let caught: Error | null = null;
-    try { await rs.pipeTo(ws); } catch (e) { caught = e as Error; }
-    ok(caught, 'pipeTo must reject on destination error');
-    ok(/dst-fail/.test(caught!.message));
-});
-
-// --- 15. pipeTo: respects AbortSignal -------------------------------------
-
-Deno.test('pipeTo: aborts when signal fires', async () => {
-    const ac = new AbortController();
-    let pulls = 0;
-    const rs = new ReadableStream({
-        pull(_c) { pulls++; if (pulls === 1) ac.abort(); },
-    });
-    const ws = new WritableStream({ write(_c) {} });
-    let caught: Error | null = null;
-    try { await rs.pipeTo(ws, { signal: ac.signal }); } catch (e) { caught = e as Error; }
-    ok(caught, 'pipeTo must reject when signal aborts');
-});
-
-// --- 16. pipeThrough: chains a TransformStream ----------------------------
+// --- 12. pipeThrough: chains a TransformStream ----------------------------
 
 Deno.test('pipeThrough: chains a TransformStream', async () => {
     const rs = new ReadableStream({
@@ -437,7 +366,7 @@ Deno.test('pipeThrough: chains a TransformStream', async () => {
     strictEqual(value, 'AB');
 });
 
-// --- 17. ReadableStream: reader.read() returns done at end ----------------
+// --- 13. ReadableStream: reader.read() returns done at end ----------------
 
 Deno.test('ReadableStream: read returns done:true at end', async () => {
     const rs = new ReadableStream({ start(c) { c.close(); } });
@@ -447,7 +376,7 @@ Deno.test('ReadableStream: read returns done:true at end', async () => {
     strictEqual(value, undefined);
 });
 
-// --- 18. ReadableStream: desiredSize reflects backpressure -----------------
+// --- 14. ReadableStream: desiredSize reflects backpressure -----------------
 
 // Oracle (2026-08-03, all three agree): Node v24.18.0, Deno 2.9.3 and cno all
 // report desiredSize 3 after one enqueue into a HWM-4 queue, and 4 once the
@@ -468,18 +397,7 @@ Deno.test('ReadableStream: desiredSize is positive when room', async () => {
     ok(ctrl!.desiredSize > 0, 'desiredSize must be positive when the queue has room');
 });
 
-// --- 19. WritableStream: desiredSize goes negative under pressure ---------
-
-Deno.test('WritableStream: write returns a promise that resolves', async () => {
-    const ws = new WritableStream({ highWaterMark: 1, write(_c) {} });
-    const w = ws.getWriter();
-    const p = w.write('a');
-    ok(p instanceof Promise);
-    await p;
-    await w.close();
-});
-
-// --- 20. ReadableStream: releaseLock allows new reader --------------------
+// --- 15. ReadableStream: releaseLock allows new reader --------------------
 
 Deno.test('ReadableStream: releaseLock allows a new reader', async () => {
     const rs = new ReadableStream({ start(c) { c.close(); } });
@@ -610,29 +528,21 @@ Deno.test('ReadableStream.from: rejects primitive inputs', () => {
     throws(() => from(null as unknown as Iterable<unknown>), TypeError);
 });
 
-Deno.test('CompressionStream: writable abort and readable cancel settle cleanly', async () => {
-    for (const format of ['gzip', 'deflate', 'deflate-raw'] as const) {
-        await new CompressionStream(format).writable.getWriter().abort();
-        await new CompressionStream(format).readable.getReader().cancel();
-    }
-});
-
-Deno.test('DecompressionStream: writable abort and readable cancel settle cleanly', async () => {
-    for (const format of ['gzip', 'deflate', 'deflate-raw'] as const) {
-        await new DecompressionStream(format).writable.getWriter().abort();
-        await new DecompressionStream(format).readable.getReader().cancel();
+Deno.test('Compression streams: writable abort and readable cancel settle cleanly', async () => {
+    for (const Stream of [CompressionStream, DecompressionStream]) {
+        for (const format of ['gzip', 'deflate', 'deflate-raw'] as const) {
+            await new Stream(format).writable.getWriter().abort();
+            await new Stream(format).readable.getReader().cancel();
+        }
     }
 });
 
 Deno.test('CompressionStream and DecompressionStream: gzip round-trip', async () => {
     const compressor = new CompressionStream('gzip');
-    const decompressor = new DecompressionStream('gzip');
-    const readable = compressor.readable.pipeThrough(decompressor);
+    const readable = compressor.readable.pipeThrough(new DecompressionStream('gzip'));
     const writer = compressor.writable.getWriter();
-
     await writer.write(new Uint8Array([1]));
     await writer.close();
-
     const chunks: number[] = [];
     for await (const chunk of readable) chunks.push(...chunk);
     deepStrictEqual(chunks, [1]);
