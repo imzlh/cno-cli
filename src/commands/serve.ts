@@ -21,20 +21,11 @@ function servePort(flags: Record<string, string | boolean>): number {
     return port;
 }
 
-function serveHost(flags: Record<string, string | boolean>): string {
-    const raw = flags.host;
-    if (raw === undefined) return '0.0.0.0';
-    if (typeof raw !== 'string' || raw.length === 0) {
-        throw new TypeError(`invalid value for --host: ${String(raw)}`);
-    }
-    return raw;
-}
-
-function serveUnixPath(flags: Record<string, string | boolean>): string | undefined {
-    const raw = flags['unix'];
+function serveStringFlag(flags: Record<string, string | boolean>, name: 'host' | 'unix'): string | undefined {
+    const raw = flags[name];
     if (raw === undefined) return undefined;
     if (typeof raw !== 'string' || raw.length === 0) {
-        throw new TypeError(`invalid value for --unix: ${String(raw)}`);
+        throw new TypeError(`invalid value for --${name}: ${String(raw)}`);
     }
     return raw;
 }
@@ -97,7 +88,7 @@ function startServe(
 
     const handler: Deno.ServeHandler<Deno.Addr> = (request, info) =>
         Reflect.apply(fetch, serverExport, [request, info]) as Response | Promise<Response>;
-    const unixPath = serveUnixPath(flags);
+    const unixPath = serveStringFlag(flags, 'unix');
     if (unixPath !== undefined && (flags.cert !== undefined || flags.key !== undefined)) {
         throw new TypeError('--unix cannot be combined with --cert/--key');
     }
@@ -112,7 +103,7 @@ function startServe(
 
     const server = unixPath !== undefined
         ? Deno.serve({ path: unixPath, onListen: listen }, handler)
-        : Deno.serve({ hostname: serveHost(flags), port: servePort(flags), ...tls, onListen: listen }, handler);
+        : Deno.serve({ hostname: serveStringFlag(flags, 'host') ?? '0.0.0.0', port: servePort(flags), ...tls, onListen: listen }, handler);
 
     let shuttingDown = false;
     const installedSignals = new Set<Deno.Signal>();

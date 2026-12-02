@@ -4,16 +4,13 @@ import { log } from '../../../cts/src/utils/log'
 import { fileUrlToPath, toPosixPath } from '../../../cts/src/utils/path'
 import type {
 	CallFrame,
-	DebuggerEvaluateOnCallFrameParams,
-	DebuggerSetBreakpointParams,
-	DebuggerSetVariableValueParams,
 	PausedEvent,
 	SetBreakpointByUrlParams,
 } from '../shared/cdp'
 import { isRecord } from '../shared/cdp'
 import { isSideEffectFree, sideEffectException } from './side-effect'
 import { Step, type StepCode } from '../shared/native'
-import type { PauseOnExceptionsState } from '../shared/rpc-contract'
+import type { PauseOnExceptionsState, RpcParams } from '../shared/rpc-contract'
 import type { ScriptParsedPayload } from '../shared/wire'
 import type { WorkerEndpoint } from '../transport/worker-endpoint'
 import { CDPError, CdpErrorCode, type CDPDispatcher, type EmitEvent, type CDPSessionContext } from '../worker/dispatcher'
@@ -86,10 +83,6 @@ export class DebuggerDomain extends Domain {
 		private readonly rpc: WorkerEndpoint,
 	) {
 		super(dispatcher, event)
-		this.registerHandlers()
-	}
-
-	private registerHandlers(): void {
 		this.on('Debugger.enable', () => {
 			// The frontend is here: any bounded hold from onPaused has served its purpose
 			// and flushPendingPausedSoon below takes over delivery of the held event.
@@ -171,8 +164,7 @@ export class DebuggerDomain extends Domain {
 			}
 		})
 		this.on('Debugger.setBreakpoint', (p) => {
-			const q = this.extract<DebuggerSetBreakpointParams>(p)
-			const loc = this.parseLocation(q.location)
+			const loc = this.parseLocation(p.location)
 			this.requireLineNumber(loc.lineNumber)
 			const resolved = this.resolveScriptPath(loc.scriptId)
 			const breakpointId = this.addBreakpoint(resolved, loc.lineNumber, loc.columnNumber)
@@ -203,7 +195,7 @@ export class DebuggerDomain extends Domain {
 			if (!this.paused) {
 				throw new CDPError(CdpErrorCode.ServerError, 'Can only perform operation while paused.')
 			}
-			const q = this.extract<DebuggerEvaluateOnCallFrameParams>(p)
+			const q = this.extract<RpcParams['evaluate']>(p)
 			// NOTE: side-effect.ts is a permissive BLOCKLIST, not a sandbox —
 			// instance-method calls (`arr.pop()`, `process.exit(1)`) pass it, so a
 			// preview can still mutate or kill the debuggee.
@@ -225,7 +217,7 @@ export class DebuggerDomain extends Domain {
 			if (!this.paused) {
 				throw new CDPError(CdpErrorCode.ServerError, 'Can only perform operation while paused.')
 			}
-			const q = this.extract<DebuggerSetVariableValueParams>(p)
+			const q = this.extract<RpcParams['setVariableValue']>(p)
 			return this.rpc.call('setVariableValue', {
 				scopeNumber: q.scopeNumber,
 				variableName: q.variableName,

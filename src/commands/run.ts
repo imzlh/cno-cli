@@ -35,14 +35,6 @@ interface RunOpts {
     onEvaluated?: (namespace: Record<string, unknown>) => void | Promise<void>;
 }
 
-function shouldLoadSourceEntry(entry: string, explicitExt: string | undefined): boolean {
-    if (explicitExt !== undefined) return true;
-    // Extensionless local files default to TypeScript; URL-like entries use the
-    // normal module loader.
-    if (hasUrlScheme(entry)) return false;
-    return extname(entry) === '';
-}
-
 interface NpmRunSpec {
     root: string;
     hasSubpath: boolean;
@@ -165,7 +157,10 @@ export async function runFile(opts: RunOpts): Promise<void> {
                 ? { lang: 'js', format: 'cjs' }
                 : { lang: sourceLang };
             if (!asMain) sourceOpts.main = false;
-            const useSourceEntry = isStdin || npmBinSourceEntry || (!resolved.npmBin && shouldLoadSourceEntry(runEntry, explicitExt));
+            // Extensionless local files default to TypeScript; URL-like entries use the normal loader.
+            const useSourceEntry = isStdin || npmBinSourceEntry || (!resolved.npmBin && (
+                explicitExt !== undefined || (!hasUrlScheme(runEntry) && extname(runEntry) === '')
+            ));
             mod = isStdin
                 ? runtime.loadSourceEntry(await readStdinSource(), entry, {}, { lang: sourceLang, main: asMain })
                 : useSourceEntry

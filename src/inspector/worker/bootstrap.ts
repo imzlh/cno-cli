@@ -9,6 +9,7 @@ import { RuntimeDomain } from '../domains/runtime'
 import { TargetDomain } from '../domains/target'
 import type { PausedEvent } from '../shared/cdp'
 import { native, type DebugChannelWorker } from '../shared/native'
+import type { RpcParams } from '../shared/rpc-contract'
 import {
 	PipeKind,
 	WorkerEvent,
@@ -37,13 +38,6 @@ interface DebugWorkerData {
 	__cno_debug_worker: true
 }
 
-type WorkerErrorReport = {
-	message: string
-	stack?: string
-	phase?: string
-}
-
-
 function isDebugWorkerData(value: unknown): value is DebugWorkerData {
 	return isRecord(value)
 		&& value.__cno_debug_worker === true
@@ -70,7 +64,7 @@ function toEntryUrl(entryFile?: string): string {
 	return toFileUrl(resolvePath(entryFile))
 }
 
-function reportWorkerError(report: WorkerErrorReport): void {
+function reportWorkerError(report: RpcParams['workerError']): void {
 	try {
 		// Id 0 needs no reply tracking and also works before endpoint construction.
 		worker.pipe?.postMessage({

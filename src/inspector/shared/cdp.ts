@@ -168,24 +168,6 @@ export interface SetBreakpointByUrlParams {
 	lineNumber: number
 	columnNumber?: number
 }
-export interface DebuggerEvaluateOnCallFrameParams {
-	callFrameId?: string | number
-	expression: string
-	objectGroup?: string
-	returnByValue?: boolean
-	generatePreview?: boolean
-	throwOnSideEffect?: boolean
-}
-export interface DebuggerSetVariableValueParams {
-	scopeNumber: number
-	variableName: string
-	newValue: RpcCallArgument
-	callFrameId?: string | number
-}
-export interface DebuggerSetBreakpointParams {
-	location: { scriptId?: string; lineNumber?: number; columnNumber?: number }
-}
-
 // Fetch domain
 export interface FetchContinueRequestParams {
 	requestId: string

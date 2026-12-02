@@ -127,10 +127,6 @@ export class NetworkDomain extends Domain {
 
 	constructor(dispatcher: CDPDispatcher, event: EmitEvent, private readonly rpc: WorkerEndpoint) {
 		super(dispatcher, event)
-		this.registerHandlers()
-	}
-
-	private registerHandlers(): void {
 		this.on('Network.enable', () => {
 			this.enabled = true
 			return {}
@@ -765,7 +761,6 @@ export class NetworkDomain extends Domain {
 		if (/\bimage\//.test(probe) || /\.(?:png|jpe?g|gif|webp|svg|ico|bmp|avif)(?:[?#]|$)/.test(probe)) return 'Image'
 		if (/\bfont\//.test(probe) || /\.(?:woff2?|ttf|otf|eot)(?:[?#]|$)/.test(probe)) return 'Font'
 		if (/\b(?:audio|video)\//.test(probe) || /\.(?:mp4|webm|mp3|wav|ogg|m4a|mov)(?:[?#]|$)/.test(probe)) return 'Media'
-		if (/\b(?:application\/json|application\/problem\+json|text\/json)\b/.test(probe)) return 'Other'
 		return 'Other'
 	}
 

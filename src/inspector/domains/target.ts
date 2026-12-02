@@ -16,16 +16,6 @@ const TARGET_ID = 'cno-debug-1'
 const SESSION_ID = 'cno-session-1'
 const TARGET_TYPE = 'node'
 
-interface TargetInfo {
-	targetId: string
-	type: string
-	title: string
-	url: string
-	attached: boolean
-	canAccessOpener: boolean
-	browserContextId: string
-}
-
 export class TargetDomain extends Domain {
 	private entryUrl = 'file://'
 
@@ -106,7 +96,7 @@ export class TargetDomain extends Domain {
 		}
 	}
 
-	private makeTarget(): TargetInfo {
+	private makeTarget() {
 		return {
 			targetId: TARGET_ID,
 			type: TARGET_TYPE,

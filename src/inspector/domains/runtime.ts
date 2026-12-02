@@ -27,10 +27,6 @@ export class RuntimeDomain extends Domain {
 		private readonly rpc: WorkerEndpoint,
 	) {
 		super(dispatcher, event)
-		this.registerHandlers()
-	}
-
-	private registerHandlers(): void {
 		this.on('Runtime.enable', () => {
 			this.enabled = true
 			this.event('Runtime.executionContextCreated', {

@@ -15,7 +15,6 @@ const worker = import.meta.use('worker')
 const console = import.meta.use('console')
 const timers = import.meta.use('timers')
 
-type WorkerErrorPayload = { message: string; stack?: string; phase?: string }
 type InspectorState = 'idle' | 'attaching' | 'active' | 'stopping'
 
 /**
@@ -175,7 +174,7 @@ export class Inspector {
 					for (const waiter of this.runtimeReadyWaiters) waiter.resolve()
 					this.runtimeReadyWaiters.clear()
 				},
-				onWorkerError: (error: WorkerErrorPayload) => {
+				onWorkerError: (error) => {
 					if (!isCurrent()) return
 					const phase = error.phase ? ` during ${error.phase}` : ''
 					log.error('inspector', () => `debug worker crashed${phase}: ${errMsg(error)}`)

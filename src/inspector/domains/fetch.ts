@@ -97,10 +97,6 @@ export class FetchDomain extends Domain {
 		private readonly rpc: WorkerEndpoint,
 	) {
 		super(dispatcher, event)
-		this.registerHandlers()
-	}
-
-	private registerHandlers(): void {
 		this.on('Fetch.enable', (p) => {
 			this.enabled = true
 			// CDP: omitted `patterns` means intercept everything. An empty list
