@@ -209,10 +209,8 @@ Deno.test('console: ignoreErrors suppresses write errors', async () => {
     });
     const stderr = new Writable({ write(_c: Buffer, _e, cb) { cb(); } });
     const c = new Console(stdout, stderr, true);
-    let threw = false;
-    try { c.log('x'); } catch { threw = true; }
+    c.log('x');
     await new Promise((r) => setTimeout(r, 10));
-    ok(!threw, 'ignoreErrors must suppress write errors');
 });
 
 Deno.test('console: trace includes message and Trace prefix', async () => {

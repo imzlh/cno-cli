@@ -1,34 +1,15 @@
-import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { ok, strictEqual, throws } from 'node:assert';
 
 const engine = import.meta.use('engine');
 
-function textBytes(text: string): Uint8Array {
-    return engine.encodeString(text);
-}
-
-function decodeBytes(bytes: Uint8Array | ArrayBuffer): string {
-    return engine.decodeString(bytes);
-}
-
-function concatBytes(...chunks: Array<Uint8Array | ArrayBuffer>): Uint8Array {
-    const views = chunks.map((chunk) => chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk));
-    const out = new Uint8Array(views.reduce((n, chunk) => n + chunk.byteLength, 0));
-    let offset = 0;
-    for (const chunk of views) {
-        out.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    return out;
-}
-
 async function streamText(body: ReadableStream<Uint8Array> | null): Promise<string> {
     if (!body) return '';
-    return decodeBytes(await new Response(body).arrayBuffer());
+    return engine.decodeString(await new Response(body).arrayBuffer());
 }
 
 Deno.test('CNO.llhttp: formats and parses requests with body and headers', async () => {
     const raw = CNO.llhttp.formatRequest('POST', '/submit?q=1', new Headers([['X-Test', 'yes']]), 'body');
-    const text = decodeBytes(raw);
+    const text = engine.decodeString(raw);
     ok(text.startsWith('POST /submit?q=1 HTTP/1.1\r\n'));
     ok(text.includes('x-test: yes\r\n'));
     ok(text.includes('content-length: 4\r\n'));
@@ -62,13 +43,13 @@ Deno.test('CNO.llhttp: streaming request parser reports expect-continue and pars
     const errors: Error[] = [];
     const parser = CNO.llhttp.createRequestStreamParser((msg) => messages.push(msg), (err) => errors.push(err));
 
-    parser.feed(textBytes('POST /upload HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\nExpect: 100-continue\r\nContent-Length: 0\r\n\r\n'));
+    parser.feed(engine.encodeString('POST /upload HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\nExpect: 100-continue\r\nContent-Length: 0\r\n\r\n'));
     strictEqual(parser.expectContinue, true);
     strictEqual(messages.length, 1);
     strictEqual(messages[0].headers.get('expect'), '100-continue');
 
     parser.reset();
-    parser.feed(textBytes('not http\r\n\r\n'));
+    parser.feed(engine.encodeString('not http\r\n\r\n'));
     strictEqual(messages.length, 1);
     strictEqual(errors.length, 1);
     ok(errors[0].message.includes('HTTP parse error'));

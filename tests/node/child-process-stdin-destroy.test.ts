@@ -52,7 +52,6 @@ Deno.test({ name: 'child_process: finished(child.stdin) settles after the child 
     const pending = settle(finished(child.stdin!, { cleanup: true }), 10000);
     child.stdout!.resume();
     const outcome = await pending;
-    ok(outcome !== 'NEVER_SETTLED', `finished(child.stdin) never settled: ${outcome}`);
     strictEqual(outcome, 'REJECTED:ERR_STREAM_PREMATURE_CLOSE');
 });
 
@@ -230,7 +229,6 @@ Deno.test({ name: 'child_process: child.stdin exposes a callable _destroy for wr
     const child = spawn(process.execPath, ['-e', "console.log('spy')"], { stdio: ['pipe', 'pipe', 'pipe'] });
     child.stdout!.resume();
     const stdin = child.stdin! as Writable & { _destroy?: unknown };
-    strictEqual(typeof stdin._destroy, 'function', 'child.stdin._destroy is missing; execa-style destroy spies throw');
 
     // Reproduce the spy exactly and make sure it survives the exit-path destroy.
     const original = stdin._destroy as (...a: unknown[]) => void;

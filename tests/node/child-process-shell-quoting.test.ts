@@ -51,7 +51,6 @@ Deno.test({
         // literally named "%SP_OUT%" in the cwd and reported success.
         const r = await shell('echo redir > "%SP_OUT%"', { SP_OUT: target });
         strictEqual(r.code, 0);
-        ok(fs.existsSync(target), 'redirect must write the expanded path');
         strictEqual(fs.readFileSync(target, 'utf8').trim(), 'redir');
         ok(!fs.existsSync('%SP_OUT%'), 'must not create a literally named file');
     });
@@ -107,7 +106,6 @@ Deno.test({
         });
         strictEqual(r.error, undefined);
         strictEqual(r.status, 0);
-        ok(fs.existsSync(target), 'redirect must write the expanded path');
         strictEqual(fs.readFileSync(target, 'utf8').trim(), 'redir');
         ok(!fs.existsSync('%SP_OUT%'), 'must not create a literally named file');
     });

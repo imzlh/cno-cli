@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 
 const process = import.meta.use('process');
 const engine = import.meta.use('engine');
@@ -139,11 +139,7 @@ Deno.test({
             const stream = child.readable;
             const pending = stream.read(new Uint8Array(1));
             stream.cancelRead();
-            let canceled = false;
-            await pending.catch(() => {
-                canceled = true;
-            });
-            strictEqual(canceled, true);
+            await rejects(pending);
             child.waitSync();
             stream.close();
         }

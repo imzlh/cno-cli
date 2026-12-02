@@ -5,8 +5,7 @@
 // whether two look-alike values are told apart.
 //
 // Every expectation below was measured against real Node v24.18.0.
-import assert from 'node:assert';
-import { strictEqual } from 'node:assert';
+import assert, { strictEqual } from 'node:assert';
 import * as assertNS from 'node:assert';
 
 /** Asserts that `fn` throws an AssertionError. */
@@ -402,31 +401,16 @@ Deno.test({ name: 'assert: CallTracker requires an exact call count', timeout: 1
     strictEqual(Reflect.get(assertNS.strict, 'CallTracker'), assertNS.CallTracker);
     // Node fails verify() when the wrapper is called *more* often than declared,
     // not only when it is called too few times.
-    mustFail('called twice when one call was declared', () => {
+    const verifyCalls = (expected: number, actual: number): void => {
         const tracker = new assert.CallTracker();
-        const wrapped = tracker.calls(() => {}, 1);
-        wrapped();
-        wrapped();
+        const wrapped = tracker.calls(() => {}, expected);
+        for (let call = 0; call < actual; call++) wrapped();
         tracker.verify();
-    });
-    mustFail('called once when two were declared', () => {
-        const tracker = new assert.CallTracker();
-        const wrapped = tracker.calls(() => {}, 2);
-        wrapped();
-        tracker.verify();
-    });
-    mustFail('never called', () => {
-        const tracker = new assert.CallTracker();
-        tracker.calls(() => {}, 1);
-        tracker.verify();
-    });
-    mustPass('called exactly twice', () => {
-        const tracker = new assert.CallTracker();
-        const wrapped = tracker.calls(() => {}, 2);
-        wrapped();
-        wrapped();
-        tracker.verify();
-    });
+    };
+    mustFail('called twice when one call was declared', () => verifyCalls(1, 2));
+    mustFail('called once when two were declared', () => verifyCalls(2, 1));
+    mustFail('never called', () => verifyCalls(1, 0));
+    mustPass('called exactly twice', () => verifyCalls(2, 2));
 
     // report() lists the mismatches without throwing.
     const tracker = new assert.CallTracker();

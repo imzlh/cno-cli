@@ -10,12 +10,7 @@ for (const timeout of invalidTimeouts) {
         ['spawnSync', () => spawnSync(process.execPath, ['eval', 'void 0'], { timeout } as never)],
     ] as const) {
         Deno.test(`child_process: ${name} rejects invalid timeout ${String(timeout)}`, () => {
-            throws(invoke, (error: unknown) => {
-                if (error === null || typeof error !== 'object') return false;
-                strictEqual(Reflect.get(error, 'name'), 'RangeError');
-                strictEqual(Reflect.get(error, 'code'), 'ERR_OUT_OF_RANGE');
-                return true;
-            });
+            throws(invoke, { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' });
         });
     }
 }

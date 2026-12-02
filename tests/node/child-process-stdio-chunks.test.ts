@@ -16,22 +16,17 @@ import { strictEqual, ok } from 'node:assert';
 
 const SOURCE = 'process.stdout.write("hello\\n"); process.stderr.write("oops\\n");';
 
-function inner(lines: string[]): string {
-    return [
-        'const { spawn } = require("node:child_process");',
-        `const child = spawn(process.execPath, ["-e", ${JSON.stringify(SOURCE)}]);`,
-        'child.on("error", (err) => { process.stdout.write(JSON.stringify({ error: err.message })); });',
-        ...lines,
-    ].join('\n');
-}
-
 async function runInner(lines: string[]): Promise<Record<string, unknown>> {
-    const proc = new Deno.Command(process.execPath, {
-        args: ['-e', inner(lines)],
+    const { stdout, stderr } = await new Deno.Command(process.execPath, {
+        args: ['-e', [
+            'const { spawn } = require("node:child_process");',
+            `const child = spawn(process.execPath, ["-e", ${JSON.stringify(SOURCE)}]);`,
+            'child.on("error", (err) => { process.stdout.write(JSON.stringify({ error: err.message })); });',
+            ...lines,
+        ].join('\n')],
         stdout: 'piped',
         stderr: 'piped',
-    });
-    const { stdout, stderr } = await proc.output();
+    }).output();
     const text = new TextDecoder().decode(stdout).trim();
     ok(text.length > 0, `inner script printed nothing; stderr: ${new TextDecoder().decode(stderr)}`);
     return JSON.parse(text) as Record<string, unknown>;

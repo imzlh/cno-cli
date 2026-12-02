@@ -20,11 +20,9 @@ Deno.test('assert: throws validates Error object message and name', () => {
 
 Deno.test('assert: throws object matcher requires expected undefined properties to exist', () => {
     const present = Object.assign(new Error('boom'), { code: undefined });
-    doesNotThrow(() => {
-        assert.throws(() => {
-            throw present;
-        }, { code: undefined });
-    });
+    assert.throws(() => {
+        throw present;
+    }, { code: undefined });
 
     throws(() => {
         assert.throws(() => {
@@ -120,9 +118,8 @@ Deno.test('assert: shared failure helpers stay out of assertion stacks', () => {
             throw new Error('expected assertion failure');
         } catch (error) {
             ok(error instanceof AssertionError);
-            const stack = (error as Error).stack;
+            const stack = error.stack;
             ok(typeof stack === 'string' && stack.length > 0, String(stack));
-            if (typeof stack !== 'string') return;
             ok(stack.includes(callerName), stack);
             ok(!stack.includes(helperName), stack);
         }
