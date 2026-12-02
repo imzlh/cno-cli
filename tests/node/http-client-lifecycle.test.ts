@@ -320,11 +320,93 @@ Deno.test({ name: 'http client: an unescaped path throws ERR_UNESCAPED_CHARACTER
     );
 });
 
-Deno.test({ name: 'http client: header validation errors carry node error codes', timeout: 10000 }, () => {
+Deno.test({ name: 'http client: header validation errors and coercion match Node', timeout: 10000 }, () => {
     const req = http.request({ host: '127.0.0.1', port: 1, path: '/x' });
-    throws(() => req.setHeader('X-Ok', 'bad\nvalue'), (e: any) => e.code === 'ERR_INVALID_CHAR');
-    throws(() => req.setHeader('X:Y', 'v'), (e: any) => e.code === 'ERR_INVALID_HTTP_TOKEN');
+    req.on('error', () => {});
+    const invalidValue = (error: unknown): boolean => error instanceof TypeError
+        && 'code' in error
+        && error.code === 'ERR_HTTP_INVALID_HEADER_VALUE';
+
+    throws(() => req.setHeader('X-Ok', 'bad\nvalue'), { code: 'ERR_INVALID_CHAR' });
+    throws(() => req.setHeader('X:Y', 'v'), { code: 'ERR_INVALID_HTTP_TOKEN' });
+    throws(() => Reflect.apply(req.setHeader, req, ['X-Undefined', undefined]), invalidValue);
+    throws(() => Reflect.apply(req.appendHeader, req, ['X-Undefined', undefined]), invalidValue);
+    throws(() => Reflect.apply(http.validateHeaderValue, http, ['X-Undefined', undefined]), invalidValue);
+    throws(() => Reflect.apply(req.setHeader, req, ['X:Y', undefined]), { code: 'ERR_INVALID_HTTP_TOKEN' });
+
+    for (const value of [null, 1, [undefined, null, 1]]) {
+        Reflect.apply(http.validateHeaderValue, http, ['X-Coercion', value]);
+        Reflect.apply(req.setHeader, req, ['X-Coercion', value]);
+        strictEqual(req.getHeader('X-Coercion'), value);
+    }
+    ok(!req.getRawHeaderNames().includes('X-Ok'));
+    ok(!req.getRawHeaderNames().includes('X-Undefined'));
     req.destroy();
+});
+
+Deno.test({ name: 'http: header validation preserves response, coercion, and mutation semantics', timeout: 10000 }, () => {
+    const req = http.request({ host: '127.0.0.1', port: 1, path: '/x' });
+    req.on('error', () => {});
+    const response = new http.ServerResponse(new http.IncomingMessage(null));
+    const outgoing = [req, response];
+    const invalidValue = (error: unknown): boolean => error instanceof TypeError
+        && 'code' in error
+        && error.code === 'ERR_HTTP_INVALID_HEADER_VALUE';
+    const untaggedTypeError = (error: unknown): boolean => error instanceof TypeError && !('code' in error);
+
+    for (const message of outgoing) {
+        throws(() => Reflect.apply(message.setHeader, message, ['X-Undefined', undefined]), invalidValue);
+        for (const [header, value] of [['X-Null', null], ['X-Number', 12]] as const) {
+            Reflect.apply(message.setHeader, message, [header, value]);
+        }
+        strictEqual(message.getHeader('X-Null'), null);
+        strictEqual(message.getHeader('X-Number'), 12);
+        Reflect.apply(message.setHeader, message, ['X-Undefined-Array', [undefined]]);
+        deepStrictEqual(message.getHeader('X-Undefined-Array'), [undefined]);
+        throws(() => Reflect.apply(message.setHeader, message, ['X-Symbol', Symbol('value')]), untaggedTypeError);
+        throws(() => Reflect.apply(http.validateHeaderValue, http, ['X-Undefined', undefined]), invalidValue);
+        Reflect.apply(http.validateHeaderValue, http, ['X-Null', null]);
+        Reflect.apply(http.validateHeaderValue, http, ['X-Number', 12]);
+        throws(() => Reflect.apply(http.validateHeaderValue, http, ['X-Symbol', Symbol('value')]), untaggedTypeError);
+
+        message.setHeader('X-Original', 'before');
+        const rawNamesBeforeFailure = message.getRawHeaderNames();
+        throws(() => Reflect.apply(message.setHeader, message, ['x-original', 'bad\nvalue']), { code: 'ERR_INVALID_CHAR' });
+        throws(() => Reflect.apply(message.setHeader, message, ['X-New-Failure', 'bad\nvalue']), { code: 'ERR_INVALID_CHAR' });
+        deepStrictEqual(message.getRawHeaderNames(), rawNamesBeforeFailure);
+        strictEqual(message.getRawHeaderNames().find((name) => name.toLowerCase() === 'x-original'), 'X-Original');
+        strictEqual(message.getHeader('X-Original'), 'before');
+        strictEqual(message.hasHeader('X-New-Failure'), false);
+    }
+
+    let conversions = 0;
+    const coercible = {
+        toString() {
+            conversions++;
+            return 'safe';
+        },
+    };
+    Reflect.apply(req.appendHeader, req, ['X-Append', coercible]);
+    strictEqual(conversions, 2);
+    conversions = 0;
+    Reflect.apply(req.appendHeader, req, ['X-Append', coercible]);
+    strictEqual(conversions, 1);
+
+    let arrayConversions = 0;
+    const array = Object.assign(['ignored\nvalue'], {
+        toString() {
+            arrayConversions++;
+            return 'safe';
+        },
+    });
+    Reflect.apply(req.setHeader, req, ['X-Custom-Array', array]);
+    strictEqual(arrayConversions, 1);
+    const invalidArray = Object.assign(['safe'], { toString: () => 'bad\nvalue' });
+    throws(() => Reflect.apply(req.setHeader, req, ['X-Invalid-Array', invalidArray]), { code: 'ERR_INVALID_CHAR' });
+    strictEqual(req.hasHeader('X-Invalid-Array'), false);
+
+    req.destroy();
+    response.destroy();
 });
 
 // --- Expect: 100-continue -------------------------------------------------
