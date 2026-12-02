@@ -108,8 +108,11 @@ Deno.test('test child argument protocol rejects malformed regions', () => {
 Deno.test('test discovery preserves extension scope and honors cno-host false markers', async () => {
     await withTempDir('test-host-marker', async (root) => {
         const skipped = join(root, 'node_only.test.ts');
+        const bomSkipped = join(root, 'bom_node_only.test.ts');
         const discovered = join(root, 'portable.test.ts');
         const exactBoundary = join(root, 'exact_boundary.test.ts');
+        const bomExactBoundary = join(root, 'bom_exact_boundary.test.ts');
+        const bomBeyondBoundary = join(root, 'bom_beyond_boundary.test.ts');
         const lateMarker = join(root, 'late_marker.test.ts');
         const markerWithSuffix = join(root, 'marker_suffix.test.ts');
         const newlineBoundary = join(root, 'newline_boundary.test.ts');
@@ -117,17 +120,22 @@ Deno.test('test discovery preserves extension scope and honors cno-host false ma
         const explicitMjs = join(root, 'node_host.test.mjs');
         const marker = '// @cno-host: false';
         const boundaryPrefix = ' '.repeat(1024 - marker.length);
+        const bomBoundaryPrefix = ' '.repeat(1024 - 3 - marker.length);
         await Deno.writeTextFile(skipped, '// @cno-host: false\nthrow new Error("node host only");\n');
+        await Deno.writeTextFile(bomSkipped, '\uFEFF// @cno-host: false\nthrow new Error("BOM_HOST_MARKER_FILE_WAS_RUN");\n');
         await Deno.writeTextFile(discovered, '// @cno-host: true\nDeno.test("portable", () => {});\n');
         await Deno.writeTextFile(exactBoundary, boundaryPrefix + marker);
+        await Deno.writeTextFile(bomExactBoundary, `\uFEFF${bomBoundaryPrefix}${marker}`);
+        await Deno.writeTextFile(bomBeyondBoundary, `\uFEFF ${bomBoundaryPrefix}${marker}`);
         await Deno.writeTextFile(newlineBoundary, `${boundaryPrefix}${marker}\n`);
         await Deno.writeTextFile(lateMarker, `${' '.repeat(1024)}\n// @cno-host: false\n`);
         await Deno.writeTextFile(markerWithSuffix, '// @cno-host: false for now\n');
         await Deno.writeTextFile(continuedBoundary, `${boundaryPrefix}${marker} for now\n`);
         await Deno.writeTextFile(explicitMjs, 'throw new Error("explicit node host test");\n');
 
-        deepStrictEqual(collectTests([root]), [continuedBoundary, lateMarker, markerWithSuffix, discovered]);
+        deepStrictEqual(collectTests([root]), [bomBeyondBoundary, continuedBoundary, lateMarker, markerWithSuffix, discovered]);
         deepStrictEqual(collectTests([skipped]), [skipped]);
+        deepStrictEqual(collectTests([bomSkipped]), [bomSkipped]);
         deepStrictEqual(collectTests([explicitMjs]), [explicitMjs]);
     });
 });
@@ -144,6 +152,7 @@ Deno.test('test discovery excludes repeated paths and glob patterns', async () =
         const deep = join(deepDir, 'slow_deep.test.ts');
         const similarDir = join(root, 'skipper');
         const similar = join(similarDir, 'kept.test.ts');
+        const skipAlias = join(root, 'skip-alias');
         await Deno.mkdir(skipDir);
         await Deno.mkdir(deepDir, { recursive: true });
         await Deno.mkdir(similarDir);
@@ -160,17 +169,22 @@ Deno.test('test discovery excludes repeated paths and glob patterns', async () =
             deepStrictEqual(collectTests([root], [skip]), [keep, deep, slow, similar]);
             deepStrictEqual(collectTests([root], ['nested/slow**deep.test.ts']), [keep, deep, slow, skip, similar]);
 
-            const alias = join(root, 'skip-alias');
             let linked = true;
             try {
-                await Deno.symlink(skipDir, alias);
+                await Deno.symlink(skipDir, skipAlias);
             } catch (error) {
                 if (Deno.build.os === 'windows') linked = false;
                 else throw error;
             }
             if (linked) {
-                deepStrictEqual(collectTests([skipDir], [alias]), []);
-                deepStrictEqual(collectTests([alias], [skipDir]), []);
+                deepStrictEqual(collectTests([skipDir], [skipAlias]), []);
+                deepStrictEqual(collectTests([skipAlias], [skipDir]), []);
+                deepStrictEqual(collectTests([skipDir], ['skip-alias/*.test.ts']), []);
+                deepStrictEqual(collectTests([skipDir], [join(skipAlias, '*.test.ts')]), []);
+                deepStrictEqual(collectTests([skipDir], ['skip-alias/**']), []);
+                deepStrictEqual(collectTests([root], ['skip-alias/*.test.ts']), [keep, deep, slow, similar]);
+                deepStrictEqual(collectTests([root], [join(skipAlias, '*.test.ts')]), [keep, deep, slow, similar]);
+                deepStrictEqual(collectTests([root], ['skip-alias/**']), [keep, deep, slow, similar]);
             }
 
             const outside = join(root, '..', `${root.split(/[\\/]/).pop()}-outside`);
@@ -191,6 +205,7 @@ Deno.test('test discovery excludes repeated paths and glob patterns', async () =
 Deno.test({ name: 'test runner applies exclude aliases before spawning children', timeout: 15000 }, async () => {
     await withTempDir('test-exclude-runner', async (root) => {
         const keep = join(root, 'keep.test.ts');
+        const bomHost = join(root, 'bom_host.test.ts');
         const skipDir = join(root, 'skip');
         const skip = join(skipDir, 'throws.test.ts');
         const nestedDir = join(root, 'nested');
@@ -198,6 +213,7 @@ Deno.test({ name: 'test runner applies exclude aliases before spawning children'
         await Deno.mkdir(skipDir);
         await Deno.mkdir(nestedDir);
         await Deno.writeTextFile(keep, 'Deno.test("kept", () => {});\n');
+        await Deno.writeTextFile(bomHost, '\uFEFF// @cno-host: false\nthrow new Error("BOM_HOST_MARKER_FILE_WAS_RUN");\n');
         await Deno.writeTextFile(skip, 'throw new Error("EXCLUDED_DIRECTORY_RAN");\n');
         await Deno.writeTextFile(slow, 'throw new Error("EXCLUDED_GLOB_RAN");\n');
 
@@ -212,6 +228,7 @@ Deno.test({ name: 'test runner applies exclude aliases before spawning children'
         ok(text.includes('1/1'), text);
         ok(!text.includes('EXCLUDED_DIRECTORY_RAN'), text);
         ok(!text.includes('EXCLUDED_GLOB_RAN'), text);
+        ok(!text.includes('BOM_HOST_MARKER_FILE_WAS_RUN'), text);
 
         const comma = await new Deno.Command(Deno.execPath(), {
             args: ['test', '--concurrency=1', '--ignore=skip,**/slow*', root],
@@ -222,6 +239,7 @@ Deno.test({ name: 'test runner applies exclude aliases before spawning children'
         const commaText = new TextDecoder().decode(comma.stdout) + new TextDecoder().decode(comma.stderr);
         strictEqual(comma.code, 0, commaText);
         ok(commaText.includes('1/1'), commaText);
+        ok(!commaText.includes('BOM_HOST_MARKER_FILE_WAS_RUN'), commaText);
 
         const empty = await new Deno.Command(Deno.execPath(), {
             args: ['test', '--permit-no-files', `--exclude=${keep}`, keep],

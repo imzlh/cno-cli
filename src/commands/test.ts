@@ -87,6 +87,7 @@ function isCnoHostTest(path: string): boolean {
             count += read;
         }
         let header = engine.decodeString(bytes.subarray(0, Math.min(count, HOST_MARKER_BYTES)));
+        if (header.startsWith('\uFEFF')) header = header.slice(1);
         // Prevent the probe boundary from masquerading as the end of a marker line.
         if (count > HOST_MARKER_BYTES) {
             const next = bytes[HOST_MARKER_BYTES];
@@ -221,24 +222,30 @@ function compileExcludeMatchers(patterns: string[], base: string): ExcludeMatche
                 },
             };
         }
-        let source: string;
-        if (absolutePattern) {
-            source = globSource(normalized);
-        } else {
-            const wildcard = normalized.search(/[?*]/);
-            const slash = normalized.lastIndexOf('/', wildcard);
-            const literalPrefix = slash < 0 ? '' : normalized.slice(0, slash);
-            const globSuffix = slash < 0 ? normalized : normalized.slice(slash + 1);
-            const resolvedPrefix = normalizePath(joinPaths(base, literalPrefix));
-            source = `${escapeRegExp(resolvedPrefix.replace(/\/$/, ''))}/${globSource(globSuffix)}`;
-        }
-        const pattern = new RegExp(`^${source}$`, isWindows ? 'i' : '');
+        const wildcard = normalized.search(/[?*]/);
+        const slash = normalized.lastIndexOf('/', wildcard);
+        let literalPrefix = slash <= 0
+            ? (absolutePattern ? '/' : '')
+            : normalized.slice(0, slash);
+        if (absolutePattern && /^[A-Za-z]:$/.test(literalPrefix)) literalPrefix += '/';
+        const globSuffix = slash < 0 ? normalized : normalized.slice(slash + 1);
+        const resolvedPrefix = absolutePattern
+            ? literalPrefix
+            : normalizePath(joinPaths(base, literalPrefix));
+        const prefixes = new Set([resolvedPrefix]);
+        try {
+            prefixes.add(normalizePath(toPosixPath(fs.realpath(resolvedPrefix))));
+        } catch { /* retain lexical matching when the literal prefix is missing */ }
+        const patterns = [...prefixes].map(prefix => new RegExp(
+            `^${escapeRegExp(prefix.replace(/\/$/, ''))}/${globSource(globSuffix)}$`,
+            isWindows ? 'i' : '',
+        ));
         return {
             matches(path: string): boolean {
                 let candidate: string | null = path;
                 while (true) {
                     if (candidate === null) return false;
-                    if (pattern.test(candidate)) return true;
+                    if (patterns.some(pattern => pattern.test(candidate!))) return true;
                     const slash = candidate.lastIndexOf('/');
                     if (slash < 0) return false;
                     candidate = candidate.slice(0, slash);
