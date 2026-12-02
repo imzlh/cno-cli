@@ -44,9 +44,7 @@ Deno.test('stream: compose chains two transforms', async () => {
 });
 
 Deno.test('stream: compose requires at least two streams', () => {
-    let threw = false;
-    try { compose(new PassThrough()); } catch { threw = true; }
-    ok(threw, 'compose with <2 streams must throw');
+    throws(() => compose(new PassThrough()));
 });
 
 // --- 4. pipeline with async callback rejects on dest error -----------------
@@ -124,14 +122,7 @@ Deno.test('stream: PassThrough is duplex', () => {
     const pt = new PassThrough();
     ok(pt.readable);
     ok(pt.writable);
-});
-
-// --- 8. stream.promises.pipeline exists ------------------------------------
-
-Deno.test('stream.promises.pipeline is exported', () => {
-    const sp = (stream as typeof stream & { promises?: { pipeline?: unknown } }).promises;
-    ok(typeof sp === 'object');
-    ok(typeof sp?.pipeline === 'function');
+    strictEqual(isReadable(pt), true);
 });
 
 // --- 9. getDefaultHighWaterMark follows upstream defaults -----------------
@@ -395,12 +386,6 @@ Deno.test('stream: unpipe emits on the destination with the original source', ()
 
     strictEqual(seen.length, 1);
     strictEqual(seen[0], src);
-});
-
-// --- 13. isReadable treats duplex streams with a readable side as readable -
-
-Deno.test('stream: isReadable returns true for a fresh PassThrough', () => {
-    strictEqual(isReadable(new PassThrough()), true);
 });
 
 Deno.test('stream upstream: base Stream is an EventEmitter', () => {

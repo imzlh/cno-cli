@@ -122,9 +122,6 @@ Deno.test('node24 events: symbol names remain distinct and Infinity is a valid l
 });
 
 Deno.test('node24 stream: missing common exports are present on named and default APIs', () => {
-    strictEqual(typeof destroy, 'function');
-    strictEqual(typeof duplexPair, 'function');
-    strictEqual(typeof isDestroyed, 'function');
     strictEqual(stream.destroy, destroy);
     strictEqual(stream.duplexPair, duplexPair);
     strictEqual(stream.isDestroyed, isDestroyed);

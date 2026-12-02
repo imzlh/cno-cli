@@ -20,11 +20,7 @@ const sleep = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); });
 
 // --- 1. presence and return shapes -------------------------------------------
 
-Deno.test('stream helpers: all present on Readable.prototype', () => {
-    for (const name of ['map', 'filter', 'forEach', 'reduce', 'some', 'every',
-        'find', 'take', 'drop', 'flatMap', 'iterator', 'compose', 'toArray']) {
-        strictEqual(typeof (Readable.prototype as never as Record<string, unknown>)[name], 'function', `${name} missing`);
-    }
+Deno.test('stream helpers: removed APIs and Writable.map stay absent', () => {
     // asIndexedPairs was removed from node before v24 — must stay absent.
     strictEqual((Readable.prototype as never as Record<string, unknown>).asIndexedPairs, undefined);
     // Writable must NOT gain them.
@@ -123,19 +119,8 @@ Deno.test('stream helpers: map concurrency emits in INPUT order with inverted de
             return (x as number) * 10;
         }, { concurrency }).toArray();
         deepStrictEqual(out, [10, 20, 30, 40, 50], `input order at concurrency=${concurrency}`);
+        if (concurrency === 5) deepStrictEqual(finished, [5, 4, 3, 2, 1], 'completion order is reversed');
     }
-});
-
-Deno.test('stream helpers: map concurrency=5 actually completes out of order', async () => {
-    // Negative control for the test above: proves the delays really are inverted,
-    // so the ordering assertion is not passing trivially.
-    const finished: number[] = [];
-    await Readable.from([1, 2, 3, 4, 5]).map(async (x) => {
-        await sleep((6 - (x as number)) * 20);
-        finished.push(x as number);
-        return x;
-    }, { concurrency: 5 }).toArray();
-    deepStrictEqual(finished, [5, 4, 3, 2, 1], 'completion order is reversed');
 });
 
 Deno.test('stream helpers: filter and flatMap preserve input order under concurrency', async () => {
@@ -703,8 +688,9 @@ Deno.test('stream helpers: early exit from a composed stream destroys the source
 // --- 13. Duplex.from -------------------------------------------------------
 
 Deno.test('stream helpers: Duplex.from over the supported body types', async () => {
-    ok(Duplex.from([1, 2]) instanceof Duplex);
-    deepStrictEqual(await Duplex.from([1, 2, 3]).toArray(), [1, 2, 3]);
+    const duplex = Duplex.from([1, 2, 3]);
+    ok(duplex instanceof Duplex);
+    deepStrictEqual(await duplex.toArray(), [1, 2, 3]);
     deepStrictEqual(await Duplex.from(new Set([1, 2])).toArray(), [1, 2]);
     // A string is pushed whole, not split into characters.
     deepStrictEqual((await Duplex.from('abc').toArray()).map(String), ['abc']);

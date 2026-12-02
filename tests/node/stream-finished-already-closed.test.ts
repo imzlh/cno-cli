@@ -52,25 +52,18 @@ const mkR = () => new Readable({ read() {} });
 
 // ── must REJECT ───────────────────────────────────────────────────────────────
 
-Deno.test('finished: already-destroyed writable rejects ERR_STREAM_PREMATURE_CLOSE', async () => {
-    const w = mkW();
-    w.destroy();
-    await tick();
-    assertRejects(await settle(finished(w)), 'ERR_STREAM_PREMATURE_CLOSE', 'destroyed writable');
-});
-
-Deno.test('finished: already-destroyed readable rejects ERR_STREAM_PREMATURE_CLOSE', async () => {
-    const r = mkR();
-    r.destroy();
-    await tick();
-    assertRejects(await settle(finished(r)), 'ERR_STREAM_PREMATURE_CLOSE', 'destroyed readable');
-});
-
-Deno.test('finished: already-destroyed duplex rejects ERR_STREAM_PREMATURE_CLOSE', async () => {
-    const d = new Duplex({ read() {}, write(_c, _e, cb) { cb(); } });
-    d.destroy();
-    await tick();
-    assertRejects(await settle(finished(d)), 'ERR_STREAM_PREMATURE_CLOSE', 'destroyed duplex');
+Deno.test('finished: already-destroyed streams reject ERR_STREAM_PREMATURE_CLOSE', async () => {
+    const factories = {
+        writable: mkW,
+        readable: mkR,
+        duplex: () => new Duplex({ read() {}, write(_c, _e, cb) { cb(); } }),
+    };
+    for (const [name, create] of Object.entries(factories)) {
+        const stream = create();
+        stream.destroy();
+        await tick();
+        assertRejects(await settle(finished(stream)), 'ERR_STREAM_PREMATURE_CLOSE', `destroyed ${name}`);
+    }
 });
 
 Deno.test('finished: destroyed with an error rejects that error, not premature-close', async () => {

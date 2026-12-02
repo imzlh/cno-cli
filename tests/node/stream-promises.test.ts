@@ -110,34 +110,18 @@ Deno.test('stream.promises: finished rejects when AbortSignal aborts', async () 
     ok(error.message.includes('aborted'));
 });
 
-Deno.test('stream.promises: finished resolves for Web ReadableStream after consumption', async () => {
-    const stream = new ReadableStream<string>({
-        start(controller) {
-            controller.enqueue('asd');
-            controller.close();
-        },
-    });
-
-    const done = finished(stream as unknown as NodeJS.ReadableStream);
-    let out = '';
-    for await (const chunk of stream) out += chunk;
-
-    strictEqual(out, 'asd');
-    await done;
-});
-
-Deno.test('stream.promises: namespace finished also supports Web ReadableStream', async () => {
-    const stream = new ReadableStream<string>({
-        start(controller) {
-            controller.enqueue('asd');
-            controller.close();
-        },
-    });
-
-    const done = streamPromises.finished(stream as unknown as NodeJS.ReadableStream);
-    let out = '';
-    for await (const chunk of stream) out += chunk;
-
-    strictEqual(out, 'asd');
-    await done;
+Deno.test('stream.promises: finished supports Web ReadableStream through both imports', async () => {
+    for (const finish of [finished, streamPromises.finished]) {
+        const stream = new ReadableStream<string>({
+            start(controller) {
+                controller.enqueue('asd');
+                controller.close();
+            },
+        });
+        const done = finish(stream as unknown as NodeJS.ReadableStream);
+        let out = '';
+        for await (const chunk of stream) out += chunk;
+        strictEqual(out, 'asd');
+        await done;
+    }
 });
