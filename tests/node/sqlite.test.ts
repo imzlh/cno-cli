@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 
 // ============================================================================
 // sqlite (not sqlite3) — newer node:sqlite experimental API
@@ -79,19 +79,14 @@ Deno.test('sqlite: DatabaseSync.location is a prototype method matching Node', (
 
 Deno.test('sqlite: location is null without a backing file and fixed at open time', () => {
     const { DatabaseSync } = require('node:sqlite');
-    const memory = new DatabaseSync(':memory:');
-    try {
-        strictEqual(memory.location(), null);
-    } finally {
-        memory.close();
-    }
-
     // '' is a SQLite private temp database — also no reportable path.
-    const temp = new DatabaseSync('');
-    try {
-        strictEqual(temp.location(), null);
-    } finally {
-        temp.close();
+    for (const source of [':memory:', '']) {
+        const db = new DatabaseSync(source);
+        try {
+            strictEqual(db.location(), null);
+        } finally {
+            db.close();
+        }
     }
 
     const dir = Deno.makeTempDirSync({ prefix: 'cno-sqlite-relative-' });
@@ -163,17 +158,6 @@ Deno.test('sqlite upstream: exec accepts batch statements', () => {
     }
 });
 
-Deno.test('sqlite: DatabaseSync statement run inserts row', () => {
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    db.exec('CREATE TABLE r (id INTEGER PRIMARY KEY, val TEXT)');
-    const stmt = db.prepare('INSERT INTO r (val) VALUES (?)');
-    const result = stmt.run('hello');
-    strictEqual(result.changes, 1);
-    ok(typeof result.lastInsertRowid === 'number' || typeof result.lastInsertRowid === 'bigint');
-    db.close();
-});
-
 Deno.test('sqlite: DatabaseSync isOpen follows open and close lifecycle', () => {
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:', { open: false });
@@ -189,7 +173,9 @@ Deno.test('sqlite: statement metadata, object rows, array rows and ordered itera
     const db = new DatabaseSync(':memory:');
     try {
         db.exec('CREATE TABLE g (id INTEGER PRIMARY KEY, val TEXT)');
-        db.prepare('INSERT INTO g (val) VALUES (?)').run('x');
+        const inserted = db.prepare('INSERT INTO g (val) VALUES (?)').run('x');
+        strictEqual(inserted.changes, 1);
+        ok(typeof inserted.lastInsertRowid === 'number' || typeof inserted.lastInsertRowid === 'bigint');
 
         const metadata = db.prepare('SELECT id, val FROM g');
         strictEqual(metadata.sourceSQL, 'SELECT id, val FROM g');
@@ -523,13 +509,7 @@ Deno.test('sqlite: backup rejects missing path', async () => {
     const { DatabaseSync, backup } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
     try {
-        let err: unknown = null;
-        try {
-            await (backup as any)(db);
-        } catch (e) {
-            err = e;
-        }
-        ok(err instanceof TypeError);
+        await rejects(async () => (backup as any)(db), TypeError);
     } finally {
         db.close();
     }
@@ -636,14 +616,8 @@ Deno.test('sqlite: aggregate inverse supports sliding windows', () => {
 
 Deno.test('sqlite: Session constructor throws runtime-specific not-implemented error', () => {
     const { Session } = require('node:sqlite');
-    let err: Error | null = null;
-    try {
-        new Session();
-    } catch (error) {
-        err = error as Error;
-    }
-    ok(err instanceof Error);
-    strictEqual(err?.message, 'node:sqlite Session is not implemented by this runtime');
+    throws(() => new Session(), (error: unknown) => error instanceof Error
+        && error.message === 'node:sqlite Session is not implemented by this runtime');
 });
 
 Deno.test('sqlite: createSession remains fail-closed', () => {
@@ -660,9 +634,10 @@ Deno.test('sqlite: createSession remains fail-closed', () => {
 // later use reports ERR_INVALID_STATE. The native binding does not finalize,
 // and the sqlite3_stmt kept serving cached rows after its connection was gone —
 // a statement outliving its database. Measured against node v24.18.0.
-Deno.test('sqlite: statements are unusable once the database is closed', () => {
+Deno.test('sqlite: closing invalidates the database and outstanding statements', () => {
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
+    strictEqual(db.isOpen, true);
     db.exec('CREATE TABLE t(a INTEGER); INSERT INTO t VALUES(11); INSERT INTO t VALUES(22);');
     const stmt = db.prepare('SELECT a FROM t ORDER BY a');
 
@@ -671,11 +646,15 @@ Deno.test('sqlite: statements are unusable once the database is closed', () => {
     strictEqual(JSON.stringify(stmt.all()), '[{"a":11},{"a":22}]');
 
     db.close();
+    strictEqual(db.isOpen, false);
 
     const invalidState = (err: unknown): boolean => {
         const e = err as { code?: string };
         return e?.code === 'ERR_INVALID_STATE';
     };
+    throws(() => db.close(), invalidState);
+    throws(() => db.exec('CREATE TABLE t(a)'), invalidState);
+    throws(() => db.prepare('SELECT 1'), invalidState);
     throws(() => stmt.get(), invalidState);
     throws(() => stmt.all(), invalidState);
     throws(() => stmt.run(), invalidState);
@@ -684,25 +663,6 @@ Deno.test('sqlite: statements are unusable once the database is closed', () => {
 
     // sourceSQL is a cached string in Node too, so it stays readable.
     strictEqual(stmt.sourceSQL, 'SELECT a FROM t ORDER BY a');
-});
-
-Deno.test('sqlite: closing an already-closed database throws ERR_INVALID_STATE', () => {
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    strictEqual(db.isOpen, true);
-    db.close();
-    strictEqual(db.isOpen, false);
-    // Node throws rather than silently no-oping on a second close.
-    throws(() => db.close(), (err: unknown) => (err as { code?: string })?.code === 'ERR_INVALID_STATE');
-});
-
-Deno.test('sqlite: using a closed database reports ERR_INVALID_STATE', () => {
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    db.close();
-    const invalidState = (err: unknown) => (err as { code?: string })?.code === 'ERR_INVALID_STATE';
-    throws(() => db.exec('CREATE TABLE t(a)'), invalidState);
-    throws(() => db.prepare('SELECT 1'), invalidState);
 });
 
 // ============================================================================

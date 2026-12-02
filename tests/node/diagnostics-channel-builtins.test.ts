@@ -88,16 +88,20 @@ function get(port: number, path = '/'): Promise<{ status: number; body: string }
     });
 }
 
-// --- 1. http.client.request.start / .created ------------------------------
+// --- 1-2. http.client request and response lifecycle ----------------------
 
-Deno.test('dc builtins: http.client request.created + request.start fire with {request}', async () => {
-    await withHttpServer((_req, res) => res.end('ok'), async (port) => {
+Deno.test('dc builtins: http.client channels carry the request and response', async () => {
+    await withHttpServer((_req, res) => {
+        res.statusCode = 201;
+        res.setHeader('x-probe', 'yes');
+        res.end('payload');
+    }, async (port) => {
         const seen = await capture(
-            ['http.client.request.created', 'http.client.request.start'],
+            ['http.client.request.created', 'http.client.request.start', 'http.client.response.finish'],
             async () => {
                 const { status, body } = await get(port);
-                strictEqual(status, 200);
-                strictEqual(body, 'ok');
+                strictEqual(status, 201);
+                strictEqual(body, 'payload');
             },
         );
 
@@ -122,32 +126,16 @@ Deno.test('dc builtins: http.client request.created + request.start fire with {r
         // constructor, start from _finish()).
         strictEqual(only(seen, 'http.client.request.created').length, 1);
         strictEqual(only(seen, 'http.client.request.start').length, 1);
-    });
-});
-
-// --- 2. http.client.response.finish ---------------------------------------
-
-Deno.test('dc builtins: http.client.response.finish fires with {request,response}', async () => {
-    await withHttpServer((_req, res) => {
-        res.statusCode = 201;
-        res.setHeader('x-probe', 'yes');
-        res.end('payload');
-    }, async (port) => {
-        const seen = await capture(['http.client.response.finish'], async () => {
-            const { status } = await get(port);
-            strictEqual(status, 201);
-        });
 
         const finish = firstOf(seen, 'http.client.response.finish');
         deepStrictEqual(finish.keys, ['request', 'response']);
-
-        const { request, response } = finish.message as {
+        const finished = finish.message as {
             request: http.ClientRequest;
             response: http.IncomingMessage;
         };
-        strictEqual(request.method, 'GET');
-        strictEqual(response.statusCode, 201);
-        strictEqual(response.headers['x-probe'], 'yes');
+        strictEqual(finished.request, request);
+        strictEqual(finished.response.statusCode, 201);
+        strictEqual(finished.response.headers['x-probe'], 'yes');
         strictEqual(only(seen, 'http.client.response.finish').length, 1);
     });
 });
@@ -227,13 +215,13 @@ Deno.test('dc builtins: subscribing to request.error adds no error listener', as
     await new Promise((resolve) => setTimeout(resolve, 200));
 });
 
-// --- 6. http.server.request.start / response.finish ----------------------
+// --- 6/8. http.server response.created / request.start / response.finish ---
 
-Deno.test('dc builtins: http.server request.start + response.finish carry 4 keys', async () => {
+Deno.test('dc builtins: http.server channels carry the paired request and response', async () => {
     let seen: Captured[] = [];
     await withHttpServer((_req, res) => res.end('served'), async (port) => {
         seen = await capture(
-            ['http.server.request.start', 'http.server.response.finish'],
+            ['http.server.response.created', 'http.server.request.start', 'http.server.response.finish'],
             async () => {
                 const { body } = await get(port, '/srv');
                 strictEqual(body, 'served');
@@ -258,6 +246,16 @@ Deno.test('dc builtins: http.server request.start + response.finish carry 4 keys
     strictEqual(startMsg.request.method, 'GET');
     strictEqual(typeof startMsg.response.setHeader, 'function');
     strictEqual(typeof startMsg.server.listen, 'function');
+
+    const created = firstOf(seen, 'http.server.response.created');
+    deepStrictEqual(created.keys, ['request', 'response']);
+    const createdMsg = created.message as { request: http.IncomingMessage; response: http.ServerResponse };
+    strictEqual(typeof createdMsg.response.writeHead, 'function');
+    strictEqual(createdMsg.response.req, createdMsg.request, 'response.req must be the paired request');
+    strictEqual(createdMsg.request, startMsg.request);
+    strictEqual(createdMsg.response, startMsg.response);
+    strictEqual(createdMsg.request.method, 'GET');
+    strictEqual(createdMsg.request.url, '/srv');
 
     const finishMsg = finish.message as { request: http.IncomingMessage; response: http.ServerResponse };
     strictEqual(finishMsg.request, startMsg.request, 'same IncomingMessage in both payloads');
@@ -284,26 +282,6 @@ Deno.test('dc builtins: http.server.request.start publishes before the handler r
     }
     strictEqual(order[0], 'channel', 'request.start must publish before the request listener');
     strictEqual(order[1], 'handler');
-});
-
-// --- 8. http.server.response.created ------------------------------------
-
-Deno.test('dc builtins: http.server.response.created fires with {request,response}', async () => {
-    let seen: Captured[] = [];
-    await withHttpServer((_req, res) => res.end('c'), async (port) => {
-        seen = await capture(['http.server.response.created'], async () => {
-            await get(port, '/created');
-        });
-    });
-    const created = firstOf(seen, 'http.server.response.created');
-    deepStrictEqual(created.keys, ['request', 'response']);
-    const msg = created.message as { request: http.IncomingMessage; response: http.ServerResponse };
-    strictEqual(typeof msg.response.writeHead, 'function');
-    strictEqual(msg.response.req, msg.request, 'response.req must be the paired request');
-    // Node's payload carries a fully populated IncomingMessage — publishing
-    // before the request line is parsed would hand subscribers a blank request.
-    strictEqual(msg.request.method, 'GET');
-    strictEqual(msg.request.url, '/created');
 });
 
 // --- 9-12. net.client.socket / net.server.socket -------------------------
@@ -333,8 +311,8 @@ async function sharedNetServer(): Promise<number> {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
     const address = server.address();
     sharedPort = typeof address === 'object' && address ? address.port : 0;
-    // Unref'd so it never holds the loop open; see the teardown note below for
-    // why it is never explicitly closed.
+    // Avoid the close/reopen host failure above; process teardown owns this
+    // unref'd server, which cannot keep the test worker alive.
     server.unref();
     sharedServer = server;
     return sharedPort;
@@ -562,16 +540,4 @@ Deno.test('dc builtins: node has no dns.lookup diagnostics channels', async () =
         for (const name of names) dc.unsubscribe(name, handler);
     }
     strictEqual(fired, 0, 'no dns.* channel is published to, matching Node');
-});
-
-// --- 18. shared net server is intentionally left to process teardown -----
-
-Deno.test('dc builtins: shared net server needs no explicit close', () => {
-    // Deliberately NOT calling sharedServer.close(). Closing a net.Server
-    // destabilises the cts worker in this build: with the close in place the
-    // worker dies with an uncaught ECONNRESET out of the harness's own IPC pipe
-    // (ipc_channel/mod.ts _writeRaw), and with `unref()` before the close it
-    // exits before reporting results at all. The server is unref'd at creation,
-    // so it does not hold the loop open, and process teardown reclaims it.
-    ok(sharedServer, 'shared server should still be open at teardown');
 });
