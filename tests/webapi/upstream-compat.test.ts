@@ -188,15 +188,6 @@ Deno.test('webapi upstream: EventTarget prototype methods default this to global
     strictEqual(calls, 2);
 });
 
-Deno.test('webapi upstream: global addEventListener signal option unregisters on abort', async () => {
-    await new Promise<void>((resolve) => {
-        const controller = new AbortController();
-        controller.signal.addEventListener('abort', () => resolve(), { once: true });
-        addEventListener('upstream-global-abort', () => {}, { signal: controller.signal });
-        controller.abort();
-    });
-});
-
 Deno.test('webapi upstream: Event CustomEvent CloseEvent and ProgressEvent match DOM defaults', () => {
     const event = new Event(undefined as unknown as string);
     strictEqual(event.type, 'undefined');

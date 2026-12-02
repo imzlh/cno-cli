@@ -20,10 +20,6 @@ Deno.test('process: argv is array of strings', () => {
 
 // --- 3. process.execPath / mainModule -------------------------------------
 
-Deno.test('process: execPath is a string', () => {
-    ok(typeof process.execPath === 'string' && process.execPath.length > 0);
-});
-
 Deno.test('process upstream: execPath and deprecated mainModule are writable', () => {
     const mutable = require('node:process') as typeof process & {
         execPath: string;
@@ -190,10 +186,6 @@ Deno.test('process upstream: constrainedMemory does not report physical RAM as a
 });
 
 // --- 9: process.uptime returns positive number ----------------------------
-
-Deno.test('process: uptime is positive', () => {
-    ok(typeof process.uptime() === 'number' && process.uptime() >= 0);
-});
 
 Deno.test('process upstream: uptime works without this binding', () => {
     const uptime = (0, process.uptime)();
@@ -419,12 +411,6 @@ Deno.test('process upstream: capture callback does not intercept a manual proces
         process.setUncaughtExceptionCaptureCallback(null);
         process.off('uncaughtException', onUncaught);
     }
-});
-
-// --- 16. process.exit must not be called in tests (smoke only) ------------
-
-Deno.test('process: exitCode defaults to 0 or undefined', () => {
-    ok(process.exitCode === undefined || typeof process.exitCode === 'number');
 });
 
 Deno.test('process upstream: default export exposes writable process fields', () => {

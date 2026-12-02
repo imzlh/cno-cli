@@ -77,23 +77,15 @@ Deno.test('v8: serialize preserves cycles, Map, Set, and BigInt', () => {
     strictEqual(output.big, 123n);
 });
 
-Deno.test('v8: Deserializer.readHeader pairs with Serializer.writeHeader', () => {
+Deno.test('v8: Deserializer header gates wire version and precedes its value', () => {
     const serializer = new v8.Serializer();
     serializer.writeHeader();
     serializer.writeValue({ x: 1 });
     const deserializer = new v8.Deserializer(serializer.releaseBuffer() as any);
-    deserializer.readHeader();
-    strictEqual(deserializer.getWireFormatVersion(), 1);
-    deepStrictEqual(deserializer.readValue(), { x: 1 });
-});
-
-Deno.test('v8: Deserializer wire format version requires a header first', () => {
-    const serializer = new v8.Serializer();
-    serializer.writeHeader();
-    const deserializer = new v8.Deserializer(serializer.releaseBuffer() as any);
     throws(() => deserializer.getWireFormatVersion(), Error);
     strictEqual(deserializer.readHeader(), true);
     strictEqual(deserializer.getWireFormatVersion(), 1);
+    deepStrictEqual(deserializer.readValue(), { x: 1 });
 });
 
 Deno.test('v8: serialize of function throws clone error', () => {

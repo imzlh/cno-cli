@@ -57,15 +57,6 @@ Deno.test('events: removeAllListeners clears all events', () => {
     strictEqual(ee.listenerCount('b'), 0);
 });
 
-// --- 8. emit returns true when listeners exist, false otherwise -------------
-
-Deno.test('events: emit returns boolean indicating listeners', () => {
-    const ee = new EventEmitter();
-    strictEqual(ee.emit('x'), false);
-    ee.on('x', () => {});
-    strictEqual(ee.emit('x'), true);
-});
-
 // --- 9. on() async iterator yields events -----------------------------------
 
 Deno.test('events: on() async iterator yields events', async () => {

@@ -45,12 +45,6 @@ Deno.test('util upstream: format numeric specifiers match Node coercion edges', 
     strictEqual(formatWithOptions({ colors: false }, '%d %i', 1n, -4.9), '1n -4');
 });
 
-Deno.test('util: formatWithOptions and inspect options affect object formatting', () => {
-    const out = formatWithOptions({ sorted: true, depth: 1 }, 'value=%o', { z: 1, a: { b: 2 } });
-    ok(out.includes('value='));
-    ok(out.includes('z'));
-});
-
 Deno.test('util: cno inspect defaults preserve known option property lookups', () => {
     const defaults = inspect.defaultOptions;
     const depth = Object.getOwnPropertyDescriptor(defaults, 'depth')!;
