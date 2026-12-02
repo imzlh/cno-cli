@@ -4,11 +4,11 @@
 import { log } from '../../../cts/src/utils/log';
 import { isRecord } from '../shared/cdp';
 import { ChannelReq, Step, type DebugChannelMain, type StepCode } from '../shared/native';
-import { isRpcMethod } from '../shared/rpc-contract';
+import { isRpcMethod, type RpcMethod } from '../shared/rpc-contract';
 import type { WorkerEvent } from '../shared/wire';
 
 /** A registered RPC handler resolved synchronously while paused. */
-export type SyncDispatch = (method: string, params: Record<string, unknown>) => unknown;
+export type SyncDispatch = (method: RpcMethod, params: Record<string, unknown>) => unknown;
 
 /** Shape of a reply payload carried back over the channel. */
 interface ReplyPayload { result?: unknown; error?: string }

@@ -1,6 +1,6 @@
 import { PipeServer, type PipeLifecycle } from './pipe-rpc';
 import { ChannelServer } from './channel-rpc';
-import { isRpcMethod, type RpcMethod, type RpcParams } from '../shared/rpc-contract';
+import type { RpcMethod, RpcParams } from '../shared/rpc-contract';
 import { isRecord } from '../shared/cdp';
 import type { DebugChannelMain, StepCode } from '../shared/native';
 import { WorkerEvent } from '../shared/wire';
@@ -45,14 +45,13 @@ export class MainEndpoint {
 		return this.channelServer.service((method, params) => this.dispatchSync(method, params));
 	}
 
-	private dispatch(method: string, params: unknown): unknown | Promise<unknown> {
-		if (!isRpcMethod(method)) throw new Error(`unknown rpc method: ${method}`);
+	private dispatch(method: RpcMethod, params: unknown): unknown | Promise<unknown> {
 		const h = this.handlers[method] as ErasedHandler | undefined;
 		if (!h) throw new Error(`unknown rpc method: ${method}`);
 		return h(isRecord(params) ? params : {});
 	}
 
-	private dispatchSync(method: string, params: Record<string, unknown>): unknown {
+	private dispatchSync(method: RpcMethod, params: Record<string, unknown>): unknown {
 		const r = this.dispatch(method, params);
 		if (r && (typeof r === 'object' || typeof r === 'function') && typeof Reflect.get(r, 'then') === 'function') {
 			throw new Error(`rpc method ${method} returned a Promise during pause (must be synchronous)`);

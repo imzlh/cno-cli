@@ -56,6 +56,27 @@ Deno.test('inspector pipe rpc: server errors reject pending client calls', async
     strictEqual(err?.message, 'handler failed');
 });
 
+Deno.test('inspector pipe rpc: server rejects unknown methods before dispatch', async () => {
+    const [workerPipe, mainPipe] = pipePair();
+    const server = new PipeServer(mainPipe as unknown as CModuleWorker.MessagePipe);
+    let calls = 0;
+    server.onRequest = () => {
+        calls++;
+    };
+    const response = new Promise<unknown>((resolve) => {
+        workerPipe.onmessage = resolve;
+    });
+
+    workerPipe.postMessage({ kind: PipeKind.RpcReq, id: 1, method: 'unknown', params: {} });
+
+    deepStrictEqual(await response, {
+        kind: PipeKind.RpcRes,
+        id: 1,
+        error: 'unknown rpc method: unknown',
+    });
+    strictEqual(calls, 0);
+});
+
 Deno.test('inspector pipe rpc: events flow from server to client listener', async () => {
     const [workerPipe, mainPipe] = pipePair();
     const client = new PipeClient(workerPipe as unknown as CModuleWorker.MessagePipe);
