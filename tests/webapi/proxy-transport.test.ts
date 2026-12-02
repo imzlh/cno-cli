@@ -422,22 +422,6 @@ Deno.test({ name: 'raw transport: SOCKS5 authenticates and resolves DNS locally'
     }
 });
 
-Deno.test({ name: 'raw transport: SOCKS5h delegates hostname resolution to proxy', timeout: 10000 }, async () => {
-    const target = await startTargetServer();
-    if (!target) return;
-    const proxy = await startSocks5Proxy();
-    if (!proxy) { await closeServer(target.server); return; }
-    try {
-        useProxy('socks5h', proxy.port);
-        ok((await readRawTarget(target.port, 'localhost')).endsWith('proxy-ok'));
-        strictEqual(proxy.requests[0]?.addressType, 3);
-        strictEqual(proxy.requests[0]?.host, 'localhost');
-    } finally {
-        setRawConnectionHook(null);
-        await Promise.all([closeServer(proxy.server), closeServer(target.server)]);
-    }
-});
-
 Deno.test({ name: 'raw transport: SOCKS4a delegates hostname resolution to proxy', timeout: 10000 }, async () => {
     const target = await startTargetServer();
     if (!target) return;
@@ -494,6 +478,8 @@ Deno.test({ name: 'raw transport: SOCKS5 without credentials offers NO_AUTH only
         // ATYP=03 DOMAINNAME, LEN=09, "localhost" — resolution left to the proxy.
         const port = target.port;
         strictEqual(proxy.wire[0]?.request, `05 01 00 03 09 ${toHex(Buffer.from('localhost'))} ${toHex(Buffer.from([port >> 8, port & 255]))}`);
+        strictEqual(proxy.requests[0]?.addressType, 3);
+        strictEqual(proxy.requests[0]?.host, 'localhost');
     } finally {
         setRawConnectionHook(null);
         await Promise.all([closeServer(proxy.server), closeServer(target.server)]);

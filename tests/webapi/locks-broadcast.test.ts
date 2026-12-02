@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { writeFileSync, unlinkSync } from 'node:fs';
 import { Worker as ThreadWorker } from 'node:worker_threads';
 import { createPipeRefLease } from '../../cno/src/utils/worker-pipe-ref.ts';
@@ -150,9 +150,7 @@ Deno.test('BroadcastChannel: close prevents delivery and postMessage throws afte
 
         a.postMessage('notification');
         a.close();
-        let err: any;
-        try { a.postMessage('after-close'); } catch (e) { err = e; }
-        strictEqual(err?.name, 'InvalidStateError');
+        throws(() => a.postMessage('after-close'), { name: 'InvalidStateError' });
     } finally {
         a.close();
         b.close();
@@ -354,9 +352,7 @@ Deno.test({ name: 'Worker upstream: worker close releases transferred port endpo
 
         worker.postMessage('close');
         strictEqual((await next()).data, 'closed');
-        let err: unknown;
-        try { transferredPort.postMessage('after-close'); } catch (error) { err = error; }
-        strictEqual((err as Error | undefined)?.name, 'InvalidStateError');
+        throws(() => transferredPort!.postMessage('after-close'), { name: 'InvalidStateError' });
     } finally {
         worker.terminate();
         transferredPort?.close();
@@ -535,7 +531,6 @@ Deno.test('navigator.locks: query reports held and pending locks', async () => {
     const pending = navigator.locks.request('cno-test-lock-query', () => 'pending');
 
     const state = await navigator.locks.query();
-    ok(typeof state === 'object');
     ok(Array.isArray(state.held));
     ok(Array.isArray(state.pending));
     ok(state.held.some((entry) => entry.name === 'cno-test-lock-query' && entry.mode === 'exclusive'));

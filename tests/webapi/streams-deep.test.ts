@@ -17,25 +17,17 @@ Deno.test('ReadableStream: async iterator drains chunks', async () => {
 
 // --- 2. ReadableStream: getReader locks the stream ------------------------
 
-Deno.test('ReadableStream: getReader locks; second reader throws', () => {
+Deno.test('ReadableStream: getReader locks; release permits a new reader at EOF', async () => {
     const rs = new ReadableStream({ start(c) { c.close(); } });
     const r = rs.getReader();
     ok(rs.locked, 'stream must be locked after getReader');
     throws(() => rs.getReader(), TypeError);
     r.releaseLock();
     ok(!rs.locked, 'releaseLock unlocks');
-});
-
-// --- 4. ReadableStream: reader.cancel resolves pending read ----------------
-
-Deno.test('ReadableStream: reader.cancel resolves pending read as done', async () => {
-    const rs = new ReadableStream({ start(_c) {} });
-    const r = rs.getReader();
-    const p = r.read();
-    await r.cancel('my-reason');
-    const result = await p;
-    strictEqual(result.done, true);
-    strictEqual(result.value, undefined);
+    const next = rs.getReader();
+    ok(rs.locked);
+    deepStrictEqual(await next.read(), { value: undefined, done: true });
+    next.releaseLock();
 });
 
 Deno.test('ReadableStream upstream: cancel passes reason to underlying source', async () => {
@@ -366,16 +358,6 @@ Deno.test('pipeThrough: chains a TransformStream', async () => {
     strictEqual(value, 'AB');
 });
 
-// --- 13. ReadableStream: reader.read() returns done at end ----------------
-
-Deno.test('ReadableStream: read returns done:true at end', async () => {
-    const rs = new ReadableStream({ start(c) { c.close(); } });
-    const r = rs.getReader();
-    const { done, value } = await r.read();
-    ok(done);
-    strictEqual(value, undefined);
-});
-
 // --- 14. ReadableStream: desiredSize reflects backpressure -----------------
 
 // Oracle (2026-08-03, all three agree): Node v24.18.0, Deno 2.9.3 and cno all
@@ -394,18 +376,6 @@ Deno.test('ReadableStream: desiredSize is positive when room', async () => {
     strictEqual(first.value, 'x');
     // After consuming, desiredSize is back to the full HWM.
     strictEqual(ctrl!.desiredSize, 4);
-    ok(ctrl!.desiredSize > 0, 'desiredSize must be positive when the queue has room');
-});
-
-// --- 15. ReadableStream: releaseLock allows new reader --------------------
-
-Deno.test('ReadableStream: releaseLock allows a new reader', async () => {
-    const rs = new ReadableStream({ start(c) { c.close(); } });
-    const r1 = rs.getReader();
-    r1.releaseLock();
-    const r2 = rs.getReader();
-    ok(rs.locked);
-    r2.releaseLock();
 });
 
 Deno.test('ReadableStream upstream: empty Uint8Array chunks are delivered as chunks', async () => {

@@ -9,7 +9,7 @@
  * The two GATE tests at the bottom intentionally run in every build and assert
  * the fail-closed contract. Do not add `ignore:` to them.
  */
-import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import {
     h2Available,
     requireH2,
@@ -95,12 +95,7 @@ Deno.test({
         payload.fill(0x62);
         drain();
 
-        const body = new Uint8Array(received.reduce((sum, chunk) => sum + chunk.byteLength, 0));
-        let offset = 0;
-        for (const chunk of received) {
-            body.set(chunk, offset);
-            offset += chunk.byteLength;
-        }
+        const body = joinBytes(received);
         strictEqual(body.byteLength, 256 * 1024);
         deepStrictEqual(body, new Uint8Array(body.byteLength).fill(0x61));
         strictEqual(remoteEnded, true);
@@ -676,16 +671,10 @@ Deno.test({
             ['server.accept', () => h2.server.accept(null as never, { secure: true } as never)],
             ['client.connect', () => h2.client.connect(null as never, { secure: true } as never)],
         ] as const) {
-            let rejected = false;
-            let msg = '';
-            try {
-                await run();
-            } catch (e) {
-                rejected = true;
-                msg = e instanceof Error ? e.message : String(e);
-            }
-            ok(rejected, `${label} must reject when the native is absent`);
-            ok(/CNO_EMBED_EXT_H2/.test(msg), `${label}: ${msg}`);
+            await rejects(run, error => {
+                const msg = error instanceof Error ? error.message : String(error);
+                return /CNO_EMBED_EXT_H2/.test(msg);
+            }, `${label} must reject with the build flag when the native is absent`);
         }
 
         // requireH2 reached through the protocol module must be the same gate.
