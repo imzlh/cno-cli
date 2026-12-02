@@ -171,13 +171,6 @@ Deno.test('stream helpers: default concurrency is 1', async () => {
 
 // --- 4. early termination destroys the source -------------------------------
 
-Deno.test('stream helpers: take(n) destroys the source', async () => {
-    const src = Readable.from([1, 2, 3, 4, 5]);
-    deepStrictEqual(await src.take(2).toArray(), [1, 2]);
-    await tick();
-    strictEqual(src.destroyed, true);
-});
-
 Deno.test('stream helpers: break out of a for-await over map destroys the source', async () => {
     const src = Readable.from([1, 2, 3, 4, 5]);
     const got: unknown[] = [];
@@ -190,49 +183,32 @@ Deno.test('stream helpers: break out of a for-await over map destroys the source
     strictEqual(src.destroyed, true);
 });
 
-Deno.test('stream helpers: take runs the source generator finally block', async () => {
+Deno.test('stream helpers: take destroys the source and runs its generator finally block', async () => {
     let ranFinally = false;
-    function* gen() {
+    function* values() {
         try { yield 1; yield 2; yield 3; } finally { ranFinally = true; }
     }
-    await Readable.from(gen()).take(1).toArray();
+    const src = Readable.from(values());
+    deepStrictEqual(await src.take(2).toArray(), [1, 2]);
     await tick();
+    strictEqual(src.destroyed, true);
     strictEqual(ranFinally, true, 'generator cleanup ran');
 });
 
-Deno.test('stream helpers: some/every/find short-circuit and destroy the source', async () => {
-    {
-        const src = Readable.from([1, 2, 3, 4, 5]);
-        strictEqual(await src.some((x) => x === 2), true);
-        await tick();
-        strictEqual(src.destroyed, true, 'some destroyed source');
-    }
-    {
-        const src = Readable.from([1, 2, 3, 4, 5]);
-        strictEqual(await src.every((x) => (x as number) < 3), false);
-        await tick();
-        strictEqual(src.destroyed, true, 'every destroyed source');
-    }
-    {
-        const src = Readable.from([1, 2, 3, 4, 5]);
-        strictEqual(await src.find((x) => x === 2), 2);
-        await tick();
-        strictEqual(src.destroyed, true, 'find destroyed source');
-    }
-});
-
-Deno.test('stream helpers: some/every/find stop pulling once decided', async () => {
+Deno.test('stream helpers: some/every/find stop pulling and destroy the source once decided', async () => {
     // Asserts the pull count is far below the source length rather than an exact
     // value: node's Readable.from reads one further ahead than cno's, so an
     // exact number would encode a readahead difference unrelated to these ops.
     for (const kind of ['some', 'every', 'find'] as const) {
         let pulled = 0;
-        function* gen() { for (let i = 1; i <= 1000; i++) { pulled++; yield i; } }
-        const src = Readable.from(gen());
-        if (kind === 'some') await src.some((x) => x === 3);
-        else if (kind === 'every') await src.every((x) => (x as number) < 3);
-        else await src.find((x) => x === 3);
+        function* values() { for (let value = 1; value <= 1000; value++) { pulled++; yield value; } }
+        const src = Readable.from(values());
+        if (kind === 'some') strictEqual(await src.some((value) => value === 3), true);
+        else if (kind === 'every') strictEqual(await src.every((value) => (value as number) < 3), false);
+        else strictEqual(await src.find((value) => value === 3), 3);
         ok(pulled < 20, `${kind} pulled ${pulled} of 1000 — did not short-circuit`);
+        await tick();
+        strictEqual(src.destroyed, true, `${kind} destroyed source`);
     }
 });
 
