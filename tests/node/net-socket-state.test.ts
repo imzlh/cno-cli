@@ -1,4 +1,4 @@
-import { strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import { rmSync } from 'node:fs';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -795,4 +795,118 @@ Deno.test('net: IP validators and SocketAddress reject malformed input', () => {
     strictEqual(net.isIPv6('fe80::1%eth0'), true);
     throws(() => new net.SocketAddress({ address: '::1', family: 'ipv4' }));
     throws(() => new net.SocketAddress({ address: '127.0.0.1', family: 'ipv6' }));
+});
+
+Deno.test('net: SocketAddress defaults and normalizes constructor fields', () => {
+    const SocketAddress = net.SocketAddress as new (options?: unknown) => net.SocketAddress;
+    const defaults = { address: '127.0.0.1', port: 0, family: 'ipv4', flowlabel: 0 };
+    const cases = [
+        { options: void 0, expected: defaults },
+        { options: {}, expected: defaults },
+        {
+            options: { address: void 0, port: void 0, family: void 0, flowlabel: void 0 },
+            expected: defaults,
+        },
+        { options: { family: 'ipv6' }, expected: { address: '::', port: 0, family: 'ipv6', flowlabel: 0 } },
+        { options: { family: 'IPV6' }, expected: { address: '::', port: 0, family: 'ipv6', flowlabel: 0 } },
+        {
+            options: { address: '127.0.0.1', family: 'IPv4', port: '123', flowlabel: 12 },
+            expected: { address: '127.0.0.1', port: 123, family: 'ipv4', flowlabel: 0 },
+        },
+        {
+            options: { address: '127.0.0.1', family: 'IPV4', port: 123 },
+            expected: { address: '127.0.0.1', port: 123, family: 'ipv4', flowlabel: 0 },
+        },
+        {
+            options: { address: '::1', family: 'IPv6', port: '65535', flowlabel: 0xfffff },
+            expected: { address: '::1', port: 65535, family: 'ipv6', flowlabel: 0xfffff },
+        },
+        {
+            options: { address: '0:0:0:0:0:0:0:1', family: 'ipv6' },
+            expected: { address: '::1', port: 0, family: 'ipv6', flowlabel: 0 },
+        },
+        {
+            options: { address: '::ffff:c000:201', family: 'ipv6' },
+            expected: { address: '::ffff:192.0.2.1', port: 0, family: 'ipv6', flowlabel: 0 },
+        },
+        {
+            options: { address: '::c000:201', family: 'ipv6' },
+            expected: { address: '::192.0.2.1', port: 0, family: 'ipv6', flowlabel: 0 },
+        },
+        {
+            options: { address: 'fe80:0:0:0:0:0:0:1%lo', family: 'ipv6' },
+            expected: { address: 'fe80::1', port: 0, family: 'ipv6', flowlabel: 0 },
+        },
+        {
+            options: { address: '::2', family: 'ipv6' },
+            expected: { address: '::2', port: 0, family: 'ipv6', flowlabel: 0 },
+        },
+        {
+            options: { address: '::0.0.1.0', family: 'ipv6' },
+            expected: { address: '::100', port: 0, family: 'ipv6', flowlabel: 0 },
+        },
+    ];
+    for (const { options, expected } of cases) {
+        const address = new SocketAddress(options);
+        deepStrictEqual({
+            address: address.address,
+            port: address.port,
+            family: address.family,
+            flowlabel: address.flowlabel,
+        }, expected);
+    }
+});
+
+Deno.test('net: SocketAddress rejects invalid options and explicit null fields', () => {
+    const SocketAddress = net.SocketAddress as new (options?: unknown) => net.SocketAddress;
+    for (const options of [null, 1, '127.0.0.1', false, () => {}, []]) {
+        throws(() => new SocketAddress(options), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' });
+    }
+    const cases = [
+        { options: { family: null }, name: 'TypeError', code: 'ERR_INVALID_ARG_VALUE' },
+        { options: { address: null }, name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' },
+        { options: { port: null }, name: 'RangeError', code: 'ERR_SOCKET_BAD_PORT' },
+        { options: { flowlabel: null }, name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' },
+        { options: { family: 'IPV4' }, name: 'Error', code: 'ERR_INVALID_ADDRESS' },
+    ];
+    for (const { options, name, code } of cases) {
+        throws(() => new SocketAddress(options), { name, code });
+    }
+});
+
+Deno.test('net: SocketAddress snapshots options before validating them', () => {
+    const SocketAddress = net.SocketAddress as new (options?: unknown) => net.SocketAddress;
+    const accessorError = new Error('SocketAddress flowlabel accessor');
+    for (const failInAccessor of [false, true]) {
+        const reads: string[] = [];
+        const options = {
+            get family() {
+                reads.push('family');
+                return failInAccessor ? null : 'ipv6';
+            },
+            get address() {
+                reads.push('address');
+                return failInAccessor ? null : '::1';
+            },
+            get port() {
+                reads.push('port');
+                return failInAccessor ? -1 : 123;
+            },
+            get flowlabel() {
+                reads.push('flowlabel');
+                if (failInAccessor) throw accessorError;
+                return 12;
+            },
+        };
+        if (failInAccessor) {
+            throws(() => new SocketAddress(options), (error) => error === accessorError);
+        } else {
+            const address = new SocketAddress(options);
+            strictEqual(address.address, '::1');
+            strictEqual(address.port, 123);
+            strictEqual(address.family, 'ipv6');
+            strictEqual(address.flowlabel, 12);
+        }
+        deepStrictEqual(reads, ['family', 'address', 'port', 'flowlabel']);
+    }
 });
