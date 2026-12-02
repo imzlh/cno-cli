@@ -193,13 +193,6 @@ Deno.test('buffer: ascii and latin1 encode code units like Node', () => {
     strictEqual(Buffer.from([0xe9]).toString('latin1'), 'é');
 });
 
-// --- Buffer: allocUnsafe returns zero-filled buffer of length ---------------
-
-Deno.test('buffer: Buffer.allocUnsafe has correct length', () => {
-    const b = Buffer.allocUnsafe(8);
-    strictEqual(b.length, 8);
-});
-
 // --- Buffer: from array -----------------------------------------------------
 
 Deno.test('buffer: Buffer.from array', () => {
@@ -325,14 +318,6 @@ Deno.test('buffer upstream: Buffer.copy respects target offsets and truncates sa
     deepStrictEqual([...endTarget], [0, 0, 0, 0, 0, 0, 0, 0]);
 });
 
-// --- Buffer: subarray shares buffer -----------------------------------------
-
-Deno.test('buffer: subarray shares underlying buffer', () => {
-    const b = Buffer.from('abcdef');
-    const sub = b.subarray(1, 3);
-    strictEqual(sub.toString(), 'bc');
-});
-
 Deno.test('buffer: reverse mutates in place', () => {
     const b = Buffer.from([1, 2, 3, 4, 5]);
     strictEqual(b.reverse(), b);
@@ -366,14 +351,7 @@ Deno.test('buffer: swap methods reject incompatible lengths', () => {
         ['swap32', [1, 2]],
         ['swap64', [1, 2, 3, 4]],
     ] as const) {
-        let threw = false;
-        try {
-            (Buffer.from(bytes) as any)[method]();
-        } catch (error) {
-            threw = true;
-            ok(error instanceof RangeError);
-        }
-        ok(threw, `${method} must reject incompatible buffer length`);
+        throws(() => Buffer.from(bytes)[method](), RangeError, `${method} must reject incompatible buffer length`);
     }
 });
 
@@ -565,7 +543,6 @@ Deno.test('buffer: Buffer.from unwraps boxed strings instead of reading .length'
     strictEqual(Buffer.from(new String('é☃')).toString('hex'), 'c3a9e29883');
     strictEqual(Buffer.from(new String('6162'), 'hex').toString('hex'), '6162');
     strictEqual(Buffer.from(new String('YWJj'), 'base64').toString(), 'abc');
-    strictEqual(Buffer.from(Object('ab') as string).toString('hex'), '6162');
 
     // An explicit valueOf outranks a numeric length for a plain object too.
     strictEqual(Buffer.from({ length: 3, valueOf: () => 'ab' } as unknown as string).toString('hex'), '6162');

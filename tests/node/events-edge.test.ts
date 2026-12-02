@@ -1,4 +1,4 @@
-import { strictEqual, ok, throws, deepStrictEqual } from 'node:assert';
+import { strictEqual, ok, throws, rejects, deepStrictEqual } from 'node:assert';
 import {
     EventEmitter,
     EventEmitterAsyncResource,
@@ -100,17 +100,8 @@ Deno.test('events: on() async iterator preserves all event arguments', async () 
     ee.emit('data', 1, 2);
     ee.emit('data', 'x');
 
-    const first = await iter.next();
-    ok(Array.isArray(first.value));
-    strictEqual(first.done, false);
-    strictEqual(first.value[0], 1);
-    strictEqual(first.value[1], 2);
-
-    const second = await iter.next();
-    ok(Array.isArray(second.value));
-    strictEqual(second.done, false);
-    strictEqual(second.value[0], 'x');
-    strictEqual(second.value.length, 1);
+    deepStrictEqual(await iter.next(), { value: [1, 2], done: false });
+    deepStrictEqual(await iter.next(), { value: ['x'], done: false });
 
     await iter.return?.();
     strictEqual(ee.listenerCount('data'), 0);
@@ -150,17 +141,7 @@ Deno.test('events upstream: EventTarget once rejects on abort and removes listen
     const promise = once(target, 'ready', { signal: ac.signal });
     ac.abort('stop');
 
-    let err: any;
-    try {
-        await promise;
-    } catch (e) {
-        err = e;
-    }
-
-    ok(err);
-    strictEqual(err.name, 'AbortError');
-    strictEqual(err.code, 'ABORT_ERR');
-    strictEqual(err.cause, 'stop');
+    await rejects(promise, { name: 'AbortError', code: 'ABORT_ERR', cause: 'stop' });
     strictEqual(getEventListeners(target, 'ready').length, 0);
 });
 
@@ -171,15 +152,7 @@ Deno.test('events: once rejects if error fires before the target event', async (
     const p = once(ee, 'ready');
     ee.emit('error', new Error('boom'));
 
-    let err: Error | null = null;
-    try {
-        await p;
-    } catch (e) {
-        err = e as Error;
-    }
-
-    ok(err, 'once promise must reject on error');
-    strictEqual(err!.message, 'boom');
+    await rejects(p, { message: 'boom' });
     strictEqual(ee.listenerCount('ready'), 0);
     strictEqual(ee.listenerCount('error'), 0);
 });
@@ -191,17 +164,9 @@ Deno.test('events: on throws synchronously for an already-aborted signal', () =>
     const ac = new AbortController();
     ac.abort('stop');
 
-    let err: any;
-    try {
-        on(ee, 'data', { signal: ac.signal });
-    } catch (e) {
-        err = e;
-    }
-
-    ok(err, 'on() must throw for an already-aborted signal');
-    strictEqual(err?.name, 'AbortError');
-    strictEqual(err?.code, 'ABORT_ERR');
-    strictEqual(err?.cause, 'stop');
+    throws(() => on(ee, 'data', { signal: ac.signal }), {
+        name: 'AbortError', code: 'ABORT_ERR', cause: 'stop',
+    });
     strictEqual(ee.listenerCount('data'), 0);
     strictEqual(ee.listenerCount('error'), 0);
 });
@@ -211,17 +176,9 @@ Deno.test('events: once rejects with AbortError for an already-aborted signal', 
     const ac = new AbortController();
     ac.abort('stop');
 
-    let err: any;
-    try {
-        await once(ee, 'data', { signal: ac.signal });
-    } catch (e) {
-        err = e;
-    }
-
-    ok(err, 'once() must reject for an already-aborted signal');
-    strictEqual(err?.name, 'AbortError');
-    strictEqual(err?.code, 'ABORT_ERR');
-    strictEqual(err?.cause, 'stop');
+    await rejects(once(ee, 'data', { signal: ac.signal }), {
+        name: 'AbortError', code: 'ABORT_ERR', cause: 'stop',
+    });
     strictEqual(ee.listenerCount('data'), 0);
     strictEqual(ee.listenerCount('error'), 0);
 });
@@ -319,10 +276,7 @@ Deno.test('events: captureRejectionSymbol method handles rejected listeners', as
         throw new Error('handled');
     });
     ee.emit('task', 7);
-    const result = await got;
-    strictEqual(result.message, 'handled');
-    strictEqual(result.event, 'task');
-    strictEqual(result.value, 7);
+    deepStrictEqual(await got, { message: 'handled', event: 'task', value: 7 });
     strictEqual(errorFired, false);
 });
 
@@ -406,15 +360,7 @@ Deno.test('events: on() async iterator rejects on error and removes listeners', 
     const pending = iter.next();
     ee.emit('error', new Error('iter-error'));
 
-    let error: Error | null = null;
-    try {
-        await pending;
-    } catch (e) {
-        error = e as Error;
-    }
-
-    ok(error);
-    strictEqual(error.message, 'iter-error');
+    await rejects(pending, { message: 'iter-error' });
     strictEqual(ee.listenerCount('data'), 0);
     strictEqual(ee.listenerCount('error'), 0);
 });
@@ -452,33 +398,19 @@ Deno.test('events upstream: exceeding maxListeners emits MaxListenersExceededWar
 
 Deno.test('events upstream: unhandled non-Error error throws ERR_UNHANDLED_ERROR', () => {
     const emitter = new EventEmitter();
-    try {
-        emitter.emit('error', 'stringy');
-        ok(false, 'should throw');
-    } catch (e) {
-        const err = e as Error & { code?: string; context?: unknown };
-        strictEqual(err.code, 'ERR_UNHANDLED_ERROR');
-        strictEqual(err.context, 'stringy');
-        strictEqual(err.message, "Unhandled error. ('stringy')");
-    }
-
-    try {
-        emitter.emit('error');
-        ok(false, 'should throw');
-    } catch (e) {
-        const err = e as Error & { code?: string; context?: unknown };
-        strictEqual(err.code, 'ERR_UNHANDLED_ERROR');
-        strictEqual(err.message, 'Unhandled error. (undefined)');
-    }
+    throws(() => emitter.emit('error', 'stringy'), {
+        code: 'ERR_UNHANDLED_ERROR',
+        context: 'stringy',
+        message: "Unhandled error. ('stringy')",
+    });
+    throws(() => emitter.emit('error'), {
+        code: 'ERR_UNHANDLED_ERROR',
+        message: 'Unhandled error. (undefined)',
+    });
 
     // Error instances are rethrown untouched
     const original = new TypeError('boom');
-    try {
-        emitter.emit('error', original);
-        ok(false, 'should throw');
-    } catch (e) {
-        strictEqual(e, original);
-    }
+    throws(() => emitter.emit('error', original), error => error === original);
 });
 
 // --- listener validation shape -------------------------------------------
@@ -487,24 +419,18 @@ Deno.test('events upstream: listener validation uses ERR_INVALID_ARG_TYPE', () =
     const emitter = new EventEmitter();
     const methods = ['on', 'addListener', 'once', 'prependListener', 'prependOnceListener'] as const;
     for (const method of methods) {
-        try {
-            (emitter[method] as (n: string, l: unknown) => unknown)('t', 5);
-            ok(false, `${method} should throw`);
-        } catch (e) {
-            const err = e as Error & { code?: string };
-            strictEqual(err.code, 'ERR_INVALID_ARG_TYPE', `${method} code`);
-            strictEqual(err.message, 'The "listener" argument must be of type function. Received type number (5)');
-        }
+        throws(() => (emitter[method] as (name: string, listener: unknown) => unknown)('t', 5), {
+            code: 'ERR_INVALID_ARG_TYPE',
+            message: 'The "listener" argument must be of type function. Received type number (5)',
+        }, method);
     }
 
-    throws(() => emitter.on('t', null as unknown as () => void), (e: Error & { code?: string }) => {
-        strictEqual(e.code, 'ERR_INVALID_ARG_TYPE');
-        strictEqual(e.message, 'The "listener" argument must be of type function. Received null');
-        return true;
+    throws(() => emitter.on('t', null as unknown as () => void), {
+        code: 'ERR_INVALID_ARG_TYPE',
+        message: 'The "listener" argument must be of type function. Received null',
     });
-    throws(() => emitter.on('t', {} as unknown as () => void), (e: Error & { code?: string }) => {
-        strictEqual(e.message, 'The "listener" argument must be of type function. Received an instance of Object');
-        return true;
+    throws(() => emitter.on('t', {} as unknown as () => void), {
+        message: 'The "listener" argument must be of type function. Received an instance of Object',
     });
 
     const validators: Array<[string, (value: unknown) => unknown]> = methods.map((method) => [
@@ -636,10 +562,7 @@ Deno.test('events: _events matches Node\'s null-prototype object representation'
 
     const second = () => {};
     emitter.on('a', second);
-    ok(Array.isArray(store.a));
-    strictEqual((store.a as unknown[]).length, 2);
-    strictEqual((store.a as unknown[])[0], first);
-    strictEqual((store.a as unknown[])[1], second);
+    deepStrictEqual(store.a, [first, second]);
 
     // Symbol names stay own keys but never appear in Object.keys.
     const sym = Symbol('s');
