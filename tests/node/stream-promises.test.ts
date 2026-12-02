@@ -1,69 +1,45 @@
-import { ok, strictEqual } from 'node:assert';
+import { rejects, strictEqual } from 'node:assert';
 import { PassThrough, Readable, Transform, Writable, promises as streamPromises } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
 
-Deno.test('stream.promises: pipeline resolves after all chunks are written', async () => {
-    let out = '';
-    await pipeline(
-        Readable.from(['a', 'b']),
-        new Transform({
-            transform(chunk, _encoding, callback) {
-                callback(null, String(chunk).toUpperCase());
-            },
-        }),
-        new Writable({
-            write(chunk, _encoding, callback) {
-                out += String(chunk);
-                callback();
-            },
-        }),
-    );
-
-    strictEqual(out, 'AB');
-});
-
-Deno.test('stream.promises: pipeline accepts transform factory functions', async () => {
-    let out = '';
-    await pipeline(
-        Readable.from(['x', 'y']),
-        () => new Transform({
-            transform(chunk, _encoding, callback) {
-                callback(null, `${chunk}!`);
-            },
-        }),
-        new Writable({
-            write(chunk, _encoding, callback) {
-                out += String(chunk);
-                callback();
-            },
-        }),
-    );
-
-    strictEqual(out, 'x!y!');
-});
-
-Deno.test('stream.promises: pipeline rejects on transform errors', async () => {
-    let error: Error | null = null;
-    try {
+Deno.test('stream.promises: pipeline writes all chunks through transform instances and factories', async () => {
+    const createTransform = () => new Transform({
+        transform(chunk, _encoding, callback) {
+            callback(null, `${String(chunk).toUpperCase()}!`);
+        },
+    });
+    for (const useFactory of [false, true]) {
+        let out = '';
         await pipeline(
-            Readable.from(['x']),
-            new Transform({
-                transform(_chunk, _encoding, callback) {
-                    callback(new Error('transform-error'));
-                },
-            }),
+            Readable.from(['a', 'b']),
+            useFactory ? createTransform : createTransform(),
             new Writable({
-                write(_chunk, _encoding, callback) {
+                write(chunk, _encoding, callback) {
+                    out += String(chunk);
                     callback();
                 },
             }),
         );
-    } catch (e) {
-        error = e as Error;
-    }
 
-    ok(error);
-    strictEqual(error.message, 'transform-error');
+        strictEqual(out, 'A!B!');
+    }
+});
+
+Deno.test('stream.promises: pipeline rejects on transform errors', async () => {
+    const reason = new Error('transform-error');
+    await rejects(pipeline(
+        Readable.from(['x']),
+        new Transform({
+            transform(_chunk, _encoding, callback) {
+                callback(reason);
+            },
+        }),
+        new Writable({
+            write(_chunk, _encoding, callback) {
+                callback();
+            },
+        }),
+    ), (error: unknown) => error === reason);
 });
 
 Deno.test('stream.promises: finished resolves for writable finish', async () => {
@@ -85,29 +61,18 @@ Deno.test('stream.promises: finished resolves for writable finish', async () => 
 
 Deno.test('stream.promises: finished rejects on stream error', async () => {
     const stream = new PassThrough();
-    const done = finished(stream);
-    stream.destroy(new Error('finish-error'));
-
-    let error: Error | null = null;
-    try {
-        await done;
-    } catch (e) {
-        error = e as Error;
-    }
-
-    ok(error);
-    strictEqual(error.message, 'finish-error');
+    const reason = new Error('finish-error');
+    const rejected = rejects(finished(stream), (error: unknown) => error === reason);
+    stream.destroy(reason);
+    await rejected;
 });
 
 Deno.test('stream.promises: finished rejects when AbortSignal aborts', async () => {
     const controller = new AbortController();
-    const done = finished(new PassThrough(), { signal: controller.signal })
-        .then(() => null, (e) => e as Error);
+    const rejected = rejects(finished(new PassThrough(), { signal: controller.signal }),
+        (error: unknown) => error instanceof Error && error.message.includes('aborted'));
     controller.abort();
-
-    const error = await done;
-    ok(error);
-    ok(error.message.includes('aborted'));
+    await rejected;
 });
 
 Deno.test('stream.promises: finished supports Web ReadableStream through both imports', async () => {

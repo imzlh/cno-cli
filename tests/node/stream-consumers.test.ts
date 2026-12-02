@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import { Readable } from 'node:stream';
 import { arrayBuffer, blob, buffer, json, text } from 'node:stream/consumers';
 import { decodeUtf8, encodeUtf8 } from '../_helpers/bytes.ts';
@@ -50,32 +50,18 @@ Deno.test('stream.consumers: blob consumes Web ReadableStream chunks', async () 
 });
 
 Deno.test('stream.consumers: invalid stream argument rejects with TypeError', async () => {
-    let error: Error | null = null;
-    try {
-        await text({} as unknown as Readable);
-    } catch (e) {
-        error = e as Error;
-    }
-
-    ok(error instanceof TypeError);
-    ok(error.message.includes('stream'));
+    await rejects(text({} as unknown as Readable),
+        (error: unknown) => error instanceof TypeError && error.message.includes('stream'));
 });
 
 Deno.test('stream.consumers: Node Readable errors reject pending consumers', async () => {
+    const reason = new Error('read-failed');
     const readable = new Readable({
         read() {
             this.push('before');
-            this.destroy(new Error('read-failed'));
+            this.destroy(reason);
         },
     });
 
-    let error: Error | null = null;
-    try {
-        await text(readable);
-    } catch (e) {
-        error = e as Error;
-    }
-
-    ok(error);
-    strictEqual(error.message, 'read-failed');
+    await rejects(text(readable), (error: unknown) => error === reason);
 });
