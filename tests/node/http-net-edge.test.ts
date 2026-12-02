@@ -4,7 +4,7 @@ import * as net from 'node:net';
 
 // --- helpers ---------------------------------------------------------------
 
-function listen(server: http.Server, port = 0, host = '127.0.0.1'): Promise<void> {
+function listen(server: net.Server, port = 0, host = '127.0.0.1'): Promise<void> {
     return new Promise((resolve, reject) => {
         server.listen(port, host, () => resolve());
         server.once('error', reject);
@@ -14,13 +14,6 @@ function listen(server: http.Server, port = 0, host = '127.0.0.1'): Promise<void
 function close(server: http.Server): Promise<void> {
     return new Promise((resolve, reject) => {
         server.close((err?: Error) => err ? reject(err) : resolve());
-    });
-}
-
-function tcpListen(server: net.Server, port = 0, host = '127.0.0.1'): Promise<void> {
-    return new Promise((resolve, reject) => {
-        server.listen(port, host, () => resolve());
-        server.once('error', reject);
     });
 }
 
@@ -47,24 +40,20 @@ function httpGet(url: string): Promise<{ status: number; body: string; headers: 
 
 // --- http: writeHead rejects further header mutation once sent --------------
 
-Deno.test({ name: 'http: setHeader after writeHead throws headers-sent error', timeout: 10000 }, async () => {
+Deno.test({ name: 'http: writeHead rejects further header mutation and status changes', timeout: 10000 }, async () => {
     const server = http.createServer((_req, res) => {
         res.writeHead(200, { 'x-first': '1' });
-        let threw = false;
-        try {
-            res.setHeader('x-second', '2');
-        } catch (e: any) {
-            threw = true;
-            ok(/header/i.test(e.message), `error message should mention headers, got: ${e.message}`);
-        }
-        ok(threw, 'setHeader after writeHead must throw');
-        res.end();
+        throws(() => res.setHeader('x-second', '2'), /header/i);
+        throws(() => res.writeHead(500));
+        res.end('still-200');
     });
     await listen(server);
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
-        await httpGet(`http://127.0.0.1:${addr.port}/`);
+        const response = await httpGet(`http://127.0.0.1:${addr.port}/`);
+        strictEqual(response.status, 200);
+        strictEqual(response.body, 'still-200');
     } finally {
         await close(server);
     }
@@ -85,32 +74,6 @@ Deno.test({ name: 'http: writeHead accepts flat [k, v, k, v] header array', time
         strictEqual(r.body, 'ok');
         strictEqual(r.headers['x-a'], '1');
         strictEqual(r.headers['x-b'], '2');
-    } finally {
-        await close(server);
-    }
-});
-
-// --- http: writeHead is idempotent on status; second call throws ------------
-
-Deno.test({ name: 'http: second writeHead throws', timeout: 10000 }, async () => {
-    const server = http.createServer((_req, res) => {
-        res.writeHead(200);
-        let threw = false;
-        try {
-            res.writeHead(500);
-        } catch {
-            threw = true;
-        }
-        ok(threw, 'second writeHead must throw');
-        res.end('still-200');
-    });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        const r = await httpGet(`http://127.0.0.1:${addr.port}/`);
-        strictEqual(r.status, 200);
-        strictEqual(r.body, 'still-200');
     } finally {
         await close(server);
     }
@@ -214,7 +177,7 @@ Deno.test({ name: 'http upstream: Agent keepAlive stale idle sockets do not fail
         });
     });
 
-    await tcpListen(server);
+    await listen(server);
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
@@ -332,7 +295,7 @@ Deno.test({ name: 'http: client parser preserves split response header fields an
             }, 10);
         });
     });
-    await tcpListen(server);
+    await listen(server);
 
     try {
         const addr = server.address();
@@ -371,7 +334,7 @@ Deno.test({ name: 'http: client accepts close-delimited response body', timeout:
             socket.write('HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nclose-body', () => socket.destroy());
         });
     });
-    await tcpListen(server);
+    await listen(server);
 
     try {
         const addr = server.address();
@@ -399,7 +362,7 @@ Deno.test({ name: 'http: client marks response complete before end event', timeo
             }
         });
     });
-    await tcpListen(server);
+    await listen(server);
 
     try {
         const addr = server.address();
@@ -433,7 +396,7 @@ Deno.test({ name: 'http: client reports truncated content-length response', time
             socket.write('HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nabc', () => socket.destroy());
         });
     });
-    await tcpListen(server);
+    await listen(server);
 
     try {
         const addr = server.address();
@@ -466,7 +429,7 @@ Deno.test({ name: 'http: client treats 1xx as information before final response'
             );
         });
     });
-    await tcpListen(server);
+    await listen(server);
 
     try {
         const addr = server.address();
@@ -523,7 +486,7 @@ Deno.test({ name: 'http: client parser preserves response trailers', timeout: 10
             }, 10);
         });
     });
-    await tcpListen(server);
+    await listen(server);
 
     try {
         const addr = server.address();
@@ -574,7 +537,7 @@ Deno.test({ name: 'http: client emits upgrade for 101 response with head', timeo
             });
         });
     });
-    await tcpListen(server);
+    await listen(server);
 
     try {
         const addr = server.address();
@@ -650,7 +613,7 @@ Deno.test({ name: 'http: client emits connect for CONNECT response with head', t
             }, 10);
         });
     });
-    await tcpListen(server);
+    await listen(server);
 
     try {
         const addr = server.address();
@@ -718,7 +681,7 @@ Deno.test({ name: 'http: client CONNECT treats first 1xx response as tunnel head
             });
         });
     });
-    await tcpListen(server);
+    await listen(server);
 
     try {
         const addr = server.address();
@@ -865,7 +828,7 @@ Deno.test({ name: 'net: double resume() on a connected socket is idempotent', ti
         socket.resume(); // must not throw
         socket.pipe(socket);
     });
-    await tcpListen(server);
+    await listen(server);
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
@@ -897,7 +860,7 @@ Deno.test({ name: 'net: double resume() on a connected socket is idempotent', ti
 
 Deno.test({ name: 'net: TCP echo round-trip', timeout: 10000 }, async () => {
     const server = net.createServer((socket) => socket.pipe(socket));
-    await tcpListen(server);
+    await listen(server);
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
@@ -925,7 +888,7 @@ Deno.test({ name: 'net: socket timeout fires on inactivity', timeout: 10000 }, a
     const server = net.createServer((socket) => {
         // deliberately never write; client has a timeout
     });
-    await tcpListen(server);
+    await listen(server);
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
@@ -950,7 +913,7 @@ Deno.test({ name: 'net: socket timeout fires on inactivity', timeout: 10000 }, a
 
 Deno.test({ name: 'net: socket.address() reports local port after connect', timeout: 10000 }, async () => {
     const server = net.createServer((socket) => socket.end());
-    await tcpListen(server);
+    await listen(server);
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');

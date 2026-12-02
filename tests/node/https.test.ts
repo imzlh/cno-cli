@@ -5,44 +5,9 @@ import * as tls from 'node:tls';
 
 const ssl = import.meta.use('ssl');
 
-// --- 1. https.createServer is a function -----------------------------------
-
-Deno.test('https: createServer is a function', () => {
-    ok(typeof https.createServer === 'function');
-});
-
-// --- 2. https.request is a function -----------------------------------------
-
-Deno.test('https: request and get are functions', () => {
-    ok(typeof https.request === 'function');
-    ok(typeof https.get === 'function');
-});
-
-// --- 3. https.globalAgent exists -------------------------------------------
-
-Deno.test('https: globalAgent exists', () => {
-    ok(https.globalAgent);
-});
-
-// --- 4. https.createServer returns a server with listen/close --------------
-
-Deno.test('https: createServer returns a server', () => {
-    const s = https.createServer({});
-    ok(typeof s.listen === 'function');
-    ok(typeof s.close === 'function');
-    s.close();
-});
-
-// --- 5. https.STATUS_CODES is inherited from http ---------------------------
-
-Deno.test('https: STATUS_CODES populated', () => {
+Deno.test('https: status codes and methods match the public HTTP surface', () => {
     ok(https.STATUS_CODES[200] === 'OK');
     ok(https.STATUS_CODES[404] === 'Not Found');
-});
-
-// --- 6. https.METHODS is an array ------------------------------------------
-
-Deno.test('https: METHODS is an array', () => {
     ok(Array.isArray(https.METHODS));
     ok(https.METHODS.includes('GET'));
     // Same public Node surface as http.METHODS (alphabetical + QUERY).
@@ -51,53 +16,12 @@ Deno.test('https: METHODS is an array', () => {
     strictEqual(https.METHODS[0], 'ACL');
 });
 
-// --- 7. https.Agent is a constructor ---------------------------------------
-
-Deno.test('https: Agent is a constructor', () => {
-    ok(typeof https.Agent === 'function');
-});
-
-// --- 8. Agent maxSockets default -------------------------------------------
-
-Deno.test('https: Agent maxSockets default is Infinity', () => {
-    const a = new https.Agent();
-    ok(a.maxSockets === Infinity || typeof a.maxSockets === 'number');
-});
-
-Deno.test('https: Agent respects explicit keepAlive and maxSockets options', () => {
+Deno.test('https: Agent preserves defaults and explicit pool options', () => {
+    strictEqual(new https.Agent().maxSockets, Infinity);
     const agent = new https.Agent({ keepAlive: true, maxSockets: 5 });
     strictEqual(agent.options.keepAlive, true);
     strictEqual(agent.maxSockets, 5);
 });
-
-// --- 9. createServer with requestListener ----------------------------------
-
-Deno.test('https: createServer accepts requestListener', () => {
-    const s = https.createServer({}, (_req, res) => {});
-    ok(s);
-    s.close();
-});
-
-// --- 10. server address() returns null when not listening ------------------
-
-Deno.test('https: server.address() returns null before listen', () => {
-    const s = https.createServer({});
-    strictEqual(s.address(), null);
-    s.close();
-});
-
-Deno.test('https: request uses provided method and defaults to globalAgent', () => {
-    const req = https.request({ host: '127.0.0.1', port: 1, method: 'POST', rejectUnauthorized: false });
-    req.once('error', () => {});
-    try {
-        strictEqual(req.method, 'POST');
-        strictEqual(req.agent, https.globalAgent);
-    } finally {
-        req.destroy();
-    }
-});
-
-// --- 11. request/get surface the connection error path ----------------------
 
 Deno.test({ name: 'https: request to a closed port emits error', timeout: 10000 }, async () => {
     const probe = net.createServer();
@@ -117,8 +41,6 @@ Deno.test({ name: 'https: request to a closed port emits error', timeout: 10000 
     ok(errored, 'https.request to a closed port must error');
 });
 
-// --- 12. https server and client can complete a real TLS round-trip ---------
-
 Deno.test({ name: 'https: createServer serves a real TLS response', timeout: 10000 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
     const server = https.createServer({ cert, key }, (req, res) => {
@@ -127,6 +49,7 @@ Deno.test({ name: 'https: createServer serves a real TLS response', timeout: 100
         strictEqual(res.socket, req.socket);
         res.end('secure-ok');
     });
+    strictEqual(server.address(), null);
 
     await new Promise<void>((resolve, reject) => {
         const onError = (err: Error) => reject(err);
@@ -213,6 +136,7 @@ Deno.test({ name: 'https: server.close lets an active response finish', timeout:
 Deno.test({ name: 'https: request honors custom lookup with global agent', timeout: 10000 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
     const server = https.createServer({ cert, key }, (req, res) => {
+        strictEqual(req.method, 'POST');
         ok(String(req.headers.host).startsWith('example.test'));
         res.end('lookup-agent-ok');
     });
@@ -231,6 +155,7 @@ Deno.test({ name: 'https: request honors custom lookup with global agent', timeo
             const req = https.request({
                 host: 'example.test',
                 port: addr.port,
+                method: 'POST',
                 rejectUnauthorized: false,
                 lookup(hostname, options, callback) {
                     seen.push(`${hostname}:${options.family}`);
@@ -243,6 +168,8 @@ Deno.test({ name: 'https: request honors custom lookup with global agent', timeo
                 res.on('end', () => resolve(data));
             });
             req.once('error', reject);
+            strictEqual(req.method, 'POST');
+            strictEqual(req.agent, https.globalAgent);
             req.end();
         });
 
