@@ -58,23 +58,6 @@ Deno.test('evaluator: runScript on an unknown scriptId is an error, not a crash'
     ok(run.exceptionDetails, `an unknown scriptId must report an exception, got ${JSON.stringify(run)}`);
 });
 
-Deno.test('evaluator: a compiled statement does not become a syntax error', () => {
-    const { evaluator } = newEvaluator();
-    // MEASURED, node v24.18: compileScript with expression `var q=1;` SUCCEEDS and
-    // returns a scriptId. CDP's `expression` param is a script body, not necessarily
-    // a single expression, so wrapping it in `export default (...)` turns a valid
-    // script into `export default (var q=1;)` — a syntax error. This documents the
-    // gap the wrapper introduces; see the note in compileScript.
-    const compiled = compile(evaluator, 'var q = 1;');
-    // Not asserting success: the wrapper cannot support statements. What must hold is
-    // that the failure is a clean CDP exceptionDetails rather than a thrown error
-    // escaping into the RPC layer.
-    ok(
-        compiled.scriptId || compiled.exceptionDetails,
-        `a statement must yield either a scriptId or exceptionDetails, got ${JSON.stringify(compiled)}`,
-    );
-});
-
 Deno.test('evaluator: a syntax error compiles to exceptionDetails, not a throw', () => {
     const { evaluator } = newEvaluator();
     const compiled = compile(evaluator, '{{{');

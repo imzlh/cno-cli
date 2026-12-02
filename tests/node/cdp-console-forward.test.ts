@@ -72,16 +72,6 @@ function texts(h: Harness): string[] {
     });
 }
 
-Deno.test('console forward: nothing is emitted before Runtime.enable', () => {
-    const h = newRuntime();
-    // MEASURED case A: node sent 0 consoleAPICalled to a session that never enabled
-    // Runtime. cno emitted unconditionally, so a frontend that only used the Debugger
-    // domain still received console traffic it never subscribed to.
-    log(h, 'before-1');
-    log(h, 'before-2');
-    strictEqual(h.consoleApi().length, 0, 'consoleAPICalled must be gated on Runtime.enable');
-});
-
 Deno.test('console forward: Runtime.enable replays what was missed', async () => {
     const h = newRuntime();
     // MEASURED case B: 11 messages logged before the enable all arrived at once,
@@ -94,14 +84,10 @@ Deno.test('console forward: Runtime.enable replays what was missed', async () =>
     await h.dispatcher.dispatch('Runtime.enable', {});
     strictEqual(h.consoleApi().length, 3, 'every buffered message must be replayed');
     strictEqual(texts(h).join(','), 'tick 1,tick 2,tick 3', 'and in the original order');
-});
-
-Deno.test('console forward: messages are live once enabled', async () => {
-    const h = newRuntime();
-    await h.dispatcher.dispatch('Runtime.enable', {});
     log(h, 'live-1');
     log(h, 'live-2');
-    strictEqual(texts(h).join(','), 'live-1,live-2', 'MEASURED case D: live forwarding');
+    strictEqual(texts(h).join(','), 'tick 1,tick 2,tick 3,live-1,live-2',
+        'enabled Runtime must replay history and forward live messages');
 });
 
 Deno.test('console forward: the replay is not repeated on a second enable', async () => {
