@@ -68,27 +68,35 @@ Deno.test('zlib: brotli compress then decompress round-trips', () => {
     strictEqual(zlib.brotliDecompressSync(zlib.brotliCompressSync(new Uint8Array(0))).length, 0);
 });
 
-Deno.test('zlib upstream: BrotliCompress and BrotliDecompress classes stream data', async () => {
-    if (!brotliNativeAvailable()) return;
-
-    const brotliCompress = new zlib.BrotliCompress();
-    const brotliDecompress = new zlib.BrotliDecompress();
-    const chunks: Buffer[] = [];
-
-    brotliDecompress.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-    const done = new Promise<void>((resolve, reject) => {
-        brotliDecompress.on('end', resolve);
-        brotliCompress.on('error', reject);
-        brotliDecompress.on('error', reject);
+for (const [name, useFactory] of [
+    ['BrotliCompress and BrotliDecompress classes stream data', false],
+    ['Brotli streams preserve state across input chunks', true],
+] as const) {
+    Deno.test(`zlib upstream: ${name}`, async () => {
+        if (!brotliNativeAvailable()) return;
+        const compress = useFactory
+            ? zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+            : new zlib.BrotliCompress();
+        const decompress = useFactory ? zlib.createBrotliDecompress() : new zlib.BrotliDecompress();
+        const chunks: Buffer[] = [];
+        decompress.on('data', chunk => chunks.push(Buffer.from(chunk)));
+        const done = new Promise<void>((resolve, reject) => {
+            decompress.on('end', resolve);
+            compress.on('error', reject);
+            decompress.on('error', reject);
+        });
+        compress.pipe(decompress);
+        compress.write('hello');
+        if (useFactory) {
+            compress.write(' ');
+            compress.end('world');
+        } else {
+            compress.end();
+        }
+        await done;
+        strictEqual(Buffer.concat(chunks).toString(), useFactory ? 'hello world' : 'hello');
     });
-
-    brotliCompress.pipe(brotliDecompress);
-    brotliCompress.write('hello');
-    brotliCompress.end();
-
-    await done;
-    strictEqual(Buffer.concat(chunks).toString(), 'hello');
-});
+}
 
 Deno.test('zlib: gzip is byte-different from deflate (header/footer)', () => {
     const data = encodeUtf8('sample data for header check');
@@ -202,27 +210,6 @@ Deno.test('zlib upstream: createUnzip auto-detects split gzip and zlib headers',
         await done;
         ok(['gzip-data', 'zlib-data'].includes(Buffer.concat(chunks).toString()));
     }
-});
-
-Deno.test('zlib upstream: Brotli streams preserve state across input chunks', async () => {
-    if (!brotliNativeAvailable()) return;
-    const compress = zlib.createBrotliCompress({
-        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
-    });
-    const decompress = zlib.createBrotliDecompress();
-    const output: Buffer[] = [];
-    decompress.on('data', chunk => output.push(Buffer.from(chunk)));
-    const done = new Promise<void>((resolve, reject) => {
-        decompress.on('end', resolve);
-        compress.on('error', reject);
-        decompress.on('error', reject);
-    });
-    compress.pipe(decompress);
-    compress.write('hello');
-    compress.write(' ');
-    compress.end('world');
-    await done;
-    strictEqual(Buffer.concat(output).toString(), 'hello world');
 });
 
 Deno.test('zlib upstream: BrotliDecompress accepts a split compressed frame', async () => {

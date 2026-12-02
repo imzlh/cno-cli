@@ -1,4 +1,4 @@
-import { strictEqual } from 'node:assert';
+import { rejects, strictEqual, throws } from 'node:assert';
 import * as zlib from 'node:zlib';
 
 // Trailing bytes after a complete gzip member. Node's member walk stops as soon as
@@ -30,15 +30,6 @@ function gunzipWrites(writes: Buffer[]): Promise<string> {
     });
 }
 
-async function gunzipErrorCode(writes: Buffer[]): Promise<string> {
-    try {
-        await gunzipWrites(writes);
-        return 'no-error';
-    } catch (e) {
-        return (e as { code?: string }).code ?? 'no-code';
-    }
-}
-
 Deno.test('zlib: gunzipSync ignores non-zero trailing bytes after a NUL', () => {
     // [0, 1, 2, 3]: first byte NUL, rest non-zero. Node yields 'AAA'.
     strictEqual(zlib.gunzipSync(Buffer.concat([A, Buffer.from([0, 1, 2, 3])])).toString(), 'AAA');
@@ -59,10 +50,7 @@ Deno.test('zlib: adjacent gzip members still both decode', () => {
 
 Deno.test('zlib: non-zero trailing bytes are still an error', () => {
     // First trailing byte non-zero: Node treats it as a new member and fails.
-    let code = 'no-error';
-    try { zlib.gunzipSync(Buffer.concat([A, Buffer.from([1, 2, 3])])); }
-    catch (e) { code = (e as { code?: string }).code ?? 'no-code'; }
-    strictEqual(code, 'Z_DATA_ERROR');
+    throws(() => zlib.gunzipSync(Buffer.concat([A, Buffer.from([1, 2, 3])])), { code: 'Z_DATA_ERROR' });
 });
 
 Deno.test('zlib: gunzip stream ignores trailing bytes after a NUL', async () => {
@@ -81,27 +69,21 @@ Deno.test('zlib: gunzip stream still decodes adjacent members across writes', as
 });
 
 Deno.test('zlib: gunzip stream still rejects non-zero trailing bytes', async () => {
-    strictEqual(await gunzipErrorCode([A, Buffer.from([1, 2, 3])]), 'Z_DATA_ERROR');
+    await rejects(gunzipWrites([A, Buffer.from([1, 2, 3])]), { code: 'Z_DATA_ERROR' });
 });
 
 Deno.test('zlib: truncated input is still reported, not treated as padding', async () => {
     // Guards the fix against over-accepting: these must all stay errors.
-    let code = 'no-error';
-    try { zlib.gunzipSync(A.subarray(0, A.length - 3)); }
-    catch (e) { code = (e as { code?: string }).code ?? 'no-code'; }
-    strictEqual(code, 'Z_BUF_ERROR');
-    strictEqual(await gunzipErrorCode([A.subarray(0, A.length - 3)]), 'Z_BUF_ERROR');
+    throws(() => zlib.gunzipSync(A.subarray(0, A.length - 3)), { code: 'Z_BUF_ERROR' });
+    await rejects(gunzipWrites([A.subarray(0, A.length - 3)]), { code: 'Z_BUF_ERROR' });
     // A truncated second member after a NUL is discarded, matching Node.
     strictEqual(zlib.gunzipSync(Buffer.concat([A, Buffer.alloc(2), B.subarray(0, 8)])).toString(), 'AAA');
     // A truncated second member with no NUL separator is an error.
-    strictEqual(await gunzipErrorCode([A, B.subarray(0, 8)]), 'Z_BUF_ERROR');
+    await rejects(gunzipWrites([A, B.subarray(0, 8)]), { code: 'Z_BUF_ERROR' });
 });
 
 Deno.test('zlib: a leading NUL is not padding and must still fail', async () => {
     // trailingIsPadding must only apply *after* a finished member.
-    strictEqual(await gunzipErrorCode([Buffer.from([0]), A]), 'Z_DATA_ERROR');
-    let code = 'no-error';
-    try { zlib.gunzipSync(Buffer.alloc(16)); }
-    catch (e) { code = (e as { code?: string }).code ?? 'no-code'; }
-    strictEqual(code, 'Z_DATA_ERROR');
+    await rejects(gunzipWrites([Buffer.from([0]), A]), { code: 'Z_DATA_ERROR' });
+    throws(() => zlib.gunzipSync(Buffer.alloc(16)), { code: 'Z_DATA_ERROR' });
 });

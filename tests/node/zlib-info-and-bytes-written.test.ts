@@ -25,23 +25,23 @@ type Info = { buffer: Buffer; engine: { bytesWritten: number; _handle: unknown }
 // ---------------------------------------------------------------- info: true
 
 Deno.test('zlib: info:true returns {buffer, engine} from every one-shot', () => {
-    const cases: Array<[string, Buffer, string, number]> = [
-        ['gzipSync', IN, 'Gzip', 35],
-        ['deflateSync', IN, 'Deflate', 35],
-        ['deflateRawSync', IN, 'DeflateRaw', 35],
-        ['gunzipSync', zlib.gzipSync(IN), 'Gunzip', zlib.gzipSync(IN).length],
-        ['inflateSync', zlib.deflateSync(IN), 'Inflate', zlib.deflateSync(IN).length],
-        ['inflateRawSync', zlib.deflateRawSync(IN), 'InflateRaw', zlib.deflateRawSync(IN).length],
-        ['unzipSync', zlib.gzipSync(IN), 'Unzip', zlib.gzipSync(IN).length],
+    const cases: Array<[string, Buffer, string]> = [
+        ['gzipSync', IN, 'Gzip'],
+        ['deflateSync', IN, 'Deflate'],
+        ['deflateRawSync', IN, 'DeflateRaw'],
+        ['gunzipSync', zlib.gzipSync(IN), 'Gunzip'],
+        ['inflateSync', zlib.deflateSync(IN), 'Inflate'],
+        ['inflateRawSync', zlib.deflateRawSync(IN), 'InflateRaw'],
+        ['unzipSync', zlib.gzipSync(IN), 'Unzip'],
     ];
-    for (const [fn, input, engineName, expectWritten] of cases) {
+    for (const [fn, input, engineName] of cases) {
         const r = (zlib as unknown as Record<string, (b: Buffer, o: object) => Info>)[fn](input, { info: true });
         ok(!Buffer.isBuffer(r), `${fn}: info:true must not return a bare Buffer`);
         strictEqual(Object.keys(r).sort().join(','), 'buffer,engine', `${fn}: result keys`);
         ok(Buffer.isBuffer(r.buffer), `${fn}: .buffer must be a Buffer`);
         strictEqual(r.engine.constructor.name, engineName, `${fn}: engine class`);
         // bytesWritten is the INPUT length, not the output length.
-        strictEqual(r.engine.bytesWritten, expectWritten, `${fn}: engine.bytesWritten`);
+        strictEqual(r.engine.bytesWritten, input.length, `${fn}: engine.bytesWritten`);
         // Node releases the native handle on the returned engine.
         strictEqual(r.engine._handle, null, `${fn}: engine._handle must be null`);
     }
