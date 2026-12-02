@@ -87,27 +87,21 @@ Deno.test({ name: 'deno: KV openKv handles absolute paths and creates missing pa
     });
 });
 
-Deno.test({ name: 'deno: KV set/get/delete round-trip', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno: KV set/get/delete round-trip updates versionstamps', timeout: 10000 }, async () => {
     await withKv('basic', async (kv) => {
-        await kv.set(['a'], 'alpha');
+        const first = await kv.set(['a'], 'alpha');
         const entry = await kv.get(['a']);
         strictEqual(entry.value, 'alpha');
         ok(entry.versionstamp, 'entry must carry a versionstamp');
+
+        const second = await kv.set(['a'], 'updated');
+        ok(first.versionstamp !== second.versionstamp, 'versionstamp must change on update');
+        strictEqual((await kv.get(['a'])).value, 'updated');
 
         await kv.delete(['a']);
         const gone = await kv.get(['a']);
         strictEqual(gone.value, null);
         strictEqual(gone.versionstamp, null);
-    });
-});
-
-Deno.test({ name: 'deno: KV versionstamp changes on update', timeout: 10000 }, async () => {
-    await withKv('vs', async (kv) => {
-        const r1 = await kv.set(['v'], 'v1');
-        const r2 = await kv.set(['v'], 'v2');
-        ok(r1.versionstamp !== r2.versionstamp, 'versionstamp must change on update');
-        const entry = await kv.get(['v']);
-        strictEqual(entry.value, 'v2');
     });
 });
 
@@ -124,8 +118,7 @@ Deno.test({ name: 'deno: KV getMany returns entries in order, null for missing',
 
 Deno.test({ name: 'deno: KV value codec preserves structured edge values', timeout: 10000 }, async () => {
     await withKv('bjson-values', async (kv) => {
-        const date = new Date('2026-07-05T12:34:56.789Z');
-        await kv.set(['value'], {
+        const value = {
             empty: '',
             zero: 0,
             negZero: -0,
@@ -137,66 +130,11 @@ Deno.test({ name: 'deno: KV value codec preserves structured edge values', timeo
             negInf: -Infinity,
             big: -123456789012345678901234567890n,
             bytes: new Uint8Array([0, 1, 2, 255]),
-            date,
+            date: new Date('2026-07-05T12:34:56.789Z'),
             nested: [{ a: 1, b: false }],
-        });
-
-        const entry = await kv.get<any>(['value']);
-        strictEqual(entry.value.empty, '');
-        strictEqual(entry.value.zero, 0);
-        strictEqual(Object.is(entry.value.negZero, -0), true);
-        strictEqual(entry.value.no, false);
-        strictEqual(entry.value.nil, null);
-        strictEqual(entry.value.missing, undefined);
-        strictEqual(Number.isNaN(entry.value.nan), true);
-        strictEqual(entry.value.posInf, Infinity);
-        strictEqual(entry.value.negInf, -Infinity);
-        strictEqual(entry.value.big, -123456789012345678901234567890n);
-        deepStrictEqual([...entry.value.bytes], [0, 1, 2, 255]);
-        strictEqual(entry.value.date instanceof Date, true);
-        strictEqual(entry.value.date.getTime(), date.getTime());
-        deepStrictEqual(entry.value.nested, [{ a: 1, b: false }]);
-    });
-});
-
-Deno.test({ name: 'deno: KV list filters by prefix and returns keys', timeout: 10000 }, async () => {
-    await withKv('list', async (kv) => {
-        await kv.set(['p', '1'], 'p1');
-        await kv.set(['p', '2'], 'p2');
-        await kv.set(['q', '1'], 'q1');
-        const keys: unknown[] = [];
-        for await (const e of kv.list({ prefix: ['p'] })) keys.push(e.key);
-        ok(keys.length === 2, `expected 2 entries under prefix p, got ${keys.length}`);
-        ok(keys.every((k: any) => Array.isArray(k) && k[0] === 'p'));
-    });
-});
-
-Deno.test({ name: 'deno: KV list supports limit cursor and reverse iteration', timeout: 10000 }, async () => {
-    await withKv('list-cursor', async (kv) => {
-        for (const n of [1, 2, 3, 4]) {
-            await kv.set(['cursor', n], `v${n}`);
-        }
-
-        const first = kv.list<string>({ prefix: ['cursor'] }, { limit: 2 });
-        const a = await first.next();
-        const b = await first.next();
-        const done = await first.next();
-        strictEqual(a.value?.value, 'v1');
-        strictEqual(b.value?.value, 'v2');
-        strictEqual(done.done, true);
-        ok(first.cursor, 'iterator cursor must be set after yielding entries');
-
-        const rest: string[] = [];
-        for await (const entry of kv.list<string>({ prefix: ['cursor'] }, { cursor: first.cursor })) {
-            rest.push(entry.value);
-        }
-        deepStrictEqual(rest, ['v3', 'v4']);
-
-        const reverse: string[] = [];
-        for await (const entry of kv.list<string>({ prefix: ['cursor'] }, { reverse: true, limit: 3 })) {
-            reverse.push(entry.value);
-        }
-        deepStrictEqual(reverse, ['v4', 'v3', 'v2']);
+        };
+        await kv.set(['value'], value);
+        deepStrictEqual((await kv.get<typeof value>(['value'])).value, value);
     });
 });
 
@@ -250,18 +188,12 @@ Deno.test({ name: 'deno: KV atomic operations validate keys and cannot be reused
             /Too many checks/,
         );
 
-        await rejects(
-            async () => await kv.atomic().check({ key: ['bad-versionstamp'], versionstamp: '' }).commit(),
-            /Invalid versionstamp/,
-        );
-        await rejects(
-            async () => await kv.atomic().check({ key: ['bad-versionstamp'], versionstamp: 'xx'.repeat(10) }).commit(),
-            /Invalid versionstamp/,
-        );
-        await rejects(
-            async () => await kv.atomic().check({ key: ['bad-versionstamp'], versionstamp: 'aa'.repeat(11) }).commit(),
-            /Invalid versionstamp/,
-        );
+        for (const versionstamp of ['', 'xx'.repeat(10), 'aa'.repeat(11)]) {
+            await rejects(
+                async () => await kv.atomic().check({ key: ['bad-versionstamp'], versionstamp }).commit(),
+                /Invalid versionstamp/,
+            );
+        }
     });
 });
 
@@ -390,7 +322,7 @@ Deno.test({ name: 'deno: KV key ordering follows Deno key type ordering', timeou
     });
 });
 
-Deno.test({ name: 'deno: KV list selector boundaries batch limits and cursors', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno: KV list selectors batch limits cursors and reverse iteration', timeout: 10000 }, async () => {
     await withKv('list-boundaries', async (kv) => {
         const res = await kv.atomic()
             .set(['a'], -1)
@@ -406,6 +338,9 @@ Deno.test({ name: 'deno: KV list selector boundaries batch limits and cursors', 
         deepStrictEqual((await collect(kv.list({ prefix: [] }))).map((entry) => entry.key), [
             ['a'], ['a', 'a'], ['a', 'b'], ['a', 'c'], ['a', 'd'], ['a', 'e'], ['b'],
         ]);
+        deepStrictEqual((await collect(kv.list({ prefix: ['a'] }))).map((entry) => entry.key), [
+            ['a', 'a'], ['a', 'b'], ['a', 'c'], ['a', 'd'], ['a', 'e'],
+        ]);
         deepStrictEqual((await collect(kv.list({ prefix: ['a'], start: ['a', 'c'] }))).map((entry) => entry.key), [
             ['a', 'c'], ['a', 'd'], ['a', 'e'],
         ]);
@@ -419,8 +354,12 @@ Deno.test({ name: 'deno: KV list selector boundaries batch limits and cursors', 
         const first = kv.list({ prefix: ['a'] }, { limit: 2, batchSize: 2 });
         strictEqual((await first.next()).value?.value, 0);
         strictEqual((await first.next()).value?.value, 1);
+        strictEqual((await first.next()).done, true);
+        ok(first.cursor, 'iterator cursor must be set after yielding entries');
         const rest = await collect(kv.list({ prefix: ['a'] }, { cursor: first.cursor, batchSize: 2 }));
         deepStrictEqual(rest.map((entry) => entry.key), [['a', 'c'], ['a', 'd'], ['a', 'e']]);
+        const reverse = await collect(kv.list({ prefix: ['a'] }, { reverse: true, limit: 3 }));
+        deepStrictEqual(reverse.map((entry) => entry.value), [4, 3, 2]);
 
         await rejects(async () => await collect(kv.list({ prefix: ['a'], start: ['a'] })), /Start key/);
         await rejects(async () => await collect(kv.list({ prefix: ['a'], end: ['b'] })), /End key/);
@@ -645,14 +584,7 @@ Deno.test({ name: 'deno: KV operations reject after close', timeout: 10000 }, as
         const kv = await Deno.openKv(path);
         kv.close();
 
-        let err: Error | null = null;
-        try {
-            await kv.get(['closed']);
-        } catch (e) {
-            err = e as Error;
-        }
-        ok(err);
-        strictEqual(err!.message, 'KV database is closed');
+        await rejects(async () => await kv.get(['closed']), { message: 'KV database is closed' });
 
         await rejects(async () => {
             await kv.listenQueue(() => {});
