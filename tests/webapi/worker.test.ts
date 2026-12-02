@@ -156,73 +156,46 @@ Deno.test({ name: 'Worker upstream: blob URL worker can dynamically import blob 
     }
 });
 
-Deno.test({ name: 'Worker: postMessage transfers ArrayBuffer views', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        self.onmessage = (event) => {
-            const view = event.data.view;
-            self.postMessage({
-                isUint8Array: view instanceof Uint8Array,
-                byteOffset: view.byteOffset,
-                length: view.length,
-                second: view[1],
-                bufferLength: view.buffer.byteLength,
+for (const useOptions of [false, true]) {
+    Deno.test({ name: `Worker: postMessage transfers ArrayBuffer views (${useOptions ? 'options' : 'array'})`, timeout: 10000 }, async () => {
+        const file = writeWorker(`
+            self.onmessage = (event) => {
+                const view = event.data.view;
+                self.postMessage({
+                    isUint8Array: view instanceof Uint8Array,
+                    byteOffset: view.byteOffset,
+                    length: view.length,
+                    first: view[0],
+                    second: view[1],
+                    bufferLength: view.buffer.byteLength,
+                });
+            };
+        `);
+        const worker = new Worker(file);
+        try {
+            const values = useOptions ? [51, 52, 53] : [10, 11, 12];
+            const buffer = new ArrayBuffer(8);
+            const view = new Uint8Array(buffer, 2, 3);
+            view.set(values);
+            const reply: any = await new Promise((resolve, reject) => {
+                worker.onmessage = (event) => resolve(event.data);
+                worker.onerror = reject;
+                if (useOptions) worker.postMessage({ view }, { transfer: [buffer] });
+                else worker.postMessage({ view }, [buffer]);
             });
-        };
-    `);
-    const worker = new Worker(file);
-    try {
-        const buffer = new ArrayBuffer(8);
-        const view = new Uint8Array(buffer, 2, 3);
-        view.set([10, 11, 12]);
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-            worker.postMessage({ view }, [buffer]);
-        });
-        ok(reply.isUint8Array);
-        strictEqual(reply.byteOffset, 2);
-        strictEqual(reply.length, 3);
-        strictEqual(reply.second, 11);
-        strictEqual(reply.bufferLength, 8);
-        strictEqual(buffer.byteLength, 0);
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
-
-Deno.test({ name: 'Worker: postMessage accepts transfer options object', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        self.onmessage = (event) => {
-            const view = event.data.view;
-            self.postMessage({
-                byteOffset: view.byteOffset,
-                length: view.length,
-                first: view[0],
-                bufferLength: view.buffer.byteLength,
-            });
-        };
-    `);
-    const worker = new Worker(file);
-    try {
-        const buffer = new ArrayBuffer(8);
-        const view = new Uint8Array(buffer, 2, 3);
-        view.set([51, 52, 53]);
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-            worker.postMessage({ view }, { transfer: [buffer] });
-        });
-        strictEqual(reply.byteOffset, 2);
-        strictEqual(reply.length, 3);
-        strictEqual(reply.first, 51);
-        strictEqual(reply.bufferLength, 8);
-        strictEqual(buffer.byteLength, 0);
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
+            ok(reply.isUint8Array);
+            strictEqual(reply.byteOffset, 2);
+            strictEqual(reply.length, 3);
+            strictEqual(reply.first, values[0]);
+            strictEqual(reply.second, values[1]);
+            strictEqual(reply.bufferLength, 8);
+            strictEqual(buffer.byteLength, 0);
+        } finally {
+            worker.terminate();
+            unlinkSync(file);
+        }
+    });
+}
 
 Deno.test({ name: 'Worker: postMessage transfer-only ArrayBuffer detaches without payload reference', timeout: 10000 }, async () => {
     const file = writeWorker(`
@@ -990,67 +963,41 @@ Deno.test({ name: 'Worker: preventDefault on rejection error suppresses core std
     }
 });
 
-Deno.test({ name: 'Worker: self.postMessage transfers ArrayBuffer views', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        const buffer = new ArrayBuffer(8);
-        const view = new Uint8Array(buffer, 2, 3);
-        view.set([31, 32, 33]);
-        self.postMessage({ view }, [buffer]);
-        self.postMessage({ afterDetach: buffer.byteLength });
-    `);
-    const worker = new Worker(file);
-    try {
-        const messages: any[] = await new Promise((resolve, reject) => {
-            const out: any[] = [];
-            worker.onmessage = (event) => {
-                out.push(event.data);
-                if (out.length === 2) resolve(out);
-            };
-            worker.onerror = reject;
-        });
-        const received = messages[0].view;
-        ok(received instanceof Uint8Array);
-        strictEqual(received.byteOffset, 2);
-        strictEqual(received.length, 3);
-        strictEqual(received[1], 32);
-        strictEqual(received.buffer.byteLength, 8);
-        strictEqual(messages[1].afterDetach, 0);
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
-
-Deno.test({ name: 'Worker: self.postMessage accepts transfer options object', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        const buffer = new ArrayBuffer(8);
-        const view = new Uint8Array(buffer, 2, 3);
-        view.set([61, 62, 63]);
-        self.postMessage({ view }, { transfer: [buffer] });
-        self.postMessage({ afterDetach: buffer.byteLength });
-    `);
-    const worker = new Worker(file);
-    try {
-        const messages: any[] = await new Promise((resolve, reject) => {
-            const out: any[] = [];
-            worker.onmessage = (event) => {
-                out.push(event.data);
-                if (out.length === 2) resolve(out);
-            };
-            worker.onerror = reject;
-        });
-        const received = messages[0].view;
-        ok(received instanceof Uint8Array);
-        strictEqual(received.byteOffset, 2);
-        strictEqual(received.length, 3);
-        strictEqual(received[2], 63);
-        strictEqual(received.buffer.byteLength, 8);
-        strictEqual(messages[1].afterDetach, 0);
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
+for (const useOptions of [false, true]) {
+    Deno.test({ name: `Worker: self.postMessage transfers ArrayBuffer views (${useOptions ? 'options' : 'array'})`, timeout: 10000 }, async () => {
+        const values = useOptions ? [61, 62, 63] : [31, 32, 33];
+        const file = writeWorker(`
+            const buffer = new ArrayBuffer(8);
+            const view = new Uint8Array(buffer, 2, 3);
+            view.set(${JSON.stringify(values)});
+            if (${useOptions}) self.postMessage({ view }, { transfer: [buffer] });
+            else self.postMessage({ view }, [buffer]);
+            self.postMessage({ afterDetach: buffer.byteLength });
+        `);
+        const worker = new Worker(file);
+        try {
+            const messages: any[] = await new Promise((resolve, reject) => {
+                const out: any[] = [];
+                worker.onmessage = (event) => {
+                    out.push(event.data);
+                    if (out.length === 2) resolve(out);
+                };
+                worker.onerror = reject;
+            });
+            const received = messages[0].view;
+            const index = useOptions ? 2 : 1;
+            ok(received instanceof Uint8Array);
+            strictEqual(received.byteOffset, 2);
+            strictEqual(received.length, 3);
+            strictEqual(received[index], values[index]);
+            strictEqual(received.buffer.byteLength, 8);
+            strictEqual(messages[1].afterDetach, 0);
+        } finally {
+            worker.terminate();
+            unlinkSync(file);
+        }
+    });
+}
 
 Deno.test({ name: 'Worker upstream: message handler errors dispatch cancelable error events', timeout: 10000 }, async () => {
     const file = writeWorker(`
@@ -1310,55 +1257,34 @@ Deno.test({ name: 'Worker: self.postMessage clones structured data types', timeo
     }
 });
 
-Deno.test({ name: 'Worker: transferred MessagePort relays messages', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        self.onmessage = (event) => {
-            const port = event.data.port;
-            port.onmessage = (message) => {
-                port.postMessage({ echo: message.data });
+for (const useOptions of [false, true]) {
+    Deno.test({ name: `Worker: transferred MessagePort relays messages (${useOptions ? 'options' : 'array'})`, timeout: 10000 }, async () => {
+        const file = writeWorker(`
+            self.onmessage = (event) => {
+                const port = event.data.port;
+                port.onmessage = (message) => {
+                    port.postMessage({ echo: message.data });
+                };
             };
-        };
-    `);
-    const worker = new Worker(file);
-    const channel = new MessageChannel();
-    try {
-        worker.postMessage({ port: channel.port1 }, [channel.port1]);
-        const reply = new Promise<any>((resolve) => {
-            channel.port2.onmessage = (event) => resolve(event.data);
-        });
-        channel.port2.postMessage('ping');
-        strictEqual((await reply).echo, 'ping');
-    } finally {
-        worker.terminate();
-        channel.port2.close();
-        unlinkSync(file);
-    }
-});
-
-Deno.test({ name: 'Worker: postMessage can transfer MessagePort with options object', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        self.onmessage = (event) => {
-            const port = event.data.port;
-            port.onmessage = (message) => {
-                port.postMessage({ echo: message.data });
-            };
-        };
-    `);
-    const worker = new Worker(file);
-    const channel = new MessageChannel();
-    try {
-        worker.postMessage({ port: channel.port1 }, { transfer: [channel.port1] });
-        const reply = new Promise<any>((resolve) => {
-            channel.port2.onmessage = (event) => resolve(event.data);
-        });
-        channel.port2.postMessage('ping-options');
-        strictEqual((await reply).echo, 'ping-options');
-    } finally {
-        worker.terminate();
-        channel.port2.close();
-        unlinkSync(file);
-    }
-});
+        `);
+        const worker = new Worker(file);
+        const channel = new MessageChannel();
+        try {
+            if (useOptions) worker.postMessage({ port: channel.port1 }, { transfer: [channel.port1] });
+            else worker.postMessage({ port: channel.port1 }, [channel.port1]);
+            const reply = new Promise<any>((resolve) => {
+                channel.port2.onmessage = (event) => resolve(event.data);
+            });
+            const message = useOptions ? 'ping-options' : 'ping';
+            channel.port2.postMessage(message);
+            strictEqual((await reply).echo, message);
+        } finally {
+            worker.terminate();
+            channel.port2.close();
+            unlinkSync(file);
+        }
+    });
+}
 
 Deno.test({ name: 'Worker: postMessage exposes transfer-only MessagePort in event.ports', timeout: 10000 }, async () => {
     const file = writeWorker(`
