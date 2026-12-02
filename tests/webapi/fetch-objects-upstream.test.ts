@@ -27,11 +27,7 @@ Deno.test('webapi fetch upstream: Headers iteration callbacks and Set-Cookie edg
         ['name2', 'value2'],
     ]);
     ok(entries.every(([, , parent]) => parent === headers));
-    deepStrictEqual([...headers], [
-        ['content-type', 'value3'],
-        ['name1', 'value1'],
-        ['name2', 'value2'],
-    ]);
+    deepStrictEqual([...headers], entries.map(([key, value]) => [key, value]));
 
     const cookies = new Headers([
         ['Set-Cookie', 'foo=bar'],

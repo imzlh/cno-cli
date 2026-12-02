@@ -665,16 +665,11 @@ Deno.test('TextEncoderStream: a surrogate pair split across chunks survives', as
     ];
     for (const [label, chunks] of cases) {
         const ts = new TextEncoderStream();
-        const parts: Uint8Array[] = [];
-        const done = (async () => { for await (const p of ts.readable) parts.push(p); })();
+        const done = collect(ts.readable);
         const writer = ts.writable.getWriter();
         for (const c of chunks) await writer.write(c);
         await writer.close();
-        await withTimeout(done, 4000, `encode ${label}`);
-        const total = parts.reduce((a, p) => a + p.length, 0);
-        const flat = new Uint8Array(total);
-        let o = 0;
-        for (const p of parts) { flat.set(p, o); o += p.length; }
+        const flat = await withTimeout(done, 4000, `encode ${label}`);
         // The stream must agree with encoding the whole string at once.
         deepStrictEqual(Array.from(flat), Array.from(new TextEncoder().encode(chunks.join(''))),
             `${label} must encode identically to TextEncoder`);
