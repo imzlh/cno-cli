@@ -3,27 +3,12 @@ import { COLOR, STYLE_MAP } from './types';
 import type { JSColorizer } from './colorizer';
 import type { CompletionEngine } from './completion';
 import type { HistoryStore } from './history';
-import { openReplInput, openReplOutput } from './file-stdio';
-import type { ReplInputHandle, ReplOutputHandle } from './file-stdio';
+import { openReplInput } from './file-stdio';
+import type { ReplInputHandle } from './file-stdio';
 
 // ==================== Types ====================
 
 export type KeyCommand = () => EditorCommandResult | void;
-
-export type TerminalSize =
-    | { width?: number; columns?: number }
-    | [number, number];
-
-export interface ResizableOutput {
-    readonly size?: TerminalSize;
-    getWindowSize?: () => TerminalSize;
-    getwinsize?: () => TerminalSize;
-}
-
-function isResizableOutput(value: unknown): value is ResizableOutput {
-    if (value === null || typeof value !== 'object') return false;
-    return 'size' in value || 'getWindowSize' in value || 'getwinsize' in value;
-}
 
 export type EditorCommandResult =
     | { type: 'continue' }
@@ -53,10 +38,10 @@ export interface LineEditorHost {
 }
 
 type RawInput = CModuleStreams.Pipe | CModuleStreams.Stream | ReplInputHandle;
-type RawOutput = CModuleStreams.Pipe | CModuleStreams.Stream | ReplOutputHandle;
 
 export interface LineEditorOptions {
     tty: boolean;
+    output?: CModuleStreams.TTY;
 }
 
 // ==================== Line Editor ====================
@@ -71,7 +56,7 @@ export class LineEditor {
     #quoteFlag = false;
 
     #stdin: RawInput;
-    #stdout: RawOutput;
+    #output: CModuleStreams.TTY | undefined;
     #termWidth = 80;
     #termCursorX = 0;   // cursor X after prompt (start of input area)
     #inputRows = 0;     // rendered rows below the prompt line
@@ -89,13 +74,9 @@ export class LineEditor {
     constructor(host: LineEditorHost, opts: LineEditorOptions) {
         this.#host = host;
         this.#tty = opts.tty;
+        this.#output = opts.output;
         const os = import.meta.use('os');
         const streams = import.meta.use('streams');
-        if (os.guessHandle(os.STDOUT_FILENO) === 'tty') {
-            this.#stdout = new streams.TTY(os.STDOUT_FILENO, false) as RawOutput;
-        } else {
-            this.#stdout = openReplOutput(os.STDOUT_FILENO);
-        }
         if (opts.tty) {
             const stdin = new streams.TTY(os.STDIN_FILENO, true);
             stdin.mode = streams.TTY_MODE_RAW_VT;
@@ -551,10 +532,7 @@ export class LineEditor {
     #refreshTermWidth(): void {
         if (!this.#tty) return;
         try {
-            if (!isResizableOutput(this.#stdout)) return;
-            const out = this.#stdout;
-            const size = out.size ?? out.getWindowSize?.() ?? out.getwinsize?.();
-            const width = Array.isArray(size) ? size[0] : (size?.width ?? size?.columns);
+            const width = this.#output?.size.width;
             if (typeof width === 'number' && Number.isInteger(width) && width > 0) this.#termWidth = width;
         } catch {}
     }

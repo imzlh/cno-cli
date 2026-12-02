@@ -91,15 +91,16 @@ export class CnoRepl implements LineEditorHost {
             colors: true,
         };
         // Redirected stdio needs the fd shim; Pipe.open() accepts pipes only.
+        let output: CModuleStreams.TTY | undefined;
         if (os.guessHandle(os.STDOUT_FILENO) === 'tty') {
-            this.#stdout = new streams.TTY(os.STDOUT_FILENO, false);
+            this.#stdout = output = new streams.TTY(os.STDOUT_FILENO, false);
             this.#stdoutIsatty = true;
         } else {
             this.#stdout = openReplOutput(os.STDOUT_FILENO);
         }
 
         this.#isatty = os.guessHandle(os.STDIN_FILENO) === 'tty';
-        this.#editor = new LineEditor(this, { tty: this.#isatty });
+        this.#editor = new LineEditor(this, { tty: this.#isatty, output });
         if (!this.#isatty) {
             console.warn('stdin is not a TTY, some features may not work');
         }

@@ -135,7 +135,7 @@ test('REPL configures raw VT input and restores normal mode', async () => {
     const modes = [];
     let failRestore = false;
     class TTY {
-        size = [80, 24];
+        size = { width: 80, height: 24 };
         constructor(fd) { this.fd = fd; }
         set mode(value) {
             if (failRestore) throw new Error('TTY is closing');
@@ -148,7 +148,7 @@ test('REPL configures raw VT input and restores normal mode', async () => {
         fs: {},
     };
     const { LineEditor } = await fixture('src/commands/repl/line-editor.ts', { __test_use__: name => native[name] });
-    const editor = new LineEditor({}, { tty: true });
+    const editor = new LineEditor({}, { tty: true, output: new TTY(1) });
     assert.deepEqual(modes, [[0, 2]]);
     editor.setTerminalMode(0);
     assert.deepEqual(modes, [[0, 2], [0, 0]]);
@@ -168,13 +168,50 @@ test('REPL file input does not create a terminal or set its mode', async () => {
     assert.equal(terminals, 0);
 });
 
+test('REPL editor tracks shared output width and retains its fallback', async () => {
+    let width = 4, sizeReads = 0;
+    const output = { get size() {
+        sizeReads++;
+        if (width === null) throw new Error('TTY is closing');
+        return { width, height: 24 };
+    } };
+    let printed = '';
+    const host = {
+        config: { ps1: '', ps2: '', colors: false, showTime: false },
+        multilineText: '', history: { resetCursor() {} },
+        print(value) { printed += value; }, flush() {},
+    };
+    const native = {
+        os: { STDIN_FILENO: 0, guessHandle: () => 'file' },
+        streams: { TTY: class {}, TTY_MODE_RAW_VT: 2 }, fs: {},
+    };
+    const { LineEditor } = await fixture('src/commands/repl/line-editor.ts', { __test_use__: name => native[name] });
+    const editor = new LineEditor(host, { tty: true, output });
+    editor.readBytes(new TextEncoder().encode('abcdef'));
+    assert.ok(printed.endsWith('\x1b[3G'));
+    width = 5;
+    editor.render();
+    assert.ok(printed.endsWith('\x1b[2G'));
+    for (width of [0, -1, 1.5, NaN, null]) {
+        editor.render();
+        assert.ok(printed.endsWith('\x1b[2G'));
+    }
+    const redirected = new LineEditor(host, { tty: true });
+    redirected.readBytes(new TextEncoder().encode('abcdef'));
+    assert.ok(printed.endsWith('\x1b[7G'));
+    const reads = sizeReads;
+    new LineEditor(host, { tty: false, output }).beginLine();
+    assert.equal(sizeReads, reads);
+});
+
 async function replFixture(t, { startRead, stopRead } = {}) {
     let signal;
     let input;
+    let outputs = 0;
     class TTY {
-        size = [80, 24];
+        size = { width: 80, height: 24 };
         mode = 0;
-        constructor(_fd, readable) { if (readable) input = this; }
+        constructor(_fd, readable) { if (readable) input = this; else outputs++; }
         startRead() { startRead?.(); }
         stopRead() { stopRead?.(); }
         write() {}
@@ -200,6 +237,7 @@ async function replFixture(t, { startRead, stopRead } = {}) {
         __test_use__: name => native[name],
     });
     const repl = new CnoRepl({ history: { resetCursor() {}, close() {} } });
+    assert.equal(outputs, 1);
     t.after(() => repl.cleanup());
     return { repl, input, interrupt: () => signal() };
 }
@@ -249,7 +287,7 @@ for (const mode of ['file', 'tty']) {
         let reads = 0;
         let input;
         class TTY {
-            size = [80, 24];
+            size = { width: 80, height: 24 };
             mode = 0;
             constructor(fd, readable) { if (fd === 0 && readable) input = this; }
             startRead() {
