@@ -1,4 +1,4 @@
-import { doesNotThrow, strictEqual, ok, match } from 'node:assert';
+import { strictEqual, ok, match } from 'node:assert';
 import * as console_ from 'node:console';
 import { Console } from 'node:console';
 import process from 'node:process';
@@ -21,6 +21,7 @@ async function captureWarnings(fn: () => void): Promise<string[]> {
 // --- 1. console.log/info/warn/error write to the right stream --------------
 
 Deno.test('console: Console is callable without new', async () => {
+    strictEqual(console_.Console, Console);
     let out = '';
     const stdout = new Writable({ write(c: Buffer, _e, cb) { out += c.toString(); cb(); } });
     const CallableConsole = Console as unknown as (stream: NodeJS.WritableStream) => InstanceType<typeof Console>;
@@ -69,35 +70,37 @@ Deno.test('console: assert only writes when assertion is false', async () => {
 
 // --- 3. console.count / countReset ----------------------------------------
 
-Deno.test('console: count increments and countReset clears', async () => {
+Deno.test('console: named and default counters increment and reset', async () => {
     let out = '';
     const stdout = new Writable({ write(c: Buffer, _e, cb) { out += c.toString(); cb(); } });
     const stderr = new Writable({ write(_c: Buffer, _e, cb) { cb(); } });
     const c = new Console(stdout, stderr);
-    c.count('a');
-    c.count('a');
-    c.countReset('a');
-    c.count('a');
+    for (const label of ['a', undefined]) {
+        c.count(label);
+        c.count(label);
+        c.countReset(label);
+        c.count(label);
+    }
     await new Promise((r) => setTimeout(r, 10));
-    ok(out.includes('a: 1'));
-    ok(out.includes('a: 2'));
-    // after reset, the next is 1 again
-    const idx = out.lastIndexOf('a:');
-    ok(out.slice(idx).startsWith('a: 1'), 'after countReset, count restarts at 1');
+    strictEqual(out, 'a: 1\na: 2\na: 1\ndefault: 1\ndefault: 2\ndefault: 1\n');
 });
 
 // --- 4. console.time / timeEnd --------------------------------------------
 
-Deno.test('console: time/timeEnd logs elapsed', async () => {
+Deno.test('console: named and default timers log elapsed time and extra arguments', async () => {
     let out = '';
     const stdout = new Writable({ write(c: Buffer, _e, cb) { out += c.toString(); cb(); } });
     const stderr = new Writable({ write(_c: Buffer, _e, cb) { cb(); } });
     const c = new Console(stdout, stderr);
     c.time('t');
+    c.time();
     await new Promise((r) => setTimeout(r, 20));
+    c.timeLog('t', 'mid');
     c.timeEnd('t');
+    c.timeLog();
+    c.timeEnd();
     await new Promise((r) => setTimeout(r, 10));
-    match(out, /t: \d+\.\d+ms/, 'timeEnd must log elapsed ms');
+    match(out, /^t: \d+\.\d+ms mid\nt: \d+\.\d+ms\ndefault: \d+\.\d+ms\ndefault: \d+\.\d+ms\n$/);
 });
 
 // --- 5. console.dir inspects an object ------------------------------------
@@ -166,30 +169,6 @@ Deno.test('console: groupCollapsed indents like group', async () => {
     strictEqual(out, 'G\n  x\n');
 });
 
-Deno.test('console: timeLog includes label and extra arguments', async () => {
-    let out = '';
-    const stdout = new Writable({ write(c: Buffer, _e, cb) { out += c.toString(); cb(); } });
-    const c = new Console(stdout);
-    c.time('t');
-    c.timeLog('t', 'mid');
-    c.timeEnd('t');
-    await new Promise((r) => setTimeout(r, 10));
-    match(out, /t: \d+\.\d+ms mid/);
-    match(out, /t: \d+\.\d+ms/);
-});
-
-// --- 8. global console exists ---------------------------------------------
-
-Deno.test('global console exists', () => {
-    ok(typeof console !== 'undefined');
-    ok(typeof console.log === 'function');
-    ok(typeof console.error === 'function');
-});
-
-Deno.test('console: namespace Console export matches named import', () => {
-    strictEqual(console_.Console, Console);
-});
-
 Deno.test('console: single-stream constructor routes error output to the same stream', async () => {
     let out = '';
     const stdout = new Writable({ write(c: Buffer, _e, cb) { out += c.toString(); cb(); } });
@@ -197,16 +176,6 @@ Deno.test('console: single-stream constructor routes error output to the same st
     c.error('e');
     await new Promise((r) => setTimeout(r, 10));
     strictEqual(out, 'e\n');
-});
-
-Deno.test('console: count without label uses default label', async () => {
-    let out = '';
-    const stdout = new Writable({ write(c: Buffer, _e, cb) { out += c.toString(); cb(); } });
-    const c = new Console(stdout);
-    c.count();
-    c.count();
-    await new Promise((r) => setTimeout(r, 10));
-    strictEqual(out, 'default: 1\ndefault: 2\n');
 });
 
 Deno.test('console: countReset missing label emits process warning', async () => {
@@ -266,17 +235,6 @@ Deno.test('console: clear writes terminal clear escape sequence', async () => {
     c.clear();
     await new Promise((r) => setTimeout(r, 10));
     strictEqual(out, '\x1b[2J\x1b[0;0H\n');
-});
-
-Deno.test('console upstream: time and count methods tolerate missing labels', () => {
-    const stdout = new Writable({ write(_c: Buffer, _e, cb) { cb(); } });
-    const c = new Console(stdout);
-
-    doesNotThrow(() => c.time());
-    doesNotThrow(() => c.timeLog());
-    doesNotThrow(() => c.timeEnd());
-    doesNotThrow(() => c.count());
-    doesNotThrow(() => c.countReset());
 });
 
 Deno.test('console upstream: formats cross-realm built-in objects', async () => {

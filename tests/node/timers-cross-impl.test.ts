@@ -31,56 +31,30 @@ const g = globalThis as unknown as {
     clearImmediate: typeof timers.clearImmediate;
 };
 
-/** Schedules via `make`, cancels via `clear`, resolves true if the callback ran. */
-function firedAfterClear(
-    make: (fn: () => void) => unknown,
-    clear: (handle: never) => void,
-): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
-        let fired = false;
-        const handle = make(() => { fired = true; });
-        clear(handle as never);
-        // 120ms is ~8x the 15ms delay used below and well clear of the ~15.6ms
-        // Windows timer floor, so a surviving timer has ample room to fire.
-        g.setTimeout(() => resolve(fired), 120);
-    });
-}
-
-// --- Timeout: every creator x clearer combination, incl. the mismatched clearer
-
-Deno.test('timers cross-impl: a global Timeout is cancelled by the module clearTimeout', async () => {
-    strictEqual(await firedAfterClear((f) => g.setTimeout(f, 15), (h) => timers.clearTimeout(h)), false);
-});
-
-Deno.test('timers cross-impl: a module Timeout is cancelled by the global clearTimeout', async () => {
-    strictEqual(await firedAfterClear((f) => timers.setTimeout(f, 15), (h) => g.clearTimeout(h)), false);
-});
-
-// Node accepts a Timeout at clearInterval and vice versa; both are one C call here.
-Deno.test('timers cross-impl: a global Timeout is cancelled by the module clearInterval', async () => {
-    strictEqual(await firedAfterClear((f) => g.setTimeout(f, 15), (h) => timers.clearInterval(h)), false);
-});
-
-Deno.test('timers cross-impl: a module Timeout is cancelled by the global clearInterval', async () => {
-    strictEqual(await firedAfterClear((f) => timers.setTimeout(f, 15), (h) => g.clearInterval(h)), false);
-});
-
-// --- Interval: an uncancelled interval is the worst leak, so cover both ways
-
-Deno.test('timers cross-impl: a global Interval is cancelled by the module clearInterval', async () => {
-    strictEqual(await firedAfterClear((f) => g.setInterval(f, 15), (h) => timers.clearInterval(h)), false);
-});
-
-Deno.test('timers cross-impl: a module Interval is cancelled by the global clearInterval', async () => {
-    strictEqual(await firedAfterClear((f) => timers.setInterval(f, 15), (h) => g.clearInterval(h)), false);
-});
-
-Deno.test('timers cross-impl: a global Interval is cancelled by the module clearTimeout', async () => {
-    strictEqual(await firedAfterClear((f) => g.setInterval(f, 15), (h) => timers.clearTimeout(h)), false);
-});
-
-Deno.test('timers cross-impl: a module Interval is cancelled by the global clearTimeout', async () => {
-    strictEqual(await firedAfterClear((f) => timers.setInterval(f, 15), (h) => g.clearTimeout(h)), false);
+Deno.test('timers cross-impl: timeout and interval cancellation works across facades and handle forms', async () => {
+    const facades = [['global', g], ['module', timers]] as const;
+    const handles: unknown[] = [];
+    const fired: string[] = [];
+    try {
+        for (const [from, make] of facades) {
+            for (const method of ['setTimeout', 'setInterval'] as const) {
+                for (const [via, clear] of facades) {
+                    for (const clearer of ['clearTimeout', 'clearInterval'] as const) {
+                        for (const numeric of [false, true]) {
+                            const label = `${from}.${method}/${via}.${clearer}/${numeric ? 'id' : 'object'}`;
+                            const handle = make[method](() => fired.push(label), 15);
+                            handles.push(handle);
+                            clear[clearer]((numeric ? Number(handle) : handle) as never);
+                        }
+                    }
+                }
+            }
+        }
+        await new Promise<void>(resolve => g.setTimeout(resolve, 120));
+        strictEqual(fired.join(','), '', 'these cancellation cells still ran');
+    } finally {
+        for (const handle of handles) nativeTimers.clearTimeout(Number(handle));
+    }
 });
 
 Deno.test('timers cross-impl: global clear functions accept raw native timer ids', () => {
@@ -127,12 +101,22 @@ Deno.test('timers cross-impl: clearImmediate cancels an untracked native immedia
     strictEqual(fired, false);
 });
 
-Deno.test('timers cross-impl: a global Immediate is cancelled by the module clearImmediate', async () => {
-    strictEqual(await firedAfterClear((f) => g.setImmediate(f), (h) => timers.clearImmediate(h)), false);
-});
-
-Deno.test('timers cross-impl: a module Immediate is cancelled by the global clearImmediate', async () => {
-    strictEqual(await firedAfterClear((f) => timers.setImmediate(f), (h) => g.clearImmediate(h)), false);
+Deno.test('timers cross-impl: clearImmediate cancels across both facades', async () => {
+    const handles: unknown[] = [];
+    const fired: string[] = [];
+    try {
+        for (const [from, make] of [['global', g.setImmediate], ['module', timers.setImmediate]] as const) {
+            for (const [via, clear] of [['global', g.clearImmediate], ['module', timers.clearImmediate]] as const) {
+                const handle = make(() => fired.push(`${from}/${via}`));
+                handles.push(handle);
+                clear(handle as never);
+            }
+        }
+        await new Promise<void>(resolve => g.setTimeout(resolve, 20));
+        strictEqual(fired.join(','), '', 'these cancellation cells still ran');
+    } finally {
+        for (const handle of handles) nativeTimers.clearImmediate(Number(handle));
+    }
 });
 
 Deno.test('timers cross-impl: clearTimeout does not cancel an Immediate handle', async () => {
@@ -230,25 +214,6 @@ Deno.test('timers cross-impl: Timeout and Immediate handles have distinct ids', 
 
 // --- Timeout methods remain safe after the native timer leaves its registry.
 // Ref preference remains observable and mutable even when the timer is gone.
-
-Deno.test('timers cross-impl: module Timeout ref/unref/hasRef are safe after clear', () => {
-    const t = timers.setTimeout(() => {}, 5000);
-    timers.clearTimeout(t);
-    // Must not throw.
-    t.hasRef();
-    strictEqual(t.unref(), t, 'unref() returns this');
-    strictEqual(t.ref(), t, 'ref() returns this');
-});
-
-Deno.test('timers cross-impl: module Timeout ref/unref/hasRef are safe after it fires', async () => {
-    const t = await new Promise<ReturnType<typeof timers.setTimeout>>((resolve) => {
-        const h = timers.setTimeout(() => resolve(h), 15);
-    });
-    // The one-shot has already been destroyed natively by now.
-    t.hasRef();
-    strictEqual(t.unref(), t, 'unref() returns this');
-    strictEqual(t.ref(), t, 'ref() returns this');
-});
 
 Deno.test('timers cross-impl: global Timeout ref state is safe after clear and fire', async () => {
     const cleared = g.setTimeout(() => {}, 5000) as unknown as {
@@ -378,20 +343,6 @@ Deno.test('timers cross-impl: unref/ref move hasRef on both implementations', ()
     g.clearTimeout(gt as never);
 });
 
-// --- timers/promises shares neither handle class: it schedules through the
-// native binding directly and hands back no handle at all, so `ref: false` is
-// the only cancellation-adjacent control. Pin that it is honoured and that the
-// promise still settles.
-
-// --- timers/promises shares neither handle class: it schedules through the
-// native binding directly and hands back no handle at all, so `ref: false` is
-// the only cancellation-adjacent control.
-//
-// Note `ref: false` as the ONLY pending work never resolves — the unref'd timer
-// cannot hold the loop open, so the process exits first. Measured identical in
-// Node v24.18.0 and cno (/d/tmp/ag-timers/p14-reffalse.cjs: both print only
-// "EXIT"). A ref'd timer therefore has to keep the loop alive across the wait.
-
 Deno.test('timers cross-impl: timers/promises setTimeout honours ref:false while the loop is held open', async () => {
     const keepAlive = timers.setInterval(() => {}, 20);
     try {
@@ -399,10 +350,6 @@ Deno.test('timers cross-impl: timers/promises setTimeout honours ref:false while
     } finally {
         timers.clearInterval(keepAlive);
     }
-});
-
-Deno.test('timers cross-impl: timers/promises setTimeout resolves with its value', async () => {
-    strictEqual(await timersPromises.setTimeout(15, 'plain'), 'plain');
 });
 
 Deno.test('timers cross-impl: node:timers promises namespace is the same object as the submodule', () => {

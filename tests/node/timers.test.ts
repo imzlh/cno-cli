@@ -14,37 +14,10 @@ Deno.test('timers: timeout scheduled after sync work uses current loop time', as
     ok(elapsed >= 50, `timer fired too early after ${elapsed}ms`);
 });
 
-// --- 1. setTimeout returns an object with refresh/Unref -------------------
-
-Deno.test('timers: setTimeout returns a Timeout', () => {
-    const t = timers.setTimeout(() => {}, 1000);
-    ok(t);
-    if (typeof (t as any).refresh === 'function') (t as any).refresh();
-    if (typeof (t as any).unref === 'function') (t as any).unref();
-    if (typeof (t as any).ref === 'function') (t as any).ref();
-    timers.clearTimeout(t);
-});
-
-// --- 2. setInterval returns an object; clearInterval cancels ----------------
-
-Deno.test('timers: setInterval returns Timeout; clearInterval cancels', () => {
-    let n = 0;
-    const id = setInterval(() => { n++; }, 10);
-    clearInterval(id);
-    ok(typeof id === 'object' || typeof id === 'number');
-});
-
-// --- 3. setImmediate returns an object; clearImmediate cancels -------------
-
-Deno.test('timers: setImmediate returns Immediate; clearImmediate cancels', () => {
-    const id = setImmediate(() => {});
-    clearImmediate(id);
-    ok(typeof id === 'object' || typeof id === 'number');
-});
-
 Deno.test('timers: Immediate ref state toggles like Node', () => {
     const id = timers.setImmediate(() => {});
     try {
+        strictEqual(id._destroyed, false);
         strictEqual(id.hasRef(), true);
         strictEqual(id.unref(), id);
         strictEqual(id.hasRef(), false);
@@ -53,6 +26,7 @@ Deno.test('timers: Immediate ref state toggles like Node', () => {
     } finally {
         timers.clearImmediate(id);
     }
+    strictEqual(id._destroyed, true);
 });
 
 Deno.test('timers: Immediate callback receives its handle and sees completed state', async () => {
@@ -101,13 +75,6 @@ Deno.test('timers: cleared and fired Immediate handles are unreferenced', async 
     strictEqual(fired?.hasRef(), false);
 });
 
-// --- 4. clearTimeout of already-fired timer is safe ------------------------
-
-Deno.test('timers: clearTimeout after fire is safe', () => {
-    const id = setTimeout(() => {}, 1);
-    setTimeout(() => clearTimeout(id), 50); // clearing after it likely fired
-});
-
 // --- 5. timer callbacks receive extra arguments ----------------------------
 
 Deno.test('timers: setTimeout forwards extra arguments', async () => {
@@ -122,22 +89,6 @@ Deno.test('timers: setImmediate forwards extra arguments', async () => {
         setImmediate((a: string, b: string) => resolve(`${a}:${b}`), 'left', 'right');
     });
     strictEqual(result, 'left:right');
-});
-
-Deno.test('timers: clearTimeout cancels a pending callback', async () => {
-    let fired = false;
-    const id = setTimeout(() => { fired = true; }, 20);
-    clearTimeout(id);
-    await timersP.setTimeout(40);
-    strictEqual(fired, false);
-});
-
-Deno.test('timers: clearTimeout accepts Timeout numeric primitive', async () => {
-    let fired = false;
-    const id = timers.setTimeout(() => { fired = true; }, 20);
-    timers.clearTimeout(Number(id));
-    await timersP.setTimeout(40);
-    strictEqual(fired, false);
 });
 
 Deno.test('timers: Timeout refresh reschedules pending callback', async () => {
@@ -259,29 +210,13 @@ Deno.test('timers.promises.scheduler: wait rejects with AbortError', async () =>
     strictEqual(err?.cause, 'stop');
 });
 
-Deno.test('timers.promises.scheduler: yield resumes asynchronously', async () => {
-    const order: string[] = [];
-    order.push('sync');
-    const p = timersP.scheduler.yield().then(() => order.push('yield'));
-    order.push('after');
-    await p;
-    strictEqual(order.join(','), 'sync,after,yield');
-});
-
-Deno.test('timers.promises.scheduler: yield runs after queued microtasks', async () => {
-    const order: string[] = [];
+Deno.test('timers.promises.scheduler: yield resumes asynchronously after queued microtasks', async () => {
+    const order = ['sync'];
     const yielded = timersP.scheduler.yield().then(() => order.push('yield'));
+    order.push('after');
     queueMicrotask(() => order.push('microtask'));
     await yielded;
-    strictEqual(order.join(','), 'microtask,yield');
-});
-
-// --- 15. global setTimeout/setInterval are the same as module exports -------
-
-Deno.test('timers: global setTimeout is function', () => {
-    ok(typeof setTimeout === 'function');
-    ok(typeof setInterval === 'function');
-    ok(typeof setImmediate === 'function');
+    strictEqual(order.join(','), 'sync,after,microtask,yield');
 });
 
 // --- 16. clearTimeout with invalid id is safe -------------------------------
@@ -309,13 +244,6 @@ Deno.test('timers upstream: Timeout exposes _idleTimeout, _repeat and _destroyed
     timers.clearInterval(i);
     strictEqual(i._repeat, 25);
     strictEqual(i._idleTimeout, -1);
-});
-
-Deno.test('timers upstream: Immediate exposes _destroyed', () => {
-    const im = timers.setImmediate(() => {});
-    strictEqual(im._destroyed, false);
-    timers.clearImmediate(im);
-    strictEqual(im._destroyed, true);
 });
 
 // --- 18. delay clamping ----------------------------------------------------
@@ -472,12 +400,12 @@ Deno.test('timers.promises: setInterval return() ends the iterator', async () =>
 // from inside its own handler (the `if (t._destroyed) return;` guard).
 
 Deno.test('timers: one-shot _destroyed is false during the callback', async () => {
-    const seen = await new Promise<{ inCb: boolean; after: boolean; inCbRef: boolean; afterRef: boolean }>((resolve) => {
+    const seen = await new Promise<{ inCb: boolean; after: boolean; inCbRef: boolean; afterRef: boolean; timer: ReturnType<typeof timers.setTimeout> }>((resolve) => {
         const t = timers.setTimeout(() => {
             const inCb = (t as unknown as { _destroyed: boolean })._destroyed;
             const inCbRef = t.hasRef();
             timers.setTimeout(() => {
-                resolve({ inCb, after: (t as unknown as { _destroyed: boolean })._destroyed, inCbRef, afterRef: t.hasRef() });
+                resolve({ inCb, after: (t as unknown as { _destroyed: boolean })._destroyed, inCbRef, afterRef: t.hasRef(), timer: t });
             }, 10);
         }, 5);
     });
@@ -485,6 +413,10 @@ Deno.test('timers: one-shot _destroyed is false during the callback', async () =
     strictEqual(seen.after, true, '_destroyed must be true after the callback returns');
     strictEqual(seen.inCbRef, true, 'execution must preserve the handle ref preference');
     strictEqual(seen.afterRef, true, 'completion must preserve the handle ref preference');
+    strictEqual(seen.timer.unref(), seen.timer);
+    strictEqual(seen.timer.hasRef(), false);
+    strictEqual(seen.timer.ref(), seen.timer);
+    strictEqual(seen.timer.hasRef(), true);
 });
 
 Deno.test('timers: clearing a Timeout preserves its ref preference', () => {
@@ -536,71 +468,4 @@ Deno.test('timers: refresh() from inside the callback keeps the timer live', asy
     strictEqual(seen.runs, 2, 'refresh() inside the callback must re-arm the timer');
     strictEqual(seen.destroyedAfterRefresh, false, 'refresh() must leave _destroyed false');
     strictEqual(seen.refAfterRefresh, true, 'refresh() must preserve the handle ref preference');
-});
-
-// --- cross-boundary cancellation -------------------------------------------
-// globalThis.setImmediate (webapi) and node:timers' setImmediate were separate
-// implementations with separate registries, so a handle created through one
-// could not be cancelled through the other: clearImmediate silently no-oped and
-// the "cancelled" callback still ran. Every cell of the matrix must cancel.
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-Deno.test('timers: clearImmediate cancels across the global/module boundary', async () => {
-    const setters = { global: globalThis.setImmediate, module: timers.setImmediate };
-    const clearers = { global: globalThis.clearImmediate, module: timers.clearImmediate };
-    const stillRan: string[] = [];
-
-    for (const from of ['global', 'module'] as const) {
-        for (const via of ['global', 'module'] as const) {
-            let ran = false;
-            const handle = setters[from](() => { ran = true; });
-            clearers[via](handle);
-            await sleep(40);
-            if (ran) stillRan.push(`${from}+${via}`);
-        }
-    }
-    strictEqual(stillRan.join(','), '', 'these cells did not cancel');
-});
-
-Deno.test('timers: clearTimeout/clearInterval cancel across the global/module boundary', async () => {
-    const stillRan: string[] = [];
-
-    // Bound on purpose: cno's global timers reject a `this` that is not
-    // globalThis (validateTimerThis, cno/src/webapi/basic.ts:852) where Node
-    // accepts any receiver. That is a separate defect from the registry split
-    // this test covers, so it must not mask the matrix result.
-    const timeoutSet = { global: globalThis.setTimeout.bind(globalThis), module: timers.setTimeout };
-    const timeoutClear = { global: globalThis.clearTimeout.bind(globalThis), module: timers.clearTimeout };
-    const intervalSet = { global: globalThis.setInterval.bind(globalThis), module: timers.setInterval };
-    const intervalClear = { global: globalThis.clearInterval.bind(globalThis), module: timers.clearInterval };
-
-    for (const from of ['global', 'module'] as const) {
-        for (const via of ['global', 'module'] as const) {
-            let ranT = false;
-            timeoutClear[via](timeoutSet[from](() => { ranT = true; }, 10) as never);
-            let ranI = false;
-            const iv = intervalSet[from](() => { ranI = true; }, 10);
-            intervalClear[via](iv as never);
-            await sleep(50);
-            // Stop a still-live interval before it pollutes later cells.
-            if (ranI) globalThis.clearInterval(iv as never);
-            if (ranT) stillRan.push(`timeout:${from}+${via}`);
-            if (ranI) stillRan.push(`interval:${from}+${via}`);
-        }
-    }
-    strictEqual(stillRan.join(','), '', 'these cells did not cancel');
-});
-
-Deno.test('timers: a timer cancels by its primitive id across the boundary', async () => {
-    // Node accepts the numeric id, not just the handle object.
-    let ranA = false;
-    const a = globalThis.setTimeout(() => { ranA = true; }, 10);
-    timers.clearTimeout((a as unknown as { [Symbol.toPrimitive](): number })[Symbol.toPrimitive]());
-    let ranB = false;
-    const b = timers.setTimeout(() => { ranB = true; }, 10);
-    globalThis.clearTimeout((b as unknown as { [Symbol.toPrimitive](): number })[Symbol.toPrimitive]());
-    await sleep(50);
-    strictEqual(ranA, false, 'global handle must clear via the module by primitive id');
-    strictEqual(ranB, false, 'module handle must clear via the global by primitive id');
 });

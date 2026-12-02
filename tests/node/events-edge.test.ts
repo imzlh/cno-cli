@@ -13,18 +13,6 @@ import {
     setMaxListeners,
 } from 'node:events';
 
-// --- 1. once() fires exactly once -------------------------------------------
-
-Deno.test('events: once fires exactly once', () => {
-    const ee = new EventEmitter();
-    let n = 0;
-    ee.once('e', () => { n++; });
-    ee.emit('e');
-    ee.emit('e');
-    ee.emit('e');
-    strictEqual(n, 1);
-});
-
 // --- 2. prependListener runs before normal listeners ------------------------
 
 Deno.test('events: prependListener runs first', () => {
@@ -72,20 +60,6 @@ Deno.test('events: removeAllListeners clears all events', () => {
     ee.removeAllListeners();
     strictEqual(ee.listenerCount('a'), 0);
     strictEqual(ee.listenerCount('b'), 0);
-});
-
-// --- 6. setMaxListeners / getMaxListeners -----------------------------------
-
-Deno.test('events: setMaxListeners updates the limit', () => {
-    const ee = new EventEmitter();
-    ee.setMaxListeners(25);
-    strictEqual(ee.getMaxListeners(), 25);
-});
-
-// --- 7. defaultMaxListeners is 10 -------------------------------------------
-
-Deno.test('events: defaultMaxListeners is 10', () => {
-    strictEqual(EventEmitter.defaultMaxListeners, 10);
 });
 
 // --- 8. emit returns true when listeners exist, false otherwise -------------
@@ -250,31 +224,6 @@ Deno.test('events: once rejects with AbortError for an already-aborted signal', 
     strictEqual(err?.cause, 'stop');
     strictEqual(ee.listenerCount('data'), 0);
     strictEqual(ee.listenerCount('error'), 0);
-});
-
-// --- 15. getEventListeners returns registered listeners --------------------
-
-Deno.test('events: getEventListeners returns array', () => {
-    const ee = new EventEmitter();
-    const fn = () => {};
-    ee.on('e', fn);
-    const list = getEventListeners(ee, 'e') as unknown as { listeners?: unknown[] } | unknown[];
-    const arr = Array.isArray(list) ? list : (list as { listeners: unknown[] }).listeners;
-    ok(Array.isArray(arr));
-});
-
-// --- 16. rawListeners exposes once wrappers --------------------------------
-
-Deno.test('events: rawListeners exposes once wrapper with original listener', () => {
-    const ee = new EventEmitter();
-    const fn = () => {};
-    ee.once('ready', fn);
-
-    const raw = ee.rawListeners('ready');
-    strictEqual(raw.length, 1);
-    ok(raw[0] !== fn, 'raw once listener must be the wrapper');
-    strictEqual((raw[0] as any).listener, fn);
-    strictEqual(ee.listeners('ready')[0], fn);
 });
 
 // --- 17. newListener / removeListener meta-events --------------------------
@@ -709,25 +658,16 @@ Deno.test('events: once wrappers are unwrapped by listeners but not rawListeners
     const emitter = new EventEmitter();
     const original = () => {};
     emitter.once('o', original);
+    deepStrictEqual(getEventListeners(emitter, 'o'), [original]);
     strictEqual(emitter.listeners('o')[0], original);
+    strictEqual(emitter.rawListeners('o').length, 1);
     ok(emitter.rawListeners('o')[0] !== original);
     strictEqual((emitter.rawListeners('o')[0] as { listener: unknown }).listener, original);
     strictEqual(emitter.listenerCount('o', original), 1);
 });
 
-// `off` must be the SAME function object as `removeListener`, not a wrapper that
-// delegates to it. Measured on node v24.18:
-//   EventEmitter.prototype.off === EventEmitter.prototype.removeListener  -> true
-// The identity is load-bearing, not cosmetic: a subclass that defines
-// `removeListener(...) { return this.off(...) }` -- the pattern minipass (and so
-// tar) uses -- recurses forever against a delegating wrapper. That surfaced as an
-// unhandled `Maximum call stack size exceeded` thrown from inside `off`, which
-// hung `tar.c` until the 60s timeout in tests/npm/ecosystem-more.test.ts.
-Deno.test('events: off is the same function object as removeListener', () => {
-    strictEqual(EventEmitter.prototype.off, EventEmitter.prototype.removeListener);
-});
-
 Deno.test('events: a subclass aliasing removeListener to off does not recurse', () => {
+    strictEqual(EventEmitter.prototype.off, EventEmitter.prototype.removeListener);
     class Sub extends EventEmitter {
         override removeListener(name: string | symbol, fn: (...args: unknown[]) => void): this {
             return this.off(name, fn) as this;
