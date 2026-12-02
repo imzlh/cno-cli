@@ -8,13 +8,6 @@ import { withTempDir } from '../_helpers/temp.ts';
 const engine = import.meta.use('engine');
 const nativeError = import.meta.use('error');
 
-function deferred<T>() {
-    let resolve!: (value: T) => void;
-    let reject!: (error: unknown) => void;
-    const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-    return { promise, resolve, reject };
-}
-
 function nativeFileHandle(overrides: Partial<CModuleAsyncFS.FileHandle>): CModuleAsyncFS.FileHandle {
     const date = new Date(0);
     return {
@@ -54,47 +47,48 @@ async function withFile<T>(name: string, content: string, fn: (path: string) => 
     });
 }
 
+async function withOpenFile<T>(
+    name: string,
+    content: string,
+    flags: string,
+    fn: (handle: Awaited<ReturnType<typeof open>>) => T | Promise<T>,
+): Promise<T> {
+    return withFile(name, content, async (path) => {
+        const handle = await open(path, flags);
+        try {
+            return await fn(handle);
+        } finally {
+            await handle.close();
+        }
+    });
+}
+
 // FileHandle: tricky cases are (1) open/read/write/close lifecycle,
 // (2) read with position + offset, (3) write at position, (4) truncate,
 // (5) close is idempotent, (6) operations after close throw.
 
 Deno.test('fs.promises.FileHandle: open + read + close lifecycle', async () => {
-    await withFile('a.txt', 'hello-world', async (path) => {
-        const fh = await open(path, 'r');
-        try {
-            const buf = Buffer.alloc(5);
-            const { bytesRead } = await fh.read(buf, 0, 5, 0);
-            strictEqual(bytesRead, 5);
-            strictEqual(decodeUtf8(buf), 'hello');
-        } finally {
-            await fh.close();
-        }
+    await withOpenFile('a.txt', 'hello-world', 'r', async (fh) => {
+        const buf = Buffer.alloc(5);
+        const { bytesRead } = await fh.read(buf, 0, 5, 0);
+        strictEqual(bytesRead, 5);
+        strictEqual(decodeUtf8(buf), 'hello');
     });
 });
 
 Deno.test('fs.promises.FileHandle: read with offset does not overwrite prefix', async () => {
-    await withFile('b.txt', 'abcdefgh', async (path) => {
-        const fh = await open(path, 'r');
-        try {
-            const buf = Buffer.from('XXXXXXXX');
-            await fh.read(buf, 1, 4, 2); // read 'cdef' into buf[1..4]
-            strictEqual(buf[0], 'X'.charCodeAt(0), 'prefix must be untouched');
-            strictEqual(decodeUtf8(buf.slice(1, 5)), 'cdef');
-        } finally {
-            await fh.close();
-        }
+    await withOpenFile('b.txt', 'abcdefgh', 'r', async (fh) => {
+        const buf = Buffer.from('XXXXXXXX');
+        await fh.read(buf, 1, 4, 2); // read 'cdef' into buf[1..4]
+        strictEqual(buf[0], 'X'.charCodeAt(0), 'prefix must be untouched');
+        strictEqual(decodeUtf8(buf.slice(1, 5)), 'cdef');
     });
 });
 
 Deno.test('fs.promises.FileHandle: read at EOF reports zero bytes', async () => {
-    await withFile('read-eof.txt', 'abc', async (path) => {
-        const fh = await open(path, 'r');
-        try {
-            const result = await fh.read(Buffer.alloc(4), 0, 4, 3);
-            strictEqual(result.bytesRead, 0);
-        } finally {
-            await fh.close();
-        }
+    await withOpenFile('read-eof.txt', 'abc', 'r', async (fh) => {
+        const result = await fh.read(Buffer.alloc(4), 0, 4, 3);
+        strictEqual(result.bytesRead, 0);
     });
 });
 
@@ -126,46 +120,30 @@ Deno.test('fs.promises.FileHandle: truncate shortens the file', async () => {
 });
 
 Deno.test('fs.promises.FileHandle: stat returns file size', async () => {
-    await withFile('e.txt', '12345', async (path) => {
-        const fh = await open(path, 'r');
-        try {
-            const st = await fh.stat();
-            strictEqual(st.size, 5);
-            ok(st.isFile());
+    await withOpenFile('e.txt', '12345', 'r', async (fh) => {
+        const st = await fh.stat();
+        strictEqual(st.size, 5);
+        ok(st.isFile());
 
-            const bigintStats = await fh.stat({ bigint: true });
-            strictEqual(typeof bigintStats.size, 'bigint');
-            strictEqual(bigintStats.size, 5n);
-            strictEqual(typeof bigintStats.mtimeMs, 'bigint');
-            ok(bigintStats.isFile());
-        } finally {
-            await fh.close();
-        }
+        const bigintStats = await fh.stat({ bigint: true });
+        strictEqual(bigintStats.size, 5n);
+        strictEqual(typeof bigintStats.mtimeMs, 'bigint');
+        ok(bigintStats.isFile());
     });
 });
 
 Deno.test('fs.promises.FileHandle: fd is numeric and readFile supports encoding', async () => {
-    await withFile('fd-readfile.txt', 'abcdef', async (path) => {
-        const fh = await open(path, 'r');
-        try {
-            ok(typeof fh.fd === 'number' && fh.fd > 0);
-            strictEqual(await fh.readFile('utf8'), 'abcdef');
-        } finally {
-            await fh.close();
-        }
+    await withOpenFile('fd-readfile.txt', 'abcdef', 'r', async (fh) => {
+        ok(typeof fh.fd === 'number' && fh.fd > 0);
+        strictEqual(await fh.readFile('utf8'), 'abcdef');
     });
 });
 
 Deno.test('fs.promises.FileHandle: readFile starts at the current offset without zero padding', async () => {
-    await withFile('fd-readfile-offset.txt', 'abcdef', async (path) => {
-        const fh = await open(path, 'r');
-        try {
-            const prefix = Buffer.alloc(2);
-            strictEqual((await fh.read(prefix, 0, prefix.length, null)).bytesRead, 2);
-            strictEqual(await fh.readFile('utf8'), 'cdef');
-        } finally {
-            await fh.close();
-        }
+    await withOpenFile('fd-readfile-offset.txt', 'abcdef', 'r', async (fh) => {
+        const prefix = Buffer.alloc(2);
+        strictEqual((await fh.read(prefix, 0, prefix.length, null)).bytesRead, 2);
+        strictEqual(await fh.readFile('utf8'), 'cdef');
     });
 });
 
@@ -198,33 +176,23 @@ Deno.test('fs.promises.FileHandle: writev writes multiple buffers and reports by
 });
 
 Deno.test('fs.promises.FileHandle: readv fills ArrayBufferView buffers and reports bytesRead', async () => {
-    await withFile('readv.txt', 'abcdef', async (path) => {
-        const fh = await open(path, 'r');
-        try {
-            const first = Buffer.alloc(2);
-            const secondBytes = new Uint8Array(3);
-            const second = new DataView(secondBytes.buffer);
-            const buffers = [first, second] as const;
-            const result = await fh.readv(buffers, 1);
-            strictEqual(result.bytesRead, 5);
-            strictEqual(result.buffers, buffers);
-            strictEqual(decodeUtf8(first), 'bc');
-            strictEqual(decodeUtf8(secondBytes), 'def');
-        } finally {
-            await fh.close();
-        }
+    await withOpenFile('readv.txt', 'abcdef', 'r', async (fh) => {
+        const first = Buffer.alloc(2);
+        const secondBytes = new Uint8Array(3);
+        const second = new DataView(secondBytes.buffer);
+        const buffers = [first, second] as const;
+        const result = await fh.readv(buffers, 1);
+        strictEqual(result.bytesRead, 5);
+        strictEqual(result.buffers, buffers);
+        strictEqual(decodeUtf8(first), 'bc');
+        strictEqual(decodeUtf8(secondBytes), 'def');
     });
 });
 
 Deno.test('fs.promises.FileHandle: sync and datasync are callable', async () => {
-    await withFile('sync.txt', 'abc', async (path) => {
-        const fh = await open(path, 'r+');
-        try {
-            strictEqual(await fh.sync(), undefined);
-            strictEqual(await fh.datasync(), undefined);
-        } finally {
-            await fh.close();
-        }
+    await withOpenFile('sync.txt', 'abc', 'r+', async (fh) => {
+        strictEqual(await fh.sync(), undefined);
+        strictEqual(await fh.datasync(), undefined);
     });
 });
 
@@ -232,9 +200,7 @@ Deno.test('fs.promises.FileHandle: close is idempotent', async () => {
     await withFile('f.txt', 'x', async (path) => {
         const fh = await open(path, 'r');
         await fh.close();
-        let threw = false;
-        try { await fh.close(); } catch { threw = true; }
-        ok(!threw, 'second close must not throw');
+        await fh.close();
     });
 });
 
@@ -242,13 +208,7 @@ Deno.test('fs.promises.FileHandle: read after close throws', async () => {
     await withFile('g.txt', 'data', async (path) => {
         const fh = await open(path, 'r');
         await fh.close();
-        let threw = false;
-        try {
-            await fh.read(Buffer.alloc(4), 0, 4, 0);
-        } catch {
-            threw = true;
-        }
-        ok(threw, 'read after close must throw');
+        await rejects(async () => fh.read(Buffer.alloc(4), 0, 4, 0));
     });
 });
 
@@ -281,9 +241,9 @@ Deno.test('fs.promises.FileHandle: close drains accepted direct and compound I/O
 
 Deno.test('fs.promises.FileHandle: close shares the drain then invalidates before native close completes', async () => {
     for (const mode of ['success', 'reject', 'throw'] as const) {
-        const first = deferred<number>();
-        const second = deferred<number>();
-        const nativeClose = deferred<void>();
+        const first = Promise.withResolvers<number>();
+        const second = Promise.withResolvers<number>();
+        const nativeClose = Promise.withResolvers<void>();
         const closeFailure = nativeError.Error(nativeError.errno.EBADF);
         let writeCalls = 0;
         let closeCalls = 0;
@@ -339,7 +299,7 @@ Deno.test('fs.promises.FileHandle: close shares the drain then invalidates befor
 
 Deno.test('fs.promises.FileHandle: short-write loops retain their reference through every native write', async () => {
     for (const method of ['writeFile', 'appendFile', 'writev'] as const) {
-        const gate = deferred<number>();
+        const gate = Promise.withResolvers<number>();
         const chunks: string[] = [];
         let closeCalls = 0;
         const handle = createFileHandle(42, nativeFileHandle({
@@ -365,7 +325,7 @@ Deno.test('fs.promises.FileHandle: short-write loops retain their reference thro
 
 Deno.test('fs.promises.FileHandle: operation references cover promise hooks and observable conversions', async () => {
     for (const reentry of ['init', 'settled', 'read-options', 'stat-options'] as const) {
-        const nativeWrite = deferred<number>();
+        const nativeWrite = Promise.withResolvers<number>();
         let closeCalls = 0;
         const handle = createFileHandle(42, nativeFileHandle({
             write(buffer) { return reentry === 'settled' ? nativeWrite.promise : Promise.resolve(buffer.length); },

@@ -17,10 +17,7 @@ const asyncfs = import.meta.use('asyncfs');
 const nativeError = import.meta.use('error');
 
 function assertClosedDescriptor(fd: number): void {
-    throws(() => fs.fstatSync(fd), (error: unknown) => {
-        strictEqual((error as NodeJS.ErrnoException).code, 'EBADF');
-        return true;
-    });
+    throws(() => fs.fstatSync(fd), { code: 'EBADF' });
 }
 
 Deno.test('fs streams: null path is valid only when an fd supplies the source', async () => {
@@ -52,10 +49,7 @@ Deno.test('fs streams: null path is valid only when an fd supplies the source', 
 Deno.test('fs streams: null path without an fd fails synchronously', () => {
     throws(
         () => createReadStream(null as never),
-        (error: unknown) => {
-            strictEqual((error as NodeJS.ErrnoException).code, 'ERR_INVALID_ARG_TYPE');
-            return true;
-        },
+        { code: 'ERR_INVALID_ARG_TYPE' },
     );
 });
 
@@ -64,10 +58,7 @@ Deno.test('fs streams: fd values are validated synchronously', () => {
         for (const fd of [-1, 1.5, NaN, 2147483648]) {
             throws(
                 () => create(null as never, { fd }),
-                (error: unknown) => {
-                    strictEqual((error as NodeJS.ErrnoException).code, 'ERR_OUT_OF_RANGE');
-                    return true;
-                },
+                { code: 'ERR_OUT_OF_RANGE' },
             );
         }
     }
@@ -77,10 +68,7 @@ Deno.test('fs streams: invalid path values fail synchronously', () => {
     for (const create of [createReadStream, createWriteStream]) {
         throws(
             () => create({} as never),
-            (error: unknown) => {
-                strictEqual((error as NodeJS.ErrnoException).code, 'ERR_INVALID_ARG_TYPE');
-                return true;
-            },
+            { code: 'ERR_INVALID_ARG_TYPE' },
         );
     }
 });

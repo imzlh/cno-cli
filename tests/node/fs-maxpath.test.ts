@@ -106,7 +106,6 @@ Deno.test({
 
         const h = await fsp.open(file, 'r');
         await h.close();
-        results.push(['fsp.open', 'opened', 'opened']);
 
         await fsp.writeFile(`${dir}\\w`, 'W');
         results.push(['fsp.writeFile', await fsp.readFile(`${dir}\\w`, 'utf8'), 'W']);

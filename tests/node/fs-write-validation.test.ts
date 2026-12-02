@@ -40,10 +40,7 @@ Deno.test('fs: writeFile rejects invalid data and leaves the file intact', async
             fs.writeFileSync(file, 'ORIGINAL');
             await rejects(
                 () => fsp.writeFile(file, data as string),
-                (err: NodeJS.ErrnoException) => {
-                    strictEqual(err.code, 'ERR_INVALID_ARG_TYPE', `${label}: wrong code`);
-                    return true;
-                },
+                { code: 'ERR_INVALID_ARG_TYPE' },
                 `writeFile must reject ${label}`,
             );
             strictEqual(
@@ -65,13 +62,13 @@ Deno.test('fs: writeFileSync and appendFile reject invalid data', () => {
             fs.writeFileSync(file, 'ORIGINAL');
             throws(
                 () => fs.writeFileSync(file, data as string),
-                (err: NodeJS.ErrnoException) => err.code === 'ERR_INVALID_ARG_TYPE',
+                { code: 'ERR_INVALID_ARG_TYPE' },
                 `writeFileSync must reject ${label}`,
             );
             strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL', `${label} truncated the file`);
             throws(
                 () => fs.appendFileSync(file, data as string),
-                (err: NodeJS.ErrnoException) => err.code === 'ERR_INVALID_ARG_TYPE',
+                { code: 'ERR_INVALID_ARG_TYPE' },
                 `appendFileSync must reject ${label}`,
             );
             strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL', `${label} altered the file`);
@@ -140,10 +137,7 @@ Deno.test('fs: open rejects invalid flag strings without touching the file', asy
             fs.writeFileSync(file, 'ORIGINAL');
             await rejects(
                 () => fsp.open(file, flag),
-                (err: NodeJS.ErrnoException) => {
-                    strictEqual(err.code, 'ERR_INVALID_ARG_VALUE', `flag ${JSON.stringify(flag)}: wrong code`);
-                    return true;
-                },
+                { code: 'ERR_INVALID_ARG_VALUE' },
                 `open must reject flag ${JSON.stringify(flag)}`,
             );
             strictEqual(
@@ -165,7 +159,7 @@ Deno.test('fs: openSync rejects invalid flag strings without truncating', () => 
             fs.writeFileSync(file, 'ORIGINAL');
             throws(
                 () => fs.openSync(file, flag as 'r'),
-                (err: NodeJS.ErrnoException) => err.code === 'ERR_INVALID_ARG_VALUE',
+                { code: 'ERR_INVALID_ARG_VALUE' },
                 `openSync must reject flag ${JSON.stringify(flag)}`,
             );
             strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL', `flag ${flag} truncated the file`);

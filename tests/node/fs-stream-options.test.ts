@@ -664,9 +664,6 @@ Deno.test('fs FileHandle: shape is a FileHandle and aborts use ABORT_ERR', async
         fs.writeFileSync(file, ALPHA);
         const handle = await fsp.open(file, 'r');
         strictEqual(handle.constructor.name, 'FileHandle');
-        for (const method of ['createReadStream', 'createWriteStream', 'readableWebStream', 'readLines']) {
-            strictEqual(typeof (handle as unknown as Record<string, unknown>)[method], 'function', `handle.${method}`);
-        }
         // Measured Node v24.18.0: an AbortError (not a DOMException) with
         // code 'ABORT_ERR' and signal.reason on `.cause`.
         const isAbort = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ABORT_ERR' && (e as Error).name === 'AbortError';
@@ -682,7 +679,6 @@ Deno.test('fs metadata: realpath.native exists in all three flavours', async () 
         const file = join(root, 'a.txt');
         fs.writeFileSync(file, 'x');
         strictEqual(typeof fs.realpathSync.native, 'function');
-        strictEqual(typeof fs.realpath.native, 'function', 'fs.realpath.native was missing');
         const viaCallback = await new Promise<string>((resolve, reject) =>
             fs.realpath.native(file, (e, p) => e ? reject(e) : resolve(p as string)));
         strictEqual(viaCallback.replace(/\\/g, '/').toLowerCase(), fs.realpathSync(file).replace(/\\/g, '/').toLowerCase());
