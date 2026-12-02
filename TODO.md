@@ -1,5 +1,30 @@
 # TODO
 
+## 维护交接增量（2026-12-02，本轮 decorator parser 对齐）
+
+本轮继续维护整个 `cno-cli`，不是只维护转换器；按 Sucrase → CTS → OXC → 根仓顺序收口，未运行 native rebuild 或全仓 suite。
+
+### 本轮提交与验证
+
+- Sucrase：`ee30328` 修复 `@super.foo?.bar` 被错误拒绝的 parser 分支；仍拒绝非法的 `@super?.foo`，新增 class/member 及 TypeScript 5.9 oracle 回归。
+- CTS：`162abe1` 收录 Sucrase `ee30328`；此前 `324d3a5` 的 runtime module-key 内联已通过 CTS type-check 与 `tests/cts/import-error-code.test.ts` 20 项验证。
+- OXC：`adca788` 增加相同 optional-super 接受/拒绝边界测试；当前 OXC 生产 parser 无需源修复。
+- 根仓：`7c8767b` 更新 `cts` 与 `ext-oxc` gitlink。
+- 验证：Sucrase `test/parser-decorators.test.mjs` 37/37；OXC `stage3_decorator_parser_` 4/4（`CARGO_BUILD_JOBS=1`、单线程）；根与 CTS `pnpm run type-check` 通过；相关仓 `git diff --check` 通过。
+
+### 当前状态与边界
+
+- 根及已初始化嵌套仓工作树干净；当前根 HEAD `7c8767b`，CTS `162abe1`，Sucrase `ee30328`，OXC `adca788`。现有 staged binary 未因本轮 parser/CTS 改动重建，不能据此宣称 native 或全仓 fresh suite 通过。
+- `decorate` 残留扫描未发现旧 `__decorate`、`__param`、`__metadata` 或 `Reflect.decorate` 生产 lowering/stub；Stage-3 helper、诊断和测试名称均为有效实现，不要机械删除。
+- Node v24.22.3 实测与当前 async spawn ENOENT `error → close(errno, null)`、`exitCode === errno` 一致，未提交此前的 null 状态候选。Bun 1.4.4 可执行 runtime 不在本机，现有 `Subprocess.killed` 修复与 focused 测试已覆盖，但没有官方 runtime differential 证据。
+
+### 后续维护
+
+1. 继续按嵌套仓依赖顺序逐批审查和提交；涉及 CTS、Web/Deno/CLI、native 或扩展时刷新对应产物，网络失败使用 `http://localhost:7897`。
+2. Decorator 继续在 Sucrase/OXC 各自 parser/lowering 测试维护，按 TypeScript oracle 检查 evaluation order、receiver 和异常语义；`tests/cts` 保持 loader/backend 集成职责。
+3. `domainToASCII` 的完整 UTS-46 parity、REPL 忙循环 SIGINT 取消、FFI 裸 closure 生命周期仍未闭合；不要以局部近似或无契约的 atomic 改动代替根因设计。
+4. 再次暂停时只在本文件顶部追加日期章节，保留历史记录；禁止 reset、clean、覆盖或 blanket-stage 其他维护者改动。
+
 ## 维护交接增量（2026-12-02，本轮 Inspector/Stream 收口）
 
 本轮继续维护整个 `cno-cli`，不是只维护转换器；所有修改按嵌套仓与根仓文件归属逐批提交，未覆盖全仓 fresh build/full suite。
