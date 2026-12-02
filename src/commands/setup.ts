@@ -385,8 +385,7 @@ function isPolyfillSourceFile(path: string): boolean {
 }
 
 function isHttpPackageSourceFile(path: string): boolean {
-    return /(?:^|[\\/])package\.json$/.test(path)
-        || path.endsWith('.ts')
+    return path.endsWith('.ts')
         || path.endsWith('.json')
         || path.endsWith('.js');
 }
@@ -499,14 +498,12 @@ function installLocalHttpToStore(httpSrc: string, version: string, cacheDir: str
 
 // ── Local: copy .ts files from srcBase → dstBase ────────────────────────────
 
-function installLocal(srcBase: string, dstBase: string, label: string, markerName?: string): void {
+function installLocal(srcBase: string, dstBase: string, label: string): void {
     const files = walkManagedSourceFiles(srcBase, isPolyfillSourceFile);
     if (files.length === 0) throw new Error(`No .ts files found in ${srcBase}`);
 
     const { copied, skip } = copyTreeIfChanged(srcBase, dstBase, files);
-    const expected = markerName ? [...files, markerName] : files;
-    const removed = pruneStaleManagedFiles(dstBase, expected, path =>
-        isPolyfillSourceFile(path) || path === markerName);
+    const removed = pruneStaleManagedFiles(dstBase, files, isPolyfillSourceFile);
     console.log(`${label} polyfills: ${copied} copied, ${skip} up-to-date, ${removed} stale removed`);
 }
 
@@ -883,7 +880,7 @@ export async function runSetup(flags: Record<string, string | boolean>): Promise
             if (!localSrc.bun) throw new Error(`No Bun polyfill sources found beside ${localSrc.node}`);
             if (!localSrc.utils) throw new Error(`No shared polyfill sources found beside ${localSrc.node}`);
             log.debug('setup', () => `Installing from local source: ${localSrc.root}`);
-            installLocal(localSrc.node, nodeDst, 'Node', NODE_POLYFILL_MARKER);
+            installLocal(localSrc.node, nodeDst, 'Node');
             installLocal(localSrc.bun, bunDst, 'Bun');
             installLocal(localSrc.utils, utilsDst, 'Shared');
             const httpPackage = findLocalHttpPackage(localSrc.root);
