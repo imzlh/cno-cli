@@ -1,4 +1,4 @@
-import { rejects, strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, rejects, strictEqual, ok, throws } from 'node:assert';
 import { ADD_WASM } from '../_helpers/wasm.ts';
 
 // ============================================================================
@@ -384,38 +384,19 @@ function instantiateExternProbe(
     }).exports as unknown as ExternProbe;
 }
 
-Deno.test('WebAssembly: Module can be compiled from bytes', () => {
+Deno.test('WebAssembly: compiled Module metadata and instance exports', async () => {
     const m = new WebAssembly.Module(ADD_WASM);
     ok(m instanceof WebAssembly.Module);
-});
-
-Deno.test('WebAssembly: Module.exports lists exported functions', () => {
-    const m = new WebAssembly.Module(ADD_WASM);
-    const exports = WebAssembly.Module.exports(m);
-    ok(Array.isArray(exports));
-    const add = exports.find((e) => e.name === 'add');
-    ok(add, 'add must be exported');
-    strictEqual(add!.kind, 'function');
-});
-
-Deno.test('WebAssembly: Module.imports lists imports (empty here)', () => {
-    const m = new WebAssembly.Module(ADD_WASM);
-    const imports = WebAssembly.Module.imports(m);
-    ok(Array.isArray(imports));
-    strictEqual(imports.length, 0);
-});
-
-Deno.test('WebAssembly: instantiate returns callable exports', async () => {
-    const m = new WebAssembly.Module(ADD_WASM);
+    deepStrictEqual(WebAssembly.Module.exports(m), [{ name: 'add', kind: 'function' }]);
+    deepStrictEqual(WebAssembly.Module.imports(m), []);
     const inst = await WebAssembly.instantiate(m);
     ok(inst instanceof WebAssembly.Instance);
     const add = (inst.exports as unknown as { add: (a: number, b: number) => number }).add;
-    ok(typeof add === 'function');
     strictEqual(add(2, 3), 5);
     strictEqual(add(-1, 1), 0);
 });
 
-Deno.test('WebAssembly: compile + instantiate round-trip', async () => {
+Deno.test('WebAssembly: instantiate bytes returns callable instance exports', async () => {
     const { instance: inst } = await WebAssembly.instantiate(ADD_WASM);
     const add = (inst.exports as { add: (a: number, b: number) => number }).add;
     strictEqual(add(10, 20), 30);
@@ -741,30 +722,19 @@ Deno.test('WebAssembly: Memory can be created', () => {
     strictEqual(mem.buffer.byteLength, 65536, '1 page = 64KiB');
 });
 
-Deno.test('WebAssembly: Memory.grow increases size', () => {
+Deno.test('WebAssembly: Memory.grow increases size and replaces its buffer', () => {
     const mem = new WebAssembly.Memory({ initial: 1 });
-    const before = mem.buffer.byteLength;
-    const pages = mem.grow(1);
-    ok(pages >= 1, 'grow returns previous page count');
-    strictEqual(mem.buffer.byteLength, before + 65536);
+    const before = mem.buffer;
+    const byteLength = before.byteLength;
+    strictEqual(mem.grow(1), 1);
+    strictEqual(mem.buffer.byteLength, byteLength + 65536);
+    ok(before !== mem.buffer, 'buffer reference must update after grow');
 });
 
-Deno.test('WebAssembly: Memory.buffer is live after grow', () => {
-    const mem = new WebAssembly.Memory({ initial: 1 });
-    const buf1 = mem.buffer;
-    mem.grow(1);
-    const buf2 = mem.buffer;
-    ok(buf1 !== buf2, 'buffer reference must update after grow');
-});
-
-Deno.test('WebAssembly: Table can be created', () => {
+Deno.test('WebAssembly: standalone Table preserves function values', () => {
     const tbl = new WebAssembly.Table({ initial: 2, element: 'anyfunc' });
     ok(tbl instanceof WebAssembly.Table);
     strictEqual(tbl.length, 2);
-});
-
-Deno.test('WebAssembly: Table.get/set round-trips', () => {
-    const tbl = new WebAssembly.Table({ initial: 2, element: 'anyfunc' });
     const fn = new WebAssembly.Instance(new WebAssembly.Module(ADD_WASM)).exports.add;
     tbl.set(0, fn);
     ok(tbl.get(0) === fn);
@@ -780,11 +750,6 @@ Deno.test('WebAssembly: Table.grow increases length', () => {
 Deno.test('WebAssembly: validate returns boolean', () => {
     ok(WebAssembly.validate(ADD_WASM));
     ok(!WebAssembly.validate(new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0])));
-});
-
-Deno.test('WebAssembly: compileStreaming/instantiateStreaming exist', () => {
-    ok(typeof WebAssembly.compileStreaming === 'function');
-    ok(typeof WebAssembly.instantiateStreaming === 'function');
 });
 
 Deno.test('WebAssembly upstream: instantiateStreaming rejects non-Response byte source', async () => {
@@ -821,7 +786,5 @@ Deno.test('WebAssembly upstream: compileStreaming and instantiateStreaming accep
 });
 
 Deno.test('WebAssembly: invalid bytes throw on compile', () => {
-    let threw = false;
-    try { new WebAssembly.Module(new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0])); } catch { threw = true; }
-    ok(threw, 'invalid wasm must throw');
+    throws(() => new WebAssembly.Module(new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0])));
 });
