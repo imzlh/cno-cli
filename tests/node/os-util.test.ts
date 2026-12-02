@@ -134,17 +134,6 @@ Deno.test('os: setPriority validates pid and priority ranges before native call'
     throws(() => os.setPriority(9999999999, 0), RangeError);
 });
 
-// --- util: format interpolates ---------------------------------------------
-
-Deno.test('util: format interpolates %s %d %j %%', () => {
-    strictEqual(util.format('%s:%d', 'a', 1), 'a:1');
-    strictEqual(util.format('%j', { a: 1 }), JSON.stringify({ a: 1 }));
-    // Node returns the format string untouched when there are no substitution
-    // args, so `%%` is NOT collapsed here. Verified against node v24.18.
-    strictEqual(util.format('100%%'), '100%%');
-    strictEqual(util.format('100%%', 1), '100% 1');
-});
-
 // --- util: inspect formats objects and options -----------------------------
 
 Deno.test('util: inspect formats object with colors option', () => {

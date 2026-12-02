@@ -27,6 +27,7 @@ import utilDefault, {
 } from 'node:util';
 
 Deno.test('util: format handles placeholders escaping and trailing args', () => {
+    strictEqual(format('%s:%d', 'a', 1), 'a:1');
     strictEqual(format('hello %s %d %%', 'x', '4'), 'hello x 4 %');
     strictEqual(format('%i %f', 4.9, '1.25x'), '4 1.25');
     strictEqual(format('%j', { a: 1 }), '{"a":1}');

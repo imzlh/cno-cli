@@ -6,7 +6,6 @@ import { strictEqual, deepStrictEqual } from 'node:assert';
 import { types } from 'node:util';
 
 Deno.test('util.types: isBigIntObject exists and distinguishes boxed BigInt', () => {
-    strictEqual(typeof types.isBigIntObject, 'function', 'isBigIntObject must exist');
     strictEqual(types.isBigIntObject(Object(1n)), true);
     strictEqual(types.isBigIntObject(1n), false, 'a primitive BigInt is not a BigInt object');
     strictEqual(types.isBigIntObject(new Number(1)), false);
@@ -18,14 +17,12 @@ Deno.test('util.types: isBigIntObject exists and distinguishes boxed BigInt', ()
 });
 
 Deno.test('util.types: isExternal exists and is false for JS-reachable values', () => {
-    strictEqual(typeof types.isExternal, 'function', 'isExternal must exist');
     for (const v of [{}, [], 1, 'a', null, undefined, new ArrayBuffer(1), () => {}]) {
         strictEqual(types.isExternal(v), false);
     }
 });
 
 Deno.test('util.types: isFloat16Array exists', () => {
-    strictEqual(typeof types.isFloat16Array, 'function', 'isFloat16Array must exist');
     strictEqual(types.isFloat16Array(new Float32Array(1)), false);
     strictEqual(types.isFloat16Array(new Float64Array(1)), false);
     strictEqual(types.isFloat16Array({}), false);

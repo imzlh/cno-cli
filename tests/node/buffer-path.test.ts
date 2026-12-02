@@ -458,12 +458,7 @@ Deno.test('buffer upstream: utf8 toString keeps BOM bytes', () => {
     strictEqual(Buffer.from([239, 187, 191, 97, 98]).toString('utf8'), '\uFEFFab');
 });
 
-Deno.test('buffer upstream: module constants and web re-exports match public node:buffer surface', () => {
-    strictEqual(buffer.constants.MAX_LENGTH, buffer.kMaxLength);
-    strictEqual(buffer.constants.MAX_STRING_LENGTH, buffer.kStringMaxLength);
-    ok(buffer.constants.MAX_LENGTH > 0);
-    ok(buffer.constants.MAX_STRING_LENGTH > 0);
-
+Deno.test('buffer upstream: web re-exports and SlowBuffer match public node:buffer surface', () => {
     strictEqual(buffer.Blob, globalThis.Blob);
     strictEqual(buffer.File, globalThis.File);
 

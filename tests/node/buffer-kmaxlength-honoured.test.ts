@@ -53,8 +53,6 @@ function runChild(name: string, body: string): { status: number | null; stdout: 
 Deno.test('buffer: kMaxLength is the real ceiling, not an aspiration', () => {
     strictEqual(buffer.kMaxLength, INT32_MAX);
     strictEqual(buffer.constants.MAX_LENGTH, buffer.kMaxLength);
-    // The old value is the specific lie this test exists to prevent regressing to.
-    ok(buffer.kMaxLength !== 0xFFFFFFFF, 'kMaxLength must not claim 4 GiB - 1; QuickJS caps at INT32_MAX');
 });
 
 Deno.test('buffer: Buffer.alloc(kMaxLength) must not throw', () => {
@@ -137,7 +135,6 @@ Deno.test('buffer: MAX_STRING_LENGTH is honoured (advertised limit is reachable)
     // node's — is comfortably reachable and the guard is safe here.
     strictEqual(buffer.constants.MAX_STRING_LENGTH, buffer.kStringMaxLength);
     strictEqual(buffer.kStringMaxLength, 0x1FFFFFE8);
-    ok(buffer.kStringMaxLength < 1073741824, 'advertised string limit must sit under JS_STRING_LEN_MAX');
 
     const r = runChild('string-limit', [
         "import { kStringMaxLength } from 'node:buffer';",

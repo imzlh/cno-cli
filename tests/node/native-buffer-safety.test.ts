@@ -78,11 +78,6 @@ Deno.test({
         tx.send(new Uint8Array(SENTINEL));
         const first = await firstDatagram(rx, 5000);
         ok(first, 'sentinel datagram must arrive');
-        strictEqual(
-            first.length,
-            SENTINEL.length,
-            `first datagram must be the ${SENTINEL.length}-byte sentinel, not leaked heap: got ${describe(first)}`,
-        );
         strictEqual(Array.from(first).join(','), SENTINEL.join(','), `first datagram must be the sentinel, got ${describe(first)}`);
 
         // A send of a detached buffer must fail, never report bytes sent.
@@ -144,11 +139,6 @@ Deno.test({
         tx.sendmsg(undefined, undefined, 0, new Uint8Array(SENTINEL));
         const first = await firstDatagram(rx, 5000);
         ok(first, 'sentinel datagram must arrive');
-        strictEqual(
-            first.length,
-            SENTINEL.length,
-            `first datagram must be the ${SENTINEL.length}-byte sentinel, not leaked heap: got ${describe(first)}`,
-        );
         strictEqual(Array.from(first).join(','), SENTINEL.join(','), `first datagram must be the sentinel, got ${describe(first)}`);
 
         ok(sendError instanceof TypeError, `sendmsg() of a detached buffer must throw TypeError, got ${String(sendError)} / returned ${String(sendResult)}`);
