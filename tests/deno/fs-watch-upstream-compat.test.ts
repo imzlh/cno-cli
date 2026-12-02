@@ -99,7 +99,6 @@ Deno.test({ name: 'deno fs upstream: watchFs supports multiple roots and iterato
 Deno.test({ name: 'deno fs upstream: watcher exposes next and close resolves a pending next', timeout: 10000 }, async () => {
     await withTempDir('deno-watchfs-next-close', async (root) => {
         const watcher = Deno.watchFs(root);
-        strictEqual(typeof watcher.next, 'function');
         strictEqual(watcher[Symbol.asyncIterator](), watcher);
 
         const pending = watcher.next();

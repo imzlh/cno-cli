@@ -82,7 +82,6 @@ Deno.test('deno fs: async write/copy/rename/readDir/remove round-trip', async ()
         deepStrictEqual(names.sort(), ['a.txt', 'c.txt']);
 
         await Deno.remove(c);
-        ok(!names.includes('missing'));
         strictEqual(Deno.readDirSync(root).next().value?.isFile, true);
     });
 });

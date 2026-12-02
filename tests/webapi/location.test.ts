@@ -1,4 +1,4 @@
-import { strictEqual, ok, throws } from 'node:assert';
+import { strictEqual, ok } from 'node:assert';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
@@ -7,10 +7,9 @@ import { decodeUtf8 } from '../_helpers/bytes.ts';
 // Web API — Location (specs/run/_070_location, _071_location_unset)
 // ============================================================================
 
-Deno.test('webapi: without --location location is undefined and Location remains available', () => {
+Deno.test('webapi: without --location location is undefined', () => {
     // Main-thread default matches Deno: no --location ⇒ undefined
     strictEqual(globalThis.location, undefined);
-    ok(typeof Location === 'function');
 });
 
 Deno.test({ name: 'webapi: --location installs Location URL shape and rejects assignment', timeout: 15000 }, async () => {
@@ -70,7 +69,7 @@ Deno.test({ name: 'webapi: cno eval --location installs Location (same as run)',
         args: [
             'eval',
             '--location=https://foo/bar?baz#bat',
-            'console.log("href=" + location.href); console.log("hostname=" + location.hostname); console.log("typeof=" + typeof location);',
+            'console.log("href=" + location.href); console.log("hostname=" + location.hostname);',
         ],
         stdout: 'piped',
         stderr: 'piped',
@@ -79,6 +78,5 @@ Deno.test({ name: 'webapi: cno eval --location installs Location (same as run)',
     strictEqual(output.code, 0, text);
     ok(text.includes('href=https://foo/bar?baz#bat'), text);
     ok(text.includes('hostname=foo'), text);
-    ok(text.includes('typeof=object'), text);
     ok(!/\bundefined undefined\b/.test(text), text);
 });

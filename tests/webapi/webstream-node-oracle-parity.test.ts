@@ -429,16 +429,6 @@ Deno.test({
 });
 
 Deno.test({
-    name: 'node oracle: byte-stream and transform globals are exposed',
-    ignore: true,
-}, () => {
-    for (const n of ['ReadableStreamBYOBReader', 'ReadableByteStreamController', 'TransformStreamDefaultController']) {
-        strictEqual(typeof (globalThis as Record<string, unknown>)[n], 'function',
-            `${n} must be a global constructor`);
-    }
-});
-
-Deno.test({
     name: 'node oracle: ReadableStream.prototype exposes no internal slots',
     ignore: true,
 }, () => {

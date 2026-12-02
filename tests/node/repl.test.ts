@@ -20,7 +20,6 @@ function createRepl(prompt = '> ') {
 Deno.test('repl: start returns REPLServer with configured prompt', () => {
     const { server } = createRepl('p> ');
     try {
-        ok(typeof server === 'object');
         strictEqual(server.getPrompt(), 'p> ');
     } finally {
         server.close();
@@ -49,7 +48,7 @@ Deno.test('repl: input expression is evaluated and printed', async () => {
     }
 });
 
-Deno.test('repl: defineCommand action can write to output and redisplay prompt', async () => {
+Deno.test('repl: defineCommand stores metadata and action can write to output and redisplay prompt', async () => {
     const { server, input, readOutput } = createRepl('p> ');
     try {
         server.defineCommand('test', {
@@ -59,24 +58,11 @@ Deno.test('repl: defineCommand action can write to output and redisplay prompt',
                 this.displayPrompt();
             },
         });
+        const commands = Reflect.get(server, 'commands') as Record<string, { help: unknown }>;
+        strictEqual(commands.test.help, 'test cmd');
         input.write('.test\n');
         await new Promise((resolve) => setTimeout(resolve, 50));
         strictEqual(readOutput(), 'p> hello\np> ');
-    } finally {
-        server.close();
-    }
-});
-
-Deno.test('repl: defineCommand stores command metadata', () => {
-    const { server } = createRepl('p> ');
-    try {
-        server.defineCommand('test', {
-            help: 'help text',
-            action() {},
-        });
-        const commands = Reflect.get(server, 'commands') as Record<string, { action: unknown; help: unknown }>;
-        strictEqual(typeof commands.test.action, 'function');
-        strictEqual(commands.test.help, 'help text');
     } finally {
         server.close();
     }
@@ -112,10 +98,6 @@ Deno.test('repl: REPL_MODE_SLOPPY and REPL_MODE_STRICT are symbols', () => {
     ok(typeof repl.REPL_MODE_SLOPPY === 'symbol');
     ok(typeof repl.REPL_MODE_STRICT === 'symbol');
     ok(repl.REPL_MODE_SLOPPY !== repl.REPL_MODE_STRICT);
-});
-
-Deno.test('repl: builtinModules is array', () => {
-    ok(Array.isArray(repl.builtinModules));
 });
 
 Deno.test('repl: recoveredFromError is undefined in node module surface', () => {

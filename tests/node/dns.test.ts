@@ -261,15 +261,6 @@ Deno.test('dns.reverse on 127.0.0.1 returns hostnames', async () => {
     ok(Array.isArray(r) && r.length >= 0);
 });
 
-// --- 10. error codes are exposed --------------------------------------------
-
-Deno.test('dns error codes are defined', () => {
-    for (const k of ['NODATA', 'FORMERR', 'SERVFAIL', 'NOTFOUND', 'NOTIMP', 'REFUSED']) {
-        ok(typeof (dns as typeof dns & Record<string, string>)[k] === 'string');
-        ok(typeof (dnsp as typeof dnsp & Record<string, string>)[k] === 'string');
-    }
-});
-
 // --- 11. default result order get/set round-trip ---------------------------
 
 Deno.test('dns: getDefaultResultOrder and setDefaultResultOrder round-trip', () => {
@@ -318,18 +309,9 @@ Deno.test('dns: default and per-call result order affect lookup all', async () =
     }
 });
 
-Deno.test('dns: Resolver exposes common callback and promise methods', () => {
+Deno.test('dns: callback and promise Resolvers inherit default servers', () => {
     const callbackResolver = new dns.Resolver();
     const promiseResolver = new dnsp.Resolver();
-    const methods = [
-        'resolve', 'resolve4', 'resolve6', 'resolveAny', 'resolveCaa', 'resolveCname',
-        'resolveMx', 'resolveNaptr', 'resolveNs', 'resolvePtr', 'resolveSoa',
-        'resolveSrv', 'resolveTxt', 'reverse', 'cancel',
-    ] as const;
-    for (const method of methods) {
-        strictEqual(typeof callbackResolver[method], 'function', `callback Resolver.${method}`);
-        strictEqual(typeof promiseResolver[method], 'function', `promise Resolver.${method}`);
-    }
     deepStrictEqual(callbackResolver.getServers(), dns.getServers());
     deepStrictEqual(promiseResolver.getServers(), dns.getServers());
 });

@@ -124,7 +124,6 @@ Deno.test('deno process: inspect formats nested values and custom hooks', () => 
     const customInspect = Symbol.for('Deno.customInspect');
     const custom = {
         [customInspect](inspect: (value: unknown, options?: Deno.InspectOptions) => string, options: Deno.InspectOptions) {
-            strictEqual(typeof inspect, 'function');
             strictEqual(options.colors, false);
             return `custom:${inspect({ child: 1 }, { colors: false })}`;
         },

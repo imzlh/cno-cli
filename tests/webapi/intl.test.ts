@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual, ok, match } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok } from 'node:assert';
 
 // ============================================================================
 // Intl — DateTimeFormat / NumberFormat / Collator / PluralRules / DisplayNames
@@ -29,7 +29,6 @@ Deno.test('Intl.DateTimeFormat: options affect output', () => {
 Deno.test('Intl.DateTimeFormat: resolvedOptions returns config', () => {
     const f = new Intl.DateTimeFormat('en-US', { dateStyle: 'full' });
     const o = f.resolvedOptions();
-    ok(typeof o === 'object');
     ok(o.locale === 'en-US');
 });
 
