@@ -51,22 +51,15 @@ Deno.test('webapi: localStorage clear removes all in an isolated storage directo
     `);
 });
 
-Deno.test('webapi: localStorage length property in an isolated storage directory', async () => {
+Deno.test('webapi: localStorage length and key indices in an isolated storage directory', async () => {
     await runIsolatedStorageEval(`
         localStorage.clear();
         localStorage.setItem('k1', 'v1');
         localStorage.setItem('k2', 'v2');
         if (localStorage.length !== 2) throw new Error('unexpected length ' + localStorage.length);
-        console.log('ok');
-    `);
-});
-
-Deno.test('webapi: localStorage key() returns key at index in an isolated storage directory', async () => {
-    await runIsolatedStorageEval(`
-        localStorage.clear();
-        localStorage.setItem('idx-key', 'val');
-        if (localStorage.key(0) !== 'idx-key') throw new Error('unexpected key ' + localStorage.key(0));
-        if (localStorage.key(1) !== null) throw new Error('out-of-range key should be null');
+        const keys = [localStorage.key(0), localStorage.key(1)].sort();
+        if (keys[0] !== 'k1' || keys[1] !== 'k2') throw new Error('unexpected keys ' + keys);
+        if (localStorage.key(2) !== null) throw new Error('out-of-range key should be null');
         console.log('ok');
     `);
 });

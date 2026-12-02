@@ -10,6 +10,7 @@ Deno.test('EventTarget: add/dispatch/remove listener', () => {
     const et = new EventTarget();
     let count = 0;
     const fn = () => { count++; };
+    et.removeEventListener('e', () => {});
     et.addEventListener('e', fn);
     et.dispatchEvent(new Event('e'));
     strictEqual(count, 1);
@@ -43,14 +44,21 @@ Deno.test('AbortSignal removes listener on abort', () => {
     strictEqual(count, 1, 'aborted listener must not fire');
 });
 
-// --- 4. Event: type, bubbles, cancelable, composed -----------------------
+Deno.test('Event and CustomEvent: types flags detail and phase constants', () => {
+    strictEqual(Event.NONE, 0);
+    strictEqual(Event.CAPTURING_PHASE, 1);
+    strictEqual(Event.AT_TARGET, 2);
+    strictEqual(Event.BUBBLING_PHASE, 3);
 
-Deno.test('Event: type and flags', () => {
-    const e = new Event('click', { bubbles: true, cancelable: true, composed: true });
-    strictEqual(e.type, 'click');
-    ok(e.bubbles);
-    ok(e.cancelable);
-    ok(e.composed);
+    const event = new Event('click', { bubbles: true, cancelable: true, composed: true });
+    strictEqual(event.type, 'click');
+    ok(event.bubbles);
+    ok(event.cancelable);
+    ok(event.composed);
+
+    const custom = new CustomEvent('build', { detail: { status: 'ok' } });
+    strictEqual(custom.type, 'build');
+    strictEqual(custom.detail.status, 'ok');
 });
 
 // --- 5. Event preventDefault only works when cancelable --------------------
@@ -61,21 +69,9 @@ Deno.test('Event: preventDefault only when cancelable', () => {
     ok(e1.defaultPrevented);
 
     const e2 = new Event('x', { cancelable: false });
-    let threw = false;
-    try { e2.preventDefault(); } catch { threw = true; }
+    e2.preventDefault();
     // Node: preventDefault on non-cancelable is a no-op, does not throw
     ok(!e2.defaultPrevented);
-});
-
-// --- 6. Event stopPropagation --------------------------------------------
-// deprecated
-
-// --- 7. CustomEvent: detail payload --------------------------------------
-
-Deno.test('CustomEvent: carries detail', () => {
-    const e = new CustomEvent('build', { detail: { status: 'ok' } });
-    strictEqual(e.type, 'build');
-    strictEqual(e.detail.status, 'ok');
 });
 
 Deno.test('ErrorEvent upstream: defaults init fields and inspect shape', () => {
@@ -111,37 +107,6 @@ Deno.test('ErrorEvent upstream: defaults init fields and inspect shape', () => {
     ok(Deno.inspect(event, { colors: false }).includes('ErrorEvent'));
 });
 
-// --- 8. Event static phase constants -------------------------------------
-
-Deno.test('Event phase constants', () => {
-    strictEqual(Event.NONE, 0);
-    strictEqual(Event.CAPTURING_PHASE, 1);
-    strictEqual(Event.AT_TARGET, 2);
-    strictEqual(Event.BUBBLING_PHASE, 3);
-});
-
-// --- 9. Event eventPhase is NONE before dispatch -------------------------
-
-Deno.test('Event: eventPhase is NONE initially', () => {
-    const e = new Event('x');
-    strictEqual(e.eventPhase, Event.NONE);
-});
-
-// --- 10. Event timeStamp is a number -------------------------------------
-
-Deno.test('Event: timeStamp is a number', () => {
-    const e = new Event('x');
-    ok(typeof e.timeStamp === 'number' && e.timeStamp >= 0);
-});
-
-// --- 11. removeEventListener with non-matching fn is no-op ---------------
-
-Deno.test('EventTarget: remove non-added listener is no-op', () => {
-    const et = new EventTarget();
-    et.removeEventListener('e', () => {});
-    ok(true); // no throw
-});
-
 // --- 12. multiple listeners fire in order --------------------------------
 
 Deno.test('EventTarget: listeners fire in registration order', () => {
@@ -157,6 +122,8 @@ Deno.test('EventTarget: listeners fire in registration order', () => {
 Deno.test('EventTarget upstream: dispatch sets target and currentTarget', () => {
     const target = new EventTarget();
     const event = new Event('targeted');
+    strictEqual(event.eventPhase, Event.NONE);
+    ok(typeof event.timeStamp === 'number' && event.timeStamp >= 0);
     strictEqual(event.target, null);
     strictEqual(event.currentTarget, null);
 

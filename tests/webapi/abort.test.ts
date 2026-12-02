@@ -16,7 +16,7 @@ Deno.test('AbortSignal.abort: creates already-aborted signal with reason', () =>
     throws(() => signal.throwIfAborted(), reason);
 });
 
-Deno.test('AbortController upstream: default abort reason is AbortError and toStringTag is web-compatible', () => {
+Deno.test('AbortSignal/AbortController: default reason and prototype string tag', () => {
     const controller = new AbortController();
     strictEqual(Object.prototype.toString.call(controller), '[object AbortController]');
     strictEqual(Object.prototype.toString.call(controller.signal), '[object AbortSignal]');
@@ -25,7 +25,13 @@ Deno.test('AbortController upstream: default abort reason is AbortError and toSt
     strictEqual(controller.signal.aborted, true);
     ok(controller.signal.reason instanceof DOMException);
     strictEqual(controller.signal.reason.name, 'AbortError');
+    strictEqual(controller.signal.reason.message, 'This operation was aborted');
+    strictEqual(AbortSignal.abort().reason.message, 'This operation was aborted');
     throws(() => controller.signal.throwIfAborted(), controller.signal.reason);
+
+    ok(Object.prototype.hasOwnProperty.call(AbortSignal.prototype, Symbol.toStringTag));
+    ok(!Object.prototype.hasOwnProperty.call(controller.signal, Symbol.toStringTag));
+    ok(!Object.prototype.hasOwnProperty.call(controller, Symbol.toStringTag));
 });
 
 Deno.test('AbortController: abort fires listeners once and preserves first reason', () => {
@@ -105,18 +111,4 @@ Deno.test('AbortSignal.timeout: rejects invalid timeout values', () => {
     // Spec/Node use RangeError for an out-of-range delay.
     throws(() => AbortSignal.timeout(-1), RangeError);
     throws(() => AbortSignal.timeout(Infinity), RangeError);
-});
-
-Deno.test('AbortSignal/AbortController: default reason and prototype string tag', () => {
-    const controller = new AbortController();
-    controller.abort();
-    ok(controller.signal.reason instanceof DOMException);
-    strictEqual(controller.signal.reason.name, 'AbortError');
-    strictEqual(controller.signal.reason.message, 'This operation was aborted');
-    strictEqual(AbortSignal.abort().reason.message, 'This operation was aborted');
-
-    // Symbol.toStringTag belongs on the prototype, not on each instance.
-    ok(Object.prototype.hasOwnProperty.call(AbortSignal.prototype, Symbol.toStringTag));
-    ok(!Object.prototype.hasOwnProperty.call(controller.signal, Symbol.toStringTag));
-    ok(!Object.prototype.hasOwnProperty.call(controller, Symbol.toStringTag));
 });

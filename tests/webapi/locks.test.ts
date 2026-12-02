@@ -5,49 +5,6 @@ import process from 'node:process';
 // Web API — Lock API (navigator.locks)
 // ============================================================================
 
-Deno.test('webapi: navigator.locks exists', () => {
-    ok(typeof navigator === 'object');
-    ok(typeof navigator.locks === 'object');
-    ok(typeof navigator.locks.request === 'function');
-    ok(typeof navigator.locks.query === 'function');
-});
-
-Deno.test('webapi: locks.request exclusive', async () => {
-    let acquired = false;
-    await navigator.locks.request('test-lock-1', (lock) => {
-        acquired = lock !== null;
-        ok(lock !== null);
-        strictEqual(lock.name, 'test-lock-1');
-        strictEqual(lock.mode, 'exclusive');
-    });
-    ok(acquired);
-});
-
-Deno.test('webapi: locks.request shared', async () => {
-    await navigator.locks.request('test-lock-2', { mode: 'shared' }, (lock) => {
-        ok(lock !== null);
-        strictEqual(lock.mode, 'shared');
-    });
-});
-
-Deno.test('webapi: locks.request returns value from callback', async () => {
-    const result = await navigator.locks.request('test-lock-3', () => {
-        return 42;
-    });
-    strictEqual(result, 42);
-});
-
-Deno.test('webapi: locks.request rejects on callback error', async () => {
-    try {
-        await navigator.locks.request('test-lock-4', () => {
-            throw new Error('lock error');
-        });
-        ok(false, 'should have thrown');
-    } catch (e: any) {
-        ok(e.message.includes('lock error'));
-    }
-});
-
 Deno.test('webapi: locks.request with an already-aborted signal rejects and never runs the callback', async () => {
     // abort() happens strictly BEFORE the request, so there is no timing race
     // and the outcome is deterministic. OBSERVED 2026-08-03:
@@ -68,13 +25,6 @@ Deno.test('webapi: locks.request with an already-aborted signal rejects and neve
         'an already-aborted signal must reject the request with AbortError',
     );
     strictEqual(callbackRan, false, 'the callback must never run for an aborted request');
-});
-
-Deno.test('webapi: locks.query returns object', async () => {
-    const query = await navigator.locks.query();
-    ok(typeof query === 'object');
-    ok(Array.isArray(query.held));
-    ok(Array.isArray(query.pending));
 });
 
 // ---------------------------------------------------------------------------
@@ -181,7 +131,7 @@ Deno.test('webapi: a throwing lock callback rejects the caller WITHOUT leaking a
 
 Deno.test('webapi: locks are released on every exit path', async () => {
     // normal return
-    strictEqual(await navigator.locks.request('test-rel-return', () => 'v'), 'v');
+    strictEqual(await navigator.locks.request('test-rel-return', () => 42), 42);
     strictEqual(await isHeld('test-rel-return'), false, 'released after a normal return');
 
     // synchronous throw

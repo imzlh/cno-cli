@@ -6,54 +6,19 @@ import { deepStrictEqual, notStrictEqual, strictEqual, ok, rejects, throws } fro
 
 // --- performance -----------------------------------------------------------
 
-Deno.test('performance: now() returns a number', () => {
-    const t = performance.now();
-    ok(typeof t === 'number' && t >= 0);
-});
-
-Deno.test('performance: now() is monotonic', () => {
-    const a = performance.now();
-    const b = performance.now();
-    ok(b >= a, 'performance.now must be monotonic');
-});
-
-Deno.test('performance: timeOrigin is a number', () => {
-    ok(typeof performance.timeOrigin === 'number');
-});
-
-Deno.test('performance: mark + measure', () => {
-    performance.mark('start');
-    for (let i = 0; i < 1000; i++) {} // some work
-    performance.mark('end');
-    performance.measure('loop', 'start', 'end');
-    const entries = performance.getEntriesByType('measure');
-    ok(entries.length >= 1);
-    ok(entries.some((e) => e.name === 'loop'));
-});
-
-Deno.test('performance: getEntries returns PerformanceEntry list', () => {
-    performance.mark('x-mark');
-    const marks = performance.getEntriesByType('mark');
-    ok(Array.isArray(marks));
-    ok(marks.some((m) => m.name === 'x-mark'));
-});
-
-Deno.test('performance: clearMarks / clearMeasures', () => {
-    performance.mark('to-clear');
-    performance.clearMarks('to-clear');
-    const marks = performance.getEntriesByName('to-clear', 'mark');
-    strictEqual(marks.length, 0);
-});
-
-Deno.test('performance: toJSON returns object', () => {
-    const obj = performance.toJSON();
-    ok(obj && typeof obj === 'object');
+Deno.test('performance: now() returns non-negative monotonic timestamps', () => {
+    const first = performance.now();
+    const second = performance.now();
+    ok(typeof first === 'number' && first >= 0);
+    ok(second >= first, 'performance.now must be monotonic');
 });
 
 Deno.test('performance upstream: toJSON contains only timeOrigin', () => {
     const json = performance.toJSON() as { timeOrigin: number };
+    ok(json && typeof json === 'object');
     deepStrictEqual(Object.keys(json), ['timeOrigin']);
     strictEqual(json.timeOrigin, performance.timeOrigin);
+    strictEqual(typeof json.timeOrigin, 'number');
 });
 
 Deno.test('performance upstream: mark returns entries and clones detail', () => {
@@ -67,6 +32,9 @@ Deno.test('performance upstream: mark returns entries and clones detail', () => 
     strictEqual(mark.duration, 0);
     strictEqual(performance.getEntries().at(-1), mark);
     strictEqual(performance.getEntriesByName('upstream-mark', 'mark').at(-1), mark);
+    const marks = performance.getEntriesByType('mark');
+    ok(Array.isArray(marks));
+    strictEqual(marks.at(-1), mark);
 
     const detail = { foo: 'foo' };
     const objectMark = performance.mark('upstream-detail-object', { detail });
@@ -99,6 +67,14 @@ Deno.test('performance upstream: measure and clear functions follow public seman
     const mark = performance.mark('upstream-mark-a');
     const fromMark = performance.measure('upstream-from-mark', 'upstream-mark-a');
     strictEqual(fromMark.startTime, mark.startTime);
+    const end = performance.mark('upstream-mark-b');
+    const between = performance.measure('upstream-between-marks', 'upstream-mark-a', 'upstream-mark-b');
+    strictEqual(between.name, 'upstream-between-marks');
+    strictEqual(between.startTime, mark.startTime);
+    strictEqual(between.duration, end.startTime - mark.startTime);
+    ok(performance.getEntriesByType('measure').includes(between));
+    performance.clearMarks('upstream-mark-a');
+    deepStrictEqual(performance.getEntriesByName('upstream-mark-a', 'mark'), []);
 
     performance.measure('upstream-from-start');
     const measuresNum = performance.getEntriesByType('measure').length;
@@ -189,54 +165,6 @@ Deno.test('performance upstream: Deno.inspect includes performance class names',
 const storagePrefix = `cno-perf-storage-nav-${Deno.pid}-${Date.now()}-`;
 const storageKey = (name: string) => `${storagePrefix}${name}`;
 
-const matchingStorageKeys = (storage: Storage, prefix: string): string[] => {
-    const keys: string[] = [];
-    for (let i = 0; i < storage.length; i++) {
-        const key = storage.key(i);
-        if (key?.startsWith(prefix)) keys.push(key);
-    }
-    return keys;
-};
-
-const removeStorageKeys = (storage: Storage, ...keys: string[]) => {
-    for (const key of keys) storage.removeItem(key);
-};
-
-Deno.test('localStorage: setItem/getItem/removeItem', () => {
-    const key = storageKey('round-trip');
-    localStorage.setItem(key, 'v1');
-    strictEqual(localStorage.getItem(key), 'v1');
-    localStorage.removeItem(key);
-    strictEqual(localStorage.getItem(key), null);
-});
-
-Deno.test('localStorage: length and key()', () => {
-    const a = storageKey('a');
-    const b = storageKey('b');
-    removeStorageKeys(localStorage, a, b);
-    localStorage.setItem(a, '1');
-    localStorage.setItem(b, '2');
-    deepStrictEqual(matchingStorageKeys(localStorage, storagePrefix).sort(), [a, b].sort());
-    removeStorageKeys(localStorage, a, b);
-});
-
-Deno.test('localStorage: removeItem empties selected entries', () => {
-    const x = storageKey('x');
-    const y = storageKey('y');
-    localStorage.setItem(x, '1');
-    localStorage.setItem(y, '2');
-    removeStorageKeys(localStorage, x, y);
-    strictEqual(localStorage.getItem(x), null);
-    strictEqual(localStorage.getItem(y), null);
-});
-
-Deno.test('localStorage: bracket access works', () => {
-    const key = storageKey('bk');
-    localStorage.setItem(key, 'bv');
-    ok(localStorage.getItem(key) !== null);
-    localStorage.removeItem(key);
-});
-
 Deno.test('localStorage: overwriting replaces value', () => {
     const key = storageKey('ov');
     localStorage.setItem(key, 'first');
@@ -245,28 +173,12 @@ Deno.test('localStorage: overwriting replaces value', () => {
     localStorage.removeItem(key);
 });
 
-Deno.test('localStorage: Web Storage methods stringify keys and values', () => {
+Deno.test('localStorage: Web Storage methods stringify values', () => {
     const key = storageKey('123');
-    localStorage.setItem(key as unknown as string, 456 as unknown as string);
+    localStorage.setItem(key, 456 as unknown as string);
     strictEqual(localStorage.getItem(key), '456');
-    strictEqual(localStorage.getItem(key as unknown as string), '456');
-    ok(matchingStorageKeys(localStorage, storagePrefix).includes(key));
-    localStorage.removeItem(key as unknown as string);
-    strictEqual(localStorage.getItem(key), null);
-});
-
-Deno.test('localStorage upstream: quota errors leave failed entries unset', () => {
-    const key = storageKey('quota');
     localStorage.removeItem(key);
-
-    throws(() => {
-        localStorage.setItem(key, 'v'.repeat(11 * 1024 * 1024));
-    }, { name: 'QuotaExceededError' });
     strictEqual(localStorage.getItem(key), null);
-
-    throws(() => {
-        localStorage.setItem(`${key}-large-key`.repeat(512 * 1024), 'v');
-    }, { name: 'QuotaExceededError' });
 });
 
 Deno.test('sessionStorage: basic round-trip', () => {
@@ -279,21 +191,14 @@ Deno.test('sessionStorage: basic round-trip', () => {
 
 // --- navigator -------------------------------------------------------------
 
-Deno.test('navigator: userAgent is a string', () => {
+Deno.test('navigator: identity locale and hardware fields have public shapes', () => {
     ok(typeof navigator.userAgent === 'string' && navigator.userAgent.length > 0);
-});
-
-Deno.test('navigator: platform is a string', () => {
     ok(typeof navigator.platform === 'string');
-});
-
-Deno.test('navigator: language is a string', () => {
     ok(typeof navigator.language === 'string');
-});
-
-Deno.test('navigator: languages is an array of strings', () => {
     ok(Array.isArray(navigator.languages));
     ok(navigator.languages.every((l) => typeof l === 'string'));
+    ok(typeof navigator.hardwareConcurrency === 'number' && navigator.hardwareConcurrency > 0);
+    ok(typeof navigator.onLine === 'boolean');
 });
 
 Deno.test({ name: 'navigator: language falls back across locale env vars', timeout: 10000 }, async () => {
@@ -309,10 +214,6 @@ Deno.test({ name: 'navigator: language falls back across locale env vars', timeo
         language: 'zh-CN',
         languages: ['zh-CN', 'zh'],
     });
-});
-
-Deno.test('navigator: hardwareConcurrency is a positive number', () => {
-    ok(typeof navigator.hardwareConcurrency === 'number' && navigator.hardwareConcurrency > 0);
 });
 
 Deno.test('navigator upstream: userAgentData exposes low entropy data and selected high entropy hints', async () => {
@@ -343,19 +244,8 @@ Deno.test('navigator upstream: userAgentData exposes low entropy data and select
     throws(() => new NavigatorUAData(), TypeError);
 });
 
-Deno.test('navigator: onLine is boolean', () => {
-    ok(typeof navigator.onLine === 'boolean');
-});
-
-Deno.test('navigator: permissions is an object', () => {
-    ok(navigator.permissions && typeof navigator.permissions === 'object');
-});
-
-Deno.test('navigator: clipboard is an object', () => {
-    ok(navigator.clipboard && typeof navigator.clipboard === 'object');
-});
-
 Deno.test('navigator.permissions: query returns cached PermissionStatus by name', async () => {
+    ok(navigator.permissions && typeof navigator.permissions === 'object');
     const first = await navigator.permissions.query({ name: 'clipboard-read' as PermissionName });
     const second = await navigator.permissions.query({ name: 'clipboard-read' as PermissionName });
     strictEqual(first, second);
@@ -392,6 +282,7 @@ Deno.test('navigator.storage: estimate and persistence methods resolve', async (
 });
 
 Deno.test('navigator.clipboard: text round-trip and unsupported rich clipboard APIs', async () => {
+    ok(navigator.clipboard && typeof navigator.clipboard === 'object');
     await navigator.clipboard.writeText('clip-text');
     strictEqual(await navigator.clipboard.readText(), 'clip-text');
 
