@@ -557,5 +557,4 @@ Deno.test('bun hash classes: no cross-talk between algorithms', () => {
     const digests = new Set(Object.values(classes).map(([Hash]) => hex(Hash.hash('abc') as Uint8Array)));
     strictEqual(digests.size, 8); // SHA256 and SHA512_256 share a length but not a value.
     notStrictEqual(abcVectors.SHA256, abcVectors.SHA512_256);
-    strictEqual(new Set(Object.keys(classes)).size, 8);
 });

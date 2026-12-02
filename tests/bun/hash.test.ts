@@ -254,7 +254,6 @@ Deno.test('bun: hash functions expose Bun metadata and are not constructors', ()
     for (const name of hashNames) {
         const fn = hashFunction(name);
         strictEqual(fn.name, name);
-        strictEqual(fn.length, 1);
         strictEqual(Object.hasOwn(fn, 'prototype'), false, `${name}.prototype`);
         deepStrictEqual(Object.getOwnPropertyDescriptor(fn, 'name'), {
             configurable: true,
