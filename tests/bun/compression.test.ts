@@ -154,37 +154,23 @@ Deno.test('bun: compression levels, memory level, and strategy reach zlib', () =
 });
 
 Deno.test('bun: compression validates options with Bun-compatible errors', () => {
-    const invalid = (callback: () => unknown, name: string, code: string) => {
-        let error: (Error & { code?: string }) | undefined;
-        try {
-            callback();
-        } catch (caught) {
-            error = caught as Error & { code?: string };
-        }
-        ok(error);
-        strictEqual(error.name, name);
-        strictEqual(error.code, code);
-        return error;
-    };
-
-    invalid(() => gzipSync('x', null as never), 'TypeError', 'ERR_INVALID_ARG_TYPE');
-    invalid(() => gzipSync('x', { memLevel: 0 } as never), 'RangeError', 'ERR_OUT_OF_RANGE');
-    invalid(() => gzipSync('x', { memLevel: 1.5 } as never), 'RangeError', 'ERR_OUT_OF_RANGE');
-    strictEqual(
-        invalid(() => gzipSync('x', { memLevel: false } as never), 'TypeError', 'ERR_INVALID_ARG_TYPE').message,
-        'The "ZlibCompressionOptions.memLevel" property must be of type number. Received type boolean (false)',
-    );
-    strictEqual(
-        invalid(() => gzipSync('x', { strategy: 1n } as never), 'TypeError', 'ERR_INVALID_ARG_TYPE').message,
-        'The "ZlibCompressionOptions.strategy" property must be of type number. Received type bigint (1n)',
-    );
-    invalid(() => deflateSync('x', { strategy: 5 } as never), 'RangeError', 'ERR_OUT_OF_RANGE');
-    invalid(
+    throws(() => gzipSync('x', null as never), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => gzipSync('x', { memLevel: 0 } as never), { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' });
+    throws(() => gzipSync('x', { memLevel: 1.5 } as never), { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' });
+    throws(() => gzipSync('x', { memLevel: false } as never), {
+        name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE',
+        message: 'The "ZlibCompressionOptions.memLevel" property must be of type number. Received type boolean (false)',
+    });
+    throws(() => gzipSync('x', { strategy: 1n } as never), {
+        name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE',
+        message: 'The "ZlibCompressionOptions.strategy" property must be of type number. Received type bigint (1n)',
+    });
+    throws(() => deflateSync('x', { strategy: 5 } as never), { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' });
+    throws(
         () => gzipSync('x', { library: 'libdeflate', memLevel: 0 } as never),
-        'RangeError',
-        'ERR_OUT_OF_RANGE',
+        { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' },
     );
-    invalid(() => gzipSync('x', { library: 'unknown' } as never), 'TypeError', 'ERR_INVALID_ARG_TYPE');
+    throws(() => gzipSync('x', { library: 'unknown' } as never), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' });
     deepStrictEqual(gzipSync('x', { library: new String('zlib') } as never), gzipSync('x'));
     deepStrictEqual(gzipSync(new String('x') as never), gzipSync('x'));
     throws(() => gzipSync('x', { level: 10 } as never), /Zlib error: Invalid argument/);
@@ -330,16 +316,10 @@ Deno.test('bun: compression option conversion uses captured numeric intrinsics',
 });
 
 Deno.test('bun: compression rejects invalid input and incomplete streams', () => {
-    let invalid: (Error & { code?: string }) | undefined;
-    try {
-        gzipSync(undefined as never);
-    } catch (caught) {
-        invalid = caught as Error & { code?: string };
-    }
-    ok(invalid);
-    strictEqual(invalid.name, 'TypeError');
-    strictEqual(invalid.code, 'ERR_INVALID_ARG_TYPE');
-    strictEqual(invalid.message, 'data must be a string, ArrayBuffer or ArrayBufferView');
+    throws(() => gzipSync(undefined as never), {
+        name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE',
+        message: 'data must be a string, ArrayBuffer or ArrayBufferView',
+    });
 
     const gzip = gzipSync('must have a complete trailer');
     const deflate = deflateSync('must have a complete trailer');

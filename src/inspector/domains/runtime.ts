@@ -3,15 +3,8 @@
  * host bindings. Evaluation is delegated to the main thread.
  */
 
-import type {
-	RuntimeAwaitPromiseParams,
-	RuntimeCallFunctionOnParams,
-	RuntimeCompileScriptParams,
-	RuntimeEvaluateParams,
-	RuntimeGetPropertiesParams,
-	RuntimeQueryObjectsParams,
-	RuntimeRunScriptParams,
-} from '../shared/cdp'
+import type { RuntimeAwaitPromiseParams } from '../shared/cdp'
+import type { RpcParams } from '../shared/rpc-contract'
 import type { WorkerEndpoint } from '../transport/worker-endpoint'
 import type { CDPDispatcher, EmitEvent } from '../worker/dispatcher'
 import { Domain } from './base'
@@ -63,7 +56,7 @@ export class RuntimeDomain extends Domain {
 			this.rpc.call('releaseObjectGroup', { objectGroup: 'console' }))
 
 		this.on('Runtime.evaluate', (p) => {
-			const q = this.extract<RuntimeEvaluateParams>(p)
+			const q = this.extract<RpcParams['evaluate']>(p)
 			if (q.throwOnSideEffect && !isSideEffectFree(q.expression)) return sideEffectException()
 			const isPaused = this.rpc.isPaused()
 			return this.rpc.call('evaluate', {
@@ -78,7 +71,7 @@ export class RuntimeDomain extends Domain {
 		})
 
 		this.on('Runtime.getProperties', (p) => {
-			const q = this.extract<RuntimeGetPropertiesParams>(p)
+			const q = this.extract<RpcParams['getProperties']>(p)
 			return this.rpc.call('getProperties', {
 				objectId: q.objectId,
 				ownProperties: q.ownProperties,
@@ -94,7 +87,7 @@ export class RuntimeDomain extends Domain {
 		})
 
 		this.on('Runtime.callFunctionOn', (p) => {
-			const q = this.extract<RuntimeCallFunctionOnParams>(p)
+			const q = this.extract<RpcParams['callFunctionOn']>(p)
 			if (q.throwOnSideEffect && !isSideEffectFree(q.functionDeclaration)) return sideEffectException()
 			const isPaused = this.rpc.isPaused()
 			return this.rpc.call('callFunctionOn', {
@@ -109,7 +102,7 @@ export class RuntimeDomain extends Domain {
 		})
 
 		this.on('Runtime.compileScript', (p) => {
-			const q = this.extract<RuntimeCompileScriptParams>(p)
+			const q = this.extract<RpcParams['compileScript']>(p)
 			// `expression` is required by the CDP contract; without the check a
 			// missing one compiled `export default (undefined)` and answered with a
 			// usable-looking scriptId.
@@ -121,7 +114,7 @@ export class RuntimeDomain extends Domain {
 			})
 		})
 		this.on('Runtime.runScript', (p) => {
-			const q = this.extract<RuntimeRunScriptParams>(p)
+			const q = this.extract<RpcParams['runScript']>(p)
 			return this.rpc.call('runScript', {
 				scriptId: q.scriptId,
 				objectGroup: q.objectGroup,
@@ -150,7 +143,7 @@ export class RuntimeDomain extends Domain {
 			return { result: { type: 'undefined' } }
 		})
 		this.on('Runtime.queryObjects', (p) => {
-			const q = this.extract<RuntimeQueryObjectsParams>(p)
+			const q = this.extract<RpcParams['queryObjects']>(p)
 			return this.rpc.call('queryObjects', {
 				prototypeObjectId: q.prototypeObjectId,
 				objectGroup: q.objectGroup,

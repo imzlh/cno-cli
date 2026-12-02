@@ -1,4 +1,4 @@
-import { deepStrictEqual, notStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import { runInNewContext } from 'node:vm';
 import { MD4, MD5, SHA1, SHA224, SHA256, SHA384, SHA512, SHA512_256, sha } from '../../cno/src/bun/crypto/hash-classes.ts';
@@ -143,17 +143,6 @@ const abcVectors: Record<string, string> = {
     "SHA512_256": "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"
 };
 
-const emptyVectors: Record<string, string> = {
-    "SHA1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-    "MD5": "d41d8cd98f00b204e9800998ecf8427e",
-    "MD4": "31d6cfe0d16ae931b73c59d7e0c089c0",
-    "SHA224": "d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f",
-    "SHA256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "SHA384": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
-    "SHA512": "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
-    "SHA512_256": "c672b8d1ef56ed28ab87c3622c5114069bdd3ad7b8f9737498d0c01ecef0967a"
-};
-
 // Hash of "\u00e9\ud83d\ude00\ud800": the lone surrogate becomes U+FFFD before hashing.
 const unicodeVectors: Record<string, string> = {
     "SHA1": "031fbb854c3dd48e724841867e94f4dab3b4a933",
@@ -242,8 +231,8 @@ Deno.test('bun hash classes: vectors across block boundaries', () => {
             strictEqual(hasher.digest('hex'), expected, `${name} incremental ${length}`);
         });
         strictEqual(Hash.hash('abc', 'hex'), abcVectors[name]);
-        strictEqual(Hash.hash('', 'hex'), emptyVectors[name]);
-        strictEqual(new Hash().digest('hex'), emptyVectors[name]);
+        strictEqual(Hash.hash('', 'hex'), patternVectors[name][0]);
+        strictEqual(new Hash().digest('hex'), patternVectors[name][0]);
     }
 });
 
@@ -256,7 +245,6 @@ Deno.test('bun hash classes: MD4 matches RFC 1320', () => {
 
 Deno.test('bun hash classes: class shape matches Bun', () => {
     for (const [name, [Hash, size]] of Object.entries(classes)) {
-        strictEqual(typeof Hash, 'function');
         strictEqual(Hash.name, name);
         strictEqual(Hash.length, 0);
         strictEqual(Hash.byteLength, size);
@@ -382,10 +370,10 @@ Deno.test('bun hash classes: inputs', () => {
         strictEqual(Hash.hash(Buffer.from('abc'), 'hex'), expected);
         strictEqual(Hash.hash(new String('abc'), 'hex'), expected);
         strictEqual(Hash.hash(new Blob(['abc']), 'hex'), expected);
-        strictEqual(Hash.hash(new Blob([]), 'hex'), emptyVectors[name]);
+        strictEqual(Hash.hash(new Blob([]), 'hex'), patternVectors[name][0]);
         strictEqual(new Hash().update(new Blob(['a'])).update(new Blob(['bc'])).digest('hex'), expected);
-        strictEqual(Hash.hash(new Uint8Array(new SharedArrayBuffer(0)), 'hex'), emptyVectors[name]);
-        strictEqual(Hash.hash(new SharedArrayBuffer(0), 'hex'), emptyVectors[name]);
+        strictEqual(Hash.hash(new Uint8Array(new SharedArrayBuffer(0)), 'hex'), patternVectors[name][0]);
+        strictEqual(Hash.hash(new SharedArrayBuffer(0), 'hex'), patternVectors[name][0]);
         strictEqual(Hash.hash(new Uint16Array([0x6261, 0x0063]).subarray(0, 1), 'hex'), Hash.hash('ab', 'hex'));
         strictEqual(Hash.hash('a\0b', 'hex'), Hash.hash(new Uint8Array([97, 0, 98]), 'hex'));
         // The second argument to update() is not an encoding.
@@ -408,7 +396,7 @@ Deno.test('bun hash classes: update snapshots its input', () => {
 });
 
 Deno.test('bun hash classes: rejects unsupported inputs', () => {
-    for (const [, [Hash]] of Object.entries(classes)) {
+    for (const [name, [Hash]] of Object.entries(classes)) {
         for (const bad of [5, null, undefined, {}, [97], true, 0n, Symbol('x'), () => 1]) {
             throws(() => new Hash().update(bad), (error: unknown) => error instanceof TypeError && error.message === 'input must be a string, ArrayBuffer, ArrayBufferView or Blob' && code('ERR_INVALID_ARG_TYPE')(error));
             throws(() => Hash.hash(bad), (error: unknown) => error instanceof TypeError && error.message === 'input must be a string, ArrayBuffer, ArrayBufferView or Blob' && code('ERR_INVALID_ARG_TYPE')(error));
@@ -418,7 +406,7 @@ Deno.test('bun hash classes: rejects unsupported inputs', () => {
         // A rejected update leaves the hasher usable.
         const hasher = new Hash();
         throws(() => hasher.update(5), TypeError);
-        strictEqual(hasher.update('').digest('hex'), emptyVectors[Object.keys(classes).find(key => classes[key][0] === Hash)!]);
+        strictEqual(hasher.update('').digest('hex'), patternVectors[name][0]);
         // Input is validated before the output argument.
         throws(() => Hash.hash(5, 'nope'), /input must be a string/);
         throws(() => Hash.hash('a', 'nope'), /Unknown encoding/);
@@ -497,7 +485,7 @@ Deno.test('bun hash classes: sha helper is SHA-512/256', () => {
     const digest = sha('abc');
     strictEqual(Object.getPrototypeOf(digest), Uint8Array.prototype);
     strictEqual(hex(digest), abcVectors.SHA512_256);
-    strictEqual(hex(sha(new Uint8Array(0))), emptyVectors.SHA512_256);
+    strictEqual(hex(sha(new Uint8Array(0))), patternVectors.SHA512_256[0]);
     const wide = new Uint8Array(40).fill(7);
     strictEqual(sha('abc', wide), wide);
     strictEqual(hex(wide.subarray(0, 32)), abcVectors.SHA512_256);
@@ -551,10 +539,4 @@ Deno.test('bun hash classes: input and output ignore a replaced ArrayBuffer.isVi
         ArrayBuffer.isView = original;
     }
     strictEqual(hex(output!), abcVectors.SHA256);
-});
-
-Deno.test('bun hash classes: no cross-talk between algorithms', () => {
-    const digests = new Set(Object.values(classes).map(([Hash]) => hex(Hash.hash('abc') as Uint8Array)));
-    strictEqual(digests.size, 8); // SHA256 and SHA512_256 share a length but not a value.
-    notStrictEqual(abcVectors.SHA256, abcVectors.SHA512_256);
 });

@@ -113,7 +113,6 @@ Deno.test('bun: hash input and seed coercion', () => {
     const fn = hash.xxHash64 as unknown as (data: unknown, seed?: unknown) => bigint;
     for (const name of hashNames) {
         const hashFn = hashFunction(name);
-        strictEqual(hashFn.length, 1, `${name}.length`);
         const invalidInput = {
             name: 'TypeError',
             code: 'ERR_INVALID_ARG_TYPE',
@@ -253,7 +252,6 @@ Deno.test('bun: hash coerces input before ignoring non-numeric seeds', () => {
 Deno.test('bun: hash functions expose Bun metadata and are not constructors', () => {
     for (const name of hashNames) {
         const fn = hashFunction(name);
-        strictEqual(fn.name, name);
         strictEqual(Object.hasOwn(fn, 'prototype'), false, `${name}.prototype`);
         deepStrictEqual(Object.getOwnPropertyDescriptor(fn, 'name'), {
             configurable: true,

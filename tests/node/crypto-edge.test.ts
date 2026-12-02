@@ -1089,29 +1089,22 @@ Deno.test('crypto upstream: SHAKE outputLength and digest stream options match N
 });
 
 Deno.test('crypto upstream: Hash and Hmac work as Transform streams', async () => {
-    const hash = crypto.createHash('sha256');
-    const hashChunks: Buffer[] = [];
-    hash.on('data', chunk => hashChunks.push(Buffer.from(chunk)));
-    const hashDone = new Promise<void>((resolve, reject) => {
-        hash.on('end', resolve);
-        hash.on('error', reject);
-    });
-    hash.write('stream-');
-    hash.end('hash');
-    await hashDone;
-    strictEqual(Buffer.concat(hashChunks).toString('hex'), crypto.createHash('sha256').update('stream-hash').digest('hex'));
-
-    const hmac = crypto.createHmac('sha512-224', 'secret');
-    const hmacChunks: Buffer[] = [];
-    hmac.on('data', chunk => hmacChunks.push(Buffer.from(chunk)));
-    const hmacDone = new Promise<void>((resolve, reject) => {
-        hmac.on('end', resolve);
-        hmac.on('error', reject);
-    });
-    hmac.write('stream-');
-    hmac.end('hmac');
-    await hmacDone;
-    strictEqual(Buffer.concat(hmacChunks).toString('hex'), crypto.createHmac('sha512-224', 'secret').update('stream-hmac').digest('hex'));
+    for (const [suffix, create] of [
+        ['hash', () => crypto.createHash('sha256')],
+        ['hmac', () => crypto.createHmac('sha512-224', 'secret')],
+    ] as const) {
+        const stream = create();
+        const chunks: Buffer[] = [];
+        stream.on('data', chunk => chunks.push(Buffer.from(chunk)));
+        const done = new Promise<void>((resolve, reject) => {
+            stream.on('end', resolve);
+            stream.on('error', reject);
+        });
+        stream.write('stream-');
+        stream.end(suffix);
+        await done;
+        strictEqual(Buffer.concat(chunks).toString('hex'), create().update(`stream-${suffix}`).digest('hex'));
+    }
 });
 
 Deno.test('crypto upstream: createECDH supports encoded points and setPrivateKey', () => {

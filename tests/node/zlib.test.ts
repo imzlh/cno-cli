@@ -6,24 +6,20 @@ import { decodeUtf8, encodeUtf8 } from '../_helpers/bytes.ts';
 // zlib: (1) gzip/deflate/raw sync round-trip, (2) brotli when native present,
 // (3) empty-buffer, (4) large buffer. Brotli soft-skip only if C lacked brotli.
 
-Deno.test('zlib: gzipSync then gunzipSync round-trips', () => {
-    const s = 'the quick brown fox jumps over the lazy dog';
-    const gz = zlib.gzipSync(encodeUtf8(s));
-    ok(Buffer.isBuffer(gz));
-    ok(gz.length > 0);
-    const back = zlib.gunzipSync(gz);
-    ok(Buffer.isBuffer(back));
-    strictEqual(decodeUtf8(back), s);
-});
-
-Deno.test('zlib: deflateSync then inflateSync round-trips', () => {
-    const s = 'deflate me';
-    const d = zlib.deflateSync(encodeUtf8(s));
-    ok(Buffer.isBuffer(d));
-    const back = zlib.inflateSync(d);
-    ok(Buffer.isBuffer(back));
-    strictEqual(decodeUtf8(back), s);
-});
+for (const [compress, decompress, input] of [
+    ['gzipSync', 'gunzipSync', 'the quick brown fox jumps over the lazy dog'],
+    ['deflateSync', 'inflateSync', 'deflate me'],
+    ['deflateRawSync', 'inflateRawSync', 'raw deflate payload'],
+] as const) {
+    Deno.test(`zlib: ${compress} then ${decompress} round-trips`, () => {
+        const compressed = zlib[compress](encodeUtf8(input));
+        ok(Buffer.isBuffer(compressed));
+        ok(compressed.length > 0);
+        const back = zlib[decompress](compressed);
+        ok(Buffer.isBuffer(back));
+        strictEqual(decodeUtf8(back), input);
+    });
+}
 
 Deno.test('zlib: inflateSync info reports consumed bytes before trailing data', () => {
     const compressed = zlib.deflateSync(Buffer.from('payload'));
@@ -31,15 +27,6 @@ Deno.test('zlib: inflateSync info reports consumed bytes before trailing data', 
     const result = zlib.inflateSync(input, { info: true });
     strictEqual(result.buffer.toString(), 'payload');
     strictEqual(result.engine.bytesWritten, compressed.byteLength);
-});
-
-Deno.test('zlib: deflateRawSync then inflateRawSync round-trips', () => {
-    const s = 'raw deflate payload';
-    const d = zlib.deflateRawSync(encodeUtf8(s));
-    ok(Buffer.isBuffer(d));
-    const back = zlib.inflateRawSync(d);
-    ok(Buffer.isBuffer(back));
-    strictEqual(decodeUtf8(back), s);
 });
 
 Deno.test('zlib: empty buffer round-trips', () => {
@@ -54,7 +41,7 @@ Deno.test('zlib: large buffer round-trips', () => {
     const gz = zlib.gzipSync(big);
     ok(gz.length < big.length, 'compressed should be smaller than random-ish data');
     const back = zlib.gunzipSync(gz);
-    ok(uint8Equal(back, big));
+    ok(back.equals(big));
 });
 
 function brotliNativeAvailable(): boolean {
@@ -333,9 +320,3 @@ Deno.test('zlib upstream: Brotli validates operations and passes large-window pa
     });
     strictEqual(decompressed.toString(), 'large-window');
 });
-
-function uint8Equal(a: Uint8Array, b: Uint8Array): boolean {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-    return true;
-}

@@ -2,6 +2,7 @@
 
 import type { RpcMethod } from './rpc-contract'
 import type { RemoteObject } from './cdp'
+import type { FetchConnectionInfo } from '../../../cno/src/utils/network-hooks'
 
 export enum PipeKind {
 	RpcReq = 0,  // worker main
@@ -95,51 +96,7 @@ export interface FetchInterceptCanceledPayload {
 	requestId: string
 }
 
-/** Curl-derived timing stamps (seconds); converted to CDP offsets. */
-export interface FetchTiming {
-	dnsEnd?: number
-	connectEnd?: number
-	sslEnd?: number
-	sendEnd?: number
-	receiveHeadersStart?: number
-	/** Phase durations (seconds) from curl — used to derive per-phase start times. */
-	dnsDuration?: number
-	connectDuration?: number
-	sslDuration?: number
-	sendDuration?: number
-	receiveHeadersDuration?: number
-	/** CURLINFO_TOTAL_TIME — full request lifetime incl. body download (seconds). */
-	totalTime?: number
-	/** CURLINFO_SIZE_DOWNLOAD_T — actual bytes received over the wire. */
-	sizeDownload?: number
-	/** CURLINFO_NUM_CONNECTS — new connections opened (0 = reused). */
-	numConnects?: number
-	/** CURLINFO_SSL_VERIFYRESULT — 0 = cert OK. */
-	sslVerifyResult?: number
-	/** CURLINFO_CONTENT_TYPE — Content-Type from response. */
-	contentType?: string
-	/** CURLINFO_HEADER_SIZE — response header bytes. */
-	headerSize?: number
-	/** CURLINFO_REDIRECT_COUNT — number of redirects followed. */
-	redirectCount?: number
-	/** CURLINFO_REDIRECT_URL — redirect target URL. */
-	redirectUrl?: string
-	requestHeadersText?: string
-	responseHeadersText?: string
-	debugStart?: number
-	headerOutStart?: number
-	dataOutStart?: number
-	headerInStart?: number
-	dataInStart?: number
-}
-
-export interface FetchConnection {
-	timing?: FetchTiming
-	remotePort?: number
-	remoteIPAddress?: string
-	httpVersion?: number
-	downloadSize?: number
-}
+export type FetchConnection = FetchConnectionInfo
 
 export type NetworkSource = 'fetch' | 'serve'
 

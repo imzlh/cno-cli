@@ -55,6 +55,8 @@ Deno.test('webapi runtime events: subscribes directly at priority 100', () => {
     strictEqual(fixture.calls[0]?.event, fixture.bus.RUNTIME_EVENT);
     strictEqual(fixture.calls[0]?.priority, PRIORITY_WEBAPI);
     strictEqual(off, fixture.unsubscribe);
+    off();
+    strictEqual(fixture.unsubscribeCalls(), 1);
 });
 
 Deno.test('webapi runtime events: forwards the native frame and shared context', () => {
@@ -71,13 +73,6 @@ Deno.test('webapi runtime events: forwards the native frame and shared context',
     strictEqual(result, false);
     deepStrictEqual(seen, [7, 'payload', context]);
     strictEqual(context.handled, true);
-});
-
-Deno.test('webapi runtime events: returned unsubscribe remains detachable', () => {
-    const fixture = fakeBus();
-    const off = installWebApiEventReceiver(() => undefined, fixture.bus);
-    off();
-    strictEqual(fixture.unsubscribeCalls(), 1);
 });
 
 Deno.test('webapi lifecycle: shared realm state suppresses duplicate load', () => {

@@ -69,8 +69,8 @@ function publicDer(key: crypto.KeyObject): Buffer {
     return key.export({ type: 'spki', format: 'der' }) as Buffer;
 }
 
-Deno.test('crypto: generateKeyPairSync reports node\'s exact asymmetricKeyType for RFC 8410 types', () => {
-    for (const { type } of SPECS) {
+Deno.test('crypto: generated RFC 8410 keys preserve metadata, node encoding and import', () => {
+    for (const { type, prefix, pkcs8Length, spkiLength } of SPECS) {
         const { publicKey, privateKey } = crypto.generateKeyPairSync(type);
         strictEqual(privateKey.asymmetricKeyType, type, `private ${type}`);
         strictEqual(publicKey.asymmetricKeyType, type, `public ${type}`);
@@ -78,12 +78,6 @@ Deno.test('crypto: generateKeyPairSync reports node\'s exact asymmetricKeyType f
         strictEqual(publicKey.type, 'public');
         // Node reports an empty details object for these, not undefined.
         deepStrictEqual(privateKey.asymmetricKeyDetails, {});
-    }
-});
-
-Deno.test('crypto: generated RFC 8410 PKCS#8 matches node\'s byte template exactly', () => {
-    for (const { type, prefix, pkcs8Length, spkiLength } of SPECS) {
-        const { publicKey, privateKey } = crypto.generateKeyPairSync(type);
         const priv = privateDer(privateKey);
         const pub = publicDer(publicKey);
 
@@ -93,20 +87,13 @@ Deno.test('crypto: generated RFC 8410 PKCS#8 matches node\'s byte template exact
         // a wrong OID or length byte here is exactly the non-interoperable
         // failure this test exists to catch.
         strictEqual(priv.subarray(0, 16).toString('hex'), prefix, `${type} pkcs8 prefix`);
-    }
-});
-
-Deno.test('crypto: generated RFC 8410 keys round-trip through import', () => {
-    for (const { type } of SPECS) {
-        const { publicKey, privateKey } = crypto.generateKeyPairSync(type);
-
-        const fromDer = crypto.createPrivateKey({ key: privateDer(privateKey), format: 'der', type: 'pkcs8' });
+        const fromDer = crypto.createPrivateKey({ key: priv, format: 'der', type: 'pkcs8' });
         strictEqual(fromDer.asymmetricKeyType, type, `${type} private der re-import`);
 
         const fromPem = crypto.createPrivateKey(privateKey.export({ type: 'pkcs8', format: 'pem' }) as string);
         strictEqual(fromPem.asymmetricKeyType, type, `${type} private pem re-import`);
 
-        const pubFromDer = crypto.createPublicKey({ key: publicDer(publicKey), format: 'der', type: 'spki' });
+        const pubFromDer = crypto.createPublicKey({ key: pub, format: 'der', type: 'spki' });
         strictEqual(pubFromDer.asymmetricKeyType, type, `${type} public der re-import`);
 
         const pubFromPem = crypto.createPublicKey(publicKey.export({ type: 'spki', format: 'pem' }) as string);
@@ -114,7 +101,7 @@ Deno.test('crypto: generated RFC 8410 keys round-trip through import', () => {
 
         // The public half returned by generation must be the one that actually
         // belongs to the private half, not merely a well-formed key.
-        deepStrictEqual(publicDer(crypto.createPublicKey(privateKey)), publicDer(publicKey), `${type} derived public`);
+        deepStrictEqual(publicDer(crypto.createPublicKey(privateKey)), pub, `${type} derived public`);
     }
 });
 

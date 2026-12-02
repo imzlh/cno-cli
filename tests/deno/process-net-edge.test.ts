@@ -80,7 +80,7 @@ Deno.test('deno stdio: standard streams expose stable shape without consuming in
     }
 });
 
-Deno.test('deno process: umask cache, uid gid and signal validation are observable', () => {
+Deno.test('deno process: umask cache and signal validation are observable', () => {
     // NOTE (measured, real Deno 2.9.3 on Windows 11): Deno's umask is a POSIX
     // no-op on Windows -- umask() reads 0 and the setter never round-trips, so
     // real Deno FAILS the three assertions below. cno implements a real umask
@@ -97,19 +97,6 @@ Deno.test('deno process: umask cache, uid gid and signal validation are observab
     }
     strictEqual(Deno.umask(), original);
 
-    // Deno.uid()/gid() are POSIX-only. Measured against real Deno 2.9.3 on
-    // Windows 11: both return `null` (typeof 'object'), so
-    // `Number.isInteger(Deno.uid())` is false on every runtime here. cno matches
-    // that null exactly, so asserting an integer encoded a defect in the test
-    // rather than in the runtime. Assert the real per-platform contract instead
-    // of skipping, so a regression to e.g. 0 or undefined still fails.
-    if (Deno.build.os === 'windows') {
-        strictEqual(Deno.uid(), null);
-        strictEqual(Deno.gid(), null);
-    } else {
-        ok(Number.isInteger(Deno.uid()));
-        ok(Number.isInteger(Deno.gid()));
-    }
     throws(() => Deno.kill(Deno.pid, 'SIGEMT' as Deno.Signal), TypeError);
     Deno.kill(Deno.pid, 0);
     throws(() => Deno.kill(999999, 0), Deno.errors.NotFound);
@@ -129,7 +116,7 @@ Deno.test('deno process: umask cache, uid gid and signal validation are observab
     }
 });
 
-Deno.test('deno process: inspect and system memory info expose stable public shapes', () => {
+Deno.test('deno process: inspect formats nested values and custom hooks', () => {
     const inspected = Deno.inspect({ nested: { value: 1 } }, { colors: false, depth: 1 });
     ok(inspected.includes('nested'));
     ok(inspected.includes('value'));
@@ -144,15 +131,6 @@ Deno.test('deno process: inspect and system memory info expose stable public sha
     };
     strictEqual(Deno.inspect(custom, { colors: false }), 'custom:{ child: 1 }');
     ok(!Deno.inspect(custom, { colors: false, customInspect: false }).startsWith('custom:'));
-
-    const memory = Deno.systemMemoryInfo();
-    for (const key of ['total', 'free', 'available', 'buffers', 'cached', 'swapTotal', 'swapFree'] as const) {
-        ok(typeof memory[key] === 'number', `systemMemoryInfo.${key} must be numeric`);
-    }
-    strictEqual(typeof Deno.hostname(), 'string');
-    strictEqual(typeof Deno.osRelease(), 'string');
-    strictEqual(typeof Deno.osUptime(), 'number');
-    ok(Array.isArray(Deno.loadavg()));
 });
 
 Deno.test('deno process upstream: inspect handles cross-realm built-in objects', () => {

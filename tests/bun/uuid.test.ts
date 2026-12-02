@@ -115,10 +115,7 @@ Deno.test('bun: UUIDv7 uses captured intrinsics', () => {
 });
 
 Deno.test('bun: UUIDv7 has Bun function shape', () => {
-    strictEqual(randomUUIDv7.name, 'randomUUIDv7');
-    strictEqual(randomUUIDv7.length, 2);
     deepStrictEqual(Reflect.ownKeys(randomUUIDv7), ['length', 'name']);
-    strictEqual(Object.hasOwn(randomUUIDv7, 'prototype'), false);
     deepStrictEqual(Object.getOwnPropertyDescriptor(randomUUIDv7, 'length'), {
         value: 2,
         writable: false,
@@ -143,7 +140,6 @@ Deno.test('bun: UUIDv7 rejects invalid encoding and timestamps', () => {
     ok(/^00000000-0000-7/.test((randomUUIDv7 as any)({}, 0)));
     throws(() => (randomUUIDv7 as any)(null), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' });
     throws(() => (randomUUIDv7 as any)('hex', null), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' });
-    throws(() => (randomUUIDv7 as any)('hex', 1.5), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' });
     for (const time of [-1, NaN, Infinity, 2 ** 48, 1.5]) {
         throws(() => randomUUIDv7('hex', time), time === 1.5
             ? { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' }

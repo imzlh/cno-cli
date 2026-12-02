@@ -56,6 +56,7 @@ Deno.test('deno upstream: noColor follows NO_COLOR only when non-empty', async (
 
 Deno.test('deno upstream: system info helpers return stable shapes', () => {
     const load = Deno.loadavg();
+    ok(Array.isArray(load));
     strictEqual(load.length, 3);
     ok(load.every((value) => typeof value === 'number' && value >= 0));
 

@@ -550,7 +550,6 @@ Deno.test('events: _events matches Node\'s null-prototype object representation'
     const first = () => {};
     emitter.on('a', first);
     // One listener is stored as a bare function; two or more become an array.
-    strictEqual(typeof store.a, 'function');
     strictEqual(store.a, first);
     deepStrictEqual(Object.keys(store), ['a']);
     strictEqual((emitter as unknown as { _eventsCount: number })._eventsCount, 1);

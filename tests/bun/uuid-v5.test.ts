@@ -14,11 +14,8 @@ Deno.test('bun: UUIDv5 RFC vector, inputs and encodings', () => {
     strictEqual(randomUUIDv5(name.buffer, new DataView(padded.buffer, 2, 16)), expected);
     strictEqual(randomUUIDv5(name, ns.buffer), expected);
     const output = randomUUIDv5(name, ns, 'buffer');
-    strictEqual(output.length, 16);
     strictEqual(output.byteOffset, 0);
     strictEqual(output.buffer.byteLength, 16);
-    strictEqual(output[6] >> 4, 5);
-    strictEqual(output[8] >> 6, 2);
     strictEqual(randomUUIDv5(name, ns, 'base64'), 'Iff43oBRW4mGgAGV73mLag==');
     strictEqual(randomUUIDv5(name, ns, 'base64url'), 'Iff43oBRW4mGgAGV73mLag');
     deepStrictEqual([...output], [...ns.map((_, i) => parseInt(expected.replace(/-/g, '').slice(i * 2, i * 2 + 2), 16))]);

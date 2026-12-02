@@ -46,6 +46,31 @@ Deno.test('path: win32 parse preserves drive and UNC roots in dir', () => {
     });
 });
 
+Deno.test('path: win32 dirname preserves drive, UNC and device root boundaries', () => {
+    for (const [input, expected] of [
+        ['', '.'],
+        ['x', '.'],
+        ['/', '/'],
+        ['\\', '\\'],
+        ['C:', 'C:'],
+        ['C:x', 'C:'],
+        ['C:\\', 'C:\\'],
+        ['C:\\a\\b\\', 'C:\\a'],
+        ['\\\\srv\\share', '\\\\srv\\share'],
+        ['\\\\srv\\share\\', '\\\\srv\\share\\'],
+        ['\\\\srv\\share\\file', '\\\\srv\\share\\'],
+        ['\\\\srv', '\\'],
+        ['\\\\srv\\', '\\'],
+        ['//srv\\share/file', '//srv\\share/'],
+        ['\\\\srv\\\\share\\file', '\\\\srv\\\\share\\'],
+        ['\\\\?\\', '\\'],
+        ['\\\\?\\C:', '\\\\?\\C:'],
+        ['\\\\?\\C:\\file', '\\\\?\\C:\\'],
+        ['\\\\.\\pipe\\name', '\\\\.\\pipe\\'],
+        ['\\\\?\\UNC\\srv\\share\\file', '\\\\?\\UNC\\srv\\share'],
+    ] as const) strictEqual(path.win32.dirname(input), expected, input);
+});
+
 Deno.test('path: win32 toNamespacedPath handles drive and UNC absolute paths', () => {
     strictEqual(path.win32.toNamespacedPath('C:\\foo\\bar'), '\\\\?\\C:\\foo\\bar');
     strictEqual(path.win32._makeLong('C:\\foo\\bar'), '\\\\?\\C:\\foo\\bar');

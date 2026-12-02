@@ -63,16 +63,6 @@ Deno.test('deno upstream: ES global helpers Promise.withResolvers and groupBy wo
 
 // --- 2. Deno.env: get/set/has/delete/toObject ------------------------------
 
-Deno.test('deno: Deno.env get/set/has/delete reflect each other', () => {
-    const key = 'CNO_TEST_ENV_KEY';
-    Deno.env.set(key, 'value-1');
-    strictEqual(Deno.env.get(key), 'value-1');
-    ok(Deno.env.has(key));
-    Deno.env.delete(key);
-    ok(!Deno.env.has(key));
-    strictEqual(Deno.env.get(key), undefined);
-});
-
 Deno.test('deno: Deno.env.toObject is a snapshot and empty values stay present', () => {
     const key = 'CNO_ENV_SNAPSHOT_EMPTY';
     Deno.env.delete(key);

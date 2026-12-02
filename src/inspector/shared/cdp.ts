@@ -154,44 +154,6 @@ export interface PausedEvent {
 // ── CDP domain parameter shapes (DevTools → worker) ──────────────────
 
 // Runtime domain
-export interface RuntimeEvaluateParams {
-	expression: string
-	objectGroup?: string
-	generatePreview?: boolean
-	returnByValue?: boolean
-	awaitPromise?: boolean
-	throwOnSideEffect?: boolean
-	replMode?: boolean
-	silent?: boolean
-}
-export interface RuntimeGetPropertiesParams {
-	objectId: string
-	ownProperties?: boolean
-	accessorPropertiesOnly?: boolean
-	generatePreview?: boolean
-}
-export interface RuntimeCallFunctionOnParams {
-	objectId?: string
-	functionDeclaration: string
-	arguments?: RpcCallArgument[]
-	returnByValue?: boolean
-	generatePreview?: boolean
-	objectGroup?: string
-	throwOnSideEffect?: boolean
-}
-export interface RuntimeCompileScriptParams {
-	expression: string
-	sourceURL?: string
-	persistScript?: boolean
-}
-export interface RuntimeRunScriptParams {
-	scriptId: string
-	objectGroup?: string
-	returnByValue?: boolean
-	generatePreview?: boolean
-	/** Per the CDP spec Runtime.runScript accepts awaitPromise, as evaluate does. */
-	awaitPromise?: boolean
-}
 export interface RuntimeAwaitPromiseParams {
 	promiseObjectId?: string
 	objectId?: string
@@ -199,11 +161,6 @@ export interface RuntimeAwaitPromiseParams {
 	generatePreview?: boolean
 	objectGroup?: string
 }
-export interface RuntimeQueryObjectsParams {
-	prototypeObjectId: string
-	objectGroup?: string
-}
-
 // Debugger domain
 export interface SetBreakpointByUrlParams {
 	url?: string

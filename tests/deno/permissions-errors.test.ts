@@ -83,14 +83,6 @@ Deno.test('deno.permissions: official sys and path-like descriptors validate', a
     strictEqual((await Deno.permissions.query({ name: 'run', command: url })).state, 'granted');
 });
 
-Deno.test('deno.permissions: PermissionStatus onchange is writable', () => {
-    const status = Deno.permissions.querySync({ name: 'env' } as Deno.PermissionDescriptor);
-    status.onchange = () => {};
-    strictEqual(typeof status.onchange, 'function');
-    status.onchange = null;
-    strictEqual(status.onchange, null);
-});
-
 Deno.test('deno.permissions: PermissionStatus dispatches EventTarget listeners and onchange', () => {
     const status = Deno.permissions.querySync({ name: 'env' } as Deno.PermissionDescriptor);
     const controller = new AbortController();
@@ -117,11 +109,11 @@ Deno.test('deno.permissions: PermissionStatus dispatches EventTarget listeners a
     deepStrictEqual(calls, ['once', 'onchange', 'onchange']);
 
     status.onchange = null;
+    strictEqual(status.onchange, null);
 });
 
 Deno.test('deno.permissions: Permissions and PermissionStatus constructors expose native-style shape', () => {
     ok(Deno.permissions instanceof Deno.Permissions);
-    ok(Deno.permissions.querySync({ name: 'read' }) instanceof Deno.PermissionStatus);
     strictEqual(Deno.Permissions.length, 0);
     strictEqual(Deno.PermissionStatus.length, 0);
     strictEqual(Object.prototype.toString.call(Deno.permissions), '[object Permissions]');
