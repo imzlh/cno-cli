@@ -2,29 +2,22 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 
 // Derived from Deno upstream unit/urlpattern_test.ts public API cases.
 
-Deno.test('URLPattern upstream: constructs from absolute string', () => {
-    const pattern = new URLPattern('https://deno.land/foo/:bar');
-    strictEqual(pattern.protocol, 'https');
-    strictEqual(pattern.hostname, 'deno.land');
-    strictEqual(pattern.pathname, '/foo/:bar');
+Deno.test('URLPattern upstream: constructs from absolute and relative strings', () => {
+    for (const pattern of [
+        new URLPattern('https://deno.land/foo/:bar'),
+        new URLPattern('/foo/:bar', 'https://deno.land'),
+    ]) {
+        strictEqual(pattern.protocol, 'https');
+        strictEqual(pattern.hostname, 'deno.land');
+        strictEqual(pattern.pathname, '/foo/:bar');
+        strictEqual(pattern.test('https://deno.land/foo/x'), true);
+        strictEqual(pattern.test('https://deno.com/foo/x'), false);
 
-    strictEqual(pattern.test('https://deno.land/foo/x'), true);
-    strictEqual(pattern.test('https://deno.com/foo/x'), false);
-
-    const match = pattern.exec('https://deno.land/foo/x');
-    ok(match);
-    strictEqual(match.pathname.input, '/foo/x');
-    deepStrictEqual(match.pathname.groups, { bar: 'x' });
-});
-
-Deno.test('URLPattern upstream: constructs from relative string with base', () => {
-    const pattern = new URLPattern('/foo/:bar', 'https://deno.land');
-    strictEqual(pattern.protocol, 'https');
-    strictEqual(pattern.hostname, 'deno.land');
-    strictEqual(pattern.pathname, '/foo/:bar');
-    strictEqual(pattern.test('https://deno.land/foo/x'), true);
-    strictEqual(pattern.test('https://deno.com/foo/x'), false);
-    deepStrictEqual(pattern.exec('https://deno.land/foo/x')!.pathname.groups, { bar: 'x' });
+        const match = pattern.exec('https://deno.land/foo/x');
+        ok(match);
+        strictEqual(match.pathname.input, '/foo/x');
+        deepStrictEqual(match.pathname.groups, { bar: 'x' });
+    }
 });
 
 Deno.test('URLPattern upstream: constructs from init and supports ignoreCase', () => {

@@ -7,12 +7,9 @@ import { decodeUtf8 } from '../_helpers/bytes.ts';
 // Web API — Location (specs/run/_070_location, _071_location_unset)
 // ============================================================================
 
-Deno.test('webapi: location is undefined without --location (Deno default)', () => {
+Deno.test('webapi: without --location location is undefined and Location remains available', () => {
     // Main-thread default matches Deno: no --location ⇒ undefined
     strictEqual(globalThis.location, undefined);
-});
-
-Deno.test('webapi: Location constructor is still available', () => {
     ok(typeof Location === 'function');
 });
 
