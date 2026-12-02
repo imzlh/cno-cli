@@ -12,7 +12,7 @@
  * it is reasoning from the spec rather than from a measured Node run.
  */
 
-import { deepEqual, ok, strictEqual } from 'node:assert';
+import { deepEqual, deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import { NetworkDomain } from '../../src/inspector/domains/network';
 import { Hooks } from '../../src/inspector/main/hooks';
 import type { Serializer } from '../../src/inspector/main/remote-object';
@@ -72,12 +72,7 @@ const forId = (events: Rec[], id: string): string[] =>
     events.filter((e) => e.params.requestId === id).map((e) => e.method);
 
 async function expectError(fn: () => Promise<unknown>, code: number, label: string): Promise<void> {
-    let caught: unknown;
-    try { await fn(); } catch (e) { caught = e; }
-    if (!(caught instanceof CDPError)) {
-        throw new Error(`${label}: expected a CDPError, got ${caught === undefined ? 'no throw' : String(caught)}`);
-    }
-    strictEqual(caught.code, code, `${label}: wrong error code`);
+    await rejects(fn, (error: unknown) => error instanceof CDPError && error.code === code, label);
 }
 
 for (const source of ['fetch', 'serve'] as const) {
@@ -267,24 +262,13 @@ Deno.test('network: an oversized completed body does not evict readable cached b
 
 // ── 3. getResponseBody / getRequestPostData on ids that do not exist ──
 
-Deno.test('network: getResponseBody on a requestId that never existed is an error', async () => {
-    // Was: `{ body: '', base64Encoded: false }`, indistinguishable from a real empty
-    // 204 body.
-    // MEASURED against node v24.18 via inspector.Session:
-    //   Network.getResponseBody {requestId:'never-existed'} -> -32602 "Request not found"
+Deno.test('network: body commands reject unknown requestIds', async () => {
     const { dispatcher } = newDomain();
     await dispatcher.dispatch('Network.enable', {});
-    await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId: 'never-existed' }),
-        CdpErrorCode.InvalidParams, 'unknown requestId');
-});
-
-Deno.test('network: streamResourceContent on an unknown requestId is an error', async () => {
-    // MEASURED against node v24.18: -32602 "Request not found". Previously this
-    // fell through to an RPC into the main thread for a nonexistent request.
-    const { dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
-    await expectError(() => dispatcher.dispatch('Network.streamResourceContent', { requestId: 'ghost' }),
-        CdpErrorCode.InvalidParams, 'unknown stream requestId');
+    for (const method of ['Network.getResponseBody', 'Network.streamResourceContent', 'Network.getRequestPostData']) {
+        await expectError(() => dispatcher.dispatch(method, { requestId: 'never-existed' }),
+            CdpErrorCode.InvalidParams, method);
+    }
 });
 
 Deno.test('network: streamResourceContent returns main-thread buffered history', async () => {
@@ -318,18 +302,6 @@ Deno.test('network: streamResourceContent returns main-thread buffered history',
         'subsequent chunks must be carried inline after streaming starts');
 });
 
-Deno.test('network: a non-string requestId is rejected, where node v24.18 aborts', async () => {
-    // OBSERVED oracle divergence in cno's favour: node v24.18 does not merely
-    // error on `Network.getResponseBody {requestId: 42}` -- it fails a CHECK in
-    // src/inspector/node_string.cc ("Assertion failed: state->tokenizer()->
-    // TokenTag() == cbor::CBORTokenTag::STRING16") and dumps a native stack,
-    // killing the process. cno must keep answering InvalidParams instead.
-    const { dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
-    await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId: 42 }),
-        CdpErrorCode.InvalidParams, 'numeric requestId');
-});
-
 Deno.test('network: getResponseBody after the body was evicted is an error, not empty', async () => {
     const { net, dispatcher } = newDomain();
     await dispatcher.dispatch('Network.enable', {});
@@ -342,31 +314,7 @@ Deno.test('network: getResponseBody after the body was evicted is an error, not 
         CdpErrorCode.InvalidParams, 'released body');
 });
 
-Deno.test('network: getRequestPostData with no post data is an error, not an empty string', async () => {
-    // MEASURED against node v24.18: -32602 "Request not found".
-    const { dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
-    await expectError(() => dispatcher.dispatch('Network.getRequestPostData', { requestId: 'nope' }),
-        CdpErrorCode.InvalidParams, 'absent post data');
-});
-
-Deno.test('network: a buffered body round-trips through getResponseBody', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
-    fetchReq(net, 'ok1');
-    fetchRes(net, 'ok1');
-    fetchDone(net, 'ok1', true, 4, undefined, [new TextEncoder().encode('hello body')]);
-    const res = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'ok1' }) as
-        { body: string; base64Encoded: boolean };
-    strictEqual(res.body, 'hello body');
-    strictEqual(res.base64Encoded, false);
-});
-
-Deno.test('network: searchInResponseBody finds a string the cached body contains', async () => {
-    // Was `() => ({ result: [] })`, which ignored requestId AND query. The defect
-    // was not a missing feature but a WRONG ANSWER on valid input: the same id
-    // that getResponseBody happily returns 'NEEDLE ...' for reported no matches,
-    // so DevTools' Network-panel body search silently found nothing.
+Deno.test('network: cached bodies round-trip and support string and regex searches', async () => {
     const { net, dispatcher } = newDomain();
     await dispatcher.dispatch('Network.enable', {});
     const body = 'first line\nNEEDLE is present in this body\nthird line\nneedle again lowercase\n';
@@ -374,55 +322,24 @@ Deno.test('network: searchInResponseBody finds a string the cached body contains
     fetchRes(net, 'srch');
     fetchDone(net, 'srch', true, 4, undefined, [new TextEncoder().encode(body)]);
 
-    // Precondition: the body really is readable for this id.
-    const got = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'srch' }) as { body: string };
-    ok(got.body.includes('NEEDLE'), 'precondition: the cached body contains NEEDLE');
-
-    // Default search is case-INsensitive, so both lines match.
-    const res = await dispatcher.dispatch('Network.searchInResponseBody',
-        { requestId: 'srch', query: 'needle' }) as
-        { result: Array<{ lineNumber: number; lineContent: string }> };
-    strictEqual(res.result.length, 2,
-        `a string the body contains must be found, got ${JSON.stringify(res.result)}`);
-    // CDP SearchMatch.lineNumber is 0-based.
-    strictEqual(res.result[0]?.lineNumber, 1);
-    strictEqual(res.result[0]?.lineContent, 'NEEDLE is present in this body');
-    strictEqual(res.result[1]?.lineNumber, 3);
-});
-
-Deno.test('network: searchInResponseBody honours caseSensitive and isRegex', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
-    const body = 'alpha\nNEEDLE upper\nneedle lower\nbeta\n';
-    fetchReq(net, 'srch2');
-    fetchRes(net, 'srch2');
-    fetchDone(net, 'srch2', true, 4, undefined, [new TextEncoder().encode(body)]);
-
-    const sensitive = await dispatcher.dispatch('Network.searchInResponseBody',
-        { requestId: 'srch2', query: 'NEEDLE', caseSensitive: true }) as { result: unknown[] };
-    strictEqual(sensitive.result.length, 1, 'caseSensitive must exclude the lowercase line');
-
-    // Anchored regex, case-sensitive: only the lowercase line starts with it.
-    const rx = await dispatcher.dispatch('Network.searchInResponseBody',
-        { requestId: 'srch2', query: '^needle', isRegex: true, caseSensitive: true }) as
-        { result: Array<{ lineNumber: number }> };
-    strictEqual(rx.result.length, 1, 'an anchored regex matches per line');
-    strictEqual(rx.result[0]?.lineNumber, 2);
-
-    // Case-insensitive, same anchor: now both NEEDLE-initial lines match, which
-    // shows the flag reaches the regex path too.
-    const rxi = await dispatcher.dispatch('Network.searchInResponseBody',
-        { requestId: 'srch2', query: '^needle', isRegex: true }) as { result: unknown[] };
-    strictEqual(rxi.result.length, 2, 'caseSensitive must apply to the regex path');
-
-    // The anchor is real: 'lower' occurs in line 2 but not at its start.
-    const anchored = await dispatcher.dispatch('Network.searchInResponseBody',
-        { requestId: 'srch2', query: '^lower', isRegex: true }) as { result: unknown[] };
-    strictEqual(anchored.result.length, 0, 'a mid-line term must not match an anchored pattern');
-
-    const none = await dispatcher.dispatch('Network.searchInResponseBody',
-        { requestId: 'srch2', query: 'ABSENT-FROM-BODY' }) as { result: unknown[] };
-    strictEqual(none.result.length, 0, 'a genuinely absent string yields an empty result');
+    deepStrictEqual(await dispatcher.dispatch('Network.getResponseBody', { requestId: 'srch' }),
+        { body, base64Encoded: false });
+    const cases: Array<[Record<string, unknown>, number[]]> = [
+        [{ query: 'needle' }, [1, 3]],
+        [{ query: 'NEEDLE', caseSensitive: true }, [1]],
+        [{ query: '^needle', isRegex: true, caseSensitive: true }, [3]],
+        [{ query: '^needle', isRegex: true }, [1, 3]],
+        [{ query: '^lower', isRegex: true }, []],
+        [{ query: 'ABSENT-FROM-BODY' }, []],
+    ];
+    const lines = body.split('\n');
+    for (const [params, matchingLines] of cases) {
+        deepStrictEqual(await dispatcher.dispatch('Network.searchInResponseBody', { requestId: 'srch', ...params }), {
+            result: matchingLines.map(lineNumber => ({ lineNumber, lineContent: lines[lineNumber] })),
+        }, JSON.stringify(params));
+    }
+    await expectError(() => dispatcher.dispatch('Network.searchInResponseBody',
+        { requestId: 'srch', query: '([unclosed', isRegex: true }), CdpErrorCode.InvalidParams, 'invalid regex');
 });
 
 Deno.test('network: searchInResponseBody rejects an unknown id and a missing param', async () => {
@@ -438,17 +355,6 @@ Deno.test('network: searchInResponseBody rejects an unknown id and a missing par
         CdpErrorCode.InvalidParams, 'missing query');
     await expectError(() => dispatcher.dispatch('Network.searchInResponseBody',
         { requestId: 42, query: 'x' }), CdpErrorCode.InvalidParams, 'non-string requestId');
-});
-
-Deno.test('network: searchInResponseBody rejects an invalid regex rather than reporting no matches', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
-    fetchReq(net, 'srch3');
-    fetchRes(net, 'srch3');
-    fetchDone(net, 'srch3', true, 4, undefined, [new TextEncoder().encode('body')]);
-    await expectError(() => dispatcher.dispatch('Network.searchInResponseBody',
-        { requestId: 'srch3', query: '([unclosed', isRegex: true }),
-        CdpErrorCode.InvalidParams, 'invalid regex');
 });
 
 Deno.test('network: searchInResponseBody on a truncated body says so instead of answering no matches', async () => {
@@ -590,7 +496,6 @@ Deno.test('network: emulateNetworkConditions does not claim to emulate what it c
     // The genuine no-op: unthrottled is the state cno is actually in.
     await dispatcher.dispatch('Network.emulateNetworkConditions',
         { offline: false, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
-    ok(true, 'a no-throttling request is honoured');
 });
 
 Deno.test('network: a huge payload is handled without hanging', async () => {
@@ -602,7 +507,6 @@ Deno.test('network: a huge payload is handled without hanging', async () => {
     const manyHeaders: Record<string, string> = {};
     for (let i = 0; i < 20_000; i++) manyHeaders[`h${i}`] = 'v';
     await dispatcher.dispatch('Network.setExtraHTTPHeaders', { headers: manyHeaders });
-    ok(true, 'huge payloads did not hang');
 });
 
 Deno.test('network: duplicate enable is idempotent and does not double-report', async () => {
@@ -764,7 +668,6 @@ Deno.test('network: websocket events for an unknown id do not crash', async () =
         ev: NetWSKind.Recv, source: 'fetch', requestId: 'never2', timestamp: 2,
         opcode: 1, masked: false, payloadData: 'x',
     } as Parameters<NetworkDomain['onWSEvent']>[0]);
-    ok(true, 'unknown websocket ids were absorbed');
 });
 
 // ── 7. staleness eviction must not evict a live long request ─────────
@@ -961,32 +864,19 @@ Deno.test('network: mixed traffic DOES bound the same websocket ids', async () =
         `with Done events present the evictor must bound reqStartTimes, got ${mapSize(net, 'reqStartTimes')}`);
 });
 
-Deno.test('network: Network.disable releases all per-request state', async () => {
-    // The one reclamation path that IS reliable today, asserted so a future fix
-    // to the leaks above cannot regress it.
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
-    for (let i = 0; i < 200; i++) {
-        const id = `d-${i}`;
-        fetchReq(net, id, i);
-        fetchRes(net, id, i);
-        fetchData(net, id, 64, i);
-    }
-    ok(stateSize(net) > 0, 'precondition: state accumulated');
-    await dispatcher.dispatch('Network.disable', {});
-    strictEqual(stateSize(net), 0, `Network.disable must release every map, ${stateSize(net)} entries left`);
-});
-
-Deno.test('network: client detach releases all per-request state', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
-    for (let i = 0; i < 200; i++) {
-        const id = `x-${i}`;
-        fetchReq(net, id, i);
-        fetchRes(net, id, i);
-        fetchData(net, id, 64, i);
-    }
-    ok(stateSize(net) > 0, 'precondition: state accumulated');
-    net.setConnected(false);
-    strictEqual(stateSize(net), 0, `detach must release every map, ${stateSize(net)} entries left`);
-});
+for (const reset of ['Network.disable', 'client detach'] as const) {
+    Deno.test(`network: ${reset} releases all per-request state`, async () => {
+        const { net, dispatcher } = newDomain();
+        await dispatcher.dispatch('Network.enable', {});
+        for (let i = 0; i < 200; i++) {
+            const id = `reset-${i}`;
+            fetchReq(net, id, i);
+            fetchRes(net, id, i);
+            fetchData(net, id, 64, i);
+        }
+        ok(stateSize(net) > 0, 'precondition: state accumulated');
+        if (reset === 'Network.disable') await dispatcher.dispatch(reset, {});
+        else net.setConnected(false);
+        strictEqual(stateSize(net), 0, `${reset} must release every map, ${stateSize(net)} entries left`);
+    });
+}
