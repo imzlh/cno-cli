@@ -63,21 +63,6 @@ Deno.test('deno oracle: operations on a closed FsFile raise BadResource', async 
     });
 });
 
-Deno.test('deno oracle: FsFile supports sync disposal only', async () => {
-    await withTempDir('deno-oracle-fsfile', async (dir) => {
-        const file = join(dir, 'dispose.txt');
-        await Deno.writeTextFile(file, 'x');
-        const fh = await Deno.open(file, { read: true });
-        try {
-            strictEqual(typeof (fh as unknown as Record<symbol, unknown>)[Symbol.dispose], 'function');
-            // deno 2.9.3 deliberately has no async disposal on FsFile.
-            strictEqual(typeof (fh as unknown as Record<symbol, unknown>)[Symbol.asyncDispose], 'undefined');
-        } finally {
-            fh.close();
-        }
-    });
-});
-
 Deno.test('deno oracle: readDir entries carry exactly four fields and iterate async-only', async () => {
     await withTempDir('deno-oracle-readdir', async (dir) => {
         await Deno.writeTextFile(join(dir, 'a.txt'), 'a');

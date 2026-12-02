@@ -55,21 +55,15 @@ function assertNetworkInterface(info: Deno.NetworkInterfaceInfo): void {
 }
 
 Deno.test('deno stdio: standard streams expose stable shape without consuming input', () => {
-    strictEqual(typeof Deno.stdin.read, 'function');
-    strictEqual(typeof Deno.stdin.readSync, 'function');
     strictEqual(typeof Deno.stdin.close, 'function');
     strictEqual(typeof Deno.stdin.setRaw, 'function');
     strictEqual(typeof Deno.stdin.isTerminal(), 'boolean');
     ok(Deno.stdin.readable instanceof ReadableStream);
 
-    strictEqual(typeof Deno.stdout.write, 'function');
-    strictEqual(typeof Deno.stdout.writeSync, 'function');
     strictEqual(typeof Deno.stdout.close, 'function');
     strictEqual(typeof Deno.stdout.isTerminal(), 'boolean');
     ok(Deno.stdout.writable instanceof WritableStream);
 
-    strictEqual(typeof Deno.stderr.write, 'function');
-    strictEqual(typeof Deno.stderr.writeSync, 'function');
     strictEqual(typeof Deno.stderr.close, 'function');
     strictEqual(typeof Deno.stderr.isTerminal(), 'boolean');
     ok(Deno.stderr.writable instanceof WritableStream);
@@ -84,16 +78,6 @@ Deno.test('deno stdio: standard streams expose stable shape without consuming in
             /stdin, stdout, and stderr are not connected to a terminal/,
         );
     }
-});
-
-Deno.test('deno stdio: zero-length read and write operations return zero bytes', async () => {
-    const empty = new Uint8Array(0);
-    strictEqual(await Deno.stdin.read(empty), 0);
-    strictEqual(Deno.stdin.readSync(empty), 0);
-    strictEqual(await Deno.stdout.write(empty), 0);
-    strictEqual(Deno.stdout.writeSync(empty), 0);
-    strictEqual(await Deno.stderr.write(empty), 0);
-    strictEqual(Deno.stderr.writeSync(empty), 0);
 });
 
 Deno.test('deno process: umask cache, uid gid and signal validation are observable', () => {

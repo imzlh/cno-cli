@@ -727,6 +727,7 @@ Deno.test('deno FsFile upstream: Symbol.dispose closes and repeated close is har
         Deno.writeTextFileSync(file, 'dispose');
 
         const disposed = await Deno.open(file, { read: true });
+        strictEqual(typeof Reflect.get(disposed, Symbol.asyncDispose), 'undefined');
         disposed[Symbol.dispose]();
         throws(() => disposed.statSync(), Deno.errors.BadResource);
         disposed[Symbol.dispose]();
