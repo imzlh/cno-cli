@@ -1,4 +1,4 @@
-import { strictEqual, ok, deepStrictEqual } from 'node:assert';
+import { strictEqual, deepStrictEqual } from 'node:assert';
 import * as querystring from 'node:querystring';
 
 // --- 1. stringify basic ---------------------------------------------------
@@ -13,17 +13,25 @@ Deno.test('querystring: stringify handles values and custom separators', () => {
     strictEqual(querystring.stringify({ a: undefined, b: null, c: '' }), 'a=&b=&c=');
     strictEqual(querystring.stringify({ a: [1, null, undefined, ''] }), 'a=1&a=&a=&a=');
     strictEqual(querystring.stringify({ a: NaN, b: Infinity, c: -Infinity }), 'a=&b=&c=');
+    strictEqual(querystring.stringify(null as unknown as Record<string, unknown>), '');
+    strictEqual(querystring.stringify(undefined as unknown as Record<string, unknown>), '');
+    strictEqual(querystring.stringify('abc' as unknown as Record<string, unknown>), '');
 });
 
 // --- 6. parse basic -------------------------------------------------------
 
-Deno.test('querystring: parse preserves repeated and empty values', () => {
+Deno.test('querystring: parse preserves repeated, empty and bare keys in a null-prototype object', () => {
     for (const [input, expected] of [
         ['a=1&b=2', [['a', '1'], ['b', '2']]],
         ['a=1&a=2', [['a', ['1', '2']]]],
         ['a=&b=2', [['a', ''], ['b', '2']]],
+        ['a&b=', [['a', ''], ['b', '']]],
+        ['a=1&&b=2&c', [['a', '1'], ['b', '2'], ['c', '']]],
+        ['=x', [['', 'x']]],
     ] as const) {
-        deepStrictEqual(Object.entries(querystring.parse(input)), expected, input);
+        const parsed = querystring.parse(input);
+        strictEqual(Object.getPrototypeOf(parsed), null);
+        deepStrictEqual(Object.entries(parsed), expected, input);
     }
 });
 
@@ -43,15 +51,6 @@ Deno.test('querystring: parse with custom sep and eq', () => {
     const o = querystring.parse('a:1;b:2', ';', ':');
     strictEqual(o.a, '1');
     strictEqual(o.b, '2');
-});
-
-// --- 12. escape / unescape ------------------------------------------------
-
-Deno.test('querystring: escape/unescape round-trips', () => {
-    const s = 'hello world & friends=you';
-    const escaped = querystring.escape(s);
-    ok(!escaped.includes(' '));
-    strictEqual(querystring.unescape(escaped), s);
 });
 
 // --- 13. unescape does NOT decode + as space ------------------------------
@@ -77,7 +76,7 @@ Deno.test('querystring: stringify with custom encodeURIComponent', () => {
     const s = querystring.stringify({ q: 'a/b' }, '&', '=', {
         encodeURIComponent: (x) => x.replace(/\//g, '%2F'),
     });
-    ok(s.includes('%2F'));
+    strictEqual(s, 'q=a%2Fb');
 });
 
 // --- 15. parse with decodeURIComponent option -----------------------------
@@ -89,49 +88,33 @@ Deno.test('querystring: parse with custom decodeURIComponent', () => {
     strictEqual(o.q, 'a/b');
 });
 
-// --- 16. parse keeps bare keys and skips empty segments --------------------
-
-Deno.test('querystring: parse preserves bare keys and ignores empty segments', () => {
-    deepStrictEqual(Object.entries(querystring.parse('a&b=')), [['a', ''], ['b', '']]);
-    const o = querystring.parse('a=1&&b=2&c');
-    deepStrictEqual(Object.entries(o), [['a', '1'], ['b', '2'], ['c', '']]);
-    ok(!('' in o), 'empty separator segment must not create an empty key');
-});
-
 Deno.test('querystring: parse maxKeys limits keys and zero allows all keys', () => {
     deepStrictEqual(Object.entries(querystring.parse('a=1&b=2&c=3', '&', '=', { maxKeys: 2 })), [['a', '1'], ['b', '2']]);
     deepStrictEqual(Object.entries(querystring.parse('a=1&b=2&c=3', '&', '=', { maxKeys: 0 })), [['a', '1'], ['b', '2'], ['c', '3']]);
 });
 
-Deno.test('querystring: stringify non-objects as empty string', () => {
-    strictEqual(querystring.stringify(null as unknown as Record<string, unknown>), '');
-    strictEqual(querystring.stringify(undefined as unknown as Record<string, unknown>), '');
-    strictEqual(querystring.stringify('abc' as unknown as Record<string, unknown>), '');
-});
-
-Deno.test('querystring: stringify falsy separators use defaults', () => {
-    strictEqual(
-        querystring.stringify({ a: 1, b: 2 }, '' as unknown as string, '' as unknown as string),
-        'a=1&b=2',
-    );
+Deno.test('querystring: stringify and parse falsy separators use defaults', () => {
+    strictEqual(querystring.stringify({ a: 1, b: 2 }, '', ''), 'a=1&b=2');
+    const parsed = querystring.parse('a=1&b=2', '', '');
+    deepStrictEqual(Object.entries(parsed), [['a', '1'], ['b', '2']]);
 });
 
 // --- 23. escape keeps extra RFC 2396 punctuation unescaped -----------------
 
-Deno.test('querystring: escape handles punctuation and UTF-8 code points', () => {
+Deno.test('querystring: escape and unescape round-trip punctuation and UTF-8 code points', () => {
     for (const [input, expected] of [
         ["!'()*", "!'()*"],
         ['hello world', 'hello%20world'],
         ['a=b&c', 'a%3Db%26c'],
+        ['hello world & friends=you', 'hello%20world%20%26%20friends%3Dyou'],
         ["~!'()*", "~!'()*"],
         ['😀', '%F0%9F%98%80'],
         ['a😀b', 'a%F0%9F%98%80b'],
-    ]) strictEqual(querystring.escape(input), expected, input);
-});
-
-Deno.test('querystring: parse preserves empty key before equals sign', () => {
-    const o = querystring.parse('=x');
-    strictEqual(o[''], 'x');
+    ]) {
+        const escaped = querystring.escape(input);
+        strictEqual(escaped, expected, input);
+        strictEqual(querystring.unescape(escaped), input, input);
+    }
 });
 
 Deno.test('querystring: parse passes plus signs as percent spaces to custom decoder', () => {
@@ -147,44 +130,23 @@ Deno.test('querystring: parse passes plus signs as percent spaces to custom deco
     deepStrictEqual(calls, ['a%20b', 'c%20d']);
 });
 
-Deno.test('querystring: parse tolerates malformed percent escapes', () => {
-    const o = querystring.parse('a=%E0%A4%A');
-    strictEqual(o.a, '\uFFFD%A');
-});
-
-Deno.test('querystring: parse falls back when a custom decoder throws', () => {
-    const o = querystring.parse('a=%E0%A4%A&b=ok', '&', '=', {
+Deno.test('querystring: parse tolerates malformed escapes and falls back when a custom decoder throws', () => {
+    const input = 'a=%E0%A4%A&b=ok';
+    const expected = [['a', '\uFFFD%A'], ['b', 'ok']];
+    deepStrictEqual(Object.entries(querystring.parse(input)), expected);
+    const parsed = querystring.parse(input, '&', '=', {
         decodeURIComponent: () => {
             throw new Error('bad decoder');
         },
     });
 
-    strictEqual(o.a, '\uFFFD%A');
-    strictEqual(o.b, 'ok');
-});
-
-Deno.test('querystring: unescape tolerates malformed percent escapes', () => {
-    strictEqual(querystring.unescape('%E0%A4%A'), '\uFFFD%A');
-});
-
-Deno.test('querystring: parse returns null-prototype object', () => {
-    strictEqual(Object.getPrototypeOf(querystring.parse('a=1')), null);
+    deepStrictEqual(Object.entries(parsed), expected);
 });
 
 Deno.test('querystring: parse non-strings as empty null-prototype object', () => {
     const parsed = querystring.parse(123 as unknown as string);
     strictEqual(Object.getPrototypeOf(parsed), null);
     strictEqual(Object.keys(parsed).length, 0);
-});
-
-Deno.test('querystring: parse falsy separators use defaults', () => {
-    const parsed = querystring.parse(
-        'a=1&b=2',
-        '' as unknown as string,
-        '' as unknown as string,
-    );
-    strictEqual(parsed.a, '1');
-    strictEqual(parsed.b, '2');
 });
 
 // --- regressions: measured against real Node v24.18.0 ----------------------
@@ -194,6 +156,7 @@ Deno.test('querystring: parse falsy separators use defaults', () => {
 // percent-decoded bytes before a single UTF-8 decode. So a literal U+4E2D
 // becomes the byte 0x2D ('-'), and a surrogate pair becomes 0x3D 0x00.
 Deno.test('querystring: unescape byte-truncates literals on the fallback path', () => {
+    strictEqual(querystring.unescape('%E0%A4%A'), '\uFFFD%A');
     strictEqual(querystring.unescape('%zz中'), '%zz-');
     strictEqual(querystring.unescape('中%zz'), '-%zz');
     strictEqual(querystring.unescape('%zz中A'), '%zz-A');

@@ -147,18 +147,22 @@ Deno.test('url: URLSearchParams append/get/delete/has', () => {
     ok(!sp.has('a'));
 });
 
-Deno.test('url: URLSearchParams sequence constructor preserves duplicate keys', () => {
-    const sp = new URLSearchParams([['a', '1'], ['a', '2'], ['b', '3']]);
-    strictEqual(sp.get('a'), '1');
-    strictEqual(sp.getAll('a').join(','), '1,2');
-    strictEqual(sp.toString(), 'a=1&a=2&b=3');
-});
-
-Deno.test('url: URLSearchParams set replaces all existing values', () => {
-    const sp = new URLSearchParams('a=1&a=2&b=3');
-    sp.set('a', '4');
-    strictEqual(sp.getAll('a').join(','), '4');
-    strictEqual(sp.toString(), 'a=4&b=3');
+Deno.test('url: URLSearchParams string and sequence constructors preserve duplicates and replace values', () => {
+    const inputs: (string | [string, string][])[] = [
+        'a=1&a=2&b=3',
+        [['a', '1'], ['a', '2'], ['b', '3']],
+    ];
+    for (const input of inputs) {
+        const params = new URLSearchParams(input);
+        strictEqual(params.get('a'), '1');
+        deepStrictEqual(params.getAll('a'), ['1', '2']);
+        strictEqual(params.toString(), 'a=1&a=2&b=3');
+        deepStrictEqual([...params.keys()], ['a', 'a', 'b']);
+        deepStrictEqual([...params.entries()], [['a', '1'], ['a', '2'], ['b', '3']]);
+        params.set('a', '4');
+        deepStrictEqual(params.getAll('a'), ['4']);
+        strictEqual(params.toString(), 'a=4&b=3');
+    }
 });
 
 Deno.test('url: URLSearchParams sort orders keys and preserves duplicates', () => {
@@ -177,16 +181,6 @@ Deno.test('url: URLSearchParams toString encodes special chars', () => {
     const s = sp.toString();
     ok(s.includes('q=hello+world') || s.includes('q=hello%20world'));
     ok(s.includes('k=a%26b'));
-});
-
-// --- 7. URLSearchParams is iterable ------------------------------------------
-
-Deno.test('url: URLSearchParams is iterable', () => {
-    const sp = new URLSearchParams('a=1&b=2');
-    const keys = [...sp.keys()];
-    ok(keys.includes('a') && keys.includes('b'));
-    const entries = [...sp.entries()];
-    strictEqual(entries.length, 2);
 });
 
 // --- 8. URL with credentials -----------------------------------------------
@@ -318,7 +312,7 @@ Deno.test('url: domainToASCII normalizes bracketed IPv6 literals', () => {
     strictEqual(nodeUrl.domainToASCII('[::\t1]'), '[::1]');
 });
 
-Deno.test('url: domainToASCII rejects malformed bracketed IPv6 literals', () => {
+Deno.test('url: domain conversions reject malformed bracketed IPv6 literals', () => {
     for (const address of [
         '[abcd]',
         '[1:2:3:4:5:6:7]',
@@ -330,12 +324,13 @@ Deno.test('url: domainToASCII rejects malformed bracketed IPv6 literals', () => 
         '[fe80::1%25eth0]',
         '[::ffff:192.000.2.1]',
         '[::ffff:256.0.2.1]',
-        '[::1]:80',
-        '[::1].example',
-        '[::1]extra',
         '[[::1]]',
     ]) {
-        strictEqual(nodeUrl.domainToASCII(address), '');
+        strictEqual(nodeUrl.domainToASCII(address), '', address);
+        strictEqual(nodeUrl.domainToUnicode(address), '', address);
+    }
+    for (const address of ['[::1]:80', '[::1].example', '[::1]extra']) {
+        strictEqual(nodeUrl.domainToASCII(address), '', address);
     }
 
     strictEqual(nodeUrl.domainToASCII('xn--iñvalid.com'), '');
@@ -356,24 +351,6 @@ Deno.test('url: domainToUnicode preserves bracketed IPv6 literals', () => {
     strictEqual(nodeUrl.domainToUnicode('[::ffff:192.0.2.128]'), '[::ffff:c000:280]');
     strictEqual(nodeUrl.domainToUnicode('[::192.0.2.128]'), '[::c000:280]');
     strictEqual(nodeUrl.domainToUnicode('[2001:0DB8:0000:0000:0000:0000:0000:0001]'), '[2001:db8::1]');
-});
-
-Deno.test('url: domainToUnicode rejects malformed bracketed IPv6 literals', () => {
-    for (const address of [
-        '[abcd]',
-        '[1:2:3:4:5:6:7]',
-        '[1:2:3:4:5:6:7:8:9]',
-        '[1::2::3]',
-        '[:::1]',
-        '[::g]',
-        '[192.0.2.1::]',
-        '[fe80::1%25eth0]',
-        '[::ffff:192.000.2.1]',
-        '[::ffff:256.0.2.1]',
-        '[[::1]]',
-    ]) {
-        strictEqual(nodeUrl.domainToUnicode(address), '');
-    }
 });
 
 // UTS-46 runs with VerifyDnsLength=false and UseSTD3ASCIIRules=false, so a long
