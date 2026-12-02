@@ -37,7 +37,6 @@ Deno.test('asymmetricKeyDetails: EC KeyObjects retain namedCurve through PEM and
     for (const namedCurve of ['prime256v1', 'secp384r1', 'secp521r1']) {
         const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve });
 
-        strictEqual(typeof privateKey, 'object');
         strictEqual(privateKey.type, 'private');
         strictEqual(publicKey.type, 'public');
         // The generated keys already carried details; the parsed ones did not.
@@ -136,7 +135,6 @@ Deno.test('generateKeyPairSync: publicKeyEncoding/privateKeyEncoding return enco
     } as never) as unknown as { publicKey: Uint8Array; privateKey: Uint8Array };
 
     ok(der.privateKey instanceof Uint8Array, 'format:der must yield bytes, not a KeyObject');
-    ok(der.privateKey.byteLength > 0);
     strictEqual(crypto.createPrivateKey({ key: der.privateKey, format: 'der', type: 'pkcs8' }).asymmetricKeyType, 'rsa');
 });
 
@@ -149,7 +147,6 @@ Deno.test('generateKeyPairSync: each key is encoded independently', () => {
     } as never) as unknown as { publicKey: unknown; privateKey: crypto.KeyObject };
 
     strictEqual(typeof partial.publicKey, 'string');
-    strictEqual(typeof partial.privateKey, 'object');
     strictEqual(partial.privateKey.type, 'private');
     deepStrictEqual(partial.privateKey.asymmetricKeyDetails, { namedCurve: 'prime256v1' });
 });

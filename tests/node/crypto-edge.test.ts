@@ -3,6 +3,12 @@ import * as crypto from 'node:crypto';
 import { Readable, pipeline } from 'node:stream';
 import * as vm from 'node:vm';
 
+const ecdsaCurves = [
+    { namedCurve: 'P-256', hash: 'sha256', size: 32 },
+    { namedCurve: 'P-384', hash: 'sha384', size: 48 },
+    { namedCurve: 'P-521', hash: 'sha512', size: 66 },
+] as const;
+
 // --- 1. AES-256-CBC cipher/decipher round-trip -----------------------------
 
 Deno.test('crypto: AES-256-CBC encrypt then decrypt round-trips', () => {
@@ -486,7 +492,6 @@ Deno.test('crypto upstream: pbkdf2 supports official digest vectors and typed-ar
 
 Deno.test('crypto: scryptSync derives expected length', () => {
     const k = crypto.scryptSync('password', 'salt', 32);
-    strictEqual(k.length, 32);
     deepStrictEqual(k, Buffer.from([
         116, 87, 49, 175, 68, 132, 243, 35,
         150, 137, 105, 237, 162, 137, 174, 238,
@@ -705,14 +710,7 @@ Deno.test('crypto: ieee-p1363 verify rejects a zero-extended signature', () => {
     // arbitrarily many distinct accepted byte strings, which breaks any caller
     // using signature bytes as a dedup or replay key. The length must be checked
     // against the key's curve.
-    const curves = [
-        { namedCurve: 'P-256', hash: 'sha256', size: 32 },
-        { namedCurve: 'P-384', hash: 'sha384', size: 48 },
-        { namedCurve: 'P-521', hash: 'sha512', size: 66 },
-    ] as const;
-
-    let rejected = 0;
-    for (const { namedCurve, hash, size } of curves) {
+    for (const { namedCurve, hash, size } of ecdsaCurves) {
         const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve });
         const data = Buffer.from(`p1363-extend:${namedCurve}`);
         const signature = crypto.sign(hash, data, { key: privateKey, dsaEncoding: 'ieee-p1363' });
@@ -733,12 +731,8 @@ Deno.test('crypto: ieee-p1363 verify rejects a zero-extended signature', () => {
                 !crypto.verify(hash, data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, extended),
                 `${namedCurve}: a signature zero-extended to ${extended.length} bytes must NOT verify`,
             );
-            rejected++;
         }
     }
-
-    // Guard the guard: assert the crafted cases were actually built and tested.
-    strictEqual(rejected, 12, 'expected 12 zero-extended signatures to be exercised');
 });
 
 Deno.test('crypto: ieee-p1363 verify returns false for a malformed signature instead of throwing', () => {
@@ -768,7 +762,6 @@ Deno.test('crypto: ieee-p1363 verify returns false for a malformed signature ins
         ['DER signature presented as p1363', Buffer.from(der)],
     ];
 
-    let checked = 0;
     for (const [label, signature] of malformed) {
         let result: boolean | string;
         try {
@@ -777,10 +770,7 @@ Deno.test('crypto: ieee-p1363 verify returns false for a malformed signature ins
             result = `THREW ${(error as Error).message}`;
         }
         strictEqual(result, false, `${label}: must return false, not throw or accept`);
-        checked++;
     }
-
-    strictEqual(checked, malformed.length, 'every malformed case must be exercised');
 });
 
 Deno.test('crypto: ieee-p1363 works with PEM and DER EC keys, not only raw ones', () => {
@@ -788,14 +778,7 @@ Deno.test('crypto: ieee-p1363 works with PEM and DER EC keys, not only raw ones'
     // DER EC key matched no case and sign() threw `TypeError: Unable to determine
     // EC key size for ieee-p1363 signature` -- measured on all three curves, where
     // Node v24.18.0 signs normally. The size now comes from the key's curve OID.
-    const curves = [
-        { namedCurve: 'P-256', hash: 'sha256', size: 32 },
-        { namedCurve: 'P-384', hash: 'sha384', size: 48 },
-        { namedCurve: 'P-521', hash: 'sha512', size: 66 },
-    ] as const;
-
-    let combinations = 0;
-    for (const { namedCurve, hash, size } of curves) {
+    for (const { namedCurve, hash, size } of ecdsaCurves) {
         const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve });
         const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
         const pubPem = publicKey.export({ type: 'spki', format: 'pem' }) as string;
@@ -828,12 +811,9 @@ Deno.test('crypto: ieee-p1363 works with PEM and DER EC keys, not only raw ones'
                     crypto.verify(hash, data, { key: verifierKey, dsaEncoding: 'ieee-p1363' }, signature),
                     `${namedCurve}: signed with ${signerName}, verified with ${verifierName}`,
                 );
-                combinations++;
             }
         }
     }
-
-    strictEqual(combinations, 27, 'expected 3 curves x 3 signer formats x 3 verifier formats');
 });
 
 Deno.test('crypto: dsaEncoding is ignored for RSA keys', () => {

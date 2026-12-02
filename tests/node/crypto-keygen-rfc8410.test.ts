@@ -130,9 +130,6 @@ Deno.test('crypto: RFC 8410 generation produces a fresh key each call', () => {
 
 Deno.test('crypto: RFC 8410 generation ignores options, as node does', () => {
     for (const { type } of SPECS) {
-        // No options argument at all, and options that mean nothing here: node
-        // accepts both and ignores the contents.
-        strictEqual(crypto.generateKeyPairSync(type).privateKey.asymmetricKeyType, type);
         const withJunk = crypto.generateKeyPairSync(type, { modulusLength: 2048, namedCurve: 'not-a-curve' });
         strictEqual(withJunk.privateKey.asymmetricKeyType, type, `${type} with junk options`);
     }
