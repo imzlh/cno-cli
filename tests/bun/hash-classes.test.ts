@@ -155,21 +155,15 @@ const unicodeVectors: Record<string, string> = {
     "SHA512_256": "5f2c943554b51ea40276605447e7d901e76438e448cfb9692b564dc7ff5b18d8"
 };
 
-const sha256AbcEncodings: Record<string, string> = {
-    'hex': 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
-    'base64': 'ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=',
-    'base64url': 'ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0',
-    'binary': '\u00bax\u0016\u00bf\u008f\u0001\u00cf\u00eaAA@\u00de]\u00ae"#\u00b0\u0003a\u00a3\u0096\u0017z\u009c\u00b4\u0010\u00ffa\u00f2\u0000\u0015\u00ad',
-    'latin1': '\u00bax\u0016\u00bf\u008f\u0001\u00cf\u00eaAA@\u00de]\u00ae"#\u00b0\u0003a\u00a3\u0096\u0017z\u009c\u00b4\u0010\u00ffa\u00f2\u0000\u0015\u00ad',
-    'ascii': ':x\u0016?\u000f\u0001OjAA@^]."#0\u0003a#\u0016\u0017z\u001c4\u0010\u007far\u0000\u0015-',
-    'utf8': '\ufffdx\u0016\ufffd\ufffd\u0001\ufffd\ufffdAA@\ufffd]\ufffd"#\ufffd\u0003a\ufffd\ufffd\u0017z\ufffd\ufffd\u0010\ufffda\ufffd\u0000\u0015\ufffd',
-    'utf-8': '\ufffdx\u0016\ufffd\ufffd\u0001\ufffd\ufffdAA@\ufffd]\ufffd"#\ufffd\u0003a\ufffd\ufffd\u0017z\ufffd\ufffd\u0010\ufffda\ufffd\u0000\u0015\ufffd',
-    'utf16le': '\u78ba\ubf16\u018f\ueacf\u4141\ude40\uae5d\u2322\u03b0\ua361\u1796\u9c7a\u10b4\u61ff\u00f2\uad15',
-    'ucs2': '\u78ba\ubf16\u018f\ueacf\u4141\ude40\uae5d\u2322\u03b0\ua361\u1796\u9c7a\u10b4\u61ff\u00f2\uad15',
-    'ucs-2': '\u78ba\ubf16\u018f\ueacf\u4141\ude40\uae5d\u2322\u03b0\ua361\u1796\u9c7a\u10b4\u61ff\u00f2\uad15',
-    'HEX': 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
-    'Base64': 'ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=',
-};
+const sha256AbcEncodings: Array<[string[], string]> = [
+    [['hex', 'HEX'], abcVectors.SHA256],
+    [['base64', 'Base64'], 'ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='],
+    [['base64url'], 'ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0'],
+    [['binary', 'latin1'], '\u00bax\u0016\u00bf\u008f\u0001\u00cf\u00eaAA@\u00de]\u00ae"#\u00b0\u0003a\u00a3\u0096\u0017z\u009c\u00b4\u0010\u00ffa\u00f2\u0000\u0015\u00ad'],
+    [['ascii'], ':x\u0016?\u000f\u0001OjAA@^]."#0\u0003a#\u0016\u0017z\u001c4\u0010\u007far\u0000\u0015-'],
+    [['utf8', 'utf-8'], '\ufffdx\u0016\ufffd\ufffd\u0001\ufffd\ufffdAA@\ufffd]\ufffd"#\ufffd\u0003a\ufffd\ufffd\u0017z\ufffd\ufffd\u0010\ufffda\ufffd\u0000\u0015\ufffd'],
+    [['utf16le', 'ucs2', 'ucs-2'], '\u78ba\ubf16\u018f\ueacf\u4141\ude40\uae5d\u2322\u03b0\ua361\u1796\u9c7a\u10b4\u61ff\u00f2\uad15'],
+];
 
 // RFC 1320 appendix A.5 test suite.
 const md4Rfc: Array<[string, string]> = [
@@ -335,11 +329,13 @@ Deno.test('bun hash classes: digest outputs', () => {
 });
 
 Deno.test('bun hash classes: string encodings', () => {
-    for (const [encoding, expected] of Object.entries(sha256AbcEncodings)) {
-        strictEqual(new SHA256().update('abc').digest(encoding as never), expected, encoding);
-        strictEqual(SHA256.hash('abc', encoding as 'hex'), expected, `hash ${encoding}`);
+    for (const [encodings, expected] of sha256AbcEncodings) {
+        for (const encoding of encodings) {
+            strictEqual(new SHA256().update('abc').digest(encoding as never), expected, encoding);
+            strictEqual(SHA256.hash('abc', encoding as 'hex'), expected, `hash ${encoding}`);
+        }
     }
-    strictEqual(SHA256.hash('abc', new String('hex') as unknown as 'hex'), sha256AbcEncodings.hex);
+    strictEqual(SHA256.hash('abc', new String('hex') as unknown as 'hex'), abcVectors.SHA256);
     for (const bad of ['', 'utf-16le', 'base32', 'hex ', 'nope']) {
         throws(() => new SHA256().digest(bad as 'hex'), (error: unknown) => error instanceof TypeError && error.message === `Unknown encoding: ${bad}` && code('ERR_INVALID_ARG_VALUE')(error), `digest ${JSON.stringify(bad)}`);
         throws(() => SHA256.hash('abc', bad as 'hex'), /Unknown encoding/);

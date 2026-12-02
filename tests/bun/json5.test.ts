@@ -108,13 +108,9 @@ Deno.test('bun: JSON5 uses binary brands and intrinsic view windows', () => {
 
 Deno.test('bun: JSON5 treats detached binary inputs as empty and rejects proxies and invalid UTF-8', () => {
     const arrayBuffer = new ArrayBuffer(2);
-    const typedBuffer = new ArrayBuffer(2);
-    const typed = new Uint8Array(typedBuffer);
-    const dataBuffer = new ArrayBuffer(2);
-    const data = new DataView(dataBuffer);
+    const typed = new Uint8Array(arrayBuffer);
+    const data = new DataView(arrayBuffer);
     structuredClone(arrayBuffer, { transfer: [arrayBuffer] });
-    structuredClone(typedBuffer, { transfer: [typedBuffer] });
-    structuredClone(dataBuffer, { transfer: [dataBuffer] });
     for (const input of [arrayBuffer, typed, data]) throws(() => JSON5.parse(input), SyntaxError);
 
     throws(() => JSON5.parse(new Proxy(new Uint8Array([52, 50]), {})), TypeError);

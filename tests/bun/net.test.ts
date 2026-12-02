@@ -223,23 +223,16 @@ Deno.test({ name: 'bun.net: allowHalfOpen keeps the server socket writable after
 
 Deno.test({ name: 'bun.net: connect failure routes connectError then rejects', timeout: 10000 }, async () => {
     let connectError: unknown;
-    let rejected = false;
-    try {
-        // Port 1 on loopback is refused by the kernel in test environments.
-        await connect({
-            hostname: '127.0.0.1',
-            port: 1,
-            socket: {
-                connectError(_socket, error) {
-                    connectError = error;
-                },
+    // Port 1 on loopback is refused by the kernel in test environments.
+    await rejects(() => connect({
+        hostname: '127.0.0.1',
+        port: 1,
+        socket: {
+            connectError(_socket, error) {
+                connectError = error;
             },
-        });
-    } catch (error) {
-        rejected = true;
-        ok(error instanceof Error);
-    }
-    ok(rejected, 'Bun.connect should have rejected');
+        },
+    }), Error);
     ok(connectError instanceof Error, 'connectError handler must fire before the rejection');
 });
 
@@ -275,14 +268,10 @@ Deno.test({ name: 'bun.net: stop(true) terminates active connections', timeout: 
         socket: { data(socket, chunk) { socket.write(chunk); } },
     });
     let serverClosed = false;
-    const sockets: unknown[] = [];
     const client = await connect({
         hostname: '127.0.0.1',
         port: listener.port,
         socket: {
-            data(sock, chunk) {
-                sockets.push(chunk);
-            },
             close() {
                 serverClosed = true;
             },
@@ -365,7 +354,6 @@ Deno.test({ name: 'bun.net: Socket and Listener expose branded prototype surface
                 strictEqual(Object.hasOwn(socket, 'listener'), false);
                 strictEqual(socket.listener, undefined);
                 strictEqual('setBinaryType' in socket, false);
-                strictEqual(typeof socket.reload, 'function');
                 throws(() => Reflect.apply(socket.write, {}, ['x']), TypeError);
                 throws(() => Reflect.apply(socket.flush, {}, []), TypeError);
                 socket.reload({

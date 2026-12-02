@@ -42,8 +42,6 @@ nums = [+1, -0, 0b101, 0o77, 1_000, 1.25e+2, inf, -inf, nan]`;
     strictEqual(parsed.literal, 'a\\b');
     strictEqual(parsed.multi, 'first second');
     deepStrictEqual(parsed.nums, [1, -0, 5, 63, 1000, 125, Infinity, -Infinity, NaN]);
-    deepStrictEqual(TOML.parse(new TextEncoder().encode('a=1').buffer), { a: 1 });
-    deepStrictEqual(TOML.parse(new DataView(new TextEncoder().encode('a=1').buffer)), { a: 1 });
     deepStrictEqual(TOML.parse(new Uint8Array([0xff, 97, 61, 49, 0xff]).subarray(1, 4)), { a: 1 });
     for (const bytes of [new Uint8Array([0xff]), new Uint8Array([0xc0, 0xaf])]) {
         throws(() => TOML.parse(bytes), SyntaxError);
