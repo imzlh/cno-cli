@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import { Serializer } from '../../src/inspector/main/remote-object.ts';
 import { MainEndpoint } from '../../src/inspector/transport/main-endpoint.ts';
 import { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint.ts';
@@ -59,13 +59,7 @@ Deno.test('inspector pipe rpc: server errors reject pending client calls', async
     const server = new MainEndpoint(mainPipe as unknown as CModuleWorker.MessagePipe, fakeMainChannel());
     server.registerMany({ evaluate: () => { throw new Error('handler failed'); } });
 
-    let err: Error | null = null;
-    try {
-        await client.call('evaluate', {} as any);
-    } catch (e) {
-        err = e as Error;
-    }
-    strictEqual(err?.message, 'handler failed');
+    await rejects(async () => client.call('evaluate', {} as any), { message: 'handler failed' });
     client.dispose();
 });
 

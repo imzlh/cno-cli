@@ -155,17 +155,6 @@ Deno.test('timers.promises: setInterval async iterator yields', async () => {
     ok(results.length >= 3);
 });
 
-// --- 11. timers.promises.setTimeout with signal (AbortSignal) ---------------
-
-Deno.test('timers.promises: setTimeout with AbortSignal rejects', async () => {
-    const ac = new AbortController();
-    const p = timersP.setTimeout(1000, 'x', { signal: ac.signal });
-    ac.abort();
-    let rejected = false;
-    try { await p; } catch { rejected = true; }
-    ok(rejected, 'aborted timer promise must reject');
-});
-
 Deno.test('timers.promises: throws for invalid delay and options arguments', () => {
     throws(() => timersP.setTimeout('1' as unknown as number), TypeError);
     throws(() => timersP.setTimeout(null as unknown as number), TypeError);

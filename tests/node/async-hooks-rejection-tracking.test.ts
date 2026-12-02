@@ -30,7 +30,7 @@
  * suite. Fixtures report through a marker FILE rather than stdout because
  * os.exit() does not drain a queued pipe write.
  */
-import { deepStrictEqual, strictEqual } from 'node:assert';
+import { deepStrictEqual } from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -210,5 +210,4 @@ Deno.test('async_hooks: baseline — without loading async_hooks both directions
         'setTimeout(done, 120);',
     ));
     deepStrictEqual(r.seen, ['GEN_NOAH'], `stderr: ${r.stderr}`);
-    strictEqual(r.seen.includes('OK_NOAH'), false, 'the handled chain must never be reported');
 });

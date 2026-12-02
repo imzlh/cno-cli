@@ -3,20 +3,13 @@ import { buildConsoleStackTrace, consoleAPICalledType, remapConsoleFrameDetailed
 import { CDPDispatcher, CDPError, CdpErrorCode, formatCdpError } from '../../src/inspector/worker/dispatcher.ts';
 
 Deno.test('inspector shared: consoleAPICalledType maps raw console methods to CDP types', () => {
-    strictEqual(consoleAPICalledType('warn'), 'warning');
-    strictEqual(consoleAPICalledType('group'), 'startGroup');
-    strictEqual(consoleAPICalledType('groupEnd'), 'endGroup');
-    strictEqual(consoleAPICalledType('timeEnd'), 'timeEnd');
-    strictEqual(consoleAPICalledType('count'), 'count');
-    strictEqual(consoleAPICalledType('trace'), 'trace');
-    strictEqual(consoleAPICalledType('assert'), 'assert');
-    strictEqual(consoleAPICalledType('table'), 'table');
-    strictEqual(consoleAPICalledType('dir'), 'dir');
-    strictEqual(consoleAPICalledType('error'), 'error');
-    strictEqual(consoleAPICalledType('info'), 'info');
-    strictEqual(consoleAPICalledType('debug'), 'debug');
-    strictEqual(consoleAPICalledType('log'), 'log');
-    strictEqual(consoleAPICalledType('unknown'), 'log');
+    for (const [method, expected] of [
+        ['warn', 'warning'], ['group', 'startGroup'], ['groupEnd', 'endGroup'],
+        ['timeEnd', 'timeEnd'], ['count', 'count'], ['trace', 'trace'],
+        ['assert', 'assert'], ['table', 'table'], ['dir', 'dir'],
+        ['error', 'error'], ['info', 'info'], ['debug', 'debug'],
+        ['log', 'log'], ['unknown', 'log'],
+    ] as const) strictEqual(consoleAPICalledType(method), expected);
 });
 
 Deno.test('inspector shared: buildConsoleStackTrace converts frames without mutating input', () => {
@@ -44,51 +37,36 @@ Deno.test('inspector shared: buildConsoleStackTrace converts frames without muta
     strictEqual(buildConsoleStackTrace(undefined), undefined);
 });
 
-Deno.test('inspector shared: remapConsoleFrameDetailed maps native console frames through sourcemap', () => {
-    const calls: Array<{ filePath: string; line: number; column: number }> = [];
-    const mapped = remapConsoleFrameDetailed('/tmp/out.js', 207, 27, {
-        getMapping(filePath, line, column) {
-            calls.push({ filePath, line, column });
-            return {
-                found: true,
-                original_file: '/tmp/src.ts',
-                original_line: 238,
-                original_column: 6,
-            };
-        },
-    });
+for (const [name, line, column, zeroBased] of [
+    ['maps native console frames through sourcemap', 207, 27, false],
+    ['accepts zero-based network frames', 206, 26, true],
+] as const) {
+    Deno.test(`inspector shared: remapConsoleFrameDetailed ${name}`, () => {
+        const calls: Array<{ filePath: string; line: number; column: number }> = [];
+        const sourceMap = {
+            getMapping(filePath: string, line: number, column: number) {
+                calls.push({ filePath, line, column });
+                return {
+                    found: true,
+                    original_file: '/tmp/src.ts',
+                    original_line: 238,
+                    original_column: 6,
+                };
+            },
+        };
+        const mapped = zeroBased
+            ? remapConsoleFrameDetailed('/tmp/out.js', line, column, sourceMap, true)
+            : remapConsoleFrameDetailed('/tmp/out.js', line, column, sourceMap);
 
-    deepStrictEqual(calls, [{ filePath: '/tmp/out.js', line: 207, column: 27 }]);
-    deepStrictEqual(mapped, {
-        filePath: '/tmp/src.ts',
-        lineNumber: 237,
-        columnNumber: 6,
-        found: true,
+        deepStrictEqual(calls, [{ filePath: '/tmp/out.js', line: 207, column }]);
+        deepStrictEqual(mapped, {
+            filePath: '/tmp/src.ts',
+            lineNumber: 237,
+            columnNumber: 6,
+            found: true,
+        });
     });
-});
-
-Deno.test('inspector shared: remapConsoleFrameDetailed accepts zero-based network frames', () => {
-    const calls: Array<{ filePath: string; line: number; column: number }> = [];
-    const mapped = remapConsoleFrameDetailed('/tmp/out.js', 206, 26, {
-        getMapping(filePath, line, column) {
-            calls.push({ filePath, line, column });
-            return {
-                found: true,
-                original_file: '/tmp/src.ts',
-                original_line: 238,
-                original_column: 6,
-            };
-        },
-    }, true);
-
-    deepStrictEqual(calls, [{ filePath: '/tmp/out.js', line: 207, column: 26 }]);
-    deepStrictEqual(mapped, {
-        filePath: '/tmp/src.ts',
-        lineNumber: 237,
-        columnNumber: 6,
-        found: true,
-    });
-});
+}
 
 Deno.test('inspector shared: remapConsoleFrameDetailed preserves negative fallback coordinates', () => {
     const mapped = remapConsoleFrameDetailed('/tmp/out.js', 0, -1, undefined);

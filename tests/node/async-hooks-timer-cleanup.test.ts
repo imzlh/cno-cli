@@ -287,65 +287,26 @@ Deno.test('async_hooks: module timers and nextTick own one resource and capture 
     }).enable();
 
     try {
-        await new Promise<void>((resolve, reject) => {
-            als.run('tick', () => nextTick(() => {
-                try {
-                    strictEqual(als.getStore(), 'tick');
-                    observed.push(executionAsyncId());
-                    resolve();
-                } catch (error) {
-                    reject(error);
-                }
-            }));
-        });
-
-        await new Promise<void>((resolve, reject) => {
-            als.run('timer', () => timers.setTimeout(() => {
-                try {
-                    strictEqual(als.getStore(), 'timer');
-                    observed.push(executionAsyncId());
-                    resolve();
-                } catch (error) {
-                    reject(error);
-                }
-            }, 1));
-        });
-
-        await new Promise<void>((resolve, reject) => {
-            als.run('global-timer', () => setTimeout(() => {
-                try {
-                    strictEqual(als.getStore(), 'global-timer');
-                    observed.push(executionAsyncId());
-                    resolve();
-                } catch (error) {
-                    reject(error);
-                }
-            }, 1));
-        });
-
-        await new Promise<void>((resolve, reject) => {
-            als.run('immediate', () => timers.setImmediate(() => {
-                try {
-                    strictEqual(als.getStore(), 'immediate');
-                    observed.push(executionAsyncId());
-                    resolve();
-                } catch (error) {
-                    reject(error);
-                }
-            }));
-        });
-
-        await new Promise<void>((resolve, reject) => {
-            als.run('global-immediate', () => setImmediate(() => {
-                try {
-                    strictEqual(als.getStore(), 'global-immediate');
-                    observed.push(executionAsyncId());
-                    resolve();
-                } catch (error) {
-                    reject(error);
-                }
-            }));
-        });
+        const schedules: [string, (callback: () => void) => unknown][] = [
+            ['tick', callback => nextTick(callback)],
+            ['timer', callback => timers.setTimeout(callback, 1)],
+            ['global-timer', callback => setTimeout(callback, 1)],
+            ['immediate', callback => timers.setImmediate(callback)],
+            ['global-immediate', callback => setImmediate(callback)],
+        ];
+        for (const [store, schedule] of schedules) {
+            await new Promise<void>((resolve, reject) => {
+                als.run(store, () => schedule(() => {
+                    try {
+                        strictEqual(als.getStore(), store);
+                        observed.push(executionAsyncId());
+                        resolve();
+                    } catch (error) {
+                        reject(error);
+                    }
+                }));
+            });
+        }
 
         let promiseTimer!: Promise<string>;
         const beforePromiseTimer = new Set(resources.keys());
@@ -391,12 +352,7 @@ Deno.test('async_hooks: global setTimeout promisify owns and destroys its Timeou
         const abortedId = [...events.keys()].find(candidate => !beforeAbort.has(candidate));
         ok(abortedId !== undefined, 'aborted promisify did not create a Timeout resource');
         controller.abort();
-        try {
-            await aborted;
-            throw new Error('aborted promisify resolved');
-        } catch (error) {
-            strictEqual((error as Error).name, 'AbortError');
-        }
+        await rejects(aborted, { name: 'AbortError' });
         deepStrictEqual(events.get(abortedId), ['init', 'destroy']);
     } finally {
         hook.disable();
@@ -419,14 +375,8 @@ Deno.test('async_hooks: timers/promises observes abort during resource init', as
             const promise = type === 'Timeout'
                 ? timersPromises.setTimeout(60_000, 'unused', { signal: controller.signal })
                 : timersPromises.setImmediate('unused', { signal: controller.signal });
-            let error: unknown;
-            try {
-                await promise;
-            } catch (caught) {
-                error = caught;
-            }
+            await rejects(promise, { name: 'AbortError' }, `${type} must reject when init aborts`);
             ok(events.length > 0, `${type} promise did not create an async resource`);
-            strictEqual((error as Error)?.name, 'AbortError', `${type} must reject when init aborts`);
         } finally {
             hook.disable();
         }

@@ -193,23 +193,11 @@ Deno.test('async_hooks: before and after hook errors restore the current async s
     }).enable();
 
     try {
-        let beforeError: unknown;
-        try {
-            resource.runInAsyncScope(() => {});
-        } catch (error) {
-            beforeError = error;
-        }
-        strictEqual((beforeError as Error)?.message, 'before failed');
+        throws(() => resource.runInAsyncScope(() => {}), { message: 'before failed' });
         strictEqual(executionAsyncId(), previousId);
 
         failAt = 'after';
-        let afterError: unknown;
-        try {
-            resource.runInAsyncScope(() => {});
-        } catch (error) {
-            afterError = error;
-        }
-        strictEqual((afterError as Error)?.message, 'after failed');
+        throws(() => resource.runInAsyncScope(() => {}), { message: 'after failed' });
         strictEqual(executionAsyncId(), previousId);
     } finally {
         hook.disable();

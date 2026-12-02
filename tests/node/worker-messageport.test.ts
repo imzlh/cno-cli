@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual, ok } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import { MessageChannel, MessagePort, receiveMessageOnPort } from 'node:worker_threads';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 
@@ -294,9 +294,7 @@ Deno.test('worker_threads: ArrayBuffer view is not transferable', () => {
     try {
         const buffer = new ArrayBuffer(4);
         const view = new Uint8Array(buffer);
-        let threw = false;
-        try { port2.postMessage({ view }, [view]); } catch { threw = true; }
-        ok(threw, 'typed array views must not be accepted as transfer entries');
+        throws(() => port2.postMessage({ view }, [view]), 'typed array views must not be accepted as transfer entries');
         strictEqual(buffer.byteLength, 4);
     } finally {
         port1.close();
@@ -308,9 +306,7 @@ Deno.test('worker_threads: duplicate transfer list throws before detach', () => 
     const { port1, port2 } = new MessageChannel();
     try {
         const buffer = new ArrayBuffer(4);
-        let threw = false;
-        try { port2.postMessage({ buffer }, [buffer, buffer]); } catch { threw = true; }
-        ok(threw, 'duplicate transfer list entries must throw');
+        throws(() => port2.postMessage({ buffer }, [buffer, buffer]), 'duplicate transfer list entries must throw');
         strictEqual(buffer.byteLength, 4);
     } finally {
         port1.close();
@@ -322,9 +318,7 @@ Deno.test('worker_threads: MessagePort without transfer list is rejected', () =>
     const main = new MessageChannel();
     const extra = new MessageChannel();
     try {
-        let threw = false;
-        try { main.port2.postMessage({ port: extra.port1 }); } catch { threw = true; }
-        ok(threw, 'MessagePort must be listed in transfer list');
+        throws(() => main.port2.postMessage({ port: extra.port1 }), 'MessagePort must be listed in transfer list');
         strictEqual(extra.port1.postMessage('still-open'), true);
     } finally {
         main.port1.close();
@@ -338,9 +332,7 @@ Deno.test('worker_threads: duplicate MessagePort transfer throws before detach',
     const main = new MessageChannel();
     const extra = new MessageChannel();
     try {
-        let threw = false;
-        try { main.port2.postMessage({ port: extra.port1 }, [extra.port1, extra.port1]); } catch { threw = true; }
-        ok(threw, 'duplicate transferred MessagePort must throw');
+        throws(() => main.port2.postMessage({ port: extra.port1 }, [extra.port1, extra.port1]), 'duplicate transferred MessagePort must throw');
         strictEqual(extra.port1.postMessage('still-open'), true);
     } finally {
         main.port1.close();
@@ -364,9 +356,7 @@ Deno.test('worker_threads: transferred MessagePort cannot be transferred again',
         main.port2.postMessage({ port: extra.port1 }, [extra.port1]);
         await got;
 
-        let threw = false;
-        try { main.port2.postMessage({ port: extra.port1 }, [extra.port1]); } catch { threw = true; }
-        ok(threw, 'already transferred source port must not be transferable again');
+        throws(() => main.port2.postMessage({ port: extra.port1 }, [extra.port1]), 'already transferred source port must not be transferable again');
     } finally {
         main.port1.close();
         main.port2.close();
