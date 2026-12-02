@@ -7,6 +7,7 @@
 // Every expectation below was measured against real Node v24.18.0.
 import assert from 'node:assert';
 import { strictEqual } from 'node:assert';
+import * as assertNS from 'node:assert';
 
 /** Asserts that `fn` throws an AssertionError. */
 function mustFail(label: string, fn: () => unknown): void {
@@ -50,6 +51,8 @@ Deno.test({ name: 'assert: truthiness and equality assertions fail when they mus
     mustFail('ok(NaN)', () => assert.ok(NaN));
     mustFail('ok() with no argument', () => (assert.ok as () => void)());
     mustFail('assert(false)', () => assert(false));
+    mustFail('assert(0)', () => assert(0));
+    mustFail('assert() with no argument', () => Reflect.apply(assert, void 0, []));
 
     mustFail('equal(1,2)', () => assert.equal(1, 2));
     mustFail('equal({},{})', () => assert.equal({}, {}));
@@ -99,6 +102,8 @@ Deno.test({ name: 'assert: deepStrictEqual discriminates look-alike values', tim
     mustFail("new String('a') vs 'a'", () => assert.deepStrictEqual(new String('a'), 'a'));
     mustFail('new Number(1) vs new Number(2)', () =>
         assert.deepStrictEqual(new Number(1), new Number(2)));
+    mustPass('new Number(1) vs new Number(1)', () =>
+        assert.deepStrictEqual(new Number(1), new Number(1)));
 
     // Same content, different prototype.
     mustFail('{} vs null-prototype', () => assert.deepStrictEqual({}, Object.create(null)));
@@ -336,6 +341,8 @@ Deno.test({ name: 'assert: throw-family and remaining assertions fail when they 
         assert.throws(() => { throw new Error('boom'); }, /nope/));
     mustFail('throws() predicate returns false', () =>
         assert.throws(() => { throw new Error('b'); }, () => false));
+    mustFail('throws() predicate returns a truthy string', () =>
+        assert.throws(() => { throw new Error('boom'); }, () => 'truthy'));
     // A predicate must return exactly true; undefined is a failure.
     mustFail('throws() predicate returns undefined', () =>
         assert.throws(() => { throw new Error('b'); }, (() => undefined) as unknown as () => boolean));
@@ -358,10 +365,14 @@ Deno.test({ name: 'assert: throw-family and remaining assertions fail when they 
     mustFail("fail('msg')", () => assert.fail('msg'));
 
     // The strict namespace must use the strict comparisons.
+    strictEqual(assert.strict.deepEqual, assert.strict.deepStrictEqual);
+    strictEqual(assert.strict.notDeepEqual, assert.strict.notDeepStrictEqual);
     mustFail("strict.equal(1,'1')", () => assert.strict.equal(1, '1'));
     mustFail("strict.deepEqual({a:1},{a:'1'})", () =>
         assert.strict.deepEqual({ a: 1 }, { a: '1' }));
-    mustFail('strict(false)', () => assert.strict(false));
+    for (const value of [false, 0, '', null, undefined]) {
+        mustFail(`strict(${String(value)})`, () => assert.strict(value));
+    }
     mustFail('strict.strict.ok(false)', () => assert.strict.strict.ok(false));
 
     mustFail('partialDeepStrictEqual missing key', () =>
@@ -387,6 +398,8 @@ Deno.test({ name: 'assert: rejects and doesNotReject fail when they must', timeo
 });
 
 Deno.test({ name: 'assert: CallTracker requires an exact call count', timeout: 10000 }, () => {
+    strictEqual(assertNS.CallTracker, assertNS.default.CallTracker);
+    strictEqual(Reflect.get(assertNS.strict, 'CallTracker'), assertNS.CallTracker);
     // Node fails verify() when the wrapper is called *more* often than declared,
     // not only when it is called too few times.
     mustFail('called twice when one call was declared', () => {

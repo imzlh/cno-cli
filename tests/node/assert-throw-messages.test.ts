@@ -32,25 +32,19 @@ async function captureAsync(fn: () => Promise<unknown>): Promise<Captured> {
 }
 
 Deno.test({ name: 'assert: throws() reports Node\'s missing-exception message', timeout: 10000 }, () => {
-    const bare = capture(() => assert.throws(() => {}));
-    strictEqual(bare.message, 'Missing expected exception.');
-    strictEqual(bare.generatedMessage, false);
-    strictEqual(bare.operator, 'throws');
-
-    // A named constructor matcher is echoed in parentheses.
-    strictEqual(capture(() => assert.throws(() => {}, TypeError)).message,
-        'Missing expected exception (TypeError).');
-
-    // A regex matcher has no name, so no parens.
-    strictEqual(capture(() => assert.throws(() => {}, /x/)).message,
-        'Missing expected exception.');
-
-    // A string second argument IS the message, not a matcher — colon form.
-    strictEqual(capture(() => assert.throws(() => {}, 'strmsg')).message,
-        'Missing expected exception: strmsg');
-
-    strictEqual(capture(() => assert.throws(() => {}, TypeError, 'custom msg')).message,
-        'Missing expected exception (TypeError): custom msg');
+    const cases: [() => void, string][] = [
+        [() => assert.throws(() => {}), 'Missing expected exception.'],
+        [() => assert.throws(() => {}, TypeError), 'Missing expected exception (TypeError).'],
+        [() => assert.throws(() => {}, /x/), 'Missing expected exception.'],
+        [() => assert.throws(() => {}, 'strmsg'), 'Missing expected exception: strmsg'],
+        [() => assert.throws(() => {}, TypeError, 'custom msg'), 'Missing expected exception (TypeError): custom msg'],
+    ];
+    for (const [check, message] of cases) {
+        const error = capture(check);
+        strictEqual(error.message, message);
+        strictEqual(error.generatedMessage, false);
+        strictEqual(error.operator, 'throws');
+    }
 });
 
 Deno.test({ name: 'assert: doesNotThrow() appends the actual message on a second line', timeout: 10000 }, () => {

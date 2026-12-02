@@ -1,29 +1,9 @@
-import assert, { AssertionError, deepStrictEqual, doesNotReject, doesNotThrow, ok, rejects, strictEqual, throws } from 'node:assert';
-import * as assertNS from 'node:assert';
-
-Deno.test('assert: default function behaves like ok for falsy values', () => {
-    throws(() => assert(0), AssertionError);
-    throws(() => assert(), AssertionError);
-});
-
-Deno.test('assert: strict namespace function rejects all falsy values', () => {
-    for (const value of [false, 0, '', null, undefined]) {
-        throws(() => assert.strict(value), AssertionError);
-    }
-});
+import assert, { AssertionError, doesNotReject, doesNotThrow, ok, rejects, strictEqual, throws } from 'node:assert';
 
 Deno.test('assert: throws RegExp predicate matches primitive thrown values', () => {
     assert.throws(() => {
         throw 'primitive boom';
     }, /primitive/);
-});
-
-Deno.test('assert: throws validation function must return true exactly', () => {
-    throws(() => {
-        assert.throws(() => {
-            throw new Error('boom');
-        }, () => 'truthy');
-    }, AssertionError);
 });
 
 Deno.test('assert: throws validates Error object message and name', () => {
@@ -55,13 +35,7 @@ Deno.test('assert: throws object matcher requires expected undefined properties 
 
 Deno.test('assert: doesNotThrow rethrows exceptions that do not match predicate', () => {
     const error = new TypeError('boom');
-    try {
-        doesNotThrow(() => {
-            throw error;
-        }, RangeError);
-    } catch (caught) {
-        strictEqual(caught, error);
-    }
+    throws(() => doesNotThrow(() => { throw error; }, RangeError), caught => caught === error);
 });
 
 Deno.test('assert: rejects rejects when callback does not return a promise', async () => {
@@ -79,13 +53,6 @@ Deno.test('assert: rejects object matcher requires expected undefined properties
         () => rejects(Promise.reject(new Error('boom')), { code: undefined }),
         AssertionError,
     );
-});
-
-Deno.test('assert upstream: CallTracker is exported on namespace default and strict', () => {
-    strictEqual(typeof assertNS.CallTracker, 'function');
-    strictEqual(typeof assertNS.default.CallTracker, 'function');
-    strictEqual(assertNS.CallTracker, assertNS.default.CallTracker);
-    strictEqual(assertNS.strict.CallTracker, assertNS.CallTracker);
 });
 
 Deno.test('assert upstream: AssertionError stores explicit metadata', () => {
@@ -162,12 +129,6 @@ Deno.test('assert: shared failure helpers stay out of assertion stacks', () => {
     }
 });
 
-Deno.test('assert upstream: deepStrictEqual distinguishes -0 and boxed numbers', () => {
-    throws(() => assert.deepStrictEqual(0, -0), AssertionError);
-    throws(() => assert.deepStrictEqual(new Number(1), new Number(2)), AssertionError);
-    doesNotThrow(() => assert.deepStrictEqual(new Number(1), new Number(1)));
-});
-
 Deno.test('assert upstream: throws and rejects support message-only overloads', async () => {
     assert.throws(() => {
         throw new Error('test error');
@@ -190,11 +151,4 @@ Deno.test('assert upstream: throws and rejects support message-only overloads', 
 
     await doesNotReject(async () => {}, 'custom message');
     await doesNotReject(async () => {}, TypeError, 'custom message');
-});
-
-Deno.test('assert upstream: strict namespace aliases use strict deep equality', () => {
-    strictEqual(assert.strict.deepEqual, assert.strict.deepStrictEqual);
-    strictEqual(assert.strict.notDeepEqual, assert.strict.notDeepStrictEqual);
-    throws(() => assert.strict.deepEqual({ value: 1 }, { value: '1' }), AssertionError);
-    deepStrictEqual({ a: 1 }, { a: 1 });
 });

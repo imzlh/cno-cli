@@ -114,6 +114,7 @@ Deno.test({
 Deno.test('perf_hooks: now() is monotonic with sub-millisecond resolution', () => {
     const samples: number[] = [];
     for (let i = 0; i < 20_000; i++) samples.push(performance.now());
+    ok(samples.every((sample) => typeof sample === 'number' && sample >= 0));
 
     for (let i = 1; i < samples.length; i++) {
         ok(samples[i] >= samples[i - 1], `now() went backwards at sample ${i}`);
@@ -140,7 +141,8 @@ Deno.test('perf_hooks: mark and measure entries land in getEntries', () => {
     performance.clearMarks();
     performance.clearMeasures();
 
-    performance.mark('pm-a', { detail: { d: 1 } });
+    const firstMark = performance.mark('pm-a', { detail: { d: 1 } });
+    strictEqual(firstMark.entryType, 'mark');
     performance.mark('pm-b');
     const marks = performance.getEntriesByType('mark');
     strictEqual(marks.length, 2);
@@ -152,9 +154,13 @@ Deno.test('perf_hooks: mark and measure entries land in getEntries', () => {
     strictEqual(measure.entryType, 'measure');
     strictEqual(typeof measure.duration, 'number');
     strictEqual(performance.getEntriesByName('pm-meas', 'measure').length, 1);
+    strictEqual(performance.getEntriesByName('pm-meas').map((entry) => entry.entryType).join(','), 'measure');
 
     performance.clearMarks('pm-a');
     strictEqual(performance.getEntriesByType('mark').map((e) => e.name).join(','), 'pm-b');
+    strictEqual(performance.getEntriesByName('pm-a').length, 0);
+    performance.clearMeasures('pm-meas');
+    strictEqual(performance.getEntriesByName('pm-meas').length, 0);
     performance.clearMarks();
     performance.clearMeasures();
     // Asserted per-type rather than on getEntries().length, because cno adds a
@@ -238,26 +244,5 @@ Deno.test('perf_hooks: buffered: true replays marks made before observe()', asyn
     } finally {
         obs.disconnect();
         performance.clearMarks();
-    }
-});
-
-Deno.test('perf_hooks: timerify records a function entry and preserves the result', async () => {
-    const seen: string[] = [];
-    const obs = new PerformanceObserver((list) => {
-        for (const e of list.getEntries()) seen.push(`${e.entryType}:${e.name}`);
-    });
-    obs.observe({ entryTypes: ['function'] });
-    try {
-        const sum = (n: number) => {
-            let s = 0;
-            for (let i = 0; i < n; i++) s += i;
-            return s;
-        };
-        const timed = performance.timerify(sum);
-        strictEqual(timed(1000), sum(1000), 'timerify must not change the return value');
-        await sleep(80);
-        ok(seen.includes('function:sum'), `expected function:sum, saw ${seen.join(',') || 'none'}`);
-    } finally {
-        obs.disconnect();
     }
 });
