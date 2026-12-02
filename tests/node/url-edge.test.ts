@@ -306,9 +306,43 @@ Deno.test('url: domainToASCII normalizes unicode dot separators', () => {
     strictEqual(nodeUrl.domainToASCII('中文。com'), 'xn--fiq228c.com');
 });
 
-Deno.test('url upstream: domainToASCII preserves IPv6 literals and rejects invalid punycode labels', () => {
+Deno.test('url: domainToASCII normalizes bracketed IPv6 literals', () => {
     strictEqual(nodeUrl.domainToASCII('example.com'), 'example.com');
     strictEqual(nodeUrl.domainToASCII('[::1]'), '[::1]');
+    strictEqual(nodeUrl.domainToASCII('[2001:DB8:0:0:1:0:0:1]'), '[2001:db8::1:0:0:1]');
+    strictEqual(nodeUrl.domainToASCII('[1:0:0:2:0:0:0:4]'), '[1:0:0:2::4]');
+    strictEqual(nodeUrl.domainToASCII('[2001:0DB8:0000:0000:0000:0000:0000:0001]'), '[2001:db8::1]');
+    strictEqual(nodeUrl.domainToASCII('[::ffff:192.0.2.128]'), '[::ffff:c000:280]');
+    strictEqual(nodeUrl.domainToASCII('[::192.0.2.128]'), '[::c000:280]');
+    strictEqual(nodeUrl.domainToASCII('[1:2:3:4:5:6:192.0.2.1]'), '[1:2:3:4:5:6:c000:201]');
+    strictEqual(nodeUrl.domainToASCII('[::1]/path'), '[::1]');
+    strictEqual(nodeUrl.domainToASCII('[::1]?q'), '[::1]');
+    strictEqual(nodeUrl.domainToASCII('[::1]#fragment'), '[::1]');
+    strictEqual(nodeUrl.domainToASCII('[::1]\\tail'), '[::1]');
+    strictEqual(nodeUrl.domainToASCII('\t[::1]\r\n'), '[::1]');
+    strictEqual(nodeUrl.domainToASCII('[::\t1]'), '[::1]');
+});
+
+Deno.test('url: domainToASCII rejects malformed bracketed IPv6 literals', () => {
+    for (const address of [
+        '[abcd]',
+        '[1:2:3:4:5:6:7]',
+        '[1:2:3:4:5:6:7:8:9]',
+        '[1::2::3]',
+        '[:::1]',
+        '[::g]',
+        '[192.0.2.1::]',
+        '[fe80::1%25eth0]',
+        '[::ffff:192.000.2.1]',
+        '[::ffff:256.0.2.1]',
+        '[::1]:80',
+        '[::1].example',
+        '[::1]extra',
+        '[[::1]]',
+    ]) {
+        strictEqual(nodeUrl.domainToASCII(address), '');
+    }
+
     strictEqual(nodeUrl.domainToASCII('xn--iñvalid.com'), '');
 });
 
