@@ -195,7 +195,7 @@ export class Evaluator {
 
 	constructor(private readonly serializer: Serializer) {}
 
-	/** Synchronous evaluate — for use while paused (dispatchSync rejects Promises). */
+	/** Synchronous evaluate — the paused service loop rejects Promises. */
 	evaluateSync(q: RpcParams['evaluate']): EvaluateResponse {
 		const group = q.objectGroup ?? 'backtrace'
 		try {

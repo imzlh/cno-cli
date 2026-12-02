@@ -24,7 +24,9 @@ function parseTopUserFrame(stack: string): { functionName: string; filePath: str
 }
 
 function handleConnection(): void {
+	let sentinel = 42
 	const expected = parseTopUserFrame(new Error('probe').stack ?? ''); console.log(`EXPECTED_FRAME ${JSON.stringify(expected)}`); debugger
+	void sentinel
 }
 
 handleConnection()

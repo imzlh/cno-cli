@@ -243,7 +243,7 @@ async function runPauseOnce(): Promise<PausedFrame> {
 			session.waitFor('Debugger.paused'),
 		]) as [
 			{ functionName: string; filePath: string; line: number },
-			{ callFrames?: Array<{ functionName?: string; location?: { scriptId?: string; lineNumber?: number } }> },
+			{ callFrames?: Array<{ callFrameId: string; functionName?: string; location?: { scriptId?: string; lineNumber?: number } }> },
 		]
 
 		const top = paused.callFrames?.[0]
@@ -251,6 +251,20 @@ async function runPauseOnce(): Promise<PausedFrame> {
 		strictEqual(top.functionName, expected.functionName)
 		strictEqual(top.location?.scriptId, expected.filePath)
 		strictEqual((top.location?.lineNumber ?? -999) + 1, expected.line)
+
+		const local = await session.command('Debugger.evaluateOnCallFrame', {
+			callFrameId: top.callFrameId,
+			expression: 'sentinel',
+			returnByValue: true,
+		}) as { result?: { value?: unknown } }
+		strictEqual(local.result?.value, 42, `paused evaluation must read the user frame local: ${JSON.stringify(local)}`)
+		await session.command('Debugger.setVariableValue', {
+			callFrameId: top.callFrameId, scopeNumber: 0, variableName: 'sentinel', newValue: { value: 43 },
+		})
+		const updated = await session.command('Debugger.evaluateOnCallFrame', {
+			callFrameId: top.callFrameId, expression: 'sentinel', returnByValue: true,
+		}) as { result?: { value?: unknown } }
+		strictEqual(updated.result?.value, 43, 'paused mutation must update the user frame local')
 
 		return {
 			functionName: top.functionName,

@@ -1,5 +1,4 @@
 import { rejects, strictEqual } from 'node:assert';
-import { PipeClient } from '../../src/inspector/transport/pipe-rpc.ts';
 import { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint.ts';
 import { ChannelRecv } from '../../src/inspector/shared/native.ts';
 import { PipeKind, WorkerEvent } from '../../src/inspector/shared/wire.ts';
@@ -17,7 +16,9 @@ const delay = () => new Promise<void>((resolve) => setTimeout(resolve, 20));
 
 Deno.test('inspector pipe close rejects pending and future calls and detaches listeners', async () => {
     const pipe = new FakePipe();
-    const client = new PipeClient(pipe as unknown as CModuleWorker.MessagePipe);
+    const client = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, {
+        waitRecv: () => {}, recv: () => null, stop: () => {}, send: () => true,
+    } as unknown as CModuleDebug.DebugChannelWorker);
     const pending = rejects(client.call('evaluate', {}), /pipe closed/);
 
     pipe.onclose!();
@@ -42,6 +43,28 @@ Deno.test('inspector endpoint closes both transports when the pipe closes', asyn
         await Promise.all([running, paused]);
         await rejects(endpoint.call('setBreakpointsActive', { active: true }), /pipe closed/);
         await rejects(endpoint.call('evaluate', { expression: '3' }), /pipe closed/);
+    } finally {
+        endpoint.dispose();
+    }
+});
+
+Deno.test('inspector endpoint resume cancels channel calls while pipe calls stay live', async () => {
+    const pipe = new FakePipe();
+    const channel = {
+        send: () => true, waitRecv: () => {}, recv: () => null, stop: () => {},
+    } as unknown as CModuleDebug.DebugChannelWorker;
+    const endpoint = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, channel);
+    try {
+        const running = endpoint.call('evaluate', { expression: '1' });
+        endpoint.setPaused(true);
+        const paused = rejects(endpoint.call('evaluate', { expression: '2' }), /Execution resumed/);
+        const lifecycle = endpoint.call('setConnected', { connected: true });
+        endpoint.setPaused(false);
+        await paused;
+        pipe.onmessage!({ kind: PipeKind.RpcRes, id: 1, result: 'running' });
+        pipe.onmessage!({ kind: PipeKind.RpcRes, id: 2, result: 'lifecycle' });
+        strictEqual(await running, 'running');
+        strictEqual(await lifecycle, 'lifecycle');
     } finally {
         endpoint.dispose();
     }

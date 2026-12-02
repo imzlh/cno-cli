@@ -11,7 +11,8 @@
 import { ok, rejects, strictEqual } from 'node:assert';
 import { ObjectStore } from '../../src/inspector/main/object-store';
 import { Inspector } from '../../src/inspector/main/inspector';
-import { PipeClient, PipeServer } from '../../src/inspector/transport/pipe-rpc';
+import { MainEndpoint } from '../../src/inspector/transport/main-endpoint';
+import { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
 import { PipeKind } from '../../src/inspector/shared/wire';
 
 /** Reach the private groups map; there is no public accessor and none is wanted. */
@@ -115,6 +116,14 @@ class FakePipe {
 
 function newPipe(): FakePipe {
     return new FakePipe();
+}
+
+function workerChannel(): CModuleDebug.DebugChannelWorker {
+    return { waitRecv: () => {}, recv: () => null, stop: () => {}, send: () => true } as unknown as CModuleDebug.DebugChannelWorker;
+}
+
+function mainChannel(): CModuleDebug.DebugChannelMain {
+    return { notify: () => true, reply: () => true } as unknown as CModuleDebug.DebugChannelMain;
 }
 
 function fakeWorker(): {
@@ -312,7 +321,7 @@ Deno.test('inspector: a worker error tears down hooks before the worker is reape
 
 Deno.test('pipe-rpc: a pipe error rejects everything in flight', async () => {
     const pipe = newPipe();
-    const client = new PipeClient(pipe as unknown as CModuleWorker.MessagePipe);
+    const client = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, workerChannel());
 
     // Attach the rejection handlers BEFORE faulting the pipe. failAllPending
     // rejects synchronously, and a promise with no handler at that instant is
@@ -341,7 +350,7 @@ Deno.test('pipe-rpc: server forwards pipe lifecycle failures and close', () => {
     const pipe = newPipe();
     const errors: unknown[] = [];
     let closes = 0;
-    new PipeServer(pipe as unknown as CModuleWorker.MessagePipe, {
+    new MainEndpoint(pipe as unknown as CModuleWorker.MessagePipe, mainChannel(), {
         onMessageError: (error) => errors.push(error),
         onClose: () => { closes++; },
     });
@@ -355,18 +364,19 @@ Deno.test('pipe-rpc: server forwards pipe lifecycle failures and close', () => {
 
 Deno.test('pipe-rpc: a failed post does not leak the pending entry', async () => {
     const pipe = newPipe();
-    const client = new PipeClient(pipe as unknown as CModuleWorker.MessagePipe);
+    const client = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, workerChannel());
     pipe.throwOnPost = new Error('pipe is closed');
 
     await rejects(() => client.call('evaluate', { expression: '1' }), /pipe is closed/);
     // The promise rejected, so the map entry must go with it; otherwise it is leaked
     // for the life of the worker and a later reply reusing the id resolves a dead one.
-    strictEqual((Reflect.get(client, 'pending') as Map<number, unknown>).size, 0);
+    strictEqual((Reflect.get(client, 'pipePending') as Map<number, unknown>).size, 0);
+    client.dispose();
 });
 
 Deno.test('pipe-rpc: an unknown method still gets a reply', async () => {
     const pipe = newPipe();
-    new PipeServer(pipe as unknown as CModuleWorker.MessagePipe);
+    new MainEndpoint(pipe as unknown as CModuleWorker.MessagePipe, mainChannel());
 
     // Silently dropping this would strand the caller's promise: it is keyed on the
     // id and nothing else will ever settle it.
@@ -379,7 +389,7 @@ Deno.test('pipe-rpc: an unknown method still gets a reply', async () => {
 
 Deno.test('pipe-rpc: a request with no usable id is dropped, not answered', async () => {
     const pipe = newPipe();
-    new PipeServer(pipe as unknown as CModuleWorker.MessagePipe);
+    new MainEndpoint(pipe as unknown as CModuleWorker.MessagePipe, mainChannel());
 
     // No id means no pending promise to strand, and replying would be malformed.
     await pipe.onmessage?.({ kind: PipeKind.RpcReq, method: 'evaluate', params: {} });
@@ -389,8 +399,8 @@ Deno.test('pipe-rpc: a request with no usable id is dropped, not answered', asyn
 
 Deno.test('pipe-rpc: a handler throw becomes an error reply, not an unhandled rejection', async () => {
     const pipe = newPipe();
-    const server = new PipeServer(pipe as unknown as CModuleWorker.MessagePipe);
-    server.onRequest = () => { throw new Error('handler exploded'); };
+    const server = new MainEndpoint(pipe as unknown as CModuleWorker.MessagePipe, mainChannel());
+    server.registerMany({ evaluate: () => { throw new Error('handler exploded'); } });
 
     await pipe.onmessage?.({ kind: PipeKind.RpcReq, id: 3, method: 'evaluate', params: {} });
     const reply = pipe.posted.find((m) => Reflect.get(m as object, 'id') === 3) as Record<string, unknown>;
@@ -400,9 +410,9 @@ Deno.test('pipe-rpc: a handler throw becomes an error reply, not an unhandled re
 
 Deno.test('pipe-rpc: garbage messages are ignored without throwing', async () => {
     const pipe = newPipe();
-    const server = new PipeServer(pipe as unknown as CModuleWorker.MessagePipe);
+    const server = new MainEndpoint(pipe as unknown as CModuleWorker.MessagePipe, mainChannel());
     let handled = 0;
-    server.onRequest = () => { handled++; return {}; };
+    server.registerMany({ evaluate: () => { handled++; return {}; } });
 
     // A hostile or buggy peer must not be able to crash the runtime from here.
     for (const junk of [null, undefined, 42, 'string', [], {}, { kind: 999 }, { kind: PipeKind.RpcReq }]) {
@@ -414,8 +424,9 @@ Deno.test('pipe-rpc: garbage messages are ignored without throwing', async () =>
 
 Deno.test('pipe-rpc: a reply for an unknown id is ignored', () => {
     const pipe = newPipe();
-    const client = new PipeClient(pipe as unknown as CModuleWorker.MessagePipe);
+    const client = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, workerChannel());
     // A late or forged reply must not throw; there is simply nothing to settle.
     pipe.onmessage?.({ kind: PipeKind.RpcRes, id: 4242, result: {} });
-    strictEqual((Reflect.get(client, 'pending') as Map<number, unknown>).size, 0);
+    strictEqual((Reflect.get(client, 'pipePending') as Map<number, unknown>).size, 0);
+    client.dispose();
 });

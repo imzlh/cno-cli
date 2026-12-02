@@ -58,9 +58,9 @@ export const FrameOffset = {
 	/** From PauseController.buildCallFrame (inside onBreak). */
 	OnBreak: 4,
 	/** From setVariableValue while serviceWhilePaused is blocked. */
-	PausedSetVariable: 8,
+	PausedSetVariable: 6,
 	/** From evaluateSync / evaluate(paused) while serviceWhilePaused is blocked. */
-	PausedEval: 9,
+	PausedEval: 7,
 } as const;
 
 // ── Derived native value types (kept in lock-step with the C API) ──────────────

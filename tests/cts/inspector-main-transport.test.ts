@@ -1,16 +1,22 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { ObjectStore } from '../../src/inspector/main/object-store.ts';
 import { Serializer } from '../../src/inspector/main/remote-object.ts';
-import { PipeClient, PipeServer } from '../../src/inspector/transport/pipe-rpc.ts';
+import { MainEndpoint } from '../../src/inspector/transport/main-endpoint.ts';
+import { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint.ts';
+import { ChannelReq, Step } from '../../src/inspector/shared/native.ts';
 import { PipeKind, WorkerEvent, type PipeMsg } from '../../src/inspector/shared/wire.ts';
 
 class FakePipe {
     peer: FakePipe | null = null;
     sent: unknown[] = [];
+    rejectResults = false;
     onmessage: ((msg: unknown) => void) | null = null;
     onmessageerror: ((err: unknown) => void) | null = null;
 
     postMessage(message: unknown): void {
+        if (this.rejectResults && message && typeof message === 'object' && Reflect.has(message, 'result')) {
+            throw new Error('result is not cloneable');
+        }
         this.sent.push(message);
         queueMicrotask(() => this.peer?.onmessage?.(message));
     }
@@ -24,11 +30,19 @@ function pipePair(): [FakePipe, FakePipe] {
     return [a, b];
 }
 
+function fakeWorkerChannel(): CModuleDebug.DebugChannelWorker {
+    return { waitRecv: () => {}, recv: () => null, stop: () => {}, send: () => true } as unknown as CModuleDebug.DebugChannelWorker;
+}
+
+function fakeMainChannel(): CModuleDebug.DebugChannelMain {
+    return { notify: () => true, reply: () => true, waitRequest: () => ({ kind: ChannelReq.Resume, step: Step.None }) } as unknown as CModuleDebug.DebugChannelMain;
+}
+
 Deno.test('inspector pipe rpc: client calls server handlers and resolves replies', async () => {
     const [workerPipe, mainPipe] = pipePair();
-    const client = new PipeClient(workerPipe as unknown as CModuleWorker.MessagePipe);
-    const server = new PipeServer(mainPipe as unknown as CModuleWorker.MessagePipe);
-    server.onRequest = (method, params) => ({ method, params });
+    const client = new WorkerEndpoint(workerPipe as unknown as CModuleWorker.MessagePipe, fakeWorkerChannel());
+    const server = new MainEndpoint(mainPipe as unknown as CModuleWorker.MessagePipe, fakeMainChannel());
+    server.registerMany({ evaluate: (params) => ({ method: 'evaluate', params }) });
 
     const result = await client.call('evaluate', { expression: '1 + 1' } as any);
     deepStrictEqual(result, {
@@ -37,15 +51,14 @@ Deno.test('inspector pipe rpc: client calls server handlers and resolves replies
     });
     strictEqual((workerPipe.sent[0] as PipeMsg).kind, PipeKind.RpcReq);
     strictEqual((mainPipe.sent[0] as PipeMsg).kind, PipeKind.RpcRes);
+    client.dispose();
 });
 
 Deno.test('inspector pipe rpc: server errors reject pending client calls', async () => {
     const [workerPipe, mainPipe] = pipePair();
-    const client = new PipeClient(workerPipe as unknown as CModuleWorker.MessagePipe);
-    const server = new PipeServer(mainPipe as unknown as CModuleWorker.MessagePipe);
-    server.onRequest = () => {
-        throw new Error('handler failed');
-    };
+    const client = new WorkerEndpoint(workerPipe as unknown as CModuleWorker.MessagePipe, fakeWorkerChannel());
+    const server = new MainEndpoint(mainPipe as unknown as CModuleWorker.MessagePipe, fakeMainChannel());
+    server.registerMany({ evaluate: () => { throw new Error('handler failed'); } });
 
     let err: Error | null = null;
     try {
@@ -54,15 +67,14 @@ Deno.test('inspector pipe rpc: server errors reject pending client calls', async
         err = e as Error;
     }
     strictEqual(err?.message, 'handler failed');
+    client.dispose();
 });
 
 Deno.test('inspector pipe rpc: server rejects unknown methods before dispatch', async () => {
     const [workerPipe, mainPipe] = pipePair();
-    const server = new PipeServer(mainPipe as unknown as CModuleWorker.MessagePipe);
+    const server = new MainEndpoint(mainPipe as unknown as CModuleWorker.MessagePipe, fakeMainChannel());
     let calls = 0;
-    server.onRequest = () => {
-        calls++;
-    };
+    server.registerMany({ evaluate: () => { calls++; } });
     const response = new Promise<unknown>((resolve) => {
         workerPipe.onmessage = resolve;
     });
@@ -79,8 +91,8 @@ Deno.test('inspector pipe rpc: server rejects unknown methods before dispatch', 
 
 Deno.test('inspector pipe rpc: events flow from server to client listener', async () => {
     const [workerPipe, mainPipe] = pipePair();
-    const client = new PipeClient(workerPipe as unknown as CModuleWorker.MessagePipe);
-    const server = new PipeServer(mainPipe as unknown as CModuleWorker.MessagePipe);
+    const client = new WorkerEndpoint(workerPipe as unknown as CModuleWorker.MessagePipe, fakeWorkerChannel());
+    const server = new MainEndpoint(mainPipe as unknown as CModuleWorker.MessagePipe, fakeMainChannel());
 
     const seen = new Promise<{ event: WorkerEvent; params: unknown }>((resolve) => {
         client.onEvent = (event, params) => resolve({ event, params });
@@ -91,6 +103,40 @@ Deno.test('inspector pipe rpc: events flow from server to client listener', asyn
         event: WorkerEvent.ScriptParsed,
         params: { url: 'file:///tmp/main.ts' },
     });
+    client.dispose();
+});
+
+Deno.test('inspector pipe rpc: replies remain asynchronous and report non-transferable results', async () => {
+    const pipe = new FakePipe();
+    pipe.rejectResults = true;
+    const server = new MainEndpoint(pipe as unknown as CModuleWorker.MessagePipe, fakeMainChannel());
+    server.registerMany({ evaluate: () => ({ function: () => {} }) });
+    const response = pipe.onmessage!({ kind: PipeKind.RpcReq, id: 1, method: 'evaluate', params: {} });
+    strictEqual(pipe.sent.length, 0);
+    await response;
+    deepStrictEqual(pipe.sent, [{ kind: PipeKind.RpcRes, id: 1, error: 'rpc result for evaluate is not transferable' }]);
+});
+
+Deno.test('inspector channel rpc: invalid methods and asynchronous handlers reply before resume', () => {
+    const requests = [
+        { kind: ChannelReq.Inspect, id: 1, method: 'evaluate', params: null },
+        { kind: ChannelReq.Inspect, id: 2, method: 'unknown', params: {} },
+        { kind: ChannelReq.Inspect, id: 3, method: 'evaluate', params: { expression: 'async' } },
+        { kind: ChannelReq.Resume, step: Step.Into },
+    ];
+    const replies: unknown[] = [];
+    const channel = {
+        waitRequest: () => requests.shift()!,
+        reply: (id: number, response: unknown) => { replies.push({ id, response }); return true; },
+    } as unknown as CModuleDebug.DebugChannelMain;
+    const server = new MainEndpoint(new FakePipe() as unknown as CModuleWorker.MessagePipe, channel);
+    server.registerMany({ evaluate: (params) => params.expression === 'async' ? Promise.resolve({}) : params });
+    strictEqual(server.serviceWhilePaused(), Step.Into);
+    deepStrictEqual(replies, [
+        { id: 1, response: { result: {} } },
+        { id: 2, response: { error: 'invalid inspect request' } },
+        { id: 3, response: { error: 'rpc method evaluate returned a Promise during pause (must be synchronous)' } },
+    ]);
 });
 
 Deno.test('inspector object store: release object and group are idempotent', () => {

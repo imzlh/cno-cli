@@ -13,7 +13,7 @@
  */
 
 import { strictEqual } from 'node:assert';
-import { ChannelServer } from '../../src/inspector/transport/channel-rpc';
+import { MainEndpoint } from '../../src/inspector/transport/main-endpoint';
 import { WorkerEvent } from '../../src/inspector/shared/wire';
 import { PauseController } from '../../src/inspector/main/pause-controller';
 import { BreakReason } from '../../src/inspector/shared/native';
@@ -28,15 +28,17 @@ function fakeDc(notifyResult: unknown) {
     };
 }
 
-Deno.test('pause: ChannelServer.emit reports a dropped notify as false', () => {
+const pipe = { postMessage: () => {} } as unknown as CModuleWorker.MessagePipe;
+
+Deno.test('pause: MainEndpoint.emit reports a dropped notify as false', () => {
     // ring_push returned false (ring full) -> dc.notify returns false.
-    const server = new ChannelServer(fakeDc(false) as never);
+    const server = new MainEndpoint(pipe, fakeDc(false) as never);
     strictEqual(server.emit(WorkerEvent.Paused, { reason: 'other' }), false,
         'a dropped Paused must be reported as false, not swallowed');
 });
 
-Deno.test('pause: ChannelServer.emit reports a delivered notify as true', () => {
-    const server = new ChannelServer(fakeDc(true) as never);
+Deno.test('pause: MainEndpoint.emit reports a delivered notify as true', () => {
+    const server = new MainEndpoint(pipe, fakeDc(true) as never);
     strictEqual(server.emit(WorkerEvent.Paused, { reason: 'other' }), true);
 });
 
@@ -47,7 +49,7 @@ Deno.test('pause: a throwing notify is reported as dropped, not as success', () 
         waitRequest: () => null,
         setActive: () => {},
     };
-    const server = new ChannelServer(dc as never);
+    const server = new MainEndpoint(pipe, dc as never);
     strictEqual(server.emit(WorkerEvent.Paused, {}), false,
         'a throwing notify must not be treated as delivered');
 });
@@ -55,7 +57,7 @@ Deno.test('pause: a throwing notify is reported as dropped, not as success', () 
 Deno.test('pause: a legacy undefined-returning notify is treated as delivered', () => {
     // Back-compat: an older C binding that returns undefined must not be read as a
     // drop, which would make every breakpoint silently fail to stop.
-    const server = new ChannelServer(fakeDc(undefined) as never);
+    const server = new MainEndpoint(pipe, fakeDc(undefined) as never);
     strictEqual(server.emit(WorkerEvent.Paused, {}), true,
         'only an explicit false counts as a drop');
 });

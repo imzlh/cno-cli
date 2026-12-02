@@ -1,13 +1,12 @@
 // Control operations use the channel. Inspect operations switch with pause
 // state; lifecycle RPC always uses the pipe.
 
-import { PipeClient } from './pipe-rpc';
 import { log } from '../../../cts/src/utils/log';
 import { errMsg } from '../../../cts/src/utils/misc';
 import { isRecord } from '../shared/cdp';
 import { ChannelRecv, DebugState, ExceptionBreakMode, type DebugChannelWorker, type StepCode } from '../shared/native';
 import { transportOf, type PauseOnExceptionsState, type RpcMethod, type RpcParams } from '../shared/rpc-contract';
-import { isWorkerEvent, type WorkerEvent } from '../shared/wire';
+import { PipeKind, isWorkerEvent, type WorkerEvent } from '../shared/wire';
 
 const timers = import.meta.use('timers');
 
@@ -28,7 +27,9 @@ function exceptionBreakModeFromState(state: PauseOnExceptionsState): number {
 }
 
 export class WorkerEndpoint {
-	private pipe: PipeClient;
+	private nextPipeId = 1;
+	private pipePending = new Map<number, Pending>();
+	private pipeClosed: Error | null = null;
 	private nextChannelId = 1;
 	private channelPending = new Map<number, Pending>();
 	private channelPollTimer: number | null = null;
@@ -38,18 +39,46 @@ export class WorkerEndpoint {
 	/** Events pushed from the main thread (paused, console, scriptParsed, …). */
 	onEvent: ((event: WorkerEvent, params: unknown) => void) | null = null;
 
-	constructor(pipe: Pipe, private dc: DebugChannelWorker) {
+	constructor(private pipe: Pipe, private dc: DebugChannelWorker) {
 		this.channelPollTimer = timers.setTimeout(this.pollChannel, 0);
-		this.pipe = new PipeClient(pipe, (reason) => {
-			this.onEvent = null;
-			try { this.disposeChannel(reason); } catch {
-				// dispose rejects pending RPCs before stopping the native channel.
-				// The main thread may already have stopped it during teardown.
+		pipe.onmessage = (msg: unknown) => this.onPipeMessage(msg);
+		pipe.onmessageerror = (error: unknown) => {
+			log.error('pipe-rpc', `worker pipe error: ${error}`);
+			this.dispose(`inspector pipe error: ${errMsg(error)}`);
+		};
+		pipe.onclose = () => this.dispose();
+	}
+
+	private sendPipe(method: RpcMethod, params: unknown): Promise<unknown> {
+		if (this.pipeClosed) return Promise.reject(this.pipeClosed);
+		const id = this.nextPipeId++;
+		return new Promise<unknown>((resolve, reject) => {
+			this.pipePending.set(id, { resolve, reject });
+			try { this.pipe.postMessage({ kind: PipeKind.RpcReq, id, method, params }); }
+			catch (error) {
+				this.pipePending.delete(id);
+				reject(error instanceof Error ? error : new Error(String(error)));
 			}
 		});
-		// Each transport contains listener errors at its receive boundary.
-		this.pipe.onEvent = (event, params) => {
-			this.onEvent?.(event, params);
+	}
+
+	private onPipeMessage(msg: unknown): void {
+		if (!msg || typeof msg !== 'object') return;
+		const kind = Reflect.get(msg, 'kind');
+		if (kind === PipeKind.RpcRes) {
+			const id = Reflect.get(msg, 'id');
+			if (typeof id !== 'number') return;
+			const pending = this.pipePending.get(id);
+			if (!pending) return;
+			this.pipePending.delete(id);
+			const error = Reflect.get(msg, 'error');
+			if (typeof error === 'string' && error.length > 0) pending.reject(new Error(error));
+			else pending.resolve(Reflect.get(msg, 'result'));
+		} else if (kind === PipeKind.Event) {
+			const method = Reflect.get(msg, 'method');
+			if (isWorkerEvent(method)) {
+				try { this.onEvent?.(method, Reflect.get(msg, 'params')); } catch {}
+			}
 		}
 	}
 
@@ -148,8 +177,17 @@ export class WorkerEndpoint {
 		if (!this.channelClosed) this.channelPollTimer = timers.setTimeout(this.pollChannel, 0);
 	};
 
-	dispose(): void {
-		this.pipe.dispose();
+	dispose(reason = 'inspector pipe closed'): void {
+		if (this.pipeClosed) return;
+		this.pipeClosed = new Error(reason);
+		this.pipe.onmessage = undefined;
+		this.pipe.onmessageerror = undefined;
+		this.pipe.onclose = undefined;
+		this.onEvent = null;
+		const error = new Error(reason);
+		for (const pending of this.pipePending.values()) pending.reject(error);
+		this.pipePending.clear();
+		try { this.disposeChannel(reason); } catch {}
 	}
 
 	/** Invoke a main-thread handler (inspect) or apply a control op. */
@@ -163,8 +201,8 @@ export class WorkerEndpoint {
 			}
 			return Promise.resolve({})
 		}
-		if (transport === 'lifecycle') return this.pipe.call(method, params)
-		return this.paused ? this.sendChannel(method, params) : this.pipe.call(method, params);
+		if (transport === 'lifecycle') return this.sendPipe(method, params)
+		return this.paused ? this.sendChannel(method, params) : this.sendPipe(method, params);
 	}
 
 	// Notifications must not turn transport failures into worker crash reports.
