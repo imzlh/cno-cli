@@ -110,43 +110,32 @@ Deno.test('crypto: cipher validates null and non-null IVs by mode', () => {
 
 // --- 2. AES-256-GCM round-trip with auth tag -------------------------------
 
-Deno.test('crypto: AES-256-GCM round-trips with auth tag', () => {
+Deno.test('crypto: AES-256-GCM authenticates round-trips and rejects modified tags', () => {
     const key = crypto.randomBytes(32);
     const iv = crypto.randomBytes(12);
     const plaintext = 'authenticated encryption';
-    const aad = Buffer.from('additional-data');
+    for (const aad of [undefined, Buffer.from('additional-data')]) {
+        const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+        if (aad) cipher.setAAD(aad);
+        let encrypted = cipher.update(plaintext, 'utf8', 'hex');
+        encrypted += cipher.final('hex');
+        const tag = cipher.getAuthTag();
 
-    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
-    cipher.setAAD(aad);
-    let encrypted = cipher.update(plaintext, 'utf8', 'hex');
-    encrypted += cipher.final('hex');
-    const tag = cipher.getAuthTag();
+        const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+        decipher.setAuthTag(tag);
+        if (aad) decipher.setAAD(aad);
+        let decrypted = decipher.update(encrypted, 'hex', 'utf8');
+        decrypted += decipher.final('utf8');
 
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
-    decipher.setAuthTag(tag);
-    decipher.setAAD(aad);
-    let decrypted = decipher.update(encrypted, 'hex', 'utf8');
-    decrypted += decipher.final('utf8');
-
-    strictEqual(decrypted, plaintext);
-});
-
-// --- 3. GCM auth-tag mismatch must fail decryption -------------------------
-
-Deno.test('crypto: AES-256-GCM with wrong auth tag throws on final', () => {
-    const key = crypto.randomBytes(32);
-    const iv = crypto.randomBytes(12);
-
-    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
-    let encrypted = cipher.update('data', 'utf8', 'hex');
-    encrypted += cipher.final('hex');
-
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
-    decipher.setAuthTag(crypto.randomBytes(16)); // wrong tag
-    decipher.update(encrypted, 'hex', 'utf8');
-    let threw = false;
-    try { decipher.final('utf8'); } catch { threw = true; }
-    ok(threw, 'final with wrong auth tag must throw');
+        strictEqual(decrypted, plaintext);
+        const wrongTag = Buffer.from(tag);
+        wrongTag[0] ^= 1;
+        const invalid = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+        invalid.setAuthTag(wrongTag);
+        if (aad) invalid.setAAD(aad);
+        invalid.update(encrypted, 'hex', 'utf8');
+        throws(() => invalid.final('utf8'));
+    }
 });
 
 Deno.test('crypto upstream: AES-GCM multiple updates and invalid inputs match Node', () => {
@@ -257,6 +246,10 @@ Deno.test('crypto upstream: GCM streams preserve AAD and auth tag options', asyn
 
 Deno.test('crypto upstream: RSA publicEncrypt/privateDecrypt round-trips KeyObjects', () => {
     const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    strictEqual(publicKey.type, 'public');
+    strictEqual(privateKey.type, 'private');
+    strictEqual(publicKey.asymmetricKeyType, 'rsa');
+    strictEqual(privateKey.asymmetricKeyType, 'rsa');
     const plaintext = Buffer.from('rsa-public-encrypt');
 
     const encrypted = crypto.publicEncrypt(publicKey, plaintext);
@@ -335,7 +328,7 @@ Deno.test('crypto upstream: cipher and decipher validate algorithm key and iv', 
 
 // --- 4. createSign / createVerify round-trip -------------------------------
 
-Deno.test('crypto: SHA256 sign then verify round-trips', () => {
+Deno.test('crypto: SHA256 streaming signatures verify original data but reject tampering', () => {
     const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const data = Buffer.from('signed-message');
 
@@ -346,31 +339,12 @@ Deno.test('crypto: SHA256 sign then verify round-trips', () => {
     const verifier = crypto.createVerify('SHA256');
     verifier.update(data);
     ok(verifier.verify(publicKey, signature), 'valid signature must verify');
-});
-
-// --- 5. verify with tampered data fails ------------------------------------
-
-Deno.test('crypto: verify rejects tampered data', () => {
-    const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const data = Buffer.from('original');
-
-    const signer = crypto.createSign('SHA256');
-    signer.update(data);
-    const signature = signer.sign(privateKey);
-
-    const verifier = crypto.createVerify('SHA256');
-    verifier.update(Buffer.from('tampered'));
-    ok(!verifier.verify(publicKey, signature), 'tampered data must not verify');
+    const tamperedVerifier = crypto.createVerify('SHA256');
+    tamperedVerifier.update(Buffer.from('tampered'));
+    ok(!tamperedVerifier.verify(publicKey, signature), 'tampered data must not verify');
 });
 
 // --- 6. crypto.sign / crypto.verify static API -----------------------------
-
-Deno.test('crypto: static sign/verify round-trips raw EC keys', () => {
-    const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const data = Buffer.from('chunk-a chunk-b');
-    const signature = crypto.sign('sha256', data, privateKey);
-    ok(crypto.verify('sha256', data, publicKey, signature));
-});
 
 Deno.test('crypto: verify rejects signature from a different EC keypair', () => {
     const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -381,16 +355,7 @@ Deno.test('crypto: verify rejects signature from a different EC keypair', () => 
     ok(crypto.verify('sha256', data, publicKey, signature));
 });
 
-Deno.test('crypto: createSecretKey produces HMAC-compatible KeyObject', () => {
-    const key = crypto.createSecretKey(Buffer.from('secret'));
-    strictEqual(key.type, 'secret');
-    strictEqual(key.asymmetricKeyType, undefined);
-    strictEqual(key.symmetricKeySize, 6);
-    const digest = crypto.createHmac('sha256', key).update('abc').digest('hex');
-    strictEqual(digest, '9946dad4e00e913fc8be8e5d3f7e110a4a9e832f83fb09c345285d78638d8a0e');
-});
-
-Deno.test('crypto upstream: secret KeyObject export supports raw and JWK formats', () => {
+Deno.test('crypto upstream: secret KeyObjects support metadata, raw/JWK export and HMAC', () => {
     const empty = crypto.createSecretKey(Buffer.alloc(0));
     strictEqual(empty.type, 'secret');
     strictEqual(empty.asymmetricKeyType, undefined);
@@ -398,8 +363,15 @@ Deno.test('crypto upstream: secret KeyObject export supports raw and JWK formats
 
     const material = Buffer.from('secret');
     const key = crypto.createSecretKey(material);
+    strictEqual(key.type, 'secret');
+    strictEqual(key.asymmetricKeyType, undefined);
+    strictEqual(key.symmetricKeySize, 6);
     deepStrictEqual(Buffer.from(key.export()), material);
     deepStrictEqual(key.export({ format: 'jwk' }), { kty: 'oct', k: 'c2VjcmV0' });
+    strictEqual(
+        crypto.createHmac('sha256', key).update('abc').digest('hex'),
+        '9946dad4e00e913fc8be8e5d3f7e110a4a9e832f83fb09c345285d78638d8a0e',
+    );
 });
 
 Deno.test('crypto: KeyObjects snapshot caller-owned key bytes', () => {
@@ -424,11 +396,17 @@ Deno.test('crypto: KeyObjects snapshot caller-owned key bytes', () => {
     const publicDer = Buffer.from(publicKey.export({ type: 'spki', format: 'der' }) as Uint8Array);
     const importedPrivateKey = crypto.createPrivateKey({ key: privateDer, type: 'pkcs8', format: 'der' });
     const importedPublicKey = crypto.createPublicKey({ key: publicDer, type: 'spki', format: 'der' });
+    strictEqual(importedPrivateKey.type, 'private');
+    strictEqual(importedPrivateKey.asymmetricKeyType, 'ec');
+    strictEqual(importedPublicKey.type, 'public');
+    strictEqual(importedPublicKey.asymmetricKeyType, 'ec');
     privateDer.fill(0);
     publicDer.fill(0);
     const payload = Buffer.from('key snapshot');
     const signature = crypto.sign('sha256', payload, importedPrivateKey);
     strictEqual(crypto.verify('sha256', payload, importedPublicKey, signature), true);
+    strictEqual(crypto.verify('sha256', payload, publicKey, signature), true);
+    strictEqual(crypto.verify('sha256', payload, importedPublicKey, crypto.sign('sha256', payload, privateKey)), true);
     deepStrictEqual(importedPrivateKey.asymmetricKeyDetails, { namedCurve: 'prime256v1' });
 });
 
@@ -479,21 +457,9 @@ Deno.test('crypto: pbkdf2Sync is deterministic for same input', () => {
     strictEqual(k1.length, 32);
 });
 
-Deno.test('crypto upstream: pbkdf2 sha1 matches RFC vector in sync and async forms', async () => {
-    const expected = '0c60c80f961f0e71f3a9b524af6012062fe037a6e0f0eb94fe8fc46bdc637164';
-    strictEqual(crypto.pbkdf2Sync('password', 'salt', 1, 32, 'sha1').toString('hex'), expected);
-
-    const asyncKey = await new Promise<Uint8Array>((resolve, reject) => {
-        crypto.pbkdf2('password', 'salt', 1, 32, 'sha1', (err, key) => {
-            if (err) reject(err);
-            else resolve(key);
-        });
-    });
-    strictEqual(Buffer.from(asyncKey).toString('hex'), expected);
-});
-
 Deno.test('crypto upstream: pbkdf2 supports official digest vectors and typed-array bytes', async () => {
     const expected: Record<string, string> = {
+        sha1: '0c60c80f961f0e71f3a9b524af6012062fe037a6e0f0eb94fe8fc46bdc637164',
         md5: 'f31afb6d931392daa5e3130f47f9a9b6e8e72029d8350b9fb27a9e0e00b9d991',
         sha224: '3c198cbdb9464b7857966bd05b7bc92bc1cc4e6e63155d4e490557fd85989497',
         sha384: 'c0e14f06e49e32d73f9f52ddf1d0c5c7191609233631dadd76a567db42b78676',
@@ -559,41 +525,21 @@ Deno.test('crypto: scrypt callback matches scryptSync output', async () => {
     strictEqual(Buffer.from(derived).toString('hex'), expected);
 });
 
-Deno.test('crypto: scryptSync rejects non-power-of-two cost', () => {
-    let caught: Error | null = null;
-    try {
-        crypto.scryptSync('password', 'salt', 16, { N: 1000 });
-    } catch (error) {
-        caught = error as Error;
-    }
-    ok(caught instanceof RangeError);
-    ok(caught.message.includes('Invalid scrypt params'));
-});
-
-Deno.test('crypto: scrypt rejects invalid params before invoking callback', () => {
-    let caught: Error | null = null;
+Deno.test('crypto: scrypt rejects non-power-of-two cost synchronously without invoking callbacks', () => {
+    const invalidParams = (error: unknown) => error instanceof RangeError && error.message.includes('Invalid scrypt params');
+    throws(() => crypto.scryptSync('password', 'salt', 16, { N: 1000 }), invalidParams);
     let callbackCalled = false;
-    try {
-        crypto.scrypt('password', 'salt', 16, { N: 1000 }, () => {
-            callbackCalled = true;
-        });
-    } catch (error) {
-        caught = error as Error;
-    }
-    ok(caught instanceof RangeError);
-    ok(caught.message.includes('Invalid scrypt params'));
+    throws(() => crypto.scrypt('password', 'salt', 16, { N: 1000 }, () => {
+        callbackCalled = true;
+    }), invalidParams);
     strictEqual(callbackCalled, false);
 });
 
-// --- 11. createHmac is stable -----------------------------------------------
-
-Deno.test('crypto: createHmac produces stable hex', () => {
-    const h = crypto.createHmac('sha256', 'key').update('msg').digest('hex');
-    strictEqual(h, '2d93cbc1be167bcb1637a4a23cbff01a7878f0c50ee833954ea5221bb1b8c628');
-    ok(/^[0-9a-f]{64}$/.test(h), 'hmac sha256 must be 64 hex chars');
-});
-
 Deno.test('crypto upstream: hash and HMAC encodings match Node fixtures', () => {
+    strictEqual(
+        crypto.createHmac('sha256', 'key').update('msg').digest('hex'),
+        '2d93cbc1be167bcb1637a4a23cbff01a7878f0c50ee833954ea5221bb1b8c628',
+    );
     const sha1Buffer = crypto.createHash('sha1').update('abc').update('def').digest();
     ok(Buffer.isBuffer(sha1Buffer));
     deepStrictEqual(
@@ -607,53 +553,33 @@ Deno.test('crypto upstream: hash and HMAC encodings match Node fixtures', () => 
     const hmacBuffer = crypto.createHmac('sha1', 'secret').update('hello').digest();
     ok(Buffer.isBuffer(hmacBuffer));
     strictEqual(hmacBuffer.toString('hex'), '5112055c05f944f85755efc5cd8970e194e9f45b');
-    strictEqual(
-        crypto.createHmac('sha512-224', 'secret').update('hello').digest('hex'),
-        '27ade3215d20a0e939a1ff98f91052148e85f2ece87d926d6a2c1aad',
-    );
-    strictEqual(
-        crypto.createHmac('sha512-256', 'secret').update('hello').digest('hex'),
-        'e1a285d0317f7cce89acb5642fb6e82fc16d14ab588b0a5abcc7c20ea748594e',
-    );
-    strictEqual(
-        crypto.createHmac('sha3-224', 'secret').update('hello').digest('hex'),
-        'd078791e9bf080c2139f883ac65033d4b5b75bbdb4088c494d0b6a14',
-    );
-    strictEqual(
-        crypto.createHmac('sha3-256', 'secret').update('hello').digest('hex'),
-        '850ae61707b3e60d4e45548c4facfda415d301712641fd11535cf395d9e2d7fe',
-    );
-    strictEqual(
-        crypto.createHmac('sha3-384', 'secret').update('hello').digest('hex'),
-        'e24e0dc664132644a6740071af5a05622edffea8afacf0a4060111961bc9148f23c001b6f7d7e79a44b9896b1f00cd85',
-    );
-    strictEqual(
-        crypto.createHmac('sha3-512', 'secret').update('hello').digest('hex'),
-        'bc07c2dfc0295b420662bda474eb8db11b0389822e13da56cf9991f467f2f6c713c481aa8663900ecaee310bf2f226eaa5c2d1345dfebee990658bd529a9c504',
-    );
-    strictEqual(
-        crypto.createHmac('blake2b512', 'secret').update('hello').digest('hex'),
-        '59d8e60d8f7f54753ab7b823b11f20879c4db732e5b56a0da5559d10b2c2b7ac37d47474b668725b661178359ad71c189597108dd2d94ca051697fbc24b6d7ad',
-    );
-    strictEqual(
-        crypto.createHmac('blake2s256', 'secret').update('hello').digest('hex'),
-        '56f9d5d171c31a9481d1949743ddd370209f7c666ba8bb6872067ad70398d9ce',
-    );
+    const vectors: Record<string, string> = {
+        'sha512-224': '27ade3215d20a0e939a1ff98f91052148e85f2ece87d926d6a2c1aad',
+        'sha512-256': 'e1a285d0317f7cce89acb5642fb6e82fc16d14ab588b0a5abcc7c20ea748594e',
+        'sha3-224': 'd078791e9bf080c2139f883ac65033d4b5b75bbdb4088c494d0b6a14',
+        'sha3-256': '850ae61707b3e60d4e45548c4facfda415d301712641fd11535cf395d9e2d7fe',
+        'sha3-384': 'e24e0dc664132644a6740071af5a05622edffea8afacf0a4060111961bc9148f23c001b6f7d7e79a44b9896b1f00cd85',
+        'sha3-512': 'bc07c2dfc0295b420662bda474eb8db11b0389822e13da56cf9991f467f2f6c713c481aa8663900ecaee310bf2f226eaa5c2d1345dfebee990658bd529a9c504',
+        blake2b512: '59d8e60d8f7f54753ab7b823b11f20879c4db732e5b56a0da5559d10b2c2b7ac37d47474b668725b661178359ad71c189597108dd2d94ca051697fbc24b6d7ad',
+        blake2s256: '56f9d5d171c31a9481d1949743ddd370209f7c666ba8bb6872067ad70398d9ce',
+    };
+    for (const [algorithm, expected] of Object.entries(vectors)) {
+        strictEqual(crypto.createHmac(algorithm, 'secret').update('hello').digest('hex'), expected, algorithm);
+    }
     throws(() => crypto.createHmac('unknown-algorithm', 'secret'), /Unsupported HMAC algorithm/);
 });
 
 Deno.test('crypto upstream: hash and HMAC finalized state matches Node', () => {
-    const hash = crypto.createHash('sha256');
-    strictEqual(hash.update('a'), hash);
-    strictEqual(hash.digest('hex'), 'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb');
-    throws(() => hash.update('b'), /Digest already called/);
-    throws(() => hash.digest('hex'), /Digest already called/);
-
-    const oneshotHash = crypto.createHash('sha512-224');
-    strictEqual(oneshotHash.update('a'), oneshotHash);
-    strictEqual(oneshotHash.digest('hex'), 'd5cdb9ccc769a5121d4175f2bfdd13d6310e0d3d361ea75d82108327');
-    throws(() => oneshotHash.update('b'), /Digest already called/);
-    throws(() => oneshotHash.digest('hex'), /Digest already called/);
+    for (const [algorithm, expected] of [
+        ['sha256', 'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb'],
+        ['sha512-224', 'd5cdb9ccc769a5121d4175f2bfdd13d6310e0d3d361ea75d82108327'],
+    ]) {
+        const hash = crypto.createHash(algorithm);
+        strictEqual(hash.update('a'), hash);
+        strictEqual(hash.digest('hex'), expected, algorithm);
+        throws(() => hash.update('b'), /Digest already called/);
+        throws(() => hash.digest('hex'), /Digest already called/);
+    }
 
     const hmac = crypto.createHmac('sha256', 'k');
     strictEqual(hmac.update('a'), hmac);
@@ -667,18 +593,6 @@ Deno.test('crypto: latin1 string input encodes code units as bytes', () => {
     const textHash = crypto.createHash('sha256').update('AéĀ', 'latin1').digest('hex');
     const byteHash = crypto.createHash('sha256').update(new Uint8Array([65, 233, 0])).digest('hex');
     strictEqual(textHash, byteHash);
-});
-
-// --- 12. generateKeyPairSync RSA -------------------------------------------
-
-Deno.test('crypto: generateKeyPairSync rsa returns KeyObjects by default', () => {
-    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-    strictEqual(publicKey.type, 'public');
-    strictEqual(privateKey.type, 'private');
-    strictEqual(publicKey.asymmetricKeyType, 'rsa');
-    strictEqual(privateKey.asymmetricKeyType, 'rsa');
-    ok(typeof publicKey.export === 'function');
-    ok(typeof privateKey.export === 'function');
 });
 
 Deno.test('crypto upstream: generateKeyPair callback returns KeyObjects and exportable public keys', async () => {
@@ -706,61 +620,15 @@ Deno.test('crypto upstream: generateKeyPair callback returns KeyObjects and expo
     ok(spkiDer.length > 0);
 });
 
-// --- 13. getHashes lists common algorithms --------------------------------
-
-Deno.test('crypto: getHashes includes sha256 and sha512', () => {
-    const hashes = crypto.getHashes();
-    ok(Array.isArray(hashes));
-    ok(hashes.includes('sha256'));
-    ok(hashes.includes('sha512'));
-});
-
-Deno.test('crypto: static sign/verify accept PEM key material', () => {
+Deno.test('crypto: PEM signatures verify with exported and derived public keys', () => {
     const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' });
     const publicPem = publicKey.export({ type: 'spki', format: 'pem' });
-    const data = Buffer.from('pem-key-material');
-    const signature = crypto.sign('sha256', data, privatePem);
-    ok(crypto.verify('sha256', data, publicPem, signature));
-});
-
-Deno.test('crypto: createPublicKey derives verifying key from private PEM', () => {
-    const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' });
     const derivedPublicKey = crypto.createPublicKey(privatePem);
     const data = Buffer.from('derived-public-key');
     const signature = crypto.sign('sha256', data, privatePem);
+    ok(crypto.verify('sha256', data, publicPem, signature));
     ok(crypto.verify('sha256', data, derivedPublicKey, signature));
-});
-
-Deno.test('crypto: createPrivateKey imports PKCS8 DER buffers', () => {
-    const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const privateDer = privateKey.export({ type: 'pkcs8', format: 'der' });
-    const importedPrivateKey = crypto.createPrivateKey({ key: privateDer, type: 'pkcs8', format: 'der' });
-    strictEqual(importedPrivateKey.type, 'private');
-    strictEqual(importedPrivateKey.asymmetricKeyType, 'ec');
-    const data = Buffer.from('pkcs8-der-import');
-    const signature = crypto.sign('sha256', data, importedPrivateKey);
-    ok(crypto.verify('sha256', data, publicKey, signature));
-});
-
-Deno.test('crypto: createPublicKey imports SPKI DER buffers', () => {
-    const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const publicDer = publicKey.export({ type: 'spki', format: 'der' });
-    const importedPublicKey = crypto.createPublicKey({ key: publicDer, type: 'spki', format: 'der' });
-    strictEqual(importedPublicKey.type, 'public');
-    strictEqual(importedPublicKey.asymmetricKeyType, 'ec');
-    const data = Buffer.from('spki-der-import');
-    const signature = crypto.sign('sha256', data, privateKey);
-    ok(crypto.verify('sha256', data, importedPublicKey, signature));
-});
-
-Deno.test('crypto: ieee-p1363 dsaEncoding round-trips for EC signatures', () => {
-    const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const data = Buffer.from('p1363-signature');
-    const signature = crypto.sign('sha256', data, { key: privateKey, dsaEncoding: 'ieee-p1363' });
-    strictEqual(signature.length, 64);
-    ok(crypto.verify('sha256', data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, signature));
 });
 
 Deno.test('crypto: ieee-p1363 round-trips when r or s begins with 0x04', () => {
@@ -768,10 +636,6 @@ Deno.test('crypto: ieee-p1363 round-trips when r or s begins with 0x04', () => {
     // P1363 half. 0x04 is the uncompressed EC *point* prefix -- it has no meaning
     // inside a raw r/s scalar, so the skip silently dropped a high-order byte and
     // the rebuilt DER failed to verify for ~1 signature in 128.
-    //
-    // A single sign/verify (the test above) misses this almost always. Sign until
-    // the 0x04 case is actually hit, assert we hit it, and assert every signature
-    // verifies. Both halves are checked because either can trigger it.
     const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
     let sawLeading04 = 0;
     let verified = 0;
@@ -1032,13 +896,6 @@ Deno.test('crypto upstream: EC explicit parameter encoding is rejected', () => {
     );
 });
 
-Deno.test('crypto: randomBytes returns Buffer with encoding-aware toString', () => {
-    const bytes = crypto.randomBytes(16);
-    ok(Buffer.isBuffer(bytes));
-    strictEqual(bytes.toString('base64').length, 24);
-    ok(!bytes.toString('base64').includes(','));
-});
-
 Deno.test('crypto upstream: randomBytes callback exceptions escape instead of becoming second callbacks', async () => {
     const output = await new Deno.Command(Deno.execPath(), {
         args: ['eval', `
@@ -1061,6 +918,11 @@ Deno.test('crypto upstream: randomBytes callback exceptions escape instead of be
 });
 
 Deno.test('crypto upstream: randomBytes async pseudoRandomBytes randomUUID and randomInt basics', async () => {
+    const bytes = crypto.randomBytes(16);
+    ok(Buffer.isBuffer(bytes));
+    const base64 = bytes.toString('base64');
+    strictEqual(base64.length, 24);
+    ok(!base64.includes(','));
     strictEqual(crypto.randomBytes(0).length, 0);
     strictEqual(crypto.randomBytes(300).length, 300);
     throws(() => crypto.randomBytes(-1), RangeError);
@@ -1189,6 +1051,9 @@ Deno.test('crypto: one-shot hash and cipher metadata expose supported algorithms
     ok(ciphers.includes('aes-128-cbc'));
     ok(ciphers.includes('aes-256-gcm'));
     const hashes = crypto.getHashes();
+    ok(Array.isArray(hashes));
+    ok(hashes.includes('sha256'));
+    ok(hashes.includes('sha512'));
     ok(hashes.includes('sha512-224'));
     ok(hashes.includes('sha3-512'));
     ok(hashes.includes('blake2b512'));
@@ -1471,7 +1336,7 @@ Deno.test('crypto upstream: hkdfSync uses ArrayBufferView bytes and enforces inf
     );
 });
 
-Deno.test('crypto upstream: hkdf async callback matches hkdfSync', async () => {
+Deno.test('crypto upstream: hkdf async callback matches the typed-array vector', async () => {
     let callbackCalled = false;
     const asyncResult = await new Promise<ArrayBuffer>((resolve, reject) => {
         const ret = crypto.hkdf(
@@ -1490,14 +1355,7 @@ Deno.test('crypto upstream: hkdf async callback matches hkdfSync', async () => {
         strictEqual(callbackCalled, false);
     });
 
-    const syncResult = crypto.hkdfSync(
-        'sha256',
-        'secret',
-        new Uint16Array(Buffer.from('salt')),
-        new Uint16Array(Buffer.from('info')),
-        10,
-    );
-    strictEqual(Buffer.from(asyncResult).toString('hex'), Buffer.from(syncResult).toString('hex'));
+    strictEqual(Buffer.from(asyncResult).toString('hex'), 'db570fbe9a3a81e18bef');
     strictEqual(callbackCalled, true);
 });
 
@@ -1510,7 +1368,7 @@ Deno.test('crypto upstream: hkdf async callback matches hkdfSync', async () => {
 // PKCS#1 v1.5 signature was accepted as valid PSS (true where Node returns
 // false) — a signature-scheme confusion.
 
-Deno.test('crypto: createVerify must not accept a PKCS1 signature as RSA-PSS', () => {
+Deno.test('crypto: streaming and one-shot signatures refuse unsupported RSA-PSS padding', () => {
     const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
     const data = Buffer.from('the-message-to-sign');
     const pkcs1Sig = crypto.createSign('sha256').update(data).sign(privateKey);
@@ -1532,30 +1390,21 @@ Deno.test('crypto: createVerify must not accept a PKCS1 signature as RSA-PSS', (
         strictEqual((err as { code?: string }).code, 'ERR_CRYPTO_INVALID_PADDING');
     }
     ok(accepted !== true, 'a PKCS#1 v1.5 signature must never verify as RSA-PSS');
-});
-
-Deno.test('crypto: createSign must not silently downgrade an RSA-PSS request', () => {
-    const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-    // Asking for PSS returned a PKCS#1 v1.5 signature with no indication.
     throws(
         () => crypto.createSign('sha256').update('data')
             .sign({ key: privateKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING }),
         (err: { code?: string }) => err.code === 'ERR_CRYPTO_INVALID_PADDING',
     );
-});
-
-Deno.test('crypto: one-shot sign/verify still refuse an unsupported padding', () => {
-    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-    const data = Buffer.from('payload');
+    const payload = Buffer.from('payload');
     throws(
-        () => crypto.sign('sha256', data, { key: privateKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING }),
+        () => crypto.sign('sha256', payload, { key: privateKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING }),
         (err: { code?: string }) => err.code === 'ERR_CRYPTO_INVALID_PADDING',
     );
-    const sig = crypto.sign('sha256', data, privateKey);
+    const sig = crypto.sign('sha256', payload, privateKey);
     throws(
-        () => crypto.verify('sha256', data, { key: publicKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING }, sig),
+        () => crypto.verify('sha256', payload, { key: publicKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING }, sig),
         (err: { code?: string }) => err.code === 'ERR_CRYPTO_INVALID_PADDING',
     );
     // The supported padding must keep working.
-    strictEqual(crypto.verify('sha256', data, { key: publicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, sig), true);
+    strictEqual(crypto.verify('sha256', payload, { key: publicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, sig), true);
 });
