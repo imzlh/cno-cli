@@ -998,7 +998,14 @@ export class NetworkDomain extends Domain {
 	private buildInitiator(callFrames?: ConsoleCallFrame[], emptyType = 'script'): Record<string, unknown> {
 		const frames = this.limitCallFrames(callFrames)
 		if (frames.length === 0) return { type: emptyType }
-		return this.scriptInitiator(frames)
+		const top = frames[0]
+		return {
+			type: 'script',
+			url: top?.url || top?.scriptId || '',
+			lineNumber: top?.lineNumber ?? 0,
+			columnNumber: top?.columnNumber ?? 0,
+			stack: { callFrames: frames },
+		}
 	}
 
 	private contextForSource(source: NetworkSource): { frameId: string; loaderId: string } {
@@ -1017,17 +1024,6 @@ export class NetworkDomain extends Domain {
 			if (frames.length >= 32) break
 		}
 		return frames
-	}
-
-	private scriptInitiator(frames: ConsoleCallFrame[]): Record<string, unknown> {
-		const top = frames[0]
-		return {
-			type: 'script',
-			url: top?.url || top?.scriptId || '',
-			lineNumber: top?.lineNumber ?? 0,
-			columnNumber: top?.columnNumber ?? 0,
-			stack: { callFrames: frames },
-		}
 	}
 
 	private buildHeadersText(headers: Record<string, string>, status: number, httpVersion?: number): string {

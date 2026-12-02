@@ -12,7 +12,7 @@
  * it is reasoning from the spec rather than from a measured Node run.
  */
 
-import { ok, strictEqual } from 'node:assert';
+import { deepEqual, ok, strictEqual } from 'node:assert';
 import { NetworkDomain } from '../../src/inspector/domains/network';
 import { CDPDispatcher, CDPError, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
 import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
@@ -92,6 +92,28 @@ Deno.test('network: a successful request runs requestWillBeSent -> responseRecei
     ok(seq.includes('Network.loadingFinished'), 'missing terminal loadingFinished');
     // Ordering: the start must precede the terminal event.
     ok(seq.indexOf('Network.requestWillBeSent') < seq.indexOf('Network.loadingFinished'));
+});
+
+Deno.test('network: request initiator exposes its script call frame', async () => {
+    const { net, dispatcher, events } = newDomain();
+    await dispatcher.dispatch('Network.enable', {});
+    const callFrame = {
+        functionName: 'load', scriptId: 'script-1', url: 'https://example.test/app.js',
+        lineNumber: 12, columnNumber: 3,
+    };
+    net.onFetchEvent({
+        ev: NetFetchKind.Req, source: 'fetch', requestId: 'initiator', timestamp: 1,
+        url: 'https://example.test/api', method: 'GET', headers: {}, callFrames: [callFrame],
+    });
+
+    const request = events.find((event) => event.method === 'Network.requestWillBeSent');
+    deepEqual(request?.params.initiator, {
+        type: 'script',
+        url: callFrame.url,
+        lineNumber: callFrame.lineNumber,
+        columnNumber: callFrame.columnNumber,
+        stack: { callFrames: [callFrame] },
+    });
 });
 
 Deno.test('network: a failed request still reaches a terminal loadingFailed', async () => {
