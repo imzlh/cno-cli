@@ -80,6 +80,26 @@ Deno.test('node26 zlib/iter: async gzip pipeline round-trips', async () => {
     strictEqual(await text(restored), 'gzip payload');
 });
 
+Deno.test('node26 zlib/iter: abort while collecting preserves the standard abort error', async () => {
+    const controller = new AbortController();
+    const reason = new Error('stop');
+    async function* source() {
+        yield 'before abort';
+        controller.abort(reason);
+        yield 'after abort';
+    }
+
+    await rejects(
+        () => text(pull(source(), compressGzip(), { signal: controller.signal })),
+        (error: Error & { code?: string; cause?: unknown }) => {
+            strictEqual(error.name, 'AbortError');
+            strictEqual(error.code, 'ABORT_ERR');
+            strictEqual(error.cause, reason);
+            return true;
+        },
+    );
+});
+
 Deno.test('node26 stream/iter: classic stream adapters cover common pipelines', async () => {
     strictEqual(await text(fromReadable(Readable.from(['classic ', 'readable']))), 'classic readable');
     strictEqual(await text(toReadable(['classic ', 'output'])), 'classic output');
