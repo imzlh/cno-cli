@@ -320,6 +320,11 @@ Deno.test('url: domainToUnicode leaves non-punycode ASCII labels unchanged', () 
     strictEqual(nodeUrl.domainToUnicode('example.com'), 'example.com');
 });
 
+Deno.test('url: domainToUnicode preserves bracketed IPv6 literals', () => {
+    strictEqual(nodeUrl.domainToUnicode('[::1]'), '[::1]');
+    strictEqual(nodeUrl.domainToUnicode('[2001:db8::1]'), '[2001:db8::1]');
+});
+
 // UTS-46 runs with VerifyDnsLength=false and UseSTD3ASCIIRules=false, so a long
 // ASCII label and `!$&'()*+,;=~` are all legal, while `xn--`/`xn--a` are not
 // valid A-labels (they decode to nothing / to a C1 control).
