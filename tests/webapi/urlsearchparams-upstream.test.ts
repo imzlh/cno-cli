@@ -9,7 +9,10 @@ Deno.test('webapi upstream: URLSearchParams form-url-encodes records and pairs',
     strictEqual(new URLSearchParams([['str', "'hello world'"]]).toString(), 'str=%27hello+world%27');
     strictEqual(new URLSearchParams([['str', '(hello world)']]).toString(), 'str=%28hello+world%29');
     strictEqual(new URLSearchParams([['str', 'hello~world']]).toString(), 'str=hello%7Eworld');
-    strictEqual(new URLSearchParams({ linefeed: '\n', tab: '\t' }).toString(), 'linefeed=%0A&tab=%09');
+    const record = new URLSearchParams({ linefeed: '\n', tab: '\t' });
+    strictEqual(record.get('linefeed'), '\n');
+    strictEqual(record.get('tab'), '\t');
+    strictEqual(record.toString(), 'linefeed=%0A&tab=%09');
 });
 
 Deno.test('webapi upstream: URLSearchParams decodes plus and malformed percent sequences', () => {
@@ -110,6 +113,7 @@ Deno.test('webapi upstream: URLSearchParams iterators are live and sort is stabl
     params.append('m', 'middle');
     params.sort();
 
+    strictEqual(params.toString(), 'a=first&a=second&m=middle&z=1&z=2');
     deepStrictEqual([...params], [
         ['a', 'first'],
         ['a', 'second'],
@@ -152,6 +156,7 @@ Deno.test('webapi upstream: URL searchParams object stays bound after search and
 
     url.search = '?b=2&b=3';
     strictEqual(url.searchParams, params);
+    strictEqual(params.get('a'), null);
     deepStrictEqual(params.getAll('b'), ['2', '3']);
     params.append('c', '4');
     strictEqual(url.search, '?b=2&b=3&c=4');

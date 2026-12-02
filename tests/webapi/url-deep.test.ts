@@ -74,15 +74,6 @@ Deno.test('URL: percent-encoding round-trips reserved chars', () => {
     strictEqual(u.searchParams.get('k'), 'hello world & friends=you');
 });
 
-// --- 7. set search resets and rebuilds params ------------------------------
-
-Deno.test('URL: setting search replaces all params', () => {
-    const u = new URL('http://x/?a=1&b=2');
-    u.search = '?c=3';
-    strictEqual(u.searchParams.get('a'), null);
-    strictEqual(u.searchParams.get('c'), '3');
-});
-
 // --- 8. set pathname -------------------------------------------------------
 
 Deno.test('URL: setting pathname updates pathname', () => {
@@ -110,14 +101,6 @@ Deno.test('URL: append creates duplicate keys, getAll returns all', () => {
     u.searchParams.append('k', '2');
     strictEqual(u.searchParams.get('k'), '1');
     deepStrictEqual(u.searchParams.getAll('k'), ['1', '2']);
-});
-
-// --- 11. URLSearchParams: sort orders by key -------------------------------
-
-Deno.test('URL: searchParams.sort orders by key', () => {
-    const sp = new URLSearchParams('b=2&a=1&c=3');
-    sp.sort();
-    strictEqual(sp.toString(), 'a=1&b=2&c=3');
 });
 
 // --- 12. URLSearchParams: has with value ----------------------------------
@@ -163,14 +146,6 @@ Deno.test('URL: searchParams iteration methods', () => {
 
     const iterEntries = [...sp.entries()].map(([k, v]) => `${k}=${v}`).sort();
     deepStrictEqual(iterEntries, ['a=1', 'b=2']);
-});
-
-// --- 16. URLSearchParams: constructor from object -------------------------
-
-Deno.test('URL: URLSearchParams from object', () => {
-    const sp = new URLSearchParams({ a: '1', b: '2' });
-    strictEqual(sp.get('a'), '1');
-    strictEqual(sp.get('b'), '2');
 });
 
 // --- 17. URLSearchParams: constructor from another URLSearchParams ---------
@@ -418,7 +393,3 @@ Deno.test('URL: opaque paths serialize verbatim without a leading slash', () => 
     // A slashed non-special scheme still has a normal path.
     strictEqual(new URL('abc://h/p').pathname, '/p');
 });
-
-function deepStrictEqual(a: unknown, b: unknown) {
-    strictEqual(JSON.stringify(a), JSON.stringify(b));
-}

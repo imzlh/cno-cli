@@ -59,20 +59,12 @@ Deno.test('tee: both branches byte-identical to the source', async () => {
     const [a, b] = makeSource(8, 1024).tee();
     const ra = await drain(a);
     const rb = await drain(b);
+    strictEqual(ra.chunks, 8);
+    strictEqual(rb.chunks, 8, 'lagging branch must still see all 8 chunks');
     strictEqual(ra.total, 8192, 'branch A byte count');
     strictEqual(rb.total, 8192, 'branch B byte count');
     strictEqual(ra.hash, baseline.hash, 'branch A hash must equal the source');
     strictEqual(rb.hash, baseline.hash, 'branch B hash must equal the source');
-});
-
-Deno.test('tee: draining A to completion first does not lose B', async () => {
-    // The lagging branch must buffer everything, not drop what A already took.
-    const [a, b] = makeSource(8, 1024).tee();
-    const ra = await drain(a);
-    const rb = await drain(b);
-    strictEqual(ra.chunks, 8);
-    strictEqual(rb.chunks, 8, 'lagging branch must still see all 8 chunks');
-    strictEqual(rb.hash, ra.hash);
 });
 
 Deno.test('tee: unequal consumption rates preserve both branches', async () => {
@@ -289,20 +281,6 @@ Deno.test('tee: source error reaches both branches', async () => {
 });
 
 // --- Response.clone() / Request.clone(): both halves must be readable -------
-
-Deno.test('Response.clone: both halves readable, identical text', async () => {
-    const r = new Response('hello-clone');
-    const c = r.clone();
-    strictEqual(await r.text(), 'hello-clone');
-    strictEqual(await c.text(), 'hello-clone');
-});
-
-Deno.test('Response.clone: clone consumed first, original still intact', async () => {
-    const r = new Response('reverse-order');
-    const c = r.clone();
-    strictEqual(await c.text(), 'reverse-order', 'clone first');
-    strictEqual(await r.text(), 'reverse-order', 'original must survive');
-});
 
 Deno.test('Response.clone: 300 KiB binary is byte-exact in both halves', async () => {
     const big = new Uint8Array(300 * 1024);

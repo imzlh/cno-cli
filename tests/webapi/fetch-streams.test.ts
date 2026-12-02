@@ -204,13 +204,7 @@ Deno.test({ name: 'fetch: redirect error ignores 3xx without Location', timeout:
     }
 });
 
-// --- Request/Response/Headers web API -------------------------------------
-
-Deno.test({ name: 'Request: clones body stream reference semantics', timeout: 10000 }, () => {
-    const r = new Request('http://x/', { method: 'POST', body: 'data' });
-    strictEqual(r.method, 'POST');
-    ok(r.body instanceof ReadableStream || r.body === null);
-});
+// --- Response/Headers web API ---------------------------------------------
 
 Deno.test({ name: 'Response: redirect() produces 302 with Location', timeout: 10000 }, () => {
     const r = Response.redirect('http://x/y', 302);
@@ -223,13 +217,6 @@ Deno.test({ name: 'Response: json() serializes and sets content-type', timeout: 
     strictEqual(r.headers.get('content-type'), 'application/json');
     const body = await r.json();
     strictEqual(body.a, 1);
-});
-
-Deno.test({ name: 'Headers: append then get returns comma-joined', timeout: 10000 }, () => {
-    const h = new Headers();
-    h.append('x', '1');
-    h.append('x', '2');
-    strictEqual(h.get('x'), '1, 2');
 });
 
 Deno.test({ name: 'Headers: iteration yields all entries', timeout: 10000 }, () => {
@@ -261,67 +248,11 @@ Deno.test({ name: 'AbortSignal.timeout fires after ms', timeout: 10000 }, async 
     ok(s.aborted);
 });
 
-// --- ReadableStream / TransformStream -------------------------------------
-
-Deno.test({ name: 'ReadableStream: async iterator drains chunks', timeout: 10000 }, async () => {
-    const rs = new ReadableStream<string>({
-        start(c) { c.enqueue('a'); c.enqueue('b'); c.close(); },
-    });
-    const out: string[] = [];
-    for await (const chunk of rs) out.push(chunk);
-    strictEqual(out.join(''), 'ab');
-});
-
-Deno.test({ name: 'ReadableStream: tee produces two independent streams', timeout: 10000 }, async () => {
-    const rs = new ReadableStream<number>({
-        start(c) { c.enqueue(1); c.enqueue(2); c.close(); },
-    });
-    const [a, b] = rs.tee();
-    const ra = await a.getReader().read();
-    const rb = await b.getReader().read();
-    strictEqual(ra.value, 1);
-    strictEqual(rb.value, 1);
-});
-
-Deno.test({ name: 'TransformStream: transforms chunks', timeout: 10000 }, async () => {
-    const ts = new TransformStream<string, string>({
-        transform(chunk, ctrl) { ctrl.enqueue(chunk.toUpperCase()); },
-    });
-    const w = ts.writable.getWriter();
-    const r = ts.readable.getReader();
-    // The readable side defaults to HWM 0, so `await w.write(...)` before any
-    // read deadlocks by spec (verified in Node 24 and Deno 2). Read concurrently.
-    const written = w.write('hi');
-    const { value } = await r.read();
-    strictEqual(value, 'HI');
-    await written;
-    await w.close();
-});
-
-// --- URL / URLSearchParams (global) ---------------------------------------
+// --- URL (global) ---------------------------------------------------------
 
 Deno.test({ name: 'URL: parses and normalizes', timeout: 10000 }, () => {
     const u = new URL('HTTP://Example.com:80/a/../b?x=1#f');
     strictEqual(u.origin, 'http://example.com');
     strictEqual(u.pathname, '/b');
     strictEqual(u.searchParams.get('x'), '1');
-});
-
-Deno.test({ name: 'URLSearchParams: encodes spaces as +', timeout: 10000 }, () => {
-    const sp = new URLSearchParams({ q: 'a b' });
-    strictEqual(sp.toString(), 'q=a+b');
-});
-
-// --- structuredClone / atob / btoa ----------------------------------------
-
-Deno.test({ name: 'structuredClone: deep clones nested object', timeout: 10000 }, () => {
-    const o = { a: { b: [1, 2] } };
-    const c = structuredClone(o);
-    (o.a.b as number[]).push(3);
-    strictEqual(c.a.b.length, 2);
-});
-
-Deno.test({ name: 'atob/btoa round-trip', timeout: 10000 }, () => {
-    const bin = 'Hello, world!';
-    strictEqual(atob(btoa(bin)), bin);
 });

@@ -202,9 +202,7 @@ Deno.test({ name: 'XMLHttpRequest upstream: responseType cannot change while loa
 
 Deno.test('XMLHttpRequest: setRequestHeader requires an opened request', () => {
     const xhr = new XMLHttpRequest();
-    let err: any;
-    try { xhr.setRequestHeader('x-test', 'value'); } catch (e) { err = e; }
-    strictEqual(err?.name, 'InvalidStateError');
+    throws(() => xhr.setRequestHeader('x-test', 'value'), { name: 'InvalidStateError' });
 });
 
 Deno.test('XMLHttpRequest: validates method and responseType synchronously', () => {
