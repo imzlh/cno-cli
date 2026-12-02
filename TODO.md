@@ -1,5 +1,29 @@
 # TODO
 
+## 维护交接增量（2026-12-02，本轮 Node 兼容性收口）
+
+本轮继续维护整个项目，不限转换器；按代码审查、Oracle 对照、聚焦测试和所属仓提交收口。
+
+### 本轮提交与验证
+
+- `cno`：`8b74c99` 修正 `dns.lookupService()` 地址类型错误，`4e39a43` 对齐 HTTP 原始 header 值校验及失败时状态不变，`b85bc60` 对齐 `SocketAddress` 参数验证、字段读取顺序、端口/flowlabel 范围及 IPv6 规范化。
+- 根仓：`8095db2`、`546de20`、`021534c` 分别补 DNS、HTTP、SocketAddress 合同测试；`400bbae` 更新 `cno` gitlink。`SocketAddress` 用例覆盖 IPv4-compatible 十六进制地址 `::c000:201`，规范输出为 `::192.0.2.1`。
+- 独立 setup cache 刷新后，`tests/node/net-socket-state.test.ts`、`tests/node/dns.test.ts`、`tests/node/http-client-lifecycle.test.ts` 3/3 通过；`pnpm --dir cno run type-check` 和根 `pnpm run type-check` 通过；根仓及 `cno` 的 `git diff --check` 通过。
+- 初次运行 SocketAddress 新用例曾使用旧 setup cache 失败；刷新 polyfill 后复跑即通过。不要把旧 cache 下的失败当成源代码回归，也不要忽略刷新产物这一步。
+
+### 当前状态与边界
+
+- 根代码/测试 HEAD `400bbae`，交接文档随后单独提交；`cno` HEAD `b85bc60`。收口时根仓和 `cno` 工作树干净。其他嵌套仓按本轮状态复核，未纳入这些提交。
+- 兼容性对照使用 Node v24.22.3；本轮只运行指定 Node 测试与两层 TypeScript 检查，没有 fresh native build 或全仓套件结论。
+- 本轮 `decorate` 扫描未发现生产代码中的旧 `__decorate`、`__param`、`__metadata` 或 `Reflect.decorate` lowering/stub；OXC 测试中的负向断言、Stage-3 helper/诊断以及 Bun YAML 业务方法 `decorate` 都是有效用例/实现，不要按关键词机械删除。
+
+### 后续维护
+
+1. 维护范围继续覆盖根 CLI/Inspector、CTS、Web/Deno/Node/Bun、HTTP、circu.js/native、OXC/QUIC、测试和文档；先确认文件归属，独立验证和提交，不 blanket-stage 并行改动。
+2. 继续检查 SocketAddress、DNS、HTTP 等 Node 表面与当前 Node oracle 的边缘语义；修改 polyfill 后用独立缓存运行 focused tests，并按层执行 type-check/build。
+3. Decorator parser/lowering 语法测试继续归 Sucrase 与 `ext-oxc`，`tests/cts` 只保留后端选择、诊断/source-map、CJS/ESM 等集成测试；所有语义对齐仍需按 TypeScript oracle 检查求值顺序、receiver 和异常。
+4. 再次暂停只在本文件顶部追加日期交接，保留历史章节；不要为清理状态而 reset、clean、覆盖或混合提交其他维护者的工作。
+
 ## 维护交接增量（2026-12-02，本轮 decorator parser 对齐）
 
 本轮继续维护整个 `cno-cli`，不是只维护转换器；按 Sucrase → CTS → OXC → 根仓顺序收口，未运行 native rebuild 或全仓 suite。
