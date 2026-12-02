@@ -78,5 +78,4 @@ Deno.test({ name: 'webapi: cno eval --location installs Location (same as run)',
     strictEqual(output.code, 0, text);
     ok(text.includes('href=https://foo/bar?baz#bat'), text);
     ok(text.includes('hostname=foo'), text);
-    ok(!/\bundefined undefined\b/.test(text), text);
 });

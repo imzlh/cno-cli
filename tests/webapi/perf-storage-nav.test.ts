@@ -268,15 +268,9 @@ Deno.test('navigator.clipboard: text round-trip and unsupported rich clipboard A
     await navigator.clipboard.writeText('clip-text');
     strictEqual(await navigator.clipboard.readText(), 'clip-text');
 
-    let readError: DOMException | null = null;
-    try { await navigator.clipboard.read(); } catch (e) { readError = e as DOMException; }
-    ok(readError instanceof DOMException);
-    strictEqual(readError.name, 'NotSupportedError');
-
-    let writeError: DOMException | null = null;
-    try { await navigator.clipboard.write([]); } catch (e) { writeError = e as DOMException; }
-    ok(writeError instanceof DOMException);
-    strictEqual(writeError.name, 'NotSupportedError');
+    for (const operation of [() => navigator.clipboard.read(), () => navigator.clipboard.write([])]) {
+        await rejects(operation, error => error instanceof DOMException && error.name === 'NotSupportedError');
+    }
 });
 
 Deno.test('navigator upstream: share APIs report unsupported without side effects', async () => {

@@ -715,16 +715,10 @@ Deno.test('WebAssembly: JS callback re-export identity is per Instance', () => {
     strictEqual(first.a(), 31);
 });
 
-Deno.test('WebAssembly: Memory can be created', () => {
-    const mem = new WebAssembly.Memory({ initial: 1, maximum: 2 });
-    ok(mem instanceof WebAssembly.Memory);
-    ok(mem.buffer instanceof ArrayBuffer);
-    strictEqual(mem.buffer.byteLength, 65536, '1 page = 64KiB');
-});
-
 Deno.test('WebAssembly: Memory.grow increases size and replaces its buffer', () => {
     const mem = new WebAssembly.Memory({ initial: 1 });
     const before = mem.buffer;
+    ok(before instanceof ArrayBuffer);
     const byteLength = before.byteLength;
     strictEqual(mem.grow(1), 1);
     strictEqual(mem.buffer.byteLength, byteLength + 65536);
@@ -738,13 +732,9 @@ Deno.test('WebAssembly: standalone Table preserves function values', () => {
     const fn = new WebAssembly.Instance(new WebAssembly.Module(ADD_WASM)).exports.add;
     tbl.set(0, fn);
     ok(tbl.get(0) === fn);
-});
-
-Deno.test('WebAssembly: Table.grow increases length', () => {
-    const tbl = new WebAssembly.Table({ initial: 1, element: 'anyfunc' });
-    const prev = tbl.grow(2);
-    strictEqual(prev, 1);
-    strictEqual(tbl.length, 3);
+    strictEqual(tbl.grow(2), 2);
+    strictEqual(tbl.length, 4);
+    strictEqual(tbl.get(0), fn);
 });
 
 Deno.test('WebAssembly: validate returns boolean', () => {

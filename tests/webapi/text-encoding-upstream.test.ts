@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
 
 const textBytes = [
     0xf0, 0x9d, 0x93, 0xbd,
@@ -102,47 +102,37 @@ Deno.test('webapi upstream: TextEncoder coerces input and toString tags are web-
     strictEqual(Object.prototype.hasOwnProperty.call(TextDecoder.prototype, 'toString'), false);
     strictEqual(encoder.toString(), '[object TextEncoder]');
     strictEqual(new TextDecoder().toString(), '[object TextDecoder]');
-    ok(encoder.encode() instanceof Uint8Array);
-    strictEqual(encoder.encode().length, 0);
+    deepStrictEqual(encoder.encode(), new Uint8Array(0));
 });
 
-Deno.test('webapi upstream: TextDecoderStream cancels the source when iteration stops early', async () => {
-    let cancelled = false;
-    const readable = new ReadableStream({
-        start(controller) {
-            controller.enqueue(new Uint8Array(12));
-        },
-        cancel() {
-            cancelled = true;
-        },
-    }).pipeThrough(new TextDecoderStream());
-
-    const chunks: string[] = [];
-    for await (const chunk of readable) {
-        chunks.push(chunk);
-        break;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    strictEqual(chunks.length, 1);
-    strictEqual(chunks[0]!.length, 12);
-    strictEqual(cancelled, true);
-
-    let manualCancelled = false;
-    const manual = new ReadableStream({
-        start(controller) {
-            controller.enqueue(new Uint8Array(4));
-        },
-        cancel() {
-            manualCancelled = true;
-        },
-    }).pipeThrough(new TextDecoderStream());
-    const reader = manual.getReader();
-    await reader.read();
-    await reader.cancel();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    strictEqual(manualCancelled, true);
-});
+for (const manual of [false, true]) {
+    Deno.test(`webapi upstream: TextDecoderStream cancels the source (${manual ? 'reader cancel' : 'early iteration'})`, async () => {
+        let cancelled = false;
+        const readable = new ReadableStream({
+            start(controller) {
+                controller.enqueue(new Uint8Array(12));
+            },
+            cancel() {
+                cancelled = true;
+            },
+        }).pipeThrough(new TextDecoderStream());
+        const chunks: string[] = [];
+        if (manual) {
+            const reader = readable.getReader();
+            chunks.push((await reader.read()).value!);
+            await reader.cancel();
+        } else {
+            for await (const chunk of readable) {
+                chunks.push(chunk);
+                break;
+            }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        strictEqual(chunks.length, 1);
+        strictEqual(chunks[0]!.length, 12);
+        strictEqual(cancelled, true);
+    });
+}
 
 Deno.test({ name: 'webapi upstream: text streams share transform backpressure and terminal errors', timeout: 5000 }, async () => {
     async function checkBackpressure<Input, Output>(

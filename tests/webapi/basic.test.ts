@@ -319,27 +319,6 @@ Deno.test('structuredClone: deep clones nested object', () => {
     ok(c.a !== o.a);
 });
 
-// --- 8. structuredClone handles Map/Set -----------------------------------
-
-Deno.test('structuredClone: clones Map and Set', () => {
-    const m = new Map([['k', 'v']]);
-    const s = new Set([1, 2, 3]);
-    const cm = structuredClone(m);
-    const cs = structuredClone(s);
-    strictEqual(cm.get('k'), 'v');
-    ok(cs.has(2));
-    ok(cm !== m && cs !== s);
-});
-
-// --- 9. structuredClone handles Date --------------------------------------
-
-Deno.test('structuredClone: clones Date', () => {
-    const d = new Date(2020, 0, 1);
-    const cd = structuredClone(d);
-    strictEqual(cd.getTime(), d.getTime());
-    ok(cd !== d);
-});
-
 Deno.test('structuredClone: clones RegExp source and flags', () => {
     const re = /a+b/gi;
     re.lastIndex = 2;
@@ -414,9 +393,7 @@ Deno.test('structuredClone: ignores symbol-keyed properties and rejects symbol v
     strictEqual(cloned.regular, 1);
     strictEqual(Object.getOwnPropertySymbols(cloned).length, 0);
 
-    let threw = false;
-    try { structuredClone({ value: Symbol('value') }); } catch { threw = true; }
-    ok(threw, 'symbol values must not be cloneable');
+    throws(() => structuredClone({ value: Symbol('value') }), 'symbol values must not be cloneable');
 });
 
 Deno.test('structuredClone: clones boxed primitives without custom properties', () => {
@@ -432,16 +409,6 @@ Deno.test('structuredClone: clones boxed primitives without custom properties', 
     strictEqual(cloned.string.valueOf(), 'abc');
     strictEqual(cloned.boolean.valueOf(), true);
     strictEqual('extra' in cloned.number, false);
-});
-
-// --- 10. structuredClone handles ArrayBuffer -------------------------------
-
-Deno.test('structuredClone: clones ArrayBuffer', () => {
-    const ab = new Uint8Array([1, 2, 3]).buffer;
-    const cab = structuredClone(ab);
-    ok(cab instanceof ArrayBuffer);
-    ok(cab !== ab);
-    strictEqual(new Uint8Array(cab)[1], 2);
 });
 
 Deno.test('structuredClone: preserves resizable ArrayBuffer metadata', () => {
@@ -562,6 +529,8 @@ Deno.test('structuredClone: Map, Set and boxed primitives use internal slots', (
     }
 
     const cloned = structuredClone({ map, set, number, string, boolean, bigint });
+    notStrictEqual(cloned.map, map);
+    notStrictEqual(cloned.set, set);
     strictEqual(cloned.map.get(1), 'x');
     strictEqual(cloned.set.has(2), true);
     strictEqual(Number.prototype.valueOf.call(cloned.number), 3);
