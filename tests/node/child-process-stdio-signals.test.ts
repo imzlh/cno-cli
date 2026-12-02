@@ -32,69 +32,57 @@ function scriptIn(dir: string, name: string, body: string): string {
 // hang, not an error. Measured: no callback after 6s for each of these.
 for (const encoding of ['binary', 'hex', 'base64', 'base64url'] as const) {
     Deno.test({ name: `child_process: execFile encoding '${encoding}' invokes its callback`, timeout: 20000 }, async () => {
-        await withTempDir('cp-enc', async (dir) => {
-            const script = scriptIn(dir, 'b.js', BYTES256);
-            const result = await new Promise<{ type: string; len: number }>((resolve, reject) => {
-                const timer = setTimeout(() => reject(new Error(`callback never fired for encoding '${encoding}'`)), 15000);
-                execFile(process.execPath, [script], { encoding }, (err, stdout) => {
-                    clearTimeout(timer);
-                    if (err) { reject(err); return; }
-                    resolve({ type: typeof stdout, len: (stdout as string).length });
-                });
+        const result = await new Promise<{ type: string; len: number }>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(`callback never fired for encoding '${encoding}'`)), 15000);
+            execFile(process.execPath, ['-e', BYTES256], { encoding }, (err, stdout) => {
+                clearTimeout(timer);
+                if (err) { reject(err); return; }
+                resolve({ type: typeof stdout, len: (stdout as string).length });
             });
-            strictEqual(result.type, 'string');
-            // Measured lengths on Node v24.18 for 256 input bytes.
-            const expected: Record<string, number> = { binary: 256, hex: 512, base64: 344, base64url: 342 };
-            strictEqual(result.len, expected[encoding]);
         });
+        strictEqual(result.type, 'string');
+        // Measured lengths on Node v24.18 for 256 input bytes.
+        const expected: Record<string, number> = { binary: 256, hex: 512, base64: 344, base64url: 342 };
+        strictEqual(result.len, expected[encoding]);
     });
 }
 
 Deno.test({ name: 'child_process: execFile with an unknown encoding yields a Buffer, not a hang', timeout: 20000 }, async () => {
-    await withTempDir('cp-enc', async (dir) => {
-        const script = scriptIn(dir, 'b.js', BYTES256);
-        // Node does not throw for an encoding Buffer cannot use here — it falls
-        // back to the raw Buffer (measured on v24.18).
-        const stdout = await new Promise<unknown>((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('callback never fired for unknown encoding')), 15000);
-            execFile(process.execPath, [script], { encoding: 'bogus-enc' as BufferEncoding }, (err, out) => {
-                clearTimeout(timer);
-                if (err) { reject(err); return; }
-                resolve(out);
-            });
+    // Node does not throw for an encoding Buffer cannot use here — it falls
+    // back to the raw Buffer (measured on v24.18).
+    const stdout = await new Promise<unknown>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('callback never fired for unknown encoding')), 15000);
+        execFile(process.execPath, ['-e', BYTES256], { encoding: 'bogus-enc' as BufferEncoding }, (err, out) => {
+            clearTimeout(timer);
+            if (err) { reject(err); return; }
+            resolve(out);
         });
-        ok(Buffer.isBuffer(stdout), `expected a Buffer, got ${typeof stdout}`);
-        strictEqual((stdout as Buffer).length, 256);
     });
+    ok(Buffer.isBuffer(stdout), `expected a Buffer, got ${typeof stdout}`);
+    strictEqual((stdout as Buffer).length, 256);
 });
 
-Deno.test({ name: "child_process: encoding 'ascii' masks high bytes to 0x7f, not U+FFFD", timeout: 20000 }, async () => {
-    await withTempDir('cp-enc', async (dir) => {
-        const script = scriptIn(dir, 'b.js', BYTES256);
-        const r = spawnSync(process.execPath, [script], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'ascii' });
-        strictEqual(typeof r.stdout, 'string');
-        const s = r.stdout as string;
-        strictEqual(s.length, 256);
-        // Node's ascii is byte & 0x7f, so 0x80 -> 0, 0x81 -> 1 ... (measured).
-        // Decoding through TextDecoder produced U+FFFD (65533) for every byte
-        // >= 0x80 instead — silent corruption of half the byte range.
-        const codes: number[] = [];
-        for (let i = 0x80; i <= 0x8f; i++) codes.push(s.charCodeAt(i));
-        deepStrictEqual(codes, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
-    });
+Deno.test({ name: "child_process: encoding 'ascii' masks high bytes to 0x7f, not U+FFFD", timeout: 20000 }, () => {
+    const r = spawnSync(process.execPath, ['-e', BYTES256], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'ascii' });
+    strictEqual(typeof r.stdout, 'string');
+    const s = r.stdout as string;
+    strictEqual(s.length, 256);
+    // Node's ascii is byte & 0x7f, so 0x80 -> 0, 0x81 -> 1 ... (measured).
+    // Decoding through TextDecoder produced U+FFFD (65533) for every byte
+    // >= 0x80 instead — silent corruption of half the byte range.
+    const codes: number[] = [];
+    for (let i = 0x80; i <= 0x8f; i++) codes.push(s.charCodeAt(i));
+    deepStrictEqual(codes, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
 });
 
-Deno.test({ name: "child_process: encoding 'latin1' is byte identity across 0x80-0xff", timeout: 20000 }, async () => {
-    await withTempDir('cp-enc', async (dir) => {
-        const script = scriptIn(dir, 'b.js', BYTES256);
-        const r = spawnSync(process.execPath, [script], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'latin1' });
-        const s = r.stdout as string;
-        strictEqual(s.length, 256);
-        // latin1 must NOT be cp1252: TextDecoder('latin1') maps 0x93 to U+201C.
-        for (let i = 0x80; i <= 0xff; i++) {
-            strictEqual(s.charCodeAt(i), i, `latin1 byte 0x${i.toString(16)} decoded to U+${s.charCodeAt(i).toString(16)}`);
-        }
-    });
+Deno.test({ name: "child_process: encoding 'latin1' is byte identity across 0x80-0xff", timeout: 20000 }, () => {
+    const r = spawnSync(process.execPath, ['-e', BYTES256], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'latin1' });
+    const s = r.stdout as string;
+    strictEqual(s.length, 256);
+    // latin1 must NOT be cp1252: TextDecoder('latin1') maps 0x93 to U+201C.
+    for (let i = 0x80; i <= 0xff; i++) {
+        strictEqual(s.charCodeAt(i), i, `latin1 byte 0x${i.toString(16)} decoded to U+${s.charCodeAt(i).toString(16)}`);
+    }
 });
 
 Deno.test({ name: 'child_process: spawnSync throws ERR_UNKNOWN_ENCODING for an unusable encoding', timeout: 20000 }, () => {
@@ -121,18 +109,15 @@ for (const encoding of ['hex', 'base64'] as const) {
 // ── binary fidelity ─────────────────────────────────────────────────────────
 
 Deno.test({ name: 'child_process: all 256 byte values survive a stdout pipe', timeout: 20000 }, async () => {
-    await withTempDir('cp-bin', async (dir) => {
-        const script = scriptIn(dir, 'b.js', BYTES256);
-        const got = await new Promise<Buffer>((resolve, reject) => {
-            const child = spawn(process.execPath, [script], { stdio: ['ignore', 'pipe', 'ignore'] });
-            const chunks: Buffer[] = [];
-            child.stdout?.on('data', (d) => chunks.push(Buffer.isBuffer(d) ? d : Buffer.from(d)));
-            child.on('error', reject);
-            child.on('close', () => resolve(Buffer.concat(chunks)));
-        });
-        strictEqual(got.length, 256);
-        for (let i = 0; i < 256; i++) strictEqual(got[i], i, `byte ${i} came back as ${got[i]}`);
+    const got = await new Promise<Buffer>((resolve, reject) => {
+        const child = spawn(process.execPath, ['-e', BYTES256], { stdio: ['ignore', 'pipe', 'ignore'] });
+        const chunks: Buffer[] = [];
+        child.stdout?.on('data', (d) => chunks.push(Buffer.isBuffer(d) ? d : Buffer.from(d)));
+        child.on('error', reject);
+        child.on('close', () => resolve(Buffer.concat(chunks)));
     });
+    strictEqual(got.length, 256);
+    for (let i = 0; i < 256; i++) strictEqual(got[i], i, `byte ${i} came back as ${got[i]}`);
 });
 
 Deno.test({ name: 'child_process: all 256 byte values survive a stdin pipe', timeout: 20000 }, async () => {
@@ -177,28 +162,19 @@ Deno.test({ name: 'child_process: a multi-byte char split across reads is not co
 
 // ── maxBuffer ───────────────────────────────────────────────────────────────
 
-Deno.test({ name: 'child_process: maxBuffer exceeded on stdout reports ERR_CHILD_PROCESS_STDIO_MAXBUFFER', timeout: 20000 }, async () => {
-    await withTempDir('cp-mb', async (dir) => {
-        const script = scriptIn(dir, 'big.js', 'require("fs").writeSync(1,Buffer.alloc(100000,0x61));');
-        const err = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
-            execFile(process.execPath, [script], { maxBuffer: 100 }, (e) => resolve(e as NodeJS.ErrnoException));
+for (const [fd, fill, stream] of [[1, 0x61, 'stdout'], [2, 0x62, 'stderr']] as const) {
+    Deno.test({ name: `child_process: maxBuffer exceeded on ${stream} reports ERR_CHILD_PROCESS_STDIO_MAXBUFFER`, timeout: 20000 }, async () => {
+        await withTempDir('cp-mb', async (dir) => {
+            const script = scriptIn(dir, fd === 1 ? 'big.js' : 'bigerr.js', `require("fs").writeSync(${fd},Buffer.alloc(100000,${fill}));`);
+            const err = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
+                execFile(process.execPath, [script], { maxBuffer: 100 }, (e) => resolve(e as NodeJS.ErrnoException));
+            });
+            ok(err, 'expected a maxBuffer error');
+            strictEqual(err?.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
+            if (fd === 1) ok(/maxBuffer length exceeded/.test(err?.message ?? ''), err?.message);
         });
-        ok(err, 'expected a maxBuffer error');
-        strictEqual(err?.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
-        ok(/maxBuffer length exceeded/.test(err?.message ?? ''), err?.message);
     });
-});
-
-Deno.test({ name: 'child_process: maxBuffer exceeded on stderr reports ERR_CHILD_PROCESS_STDIO_MAXBUFFER', timeout: 20000 }, async () => {
-    await withTempDir('cp-mb', async (dir) => {
-        const script = scriptIn(dir, 'bigerr.js', 'require("fs").writeSync(2,Buffer.alloc(100000,0x62));');
-        const err = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
-            execFile(process.execPath, [script], { maxBuffer: 100 }, (e) => resolve(e as NodeJS.ErrnoException));
-        });
-        ok(err, 'expected a maxBuffer error');
-        strictEqual(err?.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
-    });
-});
+}
 
 Deno.test({ name: 'child_process: output exactly at maxBuffer is not an error', timeout: 20000 }, async () => {
     await withTempDir('cp-mb', async (dir) => {

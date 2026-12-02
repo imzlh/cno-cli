@@ -15,26 +15,21 @@ import {
 
 // --- 2. prependListener runs before normal listeners ------------------------
 
-Deno.test('events: prependListener runs first', () => {
-    const ee = new EventEmitter();
-    const order: string[] = [];
-    ee.on('e', () => order.push('a'));
-    ee.prependListener('e', () => order.push('b'));
-    ee.emit('e');
-    strictEqual(order.join(','), 'b,a');
-});
-
-// --- 3. prependOnceListener runs first and only once ------------------------
-
-Deno.test('events: prependOnceListener runs first and once', () => {
-    const ee = new EventEmitter();
-    const order: string[] = [];
-    ee.on('e', () => order.push('a'));
-    ee.prependOnceListener('e', () => order.push('b'));
-    ee.emit('e');
-    ee.emit('e');
-    strictEqual(order.join(','), 'b,a,a');
-});
+for (const [method, expected] of [
+    ['prependListener', 'b,a,b,a'],
+    ['prependOnceListener', 'b,a,a'],
+] as const) {
+    Deno.test(`events: ${method} runs first${method === 'prependOnceListener' ? ' and once' : ''}`, () => {
+        const ee = new EventEmitter();
+        const order: string[] = [];
+        ee.on('e', () => order.push('a'));
+        ee[method]('e', () => order.push('b'));
+        ee.emit('e');
+        strictEqual(order.join(','), 'b,a');
+        ee.emit('e');
+        strictEqual(order.join(','), expected);
+    });
+}
 
 // --- 4. removeListener removes a specific listener --------------------------
 
