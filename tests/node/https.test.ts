@@ -5,6 +5,13 @@ import * as tls from 'node:tls';
 
 const ssl = import.meta.use('ssl');
 
+function listenHttps(server: https.Server): Promise<void> {
+    return new Promise((resolve, reject) => {
+        server.listen(0, '127.0.0.1', () => resolve());
+        server.once('error', reject);
+    });
+}
+
 Deno.test('https: status codes and methods match the public HTTP surface', () => {
     ok(https.STATUS_CODES[200] === 'OK');
     ok(https.STATUS_CODES[404] === 'Not Found');
@@ -92,10 +99,7 @@ Deno.test({ name: 'https: server.close lets an active response finish', timeout:
         res.end('complete');
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', resolve);
-        server.once('error', reject);
-    });
+    await listenHttps(server);
 
     let closeDone: Promise<void> | null = null;
     let closed = false;
@@ -141,10 +145,7 @@ Deno.test({ name: 'https: request honors custom lookup with global agent', timeo
         res.end('lookup-agent-ok');
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listenHttps(server);
 
     try {
         const addr = server.address();
@@ -186,10 +187,7 @@ Deno.test({ name: 'https: request honors custom lookup without agent', timeout: 
         res.end('lookup-direct-ok');
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listenHttps(server);
 
     try {
         const addr = server.address();
@@ -295,10 +293,7 @@ Deno.test({ name: 'https: server handles sequential requests on one TLS connecti
         res.end(body);
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listenHttps(server);
 
     try {
         const addr = server.address();
@@ -352,10 +347,7 @@ Deno.test({ name: 'https: pipelined responses stay in request order', timeout: 1
         }
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listenHttps(server);
 
     try {
         const addr = server.address();
@@ -401,10 +393,7 @@ Deno.test({ name: 'https: server closes TLS connection after Connection close re
         res.end('bye');
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listenHttps(server);
 
     try {
         const addr = server.address();
@@ -449,10 +438,7 @@ Deno.test({ name: 'https: request listener runs before slow body completes', tim
         });
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listenHttps(server);
 
     try {
         const addr = server.address();
@@ -501,10 +487,7 @@ Deno.test({ name: 'https: server emits clientError on malformed request', timeou
         resolveClientError();
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listenHttps(server);
 
     try {
         const addr = server.address();
@@ -582,10 +565,7 @@ async function serveHttps(options: Parameters<typeof https.createServer>[0]): Pr
         res.end('served');
     });
     server.on('tlsClientError', () => {});
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listenHttps(server);
     const addr = server.address();
     if (!addr || typeof addr === 'string') throw new Error('no port');
     return { server, port: addr.port };
@@ -703,10 +683,7 @@ Deno.test({ name: 'https: URL requests reuse the TLS Agent socket', timeout: 250
     const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
     const server = https.createServer({ cert, key }, (_req, res) => res.end('served'));
     const agent = new https.Agent({ ca: cert, keepAlive: true, maxSockets: 1 });
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listenHttps(server);
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');

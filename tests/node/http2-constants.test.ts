@@ -1,4 +1,4 @@
-import { strictEqual, ok } from 'node:assert';
+import { strictEqual, ok, throws } from 'node:assert';
 import * as http2 from 'node:http2';
 import * as net from 'node:net';
 import { h2Available } from '@cnojs/http/h2-native';
@@ -116,9 +116,6 @@ Deno.test({
 }, () => {
     const s = http2.createServer();
     try {
-        ok(s, 'createServer must return a server');
-        ok(typeof s.listen === 'function');
-        ok(typeof s.close === 'function');
         // Node's Http2Server is a net.Server subclass.
         ok(s instanceof net.Server, 'Http2Server must extend net.Server');
     } finally {
@@ -178,27 +175,17 @@ Deno.test('http2 upstream: getPackedSettings treats a missing argument as {}', (
     // Node returns an empty buffer for undefined but throws for null.
     strictEqual(http2.getPackedSettings().length, 0);
     strictEqual(http2.getPackedSettings(undefined).length, 0);
-    try {
+    throws(() => {
         http2.getPackedSettings(null as unknown as undefined);
-        ok(false, 'null must throw');
-    } catch (e) {
-        strictEqual((e as { code?: string }).code, 'ERR_INVALID_ARG_TYPE');
-    }
+    }, { code: 'ERR_INVALID_ARG_TYPE' });
 });
 
 Deno.test('http2 upstream: enablePush/enableConnectProtocol accept only booleans', () => {
     for (const key of ['enablePush', 'enableConnectProtocol']) {
         for (const bad of [0, 1, 2, '1', null]) {
-            try {
+            throws(() => {
                 http2.getPackedSettings({ [key]: bad } as unknown as undefined);
-                ok(false, `${key}=${JSON.stringify(bad)} must throw`);
-            } catch (e) {
-                strictEqual(
-                    (e as { code?: string }).code,
-                    'ERR_HTTP2_INVALID_SETTING_VALUE',
-                    `${key}=${JSON.stringify(bad)}`,
-                );
-            }
+            }, { code: 'ERR_HTTP2_INVALID_SETTING_VALUE' }, `${key}=${JSON.stringify(bad)}`);
         }
     }
     strictEqual(http2.getPackedSettings({ enablePush: true }).toString('hex'), '000200000001');
@@ -234,12 +221,9 @@ Deno.test('http2 upstream: customSettings is packed back onto the wire', () => {
     );
     // >10 custom entries is Node's MAX_ADDITIONAL_SETTINGS ceiling.
     const many = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [200 + i, 1]));
-    try {
+    throws(() => {
         http2.getPackedSettings({ customSettings: many } as unknown as undefined);
-        ok(false, '11 custom settings must throw');
-    } catch (e) {
-        strictEqual((e as { code?: string }).code, 'ERR_HTTP2_TOO_MANY_CUSTOM_SETTINGS');
-    }
+    }, { code: 'ERR_HTTP2_TOO_MANY_CUSTOM_SETTINGS' });
     strictEqual(
         http2.getPackedSettings(
             { customSettings: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [200 + i, 1])) } as unknown as undefined,
@@ -248,16 +232,9 @@ Deno.test('http2 upstream: customSettings is packed back onto the wire', () => {
     );
     // Out-of-range id / value.
     for (const bad of [{ 65536: 1 }, { '-1': 1 }, { foo: 1 }, { 0x99: -1 }, { 0x99: 2 ** 32 }]) {
-        try {
+        throws(() => {
             http2.getPackedSettings({ customSettings: bad } as unknown as undefined);
-            ok(false, `${JSON.stringify(bad)} must throw`);
-        } catch (e) {
-            strictEqual(
-                (e as { code?: string }).code,
-                'ERR_HTTP2_INVALID_SETTING_VALUE',
-                JSON.stringify(bad),
-            );
-        }
+        }, { code: 'ERR_HTTP2_INVALID_SETTING_VALUE' }, JSON.stringify(bad));
     }
 });
 

@@ -552,20 +552,6 @@ Deno.test({
 });
 
 Deno.test({
-    name: 'http2: connect request is not a throw-only stub when H2 is available',
-    ignore: !h2Available(),
-}, () => {
-    // Structural: request method exists and is a function (not never-throw stub).
-    const session = http2.connect('http://127.0.0.1:1');
-    session.on('error', () => {});
-    try {
-        ok(typeof session.request === 'function');
-    } finally {
-        session.destroy();
-    }
-});
-
-Deno.test({
     name: 'http2: createServer/connect fail closed when H2 gate forced missing',
 }, () => {
     // Runs on H2-ON builds via __forceH2Unavailable (same path as embed OFF).

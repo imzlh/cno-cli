@@ -27,17 +27,6 @@ function tcpClose(server: net.Server): Promise<void> {
     return new Promise((resolve) => server.close(() => resolve()));
 }
 
-function listen(server: http.Server): Promise<number> {
-    return new Promise((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve((server.address() as net.AddressInfo).port));
-        server.once('error', reject);
-    });
-}
-
-function close(server: http.Server): Promise<void> {
-    return new Promise((resolve) => server.close(() => resolve()));
-}
-
 /** A peer that accepts and then says nothing, so the client stays in-flight. */
 function silentPeer(): net.Server {
     return net.createServer((s) => {
@@ -77,7 +66,7 @@ Deno.test({ name: "http client: ClientRequest emits 'close' on a successful requ
         res.writeHead(200, { 'content-type': 'text/plain' });
         res.end('BODY');
     });
-    const port = await listen(server);
+    const port = await tcpListen(server);
     try {
         const events = await collect((record, done) => {
             const req = http.request({ host: '127.0.0.1', port, path: '/', agent: false }, (res) => {
@@ -91,7 +80,7 @@ Deno.test({ name: "http client: ClientRequest emits 'close' on a successful requ
         ok(events.includes('req-close'), `request must emit 'close'; got ${JSON.stringify(events)}`);
         ok(!events.includes('TIMEBOX'), `must not hang; got ${JSON.stringify(events)}`);
     } finally {
-        await close(server);
+        await tcpClose(server);
     }
 });
 
@@ -500,7 +489,7 @@ Deno.test({ name: "http client: res.destroy() mid-body emits 'aborted'", timeout
         setTimeout(() => res.write('BBBB'), 80);
         setTimeout(() => res.end('CCCC'), 160);
     });
-    const port = await listen(server);
+    const port = await tcpListen(server);
     try {
         const events = await collect((record, done) => {
             const req = http.request({ host: '127.0.0.1', port, path: '/', agent: false }, (res) => {
@@ -515,7 +504,7 @@ Deno.test({ name: "http client: res.destroy() mid-body emits 'aborted'", timeout
         ok(events.includes('aborted'), `destroying an incomplete response must emit 'aborted'; got ${JSON.stringify(events)}`);
         ok(events.includes('close:complete=false'), `got ${JSON.stringify(events)}`);
     } finally {
-        await close(server);
+        await tcpClose(server);
     }
 });
 
@@ -524,7 +513,7 @@ Deno.test({ name: 'http client: a complete response is not marked aborted by des
         res.writeHead(200, { 'content-type': 'text/plain' });
         res.end('DONE');
     });
-    const port = await listen(server);
+    const port = await tcpListen(server);
     try {
         const result = await new Promise<{ aborted: boolean; sawAborted: boolean }>((resolve, reject) => {
             const req = http.request({ host: '127.0.0.1', port, path: '/', agent: false }, (res) => {
@@ -542,7 +531,7 @@ Deno.test({ name: 'http client: a complete response is not marked aborted by des
         strictEqual(result.aborted, false, 'destroying an already-complete response must not set aborted');
         strictEqual(result.sawAborted, false, "and must not emit 'aborted'");
     } finally {
-        await close(server);
+        await tcpClose(server);
     }
 });
 
@@ -565,7 +554,7 @@ Deno.test({ name: "http client: Agent emits 'free' when a socket returns to the 
         res.writeHead(200, { 'content-type': 'text/plain' });
         res.end('x');
     });
-    const port = await listen(server);
+    const port = await tcpListen(server);
     const agent = new http.Agent({ keepAlive: true });
     try {
         let freeCount = 0;
@@ -582,7 +571,7 @@ Deno.test({ name: "http client: Agent emits 'free' when a socket returns to the 
         strictEqual(freeCount, 1, "a pooled socket must raise exactly one 'free'");
     } finally {
         agent.destroy();
-        await close(server);
+        await tcpClose(server);
     }
 });
 
@@ -603,7 +592,7 @@ Deno.test({ name: 'http client: req.res holds the response through end and close
             res.end(JSON.stringify({ method: req.method, body: Buffer.concat(chunks).toString('utf8') }));
         });
     });
-    const port = await listen(server);
+    const port = await tcpListen(server);
 
     try {
         for (const [label, method, body] of [['GET', 'GET', null], ['POST', 'POST', '{"a":1}']] as const) {
@@ -628,6 +617,6 @@ Deno.test({ name: 'http client: req.res holds the response through end and close
             ok(seen.bytes > 0, `${label}: body must not be empty`);
         }
     } finally {
-        await close(server);
+        await tcpClose(server);
     }
 });
