@@ -106,7 +106,6 @@ export class Hooks {
 	private lastBufferCleanupTime = 0
 	/** Streaming drops the body buffer, so these ids need their own reaper map. */
 	private readonly streamRegisteredAt = new Map<string, number>()
-	private scriptHookInstalled = false
 	private consoleOriginals: Record<string, ConsoleMethod> | null = null
 
 	/** Set by installScript(); run.ts wires this into runtime.addInitHook(). */
@@ -142,8 +141,7 @@ export class Hooks {
 
 	// ── script ──────────────────────────────────────────────────────
 	private installScript(): void {
-		if (this.scriptHookInstalled) return
-		this.scriptHookInstalled = true
+		if (this.scriptInitHook) return
 		this.scriptInitHook = (specPath: string, info: ModuleInfo) => {
 			const sourcePath = info.localPath || specPath
 			this.scriptSourcePaths.set(specPath, sourcePath)
@@ -215,8 +213,8 @@ export class Hooks {
 	// ── network ─────────────────────────────────────────────────────
 	private installNetwork(): void {
 		import.meta.use('evbus').set('cno.inspector', 'networkHooks', {
-			getFetchHook: () => getFetchHook(),
-			getServeHook: () => getServeHook(),
+			getFetchHook,
+			getServeHook,
 			captureCallFrames: captureUserNetworkCallFrames,
 		})
 		setFetchHook({
@@ -528,7 +526,6 @@ export class Hooks {
 			state.completed.clear()
 		}
 		this.streamRegisteredAt.clear()
-		this.scriptHookInstalled = false
 		this.scriptInitHook = null
 		if (this.consoleOriginals) {
 			const originals = this.consoleOriginals

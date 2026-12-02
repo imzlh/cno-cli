@@ -547,8 +547,6 @@ export class NetworkDomain extends Domain {
 				this.lastSeen.delete(data.requestId)
 				break
 		}
-		// A websocket-only workload emits no HTTP Done at all, so without this the
-		// second cleanup loop never runs for ids that were created and never closed.
 		this.cleanupStaleEntries(data.timestamp)
 	}
 
@@ -1059,12 +1057,6 @@ export class NetworkDomain extends Domain {
 			if (seen >= cutoff) continue
 			this.lastSeen.delete(id)
 			this.dropStaleRequest(id)
-		}
-		// Ids that never made it into lastSeen (or outlived it) must not pin memory.
-		for (const [id, start] of this.reqStartTimes) {
-			if (start < cutoff && !this.lastSeen.has(id)) {
-				this.dropStaleRequest(id)
-			}
 		}
 	}
 
