@@ -177,13 +177,8 @@ Deno.test('crypto upstream: CBC cipher and decipher work as Transform streams', 
     });
 
     throws(() => cipher.update('late'), /unsupported state/);
-    let finalError: (Error & { code?: string }) | undefined;
-    try {
-        cipher.final();
-    } catch (error) {
-        if (error instanceof Error) finalError = error;
-    }
-    strictEqual(finalError?.code, 'ERR_CRYPTO_INVALID_STATE');
+    throws(() => cipher.final(), error =>
+        error instanceof Error && (error as Error & { code?: string }).code === 'ERR_CRYPTO_INVALID_STATE');
 
     const encrypted = Buffer.concat(encryptedChunks);
     const decipher = crypto.createDecipheriv('aes-128-cbc', key, iv, { highWaterMark: 654 });
@@ -1071,15 +1066,7 @@ Deno.test('crypto: one-shot hash and cipher metadata expose supported algorithms
     strictEqual(crypto.getCipherInfo('missing-cipher'), undefined);
 });
 
-Deno.test('crypto upstream: Hash.copy branches the current digest state', () => {
-    const common = crypto.createHash('sha256').update('prefix:');
-    const left = common.copy().update('left').digest('hex');
-    const right = common.copy().update('right').digest('hex');
-    strictEqual(left, crypto.createHash('sha256').update('prefix:left').digest('hex'));
-    strictEqual(right, crypto.createHash('sha256').update('prefix:right').digest('hex'));
-    strictEqual(common.update('base').digest('hex'), crypto.createHash('sha256').update('prefix:base').digest('hex'));
-    throws(() => common.copy(), /Digest already called/);
-
+Deno.test('crypto upstream: SHAKE Hash.copy branches the buffered digest state', () => {
     const shake = crypto.createHash('shake-128').update('shared');
     strictEqual(shake.copy().update('a').digest('hex'), crypto.createHash('shake-128').update('shareda').digest('hex'));
 });
@@ -1151,14 +1138,10 @@ Deno.test('crypto upstream: createECDH supports encoded points and setPrivateKey
 Deno.test('crypto upstream: ECDH invalid points expose the Node error code', () => {
     const ecdh = crypto.createECDH('prime256v1');
     ecdh.generateKeys();
-    let caught: (Error & { code?: string }) | undefined;
-    try {
-        ecdh.computeSecret(Buffer.alloc(65));
-    } catch (error) {
-        caught = error as Error & { code?: string };
-    }
-    strictEqual(caught?.code, 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY');
-    ok(caught?.message.includes('Public key is not valid'));
+    throws(() => ecdh.computeSecret(Buffer.alloc(65)), {
+        code: 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY',
+        message: /Public key is not valid/,
+    });
 });
 
 Deno.test('crypto upstream: diffieHellman accepts generated EC KeyObjects', () => {

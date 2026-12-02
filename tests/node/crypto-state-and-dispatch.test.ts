@@ -18,7 +18,7 @@ Deno.test('crypto: every native hash keeps copied digest branches independent', 
         for (const state of [base, left, right]) {
             throws(() => state.update('after'), { code: 'ERR_CRYPTO_HASH_FINALIZED' });
             throws(() => state.digest(), { code: 'ERR_CRYPTO_HASH_FINALIZED' });
-            throws(() => state.copy(), { code: 'ERR_CRYPTO_HASH_FINALIZED' });
+            throws(() => state.copy(), { code: 'ERR_CRYPTO_HASH_FINALIZED', message: /Digest already called/ });
         }
     }
 });
