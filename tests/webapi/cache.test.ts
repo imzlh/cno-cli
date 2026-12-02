@@ -28,43 +28,6 @@ import { deepStrictEqual, rejects, strictEqual, ok, throws } from 'node:assert';
 // was assigned the raw input unparsed.
 const BASE = 'https://cache-test.example';
 
-// --- 1. caches global exists ----------------------------------------------
-
-Deno.test('caches: global exists', () => {
-    ok(caches && typeof caches === 'object');
-    ok(typeof caches.open === 'function');
-});
-
-// --- 2. caches.open creates / returns a Cache -----------------------------
-
-Deno.test('caches.open: returns a Cache', async () => {
-    const c = await caches.open('test-cache-1');
-    ok(c && typeof c === 'object');
-    ok(typeof c.put === 'function');
-    ok(typeof c.match === 'function');
-});
-
-// --- 3. Cache put + match round-trip --------------------------------------
-
-Deno.test('Cache: put then match returns the Response', async () => {
-    const c = await caches.open('test-cache-2');
-    await c.put(`${BASE}/a`, new Response('body-a'));
-    const r = await c.match(`${BASE}/a`);
-    ok(r, 'match must return a Response');
-    strictEqual(r!.status, 200);
-    strictEqual(await r!.text(), 'body-a');
-});
-
-// --- 4. Cache match on missing returns undefined --------------------------
-
-Deno.test('Cache: match on missing returns undefined', async () => {
-    const c = await caches.open('test-cache-3');
-    const r = await c.match(`${BASE}/missing`);
-    strictEqual(r, undefined);
-});
-
-// --- 5. Cache put overwrites previous -------------------------------------
-
 Deno.test('Cache: put overwrites previous entry', async () => {
     const c = await caches.open('test-cache-4');
     await c.put(`${BASE}/x`, new Response('v1'));
@@ -72,8 +35,6 @@ Deno.test('Cache: put overwrites previous entry', async () => {
     const r = await c.match(`${BASE}/x`);
     strictEqual(await r!.text(), 'v2');
 });
-
-// --- 6. Cache delete ------------------------------------------------------
 
 Deno.test('Cache: delete removes entry', async () => {
     const c = await caches.open('test-cache-5');
@@ -83,39 +44,6 @@ Deno.test('Cache: delete removes entry', async () => {
     ok(!(await c.delete(`${BASE}/d`)), 'delete on missing returns false');
 });
 
-// --- 7. Cache matchAll returns all ----------------------------------------
-
-Deno.test('Cache: matchAll returns all entries', async () => {
-    const c = await caches.open('test-cache-6');
-    await c.put(`${BASE}/1`, new Response('one'));
-    await c.put(`${BASE}/2`, new Response('two'));
-    const all = await c.matchAll();
-    ok(all.length >= 2);
-});
-
-// --- 8. Cache keys returns Request keys -----------------------------------
-
-Deno.test('Cache: keys returns Request objects', async () => {
-    const c = await caches.open('test-cache-7');
-    await c.put(`${BASE}/k`, new Response('kv'));
-    const keys = await c.keys();
-    ok(keys.length >= 1);
-    ok(keys[0] instanceof Request);
-    ok(keys.some((k) => k.url.includes('/k')));
-});
-
-// --- 9. Cache put with Request object -------------------------------------
-
-Deno.test('Cache: put accepts a Request', async () => {
-    const c = await caches.open('test-cache-8');
-    const req = new Request(`${BASE}/req-path`);
-    await c.put(req, new Response('req-body'));
-    const r = await c.match(`${BASE}/req-path`);
-    strictEqual(await r!.text(), 'req-body');
-});
-
-// --- 10. CacheStorage has / delete / keys ---------------------------------
-
 Deno.test('caches: has/delete/keys manage cache names', async () => {
     await caches.open('my-cache');
     ok(await caches.has('my-cache'));
@@ -124,8 +52,6 @@ Deno.test('caches: has/delete/keys manage cache names', async () => {
     const keys = await caches.keys();
     ok(Array.isArray(keys));
 });
-
-// --- 11. caches.match (global) delegates ----------------------------------
 
 Deno.test('caches.match: global match across caches', async () => {
     const c = await caches.open('test-cache-9');
@@ -139,20 +65,6 @@ Deno.test('caches.match: global match across caches', async () => {
     strictEqual(await r.text(), 'global-body');
 });
 
-// --- 12. Cache put with Vary header ---------------------------------------
-
-Deno.test('Cache: put with Vary header distinguishes by request header', async () => {
-    const c = await caches.open('test-cache-10');
-    const res = new Response('vary-body');
-    res.headers.set('Vary', 'Accept');
-    await c.put(new Request(`${BASE}/vary`, { headers: { Accept: 'text/html' } }), res);
-    // Different Accept should not match
-    const miss = await c.match(new Request(`${BASE}/vary`, { headers: { Accept: 'application/json' } }));
-    strictEqual(miss, undefined, 'different Vary header must not match');
-});
-
-// --- 13. relative keys are rejected, matching Node and Deno ----------------
-//
 // Pins the contract the tests above were converted for. A server-side runtime
 // has no API base URL, so a scheme-relative key cannot be resolved.
 // OBSERVED: Node v24.18.0 throws `TypeError: Failed to parse URL from /a`;
@@ -183,8 +95,12 @@ Deno.test('Cache upstream: string URL and Request keys round-trip independently'
     const cacheName = `test-cache-upstream-keys-${Deno.pid}-${Date.now()}`;
     const c = await caches.open(cacheName);
     try {
+        strictEqual(await c.match('https://example.com/string'), undefined);
         await c.put('https://example.com/string', new Response('string-key'));
-        strictEqual(await (await c.match('https://example.com/string'))?.text(), 'string-key');
+        const response = await c.match('https://example.com/string');
+        ok(response instanceof Response);
+        strictEqual(response.status, 200);
+        strictEqual(await response.text(), 'string-key');
         ok(await c.delete('https://example.com/string'));
 
         await c.put(new URL('https://example.com/url'), new Response('url-key'));
@@ -404,6 +320,7 @@ Deno.test('Cache upstream: matchAll delete and keys share query option semantics
     try {
         await c.put('https://example.com/list?one', new Response('one'));
         await c.put('https://example.com/list?two', new Response('two'));
+        deepStrictEqual(await Promise.all((await c.matchAll()).map((response: Response) => response.text())), ['one', 'two']);
 
         strictEqual((await c.matchAll('https://example.com/list?missing')).length, 0);
         strictEqual((await c.matchAll('https://example.com/list?missing', { ignoreSearch: true })).length, 2);
@@ -426,7 +343,8 @@ Deno.test('Cache upstream: keys returns request copies instead of internal cache
 
         const [allKey] = await c.keys();
         const [filteredKey] = await c.keys(new Request(url, { headers: { Accept: 'application/json' } }));
-        ok(allKey);
+        ok(allKey instanceof Request);
+        strictEqual(allKey.url, url);
         ok(filteredKey);
         allKey.headers.set('accept', 'text/html');
         filteredKey.headers.set('accept', 'text/html');
