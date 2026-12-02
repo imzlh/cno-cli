@@ -749,9 +749,7 @@ Deno.test({ name: 'http: server.close callback fires and stops accepting', timeo
     if (!addr || typeof addr === 'string') throw new Error('no port');
     const port = addr.port;
 
-    let closed = false;
-    await new Promise<void>((resolve) => server.close(() => { closed = true; resolve(); }));
-    ok(closed, 'close callback fired');
+    await close(server);
 
     const refused = await new Promise<boolean>((resolve) => {
         const socket = net.connect(port, '127.0.0.1');
@@ -833,7 +831,7 @@ Deno.test({ name: 'net: double resume() on a connected socket is idempotent', ti
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
 
-        const result = await new Promise<boolean>((resolve, reject) => {
+        await new Promise<void>((resolve, reject) => {
             const sock = net.connect(addr.port, '127.0.0.1', () => {
                 sock.resume();
                 sock.resume();
@@ -844,13 +842,12 @@ Deno.test({ name: 'net: double resume() on a connected socket is idempotent', ti
                 buf += d.toString();
                 if (buf === 'ping') {
                     sock.end();
-                    resolve(true);
+                    resolve();
                 }
             });
             sock.on('error', reject);
             setTimeout(() => reject(new Error('timeout')), 3000);
         });
-        ok(result);
     } finally {
         await tcpClose(server);
     }

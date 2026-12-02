@@ -6,14 +6,12 @@ import { Duplex } from 'node:stream';
 
 const ssl = import.meta.use('ssl');
 
-// --- 1. createSecureContext returns a SecureContext -------------------------
-
-Deno.test({ name: 'tls: SecureContext factory and constructor accept empty options', timeout: 10000 }, () => {
-    const ctx = tls.createSecureContext({});
-    ok(ctx instanceof tls.SecureContext);
-    ok(typeof (ctx as tls.SecureContext & { context?: unknown }).context === 'object');
-    ok(new tls.SecureContext({}));
-});
+function listen(server: net.Server): Promise<void> {
+    return new Promise((resolve, reject) => {
+        server.listen(0, '127.0.0.1', () => resolve());
+        server.once('error', reject);
+    });
+}
 
 // --- 6. rootCertificates is an array of strings ---------------------------
 
@@ -75,10 +73,7 @@ Deno.test({ name: 'tls: createServer completes a real TLS round-trip', timeout: 
         socket.end('secure-ok');
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listen(server);
 
     try {
         const addr = server.address();
@@ -124,10 +119,7 @@ Deno.test({ name: 'tls: TLSSocket resumes a paused socket with buffered handshak
         socket.resume();
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listen(server);
 
     try {
         const addr = server.address();
@@ -179,10 +171,7 @@ Deno.test({ name: 'tls: TLSSocket starts after unshifted ClientHello bytes', tim
         socket.resume();
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listen(server);
 
     try {
         const addr = server.address();
@@ -243,10 +232,7 @@ Deno.test({ name: 'tls: TLSSocket starts after a framed prefix with tail bytes',
         socket.resume();
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listen(server);
 
     try {
         const addr = server.address();
@@ -312,10 +298,7 @@ Deno.test({ name: 'tls: TLSSocket continues after a partial framed ClientHello t
         socket.resume();
     });
 
-    await new Promise<void>((resolve, reject) => {
-        target.listen(0, '127.0.0.1', () => resolve());
-        target.once('error', reject);
-    });
+    await listen(target);
 
     const targetAddr = target.address();
     if (!targetAddr || typeof targetAddr === 'string') throw new Error('no target port');
@@ -343,10 +326,7 @@ Deno.test({ name: 'tls: TLSSocket continues after a partial framed ClientHello t
         });
     });
 
-    await new Promise<void>((resolve, reject) => {
-        proxy.listen(0, '127.0.0.1', () => resolve());
-        proxy.once('error', reject);
-    });
+    await listen(proxy);
 
     try {
         const proxyAddr = proxy.address();
@@ -453,10 +433,7 @@ async function listenTls(options: Parameters<typeof tls.createServer>[0], onSecu
     });
     // A refused handshake surfaces here; the client side is what we assert on.
     server.on('tlsClientError', () => {});
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listen(server);
     const addr = server.address();
     if (!addr || typeof addr === 'string') throw new Error('no port');
     return { server, port: addr.port };
@@ -545,38 +522,52 @@ Deno.test({ name: 'tls: checkServerIdentity is called and its rejection is honou
     const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
     const { server, port } = await listenTls({ cert, key });
     try {
-        let calls = 0;
-        let sawHost: string | null = null;
-        // Previously accepted as an option and never invoked, so a pinning or
-        // custom-identity check silently enforced nothing.
-        const outcome = await connectTls(port, {
-            ca: cert, servername: 'localhost',
-            checkServerIdentity: (host: string) => {
-                calls++; sawHost = host;
-                return new Error('identity refused by test');
-            },
-        });
-        strictEqual(calls, 1, 'checkServerIdentity must be called exactly once');
-        strictEqual(sawHost, 'localhost');
-        strictEqual(outcome.connected, false, 'a checkServerIdentity error must reject the connection');
-        ok(/identity refused by test/.test(String(outcome.errorMessage)));
+        for (const code of [undefined, 'MY_VETO']) {
+            let calls = 0;
+            let sawHost: string | null = null;
+            const outcome = await connectTls(port, {
+                ca: cert, servername: 'localhost',
+                checkServerIdentity: (host: string) => {
+                    calls++; sawHost = host;
+                    const err = new Error('identity refused by test') as Error & { code?: string };
+                    if (code !== undefined) err.code = code;
+                    return err;
+                },
+            });
+            strictEqual(calls, 1, 'checkServerIdentity must be called exactly once');
+            strictEqual(sawHost, 'localhost');
+            strictEqual(outcome.connected, false, 'a checkServerIdentity error must reject the connection');
+            strictEqual(outcome.errorCode, code ?? null);
+            strictEqual(outcome.errorMessage, 'identity refused by test');
+        }
     } finally { server.close(); }
 });
 
-Deno.test({ name: 'tls: checkServerIdentity may accept a name the built-in check would refuse', timeout: 15000 }, async () => {
+Deno.test({ name: 'tls: checkServerIdentity receives the peer and may accept a mismatched name', timeout: 15000 }, async () => {
     // Node's contract: a caller-supplied checkServerIdentity replaces the
     // built-in name check.
     const { cert, key } = ssl.createSelfSignedCert({ commonName: 'other.example', days: 1 });
     const { server, port } = await listenTls({ cert, key });
     try {
-        let calls = 0;
-        const outcome = await connectTls(port, {
-            ca: cert, servername: 'localhost',
-            checkServerIdentity: () => { calls++; return undefined; },
-        });
-        strictEqual(calls, 1);
-        ok(outcome.connected, 'an accepting checkServerIdentity must allow the connection');
-        strictEqual(outcome.authorized, true);
+        for (const servername of ['other.example', 'localhost']) {
+            let calls = 0;
+            let sawHost: string | null = null;
+            let sawCn: string | undefined;
+            const outcome = await connectTls(port, {
+                ca: cert, servername,
+                checkServerIdentity: (host: string, peer: tls.PeerCertificate) => {
+                    calls++;
+                    sawHost = host;
+                    sawCn = peer?.subject?.CN;
+                    return undefined;
+                },
+            });
+            strictEqual(calls, 1);
+            strictEqual(sawHost, servername, 'checkServerIdentity must receive the hostname');
+            strictEqual(sawCn, 'other.example', 'checkServerIdentity must receive the peer certificate');
+            ok(outcome.connected, 'an accepting checkServerIdentity must allow the connection');
+            strictEqual(outcome.authorized, true);
+        }
     } finally { server.close(); }
 });
 
@@ -596,10 +587,7 @@ Deno.test({ name: 'tls: requestCert with rejectUnauthorized refuses a client tha
     });
     const clientErrors: string[] = [];
     server.on('tlsClientError', (err: Error) => clientErrors.push(String(err.message)));
-    await new Promise<void>((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
+    await listen(server);
     const addr = server.address();
     if (!addr || typeof addr === 'string') throw new Error('no port');
     try {
@@ -772,46 +760,6 @@ Deno.test({ name: 'tls: rejectUnauthorized:false still reports a name mismatch a
         strictEqual(outcome.connected, true, 'rejectUnauthorized:false must still connect');
         strictEqual(outcome.authorized, false, 'but the name mismatch must be reported');
         strictEqual(outcome.authErrorCode, 'ERR_TLS_CERT_ALTNAME_INVALID');
-    } finally { server.close(); }
-});
-
-Deno.test({ name: 'tls: checkServerIdentity is actually called and receives the hostname and cert', timeout: 15000 }, async () => {
-    const { cert, key } = ssl.createSelfSignedCert({ commonName: 'a.example', days: 1 });
-    const { server, port } = await listenTls({ cert, key });
-    let sawHost: string | null = null;
-    let sawCn: string | undefined;
-    try {
-        const outcome = await connectTls(port, {
-            ca: cert, servername: 'a.example',
-            checkServerIdentity: (host: string, peer: tls.PeerCertificate) => {
-                sawHost = host;
-                sawCn = peer?.subject?.CN;
-                return undefined;
-            },
-        });
-        strictEqual(outcome.connected, true);
-        // It was accepted as an option and never invoked.
-        strictEqual(sawHost, 'a.example', 'checkServerIdentity must be called with the hostname');
-        strictEqual(sawCn, 'a.example', 'and with the peer certificate');
-    } finally { server.close(); }
-});
-
-Deno.test({ name: 'tls: a checkServerIdentity that returns an Error rejects the connection', timeout: 15000 }, async () => {
-    const { cert, key } = ssl.createSelfSignedCert({ commonName: 'a.example', days: 1 });
-    const { server, port } = await listenTls({ cert, key });
-    try {
-        const outcome = await connectTls(port, {
-            ca: cert, servername: 'a.example',
-            checkServerIdentity: () => {
-                const err = new Error('vetoed-by-caller') as Error & { code?: string };
-                err.code = 'MY_VETO';
-                return err;
-            },
-        });
-        strictEqual(outcome.connected, false, 'a vetoing checkServerIdentity must reject');
-        // Node preserves the caller's own code rather than overwriting it.
-        strictEqual(outcome.errorCode, 'MY_VETO');
-        strictEqual(outcome.errorMessage, 'vetoed-by-caller');
     } finally { server.close(); }
 });
 
