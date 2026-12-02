@@ -13,9 +13,35 @@ import {
     type LifecycleSession,
 } from '../../cts/src/runtime/lifecycle.ts';
 import { loadTasks, runTaskChild, taskShellArgv } from '../../cts/src/task.ts';
+import { expandArgv, expandRedirectTarget, parseTaskScript } from '../../cts/src/task-shell.ts';
 import { cwd, joinPaths, normalizePath } from '../../cts/src/utils/path.ts';
 import { entryAndDir } from '../../src/utils.ts';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
+
+Deno.test('cts task shell parser: preserves ordered words, operators, and expansion', () => {
+    const pipelines = parseTaskScript('echo "$VALUE" $MORE > "$OUTPUT" | cat && echo done');
+    ok(pipelines);
+    strictEqual(pipelines.length, 2);
+    strictEqual(pipelines[0]?.commands.length, 2);
+    const first = pipelines[0]?.commands[0];
+    ok(first);
+    deepStrictEqual(expandArgv(first, { VALUE: 'two words', MORE: 'a b' }), [
+        'echo', 'two words', 'a', 'b',
+    ]);
+    ok(first.redirect);
+    strictEqual(expandRedirectTarget(first.redirect, { OUTPUT: 'out file.txt' }), 'out file.txt');
+    strictEqual(pipelines[0]?.op, '&&');
+    deepStrictEqual(expandArgv(pipelines[1]?.commands[0]!, {}), ['echo', 'done']);
+});
+
+Deno.test('cts task shell parser: rejects unsupported and malformed operator sequences', () => {
+    for (const script of [
+        '', '&& echo x', 'echo x &&', 'echo x && && echo y',
+        'echo x |', 'echo x >', 'echo x > a > b', 'echo $(pwd)',
+    ]) {
+        strictEqual(parseTaskScript(script), null, script);
+    }
+});
 
 async function runCnoTask(args: string[], cwd: string, env: Record<string, string> = {}): Promise<{ code: number; stdout: string; stderr: string }> {
     const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');

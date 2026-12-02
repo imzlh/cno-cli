@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 
 Deno.test('webapi upstream: TextDecoder decodes utf8 ascii label and SharedArrayBuffer views', () => {
     const fixture = new Uint8Array([
@@ -154,6 +154,50 @@ Deno.test('webapi upstream: TextDecoderStream cancels the source when iteration 
     await reader.cancel();
     await new Promise((resolve) => setTimeout(resolve, 0));
     strictEqual(manualCancelled, true);
+});
+
+Deno.test({ name: 'webapi upstream: text streams share transform backpressure and terminal errors', timeout: 5000 }, async () => {
+    async function checkBackpressure<Input, Output>(
+        stream: { readable: ReadableStream<Output>; writable: WritableStream<Input> },
+        input: Input,
+        expected: Output,
+    ): Promise<void> {
+        const writer = stream.writable.getWriter();
+        const reader = stream.readable.getReader();
+        let written = false;
+        const write = writer.write(input).then(() => { written = true; });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        strictEqual(written, false, 'a write waits for readable demand');
+        deepStrictEqual(await reader.read(), { value: expected, done: false });
+        await write;
+        await writer.close();
+        strictEqual((await reader.read()).done, true);
+        writer.releaseLock();
+        reader.releaseLock();
+    }
+
+    await checkBackpressure(new TextEncoderStream(), 'A', new Uint8Array([65]));
+    await checkBackpressure(new TextDecoderStream(), new Uint8Array([65]), 'A');
+
+    for (const flush of [false, true]) {
+        const stream = new TextDecoderStream('utf-8', { fatal: true });
+        const writer = stream.writable.getWriter();
+        const reader = stream.readable.getReader();
+        const read = reader.read();
+        void read.catch(() => {});
+        const write = writer.write(new Uint8Array([flush ? 0xf0 : 0xff]));
+        if (flush) await write;
+        let reason: unknown;
+        await rejects(flush ? writer.close() : write, error => {
+            reason = error;
+            return error instanceof TypeError;
+        });
+        await rejects(read, error => error === reason);
+        await rejects(reader.closed, error => error === reason);
+        await rejects(writer.closed, error => error === reason);
+        writer.releaseLock();
+        reader.releaseLock();
+    }
 });
 
 Deno.test('webapi upstream: TextDecoder handles empty chunk in stream mode for legacy encodings', () => {
