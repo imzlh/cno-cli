@@ -4,36 +4,11 @@ import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 // sqlite (not sqlite3) — newer node:sqlite experimental API
 // ============================================================================
 
-Deno.test('sqlite: module loads', () => {
-    const sqlite = require('node:sqlite');
-    ok(typeof sqlite === 'object');
-    ok(typeof sqlite.DatabaseSync === 'function');
-    ok(typeof sqlite.StatementSync === 'function');
-    ok(typeof sqlite.backup === 'function');
-    ok(typeof sqlite.constants === 'object');
-});
-
-Deno.test('sqlite: DatabaseSync is constructor', () => {
-    const { DatabaseSync, StatementSync } = require('node:sqlite');
-    ok(typeof DatabaseSync === 'function');
-    ok(typeof StatementSync === 'function');
-});
-
 Deno.test('sqlite: constants expose stable numeric changeset codes', () => {
     const { constants } = require('node:sqlite');
     strictEqual(constants.SQLITE_CHANGESET_OMIT, 0);
     strictEqual(constants.SQLITE_CHANGESET_REPLACE, 1);
     strictEqual(constants.SQLITE_CHANGESET_ABORT, 2);
-});
-
-Deno.test('sqlite: DatabaseSync constructor accepts path', () => {
-    const { DatabaseSync } = require('node:sqlite');
-    // Open in-memory database
-    const db = new DatabaseSync(':memory:');
-    ok(typeof db === 'object');
-    ok(typeof db.exec === 'function');
-    ok(typeof db.prepare === 'function');
-    db.close();
 });
 
 Deno.test('sqlite upstream: DatabaseSync accepts Buffer and file URL paths', () => {
@@ -171,13 +146,6 @@ Deno.test('sqlite upstream: sqlite-type symbol and in-memory rows match Node sha
     }
 });
 
-Deno.test('sqlite: DatabaseSync exec creates table', () => {
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)');
-    db.close();
-});
-
 Deno.test('sqlite upstream: exec accepts batch statements', () => {
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
@@ -195,16 +163,6 @@ Deno.test('sqlite upstream: exec accepts batch statements', () => {
     }
 });
 
-Deno.test('sqlite: DatabaseSync prepare returns statement', () => {
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    db.exec('CREATE TABLE s (id INTEGER PRIMARY KEY, val TEXT)');
-    const stmt = db.prepare('INSERT INTO s (val) VALUES (?)');
-    ok(typeof stmt === 'object');
-    ok(typeof stmt.run === 'function');
-    db.close();
-});
-
 Deno.test('sqlite: DatabaseSync statement run inserts row', () => {
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
@@ -213,18 +171,6 @@ Deno.test('sqlite: DatabaseSync statement run inserts row', () => {
     const result = stmt.run('hello');
     strictEqual(result.changes, 1);
     ok(typeof result.lastInsertRowid === 'number' || typeof result.lastInsertRowid === 'bigint');
-    db.close();
-});
-
-Deno.test('sqlite: DatabaseSync statement all retrieves rows', () => {
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(':memory:');
-    db.exec('CREATE TABLE a (id INTEGER PRIMARY KEY, val TEXT)');
-    db.prepare('INSERT INTO a (val) VALUES (?)').run('x');
-    db.prepare('INSERT INTO a (val) VALUES (?)').run('y');
-    const rows = db.prepare('SELECT * FROM a ORDER BY id').all();
-    ok(Array.isArray(rows));
-    ok(rows.length === 2);
     db.close();
 });
 

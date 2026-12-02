@@ -255,12 +255,8 @@ Deno.test('buffer: compare and equals', () => {
 
 // --- Buffer: concat ---------------------------------------------------------
 
-Deno.test('buffer: Buffer.concat joins buffers', () => {
-    const out = Buffer.concat([Buffer.from('a'), Buffer.from('b'), Buffer.from('c')]);
-    strictEqual(out.toString(), 'abc');
-});
-
-Deno.test('buffer: Buffer.concat honors explicit totalLength', () => {
+Deno.test('buffer: Buffer.concat joins buffers and honors explicit totalLength', () => {
+    strictEqual(Buffer.concat([Buffer.from('a'), Buffer.from('b'), Buffer.from('c')]).toString(), 'abc');
     strictEqual(Buffer.concat([Buffer.from('abc'), Buffer.from('def')], 4).toString(), 'abcd');
     strictEqual(Buffer.concat([Buffer.from('ab')], 4).toString('latin1'), 'ab\x00\x00');
 });
@@ -413,12 +409,6 @@ Deno.test('buffer: byteLength for base64 follows Node estimated length', () => {
 });
 
 // --- Buffer: isEncoding -----------------------------------------------------
-
-Deno.test('buffer: Buffer.isEncoding recognizes utf8', () => {
-    ok(Buffer.isEncoding('utf8'));
-    ok(Buffer.isEncoding('hex'));
-    ok(!Buffer.isEncoding('not-real'));
-});
 
 Deno.test('buffer upstream: Buffer.isEncoding accepts case variants and rejects non-strings', () => {
     for (const encoding of [

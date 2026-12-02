@@ -320,11 +320,6 @@ Deno.test('sqlite3: Statement.finalize invokes callback and future use errors', 
 
 // --- 13. verbose() returns sqlite3 instance --------------------------------
 
-Deno.test('sqlite3: verbose() returns sqlite3', () => {
-    const s = verbose();
-    ok(typeof s === 'object');
-});
-
 Deno.test('sqlite3: verbose() returns the sqlite3 module object', () => {
     const sqlite3 = require('node:sqlite3');
     strictEqual(verbose(), sqlite3);

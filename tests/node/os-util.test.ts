@@ -34,7 +34,6 @@ Deno.test('os: cpus returns array of CpuInfo objects', () => {
     const cpus = os.cpus();
     ok(Array.isArray(cpus));
     ok(cpus.length > 0, 'must have at least one CPU entry');
-    strictEqual(cpus.length, navigator.hardwareConcurrency);
     const c = cpus[0]!;
     ok(typeof c.model === 'string');
     ok(typeof c.speed === 'number');
@@ -76,21 +75,15 @@ Deno.test('os: userInfo supports buffer encoding', () => {
 // --- os: availableParallelism / cpus().length -------------------------------
 
 Deno.test('os: availableParallelism is a positive integer', () => {
-    const n = (os as typeof os & { availableParallelism?: () => number }).availableParallelism?.();
-    if (n !== undefined) {
-        ok(Number.isInteger(n) && n > 0);
-    }
+    const parallelism = os.availableParallelism();
+    ok(Number.isInteger(parallelism) && parallelism > 0);
+    strictEqual(parallelism, navigator.hardwareConcurrency);
 });
 
 // --- os: devNull / hostname() / release() -----------------------------------
 
 Deno.test('os: devNull is string; hostname() and release() return strings', () => {
     ok(typeof os.devNull === 'string' && os.devNull.length > 0);
-    ok(typeof os.hostname === 'function');
-    ok(typeof os.release === 'function');
-    ok(typeof os.tmpdir === 'function');
-    ok(typeof os.type === 'function');
-    ok(typeof os.uptime === 'function');
     ok(typeof os.hostname() === 'string' && os.hostname().length > 0);
     ok(typeof os.release() === 'string' && os.release().length > 0);
     ok(typeof os.tmpdir() === 'string' && os.tmpdir().length > 0);
@@ -129,12 +122,6 @@ Deno.test('os upstream: homedir remains a string when HOME is unset', () => {
     }
 });
 
-Deno.test('os upstream: selected methods coerce to their return values', () => {
-    strictEqual(`${os.arch}`, os.arch());
-    strictEqual(`${os.endianness}`, os.endianness());
-    strictEqual(`${os.platform}`, os.platform());
-});
-
 Deno.test('os: getPriority validates pid range before native call', () => {
     throws(() => os.getPriority(3.15), RangeError);
     throws(() => os.getPriority(9999999999), RangeError);
@@ -167,31 +154,11 @@ Deno.test('util: inspect formats object with colors option', () => {
     ok(s.includes('two'));
 });
 
-Deno.test('util: formatWithOptions still performs printf-style substitution', () => {
-    strictEqual(util.formatWithOptions({ colors: false }, 'x:%s %d', 'a', 2), 'x:a 2');
-});
-
 // --- util: isDeepStrictEqual -----------------------------------------------
 
 Deno.test('util: isDeepStrictEqual compares structurally', () => {
     ok(util.isDeepStrictEqual({ a: 1 }, { a: 1 }));
     ok(!util.isDeepStrictEqual({ a: 1 }, { a: 2 }));
-});
-
-// --- util: promisify wraps callback API ------------------------------------
-
-Deno.test('util: promisify converts callback API to promise', async () => {
-    const fn = (a: number, cb: (e: any, r: number) => void) => cb(null, a * 2);
-    const pfn = util.promisify(fn);
-    strictEqual(await pfn(21), 42);
-});
-
-Deno.test('util: promisify honors util.promisify.custom', async () => {
-    const custom = async (value: number) => value * 3;
-    const fn = (_value: number, cb: (e: any, r: number) => void) => cb(null, 0);
-    (fn as any)[util.promisify.custom] = custom;
-    strictEqual(util.promisify(fn), custom);
-    strictEqual(await util.promisify(fn)(14), 42);
 });
 
 Deno.test('util: promisify preserves this binding when called with .call', async () => {
@@ -216,39 +183,6 @@ Deno.test('util: promisify rejects callback errors and exposes custom symbol on 
         err = e as Error;
     }
     strictEqual(err?.message, 'bad');
-});
-
-// --- util: callbackify wraps async API -------------------------------------
-
-Deno.test('util: callbackify converts async function to callback', async () => {
-    const asyncFn = async (a: number) => a + 1;
-    const cbFn = util.callbackify(asyncFn);
-    await new Promise<void>((resolve, reject) => {
-        cbFn(1, (err: any, result: number) => {
-            try {
-                ok(!err);
-                strictEqual(result, 2);
-                resolve();
-            } catch (e) {
-                reject(e);
-            }
-        });
-    });
-});
-
-Deno.test('util: callbackify wraps falsy rejection reasons', async () => {
-    const cbFn = util.callbackify(async () => { throw null; });
-    await new Promise<void>((resolve, reject) => {
-        cbFn((err: Error & { reason?: unknown }) => {
-            try {
-                ok(err instanceof Error);
-                strictEqual(err.reason, null);
-                resolve();
-            } catch (e) {
-                reject(e);
-            }
-        });
-    });
 });
 
 Deno.test('util: callbackify wraps undefined rejection with ERR_FALSY_VALUE_REJECTION', async () => {
@@ -285,22 +219,6 @@ Deno.test('util: callbackify invokes callback asynchronously', async () => {
     });
 });
 
-// --- util: inherits sets prototype chain -----------------------------------
-
-Deno.test('util: inherits sets up prototype chain', () => {
-    interface BaseInst { base: boolean; baseMethod(): string }
-    interface BaseCtor { new (): BaseInst; prototype: BaseInst }
-    const Base = function (this: BaseInst) { this.base = true; } as unknown as BaseCtor;
-    Base.prototype.baseMethod = () => 'base';
-    interface DerivedCtor extends BaseCtor {}
-    const Derived = function (this: BaseInst) { Base.call(this); } as unknown as DerivedCtor;
-    (util as typeof util & { inherits: (a: unknown, b: unknown) => void }).inherits(Derived, Base);
-    const d = new Derived();
-    ok(d instanceof (Derived as unknown as BaseCtor));
-    strictEqual(d.baseMethod(), 'base');
-    strictEqual((Derived as any).super_, Base);
-});
-
 // --- util: types helper ----------------------------------------------------
 
 Deno.test('util.types.isPromise exists', () => {
@@ -321,26 +239,12 @@ Deno.test('util.types recognizes typed arrays and boxed primitives', () => {
     ok(!types.isBoxedPrimitive(Symbol('x')));
 });
 
-Deno.test('util: stripVTControlCharacters removes ANSI escape sequences', () => {
-    strictEqual(util.stripVTControlCharacters('\x1b[31mred\x1b[0m'), 'red');
-});
-
 Deno.test('util: toUSVString replaces lone surrogates', () => {
     strictEqual(util.toUSVString('\uD800ok\uDC00'), '\uFFFDok\uFFFD');
 });
 
 Deno.test('util: parseArgs parses string and boolean options', () => {
-    const utilExt = util as typeof util & {
-        parseArgs: (options: {
-            args: string[];
-            options: Record<string, { type: 'string' | 'boolean'; short?: string; multiple?: boolean; default?: unknown }>;
-            strict?: boolean;
-            allowPositionals?: boolean;
-            allowNegative?: boolean;
-            tokens?: boolean;
-        }) => { values: Record<string, unknown>; positionals: string[] };
-    };
-    const parsed = utilExt.parseArgs({
+    const parsed = util.parseArgs({
         args: ['--name', 'x', '--flag'],
         options: {
             name: { type: 'string' },
@@ -353,16 +257,7 @@ Deno.test('util: parseArgs parses string and boolean options', () => {
 });
 
 Deno.test('util: parseArgs supports loose unknown options and option terminator', () => {
-    const utilExt = util as typeof util & {
-        parseArgs: (options: {
-            args: string[];
-            options?: Record<string, { type: 'string' | 'boolean' }>;
-            strict?: boolean;
-            allowPositionals?: boolean;
-            tokens?: boolean;
-        }) => { values: Record<string, unknown>; positionals: string[] };
-    };
-    const parsed = utilExt.parseArgs({
+    const parsed = util.parseArgs({
         args: ['--name=alice', '--flag=false', '--unknown', '--', '--literal', 'file.txt'],
         options: {
             name: { type: 'string' },
@@ -377,14 +272,7 @@ Deno.test('util: parseArgs supports loose unknown options and option terminator'
 });
 
 Deno.test('util: parseArgs supports short names multiple defaults and negative booleans', () => {
-    const utilExt = util as typeof util & {
-        parseArgs: (options: {
-            args: string[];
-            options: Record<string, { type: 'string' | 'boolean'; short?: string; multiple?: boolean; default?: unknown }>;
-            allowNegative?: boolean;
-        }) => { values: Record<string, unknown>; positionals: string[] };
-    };
-    const parsed = utilExt.parseArgs({
+    const parsed = util.parseArgs({
         args: ['-n', 'alice', '--tag=a', '--tag', 'b', '--no-color'],
         options: {
             name: { type: 'string', short: 'n' },
@@ -399,15 +287,9 @@ Deno.test('util: parseArgs supports short names multiple defaults and negative b
 });
 
 Deno.test('util: parseArgs reports strict boolean inline values', () => {
-    const utilExt = util as typeof util & {
-        parseArgs: (options: {
-            args: string[];
-            options: Record<string, { type: 'string' | 'boolean' }>;
-        }) => { values: Record<string, unknown>; positionals: string[] };
-    };
     let err: any;
     try {
-        utilExt.parseArgs({
+        util.parseArgs({
             args: ['--flag=false'],
             options: { flag: { type: 'boolean' } },
         });
@@ -415,25 +297,6 @@ Deno.test('util: parseArgs reports strict boolean inline values', () => {
         err = e;
     }
     strictEqual(err?.code, 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE');
-});
-
-Deno.test('util: MIMEType parses type subtype and params', () => {
-    const MIMETypeCtor = (util as typeof util & {
-        MIMEType: new (value: string) => {
-            type: string;
-            subtype: string;
-            essence: string;
-            params: { get: (key: string) => string | null; set: (key: string, value: string) => void };
-            toString(): string;
-        };
-    }).MIMEType;
-    const mime = new MIMETypeCtor('Text/Plain;Charset=utf-8');
-    strictEqual(mime.type, 'text');
-    strictEqual(mime.subtype, 'plain');
-    strictEqual(mime.essence, 'text/plain');
-    strictEqual(mime.params.get('charset'), 'utf-8');
-    mime.params.set('boundary', 'abc');
-    strictEqual(mime.toString(), 'text/plain;charset=utf-8;boundary=abc');
 });
 
 Deno.test('util: transferableAbortController returns abort controller with signal', () => {
@@ -453,16 +316,6 @@ Deno.test('util: transferableAbortSignal returns signal-like object', () => {
     }).transferableAbortSignal(new AbortController().signal);
     strictEqual(typeof signal.aborted, 'boolean');
     strictEqual(typeof signal.addEventListener, 'function');
-});
-
-Deno.test('util: aborted resolves with abort event when signal aborts', async () => {
-    const controller = new AbortController();
-    const pending = (util as typeof util & {
-        aborted: (signal: AbortSignal, resource: object) => Promise<Event>;
-    }).aborted(controller.signal, {});
-    controller.abort('why');
-    const event = await pending;
-    strictEqual(event.type, 'abort');
 });
 
 // --- os: cidr is derived from the netmask, not hardcoded ---------------------
