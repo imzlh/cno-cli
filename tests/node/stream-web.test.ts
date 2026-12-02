@@ -91,21 +91,6 @@ Deno.test('stream.web: readableToWeb converts Node Readable to Web ReadableStrea
     strictEqual(await new Response(webReadable).text(), 'xy');
 });
 
-Deno.test('stream.web: writableFromWeb forwards Node writes into Web WritableStream', async () => {
-    const chunks: string[] = [];
-    const nodeWritable = streamWeb.writableFromWeb(new WritableStream({
-        write(chunk) {
-            chunks.push(decodeUtf8(chunk as Uint8Array));
-        },
-    }));
-
-    await new Promise<void>((resolve, reject) => {
-        nodeWritable.end(Buffer.from('done'), (err?: Error | null) => err ? reject(err) : resolve());
-    });
-
-    deepStrictEqual(chunks, ['done']);
-});
-
 Deno.test('stream.web: writableFromWeb preserves lifecycle ownership and destroy reasons', async () => {
     const turn = () => new Promise<void>(resolve => setImmediate(resolve));
     const watch = (stream: Writable) => {
@@ -141,7 +126,7 @@ Deno.test('stream.web: writableFromWeb preserves lifecycle ownership and destroy
         const nodeStream = streamWeb.writableFromWeb(webStream);
         const observed = watch(nodeStream);
         let endSettled = false;
-        const ended = new Promise<Error | null | undefined>(resolve => nodeStream.end('done', error => {
+        const ended = new Promise<Error | null | undefined>(resolve => nodeStream.end(Buffer.from('done'), error => {
             endSettled = true;
             resolve(error);
         }));

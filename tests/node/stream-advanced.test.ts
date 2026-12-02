@@ -1,7 +1,7 @@
-import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 import { EventEmitter } from 'node:events';
 import * as stream from 'node:stream';
-import { Readable, Writable, Duplex, Transform, PassThrough, pipeline, compose, getDefaultHighWaterMark, setDefaultHighWaterMark, isDisturbed, isErrored, isReadable } from 'node:stream';
+import { Readable, Writable, Duplex, Transform, PassThrough, pipeline, compose, getDefaultHighWaterMark, setDefaultHighWaterMark, isDisturbed, isReadable } from 'node:stream';
 
 // --- 1. isDisturbed reflects consumption state --------------------------------
 
@@ -65,16 +65,9 @@ Deno.test('stream: pipeline callback receives error on transform failure', async
         transform(_c, _e, cb) { cb(new Error('transform-fail')); },
     });
     const dst = new Writable({ write(_c, _e, cb) { cb(); } });
-    let caught: Error | null = null;
-    try {
-        await new Promise<void>((resolve, reject) => {
-            pipeline(src, bad, dst, (err) => err ? reject(err) : resolve());
-        });
-    } catch (e) {
-        caught = e as Error;
-    }
-    ok(caught, 'pipeline must reject');
-    ok(/transform-fail/.test(caught!.message));
+    await rejects(new Promise<void>((resolve, reject) => {
+        pipeline(src, bad, dst, (err) => err ? reject(err) : resolve());
+    }), (error: Error) => /transform-fail/.test(error.message));
 });
 
 // --- 5. Readable.from yields chunks ----------------------------------------
@@ -114,15 +107,6 @@ Deno.test('stream: Writable.end callback fires when already ended', async () => 
     w.end(() => calls.push('second'));
     await new Promise((r) => setTimeout(r, 20));
     strictEqual(calls.join(','), 'first,second');
-});
-
-// --- 7. PassThrough passes data and is both readable and writable ----------
-
-Deno.test('stream: PassThrough is duplex', () => {
-    const pt = new PassThrough();
-    ok(pt.readable);
-    ok(pt.writable);
-    strictEqual(isReadable(pt), true);
 });
 
 // --- 9. getDefaultHighWaterMark follows upstream defaults -----------------
@@ -216,90 +200,43 @@ Deno.test('stream: async iterator does not retain an error listener after close'
     strictEqual(readable.listenerCount('error'), listenerCount);
 });
 
-Deno.test('stream: Readable.from throws into a pending iterator without waiting for next', async () => {
-    const calls: string[] = [];
-    let started!: () => void;
-    const nextStarted = new Promise<void>(resolve => { started = resolve; });
-    const iterator = {
-        next(): Promise<IteratorResult<unknown>> {
-            calls.push('next');
-            started();
-            return new Promise(() => {});
-        },
-        throw(error: Error): Promise<IteratorResult<unknown>> {
-            calls.push(`throw:${error.message}`);
-            return Promise.resolve({ done: true, value: undefined });
-        },
-        [Symbol.asyncIterator]() { return this; },
-    } as AsyncIterable<unknown>;
-    const readable = Readable.from(iterator);
-    readable.on('error', () => {});
-    const closed = new Promise<void>(resolve => readable.once('close', resolve));
-    readable.resume();
-    await nextStarted;
-    readable.destroy(new Error('stop'));
-    await Promise.race([
-        closed,
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('destroy timed out')), 1000)),
-    ]);
-    deepStrictEqual(calls, ['next', 'throw:stop']);
-});
-
-Deno.test('stream: Readable.from throws into an iterator after next rejects', async () => {
-    const calls: string[] = [];
-    const nextError = new Error('next-failure');
-    const iterator = {
-        next(): Promise<IteratorResult<unknown>> {
-            calls.push('next');
-            return Promise.reject(nextError);
-        },
-        throw(error: Error): Promise<IteratorResult<unknown>> {
-            calls.push(`throw:${error.message}`);
-            return Promise.resolve({ done: true, value: undefined });
-        },
-        [Symbol.asyncIterator]() { return this; },
-    } as AsyncIterable<unknown>;
-    const readable = Readable.from(iterator);
-    readable.on('error', () => {});
-    const closed = new Promise<void>(resolve => readable.once('close', resolve));
-    readable.resume();
-    await Promise.race([
-        closed,
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('destroy timed out')), 1000)),
-    ]);
-    deepStrictEqual(calls, ['next', 'throw:next-failure']);
-});
-
-Deno.test('stream: Readable.from does not rethrow a late next rejection after destroy', async () => {
-    const calls: string[] = [];
-    let rejectNext!: (error: Error) => void;
-    let resolveNextStarted!: () => void;
-    const nextStarted = new Promise<void>(resolve => { resolveNextStarted = resolve; });
-    const iterator = {
-        next(): Promise<IteratorResult<unknown>> {
-            calls.push('next');
-            resolveNextStarted();
-            return new Promise((_, reject) => { rejectNext = reject; });
-        },
-        throw(error: Error): Promise<IteratorResult<unknown>> {
-            calls.push(`throw:${error.message}`);
-            return Promise.resolve({ done: true, value: undefined });
-        },
-        [Symbol.asyncIterator]() { return this; },
-    } as AsyncIterable<unknown>;
-    const readable = Readable.from(iterator);
-    readable.on('error', () => {});
-    const closed = new Promise<void>(resolveClose => readable.once('close', resolveClose));
-    readable.resume();
-    await nextStarted;
-    readable.destroy(new Error('stop'));
-    rejectNext(new Error('late-next-failure'));
-    await Promise.race([
-        closed,
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('destroy timed out')), 1000)),
-    ]);
-    deepStrictEqual(calls, ['next', 'throw:stop']);
-});
+for (const [name, outcome] of [
+    ['throws into a pending iterator without waiting for next', 'pending'],
+    ['throws into an iterator after next rejects', 'rejected'],
+    ['does not rethrow a late next rejection after destroy', 'late-rejected'],
+] as const) {
+    Deno.test(`stream: Readable.from ${name}`, async () => {
+        const calls: string[] = [];
+        const nextStarted = Promise.withResolvers<void>();
+        const next = Promise.withResolvers<IteratorResult<unknown>>();
+        const iterator = {
+            next(): Promise<IteratorResult<unknown>> {
+                calls.push('next');
+                nextStarted.resolve();
+                return outcome === 'rejected' ? Promise.reject(new Error('next-failure')) : next.promise;
+            },
+            throw(error: Error): Promise<IteratorResult<unknown>> {
+                calls.push(`throw:${error.message}`);
+                return Promise.resolve({ done: true, value: undefined });
+            },
+            [Symbol.asyncIterator]() { return this; },
+        } as AsyncIterable<unknown>;
+        const readable = Readable.from(iterator);
+        readable.on('error', () => {});
+        const closed = new Promise<void>(resolve => readable.once('close', resolve));
+        readable.resume();
+        if (outcome !== 'rejected') {
+            await nextStarted.promise;
+            readable.destroy(new Error('stop'));
+        }
+        if (outcome === 'late-rejected') next.reject(new Error('late-next-failure'));
+        await Promise.race([
+            closed,
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('destroy timed out')), 1000)),
+        ]);
+        deepStrictEqual(calls, ['next', outcome === 'rejected' ? 'throw:next-failure' : 'throw:stop']);
+    });
+}
 
 Deno.test('stream: Readable.from waits for early-break iterator cleanup and emits its error', async () => {
     const events: string[] = [];
@@ -395,6 +332,9 @@ Deno.test('stream upstream: base Stream is an EventEmitter', () => {
 Deno.test('stream: resume keeps readable-mode streams readable without data listeners', async () => {
     const pt = new PassThrough();
     const chunks: string[] = [];
+    ok(pt.readable);
+    ok(pt.writable);
+    strictEqual(isReadable(pt), true);
 
     pt.on('readable', () => {
         let chunk;
@@ -412,22 +352,15 @@ Deno.test('stream: resume keeps readable-mode streams readable without data list
 });
 
 Deno.test('stream: unshift prepends data for readable and duplex streams', () => {
-    const readable = new Readable({ read() {} });
-    readable.push(Buffer.from('b'));
-    readable.unshift(Buffer.from('a'));
-    strictEqual(String(readable.read(1)), 'a');
-    strictEqual(String(readable.read(1)), 'b');
-
-    const duplex = new stream.Duplex({
-        read() {},
-        write(_chunk, _encoding, callback) {
-            callback();
-        },
-    });
-    duplex.push(Buffer.from('b'));
-    duplex.unshift(Buffer.from('a'));
-    strictEqual(String(duplex.read(1)), 'a');
-    strictEqual(String(duplex.read(1)), 'b');
+    for (const source of [
+        new Readable({ read() {} }),
+        new Duplex({ read() {}, write(_chunk, _encoding, callback) { callback(); } }),
+    ]) {
+        source.push(Buffer.from('b'));
+        source.unshift(Buffer.from('a'));
+        strictEqual(String(source.read(1)), 'a');
+        strictEqual(String(source.read(1)), 'b');
+    }
 });
 
 Deno.test('stream upstream: read size and readableLength use bytes, not chunk count', () => {

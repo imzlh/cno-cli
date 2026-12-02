@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import events, {
     EventEmitter,
     captureRejections,
@@ -389,26 +389,12 @@ Deno.test('node24 stream: finished reports abort and premature close codes', asy
     const prematurelyClosed = new PassThrough();
     const premature = finishedPromise(prematurelyClosed);
     prematurelyClosed.destroy();
-    let prematureError: unknown;
-    try {
-        await premature;
-    } catch (error) {
-        prematureError = error;
-    }
-    strictEqual(Reflect.get(prematureError as object, 'code'), 'ERR_STREAM_PREMATURE_CLOSE');
+    await rejects(premature, { code: 'ERR_STREAM_PREMATURE_CLOSE' });
 
     const pending = new PassThrough();
     const controller = new AbortController();
     const aborted = finishedPromise(pending, { signal: controller.signal });
     controller.abort('stop');
-    let abortError: unknown;
-    try {
-        await aborted;
-    } catch (error) {
-        abortError = error;
-    }
-    strictEqual(Reflect.get(abortError as object, 'name'), 'AbortError');
-    strictEqual(Reflect.get(abortError as object, 'code'), 'ABORT_ERR');
-    strictEqual(Reflect.get(abortError as object, 'cause'), 'stop');
+    await rejects(aborted, { name: 'AbortError', code: 'ABORT_ERR', cause: 'stop' });
     pending.destroy();
 });

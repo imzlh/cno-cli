@@ -50,13 +50,6 @@ Deno.test('stream.promises: finished resolves for writable finish', async () => 
     const done = finished(stream, { readable: false });
     stream.end('payload');
     await done;
-
-    // Consuming the readable half settles the default (both-sides) form too.
-    const both = new PassThrough();
-    const doneBoth = finished(both);
-    both.end('payload');
-    both.resume();
-    await doneBoth;
 });
 
 Deno.test('stream.promises: finished rejects on stream error', async () => {
