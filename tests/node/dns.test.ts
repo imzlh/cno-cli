@@ -221,10 +221,30 @@ Deno.test('dns: lookupService promise API and validation match Node', async () =
     const promiseResult = await dnsp.lookupService('127.0.0.1', 80);
     strictEqual(typeof promiseResult.hostname, 'string');
     strictEqual(promiseResult.service, 'http');
-    throws(() => dnsp.lookupService('not-an-ip', 80), TypeError);
+    const invalidAddressValue = {
+        name: 'TypeError',
+        code: 'ERR_INVALID_ARG_VALUE',
+        message: "The argument 'address' is invalid. Received 'not-an-ip'",
+    };
+    throws(() => dnsp.lookupService('not-an-ip', 80), invalidAddressValue);
     throws(() => dnsp.lookupService('127.0.0.1', 1.5), RangeError);
-    throws(() => dns.lookupService('not-an-ip', 80, () => {}), TypeError);
+    throws(() => dns.lookupService('not-an-ip', 80, () => {}), invalidAddressValue);
     throws(() => dns.lookupService('127.0.0.1', 65536, () => {}), RangeError);
+
+    for (const { address, received } of [
+        { address: undefined, received: 'undefined' },
+        { address: null, received: 'null' },
+        { address: 1, received: 'type number (1)' },
+        { address: {}, received: 'an instance of Object' },
+    ]) {
+        const invalidAddress = {
+            name: 'TypeError',
+            code: 'ERR_INVALID_ARG_TYPE',
+            message: `The "address" argument must be of type string. Received ${received}`,
+        };
+        throws(() => Reflect.apply(dns.lookupService, dns, [address, 80, () => {}]), invalidAddress);
+        throws(() => Reflect.apply(dnsp.lookupService, dnsp, [address, 80]), invalidAddress);
+    }
 });
 
 // --- 9. reverse on a known IP -----------------------------------------------
