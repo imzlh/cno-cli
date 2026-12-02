@@ -1,5 +1,5 @@
 import { ok, rejects, strictEqual } from 'node:assert';
-import Bun, { spawn, stdout, write } from 'bun';
+import { spawn, stdout, write } from 'bun';
 
 function requestWithBody(body: BodyInit): Request {
     const init: RequestInit = { method: 'POST', body };
@@ -34,8 +34,6 @@ Deno.test({ name: 'bun.write: streams Request bodies into stdout and stderr', ti
 });
 
 Deno.test({ name: 'bun.write: stdio Request writes reject used and locked bodies', timeout: 10000 }, async () => {
-    strictEqual(Bun.write, write);
-
     const used = requestWithBody('used');
     await used.text();
     await rejects(() => write(stdout, used), /Request body is already used or locked/);

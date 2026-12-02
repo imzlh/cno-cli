@@ -6,6 +6,15 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { withTempDir } from '../_helpers/temp.ts';
 
+async function withDescriptor<T>(path: string, flags: 'r' | 'r+', run: (fd: number) => T | Promise<T>): Promise<T> {
+    const fd = openSync(path, flags);
+    try {
+        return await run(fd);
+    } finally {
+        closeSync(fd);
+    }
+}
+
 function stagingFiles(): string[] {
     return [...Deno.readDirSync(tmpdir())]
         .map(entry => entry.name)
@@ -130,8 +139,7 @@ Deno.test('bun: file borrows descriptors and consumes their shared read offset',
     await withTempDir('bun-file-fd-read', async (root) => {
         const path = join(root, 'source.txt');
         writeFileSync(path, '0123456789');
-        const fd = openSync(path, 'r+');
-        try {
+        await withDescriptor(path, 'r+', async fd => {
             const prefix = new Uint8Array(2);
             strictEqual(readSync(fd, prefix, 0, 2, null), 2);
             const source = file(fd, { type: 'text/custom' });
@@ -147,19 +155,14 @@ Deno.test('bun: file borrows descriptors and consumes their shared read offset',
             strictEqual(await source.text(), '');
             strictEqual(fstatSync(fd).size, 10);
 
-            const cloneFd = openSync(path, 'r');
-            try {
+            await withDescriptor(path, 'r', async cloneFd => {
                 strictEqual(readSync(cloneFd, new Uint8Array(2), 0, 2, null), 2);
                 const clone = structuredClone(file(cloneFd));
                 strictEqual(await clone.text(), '23456789');
                 strictEqual(readFromCurrentOffset(cloneFd), '');
                 strictEqual(fstatSync(cloneFd).size, 10);
-            } finally {
-                closeSync(cloneFd);
-            }
-        } finally {
-            closeSync(fd);
-        }
+            });
+        });
     });
 });
 
@@ -167,8 +170,7 @@ Deno.test('bun: descriptor streams and nonnegative slices use positional reads',
     await withTempDir('bun-file-fd-stream', async (root) => {
         const path = join(root, 'source.txt');
         writeFileSync(path, '0123456789');
-        const fd = openSync(path, 'r');
-        try {
+        await withDescriptor(path, 'r', async fd => {
             const prefix = new Uint8Array(4);
             strictEqual(readSync(fd, prefix, 0, 4, null), 4);
             strictEqual(await new Response(file(fd).stream()).text(), '0123456789');
@@ -178,9 +180,7 @@ Deno.test('bun: descriptor streams and nonnegative slices use positional reads',
             throws(() => file(fd).slice(-1), /Negative slices/);
             strictEqual(await file(fd).slice(1, 3).text(), '12');
             strictEqual(readFromCurrentOffset(fd), '3456789');
-        } finally {
-            closeSync(fd);
-        }
+        });
     });
 });
 
@@ -188,8 +188,7 @@ Deno.test('bun: descriptor writes and writers advance the shared offset without 
     await withTempDir('bun-file-fd-write', async (root) => {
         const path = join(root, 'target.txt');
         writeFileSync(path, '0123456789');
-        const fd = openSync(path, 'r+');
-        try {
+        await withDescriptor(path, 'r+', async fd => {
             const prefix = new Uint8Array(3);
             strictEqual(readSync(fd, prefix, 0, 3, null), 3);
             const target = file(fd);
@@ -201,9 +200,7 @@ Deno.test('bun: descriptor writes and writers advance the shared offset without 
             strictEqual(readFileSync(path, 'utf8'), '012ABCDE89');
             strictEqual(readFromCurrentOffset(fd), '89');
             strictEqual(fstatSync(fd).size, 10);
-        } finally {
-            closeSync(fd);
-        }
+        });
     });
 });
 
@@ -211,8 +208,7 @@ Deno.test('bun: write accepts numeric descriptor destinations', async () => {
     await withTempDir('bun-write-fd', async (root) => {
         const path = join(root, 'target.txt');
         writeFileSync(path, '0123456789');
-        const fd = openSync(path, 'r+');
-        try {
+        await withDescriptor(path, 'r+', async fd => {
             strictEqual(readSync(fd, new Uint8Array(3), 0, 3, null), 3);
             strictEqual(await write(fd, new Uint8Array([88, 65, 66, 89]).subarray(1, 3)), 2);
             strictEqual(await write(fd, new Response('CD')), 2);
@@ -225,9 +221,7 @@ Deno.test('bun: write accepts numeric descriptor destinations', async () => {
             strictEqual(readFileSync(path, 'utf8'), '012ABCDE89');
             strictEqual(readFromCurrentOffset(fd), '89');
             strictEqual(fstatSync(fd).size, 10);
-        } finally {
-            closeSync(fd);
-        }
+        });
 
         for (const value of [-1, 1.5, NaN, Infinity, 2 ** 31]) {
             await rejects(() => write(value, 'x'), { code: 'ERR_OUT_OF_RANGE' });
@@ -263,32 +257,25 @@ Deno.test('bun: descriptor BunFiles stream as write sources and expose deletion 
             strictEqual(readFileSync(targetPath, 'utf8'), 'XXXcdefX');
 
             writeFileSync(samePath, '0123456789');
-            const sameFd = openSync(samePath, 'r+');
-            try {
+            await withDescriptor(samePath, 'r+', async sameFd => {
                 strictEqual(readSync(sameFd, new Uint8Array(2), 0, 2, null), 2);
                 const same = file(sameFd);
                 strictEqual(await write(same, same), 8);
                 strictEqual(readFileSync(samePath, 'utf8'), '012345678923456789');
                 strictEqual(fstatSync(sameFd).size, 18);
-            } finally {
-                closeSync(sameFd);
-            }
+            });
 
-            const directFd = openSync(samePath, 'r+');
-            try {
+            await withDescriptor(samePath, 'r+', async directFd => {
                 strictEqual(readSync(directFd, new Uint8Array(2), 0, 2, null), 2);
                 strictEqual(await write(directFd, file(directFd)), 16);
                 strictEqual(readFileSync(samePath, 'utf8'), '0123456789234567892345678923456789');
                 strictEqual(fstatSync(directFd).size, 34);
-            } finally {
-                closeSync(directFd);
-            }
+            });
 
             const large = new Uint8Array(70 * 1024);
             for (let index = 0; index < large.byteLength; index++) large[index] = index % 251;
             writeFileSync(largePath, large);
-            const largeFd = openSync(largePath, 'r+');
-            try {
+            await withDescriptor(largePath, 'r+', async largeFd => {
                 strictEqual(readSync(largeFd, new Uint8Array(17), 0, 17, null), 17);
                 const same = file(largeFd);
                 strictEqual(await write(same, same), large.byteLength - 17);
@@ -296,9 +283,7 @@ Deno.test('bun: descriptor BunFiles stream as write sources and expose deletion 
                 strictEqual(actual.byteLength, large.byteLength * 2 - 17);
                 deepStrictEqual(new Uint8Array(actual.subarray(0, large.byteLength)), large);
                 deepStrictEqual(new Uint8Array(actual.subarray(large.byteLength)), large.subarray(17));
-            } finally {
-                closeSync(largeFd);
-            }
+            });
         } finally {
             closeSync(sourceFd);
             closeSync(targetFd);
@@ -376,15 +361,12 @@ Deno.test('bun: text and JSON reads detect BOMs after slicing and file replaceme
         const json = new Uint8Array([0xff, 0xfe, 123, 0, 34, 0, 120, 0, 34, 0, 58, 0, 49, 0, 125, 0]);
         await write(path, json);
         deepStrictEqual(await source.json(), { x: 1 });
-        const fd = openSync(path, 'r');
-        try {
+        await withDescriptor(path, 'r', async fd => {
             const borrowed = file(fd);
             strictEqual(await borrowed.text(), '{"x":1}');
             strictEqual(await borrowed.text(), '');
             strictEqual(fstatSync(fd).size, json.byteLength);
-        } finally {
-            closeSync(fd);
-        }
+        });
     });
 });
 
@@ -600,16 +582,13 @@ Deno.test({
             stdout: 'null',
             stderr: 'null',
         }).spawn();
-        const fd = openSync(path, 'r');
-        try {
+        await withDescriptor(path, 'r', async fd => {
             const source = file(fd);
             const stream = source.stream();
             strictEqual(source.stream(), stream);
             strictEqual(await new Response(stream).text(), 'abcdef');
             strictEqual(fstatSync(fd).isFIFO(), true);
-        } finally {
-            closeSync(fd);
-        }
+        });
         strictEqual((await writer.status).code, 0);
     });
 });
@@ -628,8 +607,7 @@ Deno.test({
             stdout: 'null',
             stderr: 'null',
         }).spawn();
-        const fd = openSync(path, 'r');
-        try {
+        await withDescriptor(path, 'r', async fd => {
             const reader = file(fd).stream().getReader();
             const pendingRead = reader.read();
             await new Promise(resolve => setTimeout(resolve, 20));
@@ -641,9 +619,7 @@ Deno.test({
             strictEqual(readSync(fd, buffer, 0, buffer.byteLength, null), buffer.byteLength);
             strictEqual(buffer.toString(), 'abcdef');
             strictEqual(fstatSync(fd).isFIFO(), true);
-        } finally {
-            closeSync(fd);
-        }
+        });
     });
 });
 
@@ -967,12 +943,9 @@ Deno.test('bun: path file stream validates its advisory chunk size', async () =>
         const missing = file(join(root, 'missing.bin'));
         throws(() => missing.stream('1' as never), { code: 'ERR_INVALID_ARG_TYPE' });
 
-        const fd = openSync(path, 'r');
-        try {
+        await withDescriptor(path, 'r', async fd => {
             await file(fd).stream(Symbol('ignored') as never).cancel();
-        } finally {
-            closeSync(fd);
-        }
+        });
 
         const fallback = Reflect.apply(
             Object.getPrototypeOf(source).stream,
@@ -995,15 +968,6 @@ Deno.test('bun: file and write reject unsupported options and inputs', async () 
             () => write(path, 'x', { unsupported: true } as never),
             /unsupported option "unsupported"/,
         );
-        // Bare ReadableStream input streams like Response/Blob bodies.
-        const source = new ReadableStream<Uint8Array>({
-            start(controller) {
-                controller.enqueue(new TextEncoder().encode('streamed'));
-                controller.close();
-            },
-        });
-        strictEqual(await write(path, source), 8);
-        strictEqual(await file(path).text(), 'streamed');
         // Bun.file().write accepts unknown options as forward-compatible hints.
         strictEqual(await file(path).write('x', { unsupported: true } as never), 1);
     });

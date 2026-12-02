@@ -45,8 +45,7 @@ Deno.test('bun:sqlite matches Bun constructor and exec alias shape', () => {
     }
 });
 
-Deno.test('bun:sqlite exposes Statement execution methods as own enumerable fields', () => {
-    const db = new Database(':memory:');
+Deno.test('bun:sqlite exposes Statement execution methods as own enumerable fields', () => withDatabase(db => {
     const statement = db.prepare<{ value: number }>('SELECT ? AS value');
     const other = db.prepare<{ value: number }>('SELECT ? AS value');
     const methods = ['get', 'all', 'iterate', 'values', 'raw', 'run'] as const;
@@ -67,9 +66,8 @@ Deno.test('bun:sqlite exposes Statement execution methods as own enumerable fiel
     } finally {
         statement.finalize();
         other.finalize();
-        db.close();
     }
-});
+}));
 
 Deno.test('bun:sqlite runs statements and preserves binding types', () => withDatabase(db => {
     deepStrictEqual(db.run('CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, data BLOB)'), {
@@ -114,8 +112,7 @@ Deno.test('bun:sqlite runs statements and preserves binding types', () => withDa
     ).get(99), null);
 }));
 
-Deno.test('bun:sqlite recognizes BLOBs by binary internal slots', () => {
-    const db = new Database(':memory:');
+Deno.test('bun:sqlite recognizes BLOBs by binary internal slots', () => withDatabase(db => {
     const statement = db.query<{ hex: string }>('SELECT hex(?) AS hex');
     const blobHex = (value: unknown) => statement.get([value])?.hex;
     const originalIsView = ArrayBuffer.isView;
@@ -172,9 +169,8 @@ Deno.test('bun:sqlite recognizes BLOBs by binary internal slots', () => {
         insert.finalize();
     } finally {
         ArrayBuffer.isView = originalIsView;
-        db.close();
     }
-});
+}));
 
 Deno.test('bun:sqlite matches Bun named and positional binding rules', () => withDatabase(db => {
     strictEqual(db.query<{ value: number | null }>('SELECT ? AS value').get()?.value, null);
@@ -214,8 +210,7 @@ Deno.test('bun:sqlite matches Bun named and positional binding rules', () => wit
 
 Deno.test('bun:sqlite safeIntegers controls rows, results, and overflow binding', () => {
     const value = 9_007_199_254_740_993n;
-    const db = new Database(':memory:');
-    try {
+    withDatabase(db => {
         db.run('CREATE TABLE values_table (value INTEGER)');
         db.run('INSERT INTO values_table VALUES (?)', value);
         strictEqual(db.query('SELECT value FROM values_table').get()?.value, Number(value));
@@ -227,9 +222,7 @@ Deno.test('bun:sqlite safeIntegers controls rows, results, and overflow binding'
             lastInsertRowid: 2,
         });
         strictEqual(db.query('SELECT value FROM values_table ORDER BY rowid').all()[1]?.value, 5);
-    } finally {
-        db.close();
-    }
+    });
 
     const safeDb = new Database(':memory:', { safeIntegers: true });
     try {
@@ -247,8 +240,7 @@ Deno.test('bun:sqlite safeIntegers controls rows, results, and overflow binding'
     }
 });
 
-Deno.test('bun:sqlite safeIntegers coerces setters and rejects finalized statements', () => {
-    const db = new Database(':memory:');
+Deno.test('bun:sqlite safeIntegers coerces setters and rejects finalized statements', () => withDatabase(db => {
     const statement = db.query('SELECT 1 AS value');
     try {
         strictEqual(statement.safeIntegers(), false);
@@ -267,9 +259,8 @@ Deno.test('bun:sqlite safeIntegers coerces setters and rejects finalized stateme
         throws(() => statement.raw(), /Statement has finalized/);
     } finally {
         statement.finalize();
-        db.close();
     }
-});
+}));
 
 Deno.test('bun:sqlite iterate defers finalized-state errors until iteration begins', () => {
     const db = new Database(':memory:');
@@ -316,11 +307,7 @@ Deno.test('bun:sqlite transactions commit, roll back, and nest with savepoints',
     });
     const outer = db.transaction(() => {
         db.run('INSERT INTO events VALUES (4)');
-        try {
-            inner();
-        } catch (error) {
-            strictEqual((error as Error).message, 'inner rollback');
-        }
+        throws(() => inner(), { message: 'inner rollback' });
         db.run('INSERT INTO events VALUES (6)');
     });
     outer.deferred();

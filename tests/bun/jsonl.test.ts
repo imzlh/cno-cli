@@ -191,15 +191,12 @@ Deno.test('bun: JSONL.parseChunk rejects DataView and ArrayBuffer through the er
 });
 
 Deno.test('bun: JSONL keeps detached DataView rejection separate from detached typed arrays', () => {
-    const dataBuffer = enc('[1]\n').buffer;
-    const dataView = new DataView(dataBuffer);
-    structuredClone(dataBuffer, { transfer: [dataBuffer] });
+    const buffer = enc('[1]\n').buffer;
+    const dataView = new DataView(buffer);
+    const typedView = new Uint8Array(buffer);
+    structuredClone(buffer, { transfer: [buffer] });
     throws(() => JSONL.parse(dataView), SyntaxError);
     strictEqual(parseJSONLChunk(dataView).error instanceof SyntaxError, true);
-
-    const typedBuffer = enc('[1]\n').buffer;
-    const typedView = new Uint8Array(typedBuffer);
-    structuredClone(typedBuffer, { transfer: [typedBuffer] });
     throws(() => JSONL.parse(typedView), TypeError);
     throws(() => parseJSONLChunk(typedView), TypeError);
 });
@@ -328,8 +325,9 @@ Deno.test('bun: JSONL classifies number-shaped tokens at nested EOF boundaries',
 Deno.test('bun: JSONL single-byte EOF classification matches the oracle', () => {
     // Punctuation that stays pending at end of input, then errors once a newline follows.
     for (const ch of [',', ':', ';', '=', '(', ')', '.', '-', '[', '{', ']', '}', '"', '$', '_']) {
-        strictEqual(parseJSONLChunk(ch).done, false, ch);
-        strictEqual(parseJSONLChunk(ch).error, null, ch);
+        const result = parseJSONLChunk(ch);
+        strictEqual(result.done, false, ch);
+        strictEqual(result.error, null, ch);
     }
     for (const ch of ['<', '>', '?', '@', '\\', '^', '`', '|', '~', '!', '#', '%', '&', "'", '*', '+', '/']) {
         strictEqual(parseJSONLChunk(ch).error instanceof SyntaxError, true, ch);
