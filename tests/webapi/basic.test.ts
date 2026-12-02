@@ -790,13 +790,8 @@ Deno.test('structuredClone: clones Error standard fields only', () => {
 });
 
 Deno.test('structuredClone: unsupported objects throw DataCloneError', () => {
-    for (const value of [new WeakMap(), new WeakSet(), Promise.resolve(1)]) {
-        let threw = false;
-        try { structuredClone(value); } catch (error) {
-            threw = true;
-            strictEqual((error as Error).name, 'DataCloneError');
-        }
-        ok(threw, `${Object.prototype.toString.call(value)} must not be cloneable`);
+    for (const value of [new WeakMap(), new WeakSet(), Promise.resolve(1), () => {}]) {
+        throws(() => structuredClone(value), { name: 'DataCloneError' }, `${Object.prototype.toString.call(value)} must not be cloneable`);
     }
 });
 
@@ -890,31 +885,11 @@ Deno.test('structuredClone: invalid transfer list entry throws before detach', (
 
 // --- 11. atob/btoa round-trip ---------------------------------------------
 
-Deno.test('atob/btoa: round-trip binary-safe', () => {
+Deno.test('atob/btoa: known vectors and binary-string round-trip', () => {
+    for (const [binary, encoded] of [['f', 'Zg=='], ['fo', 'Zm8='], ['foo', 'Zm9v']] as const) {
+        strictEqual(btoa(binary), encoded);
+        strictEqual(atob(encoded), binary);
+    }
     const bin = 'Hello, world! 123';
     strictEqual(atob(btoa(bin)), bin);
-});
-
-// --- 12. btoa encodes binary ----------------------------------------------
-
-Deno.test('btoa: produces base64', () => {
-    ok(btoa('f') === 'Zg==');
-    ok(btoa('fo') === 'Zm8=');
-    ok(btoa('foo') === 'Zm9v');
-});
-
-// --- 13. atob decodes -----------------------------------------------------
-
-Deno.test('atob: decodes base64', () => {
-    strictEqual(atob('Zg=='), 'f');
-    strictEqual(atob('Zm8='), 'fo');
-    strictEqual(atob('Zm9v'), 'foo');
-});
-
-// --- 14. structuredClone throws on functions ------------------------------
-
-Deno.test('structuredClone: throws on function', () => {
-    let threw = false;
-    try { structuredClone(() => {}); } catch { threw = true; }
-    ok(threw, 'functions must not be cloneable');
 });

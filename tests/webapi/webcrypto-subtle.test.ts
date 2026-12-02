@@ -1,22 +1,17 @@
-import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
+import { deepStrictEqual, notDeepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 import { decodeUtf8, encodeUtf8 } from '../_helpers/bytes.ts';
 
 // webcrypto subtle: tricky cases are (1) sign/verify round-trip, (2) digest
 // stability, (3) AES-GCM encrypt/decrypt with a random IV, and (4) the
 // CryptoKey.usages guard (a key made for sign must reject decrypt).
 
-Deno.test('webcrypto: sha-256 digest is stable and 32 bytes', async () => {
-    const data = encodeUtf8('hello');
-    const d1 = await crypto.subtle.digest('SHA-256', data);
-    const d2 = await crypto.subtle.digest('SHA-256', data);
-    strictEqual(d1.byteLength, 32);
-    ok(arrayBufferEqual(d1, d2), 'same input must yield same digest');
-});
-
-Deno.test('webcrypto: sha-256 differs for different input', async () => {
-    const a = await crypto.subtle.digest('SHA-256', encodeUtf8('a'));
-    const b = await crypto.subtle.digest('SHA-256', encodeUtf8('b'));
-    ok(!arrayBufferEqual(a, b));
+Deno.test('webcrypto: SHA-256 digests are stable, sized and input-dependent', async () => {
+    const [first, repeated, left, right] = await Promise.all(
+        ['hello', 'hello', 'a', 'b'].map(input => crypto.subtle.digest('SHA-256', encodeUtf8(input))),
+    );
+    strictEqual(first.byteLength, 32);
+    deepStrictEqual(new Uint8Array(first), new Uint8Array(repeated));
+    notDeepStrictEqual(new Uint8Array(left), new Uint8Array(right));
 });
 
 Deno.test('webcrypto upstream: digest consumes only the supplied BufferSource view range', async () => {
@@ -26,8 +21,8 @@ Deno.test('webcrypto upstream: digest consumes only the supplied BufferSource vi
     const plain = await crypto.subtle.digest('SHA-256', encodeUtf8('hello'));
     const full = await crypto.subtle.digest('SHA-256', source);
 
-    ok(arrayBufferEqual(sliced, plain));
-    ok(!arrayBufferEqual(sliced, full));
+    deepStrictEqual(new Uint8Array(sliced), new Uint8Array(plain));
+    notDeepStrictEqual(new Uint8Array(sliced), new Uint8Array(full));
 });
 
 Deno.test('webcrypto upstream: unsupported digest algorithms reject', async () => {
@@ -48,42 +43,19 @@ Deno.test('webcrypto upstream: unsupported digest algorithms reject', async () =
     );
 });
 
-Deno.test('webcrypto: HMAC sign then verify succeeds', async () => {
-    const key = await crypto.subtle.generateKey(
-        { name: 'HMAC', hash: 'SHA-256' },
-        true,
-        ['sign', 'verify'],
-    );
-    const data = encodeUtf8('message');
-    const sig = await crypto.subtle.sign('HMAC', key, data);
-    ok(sig.byteLength > 0, 'signature must be non-empty');
-    const valid = await crypto.subtle.verify('HMAC', key, sig, data);
-    strictEqual(valid, true);
-});
-
-Deno.test('webcrypto: HMAC SHA-384 sign then verify succeeds', async () => {
-    const key = await crypto.subtle.generateKey(
-        { name: 'HMAC', hash: 'SHA-384' },
-        true,
-        ['sign', 'verify'],
-    );
-    const data = encodeUtf8('sha384 message');
-    const signature = await crypto.subtle.sign('HMAC', key, data);
-    strictEqual(signature.byteLength, 48);
-    strictEqual(await crypto.subtle.verify('HMAC', key, signature, data), true);
-});
-
-Deno.test('webcrypto: HMAC verify fails on tampered data', async () => {
-    const key = await crypto.subtle.generateKey(
-        { name: 'HMAC', hash: 'SHA-256' },
-        true,
-        ['sign', 'verify'],
-    );
-    const data = encodeUtf8('message');
-    const sig = await crypto.subtle.sign('HMAC', key, data);
-    const tampered = encodeUtf8('messagf');
-    const valid = await crypto.subtle.verify('HMAC', key, sig, tampered);
-    strictEqual(valid, false);
+Deno.test('webcrypto: HMAC hash variants sign, verify and reject tampered data', async () => {
+    for (const [hash, size, message] of [['SHA-256', 32, 'message'], ['SHA-384', 48, 'sha384 message']] as const) {
+        const key = await crypto.subtle.generateKey(
+            { name: 'HMAC', hash },
+            true,
+            ['sign', 'verify'],
+        );
+        const data = encodeUtf8(message);
+        const signature = await crypto.subtle.sign('HMAC', key, data);
+        strictEqual(signature.byteLength, size);
+        strictEqual(await crypto.subtle.verify('HMAC', key, signature, data), true);
+        strictEqual(await crypto.subtle.verify('HMAC', key, signature, encodeUtf8('messagf')), false);
+    }
 });
 
 Deno.test('webcrypto upstream: RSA-PSS and RSASSA sign verify round-trips', async () => {
@@ -130,7 +102,7 @@ Deno.test('webcrypto upstream: ECDSA sign verify and key direction errors', asyn
     await rejects(() => crypto.subtle.verify(algorithm, keyPair.privateKey, signature, data), DOMException);
 });
 
-Deno.test('webcrypto: AES-GCM encrypt then decrypt round-trips', async () => {
+Deno.test('webcrypto: AES-GCM round-trips and rejects incorrect or missing IVs', async () => {
     const key = await crypto.subtle.generateKey(
         { name: 'AES-GCM', length: 256 },
         true,
@@ -142,6 +114,10 @@ Deno.test('webcrypto: AES-GCM encrypt then decrypt round-trips', async () => {
     ok(ct.byteLength > plaintext.byteLength, 'ciphertext must include tag');
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
     strictEqual(decodeUtf8(pt), 'secret-data');
+    const badIv = iv.slice();
+    badIv[0] ^= 1;
+    await rejects(() => crypto.subtle.decrypt({ name: 'AES-GCM', iv: badIv }, key, ct), DOMException);
+    await rejects(() => crypto.subtle.decrypt({ name: 'AES-GCM', badIv } as unknown as AesGcmParams, key, ct));
 });
 
 Deno.test('webcrypto upstream: RSA-OAEP preserves hashes, labels and plaintext size limits', async () => {
@@ -176,24 +152,6 @@ Deno.test('webcrypto upstream: RSA-OAEP preserves hashes, labels and plaintext s
             );
         }
     }
-});
-
-Deno.test('webcrypto: AES-GCM with wrong IV fails to decrypt', async () => {
-    const key = await crypto.subtle.generateKey(
-        { name: 'AES-GCM', length: 256 },
-        true,
-        ['encrypt', 'decrypt'],
-    );
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encodeUtf8('x'));
-    const badIv = crypto.getRandomValues(new Uint8Array(12));
-    let threw = false;
-    try {
-        await crypto.subtle.decrypt({ name: 'AES-GCM', badIv }, key, ct);
-    } catch {
-        threw = true;
-    }
-    ok(threw, 'decryption with wrong IV must fail');
 });
 
 Deno.test('webcrypto upstream: AES-GCM tagLength is measured in bits', async () => {
@@ -241,22 +199,6 @@ Deno.test('webcrypto upstream: AES-GCM rejects ciphertext shorter than its tag',
             return true;
         },
     );
-});
-
-Deno.test('webcrypto: key usages guard rejects off-label use', async () => {
-    const key = await crypto.subtle.generateKey(
-        { name: 'HMAC', hash: 'SHA-256' },
-        false,
-        ['sign'],
-    );
-    ok(!key.usages.includes('verify'), 'sign-only key must not list verify');
-    let threw = false;
-    try {
-        await crypto.subtle.verify('HMAC', key, new Uint8Array(32), new Uint8Array(2));
-    } catch {
-        threw = true;
-    }
-    ok(threw, 'verify with a sign-only key must throw');
 });
 
 Deno.test('webcrypto upstream: HMAC raw and JWK import export match known vector', async () => {
@@ -370,6 +312,7 @@ Deno.test('webcrypto upstream: CryptoKey has native-like shape and is not direct
     strictEqual(key.extractable, false);
     deepStrictEqual(key.usages, ['sign']);
     strictEqual(key.algorithm.name, 'HMAC');
+    await rejects(() => crypto.subtle.verify('HMAC', key, new Uint8Array(32), new Uint8Array(2)));
 });
 
 Deno.test('webcrypto upstream: exportKey rejects non-extractable keys with DOMException', async () => {
@@ -391,7 +334,7 @@ Deno.test('webcrypto upstream: PBKDF2 deriveKey and deriveBits are deterministic
     const bits1 = await crypto.subtle.deriveBits(params, baseKey, 128);
     const bits2 = await crypto.subtle.deriveBits(params, baseKey, 128);
     strictEqual(bits1.byteLength, 16);
-    ok(arrayBufferEqual(bits1, bits2));
+    deepStrictEqual(new Uint8Array(bits1), new Uint8Array(bits2));
 
     const derived = await crypto.subtle.deriveKey(
         params,
@@ -468,13 +411,6 @@ Deno.test('webcrypto upstream: AES-CBC import encrypt decrypt round-trips', asyn
     deepStrictEqual(new Uint8Array(decrypted), new Uint8Array([1, 2, 3, 4, 5, 6]));
 });
 
-Deno.test('webcrypto: getRandomValues fills and mutates the array', () => {
-    const a = new Uint8Array(16);
-    const r = crypto.getRandomValues(a);
-    strictEqual(r, a, 'getRandomValues must return the same buffer');
-    ok(a.some((b) => b !== 0), 'random bytes must not all be zero');
-});
-
 Deno.test('webcrypto upstream: getRandomValues supports integer typed arrays', () => {
     const views = [
         new Int8Array(32),
@@ -490,7 +426,7 @@ Deno.test('webcrypto upstream: getRandomValues supports integer typed arrays', (
 
     for (const view of views) {
         strictEqual(crypto.getRandomValues(view), view);
-        ok(valuesOf(view).some((value) => value !== 0 && value !== 0n), `${view.constructor.name} should be filled`);
+        ok(new Uint8Array(view.buffer, view.byteOffset, view.byteLength).some(byte => byte !== 0), `${view.constructor.name} should be filled`);
     }
 });
 
@@ -510,18 +446,3 @@ Deno.test('webcrypto upstream: randomUUID returns RFC 4122 version 4 UUID string
     ok(pattern.test(second));
     strictEqual(first === second, false);
 });
-
-function arrayBufferEqual(a: ArrayBuffer, b: ArrayBuffer): boolean {
-    if (a.byteLength !== b.byteLength) return false;
-    const x = new Uint8Array(a), y = new Uint8Array(b);
-    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
-    return true;
-}
-
-function valuesOf(view: ArrayBufferView): Array<number | bigint> {
-    if (view instanceof BigInt64Array || view instanceof BigUint64Array) return Array.from(view);
-    if (view instanceof Int8Array || view instanceof Uint8Array || view instanceof Uint8ClampedArray) return Array.from(view);
-    if (view instanceof Int16Array || view instanceof Uint16Array) return Array.from(view);
-    if (view instanceof Int32Array || view instanceof Uint32Array) return Array.from(view);
-    return [];
-}
