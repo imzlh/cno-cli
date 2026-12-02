@@ -17,25 +17,6 @@ Deno.test('tty: isatty false for regular file', () => {
     }
 });
 
-// --- 2. isatty returns boolean --------------------------------------------
-
-Deno.test('tty: isatty returns boolean', () => {
-    const fd = fs.openSync(thisFile, 'r');
-    try {
-        ok(typeof tty.isatty(fd) === 'boolean');
-    } finally {
-        fs.closeSync(fd);
-    }
-});
-
-// --- 3. isatty on stdin/stdout/stderr returns boolean ---------------------
-
-Deno.test('tty: isatty on stdio fds returns boolean', () => {
-    for (const fd of [0, 1, 2]) {
-        ok(typeof tty.isatty(fd) === 'boolean');
-    }
-});
-
 Deno.test('tty: isatty on stdio fds matches process stdio isTTY flags', () => {
     strictEqual(tty.isatty(0), !!process.stdin?.isTTY);
     strictEqual(tty.isatty(1), !!process.stdout?.isTTY);

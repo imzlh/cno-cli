@@ -1,12 +1,10 @@
 import { ok, strictEqual, throws } from 'node:assert';
 import * as inspector from 'node:inspector';
 
-// --- 1. inspector.url() returns a string or undefined ----------------------
+// --- 1. inspector.url() is inactive by default -----------------------------
 
-Deno.test('inspector: url() returns string or undefined', () => {
-    const u = inspector.url();
-    ok(u === undefined || typeof u === 'string');
-    strictEqual(u, undefined);
+Deno.test('inspector: url() is undefined when inactive', () => {
+    strictEqual(inspector.url(), undefined);
 });
 
 Deno.test('inspector: waitForDebugger rejects inactive inspector without starting it', () => {
@@ -26,12 +24,6 @@ Deno.test('inspector: console object exists', () => {
 
 Deno.test('inspector: close returns undefined when inspector is not active', () => {
     strictEqual(inspector.close(), undefined);
-});
-
-// --- 5. inspector.Session is a class ---------------------------------------
-
-Deno.test('inspector: Session is a constructor', () => {
-    ok(typeof inspector.Session === 'function');
 });
 
 // --- 6. Session.post / on / connect / disconnect ---------------------------

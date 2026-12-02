@@ -19,22 +19,6 @@ Deno.test('async_hooks: triggerAsyncId returns number', () => {
     ok(typeof id === 'number' && id >= 0);
 });
 
-// --- 3. createHook returns {enable, disable} --------------------------------
-
-Deno.test('async_hooks: createHook returns handle', () => {
-    const hook = async_hooks.createHook({
-        init() {},
-        before() {},
-        after() {},
-        destroy() {},
-        promiseResolve() {},
-    });
-    ok(typeof hook.enable === 'function');
-    ok(typeof hook.disable === 'function');
-    hook.enable();
-    hook.disable();
-});
-
 // --- 4. AsyncLocalStorage get/set/run ---------------------------------------
 
 Deno.test('async_hooks: AsyncLocalStorage run/getStore', () => {
@@ -111,31 +95,15 @@ Deno.test('async_hooks: scope disposal restores its previous store after disable
 // --- 8. AsyncLocalStorage snapshot restores captured store -----------------
 
 Deno.test('async_hooks: AsyncLocalStorage.snapshot restores captured store', () => {
-    const AsyncLocalStorageCtor = (async_hooks as typeof async_hooks & {
-        AsyncLocalStorage: typeof async_hooks.AsyncLocalStorage & {
-            snapshot?: () => <T>(fn: () => T) => T;
-        };
-    }).AsyncLocalStorage;
-    strictEqual(typeof AsyncLocalStorageCtor.snapshot, 'function');
-
     const als = new async_hooks.AsyncLocalStorage<string>();
     als.run('outer', () => {
-        const snapshot = AsyncLocalStorageCtor.snapshot!();
+        const snapshot = async_hooks.AsyncLocalStorage.snapshot();
         als.run('inner', () => {
             strictEqual(als.getStore(), 'inner');
             strictEqual(snapshot(() => als.getStore()), 'outer');
             strictEqual(als.getStore(), 'inner');
         });
     });
-});
-
-// --- 9. AsyncResource is a class --------------------------------------------
-
-Deno.test('async_hooks: AsyncResource is a constructor', () => {
-    const { AsyncResource } = async_hooks;
-    ok(typeof AsyncResource === 'function');
-    const res = new AsyncResource('test');
-    ok(typeof res.asyncId === 'function' || typeof (res as any).asyncId === 'number');
 });
 
 Deno.test('async_hooks: AsyncResource asyncId and triggerAsyncId return numbers', () => {
@@ -246,16 +214,9 @@ Deno.test('async_hooks: AsyncLocalStorage.enterWith sets current store', async (
 });
 
 Deno.test('async_hooks: AsyncLocalStorage.bind captures creation context', () => {
-    const AsyncLocalStorageCtor = (async_hooks as typeof async_hooks & {
-        AsyncLocalStorage: typeof async_hooks.AsyncLocalStorage & {
-            bind?: <T extends (...args: never[]) => unknown>(fn: T) => T;
-        };
-    }).AsyncLocalStorage;
-    strictEqual(typeof AsyncLocalStorageCtor.bind, 'function');
-
     const als = new async_hooks.AsyncLocalStorage<string>();
     als.run('outer', () => {
-        const bound = AsyncLocalStorageCtor.bind!(() => als.getStore());
+        const bound = async_hooks.AsyncLocalStorage.bind(() => als.getStore());
         als.run('inner', () => {
             strictEqual(bound(), 'outer');
             strictEqual(als.getStore(), 'inner');
