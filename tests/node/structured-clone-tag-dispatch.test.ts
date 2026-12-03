@@ -656,25 +656,22 @@ Deno.test('structuredClone: a SharedArrayBuffer survives even with its prototype
 });
 
 Deno.test('structuredClone: Promise and WeakMap still throw with their prototype tags deleted', () => {
+    const cases: ReadonlyArray<readonly [string, object, () => unknown]> = [
+        ['Promise', Promise.prototype, () => Promise.resolve(1)],
+        ['WeakMap', WeakMap.prototype, () => new WeakMap()],
+    ];
     for (const [name, clone] of ENTRIES) {
-        withoutToStringTag(Promise.prototype, () => {
-            const promise = Promise.resolve(1);
-            strictEqual(tagOf(promise), '[object Object]', `${name}: precondition, Promise tag deleted`);
-            throws(
-                () => clone(promise),
-                { name: 'DataCloneError' },
-                `${name}: Promise must still be rejected`,
-            );
-        });
-        withoutToStringTag(WeakMap.prototype, () => {
-            const weak = new WeakMap();
-            strictEqual(tagOf(weak), '[object Object]', `${name}: precondition, WeakMap tag deleted`);
-            throws(
-                () => clone(weak),
-                { name: 'DataCloneError' },
-                `${name}: WeakMap must still be rejected`,
-            );
-        });
+        for (const [label, prototype, make] of cases) {
+            withoutToStringTag(prototype, () => {
+                const value = make();
+                strictEqual(tagOf(value), '[object Object]', `${name}: precondition, ${label} tag deleted`);
+                throws(
+                    () => clone(value),
+                    { name: 'DataCloneError' },
+                    `${name}: ${label} must still be rejected`,
+                );
+            });
+        }
     }
 });
 
