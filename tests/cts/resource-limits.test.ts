@@ -4,38 +4,15 @@
 
 import { ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
+import { runCno } from '../_helpers/cli-run';
 import { withTempDir } from '../_helpers/temp.ts';
 
-interface RunResult { code: number; stdout: string; stderr: string }
-
-async function runCno(args: string[], cwd?: string, env?: Record<string, string>): Promise<RunResult> {
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
-    const output = await new Deno.Command(execPath, {
-        args,
-        cwd,
-        stdout: 'piped',
-        stderr: 'piped',
-        env: { CTS_SILENT: 'true', ...env },
-    }).output();
-    return {
-        code: output.code,
-        stdout: decodeUtf8(output.stdout),
-        stderr: decodeUtf8(output.stderr),
-    };
-}
-
-// `buf` stresses typed-array backing stores; `heap` can leave too little room
-// to create an Error. CAP bounds an unenforced runtime. Keep CHUNK_MB large and
+// CAP bounds an unenforced runtime. Keep CHUNK_MB large and
 // clear `sink` before reporting: an OOM leaves less than one chunk free.
 const CHUNK_MB = 4;
 
-function allocSrc(shape: 'buf' | 'heap', capMB: number, useTry: boolean): string {
-    const body = shape === 'buf'
-        ? `sink.push(new Uint8Array(${CHUNK_MB} * 1024 * 1024)); mb += ${CHUNK_MB};`
-        : `const row = new Array(4096);
-           for (let i = 0; i < 4096; i++) row[i] = ('x' + mb + '_' + i).repeat(8);
-           sink.push(row); mb += 0.25;`;
+function allocSrc(capMB: number, useTry: boolean): string {
+    const body = `sink.push(new Uint8Array(${CHUNK_MB} * 1024 * 1024)); mb += ${CHUNK_MB};`;
     const alloc = `
         const sink = [];
         let mb = 0;
@@ -94,30 +71,15 @@ function workerAllocSrc(report?: string): string {
     `;
 }
 
-// --- 1. memory limit is enforced at all -------------------------------------
-
-Deno.test('resource-limits: --memory-limit refuses allocation past the cap', async () => {
-    await withTempDir('rl-enforce', async (dir) => {
-        const f = join(dir, 'a.js');
-        Deno.writeTextFileSync(f, allocSrc('buf', CAP, true));
-        const r = await runCno([`--memory-limit=${MEM}`, 'run', f], dir);
-        ok(!r.stdout.includes('COMPLETED-NO-OOM'),
-            `allocation of ${CAP}MB must be refused under ${MEM}; got: ${r.stdout}`);
-        // quickjs-ng #1814 made InternalError uncatchable, so the OOM aborts
-        // the runtime instead of landing in the user's catch (V8 parity: an
-        // exhausted heap is fatal). The refusal must still be loud.
-        ok(r.code !== 0, `refused allocation must exit non-zero, got ${r.code}`);
-        ok(/out of memory/i.test(r.stderr), `stderr must diagnose the OOM, got: ${r.stderr}`);
-    });
-});
-
 // --- 2. the OOM aborts the runtime even from inside try/catch (V8 parity) ----
 
 Deno.test('resource-limits: OOM is a fatal abort even inside try/catch', async () => {
     await withTempDir('rl-catch', async (dir) => {
         const f = join(dir, 'a.js');
-        Deno.writeTextFileSync(f, allocSrc('buf', CAP, true));
+        Deno.writeTextFileSync(f, allocSrc(CAP, true));
         const r = await runCno([`--memory-limit=${MEM}`, 'run', f], dir);
+        ok(!r.stdout.includes('COMPLETED-NO-OOM'),
+            `allocation of ${CAP}MB must be refused under ${MEM}; got: ${r.stdout}`);
         // Uncatchable InternalError: the catch block never runs, so no END and
         // no CAUGHT on stdout — the runtime dumps the error and exits 1.
         ok(!r.stdout.includes('END'),
@@ -132,7 +94,7 @@ Deno.test('resource-limits: OOM is a fatal abort even inside try/catch', async (
 Deno.test('resource-limits: uncaught OOM exits non-zero with a stderr diagnostic', async () => {
     await withTempDir('rl-uncaught', async (dir) => {
         const f = join(dir, 'a.js');
-        Deno.writeTextFileSync(f, allocSrc('buf', CAP, false));
+        Deno.writeTextFileSync(f, allocSrc(CAP, false));
         const r = await runCno([`--memory-limit=${MEM}`, 'run', f], dir);
         ok(!r.stdout.includes('COMPLETED-NO-OOM'), 'allocation must be refused');
         ok(r.code !== 0, `uncaught OOM must exit non-zero, got ${r.code}`);
@@ -388,7 +350,7 @@ Deno.test('resource-limits: a modest --max-stack-size still runs the script', as
 Deno.test('resource-limits: CTS_MEMORY_LIMIT is enforced in the main thread', async () => {
     await withTempDir('rl-env', async (dir) => {
         const f = join(dir, 'a.js');
-        Deno.writeTextFileSync(f, allocSrc('buf', CAP, true));
+        Deno.writeTextFileSync(f, allocSrc(CAP, true));
         const r = await runCno(['run', f], dir, { CTS_MEMORY_LIMIT: MEM });
         ok(!r.stdout.includes('COMPLETED-NO-OOM'),
             `CTS_MEMORY_LIMIT=${MEM} must refuse ${CAP}MB; got: ${r.stdout}`);
