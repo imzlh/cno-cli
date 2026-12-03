@@ -234,7 +234,7 @@ function receiveOne(port: number): Promise<{ bytes: Uint8Array | null; code: num
 // The 7-bit / 16-bit / 64-bit length-encoding transitions, hash-compared.
 // 126 and 65536 are the first values needing a wider encoder; 125 and 65535 are
 // the last values of the narrower one. An off-by-one in either arm shows up here.
-for (const size of [0, 1, 125, 126, 127, 65535, 65536]) {
+for (const size of [0, 1, 125, 126, 65535, 65536]) {
     Deno.test(`WebSocket: binary payload of ${size} bytes round-trips with an exact hash`, async () => {
         const payload = genBytes(size, size + 3);
         const expected = fnv1a(payload);

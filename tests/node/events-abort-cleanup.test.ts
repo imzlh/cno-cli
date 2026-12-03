@@ -14,11 +14,15 @@ for (const completion of ['remove', 'once', 'abort'] as const) {
         deepStrictEqual(getEventListeners(target, 'ready'), [listener]);
         if (completion === 'remove') target.removeEventListener('ready', listener);
         else if (completion === 'once') target.dispatchEvent(new Event('ready'));
-        else controller.abort();
+        else {
+            target.dispatchEvent(new Event('ready'));
+            strictEqual(calls, 1);
+            controller.abort();
+        }
         deepStrictEqual(getEventListeners(target, 'ready'), []);
         deepStrictEqual(getEventListeners(controller.signal, 'abort'), []);
         target.dispatchEvent(new Event('ready'));
-        strictEqual(calls, completion === 'once' ? 1 : 0);
+        strictEqual(calls, completion === 'remove' ? 0 : 1);
     });
 }
 

@@ -4,20 +4,6 @@ import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 // Event / EventTarget / CustomEvent
 // ============================================================================
 
-// --- 3. addEventListener with options.signal (AbortSignal) ----------------
-
-Deno.test('AbortSignal removes listener on abort', () => {
-    const et = new EventTarget();
-    const ac = new AbortController();
-    let count = 0;
-    et.addEventListener('e', () => { count++; }, { signal: ac.signal });
-    et.dispatchEvent(new Event('e'));
-    strictEqual(count, 1);
-    ac.abort();
-    et.dispatchEvent(new Event('e'));
-    strictEqual(count, 1, 'aborted listener must not fire');
-});
-
 Deno.test('Event and CustomEvent: types flags detail and phase constants', () => {
     strictEqual(Event.NONE, 0);
     strictEqual(Event.CAPTURING_PHASE, 1);
