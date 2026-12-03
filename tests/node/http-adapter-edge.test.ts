@@ -31,34 +31,22 @@ function get(url: string): Promise<{ status: number; statusMessage: string; body
     });
 }
 
-// --- 1. res.end(cb): callback fires on finish --------------------------------
-
-Deno.test({ name: 'http: res.end(callback) invokes callback once', timeout: 10000 }, async () => {
-    let calls = 0;
-    const server = http.createServer((_req, res) => {
-        res.end(() => { calls++; });
+for (const body of [undefined, 'payload']) {
+    Deno.test({ name: `http: res.end(${body === undefined ? 'callback' : 'data, callback'}) delivers its body and calls back once`, timeout: 10000 }, async () => {
+        let calls = 0;
+        const server = http.createServer((_req, res) => {
+            const onEnd = () => { calls++; };
+            if (body === undefined) res.end(onEnd);
+            else res.end(body, onEnd);
+        });
+        await withServer(server, async (port) => {
+            const result = await get(`http://127.0.0.1:${port}/`);
+            strictEqual(result.body, body ?? '');
+            await new Promise((r) => setTimeout(r, 50));
+            strictEqual(calls, 1, 'end callback must fire exactly once');
+        });
     });
-    await withServer(server, async (port) => {
-        await get(`http://127.0.0.1:${port}/`);
-        await new Promise((r) => setTimeout(r, 50));
-        strictEqual(calls, 1, 'end callback must fire exactly once');
-    });
-});
-
-// --- 2. res.end(data, cb): both data and callback delivered ----------------
-
-Deno.test({ name: 'http: res.end(data, cb) delivers body and fires callback', timeout: 10000 }, async () => {
-    let calls = 0;
-    const server = http.createServer((_req, res) => {
-        res.end('payload', () => { calls++; });
-    });
-    await withServer(server, async (port) => {
-        const r = await get(`http://127.0.0.1:${port}/`);
-        strictEqual(r.body, 'payload');
-        await new Promise((r) => setTimeout(r, 50));
-        strictEqual(calls, 1);
-    });
-});
+}
 
 // --- 3. writeHead(statusCode, statusMessage) preserves custom message ------
 

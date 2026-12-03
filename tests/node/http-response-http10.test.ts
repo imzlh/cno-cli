@@ -67,27 +67,6 @@ function headEnd(raw: Uint8Array): number {
     return i < 0 ? -1 : i + 4;
 }
 
-/**
- * Decode a chunked body the way a conforming client does, and report how many
- * bytes it consumed. `consumed` is what makes the keep-alive assertion possible:
- * the next response must begin exactly there.
- */
-function dechunk(raw: Uint8Array, start: number): { body: string; consumed: number } {
-    const t = text(raw);
-    let i = start;
-    let body = '';
-    for (;;) {
-        const nl = t.indexOf('\r\n', i);
-        if (nl < 0) return { body, consumed: i };
-        const size = parseInt(t.slice(i, nl), 16);
-        if (!Number.isFinite(size)) return { body, consumed: i };
-        i = nl + 2;
-        if (size === 0) return { body, consumed: i + 2 };
-        body += t.slice(i, i + size);
-        i += size + 2;
-    }
-}
-
 Deno.test({ name: 'http: an HTTP/1.0 client must never receive chunked encoding', timeout: 20000 }, async () => {
     const server = http.createServer((_req, res) => {
         // Streamed body with no Content-Length: on 1.1 this is chunked, but a

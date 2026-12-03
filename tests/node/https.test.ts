@@ -5,13 +5,15 @@ import * as tls from 'node:tls';
 
 const ssl = import.meta.use('ssl');
 
-function listenHttps(server: https.Server): Promise<void> {
+function listenHttps(server: https.Server): Promise<number> {
     return new Promise((resolve, reject) => {
         const onError = (err: Error) => reject(err);
         server.once('error', onError);
         server.listen(0, '127.0.0.1', () => {
             server.off('error', onError);
-            resolve();
+            const address = server.address();
+            if (!address || typeof address === 'string') reject(new Error('no port'));
+            else resolve(address.port);
         });
     });
 }
@@ -62,14 +64,11 @@ Deno.test({ name: 'https: createServer serves a real TLS response', timeout: 100
     });
     strictEqual(server.address(), null);
 
-    await listenHttps(server);
+    const port = await listenHttps(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-
         const result = await new Promise<{ status: number; body: string }>((resolve, reject) => {
-            const req = https.request(`https://127.0.0.1:${addr.port}/`, { rejectUnauthorized: false }, (res) => {
+            const req = https.request(`https://127.0.0.1:${port}/`, { rejectUnauthorized: false }, (res) => {
                 let body = '';
                 res.setEncoding('utf8');
                 res.on('data', (chunk: string) => { body += chunk; });
@@ -96,15 +95,13 @@ Deno.test({ name: 'https: server.close lets an active response finish', timeout:
         res.end('complete');
     });
 
-    await listenHttps(server);
+    const port = await listenHttps(server);
 
     let closeDone: Promise<void> | null = null;
     let closed = false;
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
         const response = new Promise<string>((resolve, reject) => {
-            const req = https.get(`https://127.0.0.1:${addr.port}/`, { rejectUnauthorized: false }, (res) => {
+            const req = https.get(`https://127.0.0.1:${port}/`, { rejectUnauthorized: false }, (res) => {
                 let body = '';
                 res.setEncoding('utf8');
                 res.on('data', (chunk: string) => body += chunk);
@@ -141,18 +138,16 @@ Deno.test({ name: 'https: request honors custom lookup with global agent and wit
         res.end(`lookup-${req.method}-ok`);
     });
 
-    await listenHttps(server);
+    const port = await listenHttps(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
         for (const withoutAgent of [false, true]) {
             const seen: string[] = [];
             const method = withoutAgent ? 'GET' : 'POST';
             const body = await new Promise<string>((resolve, reject) => {
                 const options: https.RequestOptions = {
                     host: 'example.test',
-                    port: addr.port,
+                    port,
                     rejectUnauthorized: false,
                     lookup(hostname, options, callback) {
                         seen.push(`${hostname}:${options.family}`);
@@ -193,14 +188,11 @@ Deno.test({ name: 'https: server parser preserves split header fields and values
         res.end('ok');
     });
 
-    await listenHttps(server);
+    const port = await listenHttps(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-
         const body = await new Promise<string>((resolve, reject) => {
-            const socket = tls.connect({ port: addr.port, host: '127.0.0.1', rejectUnauthorized: false }, async () => {
+            const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, async () => {
                 try {
                     socket.write('GET /split HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Cus');
                     await new Promise((r) => setTimeout(r, 10));
@@ -246,14 +238,11 @@ Deno.test({ name: 'https: server handles sequential requests on one TLS connecti
         res.end(body);
     });
 
-    await listenHttps(server);
+    const port = await listenHttps(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-
         const data = await new Promise<string>((resolve, reject) => {
-            const socket = tls.connect({ port: addr.port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+            const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
                 socket.write('GET /one HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n');
             });
             let received = '';
@@ -300,14 +289,11 @@ Deno.test({ name: 'https: pipelined responses stay in request order', timeout: 1
         }
     });
 
-    await listenHttps(server);
+    const port = await listenHttps(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-
         const data = await new Promise<string>((resolve, reject) => {
-            const socket = tls.connect({ port: addr.port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+            const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
                 socket.write(
                     'GET /slow HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n' +
                     'GET /fast HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n',
@@ -346,14 +332,11 @@ Deno.test({ name: 'https: server closes TLS connection after Connection close re
         res.end('bye');
     });
 
-    await listenHttps(server);
+    const port = await listenHttps(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-
         const data = await new Promise<string>((resolve, reject) => {
-            const socket = tls.connect({ port: addr.port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+            const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
                 socket.write('GET /close HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
             });
             let received = '';
@@ -391,14 +374,11 @@ Deno.test({ name: 'https: request listener runs before slow body completes', tim
         });
     });
 
-    await listenHttps(server);
+    const port = await listenHttps(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-
         const data = await new Promise<string>((resolve, reject) => {
-            const socket = tls.connect({ port: addr.port, host: '127.0.0.1', rejectUnauthorized: false }, async () => {
+            const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, async () => {
                 try {
                     socket.write('POST /slow-body HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhe');
                     await new Promise((r) => setTimeout(r, 30));
@@ -440,14 +420,11 @@ Deno.test({ name: 'https: server emits clientError on malformed request', timeou
         resolveClientError();
     });
 
-    await listenHttps(server);
+    const port = await listenHttps(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-
         const socket = await new Promise<tls.TLSSocket>((resolve, reject) => {
-            const socket = tls.connect({ port: addr.port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+            const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
                 socket.write('GET /bad HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: nope\r\n\r\n');
                 resolve(socket);
             });
@@ -474,14 +451,11 @@ Deno.test({ name: 'https: listener error after headers closes TLS socket', timeo
         strictEqual(err.message, 'boom after headers');
     });
 
-    await listenHttps(server);
+    const port = await listenHttps(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-
         const data = await new Promise<string>((resolve, reject) => {
-            const socket = tls.connect({ port: addr.port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+            const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
                 socket.write('GET /boom HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
             });
             let received = '';
@@ -511,10 +485,8 @@ async function serveHttps(options: Parameters<typeof https.createServer>[0]): Pr
         res.end('served');
     });
     server.on('tlsClientError', () => {});
-    await listenHttps(server);
-    const addr = server.address();
-    if (!addr || typeof addr === 'string') throw new Error('no port');
-    return { server, port: addr.port };
+    const port = await listenHttps(server);
+    return { server, port };
 }
 
 type HttpsOutcome = { status: number | null; body: string | null; error: string | null };
@@ -618,12 +590,10 @@ Deno.test({ name: 'https: URL requests reuse the TLS Agent socket', timeout: 250
     const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
     const server = https.createServer({ cert, key }, (_req, res) => res.end('served'));
     const agent = new https.Agent({ ca: cert, keepAlive: true, maxSockets: 1 });
-    await listenHttps(server);
+    const port = await listenHttps(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
         const reused: boolean[] = [];
-        const url = `https://127.0.0.1:${addr.port}/`;
+        const url = `https://127.0.0.1:${port}/`;
         for (let i = 0; i < 3; i++) {
             await new Promise<void>((resolve, reject) => {
                 const req = https.get(url, { agent, servername: 'localhost' }, res => {
