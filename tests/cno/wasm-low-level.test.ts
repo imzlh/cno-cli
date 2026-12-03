@@ -1,6 +1,8 @@
 import { deepStrictEqual, strictEqual } from 'node:assert';
 import { ADD_WASM } from '../_helpers/wasm.ts';
 
+const wasm = import.meta.use('wasm');
+
 // Module exporting one page of linear memory.
 const MEMORY_WASM = new Uint8Array([
     0x00, 0x61, 0x73, 0x6d,
@@ -28,7 +30,6 @@ const IMPORT_FUNCTION_WASM = new Uint8Array([
 ]);
 
 Deno.test('CNO native wasm: Module.info handles an unnamed bytecode module', () => {
-    const wasm = import.meta.use('wasm');
     const module = wasm.load(ADD_WASM);
 
     deepStrictEqual({ ...module.info() }, {
@@ -42,7 +43,6 @@ Deno.test('CNO native wasm: Module.info handles an unnamed bytecode module', () 
 });
 
 Deno.test('CNO native wasm: collecting an Instance detaches retained memory buffers', () => {
-    const wasm = import.meta.use('wasm');
     const engine = import.meta.use('engine');
     let instance: CModuleWASM.Instance | null = wasm.load(MEMORY_WASM).instantiate();
     const buffer = instance.memoryBuffer();
@@ -55,7 +55,6 @@ Deno.test('CNO native wasm: collecting an Instance detaches retained memory buff
 });
 
 Deno.test('CNO native wasm: descriptors expose stable kind-relative externIndex', () => {
-    const wasm = import.meta.use('wasm');
     const module = wasm.load(FUNCTION_ALIAS_WASM);
     const exports = module.exports();
     strictEqual(exports.length, 2);
@@ -68,7 +67,6 @@ Deno.test('CNO native wasm: descriptors expose stable kind-relative externIndex'
 });
 
 Deno.test('CNO native wasm: function callbacks are configured per Instance', () => {
-    const wasm = import.meta.use('wasm');
     const module = wasm.load(IMPORT_FUNCTION_WASM);
     const first = module.instantiate({
         functions: [{ module: 'env', name: 'value', func: () => 11 }],

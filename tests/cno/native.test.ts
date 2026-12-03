@@ -1,10 +1,9 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 
+const algorithm = import.meta.use('algorithm');
 const bytes = (...values: number[]): Uint8Array => new Uint8Array(values);
 
 Deno.test('CNO native algorithm: byte transforms encodings and search helpers', () => {
-    const algorithm = import.meta.use('algorithm');
-
     const input = bytes(0x10, 0x20, 0x30, 0x40, 0x50);
     const key = bytes(0xff, 0x00, 0x0f, 0xf0);
     const masked = algorithm.wsMask(input, key);
@@ -67,28 +66,13 @@ Deno.test('CNO native bjson: stable value round-trips and rejects unsafe shapes'
     const encoded = bjson.encode(input);
     strictEqual(encoded[0], 0x43);
     strictEqual(bjson.decode<bigint>(bjson.encode(-2n)), -2n);
-    const out = bjson.decode<any>(encoded);
-    strictEqual(out.falsy.empty, '');
-    strictEqual(out.falsy.zero, 0);
-    strictEqual(Object.is(out.falsy.negZero, -0), true);
-    strictEqual(out.falsy.no, false);
-    strictEqual(out.falsy.nil, null);
-    strictEqual(out.falsy.missing, undefined);
-    strictEqual(Number.isNaN(out.nums[0]), true);
-    strictEqual(out.nums[1], Infinity);
-    strictEqual(out.nums[2], -Infinity);
-    strictEqual(out.nums[3], 1.5);
-    deepStrictEqual(out.ints, input.ints);
-    deepStrictEqual([...out.bytes], [1, 2, 255]);
-    strictEqual(out.date instanceof Date, true);
-    strictEqual(out.date.getTime(), date.getTime());
-    deepStrictEqual(out.nested, [{ ok: true }]);
+    deepStrictEqual(bjson.decode(encoded), input);
 
     const encodedDate = bjson.encode(date);
     const RealDate = Date;
-    (globalThis as any).Date = function BrokenDate() {
+    Reflect.set(globalThis, 'Date', function BrokenDate() {
         throw new Error('global Date constructor must not run');
-    };
+    });
     try {
         const decodedDate = bjson.decode<Date>(encodedDate);
         strictEqual(decodedDate instanceof RealDate, true);
@@ -105,14 +89,14 @@ Deno.test('CNO native bjson: stable value round-trips and rejects unsafe shapes'
         },
     });
     try {
-        const decoded = bjson.decode<any>(bjson.encode({ setterProbe: 1 }));
+        const decoded = bjson.decode<{ setterProbe: number }>(bjson.encode({ setterProbe: 1 }));
         strictEqual(decoded.setterProbe, 1);
         strictEqual(setterCalled, false);
     } finally {
-        delete (Object.prototype as any).setterProbe;
+        Reflect.deleteProperty(Object.prototype, 'setterProbe');
     }
 
-    const cyclic: any = {};
+    const cyclic: { self?: unknown } = {};
     cyclic.self = cyclic;
     throws(() => bjson.encode(cyclic), /cyclic/);
     throws(() => bjson.decode(bytes(1, 2, 3)), /expected CNOBJSON v1/);
@@ -124,7 +108,6 @@ Deno.test('CNO native bjson: stable value round-trips and rejects unsafe shapes'
 });
 
 Deno.test('CNO native algorithm: hashes and Xoshiro RNG are deterministic for same inputs', () => {
-    const algorithm = import.meta.use('algorithm');
     const payload = new TextEncoder().encode('deterministic');
 
     strictEqual(algorithm.fnv1a32(payload), algorithm.fnv1a32(payload));

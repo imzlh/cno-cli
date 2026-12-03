@@ -2,11 +2,6 @@ import { ok, strictEqual, throws } from 'node:assert';
 
 const engine = import.meta.use('engine');
 
-async function streamText(body: ReadableStream<Uint8Array> | null): Promise<string> {
-    if (!body) return '';
-    return engine.decodeString(await new Response(body).arrayBuffer());
-}
-
 Deno.test('CNO.llhttp: formats and parses requests with body and headers', async () => {
     const raw = CNO.llhttp.formatRequest('POST', '/submit?q=1', new Headers([['X-Test', 'yes']]), 'body');
     const text = engine.decodeString(raw);
@@ -21,7 +16,7 @@ Deno.test('CNO.llhttp: formats and parses requests with body and headers', async
     strictEqual(parsed.httpVersion, '1.1');
     strictEqual(parsed.headers.get('x-test'), 'yes');
     strictEqual(parsed.headers.get('content-length'), '4');
-    strictEqual(await streamText(parsed.body), 'body');
+    strictEqual(await new Response(parsed.body).text(), 'body');
 });
 
 Deno.test('CNO.llhttp: formats and parses responses and converts to Web Response', async () => {
@@ -30,7 +25,7 @@ Deno.test('CNO.llhttp: formats and parses responses and converts to Web Response
     strictEqual(parsed.statusCode, 201);
     strictEqual(parsed.statusText, 'Created');
     strictEqual(parsed.headers.get('content-type'), 'text/plain');
-    strictEqual(await streamText(parsed.body), 'ok');
+    strictEqual(await new Response(parsed.body).text(), 'ok');
 
     const response = CNO.llhttp.toWebResponse(CNO.llhttp.parseResponse(raw));
     strictEqual(response.status, 201);
@@ -65,7 +60,7 @@ Deno.test('CNO.llhttp: Web Request/Response conversion preserves method, URL and
     strictEqual(requestMessage.method, 'POST');
     strictEqual(requestMessage.url, 'http://example.test/path');
     strictEqual(requestMessage.headers.get('content-type'), 'text/plain');
-    strictEqual(await streamText(requestMessage.body), 'hello');
+    strictEqual(await new Response(requestMessage.body).text(), 'hello');
 
     const responseMessage = await CNO.llhttp.fromWebResponse(new Response('world', {
         status: 202,
@@ -75,13 +70,7 @@ Deno.test('CNO.llhttp: Web Request/Response conversion preserves method, URL and
     strictEqual(responseMessage.statusCode, 202);
     strictEqual(responseMessage.statusText, 'Accepted');
     strictEqual(responseMessage.headers.get('x-response'), 'yes');
-    strictEqual(await streamText(responseMessage.body), 'world');
-});
-
-// specs/run/_071_location_unset: without --location, location is undefined.
-Deno.test('location: undefined without --location (Deno default)', () => {
-    strictEqual(globalThis.location, undefined);
-    ok(typeof Location === 'function');
+    strictEqual(await new Response(responseMessage.body).text(), 'world');
 });
 
 Deno.test('reportError: dispatches ErrorEvent without throwing', () => {
