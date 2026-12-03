@@ -21,6 +21,12 @@ function tcpClose(server: net.Server): Promise<void> {
     return new Promise((resolve) => server.close(() => resolve()));
 }
 
+function serverPort(server: net.Server): number {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no port');
+    return address.port;
+}
+
 function httpGet(url: string): Promise<{ status: number; body: string; headers: Record<string, string> }> {
     return new Promise((resolve, reject) => {
         http.get(url, (res) => {
@@ -49,9 +55,8 @@ Deno.test({ name: 'http: writeHead rejects further header mutation and status ch
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        const response = await httpGet(`http://127.0.0.1:${addr.port}/`);
+        const port = serverPort(server);
+        const response = await httpGet(`http://127.0.0.1:${port}/`);
         strictEqual(response.status, 200);
         strictEqual(response.body, 'still-200');
     } finally {
@@ -68,9 +73,8 @@ Deno.test({ name: 'http: writeHead accepts flat [k, v, k, v] header array', time
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        const r = await httpGet(`http://127.0.0.1:${addr.port}/`);
+        const port = serverPort(server);
+        const r = await httpGet(`http://127.0.0.1:${port}/`);
         strictEqual(r.body, 'ok');
         strictEqual(r.headers['x-a'], '1');
         strictEqual(r.headers['x-b'], '2');
@@ -86,13 +90,12 @@ Deno.test({ name: 'http upstream: Agent keepAlive reuses sockets and tracks free
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        const name = `127.0.0.1:${addr.port}:`;
+        const port = serverPort(server);
+        const name = `127.0.0.1:${port}:`;
         const makeRequest = (path: string) => new Promise<boolean>((resolve, reject) => {
             const req = http.get({
                 host: '127.0.0.1',
-                port: addr.port,
+                port,
                 path,
                 agent,
             }, (res) => {
@@ -131,9 +134,8 @@ Deno.test({ name: 'http upstream: URL requests reuse the Agent socket', timeout:
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        const url = `http://127.0.0.1:${addr.port}/`;
+        const port = serverPort(server);
+        const url = `http://127.0.0.1:${port}/`;
         for (let i = 0; i < 3; i++) {
             await new Promise<void>((resolve, reject) => {
                 const req = http.get(url, { agent }, res => {
@@ -181,12 +183,11 @@ Deno.test({ name: 'http upstream: Agent keepAlive stale idle sockets do not fail
 
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
         const makeRequest = (path: string) => new Promise<string>((resolve, reject) => {
             const req = http.get({
                 host: '127.0.0.1',
-                port: addr.port,
+                port,
                 path,
                 agent,
             }, (res) => {
@@ -234,9 +235,8 @@ Deno.test({ name: 'http: write after end invokes callback with error', timeout: 
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        const r = await httpGet(`http://127.0.0.1:${addr.port}/`);
+        const port = serverPort(server);
+        const r = await httpGet(`http://127.0.0.1:${port}/`);
         strictEqual(r.body, 'done');
     } finally {
         await close(server);
@@ -257,9 +257,8 @@ Deno.test({ name: 'http: req.socket === res.socket and carries address info', ti
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        strictEqual((await httpGet(`http://127.0.0.1:${addr.port}/`)).body, 'ok');
+        const port = serverPort(server);
+        strictEqual((await httpGet(`http://127.0.0.1:${port}/`)).body, 'ok');
     } finally {
         await close(server);
     }
@@ -276,9 +275,8 @@ Deno.test({ name: 'http: multiple res.write yields chunked body', timeout: 10000
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        const r = await httpGet(`http://127.0.0.1:${addr.port}/`);
+        const port = serverPort(server);
+        const r = await httpGet(`http://127.0.0.1:${port}/`);
         strictEqual(r.body, 'hello world');
     } finally {
         await close(server);
@@ -300,11 +298,10 @@ Deno.test({ name: 'http: client parser preserves split response header fields an
     await listen(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
 
         const result = await new Promise<{ body: string; header: unknown; rawHeaders: string[] }>((resolve, reject) => {
-            http.get(`http://127.0.0.1:${addr.port}/`, (res) => {
+            http.get(`http://127.0.0.1:${port}/`, (res) => {
                 let body = '';
                 res.setEncoding('utf8');
                 res.on('data', (chunk: string) => {
@@ -339,9 +336,8 @@ Deno.test({ name: 'http: client accepts close-delimited response body', timeout:
     await listen(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        const result = await httpGet(`http://127.0.0.1:${addr.port}/`);
+        const port = serverPort(server);
+        const result = await httpGet(`http://127.0.0.1:${port}/`);
         strictEqual(result.status, 200);
         strictEqual(result.body, 'close-body');
     } finally {
@@ -367,12 +363,11 @@ Deno.test({ name: 'http: client marks response complete before end event', timeo
     await listen(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
         const check = (method: string, path = '/'): Promise<boolean> => new Promise((resolve, reject) => {
             const req = http.request({
                 host: '127.0.0.1',
-                port: addr.port,
+                port,
                 method,
                 path,
             }, (res) => {
@@ -401,10 +396,9 @@ Deno.test({ name: 'http: client reports truncated content-length response', time
     await listen(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
         const error = await new Promise<NodeJS.ErrnoException>((resolve, reject) => {
-            const req = http.get(`http://127.0.0.1:${addr.port}/`, (res) => {
+            const req = http.get(`http://127.0.0.1:${port}/`, (res) => {
                 res.resume();
                 res.once('error', (err: NodeJS.ErrnoException) => resolve(err));
                 res.once('end', () => reject(new Error('truncated response must not end normally')));
@@ -434,13 +428,12 @@ Deno.test({ name: 'http: client treats 1xx as information before final response'
     await listen(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
         const result = await new Promise<{ body: string; info: any[]; continued: number; statuses: number[] }>((resolve, reject) => {
             const info: any[] = [];
             const statuses: number[] = [];
             let continued = 0;
-            const req = http.get(`http://127.0.0.1:${addr.port}/`, (res) => {
+            const req = http.get(`http://127.0.0.1:${port}/`, (res) => {
                 statuses.push(res.statusCode ?? 0);
                 if (res.statusCode !== 200) {
                     reject(new Error(`unexpected final response status: ${res.statusCode}`));
@@ -491,10 +484,9 @@ Deno.test({ name: 'http: client parser preserves response trailers', timeout: 10
     await listen(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
         const result = await new Promise<{ body: string; trailer: unknown; rawTrailers: string[]; distinct: unknown }>((resolve, reject) => {
-            http.get(`http://127.0.0.1:${addr.port}/`, (res) => {
+            http.get(`http://127.0.0.1:${port}/`, (res) => {
                 let body = '';
                 res.setEncoding('utf8');
                 res.on('data', (chunk: string) => {
@@ -542,8 +534,7 @@ Deno.test({ name: 'http: client emits upgrade for 101 response with head', timeo
     await listen(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
         const result = await new Promise<{ status: number; upgradeHeader: unknown; head: string; echo: string }>((resolve, reject) => {
             let upgraded = false;
             let status = 0;
@@ -555,7 +546,7 @@ Deno.test({ name: 'http: client emits upgrade for 101 response with head', timeo
             }, 3000);
             const req = http.request({
                 host: '127.0.0.1',
-                port: addr.port,
+                port,
                 path: '/',
                 headers: {
                     Connection: 'Upgrade',
@@ -618,8 +609,7 @@ Deno.test({ name: 'http: client emits connect for CONNECT response with head', t
     await listen(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
         const result = await new Promise<{ status: number; proxyAgent: unknown; head: string; echo: string }>((resolve, reject) => {
             let connected = false;
             let status = 0;
@@ -631,7 +621,7 @@ Deno.test({ name: 'http: client emits connect for CONNECT response with head', t
             }, 3000);
             const req = http.request({
                 host: '127.0.0.1',
-                port: addr.port,
+                port,
                 method: 'CONNECT',
                 path: 'example.com:443',
             });
@@ -686,8 +676,7 @@ Deno.test({ name: 'http: client CONNECT treats first 1xx response as tunnel head
     await listen(server);
 
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
         const result = await new Promise<{ status: number; head: string; echo: string; infoCount: number }>((resolve, reject) => {
             let connected = false;
             let status = 0;
@@ -699,7 +688,7 @@ Deno.test({ name: 'http: client CONNECT treats first 1xx response as tunnel head
             }, 3000);
             const req = http.request({
                 host: '127.0.0.1',
-                port: addr.port,
+                port,
                 method: 'CONNECT',
                 path: 'example.com:443',
             });
@@ -747,9 +736,7 @@ Deno.test({ name: 'http: client CONNECT treats first 1xx response as tunnel head
 Deno.test({ name: 'http: server.close callback fires and stops accepting', timeout: 10000 }, async () => {
     const server = http.createServer((_req, res) => res.end('x'));
     await listen(server);
-    const addr = server.address();
-    if (!addr || typeof addr === 'string') throw new Error('no port');
-    const port = addr.port;
+    const port = serverPort(server);
 
     await close(server);
 
@@ -773,11 +760,10 @@ Deno.test({ name: 'http: server.close lets an active response finish', timeout: 
         res.end('complete');
     });
     await listen(server);
-    const addr = server.address();
-    if (!addr || typeof addr === 'string') throw new Error('no port');
+    const port = serverPort(server);
 
     const response = new Promise<string>((resolve, reject) => {
-        const req = http.get(`http://127.0.0.1:${addr.port}/`, (res) => {
+        const req = http.get(`http://127.0.0.1:${port}/`, (res) => {
             let body = '';
             res.setEncoding('utf8');
             res.on('data', (chunk: string) => body += chunk);
@@ -830,11 +816,10 @@ Deno.test({ name: 'net: double resume() on a connected socket is idempotent', ti
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
 
         await new Promise<void>((resolve, reject) => {
-            const sock = net.connect(addr.port, '127.0.0.1', () => {
+            const sock = net.connect(port, '127.0.0.1', () => {
                 sock.resume();
                 sock.resume();
                 sock.write('ping');
@@ -861,11 +846,10 @@ Deno.test({ name: 'net: TCP echo round-trip', timeout: 10000 }, async () => {
     const server = net.createServer((socket) => socket.pipe(socket));
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
 
         const echoed = await new Promise<string>((resolve, reject) => {
-            const sock = net.connect(addr.port, '127.0.0.1');
+            const sock = net.connect(port, '127.0.0.1');
             let buf = '';
             sock.on('data', (d) => {
                 buf += d.toString();
@@ -889,11 +873,10 @@ Deno.test({ name: 'net: socket timeout fires on inactivity', timeout: 10000 }, a
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
 
         const timedOut = await new Promise<boolean>((resolve, reject) => {
-            const sock = net.connect(addr.port, '127.0.0.1');
+            const sock = net.connect(port, '127.0.0.1');
             sock.setTimeout(200, () => {
                 sock.destroy();
                 resolve(true);
@@ -914,11 +897,10 @@ Deno.test({ name: 'net: socket.address() reports local port after connect', time
     const server = net.createServer((socket) => socket.end());
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
 
         const localPort = await new Promise<number>((resolve, reject) => {
-            const sock = net.connect(addr.port, '127.0.0.1', () => {
+            const sock = net.connect(port, '127.0.0.1', () => {
                 const a = sock.address();
                 if (a && typeof a === 'object' && 'port' in a) resolve(a.port);
                 else reject(new Error('no address'));
@@ -976,12 +958,11 @@ Deno.test({
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
         await new Promise<void>((resolve, reject) => {
             const req = http.get({
                 host: '127.0.0.1',
-                port: addr.port,
+                port,
                 agent: false,
             }, (res) => {
                 strictEqual(req.getHeader('connection'), undefined);
@@ -1010,10 +991,9 @@ Deno.test({
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const port = serverPort(server);
         await new Promise<void>((resolve, reject) => {
-            http.get({ host: '127.0.0.1', port: addr.port }, (res) => {
+            http.get({ host: '127.0.0.1', port }, (res) => {
                 strictEqual(res.statusCode, 201);
                 strictEqual(res.statusMessage, 'Created');
                 strictEqual(String(res.headers.connection ?? '').toLowerCase(), 'keep-alive');
