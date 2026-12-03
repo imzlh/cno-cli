@@ -113,34 +113,24 @@ Deno.test('stream helpers: filter and flatMap preserve input order under concurr
     }
 });
 
-Deno.test('stream helpers: concurrency caps in-flight callbacks', async () => {
-    for (const [concurrency, expected] of [[1, 1], [2, 2], [4, 4], [16, 8]] as const) {
+for (const [concurrency, expected] of [[1, 1], [2, 2], [4, 4], [16, 8], [undefined, 1]] as const) {
+    const name = concurrency === undefined ? 'default concurrency is 1' : `concurrency caps in-flight callbacks at concurrency=${concurrency}`;
+    Deno.test(`stream helpers: ${name}`, async () => {
         let cur = 0;
         let max = 0;
-        await Readable.from([1, 2, 3, 4, 5, 6, 7, 8]).map(async (x) => {
+        const source = Readable.from(concurrency === undefined ? [1, 2, 3, 4] : [1, 2, 3, 4, 5, 6, 7, 8]);
+        const mapper = async (x: unknown) => {
             cur++;
             max = Math.max(max, cur);
-            await sleep(15);
+            await sleep(concurrency === undefined ? 10 : 15);
             cur--;
             return x;
-        }, { concurrency }).toArray();
+        };
+        await (concurrency === undefined ? source.map(mapper) : source.map(mapper, { concurrency })).toArray();
         // 16 over 8 items can only reach 8.
-        strictEqual(max, expected, `max in-flight at concurrency=${concurrency}`);
-    }
-});
-
-Deno.test('stream helpers: default concurrency is 1', async () => {
-    let cur = 0;
-    let max = 0;
-    await Readable.from([1, 2, 3, 4]).map(async (x) => {
-        cur++;
-        max = Math.max(max, cur);
-        await sleep(10);
-        cur--;
-        return x;
-    }).toArray();
-    strictEqual(max, 1);
-});
+        strictEqual(max, expected, `max in-flight at concurrency=${concurrency ?? 'default'}`);
+    });
+}
 
 // --- 4. early termination destroys the source -------------------------------
 
