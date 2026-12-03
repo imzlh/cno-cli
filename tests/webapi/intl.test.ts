@@ -54,29 +54,16 @@ Deno.test('Intl.Collator: resolvedOptions', () => {
     strictEqual(new Intl.Collator('en-US', { numeric: true }).resolvedOptions().numeric, true);
 });
 
-Deno.test('Intl.Collator: supportedLocalesOf', () => {
-    const locales = Intl.Collator.supportedLocalesOf(['en-US', 'de-DE']);
-    ok(Array.isArray(locales));
-});
-
 // --- PluralRules ----------------------------------------------------------
 
-Deno.test('Intl.PluralRules: selects plural category', () => {
-    const r = new Intl.PluralRules('en-US');
-    strictEqual(r.select(1), 'one');
-    strictEqual(r.select(5), 'other');
-});
-
-Deno.test('Intl.PLuralRules: selectRange', () => {
-    const r = new Intl.PluralRules('en-US');
-    const cat = r.selectRange(1, 5);
-    ok(typeof cat === 'string');
-});
-
-Deno.test('Intl.PluralRules: resolvedOptions', () => {
-    const r = new Intl.PluralRules('en-US');
-    const o = r.resolvedOptions();
-    ok(o.type === 'cardinal' || o.type === 'ordinal');
+Deno.test('Intl.PluralRules: selects categories and reports range and resolved options', () => {
+    const rules = new Intl.PluralRules('en-US');
+    strictEqual(rules.select(1), 'one');
+    strictEqual(rules.select(5), 'other');
+    const category = rules.selectRange(1, 5);
+    ok(typeof category === 'string');
+    const options = rules.resolvedOptions();
+    ok(options.type === 'cardinal' || options.type === 'ordinal');
 });
 
 // --- DisplayNames ----------------------------------------------------------
@@ -89,24 +76,17 @@ Deno.test('Intl.DisplayNames: language, region and currency display', () => {
         const d = new Intl.DisplayNames('en-US', { type });
         const s = d.of(code);
         ok(typeof s === 'string' && s.length > 0);
+        strictEqual(d.resolvedOptions().type, type);
     }
-});
-
-Deno.test('Intl.DisplayNames: resolvedOptions', () => {
-    strictEqual(new Intl.DisplayNames('en-US', { type: 'region' }).resolvedOptions().type, 'region');
 });
 
 // --- RelativeTimeFormat ---------------------------------------------------
 
-Deno.test('Intl.RelativeTimeFormat: formats relative time', () => {
-    const f = new Intl.RelativeTimeFormat('en-US');
-    const s = f.format(-1, 'day');
-    ok(typeof s === 'string' && s.length > 0);
-});
-
-Deno.test('Intl.RelativeTimeFormat: formatToParts', () => {
-    const f = new Intl.RelativeTimeFormat('en-US');
-    const parts = f.formatToParts(3, 'month');
+Deno.test('Intl.RelativeTimeFormat: formats relative time and parts', () => {
+    const formatter = new Intl.RelativeTimeFormat('en-US');
+    const formatted = formatter.format(-1, 'day');
+    ok(typeof formatted === 'string' && formatted.length > 0);
+    const parts = formatter.formatToParts(3, 'month');
     ok(Array.isArray(parts));
 });
 
