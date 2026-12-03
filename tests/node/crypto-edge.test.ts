@@ -48,17 +48,13 @@ Deno.test('crypto: AES-ECB matches NIST vectors for every supported key size', (
 });
 
 Deno.test('crypto: AES-ECB supports the npm API decrypt pattern with padding', () => {
-    const aesEcbDecrypt = (key: Buffer, ciphertext: Buffer): Buffer => {
-        const decipher = crypto.createDecipheriv(`aes-${key.length * 8}-ecb`, key, null);
-        return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    };
-
     for (const keyLength of [16, 24, 32]) {
         const key = Buffer.alloc(keyLength, keyLength);
         const plaintext = Buffer.from(`netease-api-aes-${keyLength}`);
         const cipher = crypto.createCipheriv(`aes-${keyLength * 8}-ecb`, key, null);
         const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-        deepStrictEqual(aesEcbDecrypt(key, ciphertext), plaintext);
+        const decipher = crypto.createDecipheriv(`aes-${key.length * 8}-ecb`, key, null);
+        deepStrictEqual(Buffer.concat([decipher.update(ciphertext), decipher.final()]), plaintext);
     }
 });
 
@@ -479,12 +475,12 @@ Deno.test('crypto: scryptSync accepts cost/blockSize/parallelization aliases', (
 });
 
 Deno.test('crypto: scrypt callback matches scryptSync output', async () => {
-    const expected = Buffer.from(crypto.scryptSync('password', 'salt', 16, { N: 1024, r: 8, p: 1 })).toString('hex');
+    const expected = crypto.scryptSync('password', 'salt', 16, { N: 1024, r: 8, p: 1 }).toString('hex');
     const derived = await promisify<crypto.BinaryLike, crypto.BinaryLike, number, crypto.ScryptOptions, Buffer>(crypto.scrypt)(
         'password', 'salt', 16, { cost: 1024, blockSize: 8, parallelization: 1 },
     );
     strictEqual(derived.length, 16);
-    strictEqual(Buffer.from(derived).toString('hex'), expected);
+    strictEqual(derived.toString('hex'), expected);
 });
 
 Deno.test('crypto: scrypt rejects non-power-of-two cost synchronously without invoking callbacks', () => {
@@ -685,13 +681,11 @@ Deno.test('crypto: ieee-p1363 verify returns false for a malformed signature ins
     ];
 
     for (const [label, signature] of malformed) {
-        let result: boolean | string;
-        try {
-            result = crypto.verify('sha256', data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, signature);
-        } catch (error) {
-            result = `THREW ${(error as Error).message}`;
-        }
-        strictEqual(result, false, `${label}: must return false, not throw or accept`);
+        strictEqual(
+            crypto.verify('sha256', data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, signature),
+            false,
+            `${label}: must return false, not throw or accept`,
+        );
     }
 });
 
@@ -872,12 +866,7 @@ Deno.test('crypto: randomFillSync fills typed arrays, ArrayBuffers and DataViews
 
 Deno.test('crypto upstream: randomFill callback fills only the requested range', async () => {
     const bytes = Buffer.alloc(10);
-    const filled = await new Promise<Buffer>((resolve, reject) => {
-        crypto.randomFill(bytes, 5, 5, (err, out) => {
-            if (err) reject(err);
-            else resolve(out);
-        });
-    });
+    const filled = await promisify<Buffer, number, number, Buffer>(crypto.randomFill)(bytes, 5, 5);
 
     strictEqual(filled, bytes);
     deepStrictEqual([...bytes.subarray(0, 5)], [0, 0, 0, 0, 0]);
@@ -1256,17 +1245,17 @@ Deno.test('crypto: streaming and one-shot signatures refuse unsupported RSA-PSS 
     throws(
         () => crypto.createSign('sha256').update('data')
             .sign({ key: privateKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING }),
-        (err: { code?: string }) => err.code === 'ERR_CRYPTO_INVALID_PADDING',
+        { code: 'ERR_CRYPTO_INVALID_PADDING' },
     );
     const payload = Buffer.from('payload');
     throws(
         () => crypto.sign('sha256', payload, { key: privateKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING }),
-        (err: { code?: string }) => err.code === 'ERR_CRYPTO_INVALID_PADDING',
+        { code: 'ERR_CRYPTO_INVALID_PADDING' },
     );
     const sig = crypto.sign('sha256', payload, privateKey);
     throws(
         () => crypto.verify('sha256', payload, { key: publicKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING }, sig),
-        (err: { code?: string }) => err.code === 'ERR_CRYPTO_INVALID_PADDING',
+        { code: 'ERR_CRYPTO_INVALID_PADDING' },
     );
     // The supported padding must keep working.
     strictEqual(crypto.verify('sha256', payload, { key: publicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, sig), true);
