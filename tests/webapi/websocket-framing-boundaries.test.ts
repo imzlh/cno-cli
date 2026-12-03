@@ -251,58 +251,39 @@ for (const size of [0, 1, 125, 126, 65535, 65536]) {
     });
 }
 
-// RFC 6455 5.2: the payload length MUST use the minimal number of bytes.
-// cno rejects these; node v24.18.0 accepts them (measured). Keeping the strict
-// behaviour locked down: a regression here would silently accept smuggled framing.
-Deno.test('WebSocket: non-minimal 16-bit payload length fails the connection', async () => {
-    const started = await startServer((write) => write(buildFrame(0x2, genBytes(100, 5), { lenMode: '16' })));
-    if (!started) return;
-    try {
-        const got = await withTimeout(receiveOne(started.port), 5000, 'non-minimal 16');
-        strictEqual(got.bytes, null, 'a non-minimally encoded frame must not be delivered');
-        strictEqual(got.code, 1006, 'client observes an abnormal close');
-    } finally {
-        started.server.close();
+function registerFrameRejections(cases: [name: string, label: string, frame: () => Buffer, message: string][]) {
+    for (const [name, label, frame, message] of cases) {
+        Deno.test(name, async () => {
+            const started = await startServer((write) => write(frame()));
+            if (!started) return;
+            try {
+                const got = await withTimeout(receiveOne(started.port), 5000, label);
+                strictEqual(got.bytes, null, message);
+                strictEqual(got.code, 1006, 'client observes an abnormal close');
+            } finally {
+                started.server.close();
+            }
+        });
     }
-});
+}
 
-Deno.test('WebSocket: non-minimal 64-bit payload length fails the connection', async () => {
-    const started = await startServer((write) => write(buildFrame(0x2, genBytes(100, 5), { lenMode: '64' })));
-    if (!started) return;
-    try {
-        const got = await withTimeout(receiveOne(started.port), 5000, 'non-minimal 64');
-        strictEqual(got.bytes, null, 'a 64-bit length below 65536 must be rejected');
-        strictEqual(got.code, 1006, 'client observes an abnormal close');
-    } finally {
-        started.server.close();
-    }
-});
-
-// RFC 6455 5.1: a server MUST NOT mask. A masked server frame is a protocol error.
-Deno.test('WebSocket: a masked server frame fails the connection', async () => {
-    const started = await startServer((write) => write(buildFrame(0x1, new TextEncoder().encode('masked'), { mask: true })));
-    if (!started) return;
-    try {
-        const got = await withTimeout(receiveOne(started.port), 5000, 'masked server frame');
-        strictEqual(got.bytes, null, 'a masked server frame must not be delivered');
-        strictEqual(got.code, 1006, 'client observes an abnormal close');
-    } finally {
-        started.server.close();
-    }
-});
-
-// RSV bits are reserved with no extension negotiated (RFC 6455 5.2).
-Deno.test('WebSocket: a frame with RSV1 set fails the connection', async () => {
-    const started = await startServer((write) => write(buildFrame(0x1, new TextEncoder().encode('rsv'), { rsv: 0x40 })));
-    if (!started) return;
-    try {
-        const got = await withTimeout(receiveOne(started.port), 5000, 'rsv1');
-        strictEqual(got.bytes, null, 'a frame with RSV1 set must not be delivered');
-        strictEqual(got.code, 1006, 'client observes an abnormal close');
-    } finally {
-        started.server.close();
-    }
-});
+registerFrameRejections([
+    // RFC 6455 5.2: lengths use the minimal encoding; cno rejects these unlike node v24.18.0.
+    ['WebSocket: non-minimal 16-bit payload length fails the connection', 'non-minimal 16',
+        () => buildFrame(0x2, genBytes(100, 5), { lenMode: '16' }),
+        'a non-minimally encoded frame must not be delivered'],
+    ['WebSocket: non-minimal 64-bit payload length fails the connection', 'non-minimal 64',
+        () => buildFrame(0x2, genBytes(100, 5), { lenMode: '64' }),
+        'a 64-bit length below 65536 must be rejected'],
+    // RFC 6455 5.1: a server MUST NOT mask.
+    ['WebSocket: a masked server frame fails the connection', 'masked server frame',
+        () => buildFrame(0x1, new TextEncoder().encode('masked'), { mask: true }),
+        'a masked server frame must not be delivered'],
+    // RSV bits are reserved with no extension negotiated (RFC 6455 5.2).
+    ['WebSocket: a frame with RSV1 set fails the connection', 'rsv1',
+        () => buildFrame(0x1, new TextEncoder().encode('rsv'), { rsv: 0x40 }),
+        'a frame with RSV1 set must not be delivered'],
+]);
 
 // RFC 6455 5.5: control frames may be injected between the fragments of a
 // message and MUST NOT break reassembly. Mishandling this drops or corrupts the
@@ -343,43 +324,19 @@ Deno.test('WebSocket: a new data frame while a fragment is open fails the connec
     }
 });
 
-// A CONTINUATION with no message open has nothing to continue.
-Deno.test('WebSocket: an orphan continuation frame fails the connection', async () => {
-    const started = await startServer((write) => write(buildFrame(0x0, new TextEncoder().encode('orphan'), { fin: true })));
-    if (!started) return;
-    try {
-        const got = await withTimeout(receiveOne(started.port), 5000, 'orphan continuation');
-        strictEqual(got.bytes, null, 'an orphan continuation must not be delivered');
-        strictEqual(got.code, 1006, 'client observes an abnormal close');
-    } finally {
-        started.server.close();
-    }
-});
-
-// A control frame carries at most 125 bytes and is never fragmented (RFC 6455 5.5).
-Deno.test('WebSocket: an oversized control frame fails the connection', async () => {
-    const started = await startServer((write) => write(buildFrame(0x9, genBytes(126, 9))));
-    if (!started) return;
-    try {
-        const got = await withTimeout(receiveOne(started.port), 5000, 'oversized control');
-        strictEqual(got.bytes, null, 'a 126-byte control frame must be rejected');
-        strictEqual(got.code, 1006, 'client observes an abnormal close');
-    } finally {
-        started.server.close();
-    }
-});
-
-Deno.test('WebSocket: a fragmented control frame fails the connection', async () => {
-    const started = await startServer((write) => write(buildFrame(0x9, new TextEncoder().encode('f'), { fin: false })));
-    if (!started) return;
-    try {
-        const got = await withTimeout(receiveOne(started.port), 5000, 'fragmented control');
-        strictEqual(got.bytes, null, 'a fragmented control frame must be rejected');
-        strictEqual(got.code, 1006, 'client observes an abnormal close');
-    } finally {
-        started.server.close();
-    }
-});
+registerFrameRejections([
+    // A CONTINUATION with no message open has nothing to continue.
+    ['WebSocket: an orphan continuation frame fails the connection', 'orphan continuation',
+        () => buildFrame(0x0, new TextEncoder().encode('orphan'), { fin: true }),
+        'an orphan continuation must not be delivered'],
+    // A control frame carries at most 125 bytes and is never fragmented (RFC 6455 5.5).
+    ['WebSocket: an oversized control frame fails the connection', 'oversized control',
+        () => buildFrame(0x9, genBytes(126, 9)),
+        'a 126-byte control frame must be rejected'],
+    ['WebSocket: a fragmented control frame fails the connection', 'fragmented control',
+        () => buildFrame(0x9, new TextEncoder().encode('f'), { fin: false }),
+        'a fragmented control frame must be rejected'],
+]);
 
 // Valid multi-byte UTF-8 split mid-codepoint across fragments must still decode:
 // the decoder has to hold the partial sequence across the frame boundary rather
