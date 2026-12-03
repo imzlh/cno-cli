@@ -30,7 +30,7 @@ const waitFor = `
 `;
 
 Deno.test({
-    name: 'deno signal upstream: addSignalListener receives repeated self signals',
+    name: 'deno signal upstream: duplicate and re-added listeners receive repeated self signals once',
     ignore: Deno.build.os === 'windows',
     timeout: 10000,
 }, async () => {
@@ -39,13 +39,20 @@ Deno.test({
         let count = 0;
         const listener = () => count++;
         Deno.addSignalListener('SIGUSR1', listener);
+        Deno.addSignalListener('SIGUSR1', listener);
         for (let i = 1; i <= 3; i++) {
             Deno.kill(Deno.pid, 'SIGUSR1');
             await waitFor(() => count === i);
         }
         Deno.removeSignalListener('SIGUSR1', listener);
+        Deno.addSignalListener('SIGUSR1', listener);
+        Deno.removeSignalListener('SIGUSR1', listener);
+        Deno.addSignalListener('SIGUSR1', listener);
+        Deno.kill(Deno.pid, 'SIGUSR1');
+        await waitFor(() => count === 4);
+        Deno.removeSignalListener('SIGUSR1', listener);
         console.log(count);
-    `, '3\n');
+    `, '4\n');
 });
 
 Deno.test({
@@ -68,43 +75,6 @@ Deno.test({
         Deno.removeSignalListener('SIGUSR2', first);
         console.log(text);
     `, '010\n');
-});
-
-Deno.test({
-    name: 'deno signal upstream: duplicate listener is registered once',
-    ignore: Deno.build.os === 'windows',
-    timeout: 10000,
-}, async () => {
-    await runSignalEval(`
-        ${waitFor}
-        let count = 0;
-        const listener = () => count++;
-        Deno.addSignalListener('SIGUSR1', listener);
-        Deno.addSignalListener('SIGUSR1', listener);
-        Deno.kill(Deno.pid, 'SIGUSR1');
-        await waitFor(() => count === 1);
-        Deno.removeSignalListener('SIGUSR1', listener);
-        console.log(count);
-    `, '1\n');
-});
-
-Deno.test({
-    name: 'deno signal upstream: removed listener can be added again',
-    ignore: Deno.build.os === 'windows',
-    timeout: 10000,
-}, async () => {
-    await runSignalEval(`
-        ${waitFor}
-        let count = 0;
-        const listener = () => count++;
-        Deno.addSignalListener('SIGUSR1', listener);
-        Deno.removeSignalListener('SIGUSR1', listener);
-        Deno.addSignalListener('SIGUSR1', listener);
-        Deno.kill(Deno.pid, 'SIGUSR1');
-        await waitFor(() => count === 1);
-        Deno.removeSignalListener('SIGUSR1', listener);
-        console.log(count);
-    `, '1\n');
 });
 
 Deno.test({

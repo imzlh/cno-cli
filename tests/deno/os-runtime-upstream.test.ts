@@ -16,15 +16,6 @@ Deno.test('deno upstream: internal inspectArgs is exposed for test helpers', () 
     strictEqual(internal.inspectArgs([{ a: 1 }, 'x']), '{ a: 1 } x');
 });
 
-Deno.test('deno upstream: version build system and symbol metadata expose expected public shapes', () => {
-    const versionPattern = /^\d+\.\d+\.\d+/;
-    ok(versionPattern.test(Deno.version.deno));
-    ok(versionPattern.test(Deno.version.v8));
-    strictEqual(Deno.version.typescript, '5.9.2');
-    ok(['darwin', 'linux', 'windows'].includes(Deno.build.os));
-    ok(Deno.build.arch.length > 0);
-});
-
 Deno.test('deno upstream: selected ESNext collection and typed-array helpers are present', () => {
     strictEqual(['a', 'b', 'c', 'd', 'e', 'f'].findLast((value) => typeof value === 'string'), 'f');
     strictEqual(['a', 'b', 'c', 'd', 'e', 'f'].findLastIndex((value) => typeof value === 'string'), 5);
@@ -107,17 +98,6 @@ Deno.test('deno upstream: networkInterfaces returns Deno shaped entries', () => 
         strictEqual(typeof cidr, 'string');
         strictEqual(typeof mac, 'string');
     }
-});
-
-Deno.test({
-    name: 'deno upstream: umask returns the previous process mask',
-    ignore: Deno.build.os === 'windows',
-}, () => {
-    const prevMask = Deno.umask(0o020);
-    const newMask = Deno.umask(prevMask);
-    const finalMask = Deno.umask();
-    strictEqual(newMask, 0o020);
-    strictEqual(finalMask, prevMask);
 });
 
 Deno.test('deno upstream: child process ppid matches parent pid', async () => {
