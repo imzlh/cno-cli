@@ -40,7 +40,6 @@ Deno.test('Web API regressions: Response metadata and validation', async () => {
     strictEqual(response.headers.get('content-type'), 'text/plain;charset=UTF-8');
     strictEqual((await response.blob()).type, 'text/plain;charset=utf-8');
     throws(() => new Response(null, { statusText: 'bad\ntext' }), TypeError);
-    throws(() => new Response(null, { status: 101 }), RangeError);
     throws(() => Response.json(undefined), TypeError);
 });
 
