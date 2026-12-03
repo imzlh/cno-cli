@@ -101,19 +101,10 @@ Deno.test('buffer: one byte past kMaxLength throws a node-shaped RangeError', ()
         ['allocUnsafe', () => Buffer.allocUnsafe(INT32_MAX + 1)],
         ['allocUnsafeSlow', () => Buffer.allocUnsafeSlow(INT32_MAX + 1)],
     ] as const) {
-        throws(fn, (err: unknown) => {
-            const e = err as { name?: string; code?: string; message?: string };
-            strictEqual(e.name, 'RangeError', `${label}: name`);
-            strictEqual(e.code, 'ERR_OUT_OF_RANGE', `${label}: must carry a code a caller can catch`);
-            ok(
-                e.message?.includes(`>= 0 && <= ${INT32_MAX}`),
-                `${label}: message must quote the real bound, got ${e.message}`,
-            );
-            ok(
-                !e.message?.includes('invalid array buffer length'),
-                `${label}: the engine's uncoded error must not leak, got ${e.message}`,
-            );
-            return true;
+        throws(fn, {
+            name: 'RangeError',
+            code: 'ERR_OUT_OF_RANGE',
+            message: new RegExp(`^(?![\\s\\S]*invalid array buffer length)[\\s\\S]*>= 0 && <= ${INT32_MAX}`),
         }, `${label}(kMaxLength + 1) must throw`);
     }
 });
@@ -121,11 +112,7 @@ Deno.test('buffer: one byte past kMaxLength throws a node-shaped RangeError', ()
 Deno.test('buffer: a size well past the ceiling is also rejected by validation', () => {
     // 3 GiB: under the OLD advertised 0xFFFFFFFF, so the old code passed its own
     // precheck and then died in the allocator.
-    throws(() => Buffer.alloc(3221225472), (err: unknown) => {
-        const e = err as { code?: string };
-        strictEqual(e.code, 'ERR_OUT_OF_RANGE');
-        return true;
-    });
+    throws(() => Buffer.alloc(3221225472), { code: 'ERR_OUT_OF_RANGE' });
 });
 
 Deno.test('buffer: MAX_STRING_LENGTH is honoured (advertised limit is reachable)', () => {

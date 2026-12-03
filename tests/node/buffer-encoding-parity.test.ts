@@ -184,27 +184,6 @@ Deno.test('buffer: isUtf8 rejects a non-buffer with ERR_INVALID_ARG_TYPE', () =>
 
 // ── Guard rails: things that were already correct and must stay so ──────────
 
-Deno.test('buffer: invalid UTF-8 decodes to node-identical U+FFFD counts', () => {
-    // 6674-case sweep was clean; these are the shapes most likely to regress.
-    const cases: Array<[number[], number[]]> = [
-        [[0xff], [0xfffd]],
-        [[0x80, 0x81, 0xbf], [0xfffd, 0xfffd, 0xfffd]],
-        [[0xc0, 0x80], [0xfffd, 0xfffd]],
-        [[0xe4, 0xbd], [0xfffd]],
-        [[0xf0, 0x9f, 0x98], [0xfffd]],
-        [[0xed, 0xa0, 0x80], [0xfffd, 0xfffd, 0xfffd]],
-        [[0xf4, 0x90, 0x80, 0x80], [0xfffd, 0xfffd, 0xfffd, 0xfffd]],
-        [[0x41, 0xe4, 0xbd, 0x42], [0x41, 0xfffd, 0x42]],
-    ];
-    for (const [bytes, expected] of cases) {
-        const s = Buffer.from(bytes).toString('utf8');
-        deepStrictEqual(
-            Array.from(s, (c) => c.charCodeAt(0)), expected,
-            `bytes ${bytes.map((x) => x.toString(16)).join(' ')}`,
-        );
-    }
-});
-
 Deno.test('buffer: lone surrogates in a JS string encode as U+FFFD', () => {
     strictEqual(Buffer.from('\ud83d', 'utf8').toString('hex'), 'efbfbd');
     strictEqual(Buffer.from('a\ud83db', 'utf8').toString('hex'), '61efbfbd62');

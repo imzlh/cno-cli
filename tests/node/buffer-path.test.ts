@@ -61,12 +61,9 @@ Deno.test('path: isAbsolute detects absolute paths', () => {
 // --- path: parse returns components -----------------------------------------
 
 Deno.test('path: parse returns root/dir/base/ext/name', () => {
-    const p = path.parse('/a/b/c.js');
-    strictEqual(p.root, '/');
-    strictEqual(p.dir, '/a/b');
-    strictEqual(p.base, 'c.js');
-    strictEqual(p.ext, '.js');
-    strictEqual(p.name, 'c');
+    deepStrictEqual(path.parse('/a/b/c.js'), {
+        root: '/', dir: '/a/b', base: 'c.js', ext: '.js', name: 'c',
+    });
 });
 
 // --- path: edge-case basename/extname/format behavior -----------------------
@@ -472,18 +469,18 @@ Deno.test('buffer: Buffer.from unwraps boxed strings instead of reading .length'
     strictEqual(Buffer.from(new String('YWJj'), 'base64').toString(), 'abc');
 
     // An explicit valueOf outranks a numeric length for a plain object too.
-    strictEqual(Buffer.from({ length: 3, valueOf: () => 'ab' } as unknown as string).toString('hex'), '6162');
+    strictEqual(Buffer.from({ length: 3, valueOf: () => 'ab' }).toString('hex'), '6162');
 
     // ...but only when it yields a *different* string or object. A number-valued
     // valueOf, or one returning `this`, must still fall through to array-like.
     throws(() => Buffer.from({ valueOf: () => 5 } as unknown as string), TypeError);
     const selfValueOf = { length: 2, valueOf(): unknown { return this; } };
-    strictEqual(Buffer.from(selfValueOf as unknown as string).toString('hex'), '0000');
+    strictEqual(Buffer.from(selfValueOf).toString('hex'), '0000');
 
     // Symbol.toPrimitive is only reached when there is no length and no valueOf.
-    strictEqual(Buffer.from({ [Symbol.toPrimitive]: () => 'zz' } as unknown as string).toString('hex'), '7a7a');
+    strictEqual(Buffer.from({ [Symbol.toPrimitive]: () => 'zz' }).toString('hex'), '7a7a');
     strictEqual(
-        Buffer.from({ length: 5, [Symbol.toPrimitive]: () => 'zz' } as unknown as string).toString('hex'),
+        Buffer.from({ length: 5, [Symbol.toPrimitive]: () => 'zz' }).toString('hex'),
         '0000000000',
     );
 });
@@ -536,7 +533,7 @@ Deno.test('buffer: Buffer.isEncoding agrees with the encodings that actually wor
         'ascii', 'hex', 'HEX', 'HeX', 'base64', 'BASE64', 'BASe64', 'base64url',
     ]) {
         ok(Buffer.isEncoding(name), `${name} should be a valid encoding`);
-        Buffer.from('ab').toString(name as BufferEncoding);
+        Buffer.from('ab').toString(name);
     }
     for (const name of [' utf8', 'utf8 ', 'bogus', 'utf9', 'utf-7', 'latin-1']) {
         strictEqual(Buffer.isEncoding(name), false, `${name} should be rejected`);
