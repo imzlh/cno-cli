@@ -80,12 +80,12 @@ export async function materializeNodeModules(
         );
     }
 
-    let linked = 0;
     const failures: string[] = [];
     const concurrency = mode === 'hard' ? HARD_LINK_CONCURRENCY : SOFT_LINK_CONCURRENCY;
 
     if (mode === 'soft') {
         const total = pendingRoots.length;
+        let linked = 0;
         onLinked?.(0, total);
         await mapPool(pendingRoots, concurrency, async (edge) => {
             try {
@@ -98,7 +98,7 @@ export async function materializeNodeModules(
         });
     } else {
         try {
-            linked = await materializeHardVirtual(
+            await materializeHardVirtual(
                 pendingRoots, graph.packages, storeRoot, projectDir, concurrency, onLinked,
                 refreshBodies,
             );
@@ -232,7 +232,7 @@ async function materializeHardVirtual(
     concurrency: number,
     onLinked?: (done: number, total: number) => void,
     refreshBodies?: ReadonlySet<string>,
-): Promise<number> {
+): Promise<void> {
     const desiredKeys = new Set<string>();
     for (const pkg of packages) desiredKeys.add(virtualStoreKey(pkg.name, pkg.version));
 
@@ -341,7 +341,6 @@ async function materializeHardVirtual(
     }
 
     if (linked < total) onLinked?.(total, total);
-    return linked;
 }
 
 /** Store package.json size + mtime ms — skip body only when both match stamp. */

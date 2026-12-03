@@ -13,7 +13,6 @@ const os = import.meta.use('os');
 // Batch size / wall budget before flush+yield (UI needs macrotasks to paint).
 const SCAN_BATCH_ITEMS = 32;
 const SCAN_BATCH_MS = 16;
-const REMOTE_SCHEMES = new Set(['http', 'https', 'jsr', 'npm', 'node', 'pack', 'ctsview']);
 
 // Parallel BFS — full scan, no lock deps shortcut
 
@@ -36,7 +35,6 @@ export interface ScanResult {
         baseSpecPath?: string;
         localPath: string;
         fileKind?: FileKind;
-        remote: boolean;
     }>;
     // node_modules edges (npm: child + eligible parent); see isEligibleParent().
     edges: ScanEdge[];
@@ -246,7 +244,6 @@ export class DepScanner {
                         ...(identity === info.specPath ? {} : { baseSpecPath: info.specPath }),
                         localPath: info.localPath,
                         fileKind,
-                        remote: REMOTE_SCHEMES.has(schemeId(info.specPath) ?? ''),
                     });
 
                     const children = this.parseOne(identity, info.localPath, fileKind);
