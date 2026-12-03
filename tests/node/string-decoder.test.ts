@@ -22,17 +22,6 @@ Deno.test('string_decoder: end flushes', () => {
     strictEqual(out, 'lo');
 });
 
-Deno.test('string_decoder: split multi-byte utf8 reassembled', () => {
-    const d = new StringDecoder('utf8');
-    // 'é' = 0xC3 0xA9; split across two writes
-    const b1 = Buffer.from([0xc3]);
-    const b2 = Buffer.from([0xa9]);
-    const partial = d.write(b1);
-    strictEqual(partial, '', 'incomplete multibyte must not emit');
-    const rest = d.write(b2);
-    strictEqual(rest, 'é');
-});
-
 Deno.test('string_decoder: write works again after end resets decoder state', () => {
     const d = new StringDecoder('utf8');
     d.write(Buffer.from('a'));
@@ -45,17 +34,11 @@ Deno.test('string_decoder: hex end with buffer encodes final bytes as hex', () =
     strictEqual(d.end(Buffer.from('ab')), '6162');
 });
 
-Deno.test('string_decoder: base64 emits only complete triplets across writes', () => {
-    const d = new StringDecoder('base64');
-    strictEqual(d.write(Buffer.from('f')), '');
-    strictEqual(d.write(Buffer.from('oo')), 'Zm9v');
-    strictEqual(d.write(Buffer.from('ba')), '');
-    strictEqual(d.write(Buffer.from('r')), 'YmFy');
-    strictEqual(d.end(), '');
-});
-
-Deno.test('string_decoder upstream: incomplete byte sequences match Node output', () => {
+Deno.test('string_decoder: incremental writes and incomplete byte sequences match Node output', () => {
     const cases: Array<[encoding: BufferEncoding, chunks: Array<[expected: string, input: Buffer]>, end: string]> = [
+        // 'é' = 0xC3 0xA9; split across two writes
+        ['utf8', [['', Buffer.from([0xc3])], ['é', Buffer.from([0xa9])]], ''],
+        ['base64', [['', Buffer.from('f')], ['Zm9v', Buffer.from('oo')], ['', Buffer.from('ba')], ['YmFy', Buffer.from('r')]], ''],
         ['utf8', [['', Buffer.from('E1', 'hex')]], '\ufffd'],
         ['utf8', [['', Buffer.from('E18B', 'hex')]], '\ufffd'],
         ['utf8', [['\ufffd', Buffer.from('\ufffd')]], ''],
