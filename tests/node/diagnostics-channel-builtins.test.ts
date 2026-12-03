@@ -29,7 +29,7 @@ type Captured = { name: string; keys: string[]; message: unknown };
  * channels, so a leaked subscriber would keep the instrumentation installed and
  * let a later test observe another test's traffic.
  */
-async function capture(names: string[], fn: () => Promise<void>): Promise<Captured[]> {
+async function capture(names: string[], fn: (seen: Captured[]) => Promise<void>): Promise<Captured[]> {
     const seen: Captured[] = [];
     const handlers = names.map((name) => {
         const handler = (message: unknown, channelName: string | symbol): void => {
@@ -43,7 +43,7 @@ async function capture(names: string[], fn: () => Promise<void>): Promise<Captur
         return { name, handler };
     });
     try {
-        await fn();
+        await fn(seen);
     } finally {
         for (const { name, handler } of handlers) dc.unsubscribe(name, handler);
     }
@@ -142,12 +142,16 @@ Deno.test('dc builtins: http.client channels carry the request and response', as
 
 // --- 3. http.client.request.error -----------------------------------------
 
-Deno.test('dc builtins: http.client.request.error fires with {request,error}', async () => {
+Deno.test('dc builtins: http.client.request.error carries the failure before the request error event', async () => {
     // Port 1 on loopback refuses; no server involved.
-    const seen = await capture(['http.client.request.error'], async () => {
+    let publishedAtError: number | undefined;
+    const seen = await capture(['http.client.request.error'], async (seen) => {
         await new Promise<void>((resolve) => {
             const req = http.get({ host: '127.0.0.1', port: 1, path: '/' });
-            req.on('error', () => resolve());
+            req.on('error', () => {
+                publishedAtError ??= seen.length;
+                resolve();
+            });
         });
         // Let any duplicate emit land before we assert on the payload.
         await new Promise((resolve) => setTimeout(resolve, 50));
@@ -157,31 +161,10 @@ Deno.test('dc builtins: http.client.request.error fires with {request,error}', a
     deepStrictEqual(failed.keys, ['error', 'request']);
 
     const { request, error } = failed.message as { request: http.ClientRequest; error: Error };
+    strictEqual(publishedAtError, 1, 'channel must publish once before the error event');
     strictEqual(request.method, 'GET');
     ok(error instanceof Error, 'error must be an Error instance');
     strictEqual((error as Error & { code?: string }).code, 'ECONNREFUSED');
-});
-
-// --- 4. the error channel must publish before the 'error' event -----------
-
-Deno.test('dc builtins: request.error publishes before the request emits error', async () => {
-    const order: string[] = [];
-    const handler = (): void => { order.push('channel'); };
-    dc.subscribe('http.client.request.error', handler);
-    try {
-        await new Promise<void>((resolve) => {
-            const req = http.get({ host: '127.0.0.1', port: 1, path: '/' });
-            req.on('error', () => {
-                order.push('event');
-                resolve();
-            });
-        });
-    } finally {
-        dc.unsubscribe('http.client.request.error', handler);
-    }
-    // Node's emitErrorEvent() publishes, then calls request.emit('error').
-    strictEqual(order[0], 'channel', 'channel must publish before the error event');
-    strictEqual(order[1], 'event');
 });
 
 // --- 5. adding a subscriber must not swallow an unhandled 'error' ---------

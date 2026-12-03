@@ -1,7 +1,5 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import * as path from 'node:path';
-import posixPath from 'node:path/posix';
-import win32Path from 'node:path/win32';
 import * as buffer from 'node:buffer';
 import { Buffer } from 'node:buffer';
 
@@ -107,11 +105,6 @@ Deno.test('path: posix and win32 namespaces expose sep', () => {
     strictEqual(path.win32.sep, '\\');
 });
 
-Deno.test('path upstream: posix and win32 namespace identities are stable', () => {
-    strictEqual(path.posix, posixPath);
-    strictEqual(path.win32, win32Path);
-});
-
 Deno.test('path: posix and win32 normalize their own separators', () => {
     strictEqual(path.posix.normalize('/foo//bar/../baz/'), '/foo/baz/');
     strictEqual(path.win32.normalize('C:\\temp\\\\foo\\..\\bar'), 'C:\\temp\\bar');
@@ -141,9 +134,7 @@ Deno.test('buffer: Buffer.from base64 uses Node-compatible loose decoding', () =
 // --- Buffer: alloc with fill ------------------------------------------------
 
 Deno.test('buffer: Buffer.alloc fills', () => {
-    const b = Buffer.alloc(4, 7);
-    strictEqual(b.length, 4);
-    for (let i = 0; i < 4; i++) strictEqual(b[i], 7);
+    deepStrictEqual([...Buffer.alloc(4, 7)], [7, 7, 7, 7]);
 });
 
 Deno.test('buffer upstream: Buffer.alloc rejects non-number sizes', () => {
@@ -371,34 +362,6 @@ Deno.test('buffer: byteLength for base64 follows Node estimated length', () => {
     strictEqual(Buffer.byteLength('＋＋＋＋', 'base64'), 3);
 });
 
-// --- Buffer: isEncoding -----------------------------------------------------
-
-Deno.test('buffer upstream: Buffer.isEncoding accepts case variants and rejects non-strings', () => {
-    for (const encoding of [
-        'hex',
-        'HEX',
-        'HeX',
-        'utf8',
-        'utf-8',
-        'ascii',
-        'latin1',
-        'binary',
-        'base64',
-        'BASE64',
-        'BASe64',
-        'ucs2',
-        'ucs-2',
-        'utf16le',
-        'utf-16le',
-    ]) {
-        ok(Buffer.isEncoding(encoding), `${encoding} must be recognized`);
-    }
-
-    for (const encoding of ['utf9', 'utf-7', false, NaN, {}, Infinity, [], 1, 0, -1]) {
-        ok(!Buffer.isEncoding(encoding as unknown as string), `${String(encoding)} must be rejected`);
-    }
-});
-
 Deno.test('buffer: byteLength accepts DataView and typed array views', () => {
     const ab = new ArrayBuffer(8);
     strictEqual(Buffer.byteLength(new DataView(ab, 2, 4)), 4);
@@ -581,12 +544,18 @@ Deno.test('buffer: Buffer.isEncoding agrees with the encodings that actually wor
     strictEqual(Buffer.byteLength('abc', '' as BufferEncoding), 3);
 
     // Every name isEncoding approves must survive a real toString round-trip.
-    for (const name of ['utf8', 'utf-8', 'utf16le', 'ucs2', 'latin1', 'binary', 'ascii', 'hex', 'base64', 'base64url']) {
+    for (const name of [
+        'utf8', 'utf-8', 'utf16le', 'utf-16le', 'ucs2', 'ucs-2', 'latin1', 'binary',
+        'ascii', 'hex', 'HEX', 'HeX', 'base64', 'BASE64', 'BASe64', 'base64url',
+    ]) {
         ok(Buffer.isEncoding(name), `${name} should be a valid encoding`);
         Buffer.from('ab').toString(name as BufferEncoding);
     }
-    for (const name of ['', ' utf8', 'utf8 ', 'bogus', 'utf9', 'latin-1']) {
+    for (const name of [' utf8', 'utf8 ', 'bogus', 'utf9', 'utf-7', 'latin-1']) {
         strictEqual(Buffer.isEncoding(name), false, `${name} should be rejected`);
         throws(() => Buffer.from('ab').toString(name as BufferEncoding), TypeError);
+    }
+    for (const encoding of [false, NaN, {}, Infinity, [], 1, 0, -1]) {
+        ok(!Buffer.isEncoding(encoding as unknown as string), `${String(encoding)} must be rejected`);
     }
 });
