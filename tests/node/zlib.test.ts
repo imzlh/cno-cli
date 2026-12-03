@@ -1,7 +1,19 @@
 import { strictEqual, ok, throws } from 'node:assert';
 import { Readable, pipeline } from 'node:stream';
+import { promisify } from 'node:util';
 import * as zlib from 'node:zlib';
 import { decodeUtf8, encodeUtf8 } from '../_helpers/bytes.ts';
+
+const gzipAsync = promisify(zlib.gzip);
+
+function collectOutput(stream: Readable): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    stream.on('data', chunk => chunks.push(Buffer.from(chunk)));
+    return new Promise((resolve, reject) => {
+        stream.on('end', () => resolve(Buffer.concat(chunks)));
+        stream.on('error', reject);
+    });
+}
 
 // zlib: (1) gzip/deflate/raw sync round-trip, (2) brotli when native present,
 // (3) empty-buffer, (4) large buffer. Brotli soft-skip only if C lacked brotli.
@@ -120,11 +132,7 @@ Deno.test('zlib: sync APIs accept string and DataView inputs', () => {
 
 Deno.test('zlib upstream: gzip accepts ArrayBuffer in callback and sync forms', async () => {
     const input = new ArrayBuffer(0);
-    const compressed = await new Promise<Buffer>((resolve, reject) => {
-        zlib.gzip(input, (err, out) => {
-            err ? reject(err) : resolve(out);
-        });
-    });
+    const compressed = await gzipAsync(input);
     ok(Buffer.isBuffer(compressed));
     ok(Buffer.isBuffer(zlib.gzipSync(input)));
 });
@@ -162,12 +170,7 @@ Deno.test('zlib upstream: createDeflate accepts an empty dictionary and closes c
 
 Deno.test('zlib: gzip callback API yields compressed output', async () => {
     const input = Buffer.from('hello');
-    const compressed = await new Promise<Buffer>((resolve, reject) => {
-        zlib.gzip(input, (err, out) => {
-            if (err) reject(err);
-            else resolve(out);
-        });
-    });
+    const compressed = await gzipAsync(input);
     ok(Buffer.isBuffer(compressed));
     strictEqual(decodeUtf8(zlib.gunzipSync(compressed)), 'hello');
 });
@@ -198,17 +201,11 @@ Deno.test('zlib: callback APIs require a callback', () => {
 Deno.test('zlib upstream: createUnzip auto-detects split gzip and zlib headers', async () => {
     for (const compressed of [zlib.gzipSync('gzip-data'), zlib.deflateSync('zlib-data')]) {
         const unzip = zlib.createUnzip();
-        const chunks: Buffer[] = [];
-        unzip.on('data', chunk => chunks.push(Buffer.from(chunk)));
-        const done = new Promise<void>((resolve, reject) => {
-            unzip.on('end', resolve);
-            unzip.on('error', reject);
-        });
+        const output = collectOutput(unzip);
         unzip.write(compressed.subarray(0, 1));
         unzip.write(compressed.subarray(1, 3));
         unzip.end(compressed.subarray(3));
-        await done;
-        ok(['gzip-data', 'zlib-data'].includes(Buffer.concat(chunks).toString()));
+        ok(['gzip-data', 'zlib-data'].includes((await output).toString()));
     }
 });
 
@@ -216,33 +213,21 @@ Deno.test('zlib upstream: BrotliDecompress accepts a split compressed frame', as
     if (!brotliNativeAvailable()) return;
     const compressed = zlib.brotliCompressSync('split-brotli-payload');
     const decompress = zlib.createBrotliDecompress();
-    const output: Buffer[] = [];
-    decompress.on('data', chunk => output.push(Buffer.from(chunk)));
-    const done = new Promise<void>((resolve, reject) => {
-        decompress.on('end', resolve);
-        decompress.on('error', reject);
-    });
+    const output = collectOutput(decompress);
     decompress.write(compressed.subarray(0, 2));
     decompress.write(compressed.subarray(2, 7));
     decompress.end(compressed.subarray(7));
-    await done;
-    strictEqual(Buffer.concat(output).toString(), 'split-brotli-payload');
+    strictEqual((await output).toString(), 'split-brotli-payload');
 });
 
 Deno.test('zlib upstream: flush, reset, params, and close are functional', async () => {
     const deflate = zlib.createDeflate();
-    const compressed: Buffer[] = [];
-    deflate.on('data', chunk => compressed.push(Buffer.from(chunk)));
-    const done = new Promise<void>((resolve, reject) => {
-        deflate.on('end', resolve);
-        deflate.on('error', reject);
-    });
+    const compressed = collectOutput(deflate);
     deflate.write('first');
     await new Promise<void>(resolve => deflate.flush(zlib.constants.Z_SYNC_FLUSH, resolve));
     await new Promise<void>(resolve => deflate.params(1, zlib.constants.Z_DEFAULT_STRATEGY, resolve));
     deflate.end('-second');
-    await done;
-    strictEqual(zlib.inflateSync(Buffer.concat(compressed)).toString(), 'first-second');
+    strictEqual(zlib.inflateSync(await compressed).toString(), 'first-second');
 
     const reusable = zlib.createDeflate();
     reusable._processChunk(Buffer.from('discarded'), zlib.constants.Z_NO_FLUSH);
