@@ -10,6 +10,16 @@ function listen(server: http.Server, port = 0, host = '127.0.0.1'): Promise<void
 function close(server: http.Server): Promise<void> {
     return new Promise((resolve) => server.close(() => resolve()));
 }
+async function withServer(server: http.Server, run: (port: number) => Promise<void>): Promise<void> {
+    await listen(server);
+    try {
+        const addr = server.address();
+        if (!addr || typeof addr === 'string') throw new Error('no port');
+        await run(addr.port);
+    } finally {
+        await close(server);
+    }
+}
 function get(url: string): Promise<{ status: number; statusMessage: string; body: string }> {
     return new Promise((resolve, reject) => {
         http.get(url, (res) => {
@@ -28,16 +38,11 @@ Deno.test({ name: 'http: res.end(callback) invokes callback once', timeout: 1000
     const server = http.createServer((_req, res) => {
         res.end(() => { calls++; });
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        await get(`http://127.0.0.1:${addr.port}/`);
+    await withServer(server, async (port) => {
+        await get(`http://127.0.0.1:${port}/`);
         await new Promise((r) => setTimeout(r, 50));
         strictEqual(calls, 1, 'end callback must fire exactly once');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 2. res.end(data, cb): both data and callback delivered ----------------
@@ -47,17 +52,12 @@ Deno.test({ name: 'http: res.end(data, cb) delivers body and fires callback', ti
     const server = http.createServer((_req, res) => {
         res.end('payload', () => { calls++; });
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        const r = await get(`http://127.0.0.1:${addr.port}/`);
+    await withServer(server, async (port) => {
+        const r = await get(`http://127.0.0.1:${port}/`);
         strictEqual(r.body, 'payload');
         await new Promise((r) => setTimeout(r, 50));
         strictEqual(calls, 1);
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 3. writeHead(statusCode, statusMessage) preserves custom message ------
@@ -67,16 +67,11 @@ Deno.test({ name: 'http: writeHead(statusCode, statusMessage) preserves custom s
         res.writeHead(200, 'Custom OK');
         res.end();
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        const r = await get(`http://127.0.0.1:${addr.port}/`);
+    await withServer(server, async (port) => {
+        const r = await get(`http://127.0.0.1:${port}/`);
         strictEqual(r.status, 200);
         strictEqual(r.statusMessage, 'Custom OK');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 4. flushHeaders() sends headers early; body still follows -------------
@@ -87,15 +82,10 @@ Deno.test({ name: 'http: flushHeaders() sends headers before body', timeout: 100
         res.flushHeaders();
         res.end('after-flush');
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        const r = await get(`http://127.0.0.1:${addr.port}/`);
+    await withServer(server, async (port) => {
+        const r = await get(`http://127.0.0.1:${port}/`);
         strictEqual(r.body, 'after-flush');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 5. writeEarlyHints callback fires (no-op path) ------------------------
@@ -106,16 +96,11 @@ Deno.test({ name: 'http: writeEarlyHints invokes callback', timeout: 10000 }, as
         res.writeEarlyHints({ link: '</style.css>; rel=preload' }, () => { fired = true; });
         res.end('x');
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        await get(`http://127.0.0.1:${addr.port}/`);
+    await withServer(server, async (port) => {
+        await get(`http://127.0.0.1:${port}/`);
         await new Promise((r) => setTimeout(r, 50));
         ok(fired, 'writeEarlyHints callback must fire');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 6. res.end after end: callback fires, no double-finish -----------------
@@ -127,17 +112,12 @@ Deno.test({ name: 'http: second res.end only invokes its own callback, no crash'
         res.end('a', () => { first++; });
         res.end('b', () => { second++; });
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        await get(`http://127.0.0.1:${addr.port}/`);
+    await withServer(server, async (port) => {
+        await get(`http://127.0.0.1:${port}/`);
         await new Promise((r) => setTimeout(r, 50));
         strictEqual(first, 1, 'first end callback fires once');
         strictEqual(second, 1, 'second end callback fires once (no-op path)');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 7. HEAD response has no body but headers are sent ----------------------
@@ -148,12 +128,9 @@ Deno.test({ name: 'http: HEAD request returns headers with empty body', timeout:
         res.setHeader('x-custom', 'yes');
         res.end('should-not-appear-in-head');
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+    await withServer(server, async (port) => {
         const result = await new Promise<{ ct: string | undefined; body: string }>((resolve, reject) => {
-            const req = http.request(`http://127.0.0.1:${addr.port}/`, { method: 'HEAD' }, (res) => {
+            const req = http.request(`http://127.0.0.1:${port}/`, { method: 'HEAD' }, (res) => {
                 let body = '';
                 res.on('data', (c) => (body += c));
                 res.on('end', () => resolve({ ct: res.headers['content-type'] as string, body }));
@@ -163,9 +140,7 @@ Deno.test({ name: 'http: HEAD request returns headers with empty body', timeout:
         });
         strictEqual(result.ct, 'text/plain');
         strictEqual(result.body, '', 'HEAD response body must be empty');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 8. removeHeader before writeHead drops the header ---------------------
@@ -176,20 +151,15 @@ Deno.test({ name: 'http: removeHeader before writeHead drops the header', timeou
         res.removeHeader('x-drop');
         res.end('ok');
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+    await withServer(server, async (port) => {
         const result = await new Promise<string | undefined>((resolve, reject) => {
-            http.get(`http://127.0.0.1:${addr.port}/`, (res) => {
+            http.get(`http://127.0.0.1:${port}/`, (res) => {
                 res.on('data', () => {});
                 res.on('end', () => resolve(res.headers['x-drop'] as string | undefined));
             }).once('error', reject);
         });
         strictEqual(result, undefined, 'removed header must not be sent');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 9. client abort mid-body: no server 'error', no unhandled rejection ---
@@ -217,13 +187,9 @@ Deno.test({
     });
     server.on('error', (err) => { serverErrors.push(err); });
 
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-
+    await withServer(server, async (port) => {
         await new Promise<void>((resolve, reject) => {
-            const req = http.get(`http://127.0.0.1:${addr.port}/`, (res) => {
+            const req = http.get(`http://127.0.0.1:${port}/`, (res) => {
                 res.once('data', () => {
                     // Drop the client as soon as the first chunk arrives.
                     req.destroy();
@@ -239,9 +205,7 @@ Deno.test({
         await new Promise((r) => setTimeout(r, 100));
 
         strictEqual(serverErrors.length, 0, `server must not emit disconnect as error: ${serverErrors}`);
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 10. req.socket is HTTP-owned: address ok, write rejected, no dual I/O ---
@@ -274,19 +238,14 @@ Deno.test({
         res.end('ok');
     });
 
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        const result = await get(`http://127.0.0.1:${addr.port}/`);
+    await withServer(server, async (port) => {
+        const result = await get(`http://127.0.0.1:${port}/`);
         strictEqual(result.status, 200);
         strictEqual(result.body, 'ok');
         await writeGate;
         ok(socketLocalPort > 0, 'facade address() must report local port');
         strictEqual(writeCode, 'ERR_SOCKET_HTTP_SERVER');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 11. closeAllConnections tears down active clients ---
@@ -340,15 +299,12 @@ Deno.test({
 
 Deno.test({ name: 'http: short-lived core connections release Node socket facades', timeout: 30000 }, async () => {
     const server = http.createServer((_req, res) => res.end('ok'));
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+    await withServer(server, async (port) => {
         for (let i = 0; i < 250; i++) {
             await new Promise<void>((resolve, reject) => {
                 const req = http.get({
                     host: '127.0.0.1',
-                    port: addr.port,
+                    port,
                     path: `/?i=${i}`,
                     agent: false,
                     headers: { connection: 'close' },
@@ -362,9 +318,7 @@ Deno.test({ name: 'http: short-lived core connections release Node socket facade
         await new Promise((resolve) => setTimeout(resolve, 100));
         const tracked = Reflect.get(server, '_httpConnections') as Set<unknown>;
         strictEqual(tracked.size, 0, 'all short-lived HTTP socket facades must be released');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'http: keep-alive reuses one facade and releases it at terminal close', timeout: 15000 }, async () => {
@@ -422,15 +376,11 @@ Deno.test({
     });
     server.on('error', (err) => { serverErrors.push(err); });
 
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-
+    await withServer(server, async (port) => {
         // Open a raw TCP client: partial Content-Length body, then RST/FIN.
         const net = await import('node:net');
         await new Promise<void>((resolve, reject) => {
-            const sock = net.connect(addr.port, '127.0.0.1', () => {
+            const sock = net.connect(port, '127.0.0.1', () => {
                 sock.write(
                     'POST /upload HTTP/1.1\r\n' +
                     'Host: 127.0.0.1\r\n' +
@@ -464,7 +414,5 @@ Deno.test({
                 `body error must carry structured code, got ${String(bodyError)} code=${String(code)}`,
             );
         }
-    } finally {
-        await close(server);
-    }
+    });
 });

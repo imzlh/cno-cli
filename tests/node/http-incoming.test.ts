@@ -14,6 +14,17 @@ function close(server: http.Server): Promise<void> {
     return new Promise((resolve) => server.close(() => resolve()));
 }
 
+async function withServer(server: http.Server, run: (port: number) => Promise<void>): Promise<void> {
+    await listen(server);
+    try {
+        const addr = server.address();
+        if (!addr || typeof addr === 'string') throw new Error('no port');
+        await run(addr.port);
+    } finally {
+        await close(server);
+    }
+}
+
 function requestAndDrain(url: string, options: http.RequestOptions = {}, body?: string): Promise<void> {
     return new Promise((resolve, reject) => {
         const req = http.request(url, options, (res) => {
@@ -76,11 +87,8 @@ Deno.test({ name: 'http: rawHeaders preserves original casing and order', timeou
         strictEqual(req.rawHeaders[secondIdx + 1], 'two');
         res.end('ok');
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        await sendRawHttpRequest(addr.port, [
+    await withServer(server, async (port) => {
+        await sendRawHttpRequest(port, [
             'GET / HTTP/1.1',
             'Host: 127.0.0.1',
             'X-Custom-Header: value',
@@ -89,9 +97,7 @@ Deno.test({ name: 'http: rawHeaders preserves original casing and order', timeou
             '',
             '',
         ]);
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'http: server accumulates header field and value across TCP chunks', timeout: 10000 }, async () => {
@@ -102,20 +108,15 @@ Deno.test({ name: 'http: server accumulates header field and value across TCP ch
         strictEqual(req.rawHeaders[index + 1], 'alpha-beta');
         res.end('ok');
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        await sendRawHttpSegments(addr.port, [
+    await withServer(server, async (port) => {
+        await sendRawHttpSegments(port, [
             'GET /split HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Frag',
             'mented-He',
             'ader: alpha-',
             'beta\r\nConnection: clo',
             'se\r\n\r\n',
         ]);
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 2. httpVersionMajor / httpVersionMinor split correctly ------------------
@@ -127,14 +128,9 @@ Deno.test({ name: 'http: httpVersionMajor and httpVersionMinor reflect request v
         ok(req.httpVersionMinor === 0 || req.httpVersionMinor === 1);
         res.end('ok');
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        await requestAndDrain(`http://127.0.0.1:${addr.port}/`);
-    } finally {
-        await close(server);
-    }
+    await withServer(server, async (port) => {
+        await requestAndDrain(`http://127.0.0.1:${port}/`);
+    });
 });
 
 Deno.test({ name: 'http: requestTimeout zero disables first request timeout', timeout: 10000 }, async () => {
@@ -143,13 +139,10 @@ Deno.test({ name: 'http: requestTimeout zero disables first request timeout', ti
     });
     server.requestTimeout = 0;
     server.setTimeout(0);
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+    await withServer(server, async (port) => {
         const body = await new Promise<string>((resolve, reject) => {
             let out = '';
-            const req = http.request(`http://127.0.0.1:${addr.port}/`, (res) => {
+            const req = http.request(`http://127.0.0.1:${port}/`, (res) => {
                 res.setEncoding('utf8');
                 res.on('data', (chunk: string) => { out += chunk; });
                 res.on('end', () => resolve(out));
@@ -158,9 +151,7 @@ Deno.test({ name: 'http: requestTimeout zero disables first request timeout', ti
             req.end();
         });
         strictEqual(body, 'ok');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'http: keep-alive response adapters remove socket close listeners', timeout: 10000 }, async () => {
@@ -169,13 +160,10 @@ Deno.test({ name: 'http: keep-alive response adapters remove socket close listen
         counts.push(res.socket?.listenerCount('close') ?? 0);
         res.end('ok');
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+    await withServer(server, async (port) => {
         for (let i = 0; i < 24; i++) {
             await new Promise<void>((resolve, reject) => {
-                const request = http.get(`http://127.0.0.1:${addr.port}/`, response => {
+                const request = http.get(`http://127.0.0.1:${port}/`, response => {
                     response.resume();
                     response.once('end', resolve);
                 });
@@ -184,9 +172,7 @@ Deno.test({ name: 'http: keep-alive response adapters remove socket close listen
         }
         ok(Math.max(...counts) - Math.min(...counts) <= 1,
             `socket close listener count grew across keep-alive requests: ${counts.join(',')}`);
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 3. duplicate request headers collected into headersDistinct array ------
@@ -202,11 +188,8 @@ Deno.test({ name: 'http: duplicate request headers collected into headersDistinc
         strictEqual(multi[1], 'two');
         res.end('ok');
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        await sendRawHttpRequest(addr.port, [
+    await withServer(server, async (port) => {
+        await sendRawHttpRequest(port, [
             'GET / HTTP/1.1',
             'Host: 127.0.0.1',
             'X-Multi: one',
@@ -215,9 +198,7 @@ Deno.test({ name: 'http: duplicate request headers collected into headersDistinc
             '',
             '',
         ]);
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 4. req.method and req.url reflect the request line ----------------------
@@ -228,14 +209,9 @@ Deno.test({ name: 'http: req.method and req.url reflect request line', timeout: 
         strictEqual(req.url, '/path?q=1');
         res.end('ok');
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        await requestAndDrain(`http://127.0.0.1:${addr.port}/path?q=1`, { method: 'POST' });
-    } finally {
-        await close(server);
-    }
+    await withServer(server, async (port) => {
+        await requestAndDrain(`http://127.0.0.1:${port}/path?q=1`, { method: 'POST' });
+    });
 });
 
 // --- 5. server emits 'upgrade' for Connection: Upgrade -----------------------
@@ -359,11 +335,8 @@ Deno.test({ name: 'http: server emits connect event on CONNECT request', timeout
         ok(head instanceof Uint8Array);
         socket.end('HTTP/1.1 200 Connection Established\r\n\r\n');
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        const response = await sendRawHttpRequest(addr.port, [
+    await withServer(server, async (port) => {
+        const response = await sendRawHttpRequest(port, [
             'CONNECT 127.0.0.1:443 HTTP/1.1',
             'Host: 127.0.0.1:443',
             '',
@@ -371,9 +344,7 @@ Deno.test({ name: 'http: server emits connect event on CONNECT request', timeout
         ]);
         ok(response.includes('200 Connection Established'));
         ok(connected, 'server must emit connect event');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 6. req.complete is true after body stream ends --------------------------
@@ -386,14 +357,9 @@ Deno.test({ name: 'http: req.complete is true after body ends', timeout: 10000 }
         });
         req.resume();
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        await requestAndDrain(`http://127.0.0.1:${addr.port}/`, { method: 'POST' }, 'body');
-    } finally {
-        await close(server);
-    }
+    await withServer(server, async (port) => {
+        await requestAndDrain(`http://127.0.0.1:${port}/`, { method: 'POST' }, 'body');
+    });
 });
 
 // --- 7. POST body is readable via data/end events ----------------------------
@@ -408,14 +374,9 @@ Deno.test({ name: 'http: POST body is readable via data/end events', timeout: 10
             res.end('ok');
         });
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        await requestAndDrain(`http://127.0.0.1:${addr.port}/`, { method: 'POST' }, 'request-body');
-    } finally {
-        await close(server);
-    }
+    await withServer(server, async (port) => {
+        await requestAndDrain(`http://127.0.0.1:${port}/`, { method: 'POST' }, 'request-body');
+    });
 });
 
 // --- 8. server 'clientError' emits on malformed request ---------------------
@@ -426,12 +387,9 @@ Deno.test({ name: 'http: server emits clientError on malformed request', timeout
     server.on('clientError', () => {
         sawClientError = true;
     });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+    await withServer(server, async (port) => {
         await new Promise<void>((resolve) => {
-            const sock = (require('node:net') as typeof import('node:net')).connect(addr.port, '127.0.0.1', () => {
+            const sock = (require('node:net') as typeof import('node:net')).connect(port, '127.0.0.1', () => {
                 sock.write('THIS IS NOT HTTP\r\n\r\n');
             });
             sock.on('error', () => {});
@@ -440,9 +398,7 @@ Deno.test({ name: 'http: server emits clientError on malformed request', timeout
         });
         await new Promise((r) => setTimeout(r, 50));
         ok(sawClientError, 'malformed request must trigger clientError');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'http upstream: ServerResponse can send wrapped Web Response bodies', timeout: 10000 }, async () => {
