@@ -13,6 +13,11 @@ function listen(server: net.Server, port = 0, host = '127.0.0.1'): Promise<void>
 function close(server: net.Server): Promise<void> {
     return new Promise((resolve) => server.close(() => resolve()));
 }
+function tcpAddress(server: net.Server): net.AddressInfo {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no port');
+    return address;
+}
 
 // Windows has no Unix-domain sockets on filesystem paths — libuv maps a pipe
 // bind to CreateNamedPipe, which requires the `\\.\pipe\` namespace. Real Node
@@ -37,8 +42,7 @@ Deno.test({ name: 'net: Socket readyState is open after connect', timeout: 10000
     const server = net.createServer((s) => s.end());
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
 
         const state = await new Promise<string>((resolve, reject) => {
             const sock = net.connect(addr.port, '127.0.0.1');
@@ -57,8 +61,7 @@ Deno.test({ name: 'net: refused connection emits ECONNREFUSED before close', tim
     // Bind a server, grab a port, close it, then connect -> guaranteed refuse.
     const probe = net.createServer();
     await listen(probe);
-    const addr = probe.address();
-    if (!addr || typeof addr === 'string') throw new Error('no port');
+    const addr = tcpAddress(probe);
     const port = addr.port;
     await close(probe);
 
@@ -86,8 +89,7 @@ Deno.test({ name: 'net: bytesWritten accumulates across writes', timeout: 10000 
     const server = net.createServer((s) => s.resume());
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
 
         const written = await new Promise<number>((resolve, reject) => {
             const sock = net.connect(addr.port, '127.0.0.1', () => {
@@ -111,8 +113,7 @@ Deno.test({ name: 'net: write(data, callback) callback fires', timeout: 10000 },
     const server = net.createServer((s) => s.resume());
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
 
         const fired = await new Promise<boolean>((resolve, reject) => {
             const sock = net.connect(addr.port, '127.0.0.1', () => {
@@ -142,8 +143,7 @@ Deno.test({ name: 'net: socket.end(data) sends final data then closes', timeout:
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
 
         await new Promise<void>((resolve, reject) => {
             const sock = net.connect(addr.port, '127.0.0.1', () => {
@@ -163,8 +163,7 @@ Deno.test({ name: 'net: socket.destroy sets destroyed and closes', timeout: 1000
     const server = net.createServer((s) => s.resume());
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
 
         await new Promise<void>((resolve, reject) => {
             const sock = net.connect(addr.port, '127.0.0.1', () => {
@@ -188,8 +187,7 @@ Deno.test({ name: 'net: connect factories share their alias and listener behavio
     const server = net.createServer((s) => s.end());
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
 
         for (const factory of [net.connect, net.createConnection]) {
             for (const form of ['port', 'options'] as const) {
@@ -214,8 +212,7 @@ Deno.test({ name: 'net: setKeepAlive accepts Node millisecond initialDelay', tim
     const server = net.createServer((s) => s.resume());
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
 
         await new Promise<void>((resolve, reject) => {
             const sock = net.connect(addr.port, '127.0.0.1', () => {
@@ -297,8 +294,7 @@ Deno.test({ name: 'net: socket readable event supports read() consumption', time
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
 
         const body = await new Promise<string>((resolve, reject) => {
             const sock = net.connect(addr.port, '127.0.0.1');
@@ -340,8 +336,7 @@ Deno.test({ name: 'net: socket timeout does not keep an unconnected socket alive
     const server = net.createServer((socket) => socket.resume());
     await listen(server);
     try {
-        const address = server.address();
-        if (!address || typeof address === 'string') throw new Error('no port');
+        const address = tcpAddress(server);
         const timedOut = await new Promise<boolean>((resolve, reject) => {
             const socket = new SourceSocket();
             socket.once('error', reject);
@@ -369,8 +364,7 @@ Deno.test({ name: 'net: readable data survives a read() deferred past EOF', time
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
 
         const result = await new Promise<{ body: string; ended: boolean }>((resolve, reject) => {
             const sock = net.connect(addr.port, '127.0.0.1');
@@ -413,8 +407,7 @@ Deno.test({ name: 'net: server.maxConnections limits accepted sockets', timeout:
     server.on('drop', () => { dropped++; });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
 
         const a = net.connect(addr.port, '127.0.0.1');
         const b = net.connect(addr.port, '127.0.0.1');
@@ -435,8 +428,7 @@ Deno.test({ name: 'net: socket.bytesRead counts received bytes', timeout: 10000 
     const server = net.createServer((s) => s.end('hello-world'));
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
 
         const n = await new Promise<number>((resolve, reject) => {
             const sock = net.connect(addr.port, '127.0.0.1');
@@ -456,8 +448,7 @@ Deno.test({ name: 'net: socket.connect({ port, host }) object form works', timeo
     const server = net.createServer((s) => s.end());
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
 
         await new Promise<void>((resolve, reject) => {
             const sock = new net.Socket();
@@ -483,8 +474,7 @@ Deno.test({ name: 'net: server connection socket exposes remoteFamily', timeout:
     });
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
         const socket = net.createConnection(addr.port, '127.0.0.1');
         socket.resume();
         socket.on('error', () => {});
@@ -512,8 +502,7 @@ Deno.test({ name: 'net upstream: connection event receives the accepted socket',
 
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
 
         await new Promise<void>((resolve, reject) => {
             const socket = net.createConnection(addr.port, '127.0.0.1');
@@ -529,8 +518,7 @@ Deno.test({ name: 'net upstream: connection event receives the accepted socket',
 Deno.test({ name: 'net upstream: server can listen on the same port after close', timeout: 10000 }, async () => {
     const server = net.createServer();
     await listen(server);
-    const addr = server.address();
-    if (!addr || typeof addr === 'string') throw new Error('no port');
+    const addr = tcpAddress(server);
     const { port } = addr;
 
     await close(server);
@@ -550,8 +538,7 @@ Deno.test({ name: 'net upstream: concurrent sockets do not share read buffers', 
 
     await listen(server);
     try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
+        const addr = tcpAddress(server);
 
         const clients = Array.from({ length: socketCount }, (_, index) => {
             const socket = net.createConnection(addr.port, '127.0.0.1');
@@ -605,7 +592,7 @@ Deno.test({ name: 'net: bidirectional pipe closes after short response', timeout
         });
     };
     const proxy = net.createServer((client) => {
-        const upstream = net.createConnection((backend.address() as net.AddressInfo).port, '127.0.0.1');
+        const upstream = net.createConnection(tcpAddress(backend).port, '127.0.0.1');
         upstream.once('connect', () => {
             client.pipe(upstream);
             upstream.pipe(client);
@@ -616,7 +603,7 @@ Deno.test({ name: 'net: bidirectional pipe closes after short response', timeout
     await listen(proxy);
 
     try {
-        const port = (proxy.address() as net.AddressInfo).port;
+        const port = tcpAddress(proxy).port;
         const body = await new Promise<string>((resolve, reject) => {
             const socket = net.createConnection(port, '127.0.0.1');
             const chunks: Buffer[] = [];
@@ -656,8 +643,7 @@ Deno.test({ name: 'net: custom lookup resolves hostname and emits lookup before 
     const server = net.createServer((socket) => socket.end());
     await listen(server);
     try {
-        const address = server.address();
-        if (!address || typeof address === 'string') throw new Error('no port');
+        const address = tcpAddress(server);
         const events: string[] = [];
         let lookupCalls = 0;
 
@@ -698,8 +684,7 @@ Deno.test({ name: 'net: localAddress binds the client socket', timeout: 10000 },
     });
     await listen(server);
     try {
-        const address = server.address();
-        if (!address || typeof address === 'string') throw new Error('no port');
+        const address = tcpAddress(server);
         await new Promise<void>((resolve, reject) => {
             const socket = net.createConnection({
                 port: address.port,
@@ -719,8 +704,7 @@ Deno.test({ name: 'net: localAddress binds the client socket', timeout: 10000 },
 Deno.test({ name: 'net: server.close waits for active sockets without destroying them', timeout: 10000 }, async () => {
     const server = net.createServer((socket) => socket.resume());
     await listen(server);
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('no port');
+    const address = tcpAddress(server);
 
     const client = net.createConnection(address.port, '127.0.0.1');
     await new Promise<void>((resolve, reject) => {

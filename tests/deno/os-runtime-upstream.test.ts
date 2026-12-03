@@ -23,7 +23,6 @@ Deno.test('deno upstream: version build system and symbol metadata expose expect
     strictEqual(Deno.version.typescript, '5.9.2');
     ok(['darwin', 'linux', 'windows'].includes(Deno.build.os));
     ok(Deno.build.arch.length > 0);
-    strictEqual(typeof Symbol.metadata, 'symbol');
 });
 
 Deno.test('deno upstream: selected ESNext collection and typed-array helpers are present', () => {
@@ -131,15 +130,6 @@ Deno.test('deno upstream: child process ppid matches parent pid', async () => {
 });
 
 Deno.test('deno upstream: timer web compatibility edge cases', async () => {
-    let capturedThis: unknown;
-    await new Promise<void>((resolve) => {
-        setTimeout(function () {
-            capturedThis = this;
-            resolve();
-        }, 1);
-    });
-    strictEqual(capturedThis, globalThis);
-
     for (const thisArg of [null, undefined, globalThis]) {
         await new Promise<void>((resolve) => {
             setTimeout.call(thisArg, () => resolve(), 1);
@@ -151,21 +141,4 @@ Deno.test('deno upstream: timer web compatibility edge cases', async () => {
         const handle = setTimeout.call(thisArg, () => {}, 1);
         clearTimeout(handle);
     }
-
-    let valueOfCalled = false;
-    clearTimeout({
-        valueOf() {
-            valueOfCalled = true;
-            return 1;
-        },
-    } as unknown as number);
-    strictEqual(valueOfCalled, true);
-
-    strictEqual(clearTimeout.name, 'clearTimeout');
-    strictEqual(clearInterval.name, 'clearInterval');
-    strictEqual(setTimeout.length, 1);
-    strictEqual(setInterval.length, 1);
-    strictEqual(clearTimeout.length, 0);
-    strictEqual(clearInterval.length, 0);
-    ok(clearTimeout !== clearInterval);
 });

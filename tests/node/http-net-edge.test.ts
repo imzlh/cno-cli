@@ -27,6 +27,15 @@ function serverPort(server: net.Server): number {
     return address.port;
 }
 
+async function withTcpServer(server: net.Server, run: (port: number) => Promise<void>): Promise<void> {
+    await listen(server);
+    try {
+        await run(serverPort(server));
+    } finally {
+        await tcpClose(server);
+    }
+}
+
 function httpGet(url: string): Promise<{ status: number; body: string; headers: Record<string, string> }> {
     return new Promise((resolve, reject) => {
         http.get(url, (res) => {
@@ -295,11 +304,7 @@ Deno.test({ name: 'http: client parser preserves split response header fields an
             }, 10);
         });
     });
-    await listen(server);
-
-    try {
-        const port = serverPort(server);
-
+    await withTcpServer(server, async (port) => {
         const result = await new Promise<{ body: string; header: unknown; rawHeaders: string[] }>((resolve, reject) => {
             http.get(`http://127.0.0.1:${port}/`, (res) => {
                 let body = '';
@@ -322,9 +327,7 @@ Deno.test({ name: 'http: client parser preserves split response header fields an
         const headerIndex = result.rawHeaders.indexOf('X-Custom-Header');
         ok(headerIndex !== -1 && headerIndex % 2 === 0, 'rawHeaders must keep original split response header name');
         strictEqual(result.rawHeaders[headerIndex + 1], 'value-one');
-    } finally {
-        await tcpClose(server);
-    }
+    });
 });
 
 Deno.test({ name: 'http: client accepts close-delimited response body', timeout: 10000 }, async () => {
@@ -333,16 +336,11 @@ Deno.test({ name: 'http: client accepts close-delimited response body', timeout:
             socket.write('HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nclose-body', () => socket.destroy());
         });
     });
-    await listen(server);
-
-    try {
-        const port = serverPort(server);
+    await withTcpServer(server, async (port) => {
         const result = await httpGet(`http://127.0.0.1:${port}/`);
         strictEqual(result.status, 200);
         strictEqual(result.body, 'close-body');
-    } finally {
-        await tcpClose(server);
-    }
+    });
 });
 
 Deno.test({ name: 'http: client marks response complete before end event', timeout: 10000 }, async () => {
@@ -360,10 +358,7 @@ Deno.test({ name: 'http: client marks response complete before end event', timeo
             }
         });
     });
-    await listen(server);
-
-    try {
-        const port = serverPort(server);
+    await withTcpServer(server, async (port) => {
         const check = (method: string, path = '/'): Promise<boolean> => new Promise((resolve, reject) => {
             const req = http.request({
                 host: '127.0.0.1',
@@ -382,9 +377,7 @@ Deno.test({ name: 'http: client marks response complete before end event', timeo
         strictEqual(await check('GET'), true);
         strictEqual(await check('HEAD'), true);
         strictEqual(await check('GET', '/empty'), true);
-    } finally {
-        await tcpClose(server);
-    }
+    });
 });
 
 Deno.test({ name: 'http: client reports truncated content-length response', timeout: 10000 }, async () => {
@@ -393,10 +386,7 @@ Deno.test({ name: 'http: client reports truncated content-length response', time
             socket.write('HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nabc', () => socket.destroy());
         });
     });
-    await listen(server);
-
-    try {
-        const port = serverPort(server);
+    await withTcpServer(server, async (port) => {
         const error = await new Promise<NodeJS.ErrnoException>((resolve, reject) => {
             const req = http.get(`http://127.0.0.1:${port}/`, (res) => {
                 res.resume();
@@ -410,9 +400,7 @@ Deno.test({ name: 'http: client reports truncated content-length response', time
         strictEqual(error.code, 'ECONNRESET');
         ok(/HTTP parse error/i.test(error.message), `expected parse error, got: ${error.message}`);
         ok(/EOF|invalid|content/i.test(error.message), `expected EOF/detail in error, got: ${error.message}`);
-    } finally {
-        await tcpClose(server);
-    }
+    });
 });
 
 Deno.test({ name: 'http: client treats 1xx as information before final response', timeout: 10000 }, async () => {
@@ -425,10 +413,7 @@ Deno.test({ name: 'http: client treats 1xx as information before final response'
             );
         });
     });
-    await listen(server);
-
-    try {
-        const port = serverPort(server);
+    await withTcpServer(server, async (port) => {
         const result = await new Promise<{ body: string; info: any[]; continued: number; statuses: number[] }>((resolve, reject) => {
             const info: any[] = [];
             const statuses: number[] = [];
@@ -461,9 +446,7 @@ Deno.test({ name: 'http: client treats 1xx as information before final response'
         strictEqual(result.info.length, 1);
         strictEqual(result.info[0].statusCode, 100);
         strictEqual(result.info[0].headers['x-info'], 'yes');
-    } finally {
-        await tcpClose(server);
-    }
+    });
 });
 
 Deno.test({ name: 'http: client parser preserves response trailers', timeout: 10000 }, async () => {
@@ -481,10 +464,7 @@ Deno.test({ name: 'http: client parser preserves response trailers', timeout: 10
             }, 10);
         });
     });
-    await listen(server);
-
-    try {
-        const port = serverPort(server);
+    await withTcpServer(server, async (port) => {
         const result = await new Promise<{ body: string; trailer: unknown; rawTrailers: string[]; distinct: unknown }>((resolve, reject) => {
             http.get(`http://127.0.0.1:${port}/`, (res) => {
                 let body = '';
@@ -509,9 +489,7 @@ Deno.test({ name: 'http: client parser preserves response trailers', timeout: 10
         strictEqual(result.rawTrailers[trailerIndex + 1], 'tail-value');
         ok(Array.isArray(result.distinct), 'trailersDistinct must collect trailer values');
         strictEqual((result.distinct as string[])[0], 'tail-value');
-    } finally {
-        await tcpClose(server);
-    }
+    });
 });
 
 // --- http: client 101 upgrade keeps socket + leftover head -----------------
@@ -531,10 +509,7 @@ Deno.test({ name: 'http: client emits upgrade for 101 response with head', timeo
             });
         });
     });
-    await listen(server);
-
-    try {
-        const port = serverPort(server);
+    await withTcpServer(server, async (port) => {
         const result = await new Promise<{ status: number; upgradeHeader: unknown; head: string; echo: string }>((resolve, reject) => {
             let upgraded = false;
             let status = 0;
@@ -584,9 +559,7 @@ Deno.test({ name: 'http: client emits upgrade for 101 response with head', timeo
         strictEqual(result.upgradeHeader, 'websocket');
         strictEqual(result.head, 'HELLO');
         strictEqual(result.echo, 'echo:ping');
-    } finally {
-        await tcpClose(server);
-    }
+    });
 });
 
 // --- http: client CONNECT keeps socket + leftover head ---------------------
@@ -606,10 +579,7 @@ Deno.test({ name: 'http: client emits connect for CONNECT response with head', t
             }, 10);
         });
     });
-    await listen(server);
-
-    try {
-        const port = serverPort(server);
+    await withTcpServer(server, async (port) => {
         const result = await new Promise<{ status: number; proxyAgent: unknown; head: string; echo: string }>((resolve, reject) => {
             let connected = false;
             let status = 0;
@@ -656,9 +626,7 @@ Deno.test({ name: 'http: client emits connect for CONNECT response with head', t
         strictEqual(result.proxyAgent, 'cno');
         strictEqual(result.head, 'TUNNEL');
         strictEqual(result.echo, 'echo:ping');
-    } finally {
-        await tcpClose(server);
-    }
+    });
 });
 
 Deno.test({ name: 'http: client CONNECT treats first 1xx response as tunnel head boundary', timeout: 10000 }, async () => {
@@ -673,10 +641,7 @@ Deno.test({ name: 'http: client CONNECT treats first 1xx response as tunnel head
             });
         });
     });
-    await listen(server);
-
-    try {
-        const port = serverPort(server);
+    await withTcpServer(server, async (port) => {
         const result = await new Promise<{ status: number; head: string; echo: string; infoCount: number }>((resolve, reject) => {
             let connected = false;
             let status = 0;
@@ -726,9 +691,7 @@ Deno.test({ name: 'http: client CONNECT treats first 1xx response as tunnel head
         ok(result.head.startsWith('HTTP/1.1 200 Connection Established'), 'final response must remain in tunnel head');
         ok(result.head.endsWith('TUNNEL'), 'tunnel bytes must remain in head');
         strictEqual(result.echo, 'echo:ping');
-    } finally {
-        await tcpClose(server);
-    }
+    });
 });
 
 // --- http: server 'close' fires only once, no request handler after close ---
@@ -814,10 +777,7 @@ Deno.test({ name: 'net: double resume() on a connected socket is idempotent', ti
         socket.resume(); // must not throw
         socket.pipe(socket);
     });
-    await listen(server);
-    try {
-        const port = serverPort(server);
-
+    await withTcpServer(server, async (port) => {
         await new Promise<void>((resolve, reject) => {
             const sock = net.connect(port, '127.0.0.1', () => {
                 sock.resume();
@@ -835,19 +795,14 @@ Deno.test({ name: 'net: double resume() on a connected socket is idempotent', ti
             sock.on('error', reject);
             setTimeout(() => reject(new Error('timeout')), 3000);
         });
-    } finally {
-        await tcpClose(server);
-    }
+    });
 });
 
 // --- net: server + client echo over TCP ------------------------------------
 
 Deno.test({ name: 'net: TCP echo round-trip', timeout: 10000 }, async () => {
     const server = net.createServer((socket) => socket.pipe(socket));
-    await listen(server);
-    try {
-        const port = serverPort(server);
-
+    await withTcpServer(server, async (port) => {
         const echoed = await new Promise<string>((resolve, reject) => {
             const sock = net.connect(port, '127.0.0.1');
             let buf = '';
@@ -860,9 +815,7 @@ Deno.test({ name: 'net: TCP echo round-trip', timeout: 10000 }, async () => {
             sock.write('hello-tcp');
         });
         strictEqual(echoed, 'hello-tcp');
-    } finally {
-        await tcpClose(server);
-    }
+    });
 });
 
 // --- net: socket.setTimeout fires 'timeout' when idle ----------------------
@@ -871,10 +824,7 @@ Deno.test({ name: 'net: socket timeout fires on inactivity', timeout: 10000 }, a
     const server = net.createServer((socket) => {
         // deliberately never write; client has a timeout
     });
-    await listen(server);
-    try {
-        const port = serverPort(server);
-
+    await withTcpServer(server, async (port) => {
         const timedOut = await new Promise<boolean>((resolve, reject) => {
             const sock = net.connect(port, '127.0.0.1');
             sock.setTimeout(200, () => {
@@ -886,19 +836,14 @@ Deno.test({ name: 'net: socket timeout fires on inactivity', timeout: 10000 }, a
             setTimeout(() => reject(new Error('timeout did not fire')), 3000);
         });
         ok(timedOut, 'timeout event should fire');
-    } finally {
-        await tcpClose(server);
-    }
+    });
 });
 
 // --- net: socket.address() returns bound info ------------------------------
 
 Deno.test({ name: 'net: socket.address() reports local port after connect', timeout: 10000 }, async () => {
     const server = net.createServer((socket) => socket.end());
-    await listen(server);
-    try {
-        const port = serverPort(server);
-
+    await withTcpServer(server, async (port) => {
         const localPort = await new Promise<number>((resolve, reject) => {
             const sock = net.connect(port, '127.0.0.1', () => {
                 const a = sock.address();
@@ -908,9 +853,7 @@ Deno.test({ name: 'net: socket.address() reports local port after connect', time
             sock.on('error', reject);
         });
         ok(localPort > 0);
-    } finally {
-        await tcpClose(server);
-    }
+    });
 });
 
 // --- STATUS_CODES + METHODS constants --------------------------------------
