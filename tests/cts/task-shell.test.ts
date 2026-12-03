@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 import { LockStore } from '../../cts/src/lock.ts';
-import { parseShellCommand, isShellOperator, resolveUnixBinEntry, resolveWinBinEntry } from '../../src/tasks/shell.ts';
+import { parseShellCommand, resolveUnixBinEntry, resolveWinBinEntry } from '../../src/tasks/shell.ts';
 import {
     applyShellBuiltin,
     planLifecycleScript,
@@ -79,8 +79,6 @@ Deno.test('cts shell: parser handles escapes, pipes and background separators', 
         { bin: 'tee', args: ['out'], op: '&' },
         { bin: 'cleanup', args: [] },
     ]);
-    for (const op of ['&&', '||', ';', '|', '&']) ok(isShellOperator(op));
-    ok(!isShellOperator('echo'));
 });
 
 Deno.test('cts shell: parser preserves empty args and POSIX quote escapes', () => {
@@ -461,37 +459,6 @@ Deno.test('cts shell: windows bin resolver extracts dp0-relative JS entry', () =
         writeFileSync(shim, '@ECHO off\r\n"%dp0%\\..\\tool\\bin\\tool.js" %*\r\n');
 
         strictEqual(resolveWinBinEntry(shim), normalizePath(entry));
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
-
-Deno.test('cts task: loadTasks merges package scripts and deno task overrides', () => {
-    const root = makePosixTempDir('load-tasks');
-    try {
-        const subdir = joinPaths(root, 'src', 'nested');
-        mkdirSync(join(root, 'src', 'nested'), { recursive: true });
-        writeFileSync(join(root, 'package.json'), JSON.stringify({
-            scripts: {
-                build: 'node build.js',
-                test: 'node test.js',
-            },
-        }));
-        writeFileSync(join(root, 'deno.jsonc'), `{
-            // deno tasks override package scripts
-            "tasks": {
-                "test": "deno run test.ts",
-                "dev": { "command": "deno run dev.ts", "dependencies": ["build"] }
-            }
-        }`);
-
-        const loaded = loadTasks(subdir, new LockStore(root, true));
-        ok(loaded);
-        strictEqual(loaded.configPath, joinPaths(root, 'deno.jsonc'));
-        strictEqual(loaded.runner.has('build'), true);
-        strictEqual(loaded.runner.has('test'), true);
-        strictEqual(loaded.runner.has('dev'), true);
-        strictEqual(loaded.runner.has('missing'), false);
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

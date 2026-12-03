@@ -158,10 +158,6 @@ export function requiresShellEvaluation(input: string): boolean {
     return false;
 }
 
-export function isShellOperator(token: string): boolean {
-    return token === '&&' || token === '||' || token === ';' || token === '|' || token === '&';
-}
-
 // Bin-wrapper script parsing — extract the real JS entry so we can run it
 // directly through the cno runtime instead of spawning cmd.exe / sh.
 

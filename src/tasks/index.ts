@@ -1092,10 +1092,6 @@ export class TaskRunner {
         }
     }
 
-    has(name: string): boolean {
-        return this.tasks[name] !== undefined;
-    }
-
     /** Exact name or Deno-style task globs (`*` → `.*`, anchored). */
     matchNames(pattern: string): string[] {
         if (!pattern.includes('*')) {
