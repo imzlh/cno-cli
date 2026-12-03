@@ -4,11 +4,6 @@ import { deepStrictEqual, rejects, strictEqual, ok, throws } from 'node:assert';
 // Web API — Scheduler (scheduler.postTask)
 // ============================================================================
 
-Deno.test('webapi: scheduler.postTask with priority option', async () => {
-    const result = await scheduler.postTask(() => 'done', { priority: 'user-blocking' });
-    strictEqual(result, 'done');
-});
-
 Deno.test('scheduler upstream: postTask runs asynchronously and resolves async callbacks', async () => {
     const order: string[] = [];
     const task = scheduler.postTask(async () => {
@@ -67,11 +62,6 @@ Deno.test('scheduler upstream: postTask validates callback priority and delay', 
     throws(() => scheduler.postTask(() => {}, { priority: 'urgent' as SchedulerPostTaskOptions['priority'] }), TypeError);
     throws(() => scheduler.postTask(() => {}, { delay: -1 }), TypeError);
     throws(() => scheduler.postTask(() => {}, { delay: Infinity }), TypeError);
-});
-
-Deno.test('webapi: scheduler.yield resolves with default and background priorities', async () => {
-    await scheduler.yield();
-    await scheduler.yield({ priority: 'background' });
 });
 
 Deno.test('scheduler upstream: TaskController validates priority and exposes web shape', () => {

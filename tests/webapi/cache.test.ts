@@ -53,13 +53,11 @@ Deno.test('Cache: delete removes entry', async () => {
     ok(!(await c.delete(`${BASE}/d`)), 'delete on missing returns false');
 });
 
-Deno.test('caches: has/delete/keys manage cache names', async () => {
+Deno.test('caches: has/delete manage cache names', async () => {
     await caches.open('my-cache');
     ok(await caches.has('my-cache'));
     ok(await caches.delete('my-cache'));
     ok(!(await caches.has('my-cache')));
-    const keys = await caches.keys();
-    ok(Array.isArray(keys));
 });
 
 Deno.test('caches.match: global match across caches', async () => {

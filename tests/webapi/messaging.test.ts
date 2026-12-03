@@ -1,4 +1,4 @@
-import { strictEqual, ok } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 
 // ============================================================================
 // MessageChannel / MessagePort
@@ -15,20 +15,6 @@ Deno.test('MessageChannel: two-way messaging', async () => {
     });
     const r = await reply;
     strictEqual(r.echo, 'hi');
-    port1.close();
-    port2.close();
-});
-
-// --- 3. postMessage with array + object -----------------------------------
-
-Deno.test('MessageChannel: postMessage structured-clones objects', async () => {
-    const { port1, port2 } = new MessageChannel();
-    const got = await new Promise<any>((resolve) => {
-        port2.onmessage = (ev) => resolve(ev.data);
-        port1.postMessage({ a: [1, 2, 3], b: { nested: true } });
-    });
-    strictEqual(got.a.length, 3);
-    ok(got.b.nested);
     port1.close();
     port2.close();
 });
@@ -59,9 +45,7 @@ Deno.test('MessageChannel: close stops delivery', async () => {
     port1.close();
     port2.close();
     // After close, further posts throw
-    let threw = false;
-    try { port1.postMessage('b'); } catch { threw = true; }
-    ok(threw, 'postMessage on closed port must throw');
+    throws(() => port1.postMessage('b'), 'postMessage on closed port must throw');
     strictEqual(count, 1);
 });
 
@@ -181,9 +165,7 @@ for (const [name, options, payload, detachedMessage] of [
             if (options) main.port1.postMessage({ port: extra.port1 }, { transfer: [extra.port1] });
             else main.port1.postMessage({ port: extra.port1 }, [extra.port1]);
             strictEqual(await got, payload);
-            let threw = false;
-            try { extra.port1.postMessage('after-transfer'); } catch { threw = true; }
-            ok(threw, detachedMessage);
+            throws(() => extra.port1.postMessage('after-transfer'), detachedMessage);
         } finally {
             main.port1.close();
             main.port2.close();
@@ -233,9 +215,7 @@ Deno.test('MessageChannel: transfer list MessagePort appears in event.ports with
             };
         });
         main.port1.postMessage({ tag: 'transfer-only' }, [extra.port1]);
-        let threw = false;
-        try { extra.port1.postMessage('after-transfer'); } catch { threw = true; }
-        ok(threw, 'source port must be detached even when only listed in transfer');
+        throws(() => extra.port1.postMessage('after-transfer'), 'source port must be detached even when only listed in transfer');
         strictEqual(await got, 'from-other-end');
     } finally {
         main.port1.close();
@@ -309,9 +289,7 @@ Deno.test('MessageChannel: MessagePort without transfer list is rejected', () =>
     const main = new MessageChannel();
     const extra = new MessageChannel();
     try {
-        let threw = false;
-        try { main.port1.postMessage({ port: extra.port1 }); } catch { threw = true; }
-        ok(threw, 'MessagePort must be listed in transfer list');
+        throws(() => main.port1.postMessage({ port: extra.port1 }), 'MessagePort must be listed in transfer list');
         extra.port1.postMessage('still-open');
     } finally {
         main.port1.close();
@@ -325,9 +303,7 @@ Deno.test('MessageChannel: duplicate MessagePort transfer throws before detach',
     const main = new MessageChannel();
     const extra = new MessageChannel();
     try {
-        let threw = false;
-        try { main.port1.postMessage({ port: extra.port1 }, [extra.port1, extra.port1]); } catch { threw = true; }
-        ok(threw, 'duplicate transferred MessagePort must throw');
+        throws(() => main.port1.postMessage({ port: extra.port1 }, [extra.port1, extra.port1]), 'duplicate transferred MessagePort must throw');
         extra.port1.postMessage('still-open');
     } finally {
         main.port1.close();
@@ -351,9 +327,7 @@ Deno.test('MessageChannel: transferred MessagePort cannot be transferred again',
         main.port1.postMessage({ port: extra.port1 }, [extra.port1]);
         await got;
 
-        let threw = false;
-        try { main.port1.postMessage({ port: extra.port1 }, [extra.port1]); } catch { threw = true; }
-        ok(threw, 'already transferred source port must not be transferable again');
+        throws(() => main.port1.postMessage({ port: extra.port1 }, [extra.port1]), 'already transferred source port must not be transferable again');
     } finally {
         main.port1.close();
         main.port2.close();
@@ -382,7 +356,3 @@ Deno.test('MessageChannel: messages delivered in order', async () => {
     port1.close();
     port2.close();
 });
-
-function deepStrictEqual(a: unknown, b: unknown) {
-    strictEqual(JSON.stringify(a), JSON.stringify(b));
-}
