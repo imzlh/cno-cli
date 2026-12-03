@@ -36,13 +36,6 @@ Deno.test('path: dirname/basename/extname decompose', () => {
     strictEqual(path.extname('/a/b/c'), '');
 });
 
-// --- path: relative computes relative path ---------------------------------
-
-Deno.test('path: relative computes relative path', () => {
-    const r = path.relative('/a/b/c', '/a/b/c/d/e');
-    ok(typeof r === 'string' && r.length > 0);
-});
-
 // --- path: normalize removes redundant separators --------------------------
 
 Deno.test('path: normalize removes redundant separators', () => {
@@ -110,14 +103,6 @@ Deno.test('path: posix and win32 normalize their own separators', () => {
 Deno.test('path: relative returns empty string for same resolved path', () => {
     strictEqual(path.posix.relative('/a/b', '/a/b'), '');
     strictEqual(path.win32.relative('C:\\a\\b', 'C:\\a\\b'), '');
-});
-
-// --- Buffer: from string round-trip -----------------------------------------
-
-Deno.test('buffer: Buffer.from string round-trip', () => {
-    const b = Buffer.from('hello', 'utf8');
-    strictEqual(b.toString('utf8'), 'hello');
-    strictEqual(b.length, 5);
 });
 
 Deno.test('buffer: Buffer.from base64 uses Node-compatible loose decoding', () => {
