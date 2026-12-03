@@ -327,14 +327,6 @@ export class CnoRepl implements LineEditorHost {
                 }
                 await resume;
                 break;
-            case 'cancel':
-                if (this.#readlineResolver) {
-                    const resolver = this.#readlineResolver;
-                    this.#readlineResolver = null;
-                    this.#cancelCurrentInput('^C\n');
-                    resolver(null);
-                }
-                break;
             case 'continue':
                 break;
             case 'exit':
@@ -373,9 +365,8 @@ export class CnoRepl implements LineEditorHost {
 
         const directive = line.match(/^\.([a-z]+)\s*/)?.[1];
         if (directive) {
-            const handled = await this.#handleDirective(directive, line.slice(directive.length + 1));
-            if (!handled) return;
-            line = line.slice(directive.length + 1).trim();
+            await this.#handleDirective(directive, line.slice(directive.length + 1));
+            return;
         }
 
         if (!line) return;
@@ -402,11 +393,11 @@ export class CnoRepl implements LineEditorHost {
         await this.#evaluate(line);
     }
 
-    async #handleDirective(cmd: string, rest: string): Promise<boolean> {
+    async #handleDirective(cmd: string, rest: string): Promise<void> {
         switch (cmd) {
             case 'h': case 'help':
                 this.#showHelp();
-                return false;
+                return;
             case 'load':
                 const file = rest.trim() || 'script.js';
                 // The resolver reads a bare specifier as a package name, so make a
@@ -415,27 +406,27 @@ export class CnoRepl implements LineEditorHost {
                     ? file
                     : `./${file}`;
                 await import(specifier);
-                return false;
-            case 'x': this.#config.hexMode = true; return false;
-            case 'd': this.#config.hexMode = false; return false;
-            case 't': this.#config.showTime = !this.#config.showTime; return false;
+                return;
+            case 'x': this.#config.hexMode = true; return;
+            case 'd': this.#config.hexMode = false; return;
+            case 't': this.#config.showTime = !this.#config.showTime; return;
             case 'c': case 'clear':
                 this.print('\x1b[H\x1b[J');
                 this.flush();
-                return false;
+                return;
             case 'q': case 'exit':
                 // `.exit` is the name node and deno both use; `.q` predates it
                 // here and stays as an alias. Omitting `.exit` meant the most
                 // widely known way to leave a REPL printed "Unknown directive".
                 this.#running = false;
                 this.cleanup();
-                return false;
+                return;
             case 'save': {
                 const target = rest.trim();
                 if (!target) {
                     this.print('.save requires a filename\n');
                     this.flush();
-                    return false;
+                    return;
                 }
                 const body = this.#sessionLines.length
                     ? this.#sessionLines.join('\n') + '\n'
@@ -448,7 +439,7 @@ export class CnoRepl implements LineEditorHost {
                     this.print(`Failed to save: ${target}\n`);
                 }
                 this.flush();
-                return false;
+                return;
             }
             case 'editor': {
                 // node's `.editor`: read raw lines until ^D, then evaluate the
@@ -459,21 +450,21 @@ export class CnoRepl implements LineEditorHost {
                     // from EOF, so node also refuses. Say so instead of hanging.
                     this.print('.editor requires a terminal\n');
                     this.flush();
-                    return false;
+                    return;
                 }
                 this.#editor.setPasteMode(true);
                 this.print('// Entering editor mode (^D to finish, ^C to cancel)\n');
                 this.flush();
-                return false;
+                return;
             }
             case 'u':
                 rest = rest.trim();
                 Reflect.set(globalThis, rest, import.meta.use(rest));
-                return false;
+                return;
             default:
                 this.print(`Unknown directive: .${cmd}\n`);
                 this.flush();
-                return false;
+                return;
         }
     }
 

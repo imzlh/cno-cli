@@ -13,7 +13,6 @@ export type KeyCommand = () => EditorCommandResult | void;
 export type EditorCommandResult =
     | { type: 'continue' }
     | { type: 'submit'; value: string }
-    | { type: 'cancel' }
     | { type: 'exit' };
 
 /**
