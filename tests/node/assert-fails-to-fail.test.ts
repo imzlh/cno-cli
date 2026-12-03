@@ -227,27 +227,24 @@ Deno.test({ name: 'assert: Map and Set entries are matched as multisets', timeou
 });
 
 Deno.test({ name: 'assert: cyclic structures compare by cycle shape, without overflowing', timeout: 10000 }, () => {
+    function cycle(key: string, first: Record<string, unknown>, ...rest: Record<string, unknown>[]): Record<string, unknown> {
+        let previous = first;
+        for (const next of rest) {
+            previous[key] = next;
+            previous = next;
+        }
+        previous[key] = first;
+        return first;
+    }
+
     // Back-edges must land at the same depth on both sides. Getting this wrong
     // either reports differently-shaped cycles as equal or recurses until the
     // stack overflows — a RangeError in place of the AssertionError.
     mustFail('a.self=a vs b.self={self:b}', () => {
-        const a: Record<string, unknown> = {};
-        a.self = a;
-        const b: Record<string, unknown> = {};
-        b.self = { self: b };
-        assert.deepStrictEqual(a, b);
+        assert.deepStrictEqual(cycle('self', {}), cycle('self', {}, {}));
     });
     mustFail('2-cycle vs 4-cycle', () => {
-        const a1: Record<string, unknown> = {};
-        const a2: Record<string, unknown> = {};
-        a1.n = a2;
-        a2.n = a1;
-        const b1: Record<string, unknown> = {};
-        const b2: Record<string, unknown> = {};
-        const b3: Record<string, unknown> = {};
-        const b4: Record<string, unknown> = {};
-        b1.n = b2; b2.n = b3; b3.n = b4; b4.n = b1;
-        assert.deepStrictEqual(a1, b1);
+        assert.deepStrictEqual(cycle('n', {}, {}), cycle('n', {}, {}, {}, {}));
     });
     mustFail('cyclic array vs nested array', () => {
         const a: unknown[] = [1];
@@ -257,31 +254,11 @@ Deno.test({ name: 'assert: cyclic structures compare by cycle shape, without ove
         assert.deepStrictEqual(a, b);
     });
     mustFail('mutually recursive, differing leaf', () => {
-        const a1: Record<string, unknown> = { v: 1 };
-        const a2: Record<string, unknown> = { v: 1 };
-        a1.p = a2; a2.p = a1;
-        const b1: Record<string, unknown> = { v: 1 };
-        const b2: Record<string, unknown> = { v: 2 };
-        b1.p = b2; b2.p = b1;
-        assert.deepStrictEqual(a1, b1);
+        assert.deepStrictEqual(cycle('p', { v: 1 }, { v: 1 }), cycle('p', { v: 1 }, { v: 2 }));
     });
 
-    {
-        const a: Record<string, unknown> = {};
-        a.self = a;
-        const b: Record<string, unknown> = {};
-        b.self = b;
-        assert.deepStrictEqual(a, b);
-    }
-    {
-        const a1: Record<string, unknown> = {};
-        const a2: Record<string, unknown> = {};
-        a1.n = a2; a2.n = a1;
-        const b1: Record<string, unknown> = {};
-        const b2: Record<string, unknown> = {};
-        b1.n = b2; b2.n = b1;
-        assert.deepStrictEqual(a1, b1);
-    }
+    assert.deepStrictEqual(cycle('self', {}), cycle('self', {}));
+    assert.deepStrictEqual(cycle('n', {}, {}), cycle('n', {}, {}));
     // Node is not reference-topology sensitive for acyclic values: a shared
     // reference on one side is still equal to two distinct equal objects.
     const shared = { x: 1 };
