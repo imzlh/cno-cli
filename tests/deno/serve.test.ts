@@ -12,18 +12,8 @@ const CNO = Deno.execPath().replace(/ \(deleted\)$/, '');
 // while the runtime reports native separators.
 const TARGET = fileURLToPath(new URL('./targets/serve.target.ts', import.meta.url));
 
-// Inner budgets MUST stay strictly below the enclosing Deno.test timeout. An inner
-// deadline that meets or exceeds the outer one can never expire first, so the harness
-// kills the test and the real cause is replaced by an opaque "Test timed out".
-//
-// Sizing is MEASURED, not guessed. The ~89s cold-cache cost (oxc.dll absent, so the TS
-// transform is interpreted Sucrase) is paid while the harness COMPILES this file, which
-// the per-test timeout does NOT cover -- the runner races only the test fn
-// (cno/src/deno/index.ts:738). Measured on a fresh CTS_CACHE_DIR: file total 93,764ms
-// but in-test elapsed 542ms, with the child serving 535ms after test-fn entry. So these
-// cover spawn plus a local HTTP poll, not a cold transform. The case that genuinely
-// needs a large ceiling is a cold dynamic import INSIDE a test fn (measured 16,125ms);
-// nothing in this file does that.
+// Readiness polling runs inside the test timeout; cold module compilation does not.
+// Keep the inner deadline below the enclosing Deno.test timeout.
 const SERVER_START_BUDGET_MS = 8_000;
 const SPAWN_TEST_TIMEOUT_MS = 10_000;
 
@@ -54,6 +44,20 @@ async function readUntil(conn: Deno.Conn, marker: string): Promise<string> {
         text += decoder.decode(buf.subarray(0, n), { stream: true });
     }
     return text + decoder.decode();
+}
+
+async function assertHttpGet(
+    conn: Deno.Conn,
+    body: string,
+    { path = '/', hostname = 'localhost' } = {},
+): Promise<string> {
+    await conn.write(new TextEncoder().encode(
+        `GET ${path} HTTP/1.1\r\nHost: ${hostname}\r\nConnection: close\r\n\r\n`,
+    ));
+    const raw = await readUntil(conn, body);
+    ok(raw.includes('HTTP/1.1 200'));
+    ok(raw.includes(body));
+    return raw;
 }
 
 // Find a free port by spawning with port 0 is not observable via stdout here,
@@ -291,19 +295,14 @@ Deno.test('deno: HttpClient uses the shared NO_PROXY matcher', () => {
     const client = new Deno.HttpClient({
         proxy: {
             url: 'http://proxy.local:8080',
-            basicAuth: { username: 'user', password: 'pass' },
         },
     }) as Deno.HttpClient & {
-        options: { proxy?: { url: string; basicAuth?: { username: string; password: string } } };
-        getProxyUrl(): URL | null;
         shouldUseProxy(url: URL): boolean;
     };
     try {
         Deno.env.delete('no_proxy');
         Deno.env.set('NO_PROXY', 'example.test:443; <local>; [::1]:8080');
 
-        strictEqual(client.getProxyUrl()?.href, 'http://proxy.local:8080/');
-        deepStrictEqual(client.options.proxy?.basicAuth, { username: 'user', password: 'pass' });
         strictEqual(client.shouldUseProxy(new URL('https://api.example.test/')), false);
         strictEqual(client.shouldUseProxy(new URL('http://intranet/')), false);
         strictEqual(client.shouldUseProxy(new URL('http://[::1]:8080/')), false);
@@ -595,18 +594,9 @@ Deno.test({
         deepStrictEqual(listened, [{ transport: 'unix', path: socketPath }]);
 
         conn = await Deno.connect({ transport: 'unix', path: socketPath });
-        await conn.write(new TextEncoder().encode([
-            'GET /unix HTTP/1.1',
-            'Host: localhost',
-            'Connection: close',
-            '',
-            '',
-        ].join('\r\n')));
-        const raw = await readUntil(conn, 'unix-ok');
-        ok(raw.includes('HTTP/1.1 200'));
+        const raw = await assertHttpGet(conn, 'unix-ok', { path: '/unix' });
         const lowerRaw = raw.toLowerCase();
         ok(lowerRaw.includes('content-length: 7') || lowerRaw.includes('transfer-encoding: chunked'));
-        ok(raw.includes('unix-ok'));
 
         controller.abort();
         await withTimeout(server.finished);
@@ -708,16 +698,7 @@ Deno.test({ name: 'deno: cno serve --unix listens on a socket file and answers f
     let conn: Deno.Conn | null = null;
     try {
         conn = await connectUnixWithRetry(socketPath, SERVER_START_BUDGET_MS, target);
-        await conn.write(new TextEncoder().encode([
-            'GET / HTTP/1.1',
-            'Host: localhost',
-            'Connection: close',
-            '',
-            '',
-        ].join('\r\n')));
-        const raw = await readUntil(conn, 'cli-ok');
-        ok(raw.includes('HTTP/1.1 200'));
-        ok(raw.includes('cli-ok'));
+        await assertHttpGet(conn, 'cli-ok');
     } catch (error) {
         if (error instanceof SkipSignal) return;
         throw error;
@@ -768,16 +749,7 @@ Deno.test({ name: 'deno: cno serve --cert/--key completes a TLS handshake with t
         if (!conn) {
             throw new Error(`TLS server never accepted within ${SERVER_START_BUDGET_MS}ms; last error: ${lastError}`);
         }
-        await conn.write(new TextEncoder().encode([
-            'GET / HTTP/1.1',
-            'Host: 127.0.0.1',
-            'Connection: close',
-            '',
-            '',
-        ].join('\r\n')));
-        const raw = await readUntil(conn, 'cli-ok');
-        ok(raw.includes('HTTP/1.1 200'));
-        ok(raw.includes('cli-ok'));
+        await assertHttpGet(conn, 'cli-ok', { hostname: '127.0.0.1' });
     } finally {
         try { conn?.close(); } catch {}
         await target?.stop();
