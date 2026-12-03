@@ -8,83 +8,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { withTempDir } from '../_helpers/temp.ts';
 
-function readFile(path: fs.PathLike, options?: Parameters<typeof fs.readFile>[1]): Promise<string | Buffer> {
-    return new Promise((resolve, reject) => {
-        fs.readFile(path, options as any, (err, data) => err ? reject(err) : resolve(data as string | Buffer));
-    });
-}
-
-function writeFile(path: fs.PathLike, data: string | Uint8Array, options?: unknown): Promise<void> {
-    return new Promise((resolve, reject) => {
-        fs.writeFile(path, data, options as any, (err) => err ? reject(err) : resolve());
-    });
-}
-
-function appendFile(path: fs.PathLike, data: string | Uint8Array, options?: unknown): Promise<void> {
-    return new Promise((resolve, reject) => {
-        fs.appendFile(path, data, options as any, (err) => err ? reject(err) : resolve());
-    });
-}
-
-function openFile(path: fs.PathLike, flags: string | number): Promise<number> {
-    return new Promise((resolve, reject) => {
-        fs.open(path, flags, (err, fd) => err ? reject(err) : resolve(fd));
-    });
-}
-
-function mkdtemp(path: string, options?: Parameters<typeof fs.mkdtemp>[1]): Promise<string | Buffer> {
-    return new Promise((resolve, reject) => {
-        if (options === undefined) {
-            fs.mkdtemp(path, (err, dir) => err ? reject(err) : resolve(dir));
-            return;
-        }
-        fs.mkdtemp(path, options, (err, dir) => err ? reject(err) : resolve(dir));
-    });
-}
-
-function fsync(fd: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-        fs.fsync(fd, (err) => err ? reject(err) : resolve());
-    });
-}
-
-function fdatasync(fd: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-        fs.fdatasync(fd, (err) => err ? reject(err) : resolve());
-    });
-}
-
-function close(fd: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-        fs.close(fd, (err) => err ? reject(err) : resolve());
-    });
-}
-
-function fstat(fd: number, options?: { bigint?: boolean }): Promise<fs.Stats | fs.BigIntStats> {
-    return new Promise((resolve, reject) => {
-        if (options === undefined) {
-            fs.fstat(fd, (err, stats) => err ? reject(err) : resolve(stats));
-            return;
-        }
-        fs.fstat(fd, options, (err, stats) => err ? reject(err) : resolve(stats));
-    });
-}
-
-function ftruncate(fd: number, len?: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-        if (len === undefined) {
-            fs.ftruncate(fd, (err) => err ? reject(err) : resolve());
-            return;
-        }
-        fs.ftruncate(fd, len, (err) => err ? reject(err) : resolve());
-    });
-}
-
-function futimes(fd: number, atime: string | number | Date, mtime: string | number | Date): Promise<void> {
-    return new Promise((resolve, reject) => {
-        fs.futimes(fd, atime, mtime, (err) => err ? reject(err) : resolve());
-    });
-}
+const readFile = promisify(fs.readFile);
+const writeFile = promisify(fs.writeFile);
+const appendFile = promisify(fs.appendFile);
+const openFile = promisify(fs.open);
+const mkdtemp = promisify(fs.mkdtemp);
+const fsync = promisify(fs.fsync);
+const fdatasync = promisify(fs.fdatasync);
+const close = promisify(fs.close);
+const fstat = promisify(fs.fstat);
+const ftruncate = promisify(fs.ftruncate);
+const futimes = promisify(fs.futimes);
 
 function isEexist(err: unknown): true {
     strictEqual((err as NodeJS.ErrnoException).code, 'EEXIST');

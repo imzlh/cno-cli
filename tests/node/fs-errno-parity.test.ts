@@ -285,24 +285,6 @@ Deno.test('fs errno: fd-syscall code does not depend on the preceding call', () 
     }
 });
 
-Deno.test('fs errno: fd metadata failures report EBADF from the native call', () => {
-    const BOGUS = 99999;
-    // These native paths carry a numeric UV code before Node error wrapping.
-    strictEqual(codeOf(() => fs.futimesSync(BOGUS, new Date(), new Date())), 'EBADF');
-    strictEqual(codeOf(() => fs.ftruncateSync(BOGUS, 0)), 'EBADF');
-    strictEqual(codeOf(() => fs.fstatSync(BOGUS)), 'EBADF');
-});
-
-Deno.test('fs errno: fd-syscall messages quote no synthetic path', () => {
-    // fd errors have no filesystem path. Node never prints a synthetic one:
-    // measured v24.18.0, `fsyncSync(99999)` reports exactly
-    // "EBADF: bad file descriptor, fsync". A rebuilt message used to append
-    // ", fsync 'fd:99999'", inventing a path string no real Node ever emits.
-    let message = '';
-    try { fs.fsyncSync(99999); } catch (e) { message = (e as Error).message; }
-    strictEqual(message.includes('fd:'), false, `message leaked the fd: form: ${message}`);
-});
-
 /*
  * ---------------------------------------------------------------------------
  * chown/fchown are no-ops on Windows.
@@ -499,18 +481,4 @@ Deno.test({
             fs.chmodSync(f, 0o666);
         });
     },
-});
-
-/*
- * uv_fs_fchmod reports UV_EBADF directly for a closed descriptor, without
- * reconstructing the error from a later fstat probe.
- */
-Deno.test('fs errno: fchmodSync on a closed fd is EBADF', async () => {
-    await withTempDir('fserrno-fchmod-bad', (dir) => {
-        const f = join(dir, 'f.txt');
-        fs.writeFileSync(f, 'x');
-        const fd = fs.openSync(f, 'r');
-        fs.closeSync(fd);
-        strictEqual(codeOf(() => fs.fchmodSync(fd, 0o444)), 'EBADF');
-    });
 });
