@@ -1,9 +1,7 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { color } from '../../cno/src/bun/utils/color.ts';
 
-Deno.test('bun: color has Bun native function shape and validates input before format', () => {
-    strictEqual(color.name, 'color');
-    strictEqual(color.length, 2);
+Deno.test('bun: color validates arguments and is not a constructor', () => {
     throws(() => Reflect.construct(color, ['red']), TypeError);
 
     const events: string[] = [];

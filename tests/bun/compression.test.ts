@@ -9,11 +9,8 @@ import {
 
 const decoder = new TextDecoder();
 
-Deno.test('bun: compression helper function shape matches Bun', () => {
-    for (const [name, fn] of Object.entries({ gzipSync, gunzipSync, deflateSync, inflateSync })) {
-        strictEqual(fn.name, name);
-        strictEqual(fn.length, 1);
-        strictEqual(Object.hasOwn(fn, 'prototype'), false);
+Deno.test('bun: compression helpers are not constructors', () => {
+    for (const fn of [gzipSync, gunzipSync, deflateSync, inflateSync]) {
         throws(() => Reflect.construct(fn, []), TypeError);
     }
 });

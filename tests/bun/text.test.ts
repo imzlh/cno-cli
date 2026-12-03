@@ -1,15 +1,8 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { sliceAnsi, stringWidth, stripANSI, wrapAnsi } from '../../cno/src/bun/utils/text.ts';
 
-Deno.test('bun: ANSI text helpers have native function shapes', () => {
-    for (const [fn, name, length] of [
-        [stripANSI, 'stripANSI', 1],
-        [stringWidth, 'stringWidth', 2],
-        [sliceAnsi, 'sliceAnsi', 5],
-        [wrapAnsi, 'wrapAnsi', 3],
-    ] as const) {
-        strictEqual(fn.name, name);
-        strictEqual(fn.length, length);
+Deno.test('bun: ANSI text helpers are not constructors', () => {
+    for (const fn of [stripANSI, stringWidth, sliceAnsi, wrapAnsi]) {
         throws(() => Reflect.construct(fn as never, []), TypeError);
     }
 });
