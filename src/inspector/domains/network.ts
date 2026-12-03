@@ -61,6 +61,7 @@ interface Cookie {
 
 interface RequestMeta {
 	source: NetworkSource
+	startTime: number
 	url: string
 	method: string
 	requestHeaders: Record<string, string>
@@ -107,7 +108,6 @@ export class NetworkDomain extends Domain {
 	private requestBodyCache = new Map<string, Uint8Array>()
 	private pendingBodies = new Map<string, PendingBody>()
 	private streamedBodies = new Set<string>()
-	private reqStartTimes = new Map<string, number>()
 	private reqMeta = new Map<string, RequestMeta>()
 	private wsMeta = new Map<string, WSRequestMeta>()
 	/** Serve requestIds that are WS upgrades — suppress loadingFinished from HTTP side. */
@@ -323,7 +323,6 @@ export class NetworkDomain extends Domain {
 
 	private clearState(): void {
 		this.cookies = []
-		this.reqStartTimes.clear()
 		this.reqMeta.clear()
 		this.pendingBodies.clear()
 		this.responseBodyCache.clear()
@@ -364,8 +363,8 @@ export class NetworkDomain extends Domain {
 			case NetFetchKind.Res: {
 				if (!this.announced.has(data.requestId)) return
 				const timestamp = data.timestamp
-				const start = this.reqStartTimes.get(data.requestId) ?? timestamp
 				const meta = this.reqMeta.get(data.requestId)
+				const start = meta?.startTime ?? timestamp
 				const resourceType = meta?.resourceType ?? 'Fetch'
 				if (meta) meta.responseHeaders = data.headers
 				const conn = data.connection
@@ -420,8 +419,8 @@ export class NetworkDomain extends Domain {
 			}
 			case NetServeKind.Res: {
 				const timestamp = data.timestamp
-				const start = this.reqStartTimes.get(data.requestId) ?? timestamp
 				const meta = this.reqMeta.get(data.requestId)
+				const start = meta?.startTime ?? timestamp
 				const resourceType = this.classifyServeResourceType(data.url, meta?.requestHeaders ?? {}, data.headers)
 				if (meta) {
 					meta.responseHeaders = data.headers
@@ -476,7 +475,6 @@ export class NetworkDomain extends Domain {
 					requestHeaders: wsHeaders,
 					requestHeadersText,
 				})
-				this.reqStartTimes.set(data.requestId, data.timestamp)
 				this.announced.add(data.requestId)
 				this.event('Network.webSocketCreated', {
 					requestId: data.requestId,
@@ -536,7 +534,6 @@ export class NetworkDomain extends Domain {
 				// Release unconditionally: a 'fetch' websocket never enters
 				// wsUpgradeRequests, and deleting an absent key is a no-op.
 				this.wsUpgradeRequests.delete(data.requestId)
-				this.reqStartTimes.delete(data.requestId)
 				this.reqMeta.delete(data.requestId)
 				this.wsMeta.delete(data.requestId)
 				this.announced.delete(data.requestId)
@@ -548,10 +545,10 @@ export class NetworkDomain extends Domain {
 
 	private handleNetworkRequest(data: NetFetchReq | NetServeReq, resourceType: string): void {
 		this.cacheRequestBody(data.requestId, data.postData)
-		this.reqStartTimes.set(data.requestId, data.timestamp)
 		this.lastSeen.set(data.requestId, data.timestamp)
 		this.reqMeta.set(data.requestId, {
 			source: data.source,
+			startTime: data.timestamp,
 			url: data.url,
 			method: data.method,
 			requestHeaders: data.headers,
@@ -675,7 +672,6 @@ export class NetworkDomain extends Domain {
 		// session): emit nothing, but still release every map keyed by this id so a
 		// request that spans an enable boundary cannot leak.
 		if (!announced) {
-			this.reqStartTimes.delete(data.requestId)
 			this.reqMeta.delete(data.requestId)
 			this.streamedBodies.delete(data.requestId)
 			this.wsUpgradeRequests.delete(data.requestId)
@@ -722,7 +718,6 @@ export class NetworkDomain extends Domain {
 					canceled: false,
 				})
 			}
-			this.reqStartTimes.delete(data.requestId)
 			this.reqMeta.delete(data.requestId)
 			this.announced.delete(data.requestId)
 			this.lastSeen.delete(data.requestId)
@@ -1056,7 +1051,6 @@ export class NetworkDomain extends Domain {
 	}
 
 	private dropStaleRequest(id: string): void {
-		this.reqStartTimes.delete(id)
 		this.reqMeta.delete(id)
 		this.pendingBodies.delete(id)
 		this.streamedBodies.delete(id)
