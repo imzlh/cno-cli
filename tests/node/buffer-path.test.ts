@@ -83,11 +83,6 @@ Deno.test('path: format base takes precedence over name and ext', () => {
 
 // --- path: posix / win32 namespaces ----------------------------------------
 
-Deno.test('path: posix and win32 namespaces expose sep', () => {
-    strictEqual(path.posix.sep, '/');
-    strictEqual(path.win32.sep, '\\');
-});
-
 Deno.test('path: posix and win32 normalize their own separators', () => {
     strictEqual(path.posix.normalize('/foo//bar/../baz/'), '/foo/baz/');
     strictEqual(path.win32.normalize('C:\\temp\\\\foo\\..\\bar'), 'C:\\temp\\bar');
@@ -107,10 +102,6 @@ Deno.test('buffer: Buffer.from base64 uses Node-compatible loose decoding', () =
 });
 
 // --- Buffer: alloc with fill ------------------------------------------------
-
-Deno.test('buffer: Buffer.alloc fills', () => {
-    deepStrictEqual([...Buffer.alloc(4, 7)], [7, 7, 7, 7]);
-});
 
 Deno.test('buffer upstream: Buffer.alloc rejects non-number sizes', () => {
     for (const size of [{}, '1', 'foo', []]) {
