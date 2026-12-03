@@ -15,6 +15,16 @@ type GlobalTimer = ReturnType<typeof setTimeout> & {
     [Symbol.dispose](): void;
 };
 
+function trackTimerLifetimes(...types: string[]) {
+    const initialized: number[] = [];
+    const destroyed: number[] = [];
+    const hook = createHook({
+        init(id, type) { if (types.includes(type)) initialized.push(id); },
+        destroy(id) { if (initialized.includes(id)) destroyed.push(id); },
+    }).enable();
+    return { initialized, destroyed, hook };
+}
+
 Deno.test('async_hooks: global and module timers expose their handle as the async resource', async () => {
     const initialized = new Map<number, object>();
     const hook = createHook({
@@ -45,12 +55,7 @@ Deno.test('async_hooks: global and module timers expose their handle as the asyn
 });
 
 Deno.test('async_hooks: every timer cancellation path destroys its resource once', () => {
-    const initialized: number[] = [];
-    const destroyed: number[] = [];
-    const hook = createHook({
-        init(id, type) { if (type === 'Timeout' || type === 'Interval' || type === 'Immediate') initialized.push(id); },
-        destroy(id) { if (initialized.includes(id)) destroyed.push(id); },
-    }).enable();
+    const { initialized, destroyed, hook } = trackTimerLifetimes('Timeout', 'Interval', 'Immediate');
     try {
         const byId = setTimeout(() => {}, 60_000);
         clearTimeout(Number(byId));
@@ -434,12 +439,7 @@ Deno.test('async_hooks: canceled timers release request stores after GC', () => 
 });
 
 Deno.test('async_hooks: refresh preserves tracking until the last timer callback', async () => {
-    const initialized: number[] = [];
-    const destroyed: number[] = [];
-    const hook = createHook({
-        init(id, type) { if (type === 'Timeout') initialized.push(id); },
-        destroy(id) { if (initialized.includes(id)) destroyed.push(id); },
-    }).enable();
+    const { initialized, destroyed, hook } = trackTimerLifetimes('Timeout');
     let count = 0;
     let handle: GlobalTimer | undefined;
     let deadline: number | undefined;
@@ -463,12 +463,7 @@ Deno.test('async_hooks: refresh preserves tracking until the last timer callback
 });
 
 Deno.test('async_hooks: refreshing an already fired timer creates a new lifetime', async () => {
-    const initialized: number[] = [];
-    const destroyed: number[] = [];
-    const hook = createHook({
-        init(id, type) { if (type === 'Timeout') initialized.push(id); },
-        destroy(id) { if (initialized.includes(id)) destroyed.push(id); },
-    }).enable();
+    const { initialized, destroyed, hook } = trackTimerLifetimes('Timeout');
     let handle: GlobalTimer | undefined;
     let deadline: number | undefined;
     try {
@@ -539,12 +534,7 @@ Deno.test('async_hooks: completed refresh captures its new store and trigger', a
 });
 
 Deno.test('async_hooks: a refreshed interval releases its current native id on cancellation', async () => {
-    const initialized: number[] = [];
-    const destroyed: number[] = [];
-    const hook = createHook({
-        init(id, type) { if (type === 'Interval') initialized.push(id); },
-        destroy(id) { if (initialized.includes(id)) destroyed.push(id); },
-    }).enable();
+    const { initialized, destroyed, hook } = trackTimerLifetimes('Interval');
     let handle: GlobalTimer | undefined;
     let deadline: number | undefined;
     let count = 0;
