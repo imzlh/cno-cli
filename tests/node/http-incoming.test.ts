@@ -3,27 +3,7 @@ import * as http from 'node:http';
 import type { OutgoingHttpHeaders, ServerResponse } from 'node:http';
 import * as net from 'node:net';
 import { emitNodeServerUpgrade } from '../../cno/src/node/_internal/server-upgrade';
-
-function listen(server: http.Server, port = 0, host = '127.0.0.1'): Promise<void> {
-    return new Promise((resolve, reject) => {
-        server.listen(port, host, () => resolve());
-        server.once('error', reject);
-    });
-}
-function close(server: http.Server): Promise<void> {
-    return new Promise((resolve) => server.close(() => resolve()));
-}
-
-async function withServer(server: http.Server, run: (port: number) => Promise<void>): Promise<void> {
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        await run(addr.port);
-    } finally {
-        await close(server);
-    }
-}
+import { listen, close, withServer } from '../_helpers/network.ts';
 
 function requestAndDrain(url: string, options: http.RequestOptions = {}, body?: string): Promise<void> {
     return new Promise((resolve, reject) => {
