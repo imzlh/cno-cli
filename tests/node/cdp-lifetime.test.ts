@@ -178,72 +178,40 @@ Deno.test('inspector: disconnect makes a pending debugger wait fail immediately'
     await rejects(() => inspector.waitForDebugger(), /DevTools client disconnected/);
 });
 
-Deno.test('inspector: detach rejects every concurrent connection and debugger waiter', async () => {
-    const inspector = new Inspector({ port: 0, entryFile: 'entry.ts' });
-    const waiters = [
-        inspector.waitForConnection(),
-        inspector.waitForConnection(),
-        inspector.waitForConnection(),
-        inspector.waitForDebugger(),
-        inspector.waitForDebugger(),
-        inspector.waitForDebugger(),
-    ].map(promise => promise.then(
-        () => 'resolved',
-        (error: unknown) => error instanceof Error ? error.message : String(error),
-    ));
-
-    await inspector.detach();
-    const results = await Promise.all(waiters);
-    for (const result of results) {
-        ok(result.includes('Inspector stopped'), `waiter must reject on detach, got ${result}`);
-    }
-
-    strictEqual((Reflect.get(inspector, 'connectedWaiters') as Set<unknown>).size, 0);
-    strictEqual((Reflect.get(inspector, 'runtimeReadyWaiters') as Set<unknown>).size, 0);
-});
-
-Deno.test('inspector: forceStop rejects every concurrent connection and debugger waiter', async () => {
-    const inspector = new Inspector({ port: 0, entryFile: 'entry.ts' });
-    const waiters = [
-        inspector.waitForConnection(),
-        inspector.waitForConnection(),
-        inspector.waitForDebugger(),
-        inspector.waitForDebugger(),
-    ].map(promise => promise.then(
-        () => 'resolved',
-        (error: unknown) => error instanceof Error ? error.message : String(error),
-    ));
-
-    inspector.forceStop();
-    const results = await Promise.all(waiters);
-    for (const result of results) {
-        ok(result.includes('Inspector stopped'), `waiter must reject on forceStop, got ${result}`);
-    }
-
-    strictEqual((Reflect.get(inspector, 'connectedWaiters') as Set<unknown>).size, 0);
-    strictEqual((Reflect.get(inspector, 'runtimeReadyWaiters') as Set<unknown>).size, 0);
-});
-
-Deno.test('inspector: reset rejects pending waiters instead of reporting success', async () => {
-    const inspector = new Inspector({ port: 0, entryFile: 'entry.ts' });
-    const waiters = [
-        inspector.waitForConnection(),
-        inspector.waitForDebugger(),
-    ].map(promise => promise.then(
-        () => 'resolved',
-        (error: unknown) => error instanceof Error ? error.message : String(error),
-    ));
-
-    (Reflect.get(inspector, 'reset') as (generation: number, worker: CModuleWorker.Worker | null) => void)
-        .call(inspector, 0, null);
-    const results = await Promise.all(waiters);
-    for (const result of results) {
-        ok(result.includes('Inspector stopped'), `waiter must reject on reset, got ${result}`);
-    }
-
-    strictEqual((Reflect.get(inspector, 'connectedWaiters') as Set<unknown>).size, 0);
-    strictEqual((Reflect.get(inspector, 'runtimeReadyWaiters') as Set<unknown>).size, 0);
-});
+for (const { name, operation, count, stop } of [
+    {
+        name: 'inspector: detach rejects every concurrent connection and debugger waiter', operation: 'detach', count: 3,
+        stop: (inspector: Inspector) => inspector.detach(),
+    },
+    {
+        name: 'inspector: forceStop rejects every concurrent connection and debugger waiter', operation: 'forceStop', count: 2,
+        stop: (inspector: Inspector) => inspector.forceStop(),
+    },
+    {
+        name: 'inspector: reset rejects pending waiters instead of reporting success', operation: 'reset', count: 1,
+        stop: (inspector: Inspector) =>
+            (Reflect.get(inspector, 'reset') as (generation: number, worker: CModuleWorker.Worker | null) => void)
+                .call(inspector, 0, null),
+    },
+]) {
+    Deno.test(name, async () => {
+        const inspector = new Inspector({ port: 0, entryFile: 'entry.ts' });
+        const waiters = [
+            ...Array.from({ length: count }, () => inspector.waitForConnection()),
+            ...Array.from({ length: count }, () => inspector.waitForDebugger()),
+        ].map(promise => promise.then(
+            () => 'resolved',
+            (error: unknown) => error instanceof Error ? error.message : String(error),
+        ));
+        const stopped = stop(inspector);
+        if (operation === 'detach') await stopped;
+        for (const result of await Promise.all(waiters)) {
+            ok(result.includes('Inspector stopped'), `waiter must reject on ${operation}, got ${result}`);
+        }
+        strictEqual((Reflect.get(inspector, 'connectedWaiters') as Set<unknown>).size, 0);
+        strictEqual((Reflect.get(inspector, 'runtimeReadyWaiters') as Set<unknown>).size, 0);
+    });
+}
 
 Deno.test('inspector: a worker error tears down hooks before the worker is reaped', async () => {
     const inspector = new Inspector({ port: 0, entryFile: 'entry.ts' });

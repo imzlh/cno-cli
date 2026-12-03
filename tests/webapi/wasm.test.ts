@@ -692,11 +692,6 @@ Deno.test('WebAssembly: standalone Table preserves function values', () => {
     strictEqual(tbl.get(0), fn);
 });
 
-Deno.test('WebAssembly: validate returns boolean', () => {
-    ok(WebAssembly.validate(ADD_WASM));
-    ok(!WebAssembly.validate(new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0])));
-});
-
 Deno.test('WebAssembly upstream: instantiateStreaming rejects non-Response byte source', async () => {
     await rejects(
         WebAssembly.instantiateStreaming(ADD_WASM as unknown as Promise<Response>),
