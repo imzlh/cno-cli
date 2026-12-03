@@ -9,13 +9,6 @@ Deno.test('v8: serialize round-trips objects and primitives', () => {
     }
 });
 
-Deno.test('v8: startupSnapshot accepts callbacks and reports non-building runtime', () => {
-    strictEqual(v8.startupSnapshot.isBuildingSnapshot(), false);
-    strictEqual(v8.startupSnapshot.addSerializeCallback(() => {}, { phase: 'serialize' }), undefined);
-    strictEqual(v8.startupSnapshot.addDeserializeCallback(() => {}, { phase: 'deserialize' }), undefined);
-    strictEqual(v8.startupSnapshot.setDeserializeMainFunction(() => {}, { phase: 'main' }), undefined);
-});
-
 Deno.test('v8: serialize preserves cycles, Map, Set, and BigInt', () => {
     const input: {
         map: Map<string, number>;

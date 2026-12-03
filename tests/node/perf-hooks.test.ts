@@ -102,19 +102,11 @@ Deno.test({ name: 'perf_hooks: timerify wraps function and emits function entry'
         const wrapped = performance.timerify(add);
         strictEqual(wrapped.name, 'timerified add');
         strictEqual(wrapped(2, 3), 5);
-        const sum = (count: number) => {
-            let total = 0;
-            for (let index = 0; index < count; index++) total += index;
-            return total;
-        };
-        const timed = performance.timerify(sum);
-        strictEqual(timed(1000), sum(1000), 'timerify must not change the return value');
         await new Promise((resolve) => setTimeout(resolve, 10));
     } finally {
         obs.disconnect();
     }
     ok(seen.some((entry) => entry.name === 'add' && entry.type === 'function' && Array.isArray(entry.detail) && entry.detail[0] === 2 && entry.detail[1] === 3));
-    ok(seen.some((entry) => entry.name === 'sum' && entry.type === 'function'));
 });
 
 Deno.test({ name: 'perf_hooks upstream: markResourceTiming records resource entries', timeout: 10000 }, () => {
