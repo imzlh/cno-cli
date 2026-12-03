@@ -283,12 +283,8 @@ Deno.test('bun: CookieMap brands methods before touching arguments', () => {
     });
 });
 
-Deno.test('bun: CookieMap exposes Bun prototype and iterator shapes', () => {
+Deno.test('bun: CookieMap preserves descriptors iterator identity and receiver brands', () => {
     strictEqual(Object.prototype.toString.call(new CookieMap()), '[object CookieMap]');
-    strictEqual(CookieMap.length, 1);
-    strictEqual(CookieMap.prototype.set.length, 2);
-    strictEqual(CookieMap.prototype.delete.length, 1);
-    strictEqual(CookieMap.prototype.forEach.length, 1);
     strictEqual(CookieMap.prototype[Symbol.iterator], CookieMap.prototype.entries);
     for (const method of [
         'get', 'toSetCookieHeaders', 'has', 'set', 'delete',

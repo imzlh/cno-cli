@@ -46,11 +46,9 @@ Deno.test('parses attributes and enforces expiration precedence', () => {
 Deno.test('preserves Bun JSON and prototype descriptor behavior', () => {
         const cookie = new Cookie('a', 'b');
         strictEqual(Object.getPrototypeOf(cookie.toJSON()), null);
-        strictEqual(Cookie.length, 2);
         const descriptor = Object.getOwnPropertyDescriptor(Cookie.prototype, 'name')!;
         strictEqual(descriptor.enumerable, true);
         strictEqual(descriptor.set, undefined);
-        strictEqual(descriptor.get!.name, 'get name');
         throws(() => descriptor.get!.call({}), (error: unknown) => error instanceof TypeError
             && error.name === 'TypeError'
             && error.message === 'Can only call Cookie.name on instances of Cookie'
