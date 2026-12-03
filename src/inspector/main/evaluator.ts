@@ -143,31 +143,14 @@ function nextTopLevelStatementStart(source: string, index: number): number {
 }
 
 function canSplitTopLevelStatement(source: string, newlineIndex: number, nextStart: number): boolean {
-	const prev = previousSignificantChar(source, newlineIndex)
 	const next = source[nextStart]
-	if (!prev || !next) return false
-	if (isLineContinuationPrefix(next)) return false
-	if (isLineContinuationSuffix(prev)) return false
-	return true
-}
-
-function previousSignificantChar(source: string, index: number): string | null {
-	for (let i = index; i >= 0; i--) {
-		const ch = source[i]
-		if (ch === undefined) continue
-		if (ch !== ' ' && ch !== '\t' && ch !== '\n' && ch !== '\r') return ch
+	if (!next || '.,:;)]}?'.includes(next)) return false
+	for (let index = newlineIndex; index >= 0; index--) {
+		const previous = source[index]
+		if (previous === undefined || ' \t\n\r'.includes(previous)) continue
+		return !'.,:?+-*/%&|^=<>([{!'.includes(previous)
 	}
-	return null
-}
-
-function isLineContinuationPrefix(ch: string): boolean {
-	return ch === '.' || ch === ',' || ch === ':' || ch === ';' || ch === ')' || ch === ']' || ch === '}' || ch === '?'
-}
-
-function isLineContinuationSuffix(ch: string): boolean {
-	return ch === '.' || ch === ',' || ch === ':' || ch === '?' || ch === '+' || ch === '-' || ch === '*' || ch === '/'
-		|| ch === '%' || ch === '&' || ch === '|' || ch === '^' || ch === '=' || ch === '<' || ch === '>' || ch === '('
-		|| ch === '[' || ch === '{' || ch === '!'
+	return false
 }
 
 function isStatementOnly(source: string): boolean {
