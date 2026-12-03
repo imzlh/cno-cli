@@ -1385,66 +1385,46 @@ Deno.test({ name: 'Worker: transferred ports retain a listener-free worker until
     }
 });
 
-Deno.test({ name: 'Worker: self.postMessage transfers MessagePort to main', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        const channel = new MessageChannel();
-        channel.port1.onmessage = (event) => {
-            channel.port1.postMessage({ echo: event.data });
-        };
-        self.postMessage({ port: channel.port2 }, [channel.port2]);
-    `);
-    const worker = new Worker(file);
-    let transferred: MessagePort | null = null;
-    try {
-        transferred = await new Promise<MessagePort>((resolve, reject) => {
-            worker.onmessage = (event) => {
-                ok(event.data.port instanceof MessagePort);
-                ok(event.ports[0] instanceof MessagePort);
-                strictEqual(event.data.port, event.ports[0]);
-                resolve(event.data.port);
+for (const transferOnly of [false, true]) {
+    const name = transferOnly
+        ? 'exposes transfer-only MessagePort in event.ports'
+        : 'transfers MessagePort to main';
+    Deno.test({ name: `Worker: self.postMessage ${name}`, timeout: 10000 }, async () => {
+        const file = writeWorker(`
+            const channel = new MessageChannel();
+            channel.port1.onmessage = (event) => {
+                channel.port1.postMessage({ echo: event.data });
             };
-            worker.onerror = reject;
-        });
-        const reply = nextPortMessage<{ echo: string }>(transferred);
-        transferred.postMessage('from-main');
-        strictEqual((await reply).echo, 'from-main');
-    } finally {
-        worker.terminate();
-        transferred?.close();
-        unlinkSync(file);
-    }
-});
+            self.postMessage(${transferOnly ? "{ tag: 'transfer-only' }" : '{ port: channel.port2 }'}, [channel.port2]);
+        `);
+        const worker = new Worker(file);
+        let transferred: MessagePort | null = null;
+        try {
+            const message = await new Promise<MessageEvent>((resolve, reject) => {
+                worker.onmessage = (event) => resolve(event);
+                worker.onerror = reject;
+            });
+            ok(message.ports[0] instanceof MessagePort);
+            if (transferOnly) {
+                strictEqual(message.data.tag, 'transfer-only');
+                strictEqual('port' in message.data, false);
+                strictEqual(message.ports.length, 1);
+            } else {
+                ok(message.data.port instanceof MessagePort);
+                strictEqual(message.data.port, message.ports[0]);
+            }
+            transferred = message.ports[0];
 
-Deno.test({ name: 'Worker: self.postMessage exposes transfer-only MessagePort in event.ports', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        const channel = new MessageChannel();
-        channel.port1.onmessage = (event) => {
-            channel.port1.postMessage({ echo: event.data });
-        };
-        self.postMessage({ tag: 'transfer-only' }, [channel.port2]);
-    `);
-    const worker = new Worker(file);
-    let transferred: MessagePort | null = null;
-    try {
-        const message = await new Promise<MessageEvent>((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event);
-            worker.onerror = reject;
-        });
-        strictEqual(message.data.tag, 'transfer-only');
-        strictEqual('port' in message.data, false);
-        strictEqual(message.ports.length, 1);
-        ok(message.ports[0] instanceof MessagePort);
-        transferred = message.ports[0];
-
-        const reply = nextPortMessage<{ echo: string }>(transferred);
-        transferred.postMessage('from-main');
-        strictEqual((await reply).echo, 'from-main');
-    } finally {
-        worker.terminate();
-        transferred?.close();
-        unlinkSync(file);
-    }
-});
+            const reply = nextPortMessage<{ echo: string }>(transferred);
+            transferred.postMessage('from-main');
+            strictEqual((await reply).echo, 'from-main');
+        } finally {
+            worker.terminate();
+            transferred?.close();
+            unlinkSync(file);
+        }
+    });
+}
 
 Deno.test({ name: 'Worker: transferred MessagePort cannot be posted again from worker', timeout: 10000 }, async () => {
     const file = writeWorker(`

@@ -1,5 +1,4 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
-import { getEventListeners } from 'node:events';
 import { deflateSync, gzipSync } from 'node:zlib';
 
 Deno.test('EventTarget: once listeners do not skip adjacent listeners', () => {
@@ -52,21 +51,6 @@ Deno.test('AbortSignal: every once listener receives cancellation', () => {
     controller.abort();
     deepStrictEqual(calls, [1, 2]);
 });
-
-for (const completion of ['remove', 'once', 'abort'] as const) {
-    Deno.test(`EventTarget: getEventListeners tracks ${completion} cleanup`, () => {
-        const target = new EventTarget();
-        const controller = new AbortController();
-        const listener = () => {};
-        target.addEventListener('ready', listener, { signal: controller.signal, once: completion === 'once' });
-        deepStrictEqual(getEventListeners(target, 'ready'), [listener]);
-        if (completion === 'remove') target.removeEventListener('ready', listener);
-        else if (completion === 'once') target.dispatchEvent(new Event('ready'));
-        else controller.abort();
-        deepStrictEqual(getEventListeners(target, 'ready'), []);
-        deepStrictEqual(getEventListeners(controller.signal, 'abort'), []);
-    });
-}
 
 Deno.test('Event: timestamps record creation time and advance', async () => {
     const before = performance.now();

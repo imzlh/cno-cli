@@ -1,4 +1,4 @@
-import { strictEqual } from 'node:assert';
+import { deepStrictEqual, strictEqual } from 'node:assert';
 import { getEventListeners } from 'node:events';
 
 for (const completion of ['remove', 'once', 'abort'] as const) {
@@ -11,12 +11,12 @@ for (const completion of ['remove', 'once', 'abort'] as const) {
             signal: controller.signal,
             once: completion === 'once',
         });
-        strictEqual(getEventListeners(target, 'ready').length, 1);
+        deepStrictEqual(getEventListeners(target, 'ready'), [listener]);
         if (completion === 'remove') target.removeEventListener('ready', listener);
         else if (completion === 'once') target.dispatchEvent(new Event('ready'));
         else controller.abort();
-        strictEqual(getEventListeners(target, 'ready').length, 0);
-        strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
+        deepStrictEqual(getEventListeners(target, 'ready'), []);
+        deepStrictEqual(getEventListeners(controller.signal, 'abort'), []);
         target.dispatchEvent(new Event('ready'));
         strictEqual(calls, completion === 'once' ? 1 : 0);
     });

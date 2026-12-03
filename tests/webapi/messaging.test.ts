@@ -4,19 +4,6 @@ import { strictEqual, ok } from 'node:assert';
 // MessageChannel / MessagePort
 // ============================================================================
 
-// --- 1. MessageChannel creates two connected ports ------------------------
-
-Deno.test('MessageChannel: two ports are connected', async () => {
-    const { port1, port2 } = new MessageChannel();
-    const got = await new Promise<any>((resolve) => {
-        port2.onmessage = (ev) => resolve(ev.data);
-        port1.postMessage('ping');
-    });
-    strictEqual(got, 'ping');
-    port1.close();
-    port2.close();
-});
-
 // --- 2. two-way messaging -------------------------------------------------
 
 Deno.test('MessageChannel: two-way messaging', async () => {

@@ -39,30 +39,6 @@ Deno.test('MessageChannel upstream: global ports can be transferred in event.por
     }
 });
 
-Deno.test('MessageChannel upstream: transferred port identity is shared between data and ports', async () => {
-    const channel = new MessageChannel();
-    const transferChannel = new MessageChannel();
-    try {
-        const done = new Promise<void>((resolve) => {
-            channel.port2.onmessage = (event) => {
-                const { port } = event.data;
-                strictEqual(event.ports.length, 1);
-                ok(event.ports[0] instanceof MessagePort);
-                strictEqual(event.ports[0], port);
-                event.ports[0].close();
-                resolve();
-            };
-        });
-
-        channel.port1.postMessage({ port: transferChannel.port1 }, [transferChannel.port1]);
-        await done;
-    } finally {
-        channel.port1.close();
-        channel.port2.close();
-        transferChannel.port2.close();
-    }
-});
-
 Deno.test('webapi: MessagePort postMessage with transfer', async () => {
     const { MessageChannel } = require('node:worker_threads');
     const { port1, port2 } = new MessageChannel();

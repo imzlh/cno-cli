@@ -63,29 +63,11 @@ Deno.test('Blob: slice returns sub-range', async () => {
     strictEqual(await s.text(), 'bcd');
 });
 
-// --- 9. Blob slice with contentType --------------------------------------
-
-Deno.test('Blob: slice with contentType overrides type', () => {
-    const b = new Blob(['x'], { type: 'text/plain' });
-    const s = b.slice(0, 1, 'application/json');
-    strictEqual(s.type, 'application/json');
-});
-
 // --- 10. Blob text() decodes utf8 ----------------------------------------
 
 Deno.test('Blob: text() decodes utf8', async () => {
     const b = new Blob(['café']);
     strictEqual(await b.text(), 'café');
-});
-
-// --- 13. Blob stream() is a ReadableStream -------------------------------
-
-Deno.test('Blob: stream() returns a ReadableStream', async () => {
-    const b = new Blob(['stream-data']);
-    const rs = b.stream();
-    ok(rs instanceof ReadableStream);
-    const text = await new Response(rs).text();
-    strictEqual(text, 'stream-data');
 });
 
 // --- 16. Blob from multiple parts ----------------------------------------
@@ -248,7 +230,9 @@ Deno.test('Blob upstream: endings option normalizes only string parts', async ()
 
 Deno.test('Blob upstream: stream reads are independent', async () => {
     const blob = new Blob(['read twice']);
-    strictEqual(await new Response(blob.stream()).text(), 'read twice');
+    const stream = blob.stream();
+    ok(stream instanceof ReadableStream);
+    strictEqual(await new Response(stream).text(), 'read twice');
     strictEqual(await new Response(blob.stream()).text(), 'read twice');
 });
 
