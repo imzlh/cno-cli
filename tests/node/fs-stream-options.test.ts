@@ -28,6 +28,12 @@ const ALPHA = 'abcdefghijklmnopqrstuvwxyz';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+function writeAlphaFile(root: string): string {
+    const file = join(root, 'alpha.txt');
+    fs.writeFileSync(file, ALPHA);
+    return file;
+}
+
 /** Drain a readable, attaching the consumer `delay` ms late. */
 function drainLate(
     stream: fs.ReadStream,
@@ -58,8 +64,7 @@ function drainLate(
 
 Deno.test('fs streams: a deferred consumer still receives every byte', async () => {
     await withTempDir('fs-stream-deferred', async (root) => {
-        const file = join(root, 'alpha.txt');
-        fs.writeFileSync(file, ALPHA);
+        const file = writeAlphaFile(root);
         // setTimeout(0) and setImmediate are the shapes that used to hang; a
         // hang shows up as bytes=0 with a TIMEOUT event and no 'end'.
         for (const attach of ['sync', 'micro', 'immediate', 0, 1, 25] as const) {
@@ -88,8 +93,7 @@ Deno.test('fs streams: deferred consumer on a file larger than one highWaterMark
 
 Deno.test('fs streams: start/end are inclusive and clamp at EOF', async () => {
     await withTempDir('fs-stream-range', async (root) => {
-        const file = join(root, 'alpha.txt');
-        fs.writeFileSync(file, ALPHA);
+        const file = writeAlphaFile(root);
         const cases: Array<[fs.ReadStreamOptions, string, number]> = [
             [{ start: 0, end: 4 }, 'abcde', 5],
             [{ start: 2, end: 2 }, 'c', 1],
@@ -110,8 +114,7 @@ Deno.test('fs streams: start/end are inclusive and clamp at EOF', async () => {
 
 Deno.test('fs streams: invalid start/end/highWaterMark throw like Node', async () => {
     await withTempDir('fs-stream-validate', async (root) => {
-        const file = join(root, 'alpha.txt');
-        fs.writeFileSync(file, ALPHA);
+        const file = writeAlphaFile(root);
         // start:-1 previously reached pread() as a huge unsigned offset and a
         // 26-byte file yielded 27 bytes with a duplicated tail byte.
         const expectCode = (fn: () => unknown, code: string, label: string) =>
@@ -133,8 +136,7 @@ Deno.test('fs streams: invalid start/end/highWaterMark throw like Node', async (
 
 Deno.test('fs streams: encoding is applied exactly once', async () => {
     await withTempDir('fs-stream-encoding', async (root) => {
-        const file = join(root, 'alpha.txt');
-        fs.writeFileSync(file, ALPHA);
+        const file = writeAlphaFile(root);
         // 'hex' used to come back as hex-of-hex ('3631...' for '6162...').
         const expected: Record<string, string> = {
             utf8: ALPHA,
@@ -154,8 +156,7 @@ Deno.test('fs streams: encoding is applied exactly once', async () => {
 
 Deno.test('fs streams: chunk sizes follow highWaterMark and a zero-length file ends', async () => {
     await withTempDir('fs-stream-hwm', async (root) => {
-        const file = join(root, 'alpha.txt');
-        fs.writeFileSync(file, ALPHA);
+        const file = writeAlphaFile(root);
         for (const [hwm, want] of [[7, [7, 7, 7, 5]], [4096, [26]]] as Array<[number, number[]]>) {
             const stream = fs.createReadStream(file, { highWaterMark: hwm });
             const sizes: number[] = [];
@@ -173,8 +174,7 @@ Deno.test('fs streams: chunk sizes follow highWaterMark and a zero-length file e
 
 Deno.test('fs streams: autoClose:false leaves the fd open and skips close', async () => {
     await withTempDir('fs-stream-autoclose', async (root) => {
-        const file = join(root, 'alpha.txt');
-        fs.writeFileSync(file, ALPHA);
+        const file = writeAlphaFile(root);
         // Node ties 'close' emission to autoClose: with autoClose:false the
         // stream ends but never closes, and the fd survives.
         const stream = fs.createReadStream(file, { autoClose: false });
@@ -196,8 +196,7 @@ Deno.test('fs streams: autoClose:false leaves the fd open and skips close', asyn
 
 Deno.test('fs streams: an externally supplied fd honours autoClose', async () => {
     await withTempDir('fs-stream-fd', async (root) => {
-        const file = join(root, 'alpha.txt');
-        fs.writeFileSync(file, ALPHA);
+        const file = writeAlphaFile(root);
         // autoClose:false -> the caller's fd stays usable for a second stream.
         const fd = fs.openSync(file, 'r');
         const first = await drainLate(fs.createReadStream(null as unknown as string, { fd, autoClose: false, start: 0, end: 2 }), 0);
@@ -211,8 +210,7 @@ Deno.test('fs streams: an externally supplied fd honours autoClose', async () =>
 
 Deno.test('fs streams: emitClose:false suppresses close on both directions', async () => {
     await withTempDir('fs-stream-emitclose', async (root) => {
-        const file = join(root, 'alpha.txt');
-        fs.writeFileSync(file, ALPHA);
+        const file = writeAlphaFile(root);
         const rs = fs.createReadStream(file, { emitClose: false });
         const rsEvents: string[] = [];
         rs.on('data', () => {});
@@ -582,8 +580,7 @@ Deno.test('fs watch: a missing path throws ENOENT as a string code', async () =>
 
 Deno.test('fs FileHandle: createReadStream / createWriteStream own the handle', async () => {
     await withTempDir('fs-fh-streams', async (root) => {
-        const file = join(root, 'alpha.txt');
-        fs.writeFileSync(file, ALPHA);
+        const file = writeAlphaFile(root);
 
         for (const { options, expected } of [
             { options: {}, expected: ALPHA },
@@ -606,8 +603,7 @@ Deno.test('fs FileHandle: createReadStream / createWriteStream own the handle', 
 
 Deno.test('fs FileHandle: readableWebStream and readLines', async () => {
     await withTempDir('fs-fh-web', async (root) => {
-        const file = join(root, 'alpha.txt');
-        fs.writeFileSync(file, ALPHA);
+        const file = writeAlphaFile(root);
         const handle = await fsp.open(file, 'r');
         const web = handle.readableWebStream();
         const reader = web.getReader();
@@ -641,8 +637,7 @@ Deno.test('fs FileHandle: readableWebStream and readLines', async () => {
 
 Deno.test('fs FileHandle: aborted operations use ABORT_ERR', async () => {
     await withTempDir('fs-fh-shape', async (root) => {
-        const file = join(root, 'alpha.txt');
-        fs.writeFileSync(file, ALPHA);
+        const file = writeAlphaFile(root);
         const handle = await fsp.open(file, 'r');
         // Measured Node v24.18.0: an AbortError (not a DOMException) with
         // code 'ABORT_ERR' and signal.reason on `.cause`.
