@@ -282,7 +282,7 @@ Deno.test('fs streams: FileHandle close runs once and resolves before the close 
                     releaseClose();
                     await closed;
                     strictEqual(handle.fd, -1);
-                    throws(() => fs.fstatSync(fd), { code: 'EBADF' });
+                    assertClosedDescriptor(fd);
                     deepStrictEqual(events, [terminalEvent, 'closing', 'closed', 'close']);
                 } finally {
                     releaseClose();
@@ -362,7 +362,7 @@ Deno.test('fs streams: close callbacks settle with FileHandle close results inde
                         if (rejects) strictEqual(secondResult, failure);
                         strictEqual(closeCalls, 1);
                         strictEqual(stream.listenerCount('error'), 1);
-                        if (!rejects) throws(() => fs.fstatSync(fd), { code: 'EBADF' });
+                        if (!rejects) assertClosedDescriptor(fd);
                     } finally {
                         releaseClose();
                         stream.destroy();
@@ -460,10 +460,7 @@ Deno.test('fs streams: explicit close releases the fd even with autoClose false'
                 stream.once('error', reject);
                 stream.close(() => resolve());
             });
-            throws(() => fs.fstatSync(fd), (error: unknown) => {
-                strictEqual((error as NodeJS.ErrnoException).code, 'EBADF');
-                return true;
-            });
+            assertClosedDescriptor(fd);
             strictEqual(stream.fd, null);
             strictEqual(stream.autoClose, false);
         }
@@ -483,7 +480,7 @@ Deno.test('fs streams: explicit close after EOF releases the detached read fd', 
         fd = stream.fd!;
         strictEqual(fs.fstatSync(fd).isFile(), true);
         await new Promise<void>((resolve, reject) => stream.close(error => error ? reject(error) : resolve()));
-        throws(() => fs.fstatSync(fd!), { code: 'EBADF' });
+        assertClosedDescriptor(fd);
         fd = undefined;
         strictEqual(stream.fd, null);
     } finally {
@@ -561,10 +558,7 @@ Deno.test('fs streams: close after finish releases a detached write fd', async (
             stream.close(error => error ? reject(error) : resolve());
         });
         fdClosed = true;
-        throws(() => fs.fstatSync(fd!), (error: unknown) => {
-            strictEqual((error as NodeJS.ErrnoException).code, 'EBADF');
-            return true;
-        });
+        assertClosedDescriptor(fd);
         strictEqual(stream.fd, null);
         strictEqual(stream.autoClose, false);
     } finally {
@@ -617,7 +611,7 @@ Deno.test('fs streams: mutable start stays observable and end controls subsequen
         stream.on('data', (chunk: Uint8Array) => { contents += Buffer.from(chunk).toString(); });
         await closed;
         strictEqual(contents, 'cde');
-        throws(() => fs.fstatSync(fd), { code: 'EBADF' });
+        assertClosedDescriptor(fd);
     } finally {
         Deno.removeSync(file);
     }

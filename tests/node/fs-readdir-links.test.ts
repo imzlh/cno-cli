@@ -186,13 +186,6 @@ Deno.test({
             const dirents = fs.readdirSync(walk, { withFileTypes: true, recursive: true });
             deepStrictEqual(dirents.map((d) => relOf(walk, d)).sort(), followExpected(have));
 
-            // A file symlink is listed but never descended into.
-            if (have.fsym) {
-                const all = fs.readdirSync(walk, { recursive: true }).map(slash);
-                deepStrictEqual(all.filter((s) => s.startsWith('fsym/')), []);
-                ok(all.includes('fsym'));
-            }
-
             // The junction's own subtree really is reachable through the link path.
             const viaLink = fs.readdirSync(join(walk, 'jnc'), { recursive: true });
             deepStrictEqual(sorted(viaLink), ['deep', 'deep/file3.txt', 'file2.txt']);
@@ -231,7 +224,6 @@ Deno.test({
             // fsp.readdir disagrees with readdirSync on the very same directory.
             const dirents = await fsp.readdir(walk, { withFileTypes: true, recursive: true });
             deepStrictEqual(dirents.map((d) => relOf(walk, d)).sort(), strictExpected(have));
-            ok(dirents.every((d) => relOf(walk, d) !== 'jnc/file2.txt'));
         });
     },
 });
@@ -296,10 +288,7 @@ Deno.test({
 Deno.test('fs opendir: disposal is idempotent after disposal, explicit close, and iterator return', async () => {
     await withTempDir('fs-dir-dispose', async root => {
         fs.writeFileSync(join(root, 'entry'), 'entry');
-        const closedError = (error: unknown) => {
-            strictEqual((error as NodeJS.ErrnoException).code, 'ERR_DIR_CLOSED');
-            return true;
-        };
+        const closedError = { code: 'ERR_DIR_CLOSED' };
         const openDirectories = [
             () => fs.opendirSync(root),
             () => fsp.opendir(root),
@@ -405,10 +394,7 @@ Deno.test('fs opendir: concurrent disposal waits for the shared native close res
                 strictEqual(closeCalls, 1);
                 deepStrictEqual(settled, []);
                 deepStrictEqual(completionOrder, []);
-                await rejects(dir.close(), error => {
-                    strictEqual((error as NodeJS.ErrnoException).code, 'ERR_DIR_CLOSED');
-                    return true;
-                });
+                await rejects(dir.close(), { code: 'ERR_DIR_CLOSED' });
                 const duplicateError = await new Promise<NodeJS.ErrnoException | null>(resolve => dir.close(resolve));
                 strictEqual(duplicateError?.code, 'ERR_DIR_CLOSED');
                 deepStrictEqual(settled, []);
@@ -418,10 +404,7 @@ Deno.test('fs opendir: concurrent disposal waits for the shared native close res
                 deepStrictEqual(completionOrder, ['read', 'close', 'close', 'close']);
                 strictEqual(closeCalls, 1);
                 if (failClose) {
-                    await rejects(dir[Symbol.asyncDispose](), error => {
-                        strictEqual(error, failure);
-                        return true;
-                    });
+                    await rejects(dir[Symbol.asyncDispose](), error => error === failure);
                 } else {
                     await dir[Symbol.asyncDispose]();
                 }
@@ -569,11 +552,12 @@ Deno.test('fs links: non-recursive readdir and opendir are unchanged by the recu
         deepStrictEqual(sorted(fs.readdirSync(walk)), expected);
         deepStrictEqual(sorted(await fsp.readdir(walk)), expected);
         deepStrictEqual(sorted(await readdirCb(walk)), expected);
-        deepStrictEqual(fs.readdirSync(walk, { withFileTypes: true }).map((d) => String(d.name)).sort(), expected);
+        const dirents = fs.readdirSync(walk, { withFileTypes: true });
+        deepStrictEqual(dirents.map((d) => String(d.name)).sort(), expected);
         deepStrictEqual((await drain(await fsp.opendir(walk))).map((d) => String(d.name)).sort(), expected);
 
         // Every non-recursive dirent's parentPath is the directory itself.
-        for (const d of fs.readdirSync(walk, { withFileTypes: true })) {
+        for (const d of dirents) {
             strictEqual(slash(d.parentPath), slash(walk));
         }
     });

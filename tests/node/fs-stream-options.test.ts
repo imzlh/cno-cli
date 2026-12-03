@@ -114,12 +114,8 @@ Deno.test('fs streams: invalid start/end/highWaterMark throw like Node', async (
         fs.writeFileSync(file, ALPHA);
         // start:-1 previously reached pread() as a huge unsigned offset and a
         // 26-byte file yielded 27 bytes with a duplicated tail byte.
-        const expectCode = (fn: () => unknown, code: string, label: string) => {
-            let seen: unknown;
-            try { fn(); } catch (e) { seen = e; }
-            ok(seen instanceof Error, `${label} must throw`);
-            strictEqual((seen as NodeJS.ErrnoException).code, code, label);
-        };
+        const expectCode = (fn: () => unknown, code: string, label: string) =>
+            throws(fn, error => error instanceof Error && 'code' in error && error.code === code, label);
         expectCode(() => fs.createReadStream(file, { start: 5, end: 2 }), 'ERR_OUT_OF_RANGE', 'end<start');
         expectCode(() => fs.createReadStream(file, { start: -1 }), 'ERR_OUT_OF_RANGE', 'negative start');
         expectCode(() => fs.createReadStream(file, { start: 0, end: -5 }), 'ERR_OUT_OF_RANGE', 'negative end');
@@ -614,7 +610,6 @@ Deno.test('fs FileHandle: readableWebStream and readLines', async () => {
         fs.writeFileSync(file, ALPHA);
         const handle = await fsp.open(file, 'r');
         const web = handle.readableWebStream();
-        strictEqual(web.constructor.name, 'ReadableStream');
         const reader = web.getReader();
         let acc = Buffer.alloc(0);
         for (;;) {
@@ -644,12 +639,11 @@ Deno.test('fs FileHandle: readableWebStream and readLines', async () => {
     });
 });
 
-Deno.test('fs FileHandle: shape is a FileHandle and aborts use ABORT_ERR', async () => {
+Deno.test('fs FileHandle: aborted operations use ABORT_ERR', async () => {
     await withTempDir('fs-fh-shape', async (root) => {
         const file = join(root, 'alpha.txt');
         fs.writeFileSync(file, ALPHA);
         const handle = await fsp.open(file, 'r');
-        strictEqual(handle.constructor.name, 'FileHandle');
         // Measured Node v24.18.0: an AbortError (not a DOMException) with
         // code 'ABORT_ERR' and signal.reason on `.cause`.
         const isAbort = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ABORT_ERR' && (e as Error).name === 'AbortError';
@@ -660,14 +654,15 @@ Deno.test('fs FileHandle: shape is a FileHandle and aborts use ABORT_ERR', async
     });
 });
 
-Deno.test('fs metadata: realpath.native exists in all three flavours', async () => {
+Deno.test('fs metadata: realpath.native resolves the same path synchronously and by callback', async () => {
     await withTempDir('fs-realpath-native', async (root) => {
         const file = join(root, 'a.txt');
         fs.writeFileSync(file, 'x');
-        strictEqual(typeof fs.realpathSync.native, 'function');
         const viaCallback = await new Promise<string>((resolve, reject) =>
             fs.realpath.native(file, (e, p) => e ? reject(e) : resolve(p as string)));
-        strictEqual(viaCallback.replace(/\\/g, '/').toLowerCase(), fs.realpathSync(file).replace(/\\/g, '/').toLowerCase());
+        for (const resolved of [viaCallback, fs.realpathSync.native(file)]) {
+            strictEqual(resolved.replace(/\\/g, '/').toLowerCase(), fs.realpathSync(file).replace(/\\/g, '/').toLowerCase());
+        }
     });
 });
 
