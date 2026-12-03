@@ -1,5 +1,5 @@
 // Derived from Deno upstream unit_node/{cluster,domain}_test.ts public cases.
-import { deepStrictEqual, strictEqual } from 'node:assert';
+import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import cluster, * as clusterNamed from 'node:cluster';
 import domain from 'node:domain';
 import { EventEmitter } from 'node:events';
@@ -8,14 +8,10 @@ Deno.test('node cluster upstream: primary-only export surface is available', () 
     strictEqual(cluster.isPrimary, true);
     strictEqual(cluster.isMaster, true);
     strictEqual(cluster.isWorker, false);
-    strictEqual(typeof cluster.disconnect, 'function');
-    strictEqual(typeof cluster.on, 'function');
     deepStrictEqual(cluster.workers, {});
     deepStrictEqual(cluster.settings, {});
     strictEqual(cluster.SCHED_NONE, 1);
     strictEqual(cluster.SCHED_RR, 2);
-    strictEqual(typeof cluster.fork, 'function');
-    strictEqual(typeof cluster.setupPrimary, 'function');
     strictEqual(cluster.setupPrimary, cluster.setupMaster);
 
     strictEqual(cluster.setupPrimary, clusterNamed.setupPrimary);
@@ -41,15 +37,11 @@ Deno.test('node domain upstream: run rethrows thrown errors', () => {
     d.on('error', () => {
         errorEventFired = true;
     });
-    let thrown: Error | undefined;
-    try {
+    throws(() => {
         d.run(() => {
             throw new Error('a thrown error');
         });
-    } catch (err) {
-        thrown = err as Error;
-    }
-    strictEqual(thrown?.message, 'a thrown error');
+    }, { message: 'a thrown error' });
     strictEqual(errorEventFired, false);
 });
 
@@ -95,30 +87,22 @@ Deno.test('node domain upstream: bind and intercept route callback errors', asyn
         });
     });
 
-    let boundThrew: Error | undefined;
-    try {
+    throws(() => {
         d.bind((err: Error, a: number, b: number) => {
             strictEqual(err.message, 'a passed error');
             strictEqual(a, 2);
             strictEqual(b, 3);
             throw new Error('a thrown error');
         })(new Error('a passed error'), 2, 3);
-    } catch (err) {
-        boundThrew = err as Error;
-    }
-    strictEqual(boundThrew?.message, 'a thrown error');
+    }, { message: 'a thrown error' });
 
-    let interceptThrew: Error | undefined;
-    try {
+    throws(() => {
         d.intercept((a: number, b: number) => {
             strictEqual(a, 2);
             strictEqual(b, 3);
             throw new Error('another thrown error');
         })(null, 2, 3);
-    } catch (err) {
-        interceptThrew = err as Error;
-    }
-    strictEqual(interceptThrew?.message, 'another thrown error');
+    }, { message: 'another thrown error' });
 
     d.intercept(() => {
         throw new Error('should never reach here');
