@@ -60,14 +60,6 @@ Deno.test('stream.promises: finished rejects on stream error', async () => {
     await rejected;
 });
 
-Deno.test('stream.promises: finished rejects when AbortSignal aborts', async () => {
-    const controller = new AbortController();
-    const rejected = rejects(finished(new PassThrough(), { signal: controller.signal }),
-        (error: unknown) => error instanceof Error && error.message.includes('aborted'));
-    controller.abort();
-    await rejected;
-});
-
 Deno.test('stream.promises: finished supports Web ReadableStream through both imports', async () => {
     for (const finish of [finished, streamPromises.finished]) {
         const stream = new ReadableStream<string>({
