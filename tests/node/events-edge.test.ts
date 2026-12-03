@@ -13,6 +13,16 @@ import {
     setMaxListeners,
 } from 'node:events';
 
+function waitForError(emitter: EventEmitter, timeout: number): Promise<Error> {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timed out')), timeout);
+        emitter.on('error', (error: Error) => {
+            clearTimeout(timer);
+            resolve(error);
+        });
+    });
+}
+
 // --- 2. prependListener runs before normal listeners ------------------------
 
 for (const [method, expected] of [
@@ -42,8 +52,7 @@ Deno.test('events: removeListener removes only the matching listener', () => {
     strictEqual(ee.listenerCount('e'), 2);
     ee.removeListener('e', a);
     strictEqual(ee.listenerCount('e'), 1);
-    ok(ee.listeners('e').includes(b));
-    ok(!ee.listeners('e').includes(a));
+    deepStrictEqual(ee.listeners('e'), [b]);
 });
 
 // --- 5. removeAllListeners clears all events --------------------------------
@@ -70,10 +79,10 @@ Deno.test('events: on() async iterator yields events', async () => {
     }, 10);
     await rejects(async () => {
         for await (const [value] of on(ee, 'data', { signal: ac.signal })) {
-            collected.push(value as number);
+            collected.push(value);
         }
     }, { name: 'AbortError' });
-    strictEqual(collected.join(','), '1,2');
+    deepStrictEqual(collected, [1, 2]);
 });
 
 // --- 10. on() yields full argument arrays and cleans up on return -----------
@@ -200,21 +209,15 @@ Deno.test('events: meta-events are skipped when unobserved on emit-overriding su
 Deno.test('events: errorMonitor observes errors before regular error listeners', () => {
     const ee = new EventEmitter();
     const seen: string[] = [];
-    ee.on(errorMonitor, (err) => seen.push(`monitor:${(err as Error).message}`));
-    ee.on('error', (err) => seen.push(`error:${(err as Error).message}`));
+    ee.on(errorMonitor, (err: Error) => seen.push(`monitor:${err.message}`));
+    ee.on('error', (err: Error) => seen.push(`error:${err.message}`));
     ee.emit('error', new Error('boom'));
-    strictEqual(seen.join(','), 'monitor:boom,error:boom');
+    deepStrictEqual(seen, ['monitor:boom', 'error:boom']);
 });
 
 Deno.test('events: captureRejections emits error when async listener rejects', async () => {
     const ee = new EventEmitter({ captureRejections: true });
-    const got = new Promise<Error>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('timed out')), 100);
-        ee.on('error', (err) => {
-            clearTimeout(timer);
-            resolve(err as Error);
-        });
-    });
+    const got = waitForError(ee, 100);
     ee.on('task', async (value) => {
         throw new Error(`bad:${value}`);
     });
@@ -227,17 +230,11 @@ Deno.test('events upstream: static captureRejections applies to new emitters', a
     EventEmitter.captureRejections = true;
     try {
         const ee = new EventEmitter();
-        const got = new Promise<unknown>((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('timed out')), 500);
-            ee.on('error', (err) => {
-                clearTimeout(timer);
-                resolve(err);
-            });
-        });
+        const got = waitForError(ee, 500);
 
         ee.on('foo', () => Promise.reject(new Error('captured')));
         strictEqual(ee.emit('foo'), true);
-        strictEqual((await got as Error).message, 'captured');
+        strictEqual((await got).message, 'captured');
     } finally {
         EventEmitter.captureRejections = previous;
     }
@@ -369,12 +366,12 @@ Deno.test('events upstream: exceeding maxListeners emits MaxListenersExceededWar
 
     const warning = seen.find((w) => w.name === 'MaxListenersExceededWarning');
     ok(warning, `no MaxListenersExceededWarning in ${seen.map((w) => w.name).join(',')}`);
-    strictEqual(warning!.emitter, emitter);
-    strictEqual(warning!.type, 'q');
-    strictEqual(warning!.count, 2);
+    strictEqual(warning.emitter, emitter);
+    strictEqual(warning.type, 'q');
+    strictEqual(warning.count, 2);
     ok(
-        warning!.message.includes('2 q listeners added to [Sub]. MaxListeners is 1.'),
-        `message was: ${warning!.message}`,
+        warning.message.includes('2 q listeners added to [Sub]. MaxListeners is 1.'),
+        `message was: ${warning.message}`,
     );
 });
 
@@ -495,7 +492,6 @@ for (const { name, close, values, finished } of [
     Deno.test(name, async () => {
         const emitter = new EventEmitter();
         const seen: number[] = [];
-        let reachedEnd = false;
         setTimeout(() => {
             for (const value of values) emitter.emit('data', value);
             emitter.emit(finished);
@@ -508,8 +504,6 @@ for (const { name, close, values, finished } of [
             seen.push(value as number);
             if (seen.length > 20) break;
         }
-        reachedEnd = true;
-        strictEqual(reachedEnd, true, 'the iterator must return after the close event');
         deepStrictEqual(seen, values);
         strictEqual(`${emitter.listenerCount('data')}/${emitter.listenerCount(finished)}`, '0/0', 'close must detach both data and close listeners');
     });
@@ -564,7 +558,7 @@ Deno.test('events: a subclass aliasing removeListener to off does not recurse', 
     strictEqual(EventEmitter.prototype.off, EventEmitter.prototype.removeListener);
     class Sub extends EventEmitter {
         override removeListener(name: string | symbol, fn: (...args: unknown[]) => void): this {
-            return this.off(name, fn) as this;
+            return this.off(name, fn);
         }
     }
     const sub = new Sub();

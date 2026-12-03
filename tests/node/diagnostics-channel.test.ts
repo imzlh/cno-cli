@@ -66,9 +66,7 @@ Deno.test('diagnostics_channel: invalid channel names are rejected where Node re
 });
 
 Deno.test('diagnostics_channel: subscribe requires a function', () => {
-    throws(() => {
-        dc.channel('bad-subscription.ch').subscribe(123 as unknown as () => void);
-    }, TypeError);
+    throws(() => dc.channel('bad-subscription.ch').subscribe(123 as unknown as () => void), TypeError);
 });
 
 Deno.test('diagnostics_channel: duplicate subscriber is removed one subscription at a time', () => {
@@ -109,48 +107,42 @@ Deno.test('diagnostics_channel: tracingChannel traceSync publishes result contex
     }
 });
 
-Deno.test('diagnostics_channel: tracingChannel tracePromise publishes async phases', async () => {
-    const trace = dc.tracingChannel('promise');
-    const seen: Array<[string, unknown]> = [];
-    const handlers = {
-        start: () => seen.push(['start', undefined]),
-        end: () => seen.push(['end', undefined]),
-        asyncStart: (message: unknown) => seen.push(['asyncStart', (message as { result?: unknown }).result]),
-        asyncEnd: (message: unknown) => seen.push(['asyncEnd', (message as { result?: unknown }).result]),
-    };
-    trace.subscribe(handlers);
+for (const { channel, name, expected, phases } of [
+    {
+        channel: 'promise', name: 'tracePromise publishes async phases', expected: 8,
+        phases: [['start', undefined], ['end', undefined], ['asyncStart', 8], ['asyncEnd', 8]],
+    },
+    {
+        channel: 'callback', name: 'traceCallback wraps callback result', expected: 'done',
+        phases: [['start', undefined], ['asyncStart', 'done'], ['asyncEnd', 'done'], ['end', undefined]],
+    },
+]) {
+    Deno.test(`diagnostics_channel: tracingChannel ${name}`, async () => {
+        const trace = dc.tracingChannel(channel);
+        const seen: Array<[string, unknown]> = [];
+        const handlers = {
+            start: () => seen.push(['start', undefined]),
+            end: () => seen.push(['end', undefined]),
+            asyncStart: (message: unknown) => seen.push(['asyncStart', (message as { result?: unknown }).result]),
+            asyncEnd: (message: unknown) => seen.push(['asyncEnd', (message as { result?: unknown }).result]),
+        };
+        trace.subscribe(handlers);
 
-    try {
-        strictEqual(await trace.tracePromise(async (value: number) => value * 2, {}, undefined, 4), 8);
-        deepStrictEqual(seen, [['start', undefined], ['end', undefined], ['asyncStart', 8], ['asyncEnd', 8]]);
-    } finally {
-        trace.unsubscribe(handlers);
-    }
-});
-
-Deno.test('diagnostics_channel: tracingChannel traceCallback wraps callback result', async () => {
-    const trace = dc.tracingChannel('callback');
-    const seen: Array<[string, unknown]> = [];
-    const handlers = {
-        start: () => seen.push(['start', undefined]),
-        end: () => seen.push(['end', undefined]),
-        asyncStart: (message: unknown) => seen.push(['asyncStart', (message as { result?: unknown }).result]),
-        asyncEnd: (message: unknown) => seen.push(['asyncEnd', (message as { result?: unknown }).result]),
-    };
-    trace.subscribe(handlers);
-
-    try {
-        const result = await new Promise<string>((resolve, reject) => {
-            trace.traceCallback((callback: (error: Error | null, value: string) => void) => {
-                callback(null, 'done');
-            }, -1, {}, undefined, (error: Error | null, value: string) => {
-                if (error) reject(error);
-                else resolve(value);
-            });
-        });
-        strictEqual(result, 'done');
-        deepStrictEqual(seen, [['start', undefined], ['asyncStart', 'done'], ['asyncEnd', 'done'], ['end', undefined]]);
-    } finally {
-        trace.unsubscribe(handlers);
-    }
-});
+        try {
+            const result = channel === 'promise'
+                ? await trace.tracePromise(async (value: number) => value * 2, {}, undefined, 4)
+                : await new Promise<string>((resolve, reject) => {
+                    trace.traceCallback((callback: (error: Error | null, value: string) => void) => {
+                        callback(null, 'done');
+                    }, -1, {}, undefined, (error: Error | null, value: string) => {
+                        if (error) reject(error);
+                        else resolve(value);
+                    });
+                });
+            strictEqual(result, expected);
+            deepStrictEqual(seen, phases);
+        } finally {
+            trace.unsubscribe(handlers);
+        }
+    });
+}
