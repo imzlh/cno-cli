@@ -1,6 +1,4 @@
-import type { FileKind, RuntimeConfig } from '../../cts/src/types';
-import type { ModuleResolver } from '../../cts/src/resolve/index';
-import type { OxcTranspiler } from '../../cts/src/oxc';
+import type { FileKind } from '../../cts/src/types';
 import { PayloadKind } from '../../cts/src/model/module';
 import { DepScanner, type ScanResult } from './dependencies';
 import { guessFileKind } from '../../cts/src/resolve/protocols/base';
@@ -9,6 +7,7 @@ import { relativePath, dirname, basename, extname, canonicalizePath, ensureDir, 
 import { err, ErrorKind } from '../../cts/src/errors';
 import { encodePackHeader, completePackManifest, type PackBlobSource, type PackManifest, type PackModuleEntry } from '../../cts/src/pack/format';
 import { writeAll, writeAtomicallyStreamed } from '../../cts/src/pack/integrity';
+import type { LoaderApplication } from './application';
 import { stripSourceMappingURL } from './pack-sourcemap';
 
 const fs = import.meta.use('fs');
@@ -131,11 +130,7 @@ export interface WritePackOptions {
     entryLang?: string;
 }
 
-export interface PackBuildContext {
-    readonly config: RuntimeConfig;
-    readonly resolver: ModuleResolver;
-    getOxc?(): OxcTranspiler | null;
-}
+export type PackBuildContext = Pick<LoaderApplication, 'config' | 'resolver' | 'oxc'>;
 
 /** Stable pack id: pack:/rel, pack:<scheme>/…, or pack:local/<hash>/base. */
 function classifyModules(modules: ScanModule[], workspaceRoots: string[]): ClassifiedModule[] {
@@ -192,7 +187,7 @@ export async function writePack(
     outPath: string,
     options: WritePackOptions = {},
 ): Promise<PackManifest> {
-    const oxc = context.config.enableOxc === false ? null : context.getOxc?.() ?? null;
+    const oxc = context.config.enableOxc === false ? null : context.oxc;
     const prog = context.config.silent ? null : new PrecacheProgress(5, 'Packing');
     log.debug('pack', () =>
         `pipeline: scan=${oxc ? 'oxc-main' : 'sucrase-main'} source-only`);

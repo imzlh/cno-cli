@@ -1,21 +1,15 @@
 import { DepScanner, type DepScannerOptions, type ScanResult } from './dependencies';
 import type { SourceLocation } from '../../cts/src/load/providers';
 import { PayloadKind } from '../../cts/src/model/module';
-import type { OxcTranspiler } from '../../cts/src/oxc';
 import type { ModuleResolver } from '../../cts/src/resolve';
 import { materializeNodeModules } from './linker';
 import { isTypeDecl } from '../../cts/src/resolve/protocols/base';
-import type { V4Runtime } from '../../cts/src/runtime/v4';
-import { ModuleOperation, type FileKind, type RuntimeConfig } from '../../cts/src/types';
+import { ModuleOperation, type FileKind } from '../../cts/src/types';
 import { errMsg, log, npmNameVersion, PrecacheProgress, yieldEventLoop } from '../../cts/src/utils';
+import type { LoaderApplication } from './application';
 import { runInstallScripts } from './lifecycle';
 
-export interface CacheWorkflowOptions {
-    readonly config: RuntimeConfig;
-    readonly resolver: ModuleResolver;
-    readonly runtime: V4Runtime;
-    readonly getOxc?: () => OxcTranspiler | null;
-}
+export type CacheWorkflowOptions = Pick<LoaderApplication, 'config' | 'resolver' | 'runtime' | 'oxc'>;
 
 export interface CacheScanOptions extends DepScannerOptions {
     /** Pack scans can defer compilation until canonical pack identities exist. */
@@ -74,7 +68,7 @@ export class CacheWorkflow {
             resolver,
             config,
             progress,
-            config.enableOxc ? this.options.getOxc?.() ?? null : null,
+            config.enableOxc ? this.options.oxc : null,
             options,
         );
         let failed = false;

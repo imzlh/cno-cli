@@ -31,7 +31,7 @@ export interface LoaderApplication {
     readonly resolver: ModuleResolver;
     readonly extensions: LoaderExtensions;
     readonly runtime: V4Runtime;
-    getOxc(): OxcTranspiler | null;
+    readonly oxc: OxcTranspiler | null;
     cleanup(): void;
 }
 
@@ -143,27 +143,20 @@ export function createLoaderApplication(
         const extensions = new LoaderExtensions();
         resources.register(() => extensions.dispose());
         const loader = new ResolverSourceLoader(resolver, extensions);
-        let oxc: OxcTranspiler | null | undefined = config.enableOxc ? undefined : null;
-        const getOxc = (): OxcTranspiler | null => {
-            if (oxc === undefined) {
-                oxc = tryLoadOxc();
-                if (!oxc) log.debug('oxc', () => 'extension unavailable; using Sucrase');
-            }
-            return oxc;
-        };
         const transformer = new Transformer({
             sourceMaps: true,
             inlineSourceMaps: config.enableInlineSourceMap,
             jsxPragma: config.jsxPragma,
             jsxFragmentPragma: config.jsxFragmentPragma,
         });
-        const accelerator = getOxc();
-        if (accelerator) transformer.setOxc(accelerator);
+        const oxc = config.enableOxc ? tryLoadOxc() : null;
+        if (config.enableOxc && !oxc) log.debug('oxc', () => 'extension unavailable; using Sucrase');
+        if (oxc) transformer.setOxc(oxc);
         const runtime = new V4Runtime({
-            ...createCompilerCache(config, accelerator),
+            ...createCompilerCache(config, oxc),
             loader,
             transformer,
-            importScanner: new ImportScanner(accelerator),
+            importScanner: new ImportScanner(oxc),
             conditions: config.conditions,
             createRequire: createModuleRequire,
             hiddenNamespaceExports: location => location.specPath === 'bun' ? ['default'] : [],
@@ -198,7 +191,7 @@ export function createLoaderApplication(
             resolver,
             extensions,
             runtime,
-            getOxc,
+            oxc,
             cleanup: () => resources.release(),
         };
     } catch (error) {
