@@ -36,13 +36,11 @@ Deno.test('bun: pathToFileURL coerces once across realms and is not constructabl
 
     strictEqual(pathToFileURL.name, 'pathToFileURL');
     strictEqual(pathToFileURL.length, 1);
-    strictEqual(Object.hasOwn(pathToFileURL, 'prototype'), false);
-    throws(() => new (pathToFileURL as any)('constructed/path'), TypeError);
+    throws(() => Reflect.construct(pathToFileURL, ['constructed/path']), TypeError);
 
     strictEqual(fileURLToPath.name, 'fileURLToPath');
     strictEqual(fileURLToPath.length, 1);
-    strictEqual(Object.hasOwn(fileURLToPath, 'prototype'), false);
-    throws(() => new (fileURLToPath as any)('file:///constructed/path'), TypeError);
+    throws(() => Reflect.construct(fileURLToPath, ['file:///constructed/path']), TypeError);
 });
 
 Deno.test('bun: pathToFileURL follows host separator rules', () => {

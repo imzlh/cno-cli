@@ -78,21 +78,12 @@ Deno.test('console forward: Runtime.enable replays what was missed', async () =>
 
     await h.dispatcher.dispatch('Runtime.enable', {});
     deepStrictEqual(texts(h), ['tick 1', 'tick 2', 'tick 3'], 'every buffered message must be replayed in order');
+    await h.dispatcher.dispatch('Runtime.enable', {});
+    deepStrictEqual(texts(h), ['tick 1', 'tick 2', 'tick 3'], 'the backlog must be consumed, not re-sent');
     log(h, 'live-1');
     log(h, 'live-2');
     deepStrictEqual(texts(h), ['tick 1', 'tick 2', 'tick 3', 'live-1', 'live-2'],
         'enabled Runtime must replay history and forward live messages');
-});
-
-Deno.test('console forward: the replay is not repeated on a second enable', async () => {
-    const h = newRuntime();
-    log(h, 'once');
-    await h.dispatcher.dispatch('Runtime.enable', {});
-    strictEqual(h.consoleApi().length, 1);
-    // A redundant enable must not duplicate the console, the same way
-    // Debugger.enable must not re-replay scriptParsed.
-    await h.dispatcher.dispatch('Runtime.enable', {});
-    strictEqual(h.consoleApi().length, 1, 'the backlog must be consumed, not re-sent');
 });
 
 Deno.test('console forward: detach buffers again so a reattach sees output', async () => {

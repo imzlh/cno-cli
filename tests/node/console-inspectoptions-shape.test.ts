@@ -12,12 +12,12 @@ function sink(): { stream: PassThrough; text: () => string } {
 /** Console writes synchronously to a PassThrough, so one tick is enough. */
 const flush = () => new Promise<void>((r) => setTimeout(r, 10));
 
-Deno.test('D18: inspectOptions.depth reaches console.log', async () => {
+Deno.test('D18: inspectOptions.depth reaches log, error and warn', async () => {
     const { stream, text } = sink();
-    new Console({ stdout: stream, stderr: stream, inspectOptions: { depth: 0 } })
-        .log({ a: { b: 1 } });
+    const c = new Console({ stdout: stream, stderr: stream, inspectOptions: { depth: 0 } });
+    for (const method of ['log', 'error', 'warn'] as const) c[method]({ a: { b: 1 } });
     await flush();
-    strictEqual(text().trimEnd(), '{ a: [Object] }');
+    strictEqual(text(), '{ a: [Object] }\n'.repeat(3));
 });
 
 Deno.test('D18: inspectOptions.compact reaches console.log', async () => {
@@ -26,15 +26,6 @@ Deno.test('D18: inspectOptions.compact reaches console.log', async () => {
         .log({ a: 1, b: 2 });
     await flush();
     strictEqual(text().trimEnd(), '{\n  a: 1,\n  b: 2\n}');
-});
-
-Deno.test('D18: inspectOptions applies to error/warn as well as log', async () => {
-    const { stream, text } = sink();
-    const c = new Console({ stdout: stream, stderr: stream, inspectOptions: { depth: 0 } });
-    c.error({ a: { b: 1 } });
-    c.warn({ a: { b: 1 } });
-    await flush();
-    strictEqual(text().trimEnd(), '{ a: [Object] }\n{ a: [Object] }');
 });
 
 Deno.test('D18: no inspectOptions still formats at node defaults', async () => {

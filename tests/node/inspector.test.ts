@@ -1,11 +1,8 @@
 import { ok, strictEqual, throws } from 'node:assert';
 import * as inspector from 'node:inspector';
 
-Deno.test('inspector: url() is undefined when inactive', () => {
-    strictEqual(inspector.url(), undefined);
-});
-
 Deno.test('inspector: waitForDebugger rejects inactive inspector without starting it', () => {
+    strictEqual(inspector.url(), undefined);
     throws(() => inspector.waitForDebugger(), {
         code: 'ERR_INSPECTOR_NOT_ACTIVE',
         message: 'Inspector is not active',
@@ -17,18 +14,12 @@ Deno.test('inspector: close returns undefined when inspector is not active', () 
     strictEqual(inspector.close(), undefined);
 });
 
-Deno.test('inspector: Session.connect and disconnect return undefined', () => {
-    const session = new inspector.Session();
-    strictEqual(session.connect(), undefined);
-    strictEqual(session.disconnect(), undefined);
-});
-
 for (const state of ['before connect', 'after disconnect']) {
     Deno.test(`inspector: Session.post ${state} throws ERR_INSPECTOR_NOT_CONNECTED`, () => {
         const session = new inspector.Session();
         if (state === 'after disconnect') {
-            session.connect();
-            session.disconnect();
+            strictEqual(session.connect(), undefined);
+            strictEqual(session.disconnect(), undefined);
         }
         throws(
             () => session.post('Runtime.enable', () => {}),

@@ -17,6 +17,16 @@ function spawnStdinChild(source: string): Deno.ChildProcess {
     }).spawn();
 }
 
+async function readStdinResult(child: Deno.ChildProcess): Promise<{ result: unknown; stderr: string }> {
+    const [stdout, stderr, status] = await Promise.all([
+        child.stdout.text(),
+        child.stderr.text(),
+        child.status,
+    ]);
+    strictEqual(status.code, 0, stderr);
+    return { result: resultLine(stdout), stderr };
+}
+
 async function runInPty(source: string): Promise<unknown> {
     const command = [Deno.execPath(), 'eval', source]
         .map(value => `'${value.replaceAll("'", "'\\''")}'`).join(' ');
@@ -133,13 +143,7 @@ Deno.test({ name: 'deno stdio: closing stdin interrupts a pending read', timeout
             }
     `);
 
-    const [stdout, stderr, status] = await Promise.all([
-        child.stdout.text(),
-        child.stderr.text(),
-        child.status,
-    ]);
-    strictEqual(status.code, 0, stderr);
-    strictEqual(resultLine(stdout), 'Interrupted');
+    strictEqual((await readStdinResult(child)).result, 'Interrupted');
 });
 
 for (const withFdReads of [false, true]) {
@@ -166,14 +170,9 @@ for (const withFdReads of [false, true]) {
                 }));
         `);
 
-        const [stdout, stderr, status] = await Promise.all([
-            child.stdout.text(),
-            child.stderr.text(),
-            child.status,
-        ]);
-        strictEqual(status.code, 0, stderr);
+        const { result, stderr } = await readStdinResult(child);
         strictEqual(stderr, '');
-        deepStrictEqual(resultLine(stdout), {
+        deepStrictEqual(result, {
             direct: withFdReads ? ['Interrupted', 'Interrupted'] : [],
             web: { done: true },
         });
@@ -550,13 +549,7 @@ Deno.test({
         await new Promise(resolve => setTimeout(resolve, 100));
         await writer.write(new TextEncoder().encode('ab'));
         await writer.close();
-        const [stdout, stderr, status] = await Promise.all([
-            child.stdout.text(),
-            child.stderr.text(),
-            child.status,
-        ]);
-        strictEqual(status.code, 0, stderr);
-        const result = resultLine(stdout) as Record<string, unknown>;
+        const result = (await readStdinResult(child)).result as Record<string, unknown>;
         strictEqual(result.syncCount, 1);
         strictEqual(result.asyncCount, 1);
         deepStrictEqual([result.syncByte, result.asyncByte].sort(), [97, 98]);

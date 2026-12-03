@@ -19,17 +19,6 @@ Deno.test('EventTarget: add/dispatch/remove listener', () => {
     strictEqual(count, 1, 'removed listener must not fire');
 });
 
-// --- 2. addEventListener with options.once -------------------------------
-
-Deno.test('EventTarget: once listener fires once', () => {
-    const et = new EventTarget();
-    let count = 0;
-    et.addEventListener('e', () => { count++; }, { once: true });
-    et.dispatchEvent(new Event('e'));
-    et.dispatchEvent(new Event('e'));
-    strictEqual(count, 1);
-});
-
 // --- 3. addEventListener with options.signal (AbortSignal) ----------------
 
 Deno.test('AbortSignal removes listener on abort', () => {

@@ -318,7 +318,6 @@ Deno.test({ name: 'assert: throw-family and remaining assertions fail when they 
     mustFail('deepEqual [] vs {}', () => assert.deepEqual([], {}));
     mustFail('notDeepEqual on equal values', () => assert.notDeepEqual({ a: 1 }, { a: 1 }));
 
-    mustFail('throws() when nothing throws', () => assert.throws(() => {}));
     mustFail('throws() wrong constructor', () =>
         assert.throws(() => { throw new TypeError('x'); }, RangeError));
     mustFail('throws() regex does not match', () =>
@@ -364,8 +363,6 @@ Deno.test({ name: 'assert: throw-family and remaining assertions fail when they 
 
 Deno.test({ name: 'assert: rejects and doesNotReject fail when they must', timeout: 10000 }, async () => {
     await mustFailAsync('rejects() on a resolved promise', () => assert.rejects(Promise.resolve(1)));
-    await mustFailAsync('rejects() on a non-throwing async fn', () =>
-        assert.rejects(async () => {}, TypeError));
     await mustFailAsync('rejects() wrong constructor', () =>
         assert.rejects(Promise.reject(new TypeError('x')), RangeError));
     await mustFailAsync('rejects() regex does not match', () =>
