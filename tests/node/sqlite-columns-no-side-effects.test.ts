@@ -23,72 +23,27 @@ import { DatabaseSync } from 'node:sqlite';
 // currently has no rows. Rich origin/type metadata remains a separate gap.
 // ============================================================================
 
-Deno.test('sqlite: columns() on an INSERT does not insert a row', () => {
-    const db = new DatabaseSync(':memory:');
-    try {
-        db.exec('CREATE TABLE t (v)');
-        const stmt = db.prepare('INSERT INTO t VALUES (99)');
-        deepStrictEqual(stmt.columns(), []);
-        strictEqual(
-            (db.prepare('SELECT COUNT(*) AS c FROM t').get() as { c: number }).c,
-            0,
-            'columns() executed the INSERT',
-        );
-    } finally {
-        db.close();
-    }
-});
-
-Deno.test('sqlite: columns() on a DELETE does not delete rows', () => {
-    const db = new DatabaseSync(':memory:');
-    try {
-        db.exec('CREATE TABLE t (v)');
-        db.exec('INSERT INTO t VALUES (1), (2), (3)');
-        const stmt = db.prepare('DELETE FROM t');
-        deepStrictEqual(stmt.columns(), []);
-        strictEqual(
-            (db.prepare('SELECT COUNT(*) AS c FROM t').get() as { c: number }).c,
-            3,
-            'columns() executed the DELETE',
-        );
-    } finally {
-        db.close();
-    }
-});
-
-Deno.test('sqlite: columns() on an UPDATE does not modify rows', () => {
-    const db = new DatabaseSync(':memory:');
-    try {
-        db.exec('CREATE TABLE t (v)');
-        db.exec('INSERT INTO t VALUES (1), (2)');
-        const stmt = db.prepare('UPDATE t SET v = v + 100');
-        deepStrictEqual(stmt.columns(), []);
-        strictEqual(
-            (db.prepare('SELECT group_concat(v) AS g FROM t').get() as { g: string }).g,
-            '1,2',
-            'columns() executed the UPDATE',
-        );
-    } finally {
-        db.close();
-    }
-});
-
-// A CTE is only safe to step when it wraps no DML. `WITH ... DELETE` is a real
-// SQLite form and must not be mistaken for a read just because it starts WITH.
-Deno.test('sqlite: columns() on WITH wrapping a DELETE does not delete', () => {
-    const db = new DatabaseSync(':memory:');
-    try {
-        db.exec('CREATE TABLE t (v)');
-        db.exec('INSERT INTO t VALUES (1), (2), (3)');
-        const stmt = db.prepare('WITH doomed AS (SELECT v FROM t) DELETE FROM t WHERE v IN (SELECT v FROM doomed)');
-        stmt.columns();
-        strictEqual(
-            (db.prepare('SELECT COUNT(*) AS c FROM t').get() as { c: number }).c,
-            3,
-            'columns() executed the WITH ... DELETE',
-        );
-    } finally {
-        db.close();
+Deno.test('sqlite: columns() on INSERT, DELETE, UPDATE and WITH DELETE does not modify rows', () => {
+    const cases = [
+        ['INSERT INTO t VALUES (99)', '', null],
+        ['DELETE FROM t', 'INSERT INTO t VALUES (1), (2), (3)', '1,2,3'],
+        ['UPDATE t SET v = v + 100', 'INSERT INTO t VALUES (1), (2)', '1,2'],
+        ['WITH doomed AS (SELECT v FROM t) DELETE FROM t WHERE v IN (SELECT v FROM doomed)', 'INSERT INTO t VALUES (1), (2), (3)', '1,2,3'],
+    ] as const;
+    for (const [sql, seed, expected] of cases) {
+        const db = new DatabaseSync(':memory:');
+        try {
+            db.exec('CREATE TABLE t (v)');
+            if (seed) db.exec(seed);
+            deepStrictEqual(db.prepare(sql).columns(), [], sql);
+            strictEqual(
+                (db.prepare('SELECT group_concat(v) AS g FROM t').get() as { g: string | null }).g,
+                expected,
+                sql,
+            );
+        } finally {
+            db.close();
+        }
     }
 });
 
@@ -121,17 +76,7 @@ Deno.test('sqlite: columns() still reports names for a SELECT', () => {
     }
 });
 
-Deno.test({
-    name: 'sqlite: columns() reports empty-query metadata without invoking a UDF',
-    // WAS expected-red pre-rebuild. Native `columnNames()`
-    // (circu.js/src/mod_sqlite3.c:1698) is now LINKED into build/stage/cno.exe
-    // (Aug 10 12:58): `grep -a -o columnNames | wc -l` = 1, and functionally
-    // `typeof stmt.columnNames === 'function'`. columns() therefore takes the
-    // native path and never steps, so a UDF in the projection is not invoked and
-    // metadata no longer depends on a row being present — columns() on an EMPTY
-    // table returns the names now where it used to return [].
-    // Un-ignored because it passes: a green test left skipped protects nothing.
-    fn: () => {
+Deno.test('sqlite: columns() reports empty-query metadata without invoking a UDF', () => {
     const db = new DatabaseSync(':memory:');
     try {
         let calls = 0;
@@ -142,7 +87,6 @@ Deno.test({
     } finally {
         db.close();
     }
-    },
 });
 
 // columns() must not consume the cursor either: Node leaves the statement
