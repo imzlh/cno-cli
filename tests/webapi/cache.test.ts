@@ -28,6 +28,15 @@ import { deepStrictEqual, rejects, strictEqual, ok, throws } from 'node:assert';
 // was assigned the raw input unparsed.
 const BASE = 'https://cache-test.example';
 
+async function withCache(name: string, run: (cache: Cache) => Promise<void>): Promise<void> {
+    const cache = await caches.open(name);
+    try {
+        await run(cache);
+    } finally {
+        await caches.delete(name);
+    }
+}
+
 Deno.test('Cache: put overwrites previous entry', async () => {
     const c = await caches.open('test-cache-4');
     await c.put(`${BASE}/x`, new Response('v1'));
@@ -76,14 +85,11 @@ Deno.test('Cache: relative keys are rejected because there is no base URL', asyn
     throws(() => new Request('/a'), /Failed to parse URL from \/a/);
 
     const cacheName = `test-cache-relative-${Deno.pid}-${Date.now()}`;
-    const c = await caches.open(cacheName);
-    try {
+    await withCache(cacheName, async (c) => {
         await rejects(c.put('/a', new Response('body-a')), TypeError);
         await rejects(c.match('/a') as Promise<unknown>, TypeError);
         await rejects(c.delete('/a') as Promise<unknown>, TypeError);
-    } finally {
-        await caches.delete(cacheName);
-    }
+    });
 });
 
 Deno.test('Cache upstream: Cache is an illegal constructor', () => {
@@ -93,8 +99,7 @@ Deno.test('Cache upstream: Cache is an illegal constructor', () => {
 
 Deno.test('Cache upstream: string URL and Request keys round-trip independently', async () => {
     const cacheName = `test-cache-upstream-keys-${Deno.pid}-${Date.now()}`;
-    const c = await caches.open(cacheName);
-    try {
+    await withCache(cacheName, async (c) => {
         strictEqual(await c.match('https://example.com/string'), undefined);
         await c.put('https://example.com/string', new Response('string-key'));
         const response = await c.match('https://example.com/string');
@@ -111,15 +116,12 @@ Deno.test('Cache upstream: string URL and Request keys round-trip independently'
         await c.put(request, new Response('request-key'));
         strictEqual(await (await c.match('https://example.com/request'))?.text(), 'request-key');
         ok(await c.delete(request));
-    } finally {
-        await caches.delete(cacheName);
-    }
+    });
 });
 
 Deno.test('Cache upstream: Vary star is rejected and Vary headers select matching requests', async () => {
     const cacheName = `test-cache-upstream-vary-${Deno.pid}-${Date.now()}`;
-    const c = await caches.open(cacheName);
-    try {
+    await withCache(cacheName, async (c) => {
         await rejects(
             c.put('https://example.com/star', new Response('bad', { headers: { Vary: '*' } })),
             TypeError,
@@ -142,29 +144,23 @@ Deno.test('Cache upstream: Vary star is rejected and Vary headers select matchin
         deepStrictEqual(await (await c.match(new Request('https://example.com/vary', {
             headers: { Accept: 'application/json' },
         })))?.json(), { msg: 'hello world' });
-    } finally {
-        await caches.delete(cacheName);
-    }
+    });
 });
 
 Deno.test('Cache upstream: put marks the source response consumed while storing', async () => {
     const cacheName = `test-cache-upstream-consumed-${Deno.pid}-${Date.now()}`;
-    const c = await caches.open(cacheName);
-    try {
+    await withCache(cacheName, async (c) => {
         const response = new Response('consumed');
         const put = c.put(new Request('https://example.com/consumed'), response);
         await rejects(response.arrayBuffer(), TypeError);
         await put;
         strictEqual(await (await c.match('https://example.com/consumed'))?.text(), 'consumed');
-    } finally {
-        await caches.delete(cacheName);
-    }
+    });
 });
 
 Deno.test('Cache upstream: failed response bodies are not cached', async () => {
     const cacheName = `test-cache-upstream-failed-${Deno.pid}-${Date.now()}`;
-    const c = await caches.open(cacheName);
-    try {
+    await withCache(cacheName, async (c) => {
         const request = new Request('https://example.com/failed-body');
         const stream = new ReadableStream({
             start(controller) {
@@ -174,9 +170,7 @@ Deno.test('Cache upstream: failed response bodies are not cached', async () => {
 
         await rejects(c.put(request, new Response(stream)), /corrupt/);
         strictEqual(await c.match(request), undefined);
-    } finally {
-        await caches.delete(cacheName);
-    }
+    });
 });
 
 Deno.test('Cache upstream: put stores a response backed by a file resource', async () => {
@@ -202,8 +196,7 @@ Deno.test('Cache upstream: put stores a response backed by a file resource', asy
 
 Deno.test('Cache upstream: put rejects non-GET before consuming the response', async () => {
     const cacheName = `test-cache-upstream-put-method-${Deno.pid}-${Date.now()}`;
-    const c = await caches.open(cacheName);
-    try {
+    await withCache(cacheName, async (c) => {
         const response = new Response('post-body');
         await rejects(
             c.put(new Request('https://example.com/post', { method: 'POST', body: 'request-body' }), response),
@@ -211,9 +204,7 @@ Deno.test('Cache upstream: put rejects non-GET before consuming the response', a
         );
         strictEqual(response.bodyUsed, false);
         strictEqual(await c.match('https://example.com/post'), undefined);
-    } finally {
-        await caches.delete(cacheName);
-    }
+    });
 });
 
 Deno.test('Cache upstream: add fetches GET responses without consuming caller request', async () => {
@@ -282,8 +273,7 @@ Deno.test('Cache upstream: add and addAll reject non-GET and failed fetches with
 
 Deno.test('Cache upstream: match honors ignoreSearch and method filtering', async () => {
     const cacheName = `test-cache-upstream-query-options-${Deno.pid}-${Date.now()}`;
-    const c = await caches.open(cacheName);
-    try {
+    await withCache(cacheName, async (c) => {
         await c.put('https://example.com/item?version=1', new Response('v1'));
 
         strictEqual(await c.match('https://example.com/item?version=2'), undefined);
@@ -292,15 +282,12 @@ Deno.test('Cache upstream: match honors ignoreSearch and method filtering', asyn
         const post = new Request('https://example.com/item?version=1', { method: 'POST', body: 'post-body' });
         strictEqual(await c.match(post), undefined);
         strictEqual(await (await c.match(post, { ignoreMethod: true }))?.text(), 'v1');
-    } finally {
-        await caches.delete(cacheName);
-    }
+    });
 });
 
 Deno.test('Cache upstream: ignoreVary bypasses stored Vary header checks', async () => {
     const cacheName = `test-cache-upstream-ignore-vary-${Deno.pid}-${Date.now()}`;
-    const c = await caches.open(cacheName);
-    try {
+    await withCache(cacheName, async (c) => {
         await c.put(
             new Request('https://example.com/vary-options', { headers: { Accept: 'text/plain' } }),
             new Response('plain', { headers: { Vary: 'Accept' } }),
@@ -309,15 +296,12 @@ Deno.test('Cache upstream: ignoreVary bypasses stored Vary header checks', async
         const htmlRequest = new Request('https://example.com/vary-options', { headers: { Accept: 'text/html' } });
         strictEqual(await c.match(htmlRequest), undefined);
         strictEqual(await (await c.match(htmlRequest, { ignoreVary: true }))?.text(), 'plain');
-    } finally {
-        await caches.delete(cacheName);
-    }
+    });
 });
 
 Deno.test('Cache upstream: matchAll delete and keys share query option semantics', async () => {
     const cacheName = `test-cache-upstream-shared-options-${Deno.pid}-${Date.now()}`;
-    const c = await caches.open(cacheName);
-    try {
+    await withCache(cacheName, async (c) => {
         await c.put('https://example.com/list?one', new Response('one'));
         await c.put('https://example.com/list?two', new Response('two'));
         deepStrictEqual(await Promise.all((await c.matchAll()).map((response: Response) => response.text())), ['one', 'two']);
@@ -328,15 +312,12 @@ Deno.test('Cache upstream: matchAll delete and keys share query option semantics
 
         ok(await c.delete('https://example.com/list?missing', { ignoreSearch: true }));
         strictEqual((await c.matchAll()).length, 0);
-    } finally {
-        await caches.delete(cacheName);
-    }
+    });
 });
 
 Deno.test('Cache upstream: keys returns request copies instead of internal cache keys', async () => {
     const cacheName = `test-cache-upstream-key-copies-${Deno.pid}-${Date.now()}`;
-    const c = await caches.open(cacheName);
-    try {
+    await withCache(cacheName, async (c) => {
         const url = 'https://example.com/key-copy';
         const storedRequest = new Request(url, { headers: { Accept: 'application/json' } });
         await c.put(storedRequest, new Response('json', { headers: { Vary: 'Accept' } }));
@@ -354,9 +335,7 @@ Deno.test('Cache upstream: keys returns request copies instead of internal cache
             'json',
         );
         strictEqual(await c.match(new Request(url, { headers: { Accept: 'text/html' } })), undefined);
-    } finally {
-        await caches.delete(cacheName);
-    }
+    });
 });
 
 Deno.test('CacheStorage upstream: match respects cacheName and query options', async () => {
