@@ -14,11 +14,6 @@ export interface LifecycleCommand {
     op?: '&&' | '||' | ';';
 }
 
-export interface LifecyclePlan {
-    commands: LifecycleCommand[];
-    fallback: boolean;
-}
-
 /** Mutable state for one lifecycle script run (cwd + env carry across segments). */
 export interface LifecycleSession {
     cwd: string;
@@ -53,11 +48,8 @@ function isPathLikeCommand(command: string): boolean {
     return command.startsWith('/') || command.startsWith('.') || command.includes('/');
 }
 
-function shellPlan(script: string, opts: LifecyclePlanOptions): LifecyclePlan {
-    return {
-        commands: [{ argv: [opts.shell, opts.shellArg, script] }],
-        fallback: true,
-    };
+function shellPlan(script: string, opts: LifecyclePlanOptions): LifecycleCommand[] {
+    return [{ argv: [opts.shell, opts.shellArg, script] }];
 }
 
 function hasShellOnlySyntax(bin: string, args: string[]): boolean {
@@ -188,23 +180,23 @@ export function isShellBuiltinName(bin: string): boolean {
     return INTERPRETED_BUILTINS.has(n) || SHELL_ONLY_BUILTINS.has(n);
 }
 
-export function planLifecycleScript(script: string, opts: LifecyclePlanOptions): LifecyclePlan {
+export function planLifecycleScript(script: string, opts: LifecyclePlanOptions): LifecycleCommand[] {
     const segments = parseShellCommand(script);
-    if (!segments.length) return { commands: [], fallback: false };
+    if (!segments.length) return [];
 
     if (segments.length === 1) {
         const seg = segments[0];
-        if (!seg) return { commands: [], fallback: false };
+        if (!seg) return [];
         const rawOp = seg.op;
         const op = toLifecycleOperator(rawOp);
         if (rawOp && !op) return shellPlan(script, opts);
         if (op && op !== ';') return shellPlan(script, opts);
         if (INTERPRETED_BUILTINS.has(seg.bin.toLowerCase()) && !hasShellOnlySyntax(seg.bin, seg.args) && !needsShellExpansion(seg.args)) {
-            return { commands: [{ argv: [seg.bin, ...seg.args], op }], fallback: false };
+            return [{ argv: [seg.bin, ...seg.args], op }];
         }
         if (seg.bin === 'node' && !hasShellOnlySyntax(seg.bin, seg.args)) {
             const argv = nodeCommandArgv(seg.args, opts.exePath);
-            return { commands: [{ argv, op }], fallback: false };
+            return [{ argv, op }];
         }
         return shellPlan(script, opts);
     }
@@ -236,7 +228,7 @@ export function planLifecycleScript(script: string, opts: LifecyclePlanOptions):
         else commands.push({ argv });
     }
 
-    return { commands, fallback: false };
+    return commands;
 }
 
 export function resolveLifecycleCommandArgv(argv: string[], resolveBin: (name: string) => string | null): string[] {
@@ -248,19 +240,19 @@ export function resolveLifecycleCommandArgv(argv: string[], resolveBin: (name: s
 }
 
 export async function runLifecyclePlan(
-    plan: LifecyclePlan,
+    commands: LifecycleCommand[],
     spawn: LifecycleSpawn,
     session?: LifecycleSession,
     applyOpts?: BuiltinApplyOptions,
 ): Promise<number> {
     const sess: LifecycleSession = session ?? { cwd: '.', env: Object.create(null) as Record<string, string> };
     let code = 0;
-    for (let i = 0; i < plan.commands.length; i++) {
-        const command = plan.commands[i];
+    for (let i = 0; i < commands.length; i++) {
+        const command = commands[i];
         if (!command) continue;
 
         if (i > 0) {
-            const previousOp = plan.commands[i - 1]?.op;
+            const previousOp = commands[i - 1]?.op;
             const shouldRun = previousOp === ';' ||
                 (previousOp === '&&' && code === 0) ||
                 (previousOp === '||' && code !== 0);

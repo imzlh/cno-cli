@@ -78,8 +78,7 @@ Deno.test('cts lifecycle: plans node fallback scripts without shelling the whole
         shellArg: '-c',
     });
 
-    strictEqual(plan.fallback, false);
-    deepStrictEqual(plan.commands, [
+    deepStrictEqual(plan, [
         { argv: ['/bin/cno', 'run', 'scripts/prebuild.js'], op: '||' },
         { argv: ['node-gyp', 'rebuild'] },
     ]);
@@ -91,14 +90,13 @@ Deno.test('cts lifecycle: preserves Node runtime flags and script arguments', ()
         const plan = planLifecycleScript(script + suffix, {
             exePath: '/bin/cno', shell: 'sh', shellArg: '-c',
         });
-        strictEqual(plan.fallback, false);
-        deepStrictEqual(plan.commands[0]?.argv, [
+        deepStrictEqual(plan[0]?.argv, [
             '/bin/cno', '--require', './init.cjs', '--conditions=install',
             'scripts/install.js', '--require=script-arg',
         ]);
         if (suffix) {
-            strictEqual(plan.commands[0]?.op, '&&');
-            deepStrictEqual(plan.commands[1]?.argv, ['/bin/cno', '-p', '42']);
+            strictEqual(plan[0]?.op, '&&');
+            deepStrictEqual(plan[1]?.argv, ['/bin/cno', '-p', '42']);
         }
     }
 });
@@ -113,8 +111,7 @@ Deno.test('cts lifecycle: preserves separators and eval source beginning with a 
         const plan = planLifecycleScript(script, {
             exePath: '/bin/cno', shell: 'sh', shellArg: '-c',
         });
-        strictEqual(plan.fallback, false);
-        deepStrictEqual(plan.commands[0]?.argv, ['/bin/cno', ...args]);
+        deepStrictEqual(plan[0]?.argv, ['/bin/cno', ...args]);
     }
 });
 
@@ -124,8 +121,7 @@ Deno.test('cts lifecycle: plans node -e || exit 0 with emulatable exit builtin',
         `node -e "try{require('./_postinstall')}catch(e){}" || exit 0`,
         { exePath: '/bin/cno', shell: 'sh', shellArg: '-c' },
     );
-    strictEqual(plan.fallback, false);
-    deepStrictEqual(plan.commands, [
+    deepStrictEqual(plan, [
         { argv: ['/bin/cno', '-e', "try{require('./_postinstall')}catch(e){}"], op: '||' },
         { argv: ['exit', '0'] },
     ]);
@@ -140,22 +136,19 @@ Deno.test('cts lifecycle: plans node -e || exit 0 with emulatable exit builtin',
 Deno.test('cts lifecycle: plans cd and export without shell fallback', () => {
     const opts = { exePath: '/bin/cno', shell: 'sh', shellArg: '-c' as const };
     const cdPlan = planLifecycleScript('cd sub && node install.js', opts);
-    strictEqual(cdPlan.fallback, false);
-    deepStrictEqual(cdPlan.commands, [
+    deepStrictEqual(cdPlan, [
         { argv: ['cd', 'sub'], op: '&&' },
         { argv: ['/bin/cno', 'run', 'install.js'] },
     ]);
 
     const expPlan = planLifecycleScript('export FOO=bar && node -e "console.log(1)"', opts);
-    strictEqual(expPlan.fallback, false);
-    deepStrictEqual(expPlan.commands, [
+    deepStrictEqual(expPlan, [
         { argv: ['export', 'FOO=bar'], op: '&&' },
         { argv: ['/bin/cno', '-e', 'console.log(1)'] },
     ]);
 
     const unsetPlan = planLifecycleScript('export FOO=1 && unset FOO && node x.js', opts);
-    strictEqual(unsetPlan.fallback, false);
-    deepStrictEqual(unsetPlan.commands.map((c) => c.argv[0]), ['export', 'unset', '/bin/cno']);
+    deepStrictEqual(unsetPlan.map((c) => c.argv[0]), ['export', 'unset', '/bin/cno']);
 });
 
 // Interpretive apply: token walk, not regex on the raw script.
@@ -196,8 +189,7 @@ Deno.test('cts lifecycle: keeps single non-node and shell-only syntax on shell f
         shell: 'sh',
         shellArg: '-c',
     });
-    strictEqual(single.fallback, true);
-    deepStrictEqual(single.commands, [
+    deepStrictEqual(single, [
         { argv: ['sh', '-c', 'prebuild-install --runtime napi'] },
     ]);
 
@@ -206,8 +198,7 @@ Deno.test('cts lifecycle: keeps single non-node and shell-only syntax on shell f
         shell: 'sh',
         shellArg: '-c',
     });
-    strictEqual(redirected.fallback, true);
-    deepStrictEqual(redirected.commands, [
+    deepStrictEqual(redirected, [
         { argv: ['sh', '-c', 'node build.js > out.txt'] },
     ]);
 
@@ -216,8 +207,7 @@ Deno.test('cts lifecycle: keeps single non-node and shell-only syntax on shell f
         shell: 'sh',
         shellArg: '-c',
     });
-    strictEqual(piped.fallback, true);
-    deepStrictEqual(piped.commands, [
+    deepStrictEqual(piped, [
         { argv: ['sh', '-c', 'node build.js | tee out.txt'] },
     ]);
 });
@@ -250,80 +240,56 @@ Deno.test('cts lifecycle: executes && || ; with shell-compatible short-circuitin
         };
     };
 
-    strictEqual(await runLifecyclePlan({
-        fallback: false,
-        commands: [
-            { argv: ['prebuild'], op: '||' },
-            { argv: ['node-gyp'] },
-        ],
-    }, run({ prebuild: 1, 'node-gyp': 0 })), 0);
+    strictEqual(await runLifecyclePlan([
+        { argv: ['prebuild'], op: '||' },
+        { argv: ['node-gyp'] },
+    ], run({ prebuild: 1, 'node-gyp': 0 })), 0);
     deepStrictEqual(calls, ['prebuild', 'node-gyp']);
 
-    strictEqual(await runLifecyclePlan({
-        fallback: false,
-        commands: [
-            { argv: ['prebuild'], op: '||' },
-            { argv: ['node-gyp'] },
-        ],
-    }, run({ prebuild: 0, 'node-gyp': 1 })), 0);
+    strictEqual(await runLifecyclePlan([
+        { argv: ['prebuild'], op: '||' },
+        { argv: ['node-gyp'] },
+    ], run({ prebuild: 0, 'node-gyp': 1 })), 0);
     deepStrictEqual(calls, ['prebuild']);
 
-    strictEqual(await runLifecyclePlan({
-        fallback: false,
-        commands: [
-            { argv: ['prepare'], op: '&&' },
-            { argv: ['build'] },
-        ],
-    }, run({ prepare: 1, build: 0 })), 1);
+    strictEqual(await runLifecyclePlan([
+        { argv: ['prepare'], op: '&&' },
+        { argv: ['build'] },
+    ], run({ prepare: 1, build: 0 })), 1);
     deepStrictEqual(calls, ['prepare']);
 
-    strictEqual(await runLifecyclePlan({
-        fallback: false,
-        commands: [
-            { argv: ['cleanup'], op: ';' },
-            { argv: ['build'] },
-        ],
-    }, run({ cleanup: 1, build: 0 })), 0);
+    strictEqual(await runLifecyclePlan([
+        { argv: ['cleanup'], op: ';' },
+        { argv: ['build'] },
+    ], run({ cleanup: 1, build: 0 })), 0);
     deepStrictEqual(calls, ['cleanup', 'build']);
 
     // Failed node + || exit 0 → overall 0 without spawning exit.
     calls.length = 0;
-    strictEqual(await runLifecyclePlan({
-        fallback: false,
-        commands: [
-            { argv: ['prebuild'], op: '||' },
-            { argv: ['exit', '0'] },
-        ],
-    }, run({ prebuild: 1 })), 0);
+    strictEqual(await runLifecyclePlan([
+        { argv: ['prebuild'], op: '||' },
+        { argv: ['exit', '0'] },
+    ], run({ prebuild: 1 })), 0);
     deepStrictEqual(calls, ['prebuild']);
 
-    strictEqual(await runLifecyclePlan({
-        fallback: false,
-        commands: [
-            { argv: ['false'], op: '&&' },
-            { argv: ['skipped'], op: '||' },
-            { argv: ['fallback'] },
-        ],
-    }, run({ skipped: 0, fallback: 0 })), 0);
+    strictEqual(await runLifecyclePlan([
+        { argv: ['false'], op: '&&' },
+        { argv: ['skipped'], op: '||' },
+        { argv: ['fallback'] },
+    ], run({ skipped: 0, fallback: 0 })), 0);
     deepStrictEqual(calls, ['fallback']);
 
-    strictEqual(await runLifecyclePlan({
-        fallback: false,
-        commands: [
-            { argv: ['true'], op: '||' },
-            { argv: ['skipped'], op: '&&' },
-            { argv: ['required'] },
-        ],
-    }, run({ skipped: 1, required: 0 })), 0);
+    strictEqual(await runLifecyclePlan([
+        { argv: ['true'], op: '||' },
+        { argv: ['skipped'], op: '&&' },
+        { argv: ['required'] },
+    ], run({ skipped: 1, required: 0 })), 0);
     deepStrictEqual(calls, ['required']);
 
-    strictEqual(await runLifecyclePlan({
-        fallback: false,
-        commands: [
-            { argv: ['exit', '1'], op: '||' },
-            { argv: ['must-not-run'] },
-        ],
-    }, run({ 'must-not-run': 0 })), 1);
+    strictEqual(await runLifecyclePlan([
+        { argv: ['exit', '1'], op: '||' },
+        { argv: ['must-not-run'] },
+    ], run({ 'must-not-run': 0 })), 1);
     deepStrictEqual(calls, []);
 });
 
@@ -346,7 +312,6 @@ Deno.test('cts lifecycle: runLifecyclePlan carries cwd/env and short-circuits fa
             shell: 'sh',
             shellArg: '-c',
         });
-        strictEqual(plan.fallback, false);
         strictEqual(await runLifecyclePlan(plan, spawn, session), 0);
         deepStrictEqual(seen, [
             { argv0: '/bin/cno', cwd: normalizePath(sub), foo: 'bar' },
@@ -368,13 +333,10 @@ Deno.test('cts lifecycle: runLifecyclePlan carries cwd/env and short-circuits fa
 
         // || export after failure still runs export
         const sess3: LifecycleSession = { cwd: root, env: {} };
-        strictEqual(await runLifecyclePlan({
-            fallback: false,
-            commands: [
-                { argv: ['false'], op: '||' },
-                { argv: ['export', 'Z=1'] },
-            ],
-        }, spawn, sess3), 0);
+        strictEqual(await runLifecyclePlan([
+            { argv: ['false'], op: '||' },
+            { argv: ['export', 'Z=1'] },
+        ], spawn, sess3), 0);
         strictEqual(sess3.env.Z, '1');
     } finally {
         rmSync(root, { recursive: true, force: true });
