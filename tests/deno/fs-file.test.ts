@@ -347,9 +347,7 @@ Deno.test('deno FsFile: readable and writable streams take ownership of the hand
             chunks.push(value);
         }
         strictEqual(Buffer.concat(chunks).toString(), 'stream-close');
-        await rejects(async () => {
-            await readableFile.stat();
-        }, Deno.errors.BadResource);
+        await rejects(() => readableFile.stat(), Deno.errors.BadResource);
         throws(() => readableFile.close(), Deno.errors.BadResource);
         readableFile[Symbol.dispose]();
 
@@ -357,9 +355,7 @@ Deno.test('deno FsFile: readable and writable streams take ownership of the hand
         const writer = writableFile.writable.getWriter();
         await writer.write(Buffer.from('closed-by-stream'));
         await writer.close();
-        await rejects(async () => {
-            await writableFile.write(Buffer.from('x'));
-        }, Deno.errors.BadResource);
+        await rejects(() => writableFile.write(Buffer.from('x')), Deno.errors.BadResource);
         throws(() => writableFile.close(), Deno.errors.BadResource);
         writableFile[Symbol.dispose]();
 
@@ -409,15 +405,9 @@ Deno.test('deno open: options require an explicit access mode and compatible cre
         throws(() => Deno.openSync(join(dir, 'created.txt'), { create: true, read: true }), /require 'write' or 'append'/);
         throws(() => Deno.openSync(join(dir, 'new.txt'), { createNew: true }), /require 'write' or 'append'/);
 
-        await rejects(async () => {
-            await Deno.open(existing, {});
-        }, /requires at least one option/);
-        await rejects(async () => {
-            await Deno.open(existing, { truncate: true, append: true });
-        }, /requires 'write' to be true/);
-        await rejects(async () => {
-            await Deno.open(join(dir, 'async-created.txt'), { createNew: true, read: true });
-        }, /require 'write' or 'append'/);
+        await rejects(() => Deno.open(existing, {}), /requires at least one option/);
+        await rejects(() => Deno.open(existing, { truncate: true, append: true }), /requires 'write' to be true/);
+        await rejects(() => Deno.open(join(dir, 'async-created.txt'), { createNew: true, read: true }), /require 'write' or 'append'/);
 
         const fh = Deno.openSync(join(dir, 'new.txt'), { createNew: true, write: true });
         fh.close();
@@ -430,12 +420,8 @@ Deno.test('deno FsFile: read and write reject null buffers', async () => {
         const file = join(dir, 'null-buffer.txt');
         const fh = await Deno.open(file, { read: true, write: true, create: true, truncate: true });
         try {
-            await rejects(async () => {
-                await fh.write(null as unknown as Uint8Array);
-            }, TypeError);
-            await rejects(async () => {
-                await fh.read(null as unknown as Uint8Array);
-            }, TypeError);
+            await rejects(() => fh.write(null as unknown as Uint8Array), TypeError);
+            await rejects(() => fh.read(null as unknown as Uint8Array), TypeError);
             throws(() => fh.writeSync(null as unknown as Uint8Array), TypeError);
             throws(() => fh.readSync(null as unknown as Uint8Array), TypeError);
         } finally {
@@ -485,9 +471,7 @@ Deno.test('deno FsFile upstream: invalid seek mode rejects without closing file'
         Deno.writeTextFileSync(file, 'Hello world!');
         const handle = await Deno.open(file);
         try {
-            await rejects(async () => {
-                await handle.seek(1, -1 as Deno.SeekMode);
-            }, TypeError);
+            await rejects(() => handle.seek(1, -1 as Deno.SeekMode), TypeError);
 
             const buf = new Uint8Array(1);
             strictEqual(await handle.read(buf), 1);
@@ -589,9 +573,7 @@ Deno.test('deno FsFile: wrong access mode raises PermissionDenied without closin
         const readOnly = Deno.openSync(file, { read: true });
         try {
             throws(() => readOnly.writeSync(Buffer.from('x')), Deno.errors.PermissionDenied);
-            await rejects(async () => {
-                await readOnly.write(Buffer.from('x'));
-            }, Deno.errors.PermissionDenied);
+            await rejects(() => readOnly.write(Buffer.from('x')), Deno.errors.PermissionDenied);
             throws(() => readOnly.truncateSync(0), Deno.errors.PermissionDenied);
             await rejects(async () => {
                 await readOnly.truncate(0);
@@ -630,12 +612,8 @@ Deno.test('deno FsFile: closed handles reject further operations', async () => {
 
         const asyncFile = await Deno.open(file, { read: true, write: true });
         asyncFile.close();
-        await rejects(async () => {
-            await asyncFile.read(new Uint8Array(1));
-        }, Deno.errors.BadResource);
-        await rejects(async () => {
-            await asyncFile.write(Buffer.from('x'));
-        }, Deno.errors.BadResource);
+        await rejects(() => asyncFile.read(new Uint8Array(1)), Deno.errors.BadResource);
+        await rejects(() => asyncFile.write(Buffer.from('x')), Deno.errors.BadResource);
     });
 });
 

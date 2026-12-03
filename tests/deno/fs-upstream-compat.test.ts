@@ -34,9 +34,7 @@ Deno.test('deno fs upstream: writeFile honors create createNew append and URL pa
         const file = join(root, 'async.txt');
         const fileUrl = new URL(`file://${file}`);
 
-        await rejects(async () => {
-            await Deno.writeFile(file, Buffer.from('missing'), { create: false });
-        }, Deno.errors.NotFound);
+        await rejects(() => Deno.writeFile(file, Buffer.from('missing'), { create: false }), Deno.errors.NotFound);
 
         await Deno.writeFile(fileUrl, Buffer.from('Hello'), { create: true });
         strictEqual(await Deno.readTextFile(file), 'Hello');
@@ -47,9 +45,7 @@ Deno.test('deno fs upstream: writeFile honors create createNew append and URL pa
         await Deno.writeFile(file, Buffer.from('Reset'), { append: false, create: false });
         strictEqual(await Deno.readTextFile(fileUrl), 'Reset');
 
-        await rejects(async () => {
-            await Deno.writeFile(file, Buffer.from('again'), { createNew: true });
-        }, Deno.errors.AlreadyExists);
+        await rejects(() => Deno.writeFile(file, Buffer.from('again'), { createNew: true }), Deno.errors.AlreadyExists);
     });
 });
 
@@ -68,9 +64,7 @@ Deno.test('deno fs upstream: writeTextFile mirrors byte write options', async ()
         Deno.writeTextFileSync(file, 'c', { create: false });
         strictEqual(await Deno.readTextFile(file), 'c');
 
-        await rejects(async () => {
-            await Deno.writeTextFile(file, 'd', { createNew: true });
-        }, Deno.errors.AlreadyExists);
+        await rejects(() => Deno.writeTextFile(file, 'd', { createNew: true }), Deno.errors.AlreadyExists);
     });
 });
 
@@ -157,9 +151,7 @@ Deno.test('deno fs upstream: writeFile honors pre-aborted signals before creatin
         const controller = new AbortController();
         controller.abort(new DOMException('stop', 'AbortError'));
 
-        await rejects(async () => {
-            await Deno.writeTextFile(file, 'nope', { signal: controller.signal });
-        }, DOMException);
+        await rejects(() => Deno.writeTextFile(file, 'nope', { signal: controller.signal }), DOMException);
         throws(() => Deno.statSync(file), Deno.errors.NotFound);
     });
 });
@@ -171,13 +163,11 @@ Deno.test('deno fs upstream: writeFile propagates queued abort reasons', async (
         const reasonAbort = new AbortController();
         const reason = new Error('stop writing');
         queueMicrotask(() => reasonAbort.abort(reason));
-        await rejects(async () => {
-            await Deno.writeFile(file, Buffer.from('nope'), { signal: reasonAbort.signal });
-        }, (error) => error === reason);
+        await rejects(() => Deno.writeFile(file, Buffer.from('nope'), { signal: reasonAbort.signal }), (error) => error === reason);
 
         const primitiveAbort = new AbortController();
         queueMicrotask(() => primitiveAbort.abort('write primitive'));
-        await rejects(async () => Deno.writeTextFile(file, 'nope', { signal: primitiveAbort.signal }), (error) => error === 'write primitive');
+        await rejects(() => Deno.writeTextFile(file, 'nope', { signal: primitiveAbort.signal }), (error) => error === 'write primitive');
     });
 });
 
@@ -188,20 +178,16 @@ Deno.test('deno fs upstream: readFile and readTextFile propagate abort reasons',
 
         const defaultAbort = new AbortController();
         queueMicrotask(() => defaultAbort.abort());
-        await rejects(async () => {
-            await Deno.readFile(file, { signal: defaultAbort.signal });
-        }, (error) => error instanceof DOMException && error.name === 'AbortError');
+        await rejects(() => Deno.readFile(file, { signal: defaultAbort.signal }), (error) => error instanceof DOMException && error.name === 'AbortError');
 
         const reasonAbort = new AbortController();
         const reason = new Error('stop reading');
         queueMicrotask(() => reasonAbort.abort(reason));
-        await rejects(async () => {
-            await Deno.readTextFile(file, { signal: reasonAbort.signal });
-        }, (error) => error === reason);
+        await rejects(() => Deno.readTextFile(file, { signal: reasonAbort.signal }), (error) => error === reason);
 
         const primitiveAbort = new AbortController();
         queueMicrotask(() => primitiveAbort.abort('plain reason'));
-        await rejects(async () => Deno.readFile(file, { signal: primitiveAbort.signal }), (error) => error === 'plain reason');
+        await rejects(() => Deno.readFile(file, { signal: primitiveAbort.signal }), (error) => error === 'plain reason');
     });
 });
 
@@ -316,10 +302,7 @@ Deno.test('deno fs upstream: readDir yields stable entry shapes', async () => {
         for await (const entry of Deno.readDir(root)) {
             asyncEntries.push([entry.name, entry.isFile, entry.isDirectory, entry.isSymlink]);
         }
-        deepStrictEqual(asyncEntries.sort((a, b) => a[0].localeCompare(b[0])), [
-            ['a.txt', true, false, false],
-            ['b', false, true, false],
-        ]);
+        deepStrictEqual(asyncEntries.sort((a, b) => a[0].localeCompare(b[0])), syncEntries);
 
         throws(() => [...Deno.readDirSync(join(root, 'a.txt'))], Error);
         throws(() => [...Deno.readDirSync(join(root, 'missing'))], Deno.errors.NotFound);
@@ -332,7 +315,7 @@ Deno.test('deno fs upstream: readDir yields stable entry shapes', async () => {
 Deno.test('deno fs upstream: readFile errors expose Deno error code fields', async () => {
     await withTempDir('deno-upstream-fs', async (root) => {
         const missing = join(root, 'missing.json');
-        await rejects(async () => Deno.readFile(missing), (error) => error instanceof Deno.errors.NotFound && Reflect.get(error, 'code') === 'ENOENT');
+        await rejects(() => Deno.readFile(missing), (error) => error instanceof Deno.errors.NotFound && Reflect.get(error, 'code') === 'ENOENT');
         throws(() => Deno.readTextFileSync(root), (error) => error instanceof Deno.errors.IsADirectory && Reflect.get(error, 'code') === 'EISDIR');
     });
 });
@@ -364,7 +347,7 @@ Deno.test('deno fs upstream: remove handles files directories URL paths and recu
         const dir = join(root, 'empty-dir');
         await Deno.mkdir(dir);
         await Deno.remove(dir);
-        await rejects(async () => await Deno.stat(dir), Deno.errors.NotFound);
+        await rejects(() => Deno.stat(dir), Deno.errors.NotFound);
 
         const tree = join(root, 'tree', 'nested');
         Deno.mkdirSync(tree, { recursive: true });
@@ -417,7 +400,7 @@ Deno.test('deno fs upstream: rename supports string and URL paths', async () => 
         await Deno.mkdir(oldDir);
         await Deno.rename(oldDir, newDir);
         strictEqual((await Deno.lstat(newDir)).isDirectory, true);
-        await rejects(async () => await Deno.lstat(oldDir), Deno.errors.NotFound);
+        await rejects(() => Deno.lstat(oldDir), Deno.errors.NotFound);
     });
 });
 
@@ -453,9 +436,7 @@ Deno.test({
         const asyncExistingFile = join(root, 'async-existing-file.txt');
         Deno.mkdirSync(asyncDirectorySource);
         Deno.writeTextFileSync(asyncExistingFile, 'keep-async');
-        await rejects(async () => {
-            await Deno.rename(asyncDirectorySource, asyncExistingFile);
-        }, Error);
+        await rejects(() => Deno.rename(asyncDirectorySource, asyncExistingFile), Error);
         strictEqual((await Deno.lstat(asyncDirectorySource)).isDirectory, true);
         strictEqual(await Deno.readTextFile(asyncExistingFile), 'keep-async');
 
@@ -493,13 +474,6 @@ Deno.test({
         Deno.renameSync(oldDir, emptyDir);
         strictEqual(Deno.lstatSync(emptyDir).isDirectory, true);
         throws(() => Deno.lstatSync(oldDir), Deno.errors.NotFound);
-
-        const fileTarget = join(root, 'file-target.txt');
-        const fileLink = join(root, 'file-link');
-        Deno.writeTextFileSync(fileTarget, 'linked target');
-        Deno.symlinkSync(fileTarget, fileLink);
-        strictEqual(Deno.statSync(fileLink).isFile, true);
-        strictEqual(Deno.lstatSync(fileLink).isSymlink, true);
 
         const oldFile = join(root, 'old-file.txt');
         const targetDir = join(root, 'target-dir');
@@ -546,32 +520,16 @@ Deno.test({
         Deno.writeFileSync(file, Buffer.from('Hello'), { mode: 0o666 });
 
         const syncInfo = Deno.statSync(file);
-        ok(syncInfo.dev !== 0);
-        ok(syncInfo.ino !== null);
-        ok(syncInfo.nlink !== null);
-        ok(syncInfo.uid !== null);
-        ok(syncInfo.gid !== null);
-        ok(syncInfo.rdev !== null);
-        ok(syncInfo.blksize !== null);
-        ok(syncInfo.blocks !== null);
-        strictEqual(syncInfo.isBlockDevice, false);
-        strictEqual(syncInfo.isCharDevice, false);
-        strictEqual(syncInfo.isFifo, false);
-        strictEqual(syncInfo.isSocket, false);
-
         const asyncInfo = await Deno.stat(file);
-        strictEqual(asyncInfo.dev, syncInfo.dev);
-        strictEqual(asyncInfo.ino, syncInfo.ino);
-        strictEqual(asyncInfo.nlink, syncInfo.nlink);
-        strictEqual(asyncInfo.uid, syncInfo.uid);
-        strictEqual(asyncInfo.gid, syncInfo.gid);
-        strictEqual(asyncInfo.rdev, syncInfo.rdev);
-        strictEqual(asyncInfo.blksize, syncInfo.blksize);
-        strictEqual(asyncInfo.blocks, syncInfo.blocks);
-        strictEqual(asyncInfo.isBlockDevice, false);
-        strictEqual(asyncInfo.isCharDevice, false);
-        strictEqual(asyncInfo.isFifo, false);
-        strictEqual(asyncInfo.isSocket, false);
+        ok(syncInfo.dev !== 0);
+        for (const field of ['dev', 'ino', 'nlink', 'uid', 'gid', 'rdev', 'blksize', 'blocks'] as const) {
+            ok(syncInfo[field] !== null, field);
+            strictEqual(asyncInfo[field], syncInfo[field], field);
+        }
+        for (const field of ['isBlockDevice', 'isCharDevice', 'isFifo', 'isSocket'] as const) {
+            strictEqual(syncInfo[field], false, field);
+            strictEqual(asyncInfo[field], false, field);
+        }
     });
 });
 
@@ -608,18 +566,12 @@ Deno.test('deno fs upstream: makeTempDir and makeTempFile create unique entries 
         }
 
         throws(() => Deno.makeTempDirSync({ dir: join(root, 'missing') }), Deno.errors.NotFound);
-        await rejects(async () => {
-            await Deno.makeTempFile({ dir: join(root, 'missing') });
-        }, Deno.errors.NotFound);
+        await rejects(() => Deno.makeTempFile({ dir: join(root, 'missing') }), Deno.errors.NotFound);
         for (const invalid of ['\0', '*', '\x9f']) {
             throws(() => Deno.makeTempFileSync({ dir: root, prefix: invalid }));
             throws(() => Deno.makeTempDirSync({ dir: root, suffix: invalid }));
-            await rejects(async () => {
-                await Deno.makeTempFile({ dir: root, suffix: invalid });
-            });
-            await rejects(async () => {
-                await Deno.makeTempDir({ dir: root, prefix: invalid });
-            });
+            await rejects(() => Deno.makeTempFile({ dir: root, suffix: invalid }));
+            await rejects(() => Deno.makeTempDir({ dir: root, prefix: invalid }));
         }
         if (Deno.build.os !== 'windows') {
             ok(Deno.statSync(Deno.makeTempFileSync({ dir: root, suffix: '.' })).isFile);
@@ -744,6 +696,7 @@ Deno.test('deno fs upstream: chmod follows symlink targets and accepts file URLs
         strictEqual(Deno.statSync(file).mode! & 0o777, modeSync);
 
         Deno.symlinkSync(file, link);
+        strictEqual(Deno.statSync(link).isFile, true);
         const linkMode = Deno.lstatSync(link).mode! & 0o777;
         await Deno.chmod(link, modeAsync);
         strictEqual(Deno.statSync(file).mode! & 0o777, modeAsync);
