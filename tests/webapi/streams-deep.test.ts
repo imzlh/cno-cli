@@ -1,22 +1,9 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
+import { within } from '../_helpers/within.ts';
 
 const from = (ReadableStream as typeof ReadableStream & {
     from<T>(iterable: Iterable<T> | AsyncIterable<T>): ReadableStream<T>;
 }).from;
-
-async function within<T>(promise: Promise<T>, label: string): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        return await Promise.race([
-            promise,
-            new Promise<never>((_resolve, reject) => {
-                timer = setTimeout(() => reject(new Error(`${label} timed out`)), 1000);
-            }),
-        ]);
-    } finally {
-        if (timer !== undefined) clearTimeout(timer);
-    }
-}
 
 // ============================================================================
 // Web Streams — ReadableStream / WritableStream / TransformStream edge cases
