@@ -31,6 +31,7 @@ function assertStatFs(statFs: fs.StatsFs, options: { bigint?: boolean } = {}): v
     for (const field of ['type', 'bsize', 'blocks', 'bfree', 'bavail', 'files', 'ffree'] as const) {
         strictEqual(typeof statFs[field], expectedType, field);
     }
+    ok(statFs.bsize > 0 && statFs.blocks > 0, 'statfs values are sane');
 }
 
 async function assertCallbackThrowEscapesOnce(

@@ -22,18 +22,9 @@ import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { withTempDir } from '../_helpers/temp.ts';
 
 const ALPHA = 'abcdefghijklmnopqrstuvwxyz';
-
-async function withTempDir(tag: string, fn: (root: string) => Promise<void> | void): Promise<void> {
-    const root = fs.mkdtempSync(join(tmpdir(), `cno-${tag}-`));
-    try {
-        await fn(root);
-    } finally {
-        try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* best effort */ }
-    }
-}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -598,19 +589,16 @@ Deno.test('fs FileHandle: createReadStream / createWriteStream own the handle', 
         const file = join(root, 'alpha.txt');
         fs.writeFileSync(file, ALPHA);
 
-        const reader = await fsp.open(file, 'r');
-        const stream = reader.createReadStream();
-        const chunks: Buffer[] = [];
-        await new Promise((r) => { stream.on('data', (c) => chunks.push(Buffer.from(c as Uint8Array))); stream.on('close', r); setTimeout(r, 3000); });
-        strictEqual(Buffer.concat(chunks).toString(), ALPHA);
-        // Measured Node v24.18.0: the handle is closed once its stream closes.
-        await rejects(() => reader.stat(), (e: unknown) => (e as NodeJS.ErrnoException).code === 'EBADF');
-
-        const ranged = await fsp.open(file, 'r');
-        const slice = ranged.createReadStream({ start: 2, end: 5 });
-        const sliceChunks: Buffer[] = [];
-        await new Promise((r) => { slice.on('data', (c) => sliceChunks.push(Buffer.from(c as Uint8Array))); slice.on('close', r); setTimeout(r, 3000); });
-        strictEqual(Buffer.concat(sliceChunks).toString(), 'cdef');
+        for (const { options, expected } of [
+            { options: {}, expected: ALPHA },
+            { options: { start: 2, end: 5 }, expected: 'cdef' },
+        ]) {
+            const reader = await fsp.open(file, 'r');
+            const result = await drainLate(reader.createReadStream(options), 'sync');
+            strictEqual(result.data.toString(), expected);
+            deepStrictEqual(result.events, ['end', 'close']);
+            await rejects(() => reader.stat(), (e: unknown) => (e as NodeJS.ErrnoException).code === 'EBADF');
+        }
 
         const out = join(root, 'out.txt');
         const writer = await fsp.open(out, 'w');
@@ -642,19 +630,17 @@ Deno.test('fs FileHandle: readableWebStream and readLines', async () => {
         throws(() => handle.readableWebStream(), (e: unknown) => (e as NodeJS.ErrnoException).code === 'ERR_INVALID_STATE');
         await handle.close();
 
-        const lines = join(root, 'lines.txt');
-        fs.writeFileSync(lines, 'a\nb\r\nc\n');
-        const lineHandle = await fsp.open(lines, 'r');
-        const seen: string[] = [];
-        for await (const line of lineHandle.readLines()) seen.push(line);
-        deepStrictEqual(seen, ['a', 'b', 'c'], 'CRLF is stripped like readline');
-
-        const noTrailing = join(root, 'nl.txt');
-        fs.writeFileSync(noTrailing, 'x\ny');
-        const tailHandle = await fsp.open(noTrailing, 'r');
-        const tail: string[] = [];
-        for await (const line of tailHandle.readLines()) tail.push(line);
-        deepStrictEqual(tail, ['x', 'y'], 'a final unterminated line is yielded');
+        for (const { name, content, expected } of [
+            { name: 'lines.txt', content: 'a\nb\r\nc\n', expected: ['a', 'b', 'c'] },
+            { name: 'nl.txt', content: 'x\ny', expected: ['x', 'y'] },
+        ]) {
+            const file = join(root, name);
+            fs.writeFileSync(file, content);
+            const lineHandle = await fsp.open(file, 'r');
+            const seen: string[] = [];
+            for await (const line of lineHandle.readLines()) seen.push(line);
+            deepStrictEqual(seen, expected, name);
+        }
     });
 });
 
@@ -743,19 +729,6 @@ Deno.test('fs metadata: stat field types and bigint stats', async () => {
         strictEqual(fs.fstatSync(fd, { bigint: true }).constructor.name, 'BigIntStats');
         fs.closeSync(fd);
         strictEqual(fs.lstatSync(file, { bigint: true }).constructor.name, 'BigIntStats');
-    });
-});
-
-Deno.test('fs metadata: statfs shape', async () => {
-    await withTempDir('fs-statfs', (root) => {
-        const sf = fs.statfsSync(root);
-        strictEqual(sf.constructor.name, 'StatFs');
-        for (const key of ['type', 'bsize', 'blocks', 'bfree', 'bavail', 'files', 'ffree']) {
-            strictEqual(typeof (sf as unknown as Record<string, unknown>)[key], 'number', `statfs.${key}`);
-        }
-        ok(sf.bsize > 0 && sf.blocks > 0, 'statfs values are sane');
-        const big = fs.statfsSync(root, { bigint: true });
-        strictEqual(typeof big.bsize, 'bigint');
     });
 });
 
