@@ -2,31 +2,24 @@
 // Every expected string here was measured against real Node v24.18.0 —
 // `generatedMessage` is false in all eight cases because Node builds the text
 // itself rather than deriving it from actual/expected.
-import { strictEqual } from 'node:assert';
-import assert from 'node:assert';
+import assert, { strictEqual } from 'node:assert';
 
-interface Captured {
-    message: string;
-    generatedMessage: boolean;
-    operator: string;
-}
-
-function capture(fn: () => unknown): Captured {
+function capture(fn: () => unknown): assert.AssertionError {
     try {
         fn();
     } catch (error) {
-        const e = error as Captured;
-        return { message: e.message, generatedMessage: e.generatedMessage, operator: e.operator };
+        if (!(error instanceof assert.AssertionError)) throw error;
+        return error;
     }
     throw new Error('expected the assertion itself to throw');
 }
 
-async function captureAsync(fn: () => Promise<unknown>): Promise<Captured> {
+async function captureAsync(fn: () => Promise<unknown>): Promise<assert.AssertionError> {
     try {
         await fn();
     } catch (error) {
-        const e = error as Captured;
-        return { message: e.message, generatedMessage: e.generatedMessage, operator: e.operator };
+        if (!(error instanceof assert.AssertionError)) throw error;
+        return error;
     }
     throw new Error('expected the assertion itself to throw');
 }

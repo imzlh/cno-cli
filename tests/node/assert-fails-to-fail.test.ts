@@ -341,11 +341,9 @@ Deno.test({ name: 'assert: throw-family and remaining assertions fail when they 
     mustFail('match() does not match', () => assert.match('abc', /xyz/));
     mustFail('doesNotMatch() matches', () => assert.doesNotMatch('abc', /b/));
 
-    mustFail('ifError(Error)', () => assert.ifError(new Error('x')));
-    mustFail('ifError(1)', () => assert.ifError(1));
-    mustFail('ifError(false)', () => assert.ifError(false));
-    mustFail('ifError(0)', () => assert.ifError(0));
-    mustFail('ifError(NaN)', () => assert.ifError(NaN));
+    for (const value of [new Error('x'), 1, false, 0, NaN]) {
+        mustFail(`ifError(${String(value)})`, () => assert.ifError(value));
+    }
     assert.ifError(null);
     assert.ifError(undefined);
 
@@ -478,11 +476,10 @@ Deno.test({ name: 'assert: an Error passed as the message is thrown unchanged', 
 Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', timeout: 10000 }, () => {
     // The diff block is what a developer reads to locate the difference, so its
     // shape is worth pinning. Every expected string was measured on Node v24.18.0.
+    const diffHeader = 'Expected values to be strictly deep-equal:\n+ actual - expected\n\n';
     strictEqual(
         mustFail('deepStrictEqual differing property', () => assert.deepStrictEqual({ a: 1, b: 2 }, { a: 1, b: 3 })).message,
-        'Expected values to be strictly deep-equal:\n'
-        + '+ actual - expected\n'
-        + '\n'
+        diffHeader
         + '  {\n'
         + '    a: 1,\n'
         + '+   b: 2\n'
@@ -493,9 +490,7 @@ Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', tim
     // A key present on only one side is marked without a paired line.
     strictEqual(
         mustFail('deepStrictEqual missing property', () => assert.deepStrictEqual({ a: 1 }, { a: 1, b: 2 })).message,
-        'Expected values to be strictly deep-equal:\n'
-        + '+ actual - expected\n'
-        + '\n'
+        diffHeader
         + '  {\n'
         + '    a: 1,\n'
         + '-   b: 2\n'
@@ -505,9 +500,7 @@ Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', tim
     // Nesting is expanded one property per line, so the diff points at the leaf.
     strictEqual(
         mustFail('deepStrictEqual differing array item', () => assert.deepStrictEqual([1, 2, 3, 4, 5, 6, 7], [1, 2, 3, 9, 5, 6, 7])).message,
-        'Expected values to be strictly deep-equal:\n'
-        + '+ actual - expected\n'
-        + '\n'
+        diffHeader
         + '  [\n'
         + '    1,\n'
         + '    2,\n'
@@ -529,9 +522,7 @@ Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', tim
     // Typed arrays and Maps keep their constructor prefix.
     strictEqual(
         mustFail('deepStrictEqual differing typed array bytes', () => assert.deepStrictEqual(new Uint8Array([1, 2]), new Uint8Array([1, 3]))).message,
-        'Expected values to be strictly deep-equal:\n'
-        + '+ actual - expected\n'
-        + '\n'
+        diffHeader
         + '  Uint8Array(2) [\n'
         + '    1,\n'
         + '+   2\n'

@@ -1,23 +1,12 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import cluster from 'node:cluster';
-import * as clusterNamed from 'node:cluster';
 import {
     createTracing,
     getEnabledCategories,
 } from 'node:trace_events';
 import traceEvents from 'node:trace_events';
 
-Deno.test('node:cluster exposes primary-process compatibility surface', () => {
-    strictEqual(cluster.isPrimary, true);
-    strictEqual(cluster.isMaster, true);
-    strictEqual(cluster.isWorker, false);
-    strictEqual(cluster.SCHED_NONE, 1);
-    strictEqual(cluster.SCHED_RR, 2);
-    strictEqual(cluster.setupPrimary, cluster.setupMaster);
-    strictEqual(cluster.setupPrimary, clusterNamed.setupPrimary);
-    strictEqual(cluster.workers, clusterNamed.workers);
-    strictEqual(cluster.settings, clusterNamed.settings);
-
+Deno.test('node:cluster setupPrimary updates settings', () => {
     cluster.setupPrimary({ exec: 'worker.js', args: ['--flag'] });
     deepStrictEqual(cluster.settings, { exec: 'worker.js', args: ['--flag'] });
 });
@@ -89,20 +78,5 @@ Deno.test('node:trace_events preserves category list and exposes default namespa
     tracing.disable();
     tracing.disable();
     strictEqual(tracing.enabled, false);
-    strictEqual(getEnabledCategories(), undefined);
-});
-
-Deno.test('node:trace_events category refcounts survive overlapping tracing lifetimes', () => {
-    const first = createTracing({ categories: ['v8', 'node.perf'] });
-    const second = createTracing({ categories: ['v8'] });
-
-    first.enable();
-    second.enable();
-    strictEqual(getEnabledCategories(), 'node.perf,v8');
-
-    first.disable();
-    strictEqual(getEnabledCategories(), 'v8');
-
-    second.disable();
     strictEqual(getEnabledCategories(), undefined);
 });

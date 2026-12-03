@@ -1,4 +1,4 @@
-import { strictEqual, ok } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok } from 'node:assert';
 import * as readline from 'node:readline';
 import * as readlinePromises from 'node:readline/promises';
 import { PassThrough, Readable, Writable } from 'node:stream';
@@ -9,8 +9,7 @@ Deno.test('readline: createInterface emits line events', async () => {
     const lines: string[] = [];
     rl.on('line', (l) => lines.push(l));
     await new Promise<void>((resolve) => rl.on('close', () => resolve()));
-    strictEqual(lines.length, 3);
-    strictEqual(lines.join(','), 'a,b,c');
+    deepStrictEqual(lines, ['a', 'b', 'c']);
     rl.close();
 });
 
@@ -101,20 +100,15 @@ Deno.test('readline: close is idempotent and removes input listeners', () => {
     const rl = readline.createInterface({ input, terminal: false });
     let closed = 0;
     rl.on('close', () => { closed++; });
+    const inputEvents = ['data', 'end', 'close', 'error'];
 
-    ok(input.listenerCount('data') > 0);
-    ok(input.listenerCount('end') > 0);
-    ok(input.listenerCount('close') > 0);
-    ok(input.listenerCount('error') > 0);
+    for (const event of inputEvents) ok(input.listenerCount(event) > 0);
 
     rl.close();
     rl.close();
 
     strictEqual(closed, 1);
-    strictEqual(input.listenerCount('data'), 0);
-    strictEqual(input.listenerCount('end'), 0);
-    strictEqual(input.listenerCount('close'), 0);
-    strictEqual(input.listenerCount('error'), 0);
+    for (const event of inputEvents) strictEqual(input.listenerCount(event), 0);
 });
 
 Deno.test('readline: clear helpers write ANSI control sequences', async () => {
