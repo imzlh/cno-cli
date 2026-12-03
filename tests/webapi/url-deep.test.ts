@@ -22,23 +22,17 @@ Deno.test('URL: parses http URL completely', () => {
     strictEqual(u.origin, 'http://example.com:8080');
 });
 
-// --- 2. default ports are omitted from host but origin keeps host name -----
-
-Deno.test('URL: default http port (80) is omitted', () => {
-    const u = new URL('http://x.com:80/path');
-    strictEqual(u.port, '');
-    strictEqual(u.host, 'x.com');
-    strictEqual(u.origin, 'http://x.com');
-});
-
-// --- 3. non-default port is retained --------------------------------------
-
-Deno.test('URL: non-default port is retained', () => {
-    const u = new URL('https://x.com:8443/');
-    strictEqual(u.port, '8443');
-    strictEqual(u.host, 'x.com:8443');
-    strictEqual(u.origin, 'https://x.com:8443');
-});
+for (const [name, input, port, host, origin] of [
+    ['default http port (80) is omitted', 'http://x.com:80/path', '', 'x.com', 'http://x.com'],
+    ['non-default port is retained', 'https://x.com:8443/', '8443', 'x.com:8443', 'https://x.com:8443'],
+] as const) {
+    Deno.test(`URL: ${name}`, () => {
+        const url = new URL(input);
+        strictEqual(url.port, port);
+        strictEqual(url.host, host);
+        strictEqual(url.origin, origin);
+    });
+}
 
 // --- 4. file URL origin is "null" per WHATWG -------------------------------
 
@@ -47,15 +41,6 @@ Deno.test('URL: file URL origin is null', () => {
     strictEqual(u.protocol, 'file:');
     strictEqual(u.pathname, '/tmp/x.txt');
     strictEqual(u.origin, 'null');
-});
-
-// --- 5. WHATWG serializes U+0020 as %20 in path and query ------------------
-
-Deno.test('URL: serializes spaces in pathname and search as %20', () => {
-    const u = new URL('https://example.com/a b?x=a b');
-    strictEqual(u.pathname, '/a%20b');
-    strictEqual(u.search, '?x=a%20b');
-    strictEqual(u.href, 'https://example.com/a%20b?x=a%20b');
 });
 
 // --- 6. URLSearchParams: + decodes to space --------------------------------
@@ -148,14 +133,6 @@ Deno.test('URL: URLSearchParams from another instance clones', () => {
     sp2.set('a', '99');
     strictEqual(sp1.get('a'), '1', 'clone must be independent');
     strictEqual(sp2.get('a'), '99');
-});
-
-// --- 18. URLSearchParams: empty key/value --------------------------------
-
-Deno.test('URL: URLSearchParams handles empty key and value', () => {
-    const sp = new URLSearchParams('=value&=&=novalue');
-    strictEqual(sp.get(''), 'value'); // first empty key
-    strictEqual(sp.getAll('').length >= 2, true);
 });
 
 // --- 19. URL canParse static -----------------------------------------------

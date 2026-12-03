@@ -34,13 +34,15 @@ Deno.test('webapi upstream: URLSearchParams decodes plus and malformed percent s
 });
 
 Deno.test('webapi upstream: URLSearchParams handles missing names values and empty pairs', () => {
-    for (const { query, name, value, serialized } of [
-        { query: '=4', name: '', value: '4', serialized: '=4' },
-        { query: '4=', name: '4', value: '', serialized: '4=' },
-        { query: '4', name: '4', value: '', serialized: '4=' },
+    for (const { query, name, values, serialized } of [
+        { query: '=4', name: '', values: ['4'], serialized: '=4' },
+        { query: '4=', name: '4', values: [''], serialized: '4=' },
+        { query: '4', name: '4', values: [''], serialized: '4=' },
+        { query: '=value&=&=novalue', name: '', values: ['value', '', 'novalue'], serialized: '=value&=&=novalue' },
     ]) {
         const params = new URLSearchParams(query);
-        strictEqual(params.get(name), value);
+        strictEqual(params.get(name), values[0]);
+        deepStrictEqual(params.getAll(name), values);
         strictEqual(params.toString(), serialized);
     }
     strictEqual(new URLSearchParams('c=4&&a=54&').toString(), 'c=4&a=54');

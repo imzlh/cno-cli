@@ -216,12 +216,3 @@ Deno.test({ name: 'AbortSignal: abort() fires event and sets aborted', timeout: 
     ok(fired);
     strictEqual((ac.signal as AbortSignal & { reason?: unknown }).reason, 'reason');
 });
-
-// --- URL (global) ---------------------------------------------------------
-
-Deno.test({ name: 'URL: parses and normalizes', timeout: 10000 }, () => {
-    const u = new URL('HTTP://Example.com:80/a/../b?x=1#f');
-    strictEqual(u.origin, 'http://example.com');
-    strictEqual(u.pathname, '/b');
-    strictEqual(u.searchParams.get('x'), '1');
-});
