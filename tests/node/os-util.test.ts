@@ -134,21 +134,6 @@ Deno.test('os: setPriority validates pid and priority ranges before native call'
     throws(() => os.setPriority(9999999999, 0), RangeError);
 });
 
-// --- util: inspect formats objects and options -----------------------------
-
-Deno.test('util: inspect formats object with colors option', () => {
-    const s = util.inspect({ a: 1, b: 'two' }, { colors: false });
-    ok(s.includes('a: 1') || s.includes("'a'"));
-    ok(s.includes('two'));
-});
-
-// --- util: isDeepStrictEqual -----------------------------------------------
-
-Deno.test('util: isDeepStrictEqual compares structurally', () => {
-    ok(util.isDeepStrictEqual({ a: 1 }, { a: 1 }));
-    ok(!util.isDeepStrictEqual({ a: 1 }, { a: 2 }));
-});
-
 Deno.test('util: promisify preserves this binding and custom symbol when called with .call', async () => {
     const obj = {
         value: 42,

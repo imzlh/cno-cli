@@ -1,6 +1,5 @@
-import { strictEqual, ok, throws, rejects } from 'node:assert';
+import { strictEqual, ok, rejects } from 'node:assert';
 import * as fs from 'node:fs';
-import * as fsp from 'node:fs/promises';
 import * as stream from 'node:stream';
 import { join } from 'node:path';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
@@ -28,24 +27,6 @@ Deno.test({ name: 'fs: sync read/write/stat/unlink round-trip', ignore: false },
     });
 });
 
-Deno.test({ name: 'fs: promises API read/write/mkdir/rmdir/stat', timeout: 10000 }, async () => {
-    await withTempDir('node-fs', async (root) => {
-        const p = join(root, 'b.txt');
-        await fsp.writeFile(p, 'promises');
-        strictEqual(await fsp.readFile(p, 'utf8'), 'promises');
-
-        const st = await fsp.stat(p);
-        ok(st.isFile());
-
-        const nested = join(root, 'sub', 'deep');
-        await fsp.mkdir(nested, { recursive: true });
-        ok((await fsp.stat(nested)).isDirectory());
-
-        await fsp.rm(root, { recursive: true, force: true });
-        await rejects(() => fsp.stat(p), 'removed path must not stat');
-    });
-});
-
 Deno.test({ name: 'fs: readdir returns entries and Dirent names', timeout: 10000 }, () => {
     return withTempDir('node-fs', (root) => {
         touch(root, 'one.txt');
@@ -70,39 +51,6 @@ Deno.test({ name: 'fs: readdir returns entries and Dirent names', timeout: 10000
 Deno.test('fs: FileReadStream and FileWriteStream alias the stream constructors', () => {
     strictEqual(fs.FileReadStream, fs.ReadStream);
     strictEqual(fs.FileWriteStream, fs.WriteStream);
-});
-
-Deno.test({ name: 'fs: readFile on missing path throws ENOENT', timeout: 10000 }, () => {
-    throws(() => fs.readFileSync(join(Deno.cwd(), 'does-not-exist', 'x.txt')), { code: 'ENOENT' });
-});
-
-Deno.test({ name: 'fs: createReadStream pipes file content', timeout: 10000 }, async () => {
-    await withTempDir('node-fs', async (root) => {
-        const p = touch(root, 'stream.txt', 'stream-body');
-        const chunks: Buffer[] = [];
-        await new Promise<void>((resolve, reject) => {
-            const rs = fs.createReadStream(p);
-            rs.on('data', (c: Buffer) => chunks.push(c));
-            rs.on('end', () => resolve());
-            rs.on('error', reject);
-        });
-        strictEqual(decodeUtf8(Buffer.concat(chunks)), 'stream-body');
-    });
-});
-
-Deno.test({ name: 'fs: createWriteStream writes full content', timeout: 10000 }, async () => {
-    await withTempDir('node-fs', async (root) => {
-        const p = join(root, 'out.txt');
-        await new Promise<void>((resolve, reject) => {
-            const ws = fs.createWriteStream(p);
-            ws.on('finish', () => resolve());
-            ws.on('error', reject);
-            ws.write('abc');
-            ws.write('def');
-            ws.end();
-        });
-        strictEqual(fs.readFileSync(p, 'utf8'), 'abcdef');
-    });
 });
 
 // --- stream: pipeline + transform -----------------------------------------

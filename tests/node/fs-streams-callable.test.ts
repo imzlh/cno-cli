@@ -133,8 +133,3 @@ Deno.test('options still apply on the no-new path', async () => {
     const stream = (fs.ReadStream as unknown as (p: string, o: object) => fs.ReadStream)(file, { start: 2, end: 5 });
     strictEqual(await readAll(stream), 'CDEF');
 });
-
-Deno.test('FileReadStream and FileWriteStream stay aliases', () => {
-    strictEqual((fs as unknown as { FileReadStream: unknown }).FileReadStream, fs.ReadStream);
-    strictEqual((fs as unknown as { FileWriteStream: unknown }).FileWriteStream, fs.WriteStream);
-});

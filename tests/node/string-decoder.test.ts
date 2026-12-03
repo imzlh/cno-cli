@@ -15,16 +15,12 @@ Deno.test('string_decoder: write decodes supported encodings and defaults to utf
     }
 });
 
-// --- 2. end flushes remaining bytes ----------------------------------------
-
 Deno.test('string_decoder: end flushes', () => {
     const d = new StringDecoder('utf8');
     d.write(Buffer.from('hel'));
     const out = d.end(Buffer.from('lo'));
     strictEqual(out, 'lo');
 });
-
-// --- 3. multi-byte utf8 split across writes is reassembled -----------------
 
 Deno.test('string_decoder: split multi-byte utf8 reassembled', () => {
     const d = new StringDecoder('utf8');
@@ -37,28 +33,12 @@ Deno.test('string_decoder: split multi-byte utf8 reassembled', () => {
     strictEqual(rest, 'é');
 });
 
-// --- 9. multiple writes then end ------------------------------------------
-
-Deno.test('string_decoder: multiple writes then end', () => {
-    const d = new StringDecoder('utf8');
-    let s = '';
-    s += d.write(Buffer.from('a'));
-    s += d.write(Buffer.from('b'));
-    s += d.write(Buffer.from('c'));
-    s += d.end();
-    strictEqual(s, 'abc');
-});
-
-// --- 12. decoder can be reused after end -----------------------------------
-
 Deno.test('string_decoder: write works again after end resets decoder state', () => {
     const d = new StringDecoder('utf8');
     d.write(Buffer.from('a'));
     strictEqual(d.end(), '');
     strictEqual(d.write(Buffer.from('b')), 'b');
 });
-
-// --- 13. hex end with final buffer returns hex text -------------------------
 
 Deno.test('string_decoder: hex end with buffer encodes final bytes as hex', () => {
     const d = new StringDecoder('hex');

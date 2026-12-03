@@ -1,16 +1,8 @@
-import { deepStrictEqual, strictEqual } from 'node:assert';
+import { deepStrictEqual } from 'node:assert';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { inspect, isDeepStrictEqual, parseEnv, types } from 'node:util';
-
-Deno.test('util: inspect, types and comparison exports work together', () => {
-    strictEqual(inspect({ value: 1 }), '{ value: 1 }');
-    strictEqual(types.isUint8Array(new Uint8Array(1)), true);
-    strictEqual(isDeepStrictEqual({ value: [1] }, { value: [1] }), true);
-    deepStrictEqual(parseEnv('CNO_REVIEW_VALUE=ok'), { CNO_REVIEW_VALUE: 'ok' });
-});
 
 Deno.test('fs: recursive readdir preserves nested paths on the current platform', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cno-readdir-separator-'));

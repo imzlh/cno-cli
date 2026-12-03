@@ -108,6 +108,7 @@ Deno.test('util: toUSVString replaces unpaired surrogates', () => {
 
 Deno.test('util: isDeepStrictEqual compares nested built-in values', () => {
     strictEqual(isDeepStrictEqual({ a: [1, { b: true }] }, { a: [1, { b: true }] }), true);
+    strictEqual(isDeepStrictEqual({ a: 1 }, { a: 2 }), false);
     strictEqual(isDeepStrictEqual(new Set([1, 2]), new Set([2, 1])), true);
     strictEqual(isDeepStrictEqual(new Map([[1, 'a']]), new Map([[1, 'b']])), false);
 });
