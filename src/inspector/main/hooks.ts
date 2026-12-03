@@ -24,11 +24,11 @@ import {
 	type ServeResponseInfo,
 } from '../../../cno/src/utils/network-hooks'
 import { getMemoryFile } from '../../../cts/src/utils/memfs'
-import { fileUrlToPath, toFileUrl, toPosixPath } from '../../../cts/src/utils/path'
+import { toFileUrl } from '../../../cts/src/utils/path'
 import type { ModuleInfo } from '../../../cts/src/types'
 import { native } from '../shared/native'
 import { remapConsoleFrameDetailed, type SourceMapLookup } from '../shared/console-utils'
-import { isUserFile } from '../shared/user-files'
+import { isUserFile, normalizeScriptPath } from '../shared/user-files'
 import {
 	NetFetchKind,
 	NetServeKind,
@@ -745,17 +745,6 @@ function npmDevtoolsUrl(specPath: string): string {
 
 function sameScriptPath(a: string, b: string): boolean {
 	return a === b || normalizeScriptPath(a) === normalizeScriptPath(b)
-}
-
-function normalizeScriptPath(path: string): string {
-	let normalized = path
-	if (normalized.startsWith('file:')) {
-		try { normalized = fileUrlToPath(normalized) } catch { /* preserve unknown script ids */ }
-	}
-	normalized = toPosixPath(normalized)
-	const drive = normalized[0]
-	if (drive !== undefined && /^[A-Za-z]:/.test(normalized)) return drive.toUpperCase() + normalized.slice(1)
-	return normalized
 }
 
 function encodePath(path: string): string {

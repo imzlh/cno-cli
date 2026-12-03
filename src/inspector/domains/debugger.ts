@@ -1,7 +1,6 @@
 /** Debugger CDP domain (worker): breakpoints and the pause/resume state machine. */
 
 import { log } from '../../../cts/src/utils/log'
-import { fileUrlToPath, toPosixPath } from '../../../cts/src/utils/path'
 import type {
 	CallFrame,
 	PausedEvent,
@@ -12,6 +11,7 @@ import { isSideEffectFree, sideEffectException } from './side-effect'
 import { Step, type StepCode } from '../shared/native'
 import type { PauseOnExceptionsState, RpcParams } from '../shared/rpc-contract'
 import type { ScriptParsedPayload } from '../shared/wire'
+import { normalizeScriptPath } from '../shared/user-files'
 import type { WorkerEndpoint } from '../transport/worker-endpoint'
 import { CDPError, CdpErrorCode, type CDPDispatcher, type EmitEvent, type CDPSessionContext } from '../worker/dispatcher'
 import { Domain } from './base'
@@ -333,29 +333,12 @@ export class DebuggerDomain extends Domain {
 		return url
 	}
 
-	/** Normalise a file URL or native path to the form used for breakpoint comparison. */
-	private normalizeUrl(url: string): string {
-		if (url.startsWith('file:')) {
-			try {
-				return this.normalizePath(fileUrlToPath(url))
-			} catch { /* fall through */ }
-		}
-		return this.normalizePath(url)
-	}
-
-	private normalizePath(path: string): string {
-		const normalized = toPosixPath(path)
-		const drive = normalized[0]
-		if (drive !== undefined && /^[A-Za-z]:/.test(normalized)) return drive.toUpperCase() + normalized.slice(1)
-		return normalized
-	}
-
 	/**
 	 * Map a DevTools url/scriptId to native breakpoint paths.
 	 * ESM frames use scriptId (module name); CJS frames use localPath/sourcePath.
 	 */
 	private resolveScriptPath(rawUrl: string): { path: string; altPath?: string; scriptId: string } {
-		const normalized = this.normalizeUrl(rawUrl)
+		const normalized = normalizeScriptPath(rawUrl)
 		for (const script of this.knownScripts.values()) {
 			if (
 				script.normalizedUrl === normalized
@@ -363,7 +346,7 @@ export class DebuggerDomain extends Domain {
 				|| (script.normalizedSourcePath !== undefined && script.normalizedSourcePath === normalized)
 			) {
 				const alt = script.sourcePath
-					&& this.normalizeUrl(script.sourcePath) !== this.normalizeUrl(script.scriptId)
+					&& normalizeScriptPath(script.sourcePath) !== normalizeScriptPath(script.scriptId)
 					? script.sourcePath
 					: undefined
 				return { path: script.scriptId, altPath: alt, scriptId: script.scriptId }
@@ -373,8 +356,8 @@ export class DebuggerDomain extends Domain {
 	}
 
 	private makeBreakpoint(url: string, altUrl: string | undefined, line: number, col?: number): CdpBreakpoint {
-		const matchUrl = this.normalizeUrl(url)
-		const matchAltUrl = altUrl ? this.normalizeUrl(altUrl) : undefined
+		const matchUrl = normalizeScriptPath(url)
+		const matchAltUrl = altUrl ? normalizeScriptPath(altUrl) : undefined
 		return {
 			url,
 			altUrl: matchAltUrl && matchAltUrl !== matchUrl ? altUrl : undefined,
@@ -460,9 +443,9 @@ export class DebuggerDomain extends Domain {
 			sourcePath,
 			length: data.length,
 			endLine: data.endLine,
-			normalizedUrl: this.normalizeUrl(data.url),
-			normalizedScriptId: this.normalizeUrl(data.scriptId),
-			normalizedSourcePath: sourcePath ? this.normalizeUrl(sourcePath) : undefined,
+			normalizedUrl: normalizeScriptPath(data.url),
+			normalizedScriptId: normalizeScriptPath(data.scriptId),
+			normalizedSourcePath: sourcePath ? normalizeScriptPath(sourcePath) : undefined,
 		}
 		this.knownScripts.set(data.scriptId, script)
 		// Not enabled yet: knownScripts is replayed wholesale on Debugger.enable.
@@ -537,9 +520,9 @@ export class DebuggerDomain extends Domain {
 		// hitFilename is the frame's devtools url; breakpoints are keyed on the
 		// scriptId (specPath). For non-file modules (npm:/jsr:) the two differ, so
 		// compare against both or hitBreakpoints is always empty there.
-		const hitFiles = new Set<string>([this.normalizeUrl(p.hitFilename)])
+		const hitFiles = new Set<string>([normalizeScriptPath(p.hitFilename)])
 		const topScriptId = p.callFrames?.[0]?.location?.scriptId
-		if (topScriptId) hitFiles.add(this.normalizeUrl(topScriptId))
+		if (topScriptId) hitFiles.add(normalizeScriptPath(topScriptId))
 		for (const [id, bp] of this.cdpBreakpoints) {
 			const pathHit = hitFiles.has(bp.matchUrl)
 				|| (bp.matchAltUrl !== undefined && hitFiles.has(bp.matchAltUrl))
