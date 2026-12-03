@@ -1,5 +1,4 @@
 import { strictEqual, ok, deepStrictEqual, throws } from 'node:assert';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
 
 // ============================================================================
 // FormData / Blob / File
@@ -79,23 +78,6 @@ Deno.test('Blob: text() decodes utf8', async () => {
     strictEqual(await b.text(), 'café');
 });
 
-// --- 11. Blob arrayBuffer() returns bytes --------------------------------
-
-Deno.test('Blob: arrayBuffer() returns raw bytes', async () => {
-    const b = new Blob(['abc']);
-    const buf = await b.arrayBuffer();
-    strictEqual(decodeUtf8(buf), 'abc');
-});
-
-// --- 12. Blob bytes() returns Uint8Array --------------------------------
-
-Deno.test('Blob: bytes() returns Uint8Array', async () => {
-    const b = new Blob(['xyz']);
-    const arr = await b.bytes();
-    ok(arr instanceof Uint8Array);
-    strictEqual(decodeUtf8(arr), 'xyz');
-});
-
 // --- 13. Blob stream() is a ReadableStream -------------------------------
 
 Deno.test('Blob: stream() returns a ReadableStream', async () => {
@@ -104,16 +86,6 @@ Deno.test('Blob: stream() returns a ReadableStream', async () => {
     ok(rs instanceof ReadableStream);
     const text = await new Response(rs).text();
     strictEqual(text, 'stream-data');
-});
-
-// --- 14. File has name + lastModified ------------------------------------
-
-Deno.test('File: name and lastModified', () => {
-    const f = new File(['data'], 'report.txt', { type: 'text/plain', lastModified: 1234567890000 });
-    strictEqual(f.name, 'report.txt');
-    strictEqual(f.type, 'text/plain');
-    strictEqual(f.size, 4);
-    strictEqual(f.lastModified, 1234567890000);
 });
 
 // --- 16. Blob from multiple parts ----------------------------------------

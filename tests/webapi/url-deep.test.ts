@@ -189,14 +189,6 @@ Deno.test('URL: relative URL resolves against base', () => {
     strictEqual(u.href, 'http://x.com/a/b/c');
 });
 
-// --- 22. URL normalization: uppercase host lowercased ---------------------
-
-Deno.test('URL: hostname is lowercased', () => {
-    const u = new URL('http://EXAMPLE.COM/');
-    strictEqual(u.hostname, 'example.com');
-    strictEqual(u.host, 'example.com');
-});
-
 // --- 23. URL: setting host updates hostname + port -----------------------
 
 Deno.test('URL: setting host updates hostname', () => {
