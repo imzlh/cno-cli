@@ -18,6 +18,15 @@ function listenHttps(server: https.Server): Promise<number> {
     });
 }
 
+async function withHttpsServer(server: https.Server, run: (port: number) => Promise<void>): Promise<void> {
+    const port = await listenHttps(server);
+    try {
+        await run(port);
+    } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+}
+
 Deno.test('https: status codes and methods match the public HTTP surface', () => {
     ok(https.STATUS_CODES[200] === 'OK');
     ok(https.STATUS_CODES[404] === 'Not Found');
@@ -64,9 +73,7 @@ Deno.test({ name: 'https: createServer serves a real TLS response', timeout: 100
     });
     strictEqual(server.address(), null);
 
-    const port = await listenHttps(server);
-
-    try {
+    await withHttpsServer(server, async (port) => {
         const result = await new Promise<{ status: number; body: string }>((resolve, reject) => {
             const req = https.request(`https://127.0.0.1:${port}/`, { rejectUnauthorized: false }, (res) => {
                 let body = '';
@@ -80,9 +87,7 @@ Deno.test({ name: 'https: createServer serves a real TLS response', timeout: 100
 
         strictEqual(result.status, 200);
         strictEqual(result.body, 'secure-ok');
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    });
 });
 
 Deno.test({ name: 'https: server.close lets an active response finish', timeout: 15000 }, async () => {
@@ -138,9 +143,7 @@ Deno.test({ name: 'https: request honors custom lookup with global agent and wit
         res.end(`lookup-${req.method}-ok`);
     });
 
-    const port = await listenHttps(server);
-
-    try {
+    await withHttpsServer(server, async (port) => {
         for (const withoutAgent of [false, true]) {
             const seen: string[] = [];
             const method = withoutAgent ? 'GET' : 'POST';
@@ -171,9 +174,7 @@ Deno.test({ name: 'https: request honors custom lookup with global agent and wit
             strictEqual(body, `lookup-${method}-ok`);
             strictEqual(seen.join(','), 'example.test:4');
         }
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    });
 });
 
 Deno.test({ name: 'https: server parser preserves split header fields and values', timeout: 10000 }, async () => {
@@ -188,9 +189,7 @@ Deno.test({ name: 'https: server parser preserves split header fields and values
         res.end('ok');
     });
 
-    const port = await listenHttps(server);
-
-    try {
+    await withHttpsServer(server, async (port) => {
         const body = await new Promise<string>((resolve, reject) => {
             const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, async () => {
                 try {
@@ -219,9 +218,7 @@ Deno.test({ name: 'https: server parser preserves split header fields and values
 
         ok(observed, 'server must receive the split-header request');
         ok(body.includes('ok'), 'client must receive the response body');
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    });
 });
 
 Deno.test({ name: 'https: server handles sequential requests on one TLS connection', timeout: 10000 }, async () => {
@@ -238,9 +235,7 @@ Deno.test({ name: 'https: server handles sequential requests on one TLS connecti
         res.end(body);
     });
 
-    const port = await listenHttps(server);
-
-    try {
+    await withHttpsServer(server, async (port) => {
         const data = await new Promise<string>((resolve, reject) => {
             const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
                 socket.write('GET /one HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n');
@@ -266,9 +261,7 @@ Deno.test({ name: 'https: server handles sequential requests on one TLS connecti
         strictEqual(urls.join(','), '/one,/two');
         ok(data.includes('\r\n\r\none'), 'first response body must be delivered');
         ok(data.includes('\r\n\r\ntwo'), 'second response body must be delivered');
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    });
 });
 
 Deno.test({ name: 'https: pipelined responses stay in request order', timeout: 10000 }, async () => {
@@ -289,9 +282,7 @@ Deno.test({ name: 'https: pipelined responses stay in request order', timeout: 1
         }
     });
 
-    const port = await listenHttps(server);
-
-    try {
+    await withHttpsServer(server, async (port) => {
         const data = await new Promise<string>((resolve, reject) => {
             const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
                 socket.write(
@@ -321,9 +312,7 @@ Deno.test({ name: 'https: pipelined responses stay in request order', timeout: 1
             events.indexOf('start:/fast') !== -1 && events.indexOf('start:/fast') < events.indexOf('end:/slow'),
             'next pipelined listener must start before the previous slow response finishes',
         );
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    });
 });
 
 Deno.test({ name: 'https: server closes TLS connection after Connection close request', timeout: 10000 }, async () => {
@@ -332,9 +321,7 @@ Deno.test({ name: 'https: server closes TLS connection after Connection close re
         res.end('bye');
     });
 
-    const port = await listenHttps(server);
-
-    try {
+    await withHttpsServer(server, async (port) => {
         const data = await new Promise<string>((resolve, reject) => {
             const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
                 socket.write('GET /close HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
@@ -350,9 +337,7 @@ Deno.test({ name: 'https: server closes TLS connection after Connection close re
 
         ok(data.toLowerCase().includes('connection: close'), 'response must advertise close');
         ok(data.includes('\r\n\r\nbye'), 'response body must be delivered before close');
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    });
 });
 
 Deno.test({ name: 'https: request listener runs before slow body completes', timeout: 10000 }, async () => {
@@ -374,9 +359,7 @@ Deno.test({ name: 'https: request listener runs before slow body completes', tim
         });
     });
 
-    const port = await listenHttps(server);
-
-    try {
+    await withHttpsServer(server, async (port) => {
         const data = await new Promise<string>((resolve, reject) => {
             const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, async () => {
                 try {
@@ -398,9 +381,7 @@ Deno.test({ name: 'https: request listener runs before slow body completes', tim
 
         ok(listenerStartedBeforeBody, 'request listener must run before the request body completes');
         ok(data.includes('\r\n\r\nok'), 'response body must be delivered');
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    });
 });
 
 Deno.test({ name: 'https: server emits clientError on malformed request', timeout: 10000 }, async () => {
@@ -420,9 +401,7 @@ Deno.test({ name: 'https: server emits clientError on malformed request', timeou
         resolveClientError();
     });
 
-    const port = await listenHttps(server);
-
-    try {
+    await withHttpsServer(server, async (port) => {
         const socket = await new Promise<tls.TLSSocket>((resolve, reject) => {
             const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
                 socket.write('GET /bad HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: nope\r\n\r\n');
@@ -434,9 +413,7 @@ Deno.test({ name: 'https: server emits clientError on malformed request', timeou
         socket.destroy();
 
         ok(sawClientError, 'malformed HTTPS request must trigger clientError');
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    });
 });
 
 Deno.test({ name: 'https: listener error after headers closes TLS socket', timeout: 10000 }, async () => {
@@ -451,9 +428,7 @@ Deno.test({ name: 'https: listener error after headers closes TLS socket', timeo
         strictEqual(err.message, 'boom after headers');
     });
 
-    const port = await listenHttps(server);
-
-    try {
+    await withHttpsServer(server, async (port) => {
         const data = await new Promise<string>((resolve, reject) => {
             const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
                 socket.write('GET /boom HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
@@ -470,9 +445,7 @@ Deno.test({ name: 'https: listener error after headers closes TLS socket', timeo
 
         ok(sawServerError, 'server error must be observable');
         ok(data.includes('HTTP/1.1 200'), 'partial response headers must be flushed before abort');
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    });
 });
 
 // --- TLS options reaching the transport ------------------------------------
