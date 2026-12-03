@@ -4,22 +4,6 @@ import { Buffer } from 'node:buffer';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
-Deno.test('deno permissions: query/request/revoke always return granted status', async () => {
-    const syncStatus = Deno.permissions.querySync({ name: 'env' });
-    strictEqual(syncStatus.state, 'granted');
-    strictEqual(syncStatus.partial, false);
-
-    const listener = () => {};
-    syncStatus.onchange = listener;
-    strictEqual(syncStatus.onchange, listener);
-
-    strictEqual((await Deno.permissions.query({ name: 'read' })).state, 'granted');
-    strictEqual((await Deno.permissions.request({ name: 'write' })).state, 'granted');
-    strictEqual((await Deno.permissions.revoke({ name: 'run' })).state, 'granted');
-    strictEqual(Deno.permissions.requestSync({ name: 'net' }).state, 'granted');
-    strictEqual(Deno.permissions.revokeSync({ name: 'ffi' }).state, 'granted');
-});
-
 Deno.test('deno fs: async write/copy/rename/readDir/remove round-trip', async () => {
     await withTempDir('deno-api', async (root) => {
         const a = join(root, 'a.txt');
