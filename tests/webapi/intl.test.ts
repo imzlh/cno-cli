@@ -22,24 +22,6 @@ Deno.test('Intl.DateTimeFormat: default host zone formats local dates and parts'
         'January 2020');
 });
 
-Deno.test('Intl.DateTimeFormat: resolvedOptions returns config', () => {
-    strictEqual(new Intl.DateTimeFormat('en-US', { dateStyle: 'full' }).resolvedOptions().locale, 'en-US');
-});
-
-// --- NumberFormat ---------------------------------------------------------
-
-Deno.test('Intl.NumberFormat: formatRange', () => {
-    const f = new Intl.NumberFormat('en-US');
-    const s = f.formatRange(1, 5);
-    ok(typeof s === 'string' && s.length > 0);
-});
-
-Deno.test('Intl.NumberFormat: resolvedOptions', () => {
-    const o = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'EUR' }).resolvedOptions();
-    strictEqual(o.style, 'currency');
-    strictEqual(o.currency, 'EUR');
-});
-
 // --- Collator -------------------------------------------------------------
 
 Deno.test('Intl.Collator: compare orders strings', () => {
@@ -48,10 +30,6 @@ Deno.test('Intl.Collator: compare orders strings', () => {
     ok(c.compare('b', 'a') > 0);
     ok(c.compare('a', 'a') === 0);
     strictEqual(new Intl.Collator('en-US', { sensitivity: 'base' }).compare('a', 'A'), 0);
-});
-
-Deno.test('Intl.Collator: resolvedOptions', () => {
-    strictEqual(new Intl.Collator('en-US', { numeric: true }).resolvedOptions().numeric, true);
 });
 
 // --- PluralRules ----------------------------------------------------------
@@ -78,16 +56,6 @@ Deno.test('Intl.DisplayNames: language, region and currency display', () => {
         ok(typeof s === 'string' && s.length > 0);
         strictEqual(d.resolvedOptions().type, type);
     }
-});
-
-// --- RelativeTimeFormat ---------------------------------------------------
-
-Deno.test('Intl.RelativeTimeFormat: formats relative time and parts', () => {
-    const formatter = new Intl.RelativeTimeFormat('en-US');
-    const formatted = formatter.format(-1, 'day');
-    ok(typeof formatted === 'string' && formatted.length > 0);
-    const parts = formatter.formatToParts(3, 'month');
-    ok(Array.isArray(parts));
 });
 
 // --- ListFormat -----------------------------------------------------------

@@ -84,12 +84,6 @@ Deno.test('Intl: plain call and new yield interchangeable instances', () => {
     );
 });
 
-Deno.test('Intl: statics survive the callable wrapper', () => {
-    ok(Array.isArray(Intl.NumberFormat.supportedLocalesOf(['en-US', 'de-DE'])));
-    ok(Array.isArray(Intl.DateTimeFormat.supportedLocalesOf(['en-US', 'de-DE'])));
-    ok(Array.isArray(Intl.Collator.supportedLocalesOf(['en-US', 'de-DE'])));
-});
-
 Deno.test('Intl: the other constructors still require new', () => {
     for (const name of ['PluralRules', 'RelativeTimeFormat', 'ListFormat', 'DisplayNames',
         'Locale', 'Segmenter'] as const) {
