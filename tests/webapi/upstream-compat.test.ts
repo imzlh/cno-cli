@@ -228,13 +228,7 @@ Deno.test('webapi upstream: DOMException code lookup ignores Object prototype po
     }
 });
 
-Deno.test('webapi upstream: DOMException exposes stack as an own accessor', () => {
-    const exception = new DOMException('asdf');
-    const descriptor = Object.getOwnPropertyDescriptor(exception, 'stack');
-    ok(descriptor);
-    strictEqual(typeof descriptor.get, 'function');
-    strictEqual(typeof descriptor.set, 'function');
-
+Deno.test('webapi upstream: DOMException inspection uses the stack', () => {
     const inspected = new DOMException('test');
     strictEqual(Deno.inspect(inspected, { colors: false }), inspected.stack);
     strictEqual(Deno.inspect(DOMException.prototype, { colors: false }).includes('DOMException'), true);

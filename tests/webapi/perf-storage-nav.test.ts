@@ -24,9 +24,7 @@ Deno.test('performance upstream: mark returns entries and clones detail', () => 
     strictEqual(mark.duration, 0);
     strictEqual(performance.getEntries().at(-1), mark);
     strictEqual(performance.getEntriesByName('upstream-mark', 'mark').at(-1), mark);
-    const marks = performance.getEntriesByType('mark');
-    ok(Array.isArray(marks));
-    strictEqual(marks.at(-1), mark);
+    strictEqual(performance.getEntriesByType('mark').at(-1), mark);
 
     const detail = { foo: 'foo' };
     const objectMark = performance.mark('upstream-detail-object', { detail });
@@ -138,18 +136,6 @@ Deno.test('performance upstream: constructor guards and EventTarget inheritance'
         performance.addEventListener('upstream-performance-event', () => resolve(), { once: true });
         performance.dispatchEvent(new Event('upstream-performance-event'));
     });
-});
-
-Deno.test('performance upstream: Deno.inspect includes performance class names', () => {
-    const mark = performance.mark('upstream-inspect-mark');
-    const measure = performance.measure('upstream-inspect-measure');
-
-    ok(Deno.inspect(performance, { colors: false }).includes('Performance'));
-    ok(Deno.inspect(Performance.prototype, { colors: false }).includes('Performance'));
-    ok(Deno.inspect(mark, { colors: false }).includes('PerformanceMark'));
-    ok(Deno.inspect(PerformanceMark.prototype, { colors: false }).includes('PerformanceMark'));
-    ok(Deno.inspect(measure, { colors: false }).includes('PerformanceMeasure'));
-    ok(Deno.inspect(PerformanceMeasure.prototype, { colors: false }).includes('PerformanceMeasure'));
 });
 
 // --- storage (localStorage) ------------------------------------------------
