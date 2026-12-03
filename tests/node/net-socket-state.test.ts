@@ -200,29 +200,6 @@ Deno.test({ name: 'net: connect factories share their alias and listener behavio
     }
 });
 
-Deno.test({ name: 'net: setKeepAlive accepts Node millisecond initialDelay', timeout: 10000 }, async () => {
-    const server = net.createServer((s) => s.resume());
-    await listen(server);
-    try {
-        const addr = tcpAddress(server);
-
-        await new Promise<void>((resolve, reject) => {
-            const sock = net.connect(addr.port, '127.0.0.1', () => {
-                try {
-                    strictEqual(sock.setKeepAlive(true, 60_000), sock);
-                    sock.destroy();
-                    resolve();
-                } catch (error) {
-                    reject(error);
-                }
-            });
-            sock.on('error', reject);
-        });
-    } finally {
-        await close(server);
-    }
-});
-
 Deno.test({ name: 'net: Unix pipe server supports ref unref and close', timeout: 10000 }, async () => {
     const pipePath = pipePathFor('unref');
     const server = net.createServer();
@@ -591,24 +568,6 @@ Deno.test({ name: 'net: bidirectional pipe closes after short response', timeout
         await close(proxy);
         await close(backend);
     }
-});
-
-Deno.test('net: BlockList checks addresses ranges and subnets', () => {
-    const blockList = new net.BlockList();
-    blockList.addAddress('1.1.1.1');
-    blockList.addRange('10.0.0.1', '10.0.0.3');
-    blockList.addSubnet('192.168.0.0', 24);
-
-    strictEqual(blockList.check('1.1.1.1'), true);
-    strictEqual(blockList.check('1.1.1.2'), false);
-    strictEqual(blockList.check('10.0.0.2'), true);
-    strictEqual(blockList.check('10.0.0.4'), false);
-    strictEqual(blockList.check('192.168.0.42'), true);
-    strictEqual(blockList.check('192.168.1.42'), false);
-
-    const rules = blockList.rules;
-    rules.push('mutated');
-    strictEqual(blockList.rules.length, 3);
 });
 
 Deno.test({ name: 'net: custom lookup resolves hostname and emits lookup before connect', timeout: 10000 }, async () => {

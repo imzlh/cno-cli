@@ -58,6 +58,7 @@ Deno.test('net: setKeepAlive with a zero delay is a no-op, not an EINVAL throw',
         strictEqual(socket.setKeepAlive(true, 1), socket, 'setKeepAlive(true, 1) threw');
         strictEqual(socket.setKeepAlive(true, 1000), socket, 'setKeepAlive(true, 1000) threw');
         strictEqual(socket.setKeepAlive(true, 10000), socket, 'setKeepAlive(true, 10000) threw');
+        strictEqual(socket.setKeepAlive(true, 60_000), socket);
 
         socket.destroy();
         await close(server);

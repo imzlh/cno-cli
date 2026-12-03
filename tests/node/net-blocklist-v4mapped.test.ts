@@ -132,6 +132,12 @@ Deno.test('net.BlockList: rules are returned verbatim and the getter is a copy',
     bl.addAddress('1.1.1.1');
     bl.addRange('10.0.0.1', '10.0.0.3');
     bl.addSubnet('192.168.0.0', 24);
+    strictEqual(bl.check('1.1.1.1'), true);
+    strictEqual(bl.check('1.1.1.2'), false);
+    strictEqual(bl.check('10.0.0.2'), true);
+    strictEqual(bl.check('10.0.0.4'), false);
+    strictEqual(bl.check('192.168.0.42'), true);
+    strictEqual(bl.check('192.168.1.42'), false);
     const rules = bl.rules;
     ok(rules.includes('Address: IPv4 1.1.1.1'));
     ok(rules.includes('Range: IPv4 10.0.0.1-10.0.0.3'));
