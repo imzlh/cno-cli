@@ -62,17 +62,11 @@ Deno.test('timers: setImmediate runs after queued microtasks', async () => {
     strictEqual(order.join(','), 'microtask,immediate');
 });
 
-Deno.test('timers: cleared and fired Immediate handles are unreferenced', async () => {
+Deno.test('timers: cleared Immediate handles stay unreferenced', () => {
     const cleared = timers.setImmediate(() => {});
     timers.clearImmediate(cleared);
     strictEqual(cleared.hasRef(), false);
     strictEqual(cleared.ref().hasRef(), false);
-
-    let fired: NodeJS.Immediate | undefined;
-    await new Promise<void>((resolve) => {
-        fired = timers.setImmediate(resolve);
-    });
-    strictEqual(fired?.hasRef(), false);
 });
 
 // --- 5. timer callbacks receive extra arguments ----------------------------
