@@ -41,6 +41,12 @@ function newDomain(
     return { net, dispatcher, events };
 }
 
+async function enabledDomain(): Promise<ReturnType<typeof newDomain>> {
+    const domain = newDomain();
+    await domain.dispatcher.dispatch('Network.enable', {});
+    return domain;
+}
+
 function fetchReq(net: NetworkDomain, id: string, t = 1, url = 'https://example.test/a'): void {
     net.onFetchEvent({
         ev: NetFetchKind.Req, source: 'fetch', requestId: id, timestamp: t,
@@ -132,8 +138,7 @@ for (const source of ['fetch', 'serve'] as const) {
 // ── 1. lifecycle: every started request reaches a terminal event ──────
 
 Deno.test('network: a successful request runs requestWillBeSent -> responseReceived -> loadingFinished', async () => {
-    const { net, dispatcher, events } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher, events } = await enabledDomain();
     fetchReq(net, 'r1');
     fetchRes(net, 'r1');
     fetchData(net, 'r1', 16);
@@ -149,8 +154,7 @@ Deno.test('network: a successful request runs requestWillBeSent -> responseRecei
 });
 
 Deno.test('network: request initiator exposes its script call frame', async () => {
-    const { net, dispatcher, events } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher, events } = await enabledDomain();
     const callFrame = {
         functionName: 'load', scriptId: 'script-1', url: 'https://example.test/app.js',
         lineNumber: 12, columnNumber: 3,
@@ -171,8 +175,7 @@ Deno.test('network: request initiator exposes its script call frame', async () =
 });
 
 Deno.test('network: a failed request still reaches a terminal loadingFailed', async () => {
-    const { net, dispatcher, events } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher, events } = await enabledDomain();
     fetchReq(net, 'r2');
     fetchDone(net, 'r2', false, 4, 'net::ERR_CONNECTION_REFUSED');
 
@@ -210,8 +213,7 @@ Deno.test('network: an unannounced request still releases its requestId-keyed st
 });
 
 Deno.test('network: dropped-body metadata preserves the unavailable threshold', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher } = await enabledDomain();
     fetchReq(net, 'A');
     fetchReq(net, 'B');
     fetchData(net, 'A', Math.floor(PREVIEW_CAP / 2));
@@ -225,21 +227,8 @@ Deno.test('network: dropped-body metadata preserves the unavailable threshold', 
     strictEqual(unavailable.body, 'Content too large to display');
 });
 
-Deno.test('network: an oversized body reports unavailable rather than a wrong body', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
-    fetchReq(net, 'big');
-    fetchRes(net, 'big');
-    fetchData(net, 'big', PREVIEW_CAP + 4096);
-    fetchDone(net, 'big', true);
-    const body = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'big' }) as { body: string };
-    ok(body.body.length > 0, 'a truncated body must still answer with a placeholder');
-    ok(!body.body.includes(' '), 'must not hand back raw truncated bytes');
-});
-
 Deno.test('network: an oversized completed body does not evict readable cached bodies', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher } = await enabledDomain();
 
     fetchReq(net, 'small');
     fetchRes(net, 'small');
@@ -262,8 +251,7 @@ Deno.test('network: an oversized completed body does not evict readable cached b
 // ── 3. getResponseBody / getRequestPostData on ids that do not exist ──
 
 Deno.test('network: body commands reject unknown requestIds', async () => {
-    const { dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { dispatcher } = await enabledDomain();
     for (const method of ['Network.getResponseBody', 'Network.streamResourceContent', 'Network.getRequestPostData']) {
         await expectError(() => dispatcher.dispatch(method, { requestId: 'never-existed' }),
             CdpErrorCode.InvalidParams, method);
@@ -295,8 +283,7 @@ Deno.test('network: streamResourceContent returns main-thread buffered history',
 });
 
 Deno.test('network: getResponseBody after the body was evicted is an error, not empty', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher } = await enabledDomain();
     fetchReq(net, 'gone');
     fetchRes(net, 'gone');
     fetchDone(net, 'gone', true);
@@ -307,8 +294,7 @@ Deno.test('network: getResponseBody after the body was evicted is an error, not 
 });
 
 Deno.test('network: cached bodies round-trip and support string and regex searches', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher } = await enabledDomain();
     const body = 'first line\nNEEDLE is present in this body\nthird line\nneedle again lowercase\n';
     fetchReq(net, 'srch');
     fetchRes(net, 'srch');
@@ -337,8 +323,7 @@ Deno.test('network: cached bodies round-trip and support string and regex search
 Deno.test('network: searchInResponseBody rejects an unknown id and a missing param', async () => {
     // The same standard getResponseBody applies to an unknown id, which the old
     // implementation contradicted by fabricating a successful empty search.
-    const { dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { dispatcher } = await enabledDomain();
     await expectError(() => dispatcher.dispatch('Network.searchInResponseBody',
         { requestId: 'no-such-id', query: 'x' }), CdpErrorCode.InvalidParams, 'unknown id');
     await expectError(() => dispatcher.dispatch('Network.searchInResponseBody', {}),
@@ -353,8 +338,7 @@ Deno.test('network: searchInResponseBody on a truncated body says so instead of 
     // A truncated entry holds no bytes, only the "too large" placeholder. `[]`
     // would claim a search of content the domain never had; searching the
     // placeholder text would invent matches.
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher } = await enabledDomain();
     fetchReq(net, 'big');
     fetchRes(net, 'big');
     const over = PREVIEW_CAP + 1024;
@@ -376,16 +360,14 @@ Deno.test('network: unknown Network method reports method-not-found', async () =
 });
 
 Deno.test('network: commands requiring requestId reject a missing param', async () => {
-    const { dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { dispatcher } = await enabledDomain();
     for (const method of ['Network.getResponseBody', 'Network.getRequestPostData', 'Network.streamResourceContent']) {
         await expectError(() => dispatcher.dispatch(method, {}), CdpErrorCode.InvalidParams, `${method} missing`);
     }
 });
 
 Deno.test('network: commands requiring requestId reject wrong param types', async () => {
-    const { dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { dispatcher } = await enabledDomain();
     const bad: unknown[] = [42, null, {}, [], true];
     for (const value of bad) {
         await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId: value }),
@@ -411,8 +393,7 @@ Deno.test('network: setter commands reject a missing or wrong-typed required par
     //   setCookies {cookies:'nope'}   -> stored nothing, reported the batch set.
     // A malformed command must not mutate state and must not claim success. All
     // of these are `required` in the CDP spec.
-    const { dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { dispatcher } = await enabledDomain();
     const cases: Array<[string, Record<string, unknown>]> = [
         ['Network.setExtraHTTPHeaders', {}],
         ['Network.setExtraHTTPHeaders', { headers: 'not-an-object' }],
@@ -432,8 +413,7 @@ Deno.test('network: setter commands reject a missing or wrong-typed required par
 Deno.test('network: a rejected setter leaves previously-set state intact', async () => {
     // The point of the change above: the destructive path must not run. Uses the
     // cookie jar because it is readable back through the CDP surface.
-    const { dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { dispatcher } = await enabledDomain();
     await dispatcher.dispatch('Network.setCookie', { name: 'keep', value: 'v' });
     await expectError(() => dispatcher.dispatch('Network.deleteCookies', {}),
         CdpErrorCode.InvalidParams, 'deleteCookies with no name');
@@ -453,8 +433,7 @@ Deno.test('network: well-formed setter payloads are still accepted, and stay len
     // The validation is on REQUIRED PARAMS, not on their contents: a well-formed
     // container with junk inside is still best-effort, which is what keeps a
     // hostile payload from crashing the worker.
-    const { dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { dispatcher } = await enabledDomain();
     // Non-string header VALUES are skipped, not rejected.
     await dispatcher.dispatch('Network.setExtraHTTPHeaders', { headers: { a: 1, b: 'ok' } });
     await dispatcher.dispatch('Network.setExtraHTTPHeaders', { headers: {} });
@@ -472,8 +451,7 @@ Deno.test('network: emulateNetworkConditions does not claim to emulate what it c
     // request was self-contradictory: the domain said it could not emulate, then
     // reported that it had. A request for NO throttling is a real no-op and is
     // honoured; a request for actual emulation is refused.
-    const { dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { dispatcher } = await enabledDomain();
     const can = await dispatcher.dispatch('Network.canEmulateNetworkConditions', {}) as { result: boolean };
     strictEqual(can.result, false, 'precondition: this domain reports it cannot emulate');
 
@@ -491,8 +469,7 @@ Deno.test('network: emulateNetworkConditions does not claim to emulate what it c
 });
 
 Deno.test('network: a huge payload is handled without hanging', async () => {
-    const { dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { dispatcher } = await enabledDomain();
     const hugeId = 'x'.repeat(1_000_000);
     await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId: hugeId }),
         CdpErrorCode.InvalidParams, 'huge requestId');
@@ -541,16 +518,14 @@ Deno.test('network: detach resets enable so session 2 does not inherit it', asyn
     // Regression: NetworkDomain had no setConnected at all and was absent from
     // ConnectionDeps, so `enabled` survived the client that set it -- the same
     // class of leak already fixed for Fetch.enable.
-    const { net, dispatcher, events } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher, events } = await enabledDomain();
     net.setConnected(false);
     fetchReq(net, 's2');
     strictEqual(events.length, 0, 'a fresh session must not inherit Network.enable');
 });
 
 Deno.test('network: session 1 response bodies are not readable by session 2', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher } = await enabledDomain();
     fetchReq(net, 'secret');
     fetchRes(net, 'secret');
     fetchDone(net, 'secret', true, 4, undefined, [new TextEncoder().encode('session-1 payload')]);
@@ -565,8 +540,7 @@ Deno.test('network: session 1 response bodies are not readable by session 2', as
 });
 
 Deno.test('network: cookies set in session 1 do not leak into session 2', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher } = await enabledDomain();
     await dispatcher.dispatch('Network.setCookie', { name: 'sid', value: 'abc123', domain: 'example.test' });
     const before = await dispatcher.dispatch('Network.getCookies', {}) as { cookies: unknown[] };
     strictEqual(before.cookies.length, 1);
@@ -578,8 +552,7 @@ Deno.test('network: cookies set in session 1 do not leak into session 2', async 
 });
 
 Deno.test('network: a request spanning a detach does not emit into session 2', async () => {
-    const { net, dispatcher, events } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher, events } = await enabledDomain();
     fetchReq(net, 'span');
     net.setConnected(false);
     await dispatcher.dispatch('Network.enable', {});
@@ -591,8 +564,7 @@ Deno.test('network: a request spanning a detach does not emit into session 2', a
 });
 
 Deno.test('network: setConnected(true) does not clear live state', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher } = await enabledDomain();
     await dispatcher.dispatch('Network.setCookie', { name: 'k', value: 'v' });
     net.setConnected(true);
     const c = await dispatcher.dispatch('Network.getCookies', {}) as { cookies: unknown[] };
@@ -602,8 +574,7 @@ Deno.test('network: setConnected(true) does not clear live state', async () => {
 // ── 6. WebSocket lifecycle and its maps ──────────────────────────────
 
 Deno.test('network: a websocket runs created -> handshake -> frames -> closed', async () => {
-    const { net, dispatcher, events } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher, events } = await enabledDomain();
     net.onWSEvent({
         ev: NetWSKind.Created, source: 'fetch', requestId: 'ws1', timestamp: 1,
         url: 'ws://127.0.0.1:9/s', requestHeaders: [['upgrade', 'websocket']],
@@ -636,8 +607,7 @@ Deno.test('network: a websocket runs created -> handshake -> frames -> closed', 
 });
 
 Deno.test('network: a websocket upgrade does not also report an HTTP terminal event', async () => {
-    const { net, dispatcher, events } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher, events } = await enabledDomain();
     net.onServeEvent({
         ev: NetServeKind.Req, source: 'serve', requestId: 'u1', timestamp: 1,
         url: 'http://127.0.0.1:8000/ws', method: 'GET',
@@ -651,8 +621,7 @@ Deno.test('network: a websocket upgrade does not also report an HTTP terminal ev
 });
 
 Deno.test('network: websocket events for an unknown id do not crash', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher } = await enabledDomain();
     net.onWSEvent({
         ev: NetWSKind.Closed, source: 'fetch', requestId: 'never', timestamp: 1, code: 1006,
     } as Parameters<NetworkDomain['onWSEvent']>[0]);
@@ -665,8 +634,7 @@ Deno.test('network: websocket events for an unknown id do not crash', async () =
 // ── 7. staleness eviction must not evict a live long request ─────────
 
 Deno.test('network: a long-running request is not evicted while still active', async () => {
-    const { net, dispatcher, events } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher, events } = await enabledDomain();
     fetchReq(net, 'slow', 0);
     fetchRes(net, 'slow', 1);
     await dispatcher.dispatch('Network.streamResourceContent', { requestId: 'slow' });
@@ -692,8 +660,7 @@ Deno.test('network: a long-running request is not evicted while still active', a
 });
 
 Deno.test('network: a stream survives the request-path cleanup ticks the fix added', async () => {
-    const { net, dispatcher, events } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher, events } = await enabledDomain();
     fetchReq(net, 'stream', 0);
     fetchRes(net, 'stream', 1);
     await dispatcher.dispatch('Network.streamResourceContent', { requestId: 'stream' });
@@ -715,8 +682,7 @@ Deno.test('network: a stream survives the request-path cleanup ticks the fix add
 });
 
 Deno.test('network: an abandoned request is evicted once it goes stale', async () => {
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher } = await enabledDomain();
     fetchReq(net, 'abandoned', 1);      // never completes
     // Unrelated later traffic drives the cleanup tick past the cutoff.
     fetchReq(net, 'later', 500);
@@ -759,8 +725,7 @@ Deno.test('network: EXPECTED-RED requests that never complete do not accumulate 
     // Cause: nothing calls cleanupStaleEntries except a Done event, so a request
     // that never completes is never reclaimed. The evictor itself is correct --
     // see the mixed-traffic test below, where it does bound the same ids.
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher } = await enabledDomain();
 
     // Timestamps advance 1s per request, so by the end the early ids are far
     // past the 120s staleness cutoff and SHOULD have been reclaimed.
@@ -800,8 +765,7 @@ Deno.test('network: EXPECTED-RED a closed client websocket does not leak reqStar
     // OBSERVED: 100 -> 100, 1000 -> 1000, 5000 -> 5000. One permanent entry per
     // closed connection, for the process lifetime. Reconnecting clients make it
     // monotonic. No adversary and no failure required.
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher } = await enabledDomain();
 
     for (let i = 0; i < 1000; i++) {
         const id = `ws-${i}`;
@@ -825,8 +789,7 @@ Deno.test('network: mixed traffic DOES bound the same websocket ids', async () =
     // all it takes to drive the cleanup tick. If this passes while the test above
     // fails, the eviction LOGIC is correct and only its trigger is missing.
     // OBSERVED: flattens at 170 entries for N=1000 and N=5000 alike.
-    const { net, dispatcher } = newDomain();
-    await dispatcher.dispatch('Network.enable', {});
+    const { net, dispatcher } = await enabledDomain();
 
     for (let i = 0; i < 1000; i++) {
         const id = `wsm-${i}`;
@@ -849,8 +812,7 @@ Deno.test('network: mixed traffic DOES bound the same websocket ids', async () =
 
 for (const reset of ['Network.disable', 'client detach'] as const) {
     Deno.test(`network: ${reset} releases all per-request state`, async () => {
-        const { net, dispatcher } = newDomain();
-        await dispatcher.dispatch('Network.enable', {});
+        const { net, dispatcher } = await enabledDomain();
         for (let i = 0; i < 200; i++) {
             const id = `reset-${i}`;
             fetchReq(net, id, i);

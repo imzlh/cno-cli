@@ -10,6 +10,14 @@ function writeWorker(source: string): string {
     return file;
 }
 
+function nextWorkerMessage<T>(worker: Worker, start?: () => void): Promise<T> {
+    return new Promise((resolve, reject) => {
+        worker.onmessage = (event) => resolve(event.data);
+        worker.onerror = reject;
+        start?.();
+    });
+}
+
 async function waitForQueuedMessages(worker: Worker): Promise<void> {
     const channel = new MessageChannel();
     const ready = Promise.withResolvers<void>();
@@ -106,11 +114,9 @@ Deno.test({ name: 'Worker upstream: data URL worker echoes messages and receives
         name: 'data-worker',
     });
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-            worker.postMessage('Hello World');
-        });
+        const reply = await nextWorkerMessage<{ data: string; memoryKeys: string[] }>(
+            worker, () => worker.postMessage('Hello World'),
+        );
         strictEqual(reply.data, 'Hello World');
         strictEqual(JSON.stringify(reply.memoryKeys.sort()), JSON.stringify(['external', 'heapTotal', 'heapUsed', 'rss']));
     } finally {
@@ -187,9 +193,10 @@ for (const useOptions of [false, true]) {
             const buffer = new ArrayBuffer(8);
             const view = new Uint8Array(buffer, 2, 3);
             view.set(values);
-            const reply: any = await new Promise((resolve, reject) => {
-                worker.onmessage = (event) => resolve(event.data);
-                worker.onerror = reject;
+            const reply = await nextWorkerMessage<{
+                isUint8Array: boolean; byteOffset: number; length: number;
+                first: number; second: number; bufferLength: number;
+            }>(worker, () => {
                 if (useOptions) worker.postMessage({ view }, { transfer: [buffer] });
                 else worker.postMessage({ view }, [buffer]);
             });
@@ -220,11 +227,9 @@ Deno.test({ name: 'Worker: postMessage transfer-only ArrayBuffer detaches withou
     try {
         const buffer = new ArrayBuffer(4);
         new Uint8Array(buffer).set([1, 2, 3, 4]);
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-            worker.postMessage({ tag: 'buffer-only' }, [buffer]);
-        });
+        const reply = await nextWorkerMessage<{ tag: string; hasBuffer: boolean }>(
+            worker, () => worker.postMessage({ tag: 'buffer-only' }, [buffer]),
+        );
         strictEqual(buffer.byteLength, 0);
         strictEqual(reply.tag, 'buffer-only');
         strictEqual(reply.hasBuffer, false);
@@ -254,11 +259,9 @@ Deno.test({ name: 'Worker: postMessage preserves shared backing buffer without t
         const b = new Uint8Array(buffer, 2, 4);
         a.set([1, 2, 3, 4]);
         b.set([5, 6], 2);
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-            worker.postMessage({ a, b });
-        });
+        const reply = await nextWorkerMessage<{
+            sameBuffer: boolean; aOffset: number; bOffset: number; bFourth: number;
+        }>(worker, () => worker.postMessage({ a, b }));
         ok(reply.sameBuffer);
         strictEqual(reply.aOffset, 0);
         strictEqual(reply.bOffset, 2);
@@ -313,9 +316,13 @@ Deno.test({ name: 'Worker: postMessage clones structured data types', timeout: 1
         const error = new TypeError('bad main payload') as TypeError & { code?: string; cause?: unknown };
         error.code = 'DROP_ME';
         error.cause = { reason: 'nested' };
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
+        const reply = await nextWorkerMessage<{
+            isDate: boolean; dateTime: number; isRegExp: boolean; regexSource: string;
+            regexFlags: string; regexLastIndex: number; isTypeError: boolean;
+            errorName: string; errorMessage: string; errorHasCode: boolean; errorCause: string;
+            instanceProtoIsObject: boolean; instanceValue: number; symbolCount: number;
+            circular: boolean; mapKeyMatchesRef: boolean; setHasRef: boolean;
+        }>(worker, () => {
             worker.postMessage({
                 date: new Date(123456),
                 regex,
@@ -360,11 +367,7 @@ Deno.test({ name: 'Worker: postMessage is queued until worker installs onmessage
     `);
     const worker = new Worker(file);
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-            worker.postMessage('queued');
-        });
+        const reply = await nextWorkerMessage<{ value: string }>(worker, () => worker.postMessage('queued'));
         strictEqual(reply.value, 'queued');
     } finally {
         worker.terminate();
@@ -464,16 +467,10 @@ Deno.test({ name: 'Worker: self.close completes teardown when a BroadcastChannel
         `);
         const worker = new Worker(file, { type: 'module' });
         try {
-            const ready = new Promise<unknown>((resolve, reject) => {
-                worker.onmessage = (event) => resolve(event.data);
-                worker.onerror = reject;
-            });
+            const ready = nextWorkerMessage<unknown>(worker);
             strictEqual(await ready, 'ready');
 
-            const closed = new Promise<unknown>((resolve, reject) => {
-                worker.onmessage = (event) => resolve(event.data);
-                worker.onerror = reject;
-            });
+            const closed = nextWorkerMessage<unknown>(worker);
             worker.postMessage('close');
             deepStrictEqual(await closed, {
                 firstClosed: true, secondClosed: true, secondCloseEvents: 1,
@@ -509,10 +506,7 @@ Deno.test({ name: 'Worker: self.close discards queued messages before and during
         `);
         const worker = new Worker(file, { type: 'module' });
         try {
-            const messages = await new Promise<unknown>((resolve, reject) => {
-                worker.onmessage = event => resolve(event.data);
-                worker.onerror = reject;
-            });
+            const messages = await nextWorkerMessage<unknown>(worker);
             deepStrictEqual(messages, closeBeforeFlush ? [] : ['first']);
             await waitForWorkerExit(worker);
         } finally {
@@ -718,10 +712,9 @@ Deno.test({ name: 'Worker: name globals and navigator are available in worker sc
     `);
     const worker = new Worker(file, { type: 'module', name: 'scope-worker' });
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-        });
+        const reply = await nextWorkerMessage<{
+            name: string; userAgent: string; hardwareConcurrency: string;
+        }>(worker);
         strictEqual(reply.name, 'scope-worker');
         strictEqual(reply.userAgent, 'string');
         strictEqual(reply.hardwareConcurrency, 'number');
@@ -861,12 +854,10 @@ Deno.test({ name: 'Worker: nested workers can exchange messages', timeout: 10000
     `);
     const worker = new Worker(parentFile, { type: 'module', name: 'nested-parent' });
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-            worker.postMessage('hello nested');
-        });
-        strictEqual(reply.type, 'nested');
+        const reply = await nextWorkerMessage<
+            { type: 'nested'; data: { name: string; value: string } } | { type: 'error'; message: string }
+        >(worker, () => worker.postMessage('hello nested'));
+        ok(reply.type === 'nested');
         strictEqual(reply.data.name, 'nested-child');
         strictEqual(reply.data.value, 'hello nested');
     } finally {
@@ -1038,10 +1029,7 @@ Deno.test({ name: 'Worker: WebAssembly instantiation runs inside worker', timeou
     `);
     const worker = new Worker(file);
     try {
-        const reply = await new Promise<number>((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-        });
+        const reply = await nextWorkerMessage<number>(worker);
         strictEqual(reply, 19);
     } finally {
         worker.terminate();
@@ -1078,10 +1066,7 @@ Deno.test({ name: 'Worker: WebAssembly streaming APIs work inside worker', timeo
     `);
     const worker = new Worker(file);
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-        });
+        const reply = await nextWorkerMessage<{ compiled: number; streamed: number }>(worker);
         strictEqual(reply.compiled, 10);
         strictEqual(reply.streamed, 17);
     } finally {
@@ -1104,10 +1089,7 @@ Deno.test({ name: 'Worker: can import WebAssembly modules', timeout: 10000 }, as
     `);
     const worker = new Worker(workerFile);
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-        });
+        const reply = await nextWorkerMessage<{ named: number; defaultExport: number }>(worker);
         strictEqual(reply.named, 42);
         strictEqual(reply.defaultExport, 12);
         worker.terminate();
@@ -1129,10 +1111,7 @@ Deno.test({ name: 'Worker: WebAssembly remains usable across sequential workers'
         `);
         const worker = new Worker(file);
         try {
-            return await new Promise<number>((resolve, reject) => {
-                worker.onmessage = (event) => resolve(event.data);
-                worker.onerror = reject;
-            });
+            return await nextWorkerMessage<number>(worker);
         } finally {
             worker.terminate();
             unlinkSync(file);
@@ -1183,10 +1162,7 @@ Deno.test({ name: 'Worker: self.postMessage preserves shared backing buffer with
     `);
     const worker = new Worker(file);
     try {
-        const received: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-        });
+        const received = await nextWorkerMessage<{ a: Uint8Array; b: Uint8Array }>(worker);
         ok(received.a instanceof Uint8Array);
         ok(received.b instanceof Uint8Array);
         strictEqual(received.a.buffer, received.b.buffer);
@@ -1229,10 +1205,11 @@ Deno.test({ name: 'Worker: self.postMessage clones structured data types', timeo
     `);
     const worker = new Worker(file);
     try {
-        const data: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-        });
+        const data = await nextWorkerMessage<{
+            date: Date; regex: RegExp; error: RangeError & { cause: { reason: string } };
+            instance: { value: number }; circular: { self: unknown }; ref: { id: number };
+            map: Map<object, string>; set: Set<object>;
+        }>(worker);
         ok(data.date instanceof Date);
         strictEqual(data.date.getTime(), 654321);
         ok(data.regex instanceof RegExp);
@@ -1303,10 +1280,7 @@ Deno.test({ name: 'Worker: postMessage exposes transfer-only MessagePort in even
     const worker = new Worker(file);
     const channel = new MessageChannel();
     try {
-        const ready = new Promise<any>((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-        });
+        const ready = nextWorkerMessage<{ tag: string; portCount: number; hasPayloadPort: boolean }>(worker);
         worker.postMessage({ tag: 'transfer-only' }, [channel.port1]);
         let threw = false;
         try { channel.port1.postMessage('after-transfer'); } catch { threw = true; }
@@ -1337,10 +1311,7 @@ Deno.test({ name: 'Worker: transferred MessagePort cannot be posted again from m
     const worker = new Worker(file);
     const channel = new MessageChannel();
     try {
-        const ready = new Promise<any>((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-        });
+        const ready = nextWorkerMessage<{ portCount: number }>(worker);
         worker.postMessage({ tag: 'first' }, [channel.port1]);
         strictEqual((await ready).portCount, 1);
 
@@ -1376,10 +1347,7 @@ Deno.test({ name: 'Worker: postMessage exposes multiple transferred ports in ord
     const first = new MessageChannel();
     const second = new MessageChannel();
     try {
-        const ready = new Promise<any>((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-        });
+        const ready = nextWorkerMessage<{ length: number; firstMatches: boolean; secondMatches: boolean }>(worker);
         worker.postMessage({ first: first.port1, second: second.port1 }, [first.port1, second.port1]);
         const status = await ready;
         strictEqual(status.length, 2);
@@ -1430,10 +1398,7 @@ Deno.test({ name: 'Worker: transferred ports retain a listener-free worker until
     const first = new MessageChannel();
     const second = new MessageChannel();
     try {
-        const ready = new Promise<string>((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-        });
+        const ready = nextWorkerMessage<string>(worker);
         worker.postMessage({ first: first.port1, second: second.port1 }, { transfer: [first.port1, second.port1] });
         strictEqual(await ready, 'ready');
 
@@ -1696,10 +1661,7 @@ Deno.test({ name: 'Worker: Deno.exit is not catchable inside worker', timeout: 1
     const worker = new Worker(file);
     try {
         const message = await Promise.race([
-            new Promise((resolve, reject) => {
-                worker.onmessage = (event) => resolve(event.data);
-                worker.onerror = reject;
-            }),
+            nextWorkerMessage<unknown>(worker),
             new Promise((resolve) => setTimeout(() => resolve(undefined), 150)),
         ]);
         strictEqual(message, undefined);
@@ -1723,11 +1685,9 @@ Deno.test({ name: 'Worker upstream: data URL module worker receives name and mes
         { type: 'module', name: 'data-url-worker' },
     );
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-            worker.postMessage('hello data url');
-        });
+        const reply = await nextWorkerMessage<{ name: string; data: string }>(
+            worker, () => worker.postMessage('hello data url'),
+        );
         strictEqual(reply.name, 'data-url-worker');
         strictEqual(reply.data, 'hello data url');
     } finally {
@@ -1746,11 +1706,9 @@ Deno.test({ name: 'Worker upstream: undefined messages round-trip through postMe
     `);
     const worker = new Worker(file, { type: 'module' });
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-            worker.postMessage(undefined);
-        });
+        const reply = await nextWorkerMessage<{ isUndefined: boolean; hasDataProperty: boolean }>(
+            worker, () => worker.postMessage(undefined),
+        );
         strictEqual(reply.isUndefined, true);
         strictEqual(reply.hasDataProperty, true);
     } finally {
@@ -1853,10 +1811,7 @@ Deno.test({ name: 'Worker: queued messages survive GC before message listener re
         for (let i = 0; i < 256; i++) {
             allocations.push(new Uint8Array(256 * 1024));
         }
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = reject;
-        });
+        const reply = await nextWorkerMessage<{ marker: string; self: unknown }>(worker);
         strictEqual(reply.marker, 'queued-before-listener');
         strictEqual(reply.self, reply);
         ok(allocations.length > 0);
