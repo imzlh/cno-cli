@@ -26,24 +26,14 @@ function stripQueryHash(path: string): string {
 /** name@version or @scope/name@version — stop before the package subpath. */
 function packageAtVersionKey(path: string): string {
     const p = stripQueryHash(path);
+    let start = 0;
     if (p.startsWith('@')) {
         const scopeEnd = p.indexOf('/');
         if (scopeEnd < 0) return p;
-        const after = p.slice(scopeEnd + 1);
-        const at = after.indexOf('@');
-        if (at < 0) {
-            const next = after.indexOf('/');
-            return next < 0 ? p : p.slice(0, scopeEnd + 1 + next);
-        }
-        const slash = after.indexOf('/', at);
-        return slash < 0 ? p : p.slice(0, scopeEnd + 1 + slash);
+        start = scopeEnd + 1;
     }
-    const at = p.indexOf('@');
-    if (at < 0) {
-        const slash = p.indexOf('/');
-        return slash < 0 ? p : p.slice(0, slash);
-    }
-    const slash = p.indexOf('/', at);
+    const at = p.indexOf('@', start);
+    const slash = p.indexOf('/', at < 0 ? start : at);
     return slash < 0 ? p : p.slice(0, slash);
 }
 

@@ -15,6 +15,7 @@ import { bytesEqual, hasExpectedContent, safeExtractBaseName } from '../../cts/s
 import { attributeViewId } from '../../cts/src/pack/identity.ts';
 import { sizeBucketForModule, summarizePackSizes } from '../../src/loader/pack-size.ts';
 import { moduleViewRef } from '../../cts/src/types.ts';
+import { PayloadKind } from '../../cts/src/model/module';
 import { schemeId } from '../../cts/src/utils/path.ts';
 
 const decoder = new TextDecoder();
@@ -67,20 +68,22 @@ Deno.test('pack size: buckets and unique-range aggregation', () => {
     // Shared source range must be counted once (bytecode + one source payload).
     const manifest: PackManifest = {
         entry: 'pack:/a.ts',
-        bytecodeVersion: 'test',
         edges: {},
         modules: {
             'pack:/a.ts': {
-                localPath: 'pack:/a.ts', format: 'esm', fileKind: 'source',
-                offset: 0, length: 100, sourceOffset: 1000, sourceLength: 50,
+                payloadKind: PayloadKind.JavaScript,
+                source: { offset: 1000, length: 50 },
+                artifact: { offset: 0, length: 100, fingerprint: 'test' },
             },
             'pack:/b.ts': {
-                localPath: 'pack:/b.ts', format: 'esm', fileKind: 'source',
-                offset: 100, length: 20, sourceOffset: 1000, sourceLength: 50,
+                payloadKind: PayloadKind.JavaScript,
+                source: { offset: 1000, length: 50 },
+                artifact: { offset: 100, length: 20, fingerprint: 'test' },
             },
             'pack:npm/foo@1.0.0/index.js': {
-                localPath: 'pack:npm/foo@1.0.0/index.js', format: 'esm', fileKind: 'source',
-                offset: 200, length: 30, sourceOffset: 2000, sourceLength: 10,
+                payloadKind: PayloadKind.JavaScript,
+                source: { offset: 2000, length: 10 },
+                artifact: { offset: 200, length: 30, fingerprint: 'test' },
             },
         },
     };
