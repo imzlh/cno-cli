@@ -21,9 +21,11 @@ Deno.test('path: join with no non-empty segments returns dot', () => {
 
 // --- path: resolve makes absolute -------------------------------------------
 
-Deno.test('path: resolve makes paths absolute', () => {
+Deno.test('path: resolve and isAbsolute handle absolute and relative paths', () => {
     const r = path.resolve('a', 'b');
     ok(path.isAbsolute(r), 'resolve must return an absolute path');
+    ok(path.isAbsolute('/a'));
+    ok(!path.isAbsolute('a'));
 });
 
 // --- path: dirname / basename / extname ------------------------------------
@@ -42,13 +44,6 @@ Deno.test('path: normalize removes redundant separators', () => {
     // Pinned per flavour: real Node's win32 normalize returns '\a\c' here.
     strictEqual(path.posix.normalize('/a//b/../c'), '/a/c');
     strictEqual(path.win32.normalize('/a//b/../c'), '\\a\\c');
-});
-
-// --- path: isAbsolute -------------------------------------------------------
-
-Deno.test('path: isAbsolute detects absolute paths', () => {
-    ok(path.isAbsolute('/a'));
-    ok(!path.isAbsolute('a'));
 });
 
 // --- path: parse returns components -----------------------------------------
@@ -109,11 +104,8 @@ Deno.test('buffer upstream: Buffer.alloc rejects non-number sizes', () => {
     }
 });
 
-Deno.test('buffer: Buffer.alloc repeats string fills', () => {
-    strictEqual(Buffer.alloc(5, 'ab').toString(), 'ababa');
-});
-
 Deno.test('buffer upstream: Buffer.alloc repeats decoded string and byte fills', () => {
+    strictEqual(Buffer.alloc(5, 'ab').toString(), 'ababa');
     deepStrictEqual([...Buffer.alloc(11, 'aGVsbG8gd29ybGQ=', 'base64')], [
         104, 101, 108, 108, 111, 32, 119, 111, 114, 108, 100,
     ]);
@@ -146,9 +138,12 @@ Deno.test('buffer: Buffer.from ArrayBuffer view shares memory', () => {
     strictEqual(bytes[1], 9);
 });
 
-Deno.test('buffer: Buffer.from Uint8Array copies bytes', () => {
+Deno.test('buffer: Buffer.from Uint8Array copies bytes and isBuffer distinguishes views', () => {
     const source = new Uint8Array([1, 2, 3]);
     const b = Buffer.from(source);
+    ok(Buffer.isBuffer(Buffer.from('x')));
+    ok(!Buffer.isBuffer('x'));
+    ok(!Buffer.isBuffer(new Uint8Array([1])));
     source[0] = 9;
     strictEqual(b[0], 1);
 });
@@ -193,14 +188,6 @@ Deno.test('buffer upstream: Buffer.concat validates explicit totalLength type an
     throws(() => Buffer.concat([Buffer.from('abc')], '2' as unknown as number), TypeError);
     throws(() => Buffer.concat([Buffer.from('abc')], NaN), RangeError);
     throws(() => Buffer.concat([Buffer.from('abc')], -1), RangeError);
-});
-
-// --- Buffer: isBuffer -------------------------------------------------------
-
-Deno.test('buffer: Buffer.isBuffer', () => {
-    ok(Buffer.isBuffer(Buffer.from('x')));
-    ok(!Buffer.isBuffer('x'));
-    ok(!Buffer.isBuffer(new Uint8Array([1])));
 });
 
 Deno.test('buffer upstream: static methods are enumerable for safer-buffer compatibility', () => {
