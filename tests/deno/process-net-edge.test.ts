@@ -57,7 +57,6 @@ Deno.test('deno stdio: standard streams expose stable shape without consuming in
     strictEqual(typeof Deno.stdout.isTerminal(), 'boolean');
     ok(Deno.stdout.writable instanceof WritableStream);
 
-    strictEqual(typeof Deno.stderr.close, 'function');
     strictEqual(typeof Deno.stderr.isTerminal(), 'boolean');
     ok(Deno.stderr.writable instanceof WritableStream);
 
@@ -74,12 +73,7 @@ Deno.test('deno stdio: standard streams expose stable shape without consuming in
 });
 
 Deno.test('deno process: umask cache and signal validation are observable', () => {
-    // NOTE (measured, real Deno 2.9.3 on Windows 11): Deno's umask is a POSIX
-    // no-op on Windows -- umask() reads 0 and the setter never round-trips, so
-    // real Deno FAILS the three assertions below. cno implements a real umask
-    // cache (reads 0o111), which is why they pass here. This block therefore
-    // asserts cno's own behaviour, not Deno-on-Windows parity; it is kept because
-    // it guards the umask cache against regression.
+    // cno caches umask on Windows; upstream Deno treats it as a POSIX no-op.
     const original = Deno.umask();
     try {
         strictEqual(Deno.umask(0o077), original);

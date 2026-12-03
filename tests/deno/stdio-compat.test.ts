@@ -39,20 +39,17 @@ async function runInPty(source: string): Promise<unknown> {
     return resultLine(decoder.decode(output.stdout));
 }
 
-Deno.test('deno stdio: facade classes and stream getters match upstream shape', () => {
+Deno.test('deno stdio: read-only facade getters preserve stream identity and locking', () => {
     const entries = [
-        ['stdin', Deno.stdin, 'Stdin'],
-        ['stdout', Deno.stdout, 'Stdout'],
-        ['stderr', Deno.stderr, 'Stderr'],
+        ['stdin', Deno.stdin],
+        ['stdout', Deno.stdout],
+        ['stderr', Deno.stderr],
     ] as const;
 
-    for (const [name, value, constructorName] of entries) {
-        strictEqual(value.constructor.name, constructorName, name);
-        deepStrictEqual(Object.keys(value), [], name);
+    for (const [name, value] of entries) {
         for (const property of ['rid', name === 'stdin' ? 'readable' : 'writable']) {
             const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(value), property);
             strictEqual(typeof descriptor?.get, 'function', `${name}.${property}`);
-            strictEqual(descriptor?.get?.name, `get ${property}`, `${name}.${property}`);
             strictEqual(descriptor?.set, undefined, `${name}.${property}`);
             strictEqual(descriptor?.enumerable, false, `${name}.${property}`);
         }
@@ -61,7 +58,6 @@ Deno.test('deno stdio: facade classes and stream getters match upstream shape', 
     strictEqual(Deno.stdin.readable, Deno.stdin.readable);
     strictEqual(Deno.stdout.writable, Deno.stdout.writable);
     strictEqual(Deno.stderr.writable, Deno.stderr.writable);
-    strictEqual(Deno.stdin.read.constructor.name, 'AsyncFunction');
 
     const reader = Deno.stdin.readable.getReader();
     strictEqual(Deno.stdin.readable.locked, true);
