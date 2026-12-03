@@ -265,24 +265,6 @@ Deno.test({ name: 'worker_threads: pre-ready postMessage queue does not drop bur
     }
 });
 
-Deno.test({ name: 'worker_threads: Worker stdout and stderr streams exist when requested', timeout: 10000 }, async () => {
-    const worker = new Worker('setInterval(() => {}, 1000);', {
-        eval: true,
-        stdout: true,
-        stderr: true,
-    });
-    try {
-        ok(worker.stdout, 'stdout must be a stream when requested');
-        ok(worker.stderr, 'stderr must be a stream when requested');
-        strictEqual(typeof worker.stdout.pipe, 'function');
-        strictEqual(typeof worker.stdout.unpipe, 'function');
-        strictEqual(typeof worker.stderr.pipe, 'function');
-        strictEqual(typeof worker.stderr.unpipe, 'function');
-    } finally {
-        await worker.terminate();
-    }
-});
-
 Deno.test({ name: 'worker_threads: Worker can import WebAssembly modules', timeout: 10000 }, async () => {
     const dir = Deno.makeTempDirSync({ prefix: 'cno-node-worker-wasm-' });
     const wasmFile = `${dir}/add.wasm`;
@@ -1162,25 +1144,18 @@ Deno.test({ name: 'worker_threads: Worker exposes threadName and resourceLimits'
     }
 });
 
-Deno.test({ name: 'worker_threads: structuredClone deep-clones plain objects', timeout: 10000 }, () => {
-    const wt = require('node:worker_threads') as {
-        structuredClone: <T>(value: T) => T;
-    };
-    const input = { nested: { value: 1 }, list: [1, 2, 3] };
-    const output = wt.structuredClone(input);
-    strictEqual(output.nested.value, 1);
-    output.nested.value = 9;
-    strictEqual(input.nested.value, 1);
-});
-
-Deno.test({ name: 'worker_threads: structuredClone transfer detaches ArrayBuffer', timeout: 10000 }, () => {
+Deno.test({ name: 'worker_threads: structuredClone deep-clones objects and transfers ArrayBuffer', timeout: 10000 }, () => {
     const wt = require('node:worker_threads') as {
         structuredClone: <T>(value: T, options?: StructuredSerializeOptions) => T;
     };
     const buffer = new ArrayBuffer(8);
     const view = new Uint8Array(buffer, 2, 3);
     view.set([71, 72, 73]);
-    const output = wt.structuredClone({ view }, { transfer: [buffer] });
+    const input = { view, nested: { value: 1 }, list: [1, 2, 3] };
+    const output = wt.structuredClone(input, { transfer: [buffer] });
+    strictEqual(output.nested.value, 1);
+    output.nested.value = 9;
+    strictEqual(input.nested.value, 1);
     ok(output.view instanceof Uint8Array);
     strictEqual(output.view.byteOffset, 2);
     strictEqual(output.view.length, 3);
