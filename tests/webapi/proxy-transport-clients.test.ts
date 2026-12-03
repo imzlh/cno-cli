@@ -6,11 +6,12 @@
  */
 import { ok, strictEqual } from 'node:assert';
 import { createHash } from 'node:crypto';
-import { lookup } from 'node:dns';
-import { connect, createServer, type Server, type Socket } from 'node:net';
+import { createServer, type Socket } from 'node:net';
 import { createServer as createTlsServer } from 'node:tls';
 import { setRawConnectionHook } from '../../cno/src/utils/network-hooks.ts';
 import { createProxyConnector, type ProxyConfig, type ProxyType } from '../../cno/src/utils/proxy.ts';
+import { close as closeServer } from '../_helpers/network';
+import { SocketReader, connectUpstream, listenServer, type ListeningServer } from '../_helpers/proxy-fixture';
 
 const ssl = import.meta.use('ssl');
 
@@ -27,83 +28,6 @@ const { EventSource } = await import('../../cno/src/webapi/sse.ts');
 const { WebSocket } = await import('../../cno/src/webapi/websocket.ts');
 
 // --- fixtures ----------------------------------------------------------------
-
-class SocketReader {
-    private buffer = Buffer.alloc(0);
-    private waiters: Array<() => void> = [];
-    private error: Error | null = null;
-
-    constructor(private readonly socket: Socket) {
-        socket.on('data', this.onData);
-        socket.on('error', error => { this.error = error; this.wake(); });
-        socket.on('close', () => { this.error ??= new Error('socket closed'); this.wake(); });
-    }
-
-    private wake(): void { for (const waiter of this.waiters.splice(0)) waiter(); }
-
-    private async waitFor(predicate: () => boolean): Promise<void> {
-        while (!predicate()) {
-            if (this.error) throw this.error;
-            await new Promise<void>(resolve => this.waiters.push(resolve));
-        }
-    }
-
-    async readUntil(marker: Buffer): Promise<Buffer> {
-        let index = -1;
-        await this.waitFor(() => (index = this.buffer.indexOf(marker)) >= 0);
-        const end = index + marker.length;
-        const result = this.buffer.subarray(0, end);
-        this.buffer = this.buffer.subarray(end);
-        return result;
-    }
-
-    /** Detach from the socket and return any unread bytes (e.g. a TLS ClientHello). */
-    takeRest(): Buffer {
-        this.socket.removeListener('data', this.onData);
-        const rest = this.buffer;
-        this.buffer = Buffer.alloc(0);
-        return rest;
-    }
-
-    private onData = (chunk: Buffer) => {
-        this.buffer = Buffer.concat([this.buffer, chunk]);
-        this.wake();
-    };
-}
-
-interface ListeningServer { server: Server; port: number; }
-
-/** See the twin helper in proxy-transport.test.ts: cno's node:net tries only addresses[0]. */
-async function connectUpstream(port: number, host: string): Promise<Socket> {
-    const addresses = await new Promise<Array<{ address: string }>>(resolve => {
-        lookup(host, { all: true }, (error, result) => resolve(error ? [{ address: host }] : result));
-    });
-    let failure: unknown = null;
-    for (const { address } of addresses.length ? addresses : [{ address: host }]) {
-        try {
-            return await new Promise<Socket>((resolve, reject) => {
-                const socket = connect(port, address);
-                socket.once('connect', () => resolve(socket));
-                socket.once('error', reject);
-            });
-        } catch (error) { failure = error; }
-    }
-    throw failure ?? new Error(`upstream connect failed for ${host}:${port}`);
-}
-
-async function listenServer(server: Server): Promise<ListeningServer | null> {
-    try {
-        await new Promise<void>((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
-    } catch (error) {
-        if (String(error).includes('EPERM') || String(error).includes('operation not permitted')) return null;
-        throw error;
-    }
-    return { server, port: (server.address() as { port: number }).port };
-}
-
-function closeServer(server: Server): Promise<void> {
-    return new Promise(resolve => server.close(() => resolve()));
-}
 
 function handleTargetSocket(socket: Socket): void {
     const reader = new SocketReader(socket);

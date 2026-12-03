@@ -1,105 +1,14 @@
 import { ok, strictEqual } from 'node:assert';
 import { createHash } from 'node:crypto';
-import { lookup } from 'node:dns';
-import { connect, createServer, type Server, type Socket } from 'node:net';
+import { createServer, type Socket } from 'node:net';
 import { createServer as createTlsServer } from 'node:tls';
 import { connectHttp, connectTcp } from '../../cno/src/utils/http.ts';
 import { setRawConnectionHook } from '../../cno/src/utils/network-hooks.ts';
 import { createProxyConnector, shouldBypassProxy, type ProxyConfig, type ProxyType } from '../../cno/src/utils/proxy.ts';
+import { close as closeServer } from '../_helpers/network';
+import { SocketReader, connectUpstream, listenServer, type ListeningServer } from '../_helpers/proxy-fixture';
 
 const ssl = import.meta.use('ssl');
-
-class SocketReader {
-    private buffer = Buffer.alloc(0);
-    private waiters: Array<() => void> = [];
-    private error: Error | null = null;
-
-    constructor(private readonly socket: Socket) {
-        socket.on('data', this.onData);
-        socket.on('error', error => { this.error = error; this.wake(); });
-        socket.on('close', () => { this.error ??= new Error('socket closed'); this.wake(); });
-    }
-
-    private wake(): void { for (const waiter of this.waiters.splice(0)) waiter(); }
-
-    private async waitFor(predicate: () => boolean): Promise<void> {
-        while (!predicate()) {
-            if (this.error) throw this.error;
-            await new Promise<void>(resolve => this.waiters.push(resolve));
-        }
-    }
-
-    async read(size: number): Promise<Buffer> {
-        await this.waitFor(() => this.buffer.length >= size);
-        const result = this.buffer.subarray(0, size);
-        this.buffer = this.buffer.subarray(size);
-        return result;
-    }
-
-    async readUntil(marker: Buffer): Promise<Buffer> {
-        let index = -1;
-        await this.waitFor(() => (index = this.buffer.indexOf(marker)) >= 0);
-        const end = index + marker.length;
-        const result = this.buffer.subarray(0, end);
-        this.buffer = this.buffer.subarray(end);
-        return result;
-    }
-
-    /** Detach from socket and return any unread bytes (e.g. TLS ClientHello after CONNECT). */
-    takeRest(): Buffer {
-        this.socket.removeListener('data', this.onData);
-        const rest = this.buffer;
-        this.buffer = Buffer.alloc(0);
-        return rest;
-    }
-
-    private onData = (chunk: Buffer) => {
-        this.buffer = Buffer.concat([this.buffer, chunk]);
-        this.wake();
-    };
-}
-
-interface ListeningServer { server: Server; port: number; }
-
-/**
- * Connect to `host:port` trying every resolved address in turn.
- *
- * The proxy fixtures below are handed a hostname by the client under test — that
- * is the whole point of the SOCKS5h / SOCKS4a cases, where the *proxy* is the one
- * that must resolve it. A real proxy (and Node's own `net.connect`, via
- * `autoSelectFamily`) walks the whole address list. cno's `node:net` takes only
- * `addresses[0]` (cno/src/node/net/mod.ts), so on a box where `localhost`
- * resolves to `::1` first a fixture that connected by name would never reach a
- * listener bound to `127.0.0.1` — the client would then see the proxy hang up and
- * report "Proxy closed during handshake", blaming the handshake for a fixture
- * problem. Resolving explicitly here keeps these tests about the proxy protocol.
- */
-async function connectUpstream(port: number, host: string): Promise<Socket> {
-    const addresses = await new Promise<Array<{ address: string }>>(resolve => {
-        lookup(host, { all: true }, (error, result) => resolve(error ? [{ address: host }] : result));
-    });
-    let failure: unknown = null;
-    for (const { address } of addresses.length ? addresses : [{ address: host }]) {
-        try {
-            return await new Promise<Socket>((resolve, reject) => {
-                const socket = connect(port, address);
-                socket.once('connect', () => resolve(socket));
-                socket.once('error', reject);
-            });
-        } catch (error) { failure = error; }
-    }
-    throw failure ?? new Error(`upstream connect failed for ${host}:${port}`);
-}
-
-async function listenServer(server: Server): Promise<ListeningServer | null> {
-    try {
-        await new Promise<void>((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
-    } catch (error) {
-        if (String(error).includes('EPERM') || String(error).includes('operation not permitted')) return null;
-        throw error;
-    }
-    return { server, port: (server.address() as { port: number }).port };
-}
 
 async function listen(handler: (socket: Socket) => void): Promise<ListeningServer | null> {
     return listenServer(createServer(handler));
@@ -116,10 +25,6 @@ async function listenTls(handler: (socket: Socket) => void, commonName = '127.0.
     const { cert, key } = ssl.createSelfSignedCert({ commonName, days: 1 });
     const listening = await listenServer(createTlsServer({ cert, key }, handler));
     return listening ? { ...listening, cert } : null;
-}
-
-function closeServer(server: Server): Promise<void> {
-    return new Promise(resolve => server.close(() => resolve()));
 }
 
 function toHex(bytes: Buffer | Uint8Array): string {
