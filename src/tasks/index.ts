@@ -454,14 +454,9 @@ const DENO_VALUE_FLAGS = new Set([
     '--location', '--log-level', '--watch-exclude',
 ]);
 
-// Optional-value flags: only strip the inline `=value`, never a following token.
-const DENO_OPTIONAL_VALUE_FLAGS = new Set([
+const DENO_IGNORED_FLAGS = new Set([
     '--reload', '-r', '--inspect', '--inspect-brk', '--inspect-wait',
     '--node-modules-dir', '--vendor', '--env-file', '--lock',
-]);
-
-// Boolean flags to drop silently
-const DENO_BOOL_FLAGS = new Set([
     '-A',
     '--no-check', '--check', '--no-lock', '--no-npm', '--no-remote',
     '--quiet', '-q', '--watch', '--lock-write',
@@ -471,33 +466,23 @@ const DENO_BOOL_FLAGS = new Set([
 /** After `deno run`: [entry, ...args] with deno flags stripped. */
 function stripDenoRunFlags(tokens: string[]): string[] {
     const out: string[] = [];
-    let i = 0;
-    while (i < tokens.length) {
-        const t = tokens[i];
-        if (t === undefined) break;
-        if (!t.startsWith('-')) {
-            // First non-flag = the entry file; everything after goes through unchanged
+    for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+        if (token === undefined) break;
+        if (!token.startsWith('-')) {
             out.push(...tokens.slice(i));
             break;
         }
-        // Handle --flag=value form
-        const eq = t.indexOf('=');
-        const flag = eq !== -1 ? t.slice(0, eq) : t;
+        const equals = token.indexOf('=');
+        const flag = equals !== -1 ? token.slice(0, equals) : token;
         if (DENO_VALUE_FLAGS.has(flag)) {
-            // Skip flag + value (unless already attached with =)
-            if (eq === -1) i++;
-        } else if (DENO_OPTIONAL_VALUE_FLAGS.has(flag)) {
-            // Optional value — only strip inline `=value`; never consume next token.
-        } else if (DENO_BOOL_FLAGS.has(flag)
-                || /^--unstable(-|$)/.test(flag)   // all --unstable-* variants
-                || /^--allow-/.test(flag)           // --allow-X not in the static list
-                || /^--deny-/.test(flag)) {         // --deny-X not in the static list
-            // Known deno-only flag — drop silently
-        } else {
-            // Unknown flag — pass through (might be cts flags like --silent)
-            out.push(t);
+            if (equals === -1) i++;
+        } else if (!DENO_IGNORED_FLAGS.has(flag)
+                && !/^--unstable(-|$)/.test(flag)
+                && !/^--allow-/.test(flag)
+                && !/^--deny-/.test(flag)) {
+            out.push(token);
         }
-        i++;
     }
     return out;
 }
