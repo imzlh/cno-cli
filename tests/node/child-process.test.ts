@@ -17,19 +17,6 @@ function tinyChild(shCode: string, jsCode: string): { cmd: string; args: string[
     return { cmd: '/bin/sh', args: ['-c', shCode] };
 }
 
-Deno.test({ name: 'child_process: spawn captures stdout and exit code', timeout: 10000 }, async () => {
-    const { cmd, args } = tinyChild('printf out', 'process.stdout.write("out"); process.exit(0);');
-    const result = await new Promise<{ code: number | null; out: string }>((resolve, reject) => {
-        const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'] });
-        let out = '';
-        child.stdout?.on('data', (d) => (out += decodeUtf8(d)));
-        child.on('error', reject);
-        child.on('exit', (code) => resolve({ code, out }));
-    });
-    strictEqual(result.code, 0);
-    strictEqual(result.out, 'out');
-});
-
 Deno.test({ name: 'child_process: spawn non-zero exit code surfaces in callback', timeout: 10000 }, async () => {
     const { cmd, args } = tinyChild('exit 42', 'process.exit(42);');
     const code = await new Promise<number | null>((resolve, reject) => {
@@ -294,6 +281,8 @@ Deno.test({ name: 'child_process upstream: process.execPath handles Node CLI eva
 
 Deno.test({ name: 'child_process: spawn emits spawn before stdio and exit events', timeout: 10000 }, async () => {
     const events: string[] = [];
+    let stdout = '';
+    let exitCode: number | null = null;
     const { cmd, args } = tinyChild('printf ok', 'process.stdout.write("ok")');
     await new Promise<void>((resolve, reject) => {
         const child = spawn(cmd, args, {
@@ -302,32 +291,22 @@ Deno.test({ name: 'child_process: spawn emits spawn before stdio and exit events
         ok(typeof child.pid === 'number' && child.pid > 0);
         child.on('spawn', () => events.push('spawn'));
         child.on('error', reject);
-        child.stdout?.on('data', () => events.push('stdout:data'));
+        child.stdout?.on('data', (chunk) => { events.push('stdout:data'); stdout += decodeUtf8(chunk); });
         child.stdout?.on('end', () => events.push('stdout:end'));
-        child.on('exit', () => events.push('exit'));
+        child.on('exit', (code) => { events.push('exit'); exitCode = code; });
         child.on('close', () => {
             events.push('close');
             resolve();
         });
     });
 
+    strictEqual(stdout, 'ok');
+    strictEqual(exitCode, 0);
     strictEqual(events[0], 'spawn');
     ok(events.includes('stdout:data'));
     ok(events.indexOf('spawn') < events.indexOf('stdout:data'));
     ok(events.indexOf('spawn') < events.indexOf('exit'));
     ok(events.indexOf('exit') < events.indexOf('close'));
-});
-
-Deno.test({ name: 'child_process: execFile supports encoding buffer', timeout: 10000 }, async () => {
-    const { cmd, args } = tinyChild("printf 'Hello World!\\n'", 'process.stdout.write("Hello World!\\n");');
-    const stdout = await new Promise<Buffer>((resolve, reject) => {
-        execFile(cmd, args, { encoding: 'buffer' }, (err, out) => {
-            if (err) reject(err);
-            else resolve(out);
-        });
-    });
-    ok(Buffer.isBuffer(stdout));
-    strictEqual(stdout.toString('utf8'), 'Hello World!\n');
 });
 
 for (const [stream, name] of [

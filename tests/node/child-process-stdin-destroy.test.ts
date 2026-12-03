@@ -149,6 +149,8 @@ for (const mode of ['inherit', 'ignore'] as const) {
     Deno.test({ name: `child_process: stdio '${mode}' exits cleanly with no stdin to destroy`, timeout: 30000 }, async () => {
         const child = spawn(process.execPath, ['-e', '0'], { stdio: mode });
         strictEqual(child.stdin, null);
+        strictEqual(child.stdout, null);
+        strictEqual(child.stderr, null);
         strictEqual(child.stdio[0], null);
         const code = await new Promise<number | null>((resolve) => child.once('close', (c) => resolve(c)));
         strictEqual(code, 0);

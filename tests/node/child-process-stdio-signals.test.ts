@@ -213,6 +213,7 @@ Deno.test({ name: 'child_process: output well past the pipe buffer arrives whole
                 resolve(stdout as unknown as Buffer);
             });
         });
+        ok(Buffer.isBuffer(out));
         strictEqual(out.length, N);
         ok(out.every((b) => b === 0x61), 'payload was altered in transit');
     });
@@ -270,8 +271,8 @@ Deno.test({ name: 'child_process: stdio [0,1,2] still means inherit the parent f
     strictEqual(code, 0);
 });
 
-Deno.test({ name: 'child_process: short and empty stdio arrays default the missing slots to pipe', timeout: 20000 }, async () => {
-    for (const stdio of [[], ['pipe'], ['pipe', 'pipe'], [null, null, null], [undefined, undefined, undefined]] as never[]) {
+Deno.test({ name: 'child_process: partial stdio arrays and overlapped keep stdout piped', timeout: 20000 }, async () => {
+    for (const stdio of [[], ['pipe'], ['pipe', 'pipe'], [null, null, null], [undefined, undefined, undefined], 'overlapped'] as never[]) {
         const out = await new Promise<string>((resolve, reject) => {
             const child = spawn(process.execPath, ['-e', 'process.stdout.write("O")'], { stdio });
             ok(child.stdout, `stdout missing for stdio ${JSON.stringify(stdio)}`);
@@ -304,32 +305,6 @@ Deno.test({ name: 'child_process: extra fds beyond stderr are exposed by fd inde
         strictEqual(res.got3, 'FROM3');
         strictEqual(res.got4, 'FROM4');
     });
-});
-
-Deno.test({ name: "child_process: 'overlapped' behaves as a pipe", timeout: 20000 }, async () => {
-    const out = await new Promise<string>((resolve, reject) => {
-        const child = spawn(process.execPath, ['-e', 'process.stdout.write("O")'], { stdio: 'overlapped' });
-        ok(child.stdout, 'overlapped produced no stdout stream');
-        let acc = '';
-        child.stdout?.on('data', (d) => { acc += String(d); });
-        child.on('error', reject);
-        child.on('close', () => resolve(acc));
-    });
-    strictEqual(out, 'O');
-});
-
-Deno.test({ name: "child_process: 'ignore' gives null streams and 'inherit' gives null streams", timeout: 20000 }, () => {
-    const ignored = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore' });
-    strictEqual(ignored.stdin, null);
-    strictEqual(ignored.stdout, null);
-    strictEqual(ignored.stderr, null);
-    ignored.kill('SIGKILL');
-
-    const inherited = spawn(process.execPath, ['-e', '0'], { stdio: 'inherit' });
-    strictEqual(inherited.stdin, null);
-    strictEqual(inherited.stdout, null);
-    strictEqual(inherited.stderr, null);
-    inherited.kill('SIGKILL');
 });
 
 // ── signals / lifetime ──────────────────────────────────────────────────────
