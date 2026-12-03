@@ -161,17 +161,13 @@ Deno.test('timers cross-impl: module clearImmediate accepts a numeric native id'
 });
 
 Deno.test('timers cross-impl: Immediate ref state toggles on both wrappers', () => {
-    const globalImmediate = g.setImmediate(() => {}) as unknown as {
-        hasRef(): boolean;
-        ref(): unknown;
-        unref(): unknown;
-    };
+    const globalImmediate = g.setImmediate(() => {});
     strictEqual(globalImmediate.hasRef(), true);
     globalImmediate.unref();
     strictEqual(globalImmediate.hasRef(), false);
     globalImmediate.ref();
     strictEqual(globalImmediate.hasRef(), true);
-    timers.clearImmediate(globalImmediate as never);
+    timers.clearImmediate(globalImmediate);
     strictEqual(globalImmediate.hasRef(), false);
 
     const moduleImmediate = timers.setImmediate(() => {});
@@ -199,10 +195,8 @@ Deno.test('timers cross-impl: Timeout and Immediate handles have distinct ids', 
 // Ref preference remains observable and mutable even when the timer is gone.
 
 Deno.test('timers cross-impl: global Timeout ref state is safe after clear and fire', async () => {
-    const cleared = g.setTimeout(() => {}, 5000) as unknown as {
-        hasRef(): boolean; ref(): unknown; unref(): unknown;
-    };
-    g.clearTimeout(cleared as never);
+    const cleared = g.setTimeout(() => {}, 5000);
+    g.clearTimeout(cleared);
     strictEqual(cleared.hasRef(), true);
     strictEqual(cleared.unref(), cleared);
     strictEqual(cleared.hasRef(), false);
@@ -220,7 +214,7 @@ Deno.test('timers cross-impl: global Timeout ref state is safe after clear and f
             handle.ref();
             callbackRerefState = handle.hasRef();
             resolve(handle);
-        }, 1) as unknown as typeof cleared;
+        }, 1);
     });
     strictEqual(callbackRefState, true);
     strictEqual(callbackUnrefState, false);
@@ -315,15 +309,13 @@ Deno.test('timers cross-impl: unref/ref move hasRef on both implementations', ()
     strictEqual(m.hasRef(), true, 'module: true again after ref');
     timers.clearTimeout(m);
 
-    const gt = g.setTimeout(() => {}, 5000) as unknown as {
-        hasRef(): boolean; unref(): unknown; ref(): unknown;
-    };
+    const gt = g.setTimeout(() => {}, 5000);
     strictEqual(gt.hasRef(), true, 'global: ref by default');
     gt.unref();
     strictEqual(gt.hasRef(), false, 'global: false after unref');
     gt.ref();
     strictEqual(gt.hasRef(), true, 'global: true again after ref');
-    g.clearTimeout(gt as never);
+    g.clearTimeout(gt);
 });
 
 Deno.test('timers cross-impl: timers/promises setTimeout honours ref:false while the loop is held open', async () => {
@@ -336,10 +328,9 @@ Deno.test('timers cross-impl: timers/promises setTimeout honours ref:false while
 });
 
 Deno.test('timers cross-impl: node:timers promises namespace is the same object as the submodule', () => {
-    ok(timers.promises, 'node:timers exposes a promises namespace');
     strictEqual(
         timersPromises.setTimeout,
-        (timers.promises as { setTimeout: unknown }).setTimeout,
+        timers.promises.setTimeout,
         'timers/promises.setTimeout === timers.promises.setTimeout',
     );
 });

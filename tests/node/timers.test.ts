@@ -1,4 +1,4 @@
-import { strictEqual, ok, throws } from 'node:assert';
+import { strictEqual, ok, rejects, throws } from 'node:assert';
 import * as timers from 'node:timers';
 import * as timersP from 'node:timers/promises';
 
@@ -149,7 +149,7 @@ Deno.test('timers.promises: setInterval async iterator yields', async () => {
     let count = 0;
     const results: number[] = [];
     for await (const v of timersP.setInterval(5, count)) {
-        results.push(v as number);
+        results.push(v);
         if (++count >= 3) break;
     }
     ok(results.length >= 3);
@@ -168,35 +168,17 @@ Deno.test('timers.promises: throws for invalid delay and options arguments', () 
 Deno.test('timers.promises: already-aborted signal rejects with AbortError', async () => {
     const ac = new AbortController();
     ac.abort('stop');
-
-    let err: any;
-    try {
-        await timersP.setTimeout(1, 'x', { signal: ac.signal });
-    } catch (e) {
-        err = e;
-    }
-
-    ok(err, 'already-aborted timer promise must reject');
-    strictEqual(err?.name, 'AbortError');
-    strictEqual(err?.code, 'ABORT_ERR');
-    strictEqual(err?.cause, 'stop');
+    await rejects(timersP.setTimeout(1, 'x', { signal: ac.signal }), {
+        name: 'AbortError', code: 'ABORT_ERR', cause: 'stop',
+    }, 'already-aborted timer promise must reject');
 });
 
 Deno.test('timers.promises.scheduler: wait rejects with AbortError', async () => {
     const ac = new AbortController();
     ac.abort('stop');
-
-    let err: any;
-    try {
-        await timersP.scheduler.wait(1, { signal: ac.signal });
-    } catch (e) {
-        err = e;
-    }
-
-    ok(err, 'scheduler.wait must reject for an already-aborted signal');
-    strictEqual(err?.name, 'AbortError');
-    strictEqual(err?.code, 'ABORT_ERR');
-    strictEqual(err?.cause, 'stop');
+    await rejects(timersP.scheduler.wait(1, { signal: ac.signal }), {
+        name: 'AbortError', code: 'ABORT_ERR', cause: 'stop',
+    }, 'scheduler.wait must reject for an already-aborted signal');
 });
 
 Deno.test('timers.promises.scheduler: yield resumes asynchronously after queued microtasks', async () => {
@@ -240,7 +222,7 @@ Deno.test('timers upstream: Timeout exposes _idleTimeout, _repeat and _destroyed
 Deno.test('timers upstream: out-of-range delays clamp to 1ms and still fire', async () => {
     const delays = [0, -1, NaN, 2 ** 31, 2 ** 32 + 5, Infinity, 1e21];
     const fired = await Promise.all(delays.map((d) => new Promise<number>((resolve) => {
-        const t = timers.setTimeout(() => resolve(t._idleTimeout), d as number);
+        const t = timers.setTimeout(() => resolve(t._idleTimeout), d);
     })));
     strictEqual(fired.join(','), delays.map(() => 1).join(','));
 });
@@ -292,10 +274,7 @@ Deno.test('timers upstream: callback validation uses ERR_INVALID_ARG_TYPE', () =
     for (const method of ['setTimeout', 'setInterval', 'setImmediate'] as const) {
         const validate = (value: unknown) => timers[method](value as () => void);
         for (const bad of [1, null, undefined, {}]) {
-            throws(() => validate(bad), (error: Error & { code?: string }) => {
-                strictEqual(error.code, 'ERR_INVALID_ARG_TYPE', method);
-                return true;
-            });
+            throws(() => validate(bad), { code: 'ERR_INVALID_ARG_TYPE' }, method);
         }
 
         const sentinel = new Error(`${method} validation sentinel`);
@@ -311,10 +290,7 @@ Deno.test('timers upstream: callback validation uses ERR_INVALID_ARG_TYPE', () =
                 return Reflect.get(target, key, receiver);
             },
         });
-        throws(() => validate(proxy), (error: Error & { code?: string }) => {
-            strictEqual(error.code, 'ERR_INVALID_ARG_TYPE', method);
-            return true;
-        });
+        throws(() => validate(proxy), { code: 'ERR_INVALID_ARG_TYPE' }, method);
         strictEqual(prototypeReads, 0, `${method} must not inspect the prototype`);
         strictEqual(constructorReads, 1, `${method} constructor reads`);
 
@@ -348,19 +324,11 @@ Deno.test('timers upstream: callback validation uses ERR_INVALID_ARG_TYPE', () =
                     throw sentinel;
                 },
             });
-            throws(() => validate(throwing), (error) => {
-                strictEqual(error, sentinel, `${method} constructor exception identity`);
-                return true;
-            });
+            throws(() => validate(throwing), (error) => error === sentinel, `${method} constructor exception identity`);
             strictEqual(constructorReads, 1, `${method} throwing constructor reads`);
         }
     }
-    try {
-        timersP.setTimeout('5' as unknown as number);
-        ok(false, 'should throw');
-    } catch (e) {
-        strictEqual((e as { code?: string }).code, 'ERR_INVALID_ARG_TYPE');
-    }
+    throws(() => timersP.setTimeout('5' as unknown as number), { code: 'ERR_INVALID_ARG_TYPE' });
 });
 
 Deno.test('timers upstream: clearImmediate ignores foreign handles', () => {
@@ -446,7 +414,7 @@ Deno.test('timers: refresh() from inside the callback keeps the timer live', asy
         const t = timers.setTimeout(() => {
             runs++;
             if (runs === 1) {
-                (t as unknown as { refresh(): void }).refresh();
+                t.refresh();
                 destroyedAfterRefresh = (t as unknown as { _destroyed: boolean })._destroyed;
                 refAfterRefresh = t.hasRef();
                 return;
