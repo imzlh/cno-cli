@@ -1,4 +1,4 @@
-# AGENT.md - cno-cli Project Guide for AI Agents
+# AGENTS.md - cno-cli Project Guide for AI Agents
 
 This file is the compact maintainer context for this repository. It describes
 the architecture, ownership boundaries, important invariants, and normal
@@ -10,6 +10,7 @@ notes belong in `docs/` or regression tests.
 - Order implementation as imports, native/runtime bindings, then feature logic.
 - Prefer native APIs and low-cost engine primitives over higher-cost wrappers when equivalent.
 - Add abstractions only to remove meaningful duplication; avoid one-line pass-through functions.
+- Prefer numeric enums for internal states and operations over string enums.
 - Keep comments brief and limited to non-obvious behavior. Tests should exercise important behavior, not API existence or one-test-per-fix churn.
 - Fix root causes and restructure when needed; avoid layering patches that degrade the design.
 
@@ -51,7 +52,7 @@ CDP Inspector (Chrome DevTools Protocol):
 | Directory | Responsibility |
 | --- | --- |
 | `src/` | CLI parsing, command dispatch, inspector, setup/cache/test/task workflows |
-| `cts/` | TypeScript runtime, module resolution, transformation, compilation, cache and lock handling |
+| `cts/` | Embeddable module loader, unified compilation, graph, resolution state, artifacts and pack reading |
 | `cno/` | Web API, Deno API, Node builtin and CNO-specific polyfills |
 | `circu.js/` | QuickJS/libuv host, native modules, workers, bytecode compiler and C APIs |
 | `http/` | `@cnojs/http`, low-level HTTP/TCP/TLS protocol helpers |
@@ -66,12 +67,12 @@ The normal execution path is:
 ```text
 src/main.ts
   -> src/commands/run.ts
-  -> cts/src/runtime/index.ts
-  -> cts/src/resolve/       specifier -> ModuleInfo
-  -> cts/src/source/        read + scan + transform
-  -> cts/src/compile/       ESM/CJS/JSON/WASM/etc.
-  -> cno polyfills
-  -> circu.js native runtime
+  -> src/kernel.ts -> src/loader/application.ts
+  -> cts/src/runtime/v4.ts
+  -> cts/src/load/          resolution + source providers
+  -> cts/src/compile/       unified modules + payload adapters
+  -> cts/src/graph/         transactional native link/evaluation
+  -> circu.js              QuickJS module API
 ```
 
 `src/main.ts` bootstraps `cno/src/main.ts` before dispatching user code. The
@@ -107,7 +108,7 @@ bun / bun:sqlite
 - Packs record canonical Bun edges but never embed Bun source. Relocated packs
   load setup-managed source from the current cache, including in workers.
 - Extend Bun APIs under `cno/src/bun/`; keep CTS changes limited to resolution,
-  loading, CJS/ESM identity, packs, and narrow bridge facilities. Do not put Bun
+  loading, module identity, packs, and narrow bridge facilities. Do not put Bun
   implementations in the Node builtin registry or add the `bun` export condition
   globally for Node/Deno resolution.
 - Use Bun 1.4.4 as the behavioral and typing baseline. A declaration in
@@ -117,8 +118,8 @@ bun / bun:sqlite
   existing Web, Deno, Node, CTS, and native primitives unless a separately
   demonstrated host bug requires a lower-layer change.
 
-After Bun boundary or loader changes, rebuild the staged executable and run at
-least:
+When validating Bun boundary or loader changes, rebuild the staged executable
+and select the relevant checks below within the requested validation scope:
 
 ```bash
 cmake --build build --target cno -j2
@@ -129,8 +130,8 @@ pnpm run type-check
 pnpm --dir cts run type-check
 ```
 
-The boundary test is mandatory: a passing API test does not excuse Bun
-implementation code leaking into the main blob or a pack.
+When bundle/pack validation is in scope, include the boundary test: API coverage
+does not establish that Bun source stayed out of the main blob and packs.
 
 ## Working Rules
 
@@ -155,6 +156,9 @@ implementation code leaking into the main blob or a pack.
 
 - `cts/` owns module loading mechanics. It must not become a Web, Deno, or Node
   compatibility implementation.
+- `src/loader/` owns application composition, dependency installation, cache,
+  lifecycle scripts, and pack construction; `src/tasks/` owns task execution
+  and shell/bin handling. These workflows must not move back into CTS.
 - Node builtin implementations live under `cno/src/node/`. Node modules should
   not reach into unrelated `cno` layers; shared native functionality should be
   obtained through `import.meta.use()`.
@@ -162,23 +166,32 @@ implementation code leaking into the main blob or a pack.
   `cno/`, not in the low-level `http/` protocol package.
 - `circu.js/` owns QuickJS, libuv, native module behavior, and native resource
   lifetimes. When a native API changes, update `circu.js/types/` too.
-- `TypeScriptRuntime` owns engine module/event/promise hooks for its JS context.
-  Creating another runtime in the same context replaces those hooks.
+- `V4Runtime` owns its graph and engine-hook lease. Installing another runtime
+  replaces the active hooks; disposing the old runtime must not detach the
+  replacement or close process-owned connection pools.
 - Cross-realm coordination — lifecycle events, shared bridges, exit-status
   requests — goes through existing evbus channels, not through new `globalThis`
   slots or `engine.onEvent()`-style single-slot setters.
 
 ### Module Semantics
 
-- Never infer ESM or CJS from source contents. Use file extensions, package
-  metadata/conditions, or an explicit caller format.
+- JavaScript and TypeScript use one strict QuickJS module pipeline. Do not
+  classify modules as CJS/ESM, add a format bit, or restore wrapper execution.
+  Extensions select source language; request operations and package conditions
+  select resolution targets, not execution formats.
 - Preserve canonical module identity. `specPath` is the resolver identity;
   `localPath` is the readable source/cache path and is not always derivable
   from it.
-- Keep CJS/ESM bridge behavior compatible with the existing rules in
-  `cts/src/compile/bridge.ts`. In particular, synchronous `require()` of an
-  unresolved top-level-await ESM module must fail rather than return a partial
-  namespace.
+- Lexical `module.exports` reads the initial exports proxy or its exact
+  replacement. After evaluation, `require()` returns the open namespace when
+  there was no replacement, otherwise the exact replacement value. Replacing
+  the result never overwrites static export cells or retargets `exports`.
+- Runtime-created names appear in the source namespace and explicit named
+  forwards, but do not propagate through `export *`. Static exports win name
+  conflicts. Preserve native live-cell and namespace identity.
+- Synchronous `require()` never drives an event loop or re-enters a module
+  body. An unresolved top-level-await graph throws `ERR_REQUIRE_ASYNC_MODULE`;
+  ordinary synchronous cycles may observe an initialized result slot.
 - Treat lock data as authoritative resolved state. Do not add ad-hoc source
   verification to compensate for a lock entry unless the owning contract is
   deliberately changing.
@@ -260,111 +273,59 @@ counts, JS value lifetimes, worker teardown, and allocator pairing.
 ## cts: TypeScript Loader
 
 **Location:** `cts/`
-**Role:** Resolve specifiers, read and transform source, compile modules, and
-manage caches, locks, package materialization, tasks, and packed modules.
-
-The loader is organized as a pipeline:
-
-```text
-caller / engine hooks
-        |
-runtime/       lifecycle, hooks, import.meta, resources
-        |
-resolve/       protocol dispatch and package resolution
-        |
-source/        source reads, import scan, OXC/Sucrase transform, bytecode cache
-        |
-compile/       ESM, CJS, WASM, JSON/text/binary, interop bridge
-```
+**Role:** An embeddable loader and module graph, targeting version `4.0.0`.
+The standalone `cts/main.ts` runs entries or inline source; cno-cli owns project
+workflows and compatibility APIs. See `docs/cts-v4.md` for the semantic contract.
 
 ### Key Files And Directories
 
 | Path | Responsibility |
 | --- | --- |
-| `cts/src/runtime/index.ts` | `TypeScriptRuntime`, composition root and cleanup |
-| `cts/src/runtime/hooks.ts` | `engine.onModule` resolve/load/init/attribute hooks |
-| `cts/src/runtime/meta.ts` | `import.meta` fields and `import.meta.resolve()` |
-| `cts/src/module-hooks.ts` | Process-wide synchronous `node:module` customization-hook chain |
-| `cts/src/runtime/resources.ts` | Per-runtime resource ownership and release |
-| `cts/src/resolve/index.ts` | Resolver facade and resolution caches |
-| `cts/src/resolve/protocols/` | `file`, `npm`, `jsr`, HTTP, Node, data and pack handlers |
-| `cts/src/resolve/pkg.ts` | package `exports`, `imports`, and legacy entry resolution |
-| `cts/src/resolve/linker.ts` | npm package materialization for `--npm-mode` |
-| `cts/src/source/transform.ts` | OXC/Sucrase transform and diagnostics boundary |
-| `cts/src/source/cache.ts` | In-memory/disk bytecode cache |
-| `cts/src/compile/index.ts` | compiler facade and dispatch by `ModuleInfo` |
-| `cts/src/compile/esm.ts` | ESM and non-CJS module compilation |
-| `cts/src/compile/cjs.ts` | CJS execution, `require`, and CJS cache |
-| `cts/src/compile/bridge.ts` | CJS/ESM bridge and synchronous ESM loading |
-| `cts/src/compile/wasm.ts` | WASM modules and import handling |
+| `cts/src/api/index.ts` | Public loader, source-provider and graph API |
+| `cts/src/runtime/v4.ts` | `V4Runtime`, entry identity, import.meta and disposal |
+| `cts/src/runtime/standalone.ts` | Resolver-backed loader composition |
+| `cts/src/runtime/hooks-v4.ts` | Engine resolve/load/dynamic-import hook lease |
+| `cts/src/model/`, `graph/` | Numeric payload/state enums, records, transactions and evaluation |
+| `cts/src/load/`, `extensions/` | Source locations, providers, hook adapter and scoped registrations |
+| `cts/src/compile/unified.ts`, `hosts.ts` | One module compiler and private lexical host bindings |
+| `cts/src/compile/wasm-*` | WASM payload adaptation and native instance handling |
+| `cts/src/resolve/` | Protocol/package resolution and canonical identity |
+| `cts/src/source/` | OXC/Sucrase transforms, source maps and compiled artifacts |
 | `cts/src/lock.ts` | SQLite resolution state |
-| `cts/src/deps.ts`, `parse.ts` | dependency scan and worker-backed precache |
-| `cts/src/pack/` | `.jspack` writing, validation, and lazy loading |
-| `cts/src/config.ts` | CLI/environment/project configuration |
+| `cts/src/pack/` | JSPACK format, integrity checks, identity and lazy reader/session |
+| `src/loader/application.ts` | cno composition, Node bridge, diagnostics and ownership |
+| `src/loader/cache-workflow.ts`, `dependencies.ts` | Dependency scan, installation and artifact preparation |
+| `src/loader/lifecycle*.ts` | Application-owned install-script planning and execution |
+| `src/loader/pack-writer.ts` | Resolved graph capture and container construction |
+| `src/tasks/` | Tasks, shell syntax and package binary execution |
 
-The central type is `ModuleInfo`:
+### Resolution And Execution
 
-```ts
-type ModuleFormat = 'esm' | 'cjs';
-type FileKind = 'source' | 'json' | 'wasm' | 'binary' | 'text';
+`specPath` is canonical identity; `localPath` is source access and must not be
+substituted for it. Numeric `PayloadKind` distinguishes JavaScript, JSON, WASM,
+text and bytes. `ModuleOperation` distinguishes static import, dynamic import
+and require edges. Conditions, attributes, occurrence order and resolution
+policy remain request metadata; repeated specifiers must not lose their edges.
 
-interface ModuleInfo {
-  specPath: string;  // canonical module identity
-  localPath: string; // source or cache path
-  format: ModuleFormat;
-  fileKind: FileKind;
-}
-```
+`ResolverSourceLoader` combines the resolver, synchronous Node hooks and scoped
+extensions. Builtin protocols stay reserved. A source payload view retains its
+own identity, language and parent context. Inspection must not overwrite an
+execution request's cached resolution.
 
-### Resolution
+`UnifiedCompiler` scans/transforms source and stages a graph transaction. Bind
+hosts, payload values, import.meta and static dependency slots before commit.
+Rollback must remove every staged record/native module without disturbing
+already published dependencies. Async providers are prefetched for async
+entry/import paths; a synchronous path must reject an async-only provider.
 
-The resolver uses protocol handlers for:
+Artifact preparation stages and rolls back without publishing the graph or
+freezing `import.meta.main`. No CJS wrapper, separate module cache, or parse
+worker execution tree belongs in this pipeline.
 
-| Specifier | Handler |
-| --- | --- |
-| relative/absolute paths and `file:` | `resolve/protocols/file.ts` |
-| `npm:` and bare npm packages | `resolve/protocols/npm.ts` |
-| `jsr:` and JSR aliases | `resolve/protocols/jsr.ts` |
-| `http:` and `https:` | `resolve/protocols/http.ts` |
-| `node:` and builtin aliases | `resolve/protocols/node.ts` |
-| `data:` | `resolve/protocols/data.ts` |
-| `pack:` | `resolve/protocols/pack.ts`, only in a pack session |
+### Cache And Ownership
 
-Resolution has three conceptual stages:
-
-```text
-source key -> canonical specPath -> ModuleInfo
-```
-
-The lock store and in-memory caches accelerate these stages. Package resolution
-must honor package `exports`/`imports`, conditions, file kinds, URL decoding,
-and CJS directory lookup order. Do not fix one protocol by bypassing the
-canonical identity or by treating an unresolved package as a local file.
-
-### Transform And Compile
-
-Source handling is format-agnostic until the compiler receives `ModuleInfo`.
-OXC is the preferred native transform/import scanner when enabled; Sucrase is
-the fallback. Diagnostics should retain source location and become the normal
-CTS transform error type rather than an opaque native exception.
-
-Compiler dispatch is:
-
-```text
-WASM             -> WasmCompiler
-CJS source       -> CjsLoader -> CJS/ESM bridge
-ESM source      \
-JSON/text/binary  -> EsmCompiler
-```
-
-Keep module registration and circular dependency behavior intact. CJS and ESM
-may observe live or partially initialized exports according to the existing
-bridge contract; do not replace that behavior with a generic object copy.
-
-### Cache, Lock, And Precache
-
-The CTS cache contains downloaded sources, Node polyfills, and bytecode. The
-lock is SQLite-backed resolution state, not a complete package manager lockfile.
+The SQLite lock records authoritative resolution state, not source freshness
+or the complete package-manager model.
 
 | Operation | Lock behavior |
 | --- | --- |
@@ -373,41 +334,31 @@ lock is SQLite-backed resolution state, not a complete package manager lockfile.
 | `--no-lock` | memory-only resolution |
 | `--frozen` | reject resolution not already represented in lock state |
 
-Precache roughly does:
+Persistent artifacts require a source digest, canonical identity, payload and
+language, compiler/transform revision, host-binding contract and native ABI.
+Restore source maps with artifacts. A mismatch is a miss; a failed restore
+invalidates that artifact and retries from source. Disabling cache skips
+persistent artifact access. Hook/extension changes must not reuse a key that
+assumes unchanged source or transforms; process-local epochs are not disk keys.
 
-```text
-scan graph -> resolve/download -> optional node_modules materialization
-           -> optional lifecycle scripts -> worker transforms -> cleanup
-```
+`CacheWorkflow` owns scans, lifecycle reruns and `node_modules` materialization
+using the resolved install graph. Keep the flat npm store cache-owned at
+`<cacheDir>/npm/<name>@<version>/`; normal mode creates no project tree, soft
+mode links it, and hard mode hard-links with copy fallback.
 
-Resource cleanup must run on both success and failure. Parse workers must be
-terminated and runtime-owned resources released exactly once.
-
-npm packages use a flat cache such as:
-
-```text
-<cacheDir>/npm/<name>@<version>/
-```
-
-`--npm-mode` controls project materialization during cache workflows:
-
-| Mode | Behavior |
-| --- | --- |
-| `normal` | keep the flat CTS cache; do not create a project tree |
-| `soft` | create links/junctions from the project into the store |
-| `hard` | create a hard-linked project virtual store, with copy fallback |
-
-The store should remain cache-owned. Materialization should use the resolved
-dependency graph rather than guessing versions again from semver text.
+Application cleanup releases owned resources once on success or failure. A
+disposed runtime rejects further loading and cannot detach replacement hooks.
+Entry evaluation finishing is not disposal: timers and later imports may still
+need the runtime. Process exit owns shared pools and global cache cleanup.
 
 ### Packed Modules
 
-`cts/src/pack/` writes a complete resolved graph to `.jspack`. Pack identities
-are `pack:` identities and must not escape to the original source tree for a
-missing edge. Source bytes are retained with compiled data so a pack can
-recover from bytecode ABI changes or source-sensitive loading. Loading maps the
-container once and uses lazy views/deserialization; it should not extract every
-module to disk.
+`src/loader/pack-writer.ts` constructs JSPACK v5; CTS owns format validation and
+lazy reading. Retain source, payload/language and typed occurrence edges;
+optional artifacts are accelerators. A missing edge fails inside the pack,
+without falling through to files, npm, network or newly installed hooks. Old
+container versions and malformed ranges/digests are rejected. Loading keeps
+views over one mapped container rather than extracting all modules to disk.
 
 ## cno: Compatibility Layer
 
@@ -588,11 +539,11 @@ DevTools
 | `src/inspector/domains/` | Debugger, Runtime, Console, Network, Fetch, Page, Target |
 | `src/inspector/shared/` | protocol types and RPC contracts |
 
-Inspector attachment must happen before `createRuntime()` so the inspector
-can wrap module lifecycle hooks before CTS installs its engine hook. Changes to
-pause/resume behavior must consider remote object lifetime and release of
-paused-scope objects. Changes to discovery must test `/json` metadata and
-WebSocket URL behavior separately from protocol attach.
+Inspector attaches before `createLoaderApplication()` installs engine hooks.
+The kernel observes linked modules and notifies the current Inspector across
+reopen. Changes to pause/resume behavior must consider remote object lifetime
+and release of paused-scope objects. Discovery metadata and WebSocket URLs are
+separate contracts from protocol attach.
 
 ## Build System
 
@@ -672,6 +623,9 @@ General rules:
 - Test important, complex behavior and ownership contracts. Do not add tests
   merely to check API existence or mechanically add a regression per bug;
   prioritize improving the implementation over accumulating shallow tests.
+- Documentation and source-only reviews do not require builds or tests. Respect
+  explicit validation limits; run focused checks only when they add evidence
+  for the changed contract.
 - Run the smallest bucket covering the changed contract, then broaden for
   shared runtime, loader, native, or HTTP changes.
 - A test file count is not the same as the number of individual test cases;
@@ -687,7 +641,7 @@ General rules:
   oracle when the compatibility contract is unclear, then captured as a
   regression test.
 
-Before finishing a change, normally run:
+For executable changes, the normal focused checks are:
 
 ```sh
 pnpm run type-check
@@ -710,7 +664,7 @@ DEBUG=* build/stage/cno run app.ts
 ```
 
 Useful categories include `resolver`, `pkg`, `npm`, `jsr`, `lock`, `loader`,
-`source`, `transformer`, `oxc`, `cjs`, `bridge`, `precache`, `deps`, `pack`,
+`source`, `transformer`, `oxc`, `artifact`, `precache`, `deps`, `pack`,
 `runtime`, `setup`, `task`, and `http`. Keep new logs sparse in hot paths.
 
 The main cache locations are:
@@ -718,7 +672,7 @@ The main cache locations are:
 | Store | Typical owner/location |
 | --- | --- |
 | CTS source/package cache | `CTS_CACHE_DIR` or the user `.cts` directory |
-| bytecode cache | inside the CTS cache, with source freshness metadata |
+| compiled artifacts | `<cacheDir>/artifacts/`, keyed by source/transform identity and checked against native ABI |
 | npm packages | `<cacheDir>/npm/<name>@<version>/` |
 | Node polyfills | `<cacheDir>/node/` |
 | resolution lock | project root or configured lock directory |
@@ -729,13 +683,11 @@ copies of polyfills and package sources and can make a correct source edit look
 ineffective. Refresh with `cno setup` or `cno cache` as appropriate before
 interpreting results.
 
-Bytecode cache misses are normal when module shape, source freshness, or the
-requested load mode differs. Only actual deserialize corruption should trigger
-destructive cache recovery; a shape mismatch is a miss, not proof that the file
-is corrupt.
-
-On a syntax error, inspect the corresponding failure log under the CTS cache
-(`fail-<hash>.log`) in addition to the terminal diagnostic.
+Artifact misses are normal when source, language, payload, compiler revision,
+transform settings or native ABI differ. A failed restore invalidates that
+artifact and retries from source; it does not justify deleting unrelated caches.
+For syntax/transform failures inspect the original source location and active
+source map before assuming stale bytecode.
 
 ## Adding Or Changing Features
 
@@ -763,9 +715,10 @@ On a syntax error, inspect the corresponding failure log under the CTS cache
 
 ### Loader Protocol
 
-1. Add a `ProtocolHandler` under `cts/src/resolve/protocols/`.
-2. Register it in the resolver and define canonical identity behavior.
-3. Cover resolution, cache/lock interaction, errors, and compiler dispatch.
+1. Use a disposable `LoaderExtensions.registerProtocol()` for a custom protocol;
+   builtins belong under `cts/src/resolve/protocols/`.
+2. Define canonical identity, source digest, payload and sync/async behavior.
+3. Review attributes, parent context, cacheability, lock/pack policy and errors.
 
 ### Inspector
 
@@ -785,6 +738,7 @@ Use these documents for details rather than expanding this file with every
 compatibility finding:
 
 - `docs/architecture.md` - runtime layers, bootstrap, and execution flow
+- `docs/cts-v4.md` - unified module semantics, loader boundaries and ownership
 - `docs/module-loading.md` - resolver, compiler, cache, lock, and pack behavior
 - `docs/polyfills.md` - Web, Deno, Node, and CNO compatibility surfaces
 - `docs/cli.md` - command routing and flags

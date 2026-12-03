@@ -244,6 +244,7 @@ list(APPEND _CLI_SRCS
 set(_CLI_BUNDLE_DEPS
     ${_CLI_SRCS}
     "${CMAKE_CURRENT_SOURCE_DIR}/scripts/bundle.mjs"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cts/scripts/compiler-revision.mjs"
     "${CMAKE_CURRENT_SOURCE_DIR}/package.json"
     "${CMAKE_CURRENT_SOURCE_DIR}/cts/package.json"
     "${CMAKE_CURRENT_SOURCE_DIR}/cts/deps/sucrase/package.json"

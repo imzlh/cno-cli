@@ -1,4 +1,4 @@
-import { loadTasks, runTaskChild, taskShellArgv, taskShellEnv } from '../../cts/src/task';
+import { loadTasks, runTaskChild, taskShellArgv, taskShellEnv } from '../tasks';
 import { LockStore } from '../../cts/src/lock';
 import { dirname, isAbsolute, joinPaths, normalizePath, toPosixPath } from '../../cts/src/utils/path';
 import { isWindows } from '../../cts/src/utils/platform';

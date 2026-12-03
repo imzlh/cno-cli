@@ -5,6 +5,7 @@ get_filename_component(CJS_OXC_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../
 if(NOT EXISTS "${CJS_OXC_SOURCE_DIR}/Cargo.toml")
   message(FATAL_ERROR "Check out the ext-oxc submodule before building OXC")
 endif()
+
 # The upstream library does not track its lockfile. Release reproducibility is
 # owned here so a workflow checkout needs no unpublished submodule changes.
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/Cargo.lock"
@@ -134,4 +135,11 @@ else() # Linux / other ELF
   endif()
   # Reminder: build cno itself with -rdynamic (ENABLE_EXPORTS) so JS_* are
   # visible to dlopen'd plugins.
+endif()
+
+include("${CJS_OXC_SOURCE_DIR}/cmake/CacheKey.cmake")
+if(CJS_OXC_RUST_ARCHIVE)
+  cjs_oxc_cache_key(cjs_ext_oxc cjs_oxc_core "${CJS_OXC_SOURCE_DIR}")
+else()
+  cjs_oxc_cache_key(cjs_ext_oxc cjs_oxc_core-static "${CJS_OXC_SOURCE_DIR}")
 endif()

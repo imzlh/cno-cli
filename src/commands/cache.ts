@@ -1,7 +1,8 @@
 import { loadConfigFile } from '../../cts/src/config';
-import { createRuntime } from '../../cts/src/runtime/index';
 import { cwd, dirname, fileUrlToPath } from '../../cts/src/utils/path';
 import { C } from '../help';
+import { createLoaderApplication } from '../loader/application';
+import { CacheWorkflow } from '../loader/cache-workflow';
 import { entryAndDir, hasUrlScheme } from '../utils';
 import { CliExit } from '../command-error';
 import { buildCacheConfig, collectSpecifiers, findProjectConfigDir } from './cache-utils';
@@ -59,12 +60,12 @@ export async function runCache(
     const cfg = buildCacheConfig(fileCfg, flags, kernel?.config);
     // npm lifecycle scripts (`node postinstall.mjs`) resolve node: against cacheDir/node
     await ensureNodePolyfills(typeof cfg.cacheDir === 'string' ? cfg.cacheDir : undefined);
-    const runtime = createRuntime(cfg, projectDir);
+    const app = createLoaderApplication(cfg, projectDir, { execution: false });
 
     try {
         for (const entry of parsedEntries) {
             try {
-                runtime.resolver.resolve(entry, `${projectDir}/<cache-cmd>`);
+                app.resolver.resolve(entry, `${projectDir}/<cache-cmd>`);
             } catch (e) {
                 console.error(`${C.warn('⚠')} Cannot resolve entry: ${entry}`);
                 console.error(`  ${(e instanceof Error ? e.message : String(e))}`);
@@ -80,11 +81,11 @@ export async function runCache(
             console.error(`${C.warn('⚠')} No imports in deno.json or dependencies in package.json`);
             throw new CliExit(1);
         }
-        await runtime.precacheFromSpecifiers(entries, projectDir);
-        console.log(`${C.green('✔')} ${runtime.resolver.lockSize} modules cached`);
-        console.log(`  ${C.dim('Lock:')} ${runtime.resolver.lockPath}`);
+        await new CacheWorkflow(app).scan(entries, projectDir);
+        console.log(`${C.green('✔')} ${app.resolver.lockSize} modules cached`);
+        console.log(`  ${C.dim('Lock:')} ${app.resolver.lockPath}`);
     } finally {
-        runtime.cleanup();
+        app.cleanup();
     }
 }
 

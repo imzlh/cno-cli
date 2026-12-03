@@ -405,13 +405,6 @@ async function runTestChild(
 
 async function workerEntry(): Promise<void> {
     const workerData = isRecord(worker.workerData) ? worker.workerData : undefined;
-    const role = workerData?.__cts_role;
-    if (role === 'parse' || role === 'compiler') {
-        // Only parse workers need the transformer/OXC/import-scanner graph.
-        const { runParseWorker } = await import('../cts/src/parse');
-        return runParseWorker();
-    }
-
     // Debug Worker
     if (workerData?.__cno_debug_worker) {
         // The CDP server parses origins with URL and observes worker errors

@@ -1,5 +1,7 @@
-import type { ConfigOptions } from '../cts/src/types';
-import { cwd, joinPaths } from '../cts/src/utils/path';
+import { PayloadKind } from '../cts/src/model/module';
+import type { ConfigOptions, FileKind } from '../cts/src/types';
+import { resolveFile } from '../cts/src/utils/io';
+import { cwd, joinPaths, resolvePath } from '../cts/src/utils/path';
 import setArgs, { type Args } from '../cno/src/utils/args';
 import { flagsFromOptions, optionValues, OPTION_REGISTRY, parseNodeOptions, type Flags, type ParsedCli } from './cli';
 import { CliCommandError } from './command-error';
@@ -9,7 +11,7 @@ import { inspectOptions, type InspectOptions } from './inspector/options';
 
 import type { Inspector } from './inspector';
 
-type RuntimeModule = typeof import('../cts/src/runtime/index');
+type RuntimeModule = typeof import('./loader/application');
 type BridgeModule = Pick<typeof import('./inspector/bridge'), 'installInspectorBridge'>;
 
 type NodePreload = { kind: 'require' | 'import' | 'loader'; specifier: string };
@@ -77,7 +79,7 @@ export async function prepareKernel(
 let runtimeModulePromise: Promise<RuntimeModule> | null = null;
 
 function runtimeModule(): Promise<RuntimeModule> {
-    return runtimeModulePromise ??= import('../cts/src/runtime/index');
+    return runtimeModulePromise ??= import('./loader/application');
 }
 
 /** Commands receive only their own controls plus prepared runtime defaults. */
@@ -95,7 +97,7 @@ export function applyLocationFlag(flags: Flags): void {
 }
 
 export interface KernelRuntime {
-    runtime: ReturnType<RuntimeModule['createRuntime']>;
+    application: ReturnType<RuntimeModule['createLoaderApplication']>;
     initialize(rawArgs?: Args): Promise<void>;
     finish(): void;
     close(): Promise<void>;
@@ -110,7 +112,7 @@ export async function openKernelRuntime(
     options: { repl?: boolean } = {},
 ): Promise<KernelRuntime> {
     let inspector: Inspector | null = null;
-    let runtime: ReturnType<RuntimeModule['createRuntime']> | undefined;
+    let application: ReturnType<RuntimeModule['createLoaderApplication']> | undefined;
     let bridge: ReturnType<BridgeModule['installInspectorBridge']> | undefined;
     let finished = false;
     let closed = false;
@@ -122,7 +124,7 @@ export async function openKernelRuntime(
             const errors: unknown[] = [];
             try { await (bridge ? bridge.dispose() : inspector?.detach()); }
             catch (error) { errors.push(error); }
-            try { runtime?.cleanup(); }
+            try { application?.cleanup(); }
             catch (error) { errors.push(error); }
             if (errors.length) throw errors[0];
         })();
@@ -144,40 +146,56 @@ export async function openKernelRuntime(
             // Attach before CTS installs engine.onModule so script hooks compose.
             await inspector.attach();
         }
-        const { createRuntime } = await kernel.runtimeModule();
-        runtime = createRuntime(config, dir);
-        const activeRuntime = runtime;
+        const { createLoaderApplication } = await kernel.runtimeModule();
+        application = createLoaderApplication(config, dir);
+        const activeApplication = application;
+        const { runtime } = activeApplication;
         bridge = installInspectorBridge({
             entryFile: entry,
             onOpen: value => { if (finished) value.allowProcessExit(); },
             getCurrentInspector: () => inspector,
             setCurrentInspector: value => { inspector = value; },
         });
-        activeRuntime.addInitHook((specPath, info) => {
-            if (!closed) inspector?.scriptInitHook?.(specPath, info);
+        runtime.observeLinked(location => {
+            if (closed || !inspector?.scriptInitHook) return;
+            let fileKind: FileKind;
+            switch (location.payloadKind) {
+                case PayloadKind.JavaScript: fileKind = 'source'; break;
+                case PayloadKind.Json: fileKind = 'json'; break;
+                case PayloadKind.Wasm: fileKind = 'wasm'; break;
+                case PayloadKind.Text: fileKind = 'text'; break;
+                case PayloadKind.Bytes: fileKind = 'binary'; break;
+            }
+            inspector.scriptInitHook(location.specPath, {
+                specPath: location.specPath,
+                localPath: location.localPath ?? location.specPath,
+                fileKind,
+                lang: location.lang,
+            });
         });
         return {
-            runtime,
+            application,
             async initialize(rawArgs) {
                 if (closed) throw new Error('Kernel runtime is closed');
                 try {
-                    publishWorkerRuntimeConfig(activeRuntime.config);
+                    publishWorkerRuntimeConfig(activeApplication.config);
                     if (rawArgs) setArgs(rawArgs);
-                    if (activeRuntime.config.polyfill) {
+                    const parent = joinPaths(cwd(), '__cno_preload__.js');
+                    if (activeApplication.config.polyfill) {
                         try {
-                            await activeRuntime.loadPolyfill(activeRuntime.config.polyfill);
+                            await runtime.import(resolveFile(resolvePath(activeApplication.config.polyfill)), parent);
                         } catch (error) {
-                            throw new CliCommandError(error, `loading polyfill ${activeRuntime.config.polyfill}`);
+                            throw new CliCommandError(error, `loading polyfill ${activeApplication.config.polyfill}`);
                         }
                     }
                     for (const specifier of kernel.preloads) {
-                        await activeRuntime.compiler.evalTracked(await activeRuntime.loadModule(specifier, { preload: true }));
+                        await runtime.import(specifier, parent);
                     }
                     for (const preload of kernel.nodePreloads) {
                         if (preload.kind === 'require') {
-                            activeRuntime.compiler.cjs.preloadModule(preload.specifier, joinPaths(cwd(), '__cno_require_preload__.js'));
+                            runtime.require(preload.specifier, parent);
                         } else if (preload.kind === 'import') {
-                            await activeRuntime.compiler.evalTracked(await activeRuntime.loadEntry(preload.specifier, { nodePreload: true }, ''));
+                            await runtime.import(preload.specifier, parent);
                         } else {
                             console.error(`cno: warning: --loader=${preload.specifier} is not supported (ESM loader hooks are unimplemented); the hook will NOT run`);
                         }

@@ -1,6 +1,6 @@
 // bin.ts — `cno exec <binary>` entry point
 
-import { BinResolver } from '../../cts/src/task';
+import { BinResolver } from '../tasks';
 import { LockStore } from '../../cts/src/lock';
 import { uname } from '../../cts/src/utils/platform';
 import { commandOptionTokensFor, type ParsedCli } from '../cli';

@@ -1,13 +1,12 @@
 import { loadConfigFile } from '../../cts/src/config';
 import { formatError } from '../../cts/src/errors';
+import { PayloadKind } from '../../cts/src/model/module';
 import { loadPack } from '../../cts/src/pack/reader';
-import type { createRuntime } from '../../cts/src/runtime/index';
-import { BinResolver } from '../../cts/src/task';
-import { resolveFile } from '../../cts/src/utils/io';
+import { BinResolver } from '../tasks';
 import { log } from '../../cts/src/utils/log';
 import { errMsg } from '../../cts/src/utils/misc';
 import { extname } from '../../cts/src/utils/path';
-import type { ConfigOptions, ModuleFormat } from '../../cts/src/types';
+import type { ConfigOptions } from '../../cts/src/types';
 import { dispatchLoadEvent } from '../../cts/src/runtime/event-mux';
 import { entryAndDir, entryUrl, hasUrlScheme, sourceExtension } from '../utils';
 import { CliCommandError } from '../command-error';
@@ -15,6 +14,8 @@ import type { Args } from '../../cno/src/utils/args';
 import { flagsToConfig } from '../config';
 import { publishChannel, CHANNEL_MAIN_SCRIPT } from '../channels';
 import { applyLocationFlag, effectiveRuntimeFlags, openKernelRuntime, type KernelContext, type KernelRuntime } from '../kernel';
+import type { LoaderApplication } from '../loader/application';
+import { CacheWorkflow } from '../loader/cache-workflow';
 
 const os = import.meta.use('os');
 const console = import.meta.use('console');
@@ -52,18 +53,18 @@ function parseNpmRunSpec(spec: string): NpmRunSpec | null {
     return { root: `npm:${packageSpec}`, hasSubpath: subpathSlash !== -1 };
 }
 
-function resolveNpmRunEntry(runtime: ReturnType<typeof createRuntime>, entry: string, dir: string): { entry: string; npmBin: boolean } {
+function resolveNpmRunEntry(application: LoaderApplication, entry: string, dir: string): { entry: string; npmBin: boolean } {
     const parsed = parseNpmRunSpec(entry);
     if (!parsed) return { entry, npmBin: false };
 
     try {
-        runtime.resolver.resolve(parsed.root, `${dir}/<npm-run>`);
+        application.resolver.resolve(parsed.root, `${dir}/<npm-run>`);
     } catch (e) {
         if (!parsed.hasSubpath) throw e;
         log.debug('run', () => `npm root pre-resolve failed for ${parsed.root}: ${errMsg(e)}`);
     }
 
-    const resolved = new BinResolver(runtime.resolver.lockStore, { cacheDir: runtime.config.cacheDir }).resolve(entry, dir);
+    const resolved = new BinResolver(application.resolver.lockStore, { cacheDir: application.config.cacheDir }).resolve(entry, dir);
     if (resolved) return { entry: resolved.entry, npmBin: true };
     if (parsed.hasSubpath) return { entry, npmBin: false };
     throw new Error(`npm package has no bin entrypoint: ${entry}`);
@@ -125,60 +126,56 @@ export async function runFile(opts: RunOpts): Promise<void> {
     let session: KernelRuntime | undefined;
     try {
         session = await openKernelRuntime(opts.kernel, entry, cfg, dir);
-        const { runtime } = session;
+        const { application } = session;
+        const { runtime, resolver } = application;
         await session.initialize(opts.rawArgs);
         if (!isPack && (flags['precache'] || flags['reload'])) {
             try {
-                const info = runtime.resolver.resolve(entry, `${os.cwd}/<precache>`);
-                await runtime.precache(info.specPath, info.localPath);
+                await new CacheWorkflow(application).scan([entry], dir);
             } catch (e) {
                 console.error(formatError(e, 'pre-caching'));
             }
         }
 
         const asMain = opts.asMain !== false;
-        let mod: Awaited<ReturnType<typeof runtime.loadEntry>>;
+        const parent = `${os.cwd}/<entry>`;
+        let namespace: Record<string, unknown>;
         if (isPack) {
             const packStarted = Date.now();
-            const { manifest } = loadPack(entry, runtime.resolver);
+            const { manifest } = loadPack(entry, resolver);
             const preparedAt = Date.now();
             publishChannel(CHANNEL_MAIN_SCRIPT, entryUrl(manifest.entry));
-            mod = asMain
-                ? await runtime.loadEntry(manifest.entry, {}, manifest.modules[manifest.entry]?.lang ?? '')
-                : await runtime.loadModule(manifest.entry, {}, manifest.modules[manifest.entry]?.lang ?? '');
-            log.debug('pack', () => `prepare=${preparedAt - packStarted}ms link=${Date.now() - preparedAt}ms`);
+            namespace = asMain
+                ? await runtime.evaluateEntry(manifest.entry, parent)
+                : await runtime.evaluate(await runtime.resolveAsync(manifest.entry, parent));
+            log.debug('pack', () => `prepare=${preparedAt - packStarted}ms evaluate=${Date.now() - preparedAt}ms`);
         } else {
             publishChannel(CHANNEL_MAIN_SCRIPT, entryUrl(entry));
-            const resolved = isStdin ? { entry, npmBin: false } : resolveNpmRunEntry(runtime, entry, dir);
+            const resolved = isStdin ? { entry, npmBin: false } : resolveNpmRunEntry(application, entry, dir);
             const runEntry = resolved.entry;
-            const entryLang = explicitExt ?? '';
             const npmBinSourceEntry = resolved.npmBin && extname(runEntry) === '';
-            const sourceOpts: { lang: string; format?: ModuleFormat; main?: boolean } = npmBinSourceEntry
-                ? { lang: 'js', format: 'cjs' }
-                : { lang: sourceLang };
-            if (!asMain) sourceOpts.main = false;
             // Extensionless local files default to TypeScript; URL-like entries use the normal loader.
-            const useSourceEntry = isStdin || npmBinSourceEntry || (!resolved.npmBin && (
-                explicitExt !== undefined || (!hasUrlScheme(runEntry) && extname(runEntry) === '')
-            ));
-            mod = isStdin
-                ? runtime.loadSourceEntry(await readStdinSource(), entry, {}, { lang: sourceLang, main: asMain })
-                : useSourceEntry
-                ? runtime.loadSourceEntry(engine.decodeString(fs.readFile(resolveFile(runEntry))), runEntry, {}, sourceOpts)
-                : asMain
-                ? await runtime.loadEntry(runEntry, {}, entryLang)
-                : await runtime.loadModule(runEntry, {}, entryLang);
+            if (isStdin) {
+                const source = await readStdinSource();
+                const options = { lang: sourceLang };
+                namespace = asMain
+                    ? await runtime.evaluateSourceEntry(source, runEntry, options)
+                    : await runtime.evaluateSource(source, runEntry, options);
+            } else {
+                let location = await runtime.resolveAsync(runEntry, parent);
+                const lang = npmBinSourceEntry ? 'js' : !resolved.npmBin && (
+                    explicitExt !== undefined || (!hasUrlScheme(runEntry) && extname(runEntry) === '')
+                ) ? sourceLang : undefined;
+                if (lang !== undefined) location = { ...location, payloadKind: PayloadKind.JavaScript, lang };
+                if (asMain) runtime.setEntry(location);
+                namespace = await runtime.evaluate(location);
+            }
         }
-        const evalStarted = Date.now();
-        // evalTracked brackets evaluation so a self-require() throws
-        // ERR_REQUIRE_CYCLE_MODULE instead of aborting the process.
-        await runtime.compiler.evalTracked(mod);
-        if (isPack) log.debug('pack', () => `eval=${Date.now() - evalStarted}ms`);
         // Native EV_LOAD covers the C bootstrap rather than the user entry.
         // Dispatch after successful evaluation; this is idempotent for cno test.
-        await opts.onEvaluated?.(mod.namespace);
+        await opts.onEvaluated?.(namespace);
         dispatchLoadEvent();
-        runtime.flushLock();
+        resolver.flushLock();
     } catch (e) {
         if (isInternalWorkerClose(e)) throw e;
         if (e instanceof CliCommandError) throw e;

@@ -27,6 +27,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getCompilerRevision } from '../cts/scripts/compiler-revision.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -52,7 +53,11 @@ if (!/^[0-9a-f]{40}$/i.test(polyfillRevision)) {
     throw new Error('CNO_POLYFILL_REVISION must be a full 40-character Git commit SHA');
 }
 polyfillRevision = polyfillRevision.toLowerCase();
-const REVISION_DEFINES = { '__CNO_POLYFILL_REVISION__': JSON.stringify(polyfillRevision) };
+const REVISION_DEFINES = {
+    '__CNO_POLYFILL_REVISION__': JSON.stringify(polyfillRevision),
+    '__CNO_EMBEDDED__': 'true',
+    '__CTS_COMPILER_REVISION__': JSON.stringify(getCompilerRevision()),
+};
 
 const SYMBOL_DEFINES = {
     'import.meta.use':      '__cno_use__',

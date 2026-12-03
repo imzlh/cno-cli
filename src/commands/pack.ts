@@ -1,11 +1,11 @@
 import { loadConfigFile } from '../../cts/src/config';
 import type { PackManifest } from '../../cts/src/pack/format';
-import { summarizePackSizes } from '../../cts/src/pack/size';
-import { writePack } from '../../cts/src/pack/writer';
-import { createRuntime } from '../../cts/src/runtime/index';
+import { summarizePackSizes } from '../loader/pack-size';
+import { writePack } from '../loader/pack-writer';
 import { basename, cwd, extname, isAbsolute, resolvePath, schemeId } from '../../cts/src/utils/path';
 import { fmtBytes } from '../../cts/src/utils/misc';
 import { C } from '../help';
+import { createLoaderApplication } from '../loader/application';
 import { entryAndDir, sourceExtension } from '../utils';
 import { CliExit } from '../command-error';
 import { buildCacheConfig, findProjectConfigDir } from './cache-utils';
@@ -98,9 +98,9 @@ export async function runPack(
         throw new CliExit(1);
     }
     const entryLang = explicitExt ?? (extname(entry) === '' ? 'ts' : undefined);
-    const runtime = createRuntime(cfg, projectDir);
+    const app = createLoaderApplication(cfg, projectDir, { execution: false });
     try {
-        const manifest = await writePack(runtime, entry, projectDir, outPath, { entryLang });
+        const manifest = await writePack(app, entry, projectDir, outPath, { entryLang });
         if (flags['silent'] !== true) {
             const size = fs.stat(outPath).size;
             console.log(`${C.green('✔')} Packed ${Object.keys(manifest.modules).length} modules (${fmtBytes(size)})`);
@@ -111,7 +111,7 @@ export async function runPack(
         console.error(`${C.warn('⚠')} Pack failed: ${e instanceof Error ? e.message : String(e)}`);
         throw new CliExit(1);
     } finally {
-        runtime.cleanup();
+        app.cleanup();
     }
 }
 

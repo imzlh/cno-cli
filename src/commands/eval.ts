@@ -22,7 +22,6 @@ export async function runEval(opts: EvalOpts): Promise<void> {
     const flags = effectiveRuntimeFlags(opts.kernel, opts.flags);
     const cwd      = os.cwd;
     const ext      = sourceExtension(flags.ext) ?? 'ts';
-    const format   = ext === 'cjs' || ext === 'cts' ? 'cjs' : 'esm';
     const evalPath = joinPaths(cwd, `<eval>.${ext}`);
     const fileCfg  = loadConfigFile(cwd);
 
@@ -39,17 +38,15 @@ export async function runEval(opts: EvalOpts): Promise<void> {
     let session: KernelRuntime | undefined;
     try {
         session = await openKernelRuntime(opts.kernel, evalPath, cfg, cwd);
-        const { runtime } = session;
+        const { runtime, resolver } = session.application;
         await session.initialize(opts.rawArgs);
 
         publishChannel(CHANNEL_MAIN_SCRIPT, entryUrl(evalPath));
         const code = flags.print === true
-            ? format === 'cjs' ? `console.log(${opts.code})` : `console.log(await (${opts.code}))`
+            ? `console.log(await (${opts.code}))`
             : opts.code;
-        const mod = runtime.loadSourceEntry(code, evalPath, { main: true }, { lang: ext, format });
-        // evalTracked: a self-require() of <eval> aborts the process otherwise.
-        await runtime.compiler.evalTracked(mod);
-        runtime.flushLock();
+        await runtime.evaluateSourceEntry(code, evalPath, { lang: ext });
+        resolver.flushLock();
     } catch (e) {
         if (e instanceof CliCommandError) throw e;
         throw new CliCommandError(e, '<eval>');

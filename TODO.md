@@ -1,5 +1,58 @@
 # TODO
 
+## Handoff Update (2026-12-03, CTS v4 Unified Loader)
+
+CTS v4 replaces the split CJS/ESM execution architecture with one strict
+QuickJS module pipeline. CTS is an embeddable loader with a small standalone
+run/eval entry; cno-cli retains project workflows, compatibility APIs, cache
+installation, tasks and JSPACK construction. The implementation is committed
+locally in dependency order. No full test suite or fresh build was run for this
+handoff; review and validation scope stayed intentionally narrow.
+
+### Commits
+
+- QuickJS: `6c68294` adds staged module transactions, deferred loading and host
+  bindings. Source review found and fixed an allocation-failure cleanup edge in
+  the star-export bytecode reader before commit.
+- circu.js: `99aaf56` exposes the module transaction/state APIs and bytecode
+  ABI/debug flags to the runtime and TypeScript declarations.
+- ext-oxc: `73f0cb6` adds compiler revision data to native transform cache keys.
+- Sucrase: `9372695` reduces repeated delimiter scans in comment, regexp and
+  template tokenization; review found no confirmed correctness issue.
+- cno: `717735e` replaces the legacy Node module loader adapter with the
+  unified CTS bridge.
+- CTS: `e45b9e0` moves to version `4.0.0`, replaces CJS/ESM compilers with the
+  unified runtime, moves host workflows out of CTS, and updates the Sucrase
+  pointer; `02b9b56` adds its numeric module model, graph, transaction, loader
+  extension and source-provider core.
+- Root integration and gitlink updates remain uncommitted at this handoff.
+
+### Review And Validation
+
+- Bounded source review found no actionable root `--ext` entry-resolution
+  regression and no actionable OXC API ownership issue. The earlier source-map
+  warm-cache concern is handled by raw-debug artifact serialization.
+- `git diff --check` passed in the edited owning repositories. This is a
+  whitespace check only, not a build, type-check or runtime validation.
+- No tests, builds or type-checks were run for this turn. Earlier checks in the
+  ongoing implementation are not fresh evidence for this committed snapshot.
+- Root `tests/cts/*` changes are v4 integration coverage. Concurrent Bun,
+  Deno, Node and WebAPI test changes are unrelated and must remain uncommitted
+  unless separately reviewed and explicitly grouped.
+
+### Next Steps
+
+1. Commit the root application integration, maintainer guide, v4 architecture
+   document, and matching nested gitlinks; commit the CTS integration tests in
+   a separate root commit.
+2. Preserve the unrelated dirty compatibility-test changes and any subsequent
+   maintainer edits. Do not blanket-stage, reset, clean or push.
+3. If the user requests validation, choose only a focused check justified by
+   the changed contract; do not run the full suite by default. Existing staged
+   binaries may not contain these native/CTS changes.
+4. Root package version remains `1.1.0`; CTS package version is `4.0.0`. Do not
+   bump the CLI version merely to mirror the loader's major version.
+
 ## Handoff Update (2026-12-02, Project-Wide Maintenance and TLS Closure)
 
 This turn continued maintenance across all of `cno-cli`: CLI/Inspector, CTS, Web/Deno/Node/Bun, HTTP, circu.js/native, OXC/QUIC, tests, and documentation—not just the transformer. Work stayed local and was committed in independent owning-repository batches. A fresh native build and focused runtime tests passed; no full-suite result is claimed.
