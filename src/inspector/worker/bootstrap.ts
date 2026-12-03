@@ -17,8 +17,7 @@ import {
 	type ConsolePayload,
 	type FetchInterceptPayload,
 	type FetchInterceptCanceledPayload,
-	type NetFetchEvent,
-	type NetServeEvent,
+	type NetworkEvent,
 	type NetWSEvent,
 	type PipeMsg,
 	type ScriptParsedPayload,
@@ -140,16 +139,13 @@ export function bootstrapDebugWorker(): void {
 				runtimeDomain.onBindingCalled(payload.name, payload.payload)
 				break
 			}
-			case WorkerEvent.NetFetch: {
-				networkDomain.onFetchEvent(params as NetFetchEvent)
+			case WorkerEvent.NetFetch:
+			case WorkerEvent.NetServe: {
+				networkDomain.onNetworkEvent(params as NetworkEvent)
 				break
 			}
 			case WorkerEvent.NetWs: {
 				networkDomain.onWSEvent(params as NetWSEvent)
-				break
-			}
-			case WorkerEvent.NetServe: {
-				networkDomain.onServeEvent(params as NetServeEvent)
 				break
 			}
 			case WorkerEvent.FetchIntercept: {

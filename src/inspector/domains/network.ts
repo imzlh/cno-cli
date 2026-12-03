@@ -11,16 +11,14 @@ import {
 } from '../../../cno/src/utils/network-hooks'
 import { getMemoryTier, getTierLimits } from '../../../cno/src/utils/memory-tier'
 import {
-	NetFetchKind,
-	NetServeKind,
+	NetworkEventKind,
 	NetWSKind,
 	type ConsoleCallFrame,
-	type NetFetchEvent,
-	type NetFetchReq,
-	type NetFetchRes,
-	type NetServeEvent,
-	type NetServeReq,
-	type NetServeRes,
+	type NetworkData,
+	type NetworkEvent,
+	type NetworkDone,
+	type NetworkRequest,
+	type NetworkResponse,
 	type NetWSEvent,
 	type FetchConnection,
 	type NetworkSource,
@@ -344,75 +342,54 @@ export class NetworkDomain extends Domain {
 		}
 	}
 
-	// ── fetch hook → CDP ──────────────────────────────────────────
-	onFetchEvent(data: NetFetchEvent): void {
+	onNetworkEvent(data: NetworkEvent): void {
 		if (!this.enabled) return
 		switch (data.ev) {
-			case NetFetchKind.Req: {
-				this.handleNetworkRequest(data, data.resourceType ?? 'Fetch')
+			case NetworkEventKind.Req: {
+				this.handleNetworkRequest(data, data.source === 'fetch'
+					? data.resourceType ?? 'Fetch'
+					: this.classifyServeResourceType(data.url, data.headers))
 				break
 			}
-			case NetFetchKind.Res: {
-				if (!this.announced.has(data.requestId)) return
+			case NetworkEventKind.Res: {
+				if (data.source === 'fetch' && !this.announced.has(data.requestId)) return
 				const timestamp = data.timestamp
 				const meta = this.reqMeta.get(data.requestId)
 				const start = meta?.startTime ?? timestamp
-				const resourceType = meta?.resourceType ?? 'Fetch'
-				if (meta) meta.responseHeaders = data.headers
-				const conn = data.connection
-				const t = conn?.timing
-				const url = data.url ?? meta?.url ?? ''
-				const requestHeaders = data.requestHeaders ?? meta?.requestHeaders ?? {}
-				const responseHeadersText = t?.responseHeadersText ?? this.buildHeadersText(data.headers, data.status, conn?.httpVersion)
-				const requestHeadersText = t?.requestHeadersText ?? this.buildRequestHeadersText(meta?.method ?? 'GET', url, requestHeaders, conn?.httpVersion)
-				const actualRequestHeaders = this.headersTextToRecord(requestHeadersText, requestHeaders)
-				this.event('Network.requestWillBeSentExtraInfo', {
-					requestId: data.requestId,
-					associatedCookies: [],
-					headers: actualRequestHeaders,
-					connectTiming: { requestTime: start },
-					siteHasCookieInOtherPartition: false,
-				})
-				this.emitNetworkResponse(data, resourceType, {
-					url,
-					statusText: statusText(data.status),
-					headersText: responseHeadersText,
-					requestHeaders: actualRequestHeaders,
-					requestHeadersText,
-					mimeType: t?.contentType ?? this.headerValue(data.headers, 'content-type') ?? '',
-					connectionReused: (t?.numConnects ?? 1) === 0,
-					connectionId: conn ? this.connectionId(conn) : 0,
-					remoteIPAddress: conn?.remoteIPAddress ?? '',
-					remotePort: conn?.remotePort ?? 0,
-					protocol: protocolFromVersion(conn?.httpVersion),
-					securityState: this.securityState(url, t?.sslVerifyResult),
-					timing: this.normalizeTiming(this.buildTiming(start, conn)),
-				})
-				break
-			}
-			case NetFetchKind.Data: {
-				this.handleNetworkDataEvent(data)
-				break
-			}
-			case NetFetchKind.Done: {
-				this.handleNetworkDoneEvent(data.source, data)
-				break
-			}
-		}
-	}
-
-	// ── websocket hook → CDP ─────────────────────────────────────
-	onServeEvent(data: NetServeEvent): void {
-		if (!this.enabled) return
-		switch (data.ev) {
-			case NetServeKind.Req: {
-				this.handleNetworkRequest(data, this.classifyServeResourceType(data.url, data.headers))
-				break
-			}
-			case NetServeKind.Res: {
-				const timestamp = data.timestamp
-				const meta = this.reqMeta.get(data.requestId)
-				const start = meta?.startTime ?? timestamp
+				if (data.source === 'fetch') {
+					const resourceType = meta?.resourceType ?? 'Fetch'
+					if (meta) meta.responseHeaders = data.headers
+					const conn = data.connection
+					const t = conn?.timing
+					const url = data.url ?? meta?.url ?? ''
+					const requestHeaders = data.requestHeaders ?? meta?.requestHeaders ?? {}
+					const responseHeadersText = t?.responseHeadersText ?? this.buildHeadersText(data.headers, data.status, conn?.httpVersion)
+					const requestHeadersText = t?.requestHeadersText ?? this.buildRequestHeadersText(meta?.method ?? 'GET', url, requestHeaders, conn?.httpVersion)
+					const actualRequestHeaders = this.headersTextToRecord(requestHeadersText, requestHeaders)
+					this.event('Network.requestWillBeSentExtraInfo', {
+						requestId: data.requestId,
+						associatedCookies: [],
+						headers: actualRequestHeaders,
+						connectTiming: { requestTime: start },
+						siteHasCookieInOtherPartition: false,
+					})
+					this.emitNetworkResponse(data, resourceType, {
+						url,
+						statusText: statusText(data.status),
+						headersText: responseHeadersText,
+						requestHeaders: actualRequestHeaders,
+						requestHeadersText,
+						mimeType: t?.contentType ?? this.headerValue(data.headers, 'content-type') ?? '',
+						connectionReused: (t?.numConnects ?? 1) === 0,
+						connectionId: conn ? this.connectionId(conn) : 0,
+						remoteIPAddress: conn?.remoteIPAddress ?? '',
+						remotePort: conn?.remotePort ?? 0,
+						protocol: protocolFromVersion(conn?.httpVersion),
+						securityState: this.securityState(url, t?.sslVerifyResult),
+						timing: this.normalizeTiming(this.buildTiming(start, conn)),
+					})
+					break
+				}
 				const resourceType = this.classifyServeResourceType(data.url, meta?.requestHeaders ?? {}, data.headers)
 				if (meta) {
 					meta.responseHeaders = data.headers
@@ -445,12 +422,12 @@ export class NetworkDomain extends Domain {
 				}
 				break
 			}
-			case NetServeKind.Data: {
+			case NetworkEventKind.Data: {
 				this.handleNetworkDataEvent(data)
 				break
 			}
-			case NetServeKind.Done: {
-				this.handleNetworkDoneEvent(data.source, data)
+			case NetworkEventKind.Done: {
+				this.handleNetworkDoneEvent(data)
 				break
 			}
 		}
@@ -535,7 +512,7 @@ export class NetworkDomain extends Domain {
 		this.cleanupStaleEntries(data.timestamp)
 	}
 
-	private handleNetworkRequest(data: NetFetchReq | NetServeReq, resourceType: string): void {
+	private handleNetworkRequest(data: NetworkRequest, resourceType: string): void {
 		this.cacheRequestBody(data.requestId, data.postData)
 		this.lastSeen.set(data.requestId, data.timestamp)
 		this.reqMeta.set(data.requestId, {
@@ -592,7 +569,7 @@ export class NetworkDomain extends Domain {
 	}
 
 	private emitNetworkResponse(
-		data: NetFetchRes | NetServeRes,
+		data: NetworkResponse,
 		resourceType: string,
 		response: Record<string, unknown> & { headersText: string },
 	): void {
@@ -624,7 +601,7 @@ export class NetworkDomain extends Domain {
 		})
 	}
 
-	private handleNetworkDataEvent(data: { requestId: string; timestamp: number; data: Uint8Array; byteLength: number }): void {
+	private handleNetworkDataEvent(data: NetworkData): void {
 		// No requestWillBeSent for this id in this session → DevTools would get a
 		// dataReceived for an unknown request. Also avoids buffering a body that
 		// getResponseBody must never hand back.
@@ -652,10 +629,7 @@ export class NetworkDomain extends Domain {
 		this.event('Network.dataReceived', params)
 	}
 
-	private handleNetworkDoneEvent(
-		source: NetworkSource,
-		data: { requestId: string; timestamp: number; success: boolean; errorText?: string; body?: Uint8Array[]; totalBytes?: number; connection?: FetchConnection },
-	): void {
+	private handleNetworkDoneEvent(data: NetworkDone): void {
 		const announced = this.announced.has(data.requestId)
 		const meta = this.reqMeta.get(data.requestId)
 		const pendingEntry = this.pendingBodies.get(data.requestId)
@@ -692,7 +666,7 @@ export class NetworkDomain extends Domain {
 		const isWsUpgrade = this.wsUpgradeRequests.has(data.requestId)
 		if (!isWsUpgrade) {
 			if (data.success) {
-				const encodedDataLength = source === 'fetch'
+				const encodedDataLength = data.source === 'fetch'
 					? (data.connection?.timing?.sizeDownload ?? data.connection?.downloadSize ?? data.totalBytes ?? bodyEntry?.data?.byteLength ?? 0)
 					: (bodyEntry?.data?.byteLength ?? 0)
 				this.event('Network.loadingFinished', {

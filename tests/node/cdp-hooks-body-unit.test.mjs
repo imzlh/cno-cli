@@ -111,10 +111,10 @@ test('hooks body states retain source-specific events, metadata and independent 
         f.callbacks[source].onResponse({ ...info, status: 200, statusText: 'OK', resourceType: 'XHR', connection });
     }
     assert.deepEqual(f.events.map(event => [event.ev, event.params.ev, event.params.source]), [
-        [wire.WorkerEvent.NetFetch, wire.NetFetchKind.Req, 'fetch'],
-        [wire.WorkerEvent.NetFetch, wire.NetFetchKind.Res, 'fetch'],
-        [wire.WorkerEvent.NetServe, wire.NetServeKind.Req, 'serve'],
-        [wire.WorkerEvent.NetServe, wire.NetServeKind.Res, 'serve'],
+        [wire.WorkerEvent.NetFetch, wire.NetworkEventKind.Req, 'fetch'],
+        [wire.WorkerEvent.NetFetch, wire.NetworkEventKind.Res, 'fetch'],
+        [wire.WorkerEvent.NetServe, wire.NetworkEventKind.Req, 'serve'],
+        [wire.WorkerEvent.NetServe, wire.NetworkEventKind.Res, 'serve'],
     ]);
     assert.equal(f.events[0].params.postData, undefined);
     assert.equal(f.events[0].params.resourceType, 'XHR');
@@ -129,12 +129,12 @@ test('hooks body states retain source-specific events, metadata and independent 
     assert.equal(f.hooks.memoryUsage().serveBodyBufferBytes, 3);
     const fetchDone = f.finish('fetch', 'same', { connection, success: false, errorText: 'failed' });
     assert.deepEqual(structuredClone(fetchDone), {
-        ev: wire.NetFetchKind.Done, source: 'fetch', requestId: 'same', timestamp: 200,
+        ev: wire.NetworkEventKind.Done, source: 'fetch', requestId: 'same', timestamp: 200,
         success: false, errorText: 'failed', connection, body: [new Uint8Array([1, 2])], totalBytes: 2,
     });
     assert.equal(f.states.serve.bytes, 3, 'finishing fetch must not clear the same serve id');
     const serveDone = f.finish('serve', 'same', { connection });
-    assert.equal(serveDone.ev, wire.NetServeKind.Done);
+    assert.equal(serveDone.ev, wire.NetworkEventKind.Done);
     assert.equal(serveDone.source, 'serve');
     assert.equal(serveDone.totalBytes, 3);
     assert.deepEqual(bytesOf(serveDone.body), [[3, 4, 5]]);
@@ -162,8 +162,7 @@ for (const source of ['fetch', 'serve']) {
         assert.deepEqual(f.events.map(({ params }) => [params.source, params.data.byteLength, params.byteLength]),
             [[source, 0, 13], [source, 0, 5]]);
         const event = source === 'fetch' ? wire.WorkerEvent.NetFetch : wire.WorkerEvent.NetServe;
-        const kind = source === 'fetch' ? wire.NetFetchKind.Data : wire.NetServeKind.Data;
-        assert.ok(f.events.every(({ ev, params }) => ev === event && params.ev === kind && params.timestamp === 200));
+        assert.ok(f.events.every(({ ev, params }) => ev === event && params.ev === wire.NetworkEventKind.Data && params.timestamp === 200));
 
         assert.deepEqual([...f.hooks.enableStreamingForRequest('body', source)], [1, 2, 3, 4]);
         state.dropped.add('body'); // Live streaming takes precedence if both flags are present.

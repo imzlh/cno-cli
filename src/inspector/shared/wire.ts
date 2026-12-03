@@ -33,8 +33,7 @@ export function isWorkerEvent(value: unknown): value is WorkerEvent {
 	return typeof value === 'number' && WorkerEvent[value] !== undefined
 }
 
-/** Sub-type tag carried inside a NetFetch event payload. */
-export enum NetFetchKind {
+export enum NetworkEventKind {
 	Req = 0,
 	Res = 1,
 	Data = 2,
@@ -99,7 +98,8 @@ export type FetchConnection = FetchConnectionInfo
 
 export type NetworkSource = 'fetch' | 'serve'
 
-interface NetworkRequestBase {
+export type NetworkRequest = {
+	ev: NetworkEventKind.Req
 	requestId: string
 	timestamp: number
 	url: string
@@ -107,23 +107,33 @@ interface NetworkRequestBase {
 	headers: Record<string, string>
 	postData?: Uint8Array
 	callFrames?: ConsoleCallFrame[]
-}
+} & (
+	| { source: 'fetch'; status?: number; resourceType?: 'Fetch' | 'XHR' }
+	| { source: 'serve' }
+)
 
-interface NetworkResponseBase {
+export type NetworkResponse = {
+	ev: NetworkEventKind.Res
 	requestId: string
 	timestamp: number
 	status: number
 	headers: Record<string, string>
-}
+} & (
+	| { source: 'fetch'; url?: string; requestHeaders?: Record<string, string>; connection?: FetchConnection }
+	| { source: 'serve'; url: string; statusText?: string }
+)
 
-interface NetworkDataBase {
+export interface NetworkData {
+	ev: NetworkEventKind.Data
+	source: NetworkSource
 	requestId: string
 	timestamp: number
 	data: Uint8Array
 	byteLength: number
 }
 
-interface NetworkDoneBase {
+export type NetworkDone = {
+	ev: NetworkEventKind.Done
 	requestId: string
 	timestamp: number
 	success: boolean
@@ -132,66 +142,12 @@ interface NetworkDoneBase {
 	body?: Uint8Array[]
 	/** Total byte length of all body chunks. */
 	totalBytes?: number
-}
+} & (
+	| { source: 'fetch'; connection?: FetchConnection }
+	| { source: 'serve' }
+)
 
-export interface NetFetchReq extends NetworkRequestBase {
-	ev: NetFetchKind.Req
-	source: 'fetch'
-	status?: number
-	resourceType?: 'Fetch' | 'XHR'
-}
-
-export interface NetFetchRes extends NetworkResponseBase {
-	ev: NetFetchKind.Res
-	source: 'fetch'
-	url?: string
-	requestHeaders?: Record<string, string>
-	connection?: FetchConnection
-}
-
-export interface NetFetchData extends NetworkDataBase {
-	ev: NetFetchKind.Data
-	source: 'fetch'
-}
-
-export interface NetFetchDone extends NetworkDoneBase {
-	ev: NetFetchKind.Done
-	source: 'fetch'
-	connection?: FetchConnection
-}
-
-export type NetFetchEvent = NetFetchReq | NetFetchRes | NetFetchData | NetFetchDone
-
-export enum NetServeKind {
-	Req = 0,
-	Res = 1,
-	Data = 2,
-	Done = 3,
-}
-
-export interface NetServeReq extends NetworkRequestBase {
-	ev: NetServeKind.Req
-	source: 'serve'
-}
-
-export interface NetServeRes extends NetworkResponseBase {
-	ev: NetServeKind.Res
-	source: 'serve'
-	url: string
-	statusText?: string
-}
-
-export interface NetServeData extends NetworkDataBase {
-	ev: NetServeKind.Data
-	source: 'serve'
-}
-
-export interface NetServeDone extends NetworkDoneBase {
-	ev: NetServeKind.Done
-	source: 'serve'
-}
-
-export type NetServeEvent = NetServeReq | NetServeRes | NetServeData | NetServeDone
+export type NetworkEvent = NetworkRequest | NetworkResponse | NetworkData | NetworkDone
 
 // network: websocket and fetch events
 export interface NetWSCreated {

@@ -4,7 +4,7 @@
  * `src/inspector/**` is compiled into cno.exe, but importing a domain by
  * relative path loads the TypeScript from disk, so these exercise the working
  * tree with no rebuild. NetworkDomain is driven directly through its hook entry
- * points (onFetchEvent / onServeEvent / onWSEvent) and its CDP commands through
+ * points (onNetworkEvent / onWSEvent) and its CDP commands through
  * a real CDPDispatcher.
  *
  * Node's inspector DOES implement the Network domain, so ordering/terminal-event
@@ -19,7 +19,7 @@ import type { Serializer } from '../../src/inspector/main/remote-object';
 import { CDPDispatcher, CDPError, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
 import type { MainEndpoint } from '../../src/inspector/transport/main-endpoint';
 import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
-import { NetFetchKind, NetServeKind, NetWSKind, WorkerEvent } from '../../src/inspector/shared/wire';
+import { NetworkEventKind, NetWSKind, WorkerEvent } from '../../src/inspector/shared/wire';
 import { getTierLimits } from '../../cno/src/utils/memory-tier';
 import { getFetchHook, getServeHook } from '../../cno/src/utils/network-hooks';
 
@@ -46,26 +46,26 @@ async function enabledDomain(): Promise<ReturnType<typeof newDomain>> {
 }
 
 function fetchReq(net: NetworkDomain, id: string, t = 1): void {
-    net.onFetchEvent({
-        ev: NetFetchKind.Req, source: 'fetch', requestId: id, timestamp: t,
+    net.onNetworkEvent({
+        ev: NetworkEventKind.Req, source: 'fetch', requestId: id, timestamp: t,
         url: 'https://example.test/a', method: 'GET', headers: {}, resourceType: 'Fetch',
     });
 }
 function fetchRes(net: NetworkDomain, id: string, t = 2): void {
-    net.onFetchEvent({
-        ev: NetFetchKind.Res, source: 'fetch', requestId: id, timestamp: t,
+    net.onNetworkEvent({
+        ev: NetworkEventKind.Res, source: 'fetch', requestId: id, timestamp: t,
         url: 'https://example.test/a', status: 200, headers: { 'content-type': 'text/plain' },
     });
 }
 function fetchData(net: NetworkDomain, id: string, n: number, t = 3, data: Uint8Array = new Uint8Array(0)): void {
-    net.onFetchEvent({
-        ev: NetFetchKind.Data, source: 'fetch', requestId: id, timestamp: t,
+    net.onNetworkEvent({
+        ev: NetworkEventKind.Data, source: 'fetch', requestId: id, timestamp: t,
         data, byteLength: n,
     });
 }
 function fetchDone(net: NetworkDomain, id: string, success = true, t = 4, errorText?: string, body?: Uint8Array[]): void {
-    net.onFetchEvent({
-        ev: NetFetchKind.Done, source: 'fetch', requestId: id, timestamp: t,
+    net.onNetworkEvent({
+        ev: NetworkEventKind.Done, source: 'fetch', requestId: id, timestamp: t,
         success, errorText, body,
         totalBytes: body?.reduce((total, chunk) => total + chunk.byteLength, 0),
     });
@@ -89,8 +89,9 @@ for (const source of ['fetch', 'serve'] as const) {
         });
         const endpoint = {
             emit(event: WorkerEvent, params: unknown) {
-                if (event === WorkerEvent.NetFetch) net.onFetchEvent(params as Parameters<NetworkDomain['onFetchEvent']>[0]);
-                if (event === WorkerEvent.NetServe) net.onServeEvent(params as Parameters<NetworkDomain['onServeEvent']>[0]);
+                if (event === WorkerEvent.NetFetch || event === WorkerEvent.NetServe) {
+                    net.onNetworkEvent(params as Parameters<NetworkDomain['onNetworkEvent']>[0]);
+                }
             },
         } as unknown as MainEndpoint;
         hooks = new Hooks(endpoint, {} as Serializer);
@@ -159,8 +160,8 @@ for (const source of ['fetch', 'serve'] as const) {
                 url: 'https://example.test/api', method: source === 'serve' ? 'POST' : 'GET', headers: {},
                 callFrames: withStack ? [callFrame] : undefined,
             };
-            if (source === 'fetch') net.onFetchEvent({ ...request, ev: NetFetchKind.Req, source, resourceType: 'Fetch' });
-            else net.onServeEvent({ ...request, ev: NetServeKind.Req, source });
+            if (source === 'fetch') net.onNetworkEvent({ ...request, ev: NetworkEventKind.Req, source, resourceType: 'Fetch' });
+            else net.onNetworkEvent({ ...request, ev: NetworkEventKind.Req, source });
         }
 
         deepStrictEqual(events.filter((event) => event.method === 'Network.requestWillBeSent').map((event) => ({
@@ -246,8 +247,8 @@ Deno.test('network: an oversized completed body does not evict readable cached b
     const over = PREVIEW_CAP + 1;
     fetchReq(net, 'big-complete');
     fetchRes(net, 'big-complete');
-    net.onFetchEvent({
-        ev: NetFetchKind.Done, source: 'fetch', requestId: 'big-complete', timestamp: 4,
+    net.onNetworkEvent({
+        ev: NetworkEventKind.Done, source: 'fetch', requestId: 'big-complete', timestamp: 4,
         success: true, body: [new Uint8Array(over)], totalBytes: over,
     });
 
@@ -563,13 +564,13 @@ Deno.test('network: a websocket runs created -> handshake -> frames -> closed', 
 
 Deno.test('network: a websocket upgrade does not also report an HTTP terminal event', async () => {
     const { net, events } = await enabledDomain();
-    net.onServeEvent({
-        ev: NetServeKind.Req, source: 'serve', requestId: 'u1', timestamp: 1,
+    net.onNetworkEvent({
+        ev: NetworkEventKind.Req, source: 'serve', requestId: 'u1', timestamp: 1,
         url: 'http://127.0.0.1:8000/ws', method: 'GET',
         headers: { upgrade: 'websocket', connection: 'Upgrade' },
     });
-    net.onServeEvent({
-        ev: NetServeKind.Done, source: 'serve', requestId: 'u1', timestamp: 2, success: true,
+    net.onNetworkEvent({
+        ev: NetworkEventKind.Done, source: 'serve', requestId: 'u1', timestamp: 2, success: true,
     });
     const seq = forId(events, 'u1');
     ok(!seq.includes('Network.loadingFinished'), 'an upgrade must not close as a plain HTTP load');

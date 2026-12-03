@@ -30,8 +30,7 @@ import { native } from '../shared/native'
 import { remapConsoleFrameDetailed, type SourceMapLookup } from '../shared/console-utils'
 import { isUserFile, normalizeScriptPath } from '../shared/user-files'
 import {
-	NetFetchKind,
-	NetServeKind,
+	NetworkEventKind,
 	NetWSKind,
 	WorkerEvent,
 	type BindingCalledPayload,
@@ -39,12 +38,9 @@ import {
 	type ConsolePayload,
 	type FetchInterceptPayload,
 	type FetchInterceptCanceledPayload,
-	type NetFetchDone,
-	type NetFetchReq,
-	type NetFetchRes,
-	type NetServeDone,
-	type NetServeReq,
-	type NetServeRes,
+	type NetworkDone,
+	type NetworkRequest,
+	type NetworkResponse,
 	type NetWSClosed,
 	type NetWSCreated,
 	type NetWSFrame,
@@ -219,7 +215,7 @@ export class Hooks {
 		setFetchHook({
 			onRequest: (i: FetchRequestInfo) =>
 				this.safeEmit(WorkerEvent.NetFetch, {
-					ev: NetFetchKind.Req,
+					ev: NetworkEventKind.Req,
 					source: 'fetch',
 					requestId: i.requestId,
 					timestamp: i.timestamp,
@@ -229,10 +225,10 @@ export class Hooks {
 					postData: i.postData ?? undefined,
 					callFrames: this.normalizeNetworkCallFrames(i.callFrames),
 					resourceType: i.resourceType,
-				} satisfies NetFetchReq),
+				} satisfies NetworkRequest),
 			onResponse: (i: FetchResponseInfo) =>
 				this.safeEmit(WorkerEvent.NetFetch, {
-					ev: NetFetchKind.Res,
+					ev: NetworkEventKind.Res,
 					source: 'fetch',
 					requestId: i.requestId,
 					timestamp: i.timestamp,
@@ -241,27 +237,27 @@ export class Hooks {
 					headers: i.headers,
 					requestHeaders: i.requestHeaders,
 					connection: i.connection,
-				} satisfies NetFetchRes),
+				} satisfies NetworkResponse),
 			onData: (i: FetchDataInfo) => {
 				// Buffer on the main thread; flushed with the Done event.
 				this.handleBodyData('fetch', i)
 			},
 			onFinished: (i: FetchFinishedInfo) =>
 				this.finishBody({
-					ev: NetFetchKind.Done,
+					ev: NetworkEventKind.Done,
 					source: 'fetch',
 					requestId: i.requestId,
 					timestamp: i.timestamp,
 					success: i.success,
 					errorText: i.errorText,
 					connection: i.connection,
-				} satisfies NetFetchDone),
+				} satisfies NetworkDone),
 		})
 
 		setServeHook({
 			onRequest: (i: ServeRequestInfo) =>
 				this.safeEmit(WorkerEvent.NetServe, {
-					ev: NetServeKind.Req,
+					ev: NetworkEventKind.Req,
 					source: 'serve',
 					requestId: i.requestId,
 					timestamp: i.timestamp,
@@ -270,10 +266,10 @@ export class Hooks {
 					headers: i.headers,
 					postData: i.postData ?? undefined,
 					callFrames: this.normalizeNetworkCallFrames(i.callFrames),
-				} satisfies NetServeReq),
+				} satisfies NetworkRequest),
 			onResponse: (i: ServeResponseInfo) =>
 				this.safeEmit(WorkerEvent.NetServe, {
-					ev: NetServeKind.Res,
+					ev: NetworkEventKind.Res,
 					source: 'serve',
 					requestId: i.requestId,
 					timestamp: i.timestamp,
@@ -281,20 +277,20 @@ export class Hooks {
 					status: i.status,
 					statusText: i.statusText,
 					headers: i.headers,
-				} satisfies NetServeRes),
+				} satisfies NetworkResponse),
 			onData: (i: ServeDataInfo) => {
 				// Buffer body chunks on the main thread — flushed with Done event.
 				this.handleBodyData('serve', i)
 			},
 			onFinished: (i: ServeFinishedInfo) =>
 				this.finishBody({
-					ev: NetServeKind.Done,
+					ev: NetworkEventKind.Done,
 					source: 'serve',
 					requestId: i.requestId,
 					timestamp: i.timestamp,
 					success: i.success,
 					errorText: i.errorText,
-				} satisfies NetServeDone),
+				} satisfies NetworkDone),
 		})
 
 		setWebSocketHook({
@@ -581,7 +577,7 @@ export class Hooks {
 			data = new Uint8Array(0)
 		}
 		this.safeEmit(source === 'fetch' ? WorkerEvent.NetFetch : WorkerEvent.NetServe, {
-			ev: source === 'fetch' ? NetFetchKind.Data : NetServeKind.Data,
+			ev: NetworkEventKind.Data,
 			source,
 			requestId: i.requestId,
 			timestamp: i.timestamp,
@@ -590,7 +586,7 @@ export class Hooks {
 		})
 	}
 
-	private finishBody(payload: NetFetchDone | NetServeDone): void {
+	private finishBody(payload: NetworkDone): void {
 		const state = this.bodySources[payload.source]
 		const requestId = payload.requestId
 		const buf = state.buffers.get(requestId)
