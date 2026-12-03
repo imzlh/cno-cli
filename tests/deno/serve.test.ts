@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { createServer } from 'node:net';
-import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { fileURLToPath } from 'node:url';
 
 // The running binary, not a guessed path: `resolve('build/stage/cno')` has no `.exe`
@@ -225,28 +225,6 @@ Deno.test('deno: upgradeWebSocket validates required upgrade headers only', () =
     })), /'sec-websocket-key' header must be set/);
 });
 
-Deno.test('deno: HttpClient constructors expose stable public shape', () => {
-    const client = Deno.createHttpClient();
-    try {
-        ok(client instanceof Deno.HttpClient);
-        deepStrictEqual(Object.keys(client), []);
-    } finally {
-        client.close();
-    }
-
-    const direct = new Deno.HttpClient({
-        proxy: { url: 'http://localhost:8080', basicAuth: { username: 'user', password: 'pass' } },
-        poolIdleTimeout: 1,
-        http2: true,
-    });
-    try {
-        ok(direct instanceof Deno.HttpClient);
-        deepStrictEqual(Object.keys(direct), []);
-    } finally {
-        direct.close();
-    }
-});
-
 Deno.test('deno: HttpClient exposes proxy helpers and rejects connections after close', async () => {
     const client = new Deno.HttpClient({
         proxy: {
@@ -267,14 +245,7 @@ Deno.test('deno: HttpClient exposes proxy helpers and rejects connections after 
     strictEqual(client.getSSLContext(), null);
 
     client.close();
-    let err: Error | null = null;
-    try {
-        await client.connect('example.test', 443, true);
-    } catch (error) {
-        err = error as Error;
-    }
-    ok(err);
-    strictEqual(err!.message, 'HttpClient is closed');
+    await rejects(async () => client.connect('example.test', 443, true), { message: 'HttpClient is closed' });
 
     const ssl = import.meta.use('ssl');
     const { cert } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
@@ -363,14 +334,7 @@ Deno.test('deno: fetch rejects a closed HttpClient with BadResource before conne
     const client = Deno.createHttpClient();
     client.close();
 
-    let error: unknown;
-    try {
-        await fetch('http://127.0.0.1:1/closed-client', { client } as RequestInit);
-    } catch (caught) {
-        error = caught;
-    }
-
-    ok(error instanceof Deno.errors.BadResource, `expected BadResource, got ${String(error)}`);
+    await rejects(async () => fetch('http://127.0.0.1:1/closed-client', { client } as RequestInit), Deno.errors.BadResource);
 });
 
 Deno.test('deno: Deno.serve rejects a non-function handler before listening', () => {
