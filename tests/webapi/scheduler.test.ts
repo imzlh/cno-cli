@@ -82,12 +82,8 @@ Deno.test('scheduler upstream: TaskController validates priority and exposes web
     strictEqual(Object.prototype.toString.call(tc), '[object TaskController]');
     strictEqual(Object.prototype.toString.call(tc.signal), '[object TaskSignal]');
     strictEqual(tc.signal.priority, 'user-blocking');
-});
-
-Deno.test('webapi: TaskController.abort sets aborted', () => {
-    const tc = new TaskController();
     tc.abort();
-    ok(tc.signal.aborted);
+    strictEqual(tc.signal.aborted, true);
 });
 
 Deno.test('scheduler upstream: TaskSignal forwards abort events reason and throwIfAborted', () => {

@@ -5,6 +5,12 @@ const engine = import.meta.use('engine');
 const timers = import.meta.use('timers');
 const tick = () => new Promise<void>(resolve => timers.setTimeout(resolve, 5));
 
+function dependentSignal(mode: 'any' | 'request' | 'clone', source: AbortSignal): AbortSignal {
+    if (mode === 'any') return AbortSignal.any([source]);
+    const request = new Request('http://localhost/', { signal: source });
+    return mode === 'request' ? request.signal : request.clone().signal;
+}
+
 async function collect(): Promise<void> {
     for (let i = 0; i < 3; i++) {
         await tick();
@@ -18,11 +24,7 @@ for (const mode of ['any', 'request', 'clone'] as const) {
         const parent = new AbortController();
         const refs: WeakRef<AbortSignal>[] = [];
         function discard(): void {
-            const signal = mode === 'any'
-                ? AbortSignal.any([parent.signal])
-                : mode === 'request'
-                    ? new Request('http://localhost/', { signal: parent.signal }).signal
-                    : new Request('http://localhost/', { signal: parent.signal }).clone().signal;
+            const signal = dependentSignal(mode, parent.signal);
             Object.assign(signal, { payload: new Uint8Array(64 * 1024) });
             refs.push(new WeakRef(signal));
         }
@@ -77,11 +79,7 @@ for (const mode of ['any', 'request', 'clone'] as const) {
         const reason = new Error('observed abort');
         let calls = 0;
         function subscribe(): WeakRef<AbortSignal> {
-            const signal = mode === 'any'
-                ? AbortSignal.any([parent.signal])
-                : mode === 'request'
-                    ? new Request('http://localhost/', { signal: parent.signal }).signal
-                    : new Request('http://localhost/', { signal: parent.signal }).clone().signal;
+            const signal = dependentSignal(mode, parent.signal);
             signal.addEventListener('abort', event => {
                 strictEqual((event.target as AbortSignal).reason, reason);
                 calls++;

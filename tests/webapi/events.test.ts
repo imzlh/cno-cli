@@ -64,14 +64,11 @@ Deno.test('Event and CustomEvent: types flags detail and phase constants', () =>
 // --- 5. Event preventDefault only works when cancelable --------------------
 
 Deno.test('Event: preventDefault only when cancelable', () => {
-    const e1 = new Event('x', { cancelable: true });
-    e1.preventDefault();
-    ok(e1.defaultPrevented);
-
-    const e2 = new Event('x', { cancelable: false });
-    e2.preventDefault();
-    // Node: preventDefault on non-cancelable is a no-op, does not throw
-    ok(!e2.defaultPrevented);
+    for (const cancelable of [true, false]) {
+        const event = new Event('x', { cancelable });
+        event.preventDefault();
+        strictEqual(event.defaultPrevented, cancelable);
+    }
 });
 
 Deno.test('ErrorEvent upstream: defaults init fields and inspect shape', () => {
