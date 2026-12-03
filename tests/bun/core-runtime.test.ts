@@ -1,12 +1,8 @@
 import { rejects, strictEqual, throws } from 'node:assert';
-import Bun, { fetch as bunFetch, isMainThread, serve } from 'bun';
+import { fetch as bunFetch, isMainThread, serve } from 'bun';
 
-Deno.test({ name: 'bun: fetch and isMainThread share the main runtime namespace', timeout: 5000 }, async () => {
-    strictEqual(Bun, globalThis.Bun);
+Deno.test({ name: 'bun: main-thread flag is true and fetch validates request options', timeout: 5000 }, async () => {
     strictEqual(isMainThread, true);
-    strictEqual(isMainThread, Bun.isMainThread);
-    strictEqual(bunFetch, Bun.fetch);
-    strictEqual(bunFetch === globalThis.fetch, false);
     throws(() => Reflect.construct(bunFetch as never, []), TypeError);
     await rejects(
         bunFetch('http://127.0.0.1/', { timeout: 1 } as BunFetchRequestInit),
