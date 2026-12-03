@@ -42,7 +42,7 @@ const collect = async (rs: ReadableStream<Uint8Array>): Promise<Uint8Array> => {
 // 'QueuingStrategy' ... is not a function". Both TypeError; `undefined` means absent.
 
 Deno.test('QueuingStrategy: non-callable size throws TypeError', () => {
-    for (const bad of [42, 'x', {}, null, true] as unknown[]) {
+    for (const bad of [42, 'x', {}, null, true]) {
         throws(() => new ReadableStream({}, { size: bad as never, highWaterMark: 1 }), TypeError,
             `ReadableStream must reject size=${String(bad)}`);
         throws(() => new WritableStream({}, { size: bad as never, highWaterMark: 1 }), TypeError,
@@ -53,10 +53,10 @@ Deno.test('QueuingStrategy: non-callable size throws TypeError', () => {
 });
 
 Deno.test('QueuingStrategy: absent or callable size is accepted', () => {
-    ok(new ReadableStream({}, { size: undefined, highWaterMark: 1 }));
-    ok(new ReadableStream({}, { highWaterMark: 1 }));
-    ok(new ReadableStream({}, { size: () => 1, highWaterMark: 1 }));
-    ok(new WritableStream({}, { size: () => 1, highWaterMark: 1 }));
+    new ReadableStream({}, { size: undefined, highWaterMark: 1 });
+    new ReadableStream({}, { highWaterMark: 1 });
+    new ReadableStream({}, { size: () => 1, highWaterMark: 1 });
+    new WritableStream({}, { size: () => 1, highWaterMark: 1 });
 });
 
 // --- 2. highWaterMark is a required dictionary member ----------------------
@@ -76,7 +76,7 @@ Deno.test('ByteLengthQueuingStrategy: highWaterMark is required', () => {
 });
 
 Deno.test('QueuingStrategy init must be an object', () => {
-    for (const bad of [5, 'x', null, true] as unknown[]) {
+    for (const bad of [5, 'x', null, true]) {
         throws(() => new CountQueuingStrategy(bad as never), TypeError,
             `CountQueuingStrategy must reject init=${String(bad)}`);
         throws(() => new ByteLengthQueuingStrategy(bad as never), TypeError,
@@ -110,8 +110,8 @@ Deno.test('QueuingStrategy: highWaterMark and size are enumerable prototype acce
         for (const key of ['highWaterMark', 'size']) {
             const d = Object.getOwnPropertyDescriptor(Ctor.prototype, key);
             ok(d, `${Ctor.name}.prototype.${key} must exist`);
-            strictEqual(typeof d!.get, 'function', `${Ctor.name}.${key} must be an accessor`);
-            strictEqual(d!.enumerable, true, `${Ctor.name}.${key} must be enumerable`);
+            strictEqual(typeof d.get, 'function', `${Ctor.name}.${key} must be an accessor`);
+            strictEqual(d.enumerable, true, `${Ctor.name}.${key} must be enumerable`);
         }
         // Instances carry no own data properties: the values live behind the accessors.
         deepStrictEqual(Object.getOwnPropertyNames(new Ctor({ highWaterMark: 1 })), []);
@@ -151,17 +151,17 @@ Deno.test('QueuingStrategy: subclasses pass the brand check', () => {
 // Coercion happens before the check, so `{ toString: () => 'bytes' }` is accepted.
 
 Deno.test('ReadableStream: unknown source type throws TypeError', () => {
-    for (const bad of ['nonsense', null, '', 5, 'BYTES', true] as unknown[]) {
+    for (const bad of ['nonsense', null, '', 5, 'BYTES', true]) {
         throws(() => new ReadableStream({ type: bad as never }), TypeError,
             `type=${String(bad)} must be rejected`);
     }
 });
 
 Deno.test('ReadableStream: bytes and absent type are accepted', () => {
-    ok(new ReadableStream({ type: undefined }));
-    ok(new ReadableStream({}));
-    ok(new ReadableStream({ type: 'bytes' }));
-    ok(new ReadableStream({ type: { toString: () => 'bytes' } as never }));
+    new ReadableStream({ type: undefined });
+    new ReadableStream({});
+    new ReadableStream({ type: 'bytes' });
+    new ReadableStream({ type: { toString: () => 'bytes' } as never });
 });
 
 // --- 7. getReader mode enum ----------------------------------------------
@@ -223,7 +223,7 @@ Deno.test('DecompressionStream: binary payload round-trips byte-for-byte', async
     const out = await withTimeout(collect(new Blob([bytes]).stream()
         .pipeThrough(new CompressionStream('gzip'))
         .pipeThrough(new DecompressionStream('gzip'))), 6000, 'binary round-trip');
-    deepStrictEqual(Array.from(out), Array.from(bytes));
+    deepStrictEqual(out, bytes);
 });
 
 // ============================================================================
@@ -668,7 +668,7 @@ Deno.test('TextEncoderStream: a surrogate pair split across chunks survives', as
         await writer.close();
         const flat = await withTimeout(done, 4000, `encode ${label}`);
         // The stream must agree with encoding the whole string at once.
-        deepStrictEqual(Array.from(flat), Array.from(new TextEncoder().encode(chunks.join(''))),
+        deepStrictEqual(flat, new TextEncoder().encode(chunks.join('')),
             `${label} must encode identically to TextEncoder`);
     }
 });
@@ -687,7 +687,7 @@ Deno.test('structuredClone: Blob keeps size, type and contents', async () => {
 Deno.test('structuredClone: Blob preserves binary bytes and slices', async () => {
     const bytes = new Uint8Array([0, 1, 255, 128, 0]);
     const clone = structuredClone(new Blob([bytes]));
-    deepStrictEqual(Array.from(new Uint8Array(await clone.arrayBuffer())), Array.from(bytes));
+    deepStrictEqual(new Uint8Array(await clone.arrayBuffer()), bytes);
     strictEqual(structuredClone(new Blob([])).size, 0);
     strictEqual(await structuredClone(new Blob(['0123456789']).slice(2, 5)).text(), '234');
 });

@@ -127,8 +127,8 @@ for (const terminal of ['close', 'error', 'cancel'] as const) {
 
         const retained = await terminate();
         await collect();
-        strictEqual(retained.sourceRef.deref() === undefined, true, 'a terminal stream must release its producer');
-        strictEqual(retained.callbackRef.deref() === undefined, true, 'a terminal stream must release backpressure callbacks');
+        strictEqual(retained.sourceRef.deref(), undefined, 'a terminal stream must release its producer');
+        strictEqual(retained.callbackRef.deref(), undefined, 'a terminal stream must release backpressure callbacks');
         strictEqual(retained.stream.locked, false);
     });
 }

@@ -4,6 +4,20 @@ const from = (ReadableStream as typeof ReadableStream & {
     from<T>(iterable: Iterable<T> | AsyncIterable<T>): ReadableStream<T>;
 }).from;
 
+async function within<T>(promise: Promise<T>, label: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => reject(new Error(`${label} timed out`)), 1000);
+            }),
+        ]);
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+    }
+}
+
 // ============================================================================
 // Web Streams — ReadableStream / WritableStream / TransformStream edge cases
 // ============================================================================
@@ -63,17 +77,7 @@ Deno.test('ReadableStream upstream: releaseLock rejects pending read', async () 
         ok(result instanceof Promise, 'released and invalid readers return rejected promises');
         checks.push(rejects(result, TypeError));
     }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        await Promise.race([
-            Promise.all(checks),
-            new Promise<never>((_resolve, reject) => {
-                timer = setTimeout(() => reject(new Error('reader rejection timed out')), 1000);
-            }),
-        ]);
-    } finally {
-        if (timer !== undefined) clearTimeout(timer);
-    }
+    await within(Promise.all(checks), 'reader rejection');
     const next = rs.getReader();
     await next.cancel();
 });
@@ -175,20 +179,6 @@ Deno.test('WritableStream upstream: released writer promises reject', async () =
 });
 
 Deno.test('TransformStream: readable backpressure preserves demand and capacity', async () => {
-    async function within<T>(promise: Promise<T>, label: string): Promise<T> {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-            return await Promise.race([
-                promise,
-                new Promise<never>((_resolve, reject) => {
-                    timer = setTimeout(() => reject(new Error(`${label} timed out`)), 1000);
-                }),
-            ]);
-        } finally {
-            if (timer !== undefined) clearTimeout(timer);
-        }
-    }
-
     for (const highWaterMark of [undefined, 0, 2]) {
         for (const mode of ['identity', 'filter', 'pending-reads', 'async-enqueue'] as const) {
             const label = `${mode}, readable HWM: ${highWaterMark ?? 'default'}`;
@@ -277,10 +267,9 @@ Deno.test('TransformStream: abort rejects a backpressured write without deadlock
 // --- 11. TransformStream: flush is called on close ------------------------
 
 Deno.test('TransformStream: transforms chunks and flushes on close', async () => {
-    let flushed = false;
     const ts = new TransformStream<string, string>({
         transform(chunk, ctrl) { ctrl.enqueue(chunk.toUpperCase()); },
-        flush(ctrl) { flushed = true; ctrl.enqueue('END'); },
+        flush(ctrl) { ctrl.enqueue('END'); },
     });
     const w = ts.writable.getWriter();
     const r = ts.readable.getReader();
@@ -296,7 +285,6 @@ Deno.test('TransformStream: transforms chunks and flushes on close', async () =>
     }
     await written;
     await closed;
-    ok(flushed, 'flush must be called');
     deepStrictEqual(out, ['A', 'END']);
 });
 

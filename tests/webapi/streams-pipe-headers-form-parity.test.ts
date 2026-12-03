@@ -1,5 +1,4 @@
 import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
-import { createHash } from 'node:crypto';
 
 // ============================================================================
 // Parity regression tests for pipeTo options, stream locking, async iteration,
@@ -8,11 +7,6 @@ import { createHash } from 'node:crypto';
 // Every expected value below was measured identically on node v24.18.0 and cno,
 // so a future divergence in either direction fails this file.
 // ============================================================================
-
-const sha = (b: Uint8Array | string): string =>
-    createHash('sha256').update(b as never).digest('hex').slice(0, 16);
-const hex = (b: Uint8Array): string =>
-    Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 
 const source = (n: number, onCancel?: () => void) => {
     let i = 0;
@@ -72,26 +66,18 @@ Deno.test('pipeTo: preventAbort suppresses the destination abort', async () => {
     ok(!log.some((x) => x.startsWith('abort')), 'abort must be suppressed');
 });
 
-Deno.test('pipeTo: a destination write failure cancels the source', async () => {
-    const cancels: string[] = [];
-    const rs = new ReadableStream<Uint8Array>({
-        pull(ctl) { ctl.enqueue(new Uint8Array([1])); },
-        cancel(r) { cancels.push(String((r as Error)?.message ?? r)); },
-    });
-    const ws = new WritableStream<Uint8Array>({ write() { throw new Error('sinkerr'); } });
-    await rejects(() => rs.pipeTo(ws), /sinkerr/);
-    deepStrictEqual(cancels, ['sinkerr'], 'source must be cancelled with the sink reason');
-});
-
-Deno.test('pipeTo: preventCancel suppresses the source cancel', async () => {
-    const cancels: string[] = [];
-    const rs = new ReadableStream<Uint8Array>({
-        pull(ctl) { ctl.enqueue(new Uint8Array([1])); },
-        cancel() { cancels.push('c'); },
-    });
-    const ws = new WritableStream<Uint8Array>({ write() { throw new Error('sinkerr2'); } });
-    await rejects(() => rs.pipeTo(ws, { preventCancel: true }), /sinkerr2/);
-    strictEqual(cancels.length, 0, 'source cancel must be suppressed');
+Deno.test('pipeTo: destination write failures cancel the source unless prevented', async () => {
+    for (const preventCancel of [false, true]) {
+        const cancels: unknown[] = [];
+        const reason = new Error(preventCancel ? 'sinkerr2' : 'sinkerr');
+        const rs = new ReadableStream<Uint8Array>({
+            pull(ctl) { ctl.enqueue(new Uint8Array([1])); },
+            cancel(value) { cancels.push(value); },
+        });
+        const ws = new WritableStream<Uint8Array>({ write() { throw reason; } });
+        await rejects(() => rs.pipeTo(ws, preventCancel ? { preventCancel } : undefined), error => error === reason);
+        deepStrictEqual(cancels, preventCancel ? [] : [reason]);
+    }
 });
 
 Deno.test('pipeTo: an AbortSignal rejects with AbortError and aborts the sink', async () => {
@@ -106,9 +92,7 @@ Deno.test('pipeTo: an AbortSignal rejects with AbortError and aborts the sink', 
     });
     const p = rs.pipeTo(ws, { signal: ac.signal });
     setTimeout(() => ac.abort(), 120);
-    const err = await p.then(() => null, (e) => e as Error);
-    ok(err, 'pipeTo must reject');
-    strictEqual(err!.name, 'AbortError', 'must reject with exactly AbortError');
+    await rejects(p, { name: 'AbortError' });
     ok(log.some((x) => x.startsWith('w:')), 'some chunks should have been written first');
     ok(log.some((x) => x.startsWith('abort')), 'sink must be aborted');
 });
@@ -117,8 +101,7 @@ Deno.test('pipeTo: a pre-aborted signal writes nothing', async () => {
     const ac = new AbortController();
     ac.abort();
     const { ws, log } = recorder();
-    const err = await source(3).pipeTo(ws, { signal: ac.signal }).then(() => null, (e) => e as Error);
-    strictEqual(err?.name, 'AbortError');
+    await rejects(source(3).pipeTo(ws, { signal: ac.signal }), { name: 'AbortError' });
     ok(!log.some((x) => x.startsWith('w:')), 'nothing may be written');
 });
 
@@ -236,9 +219,9 @@ Deno.test('WritableStream: backpressure drives desiredSize and ready', async () 
 Deno.test('WritableStream: a rejecting sink rejects write and closed', async () => {
     const ws = new WritableStream<Uint8Array>({ write() { return Promise.reject(new Error('sinkrej')); } });
     const w = ws.getWriter();
-    const closed = w.closed.then(() => 'resolved', (e: Error) => 'rejected:' + e.message);
+    const closed = rejects(w.closed, { message: 'sinkrej' });
     await rejects(() => w.write(new Uint8Array([1])), /sinkrej/);
-    strictEqual(await closed, 'rejected:sinkrej');
+    await closed;
 });
 
 // --- Headers -----------------------------------------------------------------
@@ -343,8 +326,8 @@ Deno.test('Blob: stream/arrayBuffer/bytes agree byte for byte', async () => {
     let total = 0; for (const p of parts) total += p.byteLength;
     const st = new Uint8Array(total);
     let off = 0; for (const p of parts) { st.set(p, off); off += p.byteLength; }
-    strictEqual(sha(ab), sha(st), 'arrayBuffer and stream must agree');
-    strictEqual(sha(ab), sha(by), 'arrayBuffer and bytes must agree');
+    deepStrictEqual(ab, st, 'arrayBuffer and stream must agree');
+    deepStrictEqual(ab, by, 'arrayBuffer and bytes must agree');
     strictEqual(new TextDecoder().decode(ab), 'xyz!');
 });
 
@@ -353,7 +336,7 @@ Deno.test('Blob: nested blobs and mixed part types concatenate', async () => {
     const b = new Blob(['a', inner, new Uint8Array([66]), new ArrayBuffer(2)]);
     strictEqual(b.size, 1 + 5 + 1 + 2);
     const got = new Uint8Array(await b.arrayBuffer());
-    strictEqual(hex(got), '61696e6e6572420000');
+    deepStrictEqual(got, new Uint8Array([0x61, 0x69, 0x6e, 0x6e, 0x65, 0x72, 0x42, 0, 0]));
 });
 
 Deno.test('File: name, lastModified and Blob inheritance', async () => {
@@ -390,7 +373,7 @@ Deno.test('FormData: a File entry round-trips through Response as a File', async
     const back = await new Response(fd).formData();
     strictEqual(back.get('name'), 'Ada');
     strictEqual(back.get('num'), '42');
-    const f = back.get('file') as File;
+    const f = back.get('file');
     ok(f instanceof File, 'file entry must come back as a File');
     strictEqual(f.name, 'f.bin');
     strictEqual(f.type, 'application/octet-stream');
