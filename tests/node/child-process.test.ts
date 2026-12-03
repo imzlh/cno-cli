@@ -1,5 +1,6 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import { ChildProcess, spawn, exec, execFile, execFileSync, execSync, fork, spawnSync } from 'node:child_process';
+import type { ExecException } from 'node:child_process';
 import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
 import * as fs from 'node:fs';
@@ -96,10 +97,7 @@ Deno.test('child_process: exec and execFile validate maxBuffer before spawning',
         // Validation happens before any spawn, so the child spec is inert.
         () => execFile('/bin/sh', ['-c', 'exit 0'], { maxBuffer: Number.NaN }),
     ]) {
-        throws(invoke, (err: Error & { code?: string }) => {
-            strictEqual(err.code, 'ERR_OUT_OF_RANGE');
-            return true;
-        });
+        throws(invoke, { code: 'ERR_OUT_OF_RANGE' });
     }
 });
 
@@ -107,11 +105,7 @@ Deno.test('child_process: spawn rejects more than one IPC stdio pipe', () => {
     throws(
         // Validation happens before any spawn, so the child spec is inert.
         () => spawn('/bin/sh', ['-c', 'exit 0'], { stdio: ['ignore', 'ipc', 'ipc'] }),
-        (err: Error & { code?: string }) => {
-            strictEqual(err.code, 'ERR_IPC_ONE_PIPE');
-            strictEqual(err.message, 'Child process can have only one IPC pipe');
-            return true;
-        },
+        { code: 'ERR_IPC_ONE_PIPE', message: 'Child process can have only one IPC pipe' },
     );
 });
 
@@ -329,7 +323,7 @@ Deno.test({ name: 'child_process: execFile supports encoding buffer', timeout: 1
     const stdout = await new Promise<Buffer>((resolve, reject) => {
         execFile(cmd, args, { encoding: 'buffer' }, (err, out) => {
             if (err) reject(err);
-            else resolve(out as Buffer);
+            else resolve(out);
         });
     });
     ok(Buffer.isBuffer(stdout));
@@ -345,9 +339,9 @@ for (const [stream, name] of [
             `printf 'yikes!\\n'${stream === 'stderr' ? ' >&2' : ''}`,
             `process.${stream}.write("yikes!\\n");`,
         );
-        const result = await new Promise<{ err: Error & { code?: string } | null; output: Buffer }>((resolve) => {
+        const result = await new Promise<{ err: ExecException | null; output: Buffer }>((resolve) => {
             execFile(cmd, args, { encoding: 'buffer', maxBuffer: 3 }, (err, stdout, stderr) => {
-                resolve({ err: err as Error & { code?: string } | null, output: (stream === 'stdout' ? stdout : stderr) as Buffer });
+                resolve({ err, output: stream === 'stdout' ? stdout : stderr });
             });
         });
         ok(result.err);
@@ -364,8 +358,8 @@ Deno.test({ name: 'child_process: execFile maxBuffer preserves decoded Unicode t
         "printf '\\342\\202\\254\\342\\202\\254'",
         'process.stdout.write(String.fromCharCode(0x20ac, 0x20ac))',
     );
-    const result = await new Promise<{ err: Error & { code?: string } | null; stdout: string }>((resolve) => {
-        execFile(cmd, args, { maxBuffer: 4 }, (err, stdout) => resolve({ err: err as Error & { code?: string } | null, stdout: stdout as string }));
+    const result = await new Promise<{ err: ExecException | null; stdout: string }>((resolve) => {
+        execFile(cmd, args, { maxBuffer: 4 }, (err, stdout) => resolve({ err, stdout }));
     });
     strictEqual(result.err?.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
     strictEqual(result.stdout, String.fromCharCode(0x20ac, 0x20ac));
@@ -454,7 +448,7 @@ Deno.test({
         }, 'spawn must throw for a direct .bat');
 
         // execFile delegates to spawn, so it throws the same way.
-        throws(() => execFile(bat, [evil], () => {}), (err: NodeJS.ErrnoException) => err.code === 'EINVAL');
+        throws(() => execFile(bat, [evil], () => {}), { code: 'EINVAL' });
 
         // `shell: true` is the documented escape hatch: it runs, and the argument
         // stays one literal token inside the brackets (no separate INJECTED line).
@@ -500,7 +494,7 @@ Deno.test({
         // --- spawn: throws synchronously, bare `spawn EINVAL` (no path/spawnargs).
         for (const [label, file] of [['bat', bat], ['cmd', cmdFile], ['BAT-upper', bat.toUpperCase()]] as const) {
             for (const [argLabel, args] of [['plain', ['plainarg']], ['injecting', [EVIL]]] as const) {
-                throws(() => spawn(file, args as string[]).on('error', () => {}), (err: NodeJS.ErrnoException) => {
+                throws(() => spawn(file, args).on('error', () => {}), (err: NodeJS.ErrnoException) => {
                     strictEqual(err.code, 'EINVAL');
                     strictEqual(err.errno, -4071);
                     strictEqual(err.message, 'spawn EINVAL');
@@ -513,7 +507,7 @@ Deno.test({
 
         // --- spawnSync: reports via `error`, status null, and carries path/spawnargs.
         for (const [argLabel, args] of [['plain', ['plainarg']], ['injecting', [EVIL]]] as const) {
-            const r = spawnSync(bat, args as string[], { encoding: 'utf8' });
+            const r = spawnSync(bat, args, { encoding: 'utf8' });
             const out = String(r.stdout ?? '') + String(r.stderr ?? '');
             noInjection(out, `spawnSync ${argLabel}`);
             strictEqual(out.includes('HELLO_BAT'), false, `spawnSync ${argLabel}: script ran`);
@@ -528,8 +522,8 @@ Deno.test({
         // --- execFile: delegates to spawn, so it throws synchronously too.
         for (const [argLabel, args] of [['plain', ['plainarg']], ['injecting', [EVIL]]] as const) {
             throws(
-                () => execFile(bat, args as string[], () => {}),
-                (err: NodeJS.ErrnoException) => err.code === 'EINVAL' && err.message === 'spawn EINVAL',
+                () => execFile(bat, args, () => {}),
+                { code: 'EINVAL', message: 'spawn EINVAL' },
                 `execFile ${argLabel}`,
             );
         }
@@ -537,7 +531,7 @@ Deno.test({
         // --- execFileSync: rethrows the spawnSync error, decorated with the result.
         for (const [argLabel, args] of [['plain', ['plainarg']], ['injecting', [EVIL]]] as const) {
             throws(() => {
-                execFileSync(bat, args as string[], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+                execFileSync(bat, args, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
             }, (err: NodeJS.ErrnoException) => {
                 noInjection(String(Reflect.get(err, 'stdout') ?? ''), `execFileSync ${argLabel}`);
                 strictEqual(err.code, 'EINVAL');
@@ -872,7 +866,7 @@ Deno.test({ name: 'child_process upstream: fork json IPC serializes typed array 
             silent: true,
             env: { ...process.env, CTS_DISABLE_CACHE: 'true' },
         });
-        const message = await new Promise<any>((resolve, reject) => {
+        const message = await new Promise<unknown>((resolve, reject) => {
             child.on('message', resolve);
             child.on('error', reject);
         });

@@ -501,7 +501,7 @@ Deno.test('crypto upstream: hash and HMAC encodings match Node fixtures', () => 
     const sha1Buffer = crypto.createHash('sha1').update('abc').update('def').digest();
     ok(Buffer.isBuffer(sha1Buffer));
     deepStrictEqual(
-        Buffer.from(sha1Buffer),
+        sha1Buffer,
         Buffer.from([
             0x1f, 0x8a, 0xc1, 0x0f, 0x23, 0xc5, 0xb5, 0xbc, 0x11, 0x67,
             0xbd, 0xa8, 0x4b, 0x83, 0x3e, 0x5c, 0x05, 0x7a, 0x77, 0xd2,
@@ -876,18 +876,12 @@ Deno.test('crypto upstream: randomFill callback fills only the requested range',
 Deno.test('crypto upstream: randomFill callback is asynchronous', async () => {
     const buffer = Buffer.alloc(4);
     let synchronous = true;
-    await new Promise<void>((resolve, reject) => {
-        crypto.randomFill(buffer, (error) => {
-            try {
-                strictEqual(error, null);
-                strictEqual(synchronous, false);
-                resolve();
-            } catch (caught) {
-                reject(caught);
-            }
-        });
+    const [error, wasSynchronous] = await new Promise<[Error | null, boolean]>((resolve) => {
+        crypto.randomFill(buffer, error => resolve([error, synchronous]));
         synchronous = false;
     });
+    strictEqual(error, null);
+    strictEqual(wasSynchronous, false);
 });
 
 Deno.test('crypto upstream: randomFill rejects negative fractional size', () => {
