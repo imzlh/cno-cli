@@ -20,40 +20,36 @@ function closeServer(server: Server): Promise<void> {
     return new Promise(resolve => server.close(() => resolve()));
 }
 
-/** Records the request line of anything that reaches it, then answers `body`. */
-function recorder(sink: string[], body: string) {
+function requestRecorder(reply: (request: string) => string) {
     return (socket: Socket) => {
         let request = '';
         const onData = (chunk: Buffer) => {
             request += chunk.toString('latin1');
             if (!request.includes('\r\n\r\n')) return;
             socket.removeListener('data', onData);
-            sink.push(request.split('\r\n')[0] ?? '');
-            socket.end(`HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`);
+            socket.end(reply(request));
         };
         socket.on('data', onData);
         socket.on('error', () => socket.destroy());
     };
 }
 
+/** Records the request line of anything that reaches it, then answers `body`. */
+function recorder(sink: string[], body: string) {
+    return requestRecorder(request => {
+        sink.push(request.split('\r\n')[0] ?? '');
+        return `HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`;
+    });
+}
+
 /** Respond with 407 until the expected proxy credential is sent. */
 function authenticatedProxyRecorder(sink: string[], expected: string) {
-    return (socket: Socket) => {
-        let request = '';
-        const onData = (chunk: Buffer) => {
-            request += chunk.toString('latin1');
-            if (!request.includes('\r\n\r\n')) return;
-            socket.removeListener('data', onData);
-            sink.push(request);
-            if (request.toLowerCase().includes(`proxy-authorization: ${expected}`.toLowerCase())) {
-                socket.end('HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nclient-proxy');
-            } else {
-                socket.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="test"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
-            }
-        };
-        socket.on('data', onData);
-        socket.on('error', () => socket.destroy());
-    };
+    return requestRecorder(request => {
+        sink.push(request);
+        return request.toLowerCase().includes(`proxy-authorization: ${expected}`.toLowerCase())
+            ? 'HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nclient-proxy'
+            : 'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="test"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n';
+    });
 }
 
 interface Fixture { origin: ListeningServer; proxy: ListeningServer; originHits: string[]; proxySeen: string[] }
