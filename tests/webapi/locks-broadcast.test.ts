@@ -75,20 +75,31 @@ function nextWorkerEvent(worker: Worker, expected?: unknown): Promise<MessageEve
     });
 }
 
-function nextThreadMessage(worker: ThreadWorker, expected: string): Promise<void> {
+function nextThreadMessage(worker: ThreadWorker, expected: string | undefined, timeout?: number): Promise<unknown> {
     return new Promise((resolve, reject) => {
-        const onMessage = (message: unknown) => {
-            if (message !== expected) return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const cleanup = () => {
+            clearTimeout(timer);
             worker.off('message', onMessage);
             worker.off('error', onError);
-            resolve();
+        };
+        const onMessage = (message: unknown) => {
+            if (expected !== undefined && message !== expected) return;
+            cleanup();
+            resolve(message);
         };
         const onError = (error: Error) => {
-            worker.off('message', onMessage);
+            cleanup();
             reject(error);
         };
         worker.on('message', onMessage);
         worker.on('error', onError);
+        if (timeout !== undefined) {
+            timer = setTimeout(() => {
+                cleanup();
+                reject(new Error(`timed out waiting for ${String(expected)}`));
+            }, timeout);
+        }
     });
 }
 
@@ -375,31 +386,10 @@ Deno.test({ name: 'BroadcastChannel: node worker messages cross the broker', tim
     `;
     const worker = new ThreadWorker(source, { eval: true });
     const channel = new BroadcastChannel(name);
-    const nextMessage = (expected: unknown) => new Promise<unknown>((resolve, reject) => {
-        const timer = setTimeout(() => {
-            worker.off('message', onMessage);
-            worker.off('error', onError);
-            reject(new Error(`timed out waiting for ${String(expected)}`));
-        }, 5000);
-        const onMessage = (message: unknown) => {
-            if (message !== expected && expected !== undefined) return;
-            clearTimeout(timer);
-            worker.off('message', onMessage);
-            worker.off('error', onError);
-            resolve(message);
-        };
-        const onError = (error: Error) => {
-            clearTimeout(timer);
-            worker.off('message', onMessage);
-            reject(error);
-        };
-        worker.on('message', onMessage);
-        worker.on('error', onError);
-    });
     try {
-        await nextMessage('ready');
+        await nextThreadMessage(worker, 'ready', 5000);
         channel.postMessage('ping');
-        deepStrictEqual(await nextMessage(undefined), ['broadcast', 'ping']);
+        deepStrictEqual(await nextThreadMessage(worker, undefined, 5000), ['broadcast', 'ping']);
     } finally {
         channel.close();
         await worker.terminate();

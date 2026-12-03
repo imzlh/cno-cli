@@ -30,19 +30,7 @@ Deno.test('webapi: localStorage set/get/remove round-trip', () => {
     strictEqual(localStorage.getItem(key), null);
 });
 
-Deno.test('webapi: localStorage clear removes all in an isolated storage directory', async () => {
-    await runIsolatedStorageEval(`
-        localStorage.setItem('test-key-a', 'a');
-        localStorage.setItem('test-key-b', 'b');
-        localStorage.clear();
-        if (localStorage.length !== 0) throw new Error('clear did not empty storage');
-        if (localStorage.getItem('test-key-a') !== null) throw new Error('test-key-a remained');
-        if (localStorage.getItem('test-key-b') !== null) throw new Error('test-key-b remained');
-        console.log('ok');
-    `);
-});
-
-Deno.test('webapi: localStorage length and key indices in an isolated storage directory', async () => {
+Deno.test('webapi: localStorage key indices and clear in an isolated storage directory', async () => {
     await runIsolatedStorageEval(`
         localStorage.clear();
         localStorage.setItem('k1', 'v1');
@@ -51,6 +39,10 @@ Deno.test('webapi: localStorage length and key indices in an isolated storage di
         const keys = [localStorage.key(0), localStorage.key(1)].sort();
         if (keys[0] !== 'k1' || keys[1] !== 'k2') throw new Error('unexpected keys ' + keys);
         if (localStorage.key(2) !== null) throw new Error('out-of-range key should be null');
+        localStorage.clear();
+        if (localStorage.length !== 0) throw new Error('clear did not empty storage');
+        if (localStorage.getItem('k1') !== null) throw new Error('k1 remained');
+        if (localStorage.getItem('k2') !== null) throw new Error('k2 remained');
         console.log('ok');
     `);
 });

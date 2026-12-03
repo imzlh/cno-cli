@@ -161,19 +161,9 @@ Deno.test('performance upstream: Deno.inspect includes performance class names',
 
 // --- storage (localStorage) ------------------------------------------------
 
-const storagePrefix = `cno-perf-storage-nav-${Deno.pid}-${Date.now()}-`;
-const storageKey = (name: string) => `${storagePrefix}${name}`;
-
-Deno.test('localStorage: overwriting replaces value', () => {
-    const key = storageKey('ov');
+Deno.test('localStorage: overwriting stringifies and replaces the value', () => {
+    const key = `cno-perf-storage-nav-${Deno.pid}-${Date.now()}-123`;
     localStorage.setItem(key, 'first');
-    localStorage.setItem(key, 'second');
-    strictEqual(localStorage.getItem(key), 'second');
-    localStorage.removeItem(key);
-});
-
-Deno.test('localStorage: Web Storage methods stringify values', () => {
-    const key = storageKey('123');
     localStorage.setItem(key, 456 as unknown as string);
     strictEqual(localStorage.getItem(key), '456');
     localStorage.removeItem(key);
