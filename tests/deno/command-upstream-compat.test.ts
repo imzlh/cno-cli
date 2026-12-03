@@ -174,49 +174,32 @@ Deno.test({ name: 'deno command upstream: output honors non-piped stdio before r
     const root = Deno.makeTempDirSync({ prefix: 'cno-command-output-stdio-' });
     try {
         for (const method of ['output', 'outputSync'] as const) {
-            for (const stdout of ['inherit', 'null'] as const) {
-                const marker = `${root}/${method}-${stdout}.txt`;
-                const command = new Deno.Command(Deno.execPath(), {
-                    args: ['eval', `Deno.writeTextFileSync(${JSON.stringify(marker)}, "ran")`],
-                    stdout,
-                    stderr: 'piped',
-                });
+            for (const stream of ['stdout', 'stderr'] as const) {
+                for (const mode of ['inherit', 'null'] as const) {
+                    const marker = `${root}/${method}-${stream}-${mode}.txt`;
+                    const command = new Deno.Command(Deno.execPath(), {
+                        args: ['eval', `Deno.writeTextFileSync(${JSON.stringify(marker)}, "ran")`],
+                        stdout: stream === 'stdout' ? mode : 'piped',
+                        stderr: stream === 'stderr' ? mode : 'piped',
+                    });
 
-                const output = method === 'output' ? await command.output() : command.outputSync();
-                throws(() => output.stdout.length, /Cannot get 'stdout': 'stdout' is not piped/);
-                strictEqual(output.stderr.length, 0);
-                strictEqual(Deno.readTextFileSync(marker), 'ran');
-            }
-
-            for (const stderr of ['inherit', 'null'] as const) {
-                const marker = `${root}/${method}-${stderr}-stderr.txt`;
-                const command = new Deno.Command(Deno.execPath(), {
-                    args: ['eval', `Deno.writeTextFileSync(${JSON.stringify(marker)}, "ran")`],
-                    stdout: 'piped',
-                    stderr,
-                });
-
-                const output = method === 'output' ? await command.output() : command.outputSync();
-                strictEqual(output.stdout.length, 0);
-                throws(() => output.stderr.length, /Cannot get 'stderr': 'stderr' is not piped/);
-                strictEqual(Deno.readTextFileSync(marker), 'ran');
+                    const output = method === 'output' ? await command.output() : command.outputSync();
+                    throws(() => output[stream].length, new RegExp(`Cannot get '${stream}': '${stream}' is not piped`));
+                    strictEqual(output[stream === 'stdout' ? 'stderr' : 'stdout'].length, 0);
+                    strictEqual(Deno.readTextFileSync(marker), 'ran');
+                }
             }
         }
 
-        throws(
-            () => new Deno.Command(Deno.execPath(), {
-                args: ['eval', ''],
-                stdin: 'piped',
-            }).output(),
-            /Piped stdin is not supported/,
-        );
-        throws(
-            () => new Deno.Command(Deno.execPath(), {
-                args: ['eval', ''],
-                stdin: 'piped',
-            }).outputSync(),
-            /Piped stdin is not supported/,
-        );
+        for (const method of ['output', 'outputSync'] as const) {
+            throws(
+                () => new Deno.Command(Deno.execPath(), {
+                    args: ['eval', ''],
+                    stdin: 'piped',
+                })[method](),
+                /Piped stdin is not supported/,
+            );
+        }
 
         const output = await new Deno.Command(Deno.execPath(), {
             args: ['eval', 'console.log("hidden")'],
@@ -344,56 +327,30 @@ Deno.test({ name: 'deno command upstream: env inherits by default and clearEnv i
             }));
         `;
 
-        const inherited = await new Deno.Command(Deno.execPath(), {
-            args: ['eval', code],
-            env: { [childKey]: 'from-child' },
-        }).output();
-        strictEqual(inherited.success, true);
-        strictEqual(decodeUtf8(inherited.stderr), '');
-        strictEqual(decodeUtf8(inherited.stdout).trim(), JSON.stringify({
-            parent: 'from-parent',
-            child: 'from-child',
-        }));
-
-        const cleared = await new Deno.Command(Deno.execPath(), {
-            args: ['eval', code],
-            clearEnv: true,
-            env: { [childKey]: 'from-child' },
-        }).output();
-        strictEqual(cleared.success, true);
-        strictEqual(decodeUtf8(cleared.stderr), '');
-        strictEqual(decodeUtf8(cleared.stdout).trim(), JSON.stringify({
-            parent: null,
-            child: 'from-child',
-        }));
-
-        const clearedOnly = await new Deno.Command(Deno.execPath(), {
-            args: ['eval', `console.log(Deno.env.get('${parentKey}') ?? 'missing')`],
-            clearEnv: true,
-        }).output();
-        strictEqual(clearedOnly.success, true);
-        strictEqual(decodeUtf8(clearedOnly.stderr), '');
-        strictEqual(decodeUtf8(clearedOnly.stdout).trim(), 'missing');
-
-        const clearedSync = new Deno.Command(Deno.execPath(), {
-            args: ['eval', code],
-            clearEnv: true,
-            env: { [childKey]: 'from-child-sync' },
-        }).outputSync();
-        strictEqual(clearedSync.success, true);
-        strictEqual(decodeUtf8(clearedSync.stderr), '');
-        strictEqual(decodeUtf8(clearedSync.stdout).trim(), JSON.stringify({
-            parent: null,
-            child: 'from-child-sync',
-        }));
-
-        const clearedOnlySync = new Deno.Command(Deno.execPath(), {
-            args: ['eval', `console.log(Deno.env.get('${parentKey}') ?? 'missing-sync')`],
-            clearEnv: true,
-        }).outputSync();
-        strictEqual(clearedOnlySync.success, true);
-        strictEqual(decodeUtf8(clearedOnlySync.stderr), '');
-        strictEqual(decodeUtf8(clearedOnlySync.stdout).trim(), 'missing-sync');
+        const cases: [method: 'output' | 'outputSync', options: Deno.CommandOptions, expected: string][] = [
+            ['output', {
+                args: ['eval', code], env: { [childKey]: 'from-child' },
+            }, JSON.stringify({ parent: 'from-parent', child: 'from-child' })],
+            ['output', {
+                args: ['eval', code], clearEnv: true, env: { [childKey]: 'from-child' },
+            }, JSON.stringify({ parent: null, child: 'from-child' })],
+            ['output', {
+                args: ['eval', `console.log(Deno.env.get('${parentKey}') ?? 'missing')`], clearEnv: true,
+            }, 'missing'],
+            ['outputSync', {
+                args: ['eval', code], clearEnv: true, env: { [childKey]: 'from-child-sync' },
+            }, JSON.stringify({ parent: null, child: 'from-child-sync' })],
+            ['outputSync', {
+                args: ['eval', `console.log(Deno.env.get('${parentKey}') ?? 'missing-sync')`], clearEnv: true,
+            }, 'missing-sync'],
+        ];
+        for (const [method, options, expected] of cases) {
+            const command = new Deno.Command(Deno.execPath(), options);
+            const output = method === 'output' ? await command.output() : command.outputSync();
+            strictEqual(output.success, true);
+            strictEqual(decodeUtf8(output.stderr), '');
+            strictEqual(decodeUtf8(output.stdout).trim(), expected);
+        }
     } finally {
         Deno.env.delete(parentKey);
     }

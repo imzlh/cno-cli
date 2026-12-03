@@ -556,9 +556,7 @@ Deno.test('WebAssembly: provider trampoline uses provider memory and caller exce
     strictEqual(stale.byteLength, 0);
 
     shouldThrow = true;
-    let caught: unknown;
-    try { consumer.call(); } catch (error) { caught = error; }
-    strictEqual(caught, marker);
+    throws(() => consumer.call(), (error) => error === marker);
     shouldThrow = false;
     strictEqual(consumer.call(), 0);
 });
@@ -727,7 +725,6 @@ Deno.test('WebAssembly: Memory.grow increases size and replaces its buffer', () 
 
 Deno.test('WebAssembly: standalone Table preserves function values', () => {
     const tbl = new WebAssembly.Table({ initial: 2, element: 'anyfunc' });
-    ok(tbl instanceof WebAssembly.Table);
     strictEqual(tbl.length, 2);
     const fn = new WebAssembly.Instance(new WebAssembly.Module(ADD_WASM)).exports.add;
     tbl.set(0, fn);
