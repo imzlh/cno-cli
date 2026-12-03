@@ -88,7 +88,6 @@ export interface FetchInterceptPayload {
 	method: string
 	headers: Record<string, string>
 	postData?: Uint8Array
-	callFrames?: ConsoleCallFrame[]
 	resourceType?: string
 }
 
@@ -147,7 +146,6 @@ export interface NetFetchRes extends NetworkResponseBase {
 	source: 'fetch'
 	url?: string
 	requestHeaders?: Record<string, string>
-	resourceType?: 'Fetch' | 'XHR'
 	connection?: FetchConnection
 }
 
@@ -222,7 +220,6 @@ export interface NetWSFrame {
 	opcode: number
 	masked: boolean
 	payloadData: string
-	payloadLength: number
 	timestamp: number
 }
 

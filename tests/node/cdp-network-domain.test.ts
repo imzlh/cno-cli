@@ -543,11 +543,11 @@ Deno.test('network: a websocket runs created -> handshake -> frames -> closed', 
     });
     net.onWSEvent({
         ev: NetWSKind.Sent, source: 'fetch', requestId: 'ws1', timestamp: 3,
-        opcode: 1, masked: true, payloadData: 'ping', payloadLength: 4,
+        opcode: 1, masked: true, payloadData: 'ping',
     });
     net.onWSEvent({
         ev: NetWSKind.Recv, source: 'fetch', requestId: 'ws1', timestamp: 4,
-        opcode: 1, masked: false, payloadData: 'pong', payloadLength: 4,
+        opcode: 1, masked: false, payloadData: 'pong',
     });
     net.onWSEvent({
         ev: NetWSKind.Closed, source: 'fetch', requestId: 'ws1', timestamp: 5, code: 1000,
@@ -582,7 +582,7 @@ Deno.test('network: websocket events for an unknown id do not crash', async () =
     });
     net.onWSEvent({
         ev: NetWSKind.Recv, source: 'fetch', requestId: 'never2', timestamp: 2,
-        opcode: 1, masked: false, payloadData: 'x', payloadLength: 1,
+        opcode: 1, masked: false, payloadData: 'x',
     });
 });
 

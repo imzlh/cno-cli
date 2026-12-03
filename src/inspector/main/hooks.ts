@@ -240,7 +240,6 @@ export class Hooks {
 					status: i.status,
 					headers: i.headers,
 					requestHeaders: i.requestHeaders,
-					resourceType: i.resourceType,
 					connection: i.connection,
 				} satisfies NetFetchRes),
 			onData: (i: FetchDataInfo) => {
@@ -326,7 +325,6 @@ export class Hooks {
 					opcode: i.opcode,
 					masked: i.masked,
 					payloadData: i.payloadData,
-					payloadLength: i.payloadLength,
 					timestamp: i.timestamp,
 				} satisfies NetWSFrame),
 			onFrameSent: (i) =>
@@ -337,7 +335,6 @@ export class Hooks {
 					opcode: i.opcode,
 					masked: i.masked,
 					payloadData: i.payloadData,
-					payloadLength: i.payloadLength,
 					timestamp: i.timestamp,
 				} satisfies NetWSFrame),
 			onClosed: (i) =>
@@ -362,7 +359,6 @@ export class Hooks {
 						method: info.method,
 						headers: info.headers,
 						postData: info.postData ?? undefined,
-						callFrames: this.normalizeNetworkCallFrames(info.callFrames),
 						resourceType: info.resourceType,
 					} satisfies FetchInterceptPayload)
 					this.pendingIntercepts.set(info.requestId, resolve)
