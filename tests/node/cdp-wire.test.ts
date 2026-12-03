@@ -398,6 +398,9 @@ Deno.test({ name: 'cdp wire: a second client can attach after the first leaves',
         if (!reply) throw new Error('no reply to Schema.getDomains');
         const result = reply.result as { domains: Array<{ name: string }> };
         ok(result.domains.some((d) => d.name === 'Runtime'), 'the real dispatcher must answer');
+        ok(result.domains.some((d) => d.name === 'Debugger'));
+        // Browser/Page/DOM identity was intentionally dropped; stay Node-shaped.
+        ok(!result.domains.some((d) => d.name === 'Page'));
 
         // Hard close: no WS close handshake, exactly like a crashed frontend. This is
         // the case the `ws.onerror = detach` change exists for.

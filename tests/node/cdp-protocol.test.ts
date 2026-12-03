@@ -1,7 +1,6 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import { CdpChannel, handleDevToolsConnection, type ConnectionDeps } from '../../src/inspector/worker/connection';
 import { CDPDispatcher, CDPError, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
-import { registerProtocolHandlers } from '../../src/inspector/domains/protocol';
 import { RuntimeDomain } from '../../src/inspector/domains/runtime';
 import { TargetDomain } from '../../src/inspector/domains/target';
 import { ConsoleDomain } from '../../src/inspector/domains/console';
@@ -69,17 +68,6 @@ Deno.test('cdp: unknown methods use protocol method-not-found code', async () =>
     const dispatcher = new CDPDispatcher();
     await rejects(() => dispatcher.dispatch('Nope.missing', {}),
         (error: unknown) => error instanceof CDPError && error.code === CdpErrorCode.MethodNotFound);
-});
-
-Deno.test('cdp: protocol support domain answers common DevTools probes', async () => {
-    const dispatcher = new CDPDispatcher();
-    registerProtocolHandlers(dispatcher, { call: () => ({}) } as unknown as WorkerEndpoint);
-
-    const schema = await dispatcher.dispatch('Schema.getDomains', {}) as { domains: Array<{ name: string }> };
-    ok(schema.domains.some((domain) => domain.name === 'Runtime'));
-    ok(schema.domains.some((domain) => domain.name === 'Debugger'));
-    // Browser/Page/DOM identity was intentionally dropped; stay Node-shaped.
-    ok(!schema.domains.some((domain) => domain.name === 'Page'));
 });
 
 Deno.test('cdp: Runtime.queryObjects returns the RPC RemoteObject shape', async () => {
