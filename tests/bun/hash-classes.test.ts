@@ -285,9 +285,16 @@ Deno.test('bun hash classes: digest outputs', () => {
         }
 
         // Output buffers: written in place, larger buffers keep their tail.
-        const exact = new Uint8Array(size);
-        strictEqual(Hash.hash('abc', exact), exact);
-        strictEqual(hex(exact), abcVectors[name]);
+        const exactOutputs: ArrayBufferView[] = [
+            new Uint8Array(size),
+            new DataView(new ArrayBuffer(size)),
+            new Uint8Array(new SharedArrayBuffer(size)),
+        ];
+        if (size % 4 === 0) exactOutputs.push(new Uint32Array(size / 4));
+        for (const output of exactOutputs) {
+            strictEqual(Hash.hash('abc', output), output);
+            strictEqual(hex(output), abcVectors[name]);
+        }
         const wide = new Uint8Array(size + 8).fill(7);
         strictEqual(new Hash().update('abc').digest(wide), wide);
         strictEqual(hex(wide.subarray(0, size)), abcVectors[name]);
@@ -295,23 +302,11 @@ Deno.test('bun hash classes: digest outputs', () => {
         const arrayBuffer = new ArrayBuffer(size + 4);
         strictEqual(Hash.hash('abc', arrayBuffer), arrayBuffer);
         strictEqual(hex(arrayBuffer.slice(0, size)), abcVectors[name]);
-        const view = new DataView(new ArrayBuffer(size));
-        strictEqual(Hash.hash('abc', view), view);
-        strictEqual(hex(view), abcVectors[name]);
         const backing = new Uint8Array(size + 6).fill(42);
         const window = backing.subarray(3, 3 + size);
         strictEqual(Hash.hash('abc', window), window);
         deepStrictEqual(Array.from(backing.subarray(0, 3)), [42, 42, 42]);
         deepStrictEqual(Array.from(backing.subarray(3 + size)), [42, 42, 42]);
-        if (size % 4 === 0) {
-            const words = new Uint32Array(size / 4);
-            strictEqual(Hash.hash('abc', words), words);
-            strictEqual(hex(words), abcVectors[name]);
-        }
-        const shared = new Uint8Array(new SharedArrayBuffer(size));
-        strictEqual(Hash.hash('abc', shared), shared);
-        strictEqual(hex(shared), abcVectors[name]);
-
         throws(() => Hash.hash('abc', new Uint8Array(size - 1)), (error: unknown) => error instanceof TypeError && error.message === `TypedArray must be at least ${size} bytes` && code('ERR_INVALID_ARG_TYPE')(error));
         throws(() => new Hash().digest(new ArrayBuffer(size - 1)), /must be at least/);
         const detached = new Uint8Array(size);

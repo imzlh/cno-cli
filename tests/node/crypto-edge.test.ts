@@ -4,6 +4,7 @@ import { Readable, pipeline } from 'node:stream';
 import { promisify } from 'node:util';
 import * as vm from 'node:vm';
 
+const pipelineAsync = promisify(pipeline);
 const ecdsaCurves = [
     { namedCurve: 'P-256', hash: 'sha256', size: 32 },
     { namedCurve: 'P-384', hash: 'sha384', size: 48 },
@@ -172,12 +173,7 @@ Deno.test('crypto upstream: CBC cipher and decipher work as Transform streams', 
 
     strictEqual(cipher.readableHighWaterMark, 321);
     strictEqual(cipher.writableHighWaterMark, 321);
-    await new Promise<void>((resolve, reject) => {
-        pipeline(Readable.from([Buffer.from('stream-'), Buffer.from('cbc')]), cipher, error => {
-            if (error) reject(error);
-            else resolve();
-        });
-    });
+    await pipelineAsync(Readable.from([Buffer.from('stream-'), Buffer.from('cbc')]), cipher);
 
     throws(() => cipher.update('late'), /unsupported state/);
     throws(() => cipher.final(), error =>
@@ -187,12 +183,7 @@ Deno.test('crypto upstream: CBC cipher and decipher work as Transform streams', 
     const decipher = crypto.createDecipheriv('aes-128-cbc', key, iv, { highWaterMark: 654 });
     const decryptedChunks: Buffer[] = [];
     decipher.on('data', chunk => decryptedChunks.push(Buffer.from(chunk)));
-    await new Promise<void>((resolve, reject) => {
-        pipeline(Readable.from([encrypted.subarray(0, 5), encrypted.subarray(5)]), decipher, error => {
-            if (error) reject(error);
-            else resolve();
-        });
-    });
+    await pipelineAsync(Readable.from([encrypted.subarray(0, 5), encrypted.subarray(5)]), decipher);
     strictEqual(Buffer.concat(decryptedChunks).toString(), 'stream-cbc');
 });
 
@@ -211,12 +202,7 @@ Deno.test('crypto upstream: GCM streams preserve AAD and auth tag options', asyn
     strictEqual(cipher.writableHighWaterMark, 987);
     throws(() => cipher.getAuthTag(), /Invalid state/);
     cipher.setAAD(aad);
-    await new Promise<void>((resolve, reject) => {
-        pipeline(Readable.from([Buffer.from('stream-'), Buffer.from('gcm')]), cipher, error => {
-            if (error) reject(error);
-            else resolve();
-        });
-    });
+    await pipelineAsync(Readable.from([Buffer.from('stream-'), Buffer.from('gcm')]), cipher);
 
     const tag = cipher.getAuthTag();
     strictEqual(tag.byteLength, 12);
@@ -229,12 +215,7 @@ Deno.test('crypto upstream: GCM streams preserve AAD and auth tag options', asyn
     decipher.setAAD(aad);
     decipher.setAuthTag(tag);
     decipher.on('data', chunk => decryptedChunks.push(Buffer.from(chunk)));
-    await new Promise<void>((resolve, reject) => {
-        pipeline(Readable.from([encrypted.subarray(0, 3), encrypted.subarray(3)]), decipher, error => {
-            if (error) reject(error);
-            else resolve();
-        });
-    });
+    await pipelineAsync(Readable.from([encrypted.subarray(0, 3), encrypted.subarray(3)]), decipher);
     strictEqual(Buffer.concat(decryptedChunks).toString(), 'stream-gcm');
     throws(
         () => crypto.createCipheriv('aes-128-gcm', key, iv, { authTagLength: 7 }),
