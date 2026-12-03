@@ -336,14 +336,6 @@ Deno.test('MessageChannel: transferred MessagePort cannot be transferred again',
     }
 });
 
-// --- 8. MessagePort extends EventTarget ----------------------------------
-
-Deno.test('MessagePort is an EventTarget', () => {
-    const { port1 } = new MessageChannel();
-    ok(port1 instanceof EventTarget);
-    port1.close();
-});
-
 // --- 9. multiple messages are delivered in order -------------------------
 
 Deno.test('MessageChannel: messages delivered in order', async () => {

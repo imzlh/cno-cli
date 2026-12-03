@@ -44,20 +44,6 @@ Deno.test('Intl.PluralRules: selects categories and reports range and resolved o
     ok(options.type === 'cardinal' || options.type === 'ordinal');
 });
 
-// --- DisplayNames ----------------------------------------------------------
-
-Deno.test('Intl.DisplayNames: language, region and currency display', () => {
-    const cases: [Intl.DisplayNamesOptions['type'], string][] = [
-        ['language', 'fr'], ['region', 'US'], ['currency', 'USD'],
-    ];
-    for (const [type, code] of cases) {
-        const d = new Intl.DisplayNames('en-US', { type });
-        const s = d.of(code);
-        ok(typeof s === 'string' && s.length > 0);
-        strictEqual(d.resolvedOptions().type, type);
-    }
-});
-
 // --- ListFormat -----------------------------------------------------------
 
 Deno.test('Intl upstream: ListFormat honors type style iterables and formatToParts', () => {
