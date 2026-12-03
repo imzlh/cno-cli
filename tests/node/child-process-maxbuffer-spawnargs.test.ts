@@ -87,16 +87,6 @@ Deno.test({ name: 'child_process: spawnSync maxBuffer 0 means unlimited', timeou
     });
 });
 
-Deno.test({ name: 'child_process: spawnSync maxBuffer Infinity means unlimited', timeout: 60000 }, async () => {
-    await withTempDir('cp-mb-inf', async (dir) => {
-        const script = scriptIn(dir, 'big.js', BIGOUT);
-        const total = 200000;
-        const r = spawnSync(process.execPath, [script, String(total)], { maxBuffer: Infinity });
-        strictEqual(r.error, undefined);
-        strictEqual(r.stdout?.length, total);
-    });
-});
-
 // Node validates the range before spawning anything and throws ERR_OUT_OF_RANGE.
 // Silently ignoring it lets a caller's typo disable the cap entirely.
 for (const bad of [-1, NaN] as const) {

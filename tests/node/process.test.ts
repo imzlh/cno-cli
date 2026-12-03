@@ -132,7 +132,6 @@ Deno.test('process upstream: versions exposes Node compatibility fields', () => 
     const versions = process.versions as Record<string, string | undefined>;
     ok(typeof versions.node === 'string' && versions.node.length > 0);
     for (const key of [
-        'node',
         'v8',
         'uv',
         'zlib',

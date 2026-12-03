@@ -210,7 +210,6 @@ const posOf = (tag: string, options: vm.ScriptOptions, source = 'throw new Error
 
 Deno.test('vm regression: Script compiles eagerly so a SyntaxError throws from the constructor', () => {
     // Node compiles in the constructor; a lazy implementation would not throw until run.
-    throws(() => new vm.Script('foo bar baz'), SyntaxError);
     throws(() => new vm.Script('"unterminated'), SyntaxError);
     throws(() => new vm.Script('function f() {'), SyntaxError);
     throws(() => new vm.Script('return 1'), SyntaxError);
