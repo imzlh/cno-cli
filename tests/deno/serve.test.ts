@@ -70,23 +70,20 @@ const WS_ACCEPT = 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=';
 function canListenTcp(): Promise<boolean> {
     canListenTcpPromise ??= new Promise((resolve, reject) => {
         const server = createServer();
-        server.once('error', (error) => {
+        const onError = (error: unknown) => {
             if (String(error).includes('EPERM')) {
                 resolve(false);
                 return;
             }
             reject(error);
-        });
+        };
+        server.once('error', onError);
         try {
             server.listen(0, '127.0.0.1', () => {
                 server.close(() => resolve(true));
             });
         } catch (error) {
-            if (String(error).includes('EPERM')) {
-                resolve(false);
-                return;
-            }
-            reject(error);
+            onError(error);
         }
     });
     return canListenTcpPromise;

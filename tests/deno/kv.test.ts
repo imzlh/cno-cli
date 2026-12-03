@@ -5,15 +5,17 @@ import { withTimeout } from '../_helpers/timeout.ts';
 // Deno KV: SQLite-backed. Tests run in-process against the Deno global.
 // Each test opens its own isolated DB via a unique path.
 
+async function withOpenKv<T>(path: string, fn: (kv: Deno.Kv) => T | Promise<T>): Promise<T> {
+    const kv = await Deno.openKv(path);
+    try {
+        return await fn(kv);
+    } finally {
+        kv.close();
+    }
+}
+
 async function withKv<T>(name: string, fn: (kv: Deno.Kv) => T | Promise<T>): Promise<T> {
-    return withTempPath(`kv-${name}`, async (path) => {
-        const kv = await Deno.openKv(path);
-        try {
-            return await fn(kv);
-        } finally {
-            kv.close();
-        }
-    });
+    return withTempPath(`kv-${name}`, (path) => withOpenKv(path, fn));
 }
 
 async function waitForEntry<T>(kv: Deno.Kv, key: Deno.KvKey, timeout = 3000): Promise<Deno.KvEntryMaybe<T>> {
@@ -33,13 +35,10 @@ async function collect<T>(iter: Deno.KvListIterator<T>): Promise<Deno.KvEntry<T>
 }
 
 Deno.test({ name: 'deno: KV openKv accepts memory and rejects invalid filenames', timeout: 10000 }, async () => {
-    const memory = await Deno.openKv(':memory:');
-    try {
+    await withOpenKv(':memory:', async (memory) => {
         await memory.set(['memory'], 'ok');
         strictEqual((await memory.get(['memory'])).value, 'ok');
-    } finally {
-        memory.close();
-    }
+    });
 
     await rejects(async () => await Deno.openKv(''), /Filename cannot be empty/);
     await rejects(async () => await Deno.openKv(':foo'), /Filename cannot start with ':'/);
@@ -55,22 +54,16 @@ Deno.test({ name: 'deno: KV openKv handles absolute paths and creates missing pa
         const forward = `${dir.replaceAll('\\', '/')}/fwd/data`;
 
         for (const path of [backslash, forward]) {
-            const kv = await Deno.openKv(path);
-            try {
+            await withOpenKv(path, async (kv) => {
                 await kv.set(['probe'], 'value');
                 strictEqual((await kv.get(['probe'])).value, 'value', `round-trip failed for ${path}`);
-            } finally {
-                kv.close();
-            }
+            });
         }
 
         // Reopening the same absolute path must see the persisted entry.
-        const reopened = await Deno.openKv(backslash);
-        try {
+        await withOpenKv(backslash, async (reopened) => {
             strictEqual((await reopened.get(['probe'])).value, 'value', 'entry must persist across reopen');
-        } finally {
-            reopened.close();
-        }
+        });
     });
 });
 
@@ -96,10 +89,8 @@ Deno.test({ name: 'deno: KV getMany returns entries in order, null for missing',
     await withKv('many', async (kv) => {
         await kv.set(['m', 'x'], 1);
         await kv.set(['m', 'y'], 2);
-        const [a, b, c] = await kv.getMany([['m', 'x'], ['m', 'y'], ['m', 'z']]);
-        strictEqual(a.value, 1);
-        strictEqual(b.value, 2);
-        strictEqual(c.value, null);
+        const entries = await kv.getMany([['m', 'x'], ['m', 'y'], ['m', 'z']]);
+        deepStrictEqual(entries.map(entry => entry.value), [1, 2, null]);
     });
 });
 
