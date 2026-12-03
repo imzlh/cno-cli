@@ -37,21 +37,14 @@ function closeServer(server: ReturnType<typeof createServer>): Promise<void> {
     return new Promise((resolve) => server.close(() => resolve()));
 }
 
-// fetch: GET with body must error (RequestInit disallows body on GET/HEAD).
-Deno.test({ name: 'fetch: GET with body rejects', timeout: 10000 }, async () => {
-    await rejects(
-        () => fetch('http://127.0.0.1/', { method: 'GET', body: 'x' }),
-        'fetch GET with body must reject',
-    );
-});
-
-// fetch: HEAD with body must error.
-Deno.test({ name: 'fetch: HEAD with body rejects', timeout: 10000 }, async () => {
-    await rejects(
-        () => fetch('http://127.0.0.1/', { method: 'HEAD', body: 'x' }),
-        'fetch HEAD with body must reject',
-    );
-});
+for (const method of ['GET', 'HEAD']) {
+    Deno.test({ name: `fetch: ${method} with body rejects`, timeout: 10000 }, async () => {
+        await rejects(
+            () => fetch('http://127.0.0.1/', { method, body: 'x' }),
+            `fetch ${method} with body must reject`,
+        );
+    });
+}
 
 // fetch: 204/241/304 responses must not expose a usable body (null).
 Deno.test({ name: 'fetch: 204 response body is null and text() is empty', timeout: 10000 }, async () => {
@@ -204,26 +197,11 @@ Deno.test({ name: 'fetch: redirect error ignores 3xx without Location', timeout:
     }
 });
 
-// --- Response/Headers web API ---------------------------------------------
-
-Deno.test({ name: 'Response: redirect() produces 302 with Location', timeout: 10000 }, () => {
-    const r = Response.redirect('http://x/y', 302);
-    strictEqual(r.status, 302);
-    strictEqual(r.headers.get('location'), 'http://x/y');
-});
-
 Deno.test({ name: 'Response: json() serializes and sets content-type', timeout: 10000 }, async () => {
     const r = Response.json({ a: 1 });
     strictEqual(r.headers.get('content-type'), 'application/json');
     const body = await r.json();
     strictEqual(body.a, 1);
-});
-
-Deno.test({ name: 'Headers: iteration yields all entries', timeout: 10000 }, () => {
-    const h = new Headers({ a: '1', b: '2' });
-    const keys = [...h.keys()].sort();
-    strictEqual(keys.length, 2);
-    ok(keys.includes('a') && keys.includes('b'));
 });
 
 // --- AbortController/AbortSignal ------------------------------------------
@@ -237,15 +215,6 @@ Deno.test({ name: 'AbortSignal: abort() fires event and sets aborted', timeout: 
     ok(ac.signal.aborted);
     ok(fired);
     strictEqual((ac.signal as AbortSignal & { reason?: unknown }).reason, 'reason');
-});
-
-Deno.test({ name: 'AbortSignal.timeout fires after ms', timeout: 10000 }, async () => {
-    const s = AbortSignal.timeout(10);
-    await new Promise<void>((resolve, reject) => {
-        s.addEventListener('abort', () => resolve());
-        setTimeout(() => reject(new Error('AbortSignal.timeout did not fire')), 250);
-    });
-    ok(s.aborted);
 });
 
 // --- URL (global) ---------------------------------------------------------

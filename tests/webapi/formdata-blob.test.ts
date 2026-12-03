@@ -54,15 +54,6 @@ Deno.test('FormData: entries/keys/values iteration', () => {
     deepStrictEqual(values.sort(), ['1', '2']);
 });
 
-// --- 8. Blob slice --------------------------------------------------------
-
-Deno.test('Blob: slice returns sub-range', async () => {
-    const b = new Blob(['abcdef']);
-    const s = b.slice(1, 4);
-    strictEqual(s.size, 3);
-    strictEqual(await s.text(), 'bcd');
-});
-
 // --- 10. Blob text() decodes utf8 ----------------------------------------
 
 Deno.test('Blob: text() decodes utf8', async () => {

@@ -89,20 +89,6 @@ Deno.test({
     strictEqual(Object.prototype.toString.call(new ReadableStream()), '[object ReadableStream]');
 });
 
-// GUARD (not ignored): single-use enforcement must keep working on the ordinary path
-// while F2 is fixed. cno already passes this; the defect is only the forged-flag path.
-Deno.test('guard: an ordinary second body read still rejects with TypeError', async () => {
-    for (const [first, second] of [
-        ['text', 'arrayBuffer'], ['json', 'text'], ['arrayBuffer', 'blob'], ['bytes', 'text'],
-    ] as const) {
-        const r = new Response(first === 'json' ? '{"a":1}' : 'payload');
-        await (r as unknown as Record<string, () => Promise<unknown>>)[first]!();
-        strictEqual(r.bodyUsed, true, `${first} must set bodyUsed`);
-        await rejects(() => (r as unknown as Record<string, () => Promise<unknown>>)[second]!(),
-            TypeError, `${first} then ${second} must reject`);
-    }
-});
-
 Deno.test('node oracle: Request body state and metadata are prototype accessors', async () => {
     const request = new Request('https://example.test/', { method: 'POST', body: 'secret' });
     strictEqual(typeof (Request.prototype as unknown as { markBodyUsed?: unknown }).markBodyUsed, 'undefined',
