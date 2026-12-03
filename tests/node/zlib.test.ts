@@ -3,17 +3,9 @@ import { Readable, pipeline } from 'node:stream';
 import { promisify } from 'node:util';
 import * as zlib from 'node:zlib';
 import { decodeUtf8, encodeUtf8 } from '../_helpers/bytes.ts';
+import { collectOutput } from '../_helpers/node-stream';
 
 const gzipAsync = promisify(zlib.gzip);
-
-function collectOutput(stream: Readable): Promise<Buffer> {
-    const chunks: Buffer[] = [];
-    stream.on('data', chunk => chunks.push(Buffer.from(chunk)));
-    return new Promise((resolve, reject) => {
-        stream.on('end', () => resolve(Buffer.concat(chunks)));
-        stream.on('error', reject);
-    });
-}
 
 Deno.test('zlib: inflateSync info reports consumed bytes before trailing data', () => {
     const compressed = zlib.deflateSync(Buffer.from('payload'));
@@ -72,13 +64,7 @@ for (const [name, useFactory] of [
             ? zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
             : new zlib.BrotliCompress();
         const decompress = useFactory ? zlib.createBrotliDecompress() : new zlib.BrotliDecompress();
-        const chunks: Buffer[] = [];
-        decompress.on('data', chunk => chunks.push(Buffer.from(chunk)));
-        const done = new Promise<void>((resolve, reject) => {
-            decompress.on('end', resolve);
-            compress.on('error', reject);
-            decompress.on('error', reject);
-        });
+        const done = collectOutput(decompress, compress);
         compress.pipe(decompress);
         compress.write('hello');
         if (useFactory) {
@@ -87,8 +73,7 @@ for (const [name, useFactory] of [
         } else {
             compress.end();
         }
-        await done;
-        strictEqual(Buffer.concat(chunks).toString(), useFactory ? 'hello world' : 'hello');
+        strictEqual((await done).toString(), useFactory ? 'hello world' : 'hello');
     });
 }
 
@@ -110,13 +95,6 @@ Deno.test('zlib: sync APIs accept string and DataView inputs', () => {
     strictEqual(decodeUtf8(zlib.gunzipSync(zlib.gzipSync('hello'))), 'hello');
     const view = new DataView(encodeUtf8('view-input').buffer);
     strictEqual(decodeUtf8(zlib.inflateSync(zlib.deflateSync(view))), 'view-input');
-});
-
-Deno.test('zlib upstream: gzip accepts ArrayBuffer in callback and sync forms', async () => {
-    const input = new ArrayBuffer(0);
-    const compressed = await gzipAsync(input);
-    ok(Buffer.isBuffer(compressed));
-    ok(Buffer.isBuffer(zlib.gzipSync(input)));
 });
 
 Deno.test('zlib upstream: crc32 supports seeds and large repeated empty input', () => {
@@ -150,11 +128,13 @@ Deno.test('zlib upstream: createDeflate accepts an empty dictionary and closes c
     await closed;
 });
 
-Deno.test('zlib: gzip callback API yields compressed output', async () => {
-    const input = Buffer.from('hello');
-    const compressed = await gzipAsync(input);
-    ok(Buffer.isBuffer(compressed));
-    strictEqual(decodeUtf8(zlib.gunzipSync(compressed)), 'hello');
+Deno.test('zlib: gzip callback and sync APIs round-trip Buffer and ArrayBuffer inputs', async () => {
+    for (const input of [Buffer.from('hello'), new Uint8Array(encodeUtf8('hello')).buffer]) {
+        for (const compressed of [await gzipAsync(input), zlib.gzipSync(input)]) {
+            ok(Buffer.isBuffer(compressed));
+            strictEqual(decodeUtf8(zlib.gunzipSync(compressed)), 'hello');
+        }
+    }
 });
 
 Deno.test('zlib: streaming gunzip pipeline finishes split gzip payload', async () => {

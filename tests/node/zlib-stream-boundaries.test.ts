@@ -1,17 +1,14 @@
 import { deepStrictEqual, rejects, strictEqual } from 'node:assert';
 import * as zlib from 'node:zlib';
+import { collectOutput } from '../_helpers/node-stream';
 
 type Decoder = ReturnType<typeof zlib.createGunzip>;
 
-function decode(stream: Decoder, chunks: Uint8Array[], tail?: Uint8Array): Promise<Buffer> {
-    return new Promise((resolve, reject) => {
-        const output: Buffer[] = [];
-        stream.on('data', (chunk: Buffer) => output.push(chunk));
-        stream.on('error', reject);
-        stream.on('end', () => resolve(Buffer.concat(output)));
-        for (const chunk of chunks) stream.write(chunk);
-        stream.end(tail);
-    });
+async function decode(stream: Decoder, chunks: Uint8Array[], tail?: Uint8Array): Promise<Buffer> {
+    const output = collectOutput(stream);
+    for (const chunk of chunks) stream.write(chunk);
+    stream.end(tail);
+    return output;
 }
 
 const payload = Buffer.from('compressed data split across header, body and trailer');

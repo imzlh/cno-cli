@@ -1,5 +1,6 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import * as zlib from 'node:zlib';
+import { collectOutput } from '../_helpers/node-stream';
 
 const codecs = [
     ['Deflate', zlib.Deflate, zlib.createDeflate],
@@ -56,18 +57,12 @@ Deno.test('zlib: codec instances keep independent state and ignore stream output
         const idle = new Constructor();
         const active = new Constructor({ maxOutputLength: 1 });
         try {
-            const chunks: Buffer[] = [];
-            const done = new Promise<void>((resolve, reject) => {
-                active.on('data', chunk => chunks.push(Buffer.from(chunk)));
-                active.on('error', reject);
-                active.on('end', resolve);
-            });
+            const done = collectOutput(active);
             active.write(input.subarray(0, 5));
             active.end(input.subarray(5));
-            await done;
+            const output = await done;
             strictEqual(active.bytesWritten, input.byteLength, name);
             strictEqual(idle.bytesWritten, 0, name);
-            const output = Buffer.concat(chunks);
             const decoded = name === 'Deflate' ? zlib.inflateSync(output)
                 : name === 'DeflateRaw' ? zlib.inflateRawSync(output)
                 : name === 'Gzip' ? zlib.gunzipSync(output) : output;

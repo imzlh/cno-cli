@@ -1,5 +1,6 @@
 import { ok, strictEqual, throws } from 'node:assert';
 import * as zlib from 'node:zlib';
+import { collectOutput } from '../_helpers/node-stream';
 
 const IN = Buffer.from('hello hello hello hello hello hello');
 
@@ -55,15 +56,11 @@ Deno.test('zlib: info:true propagates through the async callback form', async ()
     strictEqual(zlib.gunzipSync(r.buffer).toString(), IN.toString());
 });
 
-function runStream(z: zlib.Gzip | zlib.Gunzip, chunks: Buffer[]): Promise<{ out: Buffer; written: number }> {
-    return new Promise((resolve, reject) => {
-        const got: Buffer[] = [];
-        z.on('data', (c: Buffer) => got.push(c));
-        z.on('error', reject);
-        z.on('end', () => resolve({ out: Buffer.concat(got), written: z.bytesWritten }));
-        for (const c of chunks.slice(0, -1)) z.write(c);
-        z.end(chunks[chunks.length - 1]);
-    });
+async function runStream(z: zlib.Gzip | zlib.Gunzip, chunks: Buffer[]): Promise<{ out: Buffer; written: number }> {
+    const output = collectOutput(z);
+    for (const chunk of chunks.slice(0, -1)) z.write(chunk);
+    z.end(chunks[chunks.length - 1]);
+    return { out: await output, written: z.bytesWritten };
 }
 
 Deno.test('zlib: stream bytesWritten counts input bytes and starts at 0', async () => {
