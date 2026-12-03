@@ -27,17 +27,6 @@ Deno.test('stream helpers: removed APIs and Writable.map stay absent', () => {
     strictEqual((Writable.prototype as never as Record<string, unknown>).map, undefined);
 });
 
-Deno.test('stream helpers: derived stream is always objectMode, even from byte mode', async () => {
-    // node wraps every stream-returning operator in Readable.from(), which is
-    // objectMode:true — so a byte-mode source yields an objectMode result.
-    const raw = new Readable({ read() { this.push('x'); this.push(null); } });
-    strictEqual(raw.readableObjectMode, false, 'source is byte mode');
-    const mapped = raw.map((x) => x);
-    ok(mapped instanceof Readable);
-    strictEqual(mapped.readableObjectMode, true, 'derived stream is object mode');
-    await mapped.toArray();
-});
-
 // --- 2. basic transforms -----------------------------------------------------
 
 Deno.test('stream helpers: map sync and async fns', async () => {
@@ -208,24 +197,16 @@ Deno.test('stream helpers: some/every/find results without a match', async () =>
 
 // --- 5. errors ---------------------------------------------------------------
 
-Deno.test('stream helpers: throwing mapper rejects and destroys the source', async () => {
-    const src = Readable.from([1, 2, 3]);
-    await rejects(
-        () => src.map((x) => { if (x === 2) throw new Error('boom'); return x; }).toArray(),
-        (e: Error) => e.message === 'boom',
-    );
-    await tick();
-    strictEqual(src.destroyed, true);
-});
-
-Deno.test('stream helpers: rejecting async mapper propagates', async () => {
-    await rejects(
-        () => Readable.from([1, 2, 3]).map(async (x) => {
-            if (x === 2) throw new Error('boom');
-            return x;
-        }).toArray(),
-        (e: Error) => e.message === 'boom',
-    );
+Deno.test('stream helpers: throwing and rejecting mappers destroy the source', async () => {
+    for (const mapper of [
+        (value: unknown) => { if (value === 2) throw new Error('boom'); return value; },
+        async (value: unknown) => { if (value === 2) throw new Error('boom'); return value; },
+    ]) {
+        const src = Readable.from([1, 2, 3]);
+        await rejects(() => src.map(mapper).toArray(), (error: Error) => error.message === 'boom');
+        await tick();
+        strictEqual(src.destroyed, true);
+    }
 });
 
 Deno.test('stream helpers: throwing filter/forEach/reduce all reject and destroy', async () => {
@@ -545,13 +526,16 @@ Deno.test('stream helpers: iterator() and iterator({destroyOnReturn:true}) destr
 
 // --- 11. object mode vs byte mode, and Duplex/Transform ---------------------
 
-Deno.test('stream helpers: byte-mode source yields Buffers to the mapper', async () => {
+Deno.test('stream helpers: byte-mode source yields Buffers and derives an object-mode stream', async () => {
     const src = new Readable({ read() { this.push('ab'); this.push(null); } });
-    const out = await src.map((x) => {
+    strictEqual(src.readableObjectMode, false, 'source is byte mode');
+    const mapped = src.map((x) => {
         ok(Buffer.isBuffer(x), 'chunk is a Buffer');
         return (x as Buffer).toString().toUpperCase();
-    }).toArray();
-    deepStrictEqual(out, ['AB']);
+    });
+    ok(mapped instanceof Readable);
+    strictEqual(mapped.readableObjectMode, true, 'derived stream is object mode');
+    deepStrictEqual(await mapped.toArray(), ['AB']);
 });
 
 Deno.test('stream helpers: byte-mode source with an encoding yields strings', async () => {
