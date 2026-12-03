@@ -47,13 +47,6 @@ function isDebugWorkerData(value: unknown): value is DebugWorkerData {
 		&& (value.entryFile === undefined || typeof value.entryFile === 'string')
 }
 
-function getDebugWorkerData(): DebugWorkerData {
-	if (!isDebugWorkerData(worker.workerData)) {
-		throw new Error('debug worker: invalid workerData')
-	}
-	return worker.workerData
-}
-
 function isPromiseRejectionEvent(value: Event): value is PromiseRejectionEvent {
 	return isRecord(value) && 'reason' in value && typeof value.preventDefault === 'function'
 }
@@ -98,7 +91,10 @@ globalThis.addEventListener?.('unhandledrejection', (event) => {
 
 export function bootstrapDebugWorker(): void {
 	const { pipe } = worker
-	const workerData = getDebugWorkerData()
+	if (!isDebugWorkerData(worker.workerData)) {
+		throw new Error('debug worker: invalid workerData')
+	}
+	const workerData = worker.workerData
 	if (!pipe) throw new Error('debug worker: worker pipe not available')
 
 	const dc: DebugChannelWorker = native.getDebugChannel(workerData.channelHandle)

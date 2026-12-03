@@ -142,11 +142,8 @@ export function startServer(opts: ServerOptions): Promise<ServerHandle> {
 
 		if (path === wsPath && (headers['upgrade'] ?? '').toLowerCase() === 'websocket') {
 			const originValues = req.headers.filter(([n]) => n.toLowerCase() === 'origin').map(([, v]) => v)
-			if (!originValues.every((v) => isAllowedOrigin(v))) {
+			if (!originValues.every((v) => isAllowedOrigin(v)) || !hasValidToken(req)) {
 				await res.writeHead(403, 'Forbidden', [['Content-Length', '0']]); await res.end(); return
-			}
-			if (!hasValidToken(req)) {
-				await res.writeHead(403, 'Forbidden', [['Content-Length', '0']]); await res.end(); return;
 			}
 			const wsKey = headers['sec-websocket-key'] ?? ''
 			const digest = nativeCrypto.sha1(engine.encodeString(wsKey + WS_MAGIC))
