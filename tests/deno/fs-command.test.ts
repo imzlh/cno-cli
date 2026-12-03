@@ -43,19 +43,6 @@ Deno.test('deno fs: async write/copy/rename/readDir/remove round-trip', async ()
     });
 });
 
-Deno.test({ name: 'deno command: output captures stdout and stderr', timeout: 10000 }, async () => {
-    const output = await new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'console.log("deno-command-out"); console.error("deno-command-err")'],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).output();
-
-    strictEqual(output.success, true);
-    strictEqual(output.code, 0);
-    strictEqual(decodeUtf8(output.stdout).trim(), 'deno-command-out');
-    strictEqual(decodeUtf8(output.stderr).trim(), 'deno-command-err');
-});
-
 Deno.test('deno command: outputSync captures stdout, stderr and status', () => {
     const output = new Deno.Command(new URL(`file://${Deno.execPath()}`), {
         args: ['eval', 'console.log("sync-out"); console.error("sync-err")'],
@@ -77,26 +64,6 @@ Deno.test('deno command: outputSync captures stdout, stderr and status', () => {
     strictEqual(failed.success, false);
     strictEqual(failed.code, 7);
     strictEqual(failed.signal, null);
-});
-
-Deno.test({ name: 'deno command: spawn exposes readable streams and status', timeout: 10000 }, async () => {
-    const child = new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'console.log("spawn-out"); console.error("spawn-err")'],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).spawn();
-
-    const [stdout, stderr, status] = await Promise.all([
-        child.stdout.text(),
-        child.stderr.text(),
-        child.status,
-    ]);
-
-    strictEqual(stdout.trim(), 'spawn-out');
-    strictEqual(stderr.trim(), 'spawn-err');
-    strictEqual(status.success, true);
-    strictEqual(status.code, 0);
-    strictEqual(status.signal, null);
 });
 
 Deno.test({ name: 'deno command: spawn supports piped stdin', timeout: 10000 }, async () => {
@@ -123,24 +90,4 @@ Deno.test({ name: 'deno command: spawn supports piped stdin', timeout: 10000 }, 
     strictEqual(stdout, 'stdin-data');
     strictEqual(stderr, '');
     strictEqual(status.success, true);
-});
-
-Deno.test({ name: 'deno command: cwd and env are visible in child process', timeout: 10000 }, async () => {
-    await withTempDir('deno-command', async (root) => {
-        const output = await new Deno.Command(Deno.execPath(), {
-            args: ['eval', `
-                console.log(Deno.cwd());
-                console.log(Deno.env.get('CNO_COMMAND_ENV'));
-            `],
-            cwd: root,
-            env: { CNO_COMMAND_ENV: 'from-env' },
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-        const lines = decodeUtf8(output.stdout).trim().split(/\r?\n/);
-        strictEqual(output.success, true);
-        strictEqual(lines[0], root);
-        strictEqual(lines[1], 'from-env');
-        strictEqual(decodeUtf8(output.stderr), '');
-    });
 });

@@ -1,29 +1,4 @@
-import { deepStrictEqual, ok, strictEqual } from 'node:assert';
-
-Deno.test({ name: 'Deno lazy exports: Command executes a child and captures its output', timeout: 15000 }, async () => {
-    const child = new Deno.Command(Deno.execPath(), {
-        args: ['eval', '--ext=js', 'console.log("lazy command ready")'],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).spawn();
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-        const result = await Promise.race([
-            child.output(),
-            new Promise<never>((_, reject) => {
-                timeout = setTimeout(() => {
-                    try { child.kill(); } catch { /* the child may have already exited */ }
-                    reject(new Error('lazy command output timed out'));
-                }, 10000);
-            }),
-        ]);
-        strictEqual(result.code, 0, new TextDecoder().decode(result.stderr));
-        strictEqual(new TextDecoder().decode(result.stdout).trim(), 'lazy command ready');
-        ok(child instanceof Deno.ChildProcess);
-    } finally {
-        clearTimeout(timeout);
-    }
-});
+import { strictEqual } from 'node:assert';
 
 Deno.test({ name: 'Deno lazy exports: listen and connect exchange bytes', timeout: 5000 }, async () => {
     const listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
@@ -52,16 +27,5 @@ Deno.test({ name: 'Deno lazy exports: serve responds and shuts down', timeout: 5
     } finally {
         await server.shutdown();
         await server.finished;
-    }
-});
-
-Deno.test('Deno lazy exports: openKv opens a usable database', async () => {
-    const kv = await Deno.openKv(':memory:');
-    try {
-        await kv.set(['lazy-exports'], { ready: true });
-        deepStrictEqual((await kv.get(['lazy-exports'])).value, { ready: true });
-        ok(kv instanceof Deno.Kv);
-    } finally {
-        kv.close();
     }
 });

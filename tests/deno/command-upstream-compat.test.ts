@@ -239,6 +239,7 @@ Deno.test({ name: 'deno command upstream: child output drains pipes while waitin
     const output = await child.output();
     strictEqual(output.success, true);
     strictEqual(output.stdout.byteLength, chunkSize * chunks);
+    ok(output.stdout.every(byte => byte === 65));
     strictEqual(decodeUtf8(output.stderr), 'child-output-done');
 });
 
