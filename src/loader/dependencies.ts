@@ -19,7 +19,6 @@ const REMOTE_SCHEMES = new Set(['http', 'https', 'jsr', 'npm', 'node', 'pack', '
 
 export interface ScanResult {
     visited: number;
-    downloaded: number;
     errors: Array<{
         spec: string | null;
         runtimeUnknown?: true;
@@ -81,7 +80,6 @@ export class DepScanner {
     private readonly resolutions: ScanResult['resolutions'] = [];
     private readonly scannedParents = new Set<string>();
     private readonly scannedRequests = new Map<string, readonly ImportRequest[]>();
-    private downloaded = 0;
     private readonly importScanner: ImportScanner;
     private lastStallLogMs = 0;
 
@@ -105,24 +103,13 @@ export class DepScanner {
     async scanFromSpecifiers(specifiers: string[], parentDir: string): Promise<ScanResult> {
         this.init();
         if (!specifiers.length) {
-            return { visited: 0, downloaded: 0, errors: [], modules: [], edges: [], resolutions: [], scannedParents: [], scannedRequests: [] };
+            return { visited: 0, errors: [], modules: [], edges: [], resolutions: [], scannedParents: [], scannedRequests: [] };
         }
         const parent = `${parentDir}/<cache>`;
         const seeds: Array<{ spec: string; parent: string }> = [];
         for (const spec of specifiers) {
             seeds.push({ spec, parent });
         }
-        return this.queueLoopInternal(seeds);
-    }
-
-    /** BFS entry graph + extra specs (e.g. devDeps for `cno cache`). */
-    async scanEntryAndSpecifiers(entrySpecPath: string, entryLocalPath: string, specifiers: string[], parentDir: string): Promise<ScanResult> {
-        this.init();
-        const seeds: Array<{ spec: string; parent: string }> = [
-            { spec: entrySpecPath, parent: `${os.cwd}/<entry>` },
-        ];
-        const parent = `${parentDir}/<cache>`;
-        for (const spec of specifiers) seeds.push({ spec, parent });
         return this.queueLoopInternal(seeds);
     }
 
@@ -134,7 +121,6 @@ export class DepScanner {
         this.resolutions.length = 0;
         this.scannedParents.clear();
         this.scannedRequests.clear();
-        this.downloaded = 0;
     }
 
     /** Concurrent BFS: pull/resolve/enqueue without batch barriers. */
@@ -164,7 +150,7 @@ export class DepScanner {
         }
 
         if (pending === 0) {
-            return { visited: 0, downloaded: 0, errors: [], modules: [], edges: [], resolutions: [], scannedParents: [], scannedRequests: [] };
+            return { visited: 0, errors: [], modules: [], edges: [], resolutions: [], scannedParents: [], scannedRequests: [] };
         }
 
         // Local scanning is synchronous; a small pool overlaps remote resolution.
@@ -197,15 +183,11 @@ export class DepScanner {
         const processEdge = async (item: ScanQueueItem): Promise<void> => {
             const { request } = item;
             const spec = request.specifier;
-            let didDownload = false;
             // Always update the light activity label (incl. relatives). Only bare
             // / remote specs use the heavier startResolve Map for download rows.
             prog?.setActivity(spec);
             const trackProgress = prog !== null && !isRelative(spec);
-            const baseProgress = trackProgress ? prog.onDownloadProgress(spec) : undefined;
-            const onProgress = baseProgress
-                ? (now: number, total: number) => { didDownload = true; baseProgress(now, total); }
-                : undefined;
+            const onProgress = trackProgress ? prog.onDownloadProgress(spec) : undefined;
             const startedMs = Date.now();
             let resolvedMs = 0;
             if (trackProgress) prog.startResolve(spec);
@@ -223,7 +205,6 @@ export class DepScanner {
                     : await this.resolver.resolveAsync(spec, item.parent, attr, onProgress);
                 const identity = moduleRef(info);
                 resolvedMs = Date.now() - startedMs;
-                if (didDownload) this.downloaded++;
                 prog?.bumpResolved();
                 this.resolutions.push({
                     parentSpecPath: item.parent,
@@ -322,7 +303,6 @@ export class DepScanner {
             : left.parentSpecPath > right.parentSpecPath ? 1 : left.occurrence - right.occurrence);
         return {
             visited: this.seen.size,
-            downloaded: this.downloaded,
             errors: [...this.errs],
             modules: this.found,
             edges: [...this.edges],

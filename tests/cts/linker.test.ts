@@ -4,6 +4,7 @@ import {
     lstatSync,
     mkdirSync,
     readFileSync,
+    readdirSync,
     readlinkSync,
     realpathSync,
     rmSync,
@@ -12,7 +13,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
-import { buildInstallViewEdges, materializeNodeModules } from '../../src/loader/linker.ts';
+import { materializeNodeModules } from '../../src/loader/linker.ts';
 import { readPkg } from '../../cts/src/resolve/pkg.ts';
 import type { ScanResult } from '../../src/loader/dependencies.ts';
 import { joinPaths, toPosixPath } from '../../cts/src/utils/path.ts';
@@ -218,11 +219,6 @@ Deno.test('cts linker: npm aliases resolve through their install slot', async ()
                 joinPaths(hostDir, 'index.js'),
             )];
 
-            const views = buildInstallViewEdges(edges, joinPaths(cacheDir, 'npm'));
-            const aliasView = views.find(view => view.parentName === 'host-package' && view.depName === 'alias');
-            ok(aliasView, 'the alias slot must remain in the dependency graph');
-            strictEqual(aliasView!.depDir, realDir);
-
             await materializeNodeModules(edges, mode, cacheDir, projectDir);
             ok(existsSync(join(projectDir, 'node_modules', 'host-package')));
             if (mode === 'hard') {
@@ -388,23 +384,17 @@ Deno.test('cts linker: multi-version store keeps install-linked older dep (no re
         strictEqual(rl(linked), toPosixPath(depOld), 'must not retarget install link to dep@1.9.0');
         ok(rl(linked) !== toPosixPath(depNew));
 
-        // buildInstallViewEdges must also freeze the install target.
-        const views = buildInstallViewEdges([
-            edge(`${projectDir}/<entry>`, 'host', 'npm:host@1.0.0/index.js', joinPaths(hostDir, 'index.js')),
-        ], joinPaths(cacheDir, 'npm'));
-        const depView = views.find(v => v.parentName === 'host' && v.depName === 'dep');
-        ok(depView);
-        strictEqual(depView!.depDir, depOld);
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
 });
 
-Deno.test('cts linker: install view edges are bounded by package.json (no sibling inject)', () => {
+Deno.test('cts linker: hard materialization includes only declared dependencies', async () => {
     const root = makePosixTempDir('linker-bound');
     try {
         const cacheDir = joinPaths(root, 'cache');
         const storeRoot = joinPaths(cacheDir, 'npm');
+        const projectDir = joinPaths(root, 'project');
         // Wide store of siblings that must NOT all link into each other.
         for (let i = 0; i < 20; i++) {
             seedPkg(cacheDir, `sib${i}`, '1.0.0');
@@ -413,28 +403,29 @@ Deno.test('cts linker: install view edges are bounded by package.json (no siblin
             dependencies: { sib0: '1.0.0', sib1: '1.0.0' },
         });
         const edges: Edge[] = [
-            edge('/proj/<entry>', 'rootpkg', 'npm:rootpkg@1.0.0/index.js', joinPaths(storeRoot, 'rootpkg@1.0.0', 'index.js')),
+            edge(`${projectDir}/<entry>`, 'rootpkg', 'npm:rootpkg@1.0.0/index.js', joinPaths(storeRoot, 'rootpkg@1.0.0', 'index.js')),
         ];
-        const views = buildInstallViewEdges(edges, storeRoot);
-        // Only rootpkg → sib0, rootpkg → sib1 (sibs have no deps).
-        strictEqual(views.length, 2);
-        ok(views.every(v => v.parentName === 'rootpkg'));
-        const names = new Set(views.map(v => v.depName));
-        deepStrictEqual([...names].sort(), ['sib0', 'sib1']);
+        await materializeNodeModules(edges, 'hard', cacheDir, projectDir);
+        const virtualRoot = join(projectDir, 'node_modules', '.cts');
+        deepStrictEqual(readdirSync(virtualRoot).sort(), ['rootpkg@1.0.0', 'sib0@1.0.0', 'sib1@1.0.0']);
+        deepStrictEqual(readdirSync(join(virtualRoot, 'rootpkg@1.0.0', 'node_modules')).sort(), ['rootpkg', 'sib0', 'sib1']);
+        for (const name of ['sib0', 'sib1']) {
+            deepStrictEqual(readdirSync(join(virtualRoot, `${name}@1.0.0`, 'node_modules')), [name]);
+        }
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
 });
 
-Deno.test('cts linker: install graph observes manifests changed after resolver caching', () => {
+Deno.test('cts linker: materialization observes manifests changed after resolver caching', async () => {
     const root = makePosixTempDir('linker-fresh-manifest');
     try {
         const cacheDir = joinPaths(root, 'cache');
-        const storeRoot = joinPaths(cacheDir, 'npm');
+        const projectDir = joinPaths(root, 'project');
         const hostDir = seedPkg(cacheDir, 'host', '1.0.0');
         seedPkg(cacheDir, 'dep', '1.0.0');
         const edges: Edge[] = [
-            edge('/proj/<entry>', 'host', 'npm:host@1.0.0/index.js', joinPaths(hostDir, 'index.js')),
+            edge(`${projectDir}/<entry>`, 'host', 'npm:host@1.0.0/index.js', joinPaths(hostDir, 'index.js')),
         ];
 
         // Resolver metadata is deliberately long-lived; install graph reads are not.
@@ -445,8 +436,8 @@ Deno.test('cts linker: install graph observes manifests changed after resolver c
             dependencies: { dep: '1.0.0' },
         }));
 
-        const views = buildInstallViewEdges(edges, storeRoot);
-        ok(views.some(view => view.parentName === 'host' && view.depName === 'dep'));
+        await materializeNodeModules(edges, 'hard', cacheDir, projectDir);
+        ok(existsSync(join(projectDir, 'node_modules', '.cts', 'host@1.0.0', 'node_modules', 'dep', 'package.json')));
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

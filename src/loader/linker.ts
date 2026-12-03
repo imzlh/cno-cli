@@ -28,17 +28,6 @@ export interface ScanEdge {
     childLocalPath: string;
 }
 
-/** Read-only install-graph edge (parent → dep store dir), for inspection/tests. */
-export interface ViewEdge {
-    parentName: string;
-    parentVersion: string;
-    depName: string;
-    /** Absolute path to the resolved store package directory. */
-    depDir: string;
-    /** When true, missing store target is skipped (optional peer/dep). */
-    optional: boolean;
-}
-
 function safeUnlink(path: string): void {
     try {
         fs.unlink(path);
@@ -403,78 +392,6 @@ function pruneVirtualOrphans(virtualRoot: string, desiredKeys: Set<string>): voi
         if (desiredKeys.has(key)) continue;
         removeIfExists(joinPaths(virtualRoot, key));
     }
-}
-
-/**
- * Read-only install-graph edges from package.json deps/peers; never writes the store.
- */
-export function buildInstallViewEdges(edges: ScanEdge[], storeRoot: string): ViewEdge[] {
-    storeListings.clear();
-    const seeds = collectSeedPackages(edges, storeRoot);
-    const out: ViewEdge[] = [];
-    const seenPkg = new Set<string>();
-    const queue: Array<{ name: string; version: string; dir: string }> = [...seeds];
-
-    while (queue.length > 0) {
-        const pkg = queue.shift()!;
-        const id = `${pkg.name}@${pkg.version}`;
-        if (seenPkg.has(id)) continue;
-        seenPkg.add(id);
-
-        const manifest = readPkgFresh(pkg.dir);
-        if (!manifest) continue;
-
-        const declared = collectDeclaredDeps(manifest);
-        for (const dep of declared) {
-            // Prefer install-owned links under parent/node_modules — never
-            // retarget to a newer store match of the same range.
-            const depDir = resolveStorePackage(storeRoot, dep.name, dep.range, pkg.dir);
-            const cv = depDir && packageIdFromDir(storeRoot, depDir, dep.name);
-            if (depDir) {
-                if (!cv || (cv.name === pkg.name && cv.version === pkg.version)) continue;
-            } else if (dep.optional) {
-                continue;
-            }
-            out.push({
-                parentName: pkg.name,
-                parentVersion: pkg.version,
-                depName: dep.name,
-                depDir: depDir ?? '',
-                optional: dep.optional,
-            });
-
-            if (depDir && cv && !seenPkg.has(`${cv.name}@${cv.version}`)) {
-                queue.push({ name: cv.name, version: cv.version, dir: depDir });
-            }
-        }
-    }
-
-    return out;
-}
-
-function collectSeedPackages(
-    edges: ScanEdge[],
-    storeRoot: string,
-): Array<{ name: string; version: string; dir: string }> {
-    const map = new Map<string, { name: string; version: string; dir: string }>();
-    const add = (name: string, version: string) => {
-        if (!isValidNpmPackageName(name) || !isExactVersion(version)) return;
-        const key = `${name}@${version}`;
-        if (map.has(key)) return;
-        const dir = joinPaths(storeRoot, `${name}@${version}`);
-        if (!fs.exists(joinPaths(dir, 'package.json'))) return;
-        map.set(key, { name, version, dir });
-    };
-
-    for (const edge of edges) {
-        if (edge.parentSpecPath.startsWith('npm:')) {
-            const pv = npmNameVersion(edge.parentSpecPath);
-            if (pv) add(pv.name, pv.version);
-        }
-        const cv = npmNameVersion(edge.childSpecPath);
-        if (cv) add(cv.name, cv.version);
-    }
-    return [...map.values()];
 }
 
 /**

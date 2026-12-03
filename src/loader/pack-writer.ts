@@ -317,16 +317,12 @@ export async function writePack(
             bucket.sort((a, b) => a.occurrence - b.occurrence);
         }
 
-        const fileKindById = new Map(classified.map(c => [
-            c.id,
-            c.m.specPath === entryInfo.specPath && options.entryLang
-                ? 'source'
-                : c.m.fileKind ?? guessFileKind(c.m.localPath),
-        ] as const));
         const modules: Record<string, PackModuleEntry> = Object.create(null);
 
         for (const { m, id } of classified) {
-            const fileKind = fileKindById.get(id) ?? guessFileKind(m.localPath);
+            const fileKind = m.specPath === entryInfo.specPath && options.entryLang
+                ? 'source'
+                : m.fileKind ?? guessFileKind(m.localPath);
             const snapshot = fileKind === 'source' ? captureSource(m.localPath) : captureFile(m.localPath).raw;
             const lang = fileKind === 'source'
                 ? (m.specPath === entryInfo.specPath ? options.entryLang : undefined)
@@ -347,25 +343,16 @@ export async function writePack(
             }
         }
 
-        const missing = classified.filter(c => modules[c.id] === undefined).map(c => c.id);
-        if (missing.length > 0) {
-            throw err(ErrorKind.TransformError,
-                `pack: ${missing.length} module(s) produced no output:\n${missing.map(id => `  - ${id}`).join('\n')}`);
-        }
-
-        // Stable key order for modules and edges so identical graphs encode
-        // byte-identical JSON regardless of Map/Object insertion quirks.
-        const orderedModules: Record<string, PackModuleEntry> = Object.create(null);
+        // Modules already follow classified order; give edge buckets the same stable order.
         const orderedEdges: Record<string, import('../../cts/src/pack/format').PackEdge[]> = Object.create(null);
         for (const { id } of classified) {
-            orderedModules[id] = modules[id]!;
             const bucket = edges[id];
             if (bucket) orderedEdges[id] = bucket;
         }
 
         const manifest: PackManifest = {
             entry: entryId,
-            modules: orderedModules,
+            modules,
             edges: orderedEdges,
         };
         // Return what actually went on disk, digests included, rather than the
