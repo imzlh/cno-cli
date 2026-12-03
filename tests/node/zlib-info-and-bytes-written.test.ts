@@ -1,28 +1,9 @@
-import { ok, strictEqual } from 'node:assert';
+import { ok, strictEqual, throws } from 'node:assert';
 import * as zlib from 'node:zlib';
 
-// Three parity gaps found by differential audit against node v24.18.0, all in
-// cno/src/node/zlib/mod.ts:
-//
-//  1. `{ info: true }` was declared in the options interface but never implemented,
-//     so every one-shot returned a bare Buffer. Node returns `{ buffer, engine }`
-//     where `engine` is an instance of the matching stream class carrying
-//     `bytesWritten` (the INPUT byte count). A declared-but-ignored option is worse
-//     than an absent one: a caller reads `r.buffer` and gets `undefined`.
-//  2. zlib streams had no `bytesWritten` at all (node exposes a running total of
-//     bytes handed to the stream: uncompressed in, compressed for decompressors).
-//  3. `maxOutputLength` was enforced on streams. Node applies it only to the
-//     convenience methods — `createGunzip({maxOutputLength:1})` decompresses a
-//     100000-byte payload without complaint in v24.18.0.
-//
-// Every expectation below was captured from node v24.18.0 on the same machine.
-
-const IN = Buffer.from('hello hello hello hello hello hello'); // 35 bytes
-strictEqual(IN.length, 35);
+const IN = Buffer.from('hello hello hello hello hello hello');
 
 type Info = { buffer: Buffer; engine: { bytesWritten: number; _handle: unknown } };
-
-// ---------------------------------------------------------------- info: true
 
 Deno.test('zlib: info:true returns {buffer, engine} from every one-shot', () => {
     const cases: Array<[string, Buffer, string]> = [
@@ -48,11 +29,11 @@ Deno.test('zlib: info:true returns {buffer, engine} from every one-shot', () => 
 });
 
 Deno.test('zlib: info:true round-trips and reports the real byte counts', () => {
-    const c = zlib.gzipSync(IN, { info: true } as never) as unknown as Info;
+    const c = zlib.gzipSync(IN, { info: true }) as unknown as Info;
     // The compressed payload must be shorter than the input and must decode back.
     ok(c.buffer.length > 0 && c.buffer.length < IN.length, `compressed ${c.buffer.length}`);
     strictEqual(c.engine.bytesWritten, IN.length);
-    const d = zlib.gunzipSync(c.buffer, { info: true } as never) as unknown as Info;
+    const d = zlib.gunzipSync(c.buffer, { info: true }) as unknown as Info;
     strictEqual(d.buffer.length, IN.length);
     strictEqual(d.buffer.toString(), IN.toString());
     // The decompressor was fed the compressed bytes.
@@ -68,7 +49,7 @@ Deno.test('zlib: info absent or false still returns a bare Buffer', () => {
 
 Deno.test('zlib: info:true propagates through the async callback form', async () => {
     const r = await new Promise<Info>((resolve, reject) => {
-        zlib.gzip(IN, { info: true } as never, (e: Error | null, v: unknown) => (e ? reject(e) : resolve(v as Info)));
+        zlib.gzip(IN, { info: true }, (e: Error | null, v: unknown) => (e ? reject(e) : resolve(v as Info)));
     });
     ok(!Buffer.isBuffer(r), 'async info:true must not yield a bare Buffer');
     strictEqual(Object.keys(r).sort().join(','), 'buffer,engine');
@@ -76,11 +57,7 @@ Deno.test('zlib: info:true propagates through the async callback form', async ()
     strictEqual(zlib.gunzipSync(r.buffer).toString(), IN.toString());
 });
 
-// ------------------------------------------------------- stream bytesWritten
-
-type Counted = zlib.Gzip & { bytesWritten: number };
-
-function runStream(z: Counted, chunks: Buffer[]): Promise<{ out: Buffer; written: number }> {
+function runStream(z: zlib.Gzip | zlib.Gunzip, chunks: Buffer[]): Promise<{ out: Buffer; written: number }> {
     return new Promise((resolve, reject) => {
         const got: Buffer[] = [];
         z.on('data', (c: Buffer) => got.push(c));
@@ -92,7 +69,7 @@ function runStream(z: Counted, chunks: Buffer[]): Promise<{ out: Buffer; written
 }
 
 Deno.test('zlib: stream bytesWritten counts input bytes and starts at 0', async () => {
-    const gz = zlib.createGzip() as Counted;
+    const gz = zlib.createGzip();
     strictEqual(gz.bytesWritten, 0, 'fresh stream must report 0, not undefined');
     // 10 + 20 + 5 = 35 bytes in, across three writes.
     const r = await runStream(gz, [Buffer.alloc(10), Buffer.alloc(20), Buffer.alloc(5)]);
@@ -102,7 +79,7 @@ Deno.test('zlib: stream bytesWritten counts input bytes and starts at 0', async 
 
 Deno.test('zlib: decompressor bytesWritten counts compressed input bytes', async () => {
     const packed = zlib.gzipSync(IN);
-    const gun = zlib.createGunzip() as unknown as Counted;
+    const gun = zlib.createGunzip();
     strictEqual(gun.bytesWritten, 0);
     // Split across a chunk boundary so the counter has to accumulate.
     const r = await runStream(gun, [packed.subarray(0, 10), packed.subarray(10)]);
@@ -119,8 +96,6 @@ Deno.test('zlib: streams expose _level and _strategy like node', () => {
     strictEqual(b._strategy, 2);
 });
 
-// -------------------------------------------------------- maxOutputLength
-
 const BIG = zlib.gzipSync(Buffer.alloc(100000, 0x61));
 
 Deno.test('zlib: maxOutputLength applies to convenience methods', () => {
@@ -129,22 +104,17 @@ Deno.test('zlib: maxOutputLength applies to convenience methods', () => {
     strictEqual(zlib.gunzipSync(BIG, { maxOutputLength: 100001 }).length, 100000);
     // Over the limit: RangeError with node's code and message.
     for (const max of [1, 100, 99999]) {
-        let caught: (Error & { code?: string }) | undefined;
-        try { zlib.gunzipSync(BIG, { maxOutputLength: max }); } catch (e) { caught = e as Error & { code?: string }; }
-        ok(caught, `maxOutputLength=${max} must throw`);
-        strictEqual(caught.constructor.name, 'RangeError', `maxOutputLength=${max} error type`);
-        strictEqual(caught.code, 'ERR_BUFFER_TOO_LARGE', `maxOutputLength=${max} err.code`);
-        strictEqual(caught.message, `Cannot create a Buffer larger than ${max} bytes`);
+        throws(() => zlib.gunzipSync(BIG, { maxOutputLength: max }), {
+            constructor: RangeError,
+            code: 'ERR_BUFFER_TOO_LARGE',
+            message: `Cannot create a Buffer larger than ${max} bytes`,
+        });
     }
 });
 
 Deno.test('zlib: maxOutputLength is IGNORED on streams, as node does', async () => {
-    // node v24.18.0: createGunzip({maxOutputLength:1}) emits all 100000 bytes and
-    // never errors. cno previously destroyed the stream with a RangeError that also
-    // carried no `code`, so a package passing one option bag to both the one-shot
-    // and the stream form broke only on the stream.
     for (const max of [1, 1000]) {
-        const z = zlib.createGunzip({ maxOutputLength: max }) as unknown as Counted;
+        const z = zlib.createGunzip({ maxOutputLength: max });
         const r = await runStream(z, [BIG]);
         strictEqual(r.out.length, 100000, `stream maxOutputLength=${max} must not truncate`);
     }

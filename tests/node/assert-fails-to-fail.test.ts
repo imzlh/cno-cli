@@ -22,15 +22,6 @@ function mustFail(label: string, fn: () => unknown): void {
     if (!threw) throw new Error(`FAILS-TO-FAIL: ${label} returned silently on a failing input`);
 }
 
-/** Asserts that `fn` returns without throwing. */
-function mustPass(label: string, fn: () => unknown): void {
-    try {
-        fn();
-    } catch (error) {
-        throw new Error(`OVER-STRICT: ${label} threw on a passing input: ${(error as Error)?.message}`);
-    }
-}
-
 async function mustFailAsync(label: string, fn: () => Promise<unknown>): Promise<void> {
     let threw = false;
     try {
@@ -65,8 +56,8 @@ Deno.test({ name: 'assert: truthiness and equality assertions fail when they mus
 
     // Node's loose equal deliberately treats NaN as equal to itself, even though
     // NaN != NaN, so this one must NOT fail.
-    mustPass('equal(NaN,NaN)', () => assert.equal(NaN, NaN));
-    mustPass('strictEqual(NaN,NaN)', () => assert.strictEqual(NaN, NaN));
+    assert.equal(NaN, NaN);
+    assert.strictEqual(NaN, NaN);
 });
 
 Deno.test({ name: 'assert: 0 and -0 are never conflated', timeout: 10000 }, () => {
@@ -92,7 +83,7 @@ Deno.test({ name: 'assert: 0 and -0 are never conflated', timeout: 10000 }, () =
     }
 
     // Set membership uses SameValueZero, so Node reports these as equal.
-    mustPass('Set([0]) vs Set([-0])', () => assert.deepStrictEqual(new Set([0]), new Set([-0])));
+    assert.deepStrictEqual(new Set([0]), new Set([-0]));
 });
 
 Deno.test({ name: 'assert: deepStrictEqual discriminates look-alike values', timeout: 10000 }, () => {
@@ -101,8 +92,7 @@ Deno.test({ name: 'assert: deepStrictEqual discriminates look-alike values', tim
     mustFail("new String('a') vs 'a'", () => assert.deepStrictEqual(new String('a'), 'a'));
     mustFail('new Number(1) vs new Number(2)', () =>
         assert.deepStrictEqual(new Number(1), new Number(2)));
-    mustPass('new Number(1) vs new Number(1)', () =>
-        assert.deepStrictEqual(new Number(1), new Number(1)));
+    assert.deepStrictEqual(new Number(1), new Number(1));
 
     // Same content, different prototype.
     mustFail('{} vs null-prototype', () => assert.deepStrictEqual({}, Object.create(null)));
@@ -193,13 +183,13 @@ Deno.test({ name: 'assert: deepStrictEqual compares array length, not just indic
     });
     mustFail('[1,2] vs [1,2,undefined]', () => assert.deepStrictEqual([1, 2], [1, 2, undefined]));
 
-    mustPass('two identically sparse arrays', () => {
+    {
         const a = [1];
         a[2] = 3;
         const b = [1];
         b[2] = 3;
         assert.deepStrictEqual(a, b);
-    });
+    }
 });
 
 Deno.test({ name: 'assert: Map and Set entries are matched as multisets', timeout: 10000 }, () => {
@@ -227,11 +217,9 @@ Deno.test({ name: 'assert: Map and Set entries are matched as multisets', timeou
         assert.deepStrictEqual(new Set([1, 2]), new Set([1, 3])));
 
     // Equal-but-not-identical object keys still match.
-    mustPass('Map equal-not-identical keys', () =>
-        assert.deepStrictEqual(new Map([[{ a: 1 }, 'v']]), new Map([[{ a: 1 }, 'v']])));
-    mustPass('Set equal-not-identical members', () =>
-        assert.deepStrictEqual(new Set([{ a: 1 }]), new Set([{ a: 1 }])));
-    mustPass('Set NaN', () => assert.deepStrictEqual(new Set([NaN]), new Set([NaN])));
+    assert.deepStrictEqual(new Map([[{ a: 1 }, 'v']]), new Map([[{ a: 1 }, 'v']]));
+    assert.deepStrictEqual(new Set([{ a: 1 }]), new Set([{ a: 1 }]));
+    assert.deepStrictEqual(new Set([NaN]), new Set([NaN]));
 });
 
 Deno.test({ name: 'assert: cyclic structures compare by cycle shape, without overflowing', timeout: 10000 }, () => {
@@ -274,14 +262,14 @@ Deno.test({ name: 'assert: cyclic structures compare by cycle shape, without ove
         assert.deepStrictEqual(a1, b1);
     });
 
-    mustPass('identical self-cycles', () => {
+    {
         const a: Record<string, unknown> = {};
         a.self = a;
         const b: Record<string, unknown> = {};
         b.self = b;
         assert.deepStrictEqual(a, b);
-    });
-    mustPass('two 2-cycles', () => {
+    }
+    {
         const a1: Record<string, unknown> = {};
         const a2: Record<string, unknown> = {};
         a1.n = a2; a2.n = a1;
@@ -289,43 +277,40 @@ Deno.test({ name: 'assert: cyclic structures compare by cycle shape, without ove
         const b2: Record<string, unknown> = {};
         b1.n = b2; b2.n = b1;
         assert.deepStrictEqual(a1, b1);
-    });
+    }
     // Node is not reference-topology sensitive for acyclic values: a shared
     // reference on one side is still equal to two distinct equal objects.
-    mustPass('shared reference vs distinct equals', () => {
-        const shared = { x: 1 };
-        assert.deepStrictEqual([shared, shared], [{ x: 1 }, { x: 1 }]);
-    });
+    const shared = { x: 1 };
+    assert.deepStrictEqual([shared, shared], [{ x: 1 }, { x: 1 }]);
 });
 
 Deno.test({ name: 'assert: deepStrictEqual ignores what Node ignores', timeout: 10000 }, () => {
     // Non-enumerable properties never make two objects unequal.
-    mustPass('non-enumerable present vs absent', () => {
+    {
         const a = {};
         Object.defineProperty(a, 'hidden', { value: 1, enumerable: false });
         assert.deepStrictEqual(a, {});
-    });
-    mustPass('non-enumerable values differ', () => {
+    }
+    {
         const a = {};
         Object.defineProperty(a, 'h', { value: 1, enumerable: false });
         const b = {};
         Object.defineProperty(b, 'h', { value: 2, enumerable: false });
         assert.deepStrictEqual(a, b);
-    });
+    }
     // Property order is not significant.
-    mustPass('property order differs', () => assert.deepStrictEqual({ a: 1, b: 2 }, { b: 2, a: 1 }));
+    assert.deepStrictEqual({ a: 1, b: 2 }, { b: 2, a: 1 });
     mustFail('notDeepStrictEqual on order-only difference', () =>
         assert.notDeepStrictEqual({ a: 1, b: 2 }, { b: 2, a: 1 }));
 
     // NaN is equal to itself under deepStrictEqual.
-    mustPass('NaN vs NaN', () => assert.deepStrictEqual(NaN, NaN));
-    mustPass('{a:NaN} vs {a:NaN}', () => assert.deepStrictEqual({ a: NaN }, { a: NaN }));
+    assert.deepStrictEqual(NaN, NaN);
+    assert.deepStrictEqual({ a: NaN }, { a: NaN });
     mustFail('notDeepStrictEqual(NaN,NaN)', () => assert.notDeepStrictEqual(NaN, NaN));
-    mustPass('Float64Array NaN', () =>
-        assert.deepStrictEqual(new Float64Array([NaN]), new Float64Array([NaN])));
+    assert.deepStrictEqual(new Float64Array([NaN]), new Float64Array([NaN]));
 
     // Two Invalid Dates are equal (getTime() is NaN on both).
-    mustPass('two Invalid Dates', () => assert.deepStrictEqual(new Date(NaN), new Date(NaN)));
+    assert.deepStrictEqual(new Date(NaN), new Date(NaN));
 });
 
 Deno.test({ name: 'assert: throw-family and remaining assertions fail when they must', timeout: 10000 }, () => {
@@ -357,8 +342,8 @@ Deno.test({ name: 'assert: throw-family and remaining assertions fail when they 
     mustFail('ifError(false)', () => assert.ifError(false));
     mustFail('ifError(0)', () => assert.ifError(0));
     mustFail('ifError(NaN)', () => assert.ifError(NaN));
-    mustPass('ifError(null)', () => assert.ifError(null));
-    mustPass('ifError(undefined)', () => assert.ifError(undefined));
+    assert.ifError(null);
+    assert.ifError(undefined);
 
     mustFail('fail()', () => assert.fail());
     mustFail("fail('msg')", () => assert.fail('msg'));
@@ -376,8 +361,7 @@ Deno.test({ name: 'assert: throw-family and remaining assertions fail when they 
 
     mustFail('partialDeepStrictEqual missing key', () =>
         assert.partialDeepStrictEqual({ a: 1 }, { b: 2 }));
-    mustPass('partialDeepStrictEqual subset', () =>
-        assert.partialDeepStrictEqual({ a: 1, b: 2 }, { a: 1 }));
+    assert.partialDeepStrictEqual({ a: 1, b: 2 }, { a: 1 });
 });
 
 Deno.test({ name: 'assert: rejects and doesNotReject fail when they must', timeout: 10000 }, async () => {
@@ -410,7 +394,7 @@ Deno.test({ name: 'assert: CallTracker requires an exact call count', timeout: 1
     mustFail('called twice when one call was declared', () => verifyCalls(1, 2));
     mustFail('called once when two were declared', () => verifyCalls(2, 1));
     mustFail('never called', () => verifyCalls(1, 0));
-    mustPass('called exactly twice', () => verifyCalls(2, 2));
+    verifyCalls(2, 2);
 
     // report() lists the mismatches without throwing.
     const tracker = new assert.CallTracker();
