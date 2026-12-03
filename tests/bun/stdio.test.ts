@@ -11,20 +11,14 @@ Deno.test({ name: 'bun.stdio: writes report the byte length they flushed', timeo
     strictEqual(await stdout.write('é'), 2);
 });
 
-Deno.test({ name: 'bun.stdio: Blob writes stream their exact bytes', timeout: 15000 }, async () => {
-    const child = spawn([process.execPath, 'eval', `
+for (const [name, script, expectedStdout, expectedStderr] of [
+    ['Blob writes stream their exact bytes', `
         const backing = new TextEncoder().encode('xxblob-viewyy');
         const first = await Bun.stdout.write(new Blob([backing.subarray(2, 11), '|é']));
         const second = await Bun.write(Bun.stderr, new Blob(['stderr-blob']));
         await Bun.write(Bun.stdout, ':' + String(first) + ':' + String(second));
-    `], { stdout: 'pipe', stderr: 'pipe' });
-    strictEqual(await child.exited, 0);
-    strictEqual(await child.stdout.text(), 'blob-view|é:12:11');
-    strictEqual(await child.stderr.text(), 'stderr-blob');
-});
-
-Deno.test({ name: 'bun.stdio: Blob writes use intrinsic branding and streaming', timeout: 15000 }, async () => {
-    const child = spawn([process.execPath, 'eval', `
+    `, 'blob-view|é:12:11', 'stderr-blob'],
+    ['Blob writes use intrinsic branding and streaming', `
         const target = Bun.stdout;
         const NativeBlob = Blob;
         const blob = new NativeBlob(['intrinsic']);
@@ -40,14 +34,8 @@ Deno.test({ name: 'bun.stdio: Blob writes use intrinsic branding and streaming',
         const blobWritten = await target.write(blob);
         const fileWritten = await target.write(file);
         await target.write(':' + blobWritten + ':' + fileWritten);
-    `], { stdout: 'pipe', stderr: 'pipe' });
-    strictEqual(await child.exited, 0);
-    strictEqual(await child.stdout.text(), 'intrinsicfile:9:4');
-    strictEqual(await child.stderr.text(), '');
-});
-
-Deno.test({ name: 'bun.stdio: forged and proxied Blobs do not enter the Blob reader', timeout: 15000 }, async () => {
-    const child = spawn([process.execPath, 'eval', `
+    `, 'intrinsicfile:9:4', ''],
+    ['forged and proxied Blobs do not enter the Blob reader', `
         const fake = Object.create(null);
         Object.defineProperty(fake, Symbol.toStringTag, { value: 'Blob' });
         Object.defineProperty(fake, 'stream', {
@@ -66,11 +54,15 @@ Deno.test({ name: 'bun.stdio: forged and proxied Blobs do not enter the Blob rea
             }
         }
         await Bun.stdout.write(result.join(','));
-    `], { stdout: 'pipe', stderr: 'pipe' });
-    strictEqual(await child.exited, 0);
-    strictEqual(await child.stdout.text(), 'TypeError,TypeError');
-    strictEqual(await child.stderr.text(), '');
-});
+    `, 'TypeError,TypeError', ''],
+] as const) {
+    Deno.test({ name: `bun.stdio: ${name}`, timeout: 15000 }, async () => {
+        const child = spawn([process.execPath, 'eval', script], { stdout: 'pipe', stderr: 'pipe' });
+        strictEqual(await child.exited, 0);
+        strictEqual(await child.stdout.text(), expectedStdout);
+        strictEqual(await child.stderr.text(), expectedStderr);
+    });
+}
 
 Deno.test({ name: 'bun.stdio: direction guards', timeout: 5000 }, async () => {
     await rejects(() => stdout.text(), /not readable/);
