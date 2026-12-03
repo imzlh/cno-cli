@@ -6,56 +6,36 @@ function makeTempDir(name: string): string {
     return Deno.makeTempDirSync({ prefix: `cno-${name}-` });
 }
 
-Deno.test({ name: 'less: renders nested rules and variables', timeout: 30000 }, async () => {
-    const mod = await import('npm:less');
-    const less = mod.default ?? mod;
-    const result = await less.render('@color: red; .a { .b { color: @color; } }', { compress: true });
-    strictEqual(result.css.trim(), '.a .b{color:red}');
-});
-
-Deno.test({ name: 'less: resolves disk imports from filename', timeout: 60000 }, async () => {
+Deno.test({ name: 'less: renders nested rules with disk imports from filename', timeout: 60000 }, async () => {
     const root = makeTempDir('less-import');
     try {
         const entry = join(root, 'entry.less');
         writeFileSync(join(root, 'vars.less'), '@color: #123456;\n');
-        writeFileSync(entry, '@import "./vars.less"; .a { color: @color; }\n');
+        writeFileSync(entry, '@import "./vars.less"; .a { .b { color: @color; } }\n');
 
         const mod = await import('npm:less');
         const less = mod.default ?? mod;
-        const result = await less.render('@import "./vars.less"; .a { color: @color; }', {
+        const result = await less.render('@import "./vars.less"; .a { .b { color: @color; } }', {
             filename: entry,
             compress: true,
         });
-        strictEqual(result.css.trim(), '.a{color:#123456}');
+        strictEqual(result.css.trim(), '.a .b{color:#123456}');
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
 });
 
-Deno.test({ name: 'stylus: renders variables and nested rules', timeout: 30000 }, async () => {
-    const mod = await import('npm:stylus');
-    const stylus = mod.default ?? mod;
-    const css = await new Promise<string>((resolve, reject) => {
-        stylus.render('color = #f00\n.a\n  .b\n    color color', (error: Error | null, output: string) => {
-            if (error) reject(error);
-            else resolve(output);
-        });
-    });
-    ok(css.includes('.a .b'));
-    ok(css.includes('color: #f00'));
-});
-
-Deno.test({ name: 'stylus: resolves disk imports through paths option', timeout: 30000 }, async () => {
+Deno.test({ name: 'stylus: renders nested rules with disk imports through paths option', timeout: 30000 }, async () => {
     const root = makeTempDir('stylus-import');
     try {
         const entry = join(root, 'entry.styl');
         writeFileSync(join(root, 'vars.styl'), 'color = #123456\n');
-        writeFileSync(entry, '@import "vars"\n.a\n  color color\n');
+        writeFileSync(entry, '@import "vars"\n.a\n  .b\n    color color\n');
 
         const mod = await import('npm:stylus');
         const stylus = mod.default ?? mod;
         const css = await new Promise<string>((resolve, reject) => {
-            stylus.render('@import "vars"\n.a\n  color color\n', {
+            stylus.render('@import "vars"\n.a\n  .b\n    color color\n', {
                 filename: entry,
                 paths: [root],
             }, (error: Error | null, output: string) => {
@@ -63,6 +43,7 @@ Deno.test({ name: 'stylus: resolves disk imports through paths option', timeout:
                 else resolve(output);
             });
         });
+        ok(css.includes('.a .b'));
         ok(css.includes('color: #123456'));
     } finally {
         rmSync(root, { recursive: true, force: true });

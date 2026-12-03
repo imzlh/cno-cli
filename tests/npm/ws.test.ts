@@ -55,7 +55,7 @@ Deno.test({ name: 'ws: server and client echo over loopback', timeout: 30000 }, 
     await withWsEchoServer((url) => assertEcho(WebSocket, url));
 });
 
-Deno.test({ name: 'ws: transfers binary frames and ping-pong payloads', timeout: 30000 }, async () => {
+Deno.test({ name: 'ws: transfers binary and ping-pong payloads with close code and reason', timeout: 30000 }, async () => {
     const mod = await import('npm:ws');
     const WebSocket = mod.default ?? mod.WebSocket;
     const server = new mod.WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -65,12 +65,15 @@ Deno.test({ name: 'ws: transfers binary frames and ping-pong payloads', timeout:
         const address = server.address();
         ok(address && typeof address === 'object', 'server.address() should be an address object');
 
-        server.once('connection', (socket: any) => {
-            socket.once('message', (data: unknown) => {
-                socket.send(Buffer.from(data as Uint8Array).reverse());
-            });
-            socket.once('ping', (data: Uint8Array) => {
-                socket.pong(data);
+        const serverClosed = new Promise<[number, Buffer]>((resolve) => {
+            server.once('connection', (socket: any) => {
+                socket.once('message', (data: unknown) => {
+                    socket.send(Buffer.from(data as Uint8Array).reverse());
+                });
+                socket.once('ping', (data: Uint8Array) => {
+                    socket.pong(data);
+                });
+                socket.once('close', (code: number, reason: Buffer) => resolve([code, reason]));
             });
         });
 
@@ -83,30 +86,6 @@ Deno.test({ name: 'ws: transfers binary frames and ping-pong payloads', timeout:
         client.ping(Buffer.from('hi'));
         const [pong] = await once(client, 'pong');
         strictEqual(Buffer.from(pong).toString('utf8'), 'hi');
-        await closeWsClient(client);
-    } finally {
-        await closeWsServer(server);
-    }
-});
-
-Deno.test({ name: 'ws: propagates close code and reason between client and server', timeout: 30000 }, async () => {
-    const mod = await import('npm:ws');
-    const WebSocket = mod.default ?? mod.WebSocket;
-    const server = new mod.WebSocketServer({ host: '127.0.0.1', port: 0 });
-
-    try {
-        await once(server, 'listening');
-        const address = server.address();
-        ok(address && typeof address === 'object', 'server.address() should be an address object');
-
-        const serverClosed = new Promise<[number, Buffer]>((resolve) => {
-            server.once('connection', (socket: any) => {
-                socket.once('close', (code: number, reason: Buffer) => resolve([code, reason]));
-            });
-        });
-
-        const client = new WebSocket(`ws://127.0.0.1:${address.port}`);
-        await once(client, 'open');
         const clientClosed = once(client, 'close');
         client.close(4001, 'client-done');
 

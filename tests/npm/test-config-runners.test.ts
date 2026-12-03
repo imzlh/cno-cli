@@ -125,25 +125,6 @@ Deno.test({ name: 'conf: applies schema defaults and persists delete operations'
     });
 });
 
-Deno.test({ name: 'lowdb: persists JSON records through ESM node adapter', timeout: 30000 }, async () => {
-    const lowdb = await import('npm:lowdb');
-    const node = await import('npm:lowdb/node');
-
-    await withTempDir('npm-lowdb', async (dir) => {
-        const file = join(dir, 'db.json');
-        const adapter = new node.JSONFile(file);
-        const db = new lowdb.Low(adapter, { items: [] as Array<{ name: string; value: number }> });
-
-        await db.read();
-        db.data.items.push({ name: 'answer', value: 42 });
-        await db.write();
-
-        const reloaded = new lowdb.Low(new node.JSONFile(file), { items: [] as Array<{ name: string; value: number }> });
-        await reloaded.read();
-        deepStrictEqual(reloaded.data.items, [{ name: 'answer', value: 42 }]);
-    });
-});
-
 Deno.test({ name: 'lowdb: updates and rewrites records across reloads', timeout: 30000 }, async () => {
     const lowdb = await import('npm:lowdb');
     const node = await import('npm:lowdb/node');
@@ -153,15 +134,18 @@ Deno.test({ name: 'lowdb: updates and rewrites records across reloads', timeout:
         const db = new lowdb.Low(new node.JSONFile(file), { items: [] as Array<{ name: string; value: number }> });
 
         await db.read();
-        db.data.items.push({ name: 'one', value: 1 }, { name: 'two', value: 2 });
-        await db.write();
-
-        db.data.items = db.data.items.filter(item => item.name !== 'one');
-        db.data.items[0].value = 22;
+        db.data.items.push({ name: 'one', value: 1 }, { name: 'two', value: 2 }, { name: 'answer', value: 42 });
         await db.write();
 
         const reloaded = new lowdb.Low(new node.JSONFile(file), { items: [] as Array<{ name: string; value: number }> });
         await reloaded.read();
-        deepStrictEqual(reloaded.data.items, [{ name: 'two', value: 22 }]);
+        deepStrictEqual(reloaded.data.items, [{ name: 'one', value: 1 }, { name: 'two', value: 2 }, { name: 'answer', value: 42 }]);
+
+        reloaded.data.items = reloaded.data.items.filter(item => item.name !== 'one');
+        reloaded.data.items[0].value = 22;
+        await reloaded.write();
+
+        await db.read();
+        deepStrictEqual(db.data.items, [{ name: 'two', value: 22 }, { name: 'answer', value: 42 }]);
     });
 });
