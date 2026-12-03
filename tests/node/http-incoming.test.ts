@@ -14,6 +14,18 @@ function close(server: http.Server): Promise<void> {
     return new Promise((resolve) => server.close(() => resolve()));
 }
 
+function requestAndDrain(url: string, options: http.RequestOptions = {}, body?: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const req = http.request(url, options, (res) => {
+            res.on('data', () => {});
+            res.on('end', () => resolve());
+        });
+        req.once('error', reject);
+        if (body !== undefined) req.write(body);
+        req.end();
+    });
+}
+
 function sendRawHttpRequest(port: number, lines: string[]): Promise<string> {
     return new Promise((resolve, reject) => {
         const sock = net.connect(port, '127.0.0.1', () => {
@@ -119,13 +131,7 @@ Deno.test({ name: 'http: httpVersionMajor and httpVersionMinor reflect request v
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
-        await new Promise<void>((resolve, reject) => {
-            const req = http.request(`http://127.0.0.1:${addr.port}/`, (res) => {
-                res.on('data', () => {}); res.on('end', () => resolve());
-            });
-            req.once('error', reject);
-            req.end();
-        });
+        await requestAndDrain(`http://127.0.0.1:${addr.port}/`);
     } finally {
         await close(server);
     }
@@ -226,13 +232,7 @@ Deno.test({ name: 'http: req.method and req.url reflect request line', timeout: 
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
-        await new Promise<void>((resolve, reject) => {
-            const req = http.request(`http://127.0.0.1:${addr.port}/path?q=1`, { method: 'POST' }, (res) => {
-                res.on('data', () => {}); res.on('end', () => resolve());
-            });
-            req.once('error', reject);
-            req.end();
-        });
+        await requestAndDrain(`http://127.0.0.1:${addr.port}/path?q=1`, { method: 'POST' });
     } finally {
         await close(server);
     }
@@ -390,14 +390,7 @@ Deno.test({ name: 'http: req.complete is true after body ends', timeout: 10000 }
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
-        await new Promise<void>((resolve, reject) => {
-            const req = http.request(`http://127.0.0.1:${addr.port}/`, { method: 'POST' }, (res) => {
-                res.on('data', () => {}); res.on('end', () => resolve());
-            });
-            req.once('error', reject);
-            req.write('body');
-            req.end();
-        });
+        await requestAndDrain(`http://127.0.0.1:${addr.port}/`, { method: 'POST' }, 'body');
     } finally {
         await close(server);
     }
@@ -419,14 +412,7 @@ Deno.test({ name: 'http: POST body is readable via data/end events', timeout: 10
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
-        await new Promise<void>((resolve, reject) => {
-            const req = http.request(`http://127.0.0.1:${addr.port}/`, { method: 'POST' }, (res) => {
-                res.on('data', () => {}); res.on('end', () => resolve());
-            });
-            req.once('error', reject);
-            req.write('request-body');
-            req.end();
-        });
+        await requestAndDrain(`http://127.0.0.1:${addr.port}/`, { method: 'POST' }, 'request-body');
     } finally {
         await close(server);
     }

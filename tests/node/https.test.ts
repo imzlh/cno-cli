@@ -7,8 +7,12 @@ const ssl = import.meta.use('ssl');
 
 function listenHttps(server: https.Server): Promise<void> {
     return new Promise((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
+        const onError = (err: Error) => reject(err);
+        server.once('error', onError);
+        server.listen(0, '127.0.0.1', () => {
+            server.off('error', onError);
+            resolve();
+        });
     });
 }
 
@@ -58,14 +62,7 @@ Deno.test({ name: 'https: createServer serves a real TLS response', timeout: 100
     });
     strictEqual(server.address(), null);
 
-    await new Promise<void>((resolve, reject) => {
-        const onError = (err: Error) => reject(err);
-        server.once('error', onError);
-        server.listen(0, '127.0.0.1', () => {
-            server.off('error', onError);
-            resolve();
-        });
-    });
+    await listenHttps(server);
 
     try {
         const addr = server.address();
@@ -196,14 +193,7 @@ Deno.test({ name: 'https: server parser preserves split header fields and values
         res.end('ok');
     });
 
-    await new Promise<void>((resolve, reject) => {
-        const onError = (err: Error) => reject(err);
-        server.once('error', onError);
-        server.listen(0, '127.0.0.1', () => {
-            server.off('error', onError);
-            resolve();
-        });
-    });
+    await listenHttps(server);
 
     try {
         const addr = server.address();
@@ -484,14 +474,7 @@ Deno.test({ name: 'https: listener error after headers closes TLS socket', timeo
         strictEqual(err.message, 'boom after headers');
     });
 
-    await new Promise<void>((resolve, reject) => {
-        const onError = (err: Error) => reject(err);
-        server.once('error', onError);
-        server.listen(0, '127.0.0.1', () => {
-            server.off('error', onError);
-            resolve();
-        });
-    });
+    await listenHttps(server);
 
     try {
         const addr = server.address();
@@ -580,51 +563,40 @@ Deno.test({ name: 'https: an untrusted certificate is rejected by default', time
     } finally { server.close(); }
 });
 
-Deno.test({ name: 'https: Agent options reach the TLS layer', timeout: 20000 }, async () => {
-    // Agent.createConnection read only the per-request options, so every TLS
-    // setting given to `new https.Agent({...})` was dropped. Combined with a
-    // system-CA lookup that returned a file path where PEM was required, that
-    // made every agent-backed (i.e. keep-alive) https request fail.
-    const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
-    const { server, port } = await serveHttps({ cert, key });
-    const agent = new https.Agent({ ca: cert, keepAlive: true });
-    try {
-        const outcome = await requestHttps({ host: '127.0.0.1', port, path: '/', agent, servername: 'localhost' });
-        strictEqual(outcome.status, 200, `agent ca was not honoured: ${outcome.error}`);
-    } finally {
-        try { agent.destroy(); } catch { /* already closed */ }
-        server.close();
-    }
-});
-
-Deno.test({ name: 'https: rejectUnauthorized:false on the Agent is honoured', timeout: 20000 }, async () => {
-    const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
-    const { server, port } = await serveHttps({ cert, key });
-    const agent = new https.Agent({ rejectUnauthorized: false, keepAlive: true });
-    try {
-        const outcome = await requestHttps({ host: '127.0.0.1', port, path: '/', agent, servername: 'localhost' });
-        strictEqual(outcome.status, 200, `agent rejectUnauthorized was dropped: ${outcome.error}`);
-    } finally {
-        try { agent.destroy(); } catch { /* already closed */ }
-        server.close();
-    }
-});
-
-Deno.test({ name: 'https: an Agent must not downgrade verification for an untrusted peer', timeout: 20000 }, async () => {
-    // The merge must not let an agent default weaken the request: with
-    // rejectUnauthorized left at its default, a self-signed peer stays refused.
-    const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
-    const { server, port } = await serveHttps({ cert, key });
-    const agent = new https.Agent({ keepAlive: true });
-    try {
-        const outcome = await requestHttps({ host: '127.0.0.1', port, path: '/', agent, servername: 'localhost' });
-        strictEqual(outcome.status, null, 'a self-signed peer must not be served');
-        ok(outcome.error, 'the failure must surface as an error');
-    } finally {
-        try { agent.destroy(); } catch { /* already closed */ }
-        server.close();
-    }
-});
+for (const { name, options, status, message } of [
+    {
+        name: 'https: Agent options reach the TLS layer',
+        options: (cert: string) => ({ ca: cert, keepAlive: true }),
+        status: 200,
+        message: 'agent ca was not honoured',
+    },
+    {
+        name: 'https: rejectUnauthorized:false on the Agent is honoured',
+        options: () => ({ rejectUnauthorized: false, keepAlive: true }),
+        status: 200,
+        message: 'agent rejectUnauthorized was dropped',
+    },
+    {
+        name: 'https: an Agent must not downgrade verification for an untrusted peer',
+        options: () => ({ keepAlive: true }),
+        status: null,
+        message: 'a self-signed peer must not be served',
+    },
+]) {
+    Deno.test({ name, timeout: 20000 }, async () => {
+        const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
+        const { server, port } = await serveHttps({ cert, key });
+        const agent = new https.Agent(options(cert));
+        try {
+            const outcome = await requestHttps({ host: '127.0.0.1', port, path: '/', agent, servername: 'localhost' });
+            strictEqual(outcome.status, status, status === null ? message : `${message}: ${outcome.error}`);
+            if (status === null) ok(outcome.error, 'the failure must surface as an error');
+        } finally {
+            try { agent.destroy(); } catch { /* already closed */ }
+            server.close();
+        }
+    });
+}
 
 Deno.test({ name: 'https: keep-alive reuses one TLS agent across sequential requests', timeout: 25000 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
