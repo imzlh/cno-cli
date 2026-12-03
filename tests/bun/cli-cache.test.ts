@@ -18,16 +18,13 @@ Deno.test({ name: 'bun cli: cache, precache, and frozen runs keep bun out of the
             console.log('BUN_CACHE:' + JSON.stringify({ marker, identity: Bun === globalThis.Bun }));
         `);
 
+        const commonArgs = ['--cached-only', '--no-http', '--no-jsr', '--no-node', '--no-oxc'];
         const cacheDir = join(root, 'cache');
         prepareCache(cacheDir);
         const cached = await runCno([
             'cache',
             '--silent',
-            '--cached-only',
-            '--no-http',
-            '--no-jsr',
-            '--no-node',
-            '--no-oxc',
+            ...commonArgs,
             `--cache-dir=${cacheDir}`,
             `--lock-dir=${root}`,
             entry,
@@ -38,11 +35,7 @@ Deno.test({ name: 'bun cli: cache, precache, and frozen runs keep bun out of the
         const frozen = await runCno([
             'run',
             '--frozen',
-            '--cached-only',
-            '--no-http',
-            '--no-jsr',
-            '--no-node',
-            '--no-oxc',
+            ...commonArgs,
             `--cache-dir=${cacheDir}`,
             `--lock-dir=${root}`,
             entry,
@@ -57,11 +50,7 @@ Deno.test({ name: 'bun cli: cache, precache, and frozen runs keep bun out of the
         const precache = await runCno([
             'run',
             '--precache',
-            '--cached-only',
-            '--no-http',
-            '--no-jsr',
-            '--no-node',
-            '--no-oxc',
+            ...commonArgs,
             `--cache-dir=${precacheCache}`,
             `--lock-dir=${join(root, 'lock-precache')}`,
             entry,
@@ -79,11 +68,7 @@ Deno.test({ name: 'bun cli: cache, precache, and frozen runs keep bun out of the
             'run',
             '--frozen',
             '--disable-cache',
-            '--cached-only',
-            '--no-http',
-            '--no-jsr',
-            '--no-node',
-            '--no-oxc',
+            ...commonArgs,
             `--cache-dir=${cacheDir}`,
             `--lock-dir=${root}`,
             entry,

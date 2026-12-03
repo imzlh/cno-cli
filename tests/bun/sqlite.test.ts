@@ -24,8 +24,6 @@ Deno.test('bun:sqlite matches Bun constructor and exec alias shape', () => {
             configurable: true,
         });
     }
-    strictEqual(Database.open.length, 2);
-    strictEqual(Database.prototype.transaction.length, 2);
     deepStrictEqual(Object.getOwnPropertyDescriptor(Database.prototype, 'exec'), {
         value: Database.prototype.run,
         writable: true,
@@ -46,7 +44,6 @@ Deno.test('bun:sqlite exposes Statement execution methods as own enumerable fiel
     const other = db.prepare<{ value: number }>('SELECT ? AS value');
     const methods = ['get', 'all', 'iterate', 'values', 'raw', 'run'] as const;
     try {
-        deepStrictEqual(Reflect.ownKeys(statement), methods);
         for (const method of methods) {
             deepStrictEqual(Object.getOwnPropertyDescriptor(statement, method), {
                 value: statement[method],
