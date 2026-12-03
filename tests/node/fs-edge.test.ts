@@ -80,34 +80,26 @@ Deno.test('fs: readFile honors w+ flag and creates an empty file', async () => {
     });
 });
 
-Deno.test('fs: readFile decodes hex base64 and binary encodings', async () => {
-    await withTempDir('fs-readfile-encoding', async (root) => {
-        const file = join(root, 'data.txt');
-        fs.writeFileSync(file, 'hello world');
-
-        strictEqual(await readFile(file, 'hex'), '68656c6c6f20776f726c64');
-        strictEqual(await readFile(file, { encoding: 'base64' }), 'aGVsbG8gd29ybGQ=');
-        strictEqual(fs.readFileSync(file, { encoding: 'binary' }), 'hello world');
-        strictEqual(await fsp.readFile(file, { encoding: 'hex' }), '68656c6c6f20776f726c64');
-    });
-});
-
-Deno.test('fs: writeFile and appendFile honor string encodings', async () => {
+Deno.test('fs: readFile writeFile and appendFile honor string encodings', async () => {
     await withTempDir('fs-writefile-encoding', async (root) => {
         const callbackPath = join(root, 'callback.txt');
         await writeFile(callbackPath, '68656c6c6f', 'hex');
         await appendFile(callbackPath, '20776f726c64', { encoding: 'hex' });
         strictEqual(fs.readFileSync(callbackPath, 'utf8'), 'hello world');
+        strictEqual(await readFile(callbackPath, 'hex'), '68656c6c6f20776f726c64');
+        strictEqual(await readFile(callbackPath, { encoding: 'base64' }), 'aGVsbG8gd29ybGQ=');
 
         const syncPath = join(root, 'sync.txt');
         fs.writeFileSync(syncPath, 'aGVsbG8=', 'base64');
         fs.appendFileSync(syncPath, 'IHdvcmxk', { encoding: 'base64' });
         strictEqual(fs.readFileSync(syncPath, 'utf8'), 'hello world');
+        strictEqual(fs.readFileSync(syncPath, { encoding: 'binary' }), 'hello world');
 
         const promisePath = join(root, 'promise.txt');
         await fsp.writeFile(promisePath, '68656c6c6f', { encoding: 'hex' });
         await fsp.appendFile(promisePath, '20776f726c64', 'hex');
         strictEqual(await fsp.readFile(promisePath, 'utf8'), 'hello world');
+        strictEqual(await fsp.readFile(promisePath, { encoding: 'hex' }), '68656c6c6f20776f726c64');
     });
 });
 
@@ -473,21 +465,6 @@ Deno.test('fs upstream: mkdtemp honors buffer encoding and missing parent errors
     });
 });
 
-Deno.test('fs upstream: promises cp can repeat recursive directory copy into same target', async () => {
-    await withTempDir('fs-cp-repeat', async (root) => {
-        const src = join(root, 'source');
-        const target = join(root, 'dist');
-        fs.mkdirSync(src);
-        fs.writeFileSync(join(src, 'foo.txt'), 'foo');
-
-        await fsp.cp(src, target, { recursive: true, force: true });
-        await fsp.cp(src, target, { recursive: true, force: true });
-
-        deepStrictEqual(await fsp.readdir(target), ['foo.txt']);
-        strictEqual(await fsp.readFile(join(target, 'foo.txt'), 'utf8'), 'foo');
-    });
-});
-
 Deno.test('fs upstream: fsync and fdatasync callback and sync APIs flush open fds', async () => {
     await withTempDir('fs-fsync', async (root) => {
         const file = join(root, 'sync.txt');
@@ -712,12 +689,7 @@ Deno.test('fs upstream: promises readFile rejects an already aborted signal', as
         await rejects(
             fsp.readFile(file, { signal: AbortSignal.abort() }),
             (err: unknown) => {
-                // Measured Node v24.18.0: the rejection is Node's own AbortError
-                // (a plain Error subclass), NOT a DOMException, carrying
-                // code 'ABORT_ERR' with signal.reason on `.cause`. This
-                // previously asserted `instanceof DOMException`, which only held
-                // because makeAbortError returned signal.reason verbatim and so
-                // exposed `code` as the number 20 instead of 'ABORT_ERR'.
+                // Node's AbortError carries ABORT_ERR rather than DOMException's numeric code.
                 ok(err instanceof Error);
                 strictEqual((err as Error).name, 'AbortError');
                 strictEqual((err as NodeJS.ErrnoException).code, 'ABORT_ERR');
@@ -898,6 +870,13 @@ Deno.test('fs upstream: cp honors overwrite options and callback timing', async 
         fs.mkdirSync(sourceDirectory);
         fs.writeFileSync(join(sourceDirectory, 'keep.txt'), 'keep');
         fs.writeFileSync(join(sourceDirectory, 'drop.txt'), 'drop');
+
+        const repeatedDestination = join(root, 'copied-tree');
+        await fsp.cp(sourceDirectory, repeatedDestination, { recursive: true, force: true });
+        await fsp.cp(sourceDirectory, repeatedDestination, { recursive: true, force: true });
+        deepStrictEqual((await fsp.readdir(repeatedDestination)).sort(), ['drop.txt', 'keep.txt']);
+        strictEqual(await fsp.readFile(join(repeatedDestination, 'keep.txt'), 'utf8'), 'keep');
+
         for (const useAsyncFilter of [false, true]) {
             const destinationDirectory = join(root, `copied-tree-${useAsyncFilter ? 'async' : 'sync'}`);
             await fsp.cp(sourceDirectory, destinationDirectory, {
