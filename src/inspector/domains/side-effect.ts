@@ -9,42 +9,17 @@ import { ContextualKeyword } from '../../../cts/deps/sucrase/src/parser/tokenize
 
 type Token = ReturnType<typeof parse>['tokens'][number]
 
-/** Walk forward from a `_new` token to collect the dotted constructor name. */
-function extractNewTarget(tokens: Token[], src: string, newIdx: number): string {
+function extractDottedName(tokens: Token[], src: string, startIndex: number, direction: 1 | -1): string {
 	const parts: string[] = []
-	let i = newIdx + 1
-	let phase: 'name' | 'dot' = 'name'
-	while (i < tokens.length) {
+	let expectName = true
+	for (let i = startIndex; i >= 0 && i < tokens.length; i += direction) {
 		const tok = tokens[i]
-		if (tok.isType) { i++; continue }
-		if (phase === 'name' && tok.type === TokenType.name) {
-			parts.push(src.slice(tok.start, tok.end)); phase = 'dot'; i++
-		} else if (phase === 'dot' && tok.type === TokenType.dot) {
-			phase = 'name'; i++
-		} else {
-			break
-		}
+		if (tok.isType) continue
+		if (tok.type !== (expectName ? TokenType.name : TokenType.dot)) break
+		if (expectName) parts.push(src.slice(tok.start, tok.end))
+		expectName = !expectName
 	}
-	return parts.join('.')
-}
-
-/** Walk backward from a `parenL` index to collect the dotted callee name. */
-function extractCallee(tokens: Token[], src: string, parenLIdx: number): string {
-	const parts: string[] = []
-	let j = parenLIdx - 1
-	let phase: 'name' | 'dot' = 'name'
-	while (j >= 0) {
-		while (j >= 0 && tokens[j].isType) j--
-		if (j < 0) break
-		const tok = tokens[j]
-		if (phase === 'name' && tok.type === TokenType.name) {
-			parts.unshift(src.slice(tok.start, tok.end)); phase = 'dot'; j--
-		} else if (phase === 'dot' && tok.type === TokenType.dot) {
-			phase = 'name'; j--
-		} else {
-			break
-		}
-	}
+	if (direction === -1) parts.reverse()
 	return parts.join('.')
 }
 
@@ -136,7 +111,7 @@ export function isSideEffectFree(expr: string): boolean {
 
 		// new-expression: block only known-dangerous constructors
 		if (type === TokenType._new) {
-			const ctor = extractNewTarget(tokens, src, i)
+			const ctor = extractDottedName(tokens, src, i + 1, 1)
 			if (DANGEROUS_CONSTRUCTORS.has(ctor)) return false
 			continue
 		}
@@ -155,7 +130,7 @@ export function isSideEffectFree(expr: string): boolean {
 				let k = j - 1
 				while (k >= 0 && tokens[k].isType) k--
 				if (k >= 0 && tokens[k].type === TokenType._new) continue
-				const callee = extractCallee(tokens, src, i)
+				const callee = extractDottedName(tokens, src, i - 1, -1)
 				if (callee && DANGEROUS_CALLEES.has(callee)) return false
 			}
 		}
