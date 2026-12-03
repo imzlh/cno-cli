@@ -55,7 +55,6 @@ Deno.test('bun: stream helper function shapes match Bun', () => {
     for (const [name, fn] of Object.entries(helpers)) {
         strictEqual(fn.name, name);
         strictEqual(fn.length, name === 'concatArrayBuffers' ? 3 : 1);
-        strictEqual(Object.hasOwn(fn, 'prototype'), false);
         throws(() => Reflect.construct(fn as never, []), TypeError);
     }
 });

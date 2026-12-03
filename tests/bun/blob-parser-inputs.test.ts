@@ -3,13 +3,17 @@ import { file } from '../../cno/src/bun/file.ts';
 import { JSON5 } from '../../cno/src/bun/utils/json5.ts';
 import { TOML } from '../../cno/src/bun/utils/toml.ts';
 
-Deno.test('bun: JSON5 synchronously parses in-memory Blob and File inputs', () => {
-    const source = '{answer: 42}';
-    const wrapped = new Blob([`xx${source}yy`]);
+Deno.test('bun: synchronous parsers read in-memory Blob, File, and sliced inputs', () => {
+    for (const { parse, source, name } of [
+        { parse: JSON5.parse, source: '{answer: 42}', name: 'input.json5' },
+        { parse: TOML.parse, source: 'answer = 42', name: 'input.toml' },
+    ]) {
+        const wrapped = new Blob([`xx${source}yy`]);
+        deepStrictEqual(parse(new Blob([source])), { answer: 42 });
+        deepStrictEqual(parse(new File([source], name)), { answer: 42 });
+        deepStrictEqual(parse(wrapped.slice(2, 2 + source.length)), { answer: 42 });
+    }
 
-    deepStrictEqual(JSON5.parse(new Blob([source])), { answer: 42 });
-    deepStrictEqual(JSON5.parse(new File([source], 'input.json5')), { answer: 42 });
-    deepStrictEqual(JSON5.parse(wrapped.slice(2, 2 + source.length)), { answer: 42 });
     throws(() => JSON5.parse(new Blob([])), {
         name: 'SyntaxError',
         message: 'JSON5 Parse error: Unexpected end of input',
@@ -18,15 +22,6 @@ Deno.test('bun: JSON5 synchronously parses in-memory Blob and File inputs', () =
         name: 'SyntaxError',
         message: 'JSON5 Parse error: Unexpected token',
     });
-});
-
-Deno.test('bun: TOML synchronously parses in-memory Blob and File inputs', () => {
-    const source = 'answer = 42';
-    const wrapped = new Blob([`xx${source}yy`]);
-
-    deepStrictEqual(TOML.parse(new Blob([source])), { answer: 42 });
-    deepStrictEqual(TOML.parse(new File([source], 'input.toml')), { answer: 42 });
-    deepStrictEqual(TOML.parse(wrapped.slice(2, 2 + source.length)), { answer: 42 });
     deepStrictEqual(TOML.parse(new Blob([])), {});
     throws(() => TOML.parse(new Blob([new Uint8Array([0xff])])), {
         name: 'SyntaxError',

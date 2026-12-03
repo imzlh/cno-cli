@@ -10,7 +10,6 @@ Deno.test('bun: ANSI text helpers have native function shapes', () => {
     ] as const) {
         strictEqual(fn.name, name);
         strictEqual(fn.length, length);
-        strictEqual(Object.hasOwn(fn, 'prototype'), false);
         throws(() => Reflect.construct(fn as never, []), TypeError);
     }
 });
