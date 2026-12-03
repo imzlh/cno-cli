@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
+import { strictEqual, ok, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import * as os from 'node:os';
 import * as util from 'node:util';
@@ -119,86 +119,6 @@ Deno.test('os: setPriority validates pid and priority ranges before native call'
     throws(() => os.setPriority(20), RangeError);
     throws(() => os.setPriority(0, 3.15), RangeError);
     throws(() => os.setPriority(9999999999, 0), RangeError);
-});
-
-Deno.test('util: promisify preserves this binding and custom symbol when called with .call', async () => {
-    const obj = {
-        value: 42,
-        method(this: { value: number }, cb: (e: Error | null, r: number) => void) {
-            cb(null, this.value);
-        },
-    };
-    const pfn = util.promisify(obj.method);
-    strictEqual(Reflect.get(pfn, util.promisify.custom), pfn);
-    strictEqual(await pfn.call(obj), 42);
-});
-
-Deno.test('util: callbackify wraps undefined rejection with ERR_FALSY_VALUE_REJECTION', async () => {
-    const cbFn = util.callbackify(async () => { throw undefined; });
-    const error = await new Promise<Error & { reason?: unknown; code?: string }>((resolve) => cbFn(resolve));
-    ok(error instanceof Error);
-    strictEqual(error.reason, undefined);
-    strictEqual(error.code, 'ERR_FALSY_VALUE_REJECTION');
-});
-
-Deno.test('util: callbackify invokes callback asynchronously', async () => {
-    const cbFn = util.callbackify(async () => 'ok');
-    let sync = true;
-    const result = await new Promise<[boolean, Error | null, string]>((resolve) => {
-        cbFn((error: Error | null, value: string) => resolve([sync, error, value]));
-        sync = false;
-    });
-    deepStrictEqual(result, [false, null, 'ok']);
-});
-
-Deno.test('util: parseArgs parses string and boolean options', () => {
-    const parsed = util.parseArgs({
-        args: ['--name', 'x', '--flag'],
-        options: {
-            name: { type: 'string' },
-            flag: { type: 'boolean' },
-        },
-    });
-    strictEqual(parsed.values.name, 'x');
-    strictEqual(parsed.values.flag, true);
-    strictEqual(parsed.positionals.length, 0);
-});
-
-Deno.test('util: parseArgs supports loose unknown options and option terminator', () => {
-    const parsed = util.parseArgs({
-        args: ['--name=alice', '--flag=false', '--unknown', '--', '--literal', 'file.txt'],
-        options: {
-            name: { type: 'string' },
-            flag: { type: 'boolean' },
-        },
-        strict: false,
-    });
-    strictEqual(parsed.values.name, 'alice');
-    strictEqual(parsed.values.flag, 'false');
-    strictEqual(parsed.values.unknown, true);
-    strictEqual(parsed.positionals.join(','), '--literal,file.txt');
-});
-
-Deno.test('util: parseArgs supports short names multiple defaults and negative booleans', () => {
-    const parsed = util.parseArgs({
-        args: ['-n', 'alice', '--tag=a', '--tag', 'b', '--no-color'],
-        options: {
-            name: { type: 'string', short: 'n' },
-            tag: { type: 'string', multiple: true, default: ['base'] },
-            color: { type: 'boolean', default: true },
-        },
-        allowNegative: true,
-    });
-    strictEqual(parsed.values.name, 'alice');
-    strictEqual(parsed.values.tag.join(','), 'base,a,b');
-    strictEqual(parsed.values.color, false);
-});
-
-Deno.test('util: parseArgs reports strict boolean inline values', () => {
-    throws(() => util.parseArgs({
-        args: ['--flag=false'],
-        options: { flag: { type: 'boolean' } },
-    }), { code: 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' });
 });
 
 Deno.test('util: transferableAbortController returns abort controller with signal', () => {

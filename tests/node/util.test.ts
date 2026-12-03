@@ -114,10 +114,15 @@ Deno.test('util: inherits wires prototype chain and super_ marker', () => {
 });
 
 Deno.test('util: promisify resolves rejects and honors custom implementation', async () => {
-    const add = promisify<number>((a: number, b: number, cb: (err: Error | null, value?: number) => void) => {
-        cb(null, a + b);
-    });
-    strictEqual(await add(2, 3), 5);
+    const receiver = {
+        value: 37,
+        add(this: { value: number }, a: number, b: number, cb: (err: Error | null, value?: number) => void) {
+            cb(null, this.value + a + b);
+        },
+    };
+    const add = promisify(receiver.add);
+    strictEqual(Reflect.get(add, promisify.custom), add);
+    strictEqual(await add.call(receiver, 2, 3), 42);
 
     const fail = promisify<number>((cb: (err: Error) => void) => cb(new Error('boom')));
     await rejects(fail(), { message: 'boom' });
@@ -130,10 +135,12 @@ Deno.test('util: promisify resolves rejects and honors custom implementation', a
 
 Deno.test('util: callbackify forwards fulfillment rejection and falsy rejection', async () => {
     const okFn = callbackify(async (value: number) => value * 2);
-    const result = await new Promise<[Error | null, number]>((resolve) => {
-        okFn(4, (err, value) => resolve([err, value]));
+    let sync = true;
+    const result = await new Promise<[boolean, Error | null, number]>((resolve) => {
+        okFn(4, (err, value) => resolve([sync, err, value]));
+        sync = false;
     });
-    deepStrictEqual(result, [null, 8]);
+    deepStrictEqual(result, [false, null, 8]);
 
     const rejectFn = callbackify(async () => {
         throw new TypeError('bad');
@@ -142,12 +149,13 @@ Deno.test('util: callbackify forwards fulfillment rejection and falsy rejection'
     strictEqual(error.name, 'TypeError');
     strictEqual(error.message, 'bad');
 
-    const falsyFn = callbackify(async () => {
-        throw null;
-    });
-    const falsyError = await new Promise<Error & { code?: string; reason?: unknown }>((resolve) => falsyFn(resolve));
-    strictEqual(falsyError.code, 'ERR_FALSY_VALUE_REJECTION');
-    strictEqual(falsyError.reason, null);
+    for (const reason of [null, undefined]) {
+        const falsyFn = callbackify(async () => { throw reason; });
+        const falsyError = await new Promise<Error & { code?: string; reason?: unknown }>((resolve) => falsyFn(resolve));
+        ok(falsyError instanceof Error);
+        strictEqual(falsyError.code, 'ERR_FALSY_VALUE_REJECTION');
+        strictEqual(falsyError.reason, reason);
+    }
 });
 
 Deno.test('util upstream: deprecate returns callable wrapper and callbackify validates input', () => {
@@ -161,22 +169,32 @@ Deno.test('util upstream: deprecate returns callable wrapper and callbackify val
 });
 
 Deno.test('util: parseArgs handles strings booleans defaults negation and tokens', () => {
+    const basic = parseArgs({
+        args: ['--name', 'x', '--flag'],
+        options: { name: { type: 'string' }, flag: { type: 'boolean' } },
+    });
+    deepStrictEqual({ ...basic.values }, { name: 'x', flag: true });
+    deepStrictEqual(basic.positionals, []);
+    const loose = parseArgs({
+        args: ['--name=alice', '--flag=false', '--unknown', '--', '--literal', 'file.txt'],
+        options: { name: { type: 'string' }, flag: { type: 'boolean' } },
+        strict: false,
+    });
+    deepStrictEqual({ ...loose.values }, { name: 'alice', flag: 'false', unknown: true });
+    deepStrictEqual(loose.positionals, ['--literal', 'file.txt']);
     const parsed = parseArgs({
-        args: ['--name=alice', '-v', '--no-color', '--tag', 'one', '--', 'pos'],
+        args: ['-n', 'alice', '-v', '--no-color', '--tag=a', '--tag', 'b', '--', 'pos'],
         options: {
-            name: { type: 'string' },
+            name: { type: 'string', short: 'n' },
             verbose: { type: 'boolean', short: 'v' },
             color: { type: 'boolean', default: true },
-            tag: { type: 'string', multiple: true },
+            tag: { type: 'string', multiple: true, default: ['base'] },
         },
         allowNegative: true,
         allowPositionals: true,
         tokens: true,
     });
-    strictEqual(parsed.values.color, false);
-    strictEqual(parsed.values.name, 'alice');
-    strictEqual(parsed.values.verbose, true);
-    deepStrictEqual(parsed.values.tag, ['one']);
+    deepStrictEqual({ ...parsed.values }, { name: 'alice', verbose: true, color: false, tag: ['base', 'a', 'b'] });
     deepStrictEqual(parsed.positionals, ['pos']);
     strictEqual(parsed.tokens?.at(-1)?.kind, 'positional');
     const short = parseArgs({
@@ -211,6 +229,9 @@ Deno.test('util: parseArgs handles strings booleans defaults negation and tokens
     deepStrictEqual({ ...changingType.values }, { verbose: 'x' });
     deepStrictEqual(changingType.positionals, ['VALUE']);
     throws(() => parseArgs({ args: ['--unknown'], options: {} }), { code: 'ERR_PARSE_ARGS_UNKNOWN_OPTION' });
+    throws(() => parseArgs({
+        args: ['--flag=false'], options: { flag: { type: 'boolean' } },
+    }), { code: 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' });
 });
 
 Deno.test('util: system error helpers expose errno map and validate arguments', () => {
