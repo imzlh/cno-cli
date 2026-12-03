@@ -8,6 +8,13 @@ async function closeSocket(socket: dgram.Socket): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
+function bindSocket(socket: dgram.Socket): Promise<void> {
+    return new Promise((resolve, reject) => {
+        socket.on('error', reject);
+        socket.bind(0, '127.0.0.1', resolve);
+    });
+}
+
 function hasUdp4(): Promise<boolean> {
     if (udp4Probe) return udp4Probe;
     udp4Probe = new Promise((resolve) => {
@@ -31,34 +38,11 @@ function hasUdp4(): Promise<boolean> {
     return udp4Probe;
 }
 
-Deno.test('dgram: createSocket returns a Socket', () => {
-    const s = dgram.createSocket('udp4');
-    ok(s);
-    s.close();
-});
-
-Deno.test('dgram: bind assigns a port', async () => {
-    if (!await hasUdp4()) return;
-    const s = dgram.createSocket('udp4');
-    try {
-        const port = await new Promise<number>((resolve, reject) => {
-            s.on('error', reject);
-            s.bind(0, '127.0.0.1', () => resolve(s.address().port));
-        });
-        ok(port > 0, `expected positive port, got ${port}`);
-    } finally {
-        await closeSocket(s);
-    }
-});
-
 Deno.test('dgram: address() returns family and port', async () => {
     if (!await hasUdp4()) return;
     const s = dgram.createSocket('udp4');
     try {
-        await new Promise<void>((resolve, reject) => {
-            s.on('error', reject);
-            s.bind(0, '127.0.0.1', resolve);
-        });
+        await bindSocket(s);
         const a = s.address();
         strictEqual(a.family, 'IPv4');
         ok(typeof a.port === 'number' && a.port > 0);
@@ -72,10 +56,7 @@ Deno.test('dgram: send/receive round-trip', async () => {
     const sender = dgram.createSocket('udp4');
     const receiver = dgram.createSocket('udp4');
     try {
-        await new Promise<void>((resolve, reject) => {
-            receiver.on('error', reject);
-            receiver.bind(0, '127.0.0.1', resolve);
-        });
+        await bindSocket(receiver);
         const recvPort = receiver.address().port;
 
         const msg = await new Promise<string>((resolve, reject) => {
@@ -92,44 +73,32 @@ Deno.test('dgram: send/receive round-trip', async () => {
     }
 });
 
-Deno.test('dgram: setBroadcast returns undefined once socket is bound', async () => {
-    if (!await hasUdp4()) return;
-    const s = dgram.createSocket('udp4');
-    try {
-        await new Promise<void>((resolve, reject) => {
-            s.on('error', reject);
-            s.bind(0, '127.0.0.1', resolve);
-        });
-        strictEqual(s.setBroadcast(true), undefined);
-    } finally {
-        await closeSocket(s);
-    }
-});
-
-Deno.test('dgram: setTTL returns the configured ttl once socket is bound', async () => {
-    if (!await hasUdp4()) return;
-    const s = dgram.createSocket('udp4');
-    try {
-        await new Promise<void>((resolve, reject) => {
-            s.on('error', reject);
-            s.bind(0, '127.0.0.1', resolve);
-        });
-        strictEqual(s.setTTL(64), 64);
-    } finally {
-        await closeSocket(s);
-    }
-});
+for (const { name, check } of [
+    {
+        name: 'setBroadcast returns undefined once socket is bound',
+        check: (socket: dgram.Socket) => strictEqual(socket.setBroadcast(true), undefined),
+    },
+    {
+        name: 'setTTL returns the configured ttl once socket is bound',
+        check: (socket: dgram.Socket) => strictEqual(socket.setTTL(64), 64),
+    },
+]) {
+    Deno.test(`dgram: ${name}`, async () => {
+        if (!await hasUdp4()) return;
+        const socket = dgram.createSocket('udp4');
+        try {
+            await bindSocket(socket);
+            check(socket);
+        } finally {
+            await closeSocket(socket);
+        }
+    });
+}
 
 Deno.test('dgram: ref/unref return the socket itself', () => {
     const s = dgram.createSocket('udp4');
     strictEqual(s.ref(), s);
     strictEqual(s.unref(), s);
-    s.close();
-});
-
-Deno.test('dgram: createSocket accepts options object', () => {
-    const s = dgram.createSocket({ type: 'udp4' });
-    ok(s);
     s.close();
 });
 
@@ -171,15 +140,6 @@ Deno.test('dgram upstream: reuseAddr allows multiple sockets to bind the same UD
     }
 });
 
-Deno.test('dgram: remoteAddress throws before connect', () => {
-    const s = dgram.createSocket('udp4');
-    try {
-        throws(() => s.remoteAddress(), /Not connected/);
-    } finally {
-        s.close();
-    }
-});
-
 Deno.test('dgram: close fires close event', async () => {
     const s = dgram.createSocket('udp4');
     let closed = false;
@@ -194,10 +154,7 @@ Deno.test('dgram: send(Buffer, offset, length, ...) sends slice and reports byte
     const sender = dgram.createSocket('udp4');
     const receiver = dgram.createSocket('udp4');
     try {
-        await new Promise<void>((resolve, reject) => {
-            receiver.on('error', reject);
-            receiver.bind(0, '127.0.0.1', resolve);
-        });
+        await bindSocket(receiver);
         const port = receiver.address().port;
         const messagePromise = new Promise<{ msg: string; family: string; address: string }>((resolve, reject) => {
             receiver.once('message', (buf, rinfo) => {
@@ -226,10 +183,7 @@ Deno.test('dgram: connected socket send omits port and address', async () => {
     const sender = dgram.createSocket('udp4');
     const receiver = dgram.createSocket('udp4');
     try {
-        await new Promise<void>((resolve, reject) => {
-            receiver.on('error', reject);
-            receiver.bind(0, '127.0.0.1', resolve);
-        });
+        await bindSocket(receiver);
         const port = receiver.address().port;
         const messagePromise = new Promise<string>((resolve, reject) => {
             receiver.once('message', (buf) => resolve(buf.toString()));
@@ -255,40 +209,6 @@ Deno.test('dgram: connected socket send omits port and address', async () => {
         throws(() => sender.remoteAddress(), /Not connected/);
     } finally {
         await Promise.all([closeSocket(sender), closeSocket(receiver)]);
-    }
-});
-
-Deno.test('dgram: validates socket type and unbound address state', () => {
-    throws(() => dgram.createSocket('bad' as 'udp4'), /Bad socket type/);
-    throws(() => dgram.createSocket({ type: 'bad' as 'udp4' }), /Bad socket type/);
-    throws(() => dgram.createSocket(null as unknown as 'udp4'), /Bad socket type/);
-
-    const s = dgram.createSocket('udp4');
-    try {
-        throws(() => s.address(), /EBADF/);
-    } finally {
-        s.close();
-    }
-});
-
-Deno.test('dgram: validates ttl arguments before socket options', () => {
-    const s = dgram.createSocket('udp4');
-    try {
-        // libuv's SOCKOPT_SETTER range-checks BEFORE the INVALID_SOCKET check,
-        // so range errors surface as EINVAL even on a never-bound socket, while
-        // an in-range value reaches the EBADF check. Verified against Node
-        // v24.18 on Windows.
-        throws(() => s.setTTL('1' as unknown as number), TypeError);
-        throws(() => s.setTTL(0), /EINVAL/);
-        throws(() => s.setTTL(256), /EINVAL/);
-        throws(() => s.setTTL(64), /EBADF/);
-        // VALIDATE_MULTICAST_TTL accepts -1..255, so 0 is in range and hits EBADF.
-        throws(() => s.setMulticastTTL(0), /EBADF/);
-        throws(() => s.setMulticastTTL(1), /EBADF/);
-        throws(() => s.setMulticastTTL(256), /EINVAL/);
-        throws(() => s.setMulticastTTL(-2), /EINVAL/);
-    } finally {
-        s.close();
     }
 });
 
@@ -319,10 +239,9 @@ Deno.test('dgram: send() bounds-checks offset and length like Node', async () =>
         const port = s.address()!.port;
         const buf = Buffer.from('abcdefghij');
         const noop = () => {};
-        const oob = (name: string) => (err: unknown) => {
-            const e = err as { code?: string; message?: string };
-            return e?.code === 'ERR_BUFFER_OUT_OF_BOUNDS' && e.message === `"${name}" is outside of buffer bounds`;
-        };
+        const oob = (name: string) => ({
+            code: 'ERR_BUFFER_OUT_OF_BOUNDS', message: `"${name}" is outside of buffer bounds`,
+        });
 
         throws(() => s.send(buf, -1, 3, port, '127.0.0.1', noop), oob('offset'));
         throws(() => s.send(buf, 20, 3, port, '127.0.0.1', noop), oob('offset'));
@@ -344,22 +263,18 @@ Deno.test('dgram: send() reports a bad buffer list under Node’s argument name'
         // as the received value, not the offending element under "buffer".
         throws(
             () => s.send([1, 2] as unknown as Uint8Array[], 1234, '127.0.0.1', () => {}),
-            (err: unknown) => {
-                const e = err as { code?: string; message?: string };
-                return e?.code === 'ERR_INVALID_ARG_TYPE'
-                    && (e.message ?? '').includes('"buffer list arguments"')
-                    && (e.message ?? '').includes('Received an instance of Array');
+            {
+                code: 'ERR_INVALID_ARG_TYPE',
+                message: /"buffer list arguments".*Received an instance of Array/,
             },
         );
         // A well-formed mixed list stays valid.
         s.send([Buffer.from('x'), 'y'], 1234, '127.0.0.1', () => {});
         throws(
             () => s.send([Buffer.from('x')] as unknown as Uint8Array[], 0, 1, 1234, '127.0.0.1', () => {}),
-            (err: unknown) => {
-                const e = err as { code?: string; message?: string };
-                return e?.code === 'ERR_INVALID_ARG_TYPE'
-                    && (e.message ?? '').includes('"buffer" argument')
-                    && (e.message ?? '').includes('Received an instance of Array');
+            {
+                code: 'ERR_INVALID_ARG_TYPE',
+                message: /"buffer" argument.*Received an instance of Array/,
             },
         );
     } finally {

@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import * as dns from 'node:dns';
 import * as dnsp from 'node:dns/promises';
 
@@ -144,6 +144,18 @@ async function startServer(respond = true): Promise<FixtureServer> {
     };
 }
 
+async function withServer(run: (server: FixtureServer) => Promise<void>): Promise<void> {
+    let server: FixtureServer | undefined;
+    try {
+        server = await startServer();
+        await run(server);
+    } catch (error) {
+        if (!unavailable(error)) throw error;
+    } finally {
+        server?.close();
+    }
+}
+
 Deno.test({ name: 'dns Resolver uses its configured IPv4 port and shapes common records', timeout: 10000 }, async () => {
     let server: FixtureServer;
     try {
@@ -176,21 +188,9 @@ Deno.test({ name: 'dns Resolver uses its configured IPv4 port and shapes common 
             ]);
             deepStrictEqual(await resolver.reverse('192.0.2.1'), ['ptr.fixture']);
 
-            await resolver.resolve4('missing.test').then(
-                () => { throw new Error('expected ENOTFOUND'); },
-                error => {
-                    strictEqual((error as NodeJS.ErrnoException).code, 'ENOTFOUND');
-                    strictEqual((error as NodeJS.ErrnoException).syscall, 'queryA');
-                },
-            );
-            await resolver.resolve4('empty.test').then(
-                () => { throw new Error('expected ENODATA'); },
-                error => strictEqual((error as NodeJS.ErrnoException).code, 'ENODATA'),
-            );
-            await resolver.resolveTxt('malformed.test').then(
-                () => { throw new Error('expected EBADRESP'); },
-                error => strictEqual((error as NodeJS.ErrnoException).code, 'EBADRESP'),
-            );
+            await rejects(resolver.resolve4('missing.test'), { code: 'ENOTFOUND', syscall: 'queryA' });
+            await rejects(resolver.resolve4('empty.test'), { code: 'ENODATA' });
+            await rejects(resolver.resolveTxt('malformed.test'), { code: 'EBADRESP' });
         } catch (error) {
             if (unavailable(error)) return;
             throw error;
@@ -201,78 +201,42 @@ Deno.test({ name: 'dns Resolver uses its configured IPv4 port and shapes common 
     }
 });
 
-Deno.test({ name: 'dns Resolver cancel and timeout settle promises', timeout: 10000 }, async () => {
-    let server: FixtureServer;
-    try {
-        server = await startServer();
-    } catch (error) {
-        if (unavailable(error)) return;
-        throw error;
-    }
-    try {
-        const resolver = new dnsp.Resolver({ timeout: 30 });
-        resolver.setServers([`127.0.0.1:${server.port}`]);
-        const cancelled = resolver.resolve4('slow.test');
-        resolver.cancel();
-        await cancelled.then(
-            () => { throw new Error('expected ECANCELLED'); },
-            error => strictEqual((error as NodeJS.ErrnoException).code, 'ECANCELLED'),
-        );
-        await resolver.resolve4('slow.test').then(
-            () => { throw new Error('expected ETIMEOUT'); },
-            error => strictEqual((error as NodeJS.ErrnoException).code, 'ETIMEOUT'),
-        );
-    } catch (error) {
-        if (unavailable(error)) return;
-        throw error;
-    } finally {
-        server.close();
-    }
-});
+Deno.test({ name: 'dns Resolver cancel and timeout settle promises', timeout: 10000 }, () => withServer(async server => {
+    const resolver = new dnsp.Resolver({ timeout: 30 });
+    resolver.setServers([`127.0.0.1:${server.port}`]);
+    const cancelled = resolver.resolve4('slow.test');
+    resolver.cancel();
+    await rejects(cancelled, { code: 'ECANCELLED' });
+    await rejects(resolver.resolve4('slow.test'), { code: 'ETIMEOUT' });
+}));
 
-Deno.test('dns callback Resolver uses per-instance server', async () => {
-    let server: FixtureServer;
-    try {
-        server = await startServer();
-    } catch (error) {
-        if (unavailable(error)) return;
-        throw error;
-    }
-    try {
-        const resolver = new dns.Resolver({ timeout: 500 });
-        resolver.setServers([`127.0.0.1:${server.port}`]);
-        const value = await new Promise<string[]>((resolve, reject) => {
-            resolver.resolveCname('fixture.test', (error, names) => error ? reject(error) : resolve(names));
+Deno.test('dns callback Resolver uses per-instance server', () => withServer(async server => {
+    const resolver = new dns.Resolver({ timeout: 500 });
+    resolver.setServers([`127.0.0.1:${server.port}`]);
+    const value = await new Promise<string[]>((resolve, reject) => {
+        resolver.resolveCname('fixture.test', (error, names) => error ? reject(error) : resolve(names));
+    });
+    deepStrictEqual(value, ['alias.fixture']);
+    await new Promise<void>((resolve, reject) => {
+        resolver.resolve('fixture.test', undefined as unknown as 'A', (error, addresses) => {
+            if (error) reject(error);
+            else {
+                deepStrictEqual(addresses, ['203.0.113.7']);
+                resolve();
+            }
         });
-        deepStrictEqual(value, ['alias.fixture']);
-        await new Promise<void>((resolve, reject) => {
-            resolver.resolve('fixture.test', undefined as unknown as 'A', (error, addresses) => {
-                if (error) reject(error);
-                else {
-                    deepStrictEqual(addresses, ['203.0.113.7']);
-                    resolve();
-                }
-            });
-        });
-    } catch (error) {
-        if (unavailable(error)) return;
-        throw error;
-    } finally {
-        server.close();
-    }
-});
+    });
+}));
 
 Deno.test('dns Resolver with no servers reports the native c-ares error', async () => {
     const resolver = new dnsp.Resolver();
     resolver.setServers([]);
-    await resolver.resolve4('localhost').then(
-        () => { throw new Error('expected UNKNOWN_ARES_ERROR'); },
-        error => {
-            strictEqual((error as NodeJS.ErrnoException).code, 'UNKNOWN_ARES_ERROR');
-            strictEqual((error as NodeJS.ErrnoException).errno, undefined);
-            strictEqual((error as NodeJS.ErrnoException).syscall, 'queryA');
-        },
-    );
+    await rejects(resolver.resolve4('localhost'), error => {
+        strictEqual((error as NodeJS.ErrnoException).code, 'UNKNOWN_ARES_ERROR');
+        strictEqual((error as NodeJS.ErrnoException).errno, undefined);
+        strictEqual((error as NodeJS.ErrnoException).syscall, 'queryA');
+        return true;
+    });
 
     const previous = dns.getServers();
     try {
@@ -338,10 +302,7 @@ Deno.test({ name: 'dns Resolver uses backup servers and configured tries', timeo
 
         const retries = new dnsp.Resolver({ timeout: 10, tries: 2, maxTimeout: 10 });
         retries.setServers([`127.0.0.1:${silent.port}`]);
-        await retries.resolve4('slow.test').then(
-            () => { throw new Error('expected ETIMEOUT'); },
-            error => strictEqual((error as NodeJS.ErrnoException).code, 'ETIMEOUT'),
-        );
+        await rejects(retries.resolve4('slow.test'), { code: 'ETIMEOUT' });
         strictEqual(silent.requestCount(), 3);
     } finally {
         silent.close();
