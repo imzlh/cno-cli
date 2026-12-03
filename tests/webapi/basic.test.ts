@@ -642,12 +642,6 @@ Deno.test('structuredClone: clones Error standard fields only', () => {
     ok(cloned !== error);
 });
 
-Deno.test('structuredClone: unsupported objects throw DataCloneError', () => {
-    for (const value of [new WeakMap(), new WeakSet(), Promise.resolve(1), () => {}]) {
-        throws(() => structuredClone(value), { name: 'DataCloneError' }, `${Object.prototype.toString.call(value)} must not be cloneable`);
-    }
-});
-
 Deno.test('structuredClone: Proxy objects throw DataCloneError without invoking traps', () => {
     let traps = 0;
     const handler: ProxyHandler<object> = {

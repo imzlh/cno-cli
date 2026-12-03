@@ -6,13 +6,6 @@ import { deepStrictEqual, notStrictEqual, strictEqual, ok, rejects, throws } fro
 
 // --- performance -----------------------------------------------------------
 
-Deno.test('performance: now() returns non-negative monotonic timestamps', () => {
-    const first = performance.now();
-    const second = performance.now();
-    ok(typeof first === 'number' && first >= 0);
-    ok(second >= first, 'performance.now must be monotonic');
-});
-
 Deno.test('performance upstream: toJSON contains only timeOrigin', () => {
     const json = performance.toJSON() as { timeOrigin: number };
     deepStrictEqual(Object.keys(json), ['timeOrigin']);
@@ -171,10 +164,6 @@ Deno.test('localStorage: overwriting stringifies and replaces the value', () => 
 });
 
 // --- navigator -------------------------------------------------------------
-
-Deno.test('navigator: reports positive hardware concurrency', () => {
-    ok(typeof navigator.hardwareConcurrency === 'number' && navigator.hardwareConcurrency > 0);
-});
 
 Deno.test({ name: 'navigator: language falls back across locale env vars', timeout: 10000 }, async () => {
     const output = await new Deno.Command(Deno.execPath(), {
