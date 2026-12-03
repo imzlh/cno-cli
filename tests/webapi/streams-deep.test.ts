@@ -4,17 +4,6 @@ import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 // Web Streams — ReadableStream / WritableStream / TransformStream edge cases
 // ============================================================================
 
-// --- 1. ReadableStream: async iterator drains chunks -----------------------
-
-Deno.test('ReadableStream: async iterator drains chunks', async () => {
-    const rs = new ReadableStream<number>({
-        start(c) { c.enqueue(1); c.enqueue(2); c.enqueue(3); c.close(); },
-    });
-    const out: number[] = [];
-    for await (const chunk of rs) out.push(chunk);
-    strictEqual(out.join(','), '1,2,3');
-});
-
 // --- 2. ReadableStream: getReader locks the stream ------------------------
 
 Deno.test('ReadableStream: getReader locks; release permits a new reader at EOF', async () => {

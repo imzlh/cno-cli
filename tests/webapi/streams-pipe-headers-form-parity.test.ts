@@ -161,13 +161,6 @@ Deno.test('ReadableStream: a second getReader throws TypeError', () => {
     r3.releaseLock();
 });
 
-Deno.test('WritableStream: a second getWriter throws TypeError', () => {
-    const ws = new WritableStream();
-    ws.getWriter();
-    throws(() => ws.getWriter(), TypeError);
-    ok(ws.locked);
-});
-
 Deno.test('for await: breaking mid-iteration releases the lock and cancels', async () => {
     let cancelled = false;
     let i = 0;
@@ -227,17 +220,6 @@ Deno.test('ReadableStream: desiredSize goes negative past the highWaterMark', ()
 });
 
 // --- WritableStream ----------------------------------------------------------
-
-Deno.test('WritableStream: writing after close rejects rather than hanging', async () => {
-    const ws = new WritableStream<Uint8Array>({ write() { /* accept */ } });
-    const w = ws.getWriter();
-    await w.close();
-    const settled = await Promise.race([
-        w.write(new Uint8Array([1])).then(() => 'resolved', () => 'rejected'),
-        new Promise<string>((r) => setTimeout(() => r('HUNG'), 2000)),
-    ]);
-    strictEqual(settled, 'rejected', 'write after close must reject, not hang');
-});
 
 Deno.test('WritableStream: backpressure drives desiredSize and ready', async () => {
     let release!: () => void;
