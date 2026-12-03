@@ -161,56 +161,37 @@ Deno.test('MessageChannel: postMessage preserves shared backing buffer without t
     }
 });
 
-Deno.test('MessageChannel: transferring MessagePort moves the endpoint', async () => {
-    const main = new MessageChannel();
-    const extra = new MessageChannel();
-    let moved: MessagePort | null = null;
-    try {
-        const got = new Promise<string>((resolve) => {
-            main.port2.onmessage = (ev) => {
-                moved = ev.data.port;
-                ok(moved instanceof MessagePort);
-                moved.onmessage = (message) => resolve(message.data);
-                extra.port2.postMessage('hello');
-            };
-        });
-        main.port1.postMessage({ port: extra.port1 }, [extra.port1]);
-        strictEqual(await got, 'hello');
-        let threw = false;
-        try { extra.port1.postMessage('after-transfer'); } catch { threw = true; }
-        ok(threw, 'transferred source port must be detached');
-    } finally {
-        main.port1.close();
-        main.port2.close();
-        extra.port2.close();
-        moved?.close();
-    }
-});
-
-Deno.test('MessageChannel: transfer options object can move MessagePort', async () => {
-    const main = new MessageChannel();
-    const extra = new MessageChannel();
-    let moved: MessagePort | null = null;
-    try {
-        const got = new Promise<string>((resolve) => {
-            main.port2.onmessage = (ev) => {
-                moved = ev.data.port;
-                moved.onmessage = (message) => resolve(message.data);
-                extra.port2.postMessage('from-options');
-            };
-        });
-        main.port1.postMessage({ port: extra.port1 }, { transfer: [extra.port1] });
-        strictEqual(await got, 'from-options');
-        let threw = false;
-        try { extra.port1.postMessage('after-transfer'); } catch { threw = true; }
-        ok(threw, 'source port must be detached after options transfer');
-    } finally {
-        main.port1.close();
-        main.port2.close();
-        extra.port2.close();
-        moved?.close();
-    }
-});
+for (const [name, options, payload, detachedMessage] of [
+    ['transferring MessagePort moves the endpoint', false, 'hello', 'transferred source port must be detached'],
+    ['transfer options object can move MessagePort', true, 'from-options', 'source port must be detached after options transfer'],
+] as const) {
+    Deno.test(`MessageChannel: ${name}`, async () => {
+        const main = new MessageChannel();
+        const extra = new MessageChannel();
+        let moved: MessagePort | null = null;
+        try {
+            const got = new Promise<string>((resolve) => {
+                main.port2.onmessage = (ev) => {
+                    moved = ev.data.port;
+                    ok(moved instanceof MessagePort);
+                    moved.onmessage = (message) => resolve(message.data);
+                    extra.port2.postMessage(payload);
+                };
+            });
+            if (options) main.port1.postMessage({ port: extra.port1 }, { transfer: [extra.port1] });
+            else main.port1.postMessage({ port: extra.port1 }, [extra.port1]);
+            strictEqual(await got, payload);
+            let threw = false;
+            try { extra.port1.postMessage('after-transfer'); } catch { threw = true; }
+            ok(threw, detachedMessage);
+        } finally {
+            main.port1.close();
+            main.port2.close();
+            extra.port2.close();
+            moved?.close();
+        }
+    });
+}
 
 Deno.test('MessageChannel: transferred MessagePort payload matches event ports entry', async () => {
     const main = new MessageChannel();

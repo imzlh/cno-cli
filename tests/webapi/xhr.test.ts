@@ -26,6 +26,14 @@ function waitForLoadEnd(xhr: XMLHttpRequest): Promise<void> {
     });
 }
 
+function sendGet(url: string, responseType?: XMLHttpRequest['responseType']): XMLHttpRequest {
+    const xhr = new XMLHttpRequest();
+    if (responseType !== undefined) xhr.responseType = responseType;
+    xhr.open('GET', url);
+    xhr.send();
+    return xhr;
+}
+
 Deno.test({ name: 'XMLHttpRequest: GET text response exposes state headers and body', timeout: 10000 }, async () => {
     await withIntercept(async (info) => {
         strictEqual(info.method, 'GET');
@@ -89,10 +97,7 @@ Deno.test({ name: 'XMLHttpRequest: arraybuffer responseType returns exact bytes'
         responseHeaders: [['content-type', 'application/octet-stream']],
         body: new Uint8Array([1, 2, 3, 255]),
     }), async (origin) => {
-        const xhr = new XMLHttpRequest();
-        xhr.responseType = 'arraybuffer';
-        xhr.open('GET', `${origin}/bytes`);
-        xhr.send();
+        const xhr = sendGet(`${origin}/bytes`, 'arraybuffer');
         await waitForLoadEnd(xhr);
 
         ok(xhr.response instanceof ArrayBuffer);
@@ -102,26 +107,18 @@ Deno.test({ name: 'XMLHttpRequest: arraybuffer responseType returns exact bytes'
 });
 
 Deno.test({ name: 'XMLHttpRequest upstream: data URL uses shared local protocol loader', timeout: 10000 }, async () => {
-    const textXhr = new XMLHttpRequest();
-    textXhr.open('GET', 'data:text/plain;charset=utf-8,hello%20xhr');
-    textXhr.send();
+    const textXhr = sendGet('data:text/plain;charset=utf-8,hello%20xhr');
     await waitForLoadEnd(textXhr);
     strictEqual(textXhr.status, 200);
     strictEqual(textXhr.responseURL, 'data:text/plain;charset=utf-8,hello%20xhr');
     strictEqual(textXhr.getResponseHeader('content-type'), 'text/plain;charset=utf-8');
     strictEqual(textXhr.responseText, 'hello xhr');
 
-    const jsonXhr = new XMLHttpRequest();
-    jsonXhr.responseType = 'json';
-    jsonXhr.open('GET', 'data:application/json,%7B%22ok%22%3Atrue%7D');
-    jsonXhr.send();
+    const jsonXhr = sendGet('data:application/json,%7B%22ok%22%3Atrue%7D', 'json');
     await waitForLoadEnd(jsonXhr);
     deepStrictEqual(jsonXhr.response, { ok: true });
 
-    const bytesXhr = new XMLHttpRequest();
-    bytesXhr.responseType = 'arraybuffer';
-    bytesXhr.open('GET', 'data:application/octet-stream;base64,AQID/w==');
-    bytesXhr.send();
+    const bytesXhr = sendGet('data:application/octet-stream;base64,AQID/w==', 'arraybuffer');
     await waitForLoadEnd(bytesXhr);
     deepStrictEqual(new Uint8Array(bytesXhr.response as ArrayBuffer), new Uint8Array([1, 2, 3, 255]));
 });
@@ -143,20 +140,14 @@ Deno.test({ name: 'XMLHttpRequest upstream: blob and invalid json response shape
             body: encodeUtf8('{ broken json'),
         };
     }, async (origin) => {
-        const blobXhr = new XMLHttpRequest();
-        blobXhr.responseType = 'blob';
-        blobXhr.open('GET', `${origin}/blob`);
-        blobXhr.send();
+        const blobXhr = sendGet(`${origin}/blob`, 'blob');
         await waitForLoadEnd(blobXhr);
         ok(blobXhr.response instanceof Blob);
         strictEqual((blobXhr.response as Blob).type, 'text/plain');
         strictEqual(await (blobXhr.response as Blob).text(), 'blob-body');
         throws(() => blobXhr.responseText, /InvalidStateError/);
 
-        const jsonXhr = new XMLHttpRequest();
-        jsonXhr.responseType = 'json';
-        jsonXhr.open('GET', `${origin}/bad-json`);
-        jsonXhr.send();
+        const jsonXhr = sendGet(`${origin}/bad-json`, 'json');
         await waitForLoadEnd(jsonXhr);
         strictEqual(jsonXhr.response, null);
     });

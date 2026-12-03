@@ -33,24 +33,21 @@ Deno.test('webapi upstream: TextEncoder encode and encodeInto handle surrogate b
 
     deepStrictEqual([...encoder.encode('𝓽𝓮𝔁𝓽')], textBytes);
 
-    let bytes = new Uint8Array(17);
-    strictEqual(encoder.encodeInto('𝓽𝓮𝔁𝓽', bytes).read, 8);
-    deepStrictEqual([...bytes], [...textBytes, 0x00]);
-
-    bytes = new Uint8Array(20);
-    const result = encoder.encodeInto('lone𝄞\ud888surrogate', bytes);
-    deepStrictEqual(result, { read: 16, written: 20 });
-    deepStrictEqual([...bytes], [
-        0x6c, 0x6f, 0x6e, 0x65,
-        0xf0, 0x9d, 0x84, 0x9e,
-        0xef, 0xbf, 0xbd, 0x73,
-        0x75, 0x72, 0x72, 0x6f,
-        0x67, 0x61, 0x74, 0x65,
-    ]);
-
-    bytes = new Uint8Array(8);
-    deepStrictEqual(encoder.encodeInto('\udc00\ud800', bytes), { read: 2, written: 6 });
-    deepStrictEqual([...bytes], [0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd, 0x00, 0x00]);
+    for (const [input, capacity, read, written, expected] of [
+        ['𝓽𝓮𝔁𝓽', 17, 8, 16, [...textBytes, 0x00]],
+        ['𝓽𝓮𝔁𝓽', 5, 2, 4, [0xf0, 0x9d, 0x93, 0xbd, 0x00]],
+        ['lone𝄞\ud888surrogate', 20, 16, 20, [
+            0x6c, 0x6f, 0x6e, 0x65, 0xf0, 0x9d, 0x84, 0x9e,
+            0xef, 0xbf, 0xbd, 0x73, 0x75, 0x72, 0x72, 0x6f,
+            0x67, 0x61, 0x74, 0x65,
+        ]],
+        ['\udc00\ud800', 8, 2, 6, [0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd, 0x00, 0x00]],
+        ['\ud800', 3, 1, 3, [0xef, 0xbf, 0xbd]],
+    ] as const) {
+        const bytes = new Uint8Array(capacity);
+        deepStrictEqual(encoder.encodeInto(input, bytes), { read, written });
+        deepStrictEqual([...bytes], expected);
+    }
 
     // The native encoder emits WTF-8 (ed a0 80); the spec requires U+FFFD (ef bf bd).
     deepStrictEqual([...encoder.encode('\ud800')], [0xef, 0xbf, 0xbd]);

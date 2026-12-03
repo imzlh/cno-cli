@@ -240,23 +240,12 @@ Deno.test('webapi upstream: DOMException exposes stack as an own accessor', () =
     strictEqual(Deno.inspect(DOMException.prototype, { colors: false }).includes('DOMException'), true);
 });
 
-Deno.test('webapi upstream: atob btoa and partial TextEncoder writes', () => {
+Deno.test('webapi upstream: atob and btoa validate binary strings and whitespace', () => {
     strictEqual(btoa('hello world'), 'aGVsbG8gd29ybGQ=');
     strictEqual(atob(' aGVsbG\t8g\n d29ybGQ='), 'hello world');
     throws(() => atob('aGVsbG8gd29ybGQ=='));
     throws(() => atob('foobar!!'), DOMException);
     throws(() => btoa('\u4f60\u597d'), DOMException);
-
-    const encoder = new TextEncoder();
-    const bytes = new Uint8Array(5);
-    const result = encoder.encodeInto('\ud835\udcfd\ud835\udcae\ud835\udd01\ud835\udcfd', bytes);
-    strictEqual(result.read, 2);
-    strictEqual(result.written, 4);
-    deepStrictEqual([...bytes], [0xf0, 0x9d, 0x93, 0xbd, 0x00]);
-
-    const lone = new Uint8Array(3);
-    deepStrictEqual(encoder.encodeInto('\ud800', lone), { read: 1, written: 3 });
-    deepStrictEqual([...lone], [0xef, 0xbf, 0xbd]);
 });
 
 Deno.test('webapi upstream: Storage named properties mirror entries', () => {
