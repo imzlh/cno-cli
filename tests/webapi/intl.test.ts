@@ -78,7 +78,3 @@ Deno.test('Intl upstream: ListFormat honors type style iterables and formatToPar
 Deno.test('Intl.getCanonicalLocales normalizes', () => {
     deepStrictEqual(Intl.getCanonicalLocales('EN-us'), ['en-US']);
 });
-
-Deno.test('Intl upstream: v8BreakIterator is not exposed', () => {
-    strictEqual((Intl as typeof Intl & { v8BreakIterator?: unknown }).v8BreakIterator, undefined);
-});

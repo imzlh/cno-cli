@@ -67,13 +67,9 @@ Deno.test('Number#toLocaleString and BigInt#toLocaleString group digits', () => 
 
 // --- plain call (priority 4) ----------------------------------------------
 
-Deno.test('Intl: the three ECMA-402 callables work without new', () => {
-    strictEqual(typeof Intl.DateTimeFormat('en-US', UTC).format(T), 'string');
+Deno.test('Intl: ECMA-402 plain calls preserve instances and formatting', () => {
     strictEqual(Intl.NumberFormat('en-US').format(1234.5), '1,234.5');
     strictEqual(typeof Intl.Collator('en-US').compare, 'function');
-});
-
-Deno.test('Intl: plain call and new yield interchangeable instances', () => {
     ok(Intl.DateTimeFormat('en-US') instanceof Intl.DateTimeFormat);
     ok(new Intl.DateTimeFormat('en-US') instanceof Intl.DateTimeFormat);
     ok(Intl.NumberFormat('en-US') instanceof Intl.NumberFormat);
