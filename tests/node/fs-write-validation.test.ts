@@ -1,19 +1,4 @@
-/**
- * Regression tests for two destructive fs behaviours.
- *
- * 1. Invalid `data` (a number, a plain object, a boolean) fell through to a
- *    zero-length view, so writeFile/writeFileSync/appendFile TRUNCATED an
- *    existing file to empty and resolved successfully. Node throws
- *    ERR_INVALID_ARG_TYPE and leaves the file untouched.
- * 2. `parseFlags` was a no-op, so the native layer matched flag *characters*.
- *    `open(file, 'rw')` — which Node rejects — contained a `w` and therefore
- *    opened O_TRUNC, silently destroying the file's contents.
- *
- * Also covers `fsp.writeFile` with an Iterable/AsyncIterable/stream, which Node
- * supports and which previously produced an empty file with no error.
- *
- * Expectations captured from real `node` v24.
- */
+/** Invalid data and flags must reject before truncating an existing file. */
 import { rejects, strictEqual, throws } from 'node:assert';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
@@ -60,18 +45,14 @@ Deno.test('fs: writeFileSync and appendFile reject invalid data', () => {
         for (const [label, data] of BAD_DATA) {
             const file = path.join(dir, 'sync.txt');
             fs.writeFileSync(file, 'ORIGINAL');
-            throws(
-                () => fs.writeFileSync(file, data as string),
-                { code: 'ERR_INVALID_ARG_TYPE' },
-                `writeFileSync must reject ${label}`,
-            );
-            strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL', `${label} truncated the file`);
-            throws(
-                () => fs.appendFileSync(file, data as string),
-                { code: 'ERR_INVALID_ARG_TYPE' },
-                `appendFileSync must reject ${label}`,
-            );
-            strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL', `${label} altered the file`);
+            for (const write of [fs.writeFileSync, fs.appendFileSync]) {
+                throws(
+                    () => write(file, data as string),
+                    { code: 'ERR_INVALID_ARG_TYPE' },
+                    `${write.name} must reject ${label}`,
+                );
+                strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL', `${write.name}(${label}) altered the file`);
+            }
         }
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -102,26 +83,19 @@ Deno.test('fs: valid data types still write correctly', async () => {
 Deno.test('fs: promises writeFile accepts iterables, async iterables and streams', async () => {
     const dir = tmp();
     try {
-        const f = (n: string) => path.join(dir, n);
-
-        await fsp.writeFile(f('agen'), (async function* () { yield 'x'; yield 'y'; })());
-        strictEqual(fs.readFileSync(f('agen'), 'utf8'), 'xy', 'async generator content lost');
-
-        await fsp.writeFile(f('gen'), (function* () { yield 'x'; yield 'y'; })());
-        strictEqual(fs.readFileSync(f('gen'), 'utf8'), 'xy', 'sync generator content lost');
-
-        await fsp.writeFile(f('arr'), ['a', 'b'] as unknown as string);
-        strictEqual(fs.readFileSync(f('arr'), 'utf8'), 'ab', 'array iterable content lost');
-
-        await fsp.writeFile(f('stream'), Readable.from(['s1', 's2']) as unknown as string);
-        strictEqual(fs.readFileSync(f('stream'), 'utf8'), 's1s2', 'stream content lost');
-
-        await fsp.writeFile(f('bufs'), [Buffer.from('p'), Buffer.from('q')] as unknown as string);
-        strictEqual(fs.readFileSync(f('bufs'), 'utf8'), 'pq', 'buffer chunks lost');
-
-        // An empty iterable yields an empty file, not an error.
-        await fsp.writeFile(f('none'), (async function* () { })());
-        strictEqual(fs.readFileSync(f('none'), 'utf8'), '');
+        const cases: Array<[string, () => Parameters<typeof fsp.writeFile>[1], string]> = [
+            ['agen', () => (async function* () { yield 'x'; yield 'y'; })(), 'xy'],
+            ['gen', () => (function* () { yield 'x'; yield 'y'; })(), 'xy'],
+            ['arr', () => ['a', 'b'], 'ab'],
+            ['stream', () => Readable.from(['s1', 's2']), 's1s2'],
+            ['bufs', () => [Buffer.from('p'), Buffer.from('q')], 'pq'],
+            ['none', () => (async function* () { })(), ''],
+        ];
+        for (const [name, input, expected] of cases) {
+            const file = path.join(dir, name);
+            await fsp.writeFile(file, input());
+            strictEqual(fs.readFileSync(file, 'utf8'), expected, `${name} content lost`);
+        }
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -158,7 +132,7 @@ Deno.test('fs: openSync rejects invalid flag strings without truncating', () => 
             const file = path.join(dir, 'flags-sync.txt');
             fs.writeFileSync(file, 'ORIGINAL');
             throws(
-                () => fs.openSync(file, flag as 'r'),
+                () => fs.openSync(file, flag),
                 { code: 'ERR_INVALID_ARG_VALUE' },
                 `openSync must reject flag ${JSON.stringify(flag)}`,
             );

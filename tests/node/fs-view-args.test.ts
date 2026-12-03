@@ -11,7 +11,7 @@ import { withTempDir } from '../_helpers/temp.ts';
 const DATA = Uint8Array.from([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xef, 0xf0, 0xf1]);
 
 /** 16-byte backing store; the caller's window is bytes [4, 8). */
-function windowed(kind: 'u8' | 'dv' | 'u16'): { backing: Uint8Array; view: ArrayBufferView } {
+function windowed(kind: 'u8' | 'dv' | 'u16') {
     const backing = new Uint8Array(16);
     const view = kind === 'u8' ? backing.subarray(4, 8)
         : kind === 'dv' ? new DataView(backing.buffer, 4, 4)
@@ -118,21 +118,22 @@ Deno.test('fs.read accepts the (buffer, cb) and (buffer, options, cb) forms', as
         const file = join(root, 'src.bin');
         fs.writeFileSync(file, DATA);
 
-        const readAsync = (args: unknown[]) => new Promise<{ n: number; buf: Uint8Array }>((res, rej) => {
+        const readAsync = (options?: fs.ReadOptions) => new Promise<{ n: number; buf: Uint8Array }>((res, rej) => {
             const buf = new Uint8Array(8);
             const fd = fs.openSync(file, 'r');
-            // @ts-expect-error variadic Node overloads
-            fs.read(fd, buf, ...args, (err: Error | null, n: number) => {
+            const done = (err: NodeJS.ErrnoException | null, n: number) => {
                 fs.closeSync(fd);
                 err ? rej(err) : res({ n, buf });
-            });
+            };
+            if (options === undefined) fs.read(fd, buf, done);
+            else fs.read(fd, buf, options, done);
         });
 
-        const bare = await readAsync([]);
+        const bare = await readAsync();
         strictEqual(bare.n, 8);
         deepStrictEqual(bare.buf, DATA);
 
-        const opts = await readAsync([{ offset: 2, length: 4, position: 0 }]);
+        const opts = await readAsync({ offset: 2, length: 4, position: 0 });
         strictEqual(opts.n, 4);
         deepStrictEqual(opts.buf, Uint8Array.from([0, 0, 0xaa, 0xbb, 0xcc, 0xdd, 0, 0]));
     });
@@ -145,7 +146,7 @@ Deno.test('fs.read fills the exact window of a DataView', async () => {
         const { backing, view } = windowed('dv');
         const n = await new Promise<number>((res, rej) => {
             const fd = fs.openSync(file, 'r');
-            fs.read(fd, view as unknown as Uint8Array, 0, 4, 0, (err, bytes) => {
+            fs.read(fd, view, 0, 4, 0, (err, bytes) => {
                 fs.closeSync(fd);
                 err ? rej(err) : res(bytes);
             });
@@ -164,9 +165,9 @@ Deno.test('FileHandle.read/write honour views, options and the no-arg form', asy
             const { backing, view } = windowed(kind);
             const fh = await open(file, 'r');
             try {
-                const r = await fh.read(view as unknown as Uint8Array, 0, 4, 0);
+                const r = await fh.read(view, 0, 4, 0);
                 strictEqual(r.bytesRead, 4, kind);
-            } finally { await fh.close().catch(() => {}); }
+            } finally { await fh.close(); }
             deepStrictEqual(backing, expectedBacking(), kind);
         }
 
@@ -177,7 +178,7 @@ Deno.test('FileHandle.read/write honour views, options and the no-arg form', asy
             const r = await fh2.read({ buffer: buf, offset: 2, length: 4, position: 0 });
             strictEqual(r.bytesRead, 4);
             deepStrictEqual(buf, Uint8Array.from([0, 0, 0xaa, 0xbb, 0xcc, 0xdd, 0, 0]));
-        } finally { await fh2.close().catch(() => {}); }
+        } finally { await fh2.close(); }
 
         // no-arg form allocates its own 16 KiB buffer
         const fh3 = await open(file, 'r');
@@ -185,7 +186,7 @@ Deno.test('FileHandle.read/write honour views, options and the no-arg form', asy
             const r = await fh3.read();
             strictEqual(r.bytesRead, 8);
             strictEqual(r.buffer.byteLength, 16384);
-        } finally { await fh3.close().catch(() => {}); }
+        } finally { await fh3.close(); }
 
         // write from a DataView window
         const { backing, view } = windowed('dv');
@@ -193,9 +194,9 @@ Deno.test('FileHandle.read/write honour views, options and the no-arg form', asy
         const out = join(root, 'out.bin');
         const fh4 = await open(out, 'w');
         try {
-            const w = await fh4.write(view as unknown as Uint8Array);
+            const w = await fh4.write(view);
             strictEqual(w.bytesWritten, 4);
-        } finally { await fh4.close().catch(() => {}); }
+        } finally { await fh4.close(); }
         deepStrictEqual(fs.readFileSync(out), Buffer.from([9, 8, 7, 6]));
     });
 });

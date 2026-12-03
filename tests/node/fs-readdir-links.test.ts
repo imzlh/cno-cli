@@ -119,11 +119,11 @@ function readdirCb(path: string, options?: unknown): Promise<unknown[]> {
     });
 }
 
-function opendirCb(path: string, options?: unknown): Promise<fs.Dir> {
+function opendirCb(path: string, options?: { recursive?: boolean }): Promise<fs.Dir> {
     return new Promise((resolve, reject) => {
-        const done = (err: unknown, dir: unknown) => err ? reject(err) : resolve(dir as fs.Dir);
-        if (options === undefined) fs.opendir(path, done as never);
-        else fs.opendir(path, options as never, done as never);
+        const done = (err: NodeJS.ErrnoException | null, dir: fs.Dir) => err ? reject(err) : resolve(dir);
+        if (options === undefined) fs.opendir(path, done);
+        else fs.opendir(path, options, done);
     });
 }
 
@@ -516,18 +516,14 @@ Deno.test('fs links: options.recursive is type-checked by readdirSync and callba
         for (const bad of ['yes', 1]) {
             throws(
                 () => fs.readdirSync(walk, { recursive: bad as never }),
-                (err: unknown) => {
-                    strictEqual((err as NodeJS.ErrnoException).code, 'ERR_INVALID_ARG_TYPE');
-                    ok(String((err as Error).message).includes('options.recursive'));
-                    return true;
-                },
+                { code: 'ERR_INVALID_ARG_TYPE', message: /options\.recursive/ },
             );
         }
 
         // The callback form throws synchronously, before the callback runs.
         throws(
             () => fs.readdir(walk, { recursive: 'yes' as never }, () => {}),
-            (err: unknown) => strictEqual((err as NodeJS.ErrnoException).code, 'ERR_INVALID_ARG_TYPE') ?? true,
+            { code: 'ERR_INVALID_ARG_TYPE' },
         );
 
         // null/undefined are accepted and mean non-recursive.

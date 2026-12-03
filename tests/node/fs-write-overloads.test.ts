@@ -28,7 +28,7 @@ Deno.test('fs.promises.FileHandle.write supports string position and encoding ov
             strictEqual(result.bytesWritten, 2);
             strictEqual(result.buffer, 'ZZ');
         } finally {
-            await fh.close().catch(() => {});
+            await fh.close();
         }
         strictEqual(await readFile(file, 'utf8'), 'aaZZaa');
     });
