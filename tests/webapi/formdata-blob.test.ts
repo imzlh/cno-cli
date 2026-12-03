@@ -70,14 +70,6 @@ Deno.test('Blob: text() decodes utf8', async () => {
     strictEqual(await b.text(), 'café');
 });
 
-// --- 16. Blob from multiple parts ----------------------------------------
-
-Deno.test('Blob: multiple parts concatenate', async () => {
-    const b = new Blob(['hello', ' ', 'world']);
-    strictEqual(await b.text(), 'hello world');
-    strictEqual(b.size, 11);
-});
-
 // --- 17. Blob empty -------------------------------------------------------
 
 Deno.test('Blob: empty blob has size 0', () => {

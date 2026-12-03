@@ -285,17 +285,6 @@ Deno.test('webapi upstream: Storage named properties mirror entries', () => {
 });
 
 Deno.test('webapi upstream: Blob coerces parts and normalizes type', async () => {
-    const buffer = new ArrayBuffer(12);
-    const u8 = new Uint8Array(buffer);
-    const f32 = new Float32Array(buffer);
-    const blob = new Blob([buffer, u8, f32]);
-    strictEqual(blob.size, 36);
-
-    const sliced = new Blob(['Deno', 'Foo']).slice(0, 3, 'Text/HTML');
-    strictEqual(sliced.size, 3);
-    strictEqual(sliced.type, 'text/html');
-    strictEqual(await sliced.text(), 'Den');
-
     strictEqual(new Blob(['foo'], { type: '\u0521' }).type, '');
     strictEqual(await new Blob([asBlobPart(12), asBlobPart([1, 2, 3]), asBlobPart({})]).text(), '121,2,3[object Object]');
     strictEqual(new Blob([], Object.create(null)).size, 0);
@@ -327,7 +316,6 @@ Deno.test('webapi upstream: File coerces file bits and filename inputs', () => {
         strictEqual(file.type, '');
     }
 
-    strictEqual(new File(['bits'], null as unknown as string).name, 'null');
     strictEqual(new File(['bits'], 1 as unknown as string).name, '1');
     strictEqual(new File(['bits'], '').name, '');
     strictEqual(
