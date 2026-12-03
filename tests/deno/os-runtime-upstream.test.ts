@@ -54,12 +54,11 @@ Deno.test('deno upstream: system info helpers return stable shapes', () => {
     strictEqual(load.length, 3);
     ok(load.every((value) => typeof value === 'number' && value >= 0));
 
-    strictEqual(typeof Deno.hostname(), 'string');
-    ok(Deno.hostname().length > 0);
-    strictEqual(typeof Deno.osRelease(), 'string');
-    ok(Deno.osRelease().length > 0);
-    strictEqual(typeof Deno.osUptime(), 'number');
-    ok(Deno.osUptime() > 0);
+    for (const value of [Deno.hostname(), Deno.osRelease()]) {
+        ok(typeof value === 'string' && value.length > 0);
+    }
+    const uptime = Deno.osUptime();
+    ok(typeof uptime === 'number' && uptime > 0);
 
     const info = Deno.systemMemoryInfo();
     for (const key of ['total', 'free', 'available', 'buffers', 'cached', 'swapTotal', 'swapFree'] as const) {
@@ -147,15 +146,7 @@ Deno.test('deno upstream: timer web compatibility edge cases', async () => {
         });
     }
 
-    // No brand check on any receiver, measured against BOTH oracles: real
-    // Deno 2.9.3 and Node v24.18.0 each accept all nine of these (9 accepted,
-    // 0 thrown). This block previously asserted `throws(..., TypeError)`, which
-    // no upstream runtime does — the same defect-encoding assertion existed in
-    // tests/webapi/basic.test.ts and was corrected there for the same reason.
-    // A brand check is in fact impossible upstream: the globals and the
-    // `node:timers` exports are the same function objects, so `timers.setTimeout(...)`
-    // is itself a method call with a non-global receiver, and rejecting those
-    // breaks every fake-timer library (sinon, @sinonjs/fake-timers, jest).
+    // Node and Deno accept arbitrary timer receivers, as fake-timer libraries require.
     for (const thisArg of [0, '', true, false, {}, [], 'foo', () => {}, Object.prototype]) {
         const handle = setTimeout.call(thisArg, () => {}, 1);
         clearTimeout(handle);

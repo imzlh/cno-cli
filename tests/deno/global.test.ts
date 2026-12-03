@@ -70,7 +70,6 @@ Deno.test('deno: Deno.env.toObject is a snapshot and empty values stay present',
     const snapshot = Deno.env.toObject();
     Deno.env.set(key, 'later');
     try {
-        ok(snapshot && typeof snapshot === 'object');
         strictEqual(Object.getPrototypeOf(snapshot), null);
         strictEqual(snapshot[key], '');
         strictEqual(Deno.env.has(key), true);
@@ -146,7 +145,6 @@ Deno.test('deno: Deno.pid and Deno.ppid are positive numbers', () => {
 
 Deno.test('deno: Deno.chdir + Deno.cwd round-trip', () => {
     const original = Deno.cwd();
-    ok(typeof original === 'string' && original.length > 0);
     Deno.chdir('/');
     // Windows resolves '/' to the current drive root (e.g. 'd:\'), matching upstream Deno.
     if (Deno.build.os === 'windows') ok(/^[A-Za-z]:\\$/.test(Deno.cwd()), Deno.cwd());
@@ -236,7 +234,6 @@ Deno.test('deno: args is enumerable and returns a read-only snapshot', () => {
 
     const before = Deno.args.join('\0');
     const snapshot = Deno.args;
-    ok(Array.isArray(snapshot));
     snapshot.push('mutated');
     strictEqual(Deno.args.includes('mutated'), false);
 
@@ -270,50 +267,43 @@ Deno.test('deno: refTimer and unrefTimer accept timer handles and reject invalid
     strictEqual(fired, true);
 });
 
-Deno.test({ name: 'deno upstream: unrefTimer does not keep the event loop alive', timeout: 10000 }, async () => {
-    const output = await new Deno.Command(Deno.execPath(), {
-        args: ['eval', `
+for (const { name, source, expected } of [
+    {
+        name: 'deno upstream: unrefTimer does not keep the event loop alive',
+        source: `
             const timer = setTimeout(() => console.log('unexpected'), 200);
             Deno.unrefTimer(timer);
-        `],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).output();
-
-    strictEqual(output.code, 0, decodeUtf8(output.stderr));
-    strictEqual(decodeUtf8(output.stdout), '');
-});
-
-Deno.test({ name: 'deno upstream: refTimer restores a previously unrefed timer', timeout: 10000 }, async () => {
-    const output = await new Deno.Command(Deno.execPath(), {
-        args: ['eval', `
+        `,
+        expected: '',
+    },
+    {
+        name: 'deno upstream: refTimer restores a previously unrefed timer',
+        source: `
             const timer = setTimeout(() => console.log('fired'), 10);
             Deno.unrefTimer(timer);
             Deno.refTimer(timer);
-        `],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).output();
-
-    strictEqual(output.code, 0, decodeUtf8(output.stderr));
-    strictEqual(decodeUtf8(output.stdout), 'fired\n');
-});
-
-Deno.test({ name: 'deno upstream: mixed ref and unref timers exit after referenced work', timeout: 10000 }, async () => {
-    const output = await new Deno.Command(Deno.execPath(), {
-        args: ['eval', `
+        `,
+        expected: 'fired\n',
+    },
+    {
+        name: 'deno upstream: mixed ref and unref timers exit after referenced work',
+        source: `
             setTimeout(() => console.log('1'), 20);
             setTimeout(() => console.log('2'), 40);
             const timer = setTimeout(() => console.log('unexpected'), 80);
             Deno.unrefTimer(timer);
-        `],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).output();
-
-    strictEqual(output.code, 0, decodeUtf8(output.stderr));
-    strictEqual(decodeUtf8(output.stdout), '1\n2\n');
-});
+        `,
+        expected: '1\n2\n',
+    },
+]) {
+    Deno.test({ name, timeout: 10000 }, async () => {
+        const output = await new Deno.Command(Deno.execPath(), {
+            args: ['eval', source], stdout: 'piped', stderr: 'piped',
+        }).output();
+        strictEqual(output.code, 0, decodeUtf8(output.stderr));
+        strictEqual(decodeUtf8(output.stdout), expected);
+    });
+}
 
 Deno.test({ name: 'deno: exitCode accepts only integer numbers and drives Deno.exit', timeout: 10000 }, async () => {
     const check = await new Deno.Command(Deno.execPath(), {

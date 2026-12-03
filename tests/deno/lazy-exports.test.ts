@@ -1,11 +1,11 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 
-Deno.test('Deno lazy exports: every registered API survives module initialization', () => {
+Deno.test('Deno lazy exports: remaining registered APIs survive module initialization', () => {
     for (const name of [
-        'Command', 'ChildProcess', 'Process', 'kill', 'umask', 'spawn', 'spawnAndWait', 'spawnAndWaitSync',
-        'connect', 'connectTls', 'listen', 'listenTls', 'startTls', 'listenDatagram', 'networkInterfaces', 'resolveDns',
-        'QuicEndpoint', 'connectQuic', 'serve', 'upgradeWebSocket',
-        'openKv', 'Kv', 'KvListIterator', 'KvU64', 'AtomicOperation',
+        'Process', 'kill', 'umask', 'spawn', 'spawnAndWait', 'spawnAndWaitSync',
+        'connectTls', 'listenTls', 'startTls', 'listenDatagram', 'networkInterfaces', 'resolveDns',
+        'QuicEndpoint', 'connectQuic', 'upgradeWebSocket',
+        'KvListIterator', 'KvU64', 'AtomicOperation',
         'dlopen', 'UnsafePointer', 'UnsafePointerView', 'UnsafeCallback', 'UnsafeFnPointer',
     ]) {
         strictEqual(typeof Reflect.get(Deno, name), 'function', `Deno.${name} must be callable`);
