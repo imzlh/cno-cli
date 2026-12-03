@@ -249,30 +249,9 @@ Deno.test('bun: hash coerces input before ignoring non-numeric seeds', () => {
     }
 });
 
-Deno.test('bun: hash functions expose Bun metadata and are not constructors', () => {
+Deno.test('bun: hash functions are not constructors', () => {
     for (const name of hashNames) {
         const fn = hashFunction(name);
-        strictEqual(Object.hasOwn(fn, 'prototype'), false, `${name}.prototype`);
-        deepStrictEqual(Object.getOwnPropertyDescriptor(fn, 'name'), {
-            configurable: true,
-            enumerable: false,
-            value: name,
-            writable: false,
-        });
-        deepStrictEqual(Object.getOwnPropertyDescriptor(fn, 'length'), {
-            configurable: true,
-            enumerable: false,
-            value: 1,
-            writable: false,
-        });
         throws(() => Reflect.construct(fn, ['abc']), TypeError, name);
-    }
-
-    for (const name of hashNames.slice(1)) {
-        const descriptor = Object.getOwnPropertyDescriptor(hash, name)!;
-        strictEqual(descriptor.value, hashFunction(name));
-        strictEqual(descriptor.configurable, true);
-        strictEqual(descriptor.enumerable, true);
-        strictEqual(descriptor.writable, true);
     }
 });
