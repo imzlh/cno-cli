@@ -1,17 +1,10 @@
 // @cno-host: false
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { bundleTest } from '../_helpers/bundle.mjs';
 
-const bundled = await build({
-    absWorkingDir: fileURLToPath(new URL('../..', import.meta.url)),
-    entryPoints: ['cno/src/bun/utils/color.ts'],
-    bundle: true,
+const bundled = await bundleTest('cno/src/bun/utils/color.ts', {
     format: 'esm',
-    platform: 'node',
-    target: 'es2024',
-    write: false,
     banner: {
         js: `import { types as nativeTypes } from 'node:util';
         const testUse = name => {

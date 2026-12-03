@@ -1,18 +1,11 @@
 // @cno-host: false
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
-import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
+import { bundleTest } from '../_helpers/bundle.mjs';
 
-const bundled = await build({
-    absWorkingDir: fileURLToPath(new URL('../..', import.meta.url)),
-    entryPoints: ['cno/src/bun/file-path.ts'],
-    bundle: true,
+const bundled = await bundleTest('cno/src/bun/file-path.ts', {
     format: 'cjs',
-    platform: 'node',
-    target: 'es2024',
-    write: false,
 });
 const module = { exports: {} };
 runInNewContext(bundled.outputFiles[0].text, {

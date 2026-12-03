@@ -1,18 +1,11 @@
 // @cno-host: false
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
-import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
+import { bundleTest } from '../_helpers/bundle.mjs';
 
-const bundled = await build({
-    absWorkingDir: fileURLToPath(new URL('../..', import.meta.url)),
-    entryPoints: ['cno/src/bun/utils/color.ts'],
-    bundle: true,
+const bundled = await bundleTest('cno/src/bun/utils/color.ts', {
     format: 'esm',
-    platform: 'node',
-    target: 'es2024',
-    write: false,
     define: { 'import.meta.use': '__test_use__' },
 });
 globalThis.__test_use__ = name => name === 'engine'

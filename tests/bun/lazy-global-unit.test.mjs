@@ -1,19 +1,11 @@
 // Run with: node --test tests/bun/lazy-global-unit.test.mjs
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
-import { build } from 'esbuild';
+import { bundleTest } from '../_helpers/bundle.mjs';
 
-const repository = fileURLToPath(new URL('../../', import.meta.url));
-const result = await build({
-    absWorkingDir: repository,
-    entryPoints: ['cno/src/bun/_internal/inject.ts'],
-    bundle: true,
+const result = await bundleTest('cno/src/bun/_internal/inject.ts', {
     format: 'cjs',
-    platform: 'node',
-    target: 'es2024',
-    write: false,
     metafile: true,
     define: { 'import.meta.use': '__test_use__' },
 });

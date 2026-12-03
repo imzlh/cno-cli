@@ -1,14 +1,7 @@
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { bundleTest } from '../_helpers/bundle.mjs';
 
-const bundled = await build({
-    absWorkingDir: fileURLToPath(new URL('../..', import.meta.url)),
-    entryPoints: ['cno/src/bun/serve.ts'],
-    bundle: true,
+const bundled = await bundleTest('cno/src/bun/serve.ts', {
     format: 'esm',
-    platform: 'node',
-    target: 'es2024',
-    write: false,
     banner: {
         js: `import { types as nativeTypes } from 'node:util';
         const testUse = name => {

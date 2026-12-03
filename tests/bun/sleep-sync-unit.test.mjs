@@ -1,18 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { build } from 'esbuild';
+import { bundleTest } from '../_helpers/bundle.mjs';
 
 const calls = [];
-const source = (await build({
-    absWorkingDir: fileURLToPath(new URL('../..', import.meta.url)),
-    entryPoints: ['cno/src/bun/sleep-sync.ts'],
-    bundle: true,
+const source = (await bundleTest('cno/src/bun/sleep-sync.ts', {
     format: 'cjs',
-    platform: 'node',
-    target: 'es2024',
-    write: false,
     define: { 'import.meta.use': '__sleepSyncUse__' },
 })).outputFiles[0].text;
 const module = { exports: {} };

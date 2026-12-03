@@ -1,19 +1,11 @@
 // @cno-host: false
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
-import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
+import { bundleTest } from '../_helpers/bundle.mjs';
 
-const repository = fileURLToPath(new URL('../..', import.meta.url));
-const result = await build({
-    absWorkingDir: repository,
-    entryPoints: ['cno/src/bun/array-buffer-sink.ts'],
-    bundle: true,
+const result = await bundleTest('cno/src/bun/array-buffer-sink.ts', {
     format: 'cjs',
-    platform: 'node',
-    target: 'es2024',
-    write: false,
     define: { 'import.meta.use': '__test_use__' },
 });
 const source = result.outputFiles[0].text;

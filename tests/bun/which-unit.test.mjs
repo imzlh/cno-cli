@@ -3,18 +3,11 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, statSync, accessSync, symlinkSync, constants } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { build } from 'esbuild';
+import { bundleTest } from '../_helpers/bundle.mjs';
 
-const source = (await build({
-    absWorkingDir: fileURLToPath(new URL('../..', import.meta.url)),
-    entryPoints: ['cno/src/bun/utils/which.ts'],
-    bundle: true,
+const source = (await bundleTest('cno/src/bun/utils/which.ts', {
     format: 'cjs',
-    platform: 'node',
-    target: 'es2024',
-    write: false,
     define: { 'import.meta.use': '__test_use__' },
 })).outputFiles[0].text;
 const native = {

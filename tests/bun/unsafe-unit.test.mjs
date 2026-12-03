@@ -1,18 +1,11 @@
 // @cno-host: false
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
+import { bundleTest } from '../_helpers/bundle.mjs';
 
-const result = await build({
-    absWorkingDir: fileURLToPath(new URL('../..', import.meta.url)),
-    entryPoints: ['cno/src/bun/utils/unsafe.ts'],
-    bundle: true,
+const result = await bundleTest('cno/src/bun/utils/unsafe.ts', {
     format: 'esm',
-    platform: 'node',
-    target: 'es2024',
-    write: false,
     define: { 'import.meta.use': 'globalThis.__bunUnsafeUse' },
 });
 const source = `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`;
