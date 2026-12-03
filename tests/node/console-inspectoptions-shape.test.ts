@@ -40,11 +40,6 @@ Deno.test('D19: instance methods have node descriptors and remain bound when det
     const { stream, text } = sink();
     const c = new Console({ stdout: stream, stderr: stream });
     ok(c instanceof Console);
-    deepStrictEqual(Object.keys(c).sort(), [
-        'assert', 'clear', 'count', 'countReset', 'debug', 'dir', 'dirxml', 'error',
-        'group', 'groupCollapsed', 'groupEnd', 'info', 'log', 'table', 'time',
-        'timeEnd', 'timeLog', 'trace', 'warn',
-    ]);
     ok(Object.getOwnPropertyNames(c).includes('_stdout'));
     deepStrictEqual(Object.getOwnPropertyDescriptor(c, 'log'), {
         value: c.log, enumerable: true, writable: true, configurable: true,

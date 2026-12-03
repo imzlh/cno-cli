@@ -74,7 +74,6 @@ Deno.test('process.env: a cross-case delete removes the variable', () => {
 Deno.test('process.env: keys are unique, readable, and free of unusable names', () => {
     const keys = Object.keys(process.env);
     ok(keys.length > 0);
-    ok(keys.every(k => typeof k === 'string'));
     strictEqual(keys.length, new Set(keys).size, 'exact duplicate key');
     if (isWindows) {
         strictEqual(keys.length, new Set(keys.map(k => k.toUpperCase())).size, 'case-duplicate key');

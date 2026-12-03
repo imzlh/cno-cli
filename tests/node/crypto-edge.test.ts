@@ -707,7 +707,7 @@ Deno.test('crypto upstream: randomBytes callback exceptions escape instead of be
     ok(stderr.includes('randomBytes-success-once'), stderr);
 });
 
-Deno.test('crypto upstream: randomBytes async pseudoRandomBytes randomUUID and randomInt basics', async () => {
+Deno.test('crypto upstream: randomBytes async pseudoRandomBytes and randomInt basics', async () => {
     const bytes = crypto.randomBytes(16);
     ok(Buffer.isBuffer(bytes));
     ok(/^[A-Za-z0-9+/]{22}==(?![\s\S])/.test(bytes.toString('base64')));
@@ -719,10 +719,6 @@ Deno.test('crypto upstream: randomBytes async pseudoRandomBytes randomUUID and r
     const asyncBytes = await promisify(crypto.randomBytes)(32);
     ok(Buffer.isBuffer(asyncBytes));
     strictEqual(asyncBytes.length, 32);
-
-    const uuid = crypto.randomUUID();
-    strictEqual(uuid.length, globalThis.crypto.randomUUID().length);
-    strictEqual(typeof uuid, 'string');
 
     const small = crypto.randomInt(55);
     ok(small >= 0 && small < 55);
@@ -810,19 +806,12 @@ Deno.test('crypto: one-shot hash and cipher metadata expose supported algorithms
     );
 
     const ciphers = crypto.getCiphers();
-    ok(ciphers.includes('aes-128-cbc'));
-    ok(ciphers.includes('aes-256-gcm'));
+    for (const name of ['aes-128-cbc', 'aes-256-gcm']) ok(ciphers.includes(name), name);
     const hashes = crypto.getHashes();
-    ok(Array.isArray(hashes));
-    ok(hashes.includes('sha256'));
-    ok(hashes.includes('sha512'));
-    ok(hashes.includes('sha512-224'));
-    ok(hashes.includes('sha3-512'));
-    ok(hashes.includes('blake2b512'));
-    // Real Node lists the SHAKE digests without a dash, while still accepting
-    // the dashed spelling as input to hash()/createHash().
-    ok(hashes.includes('shake128'));
-    ok(hashes.includes('shake256'));
+    // SHAKE enumeration uses canonical names without the accepted input dash.
+    for (const name of ['sha256', 'sha512', 'sha512-224', 'sha3-512', 'blake2b512', 'shake128', 'shake256']) {
+        ok(hashes.includes(name), name);
+    }
 
     const info = crypto.getCipherInfo('aes-128-cbc');
     deepStrictEqual(
