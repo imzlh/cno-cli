@@ -40,18 +40,15 @@ function publicKeyErrorMessage(pem: string): string | null {
     }
 }
 
-Deno.test('crypto: createPublicKey error on a public key must not blame the private key', () => {
-    const message = publicKeyErrorMessage(X25519_PUBLIC_PEM);
-    ok(
-        message === null || !message.toLowerCase().includes('private'),
-        `createPublicKey(x25519 public key) named the wrong key kind: ${message}`,
-    );
-});
-
-Deno.test('crypto: createPublicKey error on a private key must not blame the public key', () => {
-    const message = publicKeyErrorMessage(X25519_PRIVATE_PEM);
-    ok(
-        message === null || !message.toLowerCase().includes('public'),
-        `createPublicKey(x25519 private key) named the wrong key kind: ${message}`,
-    );
-});
+for (const [kind, opposite, pem] of [
+    ['public', 'private', X25519_PUBLIC_PEM],
+    ['private', 'public', X25519_PRIVATE_PEM],
+]) {
+    Deno.test(`crypto: createPublicKey error on a ${kind} key must not blame the ${opposite} key`, () => {
+        const message = publicKeyErrorMessage(pem);
+        ok(
+            message === null || !message.toLowerCase().includes(opposite),
+            `createPublicKey(x25519 ${kind} key) named the wrong key kind: ${message}`,
+        );
+    });
+}

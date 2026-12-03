@@ -23,14 +23,8 @@ import * as crypto from 'node:crypto';
 // Shapes below are measured against node v24.18.0.
 
 function pemRoundTrip(kind: 'private' | 'public', keyObject: crypto.KeyObject): crypto.KeyObject {
-    // Export then re-import so the KeyObject under test is genuinely built by
-    // the parse path, exactly as reading a .pem off disk would be.
-    if (kind === 'private') {
-        const pem = keyObject.export({ type: 'pkcs8', format: 'pem' }) as string;
-        return crypto.createPrivateKey(pem);
-    }
-    const pem = keyObject.export({ type: 'spki', format: 'pem' }) as string;
-    return crypto.createPublicKey(pem);
+    const pem = keyObject.export({ type: kind === 'private' ? 'pkcs8' : 'spki', format: 'pem' });
+    return kind === 'private' ? crypto.createPrivateKey(pem) : crypto.createPublicKey(pem);
 }
 
 Deno.test('asymmetricKeyDetails: EC KeyObjects retain namedCurve through PEM and DER', () => {

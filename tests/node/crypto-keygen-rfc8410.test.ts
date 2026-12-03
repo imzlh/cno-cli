@@ -17,11 +17,6 @@ import * as crypto from 'node:crypto';
 
 type Spec = {
     type: 'x25519' | 'x448' | 'ed25519' | 'ed448';
-    // First 16 bytes of the PKCS#8: SEQUENCE, version, AlgorithmIdentifier, and
-    // the two OCTET STRING headers. Everything after this is the raw seed.
-    prefix: string;
-    pkcs8Length: number;
-    spkiLength: number;
     goldenPrivateDer: string;
     goldenPublicDer: string;
 };
@@ -29,33 +24,21 @@ type Spec = {
 const SPECS: readonly Spec[] = [
     {
         type: 'x25519',
-        prefix: '302e020100300506032b656e04220420',
-        pkcs8Length: 48,
-        spkiLength: 44,
         goldenPrivateDer: '302e020100300506032b656e0422042048896ecca863b1c386cf8dbb6a907b6572f745e965d77af1ae843625e8f22845',
         goldenPublicDer: '302a300506032b656e0321003a5ce0cbfedcb2e962358f5c5630b65523c1beac687f7936bac14da943b4ae48',
     },
     {
         type: 'x448',
-        prefix: '3046020100300506032b656f043a0438',
-        pkcs8Length: 72,
-        spkiLength: 68,
         goldenPrivateDer: '3046020100300506032b656f043a043818f471adb909a3be44bebc2daf447612640c10d1abd2b9c80200318674317b842e3f9a92ba77680364c98c7b39501bda293c153947003cc9',
         goldenPublicDer: '3042300506032b656f033900c4dd3830e9cc7ded0f7d131fe4d8fe2638b165169eda580713543d89dca4f6c9656644b0051be4f1a4cdc918d8bbf1276e2e21082507c46c',
     },
     {
         type: 'ed25519',
-        prefix: '302e020100300506032b657004220420',
-        pkcs8Length: 48,
-        spkiLength: 44,
         goldenPrivateDer: '302e020100300506032b657004220420e1a08f79288c8670f15a3b89a5a8aadda75db2f58aa3bbaaa87514361955c929',
         goldenPublicDer: '302a300506032b657003210031a9b3166a007c052d3a1792b3927455dc5231cae06b2bac4a4d71e794ea8cc9',
     },
     {
         type: 'ed448',
-        prefix: '3047020100300506032b6571043b0439',
-        pkcs8Length: 73,
-        spkiLength: 69,
         goldenPrivateDer: '3047020100300506032b6571043b0439b019e36b0d73c4ae37e281a21bc45849350a23ec8d77e8bb1a2c5269b837bbd61204c6589cb11f9a0e3bbd0125ea9499a1c3c6575b368e4a53',
         goldenPublicDer: '3043300506032b6571033a008c985be629aa8ed8e9d72185c96d23bbe3ab95d4fc8552063fab5cc5154e0bd174a6de0602e77949c0a6ec96158d39e56b4974ab3144fd6480',
     },
@@ -70,7 +53,7 @@ function publicDer(key: crypto.KeyObject): Buffer {
 }
 
 Deno.test('crypto: generated RFC 8410 keys preserve metadata, node encoding and import', () => {
-    for (const { type, prefix, pkcs8Length, spkiLength } of SPECS) {
+    for (const { type, goldenPrivateDer, goldenPublicDer } of SPECS) {
         const { publicKey, privateKey } = crypto.generateKeyPairSync(type);
         strictEqual(privateKey.asymmetricKeyType, type, `private ${type}`);
         strictEqual(publicKey.asymmetricKeyType, type, `public ${type}`);
@@ -81,12 +64,12 @@ Deno.test('crypto: generated RFC 8410 keys preserve metadata, node encoding and 
         const priv = privateDer(privateKey);
         const pub = publicDer(publicKey);
 
-        strictEqual(priv.byteLength, pkcs8Length, `${type} pkcs8 length`);
-        strictEqual(pub.byteLength, spkiLength, `${type} spki length`);
+        strictEqual(priv.byteLength, goldenPrivateDer.length / 2, `${type} pkcs8 length`);
+        strictEqual(pub.byteLength, goldenPublicDer.length / 2, `${type} spki length`);
         // Everything before the seed must be byte-identical to node's encoding;
         // a wrong OID or length byte here is exactly the non-interoperable
         // failure this test exists to catch.
-        strictEqual(priv.subarray(0, 16).toString('hex'), prefix, `${type} pkcs8 prefix`);
+        strictEqual(priv.subarray(0, 16).toString('hex'), goldenPrivateDer.slice(0, 32), `${type} pkcs8 prefix`);
         const fromDer = crypto.createPrivateKey({ key: priv, format: 'der', type: 'pkcs8' });
         strictEqual(fromDer.asymmetricKeyType, type, `${type} private der re-import`);
 
