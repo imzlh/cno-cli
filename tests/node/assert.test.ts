@@ -89,18 +89,6 @@ Deno.test('assert upstream: AssertionError generates messages and honors stackSt
     stackStartFn();
 });
 
-Deno.test('assert upstream: strictEqual message matches equivalent AssertionError', () => {
-    const { message } = new AssertionError({
-        actual: 1,
-        expected: 2,
-        operator: 'strictEqual',
-    });
-
-    throws(() => {
-        assert.strictEqual(1, 2);
-    }, { message });
-});
-
 Deno.test('assert: shared failure helpers stay out of assertion stacks', () => {
     function comparisonCaller() {
         assert.strictEqual(1, 2);

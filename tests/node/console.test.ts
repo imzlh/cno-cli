@@ -1,4 +1,4 @@
-import { strictEqual, ok, match } from 'node:assert';
+import { strictEqual, ok, match, deepStrictEqual, throws } from 'node:assert';
 import * as console_ from 'node:console';
 import { Console } from 'node:console';
 import process from 'node:process';
@@ -37,12 +37,14 @@ function discardOutput(): Writable {
 
 Deno.test('console: Console is callable without new', () => {
     strictEqual(console_.Console, Console);
-    const stdout = captureOutput();
-    const CallableConsole = Console as unknown as (stream: NodeJS.WritableStream) => InstanceType<typeof Console>;
-    const c = CallableConsole(stdout.stream);
-    ok(c instanceof Console);
-    c.log('called');
-    strictEqual(stdout.read(), 'called\n');
+    const CallableConsole = Console as unknown as (stream: NodeJS.WritableStream | { stdout: NodeJS.WritableStream }) => InstanceType<typeof Console>;
+    for (const useOptions of [false, true]) {
+        const stdout = captureOutput();
+        const c = CallableConsole(useOptions ? { stdout: stdout.stream } : stdout.stream);
+        ok(c instanceof Console);
+        c.log('called');
+        strictEqual(stdout.read(), 'called\n');
+    }
 });
 
 Deno.test('console: log/info go to stdout, warn/error go to stderr', () => {
@@ -93,18 +95,49 @@ Deno.test('console: named and default timers log elapsed time and extra argument
     match(stdout.read(), /^t: \d+\.\d+ms mid\nt: \d+\.\d+ms\ndefault: \d+\.\d+ms\ndefault: \d+\.\d+ms\n$/);
 });
 
-Deno.test('console: dir inspects object', () => {
+Deno.test('console: inspectOptions.depth reaches log, error, warn and dir', () => {
     const stdout = captureOutput();
-    const c = new Console(stdout.stream, discardOutput());
-    c.dir({ a: 1 });
-    ok(stdout.read().includes('a: 1') || stdout.read().includes("'a'") || stdout.read().includes('a:'));
+    const c = new Console({ stdout: stdout.stream, stderr: stdout.stream, inspectOptions: { depth: 0 } });
+    for (const method of ['log', 'error', 'warn', 'dir'] as const) c[method]({ a: { b: 1 } });
+    strictEqual(stdout.read(), '{ a: [Object] }\n'.repeat(4));
 });
 
-Deno.test('console: table renders rows', () => {
+Deno.test('console: inspectOptions.compact reaches console.log', () => {
     const stdout = captureOutput();
-    const c = new Console(stdout.stream, discardOutput());
-    c.table([{ a: 1, b: 2 }]);
-    ok(stdout.read().includes('1') && stdout.read().includes('2'));
+    new Console({ stdout: stdout.stream, stderr: stdout.stream, inspectOptions: { compact: false } })
+        .log({ a: 1, b: 2 });
+    strictEqual(stdout.read().trimEnd(), '{\n  a: 1,\n  b: 2\n}');
+});
+
+Deno.test('console: no inspectOptions still formats at node defaults', () => {
+    const stdout = captureOutput();
+    new Console({ stdout: stdout.stream, stderr: stdout.stream }).log({ a: { b: { c: { d: 1 } } } });
+    strictEqual(stdout.read().trimEnd(), '{ a: { b: { c: [Object] } } }');
+});
+
+Deno.test('console: instance methods have node descriptors and remain bound when detached', () => {
+    const stdout = captureOutput();
+    const c = new Console({ stdout: stdout.stream, stderr: stdout.stream });
+    ok(c instanceof Console);
+    deepStrictEqual(Object.getOwnPropertyDescriptor(c, 'log'), {
+        value: c.log, enumerable: true, writable: true, configurable: true,
+    });
+    const { log } = c;
+    log('detached');
+    strictEqual(stdout.read().trimEnd(), 'detached');
+});
+
+Deno.test('console: missing or non-writable streams throw ERR_CONSOLE_WRITABLE_STREAM', () => {
+    const expect = (fn: () => unknown) => throws(fn, (error: Error & { code?: string }) => {
+        strictEqual(error.name, 'TypeError');
+        strictEqual(error.code, 'ERR_CONSOLE_WRITABLE_STREAM');
+        return true;
+    });
+    expect(() => new Console({} as never));
+    expect(() => new Console(undefined as never));
+    expect(() => new (Console as never as new () => unknown)());
+    expect(() => new Console({ stdout: {} } as never));
+    expect(() => new Console({ stdout: captureOutput().stream, stderr: {} } as never));
 });
 
 Deno.test('console: group and groupCollapsed honor nested indentation and groupEnd', () => {

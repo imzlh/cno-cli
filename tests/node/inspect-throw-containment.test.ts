@@ -290,6 +290,7 @@ test('console.table renders a Map and a Set by iteration', () => {
     assert.ok(objOut.includes('(index)'), objOut);
     assert.ok(!objOut.includes('(iteration index)'), objOut);
     assert.ok(objOut.includes('│ a │'), objOut);
+    assert.ok(objOut.includes('1') && objOut.includes('2'), objOut);
 });
 
 test('console.table rejects a non-array properties argument like Node', () => {
