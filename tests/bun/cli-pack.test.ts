@@ -41,37 +41,24 @@ Deno.test({ name: 'bun cli: a relocated offline jspack runs without the source c
         Deno.copyFileSync(pack, relocatedPack);
         Deno.removeSync(project, { recursive: true });
 
-        const run = await runCno([
-            'run',
-            '--cached-only',
-            '--no-http',
-            '--no-jsr',
-            '--no-node',
-            '--no-lock',
-            '--no-oxc',
-            relocatedPack,
-        ], relocated, offlineCache);
-        strictEqual(run.code, 0, outputOf(run));
-        const probe = jsonLine(run, 'BUN_PACK:');
-        strictEqual(probe.marker, 'PACK_BUN_OK');
-        strictEqual(probe.identity, true);
-
-        const secondCache = join(root, 'offline-cache-second-run');
-        prepareCache(secondCache);
-        const secondRun = await runCno([
-            'run',
-            '--cached-only',
-            '--disable-cache',
-            '--no-http',
-            '--no-jsr',
-            '--no-node',
-            '--no-lock',
-            '--no-oxc',
-            relocatedPack,
-        ], relocated, secondCache);
-        strictEqual(secondRun.code, 0, outputOf(secondRun));
-        const secondProbe = jsonLine(secondRun, 'BUN_PACK:');
-        strictEqual(secondProbe.marker, 'PACK_BUN_OK');
-        strictEqual(secondProbe.identity, true);
+        for (const disableCache of [false, true]) {
+            const cacheDir = disableCache ? join(root, 'offline-cache-second-run') : offlineCache;
+            if (disableCache) prepareCache(cacheDir);
+            const run = await runCno([
+                'run',
+                '--cached-only',
+                ...(disableCache ? ['--disable-cache'] : []),
+                '--no-http',
+                '--no-jsr',
+                '--no-node',
+                '--no-lock',
+                '--no-oxc',
+                relocatedPack,
+            ], relocated, cacheDir);
+            strictEqual(run.code, 0, outputOf(run));
+            const probe = jsonLine(run, 'BUN_PACK:');
+            strictEqual(probe.marker, 'PACK_BUN_OK');
+            strictEqual(probe.identity, true);
+        }
     });
 });

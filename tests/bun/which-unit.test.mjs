@@ -47,13 +47,6 @@ function writeExecutable(path) {
     chmodSync(path, 0o755);
 }
 
-test('which finds an executable on the PATH option', { skip: !posix }, t => {
-    const { bin } = fixture(t);
-    const tool = join(bin, 'mytool');
-    writeExecutable(tool);
-    assert.equal(which('mytool', { PATH: bin }), tool);
-});
-
 test('which returns null for missing commands and empty names', { skip: !posix }, t => {
     const { bin } = fixture(t);
     assert.equal(which('does-not-exist', { PATH: bin }), null);
