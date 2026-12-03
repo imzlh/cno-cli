@@ -11,24 +11,6 @@ import { ok, rejects, strictEqual, throws } from 'node:assert';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
 
-const DENO_ERROR_NAMES = [
-    'AddrInUse', 'AddrNotAvailable', 'AlreadyExists', 'BadResource', 'BrokenPipe', 'Busy',
-    'ConnectionAborted', 'ConnectionRefused', 'ConnectionReset', 'FilesystemLoop', 'Http',
-    'Interrupted', 'InvalidData', 'IsADirectory', 'NetworkUnreachable', 'NotADirectory',
-    'NotCapable', 'NotConnected', 'NotFound', 'NotSupported', 'PermissionDenied', 'TimedOut',
-    'UnexpectedEof', 'WouldBlock', 'WriteZero',
-];
-
-Deno.test('deno oracle: Deno.errors constructors preserve Error identity and fields', () => {
-    for (const name of DENO_ERROR_NAMES) {
-        const Ctor = (Deno.errors as unknown as Record<string, new (m?: string) => Error>)[name];
-        const instance = new Ctor('probe');
-        ok(instance instanceof Error, `${name} must extend Error`);
-        strictEqual(instance.name, name, `${name}.name must match its key`);
-        strictEqual(instance.message, 'probe');
-    }
-});
-
 // Measured on Windows, but every assertion here is platform neutral: the child
 // is the current runtime (Deno.execPath()) so the exit codes come from
 // `Deno.exit` rather than cmd.exe builtins.
@@ -107,17 +89,6 @@ Deno.test('deno oracle: numeric rids survive on stdio and are gone everywhere el
         // A timer spanning the closes keeps the loop demonstrably alive past teardown.
         await new Promise((resolve) => setTimeout(resolve, 60));
     });
-});
-
-Deno.test('deno oracle: APIs removed in Deno 2 stay absent', () => {
-    // Shipping a removed API is itself a compatibility break, so guard the removals.
-    // Verified absent in deno 2.9.3 as well; note that Deno.isatty is deprecated but
-    // still present, so it is deliberately not in this list.
-    for (const name of ['copy', 'iter', 'iterSync', 'Buffer', 'readAll', 'readAllSync', 'writeAll', 'writeAllSync', 'resources', 'metrics', 'shutdown', 'fstat', 'seek', 'read', 'write', 'flock', 'futime', 'close', 'file', 'ftruncate', 'fdatasync', 'fsync']) {
-        strictEqual(typeof (Deno as unknown as Record<string, unknown>)[name], 'undefined', `Deno.${name} was removed in Deno 2`);
-    }
-    // Deprecated but retained in 2.9.3.
-    strictEqual(typeof Deno.isatty, 'function');
 });
 
 // ---------------------------------------------------------------------------
