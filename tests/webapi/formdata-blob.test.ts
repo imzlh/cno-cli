@@ -206,6 +206,9 @@ Deno.test('File upstream: constructor metadata defaults and string tag', async (
     const defaultModified = new File([], 'empty');
     const after = Date.now();
 
+    strictEqual(file.name, 'name.txt');
+    strictEqual(file.size, 4);
+    ok(file instanceof Blob);
     strictEqual(file.type, 'text/plain');
     strictEqual(file.lastModified, 123);
     strictEqual(file.webkitRelativePath, '');

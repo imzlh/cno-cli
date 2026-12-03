@@ -339,20 +339,6 @@ Deno.test('Blob: nested blobs and mixed part types concatenate', async () => {
     deepStrictEqual(got, new Uint8Array([0x61, 0x69, 0x6e, 0x6e, 0x65, 0x72, 0x42, 0, 0]));
 });
 
-Deno.test('File: name, lastModified and Blob inheritance', async () => {
-    const f = new File(['filedata'], 'name.txt', { type: 'text/plain', lastModified: 1234567890 });
-    strictEqual(f.name, 'name.txt');
-    strictEqual(f.size, 8);
-    strictEqual(f.type, 'text/plain');
-    strictEqual(f.lastModified, 1234567890);
-    ok(f instanceof Blob);
-    strictEqual(await f.text(), 'filedata');
-    const before = Date.now();
-    const g = new File(['x'], 'n');
-    ok(g.lastModified >= before - 5 && g.lastModified <= Date.now() + 5,
-        'default lastModified must be roughly now');
-});
-
 // --- FormData ----------------------------------------------------------------
 
 Deno.test('FormData: append keeps duplicates, set replaces, order preserved', () => {
