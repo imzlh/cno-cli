@@ -62,8 +62,8 @@ Deno.test('deno stdio: standard streams expose stable shape without consuming in
 
     if ([Deno.stdin, Deno.stdout, Deno.stderr].some((stream) => stream.isTerminal())) {
         const size = Deno.consoleSize();
-        ok(Number.isFinite(size.rows));
-        ok(Number.isFinite(size.columns));
+        ok(Number.isInteger(size.rows));
+        ok(Number.isInteger(size.columns));
     } else {
         throws(
             () => Deno.consoleSize(),

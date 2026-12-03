@@ -53,6 +53,9 @@ Deno.test('deno upstream: system info helpers return stable shapes', () => {
     }
 
     const usage = Deno.memoryUsage();
+    for (const key of ['rss', 'heapTotal', 'heapUsed', 'external'] as const) {
+        ok(typeof usage[key] === 'number' && usage[key] >= 0, `memoryUsage.${key} must be a non-negative number`);
+    }
     ok(usage.rss >= usage.heapTotal);
     ok(usage.heapTotal >= usage.heapUsed);
 });

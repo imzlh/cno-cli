@@ -174,16 +174,6 @@ Deno.test('deno upstream: chdir rejects missing directories', () => {
     throws(() => Deno.chdir(missing), Deno.errors.NotFound);
 });
 
-// --- 10. Deno.memoryUsage returns the shape -------------------------------
-
-Deno.test('deno: Deno.memoryUsage returns numeric fields', () => {
-    const m = Deno.memoryUsage();
-    for (const k of ['rss', 'heapTotal', 'heapUsed', 'external']) {
-        ok(typeof m[k] === 'number' && m[k] >= 0, `memoryUsage.${k} must be a non-negative number`);
-    }
-    ok(m.rss >= m.heapTotal, 'rss should include the runtime heap allocation');
-});
-
 Deno.test({ name: 'deno upstream: mainModule and execPath are observable in file subprocesses', timeout: 10000 }, async () => {
     await withTempDir('deno-main-module', async (root) => {
         const script = join(root, 'main.ts');

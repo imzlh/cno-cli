@@ -1,4 +1,4 @@
-import { fail, strictEqual, ok, throws } from 'node:assert';
+import { fail, strictEqual, ok } from 'node:assert';
 
 Deno.test('deno upstream: Deno.errors constructors preserve cause', () => {
     for (const [name, Ctor] of Object.entries(Deno.errors)) {
@@ -46,14 +46,4 @@ Deno.test('deno upstream: stdio zero-length reads and writes return zero', async
     strictEqual(Deno.stdout.writeSync(empty), 0);
     strictEqual(await Deno.stderr.write(empty), 0);
     strictEqual(Deno.stderr.writeSync(empty), 0);
-});
-
-Deno.test('deno upstream: consoleSize uses the first available terminal', () => {
-    if ([Deno.stdin, Deno.stdout, Deno.stderr].some((stream) => stream.isTerminal())) {
-        const size = Deno.consoleSize();
-        ok(Number.isInteger(size.columns));
-        ok(Number.isInteger(size.rows));
-    } else {
-        throws(() => Deno.consoleSize());
-    }
 });
