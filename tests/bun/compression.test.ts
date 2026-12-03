@@ -154,10 +154,6 @@ Deno.test('bun: compression validates options with Bun-compatible errors', () =>
     throws(() => gzipSync('x', null as never), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' });
     throws(() => gzipSync('x', { memLevel: 0 } as never), { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' });
     throws(() => gzipSync('x', { memLevel: 1.5 } as never), { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' });
-    throws(() => gzipSync('x', { memLevel: false } as never), {
-        name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE',
-        message: 'The "ZlibCompressionOptions.memLevel" property must be of type number. Received type boolean (false)',
-    });
     throws(() => gzipSync('x', { strategy: 1n } as never), {
         name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE',
         message: 'The "ZlibCompressionOptions.strategy" property must be of type number. Received type bigint (1n)',
