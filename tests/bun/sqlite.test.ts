@@ -16,18 +16,14 @@ function withDatabase(run: (db: Database) => void): void {
 }
 
 Deno.test('bun:sqlite matches Bun constructor and exec alias shape', () => {
-    deepStrictEqual(Object.getOwnPropertyDescriptor(Database, 'length'), {
-        value: 2,
-        writable: false,
-        enumerable: false,
-        configurable: true,
-    });
-    deepStrictEqual(Object.getOwnPropertyDescriptor(Statement, 'length'), {
-        value: 1,
-        writable: false,
-        enumerable: false,
-        configurable: true,
-    });
+    for (const [Constructor, length] of [[Database, 2], [Statement, 1]] as const) {
+        deepStrictEqual(Object.getOwnPropertyDescriptor(Constructor, 'length'), {
+            value: length,
+            writable: false,
+            enumerable: false,
+            configurable: true,
+        });
+    }
     strictEqual(Database.open.length, 2);
     strictEqual(Database.prototype.transaction.length, 2);
     deepStrictEqual(Object.getOwnPropertyDescriptor(Database.prototype, 'exec'), {

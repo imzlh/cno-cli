@@ -367,7 +367,7 @@ Deno.test('bun hash classes: inputs and update snapshots', () => {
         strictEqual(Hash.hash(new Uint16Array([0x6261, 0x0063]).subarray(0, 1), 'hex'), Hash.hash('ab', 'hex'));
         strictEqual(Hash.hash('a\0b', 'hex'), Hash.hash(new Uint8Array([97, 0, 98]), 'hex'));
         // The second argument to update() is not an encoding.
-        strictEqual(new Hash().update('abc', 'hex' as never).digest('hex'), expected);
+        strictEqual(new Hash().update('abc', 'hex').digest('hex'), expected);
         // Lone surrogates hash as U+FFFD; astral pairs stay intact.
         strictEqual(Hash.hash('\u00e9\ud83d\ude00\ud800', 'hex'), unicodeVectors[name]);
         strictEqual(Hash.hash('\ud800', 'hex'), Hash.hash('\ufffd', 'hex'));
@@ -434,10 +434,10 @@ Deno.test('bun hash classes: single-use state errors', () => {
         const hasher = new Hash();
         hasher.update('abc');
         strictEqual(hasher.digest('hex'), abcVectors[name]);
-        for (const action of [() => hasher.update('x'), () => hasher.digest(), () => hasher.digest('nope' as 'hex')]) {
+        for (const action of [() => hasher.update('x'), () => hasher.digest(), () => hasher.digest('nope')]) {
             throws(action, (error: unknown) => error instanceof Error && !(error instanceof TypeError) && code('ERR_INVALID_STATE')(error) && error.message.startsWith(`${name} hasher already digested, create a new instance to `));
         }
-        throws(() => hasher.update(5 as never), (error: unknown) => error instanceof TypeError && code('ERR_INVALID_ARG_TYPE')(error));
+        throws(() => hasher.update(5), (error: unknown) => error instanceof TypeError && code('ERR_INVALID_ARG_TYPE')(error));
         throws(() => hasher.update('x'), /create a new instance to update$/);
         throws(() => hasher.digest(), /create a new instance to digest again$/);
         strictEqual(hasher.byteLength, classes[name][1]);
