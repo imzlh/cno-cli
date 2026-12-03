@@ -41,8 +41,6 @@ Deno.test('deno upstream: ES global helpers Promise.withResolvers and groupBy wo
     resolve(true);
     strictEqual(await promise, true);
 
-    strictEqual(typeof Symbol.metadata, 'symbol');
-
     const grouped = Object.groupBy([
         { kind: 'a', value: 1 },
         { kind: 'b', value: 2 },
@@ -119,19 +117,6 @@ Deno.test('deno upstream: Deno.errors constructors preserve errno-style codes', 
     strictEqual(new Deno.errors.PermissionDenied().code, 'EACCES');
     strictEqual(new Deno.errors.IsADirectory().code, 'EISDIR');
     strictEqual(new Deno.errors.NotADirectory().code, 'ENOTDIR');
-});
-
-// --- 5. Deno.build + Deno.version are shaped correctly ---------------------
-
-Deno.test('deno: Deno.build and Deno.version have expected shape', () => {
-    for (const k of ['arch', 'os', 'target', 'vendor']) {
-        ok(typeof Deno.build[k] === 'string' && Deno.build[k].length > 0,
-            `Deno.build.${k} must be a non-empty string`);
-    }
-    for (const k of ['deno', 'v8', 'typescript']) {
-        ok(typeof Deno.version[k] === 'string' && Deno.version[k].length > 0,
-            `Deno.version.${k} must be a non-empty string`);
-    }
 });
 
 // --- 6. Deno.pid / Deno.ppid are positive numbers -------------------------

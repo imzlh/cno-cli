@@ -42,12 +42,6 @@ Deno.test('deno.permissions: descriptor identity follows normalized descriptor s
     const envB = await Deno.permissions.query({ name: 'env', variable: 'B' });
     ok(envA !== envB);
 
-    const url = new URL('.', import.meta.url);
-    strictEqual(
-        await Deno.permissions.query({ name: 'read', path: url }),
-        Deno.permissions.querySync({ name: 'read', path: url }),
-    );
-
     await Deno.permissions.query({ name: 'import', host: 'jsr.io:443' });
 });
 
@@ -73,7 +67,9 @@ Deno.test('deno.permissions: official sys and path-like descriptors validate', a
     }
 
     const url = new URL('.', import.meta.url);
-    strictEqual((await Deno.permissions.query({ name: 'read', path: url })).state, 'granted');
+    const read = await Deno.permissions.query({ name: 'read', path: url });
+    strictEqual(read.state, 'granted');
+    strictEqual(read, Deno.permissions.querySync({ name: 'read', path: url }));
     strictEqual((await Deno.permissions.query({ name: 'write', path: url })).state, 'granted');
     strictEqual((await Deno.permissions.query({ name: 'ffi', path: url })).state, 'granted');
     strictEqual((await Deno.permissions.query({ name: 'run', command: url })).state, 'granted');

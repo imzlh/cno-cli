@@ -7,7 +7,7 @@ const textBytes = [
     0xf0, 0x9d, 0x93, 0xbd,
 ];
 
-Deno.test('webapi upstream: TextDecoder decodes utf8 ascii label and SharedArrayBuffer views', () => {
+Deno.test('webapi upstream: TextDecoder decodes utf8 ascii and shared views and rejects unknown labels', () => {
     strictEqual(new TextDecoder().decode(new Uint8Array(textBytes)), '𝓽𝓮𝔁𝓽');
     strictEqual(new TextDecoder('ascii').decode(new Uint8Array([0x89, 0x95, 0x9f, 0xbf])), '‰•Ÿ¿');
 
@@ -18,6 +18,7 @@ Deno.test('webapi upstream: TextDecoder decodes utf8 ascii label and SharedArray
     strictEqual(new TextDecoder().decode(new Int32Array(shared)), 'ABCDEFGH');
     strictEqual(new TextDecoder().encoding, 'utf-8');
     strictEqual(new TextDecoder('ascii').encoding, 'windows-1252');
+    throws(() => new TextDecoder('nope-xx'), RangeError);
 });
 
 Deno.test('webapi upstream: TextEncoder encode and encodeInto handle surrogate boundaries', () => {
@@ -50,11 +51,8 @@ Deno.test('webapi upstream: TextEncoder encode and encodeInto handle surrogate b
     bytes = new Uint8Array(8);
     deepStrictEqual(encoder.encodeInto('\udc00\ud800', bytes), { read: 2, written: 6 });
     deepStrictEqual([...bytes], [0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd, 0x00, 0x00]);
-});
 
-Deno.test('webapi upstream: TextEncoder encode substitutes U+FFFD for lone surrogates', () => {
     // The native encoder emits WTF-8 (ed a0 80); the spec requires U+FFFD (ef bf bd).
-    const encoder = new TextEncoder();
     deepStrictEqual([...encoder.encode('\ud800')], [0xef, 0xbf, 0xbd]);
     deepStrictEqual([...encoder.encode('\udc00')], [0xef, 0xbf, 0xbd]);
     deepStrictEqual([...encoder.encode('a\ud800b')], [0x61, 0xef, 0xbf, 0xbd, 0x62]);
@@ -66,10 +64,6 @@ Deno.test('webapi upstream: TextEncoder encode substitutes U+FFFD for lone surro
     const dst = new Uint8Array(5);
     encoder.encodeInto('a\ud800b', dst);
     deepStrictEqual([...encoder.encode('a\ud800b')], [...dst]);
-});
-
-Deno.test('webapi upstream: TextDecoder rejects an unsupported label with RangeError', () => {
-    throws(() => new TextDecoder('nope-xx'), RangeError);
 });
 
 Deno.test('webapi upstream: UTF-8 decode substitutes U+FFFD for WTF-8 input', async () => {
