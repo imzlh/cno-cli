@@ -24,7 +24,6 @@ Deno.test('deno oracle: Deno.errors exposes exactly the 2.9.3 constructor set', 
     strictEqual(JSON.stringify(Object.keys(Deno.errors).sort()), JSON.stringify(DENO_ERROR_NAMES));
     for (const name of DENO_ERROR_NAMES) {
         const Ctor = (Deno.errors as unknown as Record<string, new (m?: string) => Error>)[name];
-        strictEqual(typeof Ctor, 'function', `${name} must be constructible`);
         const instance = new Ctor('probe');
         ok(instance instanceof Error, `${name} must extend Error`);
         strictEqual(instance.name, name, `${name}.name must match its key`);
@@ -69,7 +68,6 @@ Deno.test('deno oracle: readDir entries carry exactly four fields and iterate as
         await Deno.mkdir(join(dir, 'sub'));
 
         const iterator = Deno.readDir(dir);
-        strictEqual(typeof (iterator as unknown as Record<symbol, unknown>)[Symbol.asyncIterator], 'function');
         // readDir is async-iterable only; the sync protocol is absent.
         strictEqual(typeof (iterator as unknown as Record<symbol, unknown>)[Symbol.iterator], 'undefined');
 
@@ -114,12 +112,10 @@ Deno.test({ name: 'deno oracle: CommandOutput success always agrees with code', 
     strictEqual(failure.code, 3);
     strictEqual(failure.success, false);
     strictEqual(failure.signal, null);
-    strictEqual(failure.success, failure.code === 0);
 
     const failureSync = exitWith(7).outputSync();
     strictEqual(failureSync.code, 7);
     strictEqual(failureSync.success, false);
-    strictEqual(failureSync.success, failureSync.code === 0);
     strictEqual(JSON.stringify(Object.keys(failureSync).sort()), JSON.stringify(['code', 'signal', 'stderr', 'stdout', 'success']));
 
     const success = await exitWith(0).output();
@@ -401,18 +397,21 @@ Deno.test({ name: 'deno oracle: output() reports spawn failure synchronously', t
 // cno/src/deno/02_fs.ts:368 (`ev === 'rename' ? 'rename' : 'modify'`), so 'create' and
 // 'remove' are never emitted -- a created file reports 'rename' and a deleted one is
 // indistinguishable. The canonical `if (event.kind === 'create')` watcher never fires.
-Deno.test({ name: 'deno oracle: watchFs reports create and remove kinds', timeout: 30000 }, async () => {
+Deno.test({ name: 'deno oracle: watchFs reports create and remove kinds with the 2.9.3 field set', timeout: 30000 }, async () => {
     await withTempDir('deno-oracle-watch', async (dir) => {
         const collect = async (act: () => Promise<void>) => {
             const watcher = Deno.watchFs(dir);
-            const kinds: string[] = [];
-            const pump = (async () => { for await (const event of watcher) kinds.push(event.kind); })();
+            const events: Deno.FsEvent[] = [];
+            const pump = (async () => { for await (const event of watcher) events.push(event); })();
             await new Promise((resolve) => setTimeout(resolve, 250));
             await act();
             await new Promise((resolve) => setTimeout(resolve, 1200));
             try { watcher.close(); } catch { /* already closed */ }
             try { await pump; } catch { /* closing ends the iterator */ }
-            return kinds;
+            return events.map((event) => {
+                strictEqual(JSON.stringify(Object.keys(event).sort()), JSON.stringify(['flag', 'kind', 'paths']));
+                return event.kind;
+            });
         };
 
         const created = await collect(async () => { await Deno.writeTextFile(join(dir, 'made.txt'), 'a'); });
@@ -420,23 +419,6 @@ Deno.test({ name: 'deno oracle: watchFs reports create and remove kinds', timeou
 
         const removed = await collect(async () => { await Deno.remove(join(dir, 'made.txt')); });
         ok(removed.includes('remove'), `expected a remove event, saw ${JSON.stringify(removed)}`);
-    });
-});
-
-// DEFECT: FsEvent is missing the `flag` field; deno 2.9.3 exposes
-// ["flag", "kind", "paths"].
-Deno.test({ name: 'deno oracle: FsEvent carries the 2.9.3 field set', timeout: 30000 }, async () => {
-    await withTempDir('deno-oracle-watch', async (dir) => {
-        const watcher = Deno.watchFs(dir);
-        let seen: Deno.FsEvent | undefined;
-        const pump = (async () => { for await (const event of watcher) { seen = event; break; } })();
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        await Deno.writeTextFile(join(dir, 'shape.txt'), 'a');
-        await Promise.race([pump, new Promise((resolve) => setTimeout(resolve, 3000))]);
-        try { watcher.close(); } catch { /* already closed */ }
-
-        ok(seen, 'expected at least one event');
-        strictEqual(JSON.stringify(Object.keys(seen).sort()), JSON.stringify(['flag', 'kind', 'paths']));
     });
 });
 

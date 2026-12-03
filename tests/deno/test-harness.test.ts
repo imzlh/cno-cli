@@ -16,7 +16,8 @@ async function runEval(code: string): Promise<{ stdout: string; stderr: string; 
     };
 }
 
-function resultLine(stdout: string): any {
+function resultLine({ stdout, stderr, code }: Awaited<ReturnType<typeof runEval>>) {
+    strictEqual(code, 0, stderr);
     const line = stdout.trim().split(/\r?\n/).findLast((value) => value.startsWith('RESULT '));
     ok(line, `missing RESULT line in stdout:\n${stdout}`);
     return JSON.parse(line.slice('RESULT '.length));
@@ -28,7 +29,7 @@ async function runTestFiles(...files: string[]): Promise<{ code: number; text: s
         stdout: 'piped',
         stderr: 'piped',
     }).output();
-    return { code: output.code, text: new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr) };
+    return { code: output.code, text: decodeUtf8(output.stdout) + decodeUtf8(output.stderr) };
 }
 
 Deno.test({ name: 'deno test harness: hooks steps each and benches run in order', timeout: 10000 }, async () => {
@@ -58,8 +59,7 @@ Deno.test({ name: 'deno test harness: hooks steps each and benches run in order'
         console.log('RESULT ' + JSON.stringify({ passed, order }));
     `);
 
-    strictEqual(child.code, 0, child.stderr);
-    const result = resultLine(child.stdout);
+    const result = resultLine(child);
     strictEqual(result.passed, true);
     deepStrictEqual(result.order, [
         'beforeAll',
@@ -87,8 +87,7 @@ Deno.test({ name: 'deno test harness: only filters ordinary tests', timeout: 100
         console.log('RESULT ' + JSON.stringify({ passed, order }));
     `);
 
-    strictEqual(child.code, 0, child.stderr);
-    const result = resultLine(child.stdout);
+    const result = resultLine(child);
     // specs/test/only: selected tests run, but overall suite fails when only is used
     strictEqual(result.passed, false);
     deepStrictEqual(result.order, ['only']);
@@ -154,20 +153,17 @@ Deno.test({ name: 'deno test harness: independent failure shapes report suite fa
     `),
     ]);
 
-    strictEqual(ordinary.code, 0, ordinary.stderr);
-    strictEqual(resultLine(ordinary.stdout).passed, false);
+    strictEqual(resultLine(ordinary).passed, false);
     ok(ordinary.stderr.includes('ordinary error child'), ordinary.stderr);
 
-    strictEqual(throws.code, 0, throws.stderr);
-    strictEqual(resultLine(throws.stdout).passed, false);
+    strictEqual(resultLine(throws).passed, false);
     ok(throws.stderr.includes('undefined child'), throws.stderr);
     ok(throws.stderr.includes('undefined'), throws.stderr);
     ok(throws.stderr.includes('string child'), throws.stderr);
     ok(throws.stderr.includes('Hello, world!'), throws.stderr);
     ok(throws.stderr.includes('aggregate child'), throws.stderr);
     ok(throws.stderr.includes('AggregateError: Many'), throws.stderr);
-    strictEqual(steps.code, 0, steps.stderr);
-    const stepResult = resultLine(steps.stdout);
+    const stepResult = resultLine(steps);
     strictEqual(stepResult.passed, false);
     deepStrictEqual(stepResult.order, [
         'retry:1',
@@ -180,8 +176,7 @@ Deno.test({ name: 'deno test harness: independent failure shapes report suite fa
     ]);
     ok(steps.stderr.includes('failing step'), steps.stderr);
 
-    strictEqual(timeout.code, 0, timeout.stderr);
-    strictEqual(resultLine(timeout.stdout).passed, false);
+    strictEqual(resultLine(timeout).passed, false);
     ok(timeout.stderr.includes('timeout child'), timeout.stderr);
 });
 
@@ -274,8 +269,7 @@ Deno.test({ name: 'deno test harness: noRun overload invalid-definition and benc
         }));
     `);
 
-    strictEqual(child.code, 0, child.stderr);
-    const result = resultLine(child.stdout);
+    const result = resultLine(child);
     strictEqual(result.passed, true);
     deepStrictEqual(result.noRunOrder, ['ordinary']);
     deepStrictEqual(result.overloadOrder, [
@@ -335,8 +329,7 @@ Deno.test({ name: 'deno test harness: failing hooks make __startTest return fals
         console.log('RESULT ' + JSON.stringify({ passed, order }));
     `);
 
-    strictEqual(child.code, 0, child.stderr);
-    const result = resultLine(child.stdout);
+    const result = resultLine(child);
     strictEqual(result.passed, false);
     deepStrictEqual(result.order, ['beforeAll', 'beforeEach', 'child', 'afterEach', 'afterAll']);
     ok(child.stderr.includes('beforeAll hook failed'));
@@ -369,8 +362,7 @@ Deno.test({ name: 'deno test harness: TestContext name origin and parent match u
         console.log('RESULT ' + JSON.stringify({ passed, contexts }));
     `);
 
-    strictEqual(child.code, 0, child.stderr);
-    const result = resultLine(child.stdout);
+    const result = resultLine(child);
     strictEqual(result.passed, true);
     deepStrictEqual(result.contexts, [
         { name: 'namedContext', origin: 'context-origin-child.ts', parent: true },
@@ -428,8 +420,7 @@ Deno.test({ name: 'deno test harness: assertSnapshot creates matches and paths r
         }
     `);
 
-    strictEqual(child.code, 0, child.stderr);
-    const result = resultLine(child.stdout);
+    const result = resultLine(child);
     strictEqual(result.passed, true);
     deepStrictEqual(result.snapshotResult, ['custom snapshot mismatch', 'nested-file']);
     deepStrictEqual(result.pathResult, [true, true, 'dir-ignored']);
@@ -448,8 +439,7 @@ Deno.test({ name: 'deno test harness: bench only filters ordinary benches', time
         console.log('RESULT ' + JSON.stringify({ passed, order }));
     `);
 
-    strictEqual(only.code, 0, only.stderr);
-    const onlyResult = resultLine(only.stdout);
+    const onlyResult = resultLine(only);
     strictEqual(onlyResult.passed, true);
     deepStrictEqual(onlyResult.order, ['only:only bench']);
 });
@@ -559,8 +549,7 @@ Deno.test({ name: 'deno test upstream: hooks order before FIFO after LIFO', time
         const passed = await Deno.__startTest('hooks-order.ts', 'test');
         console.log('RESULT ' + JSON.stringify({ passed, logs }));
     `);
-    strictEqual(child.code, 0, child.stderr);
-    const result = resultLine(child.stdout);
+    const result = resultLine(child);
     deepStrictEqual(result.logs, [
         'beforeAll 1', 'beforeAll 2',
         'beforeEach 1', 'beforeEach 2', 'test 1', 'afterEach 2', 'afterEach 1',

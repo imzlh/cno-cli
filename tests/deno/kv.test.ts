@@ -235,7 +235,6 @@ Deno.test({ name: 'deno: KV KvU64 constructor coercion inspect and persistence',
     await withKv('u64-persist', async (kv) => {
         await kv.set(['u64'], new Deno.KvU64(42n));
         const entry = await kv.get(['u64']);
-        ok(entry.value instanceof Deno.KvU64);
         deepStrictEqual(entry.value, new Deno.KvU64(42n));
     });
 });
@@ -262,22 +261,14 @@ Deno.test({ name: 'deno: KV atomic mutate entry point uses U64 values', timeout:
 
 Deno.test({ name: 'deno: KV atomic mutate rejects invalid mutation shapes', timeout: 10000 }, async () => {
     await withKv('atomic-mutate-invalid', async (kv) => {
-        await rejects(
-            async () => await kv.atomic().mutate({ key: ['a'], type: 'set' } as unknown as Deno.KvMutation).commit(),
-            /Value cannot be undefined/,
-        );
-        await rejects(
-            async () => await kv.atomic().mutate({ key: ['a'], type: 'delete', value: 'extra' } as unknown as Deno.KvMutation).commit(),
-            /delete mutation cannot have a value/,
-        );
-        await rejects(
-            async () => await kv.atomic().mutate({ key: ['a'], type: 'foobar' } as unknown as Deno.KvMutation).commit(),
-            /Unknown mutation type/,
-        );
-        await rejects(
-            async () => await kv.atomic().mutate({ key: ['a'], type: 'foobar', value: 'extra' } as unknown as Deno.KvMutation).commit(),
-            /Unknown mutation type/,
-        );
+        for (const { mutation, message } of [
+            { mutation: { key: ['a'], type: 'set' } as unknown as Deno.KvMutation, message: /Value cannot be undefined/ },
+            { mutation: { key: ['a'], type: 'delete', value: 'extra' } as unknown as Deno.KvMutation, message: /delete mutation cannot have a value/ },
+            { mutation: { key: ['a'], type: 'foobar' } as unknown as Deno.KvMutation, message: /Unknown mutation type/ },
+            { mutation: { key: ['a'], type: 'foobar', value: 'extra' } as unknown as Deno.KvMutation, message: /Unknown mutation type/ },
+        ]) {
+            await rejects(async () => await kv.atomic().mutate(mutation).commit(), message);
+        }
     });
 });
 
