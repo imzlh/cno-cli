@@ -216,16 +216,12 @@ Deno.test('sqlite3: trace and profile hooks observe executed SQL', async () => {
 
 Deno.test('sqlite3: unsupported configure option throws', () => {
     const db = new Database(DB);
-    let err: Error | null = null;
     try {
-        db.configure('unsupported-option', 1);
-    } catch (error) {
-        err = error as Error;
+        throws(() => db.configure('unsupported-option', 1), error =>
+            error instanceof Error && error.message === 'Unsupported sqlite3 configure option: unsupported-option');
     } finally {
         db.close();
     }
-    ok(err instanceof Error);
-    strictEqual(err?.message, 'Unsupported sqlite3 configure option: unsupported-option');
 });
 
 Deno.test('sqlite3: Statement.finalize invokes callback and future use errors', async () => {
@@ -236,14 +232,8 @@ Deno.test('sqlite3: Statement.finalize invokes callback and future use errors', 
         strictEqual(stmt.finalize((err?: Error | null) => err ? reject(err) : resolve()), stmt);
     });
 
-    let err: Error | null = null;
-    try {
-        stmt.run(1);
-    } catch (error) {
-        err = error as Error;
-    }
-    ok(err instanceof Error);
-    strictEqual(err?.message, 'Statement has been finalized');
+    throws(() => stmt.run(1), error =>
+        error instanceof Error && error.message === 'Statement has been finalized');
     db.close();
 });
 
