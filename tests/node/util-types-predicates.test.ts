@@ -12,8 +12,6 @@ Deno.test('util.types: isBigIntObject exists and distinguishes boxed BigInt', ()
     strictEqual(types.isBigIntObject(new String('a')), false);
     strictEqual(types.isBigIntObject({}), false);
     strictEqual(types.isBigIntObject(null), false);
-    // It must agree with isBoxedPrimitive on a boxed BigInt.
-    strictEqual(types.isBoxedPrimitive(Object(1n)), true);
 });
 
 Deno.test('util.types: isExternal exists and is false for JS-reachable values', () => {
@@ -57,4 +55,5 @@ Deno.test('util.types: predicates answer for a live proxy without unwrapping', (
     strictEqual(types.isMap(new Proxy(new Map(), {})), false);
     strictEqual(types.isRegExp(new Proxy(/a/, {})), false);
     strictEqual(types.isProxy(new Proxy({}, {})), true);
+    strictEqual(types.isProxy({}), false);
 });

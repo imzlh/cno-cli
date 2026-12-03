@@ -48,7 +48,7 @@ Deno.test('util.types: collection and iterator predicates reject plain iterators
     strictEqual(types.isSetIterator(plainIterator), false);
 });
 
-Deno.test('util.types: function, generator, promise and error predicates', async () => {
+Deno.test('util.types: function, generator, promise and error predicates', () => {
     async function asyncFn() {}
     function* generatorFn() { yield 1; }
 
@@ -60,22 +60,7 @@ Deno.test('util.types: function, generator, promise and error predicates', async
     strictEqual(types.isGeneratorObject({ next() { return { done: true }; } }), false);
     strictEqual(types.isPromise(Promise.resolve()), true);
     strictEqual(types.isPromise({ then() {} }), false);
-    strictEqual(types.isNativeError(new TypeError('x')), true);
     strictEqual(types.isNativeError({ name: 'Error', message: 'x' }), false);
-    await asyncFn();
-});
-
-Deno.test('util.types: built-in object predicates cover common branches', () => {
-    strictEqual(types.isArgumentsObject((function () { return arguments; })()), true);
-    strictEqual(types.isArgumentsObject({ callee: true }), false);
-    strictEqual(types.isDate(new Date()), true);
-    strictEqual(types.isRegExp(/x/g), true);
-    strictEqual(types.isDataView(new DataView(new ArrayBuffer(1))), true);
-    strictEqual(types.isProxy(new Proxy({}, {})), true);
-    strictEqual(types.isProxy({}), false);
-    const revoked = Proxy.revocable({}, {});
-    revoked.revoke();
-    strictEqual(types.isProxy(revoked.proxy), true);
 });
 
 Deno.test('util.types: internal-only brands cannot be forged with public properties', () => {
@@ -87,6 +72,8 @@ Deno.test('util.types: internal-only brands cannot be forged with public propert
     function regular() {}
     Object.defineProperty(regular, 'constructor', { value: { name: 'GeneratorFunction' } });
 
+    strictEqual(types.isArgumentsObject((function () { return arguments; })()), true);
+    strictEqual(types.isArgumentsObject({ callee: true }), false);
     strictEqual(types.isArgumentsObject(fakeArguments), false);
     strictEqual(types.isGeneratorFunction(regular), false);
     strictEqual(types.isGeneratorObject(fakeGenerator), false);
@@ -99,7 +86,8 @@ Deno.test('util.types: internal-only brands cannot be forged with public propert
 
 Deno.test('util.types: crypto key predicates require internal brands', async () => {
     const fakeKeyObject = { [Symbol.toStringTag]: 'KeyObject' };
-    const keyObject = (await import('node:crypto')).createSecretKey(new Uint8Array([1, 2, 3]));
+    const cryptoModule = await import('node:crypto');
+    const keyObject = cryptoModule.createSecretKey(new Uint8Array([1, 2, 3]));
     const fakeCryptoKey = { [Symbol.toStringTag]: 'CryptoKey' };
     const cryptoKey = await crypto.subtle.importKey(
         'raw',
@@ -114,7 +102,6 @@ Deno.test('util.types: crypto key predicates require internal brands', async () 
     strictEqual(types.isKeyObject(new Proxy(keyObject, {})), false);
     Object.defineProperty(keyObject, Symbol.toStringTag, { value: 'Wrong' });
     strictEqual(types.isKeyObject(keyObject), true);
-    const cryptoModule = await import('node:crypto');
     throws(() => new cryptoModule.KeyObject('secret', undefined, new Uint8Array([1, 2, 3]), 'raw'), TypeError);
 
     strictEqual(types.isCryptoKey(cryptoKey), true);

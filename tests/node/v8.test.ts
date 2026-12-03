@@ -9,17 +9,6 @@ Deno.test('v8: serialize round-trips objects and primitives', () => {
     }
 });
 
-// --- 3. Serializer.writeValue round-trips ----------------------------------
-
-Deno.test('v8: Serializer.writeValue + Deserializer.readValue', () => {
-    const s = new v8.Serializer();
-    s.writeValue({ x: 42 });
-    const buf = s.releaseBuffer();
-    const d = new v8.Deserializer(buf as any);
-    const val = d.readValue();
-    ok(val && val.x === 42);
-});
-
 // --- 4. getHeapStatistics returns object ------------------------------------
 
 Deno.test('v8: getHeapStatistics returns object', () => {
@@ -44,18 +33,6 @@ Deno.test('v8: startupSnapshot accepts callbacks and reports non-building runtim
     strictEqual(v8.startupSnapshot.setDeserializeMainFunction(() => {}, { phase: 'main' }), undefined);
 });
 
-// --- 9. DefaultSerializer / DefaultDeserializer -----------------------------
-
-Deno.test('v8: DefaultSerializer is subclass of Serializer', () => {
-    const s = new v8.DefaultSerializer();
-    ok(s instanceof v8.Serializer);
-});
-
-Deno.test('v8: DefaultDeserializer is subclass of Deserializer', () => {
-    const d = new v8.DefaultDeserializer(new Uint8Array([1, 2, 3]));
-    ok(d instanceof v8.Deserializer);
-});
-
 Deno.test('v8: serialize preserves cycles, Map, Set, and BigInt', () => {
     const input: {
         map: Map<string, number>;
@@ -77,11 +54,20 @@ Deno.test('v8: serialize preserves cycles, Map, Set, and BigInt', () => {
     strictEqual(output.big, 123n);
 });
 
+Deno.test('v8: Serializer subclasses write values with implicit headers', () => {
+    for (const Serializer of [v8.Serializer, v8.DefaultSerializer]) {
+        const serializer = new Serializer();
+        ok(serializer instanceof v8.Serializer);
+        serializer.writeValue({ x: 42 });
+        deepStrictEqual(new v8.Deserializer(serializer.releaseBuffer()).readValue(), { x: 42 });
+    }
+});
+
 Deno.test('v8: Deserializer header gates wire version and precedes its value', () => {
     const serializer = new v8.Serializer();
     serializer.writeHeader();
     serializer.writeValue({ x: 1 });
-    const deserializer = new v8.Deserializer(serializer.releaseBuffer() as any);
+    const deserializer = new v8.Deserializer(serializer.releaseBuffer());
     throws(() => deserializer.getWireFormatVersion(), Error);
     strictEqual(deserializer.readHeader(), true);
     strictEqual(deserializer.getWireFormatVersion(), 1);
@@ -89,14 +75,8 @@ Deno.test('v8: Deserializer header gates wire version and precedes its value', (
 });
 
 Deno.test('v8: serialize of function throws clone error', () => {
-    let err: Error | null = null;
-    try {
-        v8.serialize(() => {});
-    } catch (error) {
-        err = error as Error;
-    }
-    ok(err instanceof Error);
-    ok(/could not be cloned/i.test(err.message));
+    throws(() => v8.serialize(() => {}), error =>
+        error instanceof Error && /could not be cloned/i.test(error.message));
 });
 
 Deno.test('v8: serialize and deserialize preserve typed arrays', () => {
@@ -163,7 +143,9 @@ Deno.test('v8: Deserializer.readRawBytes validates length and reads remaining by
 });
 
 Deno.test('v8: invalid serialized data throws while reading header', () => {
-    throws(() => v8.deserialize(Buffer.from([1, 2, 3]) as any), Error);
+    const invalid = new Uint8Array([1, 2, 3]);
+    ok(new v8.DefaultDeserializer(invalid) instanceof v8.Deserializer);
+    throws(() => v8.deserialize(Buffer.from(invalid)), Error);
 });
 
 Deno.test('v8: setFlagsFromString changes cachedDataVersionTag', () => {
