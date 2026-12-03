@@ -2,7 +2,7 @@ import type { FileKind, RuntimeConfig } from '../../cts/src/types';
 import type { ModuleResolver } from '../../cts/src/resolve/index';
 import type { OxcTranspiler } from '../../cts/src/oxc';
 import { PayloadKind } from '../../cts/src/model/module';
-import { DepScanner } from './dependencies';
+import { DepScanner, type ScanResult } from './dependencies';
 import { guessFileKind } from '../../cts/src/resolve/protocols/base';
 import { isBunSpecifier } from '../../cts/src/resolve/bun-specifier';
 import { relativePath, dirname, basename, extname, canonicalizePath, ensureDir, PrecacheProgress, log, schemeId } from '../../cts/src/utils';
@@ -114,25 +114,14 @@ interface ClassifiedModule {
 }
 
 function rejectUnknownPackRequests(
-    requests: readonly { parentSpecPath: string; requests: readonly unknown[] }[],
-    resolutions: readonly unknown[],
+    requests: ScanResult['scannedRequests'],
 ): void {
     for (const group of requests) {
         for (const request of group.requests) {
-            if (!request || typeof request !== 'object') continue;
-            const value = request as { specifier?: unknown; runtimeUnknown?: unknown };
-            if (value.runtimeUnknown === true || value.specifier === null) {
+            if (request.runtimeUnknown === true || request.specifier === null) {
                 throw err(ErrorKind.InvalidSpecifier,
                     `pack: cannot include non-literal runtime module request from "${group.parentSpecPath}"`);
             }
-        }
-    }
-    for (const resolution of resolutions) {
-        if (!resolution || typeof resolution !== 'object') continue;
-        const value = resolution as { specifier?: unknown; runtimeUnknown?: unknown; parentSpecPath?: unknown };
-        if (value.runtimeUnknown === true || value.specifier === null) {
-            throw err(ErrorKind.InvalidSpecifier,
-                `pack: cannot serialize a non-literal runtime module request from "${String(value.parentSpecPath ?? '<unknown>')}"`);
         }
     }
 }
@@ -246,7 +235,6 @@ export async function writePack(
             readSource,
             fullGraph: true,
             reportSummary: false,
-            excludeSpecPath: specPath => specPath.startsWith('node:') || isBunSpecifier(specPath),
             fileKindOverrides: options.entryLang
                 ? new Map<string, FileKind>([[entryInfo.specPath, 'source']])
                 : undefined,
@@ -255,7 +243,7 @@ export async function writePack(
 
         // A pack is an executable offline graph. Unknown dynamic/require requests
         // cannot be represented by a typed PackEdge and must never be omitted.
-        rejectUnknownPackRequests(scanResult.scannedRequests, scanResult.resolutions);
+        rejectUnknownPackRequests(scanResult.scannedRequests);
 
         if (scanResult.errors.length > 0) {
             const lines = scanResult.errors
@@ -267,11 +255,7 @@ export async function writePack(
 
         const entryDir = dirname(entryInfo.localPath);
         const workspaceRoots = entryDir === projectDir ? [projectDir] : [projectDir, entryDir];
-        // Drop node builtins (runtime-provided; packing polyfills is dead weight).
-        // Bun builtins are setup-managed sources, resolved at run time like node:.
-        const packableModules = scanResult.modules.filter(m =>
-            schemeId(m.specPath) !== 'node' && !isBunSpecifier(m.specPath));
-        const classified = classifyModules(packableModules, workspaceRoots);
+        const classified = classifyModules(scanResult.modules, workspaceRoots);
         classified.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
         const realToSynthetic = new Map<string, string>();
@@ -310,11 +294,6 @@ export async function writePack(
                 throw err(ErrorKind.Generic,
                     `pack: resolved edge target was not included: "${edge.specifier}" from "${edge.parentSpecPath}" -> "${edge.childSpecPath}"`);
             }
-        }
-        // Stable occurrence order inside each parent bucket.
-        for (const parentId of Object.keys(edges)) {
-            const bucket = edges[parentId]!;
-            bucket.sort((a, b) => a.occurrence - b.occurrence);
         }
 
         const modules: Record<string, PackModuleEntry> = Object.create(null);

@@ -49,8 +49,6 @@ export interface DepScannerOptions {
     fullGraph?: boolean;
     /** Print the generic scan module-count summary. */
     reportSummary?: boolean;
-    /** Resolve an edge but omit the matched module and its descendants. */
-    excludeSpecPath?: (specPath: string) => boolean;
     /** Caller-provided kind for modules with explicit language metadata. */
     fileKindOverrides?: ReadonlyMap<string, FileKind>;
     /** Scan caller-owned source snapshots instead of reading the file again. */
@@ -216,7 +214,6 @@ export class DepScanner {
                     policyVersion: profile.policyVersion,
                     childSpecPath: identity,
                 });
-                if (this.options.excludeSpecPath?.(info.specPath) === true) return;
                 // Bun polyfills are runtime-provided like Node builtins: keep the
                 // canonical edge, but do not add their implementation to user graphs.
                 if (isBunSpecifier(info.specPath) || info.specPath.startsWith('node:')) return;
