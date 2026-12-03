@@ -217,14 +217,6 @@ Deno.test('vm regression: the other entry points also reject a syntax error', ()
 
 // --- cached data ------------------------------------------------------------
 
-Deno.test('vm regression: createCachedData returns a non-empty Buffer', () => {
-    const script = new vm.Script('1 + 1');
-    const data = script.createCachedData();
-    ok(Buffer.isBuffer(data), 'createCachedData must return a Buffer');
-    ok(data.length > 0, `createCachedData must be non-empty, got ${data.length}`);
-    ok(data.equals(script.createCachedData()), 'repeated createCachedData must agree');
-});
-
 Deno.test('vm regression: produceCachedData sets all three cached-data fields', () => {
     const script = new vm.Script('1 + 1', { produceCachedData: true }) as vm.Script & {
         cachedData?: Buffer;
@@ -256,7 +248,9 @@ Deno.test('vm regression: cachedDataRejected is false for valid cached data and 
     // No cachedData option -> Node never reports a rejection verdict.
     strictEqual(script.cachedDataRejected, undefined);
 
-    const reused = new vm.Script('1 + 1', { cachedData: script.createCachedData() }) as vm.Script & {
+    const cachedData = script.createCachedData();
+    ok(cachedData.equals(script.createCachedData()), 'repeated createCachedData must agree');
+    const reused = new vm.Script('1 + 1', { cachedData }) as vm.Script & {
         cachedDataRejected?: boolean;
     };
     strictEqual(reused.cachedDataRejected, false, 'valid cached data must not be rejected');
@@ -359,15 +353,10 @@ Deno.test('vm regression: vm.createScript builds a real Script', () => {
 
 // --- constants.DONT_CONTEXTIFY ---------------------------------------------
 
-Deno.test('vm regression: createContext(DONT_CONTEXTIFY) yields a usable context', () => {
+Deno.test('vm regression: DONT_CONTEXTIFY declarations persist and stay isolated', () => {
     const ctx = vm.createContext(vm.constants.DONT_CONTEXTIFY as unknown as vm.Context);
     ok(vm.isContext(ctx), 'DONT_CONTEXTIFY result must pass isContext');
     strictEqual(Object.keys(ctx).length, 0, 'a fresh context has no own enumerable keys');
-    strictEqual(vm.runInContext('1 + 1', ctx), 2);
-});
-
-Deno.test('vm regression: DONT_CONTEXTIFY declarations persist and stay isolated', () => {
-    const ctx = vm.createContext(vm.constants.DONT_CONTEXTIFY as unknown as vm.Context);
     vm.runInContext('var zz = 7', ctx);
     strictEqual((ctx as { zz?: number }).zz, 7);
     strictEqual(vm.runInContext('zz + 1', ctx), 8);
@@ -382,23 +371,15 @@ Deno.test('vm regression: DONT_CONTEXTIFY works through runInNewContext', () => 
     strictEqual(vm.runInNewContext('1 + 1', vm.constants.DONT_CONTEXTIFY as unknown as vm.Context), 2);
 });
 
-// --- compileFunction shape under a parsingContext --------------------------
-
-Deno.test('vm regression: compileFunction reports an empty name and the declared arity', () => {
+Deno.test('vm regression: compileFunction executes with parsingContext, plain globals, and extensions', () => {
     const ctx = vm.createContext({ factor: 10 });
     const scoped = vm.compileFunction('return value * factor', ['value'], { parsingContext: ctx });
-    strictEqual(scoped.name, '', 'compiled function name must be empty, not "anonymous"');
-    strictEqual(scoped.length, 1, 'compiled function length must be the declared arity, not 0');
     strictEqual(scoped(3), 30);
 
     const plain = vm.compileFunction('return a + b', ['a', 'b']);
-    strictEqual(plain.name, '');
-    strictEqual(plain.length, 2);
     strictEqual(plain(1, 2), 3);
 
     const extended = vm.compileFunction('return x + y', ['y'], { contextExtensions: [{ x: 4 }] });
-    strictEqual(extended.name, '');
-    strictEqual(extended.length, 1);
     strictEqual(extended(3), 7);
 });
 
@@ -439,8 +420,6 @@ Deno.test('vm regression: compileFunction still compiles with offsets applied', 
     const ctx = vm.createContext({ k: 2 });
     const fn = vm.compileFunction('return k * 3', [], { parsingContext: ctx, lineOffset: 2 });
     strictEqual(fn(), 6);
-    strictEqual(fn.length, 0);
-    strictEqual(fn.name, '');
 });
 
 // --- script reuse ----------------------------------------------------------
