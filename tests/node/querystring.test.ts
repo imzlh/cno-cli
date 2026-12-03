@@ -14,7 +14,7 @@ Deno.test('querystring: stringify handles values and custom separators', () => {
     strictEqual(querystring.stringify({ a: [1, null, undefined, ''] }), 'a=1&a=&a=&a=');
     strictEqual(querystring.stringify({ a: NaN, b: Infinity, c: -Infinity }), 'a=&b=&c=');
     strictEqual(querystring.stringify(null as unknown as Record<string, unknown>), '');
-    strictEqual(querystring.stringify(undefined as unknown as Record<string, unknown>), '');
+    strictEqual(querystring.stringify(undefined), '');
     strictEqual(querystring.stringify('abc' as unknown as Record<string, unknown>), '');
 });
 

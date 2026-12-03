@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual } from 'node:assert';
+import { strictEqual } from 'node:assert';
 import * as nodeUrl from 'node:url';
 
 // Every expected value below was captured from node v24.18.0 on the same
@@ -9,9 +9,9 @@ Deno.test('url: urlToHttpOptions returns a null-prototype object', () => {
     strictEqual(Object.getPrototypeOf(options), null);
     // The point of the null prototype: a missing option must read as
     // undefined, never as an inherited Object.prototype member.
-    strictEqual((options as Record<string, unknown>).toString, undefined);
-    strictEqual((options as Record<string, unknown>).constructor, undefined);
-    strictEqual((options as Record<string, unknown>).hasOwnProperty, undefined);
+    strictEqual(options.toString, undefined);
+    strictEqual(options.constructor, undefined);
+    strictEqual(options.hasOwnProperty, undefined);
 });
 
 Deno.test('url: urlToHttpOptions strips IPv6 brackets from hostname', () => {
@@ -31,7 +31,7 @@ Deno.test('url: urlToHttpOptions preserves a subclass own property', () => {
         tag = 'kept';
     }
     const options = nodeUrl.urlToHttpOptions(new Tagged('http://example.com/a'));
-    strictEqual((options as unknown as { tag?: string }).tag, 'kept');
+    strictEqual(Reflect.get(options, 'tag'), 'kept');
     strictEqual(options.hostname, 'example.com');
 });
 
@@ -103,5 +103,5 @@ Deno.test('url: format still handles ordinary host and hostname inputs', () => {
         nodeUrl.format({ protocol: 'http:', hostname: 'a', pathname: '/b', search: '?c=1', hash: '#d' }),
         'http://a/b?c=1#d',
     );
-    deepStrictEqual(nodeUrl.format({ protocol: 'http:', hostname: 'a', query: { c: 1, d: 2 } }), 'http://a?c=1&d=2');
+    strictEqual(nodeUrl.format({ protocol: 'http:', hostname: 'a', query: { c: 1, d: 2 } }), 'http://a?c=1&d=2');
 });

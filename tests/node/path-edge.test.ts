@@ -6,10 +6,10 @@ import win32 from 'node:path/win32';
 Deno.test('path: posix and win32 submodules are shared namespace singletons', () => {
     strictEqual(path.posix, posix);
     strictEqual(path.win32, win32);
-    strictEqual((path.posix as typeof path).posix, path.posix);
-    strictEqual((path.posix as typeof path).win32, path.win32);
-    strictEqual((path.win32 as typeof path).posix, path.posix);
-    strictEqual((path.win32 as typeof path).win32, path.win32);
+    strictEqual(path.posix.posix, path.posix);
+    strictEqual(path.posix.win32, path.win32);
+    strictEqual(path.win32.posix, path.posix);
+    strictEqual(path.win32.win32, path.win32);
 });
 
 Deno.test('path: posix root and trailing directory parse like Node', () => {
