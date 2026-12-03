@@ -12,23 +12,20 @@ import {
  * completion callback. It must still detach the request's abort listener.
  */
 Deno.test({ name: 'fetch cleanup: rejected interception detaches the request abort listener', timeout: 10000 }, async () => {
-    const proto = AbortSignal.prototype as AbortSignal & {
-        addEventListener: typeof AbortSignal.prototype.addEventListener;
-        removeEventListener: typeof AbortSignal.prototype.removeEventListener;
-    };
+    const proto = AbortSignal.prototype;
     const originalAdd = proto.addEventListener;
     const originalRemove = proto.removeEventListener;
     let abortAdds = 0;
     let abortRemoves = 0;
 
-    proto.addEventListener = function(type: string, ...args: any[]): void {
-        if (type === 'abort') abortAdds++;
-        Reflect.apply(originalAdd, this, [type, ...args] as any);
-    } as typeof proto.addEventListener;
-    proto.removeEventListener = function(type: string, ...args: any[]): void {
-        if (type === 'abort') abortRemoves++;
-        Reflect.apply(originalRemove, this, [type, ...args] as any);
-    } as typeof proto.removeEventListener;
+    proto.addEventListener = function(...args: Parameters<typeof proto.addEventListener>): void {
+        if (args[0] === 'abort') abortAdds++;
+        Reflect.apply(originalAdd, this, args);
+    };
+    proto.removeEventListener = function(...args: Parameters<typeof proto.removeEventListener>): void {
+        if (args[0] === 'abort') abortRemoves++;
+        Reflect.apply(originalRemove, this, args);
+    };
 
     // A small structural signal avoids counting Request.followSignal's source
     // listener; only performFetch's derived signal uses the native prototype.

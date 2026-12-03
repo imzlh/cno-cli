@@ -1,43 +1,8 @@
-/**
- * `fetch(url, { client })` must honour the client, or throw.
- *
- * The option used to be dropped silently: `Request` does not retain unknown init
- * keys, and `setRequestClient` — the function that hands the client to
- * performFetch — was exported but never called anywhere in the tree. The receiving
- * half (`applyClientToCurl`, which sets the curl proxy, CA bundle, cert and key)
- * was already written and correct; nothing ever fed it. So every caller that
- * configured a proxy, pinned a CA, or supplied a client certificate got an ordinary
- * default connection and no signal that its configuration had been discarded. For
- * proxy routing, CA pinning and mTLS that is a silent security downgrade.
- *
- * Contract measured against Deno 2.9.3 (/c/Windows/deno.exe):
- *   fetch(url, { client: {} })           -> TypeError: Failed to construct 'Request':
- *                                           Argument 2 `client` must be a Deno.HttpClient
- *   fetch(url, { client: 42 | 'str' })   -> same TypeError (duck-typing refused)
- *   fetch(url, { client: null })         -> accepted, means "no client"
- *   fetch(url, { client: undefined })    -> accepted, means "no client"
- *   fetch(new Request(url, {client}))    -> client survives, request is proxied
- *   createHttpClient({ cert } alone)     -> TypeError (key required, and vice versa)
- *   createHttpClient({ proxy: 'bogus' }) -> URIError: relative URL without a base
- *   createHttpClient({ proxy: {} })      -> TypeError: missing field `url`
- *   createHttpClient({caCerts:['junk']}) -> accepted; not validated at construction
- *   using a closed client               -> BadResource: Bad resource ID
- *
- * These tests deliberately use the GLOBAL `fetch` and `Deno.createHttpClient`, both
- * baked into the binary. Importing perform.ts from disk does not work: disk-loaded
- * fetch dies with `TypeError: Illegal invocation` inside performFetch's
- * `signal.addEventListener`, because a disk-created AbortSignal is not the baked
- * EventTarget the C layer accepts. That reproduces on the UNPATCHED perform.ts with
- * no client involved, so it is the disk/baked boundary, not this feature.
- *
- * Consequence: these tests require a rebuild to pass. Against a binary predating
- * the fix they fail by observing the request arrive at the ORIGIN instead of the
- * PROXY — i.e. they witness the silent drop directly.
- */
-
 import { ok, rejects, strictEqual, throws } from 'node:assert';
 import { createServer, type Server, type Socket } from 'node:net';
 
+// Keep fetch and HttpClient on the baked Web globals; disk imports mix AbortSignal realms.
+// Proxy routing is measured at real sockets, not by mocking curl options.
 interface ListeningServer { server: Server; port: number; }
 
 async function listen(handler: (socket: Socket) => void): Promise<ListeningServer | null> {
@@ -117,7 +82,7 @@ interface KeepAliveFixture {
 
 async function startKeepAliveFixture(): Promise<KeepAliveFixture | null> {
     const sockets: Socket[] = [];
-    const server = createServer(socket => {
+    const listening = await listen(socket => {
         sockets.push(socket);
         let pending = Buffer.alloc(0);
         socket.on('data', (chunk: Buffer) => {
@@ -131,13 +96,7 @@ async function startKeepAliveFixture(): Promise<KeepAliveFixture | null> {
         });
         socket.on('error', () => socket.destroy());
     });
-    try {
-        await new Promise<void>((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
-    } catch (error) {
-        if (String(error).includes('EPERM') || String(error).includes('operation not permitted')) return null;
-        throw error;
-    }
-    return { server, port: (server.address() as { port: number }).port, sockets };
+    return listening ? { ...listening, sockets } : null;
 }
 
 async function stopKeepAliveFixture(fixture: KeepAliveFixture): Promise<void> {
@@ -311,11 +270,7 @@ Deno.test({ name: 'fetch client: a non-HttpClient client throws TypeError, never
         for (const bogus of [{}, 42, 'str', { close() { /* duck-typed */ } }, true, []]) {
             await rejects(
                 () => fetch(url, { client: bogus } as RequestInit),
-                (error: unknown) => {
-                    ok(error instanceof TypeError, `expected TypeError for ${JSON.stringify(bogus)}, got ${error}`);
-                    ok(/must be a Deno\.HttpClient/.test((error as Error).message), `message must name the constraint, got: ${(error as Error).message}`);
-                    return true;
-                },
+                error => error instanceof TypeError && /must be a Deno\.HttpClient/.test(error.message),
                 `client=${JSON.stringify(bogus)} must be rejected, not ignored`,
             );
         }
@@ -339,22 +294,6 @@ Deno.test({ name: 'fetch client: null and undefined mean "no client" and are acc
         await stopFixture(fixture);
     }
 });
-
-/**
- * REMAINING GAP, deliberately not asserted here.
- *
- * Deno keeps a client attached through `fetch(new Request(url, { client }))` —
- * measured on 2.9.3, the request is still proxied. cno cannot: `request.ts` never
- * reads `init.client` (verified: the only `client` token in that file is the
- * `'about:client'` referrer default), so the client is gone before `fetch` sees the
- * Request, and no change confined to perform.ts can recover it. Making that work
- * requires `request.ts` to validate and retain `init.client` the way Deno's Request
- * constructor does — outside this change's scope.
- *
- * `fetchAsync` does carry a client off an input Request when one is registered, so
- * the plumbing is ready for that change; there is currently no baked way to register
- * one, hence no test.
- */
 
 Deno.test('fetch client: invalid constructor options are rejected eagerly', () => {
     throws(() => Deno.createHttpClient({ cert: 'x' }), TypeError);

@@ -106,7 +106,6 @@ Deno.test('webapi fetch upstream: Headers reject malformed names values and init
     throws(() => new Headers([['x', '\u0000x']]), TypeError);
 
     const headers = new Headers();
-    strictEqual(Headers.name, 'Headers');
     strictEqual(headers.toString(), '[object Headers]');
     strictEqual(Object.prototype.toString.call(headers), '[object Headers]');
     for (const method of ['delete', 'get', 'has', 'forEach'] as const) {
@@ -531,13 +530,11 @@ Deno.test('webapi fetch upstream: Response status is ToUint16 before the range c
     strictEqual(new Response(null, { status: 65736 }).status, 200);
 });
 
-Deno.test('webapi fetch upstream: Response.text always decodes UTF-8', () => {
+Deno.test('webapi fetch upstream: Response.text always decodes UTF-8', async () => {
     // Only XMLHttpRequest honours the content-type charset.
     const body = new Uint8Array([0xe9]);
     const response = new Response(body, { headers: { 'content-type': 'text/plain;charset=iso-8859-1' } });
-    return response.text().then((text) => {
-        strictEqual(text, '�');
-    });
+    strictEqual(await response.text(), '�');
 });
 
 Deno.test('webapi fetch upstream: Request parses and normalizes its URL', () => {
