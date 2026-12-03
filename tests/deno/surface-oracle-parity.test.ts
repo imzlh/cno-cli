@@ -25,6 +25,7 @@ Deno.test({ name: 'deno oracle: CommandOutput success always agrees with code', 
     const failureSync = exitWith(7).outputSync();
     strictEqual(failureSync.code, 7);
     strictEqual(failureSync.success, false);
+    strictEqual(failureSync.signal, null);
 
     const success = await exitWith(0).output();
     strictEqual(success.code, 0);

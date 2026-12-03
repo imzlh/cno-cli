@@ -39,15 +39,6 @@ Deno.test('deno command: outputSync captures stdout, stderr and status', () => {
     strictEqual(output.signal, null);
     strictEqual(decodeUtf8(output.stdout).trim(), 'sync-out');
     strictEqual(decodeUtf8(output.stderr).trim(), 'sync-err');
-
-    const failed = new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'Deno.exit(7)'],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).outputSync();
-    strictEqual(failed.success, false);
-    strictEqual(failed.code, 7);
-    strictEqual(failed.signal, null);
 });
 
 Deno.test({ name: 'deno command: spawn supports piped stdin', timeout: 10000 }, async () => {
