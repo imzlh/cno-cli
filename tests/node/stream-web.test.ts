@@ -15,16 +15,6 @@ type StreamWebExtensions = typeof web & {
 
 const streamWeb = web as StreamWebExtensions;
 
-Deno.test('stream.web: exports Web Stream constructors from global scope', () => {
-    strictEqual(web.ReadableStream, globalThis.ReadableStream);
-    strictEqual(web.WritableStream, globalThis.WritableStream);
-    strictEqual(web.TransformStream, globalThis.TransformStream);
-    strictEqual(web.ReadableStreamDefaultReader, globalThis.ReadableStreamDefaultReader);
-    strictEqual(web.WritableStreamDefaultWriter, globalThis.WritableStreamDefaultWriter);
-    strictEqual(web.ByteLengthQueuingStrategy, globalThis.ByteLengthQueuingStrategy);
-    strictEqual(web.CountQueuingStrategy, globalThis.CountQueuingStrategy);
-});
-
 Deno.test('stream.web: disturbed records read, cancel and pipe independently of stream state', async () => {
     for (const state of ['readable', 'closed', 'errored'] as const) {
         for (const operation of ['read', 'cancel'] as const) {

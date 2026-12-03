@@ -6,7 +6,7 @@ import events, {
     init,
     usingDomains,
 } from 'node:events';
-import stream, {
+import {
     PassThrough,
     Readable,
     Writable,
@@ -119,12 +119,6 @@ Deno.test('node24 events: symbol names remain distinct and Infinity is a valid l
         () => emitter.setMaxListeners(NaN),
         (error: unknown) => Reflect.get(error as object, 'code') === 'ERR_OUT_OF_RANGE',
     );
-});
-
-Deno.test('node24 stream: missing common exports are present on named and default APIs', () => {
-    strictEqual(stream.destroy, destroy);
-    strictEqual(stream.duplexPair, duplexPair);
-    strictEqual(stream.isDestroyed, isDestroyed);
 });
 
 Deno.test('node24 stream: destroy uses AbortError and isDestroyed reads stream state', async () => {

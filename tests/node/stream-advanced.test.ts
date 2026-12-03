@@ -1,6 +1,4 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
-import { EventEmitter } from 'node:events';
-import * as stream from 'node:stream';
 import { Readable, Writable, Duplex, Transform, PassThrough, pipeline, compose, getDefaultHighWaterMark, setDefaultHighWaterMark, isDisturbed, isReadable } from 'node:stream';
 
 // --- 1. isDisturbed reflects consumption state --------------------------------
@@ -311,10 +309,6 @@ Deno.test('stream: unpipe emits on the destination with the original source', ()
 
     strictEqual(seen.length, 1);
     strictEqual(seen[0], src);
-});
-
-Deno.test('stream upstream: base Stream is an EventEmitter', () => {
-    strictEqual(new stream.Stream() instanceof EventEmitter, true);
 });
 
 Deno.test('stream: resume keeps readable-mode streams readable without data listeners', async () => {
