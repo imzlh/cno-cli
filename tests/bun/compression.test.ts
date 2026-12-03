@@ -271,27 +271,17 @@ Deno.test('bun: compression option conversion uses captured numeric intrinsics',
         if (compressionWindowCalls !== 1 || levelCalls !== 1 || decompressionWindowCalls !== 1) {
             throw new Error('option coercion count mismatch');
         }
-        const invalid = (run: () => unknown, name: string, message: string, code: string) => {
-            try {
-                run();
-            } catch (error) {
-                const actual = error as Error & { code?: string };
-                if (actual.name === name && actual.message === message && actual.code === code) return;
-                throw error;
-            }
-            throw new Error('expected compression option error');
-        };
-        invalid(
+        throws(
             () => gzipSync('x', { memLevel: false } as never),
-            'TypeError',
-            'The "ZlibCompressionOptions.memLevel" property must be of type number. Received type boolean (false)',
-            'ERR_INVALID_ARG_TYPE',
+            (error: Error & { code?: string }) => error.name === 'TypeError'
+                && error.message === 'The "ZlibCompressionOptions.memLevel" property must be of type number. Received type boolean (false)'
+                && error.code === 'ERR_INVALID_ARG_TYPE',
         );
-        invalid(
+        throws(
             () => gzipSync('x', { memLevel: -0 } as never),
-            'RangeError',
-            'The value of "ZlibCompressionOptions.memLevel" is out of range. It must be >= 1 && <= 9. Received -0',
-            'ERR_OUT_OF_RANGE',
+            (error: Error & { code?: string }) => error.name === 'RangeError'
+                && error.message === 'The value of "ZlibCompressionOptions.memLevel" is out of range. It must be >= 1 && <= 9. Received -0'
+                && error.code === 'ERR_OUT_OF_RANGE',
         );
     } finally {
         OriginalNumber.isNaN = numberIsNaN;

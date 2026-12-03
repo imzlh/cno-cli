@@ -142,33 +142,21 @@ Deno.test('bun: CryptoHasher static hash has its own coercion and output contrac
     strictEqual(CryptoHasher.hash('sha256', 'abc', output), output);
     strictEqual(Buffer.from(output.subarray(0, 32)).toString('hex'), SHA256_ABC);
     deepStrictEqual(Array.from(output.subarray(32)), Array(8).fill(42));
-    throws(
-        () => CryptoHasher.hash('sha256', 'abc', new Uint8Array(31)),
-        (error: unknown) => error instanceof TypeError && error.message === 'TypedArray must be at least 32 bytes' && code('ERR_INVALID_ARG_TYPE')(error),
-    );
-    throws(
-        () => (CryptoHasher.hash as Function)('sha256', 'abc', null),
-        (error: unknown) => error instanceof TypeError && error.message === 'output must be of type string or ArrayBuffer or ArrayBufferView' && code('ERR_INVALID_ARG_TYPE')(error),
-    );
-    throws(
-        () => (CryptoHasher.hash as Function)(new String('sha256'), 'abc', 'hex'),
-        (error: unknown) => error instanceof TypeError && error.message === 'algorithm must be a string' && code('ERR_INVALID_ARG_TYPE')(error),
-    );
-    throws(
-        () => (CryptoHasher.hash as Function)('unknown', Symbol('input'), 'nope'),
-        (error: unknown) => error instanceof TypeError && error.message === 'input must be a string, ArrayBuffer, ArrayBufferView or Blob' && code('ERR_INVALID_ARG_TYPE')(error),
-    );
-    for (const output of [null, 5, {}]) {
-        throws(
-            () => (CryptoHasher.hash as Function)('unknown', 'abc', output),
-            (error: unknown) => error instanceof TypeError && error.message === 'output must be of type string or ArrayBuffer or ArrayBufferView' && code('ERR_INVALID_ARG_TYPE')(error),
-        );
-    }
-    for (const output of [undefined, 'nope', new Uint8Array(1)]) {
-        throws(
-            () => (CryptoHasher.hash as Function)('unknown', 'abc', output),
-            (error: unknown) => error instanceof TypeError && error.message === 'Unsupported algorithm "unknown"' && code('ERR_INVALID_ARG_TYPE')(error),
-        );
+    const invalid: [algorithm: unknown, input: unknown, outputs: unknown[], message: string][] = [
+        ['sha256', 'abc', [new Uint8Array(31)], 'TypedArray must be at least 32 bytes'],
+        ['sha256', 'abc', [null], 'output must be of type string or ArrayBuffer or ArrayBufferView'],
+        [new String('sha256'), 'abc', ['hex'], 'algorithm must be a string'],
+        ['unknown', Symbol('input'), ['nope'], 'input must be a string, ArrayBuffer, ArrayBufferView or Blob'],
+        ['unknown', 'abc', [null, 5, {}], 'output must be of type string or ArrayBuffer or ArrayBufferView'],
+        ['unknown', 'abc', [undefined, 'nope', new Uint8Array(1)], 'Unsupported algorithm "unknown"'],
+    ];
+    for (const [algorithm, input, outputs, message] of invalid) {
+        for (const output of outputs) {
+            throws(
+                () => Reflect.apply(CryptoHasher.hash, CryptoHasher, [algorithm, input, output]),
+                (error: unknown) => error instanceof TypeError && error.message === message && code('ERR_INVALID_ARG_TYPE')(error),
+            );
+        }
     }
 });
 

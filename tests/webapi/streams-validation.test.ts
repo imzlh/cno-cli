@@ -286,7 +286,6 @@ Deno.test('Streams: startup and erroring preserve lifecycle gates and first reas
     for (const kind of ['readable', 'writable', 'transform'] as const) {
         for (const reason of reasons) {
             let called = false;
-            let threw = false;
             const configuration = {
                 start() {
                     called = true;
@@ -294,16 +293,12 @@ Deno.test('Streams: startup and erroring preserve lifecycle gates and first reas
                     throw reason;
                 },
             };
-            try {
+            throws(() => {
                 if (kind === 'readable') new ReadableStream(configuration);
                 else if (kind === 'writable') new WritableStream(configuration);
                 else new TransformStream(configuration);
-            } catch (error) {
-                threw = true;
-                strictEqual(error, reason, `${kind}: synchronous throw identity`);
-            }
+            }, error => error === reason, `${kind}: synchronous throw identity`);
             strictEqual(called, true, `${kind}: start is synchronous`);
-            strictEqual(threw, true, `${kind}: start throw escapes construction`);
         }
     }
 
