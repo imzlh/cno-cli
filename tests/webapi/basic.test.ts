@@ -217,18 +217,12 @@ Deno.test('timers upstream: timeout ordering and microtask checkpoints', async (
             if (order.length === 6) resolve();
         }
 
-        setTimeout(() => {
-            push(1);
-            setTimeout(() => push(4));
-        });
-        setTimeout(() => {
-            push(2);
-            setTimeout(() => push(5));
-        });
-        setTimeout(() => {
-            push(3);
-            setTimeout(() => push(6));
-        });
+        for (const value of [1, 2, 3]) {
+            setTimeout(() => {
+                push(value);
+                setTimeout(() => push(value + 3));
+            });
+        }
     });
     deepStrictEqual(order, [1, 2, 3, 4, 5, 6]);
 

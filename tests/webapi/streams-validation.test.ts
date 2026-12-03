@@ -278,9 +278,8 @@ Deno.test('ReadableStream: enqueue-then-close delivers every chunk', async () =>
             if (done) break;
             got.push(value!);
         }
-        strictEqual(got.length, n, `hwm=${hwm} must deliver all ${n} chunks`);
-        strictEqual(got[0], 0);
-        strictEqual(got[n - 1], n - 1);
+        deepStrictEqual(got, Array.from({ length: n }, (_, index) => index),
+            `hwm=${hwm} must deliver all ${n} chunks in order`);
     }
 });
 
@@ -612,10 +611,8 @@ Deno.test('WritableStream: errors preserve queued reasons without canceling an i
             });
             const writer = stream.getWriter();
             const expectReason = (promise: Promise<unknown>, label: string): Promise<void> =>
-                rejects(withTimeout(promise, 3000, `${mode}: ${label}`), error => {
-                    strictEqual(error, reason, `${mode}: ${label}`);
-                    return true;
-                });
+                rejects(withTimeout(promise, 3000, `${mode}: ${label}`),
+                    error => error === reason, `${mode}: ${label}`);
             const checks = [expectReason(writer.closed, 'closed')];
             const first = writer.write('first');
             checks.push(mode === 'queued'
@@ -706,22 +703,17 @@ Deno.test('structuredClone: File keeps name and lastModified', async () => {
 });
 
 Deno.test('structuredClone: Blobs nested in containers survive', async () => {
+    const blob = new Blob(['x1']);
     const source = {
-        arr: [new Blob(['x1'])],
+        arr: [blob, blob],
         map: new Map([['k', new Blob(['x2'])]]),
         set: new Set([new Blob(['x3'])]),
     };
     const clone = structuredClone(source);
+    strictEqual(clone.arr[0], clone.arr[1], 'shared references must be preserved');
     strictEqual(await clone.arr[0].text(), 'x1');
     strictEqual(await clone.map.get('k')!.text(), 'x2');
     strictEqual(await [...clone.set][0].text(), 'x3');
-});
-
-Deno.test('structuredClone: a Blob referenced twice stays one object', async () => {
-    const blob = new Blob(['dup']);
-    const clone = structuredClone({ x: blob, y: blob });
-    strictEqual(clone.x, clone.y, 'shared references must be preserved');
-    strictEqual(await clone.x.text(), 'dup');
 });
 
 Deno.test('structuredClone: non-serializable web objects throw DataCloneError', () => {
@@ -794,15 +786,6 @@ Deno.test('ReadableStream.tee: tee on a locked stream throws', () => {
     throws(() => rs.tee(), TypeError);
 });
 
-Deno.test('pipeTo: preventClose leaves the destination open', async () => {
-    const state = { chunks: [] as unknown[], closed: false };
-    const ws = new WritableStream({ write(c) { state.chunks.push(c); }, close() { state.closed = true; } });
-    const rs = new ReadableStream({ start(c) { c.enqueue(0); c.enqueue(1); c.close(); } });
-    await withTimeout(rs.pipeTo(ws, { preventClose: true }), 4000, 'pipeTo preventClose');
-    deepStrictEqual(state.chunks, [0, 1]);
-    strictEqual(state.closed, false, 'preventClose must not close the destination');
-});
-
 Deno.test('pipeTo: source errors abort the destination unless preventAbort is set', async () => {
     for (const preventAbort of [false, true]) {
         const reason = new Error('src-bad');
@@ -847,18 +830,20 @@ Deno.test('pipeTo: an already-aborted signal rejects immediately', async () => {
         'pre-aborted pipeTo'));
 });
 
-Deno.test('pipeTo: forwards chunks, closes the sink and releases both locks', async () => {
-    const chunks: string[] = [];
-    let closed = false;
-    const ws = new WritableStream<string>({ write(chunk) { chunks.push(chunk); }, close() { closed = true; } });
-    const rs = new ReadableStream<string>({ start(c) { c.enqueue('p'); c.enqueue('q'); c.close(); } });
-    const piped = rs.pipeTo(ws);
-    ok(rs.locked && ws.locked, 'pipeTo must lock both ends');
-    await withTimeout(piped, 4000, 'pipeTo completion');
-    deepStrictEqual(chunks, ['p', 'q']);
-    strictEqual(closed, true);
-    ok(!rs.locked && !ws.locked, 'both ends must unlock when the pipe finishes');
-});
+for (const preventClose of [false, true]) {
+    Deno.test(`pipeTo: forwards chunks and releases both locks (preventClose=${preventClose})`, async () => {
+        const chunks: string[] = [];
+        let closed = false;
+        const ws = new WritableStream<string>({ write(chunk) { chunks.push(chunk); }, close() { closed = true; } });
+        const rs = new ReadableStream<string>({ start(c) { c.enqueue('p'); c.enqueue('q'); c.close(); } });
+        const piped = preventClose ? rs.pipeTo(ws, { preventClose }) : rs.pipeTo(ws);
+        ok(rs.locked && ws.locked, 'pipeTo must lock both ends');
+        await withTimeout(piped, 4000, 'pipeTo completion');
+        deepStrictEqual(chunks, ['p', 'q']);
+        strictEqual(closed, !preventClose);
+        ok(!rs.locked && !ws.locked, 'both ends must unlock when the pipe finishes');
+    });
+}
 
 Deno.test('pipeTo: piping a locked source rejects', async () => {
     const rs = new ReadableStream({ start(c) { c.close(); } });
@@ -890,10 +875,8 @@ Deno.test('TransformStream: errors preserve both ends and prevent transforms aft
             const writer = stream.writable.getWriter();
             const reader = stream.readable.getReader();
             const expectReason = (promise: Promise<unknown>, label: string): Promise<void> =>
-                rejects(withTimeout(promise, 3000, `${mode}: ${label}`), error => {
-                    strictEqual(error, reason, `${mode}: ${label}`);
-                    return true;
-                });
+                rejects(withTimeout(promise, 3000, `${mode}: ${label}`),
+                    error => error === reason, `${mode}: ${label}`);
             const checks = [
                 canceled
                     ? withTimeout(reader.closed, 3000, `${mode}: readable closed`)
