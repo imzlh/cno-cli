@@ -3,15 +3,11 @@ import * as vm from 'node:vm';
 
 const stripAnsi = (value: string) => value.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '');
 
-// --- 5. createContext / isContext -------------------------------------------
-
 Deno.test('vm: createContext and isContext reject non-object inputs', () => {
     throws(() => vm.createContext(null as any), TypeError);
     throws(() => vm.createContext((() => {}) as any), TypeError);
     throws(() => vm.isContext(null as any), TypeError);
 });
-
-// --- 6. runInContext modifies the context's globals ------------------------
 
 Deno.test('vm: runInContext can mutate sandbox', () => {
     const ctx = vm.createContext({ count: 0 });
@@ -19,8 +15,6 @@ Deno.test('vm: runInContext can mutate sandbox', () => {
     vm.runInContext('count += 1', ctx);
     strictEqual((ctx as { count: number }).count, 1);
 });
-
-// --- 7. sandbox isolation: outer scope not polluted -----------------------
 
 Deno.test('vm: runInNewContext does not leak to outer scope', () => {
     const before = (globalThis as typeof globalThis & { __vmLeakTest?: unknown }).__vmLeakTest;
@@ -96,19 +90,9 @@ Deno.test('vm upstream: runInThisContext can write through global alias', () => 
     }
 });
 
-/* TODO(cno-cli#cross-realm-modules): dynamic import() inside a vm sandbox
- * fails with "module loader returned a module from another context". Root
- * cause (traced): the shared TS module loader always creates its
- * engine.Module via Module.create in the realm that REGISTERED the loader —
- * a main-realm function called through JS_Call(sandboxCtx, loaderFn)
- * executes in its own realm, so every Module it builds is owned by the main
- * context, and quickjs rejects a def whose owner_ctx differs from the
- * requesting one. Bypassing every TS cache still fails (verified with
- * fresh-load probes), so no TS-side fix exists: the loader needs a
- * requesting-realm seam from the C layer (e.g. tjs__module_loader creating
- * the def in the caller ctx, or a C API that clones a foreign def's exports
- * into the requesting context, mirroring Node's per-realm builtin wrappers).
- * The same gap affects engine.Sandbox.loadModule imports. */
+/* TODO(cno-cli#cross-realm-modules): the shared loader creates modules in its
+ * registering realm, so sandbox import() rejects them as foreign. Module
+ * creation needs the requesting realm; engine.Sandbox.loadModule is also affected. */
 Deno.test({
     name: 'vm upstream: Script.runInNewContext accepts dynamic import expressions',
     ignore: true,
@@ -189,12 +173,6 @@ Deno.test('vm: async runInContext writes back after promise settles', async () =
     strictEqual((ctx as { value: number }).value, 5);
 });
 
-// ===========================================================================
-// Regression coverage for the vm eager-compile / option-validation work.
-// Every expectation below was measured against real Node v24.18.0 on Windows.
-// Error CODES are asserted, never message text.
-// ===========================================================================
-
 /** `[line, column]` of the first stack frame naming `tag`, from a throwing script. */
 const posOf = (tag: string, options: vm.ScriptOptions, source = 'throw new Error("boom")'): [number, number] => {
     try {
@@ -209,7 +187,6 @@ const posOf = (tag: string, options: vm.ScriptOptions, source = 'throw new Error
 // --- eager compilation ------------------------------------------------------
 
 Deno.test('vm regression: Script compiles eagerly so a SyntaxError throws from the constructor', () => {
-    // Node compiles in the constructor; a lazy implementation would not throw until run.
     throws(() => new vm.Script('"unterminated'), SyntaxError);
     throws(() => new vm.Script('function f() {'), SyntaxError);
     throws(() => new vm.Script('return 1'), SyntaxError);
@@ -221,15 +198,11 @@ Deno.test('vm regression: a failed eager compile does not poison later compiles'
 });
 
 Deno.test('vm regression: the other entry points also reject a syntax error', () => {
-    // Measured on Node v24.18: which realm the SyntaxError comes from differs
-    // by entry point, so `instanceof` is only usable on the host-realm paths.
-    // runInThisContext + compileFunction compile in the host realm.
+    // These entry points compile in the host realm.
     throws(() => vm.runInThisContext('foo bar baz'), SyntaxError);
     throws(() => vm.compileFunction('foo bar baz'), SyntaxError);
 
-    // runInNewContext / runInContext compile inside the new context, so the
-    // error is cross-realm: `name` is still SyntaxError but `instanceof` is
-    // false. cno reproduces this exactly; do not "fix" it to instanceof.
+    // New-context compile errors retain their name but not host instanceof identity.
     for (const run of [
         () => vm.runInNewContext('foo bar baz', {}),
         () => vm.runInContext('foo bar baz', vm.createContext({})),
@@ -249,7 +222,6 @@ Deno.test('vm regression: createCachedData returns a non-empty Buffer', () => {
     const data = script.createCachedData();
     ok(Buffer.isBuffer(data), 'createCachedData must return a Buffer');
     ok(data.length > 0, `createCachedData must be non-empty, got ${data.length}`);
-    // Deterministic for one Script instance (Node: two 336-byte buffers, equal).
     ok(data.equals(script.createCachedData()), 'repeated createCachedData must agree');
 });
 
@@ -258,7 +230,6 @@ Deno.test('vm regression: produceCachedData sets all three cached-data fields', 
         cachedData?: Buffer;
         cachedDataProduced?: boolean;
     };
-    // Node v24.18 measured: [true, true, true].
     strictEqual(Buffer.isBuffer(script.cachedData), true);
     strictEqual((script.cachedData as Buffer).length > 0, true);
     strictEqual(script.cachedDataProduced, true);
@@ -293,8 +264,7 @@ Deno.test('vm regression: cachedDataRejected is false for valid cached data and 
 });
 
 Deno.test('vm regression: cachedDataRejected is true when the cached data cannot serve the source', () => {
-    // Node v24.18 keys its verdict on the recorded source LENGTH, so a
-    // different-length source is the one corruption it reliably reports.
+    // Different source lengths reliably trigger Node's rejection verdict.
     const data = new vm.Script('1 + 1').createCachedData();
     const longer = new vm.Script('1 + 1 + 1', { cachedData: data }) as vm.Script & { cachedDataRejected?: boolean };
     strictEqual(longer.cachedDataRejected, true);
@@ -302,11 +272,7 @@ Deno.test('vm regression: cachedDataRejected is true when the cached data cannot
 });
 
 Deno.test('vm regression: garbage cached data yields a boolean verdict and still runs the source', () => {
-    // MEASURED DIVERGENCE, deliberately not asserted as a value:
-    // Node v24.18 reports `false` here (V8 only compares the recorded source
-    // length, so it never notices the corruption); cno reports `true`.
-    // Both agree the script still evaluates correctly, which is the contract
-    // that matters, so only that plus the property's type is locked in.
+    // Node and cno disagree on this verdict; both must still run the source.
     const script = new vm.Script('1 + 1', {
         cachedData: Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]),
     }) as vm.Script & { cachedDataRejected?: boolean };
@@ -395,7 +361,6 @@ Deno.test('vm regression: vm.createScript builds a real Script', () => {
 
 Deno.test('vm regression: createContext(DONT_CONTEXTIFY) yields a usable context', () => {
     const ctx = vm.createContext(vm.constants.DONT_CONTEXTIFY as unknown as vm.Context);
-    strictEqual(typeof ctx, 'object');
     ok(vm.isContext(ctx), 'DONT_CONTEXTIFY result must pass isContext');
     strictEqual(Object.keys(ctx).length, 0, 'a fresh context has no own enumerable keys');
     strictEqual(vm.runInContext('1 + 1', ctx), 2);
@@ -420,7 +385,6 @@ Deno.test('vm regression: DONT_CONTEXTIFY works through runInNewContext', () => 
 // --- compileFunction shape under a parsingContext --------------------------
 
 Deno.test('vm regression: compileFunction reports an empty name and the declared arity', () => {
-    // Node v24.18: name "" and length === params.length, on every path.
     const ctx = vm.createContext({ factor: 10 });
     const scoped = vm.compileFunction('return value * factor', ['value'], { parsingContext: ctx });
     strictEqual(scoped.name, '', 'compiled function name must be empty, not "anonymous"');
@@ -453,10 +417,7 @@ Deno.test('vm regression: compileFunction exposes arguments and sees intrinsics'
 });
 
 Deno.test('vm regression: compileFunction does not capture the enclosing scope', () => {
-    // A local binding of the caller must be invisible, while real globals stay
-    // visible. `require` is deliberately not probed here: cts installs it as a
-    // genuine global, so it is visible in cno and not in Node's CJS module
-    // scope -- a global-surface difference, nothing to do with vm.
+    // Caller locals stay hidden. Do not probe require: cno installs it globally.
     const localOnly = 5;
     void localOnly;
     strictEqual(vm.compileFunction('return typeof localOnly')(), 'undefined');
@@ -539,10 +500,7 @@ Deno.test('vm regression: a bare string in the options position is the filename'
 });
 
 // --- compile options do not inherit run-only timeout validation -------------
-// `timeout` is a *run* option. Node v24.18 does not validate it in the Script
-// constructor at all -- `new vm.Script('1', { timeout: 0 })` is accepted, and
-// only `runInThisContext`/`runInNewContext`/`runInContext` range-check it
-// (see the run-path tests above, which pass).
+// Timeout validation belongs to execution, not compilation.
 Deno.test('vm regression: the Script constructor ignores timeout (Node does not validate it there)', () => {
     for (const timeout of [0, -1, 4294967296, 1.5, NaN]) {
         doesNotThrow(() => new vm.Script('1', { timeout }), `ctor timeout ${String(timeout)}`);
@@ -553,8 +511,6 @@ Deno.test('vm regression: the Script constructor ignores timeout (Node does not 
 });
 
 // --- createContext() options validation -------------------------------------
-// Every expectation measured against real Node v24.18.0. Before this landed,
-// cno accepted all of these silently.
 Deno.test('vm regression: createContext validates the options bag', () => {
     throws(() => vm.createContext({}, 5 as never), { code: 'ERR_INVALID_ARG_TYPE' });
     throws(() => vm.createContext({}, null as never), { code: 'ERR_INVALID_ARG_TYPE' });
@@ -579,11 +535,7 @@ Deno.test('vm regression: createContext validates codeGeneration', () => {
     doesNotThrow(() => vm.createContext({}, { codeGeneration: { strings: true, wasm: false } }));
 });
 
-// --- codeGeneration is ENFORCED, not just validated --------------------------
-// The tests above only pinned validation. cno validated both flags and then
-// ignored them: with {strings:false, wasm:false} a context still evaluated
-// eval('1+1') to 2, new Function('return 2')() to 2, and compiled a
-// WebAssembly.Module. Messages below are Node v24.18.0 verbatim.
+// --- codeGeneration enforcement --------------------------------------------
 
 const CODEGEN_MSG = 'Code generation from strings disallowed for this context';
 
@@ -605,8 +557,7 @@ Deno.test('vm: codeGeneration.strings=false blocks every Function constructor al
         `r = {};
          try { r.fn = new Function('return 1')(); } catch (e) { r.fn = e.name + ': ' + e.message; }
          try { r.call = Function('return 1')(); } catch (e) { r.call = e.name + ': ' + e.message; }
-         // A second live reference to the same capability, reachable without the
-         // global binding.
+         // Constructor aliases bypass the global binding.
          try { r.proto = (function(){}).constructor('return 1')(); }
          catch (e) { r.proto = e.name + ': ' + e.message; }
          // No global binding at all; only reachable through a sample instance.
@@ -648,8 +599,7 @@ Deno.test('vm: codeGeneration.wasm=false blocks wasm compilation', () => {
 Deno.test('vm: codeGeneration restrictions do not leak to the host', () => {
     const ctx = vm.createContext({}, { codeGeneration: { strings: false, wasm: false } });
     vm.runInContext(`try { eval('1'); } catch (e) { /* expected */ }`, ctx);
-    // The sandbox's WebAssembly and Function ARE the host's objects, so a
-    // careless implementation would disable them process-wide.
+    // Shared host intrinsics must not be disabled process-wide.
     strictEqual(eval('1+1'), 2);
     strictEqual(new Function('return 3')(), 3);
     ok(new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])));
@@ -658,8 +608,5 @@ Deno.test('vm: codeGeneration restrictions do not leak to the host', () => {
 });
 
 Deno.test('vm: Proxy is available inside a context', () => {
-    // Was undefined: the Sandbox ctor adds only base objects + eval, and Proxy
-    // was missing from the list of host intrinsics copied in.
-    strictEqual(vm.runInNewContext('typeof Proxy', {}), 'function');
     strictEqual(vm.runInNewContext('new Proxy({}, { get: () => 7 }).anything', {}), 7);
 });
