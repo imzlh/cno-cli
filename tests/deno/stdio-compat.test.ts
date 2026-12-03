@@ -130,71 +130,48 @@ Deno.test({ name: 'deno stdio: closing stdin interrupts a pending read', timeout
     strictEqual(resultLine(stdout), 'Interrupted');
 });
 
-Deno.test({ name: 'deno stdio: canceling a pending readable read stops native input', timeout: 10000 }, async () => {
-    const child = new Deno.Command(Deno.execPath(), {
-        args: ['eval', `
-            const reader = Deno.stdin.readable.getReader();
-            const pending = reader.read();
-            await new Promise(resolve => setTimeout(resolve, 30));
-            await reader.cancel('done');
-            try {
-                const result = await pending;
-                console.log('RESULT ' + JSON.stringify(result));
-            } catch (error) {
-                console.log('RESULT ' + JSON.stringify({ error: error.name }));
-            }
-        `],
-        stdin: 'piped',
-        stdout: 'piped',
-        stderr: 'piped',
-    }).spawn();
+for (const withFdReads of [false, true]) {
+    Deno.test({
+        name: `deno stdio: readable cancel ${withFdReads ? 'interrupts all pending fd reads' : 'stops an active web read'}`,
+        timeout: 10000,
+    }, async () => {
+        const child = new Deno.Command(Deno.execPath(), {
+            args: ['eval', `
+                const settle = async promise => {
+                    try { return await promise; }
+                    catch (error) { return error.name; }
+                };
+                const direct = ${withFdReads} ? [
+                    settle(Deno.stdin.read(new Uint8Array(1))),
+                    settle(Deno.stdin.read(new Uint8Array(1))),
+                ] : [];
+                const reader = Deno.stdin.readable.getReader();
+                const pending = reader.read();
+                await new Promise(resolve => setTimeout(resolve, 30));
+                await reader.cancel('done');
+                console.log('RESULT ' + JSON.stringify({
+                    direct: await Promise.all(direct),
+                    web: await settle(pending),
+                }));
+            `],
+            stdin: 'piped',
+            stdout: 'piped',
+            stderr: 'piped',
+        }).spawn();
 
-    const [stdout, stderr, status] = await Promise.all([
-        child.stdout.text(),
-        child.stderr.text(),
-        child.status,
-    ]);
-    strictEqual(status.code, 0, stderr);
-    deepStrictEqual(resultLine(stdout), { done: true });
-});
-
-Deno.test({ name: 'deno stdio: readable cancel interrupts all pending fd reads', timeout: 10000 }, async () => {
-    const child = new Deno.Command(Deno.execPath(), {
-        args: ['eval', `
-            const settle = async promise => {
-                try { return await promise; }
-                catch (error) { return error.name; }
-            };
-            const one = settle(Deno.stdin.read(new Uint8Array(1)));
-            const two = settle(Deno.stdin.read(new Uint8Array(1)));
-            const reader = Deno.stdin.readable.getReader();
-            const pending = reader.read();
-            await new Promise(resolve => setTimeout(resolve, 30));
-            await reader.cancel('done');
-            console.log('RESULT ' + JSON.stringify({
-                one: await one,
-                two: await two,
-                web: await settle(pending),
-            }));
-        `],
-        stdin: 'piped',
-        stdout: 'piped',
-        stderr: 'piped',
-    }).spawn();
-
-    const [stdout, stderr, status] = await Promise.all([
-        child.stdout.text(),
-        child.stderr.text(),
-        child.status,
-    ]);
-    strictEqual(status.code, 0, stderr);
-    strictEqual(stderr, '');
-    deepStrictEqual(resultLine(stdout), {
-        one: 'Interrupted',
-        two: 'Interrupted',
-        web: { done: true },
+        const [stdout, stderr, status] = await Promise.all([
+            child.stdout.text(),
+            child.stderr.text(),
+            child.status,
+        ]);
+        strictEqual(status.code, 0, stderr);
+        strictEqual(stderr, '');
+        deepStrictEqual(resultLine(stdout), {
+            direct: withFdReads ? ['Interrupted', 'Interrupted'] : [],
+            web: { done: true },
+        });
     });
-});
+}
 
 Deno.test({
     name: 'deno stdio: cbreak preserves terminal-generated signals in raw mode',
@@ -447,26 +424,14 @@ Deno.test({
         for (const size of [0, 1]) {
             const syncFile = Deno.openSync('/dev/full', { write: true });
             try {
-                try {
-                    syncFile.writeSync(encoder.encode('x').subarray(0, size));
-                    throw new Error(`sync write unexpectedly succeeded (${size})`);
-                } catch (error) {
-                    strictEqual(Reflect.get(error, 'name'), 'Error');
-                    strictEqual(Reflect.get(error, 'code'), 'ENOSPC');
-                }
+                throws(() => syncFile.writeSync(encoder.encode('x').subarray(0, size)), { name: 'Error', code: 'ENOSPC' });
             } finally {
                 syncFile.close();
             }
 
             const asyncFile = await Deno.open('/dev/full', { write: true });
             try {
-                try {
-                    await asyncFile.write(encoder.encode('x').subarray(0, size));
-                    throw new Error(`async write unexpectedly succeeded (${size})`);
-                } catch (error) {
-                    strictEqual(Reflect.get(error, 'name'), 'Error');
-                    strictEqual(Reflect.get(error, 'code'), 'ENOSPC');
-                }
+                await rejects(() => asyncFile.write(encoder.encode('x').subarray(0, size)), { name: 'Error', code: 'ENOSPC' });
             } finally {
                 asyncFile.close();
             }
