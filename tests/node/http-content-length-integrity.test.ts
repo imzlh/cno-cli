@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { close } from '../_helpers/network.ts';
+import { close, listen } from '../_helpers/http-response';
 
 const sha256 = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex');
 
@@ -38,17 +38,6 @@ function makeAsset(): Uint8Array {
         out[i] = 0x20 + ((i * 7 + (i >> 5)) % 0x5f);
     }
     return out;
-}
-
-function listen(server: http.Server): Promise<number> {
-    return new Promise((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => {
-            const addr = server.address();
-            if (!addr || typeof addr === 'string') reject(new Error('no port'));
-            else resolve(addr.port);
-        });
-        server.once('error', reject);
-    });
 }
 
 interface Served {

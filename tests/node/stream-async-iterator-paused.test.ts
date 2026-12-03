@@ -23,18 +23,7 @@
 import { deepStrictEqual, strictEqual } from 'node:assert';
 import * as http from 'node:http';
 import { Duplex, Readable } from 'node:stream';
-
-function listen(server: http.Server): Promise<number> {
-    return new Promise((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => {
-            const addr = server.address();
-            if (!addr || typeof addr === 'string') reject(new Error('no port'));
-            else resolve(addr.port);
-        });
-        server.once('error', reject);
-    });
-}
-const close = (s: http.Server): Promise<void> => new Promise((r) => s.close(() => r()));
+import { close, listen } from '../_helpers/http-response';
 
 Deno.test('async iteration does not resume the stream it consumes', async () => {
     const readable = new Readable({ read() {} });
