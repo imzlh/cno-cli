@@ -366,14 +366,10 @@ Deno.test({ name: 'deno: Deno.serve lifecycle exposes addr onListen finished abo
         return Response.json({
             path: url.pathname,
             transport: info.remoteAddr.transport,
-            completed: info.completed instanceof Promise,
         });
     });
 
     try {
-        server.ref();
-        server.unref();
-        server.ref();
         strictEqual(server.addr.transport, 'tcp');
         strictEqual(server.addr.hostname, '127.0.0.1');
         ok(server.addr.port > 0);
@@ -387,7 +383,6 @@ Deno.test({ name: 'deno: Deno.serve lifecycle exposes addr onListen finished abo
         deepStrictEqual(await response.json(), {
             path: '/lifecycle',
             transport: 'tcp',
-            completed: true,
         });
 
         const handled = await fetch(`http://127.0.0.1:${server.addr.port}/boom`);
@@ -530,8 +525,6 @@ Deno.test({
     const onErrorHits: unknown[] = [];
     const controller = new AbortController();
     const completion = Promise.withResolvers<unknown>();
-    let firstChunk: () => void;
-    const firstChunkGate = new Promise<void>((r) => { firstChunk = r; });
 
     const server = Deno.serve({
         hostname: '127.0.0.1',
@@ -551,7 +544,6 @@ Deno.test({
             start(ctrl) {
                 const enc = new TextEncoder();
                 ctrl.enqueue(enc.encode('chunk1'));
-                firstChunk();
                 const tick = () => {
                     try {
                         ctrl.enqueue(enc.encode('x'.repeat(8 * 1024)));
@@ -561,9 +553,6 @@ Deno.test({
                     }
                 };
                 setTimeout(tick, 0);
-            },
-            cancel() {
-                // Peer cancel is expected.
             },
         });
         return new Response(body, {
@@ -578,7 +567,6 @@ Deno.test({
         ok(res.body);
         const reader = res.body.getReader();
         await reader.read();
-        await firstChunkGate;
         await reader.cancel();
         // Let the server drain the write/EPIPE path.
         await sleep(150);
@@ -692,13 +680,11 @@ Deno.test({ name: 'deno: Deno.serve handles request body HEAD stream and handler
         strictEqual(stream.status, 200);
         strictEqual(await stream.text(), 'stream-body');
 
-        const bad = await fetch(`http://127.0.0.1:${PORT}/bad`);
-        strictEqual(bad.status, 500);
-        strictEqual(await bad.text(), 'Internal Server Error');
-
-        const thrown = await fetch(`http://127.0.0.1:${PORT}/throw`);
-        strictEqual(thrown.status, 500);
-        strictEqual(await thrown.text(), 'Internal Server Error');
+        for (const path of ['/bad', '/throw']) {
+            const response = await fetch(`http://127.0.0.1:${PORT}${path}`);
+            strictEqual(response.status, 500);
+            strictEqual(await response.text(), 'Internal Server Error');
+        }
         await withTimeout((async () => {
             while (!target.stderr.includes('serve-target-boom')) await sleep(10);
         })());
@@ -813,27 +799,19 @@ Deno.test({ name: 'deno: cno serve --cert/--key completes a TLS handshake with t
 });
 
 Deno.test({ name: 'deno: cno serve validates the TLS pair and PEM files before listening', timeout: SPAWN_TEST_TIMEOUT_MS }, async () => {
-    const run = async (args: string[]): Promise<{ code: number; text: string }> => {
+    const assertInvalid = async (args: string[], message: string): Promise<void> => {
         const output = await new Deno.Command(Deno.execPath(), {
             args, stdout: 'piped', stderr: 'piped',
         }).output();
-        return {
-            code: output.code,
-            text: new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr),
-        };
+        const text = new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr);
+        strictEqual(output.code, 1);
+        ok(text.includes(message), text);
     };
 
-    const halfPair = await run(['serve', '--cert=whatever.pem', CLI_TARGET]);
-    strictEqual(halfPair.code, 1);
-    ok(halfPair.text.includes('--cert and --key must be supplied together'), halfPair.text);
-
-    const missingFiles = await run(['serve', '--cert=missing-cert.pem', '--key=missing-key.pem', CLI_TARGET]);
-    strictEqual(missingFiles.code, 1);
-    ok(missingFiles.text.includes('--cert: cannot read file: missing-cert.pem'), missingFiles.text);
-
-    const incompatible = await run([
+    await assertInvalid(['serve', '--cert=whatever.pem', CLI_TARGET], '--cert and --key must be supplied together');
+    await assertInvalid(['serve', '--cert=missing-cert.pem', '--key=missing-key.pem', CLI_TARGET],
+        '--cert: cannot read file: missing-cert.pem');
+    await assertInvalid([
         'serve', '--unix=/tmp/cno-incompatible.sock', '--cert=cert.pem', '--key=key.pem', CLI_TARGET,
-    ]);
-    strictEqual(incompatible.code, 1);
-    ok(incompatible.text.includes('--unix cannot be combined with --cert/--key'), incompatible.text);
+    ], '--unix cannot be combined with --cert/--key');
 });

@@ -26,6 +26,18 @@ function address(server: Deno.HttpServer): string {
     return `http://${addr.hostname}:${addr.port}`;
 }
 
+async function readUntil(connection: Deno.Conn, marker: string): Promise<string> {
+    const decoder = new TextDecoder();
+    const buffer = new Uint8Array(1024);
+    let received = '';
+    while (!received.includes(marker)) {
+        const size = await deadline(connection.read(buffer), `response never reached ${marker}`);
+        if (size === null) throw new Error(`connection closed before ${marker}: ${received}`);
+        received += decoder.decode(buffer.subarray(0, size));
+    }
+    return received;
+}
+
 Deno.test('Deno.serve: an already aborted signal releases the listener', async () => {
     const controller = new AbortController();
     controller.abort();
@@ -204,27 +216,16 @@ Deno.test(`Deno.serve: cancelling a partial ${framing} body preserves its respon
     const connection = await Deno.connect({ hostname: addr.hostname, port: addr.port });
     try {
         const encoder = new TextEncoder();
-        const decoder = new TextDecoder();
-        const readUntil = async (marker: string) => {
-            let received = '';
-            const buffer = new Uint8Array(1024);
-            while (!received.includes(marker)) {
-                const size = await deadline(connection.read(buffer), `response never reached ${marker}`);
-                if (size === null) throw new Error(`connection closed before ${marker}: ${received}`);
-                received += decoder.decode(buffer.subarray(0, size));
-            }
-            return received;
-        };
         const head = framing === 'content-length' ? 'Content-Length: 10' : 'Transfer-Encoding: chunked';
         const partial = framing === 'content-length' ? 'partial' : '7\r\npartial\r\n';
         await connection.write(encoder.encode(`POST /upload HTTP/1.1\r\nHost: localhost\r\n${head}\r\n\r\n${partial}`));
         await deadline(cancelled.promise, 'body cancellation hung');
-        const response = await readUntil('accepted');
+        const response = await readUntil(connection, 'accepted');
         ok(response.includes('HTTP/1.1 200 '), response);
         strictEqual(await deadline(completed.promise, 'cancelled request never completed'), undefined);
         const tail = framing === 'content-length' ? 'end' : '3\r\nend\r\n0\r\n\r\n';
         await connection.write(encoder.encode(`${tail}GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`));
-        const nextResponse = await readUntil('healthy');
+        const nextResponse = await readUntil(connection, 'healthy');
         ok(nextResponse.includes('HTTP/1.1 200 '), nextResponse);
     } finally {
         connection.close();
@@ -247,30 +248,19 @@ Deno.test('Deno.serve: a response can finish when a retained H1 body is cancelle
     const connection = await Deno.connect({ hostname: addr.hostname, port: addr.port });
     try {
         const encoder = new TextEncoder();
-        const decoder = new TextDecoder();
-        const readUntil = async (marker: string) => {
-            let received = '';
-            const buffer = new Uint8Array(1024);
-            while (!received.includes(marker)) {
-                const size = await deadline(connection.read(buffer), `response never reached ${marker}`);
-                if (size === null) throw new Error(`connection closed before ${marker}: ${received}`);
-                received += decoder.decode(buffer.subarray(0, size));
-            }
-            return received;
-        };
         await connection.write(encoder.encode(
             'POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\npartial',
         ));
         const reader = await deadline(readerReady.promise, 'request body reader was not retained');
         await deadline(handlerReturned.promise, 'handler did not return');
         await reader.cancel('stop upload after handler return');
-        const response = await readUntil('accepted');
+        const response = await readUntil(connection, 'accepted');
         ok(response.includes('HTTP/1.1 200 '), response);
 
         await connection.write(encoder.encode(
             'endGET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
         ));
-        const nextResponse = await readUntil('healthy');
+        const nextResponse = await readUntil(connection, 'healthy');
         ok(nextResponse.includes('HTTP/1.1 200 '), nextResponse);
     } finally {
         connection.close();
