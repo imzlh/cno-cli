@@ -24,31 +24,26 @@ Deno.test('webapi upstream: URLSearchParams decodes plus and malformed percent s
     strictEqual(params.get('id'), '0');
     strictEqual(params.get('value'), '%');
 
-    params = new URLSearchParams('b=%2sf%2a');
-    strictEqual(params.get('b'), '%2sf*');
-
-    params = new URLSearchParams('b=%2%2af%2a');
-    strictEqual(params.get('b'), '%2*f*');
-
-    params = new URLSearchParams('b=%%2a');
-    strictEqual(params.get('b'), '%*');
+    for (const { query, expected } of [
+        { query: 'b=%2sf%2a', expected: '%2sf*' },
+        { query: 'b=%2%2af%2a', expected: '%2*f*' },
+        { query: 'b=%%2a', expected: '%*' },
+    ]) {
+        strictEqual(new URLSearchParams(query).get('b'), expected);
+    }
 });
 
 Deno.test('webapi upstream: URLSearchParams handles missing names values and empty pairs', () => {
-    let params = new URLSearchParams('=4');
-    strictEqual(params.get(''), '4');
-    strictEqual(params.toString(), '=4');
-
-    params = new URLSearchParams('4=');
-    strictEqual(params.get('4'), '');
-    strictEqual(params.toString(), '4=');
-
-    params = new URLSearchParams('4');
-    strictEqual(params.get('4'), '');
-    strictEqual(params.toString(), '4=');
-
-    params = new URLSearchParams('c=4&&a=54&');
-    strictEqual(params.toString(), 'c=4&a=54');
+    for (const { query, name, value, serialized } of [
+        { query: '=4', name: '', value: '4', serialized: '=4' },
+        { query: '4=', name: '4', value: '', serialized: '4=' },
+        { query: '4', name: '4', value: '', serialized: '4=' },
+    ]) {
+        const params = new URLSearchParams(query);
+        strictEqual(params.get(name), value);
+        strictEqual(params.toString(), serialized);
+    }
+    strictEqual(new URLSearchParams('c=4&&a=54&').toString(), 'c=4&a=54');
 });
 
 Deno.test('webapi upstream: URLSearchParams constructor validates iterable pair lengths', () => {
@@ -125,19 +120,14 @@ Deno.test('webapi upstream: URLSearchParams iterators are live and sort is stabl
 });
 
 Deno.test('webapi upstream: URLSearchParams keys values and entry pairs follow live iterator semantics', () => {
-    const keysParams = new URLSearchParams('a=1');
-    const keys = keysParams.keys();
-    keysParams.append('b', '2');
-    strictEqual(keys.next().value, 'a');
-    strictEqual(keys.next().value, 'b');
-    strictEqual(keys.next().done, true);
-
-    const valuesParams = new URLSearchParams('a=1');
-    const values = valuesParams.values();
-    valuesParams.append('b', '2');
-    strictEqual(values.next().value, '1');
-    strictEqual(values.next().value, '2');
-    strictEqual(values.next().done, true);
+    for (const method of ['keys', 'values']) {
+        const params = new URLSearchParams('a=1');
+        const iterator = method === 'keys' ? params.keys() : params.values();
+        params.append('b', '2');
+        strictEqual(iterator.next().value, method === 'keys' ? 'a' : '1');
+        strictEqual(iterator.next().value, method === 'keys' ? 'b' : '2');
+        strictEqual(iterator.next().done, true);
+    }
 
     const entriesParams = new URLSearchParams('a=1&b=2');
     const entries = entriesParams.entries();

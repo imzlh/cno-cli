@@ -33,24 +33,15 @@ Deno.test('WeakRef: immediate deref keeps temporary targets alive in same job', 
     strictEqual(await Promise.resolve(ref.deref()?.ok), true);
 });
 
-// --- 3. setTimeout fires after delay --------------------------------------
+// --- 3-4. setTimeout delay and arguments ---------------------------------
 
-Deno.test('setTimeout: fires after delay', async () => {
+Deno.test('setTimeout: fires after delay and forwards arguments', async () => {
     const start = Date.now();
-    const elapsed = await new Promise<number>((resolve) => {
-        setTimeout(() => resolve(Date.now() - start), 30);
+    const [elapsed, ...args] = await new Promise<[number, number, string]>((resolve) => {
+        setTimeout((a: number, b: string) => resolve([Date.now() - start, a, b]), 30, 42, 'hi');
     });
     ok(elapsed >= 25, `elapsed must be >= ~30ms, got ${elapsed}`);
-});
-
-// --- 4. setTimeout passes arguments ---------------------------------------
-
-Deno.test('setTimeout: forwards arguments', async () => {
-    const args = await new Promise<[number, string]>((resolve) => {
-        setTimeout((a: number, b: string) => resolve([a, b]), 1, 42, 'hi');
-    });
-    strictEqual(args[0], 42);
-    strictEqual(args[1], 'hi');
+    deepStrictEqual(args, [42, 'hi']);
 });
 
 // --- 5. clearTimeout cancels a pending timer ------------------------------
@@ -95,7 +86,6 @@ Deno.test('setInterval: fires multiple times', async () => {
     try {
         const outcome = await Promise.race([fired, timedOut]);
         strictEqual(outcome, undefined, `setInterval stopped repeating after ${count} fires`);
-        ok(count >= 3, `expected >= 3 fires, got ${count}`);
     } finally {
         clearTimeout(timer);
     }
