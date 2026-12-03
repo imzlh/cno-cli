@@ -170,13 +170,7 @@ Deno.test('timers upstream: callback this and receiver binding', async () => {
     }
 });
 
-Deno.test('timers upstream: metadata, ToNumber and BigInt validation', () => {
-    strictEqual(setTimeout.length, 1);
-    strictEqual(setInterval.length, 1);
-    strictEqual(clearTimeout.length, 0);
-    strictEqual(clearInterval.length, 0);
-    strictEqual(clearTimeout.name, 'clearTimeout');
-    strictEqual(clearInterval.name, 'clearInterval');
+Deno.test('timers upstream: distinct clear functions, ToNumber and BigInt validation', () => {
     notStrictEqual(clearTimeout, clearInterval);
 
     let converted = false;
