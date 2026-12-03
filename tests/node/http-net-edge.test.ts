@@ -36,6 +36,15 @@ async function withTcpServer(server: net.Server, run: (port: number) => Promise<
     }
 }
 
+async function withHttpServer(server: http.Server, run: (port: number) => Promise<void>): Promise<void> {
+    await listen(server);
+    try {
+        await run(serverPort(server));
+    } finally {
+        await close(server);
+    }
+}
+
 function httpGet(url: string): Promise<{ status: number; body: string; headers: Record<string, string> }> {
     return new Promise((resolve, reject) => {
         http.get(url, (res) => {
@@ -62,15 +71,11 @@ Deno.test({ name: 'http: writeHead rejects further header mutation and status ch
         throws(() => res.writeHead(500));
         res.end('still-200');
     });
-    await listen(server);
-    try {
-        const port = serverPort(server);
+    await withHttpServer(server, async (port) => {
         const response = await httpGet(`http://127.0.0.1:${port}/`);
         strictEqual(response.status, 200);
         strictEqual(response.body, 'still-200');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- http: writeHead with array-of-pairs headers ----------------------------
@@ -80,16 +85,12 @@ Deno.test({ name: 'http: writeHead accepts flat [k, v, k, v] header array', time
         res.writeHead(200, ['x-a', '1', 'x-b', '2']);
         res.end('ok');
     });
-    await listen(server);
-    try {
-        const port = serverPort(server);
+    await withHttpServer(server, async (port) => {
         const r = await httpGet(`http://127.0.0.1:${port}/`);
         strictEqual(r.body, 'ok');
         strictEqual(r.headers['x-a'], '1');
         strictEqual(r.headers['x-b'], '2');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'http upstream: Agent keepAlive reuses sockets and tracks free pool', timeout: 10000 }, async () => {
@@ -242,14 +243,10 @@ Deno.test({ name: 'http: write after end invokes callback with error', timeout: 
         strictEqual(ok2, false, 'write after end returns false');
         await sawError;
     });
-    await listen(server);
-    try {
-        const port = serverPort(server);
+    await withHttpServer(server, async (port) => {
         const r = await httpGet(`http://127.0.0.1:${port}/`);
         strictEqual(r.body, 'done');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- http: socket identity + address fields --------------------------------
@@ -264,13 +261,9 @@ Deno.test({ name: 'http: req.socket === res.socket and carries address info', ti
         ok(typeof s.localPort === 'number' && s.localPort > 0);
         res.end('ok');
     });
-    await listen(server);
-    try {
-        const port = serverPort(server);
+    await withHttpServer(server, async (port) => {
         strictEqual((await httpGet(`http://127.0.0.1:${port}/`)).body, 'ok');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- http: chunked transfer for multiple writes -----------------------------
@@ -282,14 +275,10 @@ Deno.test({ name: 'http: multiple res.write yields chunked body', timeout: 10000
         res.write('world');
         res.end();
     });
-    await listen(server);
-    try {
-        const port = serverPort(server);
+    await withHttpServer(server, async (port) => {
         const r = await httpGet(`http://127.0.0.1:${port}/`);
         strictEqual(r.body, 'hello world');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'http: client parser preserves split response header fields and values', timeout: 10000 }, async () => {
@@ -899,9 +888,7 @@ Deno.test({
         }
         res.end('ok');
     });
-    await listen(server);
-    try {
-        const port = serverPort(server);
+    await withHttpServer(server, async (port) => {
         await new Promise<void>((resolve, reject) => {
             const req = http.get({
                 host: '127.0.0.1',
@@ -917,9 +904,7 @@ Deno.test({
         });
         strictEqual(seenConn, 'close');
         ok(seenRawClose, 'server rawHeaders must include Connection: close');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- Response Keep-Alive header + STATUS_CODES phrase ----------------------
@@ -932,9 +917,7 @@ Deno.test({
         res.statusCode = 201;
         res.end('created');
     });
-    await listen(server);
-    try {
-        const port = serverPort(server);
+    await withHttpServer(server, async (port) => {
         await new Promise<void>((resolve, reject) => {
             http.get({ host: '127.0.0.1', port }, (res) => {
                 strictEqual(res.statusCode, 201);
@@ -946,7 +929,5 @@ Deno.test({
                 res.on('end', () => resolve());
             }).on('error', reject);
         });
-    } finally {
-        await close(server);
-    }
+    });
 });
