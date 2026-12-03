@@ -40,46 +40,36 @@ Deno.test({ name: 'cli: task --env-file reaches the task shell', timeout: 15000 
     });
 });
 
-Deno.test({ name: 'cli: --import-map resolves relative targets from the map directory', timeout: 15000 }, async () => {
-    await withTempDir('cli-import-map', async (dir) => {
-        // The map and its target live in a subdirectory while eval runs from
-        // `dir`, so "./vendor.ts" can only resolve through the map's own dir.
-        // Keys are plain bare specifiers: "#" keys belong to package.json
-        // imports and never reach the import map.
-        await Deno.mkdir(join(dir, 'maps'));
-        await Deno.writeTextFile(join(dir, 'maps', 'vendor.ts'), 'export const value = 42;\n');
-        await Deno.writeTextFile(join(dir, 'maps', 'map.json'), JSON.stringify({
-            imports: { 'vendor-lib': './vendor.ts' },
-        }));
+for (const { name, relative, expected } of [
+    { name: '--import-map resolves relative targets', relative: false, expected: 42 },
+    { name: 'a relative --import-map path still resolves targets', relative: true, expected: 43 },
+]) {
+    Deno.test({ name: `cli: ${name} from the map directory`, timeout: 15000 }, async () => {
+        await withTempDir(relative ? 'cli-relative-import-map' : 'cli-import-map', async (dir) => {
+            // The map and its target live in a subdirectory while eval runs from
+            // `dir`, so "./vendor.ts" can only resolve through the map's own dir.
+            // Keys are plain bare specifiers: "#" keys belong to package.json
+            // imports and never reach the import map.
+            await Deno.mkdir(join(dir, 'maps'));
+            await Deno.writeTextFile(join(dir, 'maps', 'vendor.ts'), `export const value = ${expected};\n`);
+            await Deno.writeTextFile(join(dir, 'maps', 'map.json'), JSON.stringify({
+                imports: { 'vendor-lib': './vendor.ts' },
+            }));
 
-        const { code, text } = await runCli([
-            'eval', `--import-map=${join(dir, 'maps', 'map.json')}`,
-            'import { value } from "vendor-lib"; console.log("value=" + value)',
-        ], dir);
-        strictEqual(code, 0, text);
-        ok(text.includes('value=42'), text);
+            const { code, text } = await runCli([
+                'eval', `--import-map=${relative ? 'maps/map.json' : join(dir, 'maps', 'map.json')}`,
+                'import { value } from "vendor-lib"; console.log("value=" + value)',
+            ], dir);
+            strictEqual(code, 0, text);
+            ok(text.includes(`value=${expected}`), text);
 
-        const missing = await runCli([
-            'eval', `--import-map=${join(dir, 'missing.json')}`, '1',
-        ], dir);
-        strictEqual(missing.code, 1);
-        ok(missing.text.includes('cannot read import map file'), missing.text);
+            if (!relative) {
+                const missing = await runCli([
+                    'eval', `--import-map=${join(dir, 'missing.json')}`, '1',
+                ], dir);
+                strictEqual(missing.code, 1);
+                ok(missing.text.includes('cannot read import map file'), missing.text);
+            }
+        });
     });
-});
-
-Deno.test({ name: 'cli: a relative --import-map path still resolves targets from the map directory', timeout: 15000 }, async () => {
-    await withTempDir('cli-relative-import-map', async (dir) => {
-        await Deno.mkdir(join(dir, 'maps'));
-        await Deno.writeTextFile(join(dir, 'maps', 'vendor.ts'), 'export const value = 43;\n');
-        await Deno.writeTextFile(join(dir, 'maps', 'map.json'), JSON.stringify({
-            imports: { 'vendor-lib': './vendor.ts' },
-        }));
-
-        const { code, text } = await runCli([
-            'eval', '--import-map=maps/map.json',
-            'import { value } from "vendor-lib"; console.log("value=" + value)',
-        ], dir);
-        strictEqual(code, 0, text);
-        ok(text.includes('value=43'), text);
-    });
-});
+}
