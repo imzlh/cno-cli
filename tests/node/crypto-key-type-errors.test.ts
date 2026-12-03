@@ -30,22 +30,17 @@ const X25519_PRIVATE_PEM = [
     '',
 ].join('\n');
 
-// Returns the thrown message, or null when the call succeeded.
-function publicKeyErrorMessage(pem: string): string | null {
-    try {
-        crypto.createPublicKey(pem);
-        return null;
-    } catch (err) {
-        return (err as { message?: string }).message ?? '';
-    }
-}
-
 for (const [kind, opposite, pem] of [
     ['public', 'private', X25519_PUBLIC_PEM],
     ['private', 'public', X25519_PRIVATE_PEM],
 ]) {
     Deno.test(`crypto: createPublicKey error on a ${kind} key must not blame the ${opposite} key`, () => {
-        const message = publicKeyErrorMessage(pem);
+        let message: string | null = null;
+        try {
+            crypto.createPublicKey(pem);
+        } catch (err) {
+            message = (err as { message?: string }).message ?? '';
+        }
         ok(
             message === null || !message.toLowerCase().includes(opposite),
             `createPublicKey(x25519 ${kind} key) named the wrong key kind: ${message}`,
