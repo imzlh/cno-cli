@@ -19,12 +19,8 @@ async function runProbe(source: string): Promise<string> {
     }
 }
 
-Deno.test({
-    name: 'native process.fork rejects while a libuv request is pending',
-    ignore: isWindows,
-    timeout: 20000,
-}, async () => {
-    const output = await runProbe(`
+const cases: [name: string, source: string][] = [
+    ['native process.fork rejects while a libuv request is pending', `
         const processNative = import.meta.use('process');
         const read = Deno.readFile(new URL(import.meta.url));
         try {
@@ -34,17 +30,8 @@ Deno.test({
             console.log(String(error.message));
         }
         await read;
-    `);
-    ok(output.includes('requires an idle event loop'), output);
-    ok(!output.includes('forked'), output);
-});
-
-Deno.test({
-    name: 'native process.fork rejects while a promise job is pending',
-    ignore: isWindows,
-    timeout: 20000,
-}, async () => {
-    const output = await runProbe(`
+    `],
+    ['native process.fork rejects while a promise job is pending', `
         const processNative = import.meta.use('process');
         Promise.resolve().then(() => {});
         try {
@@ -53,17 +40,8 @@ Deno.test({
         } catch (error) {
             console.log(String(error.message));
         }
-    `);
-    ok(output.includes('requires an idle event loop'), output);
-    ok(!output.includes('forked'), output);
-});
-
-Deno.test({
-    name: 'native process.fork rejects while an unrefed libuv handle is active',
-    ignore: isWindows,
-    timeout: 20000,
-}, async () => {
-    const output = await runProbe(`
+    `],
+    ['native process.fork rejects while an unrefed libuv handle is active', `
         const processNative = import.meta.use('process');
         const timers = import.meta.use('timers');
         const id = timers.setTimeout(() => {}, 60_000);
@@ -76,7 +54,13 @@ Deno.test({
         } finally {
             timers.clearTimeout(id);
         }
-    `);
-    ok(output.includes('requires an idle event loop'), output);
-    ok(!output.includes('forked'), output);
-});
+    `],
+];
+
+for (const [name, source] of cases) {
+    Deno.test({ name, ignore: isWindows, timeout: 20000 }, async () => {
+        const output = await runProbe(source);
+        ok(output.includes('requires an idle event loop'), output);
+        ok(!output.includes('forked'), output);
+    });
+}
