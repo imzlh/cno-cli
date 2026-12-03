@@ -5,49 +5,38 @@ import { basename, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { withTempDir } from '../_helpers/temp.ts';
 
-Deno.test('deno fs upstream: writeFileSync honors create createNew append and URL paths', async () => {
-    await withTempDir('deno-upstream-fs', (root) => {
-        const file = join(root, 'sync.txt');
-        const fileUrl = new URL(`file://${file}`);
+for (const synchronous of [true, false]) {
+    Deno.test(`deno fs upstream: writeFile${synchronous ? 'Sync' : ''} honors create createNew append and URL paths`, async () => {
+        await withTempDir('deno-upstream-fs', async (root) => {
+            const file = join(root, `${synchronous ? 'sync' : 'async'}.txt`);
+            const fileUrl = new URL(`file://${file}`);
+            if (synchronous) {
+                throws(() => Deno.writeFileSync(file, Buffer.from('missing'), { create: false }), Deno.errors.NotFound);
+            } else {
+                await rejects(() => Deno.writeFile(file, Buffer.from('missing'), { create: false }), Deno.errors.NotFound);
+            }
 
-        throws(() => {
-            Deno.writeFileSync(file, Buffer.from('missing'), { create: false });
-        }, Deno.errors.NotFound);
+            synchronous ? Deno.writeFileSync(fileUrl, Buffer.from('Hello'), { create: true })
+                : await Deno.writeFile(fileUrl, Buffer.from('Hello'), { create: true });
+            strictEqual(synchronous ? Deno.readTextFileSync(file) : await Deno.readTextFile(file), 'Hello');
 
-        Deno.writeFileSync(fileUrl, Buffer.from('Hello'), { create: true });
-        strictEqual(Deno.readTextFileSync(file), 'Hello');
+            const appended = synchronous ? '!' : 'Hello';
+            synchronous ? Deno.writeFileSync(file, Buffer.from(appended), { append: true })
+                : await Deno.writeFile(file, Buffer.from(appended), { append: true });
+            strictEqual(synchronous ? Deno.readTextFileSync(file) : await Deno.readTextFile(file), `Hello${appended}`);
 
-        Deno.writeFileSync(file, Buffer.from('!'), { append: true });
-        strictEqual(Deno.readTextFileSync(file), 'Hello!');
+            synchronous ? Deno.writeFileSync(file, Buffer.from('Reset'), { append: false, create: false })
+                : await Deno.writeFile(file, Buffer.from('Reset'), { append: false, create: false });
+            strictEqual(synchronous ? Deno.readTextFileSync(fileUrl) : await Deno.readTextFile(fileUrl), 'Reset');
 
-        Deno.writeFileSync(file, Buffer.from('Reset'), { append: false, create: false });
-        strictEqual(Deno.readTextFileSync(fileUrl), 'Reset');
-
-        throws(() => {
-            Deno.writeFileSync(file, Buffer.from('again'), { createNew: true });
-        }, Deno.errors.AlreadyExists);
+            if (synchronous) {
+                throws(() => Deno.writeFileSync(file, Buffer.from('again'), { createNew: true }), Deno.errors.AlreadyExists);
+            } else {
+                await rejects(() => Deno.writeFile(file, Buffer.from('again'), { createNew: true }), Deno.errors.AlreadyExists);
+            }
+        });
     });
-});
-
-Deno.test('deno fs upstream: writeFile honors create createNew append and URL paths', async () => {
-    await withTempDir('deno-upstream-fs', async (root) => {
-        const file = join(root, 'async.txt');
-        const fileUrl = new URL(`file://${file}`);
-
-        await rejects(() => Deno.writeFile(file, Buffer.from('missing'), { create: false }), Deno.errors.NotFound);
-
-        await Deno.writeFile(fileUrl, Buffer.from('Hello'), { create: true });
-        strictEqual(await Deno.readTextFile(file), 'Hello');
-
-        await Deno.writeFile(file, Buffer.from('Hello'), { append: true });
-        strictEqual(await Deno.readTextFile(file), 'HelloHello');
-
-        await Deno.writeFile(file, Buffer.from('Reset'), { append: false, create: false });
-        strictEqual(await Deno.readTextFile(fileUrl), 'Reset');
-
-        await rejects(() => Deno.writeFile(file, Buffer.from('again'), { createNew: true }), Deno.errors.AlreadyExists);
-    });
-});
+}
 
 Deno.test('deno fs upstream: writeTextFile mirrors byte write options', async () => {
     await withTempDir('deno-upstream-fs', async (root) => {

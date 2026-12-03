@@ -56,20 +56,16 @@ Deno.test('deno FsFile upstream: open defaults to read and accepts file URL crea
             defaultOpen.close();
         }
 
-        const syncUrl = new URL(`file://${join(dir, 'sync-url.txt')}`);
-        const syncFile = Deno.openSync(syncUrl, { write: true, createNew: true, mode: 0o626 });
-        syncFile.close();
-        strictEqual(Deno.statSync(syncUrl).isFile, true);
-        if (Deno.build.os !== 'windows') {
-            strictEqual(Deno.statSync(syncUrl).mode! & 0o777, 0o626 & ~Deno.umask());
-        }
-
-        const asyncUrl = new URL(`file://${join(dir, 'async-url.txt')}`);
-        const asyncFile = await Deno.open(asyncUrl, { write: true, createNew: true, mode: 0o626 });
-        asyncFile.close();
-        strictEqual((await Deno.stat(asyncUrl)).isFile, true);
-        if (Deno.build.os !== 'windows') {
-            strictEqual((await Deno.stat(asyncUrl)).mode! & 0o777, 0o626 & ~Deno.umask());
+        for (const synchronous of [true, false]) {
+            const url = new URL(`file://${join(dir, `${synchronous ? 'sync' : 'async'}-url.txt`)}`);
+            const options = { write: true, createNew: true, mode: 0o626 };
+            const file = synchronous ? Deno.openSync(url, options) : await Deno.open(url, options);
+            file.close();
+            const info = synchronous ? Deno.statSync(url) : await Deno.stat(url);
+            strictEqual(info.isFile, true);
+            if (Deno.build.os !== 'windows') {
+                strictEqual(info.mode! & 0o777, 0o626 & ~Deno.umask());
+            }
         }
     });
 });
@@ -274,26 +270,19 @@ Deno.test('deno FsFile: empty reads return zero and EOF returns null', async () 
         const file = join(dir, 'eof.txt');
         Deno.writeTextFileSync(file, 'xy');
 
-        const syncFile = Deno.openSync(file, { read: true });
-        try {
-            strictEqual(syncFile.readSync(new Uint8Array(0)), 0);
-            const buf = new Uint8Array(2);
-            strictEqual(syncFile.readSync(buf), 2);
-            strictEqual(decodeUtf8(buf), 'xy');
-            strictEqual(syncFile.readSync(new Uint8Array(1)), null);
-        } finally {
-            syncFile.close();
-        }
-
-        const asyncFile = await Deno.open(file, { read: true });
-        try {
-            strictEqual(await asyncFile.read(new Uint8Array(0)), 0);
-            const buf = new Uint8Array(2);
-            strictEqual(await asyncFile.read(buf), 2);
-            strictEqual(decodeUtf8(buf), 'xy');
-            strictEqual(await asyncFile.read(new Uint8Array(1)), null);
-        } finally {
-            asyncFile.close();
+        for (const synchronous of [true, false]) {
+            const handle = synchronous ? Deno.openSync(file, { read: true }) : await Deno.open(file, { read: true });
+            try {
+                const empty = new Uint8Array(0);
+                strictEqual(synchronous ? handle.readSync(empty) : await handle.read(empty), 0);
+                const buf = new Uint8Array(2);
+                strictEqual(synchronous ? handle.readSync(buf) : await handle.read(buf), 2);
+                strictEqual(decodeUtf8(buf), 'xy');
+                const tail = new Uint8Array(1);
+                strictEqual(synchronous ? handle.readSync(tail) : await handle.read(tail), null);
+            } finally {
+                handle.close();
+            }
         }
     });
 });
@@ -305,30 +294,21 @@ Deno.test('deno FsFile: create helpers truncate and expose FsFile constructor sh
 
         throws(() => new (Deno.FsFile as unknown as new () => Deno.FsFile)(), TypeError);
 
-        const syncFile = Deno.createSync(file);
-        try {
-            ok(syncFile instanceof Deno.FsFile);
-            strictEqual(Deno.statSync(file).size, 0);
-            strictEqual(syncFile.writeSync(Buffer.from('sync')), 4);
-            strictEqual(syncFile.seekSync(0, Deno.SeekMode.Start), 0);
-            const buf = new Uint8Array(4);
-            strictEqual(syncFile.readSync(buf), 4);
-            strictEqual(decodeUtf8(buf), 'sync');
-        } finally {
-            syncFile.close();
-        }
-
-        const asyncFile = await Deno.create(new URL(`file://${file}`));
-        try {
-            ok(asyncFile instanceof Deno.FsFile);
-            strictEqual((await Deno.stat(file)).size, 0);
-            strictEqual(await asyncFile.write(Buffer.from('async')), 5);
-            strictEqual(await asyncFile.seek(0, Deno.SeekMode.Start), 0);
-            const buf = new Uint8Array(5);
-            strictEqual(await asyncFile.read(buf), 5);
-            strictEqual(decodeUtf8(buf), 'async');
-        } finally {
-            asyncFile.close();
+        for (const synchronous of [true, false]) {
+            const text = synchronous ? 'sync' : 'async';
+            const handle = synchronous ? Deno.createSync(file) : await Deno.create(new URL(`file://${file}`));
+            try {
+                ok(handle instanceof Deno.FsFile);
+                strictEqual((synchronous ? Deno.statSync(file) : await Deno.stat(file)).size, 0);
+                const bytes = Buffer.from(text);
+                strictEqual(synchronous ? handle.writeSync(bytes) : await handle.write(bytes), bytes.byteLength);
+                strictEqual(synchronous ? handle.seekSync(0, Deno.SeekMode.Start) : await handle.seek(0, Deno.SeekMode.Start), 0);
+                const buf = new Uint8Array(bytes.byteLength);
+                strictEqual(synchronous ? handle.readSync(buf) : await handle.read(buf), bytes.byteLength);
+                strictEqual(decodeUtf8(buf), text);
+            } finally {
+                handle.close();
+            }
         }
     });
 });
@@ -365,31 +345,28 @@ Deno.test('deno FsFile: readable and writable streams take ownership of the hand
 
 Deno.test('deno FsFile upstream: syncData and sync preserve written bytes', async () => {
     await withTempDir('deno-fsfile', async (dir) => {
-        const syncPath = join(dir, 'sync-data-sync.txt');
-        const syncFile = Deno.openSync(syncPath, { read: true, write: true, create: true });
-        try {
-            const bytes = Buffer.from('sync-data');
-            strictEqual(syncFile.writeSync(bytes), bytes.byteLength);
-            syncFile.syncDataSync();
-            syncFile.syncSync();
-            strictEqual(Deno.readTextFileSync(syncPath), 'sync-data');
-        } finally {
-            syncFile.close();
-        }
-
-        const asyncPath = join(dir, 'sync-data-async.txt');
-        const asyncFile = await Deno.open(asyncPath, { read: true, write: true, create: true });
-        try {
-            const bytes = Buffer.from('async-data');
-            strictEqual(await asyncFile.write(bytes), bytes.byteLength);
-            const info = await asyncFile.stat();
-            strictEqual(info.isFile, true);
-            strictEqual(info.size, bytes.byteLength);
-            await asyncFile.syncData();
-            await asyncFile.sync();
-            strictEqual(await Deno.readTextFile(asyncPath), 'async-data');
-        } finally {
-            asyncFile.close();
+        for (const synchronous of [true, false]) {
+            const path = join(dir, `sync-data-${synchronous ? 'sync' : 'async'}.txt`);
+            const options = { read: true, write: true, create: true };
+            const file = synchronous ? Deno.openSync(path, options) : await Deno.open(path, options);
+            try {
+                const text = synchronous ? 'sync-data' : 'async-data';
+                const bytes = Buffer.from(text);
+                strictEqual(synchronous ? file.writeSync(bytes) : await file.write(bytes), bytes.byteLength);
+                if (synchronous) {
+                    file.syncDataSync();
+                    file.syncSync();
+                } else {
+                    const info = await file.stat();
+                    strictEqual(info.isFile, true);
+                    strictEqual(info.size, bytes.byteLength);
+                    await file.syncData();
+                    await file.sync();
+                }
+                strictEqual(synchronous ? Deno.readTextFileSync(path) : await Deno.readTextFile(path), text);
+            } finally {
+                file.close();
+            }
         }
     });
 });
