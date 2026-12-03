@@ -146,26 +146,41 @@ Deno.test('network: a successful request runs requestWillBeSent -> responseRecei
     deepStrictEqual(forId(events, 'r1').filter(method => lifecycle.includes(method)), lifecycle);
 });
 
-Deno.test('network: request initiator exposes its script call frame', async () => {
-    const { net, events } = await enabledDomain();
-    const callFrame = {
-        functionName: 'load', scriptId: 'script-1', url: 'https://example.test/app.js',
-        lineNumber: 12, columnNumber: 3,
-    };
-    net.onFetchEvent({
-        ev: NetFetchKind.Req, source: 'fetch', requestId: 'initiator', timestamp: 1,
-        url: 'https://example.test/api', method: 'GET', headers: {}, callFrames: [callFrame],
-    });
+for (const source of ['fetch', 'serve'] as const) {
+    Deno.test(`network: ${source} initiators preserve stacks and no-stack defaults`, async () => {
+        const { net, events } = await enabledDomain();
+        const callFrame = {
+            functionName: 'load', scriptId: 'script-1', url: 'https://example.test/app.js',
+            lineNumber: 12, columnNumber: 3,
+        };
+        for (const withStack of [true, false]) {
+            const request = {
+                requestId: `${source}-${withStack ? 'stack' : 'no-stack'}`, timestamp: 1,
+                url: 'https://example.test/api', method: source === 'serve' ? 'POST' : 'GET', headers: {},
+                callFrames: withStack ? [callFrame] : undefined,
+            };
+            if (source === 'fetch') net.onFetchEvent({ ...request, ev: NetFetchKind.Req, source, resourceType: 'Fetch' });
+            else net.onServeEvent({ ...request, ev: NetServeKind.Req, source });
+        }
 
-    const request = events.find((event) => event.method === 'Network.requestWillBeSent');
-    deepStrictEqual(request?.params.initiator, {
-        type: 'script',
-        url: callFrame.url,
-        lineNumber: callFrame.lineNumber,
-        columnNumber: callFrame.columnNumber,
-        stack: { callFrames: [callFrame] },
+        deepStrictEqual(events.filter((event) => event.method === 'Network.requestWillBeSent').map((event) => ({
+            requestId: event.params.requestId,
+            initiator: event.params.initiator,
+        })), [
+            {
+                requestId: `${source}-stack`,
+                initiator: {
+                    type: 'script',
+                    url: callFrame.url,
+                    lineNumber: callFrame.lineNumber,
+                    columnNumber: callFrame.columnNumber,
+                    stack: { callFrames: [callFrame] },
+                },
+            },
+            { requestId: `${source}-no-stack`, initiator: { type: source === 'serve' ? 'other' : 'script' } },
+        ]);
     });
-});
+}
 
 Deno.test('network: a failed request still reaches a terminal loadingFailed', async () => {
     const { net, events } = await enabledDomain();
