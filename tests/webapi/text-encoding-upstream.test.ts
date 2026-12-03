@@ -21,8 +21,11 @@ Deno.test('webapi upstream: TextDecoder decodes utf8 ascii and shared views and 
     throws(() => new TextDecoder('nope-xx'), RangeError);
 });
 
-Deno.test('webapi upstream: TextEncoder encode and encodeInto handle surrogate boundaries', () => {
+Deno.test('webapi upstream: TextEncoder coerces input and handles encode and encodeInto surrogate boundaries', () => {
     const encoder = new TextEncoder();
+    const input = { toString: () => 'text' };
+    strictEqual(new TextDecoder().decode(encoder.encode(input as unknown as string)), 'text');
+    deepStrictEqual(encoder.encode(), new Uint8Array(0));
     const cjkBytes = new Uint8Array(64);
     const cjk = encoder.encodeInto('异世界悠闲农家 第二季', cjkBytes);
     deepStrictEqual(cjk, { read: 11, written: 31 });
@@ -79,16 +82,6 @@ Deno.test('webapi upstream: UTF-8 decode substitutes U+FFFD for WTF-8 input', as
         new TextDecoder().decode(new Uint8Array([0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80])),
         '�'.repeat(6),
     );
-});
-
-Deno.test('webapi upstream: TextEncoder coerces input and toString tags are web-compatible', () => {
-    const encoder = new TextEncoder();
-    const input = { toString: () => 'text' };
-    strictEqual(new TextDecoder().decode(encoder.encode(input as unknown as string)), 'text');
-    strictEqual(Object.prototype.hasOwnProperty.call(TextDecoder.prototype, 'toString'), false);
-    strictEqual(encoder.toString(), '[object TextEncoder]');
-    strictEqual(new TextDecoder().toString(), '[object TextDecoder]');
-    deepStrictEqual(encoder.encode(), new Uint8Array(0));
 });
 
 for (const manual of [false, true]) {

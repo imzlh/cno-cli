@@ -16,17 +16,13 @@ Deno.test('dns: lookup localhost returns loopback', async () => {
 
 // --- 2. lookupSync returns address ------------------------------------------
 
-Deno.test('dns: lookupSync localhost returns loopback', () => {
-    const r = dns.lookupSync('localhost');
-    ok(typeof r === 'string' || Array.isArray(r));
-});
-
-Deno.test('dns: lookupSync localhost with all=true returns address objects', () => {
+Deno.test('dns: lookupSync resolves localhost with default and all options', () => {
+    const address = dns.lookupSync('localhost');
+    ok(address === '127.0.0.1' || address === '::1');
     const entries = dns.lookupSync('localhost', { all: true });
-    ok(Array.isArray(entries));
-    ok(entries.length > 0);
-    ok(typeof entries[0]!.address === 'string');
+    ok(Array.isArray(entries) && entries.length > 0);
     ok(entries[0]!.family === 4 || entries[0]!.family === 6);
+    strictEqual(entries[0]!.address, entries[0]!.family === 4 ? '127.0.0.1' : '::1');
 });
 
 // --- 3. promises.lookup -----------------------------------------------------
@@ -79,13 +75,8 @@ Deno.test('dns: lookup accepts numeric family and rejects invalid family', async
             else resolve({ address, family });
         });
     });
-    strictEqual(ipv4.address, '127.0.0.1');
-    strictEqual(ipv4.family, 4);
-
-    const ipv6 = await dnsp.lookup('::1', 6);
-    strictEqual(Array.isArray(ipv6), false);
-    strictEqual((ipv6 as { address: string; family: number }).address, '::1');
-    strictEqual((ipv6 as { address: string; family: number }).family, 6);
+    deepStrictEqual(ipv4, { address: '127.0.0.1', family: 4 });
+    deepStrictEqual(await dnsp.lookup('::1', 6), { address: '::1', family: 6 });
 
     throws(() => dns.lookup('localhost', 5, () => {}), TypeError);
     throws(() => dns.lookup('localhost', true as unknown as dns.LookupOptions, () => {}), TypeError);
@@ -229,7 +220,7 @@ Deno.test('dns.reverse on 127.0.0.1 returns hostnames', async () => {
         });
         synchronous = false;
     });
-    ok(Array.isArray(r) && r.length >= 0);
+    ok(Array.isArray(r));
 });
 
 Deno.test('dns: lookup validates boolean and hint options', async () => {
