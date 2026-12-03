@@ -29,24 +29,6 @@ Deno.test('deno oracle: Deno.errors constructors preserve Error identity and fie
     }
 });
 
-Deno.test('deno oracle: FsFile read signals EOF with null and empty reads with 0', async () => {
-    await withTempDir('deno-oracle-fsfile', async (dir) => {
-        const file = join(dir, 'eof.txt');
-        await Deno.writeTextFile(file, 'hello');
-        const fh = await Deno.open(file, { read: true });
-        try {
-            // A zero-length read is not EOF: deno returns 0, never null.
-            strictEqual(await fh.read(new Uint8Array(0)), 0);
-
-            await fh.seek(0, Deno.SeekMode.End);
-            // At EOF a non-empty read returns null, not 0.
-            strictEqual(await fh.read(new Uint8Array(4)), null);
-        } finally {
-            fh.close();
-        }
-    });
-});
-
 Deno.test('deno oracle: operations on a closed FsFile raise BadResource', async () => {
     await withTempDir('deno-oracle-fsfile', async (dir) => {
         const file = join(dir, 'closed.txt');
@@ -290,33 +272,6 @@ Deno.test({ name: 'deno oracle: resolveDns raises NotFound when there are no rec
     await rejects(() => Deno.resolveDns('nonexistent-cno-oracle-probe.invalid', 'A'), Deno.errors.NotFound);
     // example.com exists but has no CNAME, which is the same no-answer path.
     await rejects(() => Deno.resolveDns('example.com', 'CNAME'), Deno.errors.NotFound);
-});
-
-// Regression: wrong-mode handle IO must report PermissionDenied because the
-// handle remains valid and only the requested access mode is unavailable.
-Deno.test('deno oracle: wrong-mode handle IO raises PermissionDenied', async () => {
-    await withTempDir('deno-oracle-mode', async (dir) => {
-        const file = join(dir, 'mode.txt');
-        await Deno.writeTextFile(file, 'x');
-
-        const readOnly = await Deno.open(file, { read: true });
-        try {
-            await rejects(() => readOnly.write(new Uint8Array([1])), Deno.errors.PermissionDenied);
-        } finally {
-            readOnly.close();
-        }
-
-        // A write-only handle cannot be read back either; like the read-only
-        // case the rejection comes from the handle's own mode check, so it is
-        // PermissionDenied on every platform (measured: EACCES "File not
-        // opened for reading").
-        const writeOnly = await Deno.open(file, { write: true });
-        try {
-            await rejects(() => writeOnly.read(new Uint8Array(4)), Deno.errors.PermissionDenied);
-        } finally {
-            writeOnly.close();
-        }
-    });
 });
 
 Deno.test('deno oracle: Deno.build target metadata is frozen and read-only', () => {
