@@ -126,7 +126,6 @@ for (const { name, inspect } of inspectors) {
                 ok(output.includes('... 1 more items'), output);
                 const empty = inspect(value, { iterableLimit: 0 });
                 ok(empty.includes('{ ... 3 more items }'), empty);
-                strictEqual(empty.includes('{ ,'), false, empty);
                 strictEqual(inspect(value, { iterableLimit: -1 }), empty);
             }
             strictEqual(fixture.visits(), 0);

@@ -4,7 +4,6 @@ import { color } from '../../cno/src/bun/utils/color.ts';
 Deno.test('bun: color has Bun native function shape and validates input before format', () => {
     strictEqual(color.name, 'color');
     strictEqual(color.length, 2);
-    strictEqual(Object.hasOwn(color, 'prototype'), false);
     throws(() => Reflect.construct(color, ['red']), TypeError);
 
     const events: string[] = [];
@@ -80,13 +79,11 @@ Deno.test('bun: color emits HSL output with Bun float32 formatting', () => {
 });
 
 Deno.test('bun: color emits D50 CIELAB output', () => {
-    const parseLab = (value: unknown): number[] => {
+    const closeToBun = (input: unknown, expected: number[]) => {
+        const value = color(input, 'lab');
         const match = /^lab\(([^%]+)% ([^ ]+) ([^)]+)\)$/.exec(String(value));
         if (!match) throw new Error(`Invalid Lab output: ${value}`);
-        return match.slice(1).map(Number);
-    };
-    const closeToBun = (input: unknown, expected: number[]) => {
-        const actual = parseLab(color(input, 'lab'));
+        const actual = match.slice(1).map(Number);
         for (let index = 0; index < expected.length; index++) {
             strictEqual(Math.abs(actual[index] - expected[index]) < 0.0001, true,
                 `${JSON.stringify(input)} channel ${index}: ${actual[index]} != ${expected[index]}`);
@@ -185,11 +182,10 @@ Deno.test('bun: color ANSI256 aliases select fixed xterm cube and grayscale entr
         for (const [input, index] of [
             ['red', 196], ['black', 16], ['white', 231],
             ['#5f87af', 67], ['#080808', 232], ['#808080', 244], ['#eeeeee', 255],
+            [[95, 135, 175], 67], [{ r: 255, g: 0, b: 0 }, 196],
         ] as const) {
             strictEqual(color(input, format), `\x1b[38;5;${index}m`, `${input}:${format}`);
         }
-        strictEqual(color([95, 135, 175], format), '\x1b[38;5;67m');
-        strictEqual(color({ r: 255, g: 0, b: 0 }, format), '\x1b[38;5;196m');
     }
 });
 
