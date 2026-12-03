@@ -307,39 +307,20 @@ function duplicateMemoryImportProbe(): Uint8Array {
     ]);
 }
 
-function distinctGlobalImportProbe(): Uint8Array {
-    const I32 = 0x7f;
+function distinctImportProbe(kind: number, descriptor: number[]): Uint8Array {
+    const names = ['first', 'second'];
     return Uint8Array.from([
         0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
-        ...section(2, vector([
-            [...utf8('env'), ...utf8('first'), 3, I32, 0],
-            [...utf8('env'), ...utf8('second'), 3, I32, 0],
-        ])),
-        ...section(7, vector([
-            wasmExport('first', 3, 0), wasmExport('second', 3, 1),
-        ])),
-    ]);
-}
-
-function distinctTableImportProbe(): Uint8Array {
-    const EXTERNREF = 0x6f;
-    return Uint8Array.from([
-        0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
-        ...section(2, vector([
-            [...utf8('env'), ...utf8('first'), 1, EXTERNREF, 1, 1, 2],
-            [...utf8('env'), ...utf8('second'), 1, EXTERNREF, 1, 1, 2],
-        ])),
-        ...section(7, vector([
-            wasmExport('first', 1, 0), wasmExport('second', 1, 1),
-        ])),
+        ...section(2, vector(names.map(name => [...utf8('env'), ...utf8(name), kind, ...descriptor]))),
+        ...section(7, vector(names.map((name, index) => wasmExport(name, kind, index)))),
     ]);
 }
 
 const DUPLICATE_GLOBAL_IMPORT_WASM = duplicateGlobalImportProbe();
 const DUPLICATE_TABLE_IMPORT_WASM = duplicateTableImportProbe();
 const DUPLICATE_MEMORY_IMPORT_WASM = duplicateMemoryImportProbe();
-const DISTINCT_GLOBAL_IMPORT_WASM = distinctGlobalImportProbe();
-const DISTINCT_TABLE_IMPORT_WASM = distinctTableImportProbe();
+const DISTINCT_GLOBAL_IMPORT_WASM = distinctImportProbe(3, [0x7f, 0]);
+const DISTINCT_TABLE_IMPORT_WASM = distinctImportProbe(1, [0x6f, 1, 1, 2]);
 
 type ExternProbe = {
     memA: WebAssembly.Memory; memB: WebAssembly.Memory;

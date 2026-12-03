@@ -75,6 +75,23 @@ function nextWorkerEvent(worker: Worker, expected?: unknown): Promise<MessageEve
     });
 }
 
+function nextThreadMessage(worker: ThreadWorker, expected: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const onMessage = (message: unknown) => {
+            if (message !== expected) return;
+            worker.off('message', onMessage);
+            worker.off('error', onError);
+            resolve();
+        };
+        const onError = (error: Error) => {
+            worker.off('message', onMessage);
+            reject(error);
+        };
+        worker.on('message', onMessage);
+        worker.on('error', onError);
+    });
+}
+
 Deno.test({ name: 'BroadcastChannel: send failures release only their own pipe leases', timeout: 10000 }, async () => {
     const name = `cno-test-broadcast-worker-send-failure-${Deno.pid}-${Date.now()}`;
     const file = writeBroadcastWorker(`
@@ -338,23 +355,9 @@ Deno.test({ name: 'BroadcastChannel upstream: unref does not unref parentPort', 
     `;
     const worker = new ThreadWorker(source, { eval: true });
     try {
-        const nextMessage = (expected: string) => new Promise<void>((resolve, reject) => {
-            const onMessage = (message: unknown) => {
-                if (message !== expected) return;
-                worker.off('message', onMessage);
-                worker.off('error', onError);
-                resolve();
-            };
-            const onError = (error: Error) => {
-                worker.off('message', onMessage);
-                reject(error);
-            };
-            worker.on('message', onMessage);
-            worker.on('error', onError);
-        });
-        const ready = nextMessage('ready');
+        const ready = nextThreadMessage(worker, 'ready');
         await ready;
-        const pong = nextMessage('pong');
+        const pong = nextThreadMessage(worker, 'pong');
         worker.postMessage('ping');
         await pong;
     } finally {
@@ -413,20 +416,7 @@ Deno.test({ name: 'BroadcastChannel upstream: unref leaves an idle worker free t
     const worker = new ThreadWorker(source, { eval: true });
     try {
         const exited = new Promise<number>((resolve) => worker.once('exit', resolve));
-        await new Promise<void>((resolve, reject) => {
-            const onMessage = (message: unknown) => {
-                if (message !== 'ready') return;
-                worker.off('message', onMessage);
-                worker.off('error', onError);
-                resolve();
-            };
-            const onError = (error: Error) => {
-                worker.off('message', onMessage);
-                reject(error);
-            };
-            worker.on('message', onMessage);
-            worker.on('error', onError);
-        });
+        await nextThreadMessage(worker, 'ready');
         const exitCode = await exited;
         strictEqual(exitCode, 0);
     } finally {
