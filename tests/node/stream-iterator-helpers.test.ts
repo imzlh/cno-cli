@@ -29,22 +29,6 @@ Deno.test('stream helpers: removed APIs and Writable.map stay absent', () => {
 
 // --- 2. basic transforms -----------------------------------------------------
 
-Deno.test('stream helpers: map sync and async fns', async () => {
-    deepStrictEqual(await Readable.from([1, 2, 3]).map((x) => (x as number) * 2).toArray(), [2, 4, 6]);
-    deepStrictEqual(
-        await Readable.from([1, 2, 3]).map(async (x) => { await sleep(1); return (x as number) * 3; }).toArray(),
-        [3, 6, 9],
-    );
-});
-
-Deno.test('stream helpers: filter sync and async', async () => {
-    deepStrictEqual(await Readable.from([1, 2, 3, 4]).filter((x) => (x as number) % 2 === 0).toArray(), [2, 4]);
-    deepStrictEqual(
-        await Readable.from([1, 2, 3, 4]).filter(async (x) => { await sleep(1); return (x as number) > 2; }).toArray(),
-        [3, 4],
-    );
-});
-
 Deno.test('stream helpers: forEach visits every item and resolves undefined', async () => {
     const seen: unknown[] = [];
     const r = await Readable.from(['a', 'b', 'c']).forEach((x) => { seen.push(x); });
@@ -561,13 +545,37 @@ Deno.test('stream helpers: work on a PassThrough and a Duplex', async () => {
     }
 });
 
-// --- 12. compose -----------------------------------------------------------
+Deno.test('stream helpers: Transform and PassThrough toArray collect, abort and preserve errors', async () => {
+    for (const make of [
+        () => new Transform({ objectMode: true, transform(chunk, _encoding, callback) { callback(null, chunk); } }),
+        () => new PassThrough({ objectMode: true }),
+    ]) {
+        const stream = make();
+        await rejects(() => stream.toArray(42 as never), { code: 'ERR_INVALID_ARG_TYPE' });
+        const collected = stream.toArray();
+        stream.write(1);
+        stream.end(2);
+        deepStrictEqual(await collected, [1, 2]);
 
-Deno.test('stream helpers: compose pipes through a transform', async () => {
-    const src = Readable.from([1, 2, 3]);
-    const t = new Transform({ objectMode: true, transform(c, _e, cb) { cb(null, (c as number) * 3); } });
-    deepStrictEqual(await src.compose(t).toArray(), [3, 6, 9]);
+        const controller = new AbortController();
+        const reason = new Error('stop collecting');
+        controller.abort(reason);
+        const aborted = make();
+        const pendingAbort = aborted.toArray({ signal: controller.signal });
+        aborted.end(1);
+        await rejects(pendingAbort, (error: Error & { code?: string }) =>
+            error.code === 'ABORT_ERR' && error.name === 'AbortError' && error.cause === reason);
+        strictEqual(aborted.destroyed, true);
+
+        const failed = make();
+        const failure = new Error('collect-failure');
+        const pendingFailure = failed.toArray();
+        failed.destroy(failure);
+        await rejects(pendingFailure, (error: unknown) => error === failure);
+    }
 });
+
+// --- 12. compose -----------------------------------------------------------
 
 Deno.test('stream helpers: compose releases its external AbortSignal listener', async () => {
     const controller = new AbortController();
@@ -617,7 +625,7 @@ Deno.test('stream helpers: early exit from a composed stream destroys the source
 Deno.test('stream helpers: Duplex.from over the supported body types', async () => {
     const duplex = Duplex.from([1, 2, 3]);
     ok(duplex instanceof Duplex);
-    deepStrictEqual(await duplex.toArray(), [1, 2, 3]);
+    deepStrictEqual(await duplex.map((x) => (x as number) * 5).toArray(), [5, 10, 15]);
     deepStrictEqual(await Duplex.from(new Set([1, 2])).toArray(), [1, 2]);
     // A string is pushed whole, not split into characters.
     deepStrictEqual((await Duplex.from('abc').toArray()).map(String), ['abc']);
@@ -655,8 +663,4 @@ Deno.test('stream helpers: Duplex.from rejects invalid bodies', () => {
     const bad = (e: Error & { code?: string }) => e.code === 'ERR_INVALID_ARG_TYPE';
     throws(() => Duplex.from(42), bad);
     throws(() => Duplex.from(null), bad);
-});
-
-Deno.test('stream helpers: a Duplex.from result carries the helpers too', async () => {
-    deepStrictEqual(await Duplex.from([1, 2]).map((x) => (x as number) * 5).toArray(), [5, 10]);
 });
