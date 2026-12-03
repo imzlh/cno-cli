@@ -203,6 +203,9 @@ Deno.test('bun:sqlite matches Bun named and positional binding rules', () => wit
 
 Deno.test('bun:sqlite safeIntegers controls rows, results, and overflow binding', () => {
     const value = 9_007_199_254_740_993n;
+    const min = -(1n << 63n), max = (1n << 63n) - 1n;
+    const cases = [[min, min], [max, max], [max + 1n, min], [min - 1n, max],
+        [(1n << 64n) + 5n, 5n], [-(1n << 64n) - 5n, -5n]] as const;
     withDatabase(db => {
         db.run('CREATE TABLE values_table (value INTEGER)');
         db.run('INSERT INTO values_table VALUES (?)', value);
@@ -210,23 +213,27 @@ Deno.test('bun:sqlite safeIntegers controls rows, results, and overflow binding'
 
         const safe = db.query('SELECT value FROM values_table').safeIntegers(true);
         strictEqual(safe.get()?.value, value);
-        deepStrictEqual(db.run('INSERT INTO values_table VALUES (?)', (1n << 64n) + 5n), {
-            changes: 1,
-            lastInsertRowid: 2,
-        });
-        strictEqual(db.query('SELECT value FROM values_table ORDER BY rowid').all()[1]?.value, 5);
+        for (const [index, [input, expected]] of cases.entries()) {
+            deepStrictEqual(db.run('INSERT INTO values_table VALUES (?)', input), {
+                changes: 1,
+                lastInsertRowid: index + 2,
+            });
+            strictEqual(safe.all()[index + 1]?.value, expected);
+        }
     });
 
     const safeDb = new Database(':memory:', { safeIntegers: true });
     try {
         safeDb.run('CREATE TABLE values_table (value INTEGER)');
-        throws(
-            () => safeDb.run('INSERT INTO values_table VALUES (?)', 1n << 64n),
-            /out of range/,
-        );
+        for (const input of [max + 1n, min - 1n, 1n << 64n, -(1n << 64n) - 5n]) {
+            throws(() => safeDb.run('INSERT INTO values_table VALUES (?)', input), /out of range/);
+        }
+        safeDb.run('INSERT INTO values_table VALUES (?)', min);
+        safeDb.run('INSERT INTO values_table VALUES (?)', max);
+        deepStrictEqual(safeDb.query('SELECT value FROM values_table').all(), [{ value: min }, { value: max }]);
         deepStrictEqual(safeDb.run('INSERT INTO values_table VALUES (?)', 4n), {
             changes: 1,
-            lastInsertRowid: 1n,
+            lastInsertRowid: 3n,
         });
     } finally {
         safeDb.close();
