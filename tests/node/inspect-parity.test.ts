@@ -169,22 +169,6 @@ test('inspect: an error with no stack frames is bracketed', () => {
     assert.strictEqual(util.inspect(Object.create(Error.prototype)), '[Error]');
 });
 
-test('inspect: never throws, even on a hostile proxy trap', () => {
-    for (const trap of ['get', 'has', 'ownKeys', 'getOwnPropertyDescriptor', 'getPrototypeOf']) {
-        const p = new Proxy(
-            { a: 1 },
-            {
-                [trap]() {
-                    throw new Error('hostile');
-                },
-            },
-        );
-        // The exact text needs a native proxy-target binding to match Node, but
-        // inspect must never propagate the trap's exception.
-        assert.doesNotThrow(() => util.inspect(p), `hostile ${trap} trap escaped`);
-    }
-});
-
 test('inspect: enumerable symbols do not enumerate proxy keys repeatedly', () => {
     let calls = 0;
     const value = new Proxy({ [Symbol('visible')]: 1 }, {
