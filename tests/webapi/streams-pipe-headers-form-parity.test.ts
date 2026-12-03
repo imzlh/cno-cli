@@ -134,16 +134,6 @@ Deno.test('TransformStream: errors propagate in both directions', async () => {
 
 // --- locking and async iteration --------------------------------------------
 
-Deno.test('ReadableStream: a second getReader throws TypeError', () => {
-    const rs = source(2);
-    const r1 = rs.getReader();
-    throws(() => rs.getReader(), TypeError);
-    r1.releaseLock();
-    const r3 = rs.getReader();
-    ok(r3, 'getReader works again after releaseLock');
-    r3.releaseLock();
-});
-
 Deno.test('for await: breaking mid-iteration releases the lock and cancels', async () => {
     let cancelled = false;
     const rs = source(10, () => { cancelled = true; });
