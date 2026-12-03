@@ -96,6 +96,8 @@ Deno.test({ name: 'http upstream: Agent keepAlive reuses sockets and tracks free
                 path,
                 agent,
             }, (res) => {
+                strictEqual(req.shouldKeepAlive, true);
+                strictEqual(req.getHeader('connection'), undefined);
                 const reusedSocket = req.reusedSocket;
                 res.resume();
                 res.on('end', () => resolve(reusedSocket));
@@ -992,44 +994,6 @@ Deno.test({
         strictEqual(seenConn, 'close');
         ok(seenRawClose, 'server rawHeaders must include Connection: close');
     } finally {
-        await close(server);
-    }
-});
-
-Deno.test({
-    name: 'http: keepAlive agent shouldKeepAlive true and reuses second request',
-    timeout: 10000,
-}, async () => {
-    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
-    const server = http.createServer((_req, res) => {
-        res.end('ok');
-    });
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        const once = () => new Promise<{ reused: boolean; keepAlive: boolean; connHdr: unknown }>((resolve, reject) => {
-            const req = http.get({ host: '127.0.0.1', port: addr.port, agent }, (res) => {
-                const snap = {
-                    reused: req.reusedSocket,
-                    keepAlive: req.shouldKeepAlive,
-                    connHdr: req.getHeader('connection'),
-                };
-                res.resume();
-                res.on('end', () => setTimeout(() => resolve(snap), 15));
-            });
-            req.on('error', reject);
-        });
-        const a = await once();
-        strictEqual(a.reused, false);
-        strictEqual(a.keepAlive, true);
-        strictEqual(a.connHdr, undefined);
-        const b = await once();
-        strictEqual(b.reused, true);
-        strictEqual(b.keepAlive, true);
-        strictEqual(b.connHdr, undefined);
-    } finally {
-        agent.destroy();
         await close(server);
     }
 });

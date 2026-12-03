@@ -214,67 +214,35 @@ Deno.test({ name: 'http client: an already-aborted signal fails the request imme
 
 // --- duplicate response headers -------------------------------------------
 
-function rawHeaderPeer(rawResponse: string): net.Server {
-    return net.createServer((s) => {
-        s.on('error', () => {});
-        s.on('data', () => s.write(rawResponse));
+Deno.test({ name: 'http client: duplicate response headers preserve Node joins and distinct values', timeout: 15000 }, async () => {
+    const rawResponse = [
+        'HTTP/1.1 200 OK',
+        'Set-Cookie: a=1', 'Set-Cookie: b=2',
+        'X-Custom: A', 'X-Custom: B',
+        'Content-Type: A', 'Content-Type: B',
+        'Cookie: A', 'Cookie: B',
+        'Content-Length: 2', '', 'ok',
+    ].join('\r\n');
+    const peer = net.createServer((socket) => {
+        socket.on('error', () => {});
+        socket.on('data', () => socket.write(rawResponse));
     });
-}
-
-async function fetchHeaders(raw: string): Promise<http.IncomingHttpHeaders> {
-    const peer = rawHeaderPeer(raw);
     const port = await tcpListen(peer);
     try {
-        return await new Promise((resolve, reject) => {
+        const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
             const req = http.request({ host: '127.0.0.1', port, path: '/', agent: false }, (res) => {
                 res.resume();
-                res.on('end', () => resolve(res.headers));
+                res.on('end', () => resolve(res));
             });
             req.on('error', reject);
             req.end();
         });
-    } finally {
-        await tcpClose(peer);
-    }
-}
-
-Deno.test({ name: 'http client: duplicate set-cookie becomes an array', timeout: 15000 }, async () => {
-    const headers = await fetchHeaders('HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nContent-Length: 2\r\n\r\nok');
-    deepStrictEqual(headers['set-cookie'], ['a=1', 'b=2']);
-});
-
-Deno.test({ name: 'http client: duplicate ordinary header joins with a comma', timeout: 15000 }, async () => {
-    const headers = await fetchHeaders('HTTP/1.1 200 OK\r\nX-Custom: A\r\nX-Custom: B\r\nContent-Length: 2\r\n\r\nok');
-    // node gives the STRING "A, B" here; cno used to give ["A","B"], so any
-    // consumer calling .split() on the value broke only when a duplicate arrived.
-    strictEqual(headers['x-custom'], 'A, B');
-    strictEqual(typeof headers['x-custom'], 'string');
-});
-
-Deno.test({ name: 'http client: duplicate single-value header keeps the first', timeout: 15000 }, async () => {
-    const headers = await fetchHeaders('HTTP/1.1 200 OK\r\nContent-Type: A\r\nContent-Type: B\r\nContent-Length: 2\r\n\r\nok');
-    strictEqual(headers['content-type'], 'A', 'content-type is first-wins in node, not arrayed and not joined');
-});
-
-Deno.test({ name: 'http client: duplicate cookie joins with a semicolon', timeout: 15000 }, async () => {
-    const headers = await fetchHeaders('HTTP/1.1 200 OK\r\nCookie: A\r\nCookie: B\r\nContent-Length: 2\r\n\r\nok');
-    strictEqual(headers['cookie'], 'A; B');
-});
-
-Deno.test({ name: 'http client: headersDistinct keeps every duplicate value', timeout: 15000 }, async () => {
-    const peer = rawHeaderPeer('HTTP/1.1 200 OK\r\nContent-Type: A\r\nContent-Type: B\r\nContent-Length: 2\r\n\r\nok');
-    const port = await tcpListen(peer);
-    try {
-        const distinct = await new Promise<Record<string, string[]>>((resolve, reject) => {
-            const req = http.request({ host: '127.0.0.1', port, path: '/', agent: false }, (res) => {
-                res.resume();
-                res.on('end', () => resolve(res.headersDistinct as Record<string, string[]>));
-            });
-            req.on('error', reject);
-            req.end();
-        });
+        deepStrictEqual(response.headers['set-cookie'], ['a=1', 'b=2']);
+        strictEqual(response.headers['x-custom'], 'A, B');
+        strictEqual(response.headers['content-type'], 'A', 'content-type is first-wins in node, not arrayed and not joined');
+        strictEqual(response.headers['cookie'], 'A; B');
         // headersDistinct must NOT lose the value that `headers` discards.
-        deepStrictEqual(distinct['content-type'], ['A', 'B']);
+        deepStrictEqual(response.headersDistinct['content-type'], ['A', 'B']);
     } finally {
         await tcpClose(peer);
     }
