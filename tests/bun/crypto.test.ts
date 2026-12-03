@@ -5,17 +5,6 @@ import { CryptoHasher } from '../../cno/src/bun/crypto/index.ts';
 
 const code = (expected: string) => (error: unknown) => (error as { code?: string }).code === expected;
 
-Deno.test('bun: CryptoHasher hashes, copies, and resets', () => {
-    const h = new CryptoHasher('SHA-256').update('a');
-    const copy = h.copy();
-    strictEqual(h.algorithm, 'sha256');
-    strictEqual(h.byteLength, 32);
-    strictEqual(h.update('bc').digest('hex'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
-    strictEqual(copy.digest('hex'), 'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb');
-    strictEqual(h.digest('hex'), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
-    strictEqual(CryptoHasher.hash('sha256', 'abc', 'hex'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
-});
-
 Deno.test('bun: CryptoHasher branches incremental state across algorithms and reused chunks', () => {
     const input = Uint8Array.from({ length: 1031 }, (_, index) => (index * 29 + 7) & 255);
     const prefix = input.subarray(0, 521);
@@ -57,21 +46,34 @@ Deno.test('bun: CryptoHasher HMAC branches preserve keys across block sizes', ()
             const branch = hasher.copy();
             strictEqual(hasher.update(input.subarray(257)).digest('hex'), expected, `${algorithm}/${length}`);
             strictEqual(branch.update('tail').digest('hex'), alternate, `${algorithm}/${length} copy`);
+            throws(() => hasher.update('abc'), /HMAC has been consumed/);
+            throws(() => hasher.digest(), /HMAC has been consumed/);
             throws(() => hasher.copy(), /HMAC has been consumed/);
         }
     }
 });
 
-Deno.test('bun: CryptoHasher supports MD4 hashes and HMAC keys', () => {
+Deno.test('bun: CryptoHasher known vectors cover aliases, state transitions and MD4 HMAC', () => {
     strictEqual(CryptoHasher.algorithms.includes('md4'), true);
-    strictEqual(CryptoHasher.hash('MD4', 'abc', 'hex'), 'a448017aaf21d8525fc10ae87aa6729d');
-
-    const hasher = new CryptoHasher('md4').update('a');
-    strictEqual(hasher.algorithm, 'md4');
-    strictEqual(hasher.byteLength, 16);
-    strictEqual(hasher.copy().update('bc').digest('hex'), 'a448017aaf21d8525fc10ae87aa6729d');
-    strictEqual(hasher.digest('hex'), 'bde52cb31de33e46245e05fbdbd6fb24');
-    strictEqual(hasher.digest('hex'), '31d6cfe0d16ae931b73c59d7e0c089c0');
+    const cases: Array<[string, string, number, string, string, string]> = [
+        ['MD4', 'md4', 16,
+            'a448017aaf21d8525fc10ae87aa6729d',
+            'bde52cb31de33e46245e05fbdbd6fb24',
+            '31d6cfe0d16ae931b73c59d7e0c089c0'],
+        ['SHA-256', 'sha256', 32,
+            'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+            'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb',
+            'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'],
+    ];
+    for (const [inputAlgorithm, algorithm, byteLength, abc, prefix, empty] of cases) {
+        const hasher = new CryptoHasher(inputAlgorithm).update('a');
+        strictEqual(hasher.algorithm, algorithm);
+        strictEqual(hasher.byteLength, byteLength);
+        strictEqual(CryptoHasher.hash(inputAlgorithm, 'abc', 'hex'), abc);
+        strictEqual(hasher.copy().update('bc').digest('hex'), abc);
+        strictEqual(hasher.digest('hex'), prefix);
+        strictEqual(hasher.digest('hex'), empty);
+    }
 
     const key = new Uint8Array([9, 107, 101, 121, 9]).subarray(1, 4);
     const keyed = new CryptoHasher('md4', key).update('abc');
@@ -101,7 +103,7 @@ Deno.test('bun: CryptoHasher validates algorithms and outputs', () => {
         () => new CryptoHasher(''),
         (error: unknown) => error instanceof TypeError && error.message === 'Invalid algorithm name' && code('ERR_INVALID_ARG_TYPE')(error),
     );
-    for (const algorithm of ['', 'unknown']) {
+    for (const algorithm of ['', 'unknown', 'shake128']) {
         throws(
             () => new CryptoHasher(algorithm, 5 as never),
             (error: unknown) => error instanceof TypeError && error.message === 'hmacKey must be a string, ArrayBuffer or ArrayBufferView' && code('ERR_INVALID_ARG_TYPE')(error),
@@ -125,10 +127,6 @@ Deno.test('bun: CryptoHasher validates algorithms and outputs', () => {
                 && (error as { code?: unknown }).code === undefined
                 && name?.enumerable === true;
         },
-    );
-    throws(
-        () => new CryptoHasher('shake128', 5 as never),
-        (error: unknown) => error instanceof TypeError && error.message === 'hmacKey must be a string, ArrayBuffer or ArrayBufferView' && code('ERR_INVALID_ARG_TYPE')(error),
     );
     const h = new CryptoHasher('sha256').update('abc');
     throws(() => h.digest(new Uint8Array(32)), TypeError);
@@ -188,15 +186,9 @@ Deno.test('bun: CryptoHasher accepts views and preserves output offsets', () => 
     throws(() => new CryptoHasher('md5').digest(new Uint8Array(63)), /64 bytes/);
 });
 
-Deno.test('bun: CryptoHasher input encodings and HMAC lifetime', () => {
+Deno.test('bun: CryptoHasher input encodings and unsupported algorithms', () => {
     strictEqual(new CryptoHasher('sha256').update('6162', 'HEX').digest('hex'), 'fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603');
     strictEqual(new CryptoHasher('sha256').update('é', 'UTF16LE').digest('hex'), '63e3c807f93f669a2625f37ee673726c36ef3e99b6b7db02c910be25087e0f9c');
-    const h = new CryptoHasher('sha256', 'key').update('abc');
-    const copy = h.copy();
-    strictEqual(h.digest('hex'), copy.digest('hex'));
-    throws(() => h.update('abc'), /HMAC has been consumed/);
-    throws(() => h.digest(), /HMAC has been consumed/);
-    throws(() => h.copy(), /HMAC has been consumed/);
     throws(() => new CryptoHasher('blake2s256', 'key'), /HMAC is not supported/);
     throws(() => new CryptoHasher('SHA-512-256'), TypeError);
 });

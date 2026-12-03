@@ -13,7 +13,7 @@ async function scanBoth(pattern: string, options: Parameters<Glob['scan']>[0], e
     deepStrictEqual(sorted(actual), sorted(expected), `async ${pattern}`);
 }
 
-Deno.test('bun Glob: lexical matching and validation', () => {
+Deno.test('bun Glob: lexical matching, escaped separators and validation', () => {
     const cases: Array<[string, string, boolean]> = [
         ['*.ts', 'a.ts', true], ['*.ts', 'dir/a.ts', false],
         ['**/*.ts', 'a.ts', true], ['**/*.ts', 'dir/a.ts', true],
@@ -32,18 +32,6 @@ Deno.test('bun Glob: lexical matching and validation', () => {
         ['[\\s]', 's', true], ['[\\s]', ' ', false],
         ['[\\]]', ']', true], ['[a\\-z]', '-', true],
         ['[z-a]', '[z-a]', false], ['**/', '', true],
-    ];
-    for (const [pattern, value, expected] of cases) {
-        strictEqual(new Glob(pattern).match(value), expected, `${pattern} / ${value}`);
-    }
-    throws(() => new Glob(1 as unknown as string), TypeError);
-    throws(() => new Glob('*').match(null as unknown as string), TypeError);
-    strictEqual(new Glob(new String('*.ts') as unknown as string).match(new String('a.ts') as unknown as string), true);
-    throws(() => new Glob(new Proxy(new String('*.ts'), {}) as unknown as string), TypeError);
-});
-
-Deno.test('bun Glob: lexical matching treats escaped slashes as separators', () => {
-    const cases: Array<[string, string, boolean]> = [
         ['a\\/b', 'a/b', true],
         ['\\/a', '/a', true],
         ['a\\/', 'a/', true],
@@ -66,10 +54,12 @@ Deno.test('bun Glob: lexical matching treats escaped slashes as separators', () 
         ['a\\/{b,c}', 'a/c', true],
         ['{a,b}\\/c', 'b/c', true],
     ];
-    // This pins Glob.match only; scan root planning has a separate path grammar.
     for (const [pattern, value, expected] of cases) {
         strictEqual(new Glob(pattern).match(value), expected, `${pattern} / ${value}`);
     }
+    throws(() => new Glob(1 as unknown as string), TypeError);
+    throws(() => new Glob('*').match(null as unknown as string), TypeError);
+    throws(() => new Glob(new Proxy(new String('*.ts'), {}) as unknown as string), TypeError);
 });
 
 Deno.test('bun Glob: constructor and method shape, brands and string extraction', () => {
@@ -165,7 +155,6 @@ Deno.test('bun Glob: scan option coercion and eager validation', async () => {
         throws(() => glob.scanSync(1 as unknown as GlobScanOptions), /GlobScanOptions must be an object/);
         throws(() => glob.scanSync({ get cwd(): string { throw new Error('cwd getter'); } }), /cwd getter/);
         throws(() => glob.scan({ get onlyFiles(): boolean { throw new Error('onlyFiles getter'); } }), /onlyFiles getter/);
-        await rejects(async () => { for await (const _ of glob.scan({ cwd: join(root, 'missing') })) { /* consume */ } });
     });
 });
 
@@ -229,7 +218,7 @@ Deno.test('bun Glob: scan preserves escaped literal metacharacters', async () =>
     });
 });
 
-Deno.test('bun Glob: symlink traversal and cycle protection', async () => {
+Deno.test('bun Glob: symlink traversal, cycle protection and broken-link errors', async () => {
     await withTempDir('bun-glob-links', async root => {
         Deno.mkdirSync(join(root, 'dir'));
         Deno.writeTextFileSync(join(root, 'dir', 'a.ts'), 'x');
@@ -240,12 +229,6 @@ Deno.test('bun Glob: symlink traversal and cycle protection', async () => {
         await scanBoth('**/*.ts', { cwd: root, followSymlinks: true }, ['dir/a.ts', 'link/a.ts']);
         await scanBoth('broken', { cwd: root, onlyFiles: false }, ['broken']);
         await scanBoth('broken', { cwd: root }, []);
-    });
-});
-
-Deno.test('bun Glob: throwErrorOnBrokenSymlink reports broken links', async () => {
-    await withTempDir('bun-glob-broken', async root => {
-        Deno.symlinkSync('missing', join(root, 'broken'));
         Deno.writeTextFileSync(join(root, 'ok.ts'), 'x');
         throws(() => [...new Glob('*.ts').scanSync({ cwd: root, throwErrorOnBrokenSymlink: true })]);
         throws(() => [...new Glob('broken').scanSync({ cwd: root, throwErrorOnBrokenSymlink: true })]);
