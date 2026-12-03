@@ -18,27 +18,22 @@ Deno.test('bun: unsafe.memoryFootprint exposes a best-effort safe byte count', (
 });
 
 Deno.test('bun: unsafe.arrayBufferToString exposes Bun coded errors', () => {
-    let error: TypeError & { code: string };
-    try {
-        unsafe.arrayBufferToString(null as never);
-        throw new Error('accepted null');
-    } catch (caught) {
-        error = caught as TypeError & { code: string };
-    }
-
-    strictEqual(error instanceof TypeError, true);
-    strictEqual(error.name, 'TypeError');
-    strictEqual(error.message, 'Expected an ArrayBuffer');
-    strictEqual(error.code, 'ERR_INVALID_ARG_TYPE');
-    strictEqual(Object.hasOwn(error, 'code'), false);
-    strictEqual(String(error), 'TypeError [ERR_INVALID_ARG_TYPE]: Expected an ArrayBuffer');
-    const prototype = Object.getPrototypeOf(error);
-    strictEqual(Object.getPrototypeOf(prototype), TypeError.prototype);
-    deepStrictEqual(Object.getOwnPropertyDescriptor(prototype, 'code'), {
-        configurable: true,
-        enumerable: true,
-        value: 'ERR_INVALID_ARG_TYPE',
-        writable: true,
+    throws(() => unsafe.arrayBufferToString(null as never), error => {
+        ok(error instanceof TypeError && 'code' in error);
+        strictEqual(error.name, 'TypeError');
+        strictEqual(error.message, 'Expected an ArrayBuffer');
+        strictEqual(error.code, 'ERR_INVALID_ARG_TYPE');
+        strictEqual(Object.hasOwn(error, 'code'), false);
+        strictEqual(String(error), 'TypeError [ERR_INVALID_ARG_TYPE]: Expected an ArrayBuffer');
+        const prototype = Object.getPrototypeOf(error);
+        strictEqual(Object.getPrototypeOf(prototype), TypeError.prototype);
+        deepStrictEqual(Object.getOwnPropertyDescriptor(prototype, 'code'), {
+            configurable: true,
+            enumerable: true,
+            value: 'ERR_INVALID_ARG_TYPE',
+            writable: true,
+        });
+        return true;
     });
     throws(() => unsafe.arrayBufferToString(new DataView(new ArrayBuffer(1))), {
         name: 'TypeError',

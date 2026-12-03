@@ -26,7 +26,7 @@ Deno.test('bun: peek returns the rejection reason without throwing', () => {
     for (const reason of reasons) {
         const promise = Promise.reject(reason);
         promise.catch(() => {});
-        strictEqual(Object.is(peek(promise), reason), true);
+        strictEqual(peek(promise), reason);
         strictEqual(peek.status(promise), 'rejected');
     }
 });
@@ -96,17 +96,15 @@ Deno.test('bun: peek ignores this and arguments after the first', () => {
 });
 
 Deno.test('bun: peek and peek.status have Bun-compatible descriptors', () => {
-    strictEqual(peek.length, 1);
-    strictEqual(peek.name, '');
-    strictEqual(peek.status.length, 1);
-    strictEqual(peek.status.name, '');
+    for (const method of [peek, peek.status]) {
+        strictEqual(method.length, 1);
+        strictEqual(method.name, '');
+        strictEqual(Object.hasOwn(method, 'prototype'), false);
+        throws(() => Reflect.construct(method, [Promise.resolve(1)]), TypeError);
+    }
     const descriptor = Object.getOwnPropertyDescriptor(peek, 'status');
     deepStrictEqual(
         { writable: descriptor?.writable, enumerable: descriptor?.enumerable, configurable: descriptor?.configurable },
         { writable: false, enumerable: true, configurable: false },
     );
-    strictEqual(Object.hasOwn(peek, 'prototype'), false);
-    strictEqual(Object.hasOwn(peek.status, 'prototype'), false);
-    throws(() => Reflect.construct(peek as never, [Promise.resolve(1)]), TypeError);
-    throws(() => Reflect.construct(peek.status as never, [Promise.resolve(1)]), TypeError);
 });

@@ -3,18 +3,14 @@ import { escapeHTML } from '../../cno/src/bun/utils/escape-html.ts';
 
 Deno.test('bun: escapeHTML escapes HTML metacharacters without double processing', () => {
     deepStrictEqual(Reflect.ownKeys(escapeHTML), ['length', 'name']);
-    deepStrictEqual(Object.getOwnPropertyDescriptor(escapeHTML, 'length'), {
-        value: 2,
-        writable: false,
-        enumerable: false,
-        configurable: true,
-    });
-    deepStrictEqual(Object.getOwnPropertyDescriptor(escapeHTML, 'name'), {
-        value: 'escapeHTML',
-        writable: false,
-        enumerable: false,
-        configurable: true,
-    });
+    for (const [property, value] of Object.entries({ length: 2, name: 'escapeHTML' })) {
+        deepStrictEqual(Object.getOwnPropertyDescriptor(escapeHTML, property), {
+            value,
+            writable: false,
+            enumerable: false,
+            configurable: true,
+        });
+    }
     throws(() => Reflect.construct(escapeHTML, ['<']), TypeError);
     strictEqual(escapeHTML(`<&>"'`), '&lt;&amp;&gt;&quot;&#x27;');
     strictEqual(escapeHTML('&amp;'), '&amp;amp;');
