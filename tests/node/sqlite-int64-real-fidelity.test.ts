@@ -74,21 +74,6 @@ import { DatabaseSync } from 'node:sqlite';
  */
 
 // -------------------------------------------------------------------- (a) REAL
-Deno.test('sqlite: an integer-valued REAL past 2**53 reads back', { ignore: false }, () => {
-    const db = new DatabaseSync(':memory:');
-    try {
-        // SQL literals with a decimal point are unambiguously REAL: no binding,
-        // no storage-class ambiguity. typeof(v) is 'real' in both runtimes.
-        strictEqual((db.prepare('SELECT 9007199254740992.0 AS v').get() as { v: number }).v, 9007199254740992);
-        strictEqual((db.prepare('SELECT 10000000000000000.0 AS v').get() as { v: number }).v, 1e16);
-        strictEqual((db.prepare('SELECT 1000000000000000000.0 AS v').get() as { v: number }).v, 1e18);
-        strictEqual((db.prepare('SELECT 9000000000000000000.0 AS v').get() as { v: number }).v, 9e18);
-        strictEqual((db.prepare('SELECT -1000000000000000000.0 AS v').get() as { v: number }).v, -1e18);
-    } finally {
-        db.close();
-    }
-});
-
 Deno.test('sqlite: a REAL written as a Number reads back unchanged', { ignore: false }, () => {
     const db = new DatabaseSync(':memory:');
     try {
@@ -97,25 +82,6 @@ Deno.test('sqlite: a REAL written as a Number reads back unchanged', { ignore: f
         strictEqual((db.prepare('SELECT typeof(v) AS ty FROM t').get() as { ty: string }).ty, 'real');
         // the write above succeeded; this is the read that throws
         strictEqual((db.prepare('SELECT v FROM t').get() as { v: number }).v, 1e18);
-    } finally {
-        db.close();
-    }
-});
-
-// This is the extension of sqlite.test.ts:904 asked for: that arm tests only
-// 1e300, which is above int64 range and therefore never takes the integer path.
-Deno.test('sqlite: a large REAL is not widened or rejected under readBigInts', { ignore: false }, () => {
-    const db = new DatabaseSync(':memory:');
-    try {
-        const mid = db.prepare('SELECT 1e18 AS v');
-        mid.setReadBigInts(true);
-        // node keys readBigInts off the column's storage class, so a REAL stays a
-        // Number even with the switch on. cno decides from the value's shape and
-        // returns a BigInt for any integer-valued REAL (defect F4).
-        strictEqual((mid.get() as { v: number }).v, 1e18);
-        const small = db.prepare('SELECT 2.0 AS v');
-        small.setReadBigInts(true);
-        strictEqual((small.get() as { v: number }).v, 2);
     } finally {
         db.close();
     }

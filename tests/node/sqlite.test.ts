@@ -718,7 +718,9 @@ Deno.test('sqlite: an int64 past 2**53 is never returned silently wrong', () => 
     // v24.18.0's, measured on this machine.
     for (const [sql, expected] of [
         ['9007199254740992.0', 9007199254740992],   // 2**53, integral, in range
+        ['10000000000000000.0', 1e16],
         ['1000000000000000000.0', 1e18],            // ~nanosecond epoch
+        ['1e18', 1e18],
         ['-1000000000000000000.0', -1e18],          // negative, integral
         ['9000000000000000000.0', 9e18],            // just under 2**63
         ['2.0', 2],                                 // small integral REAL

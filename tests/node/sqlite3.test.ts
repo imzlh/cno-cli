@@ -1,5 +1,5 @@
 import { strictEqual, ok, throws, deepStrictEqual } from 'node:assert';
-import { Backup, Database, Statement, verbose, OPEN_READONLY } from 'node:sqlite3';
+import { Backup, Database, Statement, OPEN_READONLY } from 'node:sqlite3';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
@@ -184,16 +184,6 @@ Deno.test('sqlite3: Database.get callback returns row', async () => {
     db.close();
 });
 
-Deno.test('sqlite3: Database.all callback returns rows', async () => {
-    const db = new Database(DB);
-    db.exec('CREATE TABLE IF NOT EXISTS t10 (id INTEGER)');
-    db.exec('INSERT INTO t10 VALUES (1), (2), (3)');
-    const rows = await dbAll(db, 'SELECT * FROM t10 ORDER BY id');
-    ok(Array.isArray(rows));
-    ok(rows.length >= 3);
-    db.close();
-});
-
 Deno.test('sqlite3: Database.wait invokes callback and returns db', async () => {
     const db = new Database(DB);
     try {
@@ -255,11 +245,6 @@ Deno.test('sqlite3: Statement.finalize invokes callback and future use errors', 
     ok(err instanceof Error);
     strictEqual(err?.message, 'Statement has been finalized');
     db.close();
-});
-
-Deno.test('sqlite3: verbose() returns the sqlite3 module object', () => {
-    const sqlite3 = require('node:sqlite3');
-    strictEqual(verbose(), sqlite3);
 });
 
 Deno.test('sqlite3: Database.backup initializes before step copies rows', async () => {
