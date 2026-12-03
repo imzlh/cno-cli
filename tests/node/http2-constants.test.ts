@@ -131,13 +131,7 @@ Deno.test({
         () => http2.createServer(),
         () => http2.createSecureServer({ key: 'k', cert: 'c' }),
     ]) {
-        try {
-            make();
-            ok(false, 'expected the factory to throw without the H2 native');
-        } catch (e) {
-            const msg = e instanceof Error ? e.message : String(e);
-            ok(/HTTP\/2|CNO_EMBED_EXT_H2|not available/i.test(msg), msg);
-        }
+        throws(make, /HTTP\/2|CNO_EMBED_EXT_H2|not available/i);
     }
 });
 

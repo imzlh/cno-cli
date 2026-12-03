@@ -558,20 +558,8 @@ Deno.test({
     __forceH2Unavailable(true);
     try {
         ok(h2Available() === false);
-        try {
-            http2.createServer();
-            ok(false, 'expected createServer to throw without H2');
-        } catch (e) {
-            const msg = e instanceof Error ? e.message : String(e);
-            ok(/HTTP\/2|CNO_EMBED_EXT_H2|not available/i.test(msg), msg);
-        }
-        try {
-            http2.connect('http://127.0.0.1:1');
-            ok(false, 'expected connect to throw without H2');
-        } catch (e) {
-            const msg = e instanceof Error ? e.message : String(e);
-            ok(/HTTP\/2|CNO_EMBED_EXT_H2|not available/i.test(msg), msg);
-        }
+        throws(() => http2.createServer(), /HTTP\/2|CNO_EMBED_EXT_H2|not available/i);
+        throws(() => http2.connect('http://127.0.0.1:1'), /HTTP\/2|CNO_EMBED_EXT_H2|not available/i);
     } finally {
         __forceH2Unavailable(false);
     }
