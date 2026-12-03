@@ -14,7 +14,6 @@
 import { ok, strictEqual } from 'node:assert';
 import { Evaluator } from '../../src/inspector/main/evaluator';
 import { Serializer } from '../../src/inspector/main/remote-object';
-import type { RpcParams } from '../../src/inspector/shared/rpc-contract';
 
 function newEvaluator(): { evaluator: Evaluator; serializer: Serializer } {
     const serializer = new Serializer();
@@ -22,7 +21,7 @@ function newEvaluator(): { evaluator: Evaluator; serializer: Serializer } {
 }
 
 function compile(evaluator: Evaluator, expression: string, persistScript = true): ReturnType<Evaluator['compileScript']> {
-    return evaluator.compileScript({ expression, sourceURL: 'test.js', persistScript } as RpcParams['compileScript']);
+    return evaluator.compileScript({ expression, sourceURL: 'test.js', persistScript });
 }
 
 Deno.test('evaluator: runScript reports the completion value, not undefined', async () => {
@@ -33,7 +32,7 @@ Deno.test('evaluator: runScript reports the completion value, not undefined', as
     // runScript on a compiled `1+1` -> {"type":"number","value":2,"description":"2"}.
     const compiled = compile(evaluator, '1+1');
     if (!compiled.scriptId) throw new Error(`compile failed: ${JSON.stringify(compiled)}`);
-    const run = await evaluator.runScript({ scriptId: compiled.scriptId } as RpcParams['runScript']);
+    const run = await evaluator.runScript({ scriptId: compiled.scriptId });
     strictEqual(run.result?.type, 'number', `expected a number result, got ${JSON.stringify(run)}`);
     strictEqual(run.result?.value, 2);
 });
@@ -41,7 +40,7 @@ Deno.test('evaluator: runScript reports the completion value, not undefined', as
 Deno.test('evaluator: runScript on an unknown scriptId is an error, not a crash', async () => {
     const { evaluator } = newEvaluator();
     // MEASURED, node v24.18: {"code":-32000,"message":"No script with given id"}.
-    const run = await evaluator.runScript({ scriptId: 'script:does-not-exist' } as RpcParams['runScript']);
+    const run = await evaluator.runScript({ scriptId: 'script:does-not-exist' });
     ok(run.exceptionDetails, `an unknown scriptId must report an exception, got ${JSON.stringify(run)}`);
 });
 
@@ -61,9 +60,9 @@ Deno.test('evaluator: a non-persisted script is consumed by its first run', asyn
     // per compile is the real contract; this pins cno's non-persisted half of it.
     const compiled = compile(evaluator, '41 + 1', false);
     if (!compiled.scriptId) throw new Error(`compile failed: ${JSON.stringify(compiled)}`);
-    const first = await evaluator.runScript({ scriptId: compiled.scriptId } as RpcParams['runScript']);
+    const first = await evaluator.runScript({ scriptId: compiled.scriptId });
     strictEqual(first.result?.value, 42);
-    const second = await evaluator.runScript({ scriptId: compiled.scriptId } as RpcParams['runScript']);
+    const second = await evaluator.runScript({ scriptId: compiled.scriptId });
     ok(second.exceptionDetails, 'a consumed scriptId must not run twice');
 });
 
@@ -93,7 +92,7 @@ Deno.test('evaluator: callFunctionOn on a released objectId reports failure', as
     const live = await evaluator.callFunctionOn({
         objectId: id,
         functionDeclaration: 'function(){ return this.v }',
-    } as RpcParams['callFunctionOn']);
+    });
     strictEqual(live.result?.value, 7, `expected 7 while live, got ${JSON.stringify(live)}`);
 
     // After release the handle is stale. Previously `resolve()` returned undefined
@@ -104,7 +103,7 @@ Deno.test('evaluator: callFunctionOn on a released objectId reports failure', as
     const dead = await evaluator.callFunctionOn({
         objectId: id,
         functionDeclaration: 'function(){ return this === undefined ? "ran-on-undefined" : "ran" }',
-    } as RpcParams['callFunctionOn']);
+    });
     ok(dead.exceptionDetails, `a stale objectId must report an exception, got ${JSON.stringify(dead)}`);
     ok(
         String(dead.exceptionDetails?.text).includes('Could not find object'),
@@ -117,7 +116,7 @@ Deno.test('evaluator: callFunctionOn with an unknown objectId does not run the f
     const res = await evaluator.callFunctionOn({
         objectId: 'obj:99999',
         functionDeclaration: 'function(){ globalThis.__cnoLeakProbe = 1; return 1 }',
-    } as RpcParams['callFunctionOn']);
+    });
     ok(res.exceptionDetails, 'an unknown objectId must not dispatch the call');
     strictEqual(
         (globalThis as Record<string, unknown>).__cnoLeakProbe,
@@ -132,7 +131,7 @@ Deno.test('evaluator: callFunctionOn with no objectId still runs (global receive
     // objectId entirely is legal CDP and must keep working.
     const res = await evaluator.callFunctionOn({
         functionDeclaration: 'function(){ return 5 }',
-    } as RpcParams['callFunctionOn']);
+    });
     strictEqual(res.result?.value, 5, `expected 5, got ${JSON.stringify(res)}`);
 });
 
@@ -213,7 +212,7 @@ Deno.test('evaluator: awaitPromise:false returns the Promise, it does not resolv
     const r = await evaluator.evaluate({
         expression: 'new Promise(r=>setTimeout(()=>r(99),200))',
         awaitPromise: false,
-    } as RpcParams['evaluate']);
+    });
     strictEqual(r.result?.type, 'object', `expected an unresolved Promise, got ${JSON.stringify(r)}`);
     strictEqual(r.result?.subtype, 'promise', `expected subtype promise, got ${JSON.stringify(r)}`);
     strictEqual(r.result?.className, 'Promise');
@@ -229,7 +228,7 @@ Deno.test('evaluator: awaitPromise:true still resolves the Promise', async () =>
     const r = await evaluator.evaluate({
         expression: 'new Promise(r=>setTimeout(()=>r(99),200))',
         awaitPromise: true,
-    } as RpcParams['evaluate']);
+    });
     strictEqual(r.result?.type, 'number', `expected the resolved value, got ${JSON.stringify(r)}`);
     strictEqual(r.result?.value, 99);
 });
@@ -237,10 +236,10 @@ Deno.test('evaluator: awaitPromise:true still resolves the Promise', async () =>
 Deno.test('evaluator: a non-promise value is unaffected by the completion box', async () => {
     const { evaluator } = newEvaluator();
     // Guard against the box leaking into the reply as a wrapper object.
-    const num = await evaluator.evaluate({ expression: '1+1' } as RpcParams['evaluate']);
+    const num = await evaluator.evaluate({ expression: '1+1' });
     strictEqual(num.result?.type, 'number');
     strictEqual(num.result?.value, 2);
-    const obj = await evaluator.evaluate({ expression: '({a:1})', returnByValue: true } as RpcParams['evaluate']);
+    const obj = await evaluator.evaluate({ expression: '({a:1})', returnByValue: true });
     // If the box leaked, this would be {__cnoCapturedCompletion__:{a:1}}.
     strictEqual(JSON.stringify(obj.result?.value), '{"a":1}', `box leaked into the result: ${JSON.stringify(obj)}`);
 });
@@ -249,7 +248,7 @@ Deno.test('evaluator: the statement fallback still yields a completion value', a
     const { evaluator } = newEvaluator();
     // Multi-statement input takes the IIFE fallback branch, where the box is built
     // in-VM. MEASURED, node v24.18: `var x = 5; x * 2` -> {"type":"number","value":10}.
-    const r = await evaluator.evaluate({ expression: 'var __evStmt = 5; __evStmt * 2' } as RpcParams['evaluate']);
+    const r = await evaluator.evaluate({ expression: 'var __evStmt = 5; __evStmt * 2' });
     strictEqual(r.result?.type, 'number', `statement fallback lost its value: ${JSON.stringify(r)}`);
     strictEqual(r.result?.value, 10);
 });
@@ -261,7 +260,7 @@ Deno.test('evaluator: the statement fallback honours awaitPromise:false too', as
     const r = await evaluator.evaluate({
         expression: 'var __evP = 1; new Promise(r=>setTimeout(()=>r(7),150))',
         awaitPromise: false,
-    } as RpcParams['evaluate']);
+    });
     strictEqual(r.result?.subtype, 'promise', `fallback resolved the Promise anyway: ${JSON.stringify(r)}`);
     strictEqual(r.result?.value, undefined);
 });
@@ -270,7 +269,7 @@ Deno.test('evaluator: top-level await still works through the box', async () => 
     const { evaluator } = newEvaluator();
     // A top-level await expression is not a Promise once evaluated, so it must come
     // back as the awaited value regardless of awaitPromise.
-    const r = await evaluator.evaluate({ expression: 'await Promise.resolve(41) + 1' } as RpcParams['evaluate']);
+    const r = await evaluator.evaluate({ expression: 'await Promise.resolve(41) + 1' });
     strictEqual(r.result?.type, 'number', `top-level await broke: ${JSON.stringify(r)}`);
     strictEqual(r.result?.value, 42);
 });
@@ -288,7 +287,7 @@ Deno.test('evaluator: runScript honours awaitPromise', async () => {
         scriptId: compiled.scriptId,
         awaitPromise: true,
         returnByValue: true,
-    } as RpcParams['runScript']);
+    });
     strictEqual(run.result?.type, 'number', `awaitPromise was ignored: ${JSON.stringify(run)}`);
     strictEqual(run.result?.value, 5);
 });
@@ -298,7 +297,7 @@ Deno.test('evaluator: runScript without awaitPromise reports the Promise', async
     // The complement: absent the flag, the Promise handle is what DevTools gets.
     const compiled = compile(evaluator, 'Promise.resolve(5)');
     if (!compiled.scriptId) throw new Error(`compile failed: ${JSON.stringify(compiled)}`);
-    const run = await evaluator.runScript({ scriptId: compiled.scriptId } as RpcParams['runScript']);
+    const run = await evaluator.runScript({ scriptId: compiled.scriptId });
     strictEqual(run.result?.subtype, 'promise', `expected the Promise handle, got ${JSON.stringify(run)}`);
 });
 
@@ -321,14 +320,14 @@ Deno.test('evaluator: evaluation cannot abort on a re-entrant module shape', asy
         '(async () => (await import("node:path")).join("a","b"))()',
     ];
     for (const expression of shapes) {
-        const r = await evaluator.evaluate({ expression, awaitPromise: true } as RpcParams['evaluate']);
+        const r = await evaluator.evaluate({ expression, awaitPromise: true });
         ok(r.result !== undefined, `no result for ${expression}: ${JSON.stringify(r)}`);
     }
     // Concurrent runScript on ONE persisted scriptId: both reach .eval() on the same
     // engine.Module, the second while the first may still be evaluating.
     const compiled = compile(evaluator, 'new Promise(r=>setTimeout(()=>r("done"),150))');
     if (!compiled.scriptId) throw new Error(`compile failed: ${JSON.stringify(compiled)}`);
-    const q = { scriptId: compiled.scriptId, awaitPromise: true, returnByValue: true } as RpcParams['runScript'];
+    const q = { scriptId: compiled.scriptId, awaitPromise: true, returnByValue: true };
     const [a, b, c] = await Promise.all([
         evaluator.runScript(q),
         evaluator.runScript(q),

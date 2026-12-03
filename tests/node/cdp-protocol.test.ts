@@ -1,4 +1,4 @@
-import { ok, rejects, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import { CdpChannel, handleDevToolsConnection, type ConnectionDeps } from '../../src/inspector/worker/connection';
 import { CDPDispatcher, CDPError, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
 import { registerProtocolHandlers } from '../../src/inspector/domains/protocol';
@@ -211,7 +211,7 @@ Deno.test('cdp: a superseded resume cannot resume a later session pause', async 
     strictEqual(resumes, 1, 'the stale A resume must not resume B native execution');
     strictEqual(pausedFlips.at(-1), true, 'the stale A resume must not clear B pause mode');
     strictEqual(
-        JSON.parse(JSON.stringify(second.sent.map((raw) => JSON.parse(raw)))).filter((message: Record<string, unknown>) => message.method === 'Debugger.resumed').length,
+        second.sent.map((raw) => JSON.parse(raw)).filter((message: Record<string, unknown>) => message.method === 'Debugger.resumed').length,
         0,
         'the stale A resume must not emit Debugger.resumed to B',
     );
@@ -262,7 +262,7 @@ Deno.test('cdp: concurrent resumes share one release and commit once', async () 
 Deno.test('cdp: nested target commands inherit and gate the session context', async () => {
     const dispatcher = new CDPDispatcher();
     const events: string[] = [];
-    const target = new TargetDomain(dispatcher, (method) => events.push(method));
+    new TargetDomain(dispatcher, (method) => events.push(method));
     let finish!: () => void;
     let observed: unknown;
     dispatcher.register('Runtime.evaluate', (_params, session) => {
@@ -281,7 +281,6 @@ Deno.test('cdp: nested target commands inherit and gate the session context', as
     finish();
     await request;
     strictEqual(events.length, 0, 'a stale nested command must not emit a response event');
-    void target;
 });
 
 Deno.test('cdp: a socket error detaches every domain, like a close', () => {
@@ -320,7 +319,7 @@ Deno.test('cdp: superseding a socket releases the displaced session, not just th
     const first = new FakeSocket();
     handleDevToolsConnection(first as unknown as WebSocket, deps);
     await dispatcher.dispatch('Fetch.enable', {});
-    fetchDomain.onInterceptRequest({ requestId: 'held', url: 'http://example.test/x', method: 'GET', headers: {} } as unknown as Parameters<FetchDomain['onInterceptRequest']>[0]);
+    fetchDomain.onInterceptRequest({ requestId: 'held', url: 'http://example.test/x', method: 'GET', headers: {} });
     strictEqual(settled.length, 0, 'the request must be held while the first client is attached');
 
     // A second DevTools attaches. The first client is gone; its held request must be
@@ -345,7 +344,7 @@ Deno.test('cdp: a new session does not inherit the previous session\'s Fetch int
     handleDevToolsConnection(new FakeSocket() as unknown as WebSocket, deps);
     settled.length = 0;
     // The new client has sent no Fetch.enable, so this must pass straight through.
-    fetchDomain.onInterceptRequest({ requestId: 'after', url: 'http://example.test/y', method: 'GET', headers: {} } as unknown as Parameters<FetchDomain['onInterceptRequest']>[0]);
+    fetchDomain.onInterceptRequest({ requestId: 'after', url: 'http://example.test/y', method: 'GET', headers: {} });
     strictEqual(settled.length, 1);
     strictEqual(settled[0]?.result, null, 'interception must not carry over into a new session');
 });
@@ -369,43 +368,34 @@ Deno.test('cdp: malformed params return InvalidParams instead of dispatching wit
     strictEqual(JSON.parse(socket.sent[0]!).error.code, CdpErrorCode.InvalidParams);
 });
 
-Deno.test('cdp: Target.sendMessageToTarget dispatches nested commands', async () => {
-    const dispatcher = new CDPDispatcher();
-    const events: Array<{ method: string; params: unknown }> = [];
-    new TargetDomain(dispatcher, (method, params) => events.push({ method, params }));
-    dispatcher.register('Runtime.evaluate', () => ({ result: { type: 'number', value: 42 } }));
+for (const { name, params, response } of [
+    {
+        name: 'dispatches nested commands', params: { expression: '40 + 2' },
+        response: { id: 7, result: { result: { type: 'number', value: 42 } } },
+    },
+    {
+        name: 'preserves nested InvalidParams errors', params: 'not-object',
+        response: { id: 8, error: { code: CdpErrorCode.InvalidParams, message: 'CDP params must be an object' } },
+    },
+]) {
+    Deno.test(`cdp: Target.sendMessageToTarget ${name}`, async () => {
+        const dispatcher = new CDPDispatcher();
+        const events: Array<{ method: string; params: unknown }> = [];
+        new TargetDomain(dispatcher, (method, params) => events.push({ method, params }));
+        dispatcher.register('Runtime.evaluate', () => ({ result: { type: 'number', value: 42 } }));
 
-    await dispatcher.dispatch('Target.sendMessageToTarget', {
-        sessionId: 'session-1',
-        message: JSON.stringify({ id: 7, method: 'Runtime.evaluate', params: { expression: '40 + 2' } }),
+        await dispatcher.dispatch('Target.sendMessageToTarget', {
+            sessionId: 'session-1',
+            message: JSON.stringify({ id: response.id, method: 'Runtime.evaluate', params }),
+        });
+
+        strictEqual(events.length, 1);
+        strictEqual(events[0]?.method, 'Target.receivedMessageFromTarget');
+        const eventParams = events[0]?.params as { sessionId?: string; message?: string };
+        strictEqual(eventParams.sessionId, 'session-1');
+        deepStrictEqual(JSON.parse(eventParams.message ?? '{}'), response);
     });
-
-    strictEqual(events.length, 1);
-    strictEqual(events[0]?.method, 'Target.receivedMessageFromTarget');
-    const eventParams = events[0]?.params as { sessionId?: string; message?: string };
-    strictEqual(eventParams.sessionId, 'session-1');
-    const nested = JSON.parse(eventParams.message ?? '{}');
-    strictEqual(nested.id, 7);
-    strictEqual(nested.result.result.value, 42);
-});
-
-Deno.test('cdp: Target.sendMessageToTarget preserves nested InvalidParams errors', async () => {
-    const dispatcher = new CDPDispatcher();
-    const events: Array<{ method: string; params: unknown }> = [];
-    new TargetDomain(dispatcher, (method, params) => events.push({ method, params }));
-    dispatcher.register('Runtime.evaluate', () => ({ result: { type: 'undefined' } }));
-
-    await dispatcher.dispatch('Target.sendMessageToTarget', {
-        sessionId: 'session-1',
-        message: JSON.stringify({ id: 8, method: 'Runtime.evaluate', params: 'not-object' }),
-    });
-
-    strictEqual(events.length, 1);
-    const eventParams = events[0]?.params as { message?: string };
-    const nested = JSON.parse(eventParams.message ?? '{}');
-    strictEqual(nested.id, 8);
-    strictEqual(nested.error.code, CdpErrorCode.InvalidParams);
-});
+}
 
 Deno.test('cdp: Target domain reports the same target type as discovery', async () => {
     const dispatcher = new CDPDispatcher();

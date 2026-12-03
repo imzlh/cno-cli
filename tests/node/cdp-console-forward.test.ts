@@ -18,7 +18,7 @@
  * ConsoleDomain's separate backlog never surfaced it.
  */
 
-import { ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { RuntimeDomain } from '../../src/inspector/domains/runtime';
 import { ConsoleDomain } from '../../src/inspector/domains/console';
 import { CDPDispatcher } from '../../src/inspector/worker/dispatcher';
@@ -61,7 +61,7 @@ function log(h: Harness, text: string): void {
         args: [{ type: 'string', value: text }],
         timestamp: 1000,
         callFrames: [],
-    } as unknown as ConsolePayload);
+    });
 }
 
 /** The text of each forwarded message, in order. */
@@ -82,11 +82,10 @@ Deno.test('console forward: Runtime.enable replays what was missed', async () =>
     strictEqual(h.consoleApi().length, 0);
 
     await h.dispatcher.dispatch('Runtime.enable', {});
-    strictEqual(h.consoleApi().length, 3, 'every buffered message must be replayed');
-    strictEqual(texts(h).join(','), 'tick 1,tick 2,tick 3', 'and in the original order');
+    deepStrictEqual(texts(h), ['tick 1', 'tick 2', 'tick 3'], 'every buffered message must be replayed in order');
     log(h, 'live-1');
     log(h, 'live-2');
-    strictEqual(texts(h).join(','), 'tick 1,tick 2,tick 3,live-1,live-2',
+    deepStrictEqual(texts(h), ['tick 1', 'tick 2', 'tick 3', 'live-1', 'live-2'],
         'enabled Runtime must replay history and forward live messages');
 });
 
@@ -117,7 +116,7 @@ Deno.test('console forward: detach buffers again so a reattach sees output', asy
     // Reattach.
     h.domain.setConnected(true);
     await h.dispatcher.dispatch('Runtime.enable', {});
-    strictEqual(texts(h).join(','), 'session-1,while-detached-1,while-detached-2',
+    deepStrictEqual(texts(h), ['session-1', 'while-detached-1', 'while-detached-2'],
         'a reattaching frontend must receive what it missed');
 });
 
@@ -127,7 +126,7 @@ Deno.test('console forward: Runtime.disable stops forwarding', async () => {
     log(h, 'a');
     await h.dispatcher.dispatch('Runtime.disable', {});
     log(h, 'b');
-    strictEqual(texts(h).join(','), 'a', 'a disabled Runtime must not forward');
+    deepStrictEqual(texts(h), ['a'], 'a disabled Runtime must not forward');
 });
 
 Deno.test('console forward: the backlog is bounded', () => {
@@ -150,14 +149,12 @@ Deno.test('console forward: the level mapping is preserved', async () => {
     for (const method of ['log', 'warn', 'error', 'info', 'debug']) {
         h.domain.onConsole({
             method, args: [{ type: 'string', value: method }], timestamp: 1, callFrames: [],
-        } as unknown as ConsolePayload);
+        });
     }
     const types = h.consoleApi().map((e) => String(e.params.type));
     // consoleAPICalledType maps the raw console method to a CDP type; `warn`
     // becomes `warning` in CDP.
-    strictEqual(types.length, 5);
-    ok(types.includes('warning'), `warn must map to the CDP warning type, got ${JSON.stringify(types)}`);
-    ok(types.includes('error'), 'error must be preserved');
+    deepStrictEqual(types, ['log', 'warning', 'error', 'info', 'debug']);
 });
 
 Deno.test('console forward: Console and Runtime domains buffer independently', async () => {
@@ -165,18 +162,14 @@ Deno.test('console forward: Console and Runtime domains buffer independently', a
     // defines them. MEASURED case C: Console.enable alone yielded 15
     // Console.messageAdded and 0 Runtime.consoleAPICalled, so the two are genuinely
     // separate subscriptions and neither may be driven off the other's flag.
-    const dispatcher = new CDPDispatcher();
-    const events: Emitted[] = [];
-    const emit = (method: string, params: unknown): void => {
+    const { domain: runtime, dispatcher, events } = newRuntime();
+    const consoleDomain = new ConsoleDomain(dispatcher, (method, params) => {
         events.push({ method, params: params as Record<string, unknown> });
-    };
-    const rpc = { call: () => Promise.resolve({}), notify: () => {}, isPaused: () => false } as unknown as WorkerEndpoint;
-    const runtime = new RuntimeDomain(dispatcher, emit, rpc);
-    const consoleDomain = new ConsoleDomain(dispatcher, emit);
+    });
 
-    const payload = {
+    const payload: ConsolePayload = {
         method: 'log', args: [{ type: 'string', value: 'x' }], timestamp: 1, callFrames: [],
-    } as unknown as ConsolePayload;
+    };
     consoleDomain.onConsole(payload.method, payload.args, payload.timestamp, payload.callFrames);
     runtime.onConsole(payload);
 
