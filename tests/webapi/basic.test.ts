@@ -46,7 +46,7 @@ Deno.test('setTimeout: fires after delay', async () => {
 // --- 4. setTimeout passes arguments ---------------------------------------
 
 Deno.test('setTimeout: forwards arguments', async () => {
-    const args = await new Promise<any[]>((resolve) => {
+    const args = await new Promise<[number, string]>((resolve) => {
         setTimeout((a: number, b: string) => resolve([a, b]), 1, 42, 'hi');
     });
     strictEqual(args[0], 42);
@@ -302,7 +302,7 @@ Deno.test('timers upstream: queueMicrotask ignores global Date overrides', async
 Deno.test('structuredClone: deep clones nested object', () => {
     const o = { a: { b: [1, 2, 3] } };
     const c = structuredClone(o);
-    (o.a.b as number[]).push(4);
+    o.a.b.push(4);
     strictEqual(c.a.b.length, 3);
     ok(c !== o);
     ok(c.a !== o.a);
@@ -327,7 +327,7 @@ Deno.test('structuredClone: preserves repeated built-in object identity', () => 
 });
 
 Deno.test('structuredClone: preserves sparse array holes', () => {
-    const arr = [1, , 3] as number[];
+    const arr = [1, , 3];
     const cloned = structuredClone(arr);
     strictEqual(cloned.length, 3);
     strictEqual(0 in cloned, true);
@@ -380,8 +380,7 @@ Deno.test('structuredClone: ignores symbol-keyed properties and rejects symbol v
 });
 
 Deno.test('structuredClone: clones boxed primitives without custom properties', () => {
-    const number = new Number(7) as Number & { extra?: string };
-    number.extra = 'drop';
+    const number = Object.assign(new Number(7), { extra: 'drop' });
     const string = new String('abc');
     const boolean = new Boolean(true);
     const cloned = structuredClone({ number, string, boolean });
@@ -406,27 +405,20 @@ for (const transfer of [false, true]) {
     });
 }
 
-Deno.test('structuredClone: reads ArrayBuffer internal slots, not shadowed properties', () => {
-    const fixed = new ArrayBuffer(4);
-    Object.defineProperties(fixed, {
-        resizable: { value: true },
-        maxByteLength: { value: 1 },
-        slice: { value: () => { throw new Error('shadowed slice called'); } },
+for (const resizable of [false, true]) {
+    Deno.test(`structuredClone: reads ${resizable ? 'resizable' : 'fixed'} ArrayBuffer internal slots, not shadowed properties`, () => {
+        const source = resizable ? new ArrayBuffer(4, { maxByteLength: 16 }) : new ArrayBuffer(4);
+        Object.defineProperties(source, {
+            resizable: { value: !resizable },
+            maxByteLength: { value: resizable ? 4 : 1 },
+            slice: { value: () => { throw new Error('shadowed slice called'); } },
+        });
+        const cloned = structuredClone(source);
+        strictEqual(cloned.byteLength, 4);
+        strictEqual(cloned.resizable, resizable);
+        if (resizable) strictEqual(cloned.maxByteLength, 16);
     });
-    const fixedClone = structuredClone(fixed);
-    strictEqual(fixedClone.byteLength, 4);
-    strictEqual(fixedClone.resizable, false);
-
-    const resizable = new ArrayBuffer(4, { maxByteLength: 16 });
-    Object.defineProperties(resizable, {
-        resizable: { value: false },
-        maxByteLength: { value: 4 },
-        slice: { value: () => { throw new Error('shadowed slice called'); } },
-    });
-    const resizableClone = structuredClone(resizable);
-    strictEqual(resizableClone.resizable, true);
-    strictEqual(resizableClone.maxByteLength, 16);
-});
+}
 
 Deno.test('structuredClone: preserves ArrayBuffer identity without transfer', () => {
     const ab = new ArrayBuffer(4);
@@ -630,8 +622,8 @@ Deno.test('structuredClone: transfers buffers nested in Map and Set', () => {
     const map = new Map([['buf', ab]]);
     const set = new Set([ab]);
     const cloned = structuredClone({ map, set }, { transfer: [ab] });
-    const mapBuffer = cloned.map.get('buf') as ArrayBuffer;
-    const [setBuffer] = cloned.set as Set<ArrayBuffer>;
+    const mapBuffer = cloned.map.get('buf');
+    const [setBuffer] = cloned.set;
     ok(mapBuffer instanceof ArrayBuffer);
     strictEqual(mapBuffer, setBuffer);
     strictEqual(new Uint8Array(mapBuffer)[2], 5);
@@ -643,7 +635,7 @@ Deno.test('structuredClone: transfers ArrayBuffer used as Map key', () => {
     new Uint8Array(ab).set([6, 7, 8, 9]);
     const map = new Map([[ab, { tag: 'keyed' }]]);
     const cloned = structuredClone({ map, ref: ab }, { transfer: [ab] });
-    const [key] = cloned.map.keys() as IterableIterator<ArrayBuffer>;
+    const [key] = cloned.map.keys();
     ok(key instanceof ArrayBuffer);
     strictEqual(key, cloned.ref);
     strictEqual(new Uint8Array(key)[0], 6);
