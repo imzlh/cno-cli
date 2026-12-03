@@ -128,57 +128,29 @@ Deno.test('timers cross-impl: global Immediate lifecycle is safe after it fires'
     strictEqual(immediate.close(), immediate);
 });
 
-Deno.test('timers cross-impl: global clearImmediate updates a module Immediate wrapper', () => {
-    const immediate = timers.setImmediate(() => {});
-    g.clearImmediate(immediate as never);
-    strictEqual(immediate.hasRef(), false);
-    strictEqual(immediate.ref(), immediate);
-    strictEqual(immediate.unref(), immediate);
-    strictEqual(immediate.close(), immediate);
-});
-
-Deno.test('timers cross-impl: module clearImmediate updates a global Immediate wrapper', () => {
-    const immediate = g.setImmediate(() => {}) as unknown as {
-        hasRef(): boolean;
-        ref(): unknown;
-        unref(): unknown;
-        close(): unknown;
-    };
-    timers.clearImmediate(immediate as never);
-    strictEqual(immediate.hasRef(), false);
-    strictEqual(immediate.ref(), immediate);
-    strictEqual(immediate.unref(), immediate);
-    strictEqual(immediate.close(), immediate);
-});
-
-Deno.test('timers cross-impl: module clearImmediate accepts a numeric native id', () => {
-    const immediate = timers.setImmediate(() => {});
-    timers.clearImmediate(Number(immediate));
-    strictEqual(immediate.hasRef(), false);
-    strictEqual(immediate.ref(), immediate);
-    strictEqual(immediate.unref(), immediate);
-    strictEqual(immediate.close(), immediate);
-});
-
-Deno.test('timers cross-impl: Immediate ref state toggles on both wrappers', () => {
-    const globalImmediate = g.setImmediate(() => {});
-    strictEqual(globalImmediate.hasRef(), true);
-    globalImmediate.unref();
-    strictEqual(globalImmediate.hasRef(), false);
-    globalImmediate.ref();
-    strictEqual(globalImmediate.hasRef(), true);
-    timers.clearImmediate(globalImmediate);
-    strictEqual(globalImmediate.hasRef(), false);
-
-    const moduleImmediate = timers.setImmediate(() => {});
-    strictEqual(moduleImmediate.hasRef(), true);
-    moduleImmediate.unref();
-    strictEqual(moduleImmediate.hasRef(), false);
-    moduleImmediate.ref();
-    strictEqual(moduleImmediate.hasRef(), true);
-    g.clearImmediate(moduleImmediate as never);
-    strictEqual(moduleImmediate.hasRef(), false);
-});
+for (const [name, schedule, clear, numeric] of [
+    ['global clear/module wrapper', timers.setImmediate, g.clearImmediate, false],
+    ['module clear/global wrapper', g.setImmediate, timers.clearImmediate, false],
+    ['module clear/numeric id', timers.setImmediate, timers.clearImmediate, true],
+] as const) {
+    Deno.test(`timers cross-impl: ${name} preserves Immediate ref and closed state`, () => {
+        for (const toggle of [false, true]) {
+            const immediate = schedule(() => {});
+            if (toggle) {
+                strictEqual(immediate.hasRef(), true);
+                immediate.unref();
+                strictEqual(immediate.hasRef(), false);
+                immediate.ref();
+                strictEqual(immediate.hasRef(), true);
+            }
+            clear((numeric ? Number(immediate) : immediate) as never);
+            strictEqual(immediate.hasRef(), false);
+            strictEqual(immediate.ref(), immediate);
+            strictEqual(immediate.unref(), immediate);
+            strictEqual(immediate.close(), immediate);
+        }
+    });
+}
 
 Deno.test('timers cross-impl: Timeout and Immediate handles have distinct ids', () => {
     const timeout = timers.setTimeout(() => {}, 5000);
