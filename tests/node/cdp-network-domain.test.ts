@@ -12,7 +12,7 @@
  * it is reasoning from the spec rather than from a measured Node run.
  */
 
-import { deepEqual, deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import { NetworkDomain } from '../../src/inspector/domains/network';
 import { Hooks } from '../../src/inspector/main/hooks';
 import type { Serializer } from '../../src/inspector/main/remote-object';
@@ -27,9 +27,7 @@ const PREVIEW_CAP = getTierLimits().inspectorPreviewBodyBytes;
 
 interface Rec { method: string; params: Record<string, unknown> }
 
-function newDomain(
-    call: (method: string, params: unknown) => unknown = () => ({}),
-): { net: NetworkDomain; dispatcher: CDPDispatcher; events: Rec[] } {
+function newDomain(call: (method: string, params: unknown) => unknown = () => ({})) {
     const dispatcher = new CDPDispatcher();
     const events: Rec[] = [];
     const rpc = { call, notify: () => {} } as unknown as WorkerEndpoint;
@@ -47,16 +45,16 @@ async function enabledDomain(): Promise<ReturnType<typeof newDomain>> {
     return domain;
 }
 
-function fetchReq(net: NetworkDomain, id: string, t = 1, url = 'https://example.test/a'): void {
+function fetchReq(net: NetworkDomain, id: string, t = 1): void {
     net.onFetchEvent({
         ev: NetFetchKind.Req, source: 'fetch', requestId: id, timestamp: t,
-        url, method: 'GET', headers: {}, resourceType: 'Fetch',
+        url: 'https://example.test/a', method: 'GET', headers: {}, resourceType: 'Fetch',
     });
 }
-function fetchRes(net: NetworkDomain, id: string, t = 2, status = 200): void {
+function fetchRes(net: NetworkDomain, id: string, t = 2): void {
     net.onFetchEvent({
         ev: NetFetchKind.Res, source: 'fetch', requestId: id, timestamp: t,
-        url: 'https://example.test/a', status, headers: { 'content-type': 'text/plain' },
+        url: 'https://example.test/a', status: 200, headers: { 'content-type': 'text/plain' },
     });
 }
 function fetchData(net: NetworkDomain, id: string, n: number, t = 3, data: Uint8Array = new Uint8Array(0)): void {
@@ -70,7 +68,7 @@ function fetchDone(net: NetworkDomain, id: string, success = true, t = 4, errorT
         ev: NetFetchKind.Done, source: 'fetch', requestId: id, timestamp: t,
         success, errorText, body,
         totalBytes: body?.reduce((total, chunk) => total + chunk.byteLength, 0),
-    } as Parameters<NetworkDomain['onFetchEvent']>[0]);
+    });
 }
 
 const forId = (events: Rec[], id: string): string[] =>
@@ -111,8 +109,8 @@ for (const source of ['fetch', 'serve'] as const) {
             hook.onData?.({ requestId: 'cached', timestamp: 3, data: history });
             strictEqual(events.filter(event => event.method === 'Network.dataReceived').length, 0);
             hook.onFinished?.({ requestId: 'cached', timestamp: 4, success: true });
-            const cached = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'cached' }) as { body: string };
-            strictEqual(cached.body, 'history');
+            deepStrictEqual(await dispatcher.dispatch('Network.getResponseBody', { requestId: 'cached' }),
+                { body: 'history', base64Encoded: false });
             strictEqual(events.find(event => event.method === 'Network.loadingFinished')?.params.encodedDataLength, history.byteLength);
 
             start('live');
@@ -138,23 +136,18 @@ for (const source of ['fetch', 'serve'] as const) {
 // ── 1. lifecycle: every started request reaches a terminal event ──────
 
 Deno.test('network: a successful request runs requestWillBeSent -> responseReceived -> loadingFinished', async () => {
-    const { net, dispatcher, events } = await enabledDomain();
+    const { net, events } = await enabledDomain();
     fetchReq(net, 'r1');
     fetchRes(net, 'r1');
     fetchData(net, 'r1', 16);
     fetchDone(net, 'r1', true);
 
-    const seq = forId(events, 'r1');
-    ok(seq.includes('Network.requestWillBeSent'), 'missing requestWillBeSent');
-    ok(seq.includes('Network.responseReceived'), 'missing responseReceived');
-    ok(seq.includes('Network.dataReceived'), 'missing dataReceived');
-    ok(seq.includes('Network.loadingFinished'), 'missing terminal loadingFinished');
-    // Ordering: the start must precede the terminal event.
-    ok(seq.indexOf('Network.requestWillBeSent') < seq.indexOf('Network.loadingFinished'));
+    const lifecycle = ['Network.requestWillBeSent', 'Network.responseReceived', 'Network.dataReceived', 'Network.loadingFinished'];
+    deepStrictEqual(forId(events, 'r1').filter(method => lifecycle.includes(method)), lifecycle);
 });
 
 Deno.test('network: request initiator exposes its script call frame', async () => {
-    const { net, dispatcher, events } = await enabledDomain();
+    const { net, events } = await enabledDomain();
     const callFrame = {
         functionName: 'load', scriptId: 'script-1', url: 'https://example.test/app.js',
         lineNumber: 12, columnNumber: 3,
@@ -165,7 +158,7 @@ Deno.test('network: request initiator exposes its script call frame', async () =
     });
 
     const request = events.find((event) => event.method === 'Network.requestWillBeSent');
-    deepEqual(request?.params.initiator, {
+    deepStrictEqual(request?.params.initiator, {
         type: 'script',
         url: callFrame.url,
         lineNumber: callFrame.lineNumber,
@@ -175,7 +168,7 @@ Deno.test('network: request initiator exposes its script call frame', async () =
 });
 
 Deno.test('network: a failed request still reaches a terminal loadingFailed', async () => {
-    const { net, dispatcher, events } = await enabledDomain();
+    const { net, events } = await enabledDomain();
     fetchReq(net, 'r2');
     fetchDone(net, 'r2', false, 4, 'net::ERR_CONNECTION_REFUSED');
 
@@ -183,7 +176,9 @@ Deno.test('network: a failed request still reaches a terminal loadingFailed', as
     ok(seq.includes('Network.loadingFailed'), 'a failed request must reach loadingFailed');
     ok(!seq.includes('Network.loadingFinished'), 'must not report both terminal events');
     const failed = events.find((e) => e.method === 'Network.loadingFailed');
-    strictEqual(failed?.params.errorText, 'net::ERR_CONNECTION_REFUSED');
+    deepStrictEqual(failed?.params, {
+        requestId: 'r2', timestamp: 4, type: 'Fetch', errorText: 'net::ERR_CONNECTION_REFUSED', canceled: false,
+    });
 });
 
 Deno.test('network: a request in flight when enable arrives is not reported at all', async () => {
@@ -198,8 +193,7 @@ Deno.test('network: a request in flight when enable arrives is not reported at a
     fetchData(net, 'early', 8);
     fetchDone(net, 'early', true);
 
-    strictEqual(forId(events, 'early').length, 0,
-        `no event may reference a request that was never announced, got ${forId(events, 'early').join(',')}`);
+    deepStrictEqual(forId(events, 'early'), [], 'no event may reference a request that was never announced');
 });
 
 Deno.test('network: an unannounced request still releases its requestId-keyed state', async () => {
@@ -221,10 +215,10 @@ Deno.test('network: dropped-body metadata preserves the unavailable threshold', 
     fetchData(net, 'B', 1);
     fetchDone(net, 'A', true);
     fetchDone(net, 'B', true);
-    const empty = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'A' }) as { body: string };
-    strictEqual(empty.body, '');
-    const unavailable = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'B' }) as { body: string };
-    strictEqual(unavailable.body, 'Content too large to display');
+    deepStrictEqual(await dispatcher.dispatch('Network.getResponseBody', { requestId: 'A' }),
+        { body: '', base64Encoded: false });
+    deepStrictEqual(await dispatcher.dispatch('Network.getResponseBody', { requestId: 'B' }),
+        { body: 'Content too large to display', base64Encoded: false });
 });
 
 Deno.test('network: an oversized completed body does not evict readable cached bodies', async () => {
@@ -240,23 +234,27 @@ Deno.test('network: an oversized completed body does not evict readable cached b
     net.onFetchEvent({
         ev: NetFetchKind.Done, source: 'fetch', requestId: 'big-complete', timestamp: 4,
         success: true, body: [new Uint8Array(over)], totalBytes: over,
-    } as Parameters<NetworkDomain['onFetchEvent']>[0]);
+    });
 
-    const small = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'small' }) as { body: string };
-    strictEqual(small.body, 'small body', 'an oversized response must not discard an existing readable body');
-    const big = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'big-complete' }) as { body: string };
-    strictEqual(big.body, 'Content too large to display');
+    deepStrictEqual(await dispatcher.dispatch('Network.getResponseBody', { requestId: 'small' }),
+        { body: 'small body', base64Encoded: false }, 'an oversized response must not discard an existing readable body');
+    deepStrictEqual(await dispatcher.dispatch('Network.getResponseBody', { requestId: 'big-complete' }),
+        { body: 'Content too large to display', base64Encoded: false });
 });
 
 // ── 3. getResponseBody / getRequestPostData on ids that do not exist ──
 
-Deno.test('network: body commands reject unknown requestIds', async () => {
-    const { dispatcher } = await enabledDomain();
-    for (const method of ['Network.getResponseBody', 'Network.streamResourceContent', 'Network.getRequestPostData']) {
-        await expectError(() => dispatcher.dispatch(method, { requestId: 'never-existed' }),
-            CdpErrorCode.InvalidParams, method);
-    }
-});
+for (const { name, params } of [
+    { name: 'body commands reject unknown requestIds', params: { requestId: 'never-existed' } },
+    { name: 'commands requiring requestId reject a missing param', params: {} },
+]) {
+    Deno.test(`network: ${name}`, async () => {
+        const { dispatcher } = await enabledDomain();
+        for (const method of ['Network.getResponseBody', 'Network.streamResourceContent', 'Network.getRequestPostData']) {
+            await expectError(() => dispatcher.dispatch(method, params), CdpErrorCode.InvalidParams, method);
+        }
+    });
+}
 
 Deno.test('network: getResponseBody after the body was evicted is an error, not empty', async () => {
     const { net, dispatcher } = await enabledDomain();
@@ -321,25 +319,16 @@ Deno.test('network: searchInResponseBody on a truncated body says so instead of 
     fetchData(net, 'big', over);
     fetchDone(net, 'big', true);
     // Precondition: getResponseBody reports it as unavailable rather than real bytes.
-    const got = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'big' }) as { body: string };
-    strictEqual(got.body, 'Content too large to display', 'precondition: entry is truncated');
+    deepStrictEqual(await dispatcher.dispatch('Network.getResponseBody', { requestId: 'big' }),
+        { body: 'Content too large to display', base64Encoded: false }, 'precondition: entry is truncated');
     await expectError(() => dispatcher.dispatch('Network.searchInResponseBody',
         { requestId: 'big', query: 'anything' }), CdpErrorCode.InvalidParams, 'truncated body');
 });
-
-
 
 Deno.test('network: unknown Network method reports method-not-found', async () => {
     const { dispatcher } = newDomain();
     await expectError(() => dispatcher.dispatch('Network.thisDoesNotExist', {}),
         CdpErrorCode.MethodNotFound, 'unknown method');
-});
-
-Deno.test('network: commands requiring requestId reject a missing param', async () => {
-    const { dispatcher } = await enabledDomain();
-    for (const method of ['Network.getResponseBody', 'Network.getRequestPostData', 'Network.streamResourceContent']) {
-        await expectError(() => dispatcher.dispatch(method, {}), CdpErrorCode.InvalidParams, `${method} missing`);
-    }
 });
 
 Deno.test('network: commands requiring requestId reject wrong param types', async () => {
@@ -352,23 +341,7 @@ Deno.test('network: commands requiring requestId reject wrong param types', asyn
 });
 
 Deno.test('network: setter commands reject a missing or wrong-typed required param', async () => {
-    // This test previously asserted the OPPOSITE — that every one of these was
-    // absorbed and answered success. That leniency was not harmless: each of the
-    // first three performs a DESTRUCTIVE state change on the degraded path.
-    //   setExtraHTTPHeaders {}        -> stringHeadersFromRecord(undefined) -> {}
-    //                                    -> silently WIPED a previously-set
-    //                                       override, answering {} as success.
-    //   setUserAgentOverride {ua:12345} -> str() -> undefined -> CLEARED the
-    //                                       installed override, answering success.
-    //   deleteCookies {}              -> filter(c.name !== undefined) kept every
-    //                                    cookie, so a client that deleted one and
-    //                                    saw success still had it.
-    //   setCookie {}                  -> stored an empty-NAME cookie, observable
-    //                                    via getCookies, and claimed
-    //                                    {success:true}.
-    //   setCookies {cookies:'nope'}   -> stored nothing, reported the batch set.
-    // A malformed command must not mutate state and must not claim success. All
-    // of these are `required` in the CDP spec.
+    // Required-param validation must reject malformed commands before they mutate state.
     const { dispatcher } = await enabledDomain();
     const cases: Array<[string, Record<string, unknown>]> = [
         ['Network.setExtraHTTPHeaders', {}],
@@ -401,8 +374,8 @@ Deno.test('network: a rejected setter leaves previously-set state intact', async
     strictEqual(cookies[0]?.name, 'keep', 'the surviving cookie must be the one that was set');
     // And a well-formed delete still works.
     await dispatcher.dispatch('Network.deleteCookies', { name: 'keep' });
-    const after = await dispatcher.dispatch('Network.getCookies', {}) as { cookies: unknown[] };
-    strictEqual(after.cookies.length, 0, 'a well-formed deleteCookies must still delete');
+    deepStrictEqual(await dispatcher.dispatch('Network.getCookies', {}),
+        { cookies: [] }, 'a well-formed deleteCookies must still delete');
 });
 
 Deno.test('network: well-formed setter payloads are still accepted, and stay lenient inside', async () => {
@@ -428,8 +401,8 @@ Deno.test('network: emulateNetworkConditions does not claim to emulate what it c
     // reported that it had. A request for NO throttling is a real no-op and is
     // honoured; a request for actual emulation is refused.
     const { dispatcher } = await enabledDomain();
-    const can = await dispatcher.dispatch('Network.canEmulateNetworkConditions', {}) as { result: boolean };
-    strictEqual(can.result, false, 'precondition: this domain reports it cannot emulate');
+    deepStrictEqual(await dispatcher.dispatch('Network.canEmulateNetworkConditions', {}),
+        { result: false }, 'precondition: this domain reports it cannot emulate');
 
     await expectError(() => dispatcher.dispatch('Network.emulateNetworkConditions', {}),
         CdpErrorCode.InvalidParams, 'no params at all');
@@ -494,7 +467,7 @@ Deno.test('network: detach resets enable so session 2 does not inherit it', asyn
     // Regression: NetworkDomain had no setConnected at all and was absent from
     // ConnectionDeps, so `enabled` survived the client that set it -- the same
     // class of leak already fixed for Fetch.enable.
-    const { net, dispatcher, events } = await enabledDomain();
+    const { net, events } = await enabledDomain();
     net.setConnected(false);
     fetchReq(net, 's2');
     strictEqual(events.length, 0, 'a fresh session must not inherit Network.enable');
@@ -506,8 +479,8 @@ Deno.test('network: session 1 response bodies are not readable by session 2', as
     fetchRes(net, 'secret');
     fetchDone(net, 'secret', true, 4, undefined, [new TextEncoder().encode('session-1 payload')]);
     // Session 1 can read it.
-    const own = await dispatcher.dispatch('Network.getResponseBody', { requestId: 'secret' }) as { body: string };
-    strictEqual(own.body, 'session-1 payload');
+    deepStrictEqual(await dispatcher.dispatch('Network.getResponseBody', { requestId: 'secret' }),
+        { body: 'session-1 payload', base64Encoded: false });
 
     net.setConnected(false);              // detach
     await dispatcher.dispatch('Network.enable', {});   // session 2 enables
@@ -523,8 +496,8 @@ Deno.test('network: cookies set in session 1 do not leak into session 2', async 
 
     net.setConnected(false);
     await dispatcher.dispatch('Network.enable', {});
-    const after = await dispatcher.dispatch('Network.getCookies', {}) as { cookies: unknown[] };
-    strictEqual(after.cookies.length, 0, 'session 2 must not see session 1 cookies');
+    deepStrictEqual(await dispatcher.dispatch('Network.getCookies', {}),
+        { cookies: [] }, 'session 2 must not see session 1 cookies');
 });
 
 Deno.test('network: a request spanning a detach does not emit into session 2', async () => {
@@ -550,61 +523,58 @@ Deno.test('network: setConnected(true) does not clear live state', async () => {
 // ── 6. WebSocket lifecycle and its maps ──────────────────────────────
 
 Deno.test('network: a websocket runs created -> handshake -> frames -> closed', async () => {
-    const { net, dispatcher, events } = await enabledDomain();
+    const { net, events } = await enabledDomain();
     net.onWSEvent({
         ev: NetWSKind.Created, source: 'fetch', requestId: 'ws1', timestamp: 1,
         url: 'ws://127.0.0.1:9/s', requestHeaders: [['upgrade', 'websocket']],
-    } as Parameters<NetworkDomain['onWSEvent']>[0]);
+    });
     net.onWSEvent({
         ev: NetWSKind.Handshake, source: 'fetch', requestId: 'ws1', timestamp: 2,
         status: 101, headers: [['upgrade', 'websocket']],
-    } as Parameters<NetworkDomain['onWSEvent']>[0]);
+    });
     net.onWSEvent({
         ev: NetWSKind.Sent, source: 'fetch', requestId: 'ws1', timestamp: 3,
-        opcode: 1, masked: true, payloadData: 'ping',
-    } as Parameters<NetworkDomain['onWSEvent']>[0]);
+        opcode: 1, masked: true, payloadData: 'ping', payloadLength: 4,
+    });
     net.onWSEvent({
         ev: NetWSKind.Recv, source: 'fetch', requestId: 'ws1', timestamp: 4,
-        opcode: 1, masked: false, payloadData: 'pong',
-    } as Parameters<NetworkDomain['onWSEvent']>[0]);
+        opcode: 1, masked: false, payloadData: 'pong', payloadLength: 4,
+    });
     net.onWSEvent({
         ev: NetWSKind.Closed, source: 'fetch', requestId: 'ws1', timestamp: 5, code: 1000,
-    } as Parameters<NetworkDomain['onWSEvent']>[0]);
+    });
 
-    const seq = forId(events, 'ws1');
-    ok(seq.includes('Network.webSocketCreated'), 'missing webSocketCreated');
-    ok(seq.includes('Network.webSocketWillSendHandshakeRequest'), 'missing handshake request');
-    ok(seq.includes('Network.webSocketHandshakeResponseReceived'), 'missing handshake response');
-    ok(seq.includes('Network.webSocketFrameSent'), 'missing frameSent');
-    ok(seq.includes('Network.webSocketFrameReceived'), 'missing frameReceived');
-    ok(seq.includes('Network.webSocketClosed'), 'missing terminal webSocketClosed');
-    // A clean 1000 close is not an error.
-    ok(!seq.includes('Network.webSocketFrameError'), 'a normal close must not report frameError');
+    const lifecycle = [
+        'Network.webSocketCreated', 'Network.webSocketWillSendHandshakeRequest',
+        'Network.webSocketHandshakeResponseReceived', 'Network.webSocketFrameSent',
+        'Network.webSocketFrameReceived', 'Network.webSocketClosed',
+    ];
+    deepStrictEqual(forId(events, 'ws1').filter(method => lifecycle.includes(method) || method === 'Network.webSocketFrameError'), lifecycle);
 });
 
 Deno.test('network: a websocket upgrade does not also report an HTTP terminal event', async () => {
-    const { net, dispatcher, events } = await enabledDomain();
+    const { net, events } = await enabledDomain();
     net.onServeEvent({
         ev: NetServeKind.Req, source: 'serve', requestId: 'u1', timestamp: 1,
         url: 'http://127.0.0.1:8000/ws', method: 'GET',
         headers: { upgrade: 'websocket', connection: 'Upgrade' },
-    } as Parameters<NetworkDomain['onServeEvent']>[0]);
+    });
     net.onServeEvent({
         ev: NetServeKind.Done, source: 'serve', requestId: 'u1', timestamp: 2, success: true,
-    } as Parameters<NetworkDomain['onServeEvent']>[0]);
+    });
     const seq = forId(events, 'u1');
     ok(!seq.includes('Network.loadingFinished'), 'an upgrade must not close as a plain HTTP load');
 });
 
 Deno.test('network: websocket events for an unknown id do not crash', async () => {
-    const { net, dispatcher } = await enabledDomain();
+    const { net } = await enabledDomain();
     net.onWSEvent({
         ev: NetWSKind.Closed, source: 'fetch', requestId: 'never', timestamp: 1, code: 1006,
-    } as Parameters<NetworkDomain['onWSEvent']>[0]);
+    });
     net.onWSEvent({
         ev: NetWSKind.Recv, source: 'fetch', requestId: 'never2', timestamp: 2,
-        opcode: 1, masked: false, payloadData: 'x',
-    } as Parameters<NetworkDomain['onWSEvent']>[0]);
+        opcode: 1, masked: false, payloadData: 'x', payloadLength: 1,
+    });
 });
 
 // ── 7. staleness eviction must not evict a live long request ─────────
@@ -675,17 +645,16 @@ Deno.test('network: an abandoned request is evicted once it goes stale', async (
 
 /** Total entries across every requestId-keyed map. */
 function stateSize(net: NetworkDomain): number {
-    const n = net as unknown as Record<string, { size: number } | undefined>;
     const maps = ['responseBodyCache', 'requestBodyCache', 'pendingBodies', 'streamedBodies',
         'reqMeta', 'wsMeta', 'wsUpgradeRequests', 'announced', 'lastSeen'];
-    return maps.reduce((sum, m) => sum + (n[m]?.size ?? 0), 0);
+    return maps.reduce((sum, name) => sum + mapSize(net, name), 0);
 }
 function mapSize(net: NetworkDomain, name: string): number {
     return (net as unknown as Record<string, { size: number } | undefined>)[name]?.size ?? 0;
 }
 
 Deno.test('network: requests that never complete do not accumulate state', async () => {
-    const { net, dispatcher } = await enabledDomain();
+    const { net } = await enabledDomain();
 
     // Timestamps advance 1s per request, so by the end the early ids are far
     // past the 120s staleness cutoff and SHOULD have been reclaimed.
@@ -707,45 +676,27 @@ Deno.test('network: requests that never complete do not accumulate state', async
         + `pendingBodies=${mapSize(net, 'pendingBodies')})`);
 });
 
-Deno.test('network: closed client websockets release all request state', async () => {
-    const { net, dispatcher } = await enabledDomain();
-
-    for (let i = 0; i < 1000; i++) {
-        const id = `ws-${i}`;
-        net.onWSEvent({
-            ev: NetWSKind.Created, source: 'fetch', requestId: id, timestamp: i,
-            url: `ws://127.0.0.1:9/${id}`, requestHeaders: [['upgrade', 'websocket']],
-        } as Parameters<NetworkDomain['onWSEvent']>[0]);
-        net.onWSEvent({
-            ev: NetWSKind.Closed, source: 'fetch', requestId: id, timestamp: i, code: 1000,
-        } as Parameters<NetworkDomain['onWSEvent']>[0]);
-    }
-
-    strictEqual(stateSize(net), 0,
-        `1000 websocket open/close cycles left ${stateSize(net)} request state entries`);
-});
-
-Deno.test('network: mixed HTTP and websocket traffic retains bounded state', async () => {
-    const { net, dispatcher } = await enabledDomain();
-
-    for (let i = 0; i < 1000; i++) {
-        const id = `wsm-${i}`;
-        net.onWSEvent({
-            ev: NetWSKind.Created, source: 'fetch', requestId: id, timestamp: i,
-            url: `ws://127.0.0.1:9/${id}`, requestHeaders: [['upgrade', 'websocket']],
-        } as Parameters<NetworkDomain['onWSEvent']>[0]);
-        net.onWSEvent({
-            ev: NetWSKind.Closed, source: 'fetch', requestId: id, timestamp: i, code: 1000,
-        } as Parameters<NetworkDomain['onWSEvent']>[0]);
-        if (i % 50 === 0) {
-            fetchReq(net, `http-${i}`, i);
-            fetchDone(net, `http-${i}`, true, i);
+for (const mixed of [false, true]) {
+    Deno.test(`network: ${mixed ? 'mixed HTTP and websocket traffic retains bounded state' : 'closed client websockets release all request state'}`, async () => {
+        const { net } = await enabledDomain();
+        for (let i = 0; i < 1000; i++) {
+            const id = `ws-${i}`;
+            net.onWSEvent({
+                ev: NetWSKind.Created, source: 'fetch', requestId: id, timestamp: i,
+                url: `ws://127.0.0.1:9/${id}`, requestHeaders: [['upgrade', 'websocket']],
+            });
+            net.onWSEvent({
+                ev: NetWSKind.Closed, source: 'fetch', requestId: id, timestamp: i, code: 1000,
+            });
+            if (mixed && i % 50 === 0) {
+                fetchReq(net, `http-${i}`, i);
+                fetchDone(net, `http-${i}`, true, i);
+            }
         }
-    }
-
-    ok(stateSize(net) < 400,
-        `mixed traffic must bound request state, got ${stateSize(net)} entries`);
-});
+        if (mixed) ok(stateSize(net) < 400, `mixed traffic must bound request state, got ${stateSize(net)} entries`);
+        else strictEqual(stateSize(net), 0, `1000 websocket open/close cycles left ${stateSize(net)} request state entries`);
+    });
+}
 
 for (const reset of ['Network.disable', 'client detach'] as const) {
     Deno.test(`network: ${reset} releases all per-request state`, async () => {
