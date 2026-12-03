@@ -100,11 +100,13 @@ Deno.test('structuredClone: boxed primitives keep their type and value', () => {
         strictEqual(typeof num, 'object', `${name}: must NOT be unboxed to a primitive`);
 
         const str = clone(new String('hi'));
+        strictEqual(typeof str, 'object', `${name}: String must remain boxed`);
         strictEqual(tagOf(str), '[object String]', `${name}: boxed String tag`);
         strictEqual(str.valueOf(), 'hi', `${name}: boxed String value`);
         strictEqual(str.length, 2, `${name}: boxed String length`);
 
         const bool = clone(new Boolean(true));
+        strictEqual(typeof bool, 'object', `${name}: Boolean must remain boxed`);
         strictEqual(tagOf(bool), '[object Boolean]', `${name}: boxed Boolean tag`);
         strictEqual(bool.valueOf(), true, `${name}: boxed Boolean value`);
 
