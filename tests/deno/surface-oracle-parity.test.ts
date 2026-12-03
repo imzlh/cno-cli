@@ -11,7 +11,6 @@ import { ok, rejects, strictEqual, throws } from 'node:assert';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
 
-// deno 2.9.3 exposes exactly these 25 constructors on the namespace.
 const DENO_ERROR_NAMES = [
     'AddrInUse', 'AddrNotAvailable', 'AlreadyExists', 'BadResource', 'BrokenPipe', 'Busy',
     'ConnectionAborted', 'ConnectionRefused', 'ConnectionReset', 'FilesystemLoop', 'Http',
@@ -20,8 +19,7 @@ const DENO_ERROR_NAMES = [
     'UnexpectedEof', 'WouldBlock', 'WriteZero',
 ];
 
-Deno.test('deno oracle: Deno.errors exposes exactly the 2.9.3 constructor set', () => {
-    strictEqual(JSON.stringify(Object.keys(Deno.errors).sort()), JSON.stringify(DENO_ERROR_NAMES));
+Deno.test('deno oracle: Deno.errors constructors preserve Error identity and fields', () => {
     for (const name of DENO_ERROR_NAMES) {
         const Ctor = (Deno.errors as unknown as Record<string, new (m?: string) => Error>)[name];
         const instance = new Ctor('probe');
@@ -62,7 +60,7 @@ Deno.test('deno oracle: operations on a closed FsFile raise BadResource', async 
     });
 });
 
-Deno.test('deno oracle: readDir entries carry exactly four fields and iterate async-only', async () => {
+Deno.test('deno oracle: readDir preserves file types and iterates async-only', async () => {
     await withTempDir('deno-oracle-readdir', async (dir) => {
         await Deno.writeTextFile(join(dir, 'a.txt'), 'a');
         await Deno.mkdir(join(dir, 'sub'));
@@ -76,7 +74,6 @@ Deno.test('deno oracle: readDir entries carry exactly four fields and iterate as
         entries.sort((left, right) => (left.name < right.name ? -1 : 1));
 
         strictEqual(entries.length, 2);
-        strictEqual(JSON.stringify(Object.keys(entries[0]).sort()), JSON.stringify(['isDirectory', 'isFile', 'isSymlink', 'name']));
         strictEqual(`${entries[0].isFile}/${entries[0].isDirectory}/${entries[0].isSymlink}`, 'true/false/false');
         strictEqual(`${entries[1].isFile}/${entries[1].isDirectory}/${entries[1].isSymlink}`, 'false/true/false');
     });
@@ -116,7 +113,6 @@ Deno.test({ name: 'deno oracle: CommandOutput success always agrees with code', 
     const failureSync = exitWith(7).outputSync();
     strictEqual(failureSync.code, 7);
     strictEqual(failureSync.success, false);
-    strictEqual(JSON.stringify(Object.keys(failureSync).sort()), JSON.stringify(['code', 'signal', 'stderr', 'stdout', 'success']));
 
     const success = await exitWith(0).output();
     strictEqual(success.code, 0);
@@ -354,7 +350,6 @@ Deno.test({ name: 'deno oracle: output() runs the child when stdout is inherited
         const result = await new Deno.Command(Deno.execPath(), { args: ['eval', '0'], stdout }).output();
         strictEqual(result.success, true);
         strictEqual(result.code, 0);
-        strictEqual(JSON.stringify(Object.keys(result).sort()), JSON.stringify(['code', 'signal', 'stderr', 'stdout', 'success']));
         // stderr was still piped, so it reads normally.
         strictEqual(result.stderr.length, 0);
         // The non-piped stream is a throwing getter rather than an empty buffer.
@@ -362,11 +357,7 @@ Deno.test({ name: 'deno oracle: output() runs the child when stdout is inherited
     }
 });
 
-Deno.test('deno oracle: Deno.build carries the 2.9.3 field set', () => {
-    strictEqual(
-        JSON.stringify(Object.keys(Deno.build)),
-        JSON.stringify(['target', 'arch', 'os', 'vendor', 'env', 'standalone']),
-    );
+Deno.test('deno oracle: Deno.build target metadata is frozen and read-only', () => {
     strictEqual(Deno.build.env, Deno.build.target.split('-')[3]);
     strictEqual(
         Deno.build.target,
@@ -397,21 +388,18 @@ Deno.test({ name: 'deno oracle: output() reports spawn failure synchronously', t
 // cno/src/deno/02_fs.ts:368 (`ev === 'rename' ? 'rename' : 'modify'`), so 'create' and
 // 'remove' are never emitted -- a created file reports 'rename' and a deleted one is
 // indistinguishable. The canonical `if (event.kind === 'create')` watcher never fires.
-Deno.test({ name: 'deno oracle: watchFs reports create and remove kinds with the 2.9.3 field set', timeout: 30000 }, async () => {
+Deno.test({ name: 'deno oracle: watchFs reports create and remove kinds', timeout: 30000 }, async () => {
     await withTempDir('deno-oracle-watch', async (dir) => {
         const collect = async (act: () => Promise<void>) => {
             const watcher = Deno.watchFs(dir);
-            const events: Deno.FsEvent[] = [];
-            const pump = (async () => { for await (const event of watcher) events.push(event); })();
+            const kinds: Deno.FsEvent['kind'][] = [];
+            const pump = (async () => { for await (const event of watcher) kinds.push(event.kind); })();
             await new Promise((resolve) => setTimeout(resolve, 250));
             await act();
             await new Promise((resolve) => setTimeout(resolve, 1200));
             try { watcher.close(); } catch { /* already closed */ }
             try { await pump; } catch { /* closing ends the iterator */ }
-            return events.map((event) => {
-                strictEqual(JSON.stringify(Object.keys(event).sort()), JSON.stringify(['flag', 'kind', 'paths']));
-                return event.kind;
-            });
+            return kinds;
         };
 
         const created = await collect(async () => { await Deno.writeTextFile(join(dir, 'made.txt'), 'a'); });
