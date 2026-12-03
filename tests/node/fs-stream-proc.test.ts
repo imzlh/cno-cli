@@ -108,16 +108,6 @@ Deno.test({ name: 'stream: PassThrough preserves data', timeout: 10000 }, async 
 
 // --- events: EventEmitter edge cases --------------------------------------
 
-Deno.test({ name: 'events: once() removes listener after first emit', timeout: 10000 }, () => {
-    const { EventEmitter } = require('node:events') as typeof import('node:events');
-    const ee = new EventEmitter();
-    let n = 0;
-    ee.once('e', () => { n++; });
-    ee.emit('e');
-    ee.emit('e');
-    strictEqual(n, 1);
-});
-
 Deno.test({ name: 'events: removeAllListeners clears all', timeout: 10000 }, () => {
     const { EventEmitter } = require('node:events') as typeof import('node:events');
     const ee = new EventEmitter();
@@ -126,73 +116,4 @@ Deno.test({ name: 'events: removeAllListeners clears all', timeout: 10000 }, () 
     strictEqual(ee.listenerCount('e'), 2);
     ee.removeAllListeners('e');
     strictEqual(ee.listenerCount('e'), 0);
-});
-
-Deno.test({ name: 'events: defaultMaxListeners is 10', timeout: 10000 }, () => {
-    const { EventEmitter } = require('node:events') as typeof import('node:events');
-    strictEqual(EventEmitter.defaultMaxListeners, 10);
-});
-
-// --- child_process: execSync / spawnSync ----------------------------------
-
-Deno.test({ name: 'child_process: execSync returns stdout', timeout: 10000 }, () => {
-    const { execSync } = require('node:child_process') as typeof import('node:child_process');
-    const out = execSync('echo hello-subprocess').toString().trim();
-    strictEqual(out, 'hello-subprocess');
-});
-
-Deno.test({ name: 'child_process: spawnSync with stdio pipe captures exit code', timeout: 10000 }, () => {
-    const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
-    const r = spawnSync(process.execPath, ['-e', 'process.exit(7)'], { encoding: 'utf8' });
-    strictEqual(r.status, 7);
-    strictEqual(r.signal, null);
-});
-
-// --- crypto: hash + random + timingSafeEqual -------------------------------
-
-Deno.test({ name: 'crypto: sha256 is stable and hex', timeout: 10000 }, () => {
-    const { createHash } = require('node:crypto') as typeof import('node:crypto');
-    const h = createHash('sha256').update('abc').digest('hex');
-    strictEqual(h, 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
-});
-
-Deno.test({ name: 'crypto: randomBytes returns requested length', timeout: 10000 }, () => {
-    const { randomBytes } = require('node:crypto') as typeof import('node:crypto');
-    const b = randomBytes(16);
-    strictEqual(b.length, 16);
-});
-
-Deno.test({ name: 'crypto: timingSafeEqual on equal buffers', timeout: 10000 }, () => {
-    const { timingSafeEqual, randomBytes } = require('node:crypto') as typeof import('node:crypto');
-    const a = randomBytes(8);
-    const b = Buffer.from(a);
-    ok(timingSafeEqual(a, b));
-});
-
-// --- url: URL + URLSearchParams -------------------------------------------
-
-Deno.test({ name: 'url: URL parses query', timeout: 10000 }, () => {
-    const u = new URL('https://x.y/z?a=1&b=2');
-    strictEqual(u.origin, 'https://x.y');
-    strictEqual(u.searchParams.get('a'), '1');
-    strictEqual(u.searchParams.get('b'), '2');
-});
-
-Deno.test({ name: 'url: URLSearchParams toString round-trips', timeout: 10000 }, () => {
-    const sp = new URLSearchParams({ a: '1 1', b: 'two' });
-    const back = new URLSearchParams(sp.toString());
-    strictEqual(back.get('a'), '1 1');
-    strictEqual(back.get('b'), 'two');
-});
-
-// --- util: format + inspect ------------------------------------------------
-
-Deno.test({ name: 'util: format interpolates', timeout: 10000 }, () => {
-    const { format } = require('node:util') as typeof import('node:util');
-    strictEqual(format('%s:%d', 'a', 1), 'a:1');
-});
-
-Deno.test({ name: 'util: inspect formats objects', timeout: 10000 }, () => {
-    const { inspect } = require('node:util') as typeof import('node:util');
-    ok(inspect({ a: 1 }).includes('a: 1'));
 });

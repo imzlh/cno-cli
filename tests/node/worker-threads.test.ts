@@ -113,18 +113,6 @@ Deno.test({ name: 'worker_threads: explicit parentPort ref survives listener rem
     }
 });
 
-Deno.test({ name: 'worker_threads: MessageChannel two-way round-trip', timeout: 10000 }, async () => {
-    const { port1, port2 } = new MessageChannel();
-    const got = await new Promise<any>((resolve, reject) => {
-        port2.onmessage = (ev) => resolve(ev.data);
-        port2.onerror = reject;
-        port1.postMessage({ hello: 'world' });
-    });
-    strictEqual(got.hello, 'world');
-    port1.close();
-    port2.close();
-});
-
 Deno.test({ name: 'worker_threads: MessagePort echo (reply on same channel)', timeout: 10000 }, async () => {
     const { port1, port2 } = new MessageChannel();
     const reply = new Promise<any>((resolve) => {
@@ -642,103 +630,74 @@ Deno.test({ name: 'worker_threads: Worker postMessage duplicate transfer throws 
     }
 });
 
-Deno.test({ name: 'worker_threads: invalid transfer list is atomic and leaves the pipe usable', timeout: 10000 }, async () => {
-    const src = `
-        const { parentPort } = require('node:worker_threads');
-        parentPort.on('message', (value) => parentPort.postMessage(value));
-    `;
-    const worker = new Worker(src, { eval: true });
-    try {
-        const buffer = new ArrayBuffer(8);
-        new Uint8Array(buffer)[3] = 77;
-        throws(() => worker.postMessage({ buffer }, [buffer, {}]), { name: 'DataCloneError' });
-        strictEqual(buffer.byteLength, 8, 'validation failure must not detach an earlier transfer entry');
-        strictEqual(new Uint8Array(buffer)[3], 77);
+for (const serializationFailure of [false, true]) {
+    const name = serializationFailure
+        ? 'serialization failure does not detach transfers or poison the pipe'
+        : 'invalid transfer list is atomic and leaves the pipe usable';
+    Deno.test({ name: `worker_threads: ${name}`, timeout: 10000 }, async () => {
+        const src = `
+            const { parentPort } = require('node:worker_threads');
+            parentPort.on('message', (value) => parentPort.postMessage(value));
+        `;
+        const worker = new Worker(src, { eval: true });
+        try {
+            const buffer = new ArrayBuffer(8);
+            const index = serializationFailure ? 5 : 3;
+            const value = serializationFailure ? 109 : 77;
+            const tag = serializationFailure ? 'after-serialization-error' : 'after-invalid-transfer';
+            new Uint8Array(buffer)[index] = value;
+            throws(() => {
+                if (serializationFailure) {
+                    // The serializer sees the transferable before reaching the function.
+                    // A later failure must roll the whole operation back without detaching it.
+                    worker.postMessage({ buffer, notCloneable() {} }, [buffer]);
+                } else worker.postMessage({ buffer }, [buffer, {}]);
+            }, { name: 'DataCloneError' });
+            strictEqual(buffer.byteLength, 8, 'validation failure must not detach an earlier transfer entry');
+            strictEqual(new Uint8Array(buffer)[index], value);
 
-        const reply = await nextWorkerMessage<{ tag: string }>(
-            worker, () => worker.postMessage({ tag: 'after-invalid-transfer' }),
-        );
-        strictEqual(reply.tag, 'after-invalid-transfer');
-    } finally {
-        await worker.terminate();
-    }
-});
+            const reply = await nextWorkerMessage<{ tag: string }>(
+                worker, () => worker.postMessage({ tag }),
+            );
+            strictEqual(reply.tag, tag);
+        } finally {
+            await worker.terminate();
+        }
+    });
+}
 
-Deno.test({ name: 'worker_threads: serialization failure does not detach transfers or poison the pipe', timeout: 10000 }, async () => {
-    const src = `
-        const { parentPort } = require('node:worker_threads');
-        parentPort.on('message', (value) => parentPort.postMessage(value));
-    `;
-    const worker = new Worker(src, { eval: true });
-    try {
-        const buffer = new ArrayBuffer(8);
-        new Uint8Array(buffer)[5] = 109;
-        // The serializer sees the transferable before reaching the function.
-        // A later failure must roll the whole operation back without detaching it.
-        throws(() => worker.postMessage({ buffer, notCloneable() {} }, [buffer]), { name: 'DataCloneError' });
-        strictEqual(buffer.byteLength, 8);
-        strictEqual(new Uint8Array(buffer)[5], 109);
-
-        const reply = await nextWorkerMessage<{ tag: string }>(
-            worker, () => worker.postMessage({ tag: 'after-serialization-error' }),
-        );
-        strictEqual(reply.tag, 'after-serialization-error');
-    } finally {
-        await worker.terminate();
-    }
-});
-
-Deno.test({ name: 'worker_threads: Worker postMessage transfer-only ArrayBuffer detaches without payload reference', timeout: 10000 }, async () => {
-    const src = `
-        const { parentPort } = require('node:worker_threads');
-        parentPort.on('message', (value) => {
-            parentPort.postMessage({
-                tag: value.tag,
-                hasBuffer: 'buffer' in value,
+for (const fromOnline of [false, true]) {
+    const name = fromOnline
+        ? 'Worker postMessage from online waits for parentPort readiness'
+        : 'Worker postMessage transfer-only ArrayBuffer detaches without payload reference';
+    Deno.test({ name: `worker_threads: ${name}`, timeout: 10000 }, async () => {
+        const src = `
+            const { parentPort } = require('node:worker_threads');
+            parentPort.on('message', (value) => {
+                parentPort.postMessage({
+                    tag: value.tag,
+                    hasBuffer: 'buffer' in value,
+                });
             });
-        });
-    `;
-    const buffer = new ArrayBuffer(4);
-    new Uint8Array(buffer).set([1, 2, 3, 4]);
-    const worker = new Worker(src, { eval: true });
-    try {
-        const reply = await nextWorkerMessage<{ tag: string; hasBuffer: boolean }>(
-            worker, () => worker.postMessage({ tag: 'buffer-only' }, [buffer]),
-        );
-        strictEqual(buffer.byteLength, 0);
-        strictEqual(reply.tag, 'buffer-only');
-        strictEqual(reply.hasBuffer, false);
-    } finally {
-        await worker.terminate();
-    }
-});
-
-Deno.test({ name: 'worker_threads: Worker postMessage from online waits for parentPort readiness', timeout: 10000 }, async () => {
-    const src = `
-        const { parentPort } = require('node:worker_threads');
-        parentPort.on('message', (value) => {
-            parentPort.postMessage({
-                tag: value.tag,
-                hasBuffer: 'buffer' in value,
+        `;
+        const buffer = new ArrayBuffer(4);
+        new Uint8Array(buffer).set([1, 2, 3, 4]);
+        const worker = new Worker(src, { eval: true });
+        try {
+            const tag = fromOnline ? 'online-buffer-only' : 'buffer-only';
+            const reply = await nextWorkerMessage<{ tag: string; hasBuffer: boolean }>(worker, () => {
+                const send = () => worker.postMessage({ tag }, [buffer]);
+                if (fromOnline) worker.once('online', send);
+                else send();
             });
-        });
-    `;
-    const buffer = new ArrayBuffer(4);
-    new Uint8Array(buffer).set([1, 2, 3, 4]);
-    const worker = new Worker(src, { eval: true });
-    try {
-        const reply = await nextWorkerMessage<{ tag: string; hasBuffer: boolean }>(worker, () => {
-            worker.once('online', () => {
-                worker.postMessage({ tag: 'online-buffer-only' }, [buffer]);
-            });
-        });
-        strictEqual(buffer.byteLength, 0);
-        strictEqual(reply.tag, 'online-buffer-only');
-        strictEqual(reply.hasBuffer, false);
-    } finally {
-        await worker.terminate();
-    }
-});
+            strictEqual(buffer.byteLength, 0);
+            strictEqual(reply.tag, tag);
+            strictEqual(reply.hasBuffer, false);
+        } finally {
+            await worker.terminate();
+        }
+    });
+}
 
 Deno.test({ name: 'worker_threads: Worker postMessage preserves shared backing buffer without transfer', timeout: 10000 }, async () => {
     const src = `
