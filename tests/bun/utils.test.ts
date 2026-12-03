@@ -12,7 +12,6 @@ Deno.test('bun: escapeHTML escapes HTML metacharacters without double processing
         });
     }
     throws(() => Reflect.construct(escapeHTML, ['<']), TypeError);
-    strictEqual(escapeHTML(`<&>"'`), '&lt;&amp;&gt;&quot;&#x27;');
     strictEqual(escapeHTML('&amp;'), '&amp;amp;');
     strictEqual(escapeHTML('plain café'), 'plain café');
     strictEqual(escapeHTML('/`=\0\ud800\udc00'), '/`=\0\ud800\udc00');

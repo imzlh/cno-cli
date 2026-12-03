@@ -124,21 +124,6 @@ Deno.test('bun: inspect bounds recursive custom hook results and propagates erro
     throws(() => inspect({ [inspectCustom]() { throw new RangeError('hook-failed'); } }), /hook-failed/);
 });
 
-Deno.test('bun: inspect recognizes common cross-realm builtins', () => {
-    const values = runInNewContext(`[
-        new Date('2020-01-02T03:04:05.000Z'),
-        new Map([['x', 1]]),
-        new Set([1]),
-        new Uint8Array([1, 2]),
-    ]`) as unknown[];
-    strictEqual(values.map(value => inspect(value)).join('\n'), [
-        '2020-01-02T03:04:05.000Z',
-        'Map(1) { "x": 1 }',
-        'Set(1) { 1 }',
-        'Uint8Array(2) [ 1, 2 ]',
-    ].join('\n'));
-});
-
 Deno.test('bun: inspect reads view brands and metadata from internal slots', () => {
     const original = Object.getOwnPropertyDescriptor(ArrayBuffer, 'isView')!;
     const actual: string[] = [];

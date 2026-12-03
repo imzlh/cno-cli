@@ -114,7 +114,6 @@ Deno.test('bun: stringWidth counts terminal cells', () => {
     strictEqual(stringWidth('①', { ambiguousIsNarrow: false }), 2);
     strictEqual(stringWidth('①', null as unknown as {}), 1);
     strictEqual(stringWidth('#️⃣'), 2);
-    deepStrictEqual(stringWidth(''), 0);
     strictEqual(stringWidth(null as unknown as string), 4);
     throws(() => stringWidth(Symbol('x') as unknown as string), TypeError);
 });

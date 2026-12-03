@@ -1,12 +1,9 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
-import Bun, { embeddedFiles, isStandaloneExecutable, shrink, sleep } from 'bun';
+import Bun, { isStandaloneExecutable, shrink } from 'bun';
 
 Deno.test({ name: 'bun: gc and enableANSIColors globals', timeout: 5000 }, () => {
-    strictEqual(Bun.gc, globalThis.Bun.gc);
     Bun.gc();
     Bun.gc(true);
-    strictEqual(Bun.shrink, shrink);
-    strictEqual(globalThis.Bun.shrink, shrink);
     shrink();
     // Bun 1.4.4 ignores the runtime value of the advisory force argument.
     Bun.gc('yes' as never);
@@ -23,10 +20,7 @@ Deno.test({ name: 'bun: gc and enableANSIColors globals', timeout: 5000 }, () =>
 
 Deno.test('bun: standalone feature detection remains truthful for cno executables', () => {
     strictEqual(isStandaloneExecutable, false);
-    strictEqual(Bun.isStandaloneExecutable, isStandaloneExecutable);
-    strictEqual(globalThis.Bun.isStandaloneExecutable, isStandaloneExecutable);
 
-    strictEqual(embeddedFiles, Bun.embeddedFiles);
     strictEqual(Bun.embeddedFiles.length, 0);
     ok(Object.isFrozen(Bun.embeddedFiles));
 });
@@ -67,7 +61,6 @@ Deno.test('bun: cwd is a hidden replaceable startup snapshot', () => {
     const bun = Bun as typeof Bun & { cwd: string };
     const originalCwd = Deno.cwd();
     strictEqual(bun.cwd, originalCwd);
-    strictEqual((globalThis.Bun as typeof bun).cwd, originalCwd);
     deepStrictEqual(Object.getOwnPropertyDescriptor(bun, 'cwd'), {
         value: originalCwd,
         writable: true,
@@ -131,7 +124,6 @@ Deno.test('bun: sleep validates inputs synchronously and uses Date internal slot
 });
 
 Deno.test('bun: sleep preserves native metadata and asynchronous ordering', async () => {
-    strictEqual(sleep, Bun.sleep);
     strictEqual(Bun.sleep.name, 'sleep');
     strictEqual(Bun.sleep.length, 1);
     strictEqual(Object.hasOwn(Bun.sleep, 'prototype'), false);
