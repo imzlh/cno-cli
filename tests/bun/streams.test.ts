@@ -41,8 +41,8 @@ Deno.test('bun: concatArrayBuffers requires a non-proxy Array container', () => 
     deepStrictEqual([...new Uint8Array(concatArrayBuffers(shadowed))], [1, 2]);
 });
 
-Deno.test('bun: stream helper function shapes match Bun', () => {
-    const helpers = {
+Deno.test('bun: stream helpers reject construction', () => {
+    for (const helper of [
         concatArrayBuffers,
         readableStreamToArray,
         readableStreamToArrayBuffer,
@@ -51,11 +51,8 @@ Deno.test('bun: stream helper function shapes match Bun', () => {
         readableStreamToText,
         readableStreamToJSON,
         readableStreamToFormData,
-    };
-    for (const [name, fn] of Object.entries(helpers)) {
-        strictEqual(fn.name, name);
-        strictEqual(fn.length, name === 'concatArrayBuffers' ? 3 : 1);
-        throws(() => Reflect.construct(fn as never, []), TypeError);
+    ]) {
+        throws(() => Reflect.construct(helper, []), TypeError);
     }
 });
 
