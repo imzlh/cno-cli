@@ -29,8 +29,6 @@ Deno.test('diagnostics_channel: publish notifies subscribers in subscription ord
     ]);
 });
 
-// --- 8. top-level subscribe/unsubscribe pair works -------------------------
-
 Deno.test('diagnostics_channel: top-level subscribe/unsubscribe uses named channel', () => {
     const seen: Array<string | symbol> = [];
     const fn = (_message: unknown, name: string | symbol) => seen.push(name);
@@ -42,9 +40,6 @@ Deno.test('diagnostics_channel: top-level subscribe/unsubscribe uses named chann
 
     deepStrictEqual(seen, ['named-sub.ch']);
     ok(!dc.hasSubscribers('named-sub.ch'));
-});
-
-Deno.test('diagnostics_channel: top-level unsubscribe reports false for missing handler', () => {
     strictEqual(dc.unsubscribe('missing-unsub.ch', () => {}), false);
 });
 
@@ -76,30 +71,6 @@ Deno.test('diagnostics_channel: subscribe requires a function', () => {
     }, TypeError);
 });
 
-// --- 2. tracingChannel exposes phase channels with stable names -------------
-
-Deno.test('diagnostics_channel: tracingChannel exposes phases and starts unsubscribed', () => {
-    const trace = dc.tracingChannel('work');
-    const names = [
-        trace.start.name,
-        trace.end.name,
-        trace.asyncStart.name,
-        trace.asyncEnd.name,
-        trace.error.name,
-    ];
-
-    deepStrictEqual(names, [
-        'tracing:work:start',
-        'tracing:work:end',
-        'tracing:work:asyncStart',
-        'tracing:work:asyncEnd',
-        'tracing:work:error',
-    ]);
-    strictEqual(trace.hasSubscribers, false);
-    strictEqual(trace.start.hasSubscribers, false);
-    strictEqual(trace.end.hasSubscribers, false);
-});
-
 Deno.test('diagnostics_channel: duplicate subscriber is removed one subscription at a time', () => {
     const ch = dc.channel('dup.ch');
     const seen: string[] = [];
@@ -115,73 +86,58 @@ Deno.test('diagnostics_channel: duplicate subscriber is removed one subscription
     deepStrictEqual(seen, ['fn']);
 });
 
-Deno.test('diagnostics_channel: tracingChannel subscribe and unsubscribe handlers', () => {
-    const trace = dc.tracingChannel('sub-unsub');
-    const seen: string[] = [];
-    const handlers = {
-        start: () => seen.push('start'),
-        end: () => seen.push('end'),
-    };
-
-    trace.subscribe(handlers);
-    ok(trace.hasSubscribers);
-    trace.traceSync(() => 'ok');
-    strictEqual(trace.unsubscribe(handlers), true);
-    ok(!trace.hasSubscribers);
-    deepStrictEqual(seen, ['start', 'end']);
-});
-
 Deno.test('diagnostics_channel: tracingChannel traceSync publishes result context', () => {
     const trace = dc.tracingChannel('sync');
+    const phases = ['start', 'end', 'asyncStart', 'asyncEnd', 'error'] as const;
+    deepStrictEqual(phases.map((phase) => trace[phase].name), phases.map((phase) => `tracing:sync:${phase}`));
+    strictEqual(trace.hasSubscribers, false);
+    for (const phase of phases) strictEqual(trace[phase].hasSubscribers, false);
     const seen: Array<[string, unknown]> = [];
-    const onStart = (message: unknown) => seen.push(['start', (message as { result?: unknown }).result]);
-    const onEnd = (message: unknown) => seen.push(['end', (message as { result?: unknown }).result]);
-    trace.start.subscribe(onStart);
-    trace.end.subscribe(onEnd);
+    const handlers = {
+        start: (message: unknown) => seen.push(['start', (message as { result?: unknown }).result]),
+        end: (message: unknown) => seen.push(['end', (message as { result?: unknown }).result]),
+    };
+    trace.subscribe(handlers);
+    ok(trace.hasSubscribers);
 
     try {
         strictEqual(trace.traceSync((a: number, b: number) => a + b, {}, undefined, 2, 3), 5);
         deepStrictEqual(seen, [['start', undefined], ['end', 5]]);
     } finally {
-        trace.start.unsubscribe(onStart);
-        trace.end.unsubscribe(onEnd);
+        strictEqual(trace.unsubscribe(handlers), true);
+        ok(!trace.hasSubscribers);
     }
 });
 
 Deno.test('diagnostics_channel: tracingChannel tracePromise publishes async phases', async () => {
     const trace = dc.tracingChannel('promise');
     const seen: Array<[string, unknown]> = [];
-    const onStart = () => seen.push(['start', undefined]);
-    const onEnd = () => seen.push(['end', undefined]);
-    const onAsyncStart = (message: unknown) => seen.push(['asyncStart', (message as { result?: unknown }).result]);
-    const onAsyncEnd = (message: unknown) => seen.push(['asyncEnd', (message as { result?: unknown }).result]);
-    trace.start.subscribe(onStart);
-    trace.end.subscribe(onEnd);
-    trace.asyncStart.subscribe(onAsyncStart);
-    trace.asyncEnd.subscribe(onAsyncEnd);
+    const handlers = {
+        start: () => seen.push(['start', undefined]),
+        end: () => seen.push(['end', undefined]),
+        asyncStart: (message: unknown) => seen.push(['asyncStart', (message as { result?: unknown }).result]),
+        asyncEnd: (message: unknown) => seen.push(['asyncEnd', (message as { result?: unknown }).result]),
+    };
+    trace.subscribe(handlers);
 
     try {
         strictEqual(await trace.tracePromise(async (value: number) => value * 2, {}, undefined, 4), 8);
         deepStrictEqual(seen, [['start', undefined], ['end', undefined], ['asyncStart', 8], ['asyncEnd', 8]]);
     } finally {
-        trace.start.unsubscribe(onStart);
-        trace.end.unsubscribe(onEnd);
-        trace.asyncStart.unsubscribe(onAsyncStart);
-        trace.asyncEnd.unsubscribe(onAsyncEnd);
+        trace.unsubscribe(handlers);
     }
 });
 
 Deno.test('diagnostics_channel: tracingChannel traceCallback wraps callback result', async () => {
     const trace = dc.tracingChannel('callback');
     const seen: Array<[string, unknown]> = [];
-    const onStart = () => seen.push(['start', undefined]);
-    const onEnd = () => seen.push(['end', undefined]);
-    const onAsyncStart = (message: unknown) => seen.push(['asyncStart', (message as { result?: unknown }).result]);
-    const onAsyncEnd = (message: unknown) => seen.push(['asyncEnd', (message as { result?: unknown }).result]);
-    trace.start.subscribe(onStart);
-    trace.end.subscribe(onEnd);
-    trace.asyncStart.subscribe(onAsyncStart);
-    trace.asyncEnd.subscribe(onAsyncEnd);
+    const handlers = {
+        start: () => seen.push(['start', undefined]),
+        end: () => seen.push(['end', undefined]),
+        asyncStart: (message: unknown) => seen.push(['asyncStart', (message as { result?: unknown }).result]),
+        asyncEnd: (message: unknown) => seen.push(['asyncEnd', (message as { result?: unknown }).result]),
+    };
+    trace.subscribe(handlers);
 
     try {
         const result = await new Promise<string>((resolve, reject) => {
@@ -195,9 +151,6 @@ Deno.test('diagnostics_channel: tracingChannel traceCallback wraps callback resu
         strictEqual(result, 'done');
         deepStrictEqual(seen, [['start', undefined], ['asyncStart', 'done'], ['asyncEnd', 'done'], ['end', undefined]]);
     } finally {
-        trace.start.unsubscribe(onStart);
-        trace.end.unsubscribe(onEnd);
-        trace.asyncStart.unsubscribe(onAsyncStart);
-        trace.asyncEnd.unsubscribe(onAsyncEnd);
+        trace.unsubscribe(handlers);
     }
 });

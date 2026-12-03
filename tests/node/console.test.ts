@@ -18,8 +18,6 @@ async function captureWarnings(fn: () => void): Promise<string[]> {
     }
 }
 
-// --- 1. console.log/info/warn/error write to the right stream --------------
-
 Deno.test('console: Console is callable without new', async () => {
     strictEqual(console_.Console, Console);
     let out = '';
@@ -54,8 +52,6 @@ Deno.test('console: log/info go to stdout, warn/error go to stderr', async () =>
     ok(err.includes('E'), 'error must go to stderr');
 });
 
-// --- 2. console.assert only writes on falsy condition ---------------------
-
 Deno.test('console: assert only writes when assertion is false', async () => {
     let err = '';
     const stderr = new Writable({ write(c: Buffer, _e, cb) { err += c.toString(); cb(); } });
@@ -67,8 +63,6 @@ Deno.test('console: assert only writes when assertion is false', async () => {
     ok(!err.includes('should-not-appear'));
     ok(err.includes('must-appear'));
 });
-
-// --- 3. console.count / countReset ----------------------------------------
 
 Deno.test('console: named and default counters increment and reset', async () => {
     let out = '';
@@ -84,8 +78,6 @@ Deno.test('console: named and default counters increment and reset', async () =>
     await new Promise((r) => setTimeout(r, 10));
     strictEqual(out, 'a: 1\na: 2\na: 1\ndefault: 1\ndefault: 2\ndefault: 1\n');
 });
-
-// --- 4. console.time / timeEnd --------------------------------------------
 
 Deno.test('console: named and default timers log elapsed time and extra arguments', async () => {
     let out = '';
@@ -103,8 +95,6 @@ Deno.test('console: named and default timers log elapsed time and extra argument
     match(out, /^t: \d+\.\d+ms mid\nt: \d+\.\d+ms\ndefault: \d+\.\d+ms\ndefault: \d+\.\d+ms\n$/);
 });
 
-// --- 5. console.dir inspects an object ------------------------------------
-
 Deno.test('console: dir inspects object', async () => {
     let out = '';
     const stdout = new Writable({ write(c: Buffer, _e, cb) { out += c.toString(); cb(); } });
@@ -114,8 +104,6 @@ Deno.test('console: dir inspects object', async () => {
     await new Promise((r) => setTimeout(r, 10));
     ok(out.includes('a: 1') || out.includes("'a'") || out.includes('a:'));
 });
-
-// --- 6. console.table renders tabular data --------------------------------
 
 Deno.test('console: table renders rows', async () => {
     let out = '';
@@ -128,45 +116,23 @@ Deno.test('console: table renders rows', async () => {
     ok(out.includes('1') && out.includes('2'));
 });
 
-// --- 7. console.group / groupEnd indent -----------------------------------
-
-Deno.test('console: group/groupEnd indent', async () => {
-    let out = '';
-    const stdout = new Writable({ write(c: Buffer, _e, cb) { out += c.toString(); cb(); } });
-    const stderr = new Writable({ write(_c: Buffer, _e, cb) { cb(); } });
-    const c = new Console({ stdout, stderr, ignoreErrors: false, groupIndentation: 2 });
-    c.group('G');
-    c.log('inside');
-    c.groupEnd();
-    await new Promise((r) => setTimeout(r, 10));
-    ok(out.includes('inside'));
-    // indented line should have leading spaces
-    ok(out.includes('  inside'), 'group must indent by groupIndentation');
-});
-
-Deno.test('console: options object constructor honors nested groupIndentation', async () => {
-    let out = '';
-    const stdout = new Writable({ write(c: Buffer, _e, cb) { out += c.toString(); cb(); } });
-    const stderr = new Writable({ write(_c: Buffer, _e, cb) { cb(); } });
-    const c = new Console({ stdout, stderr, groupIndentation: 4, colorMode: false });
-    c.group('G');
-    c.group('H');
-    c.log('x');
-    c.groupEnd();
-    c.groupEnd();
-    await new Promise((r) => setTimeout(r, 10));
-    ok(out.includes('        x'), 'nested groups must indent cumulatively');
-});
-
-Deno.test('console: groupCollapsed indents like group', async () => {
-    let out = '';
-    const stdout = new Writable({ write(c: Buffer, _e, cb) { out += c.toString(); cb(); } });
-    const c = new Console({ stdout, stderr: stdout, groupIndentation: 2, colorMode: false });
-    c.groupCollapsed('G');
-    c.log('x');
-    c.groupEnd();
-    await new Promise((r) => setTimeout(r, 10));
-    strictEqual(out, 'G\n  x\n');
+Deno.test('console: group and groupCollapsed honor nested indentation and groupEnd', async () => {
+    for (const [method, groupIndentation] of [['group', 2], ['group', 4], ['groupCollapsed', 2]] as const) {
+        let out = '';
+        const stdout = new Writable({ write(c: Buffer, _e, cb) { out += c.toString(); cb(); } });
+        const stderr = method === 'groupCollapsed' ? stdout : new Writable({ write(_c: Buffer, _e, cb) { cb(); } });
+        const c = new Console({ stdout, stderr, ignoreErrors: false, groupIndentation, colorMode: false });
+        c[method]('G');
+        c[method]('H');
+        c.log('x');
+        c.groupEnd();
+        c.log('inner');
+        c.groupEnd();
+        c.log('outer');
+        await new Promise((r) => setTimeout(r, 10));
+        const indent = ' '.repeat(groupIndentation);
+        strictEqual(out, `G\n${indent}H\n${indent}${indent}x\n${indent}inner\nouter\n`);
+    }
 });
 
 Deno.test('console: single-stream constructor routes error output to the same stream', async () => {
@@ -200,8 +166,6 @@ Deno.test('console: duplicate time and missing time labels emit process warnings
     ok(warnings.some((message) => message.includes("No such label 'dup-time' for console.timeEnd()")));
     ok(warnings.some((message) => message.includes("No such label 'missing-time-log' for console.timeLog()")));
 });
-
-// --- 9. Console with ignoreErrors does not throw --------------------------
 
 Deno.test('console: ignoreErrors suppresses write errors', async () => {
     const stdout = new Writable({
