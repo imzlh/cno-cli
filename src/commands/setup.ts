@@ -58,13 +58,10 @@ function isDarwinSystemAlias(path: string): boolean {
 /** Reject symlinks in every existing component, including the final target. */
 function assertNoSymlinkPath(path: string): void {
     for (const current of pathParents(path)) {
-        try {
-            if (fs.lstat(current).isSymbolicLink && !isDarwinSystemAlias(current)) {
-                throw symlinkRefused(current);
-            }
-        } catch (error) {
-            if (isNotFound(error)) break;
-            throw error;
+        const stat = lstatIfPresent(current);
+        if (!stat) break;
+        if (stat.isSymbolicLink && !isDarwinSystemAlias(current)) {
+            throw symlinkRefused(current);
         }
     }
 }
@@ -483,12 +480,6 @@ function installLocal(srcBase: string, dstBase: string, label: string): void {
     console.log(`${label} polyfills: ${copied} copied, ${skip} up-to-date, ${removed} stale removed`);
 }
 
-async function batchRun<T>(items: T[], fn: (item: T) => Promise<void>, concurrency = 8): Promise<void> {
-    for (let i = 0; i < items.length; i += concurrency) {
-        await Promise.all(items.slice(i, i + concurrency).map(fn));
-    }
-}
-
 // ── Remote: fetch .ts files from GitHub into an unpublished tree ────────────
 
 interface RemoteInstall {
@@ -537,36 +528,37 @@ async function installRemote(cacheDir: string, revision: string, fetchAsync: Fet
         throw new Error('GitHub tree is missing required Node, Bun, or shared polyfill sources');
     }
     polyfillFiles.sort((left, right) => left.path.localeCompare(right.path));
-    log.debug('oxc', () => `Found ${polyfillFiles.length} polyfill files, downloading in batches of 8...`);
+    const files = polyfillFiles.map(entry => entry.path.slice('src/'.length));
+    log.debug('oxc', () => `Found ${files.length} polyfill files, downloading in batches of 8...`);
 
     const stageRoot = join(cacheDir, `${SETUP_DOWNLOAD_PREFIX}${revision}-${os.pid ?? 'runtime'}-${Date.now()}-${tempSequence++}`);
     assertNoSymlinkPath(stageRoot);
     ensureDirectorySync(stageRoot, 0o755);
     let ok = 0, fail = 0;
     try {
-        await batchRun(polyfillFiles, async (entry) => {
-            const relativeSource = entry.path.slice('src/'.length);
-            const dst = join(stageRoot, relativeSource);
-            try {
-                log.debug('oxc', () => `  GET   ${relativeSource}`);
-                const response = await fetchAsync(githubBase + '/' + entry.path);
-                if (!response.ok) {
-                    throw new Error(`HTTP ${response.status}`);
+        for (let offset = 0; offset < files.length; offset += 8) {
+            await Promise.all(files.slice(offset, offset + 8).map(async (relativeSource) => {
+                const dst = join(stageRoot, relativeSource);
+                try {
+                    log.debug('oxc', () => `  GET   ${relativeSource}`);
+                    const response = await fetchAsync(githubBase + '/src/' + relativeSource);
+                    if (!response.ok) {
+                        throw new Error(`HTTP ${response.status}`);
+                    }
+                    const bytes = new Uint8Array(await response.arrayBuffer());
+                    if (bytes.byteLength === 0) {
+                        throw new Error('empty response body');
+                    }
+                    commitFileTransaction(dst, bytes);
+                    ok++;
+                } catch (e) {
+                    console.error(`  FAIL  ${relativeSource}: ${e instanceof Error ? e.message : e}`);
+                    fail++;
                 }
-                const bytes = new Uint8Array(await response.arrayBuffer());
-                if (bytes.byteLength === 0) {
-                    throw new Error('empty response body');
-                }
-                commitFileTransaction(dst, bytes);
-                ok++;
-            } catch (e) {
-                console.error(`  FAIL  ${relativeSource}: ${e instanceof Error ? e.message : e}`);
-                fail++;
-            }
-        });
+            }));
+        }
         log.debug('oxc', () => `\nRemote install: ${ok} downloaded, ${fail} failed`);
         if (fail > 0) throw new Error('Some files failed to download');
-        const files = polyfillFiles.map(entry => entry.path.slice('src/'.length));
         return { stageRoot, files, digest: sourceTreeDigest(stageRoot, files) };
     } catch (error) {
         try {
