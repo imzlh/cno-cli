@@ -68,13 +68,11 @@ Deno.test('events: on() async iterator yields events', async () => {
         ee.emit('data', 2);
         ac.abort();
     }, 10);
-    try {
+    await rejects(async () => {
         for await (const [value] of on(ee, 'data', { signal: ac.signal })) {
             collected.push(value as number);
         }
-    } catch (err: any) {
-        strictEqual(err?.name, 'AbortError');
-    }
+    }, { name: 'AbortError' });
     strictEqual(collected.join(','), '1,2');
 });
 
@@ -490,44 +488,32 @@ Deno.test('events upstream: listener validation uses ERR_INVALID_ARG_TYPE', () =
 
 // --- events.on({ close }) and the _events representation -------------------
 
-Deno.test('events: on() terminates the iterator when a close event fires', async () => {
-    const emitter = new EventEmitter();
-    const seen: number[] = [];
-    let reachedEnd = false;
+for (const { name, close, values, finished } of [
+    { name: 'events: on() terminates the iterator when a close event fires', close: ['finished'], values: [1, 2], finished: 'finished' },
+    { name: 'events: on() close option is iterated, so a bare string is per-character', close: 'f', values: [1], finished: 'f' },
+]) {
+    Deno.test(name, async () => {
+        const emitter = new EventEmitter();
+        const seen: number[] = [];
+        let reachedEnd = false;
+        setTimeout(() => {
+            for (const value of values) emitter.emit('data', value);
+            emitter.emit(finished);
+        }, 10);
 
-    setTimeout(() => {
-        emitter.emit('data', 1);
-        emitter.emit('data', 2);
-        emitter.emit('finished');
-    }, 10);
-
-    // Before: options.close was ignored, so this loop never terminated. The
-    // process then exited 0 with the consumer abandoned mid-run, which reads as
-    // a pass — hence the explicit end marker rather than trusting completion.
-    for await (const [value] of on(emitter, 'data', { close: ['finished'] })) {
-        seen.push(value as number);
-        if (seen.length > 20) break;
-    }
-    reachedEnd = true;
-
-    const listenersAfter = `${emitter.listenerCount('data')}/${emitter.listenerCount('finished')}`;
-    strictEqual(reachedEnd, true, 'the iterator must return after the close event');
-    strictEqual(seen.join(','), '1,2');
-    strictEqual(listenersAfter, '0/0', 'close must detach both data and close listeners');
-});
-
-Deno.test('events: on() close option is iterated, so a bare string is per-character', async () => {
-    const emitter = new EventEmitter();
-    let reachedEnd = false;
-    setTimeout(() => {
-        emitter.emit('data', 1);
-        emitter.emit('f');
-    }, 10);
-    // Node iterates options.close, so the string 'f' yields the name 'f'.
-    for await (const _ of on(emitter, 'data', { close: 'f' })) { void _; }
-    reachedEnd = true;
-    strictEqual(reachedEnd, true);
-});
+        // Ignoring close used to abandon the consumer while the process exited 0.
+        // Node iterates close, so the bare string 'f' also yields the name 'f'.
+        const iterator: AsyncIterableIterator<unknown[]> = Reflect.apply(on, null, [emitter, 'data', { close }]);
+        for await (const [value] of iterator) {
+            seen.push(value as number);
+            if (seen.length > 20) break;
+        }
+        reachedEnd = true;
+        strictEqual(reachedEnd, true, 'the iterator must return after the close event');
+        deepStrictEqual(seen, values);
+        strictEqual(`${emitter.listenerCount('data')}/${emitter.listenerCount(finished)}`, '0/0', 'close must detach both data and close listeners');
+    });
+}
 
 Deno.test('events: _events matches Node\'s null-prototype object representation', () => {
     const emitter = new EventEmitter();

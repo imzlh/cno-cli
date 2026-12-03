@@ -295,33 +295,27 @@ Deno.test('structuredClone: a view reprototyped to Object.prototype is still a v
 // either (measured: a non-enumerable valueOf records zero invocations), so removing the
 // call moves cno toward node. These pin that, in both directions.
 
-Deno.test('structuredClone: a non-enumerable throwing valueOf does not break the clone', () => {
+Deno.test('structuredClone: a non-enumerable valueOf is never invoked', () => {
     for (const [name, clone] of ENTRIES) {
-        const value: Record<string, unknown> = { real: 10 };
-        Object.defineProperty(value, 'valueOf', {
-            value() { throw new Error('valueOf must not be called'); },
-            enumerable: false,
-            configurable: true,
-        });
-        const out = clone(value) as Record<string, unknown>;
-        strictEqual(out.real, 10, `${name}: the clone must succeed (node: succeeds)`);
-        deepStrictEqual(Object.keys(out), ['real'], `${name}: non-enumerable valueOf is not copied`);
-    }
-});
-
-Deno.test('structuredClone: valueOf is never invoked', () => {
-    for (const [name, clone] of ENTRIES) {
-        let hits = 0;
-        const value: Record<string, unknown> = { real: 11 };
-        Object.defineProperty(value, 'valueOf', {
-            value() { hits++; return 77; },
-            enumerable: false,
-            configurable: true,
-        });
-        const out = clone(value) as Record<string, unknown>;
-        strictEqual(hits, 0, `${name}: valueOf must not be invoked (node: 0 invocations)`);
-        strictEqual(out.real, 11, `${name}: own data survives`);
-        strictEqual(tagOf(out), '[object Object]', `${name}: stays an ordinary object`);
+        for (const throwing of [true, false]) {
+            let hits = 0;
+            const real = throwing ? 10 : 11;
+            const value = { real };
+            Object.defineProperty(value, 'valueOf', {
+                value() {
+                    hits++;
+                    if (throwing) throw new Error('valueOf must not be called');
+                    return 77;
+                },
+                enumerable: false,
+                configurable: true,
+            });
+            const out = clone(value);
+            strictEqual(hits, 0, `${name}: valueOf must not be invoked (node: 0 invocations)`);
+            strictEqual(out.real, real, `${name}: own data survives`);
+            deepStrictEqual(Object.keys(out), ['real'], `${name}: non-enumerable valueOf is not copied`);
+            strictEqual(tagOf(out), '[object Object]', `${name}: stays an ordinary object`);
+        }
     }
 });
 
@@ -338,7 +332,7 @@ Deno.test('structuredClone: a prototype-side throwing valueOf does not break the
 
 Deno.test('structuredClone: an own ENUMERABLE valueOf still throws, because it is a function', () => {
     // Not a valueOf rule: cloning any function throws, and this one is an own enumerable
-    // property. Node throws DataCloneError code 25 here. Pinned so the previous three
+    // property. Node throws DataCloneError code 25 here. Pinned so the preceding
     // cases cannot be misread as "functions became cloneable".
     for (const [name, clone] of ENTRIES) {
         throws(

@@ -168,11 +168,6 @@ Deno.test('vm: Script.runInContext mutates existing context', () => {
     strictEqual((ctx as { value: number }).value, 3);
 });
 
-Deno.test('vm: compileFunction compiles callable code', () => {
-    const fn = vm.compileFunction('return a + b', ['a', 'b']);
-    strictEqual(fn(1, 2), 3);
-});
-
 Deno.test('vm: compileFunction combines parsingContext with contextExtensions', () => {
     const ctx = vm.createContext({});
     const fn = vm.compileFunction('return value + x', ['value'], {
@@ -233,9 +228,9 @@ const codeOf = (fn: () => unknown): string => {
 };
 
 /** `[line, column]` of the first stack frame naming `tag`, from a throwing script. */
-const posOf = (tag: string, options: vm.ScriptOptions): [number, number] => {
+const posOf = (tag: string, options: vm.ScriptOptions, source = 'throw new Error("boom")'): [number, number] => {
     try {
-        new vm.Script('throw new Error("boom")', { ...options, filename: tag }).runInThisContext();
+        new vm.Script(source, { ...options, filename: tag }).runInThisContext();
     } catch (error) {
         const match = new RegExp(`${tag.replace(/\./g, '\\.')}:(\\d+):(\\d+)`).exec(String((error as Error).stack));
         if (match) return [Number(match[1]), Number(match[2])];
@@ -272,14 +267,11 @@ Deno.test('vm regression: the other entry points also reject a syntax error', ()
         () => vm.runInNewContext('foo bar baz', {}),
         () => vm.runInContext('foo bar baz', vm.createContext({})),
     ]) {
-        try {
-            run();
-        } catch (error) {
+        throws(run, (error: unknown) => {
             strictEqual((error as Error).name, 'SyntaxError');
             strictEqual(error instanceof SyntaxError, false, 'a new-context compile error is cross-realm');
-            continue;
-        }
-        throw new Error('expected a SyntaxError');
+            return true;
+        });
     }
 });
 
@@ -471,6 +463,7 @@ Deno.test('vm regression: compileFunction reports an empty name and the declared
     const plain = vm.compileFunction('return a + b', ['a', 'b']);
     strictEqual(plain.name, '');
     strictEqual(plain.length, 2);
+    strictEqual(plain(1, 2), 3);
 
     const extended = vm.compileFunction('return x + y', ['y'], { contextExtensions: [{ x: 4 }] });
     strictEqual(extended.name, '');
@@ -550,17 +543,9 @@ Deno.test('vm regression: lineOffset shifts the reported line by exactly that mu
 });
 
 Deno.test('vm regression: lineOffset adds to the real line of a multi-line script', () => {
-    const posOfMultiline = (tag: string, lineOffset: number): number => {
-        try {
-            new vm.Script('\nthrow new Error("boom")', { filename: tag, lineOffset }).runInThisContext();
-        } catch (error) {
-            const match = new RegExp(`${tag.replace(/\./g, '\\.')}:(\\d+):`).exec(String((error as Error).stack));
-            if (match) return Number(match[1]);
-        }
-        throw new Error(`no stack frame naming ${tag}`);
-    };
-    strictEqual(posOfMultiline('vmml-base.js', 0), 2);
-    strictEqual(posOfMultiline('vmml-l10.js', 10), 12);
+    const source = '\nthrow new Error("boom")';
+    strictEqual(posOf('vmml-base.js', { lineOffset: 0 }, source)[0], 2);
+    strictEqual(posOf('vmml-l10.js', { lineOffset: 10 }, source)[0], 12);
 });
 
 Deno.test('vm regression: columnOffset shifts the reported column by exactly that much', () => {
