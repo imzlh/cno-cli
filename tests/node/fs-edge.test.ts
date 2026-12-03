@@ -658,9 +658,7 @@ Deno.test('fs upstream: rename errors include source path and destination', asyn
         const expectedError = { code: 'ENOENT', syscall: 'rename', path: oldPath, dest: newPath };
 
         await rejects(
-            () => new Promise<void>((resolve, reject) => {
-                fs.rename(oldPath, newPath, (err) => err ? reject(err) : resolve());
-            }),
+            renameFile(oldPath, newPath),
             expectedError,
         );
 

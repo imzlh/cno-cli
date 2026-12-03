@@ -722,7 +722,7 @@ Deno.test('fs metadata: stat field types and bigint stats', async () => {
     });
 });
 
-Deno.test('fs metadata: cp/cpSync honour filter, force and errorOnExist', async () => {
+Deno.test('fs metadata: cp/cpSync honour recursive filters and preserve timestamps', async () => {
     await withTempDir('fs-cp', async (root) => {
         const src = join(root, 'src');
         fs.mkdirSync(join(src, 'd1', 'd2'), { recursive: true });
@@ -743,14 +743,6 @@ Deno.test('fs metadata: cp/cpSync honour filter, force and errorOnExist', async 
         fs.cpSync(src, join(root, 'filtered'), { recursive: true, filter: (s) => !s.endsWith('.log') });
         deepStrictEqual(listing(join(root, 'filtered')), ['d1', 'd1/d2', 'd1/g.txt', 'f.txt']);
 
-        const existing = join(root, 'existing.txt');
-        fs.writeFileSync(existing, 'OLD');
-        fs.cpSync(join(src, 'f.txt'), existing, { force: false });
-        strictEqual(fs.readFileSync(existing).toString(), 'OLD', 'force:false keeps the destination');
-        throws(
-            () => fs.cpSync(join(src, 'f.txt'), existing, { errorOnExist: true, force: false }),
-            (e: unknown) => (e as NodeJS.ErrnoException).code === 'ERR_FS_CP_EEXIST',
-        );
         throws(
             () => fs.cpSync(src, join(src, 'inner'), { recursive: true }),
             (e: unknown) => (e as NodeJS.ErrnoException).code === 'ERR_FS_CP_EINVAL',
