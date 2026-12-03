@@ -32,10 +32,11 @@ function readWireRecord(): Promise<Record<string, unknown>> {
 }
 
 Deno.test({
-    name: 'worker_threads: bootstrap record carries __cts_runtime_config',
+    name: 'worker_threads: raw bootstrap record preserves populated runtime config and allowed keys',
     timeout: 30000,
 }, async () => {
-    const { keys, cfg } = await readWireRecord() as { keys: string[]; cfg: unknown };
+    const { keys, cfg } = await readWireRecord();
+    ok(Array.isArray(keys));
     ok(
         keys.includes('__cts_runtime_config'),
         `node worker bootstrap record must carry __cts_runtime_config, got: ${keys.join(',')}`,
@@ -43,64 +44,30 @@ Deno.test({
     // The key being enumerable is not enough: an object literal that assigns
     // `undefined` still lists the key, so assert a real value came across too.
     ok(cfg !== null && cfg !== undefined, '__cts_runtime_config must carry a value, not undefined');
-});
-
-Deno.test({
-    name: 'worker_threads: inherited config is a populated object, not undefined',
-    timeout: 30000,
-}, async () => {
-    const { cfg } = await readWireRecord() as { cfg: Record<string, unknown> | null };
-    ok(cfg !== null, 'inherited runtime config must not be null/undefined');
     ok(typeof cfg === 'object', 'inherited runtime config must be an object');
     ok(Object.keys(cfg).length > 0, 'inherited runtime config must not be empty');
-});
-
-Deno.test({
-    name: 'worker_threads: cacheDir crosses the boundary as an absolute path',
-    timeout: 30000,
-}, async () => {
-    const { cfg } = await readWireRecord() as { cfg: Record<string, unknown> };
+    ok('cacheDir' in cfg);
     const cacheDir = cfg.cacheDir;
-    strictEqual(typeof cacheDir, 'string', 'cacheDir must be inherited as a string');
-    ok((cacheDir as string).length > 0, 'cacheDir must not be empty');
+    ok(typeof cacheDir === 'string', 'cacheDir must be inherited as a string');
+    ok(cacheDir.length > 0, 'cacheDir must not be empty');
     // Node builtins resolve from `${cacheDir}/node`, so a relative value here
     // would make the worker resolve polyfills against its own cwd.
     ok(
-        /^([a-zA-Z]:[\\/]|\/)/.test(cacheDir as string),
+        /^([a-zA-Z]:[\\/]|\/)/.test(cacheDir),
         `cacheDir must be absolute so polyfill resolution is cwd-independent, got ${cacheDir}`,
     );
-});
-
-Deno.test({
-    name: 'worker_threads: enableOxc crosses the boundary so both threads use one TS compiler',
-    timeout: 30000,
-}, async () => {
-    const { cfg } = await readWireRecord() as { cfg: Record<string, unknown> };
     // Without this the worker silently disagrees with the parent about whether
     // TS goes through oxc or the interpreted Sucrase fallback. Sucrase compiles
     // `namespace N { export const x = 1 }` to `";"`, so the use site throws
     // ReferenceError — a miscompile, not just a slowdown.
+    ok('enableOxc' in cfg);
     strictEqual(typeof cfg.enableOxc, 'boolean', 'enableOxc must be inherited as a boolean');
-});
-
-Deno.test({
-    name: 'worker_threads: resource limits cross the boundary',
-    timeout: 30000,
-}, async () => {
-    const { cfg } = await readWireRecord() as { cfg: Record<string, unknown> };
     // A worker gets its own JSRuntime with mem_limit = 0 (unlimited) until the
     // inherited value is applied, which is how a 16MB cap allowed 500MB.
-    strictEqual(typeof cfg.memoryLimit, 'number', 'memoryLimit must be inherited as a number');
-    strictEqual(typeof cfg.maxStackSize, 'number', 'maxStackSize must be inherited as a number');
-    ok((cfg.memoryLimit as number) >= 0, 'memoryLimit must be non-negative');
-    ok((cfg.maxStackSize as number) >= 0, 'maxStackSize must be non-negative');
-});
-
-Deno.test({
-    name: 'worker_threads: every carried config key is either present or explicitly unset',
-    timeout: 30000,
-}, async () => {
-    const { cfg } = await readWireRecord() as { cfg: Record<string, unknown> };
+    ok('memoryLimit' in cfg && typeof cfg.memoryLimit === 'number', 'memoryLimit must be inherited as a number');
+    ok('maxStackSize' in cfg && typeof cfg.maxStackSize === 'number', 'maxStackSize must be inherited as a number');
+    ok(cfg.memoryLimit >= 0, 'memoryLimit must be non-negative');
+    ok(cfg.maxStackSize >= 0, 'maxStackSize must be non-negative');
     // A key may legitimately be absent when the parent never set it (the wire
     // record is JSON-shaped, so undefined values drop out). What must not happen
     // is an unexpected key appearing, which would mean the publisher and this
