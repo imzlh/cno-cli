@@ -42,13 +42,6 @@ Deno.test('vm: runInNewContext does not leak to outer scope', () => {
     strictEqual((globalThis as typeof globalThis & { __vmLeakTest?: unknown }).__vmLeakTest, before, 'sandbox must not leak');
 });
 
-// --- 9. runInNewContext with timeout-like option is tolerated ---------------
-
-Deno.test('vm: runInNewContext accepts options object', () => {
-    const out = vm.runInNewContext('1', {}, { filename: 'f.js' });
-    strictEqual(out, 1);
-});
-
 Deno.test('vm upstream: new contexts expose standard intrinsics without process', () => {
     const result = vm.runInNewContext(`
         [

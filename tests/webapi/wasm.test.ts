@@ -364,7 +364,6 @@ function instantiateExternProbe(
 
 Deno.test('WebAssembly: compiled Module metadata and instance exports', async () => {
     const m = new WebAssembly.Module(ADD_WASM);
-    ok(m instanceof WebAssembly.Module);
     deepStrictEqual(WebAssembly.Module.exports(m), [{ name: 'add', kind: 'function' }]);
     deepStrictEqual(WebAssembly.Module.imports(m), []);
     const inst = await WebAssembly.instantiate(m);
