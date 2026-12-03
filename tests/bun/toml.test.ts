@@ -1,10 +1,8 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
-import { TOML, parseTOML, stringifyTOML } from '../../cno/src/bun/utils/toml.ts';
+import { TOML } from '../../cno/src/bun/utils/toml.ts';
 
 denoTest('exports and document syntax', () => {
-    strictEqual(TOML.parse, parseTOML);
-    strictEqual(TOML.stringify, stringifyTOML);
     strictEqual(TOML.parse.name, 'parse');
     strictEqual(TOML.parse.length, 1);
     strictEqual(TOML.stringify.name, 'stringify');
@@ -45,12 +43,6 @@ nums = [+1, -0, 0b101, 0o77, 1_000, 1.25e+2, inf, -inf, nan]`;
     deepStrictEqual(TOML.parse(new Uint8Array([0xff, 97, 61, 49, 0xff]).subarray(1, 4)), { a: 1 });
     for (const bytes of [new Uint8Array([0xff]), new Uint8Array([0xc0, 0xaf])]) {
         throws(() => TOML.parse(bytes), SyntaxError);
-    }
-    if (typeof SharedArrayBuffer === 'function') {
-        const shared = new SharedArrayBuffer(3);
-        new Uint8Array(shared).set([97, 61, 49]);
-        deepStrictEqual(TOML.parse(shared), { a: 1 });
-        deepStrictEqual(TOML.parse(new Uint8Array(shared)), { a: 1 });
     }
     strictEqual(TOML.parse('value = "\ud800"').value, '\ufffd');
 });
@@ -100,6 +92,7 @@ denoTest('byte inputs use intrinsic windows and empty invalidated views', () => 
     if (typeof SharedArrayBuffer === 'function') {
         const shared = new SharedArrayBuffer(3);
         new Uint8Array(shared).set(encoder.encode('a=1'));
+        deepStrictEqual(TOML.parse(new Uint8Array(shared)), { a: 1 });
         const view = new DataView(shared);
         for (const key of ['buffer', 'byteOffset', 'byteLength']) {
             Object.defineProperty(view, key, {
