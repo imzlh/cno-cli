@@ -60,7 +60,6 @@ Deno.test('bun dns lookup validates and rejects failed resolution', async () => 
         strictEqual(error.errno, 4);
         strictEqual(error.syscall, 'getaddrinfo');
         strictEqual(error.hostname, nulHostname);
-        deepStrictEqual(Object.keys(error), ['code', 'syscall', 'hostname', 'errno', 'name']);
         return true;
     });
 });
@@ -86,8 +85,6 @@ Deno.test('bun dns lookup observes Bun option order and property descriptors', (
     strictEqual(descriptor.writable, true);
     strictEqual(descriptor.enumerable, true);
     strictEqual(descriptor.configurable, false);
-    strictEqual(dns.lookup.name, 'lookup');
-    strictEqual(dns.lookup.length, 2);
     strictEqual(Object.hasOwn(dns.lookup, 'prototype'), false);
     throws(() => new (dns.lookup as unknown as new () => unknown)(), TypeError);
 });

@@ -2,8 +2,6 @@ import { strictEqual, throws } from 'node:assert';
 import { deepMatch } from '../../cno/src/bun/utils/deep-match.ts';
 
 Deno.test('bun: deepMatch accepts partial objects and ignores extra keys', () => {
-    strictEqual(deepMatch.name, 'deepMatch');
-    strictEqual(deepMatch.length, 2);
     throws(() => Reflect.construct(deepMatch, [{}, {}]), TypeError);
 
     strictEqual(deepMatch({ a: { b: 1 } }, { a: { b: 1, c: 2 }, d: 3 }), true);

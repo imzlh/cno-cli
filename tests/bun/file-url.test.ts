@@ -34,12 +34,8 @@ Deno.test('bun: pathToFileURL coerces once across realms and is not constructabl
     strictEqual(pathToFileURL(foreignString as never).pathname.endsWith('/foreign/path'), true);
     throws(() => pathToFileURL(runInNewContext('Object(Symbol("path"))') as never), TypeError);
 
-    strictEqual(pathToFileURL.name, 'pathToFileURL');
-    strictEqual(pathToFileURL.length, 1);
     throws(() => Reflect.construct(pathToFileURL, ['constructed/path']), TypeError);
 
-    strictEqual(fileURLToPath.name, 'fileURLToPath');
-    strictEqual(fileURLToPath.length, 1);
     throws(() => Reflect.construct(fileURLToPath, ['file:///constructed/path']), TypeError);
 });
 

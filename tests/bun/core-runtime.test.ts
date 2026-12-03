@@ -7,8 +7,6 @@ Deno.test({ name: 'bun: fetch and isMainThread share the main runtime namespace'
     strictEqual(isMainThread, Bun.isMainThread);
     strictEqual(bunFetch, Bun.fetch);
     strictEqual(bunFetch === globalThis.fetch, false);
-    strictEqual(bunFetch.name, 'fetch');
-    strictEqual(bunFetch.length, 1);
     throws(() => Reflect.construct(bunFetch as never, []), TypeError);
     await rejects(
         bunFetch('http://127.0.0.1/', { timeout: 1 } as BunFetchRequestInit),

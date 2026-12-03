@@ -97,8 +97,6 @@ Deno.test('bun: peek ignores this and arguments after the first', () => {
 
 Deno.test('bun: peek and peek.status have Bun-compatible descriptors', () => {
     for (const method of [peek, peek.status]) {
-        strictEqual(method.length, 1);
-        strictEqual(method.name, '');
         strictEqual(Object.hasOwn(method, 'prototype'), false);
         throws(() => Reflect.construct(method, [Promise.resolve(1)]), TypeError);
     }

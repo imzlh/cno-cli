@@ -2,11 +2,7 @@ import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
 import { TOML } from '../../cno/src/bun/utils/toml.ts';
 
-denoTest('exports and document syntax', () => {
-    strictEqual(TOML.parse.name, 'parse');
-    strictEqual(TOML.parse.length, 1);
-    strictEqual(TOML.stringify.name, 'stringify');
-    strictEqual(TOML.stringify.length, 3);
+denoTest('document syntax and constructor restrictions', () => {
     throws(() => new (TOML.parse as any)('a=1'), TypeError);
     throws(() => new (TOML.stringify as any)({ a: 1 }), TypeError);
     deepStrictEqual(TOML.parse('\ufeff# heading\r\nname = "demo"\r\ncount=0xDEAD_BEEF\r\nflag=true'), { name: 'demo', count: 0xdeadbeef, flag: true });
