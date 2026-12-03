@@ -1,36 +1,7 @@
 import { fail, strictEqual, ok, throws } from 'node:assert';
 
-const errorNames = [
-    'NotFound',
-    'PermissionDenied',
-    'ConnectionRefused',
-    'ConnectionReset',
-    'ConnectionAborted',
-    'NotConnected',
-    'AddrInUse',
-    'AddrNotAvailable',
-    'BrokenPipe',
-    'AlreadyExists',
-    'InvalidData',
-    'TimedOut',
-    'Interrupted',
-    'WriteZero',
-    'WouldBlock',
-    'UnexpectedEof',
-    'BadResource',
-    'Http',
-    'Busy',
-    'NotSupported',
-    'FilesystemLoop',
-    'IsADirectory',
-    'NetworkUnreachable',
-    'NotADirectory',
-    'NotCapable',
-] as const;
-
 Deno.test('deno upstream: Deno.errors constructors preserve cause', () => {
-    for (const name of errorNames) {
-        const Ctor = Deno.errors[name];
+    for (const [name, Ctor] of Object.entries(Deno.errors)) {
         const cause = { name };
         const error = new Ctor(`${name}-message`, { cause });
         ok(error instanceof Error);
