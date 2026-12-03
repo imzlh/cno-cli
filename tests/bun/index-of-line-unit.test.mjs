@@ -1,7 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
-import { indexOfLine } from '../../cno/src/bun/utils/index-of-line.ts';
+import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
+
+const bundled = await build({
+    absWorkingDir: fileURLToPath(new URL('../..', import.meta.url)),
+    entryPoints: ['cno/src/bun/utils/index-of-line.ts'],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    target: 'es2024',
+    write: false,
+});
+const { indexOfLine } = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
 
 const encode = (text) => new TextEncoder().encode(text);
 
