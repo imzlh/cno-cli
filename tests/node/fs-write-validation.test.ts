@@ -17,7 +17,7 @@ const BAD_DATA: [string, unknown][] = [
     ['object with no keys', {}],
 ];
 
-Deno.test('fs: writeFile rejects invalid data and leaves the file intact', async () => {
+Deno.test('fs: invalid write data is rejected before altering the file', async () => {
     const dir = tmp();
     try {
         for (const [label, data] of BAD_DATA) {
@@ -33,18 +33,6 @@ Deno.test('fs: writeFile rejects invalid data and leaves the file intact', async
                 'ORIGINAL',
                 `writeFile(${label}) must not truncate the target`,
             );
-        }
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-Deno.test('fs: writeFileSync and appendFile reject invalid data', () => {
-    const dir = tmp();
-    try {
-        for (const [label, data] of BAD_DATA) {
-            const file = path.join(dir, 'sync.txt');
-            fs.writeFileSync(file, 'ORIGINAL');
             for (const write of [fs.writeFileSync, fs.appendFileSync]) {
                 throws(
                     () => write(file, data as string),
@@ -59,31 +47,14 @@ Deno.test('fs: writeFileSync and appendFile reject invalid data', () => {
     }
 });
 
-Deno.test('fs: valid data types still write correctly', async () => {
-    const dir = tmp();
-    try {
-        const f = (n: string) => path.join(dir, n);
-        await fsp.writeFile(f('s'), 'str');
-        strictEqual(fs.readFileSync(f('s'), 'utf8'), 'str');
-        await fsp.writeFile(f('b'), Buffer.from('buf'));
-        strictEqual(fs.readFileSync(f('b'), 'utf8'), 'buf');
-        await fsp.writeFile(f('u'), new Uint8Array([65, 66]));
-        strictEqual(fs.readFileSync(f('u'), 'utf8'), 'AB');
-        await fsp.writeFile(f('dv'), new DataView(new Uint8Array([67, 68]).buffer));
-        strictEqual(fs.readFileSync(f('dv'), 'utf8'), 'CD');
-        await fsp.writeFile(f('ab'), new Uint8Array([69]).buffer);
-        strictEqual(fs.readFileSync(f('ab'), 'utf8'), 'E');
-        await fsp.writeFile(f('hex'), '4142', 'hex');
-        strictEqual(fs.readFileSync(f('hex'), 'utf8'), 'AB');
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-Deno.test('fs: promises writeFile accepts iterables, async iterables and streams', async () => {
+Deno.test('fs: promises writeFile accepts byte data, iterables and streams with explicit encoding', async () => {
     const dir = tmp();
     try {
         const cases: Array<[string, () => Parameters<typeof fsp.writeFile>[1], string]> = [
+            ['s', () => 'str', 'str'],
+            ['b', () => Buffer.from('buf'), 'buf'],
+            ['u', () => new Uint8Array([65, 66]), 'AB'],
+            ['dv', () => new DataView(new Uint8Array([67, 68]).buffer), 'CD'],
             ['agen', () => (async function* () { yield 'x'; yield 'y'; })(), 'xy'],
             ['gen', () => (function* () { yield 'x'; yield 'y'; })(), 'xy'],
             ['arr', () => ['a', 'b'], 'ab'],
@@ -96,6 +67,13 @@ Deno.test('fs: promises writeFile accepts iterables, async iterables and streams
             await fsp.writeFile(file, input());
             strictEqual(fs.readFileSync(file, 'utf8'), expected, `${name} content lost`);
         }
+
+        const arrayBufferFile = path.join(dir, 'ab');
+        await fsp.writeFile(arrayBufferFile, new Uint8Array([69]).buffer);
+        strictEqual(fs.readFileSync(arrayBufferFile, 'utf8'), 'E');
+        const hexFile = path.join(dir, 'hex');
+        await fsp.writeFile(hexFile, '4142', 'hex');
+        strictEqual(fs.readFileSync(hexFile, 'utf8'), 'AB');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -103,7 +81,7 @@ Deno.test('fs: promises writeFile accepts iterables, async iterables and streams
 
 const BAD_FLAGS = ['zz', '', 'rw', 'q+', 'RW'];
 
-Deno.test('fs: open rejects invalid flag strings without touching the file', async () => {
+Deno.test('fs: open and openSync reject invalid flag strings without altering the file', async () => {
     const dir = tmp();
     try {
         for (const flag of BAD_FLAGS) {
@@ -119,18 +97,6 @@ Deno.test('fs: open rejects invalid flag strings without touching the file', asy
                 'ORIGINAL',
                 `open(${JSON.stringify(flag)}) must not truncate the file`,
             );
-        }
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-Deno.test('fs: openSync rejects invalid flag strings without truncating', () => {
-    const dir = tmp();
-    try {
-        for (const flag of BAD_FLAGS) {
-            const file = path.join(dir, 'flags-sync.txt');
-            fs.writeFileSync(file, 'ORIGINAL');
             throws(
                 () => fs.openSync(file, flag),
                 { code: 'ERR_INVALID_ARG_VALUE' },
