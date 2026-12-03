@@ -134,6 +134,7 @@ async function fixture(t, revision = REVISION_A, root, options = {}) {
             }, LOCK_EX: 2, LOCK_UN: 8,
         },
         engine: { decodeString: value => new TextDecoder().decode(value), encodeString: value => Buffer.from(value) },
+        algorithm: { bytesEqual: (actual, expected) => Buffer.from(actual).equals(Buffer.from(expected)) },
         crypto: {
             sha256: value => new Uint8Array(createHash('sha256').update(value).digest()),
             createSha256() {

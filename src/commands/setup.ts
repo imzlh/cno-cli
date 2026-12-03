@@ -11,6 +11,7 @@ const console = import.meta.use('console');
 const fs     = import.meta.use('fs');
 const engine = import.meta.use('engine');
 const crypto = import.meta.use('crypto');
+const algorithm = import.meta.use('algorithm');
 const sysError = import.meta.use('error');
 
 type GitHubTreeNode = { path: string; type: string };
@@ -237,11 +238,7 @@ function hasContent(path: string, expected: Uint8Array): boolean {
         const stat = fs.lstat(path);
         if (!stat.isFile || stat.size !== expected.byteLength) return false;
         const actual = new Uint8Array(fs.readFile(path));
-        if (actual.byteLength !== expected.byteLength) return false;
-        for (let i = 0; i < actual.byteLength; i++) {
-            if (actual[i] !== expected[i]) return false;
-        }
-        return true;
+        return algorithm.bytesEqual(actual, expected);
     } catch {
         return false;
     }
