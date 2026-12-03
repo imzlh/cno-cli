@@ -35,18 +35,17 @@ function discardOutput(): Writable {
     return new Writable({ write(_chunk: Buffer, _encoding, callback) { callback(); } });
 }
 
-Deno.test('console: Console is callable without new', async () => {
+Deno.test('console: Console is callable without new', () => {
     strictEqual(console_.Console, Console);
     const stdout = captureOutput();
     const CallableConsole = Console as unknown as (stream: NodeJS.WritableStream) => InstanceType<typeof Console>;
     const c = CallableConsole(stdout.stream);
     ok(c instanceof Console);
     c.log('called');
-    await new Promise((resolve) => setTimeout(resolve, 10));
     strictEqual(stdout.read(), 'called\n');
 });
 
-Deno.test('console: log/info go to stdout, warn/error go to stderr', async () => {
+Deno.test('console: log/info go to stdout, warn/error go to stderr', () => {
     const stdout = captureOutput();
     const stderr = captureOutput();
     const c = new Console(stdout.stream, stderr.stream);
@@ -54,24 +53,22 @@ Deno.test('console: log/info go to stdout, warn/error go to stderr', async () =>
     c.info('I');
     c.warn('W');
     c.error('E');
-    await new Promise((r) => setTimeout(r, 10));
     ok(stdout.read().includes('L'), 'log must go to stdout');
     ok(stdout.read().includes('I'), 'info must go to stdout');
     ok(stderr.read().includes('W'), 'warn must go to stderr');
     ok(stderr.read().includes('E'), 'error must go to stderr');
 });
 
-Deno.test('console: assert only writes when assertion is false', async () => {
+Deno.test('console: assert only writes when assertion is false', () => {
     const stderr = captureOutput();
     const c = new Console(discardOutput(), stderr.stream);
     c.assert(true, 'should-not-appear');
     c.assert(false, 'must-appear');
-    await new Promise((r) => setTimeout(r, 10));
     ok(!stderr.read().includes('should-not-appear'));
     ok(stderr.read().includes('must-appear'));
 });
 
-Deno.test('console: named and default counters increment and reset', async () => {
+Deno.test('console: named and default counters increment and reset', () => {
     const stdout = captureOutput();
     const c = new Console(stdout.stream, discardOutput());
     for (const label of ['a', undefined]) {
@@ -80,7 +77,6 @@ Deno.test('console: named and default counters increment and reset', async () =>
         c.countReset(label);
         c.count(label);
     }
-    await new Promise((r) => setTimeout(r, 10));
     strictEqual(stdout.read(), 'a: 1\na: 2\na: 1\ndefault: 1\ndefault: 2\ndefault: 1\n');
 });
 
@@ -94,27 +90,24 @@ Deno.test('console: named and default timers log elapsed time and extra argument
     c.timeEnd('t');
     c.timeLog();
     c.timeEnd();
-    await new Promise((r) => setTimeout(r, 10));
     match(stdout.read(), /^t: \d+\.\d+ms mid\nt: \d+\.\d+ms\ndefault: \d+\.\d+ms\ndefault: \d+\.\d+ms\n$/);
 });
 
-Deno.test('console: dir inspects object', async () => {
+Deno.test('console: dir inspects object', () => {
     const stdout = captureOutput();
     const c = new Console(stdout.stream, discardOutput());
     c.dir({ a: 1 });
-    await new Promise((r) => setTimeout(r, 10));
     ok(stdout.read().includes('a: 1') || stdout.read().includes("'a'") || stdout.read().includes('a:'));
 });
 
-Deno.test('console: table renders rows', async () => {
+Deno.test('console: table renders rows', () => {
     const stdout = captureOutput();
     const c = new Console(stdout.stream, discardOutput());
     c.table([{ a: 1, b: 2 }]);
-    await new Promise((r) => setTimeout(r, 10));
     ok(stdout.read().includes('1') && stdout.read().includes('2'));
 });
 
-Deno.test('console: group and groupCollapsed honor nested indentation and groupEnd', async () => {
+Deno.test('console: group and groupCollapsed honor nested indentation and groupEnd', () => {
     for (const [method, groupIndentation] of [['group', 2], ['group', 4], ['groupCollapsed', 2]] as const) {
         const stdout = captureOutput();
         const stderr = method === 'groupCollapsed' ? stdout.stream : discardOutput();
@@ -126,17 +119,15 @@ Deno.test('console: group and groupCollapsed honor nested indentation and groupE
         c.log('inner');
         c.groupEnd();
         c.log('outer');
-        await new Promise((r) => setTimeout(r, 10));
         const indent = ' '.repeat(groupIndentation);
         strictEqual(stdout.read(), `G\n${indent}H\n${indent}${indent}x\n${indent}inner\nouter\n`);
     }
 });
 
-Deno.test('console: single-stream constructor routes error output to the same stream', async () => {
+Deno.test('console: single-stream constructor routes error output to the same stream', () => {
     const stdout = captureOutput();
     const c = new Console(stdout.stream);
     c.error('e');
-    await new Promise((r) => setTimeout(r, 10));
     strictEqual(stdout.read(), 'e\n');
 });
 
@@ -166,25 +157,23 @@ Deno.test('console: ignoreErrors suppresses write errors', async () => {
     await new Promise((r) => setTimeout(r, 10));
 });
 
-Deno.test('console: trace includes message and Trace prefix', async () => {
+Deno.test('console: trace includes message and Trace prefix', () => {
     // Node's console.trace writes to stderr (verified against v24.18), not stdout.
     const stderr = captureOutput();
     const c = new Console(discardOutput(), stderr.stream);
     c.trace('marker');
-    await new Promise((r) => setTimeout(r, 10));
     ok(stderr.read().includes('marker'));
     ok(stderr.read().includes('Trace'));
 });
 
-Deno.test('console: clear writes terminal clear escape sequence', async () => {
+Deno.test('console: clear writes terminal clear escape sequence', () => {
     const stdout = captureOutput();
     const c = new Console(stdout.stream, discardOutput());
     c.clear();
-    await new Promise((r) => setTimeout(r, 10));
     strictEqual(stdout.read(), '\x1b[2J\x1b[0;0H\n');
 });
 
-Deno.test('console upstream: formats cross-realm built-in objects', async () => {
+Deno.test('console upstream: formats cross-realm built-in objects', () => {
     const stdout = captureOutput();
     const c = new Console({ stdout: stdout.stream, stderr: stdout.stream, colorMode: false });
     const values = vm.runInNewContext(`[
@@ -195,7 +184,6 @@ Deno.test('console upstream: formats cross-realm built-in objects', async () => 
     ]`) as unknown[];
 
     for (const value of values) c.log(value);
-    await new Promise((resolve) => setTimeout(resolve, 10));
 
     // util.inspect spacing/quoting, as real Node emits it (verified v24.18).
     ok(stdout.read().includes("Map(1) { 'x' => 1 }"));
