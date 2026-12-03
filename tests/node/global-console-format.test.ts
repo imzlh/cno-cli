@@ -1,6 +1,6 @@
 import { strictEqual } from 'node:assert';
 import { join } from 'node:path';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
+import { runCno } from '../_helpers/cli-run';
 import { withTempDir } from '../_helpers/temp.ts';
 
 // Run global console formatting in a subprocess to exercise the native facade
@@ -10,19 +10,13 @@ import { withTempDir } from '../_helpers/temp.ts';
 interface RunResult { code: number; stdout: string; stderr: string }
 
 async function runScript(dir: string, source: string): Promise<RunResult> {
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
     const file = join(dir, `probe-${Math.random().toString(36).slice(2)}.js`);
     Deno.writeTextFileSync(file, source);
-    const output = await new Deno.Command(execPath, {
-        args: ['run', file],
-        stdout: 'piped',
-        stderr: 'piped',
-        env: { CTS_SILENT: 'true', NO_COLOR: '1' },
-    }).output();
+    const output = await runCno(['run', file], undefined, { NO_COLOR: '1' });
     return {
         code: output.code,
-        stdout: decodeUtf8(output.stdout).replace(/\r\n/g, '\n').trimEnd(),
-        stderr: decodeUtf8(output.stderr).replace(/\r\n/g, '\n').trimEnd(),
+        stdout: output.stdout.replace(/\r\n/g, '\n').trimEnd(),
+        stderr: output.stderr.replace(/\r\n/g, '\n').trimEnd(),
     };
 }
 
@@ -33,150 +27,81 @@ async function renderGlobal(dir: string, expr: string): Promise<string> {
     return res.stdout;
 }
 
-Deno.test('global console: typed arrays report the element count, not byteLength', async () => {
-    await withTempDir('gconsole-ta', async (dir) => {
-        // The element count is byteLength / bytesPerElement. Printing byteLength
-        // both overstated the length and fabricated trailing `undefined`s.
-        strictEqual(await renderGlobal(dir, 'new Float64Array([1.5])'),
-            'Float64Array(1) [ 1.5 ]');
-        strictEqual(await renderGlobal(dir, 'new Float64Array([1.5, 2.5])'),
-            'Float64Array(2) [ 1.5, 2.5 ]');
-        strictEqual(await renderGlobal(dir, 'new Int32Array([7, 8])'),
-            'Int32Array(2) [ 7, 8 ]');
-        strictEqual(await renderGlobal(dir, 'new Uint16Array([9])'),
-            'Uint16Array(1) [ 9 ]');
-        strictEqual(await renderGlobal(dir, 'new Float32Array([1, 2, 3])'),
-            'Float32Array(3) [ 1, 2, 3 ]');
-        strictEqual(await renderGlobal(dir, 'new BigInt64Array([1n])'),
-            'BigInt64Array(1) [ 1n ]');
+const globalCases: [name: string, prefix: string, cases: [expression: string, expected: string][]][] = [
+    ['global console: typed arrays report the element count, not byteLength', 'gconsole-ta', [
+        ['new Float64Array([1.5])', 'Float64Array(1) [ 1.5 ]'],
+        ['new Float64Array([1.5, 2.5])', 'Float64Array(2) [ 1.5, 2.5 ]'],
+        ['new Int32Array([7, 8])', 'Int32Array(2) [ 7, 8 ]'],
+        ['new Uint16Array([9])', 'Uint16Array(1) [ 9 ]'],
+        ['new Float32Array([1, 2, 3])', 'Float32Array(3) [ 1, 2, 3 ]'],
+        ['new BigInt64Array([1n])', 'BigInt64Array(1) [ 1n ]'],
+        ['new Uint8Array([1, 2, 3])', 'Uint8Array(3) [ 1, 2, 3 ]'],
+        ['new Int8Array([-1, -2])', 'Int8Array(2) [ -1, -2 ]'],
+        ['new Float64Array([1, 2, 3, 4]).subarray(1, 3)', 'Float64Array(2) [ 2, 3 ]'],
+        ['new Uint8Array(0)', 'Uint8Array(0) [  ]'],
+    ]],
+    ['global console: function kinds match node', 'gconsole-fn', [
+        ['function named(){}', '[Function: named]'],
+        ['async function af(){}', '[AsyncFunction: af]'],
+        ['function* gf(){}', '[GeneratorFunction: gf]'],
+        ['async function* agf(){}', '[AsyncGeneratorFunction: agf]'],
+        ['({m(){}}).m', '[Function: m]'],
+        ['(function nn(){}).bind(null)', '[Function: bound nn]'],
+        ['class Klass{}', '[class Klass]'],
+        ['class Sub extends Array{}', '[class Sub extends Array]'],
+        ['Array', '[Function: Array]'],
+        ['Math.max', '[Function: max]'],
+        ['() => {}', '[Function (anonymous)]'],
+        ['function(){}', '[Function (anonymous)]'],
+        ['class{}', '[class (anonymous)]'],
+        [
+            `Object.defineProperty(function ev(){}, 'toString', {value: () => 'class Fake{}'})`,
+            '[Function: ev]',
+        ],
+    ]],
+    ['global console: null-prototype marker is preserved', 'gconsole-np', [
+        ['Object.create(null)', '[Object: null prototype] {}'],
+        ['Object.assign(Object.create(null), {a: 1})', '[Object: null prototype] { a: 1 }'],
+        ['({a: Object.create(null)})', '{ a: [Object: null prototype] {} }'],
+        ['({a: 1})', '{ a: 1 }'],
+    ]],
+    ['global console: a bare object does not leak __proto__', 'gconsole-proto', [
+        ['({})', '{}'],
+        ['({a: {}})', '{ a: {} }'],
+    ]],
+    ['global console: depth cutoff matches node console.log', 'gconsole-depth', [
+        ['({a: {b: {c: {d: 1}}}})', '{ a: { b: { c: [Object] } } }'],
+        ['({a: {b: {c: {d: {e: 1}}}}})', '{ a: { b: { c: [Object] } } }'],
+        ['({a: {b: {c: 1}}})', '{ a: { b: { c: 1 } } }'],
+        ['({a: {b: {c: function foo(){}}}})', '{ a: { b: { c: [Function: foo] } } }'],
+    ]],
+    ['global console: Date renders as ISO, independent of host timezone', 'gconsole-date', [
+        ['new Date(0)', '1970-01-01T00:00:00.000Z'],
+        ['new Date(NaN)', 'Invalid Date'],
+        ['({a: {b: {c: new Date(0)}}})', '{ a: { b: { c: 1970-01-01T00:00:00.000Z } } }'],
+    ]],
+    ['global console: Promise uses node spelling and shows rejection', 'gconsole-promise', [
+        ['Promise.resolve(1)', 'Promise { 1 }'],
+        ['new Promise(() => {})', 'Promise { <pending> }'],
+    ]],
+    ['global console: Infinity carries no plus sign', 'gconsole-inf', [
+        ['[NaN, Infinity, -Infinity]', '[ NaN, Infinity, -Infinity ]'],
+    ]],
+    ['global console: string quoting picks the quote needing fewest escapes', 'gconsole-quote', [
+        [`({a: "it's"})`, `{ a: "it's" }`],
+        [`({a: 'plain'})`, `{ a: 'plain' }`],
+    ]],
+];
 
-        // 1-byte element types coincided with the old behaviour — they are the
-        // negative control for this fix: they must NOT change.
-        strictEqual(await renderGlobal(dir, 'new Uint8Array([1, 2, 3])'),
-            'Uint8Array(3) [ 1, 2, 3 ]');
-        strictEqual(await renderGlobal(dir, 'new Int8Array([-1, -2])'),
-            'Int8Array(2) [ -1, -2 ]');
-
-        // A view over part of a buffer must report its own length, not the
-        // buffer's.
-        strictEqual(await renderGlobal(dir, 'new Float64Array([1, 2, 3, 4]).subarray(1, 3)'),
-            'Float64Array(2) [ 2, 3 ]');
-        strictEqual(await renderGlobal(dir, 'new Uint8Array(0)'),
-            'Uint8Array(0) [  ]');
+for (const [name, prefix, cases] of globalCases) {
+    Deno.test(name, async () => {
+        await withTempDir(prefix, async (dir) => {
+            for (const [expression, expected] of cases) {
+                strictEqual(await renderGlobal(dir, expression), expected);
+            }
+        });
     });
-});
-
-Deno.test('global console: function kinds match node', async () => {
-    await withTempDir('gconsole-fn', async (dir) => {
-        strictEqual(await renderGlobal(dir, 'function named(){}'), '[Function: named]');
-        strictEqual(await renderGlobal(dir, 'async function af(){}'), '[AsyncFunction: af]');
-        strictEqual(await renderGlobal(dir, 'function* gf(){}'), '[GeneratorFunction: gf]');
-        strictEqual(await renderGlobal(dir, 'async function* agf(){}'),
-            '[AsyncGeneratorFunction: agf]');
-        strictEqual(await renderGlobal(dir, '({m(){}}).m'), '[Function: m]');
-        strictEqual(await renderGlobal(dir, '(function nn(){}).bind(null)'),
-            '[Function: bound nn]');
-
-        // Real classes stay `[class ...]` — the negative control proving the fix
-        // did not simply relabel everything as a function.
-        strictEqual(await renderGlobal(dir, 'class Klass{}'), '[class Klass]');
-        strictEqual(await renderGlobal(dir, 'class Sub extends Array{}'),
-            '[class Sub extends Array]');
-
-        // Native constructors are `[Function: X]` in node, because their source
-        // reads `function X() { [native code] }` — a [[Construct]] slot alone
-        // does not make something a class.
-        strictEqual(await renderGlobal(dir, 'Array'), '[Function: Array]');
-        strictEqual(await renderGlobal(dir, 'Math.max'), '[Function: max]');
-
-        // Anonymous forms use node's parenthesised spelling.
-        strictEqual(await renderGlobal(dir, '() => {}'), '[Function (anonymous)]');
-        strictEqual(await renderGlobal(dir, 'function(){}'), '[Function (anonymous)]');
-        strictEqual(await renderGlobal(dir, 'class{}'), '[class (anonymous)]');
-
-        // The classifier must consult Function.prototype.toString, not a
-        // user-supplied toString, or any object could disguise itself.
-        strictEqual(
-            await renderGlobal(dir,
-                `Object.defineProperty(function ev(){}, 'toString', {value: () => 'class Fake{}'})`),
-            '[Function: ev]');
-    });
-});
-
-Deno.test('global console: null-prototype marker is preserved', async () => {
-    await withTempDir('gconsole-np', async (dir) => {
-        // Losing this marker hid exactly the shape that prototype-pollution
-        // hardening produces.
-        strictEqual(await renderGlobal(dir, 'Object.create(null)'),
-            '[Object: null prototype] {}');
-        strictEqual(await renderGlobal(dir, 'Object.assign(Object.create(null), {a: 1})'),
-            '[Object: null prototype] { a: 1 }');
-        strictEqual(await renderGlobal(dir, '({a: Object.create(null)})'),
-            '{ a: [Object: null prototype] {} }');
-
-        // A normal object must not gain the marker.
-        strictEqual(await renderGlobal(dir, '({a: 1})'), '{ a: 1 }');
-    });
-});
-
-Deno.test('global console: a bare object does not leak __proto__', async () => {
-    await withTempDir('gconsole-proto', async (dir) => {
-        // The accessor fallback walked Object.prototype and invoked its
-        // `__proto__` getter, rendering `{}` as a two-line `{ __proto__: {} }`.
-        strictEqual(await renderGlobal(dir, '({})'), '{}');
-        strictEqual(await renderGlobal(dir, '({a: {}})'), '{ a: {} }');
-    });
-});
-
-Deno.test('global console: depth cutoff matches node console.log', async () => {
-    await withTempDir('gconsole-depth', async (dir) => {
-        // node's console.log inspects at util.inspect's default depth of 2.
-        strictEqual(await renderGlobal(dir, '({a: {b: {c: {d: 1}}}})'),
-            '{ a: { b: { c: [Object] } } }');
-        strictEqual(await renderGlobal(dir, '({a: {b: {c: {d: {e: 1}}}}})'),
-            '{ a: { b: { c: [Object] } } }');
-        // Within the limit nothing is collapsed.
-        strictEqual(await renderGlobal(dir, '({a: {b: {c: 1}}})'), '{ a: { b: { c: 1 } } }');
-        // Functions and Dates are never collapsed by depth in node.
-        strictEqual(await renderGlobal(dir, '({a: {b: {c: function foo(){}}}})'),
-            '{ a: { b: { c: [Function: foo] } } }');
-    });
-});
-
-Deno.test('global console: Date renders as ISO, independent of host timezone', async () => {
-    await withTempDir('gconsole-date', async (dir) => {
-        // The old local-timezone form also made output unassertable, since it
-        // varied with the host's zone.
-        strictEqual(await renderGlobal(dir, 'new Date(0)'), '1970-01-01T00:00:00.000Z');
-        strictEqual(await renderGlobal(dir, 'new Date(NaN)'), 'Invalid Date');
-        strictEqual(await renderGlobal(dir, '({a: {b: {c: new Date(0)}}})'),
-            '{ a: { b: { c: 1970-01-01T00:00:00.000Z } } }');
-    });
-});
-
-Deno.test('global console: Promise uses node spelling and shows rejection', async () => {
-    await withTempDir('gconsole-promise', async (dir) => {
-        // `Promise<1>` looked like a TypeScript type and lost the
-        // fulfilled/rejected distinction.
-        strictEqual(await renderGlobal(dir, 'Promise.resolve(1)'), 'Promise { 1 }');
-        strictEqual(await renderGlobal(dir, 'new Promise(() => {})'), 'Promise { <pending> }');
-    });
-});
-
-Deno.test('global console: Infinity carries no plus sign', async () => {
-    await withTempDir('gconsole-inf', async (dir) => {
-        strictEqual(await renderGlobal(dir, '[NaN, Infinity, -Infinity]'),
-            '[ NaN, Infinity, -Infinity ]');
-    });
-});
-
-Deno.test('global console: string quoting picks the quote needing fewest escapes', async () => {
-    await withTempDir('gconsole-quote', async (dir) => {
-        // node switches to double quotes rather than escaping an apostrophe.
-        strictEqual(await renderGlobal(dir, `({a: "it's"})`), `{ a: "it's" }`);
-        strictEqual(await renderGlobal(dir, `({a: 'plain'})`), `{ a: 'plain' }`);
-    });
-});
+}
 
 Deno.test('global console: %O and console.dir honour node semantics', async () => {
     await withTempDir('gconsole-dir', async (dir) => {
