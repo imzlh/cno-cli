@@ -32,6 +32,14 @@ async function runTestFiles(...files: string[]): Promise<{ code: number; text: s
     return { code: output.code, text: decodeUtf8(output.stdout) + decodeUtf8(output.stderr) };
 }
 
+async function runTestSource(prefix: string, source: string): Promise<{ code: number; text: string }> {
+    return withTempDir(prefix, async (root) => {
+        const file = join(root, 'main.ts');
+        await Deno.writeTextFile(file, source);
+        return runTestFiles(file);
+    });
+}
+
 Deno.test({ name: 'deno test harness: hooks steps each and benches run in order', timeout: 10000 }, async () => {
     const child = await runEval(`
         const order = [];
@@ -436,9 +444,7 @@ Deno.test({ name: 'deno test harness: bench only filters ordinary benches', time
 
 // specs/test/meta — Deno.test modules have import.meta.main === false
 Deno.test({ name: 'deno test upstream: import.meta.main is false in tested modules', timeout: 15000 }, async () => {
-    await withTempDir('deno-test-meta', async (root) => {
-        const file = join(root, 'main.ts');
-        await Deno.writeTextFile(file, `
+    const { code, text } = await runTestSource('deno-test-meta', `
 const main = import.meta.main;
 const url = import.meta.url;
 Deno.test('check values', () => {
@@ -448,27 +454,21 @@ Deno.test('check values', () => {
   console.log('import.meta.url: ' + url);
 });
 `);
-        const { code, text } = await runTestFiles(file);
-        strictEqual(code, 0, text);
-        ok(text.includes('import.meta.main: false'), text);
-        ok(text.includes('main.ts'), text);
-    });
+    strictEqual(code, 0, text);
+    ok(text.includes('import.meta.main: false'), text);
+    ok(text.includes('main.ts'), text);
 });
 
 // specs/test/clear_timeout — pending timers cleared before suite still run
 Deno.test({ name: 'deno test upstream: clearTimeout of pending timer still runs suite', timeout: 15000 }, async () => {
-    await withTempDir('deno-test-clear-timeout', async (root) => {
-        const file = join(root, 'main.ts');
-        await Deno.writeTextFile(file, `
+    const { code, text } = await runTestSource('deno-test-clear-timeout', `
 clearTimeout(setTimeout(() => {}, 1000));
 Deno.test('test 1', () => {});
 Deno.test('test 2', () => {});
 Deno.test('test 3', () => {});
 `);
-        const { code, text } = await runTestFiles(file);
-        strictEqual(code, 0, text);
-        ok(/PASS|3\/|ok/i.test(text), text);
-    });
+    strictEqual(code, 0, text);
+    ok(/PASS|3\/|ok/i.test(text), text);
 });
 
 // specs/test/exit_code, exit_code2, exit_code3
@@ -506,20 +506,16 @@ Deno.test("success", () => {});
 
 // specs/test/only — overall failure when only is used
 Deno.test({ name: 'deno test upstream: only option fails overall run', timeout: 15000 }, async () => {
-    await withTempDir('deno-test-only', async (root) => {
-        const file = join(root, 'main.ts');
-        await Deno.writeTextFile(file, `
+    const { code, text } = await runTestSource('deno-test-only', `
 Deno.test({ name: "before", fn() {} });
 Deno.test({ only: true, name: "only", fn() {} });
 Deno.test.only({ name: "only2", fn() {} });
 Deno.test({ name: "after", fn() {} });
 `);
-        const { code, text } = await runTestFiles(file);
-        strictEqual(code, 1, text);
-        ok(/ok only/i.test(text), text);
-        ok(/ok only2/i.test(text), text);
-        ok(!/ok before/i.test(text) && !/ok after/i.test(text), text);
-    });
+    strictEqual(code, 1, text);
+    ok(/ok only/i.test(text), text);
+    ok(/ok only2/i.test(text), text);
+    ok(!/ok before/i.test(text) && !/ok after/i.test(text), text);
 });
 
 // specs/test/hooks — after* LIFO, before* FIFO
@@ -546,9 +542,7 @@ Deno.test({ name: 'deno test upstream: hooks order before FIFO after LIFO', time
 
 // specs/test/load_unload
 Deno.test({ name: 'deno test upstream: load before suite and unload after', timeout: 15000 }, async () => {
-    await withTempDir('deno-test-load-unload', async (root) => {
-        const file = join(root, 'main.ts');
-        await Deno.writeTextFile(file, `
+    const { code, text } = await runTestSource('deno-test-load-unload', `
 let interval = null;
 addEventListener("load", () => {
   console.log("load");
@@ -563,31 +557,25 @@ Deno.test("test", () => {
   if (!interval) throw new Error("Interval was not set");
 });
 `);
-        const { code, text } = await runTestFiles(file);
-        strictEqual(code, 0, text);
-        const loadAt = text.indexOf('load');
-        const testAt = text.indexOf('\ntest') >= 0 ? text.indexOf('\ntest') : text.indexOf('test');
-        const unloadAt = text.indexOf('unload');
-        ok(loadAt >= 0 && testAt > loadAt, text);
-        ok(unloadAt > testAt, text);
-    });
+    strictEqual(code, 0, text);
+    const loadAt = text.indexOf('load');
+    const testAt = text.indexOf('\ntest') >= 0 ? text.indexOf('\ntest') : text.indexOf('test');
+    const unloadAt = text.indexOf('unload');
+    ok(loadAt >= 0 && testAt > loadAt, text);
+    ok(unloadAt > testAt, text);
 });
 
 // specs/test/report_error
 Deno.test({ name: 'deno test upstream: reportError fails the suite', timeout: 15000 }, async () => {
-    await withTempDir('deno-test-report-error', async (root) => {
-        const file = join(root, 'main.ts');
-        await Deno.writeTextFile(file, `
+    const { code, text } = await runTestSource('deno-test-report-error', `
 Deno.test("foo", () => {
   reportError(new Error("foo"));
   console.log(1);
 });
 Deno.test("bar", () => {});
 `);
-        const { code, text } = await runTestFiles(file);
-        strictEqual(code, 1, text);
-        ok(/fail|FAILED|error/i.test(text), text);
-    });
+    strictEqual(code, 1, text);
+    ok(/fail|FAILED|error/i.test(text), text);
 });
 
 // specs/test/finally_timeout, ignore, interval

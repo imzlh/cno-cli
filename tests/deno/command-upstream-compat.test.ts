@@ -267,30 +267,18 @@ Deno.test({ name: 'deno command upstream: invalid signals throw before native ki
 });
 
 Deno.test({ name: 'deno command upstream: kill supports default numeric and check-only signals', timeout: 10000 }, async () => {
-    const defaultKill = idleChild();
-    defaultKill.kill();
-    const defaultStatus = await defaultKill.status;
-    strictEqual(defaultStatus.success, false);
-    if (Deno.build.os !== 'windows') {
-        strictEqual(defaultStatus.signal, 'SIGTERM');
-        strictEqual(defaultStatus.code, 143);
+    for (const mode of ['default', 'numeric', 'check-only']) {
+        const child = idleChild();
+        if (mode === 'default') child.kill();
+        else child.kill(mode === 'numeric' ? 9 : 0);
+        if (mode === 'check-only') child.kill('SIGTERM');
+        const status = await child.status;
+        strictEqual(status.success, false);
+        if (Deno.build.os !== 'windows') {
+            strictEqual(status.signal, mode === 'numeric' ? 'SIGKILL' : 'SIGTERM');
+            if (mode !== 'check-only') strictEqual(status.code, mode === 'numeric' ? 137 : 143);
+        }
     }
-
-    const numericKill = idleChild();
-    numericKill.kill(9);
-    const numericStatus = await numericKill.status;
-    strictEqual(numericStatus.success, false);
-    if (Deno.build.os !== 'windows') {
-        strictEqual(numericStatus.signal, 'SIGKILL');
-        strictEqual(numericStatus.code, 137);
-    }
-
-    const checkOnly = idleChild();
-    checkOnly.kill(0);
-    checkOnly.kill('SIGTERM');
-    const checkStatus = await checkOnly.status;
-    strictEqual(checkStatus.success, false);
-    if (Deno.build.os !== 'windows') strictEqual(checkStatus.signal, 'SIGTERM');
 });
 
 Deno.test({ name: 'deno command upstream: asyncDispose terminates running child', timeout: 10000 }, async () => {

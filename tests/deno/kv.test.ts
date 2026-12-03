@@ -199,25 +199,20 @@ Deno.test({ name: 'deno: KV atomic operations validate keys and cannot be reused
 
 Deno.test({ name: 'deno: KV atomic U64 shortcuts handle sum max and min', timeout: 10000 }, async () => {
     await withKv('atomic-u64-shortcuts', async (kv) => {
-        const first = await kv.atomic()
-            .sum(['count'], 5n)
-            .max(['highest'], 3n)
-            .min(['lowest'], 10n)
-            .commit();
-        ok(first.ok);
-        deepStrictEqual((await kv.get(['count'])).value, new Deno.KvU64(5n));
-        deepStrictEqual((await kv.get(['highest'])).value, new Deno.KvU64(3n));
-        deepStrictEqual((await kv.get(['lowest'])).value, new Deno.KvU64(10n));
-
-        const second = await kv.atomic()
-            .sum(['count'], 7n)
-            .max(['highest'], 2n)
-            .min(['lowest'], 12n)
-            .commit();
-        ok(second.ok);
-        deepStrictEqual((await kv.get(['count'])).value, new Deno.KvU64(12n));
-        deepStrictEqual((await kv.get(['highest'])).value, new Deno.KvU64(3n));
-        deepStrictEqual((await kv.get(['lowest'])).value, new Deno.KvU64(10n));
+        for (const { sum, max, min, expected } of [
+            { sum: 5n, max: 3n, min: 10n, expected: [5n, 3n, 10n] },
+            { sum: 7n, max: 2n, min: 12n, expected: [12n, 3n, 10n] },
+        ]) {
+            const committed = await kv.atomic()
+                .sum(['count'], sum)
+                .max(['highest'], max)
+                .min(['lowest'], min)
+                .commit();
+            ok(committed.ok);
+            deepStrictEqual((await kv.get(['count'])).value, new Deno.KvU64(expected[0]));
+            deepStrictEqual((await kv.get(['highest'])).value, new Deno.KvU64(expected[1]));
+            deepStrictEqual((await kv.get(['lowest'])).value, new Deno.KvU64(expected[2]));
+        }
     });
 });
 

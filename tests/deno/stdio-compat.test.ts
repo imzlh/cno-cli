@@ -349,18 +349,15 @@ Deno.test({
     fn: async () => {
         const encoder = new TextEncoder();
         for (const size of [0, 1]) {
-            const syncFile = Deno.openSync('/dev/full', { write: true });
-            try {
-                throws(() => syncFile.writeSync(encoder.encode('x').subarray(0, size)), { name: 'Error', code: 'ENOSPC' });
-            } finally {
-                syncFile.close();
-            }
-
-            const asyncFile = await Deno.open('/dev/full', { write: true });
-            try {
-                await rejects(() => asyncFile.write(encoder.encode('x').subarray(0, size)), { name: 'Error', code: 'ENOSPC' });
-            } finally {
-                asyncFile.close();
+            for (const synchronous of [true, false]) {
+                const file = synchronous ? Deno.openSync('/dev/full', { write: true }) : await Deno.open('/dev/full', { write: true });
+                try {
+                    const bytes = encoder.encode('x').subarray(0, size);
+                    if (synchronous) throws(() => file.writeSync(bytes), { name: 'Error', code: 'ENOSPC' });
+                    else await rejects(() => file.write(bytes), { name: 'Error', code: 'ENOSPC' });
+                } finally {
+                    file.close();
+                }
             }
         }
     },
@@ -370,22 +367,15 @@ Deno.test({
     name: 'deno FsFile: character-device reads and writable streams use fd I/O',
     ignore: Deno.build.os !== 'linux',
     fn: async () => {
-        const readSyncFile = Deno.openSync('/dev/zero', { read: true });
-        try {
-            const bytes = new Uint8Array(4);
-            strictEqual(readSyncFile.readSync(bytes), bytes.byteLength);
-            deepStrictEqual([...bytes], [0, 0, 0, 0]);
-        } finally {
-            readSyncFile.close();
-        }
-
-        const readFile = await Deno.open('/dev/zero', { read: true });
-        try {
-            const bytes = new Uint8Array(4);
-            strictEqual(await readFile.read(bytes), bytes.byteLength);
-            deepStrictEqual([...bytes], [0, 0, 0, 0]);
-        } finally {
-            readFile.close();
+        for (const synchronous of [true, false]) {
+            const file = synchronous ? Deno.openSync('/dev/zero', { read: true }) : await Deno.open('/dev/zero', { read: true });
+            try {
+                const bytes = new Uint8Array(4);
+                strictEqual(synchronous ? file.readSync(bytes) : await file.read(bytes), bytes.byteLength);
+                deepStrictEqual([...bytes], [0, 0, 0, 0]);
+            } finally {
+                file.close();
+            }
         }
 
         const streamFile = await Deno.open('/dev/zero', { read: true });
