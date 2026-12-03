@@ -60,7 +60,6 @@ const fs = import.meta.use('fs')
 const algorithm = import.meta.use('algorithm')
 const sourcemap = import.meta.use('sourcemap') as SourceMapLookup
 
-const kOrigin = Symbol('console.origin')
 const { inspectorPreviewBodyBytes, maxPendingBodyBytes } = getTierLimits()
 const MAX_COMPLETED_BODIES = 50
 const CONSOLE_HOOK_OFFSET = 4
@@ -428,8 +427,6 @@ export class Hooks {
 			const fn = con[m];
 			if (typeof fn === 'function') originals[m] = fn;
 		}
-		// Saved here so log.ts can bypass the hook for internal messages.
-		Reflect.set(con, kOrigin, originals);
 		this.consoleOriginals = originals
 
 		for (const method of methods) {
@@ -537,7 +534,6 @@ export class Hooks {
 						if (!Reflect.set(con, m, fn)) throw new TypeError(`Cannot restore console.${m}`)
 					} catch (error) { errors.push(error) }
 				}
-				if (!Reflect.deleteProperty(con, kOrigin)) throw new TypeError('Cannot remove inspector console originals')
 			} catch (error) { errors.push(error) }
 		}
 		setFetchHook(null)
