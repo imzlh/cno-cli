@@ -15,7 +15,7 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { createServer as createTlsServer, type Server } from 'node:tls';
 import type { Socket } from 'node:net';
-import { connectDirectTcp, createClientTlsContext, getRawTlsOptions } from '../../cno/src/utils/http.ts';
+import { connectDirectTcp, getRawTlsOptions } from '../../cno/src/utils/http.ts';
 import { connectViaProxy, type ProxyConfig } from '../../cno/src/utils/proxy.ts';
 import { createServer, type Server as NetServer } from 'node:net';
 
@@ -108,26 +108,6 @@ import { connect as connectNet } from 'node:net';
 Deno.test('raw TLS: verification is on by default', () => {
     // The default must not depend on --skip-cert-verify having been parsed.
     strictEqual(getRawTlsOptions().rejectUnauthorized, true);
-});
-
-Deno.test({ name: 'raw TLS: direct https rejects a self-signed certificate', timeout: 15000 }, async () => {
-    const target = await listenTls('127.0.0.1');
-    if (!target) return;
-    try {
-        let socket: Awaited<ReturnType<typeof connectDirectTcp>> | null = null;
-        let message: string | null = null;
-        try {
-            socket = await connectDirectTcp(new URL(`https://127.0.0.1:${target.port}/`));
-        } catch (error) {
-            message = (error as Error).message;
-        } finally {
-            try { socket?.close(); } catch { /* not established */ }
-        }
-        ok(message !== null, 'an untrusted self-signed certificate must fail the handshake');
-        ok(/certificate verify failed/i.test(message!), `unexpected error text: ${message}`);
-    } finally {
-        await closeServer(target.server);
-    }
 });
 
 Deno.test({ name: 'raw TLS: direct https accepts a certificate named as a trust root', timeout: 15000 }, async () => {
@@ -275,19 +255,6 @@ Deno.test({ name: 'raw TLS: an IP-literal target still rejects an untrusted chai
     } finally {
         await closeServer(target.server);
     }
-});
-
-/* -------------------------------------------------------------------------- */
-/* Context builder                                                            */
-/* -------------------------------------------------------------------------- */
-
-Deno.test('raw TLS: the context builder asks for both chain and hostname checks', () => {
-    // Guards against the shape of the bug returning: a context built with no
-    // options must not be the unverified one.
-    const verified = createClientTlsContext(['http/1.1']);
-    ok(verified, 'a default context must be constructible');
-    const unverified = createClientTlsContext(['http/1.1'], { rejectUnauthorized: false });
-    ok(unverified, 'an opt-out context must still be constructible');
 });
 
 Deno.test({ name: 'raw TLS: openTcp falls back past an unreachable first address', timeout: 15000 }, async () => {

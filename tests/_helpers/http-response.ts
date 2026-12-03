@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import * as net from 'node:net';
 import { clearTimeout, setTimeout } from 'node:timers';
+import { concatBytes } from './bytes';
 
 export function listen(server: Server): Promise<number> {
     return new Promise((resolve, reject) => {
@@ -25,12 +26,7 @@ export function rawExchange(port: number, request: string, timeoutMs = 10000): P
             settled = true;
             clearTimeout(timer);
             try { sock.destroy(); } catch { /* already gone */ }
-            let total = 0;
-            for (const c of chunks) total += c.length;
-            const out = new Uint8Array(total);
-            let off = 0;
-            for (const c of chunks) { out.set(c, off); off += c.length; }
-            resolve(out);
+            resolve(concatBytes(chunks));
         };
         const timer = setTimeout(finish, timeoutMs);
         sock.on('connect', () => sock.write(request));
