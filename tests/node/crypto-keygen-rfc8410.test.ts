@@ -72,6 +72,7 @@ Deno.test('crypto: generated RFC 8410 keys preserve metadata, node encoding and 
         strictEqual(priv.subarray(0, 16).toString('hex'), goldenPrivateDer.slice(0, 32), `${type} pkcs8 prefix`);
         const fromDer = crypto.createPrivateKey({ key: priv, format: 'der', type: 'pkcs8' });
         strictEqual(fromDer.asymmetricKeyType, type, `${type} private der re-import`);
+        deepStrictEqual(fromDer.asymmetricKeyDetails, {}, `${type} private der details`);
 
         const fromPem = crypto.createPrivateKey(privateKey.export({ type: 'pkcs8', format: 'pem' }) as string);
         strictEqual(fromPem.asymmetricKeyType, type, `${type} private pem re-import`);

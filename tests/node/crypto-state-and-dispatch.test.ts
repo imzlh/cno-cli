@@ -13,11 +13,13 @@ Deno.test('crypto: every native hash keeps copied digest branches independent', 
         const right = base.copy();
         input.fill(0);
         strictEqual(left.update('left').digest('hex'), crypto.hash(algorithm, 'prefix:left'), algorithm);
-        strictEqual(base.update('base').digest('hex'), crypto.hash(algorithm, 'prefix:base'), algorithm);
+        strictEqual(base.update('base'), base);
+        strictEqual(base.digest('hex'), crypto.hash(algorithm, 'prefix:base'), algorithm);
         strictEqual(right.update('right').digest('hex'), crypto.hash(algorithm, 'prefix:right'), algorithm);
         for (const state of [base, left, right]) {
-            throws(() => state.update('after'), { code: 'ERR_CRYPTO_HASH_FINALIZED' });
-            throws(() => state.digest(), { code: 'ERR_CRYPTO_HASH_FINALIZED' });
+            throws(() => state.update('after'), { code: 'ERR_CRYPTO_HASH_FINALIZED', message: /Digest already called/ });
+            throws(() => state.digest(), { code: 'ERR_CRYPTO_HASH_FINALIZED', message: /Digest already called/ });
+            throws(() => state.digest('hex'), { code: 'ERR_CRYPTO_HASH_FINALIZED', message: /Digest already called/ });
             throws(() => state.copy(), { code: 'ERR_CRYPTO_HASH_FINALIZED', message: /Digest already called/ });
         }
     }
@@ -39,11 +41,11 @@ Deno.test('crypto: native and buffered HMACs consume input and finalize consiste
         const input = Buffer.from('prefix:');
         const state = crypto.createHmac(algorithm, key).update(input);
         input.fill(0);
-        state.update('payload');
+        strictEqual(state.update('payload'), state);
         strictEqual(state.digest('hex'), expected, `${algorithm}/${key}`);
         strictEqual(state.digest('hex'), '');
         strictEqual(state.digest().byteLength, 0);
-        throws(() => state.update('after'), { code: 'ERR_CRYPTO_HASH_FINALIZED' });
+        throws(() => state.update('after'), { code: 'ERR_CRYPTO_HASH_FINALIZED', message: /Digest already called/ });
     }
 });
 
@@ -144,13 +146,15 @@ Deno.test('crypto: chunked AES matches Node padded/raw vectors and snapshots its
                 if (!padding && length % 16 !== 0) continue;
                 const expected = rawHex.slice(0, Math.floor(length / 16) * 32) + (padding ? tails[index] : '');
                 const iv = mode === 'cbc' ? Buffer.from(aesIv) : null;
-                const cipher = crypto.createCipheriv(algorithm, key, iv).setAutoPadding(padding);
+                const cipher = crypto.createCipheriv(algorithm, key, iv);
+                if (!padding) cipher.setAutoPadding(false);
                 iv?.fill(0);
                 strictEqual(finishAesChunks(cipher, aesPlaintext.subarray(0, length)).toString('hex'), expected,
                     `${algorithm}/${length}/${padding}: encrypt`);
 
                 const decryptIv = mode === 'cbc' ? Buffer.from(aesIv) : null;
-                const decipher = crypto.createDecipheriv(algorithm, key, decryptIv).setAutoPadding(padding);
+                const decipher = crypto.createDecipheriv(algorithm, key, decryptIv);
+                if (!padding) decipher.setAutoPadding(false);
                 decryptIv?.fill(0);
                 strictEqual(finishAesChunks(decipher, Buffer.from(expected, 'hex')).toString('hex'),
                     aesPlaintext.subarray(0, length).toString('hex'), `${algorithm}/${length}/${padding}: decrypt`);

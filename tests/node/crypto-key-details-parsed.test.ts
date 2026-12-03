@@ -55,28 +55,6 @@ Deno.test('asymmetricKeyDetails: RSA reports modulusLength and a BigInt publicEx
     }
 });
 
-Deno.test('asymmetricKeyDetails: an Ed25519 DER is not misread as P-384', () => {
-    // An ed25519/x25519 PKCS#8 is 48 bytes, which is ALSO P-384's coordinate
-    // width. Probing the raw length before the DER structure reported
-    // `namedCurve: 'secp384r1'` for an Ed25519 key -- a plausible-looking wrong
-    // answer that would route a signature through the wrong curve's conversion.
-    // Node reports `{}` for both RFC 8410 types: present, but empty.
-    let privateKey: crypto.KeyObject;
-    try {
-        ({ privateKey } = crypto.generateKeyPairSync('ed25519' as 'ed25519', {}));
-    } catch {
-        // This build may not generate ed25519 yet; the assertion below is the
-        // point, so skip rather than fail on a missing generator.
-        return;
-    }
-    const der = privateKey.export({ type: 'pkcs8', format: 'der' }) as Uint8Array;
-    strictEqual(der.byteLength, 48, 'precondition: the 48-byte collision with P-384');
-
-    const parsed = crypto.createPrivateKey({ key: der, format: 'der', type: 'pkcs8' });
-    strictEqual(parsed.asymmetricKeyType, 'ed25519');
-    deepStrictEqual(parsed.asymmetricKeyDetails, {}, 'ed25519 details must be empty, not a curve');
-});
-
 Deno.test('asymmetricKeyDetails: secret keys report undefined', () => {
     const secret = crypto.createSecretKey(Buffer.alloc(32));
     strictEqual(secret.asymmetricKeyDetails, undefined);

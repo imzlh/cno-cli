@@ -47,17 +47,6 @@ Deno.test('crypto: AES-ECB matches NIST vectors for every supported key size', (
     }
 });
 
-Deno.test('crypto: AES-ECB supports the npm API decrypt pattern with padding', () => {
-    for (const keyLength of [16, 24, 32]) {
-        const key = Buffer.alloc(keyLength, keyLength);
-        const plaintext = Buffer.from(`netease-api-aes-${keyLength}`);
-        const cipher = crypto.createCipheriv(`aes-${keyLength * 8}-ecb`, key, null);
-        const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-        const decipher = crypto.createDecipheriv(`aes-${key.length * 8}-ecb`, key, null);
-        deepStrictEqual(Buffer.concat([decipher.update(ciphertext), decipher.final()]), plaintext);
-    }
-});
-
 Deno.test('crypto: cipher keys accept secret KeyObjects and ArrayBufferView IVs', () => {
     const keyBytes = Buffer.alloc(16, 7);
     const key = crypto.createSecretKey(keyBytes);
@@ -525,26 +514,6 @@ Deno.test('crypto upstream: hash and HMAC encodings match Node fixtures', () => 
         strictEqual(crypto.createHmac(algorithm, 'secret').update('hello').digest('hex'), expected, algorithm);
     }
     throws(() => crypto.createHmac('unknown-algorithm', 'secret'), /Unsupported HMAC algorithm/);
-});
-
-Deno.test('crypto upstream: hash and HMAC finalized state matches Node', () => {
-    for (const [algorithm, expected] of [
-        ['sha256', 'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb'],
-        ['sha512-224', 'd5cdb9ccc769a5121d4175f2bfdd13d6310e0d3d361ea75d82108327'],
-    ]) {
-        const hash = crypto.createHash(algorithm);
-        strictEqual(hash.update('a'), hash);
-        strictEqual(hash.digest('hex'), expected, algorithm);
-        throws(() => hash.update('b'), /Digest already called/);
-        throws(() => hash.digest('hex'), /Digest already called/);
-    }
-
-    const hmac = crypto.createHmac('sha256', 'k');
-    strictEqual(hmac.update('a'), hmac);
-    strictEqual(hmac.digest('hex'), '78da91511e675587f5b9df78bedebaf5560da2abb88162ee875dcdf744951d9e');
-    strictEqual(hmac.digest('hex'), '');
-    strictEqual((hmac.digest() as Buffer).length, 0);
-    throws(() => hmac.update('b'), /Digest already called/);
 });
 
 Deno.test('crypto: latin1 string input encodes code units as bytes', () => {
