@@ -12,6 +12,15 @@ async function closeWatcher(watcher: Deno.FsWatcher): Promise<void> {
     await sleep(50);
 }
 
+async function withWatcher(watcher: Deno.FsWatcher, run: (watcher: Deno.FsWatcher) => Promise<void>): Promise<void> {
+    try {
+        await sleep(150);
+        await run(watcher);
+    } finally {
+        await closeWatcher(watcher);
+    }
+}
+
 async function nextEvent(watcher: Deno.FsWatcher, timeout = 3000): Promise<Deno.FsEvent> {
     const iterator = watcher[Symbol.asyncIterator]();
     const result = await withTimeout(iterator.next(), timeout);
@@ -32,9 +41,7 @@ async function eventsThrough(watcher: Deno.FsWatcher, name: string): Promise<Den
 
 Deno.test({ name: 'deno fs upstream: watchFs yields file events and close ends iteration', timeout: 10000 }, async () => {
     await withTempDir('deno-watchfs', async (root) => {
-        const watcher = Deno.watchFs(root);
-        try {
-            await sleep(150);
+        await withWatcher(Deno.watchFs(root), async (watcher) => {
             const file = join(root, 'created.txt');
             Deno.writeTextFileSync(file, 'created');
 
@@ -46,9 +53,7 @@ Deno.test({ name: 'deno fs upstream: watchFs yields file events and close ends i
             await closeWatcher(watcher);
             const closed = await watcher[Symbol.asyncIterator]().next();
             strictEqual(closed.done, true);
-        } finally {
-            await closeWatcher(watcher);
-        }
+        });
     });
 });
 
@@ -56,9 +61,7 @@ Deno.test({ name: 'deno fs upstream: watchFs ignore filters contained paths', ti
     await withTempDir('deno-watchfs', async (root) => {
         const ignored = join(root, 'ignored');
         Deno.mkdirSync(ignored);
-        const watcher = Deno.watchFs(root, { ignore: ignored });
-        try {
-            await sleep(150);
+        await withWatcher(Deno.watchFs(root, { ignore: ignored }), async (watcher) => {
             Deno.writeTextFileSync(join(ignored, 'hidden.txt'), 'hidden');
             const visible = join(root, 'visible.txt');
             Deno.writeTextFileSync(visible, 'visible');
@@ -66,9 +69,7 @@ Deno.test({ name: 'deno fs upstream: watchFs ignore filters contained paths', ti
             const seen = await eventsThrough(watcher, 'visible.txt');
             ok(seen.some(event => event.paths.some(path => basename(path) === 'visible.txt')));
             ok(seen.every(event => event.paths.every(path => !path.includes(`${ignored}/`))));
-        } finally {
-            await closeWatcher(watcher);
-        }
+        });
     });
 });
 
@@ -81,8 +82,7 @@ Deno.test({ name: 'deno fs upstream: watchFs supports multiple roots and iterato
 
         const watcher = Deno.watchFs([one, two]);
         const iterator = watcher[Symbol.asyncIterator]();
-        try {
-            await sleep(150);
+        await withWatcher(watcher, async () => {
             Deno.writeTextFileSync(join(two, 'from-two.txt'), 'created');
 
             const event = await nextEvent(watcher);
@@ -92,9 +92,7 @@ Deno.test({ name: 'deno fs upstream: watchFs supports multiple roots and iterato
             strictEqual(returned?.done, true);
             const closed = await iterator.next();
             strictEqual(closed.done, true);
-        } finally {
-            await closeWatcher(watcher);
-        }
+        });
     });
 });
 
@@ -123,16 +121,12 @@ Deno.test({ name: 'deno fs upstream: watchFs is recursive by default', timeout: 
     await withTempDir('deno-watchfs-recursive', async (root) => {
         const nested = join(root, 'nested');
         Deno.mkdirSync(nested);
-        const watcher = Deno.watchFs(root);
-        try {
-            await sleep(150);
+        await withWatcher(Deno.watchFs(root), async (watcher) => {
             Deno.writeTextFileSync(join(nested, 'deep.txt'), 'deep');
 
             const event = await nextEvent(watcher);
             ok(event.paths.some(path => basename(path) === 'deep.txt'));
-        } finally {
-            await closeWatcher(watcher);
-        }
+        });
     });
 });
 
@@ -140,17 +134,13 @@ Deno.test({ name: 'deno fs upstream: watchFs recursive false excludes nested fil
     await withTempDir('deno-watchfs-nonrecursive', async (root) => {
         const nested = join(root, 'nested');
         Deno.mkdirSync(nested);
-        const watcher = Deno.watchFs(root, { recursive: false });
-        try {
-            await sleep(150);
+        await withWatcher(Deno.watchFs(root, { recursive: false }), async (watcher) => {
             Deno.writeTextFileSync(join(nested, 'hidden.txt'), 'hidden');
             Deno.writeTextFileSync(join(root, 'visible.txt'), 'visible');
 
             const seen = await eventsThrough(watcher, 'visible.txt');
             ok(seen.some(event => event.paths.some(path => basename(path) === 'visible.txt')));
             ok(seen.every(event => event.paths.every(path => basename(path) !== 'hidden.txt')));
-        } finally {
-            await closeWatcher(watcher);
-        }
+        });
     });
 });
