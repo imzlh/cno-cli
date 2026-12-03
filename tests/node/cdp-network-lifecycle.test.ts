@@ -15,24 +15,17 @@
  */
 
 import { ok, strictEqual } from 'node:assert';
-import { type ChildProcess, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { sleep, startCdpProcess } from '../_helpers/cdp-process';
 
-const HOST = '127.0.0.1';
-const START_BUDGET_MS = 30_000;
 const COLLECT_BUDGET_MS = 25_000;
 const TEST_TIMEOUT_MS = 90_000;
 
-const CNO = Deno.execPath().replace(/ \(deleted\)$/, '');
 const TARGET = fileURLToPath(new URL('./targets/cdp-network-lifecycle.target.ts', import.meta.url));
 
 function randomPort(): number {
     return 41000 + Math.floor(Math.random() * 18000);
 }
-function sleep(ms: number): Promise<void> {
-    return new Promise((r) => setTimeout(r, ms));
-}
-
 interface CdpMsg {
     id?: number;
     method?: string;
@@ -55,98 +48,72 @@ interface Session {
  * as itself instead of as the outer timeout.
  */
 async function attach(inspectPort: number): Promise<Session> {
-    const proc: ChildProcess = spawn(
-        CNO,
-        [`--inspect=${HOST}:${inspectPort}`, 'run', '--allow-all', TARGET],
-        { stdio: ['ignore', 'pipe', 'pipe'] },
-    );
-    let failure: Error | null = null;
-    let stopping = false;
-    proc.on('error', (e: Error) => { failure ??= new Error(`failed to spawn ${CNO}: ${e.message}`); });
-    proc.on('exit', (code: number | null, signal: string | null) => {
-        if (!stopping) failure ??= new Error(`target exited early (code=${code}, signal=${signal})`);
-    });
-    // Drain child output; the target's stderr liveness lines are useful on failure.
-    proc.stdout?.on('data', () => {});
-    proc.stderr?.on('data', () => {});
-
-    // Discover the ws URL.
-    let wsUrl = '';
-    const deadline = Date.now() + START_BUDGET_MS;
-    let lastErr: unknown = null;
-    while (Date.now() < deadline && !wsUrl) {
-        if (failure) throw failure;
-        try {
-            const res = await fetch(`http://${HOST}:${inspectPort}/json/version`);
-            if (res.ok) {
-                const v: any = await res.json();
-                if (typeof v?.webSocketDebuggerUrl === 'string') wsUrl = v.webSocketDebuggerUrl;
+    const target = startCdpProcess(TARGET, inspectPort);
+    let connectingSocket: WebSocket | null = null;
+    try {
+        const wsUrl = await target.discoverWsUrl();
+        const events: CdpMsg[] = [];
+        const pending = new Map<number, (m: CdpMsg) => void>();
+        let nextId = 1;
+        const ws = new WebSocket(wsUrl);
+        connectingSocket = ws;
+        await new Promise<void>((resolve, reject) => {
+            const t = setTimeout(() => reject(new Error(`ws open timeout to ${wsUrl}`)), 15_000);
+            ws.addEventListener('open', () => { clearTimeout(t); resolve(); });
+            ws.addEventListener('error', () => { clearTimeout(t); reject(new Error(`ws error to ${wsUrl}`)); });
+        });
+        ws.addEventListener('message', (ev: MessageEvent) => {
+            const msg: CdpMsg = JSON.parse(typeof ev.data === 'string' ? ev.data : '');
+            if (typeof msg.id === 'number') {
+                pending.get(msg.id)?.(msg);
+                pending.delete(msg.id);
+            } else if (msg.method) {
+                events.push(msg);
             }
-        } catch (e) { lastErr = e; }
-        if (!wsUrl) await sleep(120);
-    }
-    if (!wsUrl) throw new Error(`no ws URL within ${START_BUDGET_MS}ms; last error: ${String(lastErr)}`);
-
-    const events: CdpMsg[] = [];
-    const pending = new Map<number, (m: CdpMsg) => void>();
-    let nextId = 1;
-    const ws = new WebSocket(wsUrl);
-    await new Promise<void>((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error(`ws open timeout to ${wsUrl}`)), 15_000);
-        ws.addEventListener('open', () => { clearTimeout(t); resolve(); });
-        ws.addEventListener('error', () => { clearTimeout(t); reject(new Error(`ws error to ${wsUrl}`)); });
-    });
-    ws.addEventListener('message', (ev: MessageEvent) => {
-        const msg: CdpMsg = JSON.parse(typeof ev.data === 'string' ? ev.data : '');
-        if (typeof msg.id === 'number') {
-            pending.get(msg.id)?.(msg);
-            pending.delete(msg.id);
-        } else if (msg.method) {
-            events.push(msg);
-        }
-    });
-
-    const send = (method: string, params: Record<string, unknown> = {}): Promise<any> =>
-        new Promise((resolve, reject) => {
-            const id = nextId++;
-            const t = setTimeout(() => reject(new Error(`no reply to ${method} within 15s`)), 15_000);
-            pending.set(id, (m) => {
-                clearTimeout(t);
-                if (m.error) reject(Object.assign(new Error(`${method}: ${m.error.message}`), { cdpCode: m.error.code }));
-                else resolve(m.result);
-            });
-            ws.send(JSON.stringify({ id, method, params }));
         });
 
-    const until = async (label: string, pred: (e: CdpMsg[]) => boolean, budgetMs = COLLECT_BUDGET_MS): Promise<void> => {
-        const end = Date.now() + budgetMs;
-        let beat = 0;
-        while (Date.now() < end) {
-            if (failure) throw failure;
-            if (pred(events)) return;
-            await sleep(200);
-            // Liveness beacon: proves the harness is alive, not wedged.
-            if (++beat % 15 === 0) {
-                console.error(`[live] waiting for ${label}: ${events.length} events after ${beat * 200}ms`);
-            }
-        }
-        const seen = events.filter((e) => e.method?.startsWith('Network.')).map((e) => e.method);
-        throw new Error(`timed out waiting for ${label}; saw ${seen.length} Network events: ${[...new Set(seen)].join(', ')}`);
-    };
+        const send = (method: string, params: Record<string, unknown> = {}): Promise<any> =>
+            new Promise((resolve, reject) => {
+                const id = nextId++;
+                const t = setTimeout(() => reject(new Error(`no reply to ${method} within 15s`)), 15_000);
+                pending.set(id, (m) => {
+                    clearTimeout(t);
+                    if (m.error) reject(Object.assign(new Error(`${method}: ${m.error.message}`), { cdpCode: m.error.code }));
+                    else resolve(m.result);
+                });
+                ws.send(JSON.stringify({ id, method, params }));
+            });
 
-    return {
-        events,
-        send,
-        until,
-        async stop() {
-            stopping = true;
-            try { ws.close(); } catch {}
-            proc.kill('SIGKILL');
-            if (proc.exitCode === null && proc.signalCode === null) {
-                await new Promise((r) => proc.on('exit', r));
+        const until = async (label: string, pred: (e: CdpMsg[]) => boolean, budgetMs = COLLECT_BUDGET_MS): Promise<void> => {
+            const end = Date.now() + budgetMs;
+            let beat = 0;
+            while (Date.now() < end) {
+                if (target.failure) throw target.failure;
+                if (pred(events)) return;
+                await sleep(200);
+                // Liveness beacon: proves the harness is alive, not wedged.
+                if (++beat % 15 === 0) {
+                    console.error(`[live] waiting for ${label}: ${events.length} events after ${beat * 200}ms`);
+                }
             }
-        },
-    };
+            const seen = events.filter((e) => e.method?.startsWith('Network.')).map((e) => e.method);
+            throw new Error(`timed out waiting for ${label}; saw ${seen.length} Network events: ${[...new Set(seen)].join(', ')}`);
+        };
+
+        return {
+            events,
+            send,
+            until,
+            async stop() {
+                try { ws.close(); } catch {}
+                await target.stop();
+            },
+        };
+    } catch (error) {
+        try { connectingSocket?.close(); } catch {}
+        await target.stop();
+        throw error;
+    }
 }
 
 const netEvents = (s: Session): CdpMsg[] => s.events.filter((e) => e.method?.startsWith('Network.'));
