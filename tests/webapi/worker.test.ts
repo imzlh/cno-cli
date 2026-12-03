@@ -18,6 +18,12 @@ function nextWorkerMessage<T>(worker: Worker, start?: () => void): Promise<T> {
     });
 }
 
+function nextPortMessage<T = unknown>(port: MessagePort): Promise<T> {
+    return new Promise((resolve) => {
+        port.onmessage = (event) => resolve(event.data);
+    });
+}
+
 async function waitForQueuedMessages(worker: Worker): Promise<void> {
     const channel = new MessageChannel();
     const ready = Promise.withResolvers<void>();
@@ -579,9 +585,7 @@ Deno.test({ name: 'Worker: recoverable messageerror preserves pipe leases and lo
         strictEqual(broadcast.type, 'broadcast');
         strictEqual(broadcast.data, 'still-subscribed');
 
-        const portReply = new Promise<unknown>((resolve) => {
-            ports.port2.onmessage = (event) => resolve(event.data);
-        });
+        const portReply = nextPortMessage<unknown>(ports.port2);
         ports.port2.postMessage('ping');
         strictEqual(await portReply, 'port:ping');
 
@@ -1221,9 +1225,7 @@ for (const useOptions of [false, true]) {
         try {
             if (useOptions) worker.postMessage({ port: channel.port1 }, { transfer: [channel.port1] });
             else worker.postMessage({ port: channel.port1 }, [channel.port1]);
-            const reply = new Promise<any>((resolve) => {
-                channel.port2.onmessage = (event) => resolve(event.data);
-            });
+            const reply = nextPortMessage<{ echo: string }>(channel.port2);
             const message = useOptions ? 'ping-options' : 'ping';
             channel.port2.postMessage(message);
             strictEqual((await reply).echo, message);
@@ -1254,17 +1256,14 @@ Deno.test({ name: 'Worker: postMessage exposes transfer-only MessagePort in even
     try {
         const ready = nextWorkerMessage<{ tag: string; portCount: number; hasPayloadPort: boolean }>(worker);
         worker.postMessage({ tag: 'transfer-only' }, [channel.port1]);
-        let threw = false;
-        try { channel.port1.postMessage('after-transfer'); } catch { threw = true; }
-        ok(threw, 'source port must be detached even when only listed in transfer');
+        throws(() => channel.port1.postMessage('after-transfer'),
+            'source port must be detached even when only listed in transfer');
         const status = await ready;
         strictEqual(status.tag, 'transfer-only');
         strictEqual(status.portCount, 1);
         strictEqual(status.hasPayloadPort, false);
 
-        const reply = new Promise<any>((resolve) => {
-            channel.port2.onmessage = (event) => resolve(event.data);
-        });
+        const reply = nextPortMessage<{ echo: string }>(channel.port2);
         channel.port2.postMessage('ping-transfer-only');
         strictEqual((await reply).echo, 'ping-transfer-only');
     } finally {
@@ -1287,9 +1286,8 @@ Deno.test({ name: 'Worker: transferred MessagePort cannot be posted again from m
         worker.postMessage({ tag: 'first' }, [channel.port1]);
         strictEqual((await ready).portCount, 1);
 
-        let threw = false;
-        try { worker.postMessage({ tag: 'second' }, [channel.port1]); } catch { threw = true; }
-        ok(threw, 'already transferred source port must not be transferable again');
+        throws(() => worker.postMessage({ tag: 'second' }, [channel.port1]),
+            'already transferred source port must not be transferable again');
     } finally {
         worker.terminate();
         channel.port2.close();
@@ -1326,12 +1324,8 @@ Deno.test({ name: 'Worker: postMessage exposes multiple transferred ports in ord
         ok(status.firstMatches);
         ok(status.secondMatches);
 
-        const firstReply = new Promise<any>((resolve) => {
-            first.port2.onmessage = (event) => resolve(event.data);
-        });
-        const secondReply = new Promise<any>((resolve) => {
-            second.port2.onmessage = (event) => resolve(event.data);
-        });
+        const firstReply = nextPortMessage<{ from: string }>(first.port2);
+        const secondReply = nextPortMessage<{ from: string }>(second.port2);
         first.port2.postMessage('one');
         second.port2.postMessage('two');
         strictEqual((await firstReply).from, 'first');
@@ -1377,9 +1371,7 @@ Deno.test({ name: 'Worker: transferred ports retain a listener-free worker until
         const released = new Promise<string>((resolve) => {
             worker.onmessage = (event) => resolve(event.data);
         });
-        const reply = new Promise<string>((resolve) => {
-            second.port2.onmessage = (event) => resolve(event.data);
-        });
+        const reply = nextPortMessage<string>(second.port2);
         first.port2.close();
         second.port2.postMessage('remaining');
         strictEqual(await reply, 'second:remaining');
@@ -1413,9 +1405,7 @@ Deno.test({ name: 'Worker: self.postMessage transfers MessagePort to main', time
             };
             worker.onerror = reject;
         });
-        const reply = new Promise<any>((resolve) => {
-            transferred!.onmessage = (event) => resolve(event.data);
-        });
+        const reply = nextPortMessage<{ echo: string }>(transferred);
         transferred.postMessage('from-main');
         strictEqual((await reply).echo, 'from-main');
     } finally {
@@ -1446,9 +1436,7 @@ Deno.test({ name: 'Worker: self.postMessage exposes transfer-only MessagePort in
         ok(message.ports[0] instanceof MessagePort);
         transferred = message.ports[0];
 
-        const reply = new Promise<any>((resolve) => {
-            transferred!.onmessage = (event) => resolve(event.data);
-        });
+        const reply = nextPortMessage<{ echo: string }>(transferred);
         transferred.postMessage('from-main');
         strictEqual((await reply).echo, 'from-main');
     } finally {
@@ -1519,12 +1507,8 @@ Deno.test({ name: 'Worker: self.postMessage exposes multiple transferred ports i
             };
             worker.onerror = reject;
         });
-        const firstReply = new Promise<any>((resolve) => {
-            transferred[0].onmessage = (event) => resolve(event.data);
-        });
-        const secondReply = new Promise<any>((resolve) => {
-            transferred[1].onmessage = (event) => resolve(event.data);
-        });
+        const firstReply = nextPortMessage<{ from: string }>(transferred[0]);
+        const secondReply = nextPortMessage<{ from: string }>(transferred[1]);
         transferred[0].postMessage('one');
         transferred[1].postMessage('two');
         strictEqual((await firstReply).from, 'first');
@@ -1559,9 +1543,10 @@ Deno.test({ name: 'Worker: transferred MessagePort relays ArrayBuffer transfers'
         const buffer = new ArrayBuffer(8);
         const view = new Uint8Array(buffer, 2, 3);
         view.set([41, 42, 43]);
-        const reply = new Promise<any>((resolve) => {
-            channel.port2.onmessage = (event) => resolve(event.data);
-        });
+        const reply = nextPortMessage<{
+            isUint8Array: boolean; byteOffset: number; length: number;
+            second: number; bufferLength: number;
+        }>(channel.port2);
         channel.port2.postMessage({ view }, [buffer]);
         const data = await reply;
         ok(data.isUint8Array);
@@ -1594,9 +1579,7 @@ for (const duplicate of [false, true]) {
                     'MessagePort must be listed in the transfer list');
             }
 
-            const got = new Promise<string>((resolve) => {
-                channel.port2.onmessage = (event) => resolve(event.data);
-            });
+            const got = nextPortMessage<string>(channel.port2);
             channel.port1.postMessage('still-open');
             strictEqual(await got, 'still-open');
         } finally {
