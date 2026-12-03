@@ -31,29 +31,21 @@ function unlinkPipe(pipePath: string): void {
     try { rmSync(pipePath); } catch { /* already gone */ }
 }
 
-// --- 1. readyState transitions opening -> open on connect -------------------
+// --- 1. readyState is open on connect --------------------------------------
 
-Deno.test({ name: 'net: Socket readyState transitions opening -> open', timeout: 10000 }, async () => {
+Deno.test({ name: 'net: Socket readyState is open after connect', timeout: 10000 }, async () => {
     const server = net.createServer((s) => s.end());
     await listen(server);
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
 
-        const result = await new Promise<{ sawOpening: boolean; open: boolean }>((resolve, reject) => {
+        const state = await new Promise<string>((resolve, reject) => {
             const sock = net.connect(addr.port, '127.0.0.1');
-            let sawOpening = false;
-            sock.on('lookup', () => {});
-            const onReady = () => {
-                if (sock.readyState === 'opening') sawOpening = true;
-            };
-            sock.on('connect', () => {
-                resolve({ sawOpening, open: sock.readyState === 'open' });
-            });
+            sock.on('connect', () => resolve(sock.readyState));
             sock.on('error', reject);
-            sock.on('ready', onReady);
         });
-        ok(result.open, 'readyState must be open after connect');
+        strictEqual(state, 'open', 'readyState must be open after connect');
     } finally {
         await close(server);
     }
@@ -61,7 +53,7 @@ Deno.test({ name: 'net: Socket readyState transitions opening -> open', timeout:
 
 // --- 2. connect to refused port emits 'error' with ECONNREFUSED -------------
 
-Deno.test({ name: 'net: connect to a closed port emits ECONNREFUSED', timeout: 10000 }, async () => {
+Deno.test({ name: 'net: refused connection emits ECONNREFUSED before close', timeout: 10000 }, async () => {
     // Bind a server, grab a port, close it, then connect -> guaranteed refuse.
     const probe = net.createServer();
     await listen(probe);
@@ -70,32 +62,22 @@ Deno.test({ name: 'net: connect to a closed port emits ECONNREFUSED', timeout: 1
     const port = addr.port;
     await close(probe);
 
-    const code = await new Promise<string>((resolve, reject) => {
-        const sock = net.connect(port, '127.0.0.1');
-        sock.on('error', (e: any) => resolve(e.code ?? ''));
-        sock.on('connect', () => reject(new Error('unexpected connect')));
-    });
-    strictEqual(code, 'ECONNREFUSED', `expected ECONNREFUSED, got ${code}`);
-});
-
-Deno.test({ name: 'net: refused connection emits error before close', timeout: 10000 }, async () => {
-    const probe = net.createServer();
-    await listen(probe);
-    const addr = probe.address();
-    if (!addr || typeof addr === 'string') throw new Error('no port');
-    const port = addr.port;
-    await close(probe);
-
-    const events = await new Promise<string[]>((resolve) => {
+    const result = await new Promise<{ code: string; events: string[] }>((resolve, reject) => {
         const socket = net.createConnection(port, '127.0.0.1');
-        const seen: string[] = [];
-        socket.once('error', () => seen.push('error'));
+        const events: string[] = [];
+        let code = '';
+        socket.once('error', (error: Error & { code?: string }) => {
+            code = error.code ?? '';
+            events.push('error');
+        });
+        socket.once('connect', () => reject(new Error('unexpected connect')));
         socket.once('close', () => {
-            seen.push('close');
-            resolve(seen);
+            events.push('close');
+            resolve({ code, events });
         });
     });
-    strictEqual(events.join(','), 'error,close');
+    strictEqual(result.code, 'ECONNREFUSED');
+    deepStrictEqual(result.events, ['error', 'close']);
 });
 
 // --- 3. bytesWritten accumulates across writes -----------------------------

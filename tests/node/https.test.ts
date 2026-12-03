@@ -137,12 +137,11 @@ Deno.test({ name: 'https: server.close lets an active response finish', timeout:
     }
 });
 
-Deno.test({ name: 'https: request honors custom lookup with global agent', timeout: 10000 }, async () => {
+Deno.test({ name: 'https: request honors custom lookup with global agent and without agent', timeout: 10000 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
     const server = https.createServer({ cert, key }, (req, res) => {
-        strictEqual(req.method, 'POST');
         ok(String(req.headers.host).startsWith('example.test'));
-        res.end('lookup-agent-ok');
+        res.end(`lookup-${req.method}-ok`);
     });
 
     await listenHttps(server);
@@ -150,72 +149,36 @@ Deno.test({ name: 'https: request honors custom lookup with global agent', timeo
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
-        const seen: string[] = [];
-
-        const body = await new Promise<string>((resolve, reject) => {
-            const req = https.request({
-                host: 'example.test',
-                port: addr.port,
-                method: 'POST',
-                rejectUnauthorized: false,
-                lookup(hostname, options, callback) {
-                    seen.push(`${hostname}:${options.family}`);
-                    callback(null, '127.0.0.1', 4);
-                },
-            }, (res) => {
-                let data = '';
-                res.setEncoding('utf8');
-                res.on('data', (chunk: string) => { data += chunk; });
-                res.on('end', () => resolve(data));
+        for (const withoutAgent of [false, true]) {
+            const seen: string[] = [];
+            const method = withoutAgent ? 'GET' : 'POST';
+            const body = await new Promise<string>((resolve, reject) => {
+                const options: https.RequestOptions = {
+                    host: 'example.test',
+                    port: addr.port,
+                    rejectUnauthorized: false,
+                    lookup(hostname, options, callback) {
+                        seen.push(`${hostname}:${options.family}`);
+                        callback(null, '127.0.0.1', 4);
+                    },
+                };
+                if (withoutAgent) options.agent = false;
+                else options.method = method;
+                const req = https.request(options, (res) => {
+                    let data = '';
+                    res.setEncoding('utf8');
+                    res.on('data', (chunk: string) => { data += chunk; });
+                    res.on('end', () => resolve(data));
+                });
+                req.once('error', reject);
+                strictEqual(req.method, method);
+                if (!withoutAgent) strictEqual(req.agent, https.globalAgent);
+                req.end();
             });
-            req.once('error', reject);
-            strictEqual(req.method, 'POST');
-            strictEqual(req.agent, https.globalAgent);
-            req.end();
-        });
 
-        strictEqual(body, 'lookup-agent-ok');
-        strictEqual(seen.join(','), 'example.test:4');
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-});
-
-Deno.test({ name: 'https: request honors custom lookup without agent', timeout: 10000 }, async () => {
-    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
-    const server = https.createServer({ cert, key }, (_req, res) => {
-        res.end('lookup-direct-ok');
-    });
-
-    await listenHttps(server);
-
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        let sawLookup = false;
-
-        const body = await new Promise<string>((resolve, reject) => {
-            const req = https.request({
-                agent: false,
-                host: 'example.test',
-                port: addr.port,
-                rejectUnauthorized: false,
-                lookup(hostname, options, callback) {
-                    sawLookup = hostname === 'example.test' && options.family === 4;
-                    callback(null, '127.0.0.1', 4);
-                },
-            }, (res) => {
-                let data = '';
-                res.setEncoding('utf8');
-                res.on('data', (chunk: string) => { data += chunk; });
-                res.on('end', () => resolve(data));
-            });
-            req.once('error', reject);
-            req.end();
-        });
-
-        strictEqual(body, 'lookup-direct-ok');
-        strictEqual(sawLookup, true);
+            strictEqual(body, `lookup-${method}-ok`);
+            strictEqual(seen.join(','), 'example.test:4');
+        }
     } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
     }
