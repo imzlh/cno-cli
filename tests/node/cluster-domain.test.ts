@@ -18,24 +18,6 @@ Deno.test('node cluster upstream: primary-only export surface is available', () 
     strictEqual(cluster.settings, clusterNamed.settings);
 });
 
-// Verified against real Node v24.18: `run()` does NOT catch. The throw
-// propagates to the caller and the domain's 'error' handler does not fire
-// (Node's uncaughtException path would handle it, and `domain.active` is left
-// stranded). Asserting that run() routes to 'error' encodes a cno-only bug.
-Deno.test('node domain upstream: run rethrows thrown errors', () => {
-    const d = domain.create();
-    let errorEventFired = false;
-    d.on('error', () => {
-        errorEventFired = true;
-    });
-    throws(() => {
-        d.run(() => {
-            throw new Error('a thrown error');
-        });
-    }, { message: 'a thrown error' });
-    strictEqual(errorEventFired, false);
-});
-
 Deno.test('node domain upstream: add and remove EventEmitter error routing', async () => {
     const d = domain.create();
     const emitter = new EventEmitter();

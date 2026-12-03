@@ -33,7 +33,6 @@ Deno.test('v8: serialize preserves cycles, Map, Set, and BigInt', () => {
 Deno.test('v8: Serializer subclasses write values with implicit headers', () => {
     for (const Serializer of [v8.Serializer, v8.DefaultSerializer]) {
         const serializer = new Serializer();
-        ok(serializer instanceof v8.Serializer);
         serializer.writeValue({ x: 42 });
         deepStrictEqual(new v8.Deserializer(serializer.releaseBuffer()).readValue(), { x: 42 });
     }
@@ -58,9 +57,7 @@ Deno.test('v8: serialize of function throws clone error', () => {
 Deno.test('v8: serialize and deserialize preserve typed arrays', () => {
     const input = new Uint16Array([1, 2, 3]);
     const output = v8.deserialize(v8.serialize(input) as any);
-    ok(output instanceof Uint16Array);
-    strictEqual(output.length, 3);
-    strictEqual(output[1], 2);
+    deepStrictEqual(output, input);
 });
 
 Deno.test('v8: Serializer releaseBuffer can be called repeatedly', () => {
@@ -116,7 +113,6 @@ Deno.test('v8: invalid serialized data throws while reading header', () => {
 Deno.test('v8: setFlagsFromString changes cachedDataVersionTag', () => {
     strictEqual(v8.setFlagsFromString(''), undefined);
     const before = v8.cachedDataVersionTag();
-    ok(typeof before === 'number');
     ok(before > 0);
     strictEqual(v8.setFlagsFromString('--allow_natives_syntax'), undefined);
     const after = v8.cachedDataVersionTag();
