@@ -20,26 +20,6 @@ Deno.test('deno permissions: query/request/revoke always return granted status',
     strictEqual(Deno.permissions.revokeSync({ name: 'ffi' }).state, 'granted');
 });
 
-Deno.test('deno fs: sync text file operations accept string and file URL paths', () => {
-    return withTempDir('deno-api', (root) => {
-        const file = join(root, 'nested', 'file.txt');
-        Deno.mkdirSync(join(root, 'nested'), { recursive: true });
-        Deno.writeTextFileSync(file, 'hello');
-        strictEqual(Deno.readTextFileSync(file), 'hello');
-
-        const url = new URL(`file://${file}`);
-        Deno.writeTextFileSync(url, 'url-data');
-        strictEqual(Deno.readTextFileSync(url), 'url-data');
-
-        const info = Deno.statSync(file);
-        strictEqual(info.isFile, true);
-        strictEqual(info.isDirectory, false);
-
-        Deno.truncateSync(file, 3);
-        strictEqual(Deno.readTextFileSync(file), 'url');
-    });
-});
-
 Deno.test('deno fs: async write/copy/rename/readDir/remove round-trip', async () => {
     await withTempDir('deno-api', async (root) => {
         const a = join(root, 'a.txt');

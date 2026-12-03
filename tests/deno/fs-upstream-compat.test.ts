@@ -544,6 +544,8 @@ Deno.test('deno fs upstream: truncate path and FsFile clamp negative lengths to 
         Deno.writeFileSync(syncFile, Buffer.from('12345'));
         Deno.truncateSync(syncFile, 20);
         strictEqual(Deno.readFileSync(syncFile).byteLength, 20);
+        Deno.truncateSync(syncFile, 3);
+        strictEqual(Deno.readTextFileSync(syncFile), '123');
         Deno.truncateSync(syncFile, -5);
         strictEqual(Deno.readFileSync(syncFile).byteLength, 0);
 
