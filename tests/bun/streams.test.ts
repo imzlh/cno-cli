@@ -183,9 +183,9 @@ const encode = (value: string) => new TextEncoder().encode(value);
 const entries = (form: FormData) => [...form].map(([key, value]) => [key, typeof value === 'string' ? value : `${value.name}|${value.type}|${value.size}`]);
 
 Deno.test('bun: readableStreamToFormData parses url-encoded bytes split across chunks', async () => {
-    const bytes = encode('a=1&b=%E4%BD%A0&a=2+x&&flag&=empty&bad=%ZZ%4');
+    const bytes = encode('a=1&b=%E4%BD%A0&a=2+x&&flag&=empty&bad=%ZZ%4&+%2B%252B%ZZ%4=+%2B%252B%ZZ%4');
     const form = await readableStreamToFormData(stream([bytes.subarray(0, 12), bytes.subarray(12, 15), bytes.subarray(15)]));
-    deepStrictEqual(entries(form), [['a', '1'], ['b', '你'], ['a', '2 x'], ['flag', ''], ['', 'empty'], ['bad', '%ZZ%4']]);
+    deepStrictEqual(entries(form), [['a', '1'], ['b', '你'], ['a', '2 x'], ['flag', ''], ['', 'empty'], ['bad', '%ZZ%4'], [' +%2B%ZZ%4', ' +%2B%ZZ%4']]);
     deepStrictEqual(entries(await readableStreamToFormData(stream(['x=%C3', new Uint8Array([0xa9])]))), [['x', 'é']]);
     deepStrictEqual(entries(await readableStreamToFormData(stream([{ toString: () => 'object=value' }]))), [['object', 'value']]);
     deepStrictEqual(entries(await readableStreamToFormData(stream([new SharedArrayBuffer(1)]))), [['\0', '']]);
