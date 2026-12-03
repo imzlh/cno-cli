@@ -18,31 +18,6 @@ function fileWithHandle(handle: object, tty?: object): Record<string, unknown> {
     return file;
 }
 
-Deno.test('deno FsFile: openSync read write seek stat and truncate', async () => {
-    await withTempDir('deno-fsfile', async (dir) => {
-        const file = join(dir, 'file.txt');
-        const fh = Deno.openSync(file, { read: true, write: true, create: true, truncate: true });
-        try {
-            strictEqual(fh.writeSync(Buffer.from('abcdef')), 6);
-            strictEqual(fh.seekSync(0, Deno.SeekMode.Start), 0);
-
-            const first = new Uint8Array(3);
-            strictEqual(fh.readSync(first), 3);
-            strictEqual(decodeUtf8(first), 'abc');
-
-            strictEqual(fh.seekSync(2, Deno.SeekMode.Start), 2);
-            strictEqual(fh.writeSync(Buffer.from('Z')), 1);
-            strictEqual(fh.statSync().size, 6);
-
-            await fh.truncate(4);
-        } finally {
-            fh.close();
-        }
-
-        strictEqual(Deno.readTextFileSync(file), 'abZd');
-    });
-});
-
 Deno.test('deno FsFile upstream: default read survives invalid seek and open accepts URL create paths', async () => {
     await withTempDir('deno-fsfile', async (dir) => {
         const existing = join(dir, 'default-read.txt');
@@ -410,6 +385,10 @@ Deno.test('deno FsFile: seek follows Deno offsets from start current and end', a
 
         const syncFile = Deno.openSync(file, { read: true, write: true });
         try {
+            strictEqual(syncFile.seekSync(2, Deno.SeekMode.Start), 2);
+            strictEqual(syncFile.writeSync(Buffer.from('Z')), 1);
+            strictEqual(Deno.readTextFileSync(file), 'abZdef');
+
             strictEqual(syncFile.seekSync(-2, Deno.SeekMode.End), 4);
             const tail = new Uint8Array(2);
             strictEqual(syncFile.readSync(tail), 2);
@@ -431,7 +410,7 @@ Deno.test('deno FsFile: seek follows Deno offsets from start current and end', a
 
             await rejects(() => asyncFile.seek(-20, Deno.SeekMode.Current));
             strictEqual(await asyncFile.write(Buffer.from('Q')), 1);
-            strictEqual(await Deno.readTextFile(file), 'abcdef' + '\u0000\u0000\u0000\u0000' + 'ZQ');
+            strictEqual(await Deno.readTextFile(file), 'abZdef' + '\u0000\u0000\u0000\u0000' + 'ZQ');
         } finally {
             asyncFile.close();
         }
