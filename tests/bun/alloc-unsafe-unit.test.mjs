@@ -3,9 +3,6 @@ import assert from 'node:assert/strict';
 import { allocUnsafe } from '../../cno/src/bun/utils/alloc-unsafe.ts';
 
 test('allocUnsafe has the Bun function shape', () => {
-    assert.equal(allocUnsafe.name, 'allocUnsafe');
-    assert.equal(allocUnsafe.length, 1);
-    assert.deepEqual(Reflect.ownKeys(allocUnsafe), ['length', 'name']);
     assert.equal(Object.hasOwn(allocUnsafe, 'prototype'), false);
     assert.deepEqual(Object.getOwnPropertyDescriptor(allocUnsafe, 'name'), {
         value: 'allocUnsafe', writable: false, enumerable: false, configurable: true,

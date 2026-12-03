@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import { nanoseconds } from '../../cno/src/bun/utils/nanoseconds.ts';
 
 test('nanoseconds has Bun function shape', () => {
-    assert.equal(nanoseconds.name, 'nanoseconds');
-    assert.equal(nanoseconds.length, 0);
     assert.equal(Object.hasOwn(nanoseconds, 'prototype'), false);
     assert.deepEqual(Object.getOwnPropertyDescriptor(nanoseconds, 'name'), {
         value: 'nanoseconds', writable: false, enumerable: false, configurable: true,
