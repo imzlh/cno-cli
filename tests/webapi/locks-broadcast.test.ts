@@ -66,6 +66,15 @@ function writeBroadcastWorker(source: string): string {
     return file;
 }
 
+function nextWorkerEvent(worker: Worker, expected?: unknown): Promise<MessageEvent> {
+    return new Promise((resolve, reject) => {
+        worker.onerror = reject;
+        worker.onmessage = (event) => {
+            if (expected === undefined || event.data === expected) resolve(event);
+        };
+    });
+}
+
 Deno.test({ name: 'BroadcastChannel: send failures release only their own pipe leases', timeout: 10000 }, async () => {
     const name = `cno-test-broadcast-worker-send-failure-${Deno.pid}-${Date.now()}`;
     const file = writeBroadcastWorker(`
@@ -92,11 +101,7 @@ Deno.test({ name: 'BroadcastChannel: send failures release only their own pipe l
     `);
     const worker = new Worker(file, { type: 'module', name: 'broadcast-worker-send-failure' });
     try {
-        const result = await new Promise<unknown>((resolve, reject) => {
-            worker.onerror = reject;
-            worker.onmessage = (event) => resolve(event.data);
-        });
-        deepStrictEqual(result, {
+        deepStrictEqual((await nextWorkerEvent(worker)).data, {
             constructorFailed: true,
             closed: true,
             refs: 2,
@@ -192,12 +197,7 @@ Deno.test({ name: 'BroadcastChannel upstream: messages cross worker boundary', t
     const channel = new BroadcastChannel(name);
     const worker = new Worker(file, { type: 'module', name: 'broadcast-worker' });
     try {
-        await new Promise<void>((resolve, reject) => {
-            worker.onerror = reject;
-            worker.onmessage = (event) => {
-                if (event.data === 'ready') resolve();
-            };
-        });
+        await nextWorkerEvent(worker, 'ready');
 
         const seen: number[] = [];
         const done = new Promise<void>((resolve) => {
@@ -213,13 +213,7 @@ Deno.test({ name: 'BroadcastChannel upstream: messages cross worker boundary', t
         channel.postMessage(1);
         await done;
 
-        const workerDone = new Promise<void>((resolve, reject) => {
-            worker.onerror = reject;
-            worker.onmessage = (event) => {
-                if (event.data === 'done') resolve();
-            };
-        });
-        await workerDone;
+        await nextWorkerEvent(worker, 'done');
         deepStrictEqual(seen, [2, 4, 6]);
     } finally {
         worker.terminate();
@@ -285,17 +279,11 @@ Deno.test({ name: 'BroadcastChannel upstream: a worker message listener survives
     `);
     const worker = new Worker(file, { type: 'module', name: 'broadcast-worker-listener' });
     try {
-        const next = (expected: string) => new Promise<void>((resolve, reject) => {
-            worker.onerror = reject;
-            worker.onmessage = (event) => {
-                if (event.data === expected) resolve();
-            };
-        });
-        await next('ready');
+        await nextWorkerEvent(worker, 'ready');
         worker.postMessage('close-channel');
-        await next('channel-closed');
+        await nextWorkerEvent(worker, 'channel-closed');
         worker.postMessage('listener-ping');
-        await next('listener-alive');
+        await nextWorkerEvent(worker, 'listener-alive');
     } finally {
         worker.terminate();
         unlinkSync(file);
@@ -316,13 +304,9 @@ Deno.test({ name: 'BroadcastChannel upstream: worker close detaches its channels
     `);
     const worker = new Worker(file, { type: 'module', name: 'broadcast-worker-close' });
     try {
-        const next = () => new Promise<unknown>((resolve, reject) => {
-            worker.onerror = reject;
-            worker.onmessage = (event) => resolve(event.data);
-        });
-        strictEqual(await next(), 'ready');
+        strictEqual((await nextWorkerEvent(worker)).data, 'ready');
         worker.postMessage('close');
-        deepStrictEqual(await next(), { closed: true, closeEvents: 1 });
+        deepStrictEqual((await nextWorkerEvent(worker)).data, { closed: true, closeEvents: 1 });
     } finally {
         worker.terminate();
         unlinkSync(file);
@@ -341,17 +325,13 @@ Deno.test({ name: 'Worker upstream: worker close releases transferred port endpo
     const worker = new Worker(file, { type: 'module', name: 'worker-close-transferred-port' });
     let transferredPort: MessagePort | undefined;
     try {
-        const next = () => new Promise<MessageEvent>((resolve, reject) => {
-            worker.onerror = reject;
-            worker.onmessage = (event) => resolve(event);
-        });
-        const ready = await next();
+        const ready = await nextWorkerEvent(worker);
         strictEqual(ready.data, 'ready');
         transferredPort = ready.ports[0];
         ok(transferredPort);
 
         worker.postMessage('close');
-        strictEqual((await next()).data, 'closed');
+        strictEqual((await nextWorkerEvent(worker)).data, 'closed');
         throws(() => transferredPort!.postMessage('after-close'), { name: 'InvalidStateError' });
     } finally {
         worker.terminate();

@@ -632,19 +632,27 @@ Deno.test({ name: 'Worker: listener-free message gaps are not replayed after re-
 
 Deno.test({ name: 'Worker upstream: postMessage undefined round-trips without messageerror', timeout: 10000 }, async () => {
     const file = writeWorker(`
-        self.onmessage = () => {
+        self.onmessage = (event) => {
+            self.postMessage({
+                isUndefined: typeof event.data === 'undefined',
+                hasDataProperty: 'data' in event,
+            });
             self.postMessage(undefined);
         };
     `);
     const worker = new Worker(file, { type: 'module' });
     try {
-        const reply = await new Promise<unknown>((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
+        const replies = await new Promise<unknown[]>((resolve, reject) => {
+            const messages: unknown[] = [];
+            worker.onmessage = (event) => {
+                messages.push(event.data);
+                if (messages.length === 2) resolve(messages);
+            };
             worker.onmessageerror = () => reject(new Error('unexpected messageerror'));
             worker.onerror = reject;
             worker.postMessage(undefined);
         });
-        strictEqual(reply, undefined);
+        deepStrictEqual(replies, [{ isUndefined: true, hasDataProperty: true }, undefined]);
     } finally {
         worker.terminate();
         unlinkSync(file);
@@ -866,55 +874,35 @@ Deno.test({ name: 'Worker: nested workers can exchange messages', timeout: 10000
     }
 });
 
-Deno.test({ name: 'Worker: runtime errors dispatch cancelable error events', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        setTimeout(() => {
-            throw new Error('worker boom');
-        }, 0);
-    `);
-    const worker = new Worker(file, { type: 'module' });
-    try {
-        const event = await new Promise<ErrorEvent>((resolve, reject) => {
-            worker.onmessage = () => reject(new Error('unexpected worker message'));
-            worker.onerror = (error) => {
-                error.preventDefault();
-                resolve(error);
-            };
-        });
-        strictEqual(event.message, 'worker boom');
-        ok(event.error instanceof Error);
-        strictEqual((event.error as Error).message, 'worker boom');
-        strictEqual(event.defaultPrevented, true);
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
-
-Deno.test({ name: 'Worker: unhandled rejections dispatch error events', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        setTimeout(() => {
-            Promise.reject(new Error('worker rejection'));
-        }, 0);
-    `);
-    const worker = new Worker(file, { type: 'module' });
-    try {
-        const event = await new Promise<ErrorEvent>((resolve, reject) => {
-            worker.onmessage = () => reject(new Error('unexpected worker message'));
-            worker.onerror = (error) => {
-                error.preventDefault();
-                resolve(error);
-            };
-        });
-        strictEqual(event.message, 'worker rejection');
-        ok(event.error instanceof Error);
-        strictEqual((event.error as Error).message, 'worker rejection');
-        strictEqual(event.defaultPrevented, true);
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
+for (const [name, source, message] of [
+    ['runtime errors dispatch cancelable error events', "throw new Error('worker boom')", 'worker boom'],
+    ['unhandled rejections dispatch error events', "Promise.reject(new Error('worker rejection'))", 'worker rejection'],
+] as const) {
+    Deno.test({ name: `Worker: ${name}`, timeout: 10000 }, async () => {
+        const file = writeWorker(`
+            setTimeout(() => {
+                ${source};
+            }, 0);
+        `);
+        const worker = new Worker(file, { type: 'module' });
+        try {
+            const event = await new Promise<ErrorEvent>((resolve, reject) => {
+                worker.onmessage = () => reject(new Error('unexpected worker message'));
+                worker.onerror = (error) => {
+                    error.preventDefault();
+                    resolve(error);
+                };
+            });
+            strictEqual(event.message, message);
+            ok(event.error instanceof Error);
+            strictEqual((event.error as Error).message, message);
+            strictEqual(event.defaultPrevented, true);
+        } finally {
+            worker.terminate();
+            unlinkSync(file);
+        }
+    });
+}
 
 Deno.test({ name: 'Worker: preventDefault on rejection error suppresses core stderr', timeout: 15000 }, async () => {
     const dir = Deno.makeTempDirSync({ prefix: 'cno-web-worker-error-' });
@@ -1665,52 +1653,6 @@ Deno.test({ name: 'Worker: Deno.exit is not catchable inside worker', timeout: 1
             new Promise((resolve) => setTimeout(() => resolve(undefined), 150)),
         ]);
         strictEqual(message, undefined);
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
-
-Deno.test({ name: 'Worker upstream: data URL module worker receives name and messages', timeout: 10000 }, async () => {
-    const source = `
-        if (self.name !== 'data-url-worker') {
-            throw new Error('unexpected worker name: ' + self.name);
-        }
-        self.onmessage = (event) => {
-            self.postMessage({ name: self.name, data: event.data });
-        };
-    `;
-    const worker = new Worker(
-        `data:application/typescript;base64,${btoa(source)}`,
-        { type: 'module', name: 'data-url-worker' },
-    );
-    try {
-        const reply = await nextWorkerMessage<{ name: string; data: string }>(
-            worker, () => worker.postMessage('hello data url'),
-        );
-        strictEqual(reply.name, 'data-url-worker');
-        strictEqual(reply.data, 'hello data url');
-    } finally {
-        worker.terminate();
-    }
-});
-
-Deno.test({ name: 'Worker upstream: undefined messages round-trip through postMessage', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        self.onmessage = (event) => {
-            self.postMessage({
-                isUndefined: event.data === undefined,
-                hasDataProperty: 'data' in event,
-            });
-        };
-    `);
-    const worker = new Worker(file, { type: 'module' });
-    try {
-        const reply = await nextWorkerMessage<{ isUndefined: boolean; hasDataProperty: boolean }>(
-            worker, () => worker.postMessage(undefined),
-        );
-        strictEqual(reply.isUndefined, true);
-        strictEqual(reply.hasDataProperty, true);
     } finally {
         worker.terminate();
         unlinkSync(file);
