@@ -1,4 +1,4 @@
-import { strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import * as os from 'node:os';
 import * as util from 'node:util';
@@ -135,36 +135,20 @@ Deno.test('util: promisify preserves this binding and custom symbol when called 
 
 Deno.test('util: callbackify wraps undefined rejection with ERR_FALSY_VALUE_REJECTION', async () => {
     const cbFn = util.callbackify(async () => { throw undefined; });
-    await new Promise<void>((resolve, reject) => {
-        cbFn((err: Error & { reason?: unknown; code?: string }) => {
-            try {
-                ok(err instanceof Error);
-                strictEqual(err.reason, undefined);
-                strictEqual(err.code, 'ERR_FALSY_VALUE_REJECTION');
-                resolve();
-            } catch (e) {
-                reject(e);
-            }
-        });
-    });
+    const error = await new Promise<Error & { reason?: unknown; code?: string }>((resolve) => cbFn(resolve));
+    ok(error instanceof Error);
+    strictEqual(error.reason, undefined);
+    strictEqual(error.code, 'ERR_FALSY_VALUE_REJECTION');
 });
 
 Deno.test('util: callbackify invokes callback asynchronously', async () => {
     const cbFn = util.callbackify(async () => 'ok');
     let sync = true;
-    await new Promise<void>((resolve, reject) => {
-        cbFn((err: Error | null, value: string) => {
-            try {
-                strictEqual(sync, false);
-                strictEqual(err, null);
-                strictEqual(value, 'ok');
-                resolve();
-            } catch (e) {
-                reject(e);
-            }
-        });
+    const result = await new Promise<[boolean, Error | null, string]>((resolve) => {
+        cbFn((error: Error | null, value: string) => resolve([sync, error, value]));
         sync = false;
     });
+    deepStrictEqual(result, [false, null, 'ok']);
 });
 
 Deno.test('util: parseArgs parses string and boolean options', () => {
