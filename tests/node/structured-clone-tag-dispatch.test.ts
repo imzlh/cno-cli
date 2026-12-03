@@ -71,18 +71,15 @@ Deno.test('structuredClone: @@toStringTag spoof does not fabricate a Map', () =>
 });
 
 Deno.test('structuredClone: @@toStringTag spoof does not fabricate a boxed Number or a view', () => {
+    const spoofs: ReadonlyArray<readonly [string, number]> = [
+        ['Number', 2],
+        ['Uint8Array', 3],
+        ['ArrayBuffer', 4],
+    ];
     for (const [name, clone] of ENTRIES) {
-        const num = clone({ [Symbol.toStringTag]: 'Number', real: 2 }) as Record<string, unknown>;
-        strictEqual(typeof num, 'object', `${name}: stays an object`);
-        strictEqual(num.real, 2, `${name}: own data survives the Number spoof`);
-
-        const view = clone({ [Symbol.toStringTag]: 'Uint8Array', real: 3 }) as Record<string, unknown>;
-        strictEqual(view instanceof Uint8Array, false, `${name}: must not become a typed array`);
-        strictEqual(view.real, 3, `${name}: own data survives the Uint8Array spoof`);
-
-        const buf = clone({ [Symbol.toStringTag]: 'ArrayBuffer', real: 4 }) as Record<string, unknown>;
-        strictEqual(buf instanceof ArrayBuffer, false, `${name}: must not become an ArrayBuffer`);
-        strictEqual(buf.real, 4, `${name}: own data survives the ArrayBuffer spoof`);
+        for (const [tag, real] of spoofs) {
+            deepStrictEqual(clone({ [Symbol.toStringTag]: tag, real }), { real }, `${name}: ${tag} spoof stays plain`);
+        }
     }
 });
 
@@ -172,16 +169,6 @@ Deno.test('structuredClone: a boxed Number reprototyped to Object.prototype is s
         const out = clone(boxed);
         strictEqual(tagOf(out), '[object Number]', `${name}: must still be recognised as boxed`);
         strictEqual(Number.prototype.valueOf.call(out), 11, `${name}: value must survive`);
-    }
-});
-
-Deno.test('structuredClone: a boxed Symbol still throws DataCloneError', () => {
-    for (const [name, clone] of ENTRIES) {
-        throws(
-            () => clone(Object(Symbol('s'))),
-            { name: 'DataCloneError', code: 25 },
-            `${name}: a Symbol object must not become cloneable`,
-        );
     }
 });
 
@@ -352,6 +339,7 @@ Deno.test('structuredClone: uncloneable values still throw DataCloneError', () =
     const uncloneable: ReadonlyArray<readonly [string, () => unknown]> = [
         ['function', () => function f() {}],
         ['nested function', () => ({ ok: 1, bad: () => {} })],
+        ['boxed Symbol', () => Object(Symbol('s'))],
         ['Promise', () => Promise.resolve(1)],
         ['WeakMap', () => new WeakMap()],
         ['WeakSet', () => new WeakSet()],

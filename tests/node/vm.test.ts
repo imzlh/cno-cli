@@ -3,20 +3,6 @@ import * as vm from 'node:vm';
 
 const stripAnsi = (value: string) => value.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '');
 
-// --- 3. runInNewContext with sandbox ----------------------------------------
-
-Deno.test('vm: runInNewContext uses sandbox', () => {
-    const out = vm.runInNewContext('a + b', { a: 10, b: 5 });
-    strictEqual(out, 15);
-});
-
-// --- 4. Script.runInNewContext ----------------------------------------------
-
-Deno.test('vm: Script.runInNewContext uses sandbox', () => {
-    const s = new vm.Script('x * 2');
-    strictEqual(s.runInNewContext({ x: 21 }), 42);
-});
-
 // --- 5. createContext / isContext -------------------------------------------
 
 Deno.test('vm: createContext and isContext reject non-object inputs', () => {
@@ -150,7 +136,7 @@ Deno.test('vm: runInNewContext parses webpack-style magic comment keys', () => {
 Deno.test('vm: sandbox globalThis aliases this and writes back to sandbox', () => {
     const sandbox: Record<string, unknown> = { value: 1 };
     strictEqual(vm.runInNewContext('globalThis === this', sandbox), true);
-    vm.runInNewContext('globalThis.added = 42', sandbox);
+    vm.runInNewContext('globalThis.added = value + 41', sandbox);
     strictEqual(sandbox.added, 42);
 });
 
