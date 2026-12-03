@@ -17,27 +17,13 @@ const MANIFEST = '.cts-node-modules.json';
 const VIRTUAL_STORE = '.cts';
 /** Sidecar next to virtual body: store package.json size+mtime for skip. */
 const BODY_STAMP = '.cts-body-stamp';
-/** Hard: one body tree per unique package — higher concurrency is safe. */
-const HARD_LINK_CONCURRENCY = 8;
-const SOFT_LINK_CONCURRENCY = 8;
+const LINK_CONCURRENCY = 8;
 
 export interface ScanEdge {
     parentSpecPath: string;
     name: string;
     childSpecPath: string;
     childLocalPath: string;
-}
-
-function safeUnlink(path: string): void {
-    try {
-        fs.unlink(path);
-    } catch {}
-}
-
-function safeRmdir(path: string): void {
-    try {
-        fs.rmdir(path);
-    } catch {}
 }
 
 /**
@@ -81,13 +67,11 @@ export async function materializeNodeModules(
     }
 
     const failures: string[] = [];
-    const concurrency = mode === 'hard' ? HARD_LINK_CONCURRENCY : SOFT_LINK_CONCURRENCY;
-
     if (mode === 'soft') {
         const total = pendingRoots.length;
         let linked = 0;
         onLinked?.(0, total);
-        await mapPool(pendingRoots, concurrency, async (edge) => {
+        await mapPool(pendingRoots, LINK_CONCURRENCY, async (edge) => {
             try {
                 await linkProjectRootSoft(edge, storeRoot, projectDir);
             } catch (e) {
@@ -99,7 +83,7 @@ export async function materializeNodeModules(
     } else {
         try {
             await materializeHardVirtual(
-                pendingRoots, graph.packages, storeRoot, projectDir, concurrency, onLinked,
+                pendingRoots, graph.packages, storeRoot, projectDir, onLinked,
                 refreshBodies,
             );
         } catch (e) {
@@ -229,7 +213,6 @@ async function materializeHardVirtual(
     packages: HardPkg[],
     storeRoot: string,
     projectDir: string,
-    concurrency: number,
     onLinked?: (done: number, total: number) => void,
     refreshBodies?: ReadonlySet<string>,
 ): Promise<void> {
@@ -287,7 +270,7 @@ async function materializeHardVirtual(
     };
 
     // Phase 1: bodies — skip when stamp matches store package.json size+mtime.
-    await mapPool(packages, concurrency, async (pkg) => {
+    await mapPool(packages, LINK_CONCURRENCY, async (pkg) => {
         try {
             const body = virtualBodyDir(projectDir, pkg.name, pkg.version);
             const stampPath = joinPaths(virtualPkgRoot(projectDir, pkg.name, pkg.version), BODY_STAMP);
@@ -317,7 +300,7 @@ async function materializeHardVirtual(
     }
 
     // Phase 2+3: dependency edges and project roots (bounded concurrency).
-    await mapPool(softJobs, concurrency, async (job) => {
+    await mapPool(softJobs, LINK_CONCURRENCY, async (job) => {
         try {
             if (!fs.exists(joinPaths(job.source, 'package.json'))) {
                 if (job.optional) {
@@ -692,12 +675,7 @@ function readProjectManifest(projectDir: string): string[] {
     try {
         const parsed: unknown = JSON.parse(engine.decodeString(fs.readFile(p)));
         if (!Array.isArray(parsed)) return [];
-        const out: string[] = [];
-        for (let i = 0; i < parsed.length; i++) {
-            const value = parsed[i];
-            if (typeof value === 'string' && isValidNpmPackageName(value)) out.push(value);
-        }
-        return out;
+        return parsed.filter((value): value is string => typeof value === 'string' && isValidNpmPackageName(value));
     } catch {
         return [];
     }
@@ -707,12 +685,7 @@ function writeProjectManifest(projectDir: string, names: string[]): void {
     const nodeModulesDir = joinPaths(projectDir, 'node_modules');
     if (!names.length && !fs.exists(nodeModulesDir)) return;
     ensureDir(nodeModulesDir);
-    const unique = new Set<string>();
-    for (let i = 0; i < names.length; i++) {
-        const name = names[i];
-        if (isValidNpmPackageName(name)) unique.add(name);
-    }
-    const sorted = [...unique].sort();
+    const sorted = [...new Set(names.filter(isValidNpmPackageName))].sort();
     fs.writeFile(joinPaths(nodeModulesDir, MANIFEST), engine.encodeString(JSON.stringify(sorted)));
 }
 
@@ -726,25 +699,20 @@ function removeIfExists(p: string): void {
 }
 
 function removeExisting(p: string, stat: { isDirectory: boolean; isSymbolicLink: boolean }): void {
-    if (stat.isSymbolicLink) {
-        safeUnlink(p);
-        return;
-    }
-    if (stat.isDirectory) {
+    if (!stat.isSymbolicLink && stat.isDirectory) {
         removeDirRecursiveSync(p);
         return;
     }
-    safeUnlink(p);
+    try {
+        fs.unlink(p);
+    } catch {}
 }
 
 function removeDirRecursiveSync(dir: string): void {
     for (const entry of fs.readdir(dir, true)) {
-        const p = joinPaths(dir, entry.name);
-        if (entry.isSymbolicLink || !entry.isDirectory) {
-            safeUnlink(p);
-        } else {
-            removeDirRecursiveSync(p);
-        }
+        removeExisting(joinPaths(dir, entry.name), entry);
     }
-    safeRmdir(dir);
+    try {
+        fs.rmdir(dir);
+    } catch {}
 }
