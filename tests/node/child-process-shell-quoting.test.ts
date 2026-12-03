@@ -16,28 +16,20 @@ function shell(cmd: string, env?: Record<string, string>): Promise<{ code: numbe
     });
 }
 
-Deno.test({
-    name: 'child_process: async shell keeps a quoted argument intact',
-    ignore: !isWindows,
-    timeout: 20000,
-}, async () => {
-    const r = await shell('echo "hello world"');
-    strictEqual(r.code, 0);
-    // Node echoes the quotes back rather than consuming them.
-    strictEqual(r.out, '"hello world"');
-});
-
-Deno.test({
-    name: 'child_process: async shell does not double a caret',
-    ignore: !isWindows,
-    timeout: 20000,
-}, async () => {
-    // The env-var indirection returned "a^^b" here: cmd re-parsed the value and
-    // the caret escaped itself.
-    const r = await shell('echo "a^b"');
-    strictEqual(r.code, 0);
-    strictEqual(r.out, '"a^b"');
-});
+const echoCases: Array<[string, string, Record<string, string>, string]> = [
+    ['keeps a quoted argument intact', 'echo "hello world"', {}, '"hello world"'],
+    ['does not double a caret', 'echo "a^b"', {}, '"a^b"'],
+    ['leaks no internal variable to the child', 'cmd /c "echo [%CNO_INTERNAL_SHELL_COMMAND%]"', {}, '[%CNO_INTERNAL_SHELL_COMMAND%]'],
+    ['expands a caller variable exactly once', 'echo "[%FOO%]"', { FOO: '%BAR%', BAR: 'inner' }, '"[%BAR%]"'],
+    ['expands a plain caller variable', 'echo "[%FOO%]"', { FOO: 'fooval' }, '"[fooval]"'],
+];
+for (const [name, command, env, expected] of echoCases) {
+    Deno.test({ name: `child_process: async shell ${name}`, ignore: !isWindows, timeout: 20000 }, async () => {
+        const result = await shell(command, env);
+        strictEqual(result.code, 0);
+        strictEqual(result.out, expected);
+    });
+}
 
 Deno.test({
     name: 'child_process: async shell resolves a redirect through a variable',
@@ -54,34 +46,6 @@ Deno.test({
         strictEqual(fs.readFileSync(target, 'utf8').trim(), 'redir');
         ok(!fs.existsSync('%SP_OUT%'), 'must not create a literally named file');
     });
-});
-
-Deno.test({
-    name: 'child_process: async shell leaks no internal variable to the child',
-    ignore: !isWindows,
-    timeout: 20000,
-}, async () => {
-    // A quoted command used to travel in CNO_INTERNAL_SHELL_COMMAND, which stayed
-    // in the child's environment where a grandchild could read the command back.
-    const r = await shell('cmd /c "echo [%CNO_INTERNAL_SHELL_COMMAND%]"');
-    strictEqual(r.code, 0);
-    // Unset variables come back as their own literal name in cmd.
-    strictEqual(r.out, '[%CNO_INTERNAL_SHELL_COMMAND%]');
-});
-
-Deno.test({
-    name: 'child_process: async shell expands a caller variable exactly once',
-    ignore: !isWindows,
-    timeout: 20000,
-}, async () => {
-    // One pass: %FOO% expands, and the %BAR% inside its value stays inert data.
-    // A second pass would have turned a value into an operator.
-    const nested = await shell('echo "[%FOO%]"', { FOO: '%BAR%', BAR: 'inner' });
-    strictEqual(nested.code, 0);
-    strictEqual(nested.out, '"[%BAR%]"');
-
-    const plain = await shell('echo "[%FOO%]"', { FOO: 'fooval' });
-    strictEqual(plain.out, '"[fooval]"');
 });
 
 Deno.test({

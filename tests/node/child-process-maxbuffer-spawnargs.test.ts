@@ -52,7 +52,10 @@ function nodeCaptureLen(maxBuffer: number, total: number): number {
 // The truncate-to-maxBuffer bug is invisible to a "did it report ENOBUFS?" test
 // because ENOBUFS is reported correctly either way -- it is a silent data
 // difference, which is why this asserts the exact length.
-for (const [maxBuffer, total] of [[1000, 200000], [10, 100000], [65536, 200000], [70000, 200000]] as const) {
+for (const [maxBuffer, total] of [
+    [1000, 200000], [10, 100000], [65536, 200000], [70000, 200000],
+    [1000, 2000], [1000, 500],
+] as const) {
     Deno.test({
         name: `child_process: spawnSync maxBuffer=${maxBuffer} captures ${nodeCaptureLen(maxBuffer, total)} bytes of ${total}`,
         timeout: 30000,
@@ -60,38 +63,14 @@ for (const [maxBuffer, total] of [[1000, 200000], [10, 100000], [65536, 200000],
         await withTempDir('cp-mb', async (dir) => {
             const script = scriptIn(dir, 'big.js', BIGOUT);
             const r = spawnSync(process.execPath, [script, String(total)], { maxBuffer });
-            strictEqual(r.error?.code, 'ENOBUFS', 'overflow must report ENOBUFS');
-            strictEqual(r.status, null, 'status is null when the child was killed');
-            // Node kills the child once the limit is crossed and reports the signal.
-            strictEqual(r.signal, 'SIGTERM', 'Node reports SIGTERM on a maxBuffer kill');
+            if (total > maxBuffer) strictEqual(r.error?.code, 'ENOBUFS', 'overflow must report ENOBUFS');
+            else strictEqual(r.error, undefined);
+            strictEqual(r.status, total > maxBuffer ? null : 0);
+            strictEqual(r.signal, total > maxBuffer ? 'SIGTERM' : null);
             strictEqual(r.stdout?.length, nodeCaptureLen(maxBuffer, total));
         });
     });
 }
-
-// Total output below one chunk: capture is the whole output, not `maxBuffer`.
-// Measured: mb=1000/out=2000 -> 2000 bytes with ENOBUFS.
-Deno.test({ name: 'child_process: spawnSync maxBuffer keeps a sub-chunk overflow whole', timeout: 30000 }, async () => {
-    await withTempDir('cp-mb-sub', async (dir) => {
-        const script = scriptIn(dir, 'big.js', BIGOUT);
-        const r = spawnSync(process.execPath, [script, '2000'], { maxBuffer: 1000 });
-        strictEqual(r.error?.code, 'ENOBUFS');
-        strictEqual(r.stdout?.length, 2000, 'the full 2000 bytes survive, not 1000');
-        strictEqual(r.signal, 'SIGTERM');
-    });
-});
-
-// Under the limit: clean success, no invented error.
-Deno.test({ name: 'child_process: spawnSync under maxBuffer succeeds cleanly', timeout: 30000 }, async () => {
-    await withTempDir('cp-mb-ok', async (dir) => {
-        const script = scriptIn(dir, 'big.js', BIGOUT);
-        const r = spawnSync(process.execPath, [script, '500'], { maxBuffer: 1000 });
-        strictEqual(r.error, undefined);
-        strictEqual(r.status, 0);
-        strictEqual(r.signal, null);
-        strictEqual(r.stdout?.length, 500);
-    });
-});
 
 // maxBuffer: 0 means NO LIMIT in Node, not "capture nothing". Measured: 2MiB of
 // output passes through with status 0 and no error. The old `maxBuffer >= 0`
