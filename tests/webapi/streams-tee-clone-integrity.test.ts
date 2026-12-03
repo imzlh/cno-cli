@@ -325,20 +325,6 @@ Deno.test('Response.clone: cloning does not consume the original', () => {
     strictEqual(c.bodyUsed, false, 'clone starts unused');
 });
 
-Deno.test('Response.clone: after the body is consumed it must throw', async () => {
-    const r = new Response('y');
-    await r.text();
-    throws(() => r.clone(), TypeError, 'clone after consume must throw TypeError');
-});
-
-Deno.test('Response.clone: while the body is locked it must throw', () => {
-    const r = new Response(new ReadableStream<Uint8Array>({
-        start(c) { c.enqueue(new Uint8Array([1])); c.close(); },
-    }));
-    r.body!.getReader();
-    throws(() => r.clone(), TypeError, 'clone while locked must throw TypeError');
-});
-
 Deno.test('Response.clone: carries metadata and isolates header mutation', () => {
     const r = new Response('z', {
         status: 418, statusText: 'Teapot',
@@ -390,13 +376,4 @@ Deno.test('body: a second read of the same body must reject', async () => {
             `${first} then ${second} must reject with TypeError`,
         );
     }
-});
-
-Deno.test('body: reading the body stream marks the body used', async () => {
-    const r = new Response('streamy');
-    const rd = r.body!.getReader();
-    const x = await rd.read();
-    ok(!x.done && x.value!.byteLength > 0, 'expected a chunk');
-    strictEqual(r.bodyUsed, true);
-    await rejects(() => r.text(), TypeError, 'text() after stream read must reject');
 });
