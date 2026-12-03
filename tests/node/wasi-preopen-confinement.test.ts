@@ -14,39 +14,8 @@ import { WASI } from 'node:wasi';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { ulebBigInt as uleb, sleb, str, vec, section, funcType as ftype, body } from '../_helpers/wasm.ts';
 
-/* ---- minimal wasm emitter (no toolchain needed) ---- */
-function uleb(n: number | bigint): number[] {
-    const out: number[] = [];
-    let v = BigInt(n);
-    do { let b = Number(v & 0x7fn); v >>= 7n; if (v !== 0n) b |= 0x80; out.push(b); } while (v !== 0n);
-    return out;
-}
-function sleb(n: number | bigint): number[] {
-    const out: number[] = [];
-    let v = BigInt(n);
-    for (;;) {
-        const b = Number(v & 0x7fn);
-        v >>= 7n;
-        const signBit = (b & 0x40) !== 0;
-        if ((v === 0n && !signBit) || (v === -1n && signBit)) { out.push(b); break; }
-        out.push(b | 0x80);
-    }
-    return out;
-}
-function str(s: string): number[] {
-    const b = [...new TextEncoder().encode(s)];
-    return [...uleb(b.length), ...b];
-}
-function vec(items: number[][]): number[] { return [...uleb(items.length), ...items.flat()]; }
-function section(id: number, payload: number[]): number[] { return [id, ...uleb(payload.length), ...payload]; }
-function ftype(params: number[], results: number[]): number[] {
-    return [0x60, ...vec(params.map(p => [p])), ...vec(results.map(r => [r]))];
-}
-function body(locals: number[][], code: number[]): number[] {
-    const b = [...vec(locals), ...code, 0x0b];
-    return [...uleb(b.length), ...b];
-}
 const I32 = 0x7f, I64 = 0x7e;
 
 /*

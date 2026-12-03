@@ -29,39 +29,10 @@ import { WASI } from 'node:wasi';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { uleb, sleb, str, vec, section, funcType as ftype, body } from '../_helpers/wasm.ts';
 
-/* ---- minimal wasm emitter (no toolchain needed) ---- */
-function uleb(n: number): number[] {
-    const out: number[] = [];
-    let v = n >>> 0;
-    do { let b = v & 0x7f; v >>>= 7; if (v !== 0) b |= 0x80; out.push(b); } while (v !== 0);
-    return out;
-}
-function sleb(n: number): number[] {
-    const out: number[] = [];
-    let v = BigInt(n);
-    for (;;) {
-        const b = Number(v & 0x7fn);
-        v >>= 7n;
-        const sign = (b & 0x40) !== 0;
-        if ((v === 0n && !sign) || (v === -1n && sign)) { out.push(b); break; }
-        out.push(b | 0x80);
-    }
-    return out;
-}
-function str(s: string): number[] {
-    const b = [...new TextEncoder().encode(s)];
-    return [...uleb(b.length), ...b];
-}
-function vec(items: number[][]): number[] { return [...uleb(items.length), ...items.flat()]; }
-function section(id: number, payload: number[]): number[] { return [id, ...uleb(payload.length), ...payload]; }
-function body(locals: number[][], code: number[]): number[] {
-    const inner = [...vec(locals), ...code, 0x0b];
-    return [...uleb(inner.length), ...inner];
-}
 const I32 = 0x7f, I64 = 0x7e;
 const MAGIC = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-const ftype = (p: number[], r: number[]): number[] => [0x60, ...vec(p.map(x => [x])), ...vec(r.map(x => [x]))];
 const W = 'wasi_snapshot_preview1';
 
 /*

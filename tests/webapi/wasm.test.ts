@@ -1,5 +1,5 @@
 import { deepStrictEqual, rejects, strictEqual, ok, throws } from 'node:assert';
-import { ADD_WASM } from '../_helpers/wasm.ts';
+import { ADD_WASM, uleb, str as utf8, vec as vector, section, funcType, body } from '../_helpers/wasm.ts';
 
 // ============================================================================
 // WebAssembly — Module/Instance/Memory/Table
@@ -15,28 +15,6 @@ const FUNCTION_IMPORT_WASM = new Uint8Array([
     0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b,
 ]);
 
-const uleb = (value: number): number[] => {
-    const bytes: number[] = [];
-    do {
-        let byte = value & 0x7f;
-        value >>>= 7;
-        if (value) byte |= 0x80;
-        bytes.push(byte);
-    } while (value);
-    return bytes;
-};
-const utf8 = (value: string): number[] => {
-    const bytes = [...new TextEncoder().encode(value)];
-    return [...uleb(bytes.length), ...bytes];
-};
-const vector = (items: number[][]): number[] => [...uleb(items.length), ...items.flat()];
-const section = (id: number, payload: number[]): number[] => [id, ...uleb(payload.length), ...payload];
-const funcType = (params: number[], results: number[]): number[] =>
-    [0x60, ...vector(params.map((type) => [type])), ...vector(results.map((type) => [type]))];
-const body = (instructions: number[]): number[] => {
-    const payload = [0, ...instructions, 0x0b];
-    return [...uleb(payload.length), ...payload];
-};
 const wasmExport = (name: string, kind: number, index: number): number[] =>
     [...utf8(name), kind, ...uleb(index)];
 
@@ -64,16 +42,16 @@ function importedExternProbe(): Uint8Array {
         wasmExport('tableSize', 0, 8), wasmExport('growT', 0, 9),
     ];
     const code = [
-        body([0x20, 0, 0x28, 2, 0]),
-        body([0x20, 0, 0x20, 1, 0x36, 2, 0]),
-        body([0x3f, 0]),
-        body([0x20, 0, 0x40, 0]),
-        body([0x20, 0, 0x25, 0]),
-        body([0x20, 0, 0x20, 1, 0x26, 0]),
-        body([0x23, 0]),
-        body([0x20, 0, 0x24, 0]),
-        body([0xfc, 0x10, 0]),
-        body([0x20, 1, 0x20, 0, 0xfc, 0x0f, 0]),
+        body([], [0x20, 0, 0x28, 2, 0]),
+        body([], [0x20, 0, 0x20, 1, 0x36, 2, 0]),
+        body([], [0x3f, 0]),
+        body([], [0x20, 0, 0x40, 0]),
+        body([], [0x20, 0, 0x25, 0]),
+        body([], [0x20, 0, 0x20, 1, 0x26, 0]),
+        body([], [0x23, 0]),
+        body([], [0x20, 0, 0x24, 0]),
+        body([], [0xfc, 0x10, 0]),
+        body([], [0x20, 1, 0x20, 0, 0xfc, 0x0f, 0]),
     ];
     return Uint8Array.from([
         0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
@@ -118,9 +96,9 @@ function sharedFuncrefTableProbe(): Uint8Array {
         wasmExport('growA', 0, 2),
     ];
     const code = [
-        body([0xfc, 0x10, 0]),
-        body([0xfc, 0x10, 1]),
-        body([0xd0, FUNCREF, 0x20, 0, 0xfc, 0x0f, 0]),
+        body([], [0xfc, 0x10, 0]),
+        body([], [0xfc, 0x10, 1]),
+        body([], [0xd0, FUNCREF, 0x20, 0, 0xfc, 0x0f, 0]),
     ];
     return Uint8Array.from([
         0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
@@ -146,7 +124,7 @@ function providerFuncrefTableProbe(): Uint8Array {
             wasmExport('table', 1, 0), wasmExport('value', 0, 0),
         ])),
         ...section(9, vector([[0, 0x41, 0, 0x0b, ...vector([uleb(0)])]])),
-        ...section(10, vector([body([0x41, 41])])),
+        ...section(10, vector([body([], [0x41, 41])])),
     ]);
 }
 
@@ -164,8 +142,8 @@ function consumerFuncrefTableProbe(): Uint8Array {
             wasmExport('local', 0, 0), wasmExport('call', 0, 1),
         ])),
         ...section(10, vector([
-            body([0x41, 17]),
-            body([0x41, 0, 0x11, 0, 0]),
+            body([], [0x41, 17]),
+            body([], [0x41, 0, 0x11, 0, 0]),
         ])),
     ]);
 }
@@ -181,7 +159,7 @@ function externrefTableProviderProbe(): Uint8Array {
         ...section(7, vector([
             wasmExport('table', 1, 0), wasmExport('get', 0, 0),
         ])),
-        ...section(10, vector([body([0x20, 0, 0x25, 0])])),
+        ...section(10, vector([body([], [0x20, 0, 0x25, 0])])),
     ]);
 }
 
@@ -196,7 +174,7 @@ function externrefTableConsumerProbe(): Uint8Array {
         ])),
         ...section(3, vector([uleb(0)])),
         ...section(7, vector([wasmExport('set', 0, 0)])),
-        ...section(10, vector([body([0x20, 0, 0x20, 1, 0x26, 0])])),
+        ...section(10, vector([body([], [0x20, 0, 0x20, 1, 0x26, 0])])),
     ]);
 }
 
@@ -214,7 +192,7 @@ function providerTrampolineProbe(): Uint8Array {
             wasmExport('run', 0, 1), wasmExport('memory', 2, 0),
         ])),
         ...section(10, vector([
-            body([0x41, 1, 0x40, 0, 0x1a, 0x10, 0]),
+            body([], [0x41, 1, 0x40, 0, 0x1a, 0x10, 0]),
         ])),
     ]);
 }
@@ -229,7 +207,7 @@ function consumerFunctionProbe(): Uint8Array {
         ])),
         ...section(3, vector([uleb(0)])),
         ...section(7, vector([wasmExport('call', 0, 1)])),
-        ...section(10, vector([body([0x10, 0])])),
+        ...section(10, vector([body([], [0x10, 0])])),
     ]);
 }
 
@@ -248,10 +226,10 @@ function duplicateGlobalImportProbe(): Uint8Array {
         [...utf8('env'), ...utf8('same'), 3, I32, 1],
     ];
     const code = [
-        body([0x23, 0]),
-        body([0x23, 1]),
-        body([0x20, 0, 0x24, 0]),
-        body([0x20, 0, 0x24, 1]),
+        body([], [0x23, 0]),
+        body([], [0x23, 1]),
+        body([], [0x20, 0, 0x24, 0]),
+        body([], [0x20, 0, 0x24, 1]),
     ];
     return Uint8Array.from([
         0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
@@ -280,12 +258,12 @@ function duplicateTableImportProbe(): Uint8Array {
         [...utf8('env'), ...utf8('same'), 1, EXTERNREF, 1, 1, 3],
     ];
     const code = [
-        body([0xfc, 0x10, 0]),
-        body([0xfc, 0x10, 1]),
-        body([0x20, 0, 0x25, 0]),
-        body([0x20, 0, 0x25, 1]),
-        body([0x20, 0, 0x20, 1, 0x26, 0]),
-        body([0x20, 0, 0x20, 1, 0x26, 1]),
+        body([], [0xfc, 0x10, 0]),
+        body([], [0xfc, 0x10, 1]),
+        body([], [0x20, 0, 0x25, 0]),
+        body([], [0x20, 0, 0x25, 1]),
+        body([], [0x20, 0, 0x20, 1, 0x26, 0]),
+        body([], [0x20, 0, 0x20, 1, 0x26, 1]),
     ];
     return Uint8Array.from([
         0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
@@ -310,10 +288,10 @@ function duplicateMemoryImportProbe(): Uint8Array {
         [...utf8('env'), ...utf8('same'), 2, 1, 1, 3],
     ];
     const code = [
-        body([0x3f, 0]),
-        body([0x3f, 1]),
-        body([0x20, 0, 0x40, 0]),
-        body([0x20, 0, 0x40, 1]),
+        body([], [0x3f, 0]),
+        body([], [0x3f, 1]),
+        body([], [0x20, 0, 0x40, 0]),
+        body([], [0x20, 0, 0x40, 1]),
     ];
     return Uint8Array.from([
         0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
