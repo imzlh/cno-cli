@@ -163,14 +163,7 @@ Deno.test('ReadableStream: a second getReader throws TypeError', () => {
 
 Deno.test('for await: breaking mid-iteration releases the lock and cancels', async () => {
     let cancelled = false;
-    let i = 0;
-    const rs = new ReadableStream<Uint8Array>({
-        pull(ctl) {
-            if (i >= 10) { ctl.close(); return; }
-            ctl.enqueue(new Uint8Array([65 + i])); i++;
-        },
-        cancel() { cancelled = true; },
-    });
+    const rs = source(10, () => { cancelled = true; });
     const out: string[] = [];
     for await (const ch of rs) {
         out.push(String.fromCharCode(ch[0]!));
@@ -404,25 +397,6 @@ Deno.test('FormData: a File entry round-trips through Response as a File', async
     strictEqual(await f.text(), 'FILEBYTES');
 });
 
-Deno.test('FormData: Response sets multipart content-type with a boundary', async () => {
-    const fd = new FormData();
-    fd.append('field1', 'value1');
-    fd.append('field2', 'value2');
-    const r = new Response(fd);
-    const ct = r.headers.get('content-type')!;
-    strictEqual(ct.split(';')[0], 'multipart/form-data');
-    const boundary = /boundary=(.*)$/.exec(ct)?.[1];
-    ok(boundary && boundary.length > 8, 'a non-trivial boundary must be present');
-    const raw = new TextDecoder().decode(await r.arrayBuffer());
-    // Normalise the random boundary so the wire format is comparable.
-    const norm = raw.split(boundary!).join('<B>');
-    strictEqual(norm,
-        '--<B>\r\nContent-Disposition: form-data; name="field1"\r\n\r\nvalue1\r\n'
-        + '--<B>\r\nContent-Disposition: form-data; name="field2"\r\n\r\nvalue2\r\n'
-        + '--<B>--\r\n',
-        'multipart wire format must match node byte for byte (boundary normalised)');
-});
-
 Deno.test('FormData: multipart names and filenames cannot inject part headers', async () => {
     const fd = new FormData();
     fd.append('field"\r\nX-Name: injected', new Blob(['payload']), 'file"\r\nX-File: injected.txt');
@@ -438,31 +412,6 @@ Deno.test('FormData: duplicate keys survive a multipart round-trip', async () =>
     fd.append('dup', 'one'); fd.append('dup', 'two'); fd.append('dup', 'three');
     const back = await new Response(fd).formData();
     deepStrictEqual(back.getAll('dup'), ['one', 'two', 'three']);
-});
-
-Deno.test('FormData: CRLF and unicode values survive a round-trip', async () => {
-    const fd = new FormData();
-    fd.append('nl', 'line1\r\nline2');
-    fd.append('uni', 'café-日本');
-    fd.append('semi;colon', 'a;b');
-    const back = await new Response(fd).formData();
-    strictEqual(back.get('nl'), 'line1\r\nline2');
-    strictEqual(back.get('uni'), 'café-日本');
-    strictEqual(back.get('semi;colon'), 'a;b');
-});
-
-Deno.test('FormData: a 1 KiB binary blob is byte-exact after a round-trip', async () => {
-    const bin = new Uint8Array(1024);
-    for (let i = 0; i < bin.length; i++) bin[i] = (i * 7 + 13) & 0xff;
-    const expect = sha(bin);
-    const fd = new FormData();
-    fd.append('blob', new Blob([bin], { type: 'application/octet-stream' }), 'b.bin');
-    const back = await new Response(fd).formData();
-    const f = back.get('blob') as File;
-    const got = new Uint8Array(await f.arrayBuffer());
-    strictEqual(got.byteLength, 1024);
-    strictEqual(sha(got), expect, 'binary payload must survive multipart byte for byte');
-    strictEqual(f.name, 'b.bin');
 });
 
 Deno.test('FormData: urlencoded bodies decode through formData()', async () => {

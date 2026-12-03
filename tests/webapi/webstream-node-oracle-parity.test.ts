@@ -561,7 +561,9 @@ Deno.test('guard: a 1 KiB binary FormData payload stays byte-exact', async () =>
     const fd = new FormData();
     fd.append('blob', new Blob([bin], { type: 'application/octet-stream' }), 'b.bin');
     const back = await new Response(fd).formData();
-    const got = new Uint8Array(await (back.get('blob') as File).arrayBuffer());
+    const file = back.get('blob') as File;
+    const got = new Uint8Array(await file.arrayBuffer());
     strictEqual(got.byteLength, 1024);
     strictEqual(sha(got), expect, 'the binary payload must survive multipart byte for byte');
+    strictEqual(file.name, 'b.bin');
 });

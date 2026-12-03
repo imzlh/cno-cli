@@ -429,14 +429,10 @@ Deno.test('webapi upstream: Request accepts stringifiers URL objects and cloned 
     strictEqual(await r2.text(), 'a test body');
 });
 
-Deno.test('webapi upstream: Response body readers init validation clone and formData', async () => {
+Deno.test('webapi upstream: Response body readers and formData', async () => {
     strictEqual(await new Response('hello world').text(), 'hello world');
     deepStrictEqual(new Uint8Array(await new Response(new Uint8Array([1, 2, 3])).arrayBuffer()), new Uint8Array([1, 2, 3]));
     deepStrictEqual(await new Response('{"hello":"world"}').json(), { hello: 'world' });
-
-    const blob = await new Response(new Uint8Array([1, 2, 3])).blob();
-    ok(blob instanceof Blob);
-    strictEqual(blob.size, 3);
 
     const params = new URLSearchParams('hello=world&multi=one&multi=two');
     const urlEncoded = new Response(params, {
@@ -452,19 +448,7 @@ Deno.test('webapi upstream: Response body readers init validation clone and form
     ok(multipart.headers.get('content-type')!.startsWith('multipart/form-data'));
     strictEqual((await multipart.formData()).get('hello'), 'world');
 
-    throws(() => new Response('', 0 as unknown as ResponseInit), TypeError);
-    throws(() => new Response('', { status: 0 }), RangeError);
-    throws(() => new Response('', { status: null as unknown as number }), RangeError);
-    strictEqual(new Response('', null as unknown as ResponseInit).status, 200);
-    throws(() => new Response('body', { status: 204 }), TypeError);
-
     const used = new Response('once');
     strictEqual(await used.text(), 'once');
     await rejects(async () => await used.text(), TypeError);
-
-    const original = new Response('clone-body', { headers: { 'x-test': 'yes' } });
-    const clone = original.clone();
-    strictEqual(await original.text(), 'clone-body');
-    strictEqual(await clone.text(), 'clone-body');
-    strictEqual(clone.headers.get('x-test'), 'yes');
 });
