@@ -14,20 +14,20 @@ Deno.test('sqlite: constants expose stable numeric changeset codes', () => {
 Deno.test('sqlite upstream: DatabaseSync accepts Buffer and file URL paths', () => {
     const { DatabaseSync } = require('node:sqlite');
     const dir = Deno.makeTempDirSync({ prefix: 'cno-sqlite-paths-' });
-    const bufferPath = `${dir}/buffer-path.db`;
-    const urlPath = `${dir}/url-path.db`;
     try {
-        const bufferDb = new DatabaseSync(Buffer.from(bufferPath));
-        bufferDb.exec('CREATE TABLE test (name TEXT)');
-        bufferDb.prepare('INSERT INTO test (name) VALUES (?)').run('buffer');
-        deepStrictEqual(bufferDb.prepare('SELECT name FROM test').get(), { name: 'buffer', __proto__: null });
-        bufferDb.close();
-
-        const urlDb = new DatabaseSync(new URL(`file://${urlPath}`));
-        urlDb.exec('CREATE TABLE test (name TEXT)');
-        urlDb.prepare('INSERT INTO test (name) VALUES (?)').run('url');
-        deepStrictEqual(urlDb.prepare('SELECT name FROM test').get(), { name: 'url', __proto__: null });
-        urlDb.close();
+        for (const { path, name } of [
+            { path: Buffer.from(`${dir}/buffer-path.db`), name: 'buffer' },
+            { path: new URL(`file://${dir}/url-path.db`), name: 'url' },
+        ]) {
+            const db = new DatabaseSync(path);
+            try {
+                db.exec('CREATE TABLE test (name TEXT)');
+                db.prepare('INSERT INTO test (name) VALUES (?)').run(name);
+                deepStrictEqual(db.prepare('SELECT name FROM test').get(), { name, __proto__: null });
+            } finally {
+                db.close();
+            }
+        }
     } finally {
         Deno.removeSync(dir, { recursive: true });
     }
@@ -471,33 +471,25 @@ Deno.test('sqlite: backup copies rows to destination path', async () => {
     const { DatabaseSync, backup } = require('node:sqlite');
     const dir = Deno.makeTempDirSync({ prefix: 'cno-sqlite-backup-' });
     const srcPath = `${dir}/src.db`;
-    const destPath = `${dir}/dest.db`;
     const db = new DatabaseSync(srcPath);
     try {
         db.exec("CREATE TABLE t(x TEXT, n INT); INSERT INTO t VALUES ('hi', 1), ('yo', 2)");
-        const pages = await backup(db, destPath);
-        ok(typeof pages === 'number');
-        ok(pages > 0);
-
-        const dest = new DatabaseSync(destPath);
-        try {
-            deepStrictEqual(
-                dest.prepare('SELECT * FROM t ORDER BY n').all(),
-                [{ x: 'hi', n: 1, __proto__: null }, { x: 'yo', n: 2, __proto__: null }],
-            );
-        } finally {
-            dest.close();
-        }
-
-        // options source/target names (default main)
-        const dest2 = `${dir}/dest2.db`;
-        const pages2 = await backup(db, dest2, { source: 'main', target: 'main' });
-        ok(pages2 > 0);
-        const d2 = new DatabaseSync(dest2);
-        try {
-            strictEqual(d2.prepare('SELECT COUNT(*) AS c FROM t').get()?.c, 2);
-        } finally {
-            d2.close();
+        for (const explicitOptions of [false, true]) {
+            const destPath = `${dir}/${explicitOptions ? 'explicit' : 'default'}.db`;
+            const pages = explicitOptions
+                ? await backup(db, destPath, { source: 'main', target: 'main' })
+                : await backup(db, destPath);
+            ok(typeof pages === 'number');
+            ok(pages > 0);
+            const dest = new DatabaseSync(destPath);
+            try {
+                deepStrictEqual(
+                    dest.prepare('SELECT * FROM t ORDER BY n').all(),
+                    [{ x: 'hi', n: 1, __proto__: null }, { x: 'yo', n: 2, __proto__: null }],
+                );
+            } finally {
+                dest.close();
+            }
         }
     } finally {
         db.close();

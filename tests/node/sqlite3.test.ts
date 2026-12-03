@@ -5,12 +5,6 @@ import * as path from 'node:path';
 
 const DB = path.join(os.tmpdir(), `cno-sqlite-${process.pid}.db`);
 
-function stmtGet(stmt: any, ...args: any[]): Promise<any> {
-    return new Promise((resolve, reject) => {
-        stmt.get(...args, (err: Error | null, row: any) => err ? reject(err) : resolve(row));
-    });
-}
-
 function dbGet(db: any, sql: string, ...args: any[]): Promise<any> {
     return new Promise((resolve, reject) => {
         db.get(sql, ...args, (err: Error | null, row: any) => err ? reject(err) : resolve(row));
@@ -23,47 +17,23 @@ function dbAll(db: any, sql: string, ...args: any[]): Promise<any[]> {
     });
 }
 
-// --- 1. Database.open creates a file ----------------------------------------
-
-Deno.test('sqlite3: Database.open creates a file', () => {
-    const db = new Database(DB);
-    ok(db);
-    db.close();
+Deno.test('sqlite3: Statement.run binds positional and named params and reports changes', async () => {
+    const db = new Database(':memory:');
+    try {
+        db.exec('CREATE TABLE t (id INTEGER, v TEXT)');
+        const positional = db.prepare('INSERT INTO t (id, v) VALUES (?, ?)');
+        ok(positional instanceof Statement);
+        strictEqual(positional.run(42, 'positional').changes, 1);
+        const named = db.prepare('INSERT INTO t (id, v) VALUES (:id, :v)');
+        strictEqual(named.run({ id: 7, v: 'seven' }).changes, 1);
+        deepStrictEqual(await dbAll(db, 'SELECT * FROM t ORDER BY id'), [
+            { id: 7, v: 'seven', __proto__: null },
+            { id: 42, v: 'positional', __proto__: null },
+        ]);
+    } finally {
+        db.close();
+    }
 });
-
-// --- 2. exec runs multiple statements --------------------------------------
-
-Deno.test('sqlite3: exec runs DDL', () => {
-    const db = new Database(DB);
-    db.exec('CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, name TEXT)');
-    db.exec('INSERT OR IGNORE INTO t (id, name) VALUES (1, "a")');
-    db.close();
-});
-
-// --- 3. prepare returns a Statement ----------------------------------------
-
-Deno.test('sqlite3: prepare returns Statement', () => {
-    const db = new Database(DB);
-    db.exec('CREATE TABLE IF NOT EXISTS t2 (id INTEGER)');
-    const stmt = db.prepare('INSERT INTO t2 (id) VALUES (?)');
-    ok(stmt instanceof Statement);
-    stmt.run(1);
-    db.close();
-});
-
-// --- 4. Statement.run returns changes/lastInsertRowid ---------------------
-
-Deno.test('sqlite3: Statement.run returns result metadata', () => {
-    const db = new Database(DB);
-    db.exec('CREATE TABLE IF NOT EXISTS t3 (id INTEGER)');
-    const stmt = db.prepare('INSERT INTO t3 (id) VALUES (?)');
-    const r = stmt.run(42);
-    ok(typeof r.changes === 'number');
-    ok(r.changes >= 1);
-    db.close();
-});
-
-// --- 5–6. Reusable Statement query callbacks -------------------------------
 
 Deno.test('sqlite3: Statement get/all/map preserve results, callback context and ordering', async () => {
     const db = new Database(':memory:');
@@ -154,8 +124,6 @@ Deno.test('sqlite3: Statement get/all/map preserve results, callback context and
     }
 });
 
-// --- 7. Statement.each visits rows -----------------------------------------
-
 Deno.test('sqlite3: Statement.each visits rows', async () => {
     const db = new Database(DB);
     db.exec('CREATE TABLE IF NOT EXISTS t6 (id INTEGER)');
@@ -193,25 +161,19 @@ Deno.test('sqlite3: Statement.each treats its only callback as the row callback'
     db.close();
 });
 
-// --- 8. Database.serialize invokes callback -------------------------------
-
-Deno.test('sqlite3: Database.serialize invokes callback', () => {
-    const db = new Database(DB);
-    let called = false;
-    strictEqual(db.serialize(() => { called = true; }), db);
-    ok(called);
-    db.close();
+Deno.test('sqlite3: serialize and parallelize invoke callbacks and return db', () => {
+    const db = new Database(':memory:');
+    const methods: Array<'serialize' | 'parallelize'> = ['serialize', 'parallelize'];
+    try {
+        for (const method of methods) {
+            let called = false;
+            strictEqual(db[method](() => { called = true; }), db);
+            ok(called);
+        }
+    } finally {
+        db.close();
+    }
 });
-
-Deno.test('sqlite3: Database.parallelize invokes callback and returns db', () => {
-    const db = new Database(DB);
-    let called = false;
-    strictEqual(db.parallelize(() => { called = true; }), db);
-    ok(called);
-    db.close();
-});
-
-// --- 9. Database.get callback returns row ---------------------------------
 
 Deno.test('sqlite3: Database.get callback returns row', async () => {
     const db = new Database(DB);
@@ -222,8 +184,6 @@ Deno.test('sqlite3: Database.get callback returns row', async () => {
     db.close();
 });
 
-// --- 10. Database.all callback returns rows --------------------------------
-
 Deno.test('sqlite3: Database.all callback returns rows', async () => {
     const db = new Database(DB);
     db.exec('CREATE TABLE IF NOT EXISTS t10 (id INTEGER)');
@@ -231,16 +191,6 @@ Deno.test('sqlite3: Database.all callback returns rows', async () => {
     const rows = await dbAll(db, 'SELECT * FROM t10 ORDER BY id');
     ok(Array.isArray(rows));
     ok(rows.length >= 3);
-    db.close();
-});
-
-// --- 11. Database.configure accepts trace/profile/busyTimeout --------------
-
-Deno.test('sqlite3: Database.configure accepts trace/profile/busyTimeout', () => {
-    const db = new Database(DB);
-    db.configure('trace', () => {});
-    db.configure('profile', () => {});
-    db.configure('busyTimeout', 100);
     db.close();
 });
 
@@ -259,6 +209,7 @@ Deno.test('sqlite3: trace and profile hooks observe executed SQL', async () => {
     const db = new Database(DB);
     const traces: string[] = [];
     const profiles: Array<{ sql: string; ms: number }> = [];
+    db.configure('busyTimeout', 100);
     db.configure('trace', (sql: string) => traces.push(sql));
     db.configure('profile', (sql: string, ms: number) => profiles.push({ sql, ms }));
     try {
@@ -287,18 +238,6 @@ Deno.test('sqlite3: unsupported configure option throws', () => {
     strictEqual(err?.message, 'Unsupported sqlite3 configure option: unsupported-option');
 });
 
-// --- 12. Statement.run with named params ----------------------------------
-
-Deno.test('sqlite3: Statement.run with named params', async () => {
-    const db = new Database(DB);
-    db.exec('CREATE TABLE IF NOT EXISTS t12 (id INTEGER, v TEXT)');
-    const stmt = db.prepare('INSERT INTO t12 (id, v) VALUES (:id, :v)');
-    stmt.run({ id: 7, v: 'seven' });
-    const row = await stmtGet(db.prepare('SELECT * FROM t12 WHERE id = 7'));
-    strictEqual(row.v, 'seven');
-    db.close();
-});
-
 Deno.test('sqlite3: Statement.finalize invokes callback and future use errors', async () => {
     const db = new Database(DB);
     db.exec('CREATE TABLE IF NOT EXISTS t13 (id INTEGER)');
@@ -317,8 +256,6 @@ Deno.test('sqlite3: Statement.finalize invokes callback and future use errors', 
     strictEqual(err?.message, 'Statement has been finalized');
     db.close();
 });
-
-// --- 13. verbose() returns sqlite3 instance --------------------------------
 
 Deno.test('sqlite3: verbose() returns the sqlite3 module object', () => {
     const sqlite3 = require('node:sqlite3');
