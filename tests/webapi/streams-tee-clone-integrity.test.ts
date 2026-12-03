@@ -1,5 +1,6 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 import { createHash } from 'node:crypto';
+import { concatBytes as concatenate } from '../_helpers/bytes';
 import { within } from '../_helpers/within.ts';
 
 // Byte integrity and terminal-state behavior for tee() and body cloning.
@@ -20,16 +21,6 @@ function makeSource(n: number, size: number, onCancel?: (r: unknown) => void) {
         },
         cancel(reason) { onCancel?.(reason); },
     });
-}
-
-function concatenate(parts: readonly Uint8Array[]): Uint8Array {
-    const result = new Uint8Array(parts.reduce((total, part) => total + part.byteLength, 0));
-    let offset = 0;
-    for (const part of parts) {
-        result.set(part, offset);
-        offset += part.byteLength;
-    }
-    return result;
 }
 
 async function drain(s: ReadableStream<Uint8Array>) {

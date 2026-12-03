@@ -19,21 +19,12 @@ import {
     type H2Session,
 } from '@cnojs/http/h2-native';
 import { h2 } from '@cnojs/http/h2';
+import { concatBytes as joinBytes } from '../_helpers/bytes';
 
 function copyBytes(bytes: Uint8Array): Uint8Array {
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
     return copy;
-}
-
-function joinBytes(chunks: Uint8Array[]): Uint8Array {
-    const joined = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
-    let offset = 0;
-    for (const chunk of chunks) {
-        joined.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    return joined;
 }
 
 function wirePair(client: H2Session, server: H2Session) {

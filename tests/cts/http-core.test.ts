@@ -13,6 +13,7 @@ import {
     pickEncoding,
     shouldCompress,
 } from '../../http/src/zlib.ts';
+import { concatBytes as concat } from '../_helpers/bytes';
 
 const engine = import.meta.use('engine');
 
@@ -22,16 +23,6 @@ function enc(s: string): Uint8Array {
 
 function dec(u8: Uint8Array): string {
     return engine.decodeString(u8);
-}
-
-function concat(...chunks: Uint8Array[]): Uint8Array {
-    const out = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.length, 0));
-    let off = 0;
-    for (const chunk of chunks) {
-        out.set(chunk, off);
-        off += chunk.length;
-    }
-    return out;
 }
 
 async function fakeH1Client(responseText = 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok'):
@@ -127,7 +118,7 @@ Deno.test('http h1: server responses and streams retain their own keep-alive exc
         strictEqual(await connection.handleRequest(async () => {
             await connection.currentResponse.endResponse();
         }), true);
-        const wire = dec(concat(...writes));
+        const wire = dec(concat(writes));
         strictEqual(wire.match(/HTTP\/1.1 200 OK/g)?.length, 3);
         ok(wire.includes('\r\n\r\nfirstHTTP/1.1 200 OK'), 'first response body must precede the next response');
         ok(wire.includes('transfer-encoding: chunked\r\n'));
@@ -172,11 +163,11 @@ Deno.test('http h1: response end joins pending writes before releasing the excha
         const duplicate = response.endResponse('ignored');
         await rejects(response.writeData('late'), /Response already ended/);
         strictEqual(handled, false, 'a queued response must retain its exchange until the write finishes');
-        ok(!dec(concat(...writes)).includes('0\r\n\r\n'));
+        ok(!dec(concat(writes)).includes('0\r\n\r\n'));
         release.resolve();
         await Promise.all([ending, duplicate]);
         strictEqual(await handling, false, 'graceful drain must wait for the response without keeping the connection alive');
-        const wire = dec(concat(...writes));
+        const wire = dec(concat(writes));
         strictEqual(wire.match(/HTTP\/1.1 200 OK/g)?.length, 1);
         ok(wire.endsWith('2\r\nab\r\n0\r\n\r\n'));
     } finally {
@@ -192,7 +183,7 @@ Deno.test('http h1: response release finishes framing and rejects short content 
         const response = connection.currentResponse;
         await response.writeData('partial');
     }), true);
-    const wire = dec(concat(...writes));
+    const wire = dec(concat(writes));
     ok(wire.endsWith('7\r\npartial\r\n0\r\n\r\n'), 'release must terminate chunked framing');
     connection.close();
 
@@ -202,7 +193,7 @@ Deno.test('http h1: response release finishes framing and rejects short content 
         await response.writeHead(200, 'OK', [['content-length', '3']]);
         await response.writeData('x');
     }), /response body does not match Content-Length/);
-    strictEqual(dec(concat(...short.writes)).match(/HTTP\/1\.1 200 OK/g)?.length, 1);
+    strictEqual(dec(concat(short.writes)).match(/HTTP\/1\.1 200 OK/g)?.length, 1);
     short.connection.close();
 });
 
@@ -270,7 +261,7 @@ Deno.test('http h1: queued heads permit informational responses only before the 
         strictEqual(connection.currentResponse.headersSent, false);
         unblock.resolve();
         strictEqual(await handling, true, 'rejected duplicate heads must not poison the valid response');
-        const wire = dec(concat(...writes));
+        const wire = dec(concat(writes));
         strictEqual(wire.match(/HTTP\/1.1 /g)?.length, 2);
         ok(wire.endsWith('\r\n\r\nok'));
     } finally {
@@ -377,7 +368,7 @@ Deno.test('http h1: response drain policy and upgrade handoff keep transport own
         strictEqual(dec(connection.takeUpgradeLeftover()!), 'leftover');
         connection.beginDrain();
         strictEqual(state.closes, 0, 'a graceful drain must exclude the upgraded transport');
-        ok(dec(concat(...writes)).includes('connection: Upgrade\r\n'));
+        ok(dec(concat(writes)).includes('connection: Upgrade\r\n'));
     } finally {
         connection.close();
     }
@@ -393,7 +384,7 @@ Deno.test('http h1: client request drains StreamPoll with chunked framing', asyn
 
     const response = await h1.client.request(connection, req);
     strictEqual(response.status, 200);
-    const wire = dec(concat(...writes));
+    const wire = dec(concat(writes));
     ok(wire.includes('transfer-encoding: chunked\r\n'));
     ok(wire.endsWith('2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n'));
 });
@@ -413,7 +404,7 @@ Deno.test('http h1: ProtocolStream sends request data and validates Content-Leng
     const response = await stream.readMessage();
     if ('method' in response) throw new Error('expected an HTTP response');
     strictEqual(response.status, 200);
-    const wire = dec(concat(...writes));
+    const wire = dec(concat(writes));
     ok(wire.endsWith('ab' + 'cd'));
     ok(!wire.includes('transfer-encoding: chunked\r\n'));
 });
@@ -428,7 +419,7 @@ Deno.test('http h1: a null request body ends at the head', async () => {
     const response = await stream.readMessage();
     if ('method' in response) throw new Error('expected an HTTP response');
     strictEqual(response.status, 200);
-    ok(!dec(concat(...writes)).includes('transfer-encoding: chunked\r\n'));
+    ok(!dec(concat(writes)).includes('transfer-encoding: chunked\r\n'));
 });
 
 Deno.test('http h1: request builder emits defaults without overriding explicit headers', () => {
@@ -490,7 +481,7 @@ Deno.test('http h1: response parser handles incremental headers and body', () =>
     strictEqual(parser.getStatusCode(), 201);
     strictEqual(parser.getStatusText(), 'Created');
     strictEqual(parser.getHttpVersion(), '1.1');
-    strictEqual(dec(concat(...data)), 'hello');
+    strictEqual(dec(concat(data)), 'hello');
 });
 
 Deno.test('http h1: response parser joins callback fragments across feed boundaries', () => {
@@ -505,7 +496,7 @@ Deno.test('http h1: response parser joins callback fragments across feed boundar
         ['content-length', '3'],
         ['x-test', 'abc'],
     ]);
-    strictEqual(dec(concat(...parser.getBodyChunks())), 'xyz');
+    strictEqual(dec(concat(parser.getBodyChunks())), 'xyz');
 });
 
 Deno.test('http h1: response parser buffers body when no data callback is set', () => {
@@ -519,7 +510,7 @@ Deno.test('http h1: response parser buffers body when no data callback is set', 
     parser.reset();
     parser.feed(enc('HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody'));
     const chunks = parser.getBodyChunks();
-    strictEqual(dec(concat(...chunks)), 'body');
+    strictEqual(dec(concat(chunks)), 'body');
     deepStrictEqual(parser.getBodyChunks(), []);
 });
 
@@ -543,7 +534,7 @@ Deno.test('http h1: response parser skips informational responses and preserves 
     parser.onData = (chunk) => body.push(chunk);
     parser.feed(enc('HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello'));
     deepStrictEqual(statuses, [200]);
-    strictEqual(dec(concat(...body)), 'hello');
+    strictEqual(dec(concat(body)), 'hello');
     strictEqual(parser.getStatusCode(), 200);
 });
 
@@ -556,7 +547,7 @@ Deno.test('http h1: response parser handles informational response split across 
     parser.feed(enc('HTTP/1.1 100 Continue\r\n\r\n'));
     parser.feed(enc('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok'));
     deepStrictEqual(statuses, [200]);
-    strictEqual(dec(concat(...body)), 'ok');
+    strictEqual(dec(concat(body)), 'ok');
     strictEqual(parser.isCompleted, true);
 });
 
@@ -567,8 +558,8 @@ Deno.test('http h1: gzip response validates and emits complete decoded body', ()
     const body: Uint8Array[] = [];
     parser.onData = (chunk) => body.push(chunk);
     const head = enc(`HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${compressed.length}\r\n\r\n`);
-    parser.feed(concat(head, compressed));
-    strictEqual(dec(concat(...body)), dec(source));
+    parser.feed(concat([head, compressed]));
+    strictEqual(dec(concat(body)), dec(source));
     strictEqual(parser.isCompleted, true);
 });
 
@@ -577,10 +568,10 @@ Deno.test('http h1: truncated gzip response fails completion', () => {
     const compressed = createCompressor('gzip')!;
     const truncated = compressed(source).slice(0, -8);
     const parser = new HttpResponseParser();
-    parser.feed(concat(
+    parser.feed(concat([
         enc(`HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${truncated.length}\r\n\r\n`),
         truncated,
-    ));
+    ]));
     parser.finishOnEof();
     strictEqual(parser.isCompleted, false);
 });
@@ -610,7 +601,7 @@ Deno.test('http zlib: one-shot and streaming gzip round-trip bytes', () => {
     strictEqual(createDecompressor('br'), null);
 
     const streaming = new StreamingCompressor('gzip');
-    const compressed = concat(streaming.compress(enc('pay')), streaming.compress(enc('load')), streaming.finish());
+    const compressed = concat([streaming.compress(enc('pay')), streaming.compress(enc('load')), streaming.finish()]);
     strictEqual(dec(gunzip(compressed)), 'payload');
 });
 

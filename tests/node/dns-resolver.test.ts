@@ -1,16 +1,7 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import * as dns from 'node:dns';
 import * as dnsp from 'node:dns/promises';
-
-function joinBytes(...parts: Uint8Array[]): Uint8Array {
-    const result = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
-    let offset = 0;
-    for (const part of parts) {
-        result.set(part, offset);
-        offset += part.length;
-    }
-    return result;
-}
+import { concatBytes as joinBytes } from '../_helpers/bytes';
 
 function u16(value: number): Uint8Array {
     const result = new Uint8Array(2);
@@ -26,14 +17,14 @@ function u32(value: number): Uint8Array {
 
 function dnsName(value: string): Uint8Array {
     const labels = value ? value.split('.') : [];
-    const parts = labels.map(label => joinBytes(new Uint8Array([label.length]), new TextEncoder().encode(label)));
-    return joinBytes(...parts, new Uint8Array([0]));
+    const parts = labels.map(label => joinBytes([new Uint8Array([label.length]), new TextEncoder().encode(label)]));
+    return joinBytes([...parts, new Uint8Array([0])]);
 }
 
 function answer(type: number, data: Uint8Array, ttl = 321): Uint8Array {
-    return joinBytes(
+    return joinBytes([
         new Uint8Array([0xc0, 0x0c]), u16(type), u16(1), u32(ttl), u16(data.length), data,
-    );
+    ]);
 }
 
 function ipv4(): Uint8Array {
@@ -45,23 +36,23 @@ function ipv6(): Uint8Array {
 }
 
 function txt(): Uint8Array {
-    return joinBytes(new Uint8Array([5]), new TextEncoder().encode('hello'), new Uint8Array([5]), new TextEncoder().encode('world'));
+    return joinBytes([new Uint8Array([5]), new TextEncoder().encode('hello'), new Uint8Array([5]), new TextEncoder().encode('world')]);
 }
 
 function naptr(): Uint8Array {
-    return joinBytes(u16(1), u16(2), new Uint8Array([1]), new TextEncoder().encode('U'), new Uint8Array([3]), new TextEncoder().encode('SIP'), new Uint8Array([0]), dnsName('replacement.fixture'));
+    return joinBytes([u16(1), u16(2), new Uint8Array([1]), new TextEncoder().encode('U'), new Uint8Array([3]), new TextEncoder().encode('SIP'), new Uint8Array([0]), dnsName('replacement.fixture')]);
 }
 
 function soa(): Uint8Array {
-    return joinBytes(dnsName('ns.fixture'), dnsName('hostmaster.fixture'), u32(1), u32(2), u32(3), u32(4), u32(5));
+    return joinBytes([dnsName('ns.fixture'), dnsName('hostmaster.fixture'), u32(1), u32(2), u32(3), u32(4), u32(5)]);
 }
 
 function srv(): Uint8Array {
-    return joinBytes(u16(1), u16(2), u16(443), dnsName('service.fixture'));
+    return joinBytes([u16(1), u16(2), u16(443), dnsName('service.fixture')]);
 }
 
 function caa(): Uint8Array {
-    return joinBytes(new Uint8Array([128, 5]), new TextEncoder().encode('issue'), new TextEncoder().encode('ca.fixture'));
+    return joinBytes([new Uint8Array([128, 5]), new TextEncoder().encode('issue'), new TextEncoder().encode('ca.fixture')]);
 }
 
 function readQuestion(packet: Uint8Array): { name: string; questionEnd: number; type: number } {
@@ -91,7 +82,7 @@ function makeResponse(request: Uint8Array): Uint8Array {
     else if (question.type === 5) records.push(answer(5, dnsName('alias.fixture')));
     else if (question.type === 2) records.push(answer(2, dnsName('ns.fixture')));
     else if (question.type === 12) records.push(answer(12, dnsName('ptr.fixture')));
-    else if (question.type === 15) records.push(answer(15, joinBytes(u16(10), dnsName('mail.fixture'))));
+    else if (question.type === 15) records.push(answer(15, joinBytes([u16(10), dnsName('mail.fixture')])));
     else if (question.type === 16) records.push(answer(16, txt()));
     else if (question.type === 6) records.push(answer(6, soa()));
     else if (question.type === 33) records.push(answer(33, srv()));
@@ -105,7 +96,7 @@ function makeResponse(request: Uint8Array): Uint8Array {
     view.setUint16(2, flags);
     view.setUint16(4, 1);
     view.setUint16(6, records.length);
-    return joinBytes(header, request.slice(12, question.questionEnd), ...records);
+    return joinBytes([header, request.slice(12, question.questionEnd), ...records]);
 }
 
 function unavailable(error: unknown): boolean {

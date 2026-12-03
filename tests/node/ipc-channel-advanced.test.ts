@@ -1,4 +1,5 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
+import { concatBytes as concatenate } from '../_helpers/bytes';
 
 const engine = import.meta.use('engine');
 const { MessageDecoder } = require('node:ipc_channel');
@@ -10,16 +11,6 @@ function advancedFrame(payload: Uint8Array): Uint8Array {
     return frame;
 }
 
-function concatenate(...frames: Uint8Array[]): Uint8Array {
-    const result = new Uint8Array(frames.reduce((length, frame) => length + frame.byteLength, 0));
-    let offset = 0;
-    for (const frame of frames) {
-        result.set(frame, offset);
-        offset += frame.byteLength;
-    }
-    return result;
-}
-
 Deno.test('ipc_channel: advanced deserialization errors stay classified and decoding continues', () => {
     const decoder = new MessageDecoder('advanced');
     const errors: Error[] = [];
@@ -27,10 +18,10 @@ Deno.test('ipc_channel: advanced deserialization errors stay classified and deco
     decoder.on('error', (error: Error) => errors.push(error));
     decoder.on('message', (message: unknown) => messages.push(message));
 
-    decoder.feed(concatenate(
+    decoder.feed(concatenate([
         advancedFrame(new Uint8Array([0xff])),
         advancedFrame(engine.serialize({ value: 'after-invalid-frame' })),
-    ));
+    ]));
 
     strictEqual(errors.length, 1);
     strictEqual(errors[0]?.message, 'Invalid IPC message');
