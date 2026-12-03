@@ -1,113 +1,16 @@
 import { ok, strictEqual } from 'node:assert'
-import { type ChildProcess, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { type CdpProcess, sleep, startCdpProcess } from '../_helpers/cdp-process.ts'
 
-const HOST = '127.0.0.1'
 const PORT = 9241
 
-// Inner budgets MUST stay strictly below the outer Deno.test timeout, or the inner
-// deadline can never expire first and every failure is reported as an opaque harness
-// timeout instead of its real cause.
-//
-// Sizing is MEASURED, not guessed: on a cold cache the child's time-to-first-HTTP-
-// response was 3,226ms for --inspect-wait. The per-test timeout does NOT cover the
-// runner's own module load (a cold file taking 190s to import still passes a 10s
-// per-test timeout). This test performs TWO sequential full `cno run` cycles (fresh
-// then cached), so the outer timeout covers both at ~10x the observed figure.
-const START_BUDGET_MS = 30_000
 const WS_BUDGET_MS = 15_000
 const STDOUT_BUDGET_MS = 30_000
+// Cover both fresh and cached subprocess runs, with shorter inner deadlines.
 const TEST_TIMEOUT_MS = 120_000
 
-// The running binary, not a guessed path: `resolve('build/stage/cno')` has no `.exe`
-// and cno's spawn rejects it with ENOENT on win32.
-const CNO = Deno.execPath().replace(/ \(deleted\)$/, '')
-// fileURLToPath, not URL.pathname: pathname yields `/D:/a/b` with forward slashes,
-// while the runtime reports native separators in stack traces. Line 241 compares
-// this against a frame path parsed from a live stack, so the separator form is
-// load-bearing. Still cwd-independent, unlike resolve().
+// Native separators must match the file path parsed from the target's stack.
 const TARGET = fileURLToPath(new URL('./targets/cdp-pause-stack.target.ts', import.meta.url))
-
-/** A failure we can attribute; retrying it would only convert it into a timeout. */
-class DefinitiveError extends Error {}
-
-function sleep(ms: number): Promise<void> {
-	return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-interface Target {
-	proc: ChildProcess
-	readonly failure: Error | null
-	stop(): Promise<void>
-}
-
-/**
- * Spawn the inspector target and latch any spawn failure; without the 'error' handler
- * a bad executable path surfaces only as the outer test timeout, never as its ENOENT.
- */
-function startTarget(): Target {
-	const proc = spawn(CNO, [`--inspect-wait=${HOST}:${PORT}`, 'run', TARGET], {
-		stdio: ['ignore', 'pipe', 'inherit'],
-	})
-	let failure: Error | null = null
-	let stopping = false
-	proc.on('error', (e: Error) => {
-		failure ??= new DefinitiveError(`failed to spawn ${CNO}: ${e.message}`)
-	})
-	proc.on('exit', (code: number | null, signal: string | null) => {
-		if (stopping) return
-		failure ??= new DefinitiveError(
-			`inspector target exited before serving (code=${code}, signal=${signal}); see its stderr above`,
-		)
-	})
-	return {
-		proc,
-		get failure() {
-			return failure
-		},
-		async stop() {
-			stopping = true
-			proc.kill('SIGKILL')
-			if (proc.exitCode === null && proc.signalCode === null) {
-				await new Promise((resolve) => proc.on('exit', resolve))
-			}
-		},
-	}
-}
-
-/**
- * Poll until the endpoint answers 2xx. A transport error means "not listening yet" and
- * is retried; an HTTP status means the server answered and is definitive, so it is
- * surfaced immediately rather than retried into a timeout.
- */
-async function getJson(path: string, target?: Target) {
-	const deadline = Date.now() + START_BUDGET_MS
-	let lastTransportError: unknown = null
-	while (Date.now() < deadline) {
-		if (target?.failure) throw target.failure
-		try {
-			const res = await fetch(`http://${HOST}:${PORT}${path}`)
-			if (res.ok) return await res.json()
-			const body = (await res.text()).slice(0, 200)
-			throw new DefinitiveError(
-				`GET ${path} -> HTTP ${res.status} ${res.statusText}${body ? ` body=${JSON.stringify(body)}` : ' (empty body)'}`,
-			)
-		} catch (error) {
-			if (error instanceof DefinitiveError) throw error
-			lastTransportError = error
-		}
-		await sleep(120)
-	}
-	const detail = lastTransportError instanceof Error ? lastTransportError.message : String(lastTransportError)
-	throw new Error(`no 2xx from ${path} within ${START_BUDGET_MS}ms; last transport error: ${detail}`)
-}
-
-async function discoverWsUrl(target?: Target): Promise<string> {
-	const version = await getJson('/json/version', target) as { webSocketDebuggerUrl?: string }
-	const wsUrl = version.webSocketDebuggerUrl
-	if (!wsUrl) throw new DefinitiveError('/json/version carried no webSocketDebuggerUrl')
-	return wsUrl
-}
 
 class WsSession {
 	private readonly ws: WebSocket
@@ -186,7 +89,7 @@ class WsSession {
  * Resolve on the target's EXPECTED_FRAME line. Rejects on an early exit or a spawn
  * failure so those report their real cause instead of stalling until the outer timeout.
  */
-function waitForExpectedFrame(target: Target): Promise<{ functionName: string; filePath: string; line: number }> {
+function waitForExpectedFrame(target: CdpProcess): Promise<{ functionName: string; filePath: string; line: number }> {
 	const child = target.proc
 	return new Promise((resolve, reject) => {
 		let stdout = ''
@@ -194,9 +97,9 @@ function waitForExpectedFrame(target: Target): Promise<{ functionName: string; f
 			() => reject(new Error(`no EXPECTED_FRAME on stdout within ${STDOUT_BUDGET_MS}ms; got:\n${stdout}`)),
 			STDOUT_BUDGET_MS,
 		)
-		child.on('error', (e: Error) => {
+		child.on('error', () => {
 			clearTimeout(timer)
-			reject(new DefinitiveError(`failed to spawn ${CNO}: ${e.message}`))
+			reject(target.failure)
 		})
 		child.stdout?.on('data', (chunk) => {
 			stdout += String(chunk)
@@ -210,7 +113,7 @@ function waitForExpectedFrame(target: Target): Promise<{ functionName: string; f
 		})
 		child.on('exit', (code: number | null, signal: string | null) => {
 			clearTimeout(timer)
-			reject(new DefinitiveError(`child exited before EXPECTED_FRAME (code=${code}, signal=${signal}):\n${stdout}`))
+			reject(new Error(`child exited before EXPECTED_FRAME (code=${code}, signal=${signal}):\n${stdout}`))
 		})
 	})
 }
@@ -222,7 +125,7 @@ interface PausedFrame {
 }
 
 async function runPauseOnce(): Promise<PausedFrame> {
-	const target = startTarget()
+	const target = startCdpProcess(TARGET, PORT, 'inspect-wait')
 
 	let session: WsSession | null = null
 	try {
@@ -232,7 +135,7 @@ async function runPauseOnce(): Promise<PausedFrame> {
 		// escape as an unhandled rejection and bury the real failure in the log. A second
 		// handler does not consume the rejection: the Promise.all below still sees it.
 		void expectedPromise.catch(() => {})
-		const wsUrl = await discoverWsUrl(target)
+		const wsUrl = await target.discoverWsUrl()
 		session = await WsSession.connect(wsUrl)
 		await session.command('Debugger.enable')
 		await session.command('Runtime.enable')
