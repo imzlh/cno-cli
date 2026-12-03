@@ -28,11 +28,17 @@ function tcpClose(server: net.Server): Promise<void> {
 }
 
 /** A peer that accepts and then says nothing, so the client stays in-flight. */
-function silentPeer(): net.Server {
-    return net.createServer((s) => {
+async function withSilentPeer(run: (port: number) => Promise<void>): Promise<void> {
+    const peer = net.createServer((s) => {
         s.on('data', () => {});
         s.on('error', () => {});
     });
+    const port = await tcpListen(peer);
+    try {
+        await run(port);
+    } finally {
+        await tcpClose(peer);
+    }
 }
 
 /** Collect events until `until` fires, with a hard cap so a hang is a failure. */
@@ -85,9 +91,7 @@ Deno.test({ name: "http client: ClientRequest emits 'close' on a successful requ
 });
 
 Deno.test({ name: "http client: destroy() emits ECONNRESET then 'close'", timeout: 15000 }, async () => {
-    const peer = silentPeer();
-    const port = await tcpListen(peer);
-    try {
+    await withSilentPeer(async (port) => {
         const events = await collect((record, done) => {
             const req = http.request({ host: '127.0.0.1', port, path: '/', agent: false }, () => record('response'));
             req.on('error', (e: any) => record('error:' + e.code));
@@ -98,15 +102,11 @@ Deno.test({ name: "http client: destroy() emits ECONNRESET then 'close'", timeou
         ok(events.includes('error:ECONNRESET'), `destroy() on an in-flight request must surface ECONNRESET; got ${JSON.stringify(events)}`);
         ok(events.includes('close'), `must emit 'close'; got ${JSON.stringify(events)}`);
         strictEqual(events.indexOf('error:ECONNRESET') < events.indexOf('close'), true, 'error must precede close');
-    } finally {
-        await tcpClose(peer);
-    }
+    });
 });
 
 Deno.test({ name: "http client: destroy(error) reports that error, not ECONNRESET", timeout: 15000 }, async () => {
-    const peer = silentPeer();
-    const port = await tcpListen(peer);
-    try {
+    await withSilentPeer(async (port) => {
         const events = await collect((record, done) => {
             const req = http.request({ host: '127.0.0.1', port, path: '/', agent: false }, () => record('response'));
             req.on('error', (e: any) => record('error:' + e.message));
@@ -117,15 +117,11 @@ Deno.test({ name: "http client: destroy(error) reports that error, not ECONNRESE
         ok(events.includes('error:boom'), `explicit error must be reported verbatim; got ${JSON.stringify(events)}`);
         ok(!events.includes('error:socket hang up'), `must not also raise ECONNRESET; got ${JSON.stringify(events)}`);
         ok(events.includes('close'), `must emit 'close'; got ${JSON.stringify(events)}`);
-    } finally {
-        await tcpClose(peer);
-    }
+    });
 });
 
 Deno.test({ name: "http client: abort() emits 'abort', ECONNRESET and 'close', and sets req.aborted", timeout: 15000 }, async () => {
-    const peer = silentPeer();
-    const port = await tcpListen(peer);
-    try {
+    await withSilentPeer(async (port) => {
         let abortedFlag: boolean | undefined;
         const events = await collect((record, done) => {
             const req = http.request({ host: '127.0.0.1', port, path: '/', agent: false }, () => record('response'));
@@ -137,17 +133,13 @@ Deno.test({ name: "http client: abort() emits 'abort', ECONNRESET and 'close', a
         });
         deepStrictEqual(events, ['abort', 'error:ECONNRESET', 'close'], `unexpected sequence: ${JSON.stringify(events)}`);
         strictEqual(abortedFlag, true, 'legacy abort() must set req.aborted');
-    } finally {
-        await tcpClose(peer);
-    }
+    });
 });
 
 // --- AbortSignal -----------------------------------------------------------
 
 Deno.test({ name: 'http client: AbortSignal produces an ABORT_ERR AbortError', timeout: 15000 }, async () => {
-    const peer = silentPeer();
-    const port = await tcpListen(peer);
-    try {
+    await withSilentPeer(async (port) => {
         let seen: any = null;
         let abortedFlag: boolean | undefined;
         const events = await collect((record, done) => {
@@ -165,15 +157,11 @@ Deno.test({ name: 'http client: AbortSignal produces an ABORT_ERR AbortError', t
         // node's http client ignores signal.reason entirely, unlike fetch.
         strictEqual(seen?.message, 'The operation was aborted');
         strictEqual(abortedFlag, false, 'a signal abort must NOT set the legacy req.aborted flag');
-    } finally {
-        await tcpClose(peer);
-    }
+    });
 });
 
 Deno.test({ name: 'http client: a custom abort reason is still reported as ABORT_ERR', timeout: 15000 }, async () => {
-    const peer = silentPeer();
-    const port = await tcpListen(peer);
-    try {
+    await withSilentPeer(async (port) => {
         let seen: any = null;
         await collect((record, done) => {
             const ac = new AbortController();
@@ -185,15 +173,11 @@ Deno.test({ name: 'http client: a custom abort reason is still reported as ABORT
         strictEqual(seen?.name, 'AbortError', 'node substitutes its own AbortError rather than propagating the reason');
         strictEqual(seen?.code, 'ABORT_ERR');
         ok(seen?.message !== 'MYREASON', 'the reason must not leak through on the http client path');
-    } finally {
-        await tcpClose(peer);
-    }
+    });
 });
 
 Deno.test({ name: 'http client: an already-aborted signal fails the request immediately', timeout: 15000 }, async () => {
-    const peer = silentPeer();
-    const port = await tcpListen(peer);
-    try {
+    await withSilentPeer(async (port) => {
         let seen: any = null;
         const events = await collect((record, done) => {
             const ac = new AbortController();
@@ -207,9 +191,7 @@ Deno.test({ name: 'http client: an already-aborted signal fails the request imme
         ok(events.includes('error'), `must emit 'error'; got ${JSON.stringify(events)}`);
         strictEqual(seen?.code, 'ABORT_ERR');
         ok(!events.includes('response'), 'must never reach the server');
-    } finally {
-        await tcpClose(peer);
-    }
+    });
 });
 
 // --- duplicate response headers -------------------------------------------
