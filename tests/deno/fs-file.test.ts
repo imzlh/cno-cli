@@ -42,13 +42,14 @@ Deno.test('deno FsFile: openSync read write seek stat and truncate', async () =>
     });
 });
 
-Deno.test('deno FsFile upstream: open defaults to read and accepts file URL create paths', async () => {
+Deno.test('deno FsFile upstream: default read survives invalid seek and open accepts URL create paths', async () => {
     await withTempDir('deno-fsfile', async (dir) => {
         const existing = join(dir, 'default-read.txt');
         Deno.writeTextFileSync(existing, 'default read');
 
         const defaultOpen = await Deno.open(existing);
         try {
+            await rejects(() => defaultOpen.seek(1, -1 as Deno.SeekMode), TypeError);
             const buf = new Uint8Array(12);
             strictEqual(await defaultOpen.read(buf), 12);
             strictEqual(decodeUtf8(buf), 'default read');
@@ -438,23 +439,6 @@ Deno.test('deno FsFile: seek follows Deno offsets from start current and end', a
             strictEqual(await Deno.readTextFile(file), 'abcdef' + '\u0000\u0000\u0000\u0000' + 'ZQ');
         } finally {
             asyncFile.close();
-        }
-    });
-});
-
-Deno.test('deno FsFile upstream: invalid seek mode rejects without closing file', async () => {
-    await withTempDir('deno-fsfile', async (dir) => {
-        const file = join(dir, 'seek-mode.txt');
-        Deno.writeTextFileSync(file, 'Hello world!');
-        const handle = await Deno.open(file);
-        try {
-            await rejects(() => handle.seek(1, -1 as Deno.SeekMode), TypeError);
-
-            const buf = new Uint8Array(1);
-            strictEqual(await handle.read(buf), 1);
-            strictEqual(decodeUtf8(buf), 'H');
-        } finally {
-            handle.close();
         }
     });
 });

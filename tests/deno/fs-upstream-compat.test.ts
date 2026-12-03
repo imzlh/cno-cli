@@ -57,7 +57,7 @@ Deno.test('deno fs upstream: writeTextFile mirrors byte write options', async ()
     });
 });
 
-Deno.test('deno fs upstream: non-file URLs are rejected before filesystem access', async () => {
+Deno.test('deno fs upstream: file reads preserve error codes and reject non-file URLs before access', async () => {
     await withTempDir('deno-upstream-fs', async (root) => {
         const file = join(root, 'remote-path.txt');
         await Deno.writeTextFile(file, 'local-data');
@@ -68,6 +68,10 @@ Deno.test('deno fs upstream: non-file URLs are rejected before filesystem access
         throws(() => Deno.writeTextFileSync(remoteUrl, 'bad'), TypeError);
         await rejects(() => Deno.writeTextFile(remoteUrl, 'bad'), TypeError);
         strictEqual(await Deno.readTextFile(file), 'local-data');
+
+        const missing = join(root, 'missing.json');
+        await rejects(() => Deno.readFile(missing), (error) => error instanceof Deno.errors.NotFound && Reflect.get(error, 'code') === 'ENOENT');
+        throws(() => Deno.readTextFileSync(root), (error) => error instanceof Deno.errors.IsADirectory && Reflect.get(error, 'code') === 'EISDIR');
     });
 });
 
@@ -200,7 +204,7 @@ Deno.test('deno fs upstream: writeFile mode is observable', async () => {
     });
 });
 
-Deno.test('deno fs upstream: copyFile preserves source and overwrites destination', async () => {
+Deno.test('deno fs upstream: copyFile preserves source overwrites destination and reports missing sources', async () => {
     await withTempDir('deno-upstream-fs', async (root) => {
         const from = join(root, 'from.txt');
         const to = join(root, 'to.txt');
@@ -215,6 +219,11 @@ Deno.test('deno fs upstream: copyFile preserves source and overwrites destinatio
         await Deno.copyFile(from, to);
         strictEqual(await Deno.readTextFile(to), 'Hello world!');
         strictEqual(await Deno.readTextFile(from), 'Hello world!');
+
+        const missing = join(root, 'missing.txt');
+        const missingTo = join(root, 'missing-to.txt');
+        throws(() => Deno.copyFileSync(missing, missingTo), Deno.errors.NotFound);
+        await rejects(() => Deno.copyFile(missing, missingTo), Deno.errors.NotFound);
     });
 });
 
@@ -238,21 +247,6 @@ Deno.test({
 
         await Deno.copyFile(asyncFrom, asyncTo);
         strictEqual((await Deno.stat(asyncTo)).mode! & 0o777, 0o754);
-    });
-});
-
-Deno.test('deno fs upstream: copyFile reports missing source', async () => {
-    await withTempDir('deno-upstream-fs', async (root) => {
-        const from = join(root, 'missing.txt');
-        const to = join(root, 'to.txt');
-
-        throws(() => {
-            Deno.copyFileSync(from, to);
-        }, Deno.errors.NotFound);
-
-        await rejects(async () => {
-            await Deno.copyFile(from, to);
-        }, Deno.errors.NotFound);
     });
 });
 
@@ -298,14 +292,6 @@ Deno.test('deno fs upstream: readDir yields stable entry shapes', async () => {
         await rejects(async () => {
             await Deno.readDir(join(root, 'missing'))[Symbol.asyncIterator]().next();
         }, Deno.errors.NotFound);
-    });
-});
-
-Deno.test('deno fs upstream: readFile errors expose Deno error code fields', async () => {
-    await withTempDir('deno-upstream-fs', async (root) => {
-        const missing = join(root, 'missing.json');
-        await rejects(() => Deno.readFile(missing), (error) => error instanceof Deno.errors.NotFound && Reflect.get(error, 'code') === 'ENOENT');
-        throws(() => Deno.readTextFileSync(root), (error) => error instanceof Deno.errors.IsADirectory && Reflect.get(error, 'code') === 'EISDIR');
     });
 });
 
