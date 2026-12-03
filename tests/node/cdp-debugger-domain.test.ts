@@ -11,7 +11,7 @@
  * `--inspect` socket; the measured value is quoted at each assertion.
  */
 
-import { ok, strictEqual } from 'node:assert';
+import { ok, rejects, strictEqual } from 'node:assert';
 import { DebuggerDomain } from '../../src/inspector/domains/debugger';
 import { CDPDispatcher, CDPError, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
 import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
@@ -132,20 +132,15 @@ Deno.test('debugger: a reattaching frontend gets the full script tree again', as
 
 Deno.test('debugger: evaluateOnCallFrame while not paused is a protocol error', async () => {
     const h = newDomain();
-    let caught: unknown;
-    try {
-        await h.dispatcher.dispatch('Debugger.evaluateOnCallFrame', { callFrameId: '0', expression: '1+1' });
-    } catch (e) {
-        caught = e;
-    }
     // MEASURED against node v24.18:
     //   {"error":{"code":-32000,"message":"Can only perform operation while paused."}}
     // Returning a *successful* result with a fabricated exceptionDetails instead
     // tells DevTools the expression ran and threw, so the console prints a bogus
     // "Not paused" error object rather than the command failing.
-    if (!(caught instanceof CDPError)) throw new Error(`expected a CDPError, got ${String(caught)}`);
-    strictEqual(caught.code, CdpErrorCode.ServerError);
-    ok(/paused/i.test(caught.message), `message should mention paused, got ${caught.message}`);
+    await rejects(
+        () => h.dispatcher.dispatch('Debugger.evaluateOnCallFrame', { callFrameId: '0', expression: '1+1' }),
+        (error: unknown) => error instanceof CDPError && error.code === CdpErrorCode.ServerError && /paused/i.test(error.message),
+    );
 });
 
 Deno.test('debugger: a failed native breakpoint install cannot become an unhandled rejection', async () => {
@@ -247,16 +242,8 @@ Deno.test('debugger: an unconnected pause resumes instead of stranding the main 
     const h = newDomain();
     // Not connected: onPaused must resume immediately, or the main thread sits at a
     // safepoint forever with no frontend to release it.
-    let resumed = 0;
-    const rpc = h.domain as unknown as { rpc: { beginResume: () => void } };
-    const originalResume = rpc.rpc.beginResume;
-    rpc.rpc.beginResume = (): void => { resumed++; };
-    try {
-        h.domain.onPaused({ reason: 'other', hitFilename: '/a.ts', hitLine: 1, callFrames: [] } as Parameters<DebuggerDomain['onPaused']>[0]);
-        strictEqual(resumed, 1, 'an unconnected pause must resume the program');
-    } finally {
-        rpc.rpc.beginResume = originalResume;
-    }
+    h.domain.onPaused({ reason: 'other', hitFilename: '/a.ts', hitLine: 1, callFrames: [] } as Parameters<DebuggerDomain['onPaused']>[0]);
+    strictEqual(h.resumes, 1, 'an unconnected pause must resume the program');
 });
 
 /**
@@ -287,21 +274,14 @@ Deno.test('debugger: setVariableValue while running is a protocol error', async 
     h.domain.setConnected(true);
     // Never paused. A wrong-state command must be refused, not applied to whatever
     // frame happens to sit at the paused-only offset.
-    let thrown: unknown = null;
-    try {
-        await h.dispatcher.dispatch('Debugger.setVariableValue', {
+    await rejects(
+        () => h.dispatcher.dispatch('Debugger.setVariableValue', {
             scopeNumber: 2,
             variableName: 'SENTINEL',
             newValue: { value: 'CORRUPTED_WHILE_RUNNING' },
             callFrameId: '0',
-        });
-    } catch (e) {
-        thrown = e;
-    }
-    ok(thrown instanceof CDPError, `setVariableValue while running must be a CDPError, got ${JSON.stringify(thrown)}`);
-    strictEqual(
-        (thrown as CDPError).code,
-        CdpErrorCode.ServerError,
+        }),
+        (error: unknown) => error instanceof CDPError && error.code === CdpErrorCode.ServerError,
         'a wrong-state command must use the -32000 family, as node does',
     );
     // The RPC must never be issued: reaching the main thread at all is the defect.

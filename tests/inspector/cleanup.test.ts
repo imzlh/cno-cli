@@ -1,4 +1,4 @@
-import { doesNotThrow, ok, rejects, strictEqual } from 'node:assert';
+import { doesNotThrow, ok, rejects, strictEqual, throws } from 'node:assert';
 import { Hooks } from '../../src/inspector/main/hooks';
 import { Inspector } from '../../src/inspector/main/inspector';
 import { Serializer } from '../../src/inspector/main/remote-object';
@@ -21,7 +21,6 @@ Deno.test('inspector cleanup: a throwing console restore cannot retain network h
         originals.set(key, Object.getOwnPropertyDescriptor(globalThis.console, key)!);
     }
     hooks.installAll();
-    let failure: unknown;
     try {
         for (const [source, hook] of [['fetch', getFetchHook()], ['serve', getServeHook()]] as const) {
             const data = { requestId: `${source}-pending`, timestamp: 1, data: new Uint8Array([1, 2, 3]) };
@@ -39,8 +38,7 @@ Deno.test('inspector cleanup: a throwing console restore cannot retain network h
             get: () => originalConsole.value,
             set: () => { throw new Error('console restoration failed'); },
         });
-        try { hooks.teardown(); } catch (error) { failure = error; }
-        ok(failure, 'cleanup failures must remain observable');
+        throws(() => hooks.teardown(), AggregateError, 'cleanup failures must remain observable');
         strictEqual(getFetchHook(), null);
         strictEqual(getServeHook(), null);
         strictEqual(getWebSocketHook(), null);
@@ -84,9 +82,7 @@ Deno.test('inspector bindings: only successfully installed globals may be remove
     try {
         hooks.removeBinding(name);
         strictEqual(Reflect.get(globalThis, name), 42, 'an unregistered name is not owned by the inspector');
-        let failure: unknown;
-        try { hooks.installBinding(name); } catch (error) { failure = error; }
-        ok(failure, 'a rejected Reflect.set must not be reported as a successful binding');
+        throws(() => hooks.installBinding(name), TypeError, 'a rejected Reflect.set must not be reported as a successful binding');
         hooks.removeBinding(name);
         strictEqual(Reflect.get(globalThis, name), 42);
         hooks.teardown();

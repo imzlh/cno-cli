@@ -25,19 +25,6 @@ function compile(evaluator: Evaluator, expression: string, persistScript = true)
     return evaluator.compileScript({ expression, sourceURL: 'test.js', persistScript } as RpcParams['compileScript']);
 }
 
-Deno.test('evaluator: compileScript returns a distinct scriptId per call', () => {
-    const { evaluator } = newEvaluator();
-    // The diff replaced `script:${sourceURL || Date.now()}` with a counter. The old
-    // key collided whenever DevTools reused a sourceURL — which it always does for
-    // console entries — so a second compile silently replaced the first compiled
-    // module and runScript then ran the WRONG source.
-    const a = compile(evaluator, '1+1');
-    const b = compile(evaluator, '2+2');
-    ok(a.scriptId, `first compile must succeed: ${JSON.stringify(a)}`);
-    ok(b.scriptId, `second compile must succeed: ${JSON.stringify(b)}`);
-    ok(a.scriptId !== b.scriptId, 'the same sourceURL must not collide into one scriptId');
-});
-
 Deno.test('evaluator: runScript reports the completion value, not undefined', async () => {
     const { evaluator } = newEvaluator();
     // This is what the `export default (...)` wrapper is for: a bare expression

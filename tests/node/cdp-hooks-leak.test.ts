@@ -172,9 +172,7 @@ Deno.test('hooks: side maps are cleared by teardown', () => {
     const { hooks, priv } = newHooks();
     for (let i = 0; i < 100; i++) hooks.enableStreamingForRequest(`d-${i}`, 'fetch');
     const before = priv.bodySources.fetch.live.size;
-    const teardown = (hooks as unknown as { teardown?: () => void }).teardown;
-    if (typeof teardown !== 'function') throw new Error('teardown missing');
-    teardown.call(hooks);
+    hooks.teardown();
     strictEqual(before, 100);
     strictEqual(priv.bodySources.fetch.live.size, 0, 'teardown clears the side maps');
     strictEqual(priv.streamRegisteredAt.size, 0, 'and the timestamp map');

@@ -420,14 +420,8 @@ Deno.test('cdp: Target domain reports the same target type as discovery', async 
 
 Deno.test('cdp: node inspector client preserves protocol error codes', async () => {
     const client = new InspectorProtocolClient();
-    let caught: (Error & { code?: number }) | null = null;
-    try {
-        await client.post('Nope.missing');
-    } catch (error) {
-        caught = error as Error & { code?: number };
-    }
-    ok(caught instanceof Error);
-    strictEqual(caught?.code, -32601);
+    await rejects(() => client.post('Nope.missing'),
+        (error: unknown) => error instanceof Error && Reflect.get(error, 'code') === -32601);
 });
 
 Deno.test('cdp: Console.enable does not replay already emitted live messages', async () => {
