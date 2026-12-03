@@ -136,29 +136,16 @@ export function publishWorkerRuntimeConfig(cfg: Partial<ConfigOptions>): void {
 }
 
 
+function decodeRecord<T>(value: unknown, decode: (entry: [string, unknown]) => Array<[string, T]>): Record<string, T> | undefined {
+    if (!isRecord(value)) return undefined;
+    const result = Object.fromEntries(Object.entries(value).flatMap(decode));
+    return Object.keys(value).length === 0 || Object.keys(result).length > 0 ? result : undefined;
+}
+
 function stringRecord(value: unknown): Record<string, string> | undefined {
-    if (!isRecord(value)) return undefined;
-    const result = Object.fromEntries(Object.entries(value).flatMap(([key, entry]): Array<[string, string]> =>
+    return decodeRecord(value, ([key, entry]): Array<[string, string]> =>
         typeof entry === 'string' ? [[key, entry]] : [],
-    ));
-    return Object.keys(value).length === 0 || Object.keys(result).length > 0 ? result : undefined;
-}
-
-function nestedStringRecord(value: unknown): Record<string, Record<string, string>> | undefined {
-    if (!isRecord(value)) return undefined;
-    const result = Object.fromEntries(Object.entries(value).flatMap(([key, entry]): Array<[string, Record<string, string>]> => {
-        const nested = stringRecord(entry);
-        return nested ? [[key, nested]] : [];
-    }));
-    return Object.keys(value).length === 0 || Object.keys(result).length > 0 ? result : undefined;
-}
-
-function stringArrayRecord(value: unknown): Record<string, string[]> | undefined {
-    if (!isRecord(value)) return undefined;
-    const result = Object.fromEntries(Object.entries(value).flatMap(([key, entry]): Array<[string, string[]]> =>
-        Array.isArray(entry) && entry.every(item => typeof item === 'string') ? [[key, entry.slice()]] : [],
-    ));
-    return Object.keys(value).length === 0 || Object.keys(result).length > 0 ? result : undefined;
+    );
 }
 
 export function decodeWorkerRuntimeConfig(value: unknown): Partial<ConfigOptions> | undefined {
@@ -184,9 +171,14 @@ export function decodeWorkerRuntimeConfig(value: unknown): Partial<ConfigOptions
 
     const importMap = stringRecord(value.importMap);
     if (importMap) cfg.importMap = importMap;
-    const importMapScopes = nestedStringRecord(value.importMapScopes);
+    const importMapScopes = decodeRecord(value.importMapScopes, ([key, entry]): Array<[string, Record<string, string>]> => {
+        const nested = stringRecord(entry);
+        return nested ? [[key, nested]] : [];
+    });
     if (importMapScopes) cfg.importMapScopes = importMapScopes;
-    const pathAliases = stringArrayRecord(value.pathAliases);
+    const pathAliases = decodeRecord(value.pathAliases, ([key, entry]): Array<[string, string[]]> =>
+        Array.isArray(entry) && entry.every(item => typeof item === 'string') ? [[key, entry.slice()]] : [],
+    );
     if (pathAliases) cfg.pathAliases = pathAliases;
 
     return Object.keys(cfg).length > 0 ? cfg : undefined;
