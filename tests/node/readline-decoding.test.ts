@@ -62,53 +62,35 @@ Deno.test('readline: multi-byte characters split across chunks keep their line',
     deepStrictEqual(lines, ['a中', 'b']);
 });
 
-Deno.test('readline: a leading BOM is reported, not swallowed', async () => {
-    deepStrictEqual(await linesFrom([BOM + 'abc\ndef']), [BOM + 'abc', 'def']);
-    deepStrictEqual(await linesFrom([BOM + '\nabc']), [BOM, 'abc']);
-    deepStrictEqual(await linesFrom([BOM + BOM + 'abc']), [BOM + BOM + 'abc']);
-    // Mid-stream BOM is ordinary data too.
-    deepStrictEqual(await linesFrom(['abc\n' + BOM + 'def']), ['abc', BOM + 'def']);
-});
-
-Deno.test('readline: a BOM split across chunks is not corrupted', async () => {
-    const lines = await linesFrom([Uint8Array.of(0xEF), Uint8Array.of(0xBB, 0xBF, 0x61)]);
-    deepStrictEqual(lines, [BOM + 'a']);
-});
-
-Deno.test('readline: U+2028 and U+2029 terminate lines', async () => {
-    deepStrictEqual(await linesFrom(['a' + LS + 'b']), ['a', 'b']);
-    deepStrictEqual(await linesFrom(['a' + PS + 'b']), ['a', 'b']);
-    deepStrictEqual(await linesFrom(['a' + LS + 'b' + PS + 'c']), ['a', 'b', 'c']);
-    // ...including when the separator ends a chunk.
-    deepStrictEqual(await linesFrom(['a' + LS, 'b']), ['a', 'b']);
-});
-
-Deno.test('readline: U+0085/VT/FF are NOT line terminators', async () => {
-    // Node treats only LF, CR, CRLF, U+2028 and U+2029 as terminators.
-    // Guards the fix against over-reaching into other Unicode whitespace.
-    for (const code of [0x85, 0x0B, 0x0C]) {
-        const text = 'a' + String.fromCharCode(code) + 'b';
-        deepStrictEqual(await linesFrom([text]), [text], `U+${code.toString(16)} must not split`);
+Deno.test('readline: BOM and line terminators survive chunk boundaries', async () => {
+    const cases: [chunks: (string | Uint8Array)[], expected: string[], opts?: { crlfDelay: number }][] = [
+        [[BOM + 'abc\ndef'], [BOM + 'abc', 'def']],
+        [[BOM + '\nabc'], [BOM, 'abc']],
+        [[BOM + BOM + 'abc'], [BOM + BOM + 'abc']],
+        [['abc\n' + BOM + 'def'], ['abc', BOM + 'def']],
+        [[Uint8Array.of(0xEF), Uint8Array.of(0xBB, 0xBF, 0x61)], [BOM + 'a']],
+        [['a' + LS + 'b'], ['a', 'b']],
+        [['a' + PS + 'b'], ['a', 'b']],
+        [['a' + LS + 'b' + PS + 'c'], ['a', 'b', 'c']],
+        [['a' + LS, 'b'], ['a', 'b']],
+        [['a\u0085b'], ['a\u0085b']],
+        [['a\u000bb'], ['a\u000bb']],
+        [['a\u000cb'], ['a\u000cb']],
+        [['a\r', '\nb'], ['a', 'b'], { crlfDelay: Infinity }],
+        [['a\r', '\nb'], ['a', 'b']],
+        [['a\r', 'b'], ['a', 'b']],
+        [['a\r'], ['a']],
+        [['a\nb\nc\n'], ['a', 'b', 'c']],
+        [['a\nb\nc'], ['a', 'b', 'c']],
+        [['a\r\nb\r\nc\r\n'], ['a', 'b', 'c']],
+        [['a\rb\rc'], ['a', 'b', 'c']],
+        [['\n\n\n'], ['', '', '']],
+        [['a\n\nb\n'], ['a', '', 'b']],
+        [[''], []],
+    ];
+    for (const [index, [chunks, expected, opts]] of cases.entries()) {
+        deepStrictEqual(await linesFrom(chunks, opts), expected, `case ${index}: ${JSON.stringify(chunks)}`);
     }
-});
-
-Deno.test('readline: a CRLF split across chunks yields no empty line', async () => {
-    deepStrictEqual(await linesFrom(['a\r', '\nb'], { crlfDelay: Infinity }), ['a', 'b']);
-    deepStrictEqual(await linesFrom(['a\r', '\nb']), ['a', 'b']);
-    // A lone CR ending a chunk still terminates its line.
-    deepStrictEqual(await linesFrom(['a\r', 'b']), ['a', 'b']);
-    // CR at the very end of input terminates and flushes nothing extra.
-    deepStrictEqual(await linesFrom(['a\r']), ['a']);
-});
-
-Deno.test('readline: in-chunk line terminators still behave', async () => {
-    deepStrictEqual(await linesFrom(['a\nb\nc\n']), ['a', 'b', 'c']);
-    deepStrictEqual(await linesFrom(['a\nb\nc']), ['a', 'b', 'c']);
-    deepStrictEqual(await linesFrom(['a\r\nb\r\nc\r\n']), ['a', 'b', 'c']);
-    deepStrictEqual(await linesFrom(['a\rb\rc']), ['a', 'b', 'c']);
-    deepStrictEqual(await linesFrom(['\n\n\n']), ['', '', '']);
-    deepStrictEqual(await linesFrom(['a\n\nb\n']), ['a', '', 'b']);
-    deepStrictEqual(await linesFrom(['']), []);
 });
 
 Deno.test('readline: an input stream error is re-emitted on the Interface', async () => {

@@ -6,15 +6,11 @@ import path from 'node:path';
 // was captured from node v24.18.0 on the same machine; the ecosystem diffs
 // against Node's output, so Node's inconsistency is the contract.
 
+const rootDotDot = { root: '/', dir: '/', base: '..', ext: '', name: '..' };
+
 Deno.test('path: posix parse of a root-level ".." reports ext "." like Node', () => {
     for (const input of ['/..', '/../', '/..//']) {
-        deepStrictEqual(path.posix.parse(input), {
-            root: '/',
-            dir: '/',
-            base: '..',
-            ext: '.',
-            name: '.',
-        }, input);
+        deepStrictEqual(path.posix.parse(input), { ...rootDotDot, ext: '.', name: '.' }, input);
     }
 });
 
@@ -23,21 +19,9 @@ Deno.test('path: the posix ".." quirk does not leak past its exact shape', () =>
     // which is what Node's carve-out actually tests for. Note `///..` keeps
     // dir '//' — captured from Node, not assumed.
     for (const input of ['//..', '//../']) {
-        deepStrictEqual(path.posix.parse(input), {
-            root: '/',
-            dir: '/',
-            base: '..',
-            ext: '',
-            name: '..',
-        }, input);
+        deepStrictEqual(path.posix.parse(input), rootDotDot, input);
     }
-    deepStrictEqual(path.posix.parse('///..'), {
-        root: '/',
-        dir: '//',
-        base: '..',
-        ext: '',
-        name: '..',
-    });
+    deepStrictEqual(path.posix.parse('///..'), { ...rootDotDot, dir: '//' });
     // A '..' that is not the first component is ordinary.
     for (const input of ['/a/..', '/./..', '/../../', '/x/../..']) {
         const parsed = path.posix.parse(input);
@@ -62,23 +46,11 @@ Deno.test('path: the posix ".." quirk does not leak past its exact shape', () =>
 
 Deno.test('path: win32 parse of a root-level ".." keeps ext empty, unlike posix', () => {
     // Node's win32.parse does NOT carry the quirk — the two must disagree.
-    deepStrictEqual(path.win32.parse('/..'), {
-        root: '/',
-        dir: '/',
-        base: '..',
-        ext: '',
-        name: '..',
-    });
+    deepStrictEqual(path.win32.parse('/..'), rootDotDot);
     // A backslash root behaves the same; built from a char code so no quoting
     // layer can silently eat the separator and turn this into a '..' test.
     const backslash = String.fromCharCode(92);
-    deepStrictEqual(path.win32.parse(`${backslash}..`), {
-        root: backslash,
-        dir: backslash,
-        base: '..',
-        ext: '',
-        name: '..',
-    });
+    deepStrictEqual(path.win32.parse(`${backslash}..`), { ...rootDotDot, root: backslash, dir: backslash });
     // On posix a backslash is an ordinary character, so the base is '\..' and
     // the ordinary extname path applies — a different result from both above.
     deepStrictEqual(path.posix.parse(`${backslash}..`), {

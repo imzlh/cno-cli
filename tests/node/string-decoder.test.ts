@@ -15,15 +15,10 @@ Deno.test('string_decoder: write decodes supported encodings and defaults to utf
     }
 });
 
-Deno.test('string_decoder: end flushes', () => {
+Deno.test('string_decoder: end flushes final bytes and resets decoder state for later writes', () => {
     const d = new StringDecoder('utf8');
     d.write(Buffer.from('hel'));
-    const out = d.end(Buffer.from('lo'));
-    strictEqual(out, 'lo');
-});
-
-Deno.test('string_decoder: write works again after end resets decoder state', () => {
-    const d = new StringDecoder('utf8');
+    strictEqual(d.end(Buffer.from('lo')), 'lo');
     d.write(Buffer.from('a'));
     strictEqual(d.end(), '');
     strictEqual(d.write(Buffer.from('b')), 'b');

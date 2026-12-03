@@ -7,6 +7,7 @@ Deno.test('querystring: stringify handles values and custom separators', () => {
     strictEqual(querystring.stringify({ a: '1', b: '2' }), 'a=1&b=2');
     strictEqual(querystring.stringify({ a: '1', b: '2' }, ';', ':'), 'a:1;b:2');
     strictEqual(querystring.stringify({ q: 'hello world' }), 'q=hello%20world');
+    strictEqual(querystring.stringify({ q: 'hello world', n: '42' }), 'q=hello%20world&n=42');
     strictEqual(querystring.stringify({ a: ['1', '2'] }), 'a=1&a=2');
     strictEqual(querystring.stringify({ a: '' }), 'a=');
     strictEqual(querystring.stringify({ n: 1, t: true, f: false }), 'n=1&t=true&f=false');
@@ -23,6 +24,7 @@ Deno.test('querystring: stringify handles values and custom separators', () => {
 Deno.test('querystring: parse preserves repeated, empty and bare keys in a null-prototype object', () => {
     for (const [input, expected] of [
         ['a=1&b=2', [['a', '1'], ['b', '2']]],
+        ['q=hello%20world&n=42', [['q', 'hello world'], ['n', '42']]],
         ['a=1&a=2', [['a', ['1', '2']]]],
         ['a=&b=2', [['a', ''], ['b', '2']]],
         ['a&b=', [['a', ''], ['b', '']]],
@@ -33,16 +35,6 @@ Deno.test('querystring: parse preserves repeated, empty and bare keys in a null-
         strictEqual(Object.getPrototypeOf(parsed), null);
         deepStrictEqual(Object.entries(parsed), expected, input);
     }
-});
-
-// --- 8. parse + decode round-trip -----------------------------------------
-
-Deno.test('querystring: stringify then parse round-trips', () => {
-    const obj = { q: 'hello world', n: '42' };
-    const s = querystring.stringify(obj);
-    const back = querystring.parse(s);
-    strictEqual(back.q, 'hello world');
-    strictEqual(back.n, '42');
 });
 
 // --- 10. parse with custom sep and eq -------------------------------------
