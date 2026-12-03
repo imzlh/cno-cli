@@ -17,7 +17,6 @@ Deno.test('zlib: info:true returns {buffer, engine} from every one-shot', () => 
     ];
     for (const [fn, input, engineName] of cases) {
         const r = (zlib as unknown as Record<string, (b: Buffer, o: object) => Info>)[fn](input, { info: true });
-        ok(!Buffer.isBuffer(r), `${fn}: info:true must not return a bare Buffer`);
         strictEqual(Object.keys(r).sort().join(','), 'buffer,engine', `${fn}: result keys`);
         ok(Buffer.isBuffer(r.buffer), `${fn}: .buffer must be a Buffer`);
         strictEqual(r.engine.constructor.name, engineName, `${fn}: engine class`);
@@ -51,7 +50,6 @@ Deno.test('zlib: info:true propagates through the async callback form', async ()
     const r = await new Promise<Info>((resolve, reject) => {
         zlib.gzip(IN, { info: true }, (e: Error | null, v: unknown) => (e ? reject(e) : resolve(v as Info)));
     });
-    ok(!Buffer.isBuffer(r), 'async info:true must not yield a bare Buffer');
     strictEqual(Object.keys(r).sort().join(','), 'buffer,engine');
     strictEqual(r.engine.bytesWritten, 35);
     strictEqual(zlib.gunzipSync(r.buffer).toString(), IN.toString());

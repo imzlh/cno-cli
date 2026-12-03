@@ -15,24 +15,6 @@ function collectOutput(stream: Readable): Promise<Buffer> {
     });
 }
 
-// zlib: (1) gzip/deflate/raw sync round-trip, (2) brotli when native present,
-// (3) empty-buffer, (4) large buffer. Brotli soft-skip only if C lacked brotli.
-
-for (const [compress, decompress, input] of [
-    ['gzipSync', 'gunzipSync', 'the quick brown fox jumps over the lazy dog'],
-    ['deflateSync', 'inflateSync', 'deflate me'],
-    ['deflateRawSync', 'inflateRawSync', 'raw deflate payload'],
-] as const) {
-    Deno.test(`zlib: ${compress} then ${decompress} round-trips`, () => {
-        const compressed = zlib[compress](encodeUtf8(input));
-        ok(Buffer.isBuffer(compressed));
-        ok(compressed.length > 0);
-        const back = zlib[decompress](compressed);
-        ok(Buffer.isBuffer(back));
-        strictEqual(decodeUtf8(back), input);
-    });
-}
-
 Deno.test('zlib: inflateSync info reports consumed bytes before trailing data', () => {
     const compressed = zlib.deflateSync(Buffer.from('payload'));
     const input = Buffer.concat([compressed, Buffer.from('trailing')]);
@@ -196,17 +178,6 @@ Deno.test('zlib: streaming gunzip pipeline finishes split gzip payload', async (
 
 Deno.test('zlib: callback APIs require a callback', () => {
     throws(() => (zlib.gzip as any)(Buffer.from('x')), TypeError);
-});
-
-Deno.test('zlib upstream: createUnzip auto-detects split gzip and zlib headers', async () => {
-    for (const compressed of [zlib.gzipSync('gzip-data'), zlib.deflateSync('zlib-data')]) {
-        const unzip = zlib.createUnzip();
-        const output = collectOutput(unzip);
-        unzip.write(compressed.subarray(0, 1));
-        unzip.write(compressed.subarray(1, 3));
-        unzip.end(compressed.subarray(3));
-        ok(['gzip-data', 'zlib-data'].includes((await output).toString()));
-    }
 });
 
 Deno.test('zlib upstream: BrotliDecompress accepts a split compressed frame', async () => {

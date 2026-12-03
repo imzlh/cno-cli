@@ -3,14 +3,14 @@ import * as zlib from 'node:zlib';
 
 type Decoder = ReturnType<typeof zlib.createGunzip>;
 
-function decode(stream: Decoder, chunks: Uint8Array[]): Promise<Buffer> {
+function decode(stream: Decoder, chunks: Uint8Array[], tail?: Uint8Array): Promise<Buffer> {
     return new Promise((resolve, reject) => {
         const output: Buffer[] = [];
         stream.on('data', (chunk: Buffer) => output.push(chunk));
         stream.on('error', reject);
         stream.on('end', () => resolve(Buffer.concat(output)));
         for (const chunk of chunks) stream.write(chunk);
-        stream.end();
+        stream.end(tail);
     });
 }
 
@@ -24,10 +24,11 @@ const codecs = [
 ];
 
 for (const codec of codecs) {
-    Deno.test(`zlib: ${codec.name} decodes one byte per write`, async () => {
+    Deno.test(`zlib: ${codec.name} decodes bytewise and split-header writes`, async () => {
         const packed = codec.pack(payload);
         const chunks = Array.from(packed, (byte) => Buffer.from([byte]));
         deepStrictEqual(await decode(codec.create(), chunks), payload);
+        deepStrictEqual(await decode(codec.create(), [packed.subarray(0, 1), packed.subarray(1, 3)], packed.subarray(3)), payload);
     });
 
     Deno.test(`zlib: ${codec.name} validates completion and honors finishFlush`, async () => {
