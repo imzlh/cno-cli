@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withTempDir } from '../_helpers/temp.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 const nativeError = import.meta.use('error');
 const engine = import.meta.use('engine');
@@ -240,22 +241,16 @@ Deno.test({ name: 'deno FsFile upstream: close cancels an active FIFO read befor
         const created = new Deno.Command('mkfifo', { args: [path] }).outputSync();
         strictEqual(created.code, 0, decodeUtf8(created.stderr));
         const file = Deno.openSync(path, { read: true, write: true });
-        let timeout: ReturnType<typeof setTimeout> | undefined;
         let finished = false;
         try {
             const read = rejects(file.read(new Uint8Array(1)), Deno.errors.Interrupted);
             await new Promise((resolve) => setTimeout(resolve, 25));
             const write = file.write(Buffer.from('x'));
             file.close();
-            await Promise.race([
-                Promise.all([read, write]).then(([, count]) => { strictEqual(count, 1); }),
-                new Promise<never>((_, reject) => {
-                    timeout = setTimeout(() => reject(new Error('FIFO close did not settle pending operations')), 2000);
-                }),
-            ]);
+            const [, count] = await withTimeout(Promise.all([read, write]), 2000);
+            strictEqual(count, 1);
             finished = true;
         } finally {
-            clearTimeout(timeout);
             if (!finished) {
                 const rescue = Deno.openSync(path, { read: true, write: true });
                 rescue.writeSync(Buffer.from('!'));

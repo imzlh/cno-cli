@@ -1,6 +1,7 @@
 import { ok, strictEqual, throws } from 'node:assert';
 import { basename, join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 function sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
@@ -13,10 +14,7 @@ async function closeWatcher(watcher: Deno.FsWatcher): Promise<void> {
 
 async function nextEvent(watcher: Deno.FsWatcher, timeout = 3000): Promise<Deno.FsEvent> {
     const iterator = watcher[Symbol.asyncIterator]();
-    const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('timed out waiting for fs event')), timeout);
-    });
-    const result = await Promise.race([iterator.next(), timeoutPromise]);
+    const result = await withTimeout(iterator.next(), timeout);
     ok(!result.done, 'watcher should yield an event before closing');
     return result.value;
 }
