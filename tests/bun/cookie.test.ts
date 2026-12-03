@@ -89,6 +89,16 @@ Deno.test('bun: CookieMap preserves initial duplicates and reads the first value
         strictEqual(map.get('a'), 'updated');
         deepStrictEqual([...map], [['a', 'updated'], ['b', '2']]);
         deepStrictEqual(map.toSetCookieHeaders(), ['a=updated; Path=/; SameSite=Lax']);
+        map.set('c', 'new');
+        deepStrictEqual([...map.entries()], [['c', 'new'], ['a', 'updated'], ['b', '2']]);
+        deepStrictEqual([...map.keys()], ['c', 'a', 'b']);
+        deepStrictEqual([...map.values()], ['new', 'updated', '2']);
+        seen.length = 0;
+        map.forEach((value, name, self) => {
+            strictEqual(self, map);
+            seen.push([name, value]);
+        });
+        deepStrictEqual(seen, [...map]);
     }
     const special = new CookieMap('__proto__=first; __proto__=second; constructor=value');
     deepStrictEqual(special.toJSON(), JSON.parse('{"__proto__":"first","constructor":"value"}'));
@@ -162,19 +172,6 @@ Deno.test('bun: CookieMap emits changed headers in last-touch order', () => {
         'b=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax',
         'a=4; Path=/; SameSite=Lax',
     ]);
-});
-
-Deno.test('bun: CookieMap iteration follows insertion order and supports forEach', () => {
-    const map = new CookieMap([['first', '1'], ['second', '2']]);
-    map.set('third', '3');
-    deepStrictEqual([...map.keys()], ['third', 'first', 'second']);
-    deepStrictEqual([...map.values()], ['3', '1', '2']);
-    deepStrictEqual([...map.entries()], [['third', '3'], ['first', '1'], ['second', '2']]);
-    deepStrictEqual([...map], [['third', '3'], ['first', '1'], ['second', '2']]);
-    const seen: unknown[] = [];
-    map.forEach((value, key, self) => seen.push([key, value, self === map]));
-    deepStrictEqual(seen, [['third', '3', true], ['first', '1', true], ['second', '2', true]]);
-    strictEqual(Object.prototype.toString.call(map), '[object CookieMap]');
 });
 
 Deno.test('bun: CookieMap toSetCookieHeaders emits only changed cookies with Bun defaults', () => {
@@ -293,6 +290,7 @@ Deno.test('bun: CookieMap brands methods before touching arguments', () => {
 });
 
 Deno.test('bun: CookieMap exposes Bun prototype and iterator shapes', () => {
+    strictEqual(Object.prototype.toString.call(new CookieMap()), '[object CookieMap]');
     strictEqual(CookieMap.length, 1);
     strictEqual(CookieMap.prototype.set.length, 2);
     strictEqual(CookieMap.prototype.delete.length, 1);

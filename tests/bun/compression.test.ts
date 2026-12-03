@@ -321,27 +321,22 @@ Deno.test('bun: compression rejects invalid input and incomplete streams', () =>
         message: 'data must be a string, ArrayBuffer or ArrayBufferView',
     });
 
-    const gzip = gzipSync('must have a complete trailer');
-    const deflate = deflateSync('must have a complete trailer');
-    throws(() => gunzipSync(new Uint8Array()), /Zlib returned an error/);
-    throws(() => inflateSync(new Uint8Array()), /Zlib returned an error/);
-    throws(() => gunzipSync(gzip.subarray(0, -1)), /Zlib returned an error/);
-    throws(() => inflateSync(deflate.subarray(0, -1)), /Zlib returned an error/);
+    for (const [compress, decompress] of [[gzipSync, gunzipSync], [deflateSync, inflateSync]] as const) {
+        const packed = compress('must have a complete trailer');
+        for (const input of [new Uint8Array(), packed.subarray(0, -1)]) {
+            throws(() => decompress(input), /Zlib returned an error/);
+        }
+    }
 });
 
 Deno.test('bun: decompression stops after the first stream and ignores trailing bytes', () => {
-    const firstGzip = gzipSync('first');
-    const secondGzip = gzipSync('second');
-    const joinedGzip = new Uint8Array(firstGzip.length + secondGzip.length + 3);
-    joinedGzip.set(firstGzip);
-    joinedGzip.set(secondGzip, firstGzip.length);
-    joinedGzip.set([1, 2, 3], firstGzip.length + secondGzip.length);
-    strictEqual(decoder.decode(gunzipSync(joinedGzip)), 'first');
-
-    const firstRaw = deflateSync('raw-first');
-    const secondRaw = deflateSync('raw-second');
-    const joinedRaw = new Uint8Array(firstRaw.length + secondRaw.length);
-    joinedRaw.set(firstRaw);
-    joinedRaw.set(secondRaw, firstRaw.length);
-    strictEqual(decoder.decode(inflateSync(joinedRaw)), 'raw-first');
+    for (const [compress, decompress] of [[gzipSync, gunzipSync], [deflateSync, inflateSync]] as const) {
+        const first = compress('first');
+        const second = compress('second');
+        const joined = new Uint8Array(first.length + second.length + 3);
+        joined.set(first);
+        joined.set(second, first.length);
+        joined.set([1, 2, 3], first.length + second.length);
+        strictEqual(decoder.decode(decompress(joined)), 'first');
+    }
 });

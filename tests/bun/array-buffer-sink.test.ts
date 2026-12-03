@@ -21,30 +21,23 @@ function started(options?: Parameters<ArrayBufferSink['start']>[0]): ArrayBuffer
     return sink;
 }
 
-test('bun: ArrayBufferSink end() returns an exactly sized ArrayBuffer by default', () => {
-    const sink = started();
-    assert.equal(sink.write('abc'), 3);
-    assert.equal(sink.write(new Uint8Array([1, 2])), 2);
-    const result = sink.end();
-    assert.ok(result instanceof ArrayBuffer);
-    assert.deepEqual(bytes(result), [97, 98, 99, 1, 2]);
-    assert.equal(result.byteLength, 5);
-});
-
-test('bun: ArrayBufferSink asUint8Array makes end() return a Uint8Array', () => {
-    const sink = started({ asUint8Array: true, highWaterMark: 1024 });
-    sink.write('hi');
-    const result = asView(sink.end());
-    assert.deepEqual(bytes(result), [104, 105]);
-    // A preallocated buffer must not leak its spare capacity.
-    assert.equal(result.byteOffset, 0);
-    assert.equal(result.buffer.byteLength, 2);
-});
-
-test('bun: ArrayBufferSink end() on an empty sink returns an empty result of the configured type', () => {
-    assert.equal((started().end() as ArrayBuffer).byteLength, 0);
-    assert.ok(started().end() instanceof ArrayBuffer);
-    assert.equal(asView(started({ asUint8Array: true }).end()).length, 0);
+test('bun: ArrayBufferSink end() returns an exactly sized result of the configured type', () => {
+    for (const asUint8Array of [false, true]) {
+        for (const text of ['', 'hi']) {
+            const sink = started(asUint8Array ? { asUint8Array, highWaterMark: 1024 } : undefined);
+            assert.equal(sink.write(text), text.length);
+            const result = sink.end();
+            assert.deepEqual(bytes(result), [...new TextEncoder().encode(text)]);
+            if (asUint8Array) {
+                const view = asView(result);
+                assert.equal(view.byteOffset, 0);
+                assert.equal(view.buffer.byteLength, text.length);
+            } else {
+                assert.ok(result instanceof ArrayBuffer);
+                assert.equal(result.byteLength, text.length);
+            }
+        }
+    }
 });
 
 test('bun: ArrayBufferSink write() accepts strings, buffers and views and returns byte counts', () => {
@@ -154,33 +147,30 @@ test('bun: ArrayBufferSink without stream flush() returns zero and keeps data', 
     assert.deepEqual(bytes(sink.end()), [97, 98, 99, 100, 101, 102]);
 });
 
-test('bun: ArrayBufferSink stream flush() returns the pending bytes and restarts the buffer', () => {
-    const sink = started({ stream: true });
-    assert.ok(sink.flush() instanceof ArrayBuffer);
-    assert.equal((sink.flush() as ArrayBuffer).byteLength, 0);
-    sink.write('ab');
-    const first = sink.flush();
-    assert.ok(first instanceof ArrayBuffer);
-    assert.deepEqual(bytes(first), [97, 98]);
-    sink.write('c');
-    sink.write('d');
-    assert.deepEqual(bytes(sink.flush()), [99, 100]);
-    // Earlier flush results are independent copies.
-    assert.deepEqual(bytes(first), [97, 98]);
-    sink.write('e');
-    assert.deepEqual(bytes(sink.end()), [101], 'end() returns only what was not flushed');
-});
-
-test('bun: ArrayBufferSink stream with asUint8Array flush() returns an exactly sized Uint8Array', () => {
-    const sink = started({ stream: true, asUint8Array: true, highWaterMark: 64 });
-    sink.write('xyz');
-    const chunk = asView(sink.flush());
-    assert.deepEqual(bytes(chunk), [120, 121, 122]);
-    assert.equal(chunk.byteOffset, 0);
-    assert.equal(chunk.buffer.byteLength, 3);
-    sink.write('w');
-    assert.equal(bytes(chunk).length, 3, 'a later write cannot alias a returned chunk');
-    assert.deepEqual(bytes(asView(sink.end())), [119]);
+test('bun: ArrayBufferSink stream flush() returns independent, exactly sized configured results', () => {
+    for (const asUint8Array of [false, true]) {
+        const sink = started({ stream: true, asUint8Array, highWaterMark: 64 });
+        const empty = sink.flush();
+        assert.equal(empty.constructor, asUint8Array ? Uint8Array : ArrayBuffer);
+        assert.deepEqual(bytes(empty), []);
+        sink.write('ab');
+        const first = sink.flush();
+        if (asUint8Array) {
+            const view = asView(first);
+            assert.equal(view.byteOffset, 0);
+            assert.equal(view.buffer.byteLength, 2);
+        } else {
+            assert.ok(first instanceof ArrayBuffer);
+        }
+        sink.write('c');
+        sink.write('d');
+        assert.deepEqual(bytes(sink.flush()), [99, 100]);
+        assert.deepEqual(bytes(first), [97, 98], 'later writes cannot alias a returned chunk');
+        sink.write('e');
+        const final = sink.end();
+        assert.equal(final.constructor, asUint8Array ? Uint8Array : ArrayBuffer);
+        assert.deepEqual(bytes(final), [101], 'end() returns only what was not flushed');
+    }
 });
 
 test('bun: ArrayBufferSink highWaterMark is only a hint', () => {
@@ -196,34 +186,21 @@ test('bun: ArrayBufferSink highWaterMark uses captured numeric intrinsics', () =
     const nativeMathTrunc = Math.trunc;
     const nativeMathMin = Math.min;
     const calls = { isFinite: 0, trunc: 0, min: 0 };
-    let result: SinkResult | undefined;
-    let thrown: unknown;
-    Number.isFinite = () => {
-        calls.isFinite++;
-        throw new Error('patched Number.isFinite called');
-    };
-    Math.trunc = () => {
-        calls.trunc++;
-        throw new Error('patched Math.trunc called');
-    };
-    Math.min = () => {
-        calls.min++;
-        throw new Error('patched Math.min called');
-    };
+    let result: SinkResult;
     try {
+        Number.isFinite = () => { calls.isFinite++; throw new Error('patched Number.isFinite called'); };
+        Math.trunc = () => { calls.trunc++; throw new Error('patched Math.trunc called'); };
+        Math.min = () => { calls.min++; throw new Error('patched Math.min called'); };
         const sink = started({ highWaterMark: 1.5 });
         sink.write('ok');
         result = sink.end();
-    } catch (error) {
-        thrown = error;
     } finally {
         Number.isFinite = nativeNumberIsFinite;
         Math.trunc = nativeMathTrunc;
         Math.min = nativeMathMin;
     }
-    assert.equal(thrown, undefined);
     assert.deepEqual(calls, { isFinite: 0, trunc: 0, min: 0 });
-    assert.deepEqual(bytes(result!), [111, 107]);
+    assert.deepEqual(bytes(result), [111, 107]);
 });
 
 test('bun: ArrayBufferSink option flags only honor real booleans and non-object options are ignored', () => {
