@@ -40,7 +40,7 @@ export class PauseController {
 		this.scopeChainLengths.clear()
 
 		const top: TopFrame = { file, func, line, column }
-		const preferTopHint = this.hasUsableTopHint(top)
+		const preferTopHint = top.line > 0 && isUserFile(top.file)
 		const depth = native.getStackDepth()
 		const callFrames: CallFrame[] = []
 		for (let level = 0; level < depth; level++) {
@@ -184,10 +184,6 @@ export class PauseController {
 			callFrame.this = this.serializer.serialize(thisVal, BACKTRACE_GROUP)
 		}
 		return callFrame
-	}
-
-	private hasUsableTopHint(top: TopFrame): boolean {
-		return top.line > 0 && isUserFile(top.file)
 	}
 
 	private firstUserFrameIndex(callFrames: CallFrame[]): number {

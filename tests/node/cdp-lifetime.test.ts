@@ -90,10 +90,6 @@ class FakePipe {
     get [Symbol.toStringTag](): 'MessagePipe' { return 'MessagePipe'; }
 }
 
-function newPipe(): FakePipe {
-    return new FakePipe();
-}
-
 function workerChannel(): CModuleDebug.DebugChannelWorker {
     return { waitRecv: () => {}, recv: () => null, stop: () => {}, send: () => true } as unknown as CModuleDebug.DebugChannelWorker;
 }
@@ -296,7 +292,7 @@ Deno.test('inspector: a worker error tears down hooks before the worker is reape
 });
 
 Deno.test('pipe-rpc: a pipe error rejects everything in flight', async () => {
-    const pipe = newPipe();
+    const pipe = new FakePipe();
     const client = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, workerChannel());
 
     // Attach the rejection handlers BEFORE faulting the pipe. failAllPending
@@ -323,7 +319,7 @@ Deno.test('pipe-rpc: a pipe error rejects everything in flight', async () => {
 });
 
 Deno.test('pipe-rpc: server forwards pipe lifecycle failures and close', () => {
-    const pipe = newPipe();
+    const pipe = new FakePipe();
     const errors: unknown[] = [];
     let closes = 0;
     new MainEndpoint(pipe as unknown as CModuleWorker.MessagePipe, mainChannel(), {
@@ -339,7 +335,7 @@ Deno.test('pipe-rpc: server forwards pipe lifecycle failures and close', () => {
 });
 
 Deno.test('pipe-rpc: a failed post does not leak the pending entry', async () => {
-    const pipe = newPipe();
+    const pipe = new FakePipe();
     const client = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, workerChannel());
     pipe.throwOnPost = new Error('pipe is closed');
 
@@ -351,7 +347,7 @@ Deno.test('pipe-rpc: a failed post does not leak the pending entry', async () =>
 });
 
 Deno.test('pipe-rpc: an unknown method still gets a reply', async () => {
-    const pipe = newPipe();
+    const pipe = new FakePipe();
     new MainEndpoint(pipe as unknown as CModuleWorker.MessagePipe, mainChannel());
 
     // Silently dropping this would strand the caller's promise: it is keyed on the
@@ -364,7 +360,7 @@ Deno.test('pipe-rpc: an unknown method still gets a reply', async () => {
 });
 
 Deno.test('pipe-rpc: a request with no usable id is dropped, not answered', async () => {
-    const pipe = newPipe();
+    const pipe = new FakePipe();
     new MainEndpoint(pipe as unknown as CModuleWorker.MessagePipe, mainChannel());
 
     // No id means no pending promise to strand, and replying would be malformed.
@@ -374,7 +370,7 @@ Deno.test('pipe-rpc: a request with no usable id is dropped, not answered', asyn
 });
 
 Deno.test('pipe-rpc: a handler throw becomes an error reply, not an unhandled rejection', async () => {
-    const pipe = newPipe();
+    const pipe = new FakePipe();
     const server = new MainEndpoint(pipe as unknown as CModuleWorker.MessagePipe, mainChannel());
     server.registerMany({ evaluate: () => { throw new Error('handler exploded'); } });
 
@@ -385,7 +381,7 @@ Deno.test('pipe-rpc: a handler throw becomes an error reply, not an unhandled re
 });
 
 Deno.test('pipe-rpc: garbage messages are ignored without throwing', async () => {
-    const pipe = newPipe();
+    const pipe = new FakePipe();
     const server = new MainEndpoint(pipe as unknown as CModuleWorker.MessagePipe, mainChannel());
     let handled = 0;
     server.registerMany({ evaluate: () => { handled++; return {}; } });
@@ -399,7 +395,7 @@ Deno.test('pipe-rpc: garbage messages are ignored without throwing', async () =>
 });
 
 Deno.test('pipe-rpc: a reply for an unknown id is ignored', () => {
-    const pipe = newPipe();
+    const pipe = new FakePipe();
     const client = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, workerChannel());
     // A late or forged reply must not throw; there is simply nothing to settle.
     pipe.onmessage?.({ kind: PipeKind.RpcRes, id: 4242, result: {} });
