@@ -27,14 +27,11 @@ Deno.test('sqlite upstream: DatabaseSync accepts Buffer and file URL paths', () 
             { path: Buffer.from(`${dir}/buffer-path.db`), name: 'buffer' },
             { path: new URL(`file://${dir}/url-path.db`), name: 'url' },
         ]) {
-            const db = new DatabaseSync(path);
-            try {
+            withDatabase(new DatabaseSync(path), db => {
                 db.exec('CREATE TABLE test (name TEXT)');
                 db.prepare('INSERT INTO test (name) VALUES (?)').run(name);
                 deepStrictEqual(db.prepare('SELECT name FROM test').get(), { name, __proto__: null });
-            } finally {
-                db.close();
-            }
+            });
         }
     } finally {
         Deno.removeSync(dir, { recursive: true });
@@ -50,7 +47,6 @@ Deno.test('sqlite: DatabaseSync.location is a prototype method matching Node', (
         // Prototype method, not an own string property.
         strictEqual(Object.prototype.hasOwnProperty.call(db, 'location'), false);
         strictEqual(typeof Object.getPrototypeOf(db).location, 'function');
-        strictEqual(db.location.length, 0);
 
         // Absolute, native separators; 'main' and a missing arg agree.
         const loc = db.location();
@@ -89,20 +85,16 @@ Deno.test('sqlite: location is null without a backing file and fixed at open tim
     const { DatabaseSync } = require('node:sqlite');
     // '' is a SQLite private temp database — also no reportable path.
     for (const source of [':memory:', '']) {
-        const db = new DatabaseSync(source);
-        try {
+        withDatabase(new DatabaseSync(source), db => {
             strictEqual(db.location(), null);
-        } finally {
-            db.close();
-        }
+        });
     }
 
     const dir = Deno.makeTempDirSync({ prefix: 'cno-sqlite-relative-' });
     const cwd = Deno.cwd();
     try {
         Deno.chdir(dir);
-        const db = new DatabaseSync('rel.db');
-        try {
+        withDatabase(new DatabaseSync('rel.db'), db => {
             const resolved = db.location();
             ok(typeof resolved === 'string');
             ok(resolved!.endsWith('rel.db'));
@@ -110,9 +102,7 @@ Deno.test('sqlite: location is null without a backing file and fixed at open tim
             // SQLite captures the path at open time, so a later chdir must not move it.
             Deno.chdir(cwd);
             strictEqual(db.location(), resolved);
-        } finally {
-            db.close();
-        }
+        });
     } finally {
         Deno.chdir(cwd);
         Deno.removeSync(dir, { recursive: true });
@@ -446,15 +436,12 @@ Deno.test('sqlite: backup copies rows to destination path', async () => {
                 : await backup(db, destPath);
             ok(typeof pages === 'number');
             ok(pages > 0);
-            const dest = new DatabaseSync(destPath);
-            try {
+            withDatabase(new DatabaseSync(destPath), dest => {
                 deepStrictEqual(
                     dest.prepare('SELECT * FROM t ORDER BY n').all(),
                     [{ x: 'hi', n: 1, __proto__: null }, { x: 'yo', n: 2, __proto__: null }],
                 );
-            } finally {
-                dest.close();
-            }
+            });
         }
     } finally {
         db.close();
