@@ -37,6 +37,16 @@ const collect = async (rs: ReadableStream<Uint8Array>): Promise<Uint8Array> => {
     return flat;
 };
 
+const drain = async <T>(stream: ReadableStream<T>, ms: number, label: string): Promise<T[]> => {
+    const chunks: T[] = [];
+    const reader = stream.getReader();
+    for (;;) {
+        const { value, done } = await withTimeout(reader.read(), ms, label);
+        if (done) return chunks;
+        chunks.push(value);
+    }
+};
+
 // --- 1. A non-callable `size` is a TypeError at construction ---------------
 // Node: 'The "strategy.size" property must be of type function'. Deno: "'size' of
 // 'QueuingStrategy' ... is not a function". Both TypeError; `undefined` means absent.
@@ -254,13 +264,7 @@ Deno.test('ReadableStream: enqueue-then-close delivers every chunk', async () =>
         const rs = new ReadableStream<number>({ start(c) { controller = c; } }, { highWaterMark: hwm });
         for (let i = 0; i < n; i++) controller!.enqueue(i);
         controller!.close();
-        const got: number[] = [];
-        const reader = rs.getReader();
-        for (;;) {
-            const { value, done } = await withTimeout(reader.read(), 4000, `read hwm=${hwm}`);
-            if (done) break;
-            got.push(value!);
-        }
+        const got = await drain(rs, 4000, `read hwm=${hwm}`);
         deepStrictEqual(got, Array.from({ length: n }, (_, index) => index),
             `hwm=${hwm} must deliver all ${n} chunks in order`);
     }
@@ -715,13 +719,7 @@ Deno.test('ReadableStream.tee: both branches receive every chunk', async () => {
     const rs = new ReadableStream({ start(c) { c.enqueue(1); c.enqueue(2); c.enqueue(3); c.enqueue(obj); c.close(); } });
     const [a, b] = rs.tee();
     ok(rs.locked, 'tee must lock the source');
-    const drain = async (s: ReadableStream) => {
-        const out: unknown[] = [];
-        const r = s.getReader();
-        for (;;) { const { value, done } = await withTimeout(r.read(), 3000, 'tee read'); if (done) break; out.push(value); }
-        return out;
-    };
-    const [ra, rb] = await Promise.all([drain(a), drain(b)]);
+    const [ra, rb] = await Promise.all([drain(a, 3000, 'tee read'), drain(b, 3000, 'tee read')]);
     deepStrictEqual(ra, [1, 2, 3, obj]);
     deepStrictEqual(rb, [1, 2, 3, obj]);
     strictEqual(ra[3], rb[3]);
@@ -733,9 +731,7 @@ Deno.test('ReadableStream.tee: cancelling one branch leaves the other readable',
     const [a, b] = rs.tee();
     // Not awaited: a branch's cancel promise stays pending until BOTH branches cancel.
     void a.cancel('nope').catch(() => {});
-    const out: unknown[] = [];
-    const r = b.getReader();
-    for (;;) { const { value, done } = await withTimeout(r.read(), 3000, 'surviving branch'); if (done) break; out.push(value); }
+    const out = await drain(b, 3000, 'surviving branch');
     deepStrictEqual(out, ['x', 'y']);
 });
 
