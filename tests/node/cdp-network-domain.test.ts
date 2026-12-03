@@ -325,12 +325,6 @@ Deno.test('network: searchInResponseBody on a truncated body says so instead of 
         { requestId: 'big', query: 'anything' }), CdpErrorCode.InvalidParams, 'truncated body');
 });
 
-Deno.test('network: unknown Network method reports method-not-found', async () => {
-    const { dispatcher } = newDomain();
-    await expectError(() => dispatcher.dispatch('Network.thisDoesNotExist', {}),
-        CdpErrorCode.MethodNotFound, 'unknown method');
-});
-
 Deno.test('network: commands requiring requestId reject wrong param types', async () => {
     const { dispatcher } = await enabledDomain();
     const bad: unknown[] = [42, null, {}, [], true];

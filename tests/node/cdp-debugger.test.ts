@@ -1,5 +1,5 @@
 import { ok, strictEqual } from 'node:assert';
-import { type ChildProcess, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const HOST = '127.0.0.1';
@@ -34,7 +34,6 @@ function sleep(ms: number): Promise<void> {
 }
 
 interface Target {
-    proc: ChildProcess;
     readonly failure: Error | null;
     stop(): Promise<void>;
 }
@@ -59,7 +58,6 @@ function startTarget(): Target {
         );
     });
     return {
-        proc,
         get failure() {
             return failure;
         },
