@@ -20,6 +20,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { close } from '../_helpers/network.ts';
 
 const sha256 = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex');
 
@@ -48,9 +49,6 @@ function listen(server: http.Server): Promise<number> {
         });
         server.once('error', reject);
     });
-}
-function close(server: http.Server): Promise<void> {
-    return new Promise((resolve) => server.close(() => resolve()));
 }
 
 interface Served {

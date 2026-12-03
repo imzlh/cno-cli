@@ -1,24 +1,14 @@
 import { strictEqual, ok, throws } from 'node:assert';
 import * as http from 'node:http';
 import * as net from 'node:net';
+import { close as tcpClose, listen } from '../_helpers/network.ts';
 
 // --- helpers ---------------------------------------------------------------
-
-function listen(server: net.Server, port = 0, host = '127.0.0.1'): Promise<void> {
-    return new Promise((resolve, reject) => {
-        server.listen(port, host, () => resolve());
-        server.once('error', reject);
-    });
-}
 
 function close(server: http.Server): Promise<void> {
     return new Promise((resolve, reject) => {
         server.close((err?: Error) => err ? reject(err) : resolve());
     });
-}
-
-function tcpClose(server: net.Server): Promise<void> {
-    return new Promise((resolve) => server.close(() => resolve()));
 }
 
 function serverPort(server: net.Server): number {

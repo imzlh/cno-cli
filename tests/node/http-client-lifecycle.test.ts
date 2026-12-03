@@ -1,6 +1,7 @@
 import { strictEqual, deepStrictEqual, ok, throws } from 'node:assert';
 import * as http from 'node:http';
 import * as net from 'node:net';
+import { close as tcpClose } from '../_helpers/network.ts';
 
 /**
  * Client-side http.request semantics, every expectation measured against real
@@ -21,10 +22,6 @@ function tcpListen(server: net.Server): Promise<number> {
         server.listen(0, '127.0.0.1', () => resolve((server.address() as net.AddressInfo).port));
         server.once('error', reject);
     });
-}
-
-function tcpClose(server: net.Server): Promise<void> {
-    return new Promise((resolve) => server.close(() => resolve()));
 }
 
 /** A peer that accepts and then says nothing, so the client stays in-flight. */
