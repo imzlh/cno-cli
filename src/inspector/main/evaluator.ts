@@ -13,8 +13,6 @@ import type {
 import type { RpcParams } from '../shared/rpc-contract'
 import type { Serializer } from './remote-object'
 
-type InspectorCallable = ((...args: unknown[]) => unknown) & { name?: string }
-
 const engine = import.meta.use('engine')
 const nativeConsole = import.meta.use('console')
 const DEVTOOLS_EVAL_SLOT_PREFIX = '__cnoDevtoolsEvalResult__'
@@ -229,7 +227,7 @@ export class Evaluator {
 			const args = (q.arguments ?? []).map((a) => this.resolveArgument(a))
 			const fn = (await evalWithCapturedCompletion(`(${q.functionDeclaration})`)).v
 			if (typeof fn !== 'function') throw new TypeError('callFunctionOn: declaration is not a function')
-			let val: unknown = Reflect.apply(fn as InspectorCallable, target, args)
+			let val: unknown = Reflect.apply(fn, target, args)
 			if (isThenable(val)) val = await val
 			return this.result(val, group, q)
 		} catch (e) {
@@ -245,7 +243,7 @@ export class Evaluator {
 			const factory = engine.eval<unknown>(`(${q.functionDeclaration})`, '<devtools>', engine.EVAL_NEW_BACKTRACE)
 			const fn = unwrapEvalResult(factory)
 			if (typeof fn !== 'function') throw new TypeError('callFunctionOn: declaration is not a function')
-			let val: unknown = Reflect.apply(fn as InspectorCallable, target, args)
+			let val: unknown = Reflect.apply(fn, target, args)
 			return this.result(val, group, q)
 		} catch (e) {
 			return this.errorResult(e)

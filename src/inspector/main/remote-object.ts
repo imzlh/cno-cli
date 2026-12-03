@@ -14,7 +14,6 @@ import type {
 
 const MAX_PREVIEW_PROPS = 5;
 const MAX_STR = 100;
-type InspectableFunction = object & { name?: string };
 const MAX_PROPS = 500; // cap getProperties to avoid oversized WS frames
 interface Entry { value: unknown; group: string }
 
@@ -112,7 +111,7 @@ export class Serializer {
 			case 'number':    return { type: 'number', description: serializeNumber(value).description ?? String(value), ...base };
 			case 'bigint':    return { type: 'bigint', description: `${value}n`, ...base };
 			case 'symbol':    return { type: 'symbol', description: safeString(value), ...base };
-			case 'function':  return { type: 'function', description: safeFnString(value as InspectableFunction), ...base };
+			case 'function':  return { type: 'function', description: safeFnString(value), ...base };
 			default:          return null; // 'object' (incl. null, handled below)
 		}
 	}

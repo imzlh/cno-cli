@@ -65,16 +65,5 @@ export const FrameOffset = {
 
 // ── Derived native value types (kept in lock-step with the C API) ──────────────
 
-/** One entry of native.getLocalVariables(level). */
-export interface LocalVariable {
-	name: string
-	value: unknown
-	isArg: boolean
-	isClosure: boolean
-	/** True when the variable is in the temporal dead zone (let/const before its declaration). */
-	isUninitialized?: boolean
-	scopeLevel: number
-}
-
 export type DebugChannelMain = CModuleDebug.DebugChannelMain;
 export type DebugChannelWorker = CModuleDebug.DebugChannelWorker;

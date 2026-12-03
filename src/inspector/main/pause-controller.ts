@@ -3,7 +3,7 @@
 import { log } from '../../../cts/src/utils/log'
 import type { CallFrame, PausedEvent, Scope } from '../shared/cdp'
 import { remapConsoleFrameDetailed, type SourceMapLookup } from '../shared/console-utils'
-import { BreakReason, FrameOffset, Step, native, type LocalVariable, type StepCode } from '../shared/native'
+import { BreakReason, FrameOffset, Step, native, type StepCode } from '../shared/native'
 import { isUserFile } from '../shared/user-files'
 import { WorkerEvent } from '../shared/wire'
 import type { MainEndpoint } from '../transport/main-endpoint'
@@ -93,10 +93,10 @@ export class PauseController {
 	}
 
 	private buildCallFrame(level: number, top: TopFrame, preferTopHint: boolean): CallFrame | null {
-		let locals: LocalVariable[] = []
+		let locals: ReturnType<typeof native.getLocalVariables> = []
 		let thisVal: unknown
 		let hasThisVal = false
-		let frameInfo: { file: string; line: number; column: number; func: { name?: string } } | null = null
+		let frameInfo: ReturnType<typeof native.getFrameInfo> | null = null
 		try {
 			locals = native.getLocalVariables(level + FrameOffset.OnBreak)
 		} catch (e) {
