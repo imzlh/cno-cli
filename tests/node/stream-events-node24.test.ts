@@ -237,7 +237,7 @@ Deno.test('node24 stream: autoDestroy closes a completed Writable by default', a
     const writable = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
     writable.on('finish', () => order.push('finish'));
     writable.on('close', () => order.push('close'));
-    writable.end('done');
+    strictEqual(writable.end('done'), writable, 'end must return this');
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     deepStrictEqual(order, ['finish', 'close']);
     strictEqual(writable.destroyed, true);
@@ -363,14 +363,9 @@ Deno.test('node24 stream: duplexPair half-open and error lifecycle matches Node'
 
 Deno.test('node24 stream: Readable.from rejects null iterator values', async () => {
     const readable = Readable.from([1, null, 2]);
-    let failure: unknown;
-    try {
+    await rejects(async () => {
         for await (const _value of readable) {}
-    } catch (error) {
-        failure = error;
-    }
-    ok(failure instanceof TypeError);
-    strictEqual(Reflect.get(failure as object, 'code'), 'ERR_STREAM_NULL_VALUES');
+    }, (error: unknown) => error instanceof TypeError && Reflect.get(error, 'code') === 'ERR_STREAM_NULL_VALUES');
 });
 
 Deno.test('node24 stream: finished waits for both Duplex sides', async () => {

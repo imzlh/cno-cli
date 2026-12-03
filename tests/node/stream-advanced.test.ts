@@ -87,18 +87,6 @@ Deno.test('stream: Readable.from emits Buffer as one binary chunk', async () => 
     strictEqual(out[0].toString('utf8'), 'abc');
 });
 
-// --- 6. Writable.end returns this (chainable) and emits finish -------------
-
-Deno.test('stream: Writable.end is chainable and emits finish', async () => {
-    let finished = false;
-    const w = new Writable({ write(_c, _e, cb) { cb(); } });
-    w.on('finish', () => { finished = true; });
-    const ret = w.end('data');
-    strictEqual(ret, w, 'end must return this');
-    await new Promise((r) => setTimeout(r, 20));
-    ok(finished, 'finish must emit');
-});
-
 Deno.test('stream: Writable.end callback fires when already ended', async () => {
     const calls: string[] = [];
     const w = new Writable({ write(_c, _e, cb) { cb(); } });

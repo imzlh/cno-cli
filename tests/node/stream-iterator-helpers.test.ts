@@ -36,20 +36,6 @@ Deno.test('stream helpers: stream-returning ops return a Readable', () => {
     ok(mk().flatMap((x) => [x]) instanceof Readable);
 });
 
-Deno.test('stream helpers: promise-returning ops return a Promise', async () => {
-    const mk = () => Readable.from([1, 2, 3]);
-    const ps = [
-        mk().forEach(() => {}),
-        mk().reduce((a, b) => (a as number) + (b as number), 0),
-        mk().some(() => true),
-        mk().every(() => true),
-        mk().find(() => true),
-        mk().toArray(),
-    ];
-    for (const p of ps) ok(p instanceof Promise);
-    await Promise.all(ps);
-});
-
 Deno.test('stream helpers: derived stream is always objectMode, even from byte mode', async () => {
     // node wraps every stream-returning operator in Readable.from(), which is
     // objectMode:true — so a byte-mode source yields an objectMode result.
@@ -245,26 +231,19 @@ Deno.test('stream helpers: rejecting async mapper propagates', async () => {
 });
 
 Deno.test('stream helpers: throwing filter/forEach/reduce all reject and destroy', async () => {
-    {
-        const src = Readable.from([1, 2, 3]);
-        await rejects(() => src.filter((x) => { if (x === 2) throw new Error('f'); return true; }).toArray());
-        await tick();
-        strictEqual(src.destroyed, true, 'filter destroyed source');
-    }
-    {
-        const src = Readable.from([1, 2, 3]);
-        await rejects(() => src.forEach((x) => { if (x === 2) throw new Error('fe'); }));
-        await tick();
-        strictEqual(src.destroyed, true, 'forEach destroyed source');
-    }
-    {
-        const src = Readable.from([1, 2, 3]);
-        await rejects(() => src.reduce((a, x) => {
+    const operations: Array<[string, (source: Readable) => Promise<unknown>]> = [
+        ['filter', source => source.filter((x) => { if (x === 2) throw new Error('f'); return true; }).toArray()],
+        ['forEach', source => source.forEach((x) => { if (x === 2) throw new Error('fe'); })],
+        ['reduce', source => source.reduce((a, x) => {
             if (x === 2) throw new Error('rd');
             return (a as number) + (x as number);
-        }, 0));
+        }, 0)],
+    ];
+    for (const [name, run] of operations) {
+        const src = Readable.from([1, 2, 3]);
+        await rejects(() => run(src));
         await tick();
-        strictEqual(src.destroyed, true, 'reduce destroyed source');
+        strictEqual(src.destroyed, true, `${name} destroyed source`);
     }
 });
 
