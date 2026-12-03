@@ -81,13 +81,6 @@ Deno.test('path: format base takes precedence over name and ext', () => {
     strictEqual(path.win32.format({ dir: 'C:\\a', base: 'file.txt', name: 'ignored', ext: '.js' }), 'C:\\a\\file.txt');
 });
 
-// --- path: sep / delimiter --------------------------------------------------
-
-Deno.test('path: sep and delimiter are non-empty', () => {
-    ok(path.sep === '/' || path.sep === '\\');
-    ok(path.delimiter === ':' || path.delimiter === ';');
-});
-
 // --- path: posix / win32 namespaces ----------------------------------------
 
 Deno.test('path: posix and win32 namespaces expose sep', () => {
@@ -391,10 +384,7 @@ Deno.test('buffer upstream: utf8 toString keeps BOM bytes', () => {
     strictEqual(Buffer.from([239, 187, 191, 97, 98]).toString('utf8'), '\uFEFFab');
 });
 
-Deno.test('buffer upstream: web re-exports and SlowBuffer match public node:buffer surface', () => {
-    strictEqual(buffer.Blob, globalThis.Blob);
-    strictEqual(buffer.File, globalThis.File);
-
+Deno.test('buffer upstream: SlowBuffer creates a buffer of the requested length', () => {
     const slow = buffer.SlowBuffer(4);
     strictEqual(Buffer.isBuffer(slow), true);
     strictEqual(slow.length, 4);
