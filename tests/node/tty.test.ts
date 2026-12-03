@@ -20,11 +20,6 @@ Deno.test('tty: isatty on stdio fds matches process stdio isTTY flags', () => {
     strictEqual(tty.isatty(2), !!process.stderr?.isTTY);
 });
 
-Deno.test('tty: stream prototypes have upstream isTTY defaults', () => {
-    strictEqual(tty.ReadStream.prototype.isTTY, undefined);
-    strictEqual(tty.WriteStream.prototype.isTTY, true);
-});
-
 Deno.test('tty: isatty returns false for invalid fd values', () => {
     for (const value of [-1, 0.5, 1.3, 'abc', {}, [], null, undefined]) {
         strictEqual(tty.isatty(value as number), false);

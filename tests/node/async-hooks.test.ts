@@ -1,31 +1,9 @@
-import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import * as async_hooks from 'node:async_hooks';
 import process from 'node:process';
 import { setImmediate } from 'node:timers';
 
 // Known gaps run in tests/ci/async-context.test.mjs against Node and an explicit rebuilt cno.
-
-// --- 4. AsyncLocalStorage get/set/run ---------------------------------------
-
-Deno.test('async_hooks: AsyncLocalStorage run/getStore', () => {
-    const als = new async_hooks.AsyncLocalStorage<string>();
-    strictEqual(als.getStore(), undefined);
-    const result = als.run('value', () => {
-        return als.getStore();
-    });
-    strictEqual(result, 'value');
-    strictEqual(als.getStore(), undefined);
-});
-
-// --- 7. AsyncLocalStorage can be disabled -----------------------------------
-
-Deno.test('async_hooks: AsyncLocalStorage.disable is callable', () => {
-    const als = new async_hooks.AsyncLocalStorage<string>();
-    als.enterWith('value');
-    strictEqual(als.getStore(), 'value');
-    als.disable();
-    strictEqual(als.getStore(), undefined);
-});
 
 Deno.test('async_hooks: disable clears the current scope but preserves captured timers', async () => {
     const als = new async_hooks.AsyncLocalStorage<string>();
@@ -81,19 +59,6 @@ Deno.test('async_hooks: AsyncLocalStorage.snapshot restores captured store', () 
     strictEqual(als.getStore(), undefined);
 });
 
-// --- 10. AsyncResource.runInAsyncScope binds context ------------------------
-
-Deno.test('async_hooks: AsyncResource.runInAsyncScope binds', () => {
-    const { AsyncResource } = async_hooks;
-    const als = new async_hooks.AsyncLocalStorage<string>();
-    als.run('ctx', () => {
-        const res = new AsyncResource('inner');
-        res.runInAsyncScope(() => {
-            strictEqual(als.getStore(), 'ctx');
-        });
-    });
-});
-
 Deno.test('async_hooks upstream: AsyncResource.bind preserves async context and thisArg', () => {
     const { AsyncResource } = async_hooks;
     const als = new async_hooks.AsyncLocalStorage<string>();
@@ -140,6 +105,7 @@ Deno.test('async_hooks: AsyncLocalStorage.enterWith sets current store', async (
     await Promise.resolve();
     strictEqual(als.getStore(), 'entered');
     als.disable();
+    strictEqual(als.getStore(), undefined);
 });
 
 Deno.test('async_hooks: AsyncLocalStorage.bind captures creation context', () => {
@@ -201,12 +167,18 @@ Deno.test({
 Deno.test('async_hooks upstream: run and exit forward extra arguments', () => {
     const als = new async_hooks.AsyncLocalStorage<string>();
     const seen: unknown[] = [];
-    als.run('store', (a: string, b: number) => { seen.push(a, b, als.getStore()); }, 'x', 7);
+    strictEqual(als.getStore(), undefined);
+    const result = als.run('store', (text: string, count: number) => {
+        seen.push(text, count, als.getStore());
+        return als.getStore();
+    }, 'x', 7);
+    strictEqual(result, 'store');
     deepStrictEqual(seen, ['x', 7, 'store']);
+    strictEqual(als.getStore(), undefined);
 
     const exited: unknown[] = [];
     als.run('outer', () => {
-        als.exit((a: string) => { exited.push(a, als.getStore()); }, 'ARG');
+        als.exit((text: string) => { exited.push(text, als.getStore()); }, 'ARG');
     });
     deepStrictEqual(exited, ['ARG', undefined]);
 });
@@ -221,9 +193,7 @@ Deno.test('async_hooks upstream: synchronous throw in run restores the store', (
 
     // nested: inner throw restores to the outer store
     als.run('outer', () => {
-        try {
-            als.run('inner', () => { throw new Error('inner'); });
-        } catch { /* expected */ }
+        throws(() => als.run('inner', () => { throw new Error('inner'); }), { message: 'inner' });
         strictEqual(als.getStore(), 'outer');
     });
     strictEqual(als.getStore(), undefined);
@@ -232,9 +202,7 @@ Deno.test('async_hooks upstream: synchronous throw in run restores the store', (
 Deno.test('async_hooks upstream: synchronous throw in exit restores the store', () => {
     const als = new async_hooks.AsyncLocalStorage<string>();
     als.run('kept', () => {
-        try {
-            als.exit(() => { throw new Error('boom'); });
-        } catch { /* expected */ }
+        throws(() => als.exit(() => { throw new Error('boom'); }), { message: 'boom' });
         strictEqual(als.getStore(), 'kept');
     });
 });
@@ -254,10 +222,16 @@ Deno.test('async_hooks upstream: AsyncResource requires a string type', () => {
 
 // --- executionAsyncResource ----------------------------------------------
 
-Deno.test('async_hooks upstream: executionAsyncResource is exposed', () => {
-    const resource = new async_hooks.AsyncResource('Probe');
-    const inner = resource.runInAsyncScope(() => async_hooks.executionAsyncResource());
-    strictEqual(inner, resource);
+Deno.test('async_hooks upstream: runInAsyncScope exposes its resource and store', () => {
+    const als = new async_hooks.AsyncLocalStorage<string>();
+    als.run('ctx', () => {
+        const resource = new async_hooks.AsyncResource('Probe');
+        const inner = resource.runInAsyncScope(() => {
+            strictEqual(als.getStore(), 'ctx');
+            return async_hooks.executionAsyncResource();
+        });
+        strictEqual(inner, resource);
+    });
 });
 
 Deno.test('async_hooks: clearImmediate destroys cancelled state exactly once', async () => {

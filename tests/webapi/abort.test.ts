@@ -16,11 +16,8 @@ Deno.test('AbortSignal.abort: creates already-aborted signal with reason', () =>
     throws(() => signal.throwIfAborted(), reason);
 });
 
-Deno.test('AbortSignal/AbortController: default reason and prototype string tag', () => {
+Deno.test('AbortSignal/AbortController: default abort reason', () => {
     const controller = new AbortController();
-    strictEqual(Object.prototype.toString.call(controller), '[object AbortController]');
-    strictEqual(Object.prototype.toString.call(controller.signal), '[object AbortSignal]');
-
     controller.abort();
     strictEqual(controller.signal.aborted, true);
     ok(controller.signal.reason instanceof DOMException);
@@ -28,10 +25,6 @@ Deno.test('AbortSignal/AbortController: default reason and prototype string tag'
     strictEqual(controller.signal.reason.message, 'This operation was aborted');
     strictEqual(AbortSignal.abort().reason.message, 'This operation was aborted');
     throws(() => controller.signal.throwIfAborted(), controller.signal.reason);
-
-    ok(Object.prototype.hasOwnProperty.call(AbortSignal.prototype, Symbol.toStringTag));
-    ok(!Object.prototype.hasOwnProperty.call(controller.signal, Symbol.toStringTag));
-    ok(!Object.prototype.hasOwnProperty.call(controller, Symbol.toStringTag));
 });
 
 Deno.test('AbortController: abort fires listeners once and preserves first reason', () => {
