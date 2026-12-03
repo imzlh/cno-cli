@@ -1,5 +1,6 @@
 import { strictEqual, ok, deepStrictEqual, throws, rejects } from 'node:assert';
 import { withTempDir, withTempPath } from '../_helpers/temp.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 // Deno KV: SQLite-backed. Tests run in-process against the Deno global.
 // Each test opens its own isolated DB via a unique path.
@@ -13,20 +14,6 @@ async function withKv<T>(name: string, fn: (kv: Deno.Kv) => T | Promise<T>): Pro
             kv.close();
         }
     });
-}
-
-async function withTimeout<T>(promise: Promise<T>, ms = 3000): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        return await Promise.race([
-            promise,
-            new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
-            }),
-        ]);
-    } finally {
-        if (timer !== undefined) clearTimeout(timer);
-    }
 }
 
 async function waitForEntry<T>(kv: Deno.Kv, key: Deno.KvKey, timeout = 3000): Promise<Deno.KvEntryMaybe<T>> {

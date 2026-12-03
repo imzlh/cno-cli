@@ -1,23 +1,19 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import vm from 'node:vm';
-
-async function withTimeout<T>(promise: Promise<T>, ms = 3000): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        return await Promise.race([
-            promise,
-            new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
-            }),
-        ]);
-    } finally {
-        if (timer !== undefined) clearTimeout(timer);
-    }
-}
+import { withTimeout } from '../_helpers/timeout.ts';
 
 function isSandboxSocketError(error: unknown): boolean {
     const message = (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).toLowerCase();
     return message.includes('EPERM') || message.includes('operation not permitted');
+}
+
+function listenLoopback(): Deno.Listener | undefined {
+    try {
+        return Deno.listen({ hostname: '127.0.0.1', port: 0 });
+    } catch (error) {
+        if (isSandboxSocketError(error)) return undefined;
+        throw error;
+    }
 }
 
 function removeTree(path: string): void {
@@ -206,13 +202,8 @@ Deno.test('deno net: validation failures happen before opening sockets', async (
 });
 
 Deno.test({ name: 'deno net: tcp listen port 0 reports selected port and accepts a connection', timeout: 10000 }, async () => {
-    let listener: Deno.Listener;
-    try {
-        listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
-    }
+    const listener = listenLoopback();
+    if (listener === undefined) return;
     const addr = listener.addr as Deno.NetAddr;
     strictEqual(addr.transport, 'tcp');
     strictEqual(addr.hostname, '127.0.0.1');
@@ -254,13 +245,8 @@ Deno.test({ name: 'deno net: tcp listen port 0 reports selected port and accepts
 });
 
 Deno.test({ name: 'deno net: listener async iterator and Conn streams exchange bytes', timeout: 10000 }, async () => {
-    let listener: Deno.Listener;
-    try {
-        listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
-    }
+    const listener = listenLoopback();
+    if (listener === undefined) return;
 
     const addr = listener.addr as Deno.NetAddr;
     const encoder = new TextEncoder();
@@ -309,13 +295,8 @@ Deno.test({ name: 'deno net: listener async iterator and Conn streams exchange b
 });
 
 Deno.test({ name: 'deno net: listener close settles pending accept and async iterator', timeout: 10000 }, async () => {
-    let listener: Deno.Listener | undefined;
-    try {
-        listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
-    }
+    const listener = listenLoopback();
+    if (listener === undefined) return;
 
     const pending = listener.accept();
     await rejects(() => listener.accept(), Deno.errors.Busy);
@@ -327,13 +308,8 @@ Deno.test({ name: 'deno net: listener close settles pending accept and async ite
 });
 
 Deno.test({ name: 'deno net: async iterator next resolves done when listener closes', timeout: 10000 }, async () => {
-    let listener: Deno.Listener | undefined;
-    try {
-        listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
-    }
+    const listener = listenLoopback();
+    if (listener === undefined) return;
 
     const iterator = listener[Symbol.asyncIterator]();
     const next = iterator.next();
@@ -343,19 +319,14 @@ Deno.test({ name: 'deno net: async iterator next resolves done when listener clo
 });
 
 Deno.test({ name: 'deno net: listener async iterator break closes listener', timeout: 10000 }, async () => {
-    let listener: Deno.Listener | undefined;
+    const listener = listenLoopback();
+    if (listener === undefined) return;
     let client: Deno.Conn | undefined;
-    try {
-        listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
-    }
 
     try {
         const addr = listener.addr as Deno.NetAddr;
         const iterated = (async () => {
-            for await (const conn of listener!) {
+            for await (const conn of listener) {
                 conn.close();
                 break;
             }
@@ -364,13 +335,13 @@ Deno.test({ name: 'deno net: listener async iterator break closes listener', tim
         client.close();
         client = undefined;
         await withTimeout(iterated);
-        await rejects(() => withTimeout(listener!.accept(), 250), Deno.errors.BadResource);
+        await rejects(() => withTimeout(listener.accept(), 250), Deno.errors.BadResource);
     } catch (error) {
         if (isSandboxSocketError(error)) return;
         throw error;
     } finally {
         try { client?.close(); } catch {}
-        try { listener?.close(); } catch {}
+        try { listener.close(); } catch {}
     }
 });
 
@@ -391,13 +362,8 @@ Deno.test({ name: 'deno net: explicit undefined hostname binds wildcard address'
 });
 
 Deno.test({ name: 'deno net: tcp closeWrite half-closes writes while reads continue', timeout: 10000 }, async () => {
-    let listener: Deno.Listener;
-    try {
-        listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
-    }
+    const listener = listenLoopback();
+    if (listener === undefined) return;
     const addr = listener.addr as Deno.NetAddr;
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();

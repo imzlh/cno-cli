@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { fileURLToPath } from 'node:url';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 // The running binary, not a guessed path: `resolve('build/stage/cno')` has no `.exe`
 // and cno's spawn rejects that with ENOENT on win32 (real Node resolves it, since
@@ -28,20 +29,6 @@ const SPAWN_TEST_TIMEOUT_MS = 10_000;
 
 function sleep(ms: number): Promise<void> {
     return new Promise((r) => setTimeout(r, ms));
-}
-
-async function withTimeout<T>(promise: Promise<T>, ms = 3000): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        return await Promise.race([
-            promise,
-            new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
-            }),
-        ]);
-    } finally {
-        if (timer !== undefined) clearTimeout(timer);
-    }
 }
 
 function isSandboxSocketError(error: unknown): boolean {
