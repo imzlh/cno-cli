@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { serve } from 'bun';
 import { withTempDir } from '../_helpers/temp.ts';
 import { basename, dirname, join } from 'node:path';
@@ -25,7 +25,7 @@ const positiveSizePseudoFile = (() => {
     return undefined;
 })();
 
-async function makeAssetTree(root: string): Promise<string> {
+function makeAssetTree(root: string): string {
     const dir = join(root, 'assets');
     mkdirSync(join(dir, 'sub'), { recursive: true });
     writeFileSync(join(dir, 'style.css'), 'body { color: red; }\n');
@@ -38,7 +38,7 @@ async function makeAssetTree(root: string): Promise<string> {
 
 Deno.test({ name: 'bun: directory routes serve files with index resolution and redirects', timeout: 15000 }, async () => {
     await withTempDir('bun-serve-dir', async root => {
-        const dir = await makeAssetTree(root);
+        const dir = makeAssetTree(root);
         const server = serve({
             hostname: '127.0.0.1',
             port: 0,
@@ -102,7 +102,7 @@ Deno.test({ name: 'bun: directory routes serve files with index resolution and r
 
 Deno.test({ name: 'bun: directory routes reject traversal and non-canonical remainders', timeout: 15000 }, async () => {
     await withTempDir('bun-serve-dir-traversal', async root => {
-        const dir = await makeAssetTree(root);
+        const dir = makeAssetTree(root);
         // Content outside the served root that traversal must never reach.
         writeFileSync(join(root, 'secret.txt'), 'outside');
         symlinkSync(join(root, 'secret.txt'), join(dir, 'escape-link'));
@@ -158,7 +158,7 @@ Deno.test({ name: 'bun: directory routes reject traversal and non-canonical rema
 
 Deno.test({ name: 'bun: directory routes are shadowed by exact-route exclusions without encoded aliases', timeout: 15000 }, async () => {
     await withTempDir('bun-serve-dir-exclusion', async root => {
-        const dir = await makeAssetTree(root);
+        const dir = makeAssetTree(root);
         writeFileSync(join(dir, 'index.html'), 'root index');
         writeFileSync(join(dir, 'secret@.txt'), 'at secret');
         const server = serve({
@@ -201,76 +201,41 @@ Deno.test({ name: 'bun: directory routes are shadowed by exact-route exclusions 
 
 Deno.test({ name: 'bun: directory route values are validated and must end in /*', timeout: 15000 }, async () => {
     await withTempDir('bun-serve-dir-validate', async root => {
-        const dir = await makeAssetTree(root);
-        strictEqual(
-            (() => {
-                try {
-                    serve({ routes: { '/assets': { dir } } });
-                    return false;
-                } catch (error) {
-                    return error instanceof TypeError && /must end in/.test(error.message);
-                }
-            })(),
-            true,
+        const dir = makeAssetTree(root);
+        throws(
+            () => serve({ routes: { '/assets': { dir } } }),
+            error => error instanceof TypeError && /must end in/.test(error.message),
         );
-        strictEqual(
-            (() => {
-                try {
-                    serve({ routes: { '/assets/*': { dir: '' } } });
-                    return false;
-                } catch (error) {
-                    return error instanceof TypeError && /non-empty/.test(error.message);
-                }
-            })(),
-            true,
+        throws(
+            () => serve({ routes: { '/assets/*': { dir: '' } } }),
+            error => error instanceof TypeError && /non-empty/.test(error.message),
         );
-        strictEqual(
-            (() => {
-                try {
-                    serve({ routes: { '/assets/*': { dir, root: '/x' } } });
-                    return false;
-                } catch (error) {
-                    return error instanceof TypeError && /only "dir" and "statCache"/.test(error.message);
-                }
-            })(),
-            true,
+        throws(
+            () => serve({ routes: { '/assets/*': { dir, root: '/x' } } }),
+            error => error instanceof TypeError && /only "dir" and "statCache"/.test(error.message),
         );
-        strictEqual(
-            (() => {
-                try {
-                    serve({ routes: { '/assets/*': { dir, statCache: 'yes' } } });
-                    return false;
-                } catch (error) {
-                    return error instanceof TypeError && /statCache/.test(error.message);
-                }
-            })(),
-            true,
+        throws(
+            () => serve({ routes: { '/assets/*': { dir, statCache: 'yes' } } }),
+            error => error instanceof TypeError && /statCache/.test(error.message),
         );
         // A non-directory record stays rejected with the route-value error.
-        strictEqual(
-            (() => {
-                try {
-                    serve({ routes: { '/assets/*': { other: 1 } } });
-                    return false;
-                } catch (error) {
-                    return error instanceof TypeError;
-                }
-            })(),
-            true,
-        );
+        throws(() => serve({ routes: { '/assets/*': { other: 1 } } }), TypeError);
         // Valid option sets accept both forms of the statCache flag.
         for (const options of [{ dir }, { dir, statCache: false }]) {
             const server = serve({ routes: { '/assets/*': options } });
-            const response = await fetch(new URL('/assets/data.json', server.url));
-            deepStrictEqual(await response.json(), { ok: true });
-            await server.stop();
+            try {
+                const response = await fetch(new URL('/assets/data.json', server.url));
+                deepStrictEqual(await response.json(), { ok: true });
+            } finally {
+                await server.stop();
+            }
         }
     });
 });
 
 Deno.test({ name: 'bun: directory routes honor conditional GET with 304 responses', timeout: 15000 }, async () => {
     await withTempDir('bun-serve-dir-conditional', async root => {
-        const dir = await makeAssetTree(root);
+        const dir = makeAssetTree(root);
         const server = serve({
             hostname: '127.0.0.1',
             port: 0,
@@ -332,7 +297,7 @@ Deno.test({ name: 'bun: directory routes honor conditional GET with 304 response
 
 Deno.test({ name: 'bun: directory routes serve single ranges with 206 and 416', timeout: 15000 }, async () => {
     await withTempDir('bun-serve-dir-range', async root => {
-        const dir = await makeAssetTree(root);
+        const dir = makeAssetTree(root);
         const mtime = new Date('2023-11-14T00:00:00Z');
         utimesSync(join(dir, 'data.json'), mtime, mtime);
         const server = serve({
@@ -405,14 +370,11 @@ Deno.test({ name: 'bun: directory routes serve single ranges with 206 and 416', 
                 strictEqual(ignored.status, 200, validator);
                 deepStrictEqual(new Uint8Array(await ignored.arrayBuffer()), bytes, validator);
             }
-            const matchedDate = await fetch(url, { headers: { range: 'bytes=2-4', 'if-range': lastModified } });
-            strictEqual(matchedDate.status, 206);
-            deepStrictEqual(new Uint8Array(await matchedDate.arrayBuffer()), bytes.slice(2, 5));
-            const rfc850Date = await fetch(url, {
-                headers: { range: 'bytes=2-4', 'if-range': 'Tuesday, 14-Nov-23 00:00:00 GMT' },
-            });
-            strictEqual(rfc850Date.status, 206);
-            deepStrictEqual(new Uint8Array(await rfc850Date.arrayBuffer()), bytes.slice(2, 5));
+            for (const validator of [lastModified, 'Tuesday, 14-Nov-23 00:00:00 GMT']) {
+                const matchedDate = await fetch(url, { headers: { range: 'bytes=2-4', 'if-range': validator } });
+                strictEqual(matchedDate.status, 206, validator);
+                deepStrictEqual(new Uint8Array(await matchedDate.arrayBuffer()), bytes.slice(2, 5), validator);
+            }
 
             // Conditional GET still wins over Range.
             const conditional = await fetch(url, { headers: { range: 'bytes=0-1', 'if-none-match': etag } });

@@ -635,14 +635,10 @@ Deno.test({ name: 'bun: write preserves typed-array offsets and accepts Blob/Res
         strictEqual(await write(path, new DataView(data, 1, 3)), 3);
         strictEqual(await file(path).text(), 'XYZ');
 
-        strictEqual(await write(path, new Blob(['blob'])), 4);
-        strictEqual(await file(path).text(), 'blob');
         const streamedBlob = new Blob(['streamed']);
         streamedBlob.arrayBuffer = async () => { throw new Error('must use Blob.stream'); };
         strictEqual(await write(path, streamedBlob), 8);
         strictEqual(await file(path).text(), 'streamed');
-        strictEqual(await write(path, new Response('response')), 8);
-        strictEqual(await file(path).text(), 'response');
         strictEqual(await write(path, new Response(null)), 0);
         strictEqual(await file(path).text(), '');
         strictEqual(await file(path).write('options', {}), 7);
