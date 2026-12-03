@@ -15,11 +15,6 @@ const algorithm = import.meta.use('algorithm');
 const sysError = import.meta.use('error');
 
 type GitHubTreeNode = { path: string; type: string };
-type GitHubTreeResponse = {
-    tree?: GitHubTreeNode[];
-    truncated?: boolean;
-    message?: string;
-};
 
 type FetchAsync = typeof import('../../cno/src/webapi/fetch').fetchAsync;
 
@@ -159,7 +154,7 @@ function clearSourceBytecode(path: string): void {
     unlinkIfPresent(path + '.jsc.mt');
 }
 
-function parseGitHubTreeResponse(raw: string): GitHubTreeResponse {
+function parseGitHubTreeResponse(raw: string): GitHubTreeNode[] {
     const parsed: unknown = JSON.parse(raw);
     if (!isRecord(parsed)) throw new Error('GitHub tree response is not an object');
     const rawTree = parsed.tree;
@@ -167,11 +162,11 @@ function parseGitHubTreeResponse(raw: string): GitHubTreeResponse {
         ? rawTree.filter((item): item is GitHubTreeNode =>
             isRecord(item) && typeof item.path === 'string' && typeof item.type === 'string')
         : undefined;
-    return {
-        tree,
-        truncated: parsed.truncated === true,
-        message: typeof parsed.message === 'string' ? parsed.message : undefined,
-    };
+    const truncated = parsed.truncated === true;
+    const message = typeof parsed.message === 'string' ? parsed.message : undefined;
+    if (message) throw new Error(`GitHub API: ${message}`);
+    if (!tree || truncated) throw new Error('GitHub tree truncated or missing');
+    return tree;
 }
 
 const HOME = os.homeDir || ((os.platform === 'windows' || os.platform === 'win32') ? (readEnv('USERPROFILE') || '') : (readEnv('HOME') || '/root'));
@@ -547,10 +542,7 @@ async function installRemote(cacheDir: string, revision: string, fetchAsync: Fet
     const treeJson = engine.decodeString(await treeResp.arrayBuffer());
     const tree = parseGitHubTreeResponse(treeJson);
 
-    if (tree.message) throw new Error(`GitHub API: ${tree.message}`);
-    if (!tree.tree || tree.truncated) throw new Error('GitHub tree truncated or missing');
-
-    const polyfillFiles = tree.tree.filter(n =>
+    const polyfillFiles = tree.filter(n =>
         n.type === 'blob'
         && n.path.startsWith('src/')
         && validateRemoteSourcePath(n.path.slice('src/'.length)));
