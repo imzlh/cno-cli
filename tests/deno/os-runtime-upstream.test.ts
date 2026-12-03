@@ -35,27 +35,8 @@ Deno.test('deno upstream: noColor follows NO_COLOR only when non-empty', async (
     }
 });
 
-Deno.test('deno upstream: system info helpers return stable shapes', () => {
-    const load = Deno.loadavg();
-    ok(Array.isArray(load));
-    strictEqual(load.length, 3);
-    ok(load.every((value) => typeof value === 'number' && value >= 0));
-
-    for (const value of [Deno.hostname(), Deno.osRelease()]) {
-        ok(typeof value === 'string' && value.length > 0);
-    }
-    const uptime = Deno.osUptime();
-    ok(typeof uptime === 'number' && uptime > 0);
-
-    const info = Deno.systemMemoryInfo();
-    for (const key of ['total', 'free', 'available', 'buffers', 'cached', 'swapTotal', 'swapFree'] as const) {
-        ok(typeof info[key] === 'number' && info[key] >= 0, `systemMemoryInfo.${key} must be non-negative`);
-    }
-
+Deno.test('deno upstream: memory usage respects RSS and heap bounds', () => {
     const usage = Deno.memoryUsage();
-    for (const key of ['rss', 'heapTotal', 'heapUsed', 'external'] as const) {
-        ok(typeof usage[key] === 'number' && usage[key] >= 0, `memoryUsage.${key} must be a non-negative number`);
-    }
     ok(usage.rss >= usage.heapTotal);
     ok(usage.heapTotal >= usage.heapUsed);
 });

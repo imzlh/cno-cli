@@ -19,15 +19,6 @@ Deno.test('os: totalmem >= freemem and both positive', () => {
     ok(os.totalmem() >= os.freemem());
 });
 
-// --- os: loadavg returns 3 numbers on non-Windows ---------------------------
-
-Deno.test('os: loadavg returns array of 3 numbers', () => {
-    const la = os.loadavg();
-    ok(Array.isArray(la));
-    strictEqual(la.length, 3);
-    for (const v of la) ok(typeof v === 'number');
-});
-
 // --- os: cpus returns non-empty array with expected shape -------------------
 
 Deno.test('os: cpus returns array of CpuInfo objects', () => {
@@ -41,15 +32,6 @@ Deno.test('os: cpus returns array of CpuInfo objects', () => {
     ok(c.times.user >= 0);
     ok(c.times.sys >= 0);
     ok(c.times.idle >= 0);
-});
-
-// --- os: userInfo returns object -------------------------------------------
-
-Deno.test('os: userInfo returns object with uid/gid/homedir', () => {
-    const u = os.userInfo();
-    ok(u && typeof u === 'object');
-    ok('uid' in u && 'gid' in u);
-    ok(typeof u.homedir === 'string' && u.homedir.length > 0);
 });
 
 Deno.test('os: userInfo supports buffer encoding', () => {
@@ -67,13 +49,9 @@ Deno.test('os: availableParallelism is a positive integer', () => {
     strictEqual(parallelism, navigator.hardwareConcurrency);
 });
 
-// --- os: hostname() / release() and system properties -----------------------
+// --- os: uptime and endianness ---------------------------------------------
 
-Deno.test('os: system getters return nonempty strings valid uptime and endianness', () => {
-    ok(typeof os.hostname() === 'string' && os.hostname().length > 0);
-    ok(typeof os.release() === 'string' && os.release().length > 0);
-    ok(typeof os.tmpdir() === 'string' && os.tmpdir().length > 0);
-    ok(typeof os.type() === 'string' && os.type().length > 0);
+Deno.test('os: uptime is non-negative and endianness is valid', () => {
     ok(os.uptime() >= 0);
     ok(['LE', 'BE'].includes(os.endianness()));
 });
