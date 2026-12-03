@@ -17,11 +17,15 @@ Deno.test('async_hooks: hooks sharing callbacks have independent registrations',
     const first = createHook(callbacks).enable();
     const second = createHook(callbacks).enable();
     try {
-        first.enable();
+        strictEqual(first.enable(), first);
         const resource = new AsyncResource('shared-callbacks');
         resource.runInAsyncScope(() => {});
-        first.disable();
+        strictEqual(first.disable(), first);
         resource.runInAsyncScope(() => {});
+        first.enable();
+        resource.runInAsyncScope(() => {});
+        first.disable();
+        second.disable();
         first.enable();
         resource.runInAsyncScope(() => {});
         deepStrictEqual(calls, [
@@ -29,6 +33,7 @@ Deno.test('async_hooks: hooks sharing callbacks have independent registrations',
             'before', 'before', 'after', 'after',
             'before', 'after',
             'before', 'before', 'after', 'after',
+            'before', 'after',
         ]);
         resource.emitDestroy();
     } finally {

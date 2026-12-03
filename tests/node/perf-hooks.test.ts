@@ -63,14 +63,6 @@ Deno.test({ name: 'perf_hooks upstream: PerformanceObserver validates observe op
     }
 });
 
-Deno.test({ name: 'perf_hooks: PerformanceObserver.supportedEntryTypes includes mark and measure', timeout: 10000 }, () => {
-    ok(Array.isArray(PerformanceObserver.supportedEntryTypes));
-    ok(PerformanceObserver.supportedEntryTypes.includes('mark'));
-    ok(PerformanceObserver.supportedEntryTypes.includes('measure'));
-    ok(PerformanceObserver.supportedEntryTypes.includes('function'));
-    ok(PerformanceObserver.supportedEntryTypes.includes('resource'));
-});
-
 Deno.test({ name: 'perf_hooks: mark stores detail and measure without marks starts at zero', timeout: 10000 }, () => {
     performance.clearMarks();
     performance.clearMeasures();

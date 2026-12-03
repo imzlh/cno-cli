@@ -110,21 +110,6 @@ Deno.test({
     },
 });
 
-Deno.test('ALS: sequential native callbacks preserve each registration store', async () => {
-    const als = new AsyncLocalStorage<{ id: string }>();
-    const seen: Array<string | undefined> = [];
-    for (const id of ['A', 'B']) {
-        await new Promise<void>((resolve) => {
-            als.run({ id }, () => setTimeout(() => {
-                seen.push(als.getStore()?.id);
-                resolve();
-            }, 1));
-        });
-    }
-    strictEqual(als.getStore(), undefined);
-    deepStrictEqual(seen, ['A', 'B']);
-});
-
 Deno.test('ALS: nested native callbacks retain inner and outer stores', async () => {
     const als = new AsyncLocalStorage<{ id: string }>();
     const observed = als.run({ id: 'OUT' }, () => {

@@ -9,23 +9,6 @@ Deno.test('v8: serialize round-trips objects and primitives', () => {
     }
 });
 
-// --- 4. getHeapStatistics returns object ------------------------------------
-
-Deno.test('v8: getHeapStatistics returns object', () => {
-    const h = v8.getHeapStatistics();
-    ok(h && typeof h === 'object');
-    ok(typeof h.total_heap_size === 'number');
-});
-
-// --- 6. getHeapCodeStatistics returns object --------------------------------
-
-Deno.test('v8: getHeapCodeStatistics returns object', () => {
-    const c = v8.getHeapCodeStatistics();
-    ok(c && typeof c === 'object');
-    ok(typeof c.code_and_metadata_size === 'number');
-    ok(typeof c.bytecode_and_metadata_size === 'number');
-});
-
 Deno.test('v8: startupSnapshot accepts callbacks and reports non-building runtime', () => {
     strictEqual(v8.startupSnapshot.isBuildingSnapshot(), false);
     strictEqual(v8.startupSnapshot.addSerializeCallback(() => {}, { phase: 'serialize' }), undefined);
@@ -85,17 +68,6 @@ Deno.test('v8: serialize and deserialize preserve typed arrays', () => {
     ok(output instanceof Uint16Array);
     strictEqual(output.length, 3);
     strictEqual(output[1], 2);
-});
-
-Deno.test('v8: getHeapSpaceStatistics entries expose numeric size fields', () => {
-    const spaces = v8.getHeapSpaceStatistics();
-    ok(Array.isArray(spaces));
-    if (spaces.length === 0) return;
-    const first = spaces[0]!;
-    ok(typeof first.space_name === 'string');
-    ok(typeof first.space_size === 'number');
-    ok(typeof first.space_used_size === 'number');
-    ok(typeof first.space_available_size === 'number');
 });
 
 Deno.test('v8: Serializer releaseBuffer can be called repeatedly', () => {

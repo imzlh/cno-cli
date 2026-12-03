@@ -1,15 +1,5 @@
 import { deepStrictEqual, strictEqual } from 'node:assert';
-import { AsyncLocalStorage, AsyncResource, createHook } from 'node:async_hooks';
-
-Deno.test('async_hooks: the final hook can be disabled and enabled again', () => {
-    const first = createHook({});
-    const second = createHook({});
-    first.enable();
-    second.enable();
-    first.disable();
-    second.disable();
-    first.enable().disable();
-});
+import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 
 Deno.test('async_hooks: replacing stores preserves captured contexts', async () => {
     const first = new AsyncLocalStorage<string>();

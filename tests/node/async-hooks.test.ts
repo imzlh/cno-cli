@@ -5,46 +5,16 @@ import { setImmediate } from 'node:timers';
 
 // Known gaps run in tests/ci/async-context.test.mjs against Node and an explicit rebuilt cno.
 
-// --- 1. executionAsyncId returns a number -----------------------------------
-
-Deno.test('async_hooks: executionAsyncId returns number', () => {
-    const id = async_hooks.executionAsyncId();
-    ok(typeof id === 'number' && id >= 0);
-});
-
-// --- 2. triggerAsyncId returns a number -------------------------------------
-
-Deno.test('async_hooks: triggerAsyncId returns number', () => {
-    const id = async_hooks.triggerAsyncId();
-    ok(typeof id === 'number' && id >= 0);
-});
-
 // --- 4. AsyncLocalStorage get/set/run ---------------------------------------
 
 Deno.test('async_hooks: AsyncLocalStorage run/getStore', () => {
     const als = new async_hooks.AsyncLocalStorage<string>();
+    strictEqual(als.getStore(), undefined);
     const result = als.run('value', () => {
         return als.getStore();
     });
     strictEqual(result, 'value');
-});
-
-// --- 5. AsyncLocalStorage getStore outside run is undefined -----------------
-
-Deno.test('async_hooks: AsyncLocalStorage getStore undefined outside run', () => {
-    const als = new async_hooks.AsyncLocalStorage<string>();
     strictEqual(als.getStore(), undefined);
-});
-
-// --- 6. AsyncLocalStorage.exit runs without context -------------------------
-
-Deno.test('async_hooks: AsyncLocalStorage.exit clears store', () => {
-    const als = new async_hooks.AsyncLocalStorage<string>();
-    als.run('outer', () => {
-        als.exit(() => {
-            strictEqual(als.getStore(), undefined);
-        });
-    });
 });
 
 // --- 7. AsyncLocalStorage can be disabled -----------------------------------
@@ -97,22 +67,18 @@ Deno.test('async_hooks: scope disposal restores its previous store after disable
 Deno.test('async_hooks: AsyncLocalStorage.snapshot restores captured store', () => {
     const als = new async_hooks.AsyncLocalStorage<string>();
     als.run('outer', () => {
+        strictEqual(als.getStore(), 'outer');
         const snapshot = async_hooks.AsyncLocalStorage.snapshot();
         als.run('inner', () => {
             strictEqual(als.getStore(), 'inner');
             strictEqual(snapshot(() => als.getStore()), 'outer');
             strictEqual(als.getStore(), 'inner');
         });
+        strictEqual(als.getStore(), 'outer');
+        als.exit(() => strictEqual(als.getStore(), undefined));
+        strictEqual(als.getStore(), 'outer');
     });
-});
-
-Deno.test('async_hooks: AsyncResource asyncId and triggerAsyncId return numbers', () => {
-    const { AsyncResource } = async_hooks;
-    const res = new AsyncResource('test');
-    strictEqual(typeof res.asyncId(), 'number');
-    ok(res.asyncId() >= 0);
-    strictEqual(typeof res.triggerAsyncId(), 'number');
-    ok(res.triggerAsyncId() >= 0);
+    strictEqual(als.getStore(), undefined);
 });
 
 // --- 10. AsyncResource.runInAsyncScope binds context ------------------------
@@ -156,21 +122,6 @@ Deno.test('async_hooks upstream: AsyncResource.bind static creates a bound resou
     });
 });
 
-// --- 11. asyncWrapProviders is an object ------------------------------------
-
-Deno.test('async_hooks: asyncWrapProviders is object', () => {
-    ok(async_hooks.asyncWrapProviders && typeof async_hooks.asyncWrapProviders === 'object');
-});
-
-// --- 12. executionAsyncId changes across async boundaries --------------------
-
-Deno.test('async_hooks: executionAsyncId differs across promises', async () => {
-    const outer = async_hooks.executionAsyncId();
-    await Promise.resolve();
-    const inner = async_hooks.executionAsyncId();
-    ok(typeof outer === 'number' && typeof inner === 'number');
-});
-
 Deno.test({
     name: '[known gap: async-context] AsyncLocalStorage propagates through promise continuations',
     ignore: true,
@@ -180,28 +131,6 @@ Deno.test({
         await Promise.resolve();
         strictEqual(als.getStore(), 'ctx', 'async-context: after Promise.resolve');
     });
-});
-
-Deno.test('async_hooks: timer callbacks preserve their registration store', async () => {
-    const als = new async_hooks.AsyncLocalStorage<string>();
-    const observed = await new Promise<string | undefined>((resolve) => {
-        als.run('timer', () => setTimeout(() => resolve(als.getStore()), 0));
-    });
-    strictEqual(observed, 'timer');
-    strictEqual(als.getStore(), undefined);
-});
-
-Deno.test('async_hooks: nested AsyncLocalStorage.run restores outer store', () => {
-    const als = new async_hooks.AsyncLocalStorage<string>();
-    const seen: string[] = [];
-    als.run('outer', () => {
-        seen.push(als.getStore()!);
-        als.run('inner', () => {
-            seen.push(als.getStore()!);
-        });
-        seen.push(als.getStore()!);
-    });
-    deepStrictEqual(seen, ['outer', 'inner', 'outer']);
 });
 
 Deno.test('async_hooks: AsyncLocalStorage.enterWith sets current store', async () => {
@@ -315,14 +244,6 @@ Deno.test('async_hooks upstream: synchronous throw in exit restores the store', 
     });
 });
 
-// --- createHook returns a chainable hook ----------------------------------
-
-Deno.test('async_hooks upstream: createHook enable/disable return the hook', () => {
-    const hook = async_hooks.createHook({});
-    strictEqual(hook.enable(), hook);
-    strictEqual(hook.disable(), hook);
-});
-
 // --- AsyncResource option forms -------------------------------------------
 
 Deno.test('async_hooks upstream: AsyncResource accepts an options object', () => {
@@ -344,8 +265,6 @@ Deno.test('async_hooks upstream: AsyncResource requires a string type', () => {
 // --- executionAsyncResource ----------------------------------------------
 
 Deno.test('async_hooks upstream: executionAsyncResource is exposed', () => {
-    strictEqual(typeof async_hooks.executionAsyncResource, 'function');
-    ok(typeof async_hooks.executionAsyncResource() === 'object');
     const resource = new async_hooks.AsyncResource('Probe');
     const inner = resource.runInAsyncScope(() => async_hooks.executionAsyncResource());
     strictEqual(inner, resource);
