@@ -116,15 +116,12 @@ Deno.test('webapi: a throwing lock callback rejects the caller WITHOUT leaking a
     // OBSERVED 2026-08-03: cno leaked 1, deno 2.9.3 leaked 0; both rejected the
     // caller with the original error. Both halves are asserted here: silencing
     // the report by swallowing the error would be a worse bug than the leak.
-    let caught: Error | undefined;
     const leaks = await countLeaks(async () => {
-        try {
-            await navigator.locks.request('test-lock-leak', () => { throw new Error('leak probe'); });
-        } catch (e) {
-            caught = e as Error;
-        }
+        await rejects(
+            () => navigator.locks.request('test-lock-leak', () => { throw new Error('leak probe'); }),
+            { message: 'leak probe' },
+        );
     });
-    strictEqual(caught?.message, 'leak probe', 'the caller must still reject with the original error');
     strictEqual(leaks, 0, 'a rejection the caller handles must not be reported as unhandled');
     strictEqual(await isHeld('test-lock-leak'), false, 'the lock must be released after the callback throws');
 });
