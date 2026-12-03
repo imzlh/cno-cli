@@ -13,6 +13,31 @@ function listen(server: net.Server): Promise<void> {
     });
 }
 
+async function withServer(server: net.Server, run: (port: number) => Promise<void>): Promise<void> {
+    await listen(server);
+    try {
+        const addr = server.address();
+        if (!addr || typeof addr === 'string') throw new Error('no port');
+        await run(addr.port);
+    } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+}
+
+function connectTlsBody(port: number): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+            socket.setEncoding('utf8');
+        });
+        let data = '';
+        socket.on('data', (chunk: string) => {
+            data += chunk;
+        });
+        socket.on('end', () => resolve(data));
+        socket.on('error', reject);
+    });
+}
+
 // --- 6. rootCertificates is an array of strings ---------------------------
 
 Deno.test({ name: 'tls: rootCertificates is an array of strings', timeout: 10000 }, () => {
@@ -73,28 +98,10 @@ Deno.test({ name: 'tls: createServer completes a real TLS round-trip', timeout: 
         socket.end('secure-ok');
     });
 
-    await listen(server);
-
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-
-        const body = await new Promise<string>((resolve, reject) => {
-            const socket = tls.connect({ port: addr.port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
-                socket.setEncoding('utf8');
-            });
-            let data = '';
-            socket.on('data', (chunk: string) => {
-                data += chunk;
-            });
-            socket.on('end', () => resolve(data));
-            socket.on('error', reject);
-        });
-
+    await withServer(server, async (port) => {
+        const body = await connectTlsBody(port);
         strictEqual(body, 'secure-ok');
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    });
 });
 
 Deno.test({ name: 'tls: TLSSocket resumes a paused socket with buffered handshake bytes', timeout: 10000 }, async () => {
@@ -119,14 +126,9 @@ Deno.test({ name: 'tls: TLSSocket resumes a paused socket with buffered handshak
         socket.resume();
     });
 
-    await listen(server);
-
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-
+    await withServer(server, async (port) => {
         const body = await new Promise<string>((resolve, reject) => {
-            const tcp = net.connect({ port: addr.port, host: '127.0.0.1' });
+            const tcp = net.connect({ port, host: '127.0.0.1' });
             tcp.once('connect', () => {
                 tcp.write(Buffer.alloc(4));
                 const socket = tls.connect({ socket: tcp, rejectUnauthorized: false }, () => {
@@ -143,9 +145,7 @@ Deno.test({ name: 'tls: TLSSocket resumes a paused socket with buffered handshak
         });
 
         strictEqual(body, 'secure-ok');
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    });
 });
 
 Deno.test({ name: 'tls: TLSSocket starts after unshifted ClientHello bytes', timeout: 10000 }, async () => {
@@ -171,28 +171,10 @@ Deno.test({ name: 'tls: TLSSocket starts after unshifted ClientHello bytes', tim
         socket.resume();
     });
 
-    await listen(server);
-
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-
-        const body = await new Promise<string>((resolve, reject) => {
-            const socket = tls.connect({ port: addr.port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
-                socket.setEncoding('utf8');
-            });
-            let data = '';
-            socket.on('data', (chunk: string) => {
-                data += chunk;
-            });
-            socket.on('end', () => resolve(data));
-            socket.on('error', reject);
-        });
-
+    await withServer(server, async (port) => {
+        const body = await connectTlsBody(port);
         strictEqual(body, 'secure-ok');
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    });
 });
 
 Deno.test({ name: 'tls: TLSSocket starts after a framed prefix with tail bytes', timeout: 10000 }, async () => {
@@ -232,14 +214,9 @@ Deno.test({ name: 'tls: TLSSocket starts after a framed prefix with tail bytes',
         socket.resume();
     });
 
-    await listen(server);
-
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-
+    await withServer(server, async (port) => {
         const body = await new Promise<string>((resolve, reject) => {
-            const tcp = net.connect({ port: addr.port, host: '127.0.0.1' });
+            const tcp = net.connect({ port, host: '127.0.0.1' });
             tcp.once('connect', () => {
                 tcp.write(frame);
                 const socket = tls.connect({ socket: tcp, rejectUnauthorized: false }, () => {
@@ -256,9 +233,7 @@ Deno.test({ name: 'tls: TLSSocket starts after a framed prefix with tail bytes',
         });
 
         strictEqual(body, 'secure-ok');
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    });
 });
 
 Deno.test({ name: 'tls: TLSSocket continues after a partial framed ClientHello tail', timeout: 10000 }, async () => {
@@ -332,17 +307,7 @@ Deno.test({ name: 'tls: TLSSocket continues after a partial framed ClientHello t
         const proxyAddr = proxy.address();
         if (!proxyAddr || typeof proxyAddr === 'string') throw new Error('no proxy port');
 
-        const body = await new Promise<string>((resolve, reject) => {
-            const socket = tls.connect({ port: proxyAddr.port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
-                socket.setEncoding('utf8');
-            });
-            let data = '';
-            socket.on('data', (chunk: string) => {
-                data += chunk;
-            });
-            socket.on('end', () => resolve(data));
-            socket.on('error', reject);
-        });
+        const body = await connectTlsBody(proxyAddr.port);
 
         strictEqual(body, 'secure-ok');
     } finally {
