@@ -10,19 +10,12 @@ Deno.test('dgram edge: createSocket validates socket type before native UDP init
 });
 
 Deno.test('dgram edge: address and remoteAddress report unbound state', () => {
-    for (const check of [
-        (socket: dgram.Socket) => {
-            throws(() => socket.address(), /EBADF/);
-            throws(() => socket.remoteAddress(), /Not connected/);
-        },
-        (socket: dgram.Socket) => throws(() => socket.remoteAddress(), /Not connected/),
-    ]) {
-        const socket = dgram.createSocket('udp4');
-        try {
-            check(socket);
-        } finally {
-            socket.close();
-        }
+    const socket = dgram.createSocket('udp4');
+    try {
+        throws(() => socket.address(), /EBADF/);
+        throws(() => socket.remoteAddress(), /Not connected/);
+    } finally {
+        socket.close();
     }
 });
 

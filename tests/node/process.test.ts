@@ -54,12 +54,7 @@ Deno.test('process: cwd and chdir round-trip', () => {
 Deno.test('process upstream: chdir failure is a Node-style ENOENT error', () => {
     throws(
         () => process.chdir('non-existent-directory-name-for-cno-tests'),
-        (err: NodeJS.ErrnoException) => {
-            strictEqual(err.code, 'ENOENT');
-            strictEqual(err.syscall, 'chdir');
-            strictEqual(err.path, 'non-existent-directory-name-for-cno-tests');
-            return true;
-        },
+        { code: 'ENOENT', syscall: 'chdir', path: 'non-existent-directory-name-for-cno-tests' },
     );
 });
 
@@ -563,11 +558,9 @@ Deno.test('process: emitWarning emits warning event with code and detail', async
         process.off('warning', onWarning);
     }
 
-    strictEqual(warnings.length, 1);
-    strictEqual(warnings[0]!.name, 'Warning');
-    strictEqual(warnings[0]!.message, 'warn-message');
-    strictEqual(warnings[0]!.code, 'CODE1');
-    strictEqual(warnings[0]!.detail, 'detail-text');
+    deepStrictEqual(warnings, [
+        { name: 'Warning', message: 'warn-message', code: 'CODE1', detail: 'detail-text' },
+    ]);
 });
 
 Deno.test('process: rawListeners exposes once wrapper and removeAllListeners clears event', () => {
@@ -755,7 +748,7 @@ Deno.test('process: report.writeReport writes JSON and returns path', () => {
         process.report.filename = 'diag.json';
         const path = process.report.writeReport();
         ok(typeof path === 'string' && path.length > 0);
-        ok(path.endsWith('diag.json') || path.includes('diag.json'));
+        ok(path.includes('diag.json'));
         const text = Deno.readTextFileSync(path);
         const parsed = JSON.parse(text);
         ok(parsed.header);
