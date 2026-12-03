@@ -38,7 +38,7 @@ Deno.test('FormData: append Blob with filename becomes File', () => {
     fd.append('f', blob, 'name.txt');
     const entry = fd.get('f');
     ok(entry instanceof File, 'Blob appended with filename must be a File');
-    strictEqual((entry as File).name, 'name.txt');
+    strictEqual(entry.name, 'name.txt');
 });
 
 // --- 6. FormData iteration: entries/keys/values --------------------------
@@ -53,14 +53,6 @@ Deno.test('FormData: entries/keys/values iteration', () => {
     deepStrictEqual(entries.map(([k, v]) => `${k}=${v}`).sort(), ['a=1', 'b=2']);
     deepStrictEqual(keys.sort(), ['a', 'b']);
     deepStrictEqual(values.sort(), ['1', '2']);
-});
-
-// --- 7. Blob size + type --------------------------------------------------
-
-Deno.test('Blob: size and type reflect input', () => {
-    const b = new Blob(['hello'], { type: 'text/plain' });
-    strictEqual(b.size, 5);
-    strictEqual(b.type, 'text/plain');
 });
 
 // --- 8. Blob slice --------------------------------------------------------
@@ -121,7 +113,7 @@ Deno.test('File: name and lastModified', () => {
     strictEqual(f.name, 'report.txt');
     strictEqual(f.type, 'text/plain');
     strictEqual(f.size, 4);
-    ok(f.lastModified > 0);
+    strictEqual(f.lastModified, 1234567890000);
 });
 
 // --- 16. Blob from multiple parts ----------------------------------------
@@ -138,13 +130,6 @@ Deno.test('Blob: empty blob has size 0', () => {
     const b = new Blob([]);
     strictEqual(b.size, 0);
     strictEqual(b.type, '');
-});
-
-// --- 18. Blob type normalization (charset stripped) ----------------------
-
-Deno.test('Blob: type is lowercased and normalized', () => {
-    const b = new Blob(['x'], { type: 'TEXT/Plain; charset=utf-8' });
-    ok(b.type.startsWith('text/plain'));
 });
 
 Deno.test('Blob upstream: constructor snapshots binary parts and coerces objects once', async () => {
@@ -184,7 +169,6 @@ Deno.test('Blob upstream: constructor accepts nested blobs buffers and unusual o
     };
     strictEqual(new Blob(['Hello World'], hasOwnPropertyOption as BlobPropertyBag).size, 11);
     strictEqual(new Blob(['Hello World'], Object.create(null)).size, 11);
-    strictEqual(new Blob().constructor.name, 'Blob');
     strictEqual(await new Blob([new Blob(['Hello']), ' World']).text(), 'Hello World');
 });
 

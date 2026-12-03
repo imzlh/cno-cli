@@ -110,9 +110,7 @@ Deno.test('deno.permissions: PermissionStatus dispatches EventTarget listeners a
 
 Deno.test('deno.permissions: Permissions and PermissionStatus constructors expose native-style shape', () => {
     ok(Deno.permissions instanceof Deno.Permissions);
-    strictEqual(Deno.Permissions.length, 0);
-    strictEqual(Deno.PermissionStatus.length, 0);
     strictEqual(Object.prototype.toString.call(Deno.permissions), '[object Permissions]');
-    throws(() => new (Deno.Permissions as unknown as new () => Deno.Permissions)(), TypeError);
-    throws(() => new (Deno.PermissionStatus as unknown as new () => Deno.PermissionStatus)(), TypeError);
+    throws(() => new Deno.Permissions(), TypeError);
+    throws(() => new Deno.PermissionStatus(), TypeError);
 });

@@ -35,18 +35,6 @@ const SHA1 = 'AD:61:A1:0E:89:84:F8:32:E5:00:2B:AA:01:A3:E3:33:4B:FE:CD:E1';
 const SHA256 = 'BF:A5:6F:AA:F6:ED:3D:9A:CE:07:2A:10:5F:67:48:F5:08:4C:FE:7A:AA:15:EF:A9:24:55:AD:56:9F:FE:7E:71';
 const SHA512 = 'D8:51:9E:AD:9D:69:A7:3D:97:25:60:E3:27:46:24:75:B3:25:F2:B1:46:70:5D:2B:4D:3F:F6:08:E7:AF:B0:1B:DF:68:12:A1:BD:AA:8F:EF:01:58:EA:0C:F2:4A:79:9F:A6:15:9B:B2:C5:A4:EB:D8:E7:15:FF:24:2D:08:6A:95';
 
-function certificateInputs(raw: Uint8Array): (ArrayBuffer | ArrayBufferView)[] {
-    const padded = new Uint8Array(raw.byteLength + 6);
-    padded.set(raw, 3);
-    const view = padded.subarray(3, 3 + raw.byteLength);
-    const arrayBuffer = padded.buffer.slice(3, 3 + raw.byteLength) as ArrayBuffer;
-    return [
-        arrayBuffer,
-        view,
-        new DataView(view.buffer, view.byteOffset, view.byteLength),
-    ];
-}
-
 Deno.test('crypto.X509Certificate reads certificate metadata and byte inputs', () => {
     const certificate = new crypto.X509Certificate(CERTIFICATE);
     strictEqual(certificate.subject, 'C=CN\nO=CNO\nCN=example.test\nemailAddress=test@example.test');
@@ -79,7 +67,15 @@ Deno.test('crypto.X509Certificate reads certificate metadata and byte inputs', (
     strictEqual(certificate.publicKey, certificate.publicKey);
 
     const raw = certificate.raw;
-    for (const input of certificateInputs(raw)) {
+    const padded = new Uint8Array(raw.byteLength + 6);
+    padded.set(raw, 3);
+    const view = padded.subarray(3, 3 + raw.byteLength);
+    const inputs: (ArrayBuffer | ArrayBufferView)[] = [
+        padded.buffer.slice(3, 3 + raw.byteLength),
+        view,
+        new DataView(view.buffer, view.byteOffset, view.byteLength),
+    ];
+    for (const input of inputs) {
         const candidate = new crypto.X509Certificate(input);
         strictEqual(candidate.subject, certificate.subject);
         strictEqual(candidate.serialNumber, certificate.serialNumber);

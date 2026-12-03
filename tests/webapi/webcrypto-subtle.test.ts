@@ -285,7 +285,7 @@ Deno.test('webcrypto upstream: HMAC generation uses hash block-size defaults for
 });
 
 Deno.test('webcrypto upstream: CryptoKey has native-like shape and is not directly constructable', async () => {
-    throws(() => new (CryptoKey as unknown as { new(): CryptoKey })(), TypeError);
+    throws(() => new CryptoKey(), TypeError);
 
     const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     strictEqual(key instanceof CryptoKey, true);

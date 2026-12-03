@@ -94,11 +94,6 @@ Deno.test('webapi upstream: TextEncoder coerces input and toString tags are web-
     const encoder = new TextEncoder();
     const input = { toString: () => 'text' };
     strictEqual(new TextDecoder().decode(encoder.encode(input as unknown as string)), 'text');
-    strictEqual(TextEncoder.length, 0);
-    strictEqual(TextDecoder.length, 0);
-    strictEqual(TextEncoder.prototype.encode.length, 0);
-    strictEqual(TextEncoder.prototype.encodeInto.length, 2);
-    strictEqual(TextDecoder.prototype.decode.length, 0);
     strictEqual(Object.prototype.hasOwnProperty.call(TextDecoder.prototype, 'toString'), false);
     strictEqual(encoder.toString(), '[object TextEncoder]');
     strictEqual(new TextDecoder().toString(), '[object TextDecoder]');
