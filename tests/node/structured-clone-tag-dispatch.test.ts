@@ -1,41 +1,7 @@
-/*
- * structuredClone tag-based dispatch: fidelity guards.
- *
- * WHY THIS FILE EXISTS
- * `cloneValue` used to identify a value's type by *calling* prototype accessors and
- * catching the TypeError -- five `valueOf` probes in `cloneBoxedPrimitive`, plus
- * `isSharedArrayBuffer` and `isArrayBufferView`. Seven caught exceptions per ordinary
- * object. In QuickJS a caught throw costs ~13-48us, which measured 0.44ms per object:
- * cloning an array of 2000 plain objects took ~1018ms against node's ~1ms.
- *
- * The fix routes on `Object.prototype.toString`, which reads internal slots. That is
- * ~19x cheaper, and it is also where a naive implementation silently breaks, because
- * the tag is NOT trustworthy on its own:
- *
- *   1. `Symbol.toStringTag` is user-settable. `{[Symbol.toStringTag]:'Map'}` reports
- *      `[object Map]` while being an ordinary object. Worse, node NEVER reads
- *      @@toStringTag at all -- measured: a spoofed tag *getter* records zero invocations
- *      and a *throwing* tag getter does not surface. So the guard has to be
- *      `Symbol.toStringTag in value` (a [[HasProperty]], which does not run getters),
- *      with `toString` called ONLY when that is false.
- *   2. Cross-realm objects fail `instanceof` but must still clone. They inherit
- *      @@toStringTag from their own realm's prototypes, so the gate routes them to the
- *      slot-based `engine.*` predicates.
- *   3. A view whose prototype chain has been severed from @@toStringTag reports
- *      `[object Object]` yet is still a real view. Measured: node clones it as a real
- *      Uint8Array. A pure tag test gets this wrong; `ArrayBuffer.isView` gets it right.
- *
- * WHAT IS ASSERTED, AND AGAINST WHAT
- * Every expectation below was measured against node v24.18.0 on the same machine and
- * matches it. The values are node's answers, not this implementation's.
- *
- * TWO ENTRY POINTS, DELIBERATELY
- * `globalThis.structuredClone` is installed by `cno/src/webapi/basic.ts`, which is
- * esbuild-bundled into cno.exe -- so it carries a BAKED copy of this module and does not
- * observe edits to the source until a rebuild. The direct import below loads
- * `cno/src/node/_internal/structured-clone.ts` from the working tree, so it exercises the
- * live source today. Both entry points are checked against the same explicit expectations.
- */
+// Node v24.18.0 fidelity: dispatch must use internal slots, without reading
+// user-defined tags or valueOf. Tags and prototypes cannot establish a brand,
+// especially across realms or after prototype surgery.
+// Check both live source and the global's bundled copy; the latter needs a rebuild.
 import { strictEqual, deepStrictEqual, ok, throws } from 'node:assert';
 import { structuredCloneWithTransfer } from '../../cno/src/node/_internal/structured-clone.ts';
 
@@ -48,9 +14,7 @@ const ENTRIES: ReadonlyArray<readonly [string, CloneFn]> = [
 
 const tagOf = (v: unknown): string => Object.prototype.toString.call(v);
 
-// --- 1. @@toStringTag spoof: a plain object must NOT become a real builtin ----
-// The whole risk of tag dispatch in one case. Node's answer: it stays an ordinary
-// object, keeps its own properties, and gains no Map behaviour.
+// --- 1. @@toStringTag spoof --------------------------------------------------
 
 Deno.test('structuredClone: @@toStringTag spoof does not fabricate a Map', () => {
     for (const [name, clone] of ENTRIES) {
@@ -59,8 +23,7 @@ Deno.test('structuredClone: @@toStringTag spoof does not fabricate a Map', () =>
         strictEqual(out instanceof Map, false, `${name}: must not become a real Map`);
         strictEqual(typeof out.get, 'undefined', `${name}: must not gain Map.get`);
         strictEqual(out.real, 1, `${name}: own data must survive`);
-        // The spoofed tag does not even survive: it is a SYMBOL key, and structured clone
-        // skips symbol keys. So the clone reports `[object Object]`. Node: identical.
+        // Symbol keys, including the spoofed tag, are not cloned.
         strictEqual(tagOf(out), '[object Object]', `${name}: the spoofed tag must not be copied`);
         strictEqual(
             Object.getOwnPropertySymbols(out).length,
@@ -84,8 +47,6 @@ Deno.test('structuredClone: @@toStringTag spoof does not fabricate a boxed Numbe
 });
 
 Deno.test('structuredClone: a REAL Map tagged as Object is still cloned as a Map', () => {
-    // The spoof in the other direction. If dispatch trusted the tag, this Map would be
-    // flattened to `{}` and its entries lost. Node keeps it a Map.
     for (const [name, clone] of ENTRIES) {
         const map = new Map<string, string>([['k', 'v']]);
         Object.defineProperty(map, Symbol.toStringTag, { value: 'Object', configurable: true });
@@ -107,8 +68,7 @@ Deno.test('structuredClone: a REAL Date tagged as Object keeps its time value', 
 });
 
 Deno.test('structuredClone: a @@toStringTag getter is never invoked, and never rethrown', () => {
-    // Node reads @@toStringTag zero times (measured). The gate must be [[HasProperty]],
-    // not a Get, or a side-effecting getter would fire and a throwing one would escape.
+    // Brand checks must not read @@toStringTag, even when its getter throws.
     for (const [name, clone] of ENTRIES) {
         let hits = 0;
         const counted: Record<string, unknown> = { real: 5 };
@@ -131,8 +91,6 @@ Deno.test('structuredClone: a @@toStringTag getter is never invoked, and never r
 });
 
 // --- 2. boxed primitives -----------------------------------------------------
-// The type the five-throw probe existed to find. Tag dispatch must still find them,
-// including after prototype surgery, where only the internal slot identifies them.
 
 Deno.test('structuredClone: boxed primitives keep their type and value', () => {
     for (const [name, clone] of ENTRIES) {
@@ -150,8 +108,6 @@ Deno.test('structuredClone: boxed primitives keep their type and value', () => {
         strictEqual(tagOf(bool), '[object Boolean]', `${name}: boxed Boolean tag`);
         strictEqual(bool.valueOf(), true, `${name}: boxed Boolean value`);
 
-        // BigInt and Symbol objects DO carry @@toStringTag, so they exercise the
-        // preserved throw-probe path rather than the tag fast path.
         const big = clone(Object(7n));
         strictEqual(tagOf(big), '[object BigInt]', `${name}: boxed BigInt tag`);
         strictEqual(big.valueOf(), 7n, `${name}: boxed BigInt value`);
@@ -159,10 +115,7 @@ Deno.test('structuredClone: boxed primitives keep their type and value', () => {
 });
 
 Deno.test('structuredClone: a boxed Number reprototyped to Object.prototype is still boxed', () => {
-    // `Object.setPrototypeOf(new Number(11), Object.prototype)` removes every prototype
-    // clue; only [[NumberData]] remains. Object.prototype.toString reads that slot, so
-    // this is the case that proves the dispatch is slot-based and not prototype-based.
-    // Node's answer: `[object Number]`, value 11.
+    // Only [[NumberData]] identifies the value after prototype surgery.
     for (const [name, clone] of ENTRIES) {
         const boxed = new Number(11);
         Object.setPrototypeOf(boxed, Object.prototype);
@@ -173,8 +126,6 @@ Deno.test('structuredClone: a boxed Number reprototyped to Object.prototype is s
 });
 
 // --- 3. Map with object keys -------------------------------------------------
-// Map/Set/Error moved ahead of the boxed probe. That reorder is only sound because the
-// internal slots are mutually exclusive; these cases pin the observable behaviour.
 
 Deno.test('structuredClone: Map with object keys clones keys and values deeply', () => {
     for (const [name, clone] of ENTRIES) {
@@ -195,8 +146,6 @@ Deno.test('structuredClone: Map with object keys clones keys and values deeply',
 });
 
 Deno.test('structuredClone: Map/Set preserve identity of a shared member', () => {
-    // Sharing must be preserved through the reordered dispatch: one input object
-    // appearing twice must be ONE output object.
     for (const [name, clone] of ENTRIES) {
         const shared = { s: 1 };
         const out = clone({ m: new Map([['a', shared]]), s: new Set([shared]), direct: shared });
@@ -219,9 +168,6 @@ Deno.test('structuredClone: a self-referential Map survives', () => {
 });
 
 // --- 4. non-zero byteOffset views -------------------------------------------
-// `isArrayBufferView` now answers via ArrayBuffer.isView. A view carries an offset and
-// a length into a buffer; getting the window wrong is silent data corruption, so the
-// bytes are asserted and not merely the sizes.
 
 Deno.test('structuredClone: TypedArray with a non-zero byteOffset keeps its window', () => {
     for (const [name, clone] of ENTRIES) {
@@ -264,9 +210,7 @@ Deno.test('structuredClone: two views over one buffer still share one buffer', (
 });
 
 Deno.test('structuredClone: a view reprototyped to Object.prototype is still a view', () => {
-    // This is why ArrayBuffer.isView is used instead of the tag: severing the prototype
-    // makes the value report `[object Object]` with no @@toStringTag, so a tag-only
-    // dispatch would clone it to a plain object. Node clones it as a real Uint8Array.
+    // Removing the prototype tag leaves the view's internal slots intact.
     for (const [name, clone] of ENTRIES) {
         const view = new Uint8Array([1, 2]);
         Object.setPrototypeOf(view, Object.prototype);
@@ -278,9 +222,6 @@ Deno.test('structuredClone: a view reprototyped to Object.prototype is still a v
 });
 
 // --- 5. throwing valueOf ----------------------------------------------------
-// The old code CALLED valueOf on every object; the new code does not. Node does not
-// either (measured: a non-enumerable valueOf records zero invocations), so removing the
-// call moves cno toward node. These pin that, in both directions.
 
 Deno.test('structuredClone: a non-enumerable valueOf is never invoked', () => {
     for (const [name, clone] of ENTRIES) {
@@ -318,9 +259,7 @@ Deno.test('structuredClone: a prototype-side throwing valueOf does not break the
 });
 
 Deno.test('structuredClone: an own ENUMERABLE valueOf still throws, because it is a function', () => {
-    // Not a valueOf rule: cloning any function throws, and this one is an own enumerable
-    // property. Node throws DataCloneError code 25 here. Pinned so the preceding
-    // cases cannot be misread as "functions became cloneable".
+    // Ignoring valueOf for dispatch must not make enumerable functions cloneable.
     for (const [name, clone] of ENTRIES) {
         throws(
             () => clone({ real: 9, valueOf: () => 123 }),
@@ -331,9 +270,6 @@ Deno.test('structuredClone: an own ENUMERABLE valueOf still throws, because it i
 });
 
 // --- 6. the fast path must not swallow the uncloneable ----------------------
-// The dispatch skips several probes for ordinary objects. Everything that must still
-// throw, must still throw -- including cno's Request/Response/stream classes, which
-// carry no @@toStringTag and so cannot be excluded by the tag at all.
 
 Deno.test('structuredClone: uncloneable values still throw DataCloneError', () => {
     const uncloneable: ReadonlyArray<readonly [string, () => unknown]> = [
@@ -373,10 +309,7 @@ Deno.test('structuredClone: a Proxy in the prototype chain cannot run has traps'
 });
 
 Deno.test('structuredClone: platform objects with internal slots still throw', () => {
-    // Request/Response/ReadableStream/WritableStream/TransformStream carry NO
-    // @@toStringTag in cno and report `[object Object]`, so a tag-gated rejection would
-    // silently clone them to a hollow `{}`. This is the case that forced
-    // throwIfNonSerializable to keep running for every value.
+    // Platform objects may have no tag; ordinary-looking objects can still be uncloneable.
     const cases: ReadonlyArray<readonly [string, () => unknown]> = [
         ['URL', () => new URL('https://e.x/p?q=1')],
         ['URLSearchParams', () => new URLSearchParams()],
@@ -405,9 +338,6 @@ Deno.test('structuredClone: platform objects with internal slots still throw', (
 });
 
 Deno.test('structuredClone: a subclass of a rejected platform class is still rejected', () => {
-    // The prototype gate in throwIfNonSerializable short-circuits only when the
-    // immediate prototype is Object.prototype/Array.prototype/null. A subclass has
-    // neither, so the full instanceof loop must still run for it.
     class MyUrl extends URL {}
     for (const [name, clone] of ENTRIES) {
         throws(
@@ -419,8 +349,7 @@ Deno.test('structuredClone: a subclass of a rejected platform class is still rej
 });
 
 // --- 7. cross-realm ---------------------------------------------------------
-// Hazard 2: these fail `instanceof` yet must clone. They inherit @@toStringTag from
-// their own realm, so the gate sends them to the slot-based predicates.
+// Foreign instanceof checks cannot establish the source's brand.
 
 Deno.test('structuredClone: cross-realm values clone by internal slot, not by instanceof', async () => {
     const vm = await import('node:vm');
@@ -462,7 +391,6 @@ Deno.test('structuredClone: cross-realm values clone by internal slot, not by in
 });
 
 // --- 8. the ordinary-object fast path itself --------------------------------
-// The path that got fast still has to obey every structured-clone rule.
 
 Deno.test('structuredClone: the ordinary-object fast path preserves clone semantics', () => {
     for (const [name, clone] of ENTRIES) {
@@ -516,10 +444,7 @@ Deno.test('structuredClone: the ordinary-object fast path preserves clone semant
         deepStrictEqual(Object.keys(symbolKeyed), ['n'], `${name}: string keys only`);
         strictEqual(Object.getOwnPropertySymbols(symbolKeyed).length, 0, `${name}: no symbol keys`);
 
-        // A null-prototype source clones to an ORDINARY object: structured clone builds a
-        // fresh `{}` and copies own enumerable string keys. Measured in node: the clone's
-        // prototype is Object.prototype, not null. (The prototype is not part of the
-        // serialization, so this is expected, not a loss.)
+        // Source prototypes are not serialized, including a null prototype.
         const nullProto = Object.create(null) as Record<string, unknown>;
         nullProto.a = 1;
         const afterNull = clone(nullProto) as Record<string, unknown>;
@@ -599,17 +524,7 @@ Deno.test('structuredClone: RegExp keeps source and flags, and resets lastIndex'
 });
 
 // --- 10. the tag must not be trusted beyond its slot-derived meaning ---------
-// `Object.prototype.toString` derives only SOME tags from an internal slot (Array,
-// Function, Error, Boolean, Number, String, Date, RegExp, Arguments). Map, Set,
-// ArrayBuffer, SharedArrayBuffer, DataView, TypedArray, Promise and the Weak* types are
-// named by @@toStringTag on their PROTOTYPE instead. Delete that and a real one reports
-// `[object Object]`, so any dispatch that used the tag to rule them out would mistake it
-// for an ordinary object.
-//
-// An earlier revision of this fix did exactly that and measurably diverged from node: a
-// SharedArrayBuffer cloned to a hollow object with `byteLength === undefined` -- the
-// payload silently gone -- and a Promise and a WeakMap cloned instead of throwing. Node
-// reads internal slots throughout and is immune to all of it. These cases pin that.
+// Deleting inherited @@toStringTag can make a real builtin look like an ordinary object.
 
 /** Delete a prototype's @@toStringTag for the duration of `body`, then restore it. */
 function withoutToStringTag(proto: object, body: () => void): void {
@@ -684,12 +599,7 @@ Deno.test('structuredClone: Map and TypedArray survive with their prototype tags
 });
 
 Deno.test('structuredClone: boxed BigInt and Symbol survive their prototype tags being deleted', () => {
-    // The ONLY remaining place the tag is trusted is "a `[object Object]` tag proves this is
-    // not a boxed primitive". A BigInt or Symbol object with its prototype tag deleted
-    // reports `[object Object]` and would falsify exactly that. Measured node behaviour: the
-    // BigInt keeps its value, and the Symbol object still throws. A load-time-only integrity
-    // check does NOT catch this -- the deletion happens after import -- which is why the
-    // check is per-call.
+    // Tags can change after import; load-time integrity checks are insufficient.
     for (const [name, clone] of ENTRIES) {
         withoutToStringTag(BigInt.prototype, () => {
             const boxed = Object(7n);
