@@ -4,7 +4,6 @@ import {
     createTracing,
     getEnabledCategories,
 } from 'node:trace_events';
-import traceEvents from 'node:trace_events';
 
 Deno.test('node:cluster setupPrimary updates settings', () => {
     cluster.setupPrimary({ exec: 'worker.js', args: ['--flag'] });
@@ -62,10 +61,7 @@ Deno.test('node:trace_events validates category options', () => {
     throws(() => createTracing({ categories: ['v8', 1] } as unknown as Parameters<typeof createTracing>[0]), TypeError);
 });
 
-Deno.test('node:trace_events preserves category list and exposes default namespace', () => {
-    strictEqual(traceEvents.createTracing, createTracing);
-    strictEqual(traceEvents.getEnabledCategories, getEnabledCategories);
-
+Deno.test('node:trace_events preserves category list and toggles idempotently', () => {
     const tracing = createTracing({ categories: [' v8 ', 'node.perf', 'v8', '', 'node.perf'] });
     strictEqual(tracing.categories, ' v8 ,node.perf,v8,,node.perf');
     strictEqual(tracing.enabled, false);

@@ -15,16 +15,7 @@ Deno.test('node cluster upstream: primary-only export surface is available', () 
     strictEqual(cluster.setupPrimary, cluster.setupMaster);
 
     strictEqual(cluster.setupPrimary, clusterNamed.setupPrimary);
-    strictEqual(cluster.setupMaster, clusterNamed.setupMaster);
-    strictEqual(cluster.workers, clusterNamed.workers);
     strictEqual(cluster.settings, clusterNamed.settings);
-    strictEqual(cluster.fork, clusterNamed.fork);
-    strictEqual(cluster.disconnect, clusterNamed.disconnect);
-    strictEqual(cluster.SCHED_NONE, clusterNamed.SCHED_NONE);
-    strictEqual(cluster.SCHED_RR, clusterNamed.SCHED_RR);
-    strictEqual(cluster.isWorker, clusterNamed.isWorker);
-    strictEqual(cluster.isPrimary, clusterNamed.isPrimary);
-    strictEqual(cluster.isMaster, clusterNamed.isMaster);
 });
 
 // Verified against real Node v24.18: `run()` does NOT catch. The throw

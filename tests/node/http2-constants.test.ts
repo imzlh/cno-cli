@@ -31,50 +31,30 @@ Deno.test('http2 upstream: sensitiveHeaders is an unregistered symbol', () => {
     strictEqual(Symbol.keyFor(http2.sensitiveHeaders), undefined);
 });
 
-for (const [name, entries] of [
-    ['http2: error code constants are the real nghttp2 values', [
+Deno.test('http2: protocol constants preserve Node values', () => {
+    for (const [constant, expected] of [
         ['NGHTTP2_NO_ERROR', 0x0], ['NGHTTP2_PROTOCOL_ERROR', 0x1], ['NGHTTP2_INTERNAL_ERROR', 0x2],
         ['NGHTTP2_FLOW_CONTROL_ERROR', 0x3], ['NGHTTP2_SETTINGS_TIMEOUT', 0x4], ['NGHTTP2_STREAM_CLOSED', 0x5],
         ['NGHTTP2_FRAME_SIZE_ERROR', 0x6], ['NGHTTP2_REFUSED_STREAM', 0x7], ['NGHTTP2_CANCEL', 0x8],
         ['NGHTTP2_COMPRESSION_ERROR', 0x9], ['NGHTTP2_CONNECT_ERROR', 0xa], ['NGHTTP2_ENHANCE_YOUR_CALM', 0xb],
         ['NGHTTP2_INADEQUATE_SECURITY', 0xc], ['NGHTTP2_HTTP_1_1_REQUIRED', 0xd],
-    ]],
-    ['http2: SETTINGS identifier constants match nghttp2', [
         ['NGHTTP2_SETTINGS_HEADER_TABLE_SIZE', 0x1], ['NGHTTP2_SETTINGS_ENABLE_PUSH', 0x2],
         ['NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS', 0x3], ['NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE', 0x4],
         ['NGHTTP2_SETTINGS_MAX_FRAME_SIZE', 0x5], ['NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE', 0x6],
-    ]],
-    ['http2: HTTP2_HEADER_* pseudo-header constants are strings', [
         ['HTTP2_HEADER_STATUS', ':status'], ['HTTP2_HEADER_METHOD', ':method'], ['HTTP2_HEADER_AUTHORITY', ':authority'],
         ['HTTP2_HEADER_SCHEME', ':scheme'], ['HTTP2_HEADER_PATH', ':path'],
-    ]],
-    ['http2: common HTTP2_HEADER_* field-name constants are strings', [
         ['HTTP2_HEADER_CONTENT_TYPE', 'content-type'], ['HTTP2_HEADER_CONTENT_LENGTH', 'content-length'],
-    ]],
-    ['http2: HTTP2_METHOD_* constants expose common verbs', [
         ['HTTP2_METHOD_GET', 'GET'], ['HTTP2_METHOD_POST', 'POST'],
-    ]],
-    ['http2: HTTP_STATUS_* constants expose common status codes', [
         ['HTTP_STATUS_OK', 200], ['HTTP_STATUS_NOT_FOUND', 404],
-    ]],
-    ['http2: DEFAULT_SETTINGS_* constants match Node defaults', [
         ['DEFAULT_SETTINGS_HEADER_TABLE_SIZE', 4096], ['DEFAULT_SETTINGS_ENABLE_PUSH', 1],
         ['DEFAULT_SETTINGS_MAX_HEADER_LIST_SIZE', 65535],
-    ]],
-    ['http2: session role constants match nghttp2', [
         ['NGHTTP2_SESSION_SERVER', 0], ['NGHTTP2_SESSION_CLIENT', 1],
-    ]],
-    ['http2: stream state constants match nghttp2', [
         ['NGHTTP2_STREAM_STATE_IDLE', 1], ['NGHTTP2_STREAM_STATE_OPEN', 2],
         ['NGHTTP2_STREAM_STATE_HALF_CLOSED_REMOTE', 6], ['NGHTTP2_STREAM_STATE_CLOSED', 7],
-    ]],
-] as const) {
-    Deno.test(name, () => {
-        for (const [constant, expected] of entries) {
-            strictEqual(http2.constants[constant], expected, constant);
-        }
-    });
-}
+    ] as const) {
+        strictEqual(http2.constants[constant], expected, constant);
+    }
+});
 
 // The server factories need the native nghttp2 extension. Since v1 they fail
 // closed rather than handing back a server that can never speak h2, so the
