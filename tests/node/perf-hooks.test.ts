@@ -48,7 +48,7 @@ Deno.test({ name: 'perf_hooks upstream: PerformanceObserver validates observe op
     const obs = new PerformanceObserver(() => {});
     try {
         throws(() => obs.observe(undefined as unknown as PerformanceObserverInit), TypeError);
-        throws(() => obs.observe({ entryTypes: ['mark'], type: 'mark' } as PerformanceObserverInit), TypeError);
+        throws(() => obs.observe({ entryTypes: ['mark'], type: 'mark' }), TypeError);
         throws(() => obs.observe({ entryTypes: 'mark' } as unknown as PerformanceObserverInit), TypeError);
         // Verified against real Node v24.18.0: the ERR_INVALID_ARG_TYPE throw above
         // happens *after* observe() has already latched the observer into
@@ -75,7 +75,7 @@ Deno.test({ name: 'perf_hooks: mark stores detail and measure without marks star
     performance.clearMarks();
     performance.clearMeasures();
     const mark = performance.mark('detail-mark', { detail: { a: 1 } });
-    strictEqual((mark as PerformanceEntry & { detail?: { a: number } }).detail?.a, 1);
+    deepStrictEqual(mark.detail, { a: 1 });
     const measure = performance.measure('from-origin');
     strictEqual(measure.entryType, 'measure');
     strictEqual(measure.startTime, 0);
@@ -126,7 +126,7 @@ Deno.test({ name: 'perf_hooks: timerify wraps function and emits function entry'
 });
 
 Deno.test({ name: 'perf_hooks upstream: markResourceTiming records resource entries', timeout: 10000 }, () => {
-    performance.clearResourceTimings?.();
+    performance.clearResourceTimings();
     const entry = performance.markResourceTiming(
         { startTime: 5, endTime: 17 },
         'http://example.test/node-resource',
@@ -135,7 +135,7 @@ Deno.test({ name: 'perf_hooks upstream: markResourceTiming records resource entr
         '',
         { encodedBodySize: 42 },
         200,
-    ) as PerformanceEntry & { initiatorType?: string; transferSize?: number };
+    );
 
     strictEqual(entry.name, 'http://example.test/node-resource');
     strictEqual(entry.entryType, 'resource');

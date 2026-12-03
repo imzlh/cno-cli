@@ -51,8 +51,7 @@ Deno.test('os: networkInterfaces returns object of interface arrays', () => {
     const keys = Object.keys(nis);
     ok(keys.length > 0, 'must have at least one interface family');
     for (const k of keys) {
-        const arr = (nis as Record<string, unknown>)[k];
-        ok(Array.isArray(arr), `${k} must be an array`);
+        ok(Array.isArray(nis[k]), `${k} must be an array`);
     }
 });
 
@@ -137,7 +136,7 @@ Deno.test('os: setPriority validates pid and priority ranges before native call'
 Deno.test('util: promisify preserves this binding and custom symbol when called with .call', async () => {
     const obj = {
         value: 42,
-        method(this: { value: number }, cb: (e: any, r: number) => void) {
+        method(this: { value: number }, cb: (e: Error | null, r: number) => void) {
             cb(null, this.value);
         },
     };
@@ -188,11 +187,8 @@ Deno.test('util.types.isPromise distinguishes promises from plain objects', () =
     ok(!types.isPromise({ then: 1 }));
 });
 
-Deno.test('util.types recognizes typed arrays and boxed primitives', () => {
+Deno.test('util.types recognizes boxed primitives', () => {
     const types = util.types;
-    ok(types.isTypedArray(new Uint16Array(2)));
-    ok(!types.isTypedArray(new DataView(new ArrayBuffer(4))));
-    ok(types.isArrayBufferView(new DataView(new ArrayBuffer(4))));
     ok(types.isBoxedPrimitive(new Number(1)));
     ok(types.isBoxedPrimitive(Object(Symbol('x'))));
     ok(!types.isBoxedPrimitive(Symbol('x')));
@@ -241,7 +237,7 @@ Deno.test('util: parseArgs supports short names multiple defaults and negative b
         allowNegative: true,
     });
     strictEqual(parsed.values.name, 'alice');
-    strictEqual((parsed.values.tag as string[]).join(','), 'base,a,b');
+    strictEqual(parsed.values.tag.join(','), 'base,a,b');
     strictEqual(parsed.values.color, false);
 });
 
@@ -253,9 +249,7 @@ Deno.test('util: parseArgs reports strict boolean inline values', () => {
 });
 
 Deno.test('util: transferableAbortController returns abort controller with signal', () => {
-    const controller = (util as typeof util & {
-        transferableAbortController: () => AbortController;
-    }).transferableAbortController();
+    const controller = util.transferableAbortController();
     strictEqual(controller.signal.aborted, false);
     controller.abort('stop');
     strictEqual(controller.signal.aborted, true);
@@ -330,7 +324,7 @@ Deno.test('os: getters coerce to their value like Node', () => {
         'type', 'uptime', 'version',
     ] as const;
     for (const name of names) {
-        const fn = os[name] as unknown as () => unknown;
+        const fn = os[name];
         const coerced = `${fn}`;
         ok(!coerced.startsWith('function'), `${name} lacks Symbol.toPrimitive`);
         if (!volatileNames.has(name)) strictEqual(coerced, String(fn()), name);

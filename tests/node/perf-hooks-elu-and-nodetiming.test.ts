@@ -131,7 +131,6 @@ Deno.test('perf_hooks: now() is monotonic with sub-millisecond resolution', () =
 });
 
 Deno.test('perf_hooks: timeOrigin plus now() tracks Date.now()', () => {
-    strictEqual(typeof performance.timeOrigin, 'number');
     ok(performance.timeOrigin > 1.5e12, 'timeOrigin must be a real epoch milliseconds value');
     const drift = Math.abs(performance.timeOrigin + performance.now() - Date.now());
     ok(drift < 5000, `timeOrigin + now() drifted ${drift}ms from Date.now()`);
