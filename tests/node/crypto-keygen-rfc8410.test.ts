@@ -88,6 +88,11 @@ Deno.test('crypto: generated RFC 8410 keys preserve metadata, node encoding and 
         // belongs to the private half, not merely a well-formed key.
         deepStrictEqual(publicDer(crypto.createPublicKey(privateKey)), pub, `${type} derived public`);
         deepStrictEqual(publicDer(crypto.createPublicKey(privatePem)), pub, `${type} private pem derived public`);
+
+        const second = privateDer(crypto.generateKeyPairSync(type).privateKey);
+        ok(!priv.equals(second), `${type} generated the same key twice`);
+        const withJunk = crypto.generateKeyPairSync(type, { modulusLength: 2048, namedCurve: 'not-a-curve' });
+        strictEqual(withJunk.privateKey.asymmetricKeyType, type, `${type} with junk options`);
     }
 });
 
@@ -103,21 +108,6 @@ Deno.test('crypto: deriving from a node-generated RFC 8410 key reproduces node\'
         strictEqual(priv.asymmetricKeyType, type, `${type} golden import`);
         strictEqual(privateDer(priv).toString('hex'), goldenPrivateDer, `${type} golden pkcs8 re-export`);
         strictEqual(publicDer(crypto.createPublicKey(priv)).toString('hex'), goldenPublicDer, `${type} golden spki derive`);
-    }
-});
-
-Deno.test('crypto: RFC 8410 generation produces a fresh key each call', () => {
-    for (const { type } of SPECS) {
-        const first = privateDer(crypto.generateKeyPairSync(type).privateKey);
-        const second = privateDer(crypto.generateKeyPairSync(type).privateKey);
-        ok(!first.equals(second), `${type} generated the same key twice`);
-    }
-});
-
-Deno.test('crypto: RFC 8410 generation ignores options, as node does', () => {
-    for (const { type } of SPECS) {
-        const withJunk = crypto.generateKeyPairSync(type, { modulusLength: 2048, namedCurve: 'not-a-curve' });
-        strictEqual(withJunk.privateKey.asymmetricKeyType, type, `${type} with junk options`);
     }
 });
 
