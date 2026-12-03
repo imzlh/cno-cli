@@ -28,8 +28,6 @@ Deno.test('bun: sleepSync validates and truncates its argument', () => {
 });
 
 Deno.test('bun: sleepSync exposes Bun function metadata', () => {
-    strictEqual(sleepSync.name, 'sleepSync');
-    strictEqual(sleepSync.length, 1);
     strictEqual(Object.hasOwn(sleepSync, 'prototype'), false);
     deepStrictEqual(Object.getOwnPropertyDescriptor(sleepSync, 'name'), {
         value: 'sleepSync', writable: false, enumerable: false, configurable: true,

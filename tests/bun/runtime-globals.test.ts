@@ -74,8 +74,6 @@ Deno.test('bun: cwd is a hidden replaceable startup snapshot', () => {
         enumerable: false,
         configurable: false,
     });
-    strictEqual(Object.keys(bun).includes('cwd'), false);
-    strictEqual(Object.getOwnPropertyNames(bun).includes('cwd'), true);
 
     const alternateCwd = originalCwd === '/' ? new URL('../..', import.meta.url) : '/';
     try {
