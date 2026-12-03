@@ -116,6 +116,17 @@ async function attach(inspectPort: number): Promise<Session> {
     }
 }
 
+function networkTest(name: string, run: (session: Session) => Promise<void>): void {
+    Deno.test({ name, timeout: TEST_TIMEOUT_MS }, async () => {
+        const session = await attach(randomPort());
+        try {
+            await run(session);
+        } finally {
+            await session.stop();
+        }
+    });
+}
+
 const netEvents = (s: Session): CdpMsg[] => s.events.filter((e) => e.method?.startsWith('Network.'));
 const byId = (s: Session, id: string): string[] =>
     netEvents(s).filter((e) => e.params?.requestId === id).map((e) => e.method!);
@@ -129,136 +140,111 @@ function announcedIds(s: Session): string[] {
 
 // ── 1. the whole path works, and every id is well-formed ─────────────
 
-Deno.test({ name: 'network e2e: real loopback traffic produces a complete CDP lifecycle', timeout: TEST_TIMEOUT_MS }, async () => {
-    const s = await attach(randomPort());
-    try {
-        await s.send('Network.enable');
-        await s.until('a finished request', (e) =>
-            e.some((x) => x.method === 'Network.loadingFinished'));
+networkTest('network e2e: real loopback traffic produces a complete CDP lifecycle', async (s) => {
+    await s.send('Network.enable');
+    await s.until('a finished request', (e) =>
+        e.some((x) => x.method === 'Network.loadingFinished'));
 
-        const ids = announcedIds(s);
-        ok(ids.length > 0, 'must announce at least one request');
-        // Every announced id must be a non-empty string.
-        for (const id of ids) ok(id && id !== 'undefined', `bad requestId ${JSON.stringify(id)}`);
+    const ids = announcedIds(s);
+    ok(ids.length > 0, 'must announce at least one request');
+    // Every announced id must be a non-empty string.
+    for (const id of ids) ok(id && id !== 'undefined', `bad requestId ${JSON.stringify(id)}`);
 
-        // At least one id must run start -> response -> terminal.
-        const complete = ids.find((id) => {
-            const seq = byId(s, id);
-            return seq.includes('Network.responseReceived') && seq.includes('Network.loadingFinished');
-        });
-        ok(complete, `no id completed a full lifecycle; ids=${ids.slice(0, 6).join(',')}`);
-    } finally {
-        await s.stop();
-    }
+    // At least one id must run start -> response -> terminal.
+    const complete = ids.find((id) => {
+        const seq = byId(s, id);
+        return seq.includes('Network.responseReceived') && seq.includes('Network.loadingFinished');
+    });
+    ok(complete, `no id completed a full lifecycle; ids=${ids.slice(0, 6).join(',')}`);
 });
 
-Deno.test({ name: 'network e2e: no terminal event ever references an unannounced requestId', timeout: TEST_TIMEOUT_MS }, async () => {
+networkTest('network e2e: no terminal event ever references an unannounced requestId', async (s) => {
     // The contract the domain's `announced` set exists to enforce, checked over
     // real traffic rather than synthesised hook calls.
-    const s = await attach(randomPort());
-    try {
-        await s.send('Network.enable');
-        await s.until('several finished requests', (e) =>
-            e.filter((x) => x.method === 'Network.loadingFinished').length >= 4);
+    await s.send('Network.enable');
+    await s.until('several finished requests', (e) =>
+        e.filter((x) => x.method === 'Network.loadingFinished').length >= 4);
 
-        const announced = new Set<string>();
-        const violations: string[] = [];
-        for (const ev of netEvents(s)) {
-            const id = String(ev.params?.requestId ?? '');
-            if (ev.method === 'Network.requestWillBeSent' || ev.method === 'Network.webSocketCreated') {
-                announced.add(id);
-                continue;
-            }
-            const terminal = ev.method === 'Network.loadingFinished' || ev.method === 'Network.loadingFailed';
-            if (terminal && !announced.has(id)) violations.push(`${ev.method} for unannounced ${id}`);
+    const announced = new Set<string>();
+    const violations: string[] = [];
+    for (const ev of netEvents(s)) {
+        const id = String(ev.params?.requestId ?? '');
+        if (ev.method === 'Network.requestWillBeSent' || ev.method === 'Network.webSocketCreated') {
+            announced.add(id);
+            continue;
         }
-        strictEqual(violations.length, 0, `terminal events for ids never announced: ${violations.slice(0, 5).join('; ')}`);
-    } finally {
-        await s.stop();
+        const terminal = ev.method === 'Network.loadingFinished' || ev.method === 'Network.loadingFailed';
+        if (terminal && !announced.has(id)) violations.push(`${ev.method} for unannounced ${id}`);
     }
+    strictEqual(violations.length, 0, `terminal events for ids never announced: ${violations.slice(0, 5).join('; ')}`);
 });
 
-Deno.test({ name: 'network e2e: a requestId is never reused for a second request', timeout: TEST_TIMEOUT_MS }, async () => {
-    const s = await attach(randomPort());
-    try {
-        await s.send('Network.enable');
-        await s.until('many requests', (e) =>
-            e.filter((x) => x.method === 'Network.requestWillBeSent').length >= 12);
+networkTest('network e2e: a requestId is never reused for a second request', async (s) => {
+    await s.send('Network.enable');
+    await s.until('many requests', (e) =>
+        e.filter((x) => x.method === 'Network.requestWillBeSent').length >= 12);
 
-        const ids = announcedIds(s);
-        const dupes = ids.filter((id, i) => ids.indexOf(id) !== i);
-        strictEqual(dupes.length, 0, `requestId reused: ${[...new Set(dupes)].join(',')}`);
-    } finally {
-        await s.stop();
-    }
+    const ids = announcedIds(s);
+    const dupes = ids.filter((id, i) => ids.indexOf(id) !== i);
+    strictEqual(dupes.length, 0, `requestId reused: ${[...new Set(dupes)].join(',')}`);
 });
 
 // ── 2. concurrency: interleaved requests keep their ids straight ──────
 
-Deno.test({ name: 'network e2e: concurrent requests do not cross-contaminate their event streams', timeout: TEST_TIMEOUT_MS }, async () => {
+networkTest('network e2e: concurrent requests do not cross-contaminate their event streams', async (s) => {
     // /a (delayed body) and /b (immediate) are issued together by the target, so
     // their events necessarily interleave on the wire.
-    const s = await attach(randomPort());
-    try {
-        await s.send('Network.enable');
-        await s.until('both concurrent urls', (e) => {
-            const urls = e.filter((x) => x.method === 'Network.requestWillBeSent')
-                .map((x) => String(x.params?.request?.url ?? ''));
-            return urls.some((u) => u.endsWith('/a')) && urls.some((u) => u.endsWith('/b'));
-        });
+    await s.send('Network.enable');
+    await s.until('both concurrent urls', (e) => {
+        const urls = e.filter((x) => x.method === 'Network.requestWillBeSent')
+            .map((x) => String(x.params?.request?.url ?? ''));
+        return urls.some((u) => u.endsWith('/a')) && urls.some((u) => u.endsWith('/b'));
+    });
 
-        const idFor = (suffix: string): string | undefined =>
-            netEvents(s).find((e) => e.method === 'Network.requestWillBeSent'
-                && String(e.params?.request?.url ?? '').endsWith(suffix))?.params?.requestId;
-        const idA = idFor('/a');
-        const idB = idFor('/b');
-        ok(idA && idB, 'both concurrent requests must be announced');
-        ok(idA !== idB, 'concurrent requests must get distinct ids');
+    const idFor = (suffix: string): string | undefined =>
+        netEvents(s).find((e) => e.method === 'Network.requestWillBeSent'
+            && String(e.params?.request?.url ?? '').endsWith(suffix))?.params?.requestId;
+    const idA = idFor('/a');
+    const idB = idFor('/b');
+    ok(idA && idB, 'both concurrent requests must be announced');
+    ok(idA !== idB, 'concurrent requests must get distinct ids');
 
-        // Each id's response must carry its OWN url.
-        for (const [id, suffix] of [[idA, '/a'], [idB, '/b']] as Array<[string, string]>) {
-            const res = netEvents(s).find((e) => e.method === 'Network.responseReceived' && e.params?.requestId === id);
-            if (!res) continue;   // may not have landed inside the window
-            const url = String(res.params?.response?.url ?? '');
-            ok(url.endsWith(suffix), `id ${id} announced ${suffix} but responseReceived carries ${url}`);
-        }
-    } finally {
-        await s.stop();
+    // Each id's response must carry its OWN url.
+    for (const [id, suffix] of [[idA, '/a'], [idB, '/b']] as Array<[string, string]>) {
+        const res = netEvents(s).find((e) => e.method === 'Network.responseReceived' && e.params?.requestId === id);
+        if (!res) continue;   // may not have landed inside the window
+        const url = String(res.params?.response?.url ?? '');
+        ok(url.endsWith(suffix), `id ${id} announced ${suffix} but responseReceived carries ${url}`);
     }
 });
 
 // ── 3. an aborted request still reaches a terminal event ─────────────
 
-Deno.test({ name: 'network e2e: a request aborted mid-body reaches a terminal event', timeout: TEST_TIMEOUT_MS }, async () => {
+networkTest('network e2e: a request aborted mid-body reaches a terminal event', async (s) => {
     // /slow sends headers then never ends; the target aborts it after 30ms. A
     // request that starts must not be left dangling with no terminal event --
     // that is precisely the shape that leaks requestId-keyed state.
-    const s = await attach(randomPort());
-    try {
-        await s.send('Network.enable');
-        await s.until('an aborted /slow request', (e) => {
-            const slow = e.find((x) => x.method === 'Network.requestWillBeSent'
-                && String(x.params?.request?.url ?? '').endsWith('/slow'));
-            if (!slow) return false;
-            const id = slow.params?.requestId;
-            return e.some((x) => x.params?.requestId === id
-                && (x.method === 'Network.loadingFailed' || x.method === 'Network.loadingFinished'));
-        });
+    await s.send('Network.enable');
+    await s.until('an aborted /slow request', (e) => {
+        const slow = e.find((x) => x.method === 'Network.requestWillBeSent'
+            && String(x.params?.request?.url ?? '').endsWith('/slow'));
+        if (!slow) return false;
+        const id = slow.params?.requestId;
+        return e.some((x) => x.params?.requestId === id
+            && (x.method === 'Network.loadingFailed' || x.method === 'Network.loadingFinished'));
+    });
 
-        const slow = netEvents(s).find((e) => e.method === 'Network.requestWillBeSent'
-            && String(e.params?.request?.url ?? '').endsWith('/slow'));
-        const id = String(slow!.params!.requestId);
-        const seq = byId(s, id);
-        ok(seq.includes('Network.loadingFailed') || seq.includes('Network.loadingFinished'),
-            `aborted request ${id} got no terminal event; saw ${seq.join(',')}`);
-    } finally {
-        await s.stop();
-    }
+    const slow = netEvents(s).find((e) => e.method === 'Network.requestWillBeSent'
+        && String(e.params?.request?.url ?? '').endsWith('/slow'));
+    const id = String(slow!.params!.requestId);
+    const seq = byId(s, id);
+    ok(seq.includes('Network.loadingFailed') || seq.includes('Network.loadingFinished'),
+        `aborted request ${id} got no terminal event; saw ${seq.join(',')}`);
 });
 
 // ── 4. redirect chain ────────────────────────────────────────────────
 
-Deno.test({ name: 'network e2e: a followed redirect is reported as a single fetch-side request', timeout: TEST_TIMEOUT_MS }, async () => {
+networkTest('network e2e: a followed redirect is reported as a single fetch-side request', async (s) => {
     // DOCUMENTS CURRENT BEHAVIOUR: a deliberate divergence from Chrome. curl
     // follows the 302 internally and perform.ts:418-426 discards every
     // intermediate hop, so cno reports the chain as ONE fetch-side request with
@@ -269,96 +255,81 @@ Deno.test({ name: 'network e2e: a followed redirect is reported as a single fetc
     // legitimately IS a separate inbound request there, because curl really did
     // make a second HTTP request to the server. An earlier version of this test
     // asserted /final was never announced at all and failed for that reason.
-    const s = await attach(randomPort());
-    try {
-        await s.send('Network.enable');
-        await s.until('the redirect request', (e) =>
-            e.some((x) => x.method === 'Network.requestWillBeSent'
-                && String(x.params?.requestId ?? '').startsWith('fetch-')
-                && String(x.params?.request?.url ?? '').includes('/redirect')));
+    await s.send('Network.enable');
+    await s.until('the redirect request', (e) =>
+        e.some((x) => x.method === 'Network.requestWillBeSent'
+            && String(x.params?.requestId ?? '').startsWith('fetch-')
+            && String(x.params?.request?.url ?? '').includes('/redirect')));
 
-        const fetchStarts = netEvents(s).filter((e) => e.method === 'Network.requestWillBeSent'
-            && String(e.params?.requestId ?? '').startsWith('fetch-'));
+    const fetchStarts = netEvents(s).filter((e) => e.method === 'Network.requestWillBeSent'
+        && String(e.params?.requestId ?? '').startsWith('fetch-'));
 
-        // No fetch-side start may carry a redirectResponse: hops are not reported.
-        const withRedirectResponse = fetchStarts.filter((e) => e.params?.redirectResponse !== undefined);
-        strictEqual(withRedirectResponse.length, 0,
-            'cno does not report redirect hops, so no redirectResponse may appear');
+    // No fetch-side start may carry a redirectResponse: hops are not reported.
+    const withRedirectResponse = fetchStarts.filter((e) => e.params?.redirectResponse !== undefined);
+    strictEqual(withRedirectResponse.length, 0,
+        'cno does not report redirect hops, so no redirectResponse may appear');
 
-        // /final must never be announced as its own FETCH-side request: the
-        // program only ever called fetch() on /redirect.
-        const finalFetchStarts = fetchStarts.filter((e) =>
-            String(e.params?.request?.url ?? '').endsWith('/final'));
-        strictEqual(finalFetchStarts.length, 0,
-            'the redirect target must not appear as a separate client request');
+    // /final must never be announced as its own FETCH-side request: the
+    // program only ever called fetch() on /redirect.
+    const finalFetchStarts = fetchStarts.filter((e) =>
+        String(e.params?.request?.url ?? '').endsWith('/final'));
+    strictEqual(finalFetchStarts.length, 0,
+        'the redirect target must not appear as a separate client request');
 
-        const id = String(fetchStarts.find((e) =>
-            String(e.params?.request?.url ?? '').includes('/redirect'))!.params!.requestId);
-        ok(byId(s, id).includes('Network.requestWillBeSent'), `redirect id ${id} lost its start event`);
-    } finally {
-        await s.stop();
-    }
+    const id = String(fetchStarts.find((e) =>
+        String(e.params?.request?.url ?? '').includes('/redirect'))!.params!.requestId);
+    ok(byId(s, id).includes('Network.requestWillBeSent'), `redirect id ${id} lost its start event`);
 });
 
-Deno.test({ name: 'network e2e: responseReceived reports the post-redirect URL', timeout: TEST_TIMEOUT_MS }, async () => {
-    const s = await attach(randomPort());
-    try {
-        await s.send('Network.enable');
-        await s.until('a completed fetch-side redirect', (e) =>
-            e.some((x) => x.method === 'Network.responseReceived'
-                && String(x.params?.requestId ?? '').startsWith('fetch-')
-                && String(x.params?.response?.url ?? '').endsWith('/final')));
+networkTest('network e2e: responseReceived reports the post-redirect URL', async (s) => {
+    await s.send('Network.enable');
+    await s.until('a completed fetch-side redirect', (e) =>
+        e.some((x) => x.method === 'Network.responseReceived'
+            && String(x.params?.requestId ?? '').startsWith('fetch-')
+            && String(x.params?.response?.url ?? '').endsWith('/final')));
 
-        const res = netEvents(s).find((e) => e.method === 'Network.responseReceived'
-            && String(e.params?.requestId ?? '').startsWith('fetch-')
-            && String(e.params?.response?.url ?? '').endsWith('/final'))!;
-        const url = String(res.params?.response?.url);
-        const status = res.params?.response?.status;
+    const res = netEvents(s).find((e) => e.method === 'Network.responseReceived'
+        && String(e.params?.requestId ?? '').startsWith('fetch-')
+        && String(e.params?.response?.url ?? '').endsWith('/final'))!;
+    const url = String(res.params?.response?.url);
+    const status = res.params?.response?.status;
 
-        // The response carrying status 200 must describe the resource that
-        // actually returned 200, i.e. /final -- not the URL that returned 302.
-        strictEqual(status, 200, 'precondition: the reported status is the final 200');
-        ok(url.endsWith('/final'),
-            `responseReceived.response.url must be the post-redirect URL; got ${url} with status ${status}, `
-            + 'a pair the server never sent (perform.ts:441 passes the pre-redirect url.href)');
-    } finally {
-        await s.stop();
-    }
+    // The response carrying status 200 must describe the resource that
+    // actually returned 200, i.e. /final -- not the URL that returned 302.
+    strictEqual(status, 200, 'precondition: the reported status is the final 200');
+    ok(url.endsWith('/final'),
+        `responseReceived.response.url must be the post-redirect URL; got ${url} with status ${status}, `
+        + 'a pair the server never sent (perform.ts:441 passes the pre-redirect url.href)');
 });
 
 // ── 5. worker attribution ────────────────────────────────────────────
 
-Deno.test({ name: 'network e2e: a worker-issued request does not corrupt the main session stream', timeout: TEST_TIMEOUT_MS }, async () => {
+networkTest('network e2e: a worker-issued request does not corrupt the main session stream', async (s) => {
     // The target runs a worker that fetches /ok?from=worker in a loop. Whatever
     // the attribution policy is, the main session's stream must stay coherent:
     // if a worker request appears, it must carry a well-formed id and obey the
     // same announce-before-terminal contract as a main-thread request.
-    const s = await attach(randomPort());
-    try {
-        await s.send('Network.enable');
-        await s.until('main-thread traffic', (e) =>
-            e.filter((x) => x.method === 'Network.loadingFinished').length >= 3);
+    await s.send('Network.enable');
+    await s.until('main-thread traffic', (e) =>
+        e.filter((x) => x.method === 'Network.loadingFinished').length >= 3);
 
-        const workerStarts = netEvents(s).filter((e) => e.method === 'Network.requestWillBeSent'
-            && String(e.params?.request?.url ?? '').includes('from=worker'));
+    const workerStarts = netEvents(s).filter((e) => e.method === 'Network.requestWillBeSent'
+        && String(e.params?.request?.url ?? '').includes('from=worker'));
 
-        // Report which way it went; both are defensible, incoherence is not.
-        console.error(`[info] worker-issued requests visible in main session: ${workerStarts.length}`);
+    // Report which way it went; both are defensible, incoherence is not.
+    console.error(`[info] worker-issued requests visible in main session: ${workerStarts.length}`);
 
-        const announced = new Set(announcedIds(s));
-        for (const ev of netEvents(s)) {
-            const id = String(ev.params?.requestId ?? '');
-            const terminal = ev.method === 'Network.loadingFinished' || ev.method === 'Network.loadingFailed';
-            if (terminal) {
-                ok(announced.has(id) || id === '', `terminal event for un-announced id ${id}`);
-            }
+    const announced = new Set(announcedIds(s));
+    for (const ev of netEvents(s)) {
+        const id = String(ev.params?.requestId ?? '');
+        const terminal = ev.method === 'Network.loadingFinished' || ev.method === 'Network.loadingFailed';
+        if (terminal) {
+            ok(announced.has(id) || id === '', `terminal event for un-announced id ${id}`);
         }
-        // Every id in the stream must be well-formed regardless of origin.
-        for (const ev of netEvents(s)) {
-            const id = ev.params?.requestId;
-            if (id !== undefined) ok(typeof id === 'string' && id.length > 0, `malformed requestId ${JSON.stringify(id)}`);
-        }
-    } finally {
-        await s.stop();
+    }
+    // Every id in the stream must be well-formed regardless of origin.
+    for (const ev of netEvents(s)) {
+        const id = ev.params?.requestId;
+        if (id !== undefined) ok(typeof id === 'string' && id.length > 0, `malformed requestId ${JSON.stringify(id)}`);
     }
 });

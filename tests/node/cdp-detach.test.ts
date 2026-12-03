@@ -26,13 +26,15 @@ function intercept(requestId: string, url = `http://example.test/${requestId}`):
  * sites use notify(); request/response sites use call(). Both must be present or
  * the stub silently diverges from WorkerEndpoint.
  */
-function recordingRpc(settled: Array<{ requestId: string; result: unknown }>): WorkerEndpoint {
+function newFetchDomain() {
+    const dispatcher = new CDPDispatcher();
+    const settled: Array<{ requestId: string; result: unknown }> = [];
     const record = (method: string, params: unknown): void => {
         if (method === 'fetchInterceptResult') {
             settled.push(params as { requestId: string; result: unknown });
         }
     };
-    return {
+    const rpc = {
         notify: (method: string, params: unknown) => { record(method, params); },
         call: (method: string, params: unknown) => {
             record(method, params);
@@ -40,6 +42,8 @@ function recordingRpc(settled: Array<{ requestId: string; result: unknown }>): W
         },
         isPaused: () => false,
     } as unknown as WorkerEndpoint;
+    const domain = new FetchDomain(dispatcher, () => {}, rpc);
+    return { dispatcher, settled, domain };
 }
 
 Deno.test('console detach: buffering resumes so a reattaching frontend sees output', async () => {
@@ -77,9 +81,7 @@ Deno.test('console detach: setConnected(true) does not clear the backlog', async
 });
 
 Deno.test('fetch detach: every paused request is released', async () => {
-    const dispatcher = new CDPDispatcher();
-    const settled: Array<{ requestId: string; result: unknown }> = [];
-    const domain = new FetchDomain(dispatcher, () => {}, recordingRpc(settled));
+    const { dispatcher, settled, domain } = newFetchDomain();
 
     await dispatcher.dispatch('Fetch.enable', {});
     domain.onInterceptRequest(intercept('r1'));
@@ -95,9 +97,7 @@ Deno.test('fetch detach: every paused request is released', async () => {
 });
 
 Deno.test('fetch detach: interception is off, so later requests are not stranded', async () => {
-    const dispatcher = new CDPDispatcher();
-    const settled: Array<{ requestId: string; result: unknown }> = [];
-    const domain = new FetchDomain(dispatcher, () => {}, recordingRpc(settled));
+    const { dispatcher, settled, domain } = newFetchDomain();
 
     await dispatcher.dispatch('Fetch.enable', {});
     domain.setConnected(false);
@@ -111,9 +111,7 @@ Deno.test('fetch detach: interception is off, so later requests are not stranded
 });
 
 Deno.test('fetch detach: Fetch.disable releases paused requests too', async () => {
-    const dispatcher = new CDPDispatcher();
-    const settled: Array<{ requestId: string; result: unknown }> = [];
-    const domain = new FetchDomain(dispatcher, () => {}, recordingRpc(settled));
+    const { dispatcher, settled, domain } = newFetchDomain();
 
     await dispatcher.dispatch('Fetch.enable', {});
     domain.onInterceptRequest(intercept('r1'));
@@ -126,9 +124,7 @@ Deno.test('fetch detach: Fetch.disable releases paused requests too', async () =
 });
 
 Deno.test('fetch abort: cancel removes worker state and ignores a late fulfill', async () => {
-    const dispatcher = new CDPDispatcher();
-    const settled: Array<{ requestId: string; result: unknown }> = [];
-    const domain = new FetchDomain(dispatcher, () => {}, recordingRpc(settled));
+    const { dispatcher, settled, domain } = newFetchDomain();
 
     await dispatcher.dispatch('Fetch.enable', {});
     domain.onInterceptRequest(intercept('aborted'));
@@ -153,9 +149,7 @@ Deno.test('fetch abort: cancel removes worker state and ignores a late fulfill',
 });
 
 Deno.test('fetch: Fetch.enable with no patterns intercepts everything', async () => {
-    const dispatcher = new CDPDispatcher();
-    const settled: Array<{ requestId: string; result: unknown }> = [];
-    const domain = new FetchDomain(dispatcher, () => {}, recordingRpc(settled));
+    const { dispatcher, settled, domain } = newFetchDomain();
 
     // CDP: an omitted `patterns` means intercept all. An empty pattern list would
     // instead match nothing, silently disabling interception the client asked for.
@@ -165,9 +159,7 @@ Deno.test('fetch: Fetch.enable with no patterns intercepts everything', async ()
 });
 
 Deno.test('fetch: urlPattern wildcards span slashes, per CDP', async () => {
-    const dispatcher = new CDPDispatcher();
-    const settled: Array<{ requestId: string; result: unknown }> = [];
-    const domain = new FetchDomain(dispatcher, () => {}, recordingRpc(settled));
+    const { dispatcher, settled, domain } = newFetchDomain();
 
     // CDP Fetch.RequestPattern defines '*' as "zero or more of ANY character" and
     // '?' as "exactly one" — there is no path-segment concept, unlike a filesystem
@@ -185,9 +177,7 @@ Deno.test('fetch: urlPattern wildcards span slashes, per CDP', async () => {
 });
 
 Deno.test('fetch: an explicit "*" pattern intercepts every URL', async () => {
-    const dispatcher = new CDPDispatcher();
-    const settled: Array<{ requestId: string; result: unknown }> = [];
-    const domain = new FetchDomain(dispatcher, () => {}, recordingRpc(settled));
+    const { dispatcher, settled, domain } = newFetchDomain();
 
     // '*' is the CDP default and what DevTools sends for "intercept everything";
     // '**' is accepted as a synonym so previously-written patterns keep working.
@@ -199,9 +189,7 @@ Deno.test('fetch: an explicit "*" pattern intercepts every URL', async () => {
 });
 
 Deno.test('fetch: a wildcard-heavy urlPattern cannot hang the worker', async () => {
-    const dispatcher = new CDPDispatcher();
-    const settled: Array<{ requestId: string; result: unknown }> = [];
-    const domain = new FetchDomain(dispatcher, () => {}, recordingRpc(settled));
+    const { dispatcher, settled, domain } = newFetchDomain();
 
     // globToRegex compiled every '*' to '.*', so `*a*a*a...` became a chain of
     // adjacent '.*' groups: catastrophic backtracking on a URL that ALMOST matches.
@@ -229,9 +217,7 @@ Deno.test('fetch: a wildcard-heavy urlPattern cannot hang the worker', async () 
 });
 
 Deno.test('fetch: glob semantics are exact, per CDP', async () => {
-    const dispatcher = new CDPDispatcher();
-    const settled: Array<{ requestId: string; result: unknown }> = [];
-    const domain = new FetchDomain(dispatcher, () => {}, recordingRpc(settled));
+    const { dispatcher, settled, domain } = newFetchDomain();
 
     // Pin CDP's semantics precisely so the ReDoS fix cannot quietly change matching:
     // '*' is zero-or-more of any char, '?' is exactly one, everything else literal
@@ -272,9 +258,7 @@ Deno.test('fetch: glob semantics are exact, per CDP', async () => {
 });
 
 Deno.test('fetch: the fulfilled-body cache is bounded', async () => {
-    const dispatcher = new CDPDispatcher();
-    const settled: Array<{ requestId: string; result: unknown }> = [];
-    const domain = new FetchDomain(dispatcher, () => {}, recordingRpc(settled));
+    const { dispatcher, settled, domain } = newFetchDomain();
     await dispatcher.dispatch('Fetch.enable', {});
 
     // DevTools never releases fulfilled bodies, so an unbounded cache grows for the
