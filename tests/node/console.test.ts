@@ -140,15 +140,10 @@ Deno.test('console: single-stream constructor routes error output to the same st
     strictEqual(stdout.read(), 'e\n');
 });
 
-Deno.test('console: countReset missing label emits process warning', async () => {
-    const c = new Console(discardOutput());
-    const warnings = await captureWarnings(() => c.countReset('missing-count'));
-    ok(warnings.some((message) => message.includes("Count for 'missing-count' does not exist")));
-});
-
-Deno.test('console: duplicate time and missing time labels emit process warnings', async () => {
+Deno.test('console: missing count and duplicate or missing time labels emit process warnings', async () => {
     const c = new Console(discardOutput());
     const warnings = await captureWarnings(() => {
+        c.countReset('missing-count');
         c.time('dup-time');
         c.time('dup-time');
         c.timeEnd('dup-time');
@@ -156,6 +151,7 @@ Deno.test('console: duplicate time and missing time labels emit process warnings
         c.timeLog('missing-time-log');
     });
 
+    ok(warnings.some((message) => message.includes("Count for 'missing-count' does not exist")));
     ok(warnings.some((message) => message.includes("Label 'dup-time' already exists for console.time()")));
     ok(warnings.some((message) => message.includes("No such label 'dup-time' for console.timeEnd()")));
     ok(warnings.some((message) => message.includes("No such label 'missing-time-log' for console.timeLog()")));
