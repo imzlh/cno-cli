@@ -38,13 +38,9 @@ const { inspectorPreviewBodyBytes: MAX_BODY_PREVIEW_BYTES } = tier
 const BODY_PREVIEW_UNAVAILABLE = 'Content too large to display'
 /** Cap on SearchMatch entries returned by Network.searchInResponseBody. */
 const MAX_SEARCH_MATCHES = 1000
-const MAX_CACHED_REQUEST_BODIES = { low: 20, normal: 100, high: 200 }[getMemoryTier()] ?? 100
 const MAX_REQUEST_BODY_BYTES = { low: 16 * 1024, normal: 128 * 1024, high: 256 * 1024 }[getMemoryTier()] ?? 128 * 1024
-const FETCH_FRAME_ID = 'cno-fetch-frame-1'
-const FETCH_LOADER_ID = 'cno-fetch-loader-1'
-
-const SERVE_FRAME_ID = 'cno-serve-frame-1'
-const SERVE_LOADER_ID = 'cno-serve-loader-1'
+const FETCH_CONTEXT = { frameId: 'cno-fetch-frame-1', loaderId: 'cno-fetch-loader-1' }
+const SERVE_CONTEXT = { frameId: 'cno-serve-frame-1', loaderId: 'cno-serve-loader-1' }
 
 interface Cookie {
 	name: string
@@ -557,7 +553,7 @@ export class NetworkDomain extends Domain {
 			this.wsUpgradeRequests.add(data.requestId)
 		} else {
 			this.announced.add(data.requestId)
-			const context = this.contextForSource(data.source)
+			const context = data.source === 'serve' ? SERVE_CONTEXT : FETCH_CONTEXT
 			this.event('Network.requestWillBeSent', {
 				requestId: data.requestId,
 				loaderId: context.loaderId,
@@ -600,7 +596,7 @@ export class NetworkDomain extends Domain {
 		resourceType: string,
 		response: Record<string, unknown> & { headersText: string },
 	): void {
-		const context = this.contextForSource(data.source)
+		const context = data.source === 'serve' ? SERVE_CONTEXT : FETCH_CONTEXT
 		this.event('Network.responseReceived', {
 			requestId: data.requestId,
 			loaderId: context.loaderId,
@@ -764,7 +760,7 @@ export class NetworkDomain extends Domain {
 	private cacheRequestBody(requestId: string, body?: Uint8Array): void {
 		if (!body || body.byteLength === 0) return
 		const slice = body.byteLength > MAX_REQUEST_BODY_BYTES ? body.subarray(0, MAX_REQUEST_BODY_BYTES) : body
-		if (this.requestBodyCache.size >= MAX_CACHED_REQUEST_BODIES) {
+		if (this.requestBodyCache.size >= MAX_CACHED_BODIES) {
 			const oldest = this.requestBodyCache.keys().next().value
 			if (oldest !== undefined) this.requestBodyCache.delete(oldest)
 		}
@@ -916,13 +912,6 @@ export class NetworkDomain extends Domain {
 			columnNumber: top?.columnNumber ?? 0,
 			stack: { callFrames: frames },
 		}
-	}
-
-	private contextForSource(source: NetworkSource): { frameId: string; loaderId: string } {
-		if (source === 'serve') {
-			return { frameId: SERVE_FRAME_ID, loaderId: SERVE_LOADER_ID }
-		}
-		return { frameId: FETCH_FRAME_ID, loaderId: FETCH_LOADER_ID }
 	}
 
 	private limitCallFrames(callFrames?: ConsoleCallFrame[]): ConsoleCallFrame[] {

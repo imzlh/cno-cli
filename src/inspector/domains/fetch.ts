@@ -20,11 +20,6 @@ interface Pattern {
 	resourceType?: string
 }
 
-interface HeaderEntry {
-	name: string
-	value: string
-}
-
 /**
  * Compile a CDP `Fetch.RequestPattern.urlPattern` into a matcher. Linear scan,
  * NOT a regex: '*' as '.*' backtracks catastrophically. '*' is zero or more of
@@ -219,7 +214,7 @@ export class FetchDomain extends Domain {
 		return false
 	}
 
-	private headersToMap(headers?: HeaderEntry[]): Record<string, string> | undefined {
+	private headersToMap(headers: FetchContinueRequestParams['headers']): Record<string, string> | undefined {
 		if (!headers) return undefined
 		const out: Record<string, string> = {}
 		for (const h of headers) out[h.name] = h.value
