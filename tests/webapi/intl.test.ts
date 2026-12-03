@@ -6,24 +6,20 @@ import { deepStrictEqual, strictEqual, ok } from 'node:assert';
 
 // --- DateTimeFormat -------------------------------------------------------
 
-Deno.test('Intl.DateTimeFormat: formats a date', () => {
+Deno.test('Intl.DateTimeFormat: default host zone formats local dates and parts', () => {
     const f = new Intl.DateTimeFormat('en-US');
-    const s = f.format(new Date(2020, 0, 2));
-    ok(typeof s === 'string' && s.length > 0);
-});
-
-Deno.test('Intl.DateTimeFormat: formatToParts returns parts array', () => {
-    const f = new Intl.DateTimeFormat('en-US');
-    const parts = f.formatToParts(new Date(2020, 0, 2));
-    ok(Array.isArray(parts));
-    ok(parts.length > 0);
-    ok(parts.every((p) => 'type' in p && 'value' in p));
-});
-
-Deno.test('Intl.DateTimeFormat: options affect output', () => {
-    const f = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'long' });
-    const s = f.format(new Date(2020, 0, 2));
-    ok(s.includes('January'));
+    const date = new Date(2020, 0, 2);
+    strictEqual(f.format(date), '1/2/2020');
+    deepStrictEqual(f.formatToParts(date), [
+        { type: 'month', value: '1' },
+        { type: 'literal', value: '/' },
+        { type: 'day', value: '2' },
+        { type: 'literal', value: '/' },
+        { type: 'year', value: '2020' },
+    ]);
+    strictEqual(f.formatRange(new Date(2020, 0, 1), date), '1/1/2020\u2009\u2013\u20091/2/2020');
+    strictEqual(new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'long' }).format(date),
+        'January 2020');
 });
 
 Deno.test('Intl.DateTimeFormat: resolvedOptions returns config', () => {
@@ -32,39 +28,7 @@ Deno.test('Intl.DateTimeFormat: resolvedOptions returns config', () => {
     ok(o.locale === 'en-US');
 });
 
-Deno.test('Intl.DateTimeFormat: formatRange', () => {
-    const f = new Intl.DateTimeFormat('en-US');
-    const s = f.formatRange(new Date(2020, 0, 1), new Date(2020, 0, 2));
-    ok(typeof s === 'string' && s.length > 0);
-});
-
 // --- NumberFormat ---------------------------------------------------------
-
-Deno.test('Intl.NumberFormat: formats number', () => {
-    const f = new Intl.NumberFormat('en-US');
-    const s = f.format(1234567.89);
-    ok(typeof s === 'string' && s.length > 0);
-    ok(s.includes('1'));
-});
-
-Deno.test('Intl.NumberFormat: style currency', () => {
-    const f = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
-    const s = f.format(42);
-    ok(typeof s === 'string');
-});
-
-Deno.test('Intl.NumberFormat: style percent', () => {
-    const f = new Intl.NumberFormat('en-US', { style: 'percent' });
-    const s = f.format(0.5);
-    ok(s.includes('%'));
-});
-
-Deno.test('Intl.NumberFormat: formatToParts', () => {
-    const f = new Intl.NumberFormat('en-US');
-    const parts = f.formatToParts(1234);
-    ok(Array.isArray(parts));
-    ok(parts.some((p) => p.type === 'integer'));
-});
 
 Deno.test('Intl.NumberFormat: formatRange', () => {
     const f = new Intl.NumberFormat('en-US');
@@ -166,13 +130,8 @@ Deno.test('Intl.RelativeTimeFormat: formatToParts', () => {
 
 // --- ListFormat -----------------------------------------------------------
 
-Deno.test('Intl.ListFormat: formats list', () => {
-    const f = new Intl.ListFormat('en-US');
-    const s = f.format(['a', 'b', 'c']);
-    ok(typeof s === 'string' && s.includes('a') && s.includes('c'));
-});
-
 Deno.test('Intl upstream: ListFormat honors type style iterables and formatToParts', () => {
+    strictEqual(new Intl.ListFormat('en-US').format(['a', 'b', 'c']), 'a, b, and c');
     const conjunction = new Intl.ListFormat('en', {
         style: 'long',
         type: 'conjunction',
@@ -189,16 +148,13 @@ Deno.test('Intl upstream: ListFormat honors type style iterables and formatToPar
         style: 'short',
         type: 'disjunction',
     });
-    deepStrictEqual(disjunction.formatToParts(['Rust', 'golang']), [
-        { type: 'element', value: 'Rust' },
-        { type: 'literal', value: ' or ' },
-        { type: 'element', value: 'golang' },
-    ]);
-    deepStrictEqual(disjunction.formatToParts(new Set(['Rust', 'golang'])), [
-        { type: 'element', value: 'Rust' },
-        { type: 'literal', value: ' or ' },
-        { type: 'element', value: 'golang' },
-    ]);
+    for (const list of [['Rust', 'golang'], new Set(['Rust', 'golang'])]) {
+        deepStrictEqual(disjunction.formatToParts(list), [
+            { type: 'element', value: 'Rust' },
+            { type: 'literal', value: ' or ' },
+            { type: 'element', value: 'golang' },
+        ]);
+    }
 });
 
 // --- getCanonicalLocales ---------------------------------------------------

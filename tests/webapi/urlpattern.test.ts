@@ -54,18 +54,18 @@ Deno.test('URLPattern upstream: matches all URL components and exposes result sh
 
     const match = pattern.exec(input);
     ok(match);
-    deepStrictEqual(match!.inputs, [input]);
-    strictEqual(match!.protocol.input, 'https');
-    strictEqual(match!.username.input, 'user');
-    strictEqual(match!.password.input, 'pass');
-    strictEqual(match!.hostname.input, 'docs.example.com');
-    deepStrictEqual(match!.hostname.groups, { 0: 'docs' });
-    strictEqual(match!.port.input, '8080');
-    strictEqual(match!.pathname.input, '/books/123');
-    deepStrictEqual(match!.pathname.groups, { id: '123' });
-    strictEqual(match!.search.input, 'q=deno');
-    deepStrictEqual(match!.search.groups, { query: 'deno' });
-    strictEqual(match!.hash.input, 'top');
+    deepStrictEqual(match.inputs, [input]);
+    strictEqual(match.protocol.input, 'https');
+    strictEqual(match.username.input, 'user');
+    strictEqual(match.password.input, 'pass');
+    strictEqual(match.hostname.input, 'docs.example.com');
+    deepStrictEqual(match.hostname.groups, { 0: 'docs' });
+    strictEqual(match.port.input, '8080');
+    strictEqual(match.pathname.input, '/books/123');
+    deepStrictEqual(match.pathname.groups, { id: '123' });
+    strictEqual(match.search.input, 'q=deno');
+    deepStrictEqual(match.search.groups, { query: 'deno' });
+    strictEqual(match.hash.input, 'top');
 });
 
 Deno.test('URLPattern upstream: object input uses baseURL and returns original inputs', () => {
@@ -75,8 +75,8 @@ Deno.test('URLPattern upstream: object input uses baseURL and returns original i
 
     strictEqual(pattern.test(input), true);
     ok(match);
-    deepStrictEqual(match!.inputs, [input]);
-    deepStrictEqual(match!.pathname.groups, { id: '42' });
+    deepStrictEqual(match.inputs, [input]);
+    deepStrictEqual(match.pathname.groups, { id: '42' });
     strictEqual(pattern.test({ pathname: '/foo/42', baseURL: 'https://other.example/base' }), false);
 });
 
