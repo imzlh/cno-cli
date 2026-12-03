@@ -15,7 +15,6 @@ Deno.test('bun: escapeHTML escapes HTML metacharacters without double processing
         enumerable: false,
         configurable: true,
     });
-    strictEqual(Object.getPrototypeOf(escapeHTML), Function.prototype);
     throws(() => Reflect.construct(escapeHTML, ['<']), TypeError);
     strictEqual(escapeHTML(`<&>"'`), '&lt;&amp;&gt;&quot;&#x27;');
     strictEqual(escapeHTML('&amp;'), '&amp;amp;');

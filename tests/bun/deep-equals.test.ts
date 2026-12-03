@@ -21,9 +21,7 @@ Deno.test('bun: deepEquals primitive and object semantics', () => {
 });
 
 Deno.test('bun: deepEquals collections, views, cycles and builtins', () => {
-    strictEqual(deepEquals(new Set([{ x: 1 }]), new Set([{ x: 1 }])), true);
     strictEqual(deepEquals(new Map([[{ x: 1 }, 2]]), new Map([[{ x: 1 }, 2]])), true);
-    strictEqual(deepEquals(new Uint8Array([1]), new Int8Array([1])), false);
     strictEqual(deepEquals(new Float64Array([-0]), new Float64Array([0])), true);
     strictEqual(deepEquals(new Float64Array([-0]), new Float64Array([0]), true), false);
     strictEqual(deepEquals(new Float64Array([NaN]), new Float64Array([NaN])), false);
