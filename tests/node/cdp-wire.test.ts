@@ -267,147 +267,126 @@ function errorOf(msg: Record<string, unknown> | undefined): { code: number; mess
     return err;
 }
 
+function wireTest(name: string, run: (client: WireClient) => Promise<void>, timeout = 25_000): void {
+    Deno.test({ name, timeout }, () => withHarness(async (h) => {
+        const client = await WireClient.open(h.port, h.handle.wsUrl);
+        try {
+            await run(client);
+        } finally {
+            client.close();
+        }
+    }));
+}
+
 // ---------------------------------------------------------------- tests
 
-Deno.test({ name: 'cdp wire: malformed JSON gets a parse error, not a dropped socket', timeout: 25_000 }, async () => {
-    await withHarness(async (h) => {
-        const client = await WireClient.open(h.port, h.handle.wsUrl);
-        client.send('{not json');
-        await client.expect(1);
-        const err = errorOf(client.messages()[0]);
-        // cno answers JSON-RPC ParseError (-32700) with id:null. Real node instead
-        // answers {"id":0,"error":{"code":-32601,"message":"'' wasn't found"}}
-        // (MEASURED, node v24.18) because it parses into a struct that defaults both
-        // id and method. cno's shape is the more correct JSON-RPC one; what matters
-        // for parity is that SOMETHING comes back and the socket stays up.
-        strictEqual(err.code, -32700);
-        strictEqual(client.messages()[0]!.id, null);
+wireTest('cdp wire: malformed JSON gets a parse error, not a dropped socket', async (client) => {
+    client.send('{not json');
+    await client.expect(1);
+    const err = errorOf(client.messages()[0]);
+    // cno answers JSON-RPC ParseError (-32700) with id:null. Real node instead
+    // answers {"id":0,"error":{"code":-32601,"message":"'' wasn't found"}}
+    // (MEASURED, node v24.18) because it parses into a struct that defaults both
+    // id and method. cno's shape is the more correct JSON-RPC one; what matters
+    // for parity is that SOMETHING comes back and the socket stays up.
+    strictEqual(err.code, -32700);
+    strictEqual(client.messages()[0]!.id, null);
 
-        // The socket must remain usable after a parse error.
-        client.send(JSON.stringify({ id: 2, method: 'Schema.getDomains' }));
-        await client.expect(2);
-        ok(client.byId(2)?.result, 'the socket must survive a malformed frame');
-        ok(!client.closed, 'a parse error must not close the connection');
-        client.close();
-    });
+    // The socket must remain usable after a parse error.
+    client.send(JSON.stringify({ id: 2, method: 'Schema.getDomains' }));
+    await client.expect(2);
+    ok(client.byId(2)?.result, 'the socket must survive a malformed frame');
+    ok(!client.closed, 'a parse error must not close the connection');
 });
 
-Deno.test({ name: 'cdp wire: unknown methods and bad params answer per-id', timeout: 25_000 }, async () => {
-    await withHarness(async (h) => {
-        const client = await WireClient.open(h.port, h.handle.wsUrl);
-        client.send(JSON.stringify({ id: 1, method: 'Nope.missing' }));
-        client.send(JSON.stringify({ id: 2, method: 'Schema.getDomains', params: 'not-an-object' }));
-        client.send(JSON.stringify({ id: 3 })); // id but no method
-        await client.expect(3);
+wireTest('cdp wire: unknown methods and bad params answer per-id', async (client) => {
+    client.send(JSON.stringify({ id: 1, method: 'Nope.missing' }));
+    client.send(JSON.stringify({ id: 2, method: 'Schema.getDomains', params: 'not-an-object' }));
+    client.send(JSON.stringify({ id: 3 })); // id but no method
+    await client.expect(3);
 
-        strictEqual(errorOf(client.byId(1)).code, -32601, 'MethodNotFound, same as node');
-        // node answers -32600 "Message may have object 'params' property" here
-        // (MEASURED); cno answers -32602 InvalidParams. Both reject, code differs.
-        strictEqual(errorOf(client.byId(2)).code, -32602);
-        // node: {"id":7,"error":{"code":-32601,"message":"'' wasn't found"}} (MEASURED)
-        strictEqual(errorOf(client.byId(3)).code, -32600);
-        ok(!client.closed);
-        client.close();
-    });
+    strictEqual(errorOf(client.byId(1)).code, -32601, 'MethodNotFound, same as node');
+    // node answers -32600 "Message may have object 'params' property" here
+    // (MEASURED); cno answers -32602 InvalidParams. Both reject, code differs.
+    strictEqual(errorOf(client.byId(2)).code, -32602);
+    // node: {"id":7,"error":{"code":-32601,"message":"'' wasn't found"}} (MEASURED)
+    strictEqual(errorOf(client.byId(3)).code, -32600);
+    ok(!client.closed);
 });
 
-Deno.test({ name: 'cdp wire: a message with no id is still answered', timeout: 25_000 }, async () => {
-    await withHarness(async (h) => {
-        const client = await WireClient.open(h.port, h.handle.wsUrl);
-        // MEASURED, node v24.18: {"method":"Runtime.enable"} with no id answers
-        // {"error":{"code":-32600,"message":"Message must have integer 'id' property"}}.
-        // cno used to `return` silently, so a client that omitted the id — or sent a
-        // string/float id, which parseCDPMessage discards — waited forever with no
-        // indication anything was wrong.
-        client.send(JSON.stringify({ method: 'Schema.getDomains' }));
-        await client.expect(1);
-        const err = errorOf(client.messages()[0]);
-        strictEqual(err.code, -32600);
-        ok(err.message.toLowerCase().includes('id'), `message should name the id: ${err.message}`);
-        client.close();
-    });
+wireTest('cdp wire: a message with no id is still answered', async (client) => {
+    // MEASURED, node v24.18: {"method":"Runtime.enable"} with no id answers
+    // {"error":{"code":-32600,"message":"Message must have integer 'id' property"}}.
+    // cno used to `return` silently, so a client that omitted the id — or sent a
+    // string/float id, which parseCDPMessage discards — waited forever with no
+    // indication anything was wrong.
+    client.send(JSON.stringify({ method: 'Schema.getDomains' }));
+    await client.expect(1);
+    const err = errorOf(client.messages()[0]);
+    strictEqual(err.code, -32600);
+    ok(err.message.toLowerCase().includes('id'), `message should name the id: ${err.message}`);
 });
 
-Deno.test({ name: 'cdp wire: a non-integer id is reported, not silently dropped', timeout: 25_000 }, async () => {
-    await withHarness(async (h) => {
-        const client = await WireClient.open(h.port, h.handle.wsUrl);
-        // parseCDPMessage only keeps `id` when it is a number or null, so a string id
-        // arrives as absent. Node also refuses these (MEASURED: id:"1" and id:1.5 both
-        // answer an error). Either way the client must not be left hanging.
-        client.send(JSON.stringify({ id: '7', method: 'Schema.getDomains' }));
-        client.send(JSON.stringify({ id: null, method: 'Schema.getDomains' }));
-        await client.expect(2);
-        const msgs = client.messages();
-        strictEqual(msgs.length, 2, 'both malformed ids must be answered');
-        for (const m of msgs) strictEqual(errorOf(m).code, -32600);
-        client.close();
-    });
+wireTest('cdp wire: a non-integer id is reported, not silently dropped', async (client) => {
+    // parseCDPMessage only keeps `id` when it is a number or null, so a string id
+    // arrives as absent. Node also refuses these (MEASURED: id:"1" and id:1.5 both
+    // answer an error). Either way the client must not be left hanging.
+    client.send(JSON.stringify({ id: '7', method: 'Schema.getDomains' }));
+    client.send(JSON.stringify({ id: null, method: 'Schema.getDomains' }));
+    await client.expect(2);
+    const msgs = client.messages();
+    strictEqual(msgs.length, 2, 'both malformed ids must be answered');
+    for (const m of msgs) strictEqual(errorOf(m).code, -32600);
 });
 
-Deno.test({ name: 'cdp wire: a duplicate id gets two replies, like node', timeout: 25_000 }, async () => {
-    await withHarness(async (h) => {
-        const client = await WireClient.open(h.port, h.handle.wsUrl);
-        // MEASURED, node v24.18: two Runtime.evaluate commands both sent as id 2 get
-        // two separate id-2 replies. CDP has no duplicate-id detection; the client owns
-        // its id space. Pinning this so nobody "fixes" it into a dropped reply.
-        client.send(JSON.stringify({ id: 5, method: 'Schema.getDomains' }));
-        client.send(JSON.stringify({ id: 5, method: 'Schema.getDomains' }));
-        await client.expect(2);
-        const both = client.messages().filter((m) => m.id === 5);
-        strictEqual(both.length, 2, 'both duplicate-id commands must be answered');
-        client.close();
-    });
+wireTest('cdp wire: a duplicate id gets two replies, like node', async (client) => {
+    // MEASURED, node v24.18: two Runtime.evaluate commands both sent as id 2 get
+    // two separate id-2 replies. CDP has no duplicate-id detection; the client owns
+    // its id space. Pinning this so nobody "fixes" it into a dropped reply.
+    client.send(JSON.stringify({ id: 5, method: 'Schema.getDomains' }));
+    client.send(JSON.stringify({ id: 5, method: 'Schema.getDomains' }));
+    await client.expect(2);
+    const both = client.messages().filter((m) => m.id === 5);
+    strictEqual(both.length, 2, 'both duplicate-id commands must be answered');
 });
 
-Deno.test({ name: 'cdp wire: a frame split across two TCP segments is reassembled', timeout: 25_000 }, async () => {
-    await withHarness(async (h) => {
-        const client = await WireClient.open(h.port, h.handle.wsUrl);
-        // The wire is a byte stream: a CDP frame arriving as two reads is normal, not
-        // exceptional. Nothing tested this, and a naive parser that treats one read as
-        // one frame would answer a parse error here (or hang).
-        const payload = JSON.stringify({ id: 9, method: 'Schema.getDomains' });
-        client.sendSplit(payload, 8); // mid-payload, after the header and mask
-        await client.expect(1, 8000);
-        const reply = client.byId(9);
-        if (!reply) throw new Error(`split frame was not reassembled; got ${JSON.stringify(client.messages())}`);
-        ok(reply.result, 'a split frame must dispatch normally');
-        client.close();
-    });
+wireTest('cdp wire: a frame split across two TCP segments is reassembled', async (client) => {
+    // The wire is a byte stream: a CDP frame arriving as two reads is normal, not
+    // exceptional. Nothing tested this, and a naive parser that treats one read as
+    // one frame would answer a parse error here (or hang).
+    const payload = JSON.stringify({ id: 9, method: 'Schema.getDomains' });
+    client.sendSplit(payload, 8); // mid-payload, after the header and mask
+    await client.expect(1, 8000);
+    const reply = client.byId(9);
+    if (!reply) throw new Error(`split frame was not reassembled; got ${JSON.stringify(client.messages())}`);
+    ok(reply.result, 'a split frame must dispatch normally');
 });
 
-Deno.test({ name: 'cdp wire: two commands in one TCP segment both dispatch', timeout: 25_000 }, async () => {
-    await withHarness(async (h) => {
-        const client = await WireClient.open(h.port, h.handle.wsUrl);
-        // The mirror of the split case: coalesced writes must not lose the second frame.
-        const a = encodeFrame(JSON.stringify({ id: 11, method: 'Schema.getDomains' }));
-        const b = encodeFrame(JSON.stringify({ id: 12, method: 'Schema.getDomains' }));
-        client.sendRaw(Buffer.concat([a, b]));
-        await client.expect(2, 8000);
-        ok(client.byId(11), 'first coalesced frame must dispatch');
-        ok(client.byId(12), 'second coalesced frame must dispatch');
-        client.close();
-    });
+wireTest('cdp wire: two commands in one TCP segment both dispatch', async (client) => {
+    // The mirror of the split case: coalesced writes must not lose the second frame.
+    const a = encodeFrame(JSON.stringify({ id: 11, method: 'Schema.getDomains' }));
+    const b = encodeFrame(JSON.stringify({ id: 12, method: 'Schema.getDomains' }));
+    client.sendRaw(Buffer.concat([a, b]));
+    await client.expect(2, 8000);
+    ok(client.byId(11), 'first coalesced frame must dispatch');
+    ok(client.byId(12), 'second coalesced frame must dispatch');
 });
 
-Deno.test({ name: 'cdp wire: an oversized payload does not kill the session', timeout: 30_000 }, async () => {
-    await withHarness(async (h) => {
-        const client = await WireClient.open(h.port, h.handle.wsUrl);
-        // 2 MiB of expression, i.e. a 64-bit-length frame. MEASURED: node v24.18
-        // accepts a 2 MiB Runtime.evaluate and replies normally. The failure mode to
-        // catch is the worker wedging or the socket dropping with no reply.
-        const huge = 'x'.repeat(2 * 1024 * 1024);
-        client.send(JSON.stringify({ id: 21, method: 'Schema.getDomains', params: { pad: huge } }));
-        await client.expect(1, 20_000);
-        const reply = client.byId(21);
-        if (!reply) throw new Error('a 2 MiB frame produced no reply at all');
-        ok(reply.result ?? reply.error, 'a huge frame must get either a result or an error');
+wireTest('cdp wire: an oversized payload does not kill the session', async (client) => {
+    // 2 MiB of expression, i.e. a 64-bit-length frame. MEASURED: node v24.18
+    // accepts a 2 MiB Runtime.evaluate and replies normally. The failure mode to
+    // catch is the worker wedging or the socket dropping with no reply.
+    const huge = 'x'.repeat(2 * 1024 * 1024);
+    client.send(JSON.stringify({ id: 21, method: 'Schema.getDomains', params: { pad: huge } }));
+    await client.expect(1, 20_000);
+    const reply = client.byId(21);
+    if (!reply) throw new Error('a 2 MiB frame produced no reply at all');
+    ok(reply.result ?? reply.error, 'a huge frame must get either a result or an error');
 
-        client.send(JSON.stringify({ id: 22, method: 'Schema.getDomains' }));
-        await client.expect(2, 8000);
-        ok(client.byId(22), 'the session must still work after a huge frame');
-        client.close();
-    });
-});
+    client.send(JSON.stringify({ id: 22, method: 'Schema.getDomains' }));
+    await client.expect(2, 8000);
+    ok(client.byId(22), 'the session must still work after a huge frame');
+}, 30_000);
 
 Deno.test({ name: 'cdp wire: a second client can attach after the first leaves', timeout: 30_000 }, async () => {
     await withHarness(async (h) => {
