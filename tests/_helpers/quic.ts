@@ -1,4 +1,5 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
+import { concatChunks } from '../../cno/src/utils/bytes';
 
 const ssl = import.meta.use('ssl');
 
@@ -19,24 +20,16 @@ export async function within<T>(promise: Promise<T>, label: string, timeout = 30
 export async function readQuicStream(stream: ReadableStream<Uint8Array<ArrayBuffer>>): Promise<Uint8Array> {
     const reader = stream.getReader();
     const chunks: Uint8Array[] = [];
-    let length = 0;
     try {
         for (;;) {
             const { done, value } = await reader.read();
             if (done) break;
             chunks.push(value);
-            length += value.byteLength;
         }
     } finally {
         reader.releaseLock();
     }
-    const bytes = new Uint8Array(length);
-    let offset = 0;
-    for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    return bytes;
+    return concatChunks(chunks);
 }
 
 export async function quicRoundTrip(hostname = '127.0.0.1', useImplicitClient = false): Promise<void> {

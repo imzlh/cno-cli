@@ -1,18 +1,9 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { concatChunks } from '../../cno/src/utils/bytes';
 import { quicAvailable, requireQuic } from '../../cno/src/utils/quic-native.ts';
 import { within } from '../_helpers/quic.ts';
 
 const ssl = import.meta.use('ssl');
-
-function concat(chunks: Uint8Array[]): Uint8Array {
-    const bytes = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.byteLength, 0));
-    let offset = 0;
-    for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    return bytes;
-}
 
 Deno.test({
     name: 'quic: verified native connection echoes bidi streams, uni streams and datagrams',
@@ -39,7 +30,7 @@ Deno.test({
             conn.ondata = (streamId, chunk, fin) => {
                 if ((streamId & 2) !== 0) {
                     uniParts.push(chunk);
-                    if (fin) uniResult.resolve(concat(uniParts));
+                    if (fin) uniResult.resolve(concatChunks(uniParts));
                 } else {
                     conn.sendStream(streamId, chunk, fin);
                 }
@@ -71,7 +62,7 @@ Deno.test({
                 if (streamId !== id) return;
                 ok(chunk instanceof Uint8Array);
                 chunks.push(chunk);
-                if (fin) resolve(concat(chunks));
+                if (fin) resolve(concatChunks(chunks));
             };
         });
         conn.sendStream(id, payload, true);
