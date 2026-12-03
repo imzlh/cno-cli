@@ -54,35 +54,21 @@ Deno.test('QueuingStrategy: non-callable size throws TypeError', () => {
 
 Deno.test('QueuingStrategy: absent or callable size is accepted', () => {
     new ReadableStream({}, { size: undefined, highWaterMark: 1 });
-    new ReadableStream({}, { highWaterMark: 1 });
     new ReadableStream({}, { size: () => 1, highWaterMark: 1 });
     new WritableStream({}, { size: () => 1, highWaterMark: 1 });
 });
 
 // --- 2. highWaterMark is a required dictionary member ----------------------
 
-Deno.test('CountQueuingStrategy: highWaterMark is required', () => {
-    throws(() => new CountQueuingStrategy({} as never), TypeError, 'empty init must throw');
-    throws(() => new CountQueuingStrategy(undefined as never), TypeError, 'missing init must throw');
-    throws(() => new CountQueuingStrategy({ highWaterMark: undefined } as never), TypeError,
-        'explicit undefined highWaterMark must throw');
-    strictEqual(new CountQueuingStrategy({ highWaterMark: 3 }).highWaterMark, 3);
-});
-
-Deno.test('ByteLengthQueuingStrategy: highWaterMark is required', () => {
-    throws(() => new ByteLengthQueuingStrategy({} as never), TypeError);
-    throws(() => new ByteLengthQueuingStrategy(undefined as never), TypeError);
-    strictEqual(new ByteLengthQueuingStrategy({ highWaterMark: 16 }).highWaterMark, 16);
-});
-
-Deno.test('QueuingStrategy init must be an object', () => {
-    for (const bad of [5, 'x', null, true]) {
-        throws(() => new CountQueuingStrategy(bad as never), TypeError,
-            `CountQueuingStrategy must reject init=${String(bad)}`);
-        throws(() => new ByteLengthQueuingStrategy(bad as never), TypeError,
-            `ByteLengthQueuingStrategy must reject init=${String(bad)}`);
-    }
-});
+for (const [Strategy, highWaterMark] of [[CountQueuingStrategy, 3], [ByteLengthQueuingStrategy, 16]] as const) {
+    Deno.test(`${Strategy.name}: init requires a highWaterMark on an object`, () => {
+        for (const bad of [{}, undefined, { highWaterMark: undefined }, 5, 'x', null, true]) {
+            throws(() => new Strategy(bad as never), TypeError,
+                `${Strategy.name} must reject init=${String(bad)}`);
+        }
+        strictEqual(new Strategy({ highWaterMark }).highWaterMark, highWaterMark);
+    });
+}
 
 // --- 3. Brand checks on the strategy accessors ----------------------------
 // Both oracles throw when the accessor runs on something that is not an instance
@@ -98,9 +84,13 @@ Deno.test('CountQueuingStrategy: accessors are brand-checked', () => {
     throws(() => ByteLengthQueuingStrategy.prototype.highWaterMark, TypeError);
 });
 
-Deno.test('QueuingStrategy: size still works on real instances', () => {
+Deno.test('QueuingStrategy: shared size functions measure chunks on real instances', () => {
     strictEqual(new CountQueuingStrategy({ highWaterMark: 1 }).size('anything'), 1);
     strictEqual(new ByteLengthQueuingStrategy({ highWaterMark: 1 }).size(new Uint8Array(7)), 7);
+    strictEqual(new CountQueuingStrategy({ highWaterMark: 1 }).size,
+        new CountQueuingStrategy({ highWaterMark: 2 }).size);
+    strictEqual(new ByteLengthQueuingStrategy({ highWaterMark: 1 }).size,
+        new ByteLengthQueuingStrategy({ highWaterMark: 2 }).size);
 });
 
 // --- 4. WebIDL shape of the strategy interfaces ---------------------------
@@ -120,13 +110,6 @@ Deno.test('QueuingStrategy: highWaterMark and size are enumerable prototype acce
         '[object CountQueuingStrategy]');
     strictEqual(Object.prototype.toString.call(new ByteLengthQueuingStrategy({ highWaterMark: 1 })),
         '[object ByteLengthQueuingStrategy]');
-});
-
-Deno.test('QueuingStrategy: size is one shared function per class', () => {
-    strictEqual(new CountQueuingStrategy({ highWaterMark: 1 }).size,
-        new CountQueuingStrategy({ highWaterMark: 2 }).size);
-    strictEqual(new ByteLengthQueuingStrategy({ highWaterMark: 1 }).size,
-        new ByteLengthQueuingStrategy({ highWaterMark: 2 }).size);
 });
 
 // --- 5. highWaterMark is an unrestricted double on the strategy object ----
