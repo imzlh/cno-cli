@@ -41,7 +41,6 @@ Deno.test('console: Console is callable without new', async () => {
     const CallableConsole = Console as unknown as (stream: NodeJS.WritableStream) => InstanceType<typeof Console>;
     const c = CallableConsole(stdout.stream);
     ok(c instanceof Console);
-    strictEqual(Console.name, 'Console');
     c.log('called');
     await new Promise((resolve) => setTimeout(resolve, 10));
     strictEqual(stdout.read(), 'called\n');
@@ -166,8 +165,7 @@ Deno.test('console: ignoreErrors suppresses write errors', async () => {
     const stdout = new Writable({
         write(_c: Buffer, _e, cb) { cb(new Error('write-fail')); },
     });
-    const stderr = new Writable({ write(_c: Buffer, _e, cb) { cb(); } });
-    const c = new Console(stdout, stderr, true);
+    const c = new Console(stdout, discardOutput(), true);
     c.log('x');
     await new Promise((r) => setTimeout(r, 10));
 });

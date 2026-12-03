@@ -3,33 +3,9 @@ import { join } from 'node:path';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
-/**
- * `globalThis.console` is NOT `node:console`.
- *
- * The global is a thin facade (cno/src/webapi/console.ts) over the native C
- * console in circu.js/src/console.c, while `node:console` is a TypeScript
- * implementation over util.inspect. They were two different formatters, so
- * formatting work verified green against `node:console` never reached anyone
- * calling plain `console.log` — or the REPL, which prints every evaluation
- * result through this same native path.
- *
- * Three of the divergences below were worse than cosmetic:
- *
- *  - Typed arrays reported byteLength as the element count and then read past
- *    the end, so `new Float64Array([1.5])` printed
- *    `Float64Array(8) [ 1.5, undefined x7 ]` — a length that is wrong and
- *    seven elements that do not exist.
- *  - The `[Object: null prototype]` marker was dropped entirely, making a
- *    prototype-pollution-hardened object indistinguishable from a plain one.
- *  - Every ordinary function rendered as `[class ...]`, because the classifier
- *    keyed off JS_IsConstructor() — true for all non-arrow functions — instead
- *    of node's test on the source text.
- *
- * Every expectation here was measured against real node v24.18.0.
- *
- * These run in a subprocess on purpose: importing `node:console` in-process
- * would exercise the *other*, already-correct implementation and prove nothing.
- */
+// Run global console formatting in a subprocess to exercise the native facade
+// separately from node:console's util.inspect path. Expectations were measured
+// on Node v24.18.0; the final test also compares both public entry points.
 
 interface RunResult { code: number; stdout: string; stderr: string }
 
