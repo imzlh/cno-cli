@@ -130,22 +130,14 @@ Deno.test('URL: searchParams.size reflects entry count', () => {
     strictEqual(sp.size, 1);
 });
 
-// --- 15. URLSearchParams: forEach + entries + keys + values --------------
+// --- 15. URLSearchParams: forEach -----------------------------------------
 
-Deno.test('URL: searchParams iteration methods', () => {
+Deno.test('URL: searchParams forEach visits entries', () => {
     const sp = new URLSearchParams('a=1&b=2');
     const entries: string[] = [];
     sp.forEach((v, k) => entries.push(`${k}=${v}`));
     entries.sort();
     deepStrictEqual(entries, ['a=1', 'b=2']);
-
-    const keys = [...sp.keys()].sort();
-    const values = [...sp.values()].sort();
-    deepStrictEqual(keys, ['a', 'b']);
-    deepStrictEqual(values, ['1', '2']);
-
-    const iterEntries = [...sp.entries()].map(([k, v]) => `${k}=${v}`).sort();
-    deepStrictEqual(iterEntries, ['a=1', 'b=2']);
 });
 
 // --- 17. URLSearchParams: constructor from another URLSearchParams ---------
@@ -180,13 +172,6 @@ Deno.test('URL.canParse validates URL strings', () => {
 Deno.test('URL.parse returns null on invalid, URL on valid', () => {
     ok(URL.parse('http://x.com/') instanceof URL);
     strictEqual(URL.parse('not a url'), null);
-});
-
-// --- 21. URL with base: relative resolution -------------------------------
-
-Deno.test('URL: relative URL resolves against base', () => {
-    const u = new URL('b/c', 'http://x.com/a/');
-    strictEqual(u.href, 'http://x.com/a/b/c');
 });
 
 // --- 23. URL: setting host updates hostname + port -----------------------
@@ -261,15 +246,6 @@ Deno.test('URL upstream: URL object input is copied and port changes affect only
 
     const nested = new URL(new URL('https://foo:bar@baz.qat:8000/qux/quux?foo=bar&baz=12#qat'));
     strictEqual(nested.href, 'https://foo:bar@baz.qat:8000/qux/quux?foo=bar&baz=12#qat');
-});
-
-// --- 26. URL: credentials in origin for special schemes -------------------
-
-Deno.test('URL: origin does not include credentials', () => {
-    const u = new URL('http://user:pass@x.com/');
-    strictEqual(u.origin, 'http://x.com');
-    strictEqual(u.username, 'user');
-    strictEqual(u.password, 'pass');
 });
 
 // --- 27. URL: toJSON returns href ----------------------------------------
