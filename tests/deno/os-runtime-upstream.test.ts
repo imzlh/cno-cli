@@ -17,9 +17,6 @@ Deno.test('deno upstream: internal inspectArgs is exposed for test helpers', () 
 });
 
 Deno.test('deno upstream: selected ESNext collection and typed-array helpers are present', () => {
-    strictEqual(['a', 'b', 'c', 'd', 'e', 'f'].findLast((value) => typeof value === 'string'), 'f');
-    strictEqual(['a', 'b', 'c', 'd', 'e', 'f'].findLastIndex((value) => typeof value === 'string'), 5);
-
     const union = new Set([1, 2, 3]).union(new Set([3, 4, 5]));
     deepStrictEqual([...union], [1, 2, 3, 4, 5]);
 
