@@ -1,4 +1,4 @@
-import { strictEqual, ok, throws } from 'node:assert';
+import { strictEqual, ok, throws, doesNotThrow } from 'node:assert';
 import * as vm from 'node:vm';
 
 const stripAnsi = (value: string) => value.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '');
@@ -216,17 +216,6 @@ Deno.test('vm: async runInContext writes back after promise settles', async () =
 // Error CODES are asserted, never message text.
 // ===========================================================================
 
-/** Run `fn`, returning the thrown error's `code` (or a marker). */
-const codeOf = (fn: () => unknown): string => {
-    try {
-        fn();
-    } catch (error) {
-        const code = (error as { code?: unknown }).code;
-        return typeof code === 'string' ? code : `NO_CODE:${(error as Error).constructor.name}`;
-    }
-    return 'NO_THROW';
-};
-
 /** `[line, column]` of the first stack frame naming `tag`, from a throwing script. */
 const posOf = (tag: string, options: vm.ScriptOptions, source = 'throw new Error("boom")'): [number, number] => {
     try {
@@ -350,8 +339,8 @@ Deno.test('vm regression: garbage cached data yields a boolean verdict and still
 Deno.test('vm regression: cachedData accepts any BufferSource but rejects other types', () => {
     const data = new vm.Script('1 + 1').createCachedData();
     ok(new vm.Script('1 + 1', { cachedData: new Uint8Array(data) as unknown as Buffer }));
-    strictEqual(codeOf(() => new vm.Script('1', { cachedData: 'nope' as unknown as Buffer })), 'ERR_INVALID_ARG_TYPE');
-    strictEqual(codeOf(() => new vm.Script('1', { cachedData: 42 as unknown as Buffer })), 'ERR_INVALID_ARG_TYPE');
+    throws(() => new vm.Script('1', { cachedData: 'nope' as unknown as Buffer }), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => new vm.Script('1', { cachedData: 42 as unknown as Buffer }), { code: 'ERR_INVALID_ARG_TYPE' });
 });
 
 // --- option validation ------------------------------------------------------
@@ -360,20 +349,20 @@ Deno.test('vm regression: timeout is range-checked on every run path', () => {
     // Node validates `timeout` at RUN time (not in the Script constructor).
     for (const timeout of [0, -1, 4294967296, 1.5, NaN]) {
         const label = String(timeout);
-        strictEqual(codeOf(() => vm.runInThisContext('1', { timeout })), 'ERR_OUT_OF_RANGE', label);
-        strictEqual(codeOf(() => vm.runInNewContext('1', {}, { timeout })), 'ERR_OUT_OF_RANGE', label);
-        strictEqual(codeOf(() => vm.runInContext('1', vm.createContext({}), { timeout })), 'ERR_OUT_OF_RANGE', label);
-        strictEqual(codeOf(() => new vm.Script('1').runInThisContext({ timeout })), 'ERR_OUT_OF_RANGE', label);
-        strictEqual(codeOf(() => new vm.Script('1').runInNewContext({}, { timeout })), 'ERR_OUT_OF_RANGE', label);
+        throws(() => vm.runInThisContext('1', { timeout }), { code: 'ERR_OUT_OF_RANGE' }, label);
+        throws(() => vm.runInNewContext('1', {}, { timeout }), { code: 'ERR_OUT_OF_RANGE' }, label);
+        throws(() => vm.runInContext('1', vm.createContext({}), { timeout }), { code: 'ERR_OUT_OF_RANGE' }, label);
+        throws(() => new vm.Script('1').runInThisContext({ timeout }), { code: 'ERR_OUT_OF_RANGE' }, label);
+        throws(() => new vm.Script('1').runInNewContext({}, { timeout }), { code: 'ERR_OUT_OF_RANGE' }, label);
     }
 });
 
 Deno.test('vm regression: a non-numeric timeout is a type error, not a range error', () => {
     const timeout = 'x' as unknown as number;
-    strictEqual(codeOf(() => vm.runInThisContext('1', { timeout })), 'ERR_INVALID_ARG_TYPE');
-    strictEqual(codeOf(() => vm.runInNewContext('1', {}, { timeout })), 'ERR_INVALID_ARG_TYPE');
-    strictEqual(codeOf(() => vm.runInContext('1', vm.createContext({}), { timeout })), 'ERR_INVALID_ARG_TYPE');
-    strictEqual(codeOf(() => new vm.Script('1').runInNewContext({}, { timeout })), 'ERR_INVALID_ARG_TYPE');
+    throws(() => vm.runInThisContext('1', { timeout }), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => vm.runInNewContext('1', {}, { timeout }), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => vm.runInContext('1', vm.createContext({}), { timeout }), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => new vm.Script('1').runInNewContext({}, { timeout }), { code: 'ERR_INVALID_ARG_TYPE' });
 });
 
 Deno.test('vm regression: an in-range timeout is accepted at both ends', () => {
@@ -385,25 +374,25 @@ Deno.test('vm regression: an in-range timeout is accepted at both ends', () => {
 
 Deno.test('vm regression: filename must be a string', () => {
     const filename = 42 as unknown as string;
-    strictEqual(codeOf(() => new vm.Script('1', { filename })), 'ERR_INVALID_ARG_TYPE');
-    strictEqual(codeOf(() => vm.runInThisContext('1', { filename })), 'ERR_INVALID_ARG_TYPE');
-    strictEqual(codeOf(() => vm.runInNewContext('1', {}, { filename })), 'ERR_INVALID_ARG_TYPE');
+    throws(() => new vm.Script('1', { filename }), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => vm.runInThisContext('1', { filename }), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => vm.runInNewContext('1', {}, { filename }), { code: 'ERR_INVALID_ARG_TYPE' });
 });
 
 Deno.test('vm regression: lineOffset and columnOffset must be integral numbers', () => {
     // Non-integer number -> ERR_OUT_OF_RANGE; wrong type -> ERR_INVALID_ARG_TYPE.
-    strictEqual(codeOf(() => new vm.Script('1', { lineOffset: 1.5 })), 'ERR_OUT_OF_RANGE');
-    strictEqual(codeOf(() => new vm.Script('1', { columnOffset: 1.5 })), 'ERR_OUT_OF_RANGE');
-    strictEqual(codeOf(() => new vm.Script('1', { lineOffset: '2' as unknown as number })), 'ERR_INVALID_ARG_TYPE');
-    strictEqual(codeOf(() => new vm.Script('1', { columnOffset: '2' as unknown as number })), 'ERR_INVALID_ARG_TYPE');
+    throws(() => new vm.Script('1', { lineOffset: 1.5 }), { code: 'ERR_OUT_OF_RANGE' });
+    throws(() => new vm.Script('1', { columnOffset: 1.5 }), { code: 'ERR_OUT_OF_RANGE' });
+    throws(() => new vm.Script('1', { lineOffset: '2' as unknown as number }), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => new vm.Script('1', { columnOffset: '2' as unknown as number }), { code: 'ERR_INVALID_ARG_TYPE' });
     // A negative integer is in range for Node -- do not tighten this.
     ok(new vm.Script('1', { lineOffset: -5, columnOffset: -5 }));
 });
 
 Deno.test('vm regression: compileFunction requires params to be an array', () => {
-    strictEqual(codeOf(() => vm.compileFunction('return 1', 'a' as unknown as string[])), 'ERR_INVALID_ARG_TYPE');
-    strictEqual(codeOf(() => vm.compileFunction('return 1', 42 as unknown as string[])), 'ERR_INVALID_ARG_TYPE');
-    strictEqual(codeOf(() => vm.compileFunction('return 1', {} as unknown as string[])), 'ERR_INVALID_ARG_TYPE');
+    throws(() => vm.compileFunction('return 1', 'a' as unknown as string[]), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => vm.compileFunction('return 1', 42 as unknown as string[]), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => vm.compileFunction('return 1', {} as unknown as string[]), { code: 'ERR_INVALID_ARG_TYPE' });
     // Omitted params stays legal.
     strictEqual((vm.compileFunction('return 1') as () => number)(), 1);
 });
@@ -578,50 +567,38 @@ Deno.test('vm regression: a bare string in the options position is the filename'
 // (see the run-path tests above, which pass).
 Deno.test('vm regression: the Script constructor ignores timeout (Node does not validate it there)', () => {
     for (const timeout of [0, -1, 4294967296, 1.5, NaN]) {
-        strictEqual(codeOf(() => new vm.Script('1', { timeout })), 'NO_THROW', `ctor timeout ${String(timeout)}`);
+        doesNotThrow(() => new vm.Script('1', { timeout }), `ctor timeout ${String(timeout)}`);
     }
-    strictEqual(codeOf(() => new vm.Script('1', { timeout: 'x' as unknown as number })), 'NO_THROW');
+    doesNotThrow(() => new vm.Script('1', { timeout: 'x' as unknown as number }));
     // compileFunction likewise ignores timeout entirely in Node.
-    strictEqual(
-        codeOf(() => vm.compileFunction('return 1', [], { timeout: 0 } as unknown as Record<string, never>)),
-        'NO_THROW',
-    );
+    doesNotThrow(() => vm.compileFunction('return 1', [], { timeout: 0 } as unknown as Record<string, never>));
 });
 
 // --- createContext() options validation -------------------------------------
 // Every expectation measured against real Node v24.18.0. Before this landed,
 // cno accepted all of these silently.
 Deno.test('vm regression: createContext validates the options bag', () => {
-    strictEqual(codeOf(() => vm.createContext({}, 5 as never)), 'ERR_INVALID_ARG_TYPE');
-    strictEqual(codeOf(() => vm.createContext({}, null as never)), 'ERR_INVALID_ARG_TYPE');
+    throws(() => vm.createContext({}, 5 as never), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => vm.createContext({}, null as never), { code: 'ERR_INVALID_ARG_TYPE' });
     // undefined stays legal and means "no options".
-    strictEqual(codeOf(() => vm.createContext({}, undefined)), 'NO_THROW');
+    doesNotThrow(() => vm.createContext({}, undefined));
 });
 
 Deno.test('vm regression: createContext validates name and origin as strings', () => {
-    strictEqual(codeOf(() => vm.createContext({}, { name: 5 } as never)), 'ERR_INVALID_ARG_TYPE');
-    strictEqual(codeOf(() => vm.createContext({}, { origin: 5 } as never)), 'ERR_INVALID_ARG_TYPE');
-    strictEqual(codeOf(() => vm.createContext({}, { name: 'n', origin: 'https://x' })), 'NO_THROW');
-    strictEqual(codeOf(() => vm.createContext({}, { name: undefined, origin: undefined })), 'NO_THROW');
+    throws(() => vm.createContext({}, { name: 5 } as never), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => vm.createContext({}, { origin: 5 } as never), { code: 'ERR_INVALID_ARG_TYPE' });
+    doesNotThrow(() => vm.createContext({}, { name: 'n', origin: 'https://x' }));
+    doesNotThrow(() => vm.createContext({}, { name: undefined, origin: undefined }));
 });
 
 Deno.test('vm regression: createContext validates codeGeneration', () => {
-    strictEqual(codeOf(() => vm.createContext({}, { codeGeneration: 5 } as never)), 'ERR_INVALID_ARG_TYPE');
-    strictEqual(codeOf(() => vm.createContext({}, { codeGeneration: null } as never)), 'ERR_INVALID_ARG_TYPE');
-    strictEqual(
-        codeOf(() => vm.createContext({}, { codeGeneration: { strings: 5 } } as never)),
-        'ERR_INVALID_ARG_TYPE',
-    );
-    strictEqual(
-        codeOf(() => vm.createContext({}, { codeGeneration: { wasm: 5 } } as never)),
-        'ERR_INVALID_ARG_TYPE',
-    );
+    throws(() => vm.createContext({}, { codeGeneration: 5 } as never), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => vm.createContext({}, { codeGeneration: null } as never), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => vm.createContext({}, { codeGeneration: { strings: 5 } } as never), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => vm.createContext({}, { codeGeneration: { wasm: 5 } } as never), { code: 'ERR_INVALID_ARG_TYPE' });
     // An empty bag and real booleans are both accepted.
-    strictEqual(codeOf(() => vm.createContext({}, { codeGeneration: {} })), 'NO_THROW');
-    strictEqual(
-        codeOf(() => vm.createContext({}, { codeGeneration: { strings: true, wasm: false } })),
-        'NO_THROW',
-    );
+    doesNotThrow(() => vm.createContext({}, { codeGeneration: {} }));
+    doesNotThrow(() => vm.createContext({}, { codeGeneration: { strings: true, wasm: false } }));
 });
 
 // --- codeGeneration is ENFORCED, not just validated --------------------------

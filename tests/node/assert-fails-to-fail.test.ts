@@ -9,30 +9,40 @@ import assert, { strictEqual } from 'node:assert';
 import * as assertNS from 'node:assert';
 
 /** Asserts that `fn` throws an AssertionError. */
-function mustFail(label: string, fn: () => unknown): void {
-    let threw = false;
+function mustFail(label: string, fn: () => unknown): assert.AssertionError {
     try {
         fn();
     } catch (error) {
-        threw = true;
         if (!(error instanceof assert.AssertionError)) {
             throw new Error(`${label}: expected AssertionError, got ${(error as Error)?.name}`);
         }
+        return error;
     }
-    if (!threw) throw new Error(`FAILS-TO-FAIL: ${label} returned silently on a failing input`);
+    throw new Error(`FAILS-TO-FAIL: ${label} returned silently on a failing input`);
 }
 
 async function mustFailAsync(label: string, fn: () => Promise<unknown>): Promise<void> {
-    let threw = false;
     try {
         await fn();
     } catch (error) {
-        threw = true;
         if (!(error instanceof assert.AssertionError)) {
             throw new Error(`${label}: expected AssertionError, got ${(error as Error)?.name}`);
         }
+        return;
     }
-    if (!threw) throw new Error(`FAILS-TO-FAIL: ${label} resolved on a failing input`);
+    throw new Error(`FAILS-TO-FAIL: ${label} resolved on a failing input`);
+}
+
+function expectType(label: string, code: string, fn: () => unknown): void {
+    try {
+        fn();
+    } catch (error) {
+        const e = error as Error & { code?: string };
+        if (!(e instanceof TypeError)) throw new Error(`${label}: expected TypeError, got ${e?.name}`);
+        if (e.code !== code) throw new Error(`${label}: expected code ${code}, got ${e.code}`);
+        return;
+    }
+    throw new Error(`${label}: expected a throw`);
 }
 
 Deno.test({ name: 'assert: truthiness and equality assertions fail when they must', timeout: 10000 }, () => {
@@ -61,7 +71,7 @@ Deno.test({ name: 'assert: truthiness and equality assertions fail when they mus
 });
 
 Deno.test({ name: 'assert: 0 and -0 are never conflated', timeout: 10000 }, () => {
-    mustFail('strictEqual(0,-0)', () => assert.strictEqual(0, -0));
+    const zeroMismatch = mustFail('strictEqual(0,-0)', () => assert.strictEqual(0, -0));
     mustFail('strictEqual(-0,0)', () => assert.strictEqual(-0, 0));
     mustFail('deepStrictEqual(0,-0)', () => assert.deepStrictEqual(0, -0));
     mustFail('deepStrictEqual({a:0},{a:-0})', () => assert.deepStrictEqual({ a: 0 }, { a: -0 }));
@@ -72,14 +82,8 @@ Deno.test({ name: 'assert: 0 and -0 are never conflated', timeout: 10000 }, () =
 
     // A -0/0 mismatch must not render as two identical-looking values: the
     // message is the only thing the developer has to go on.
-    try {
-        assert.strictEqual(0, -0);
-        throw new Error('unreachable');
-    } catch (error) {
-        const message = (error as Error).message;
-        if (!message.includes('-0')) {
-            throw new Error(`-0 must be visible in the message, got: ${JSON.stringify(message)}`);
-        }
+    if (!zeroMismatch.message.includes('-0')) {
+        throw new Error(`-0 must be visible in the message, got: ${JSON.stringify(zeroMismatch.message)}`);
     }
 
     // Set membership uses SameValueZero, so Node reports these as equal.
@@ -439,14 +443,7 @@ Deno.test({ name: 'assert: CallTracker.getCalls records real receivers and argum
     assert.deepStrictEqual(Object.keys(wrapped), []);
 
     // An untracked function is a TypeError, not an empty array.
-    try {
-        tracker.getCalls(() => {});
-        throw new Error('expected getCalls to reject an untracked function');
-    } catch (error) {
-        const e = error as Error & { code?: string };
-        strictEqual(e instanceof TypeError, true);
-        strictEqual(e.code, 'ERR_INVALID_ARG_VALUE');
-    }
+    expectType('getCalls on an untracked function', 'ERR_INVALID_ARG_VALUE', () => tracker.getCalls(() => {}));
 
     // reset(fn) clears only that function's records.
     tracker.reset(wrapped);
@@ -481,17 +478,8 @@ Deno.test({ name: 'assert: an Error passed as the message is thrown unchanged', 
 Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', timeout: 10000 }, () => {
     // The diff block is what a developer reads to locate the difference, so its
     // shape is worth pinning. Every expected string was measured on Node v24.18.0.
-    const messageOf = (fn: () => unknown): string => {
-        try {
-            fn();
-        } catch (error) {
-            return (error as Error).message;
-        }
-        throw new Error('expected the assertion to throw');
-    };
-
     strictEqual(
-        messageOf(() => assert.deepStrictEqual({ a: 1, b: 2 }, { a: 1, b: 3 })),
+        mustFail('deepStrictEqual differing property', () => assert.deepStrictEqual({ a: 1, b: 2 }, { a: 1, b: 3 })).message,
         'Expected values to be strictly deep-equal:\n'
         + '+ actual - expected\n'
         + '\n'
@@ -504,7 +492,7 @@ Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', tim
 
     // A key present on only one side is marked without a paired line.
     strictEqual(
-        messageOf(() => assert.deepStrictEqual({ a: 1 }, { a: 1, b: 2 })),
+        mustFail('deepStrictEqual missing property', () => assert.deepStrictEqual({ a: 1 }, { a: 1, b: 2 })).message,
         'Expected values to be strictly deep-equal:\n'
         + '+ actual - expected\n'
         + '\n'
@@ -516,7 +504,7 @@ Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', tim
 
     // Nesting is expanded one property per line, so the diff points at the leaf.
     strictEqual(
-        messageOf(() => assert.deepStrictEqual([1, 2, 3, 4, 5, 6, 7], [1, 2, 3, 9, 5, 6, 7])),
+        mustFail('deepStrictEqual differing array item', () => assert.deepStrictEqual([1, 2, 3, 4, 5, 6, 7], [1, 2, 3, 9, 5, 6, 7])).message,
         'Expected values to be strictly deep-equal:\n'
         + '+ actual - expected\n'
         + '\n'
@@ -534,13 +522,13 @@ Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', tim
 
     // Short primitives use the terse form rather than a diff block.
     strictEqual(
-        messageOf(() => assert.deepStrictEqual(1, 2)),
+        mustFail('deepStrictEqual differing primitives', () => assert.deepStrictEqual(1, 2)).message,
         'Expected values to be strictly deep-equal:\n\n1 !== 2\n',
     );
 
     // Typed arrays and Maps keep their constructor prefix.
     strictEqual(
-        messageOf(() => assert.deepStrictEqual(new Uint8Array([1, 2]), new Uint8Array([1, 3]))),
+        mustFail('deepStrictEqual differing typed array bytes', () => assert.deepStrictEqual(new Uint8Array([1, 2]), new Uint8Array([1, 3]))).message,
         'Expected values to be strictly deep-equal:\n'
         + '+ actual - expected\n'
         + '\n'
@@ -553,13 +541,13 @@ Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', tim
 
     // strictEqual on two structurally equal objects says so explicitly.
     strictEqual(
-        messageOf(() => assert.strictEqual({ a: 1 }, { a: 1 })),
+        mustFail('strictEqual distinct objects', () => assert.strictEqual({ a: 1 }, { a: 1 })).message,
         'Values have same structure but are not reference-equal:\n\n{\n  a: 1\n}\n',
     );
 
     // notDeepStrictEqual shows the single offending value, not a diff.
     strictEqual(
-        messageOf(() => assert.notDeepStrictEqual({ a: 1 }, { a: 1 })),
+        mustFail('notDeepStrictEqual equal objects', () => assert.notDeepStrictEqual({ a: 1 }, { a: 1 })).message,
         'Expected "actual" not to be strictly deep-equal to:\n\n{\n  a: 1\n}\n',
     );
 });
@@ -567,18 +555,6 @@ Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', tim
 Deno.test({ name: 'assert: bad arguments raise TypeErrors, not AssertionErrors', timeout: 10000 }, () => {
     // Measured on Node v24.18.0: a missing operand or a non-function/non-RegExp
     // argument is a TypeError with a code, which callers branch on.
-    const expectType = (label: string, code: string, fn: () => unknown): void => {
-        try {
-            fn();
-        } catch (error) {
-            const e = error as Error & { code?: string };
-            if (!(e instanceof TypeError)) throw new Error(`${label}: expected TypeError, got ${e?.name}`);
-            if (e.code !== code) throw new Error(`${label}: expected code ${code}, got ${e.code}`);
-            return;
-        }
-        throw new Error(`${label}: expected a throw`);
-    };
-
     expectType('equal with one argument', 'ERR_MISSING_ARGS',
         () => (assert.equal as (a: unknown) => void)(1));
     expectType('deepStrictEqual with one argument', 'ERR_MISSING_ARGS',

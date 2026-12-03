@@ -169,13 +169,6 @@ Deno.test('buffer: ascii and latin1 encode code units like Node', () => {
     strictEqual(Buffer.from([0xe9]).toString('latin1'), 'é');
 });
 
-// --- Buffer: from array -----------------------------------------------------
-
-Deno.test('buffer: Buffer.from array', () => {
-    const b = Buffer.from([0x68, 0x69]);
-    strictEqual(b.toString('utf8'), 'hi');
-});
-
 Deno.test('buffer: Buffer.from ArrayBuffer view shares memory', () => {
     const ab = new ArrayBuffer(4);
     const bytes = new Uint8Array(ab);
@@ -331,14 +324,9 @@ Deno.test('buffer: swap methods reject incompatible lengths', () => {
     }
 });
 
-// --- Buffer: utf8 vs latin1 byteLength differ for non-ascii -----------------
-
-Deno.test('buffer: byteLength differs by encoding', () => {
-    const s = 'café';
-    ok(Buffer.byteLength(s, 'utf8') > Buffer.byteLength(s, 'latin1'));
-});
-
 Deno.test('buffer upstream: byteLength handles common encodings and fallbacks', () => {
+    strictEqual(Buffer.byteLength('café', 'utf8'), 5);
+    strictEqual(Buffer.byteLength('café', 'latin1'), 4);
     strictEqual(Buffer.byteLength('', 'ascii'), 0);
     strictEqual(Buffer.byteLength('', 'HeX' as BufferEncoding), 0);
     strictEqual(Buffer.byteLength('∑éllö wørl∂!', 'utf-8'), 19);
@@ -478,7 +466,6 @@ Deno.test('buffer: Buffer.from unwraps boxed strings instead of reading .length'
     // the array-like branch first coerced the CHARACTERS to numbers, so this
     // silently produced zero bytes rather than the string's bytes, and did the
     // same to an explicit encoding. Node consults `valueOf` first.
-    strictEqual(Buffer.from(new String('ab')).toString('hex'), '6162');
     strictEqual(Buffer.from(new String('abc')).toString('hex'), '616263');
     strictEqual(Buffer.from(new String('é☃')).toString('hex'), 'c3a9e29883');
     strictEqual(Buffer.from(new String('6162'), 'hex').toString('hex'), '6162');
