@@ -26,33 +26,11 @@
  *
  * See `cno/src/node/fs/syscall-names.ts` for the table these assert against.
  */
-import { strictEqual } from 'node:assert';
+import { rejects, throws } from 'node:assert';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
-
-/** Run `fn`; return the thrown error's `syscall`, or a marker if it did not throw. */
-function syscallOf(fn: () => unknown): string {
-    try {
-        fn();
-        return 'NO-THROW';
-    } catch (e) {
-        const s = (e as NodeJS.ErrnoException).syscall;
-        return s === undefined ? 'UNDEFINED' : s;
-    }
-}
-
-/** Async form of `syscallOf`, for the callback and promise APIs. */
-async function syscallOfAsync(fn: () => Promise<unknown>): Promise<string> {
-    try {
-        await fn();
-        return 'NO-THROW';
-    } catch (e) {
-        const s = (e as NodeJS.ErrnoException).syscall;
-        return s === undefined ? 'UNDEFINED' : s;
-    }
-}
 
 /** Promisify a callback-style fs function so the same assertion shape applies. */
 function cb(fn: (...a: never[]) => void, ...args: unknown[]): () => Promise<unknown> {
@@ -76,25 +54,25 @@ Deno.test('fs syscall: libuv names that the JS API name does not imply', async (
         fs.writeFileSync(file, 'hi');
 
         // readdir -> scandir, for a missing dir AND for a plain file (ENOTDIR).
-        strictEqual(syscallOf(() => fs.readdirSync(missing)), 'scandir');
-        strictEqual(syscallOf(() => fs.readdirSync(file)), 'scandir');
-        strictEqual(await syscallOfAsync(cb(fs.readdir, missing)), 'scandir');
-        strictEqual(await syscallOfAsync(() => fsp.readdir(missing)), 'scandir');
+        throws(() => fs.readdirSync(missing), { syscall: 'scandir' });
+        throws(() => fs.readdirSync(file), { syscall: 'scandir' });
+        await rejects(async () => cb(fs.readdir, missing)(), { syscall: 'scandir' });
+        await rejects(async () => fsp.readdir(missing), { syscall: 'scandir' });
 
         // copyFile -> copyfile (lowercase f), on both the source and dest legs.
-        strictEqual(syscallOf(() => fs.copyFileSync(missing, join(root, 'c'))), 'copyfile');
-        strictEqual(await syscallOfAsync(cb(fs.copyFile, missing, join(root, 'c2'))), 'copyfile');
-        strictEqual(await syscallOfAsync(() => fsp.copyFile(missing, join(root, 'c3'))), 'copyfile');
+        throws(() => fs.copyFileSync(missing, join(root, 'c')), { syscall: 'copyfile' });
+        await rejects(async () => cb(fs.copyFile, missing, join(root, 'c2'))(), { syscall: 'copyfile' });
+        await rejects(async () => fsp.copyFile(missing, join(root, 'c3')), { syscall: 'copyfile' });
 
         // rm/cp lstat their target first, so a missing path fails in the probe.
-        strictEqual(syscallOf(() => fs.rmSync(missing)), 'lstat');
-        strictEqual(syscallOf(() => fs.cpSync(missing, join(root, 'x'))), 'lstat');
-        strictEqual(await syscallOfAsync(() => fsp.rm(missing)), 'lstat');
+        throws(() => fs.rmSync(missing), { syscall: 'lstat' });
+        throws(() => fs.cpSync(missing, join(root, 'x')), { syscall: 'lstat' });
+        await rejects(async () => fsp.rm(missing), { syscall: 'lstat' });
 
         // utimes -> utime. Singular, and not a typo: libuv is uv_fs_utime.
-        strictEqual(syscallOf(() => fs.utimesSync(missing, 0, 0)), 'utime');
-        strictEqual(await syscallOfAsync(() => fsp.utimes(missing, 0, 0)), 'utime');
-        strictEqual(syscallOf(() => fs.lutimesSync(missing, 0, 0)), 'lutime');
+        throws(() => fs.utimesSync(missing, 0, 0), { syscall: 'utime' });
+        await rejects(async () => fsp.utimes(missing, 0, 0), { syscall: 'utime' });
+        throws(() => fs.lutimesSync(missing, 0, 0), { syscall: 'lutime' });
     });
 });
 
@@ -107,12 +85,12 @@ Deno.test('fs syscall: realpath reports lstat, but .native and promises report r
     await withTempDir('fs-syscall-realpath', async (root) => {
         const missing = join(root, 'missing');
 
-        strictEqual(syscallOf(() => fs.realpathSync(missing)), 'lstat');
-        strictEqual(await syscallOfAsync(cb(fs.realpath, missing)), 'lstat');
+        throws(() => fs.realpathSync(missing), { syscall: 'lstat' });
+        await rejects(async () => cb(fs.realpath, missing)(), { syscall: 'lstat' });
 
         const nativeSync = (fs.realpathSync as unknown as { native: (p: string) => string }).native;
-        strictEqual(syscallOf(() => nativeSync(missing)), 'realpath');
-        strictEqual(await syscallOfAsync(() => fsp.realpath(missing)), 'realpath');
+        throws(() => nativeSync(missing), { syscall: 'realpath' });
+        await rejects(async () => fsp.realpath(missing), { syscall: 'realpath' });
     });
 });
 
@@ -127,20 +105,20 @@ Deno.test('fs syscall: the reported step follows the failure, not the API', asyn
         fs.mkdirSync(dir);
 
         // readFile: the open failed vs the read failed.
-        strictEqual(syscallOf(() => fs.readFileSync(missing)), 'open');
-        strictEqual(syscallOf(() => fs.readFileSync(dir)), 'read');
+        throws(() => fs.readFileSync(missing), { syscall: 'open' });
+        throws(() => fs.readFileSync(dir), { syscall: 'read' });
 
         // writeFile refuses at the O_TRUNC open; appendFile opens fine and the
         // write is refused.
-        strictEqual(syscallOf(() => fs.writeFileSync(dir, 'x')), 'open');
-        strictEqual(syscallOf(() => fs.appendFileSync(dir, 'x')), 'write');
+        throws(() => fs.writeFileSync(dir, 'x'), { syscall: 'open' });
+        throws(() => fs.appendFileSync(dir, 'x'), { syscall: 'write' });
 
         // truncate(path) has no libuv equivalent: Node opens, then ftruncates.
-        strictEqual(syscallOf(() => fs.truncateSync(missing, 0)), 'open');
+        throws(() => fs.truncateSync(missing, 0), { syscall: 'open' });
 
         // All three forms of readFile agree on 'open' for a missing path.
-        strictEqual(await syscallOfAsync(cb(fs.readFile, missing)), 'open');
-        strictEqual(await syscallOfAsync(() => fsp.readFile(missing)), 'open');
+        await rejects(async () => cb(fs.readFile, missing)(), { syscall: 'open' });
+        await rejects(async () => fsp.readFile(missing), { syscall: 'open' });
     });
 });
 
@@ -159,22 +137,22 @@ Deno.test('fs syscall: FileHandle names differ from the module-level names', asy
         await fh.close();
 
         // Plural here, singular at module level. Both measured.
-        strictEqual(await syscallOfAsync(() => fh.utimes(0, 0)), 'futimes');
-        strictEqual(syscallOf(() => fs.futimesSync(9999, 0, 0)), 'futime');
+        await rejects(async () => fh.utimes(0, 0), { syscall: 'futimes' });
+        throws(() => fs.futimesSync(9999, 0, 0), { syscall: 'futime' });
 
         // Not collapsed onto read/write, unlike readvSync/writevSync.
-        strictEqual(await syscallOfAsync(() => fh.readv([Buffer.alloc(4)])), 'readv');
-        strictEqual(await syscallOfAsync(() => fh.writev([Buffer.from('x')])), 'writev');
-        strictEqual(syscallOf(() => fs.readvSync(9999, [Buffer.alloc(4)])), 'read');
-        strictEqual(syscallOf(() => fs.writevSync(9999, [Buffer.from('x')])), 'write');
+        await rejects(async () => fh.readv([Buffer.alloc(4)]), { syscall: 'readv' });
+        await rejects(async () => fh.writev([Buffer.from('x')]), { syscall: 'writev' });
+        throws(() => fs.readvSync(9999, [Buffer.alloc(4)]), { syscall: 'read' });
+        throws(() => fs.writevSync(9999, [Buffer.from('x')]), { syscall: 'write' });
 
         // A JS-ish name, and appendFile reports 'writeFile' too.
-        strictEqual(await syscallOfAsync(() => fh.readFile()), 'readFile');
-        strictEqual(await syscallOfAsync(() => fh.writeFile('x')), 'writeFile');
-        strictEqual(await syscallOfAsync(() => fh.appendFile('x')), 'writeFile');
+        await rejects(async () => fh.readFile(), { syscall: 'readFile' });
+        await rejects(async () => fh.writeFile('x'), { syscall: 'writeFile' });
+        await rejects(async () => fh.appendFile('x'), { syscall: 'writeFile' });
 
-        strictEqual(await syscallOfAsync(() => fh.stat()), 'fstat');
-        strictEqual(await syscallOfAsync(() => fh.chown(0, 0)), 'fchown');
+        await rejects(async () => fh.stat(), { syscall: 'fstat' });
+        await rejects(async () => fh.chown(0, 0), { syscall: 'fchown' });
     });
 });
 
@@ -191,31 +169,31 @@ Deno.test('fs syscall: identity mappings still hold', async () => {
         fs.mkdirSync(dir);
         fs.writeFileSync(join(dir, 'child.txt'), 'x');
 
-        strictEqual(syscallOf(() => fs.statSync(missing)), 'stat');
-        strictEqual(syscallOf(() => fs.lstatSync(missing)), 'lstat');
-        strictEqual(syscallOf(() => fs.openSync(missing, 'r')), 'open');
-        strictEqual(syscallOf(() => fs.accessSync(missing)), 'access');
-        strictEqual(syscallOf(() => fs.mkdirSync(dir)), 'mkdir');
-        strictEqual(syscallOf(() => fs.rmdirSync(dir)), 'rmdir');
-        strictEqual(syscallOf(() => fs.unlinkSync(missing)), 'unlink');
-        strictEqual(syscallOf(() => fs.renameSync(missing, join(root, 'r'))), 'rename');
-        strictEqual(syscallOf(() => fs.readlinkSync(missing)), 'readlink');
-        strictEqual(syscallOf(() => fs.chmodSync(missing, 0o644)), 'chmod');
-        strictEqual(syscallOf(() => fs.mkdtempSync(join(missing, 'p-'))), 'mkdtemp');
-        strictEqual(syscallOf(() => fs.opendirSync(missing)), 'opendir');
-        strictEqual(syscallOf(() => fs.linkSync(missing, join(root, 'l'))), 'link');
+        throws(() => fs.statSync(missing), { syscall: 'stat' });
+        throws(() => fs.lstatSync(missing), { syscall: 'lstat' });
+        throws(() => fs.openSync(missing, 'r'), { syscall: 'open' });
+        throws(() => fs.accessSync(missing), { syscall: 'access' });
+        throws(() => fs.mkdirSync(dir), { syscall: 'mkdir' });
+        throws(() => fs.rmdirSync(dir), { syscall: 'rmdir' });
+        throws(() => fs.unlinkSync(missing), { syscall: 'unlink' });
+        throws(() => fs.renameSync(missing, join(root, 'r')), { syscall: 'rename' });
+        throws(() => fs.readlinkSync(missing), { syscall: 'readlink' });
+        throws(() => fs.chmodSync(missing, 0o644), { syscall: 'chmod' });
+        throws(() => fs.mkdtempSync(join(missing, 'p-')), { syscall: 'mkdtemp' });
+        throws(() => fs.opendirSync(missing), { syscall: 'opendir' });
+        throws(() => fs.linkSync(missing, join(root, 'l')), { syscall: 'link' });
 
         // fd operations on a never-opened descriptor.
-        strictEqual(syscallOf(() => fs.readSync(9999, Buffer.alloc(4), 0, 4, null)), 'read');
-        strictEqual(syscallOf(() => fs.fstatSync(9999)), 'fstat');
-        strictEqual(syscallOf(() => fs.ftruncateSync(9999, 0)), 'ftruncate');
-        strictEqual(syscallOf(() => fs.fsyncSync(9999)), 'fsync');
-        strictEqual(syscallOf(() => fs.fdatasyncSync(9999)), 'fdatasync');
-        strictEqual(syscallOf(() => fs.closeSync(9999)), 'close');
+        throws(() => fs.readSync(9999, Buffer.alloc(4), 0, 4, null), { syscall: 'read' });
+        throws(() => fs.fstatSync(9999), { syscall: 'fstat' });
+        throws(() => fs.ftruncateSync(9999, 0), { syscall: 'ftruncate' });
+        throws(() => fs.fsyncSync(9999), { syscall: 'fsync' });
+        throws(() => fs.fdatasyncSync(9999), { syscall: 'fdatasync' });
+        throws(() => fs.closeSync(9999), { syscall: 'close' });
 
         // opendir keeps its own name in the promise form; it must not leak the
         // 'scandir' that the underlying readdir would report.
-        strictEqual(await syscallOfAsync(() => fsp.opendir(missing)), 'opendir');
-        strictEqual(await syscallOfAsync(() => fsp.mkdtemp(join(missing, 'p-'))), 'mkdtemp');
+        await rejects(async () => fsp.opendir(missing), { syscall: 'opendir' });
+        await rejects(async () => fsp.mkdtemp(join(missing, 'p-')), { syscall: 'mkdtemp' });
     });
 });
