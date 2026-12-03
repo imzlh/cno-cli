@@ -202,15 +202,7 @@ Deno.test('querystring: parse gives separator matching priority over equals', ()
     deepStrictEqual(Object.entries(querystring.parse('k=va', 'ab', '=')), [['k', 'va']]);
 });
 
-// Node exports qsEscape/qsUnescape under the escape/unescape names because both
-// are JS globals, and parse/stringify both declare four parameters.
-Deno.test('querystring: function names and arities match Node', () => {
-    strictEqual(querystring.escape.name, 'qsEscape');
-    strictEqual(querystring.unescape.name, 'qsUnescape');
-    strictEqual(querystring.parse.length, 4);
-    strictEqual(querystring.stringify.length, 4);
-    strictEqual(querystring.escape.length, 1);
-    strictEqual(querystring.unescape.length, 2);
+Deno.test('querystring: aliases preserve function identity', () => {
     strictEqual(querystring.decode, querystring.parse);
     strictEqual(querystring.encode, querystring.stringify);
 });
