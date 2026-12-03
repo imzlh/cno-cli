@@ -999,5 +999,5 @@ Deno.test('WritableStream: releaseLock rejects the writer closed promise', async
 Deno.test('WritableStream: abort resolves without a sink abort method', async () => {
     const writer = new WritableStream({}).getWriter();
     await withTimeout(writer.abort('r'), 3000, 'abort without sink.abort');
-    await rejects(() => withTimeout(writer.closed, 3000, 'closed after abort'));
+    await rejects(() => withTimeout(writer.closed, 3000, 'closed after abort'), reason => reason === 'r');
 });

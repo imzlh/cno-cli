@@ -411,14 +411,17 @@ Deno.test('structuredClone: clones boxed primitives without custom properties', 
     strictEqual('extra' in cloned.number, false);
 });
 
-Deno.test('structuredClone: preserves resizable ArrayBuffer metadata', () => {
-    const source = new ArrayBuffer(4, { maxByteLength: 16 });
-    new Uint8Array(source)[0] = 9;
-    const cloned = structuredClone(source);
-    strictEqual(cloned.resizable, true);
-    strictEqual(cloned.maxByteLength, 16);
-    strictEqual(new Uint8Array(cloned)[0], 9);
-});
+for (const transfer of [false, true]) {
+    Deno.test(`structuredClone: ${transfer ? 'transfer ' : ''}preserves resizable ArrayBuffer metadata`, () => {
+        const source = new ArrayBuffer(4, { maxByteLength: 16 });
+        new Uint8Array(source)[0] = 9;
+        const cloned = transfer ? structuredClone({ source }, { transfer: [source] }).source : structuredClone(source);
+        if (transfer) strictEqual(source.byteLength, 0);
+        strictEqual(cloned.resizable, true);
+        strictEqual(cloned.maxByteLength, 16);
+        strictEqual(new Uint8Array(cloned)[0], 9);
+    });
+}
 
 Deno.test('structuredClone: reads ArrayBuffer internal slots, not shadowed properties', () => {
     const fixed = new ArrayBuffer(4);
@@ -604,16 +607,6 @@ Deno.test('structuredClone: an array second argument is an options dictionary, n
     ok(cloned.source !== source);
 });
 
-Deno.test('structuredClone: transfer preserves resizable ArrayBuffer metadata', () => {
-    const source = new ArrayBuffer(4, { maxByteLength: 16 });
-    new Uint8Array(source)[0] = 9;
-    const cloned = structuredClone({ source }, { transfer: [source] });
-    strictEqual(source.byteLength, 0);
-    strictEqual(cloned.source.resizable, true);
-    strictEqual(cloned.source.maxByteLength, 16);
-    strictEqual(new Uint8Array(cloned.source)[0], 9);
-});
-
 Deno.test('structuredClone: transfer uses ArrayBuffer internal slots, not an instance transfer property', () => {
     const source = new ArrayBuffer(4);
     let shadowCalled = false;
@@ -727,16 +720,14 @@ Deno.test('structuredClone: preserves circular references', () => {
 });
 
 Deno.test('structuredClone: clones Error standard fields only', () => {
-    const error = new TypeError('bad input');
-    (error as any).code = 'ERR_TEST';
-    (error as any).cause = { reason: 'nested' };
+    const error = Object.assign(new TypeError('bad input'), { code: 'ERR_TEST', cause: { reason: 'nested' } });
     const cloned = structuredClone(error);
     ok(cloned instanceof TypeError);
     strictEqual(cloned.name, 'TypeError');
     strictEqual(cloned.message, 'bad input');
-    strictEqual((cloned as any).code, undefined);
-    strictEqual((cloned as any).cause.reason, 'nested');
-    ok((cloned as any).cause !== (error as any).cause);
+    strictEqual(cloned.code, undefined);
+    strictEqual(cloned.cause.reason, 'nested');
+    ok(cloned.cause !== error.cause);
     ok(cloned !== error);
 });
 

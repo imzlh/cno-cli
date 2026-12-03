@@ -1,5 +1,9 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 
+const from = (ReadableStream as typeof ReadableStream & {
+    from<T>(iterable: Iterable<T> | AsyncIterable<T>): ReadableStream<T>;
+}).from;
+
 // ============================================================================
 // Web Streams — ReadableStream / WritableStream / TransformStream edge cases
 // ============================================================================
@@ -131,19 +135,6 @@ Deno.test('WritableStream: write then close', async () => {
     strictEqual(chunks.join(''), 'xy');
 });
 
-// --- 9. WritableStream: abort resolves; closed rejects --------------------
-
-Deno.test('WritableStream: abort resolves writer and rejects closed', async () => {
-    const ws = new WritableStream({ write(_c) {} });
-    const w = ws.getWriter();
-    const closed = w.closed.then(
-        () => null,
-        (err) => err,
-    );
-    await w.abort('boom');
-    strictEqual(await closed, 'boom');
-});
-
 Deno.test('WritableStream upstream: abort forwards reason to underlying sink', async () => {
     let abortReason: unknown;
     const ws = new WritableStream({
@@ -181,23 +172,6 @@ Deno.test('WritableStream upstream: released writer promises reject', async () =
     await rejects(writer.closed, TypeError);
     strictEqual(stream.locked, false);
     await stream.abort('cleanup');
-});
-
-// --- 10. TransformStream: transforms chunks -------------------------------
-
-Deno.test('TransformStream: transforms chunks', async () => {
-    const ts = new TransformStream<string, string>({
-        transform(chunk, ctrl) { ctrl.enqueue(chunk.toUpperCase()); },
-    });
-    const w = ts.writable.getWriter();
-    const r = ts.readable.getReader();
-    // The readable side defaults to HWM 0, so `await w.write(...)` before any
-    // read deadlocks by spec (verified in Node 24 and Deno 2). Read concurrently.
-    const written = w.write('hi');
-    const { value } = await r.read();
-    strictEqual(value, 'HI');
-    await written;
-    await w.close();
 });
 
 Deno.test('TransformStream: readable backpressure preserves demand and capacity', async () => {
@@ -302,10 +276,10 @@ Deno.test('TransformStream: abort rejects a backpressured write without deadlock
 
 // --- 11. TransformStream: flush is called on close ------------------------
 
-Deno.test('TransformStream: flush is called on close', async () => {
+Deno.test('TransformStream: transforms chunks and flushes on close', async () => {
     let flushed = false;
-    const ts = new TransformStream({
-        transform(chunk: string, ctrl) { ctrl.enqueue(chunk); },
+    const ts = new TransformStream<string, string>({
+        transform(chunk, ctrl) { ctrl.enqueue(chunk.toUpperCase()); },
         flush(ctrl) { flushed = true; ctrl.enqueue('END'); },
     });
     const w = ts.writable.getWriter();
@@ -318,12 +292,12 @@ Deno.test('TransformStream: flush is called on close', async () => {
     for (;;) {
         const { value, done } = await r.read();
         if (done) break;
-        out.push(value as string);
+        out.push(value!);
     }
     await written;
     await closed;
     ok(flushed, 'flush must be called');
-    deepStrictEqual(out, ['a', 'END']);
+    deepStrictEqual(out, ['A', 'END']);
 });
 
 Deno.test('pipeTo: aborts when signal fires during pull', async () => {
@@ -389,10 +363,6 @@ Deno.test('ReadableStream upstream: empty Uint8Array chunks are delivered as chu
 });
 
 Deno.test('ReadableStream.from: accepts sync and async iterables', async () => {
-    const from = (ReadableStream as typeof ReadableStream & {
-        from<T>(iterable: Iterable<T> | AsyncIterable<T>): ReadableStream<T>;
-    }).from;
-
     const sync = from([1, 2, 3]);
     const syncOut: number[] = [];
     for await (const chunk of sync) syncOut.push(chunk);
@@ -410,9 +380,6 @@ Deno.test('ReadableStream.from: accepts sync and async iterables', async () => {
 });
 
 Deno.test('ReadableStream.from upstream: cancel calls iterator return', async () => {
-    const from = (ReadableStream as typeof ReadableStream & {
-        from<T>(iterable: Iterable<T> | AsyncIterable<T>): ReadableStream<T>;
-    }).from;
     let returnReason: unknown;
     const source = {
         [Symbol.iterator]() {
@@ -435,9 +402,6 @@ Deno.test('ReadableStream.from upstream: cancel calls iterator return', async ()
 });
 
 Deno.test('ReadableStream.from: cancellation waits for async iterator cleanup and adopts its outcome', async () => {
-    const from = (ReadableStream as typeof ReadableStream & {
-        from<T>(iterable: Iterable<T> | AsyncIterable<T>): ReadableStream<T>;
-    }).from;
     for (const outcome of ['fulfilled', 'rejected', 'invalid'] as const) {
         const cleanup = Promise.withResolvers<IteratorResult<string>>();
         const cancelReason = { stopped: outcome };
@@ -478,10 +442,6 @@ Deno.test('ReadableStream.from: cancellation waits for async iterator cleanup an
 });
 
 Deno.test('ReadableStream.from: rejects primitive inputs', () => {
-    const from = (ReadableStream as typeof ReadableStream & {
-        from<T>(iterable: Iterable<T> | AsyncIterable<T>): ReadableStream<T>;
-    }).from;
-
     throws(() => from('string' as unknown as Iterable<string>), TypeError);
     throws(() => from(1 as unknown as Iterable<number>), TypeError);
     throws(() => from(null as unknown as Iterable<unknown>), TypeError);

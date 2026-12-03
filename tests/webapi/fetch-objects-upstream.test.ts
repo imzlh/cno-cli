@@ -106,6 +106,9 @@ Deno.test('webapi fetch upstream: Headers reject malformed names values and init
     throws(() => new Headers([['x', '\u0000x']]), TypeError);
 
     const headers = new Headers();
+    strictEqual(Headers.name, 'Headers');
+    strictEqual(headers.toString(), '[object Headers]');
+    strictEqual(Object.prototype.toString.call(headers), '[object Headers]');
     for (const method of ['delete', 'get', 'has', 'forEach'] as const) {
         throws(() => Reflect.apply(headers[method], headers, []), TypeError);
     }
@@ -113,12 +116,6 @@ Deno.test('webapi fetch upstream: Headers reject malformed names values and init
         throws(() => Reflect.apply(headers[method], headers, []), TypeError);
         throws(() => Reflect.apply(headers[method], headers, ['foo']), TypeError);
     }
-});
-
-Deno.test('webapi fetch upstream: Headers string tag is web-compatible', () => {
-    strictEqual(Headers.name, 'Headers');
-    strictEqual(new Headers().toString(), '[object Headers]');
-    strictEqual(Object.prototype.toString.call(new Headers()), '[object Headers]');
 });
 
 Deno.test('webapi fetch upstream: Headers init is robust against RegExp prototype pollution', () => {
