@@ -4,6 +4,16 @@ import { join } from 'node:path';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 
+function runSetup(cacheDir: string, cwd: string): Promise<Deno.CommandOutput> {
+    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
+    return new Deno.Command(execPath, {
+        args: ['setup', `--cache-dir=${cacheDir}`],
+        cwd,
+        stdout: 'piped',
+        stderr: 'piped',
+    }).output();
+}
+
 function assertOnlyTypeScriptSources(root: string, allowMarker = false): void {
     const visit = (dir: string): void => {
         for (const name of readdirSync(dir)) {
@@ -22,17 +32,11 @@ function assertOnlyTypeScriptSources(root: string, allowMarker = false): void {
 Deno.test('setup: staged command installs local Node and Bun sources without transaction artifacts', async () => {
     const root = makePosixTempDir('setup-command');
     const cacheDir = join(root, 'cache');
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
 
     try {
-        const output = await new Deno.Command(execPath, {
-            args: ['setup', `--cache-dir=${cacheDir}`],
-            // A staged binary must find the checkout beside its executable even
-            // when invoked from an unrelated project directory.
-            cwd: root,
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
+        // A staged binary must find the checkout beside its executable even
+        // when invoked from an unrelated project directory.
+        const output = await runSetup(cacheDir, root);
         const stdout = decodeUtf8(output.stdout);
         const stderr = decodeUtf8(output.stderr);
 
@@ -59,26 +63,15 @@ Deno.test('setup: staged command does not replace a destination directory', asyn
     const root = makePosixTempDir('setup-directory-target');
     const cacheDir = join(root, 'cache');
     const destination = join(cacheDir, 'node', 'fs', 'index.ts');
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
 
     try {
-        const initial = await new Deno.Command(execPath, {
-            args: ['setup', `--cache-dir=${cacheDir}`],
-            cwd: Deno.cwd(),
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
+        const initial = await runSetup(cacheDir, Deno.cwd());
         strictEqual(initial.code, 0, decodeUtf8(initial.stderr));
 
         rmSync(destination);
         mkdirSync(destination);
 
-        const result = await new Deno.Command(execPath, {
-            args: ['setup', `--cache-dir=${cacheDir}`],
-            cwd: Deno.cwd(),
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
+        const result = await runSetup(cacheDir, Deno.cwd());
 
         ok(result.code !== 0);
         ok(statSync(destination).isDirectory());
@@ -93,7 +86,6 @@ Deno.test('setup: staged command does not replace a destination directory', asyn
 
 Deno.test('setup: rejects symlinks in managed cache destinations', async () => {
     const root = makePosixTempDir('setup-destination-symlink');
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
     const outside = join(root, 'outside');
 
     try {
@@ -117,9 +109,7 @@ Deno.test('setup: rejects symlinks in managed cache destinations', async () => {
                 // Symlink creation may be unavailable under the host policy.
                 return;
             }
-            const result = await new Deno.Command(execPath, {
-                args: ['setup', `--cache-dir=${cache}`], cwd: Deno.cwd(), stdout: 'piped', stderr: 'piped',
-            }).output();
+            const result = await runSetup(cache, Deno.cwd());
             ok(result.code !== 0, `${name} symlink must be rejected`);
             strictEqual(existsSync(join(outside, 'index.ts')), false);
         }
@@ -131,15 +121,9 @@ Deno.test('setup: rejects symlinks in managed cache destinations', async () => {
 Deno.test('setup: refresh prunes stale managed files and bytecode', async () => {
     const root = makePosixTempDir('setup-refresh');
     const cacheDir = join(root, 'cache');
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
 
     try {
-        const initial = await new Deno.Command(execPath, {
-            args: ['setup', `--cache-dir=${cacheDir}`],
-            cwd: Deno.cwd(),
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
+        const initial = await runSetup(cacheDir, Deno.cwd());
         strictEqual(initial.code, 0, decodeUtf8(initial.stderr));
 
         const nodeDir = join(cacheDir, 'node');
@@ -159,12 +143,7 @@ Deno.test('setup: refresh prunes stale managed files and bytecode', async () => 
         writeFileSync(staleHttp + '.jsc', 'stale bytecode');
         writeFileSync(staleHttp + '.jsc.mt', 'stale metadata');
 
-        const refreshed = await new Deno.Command(execPath, {
-            args: ['setup', `--cache-dir=${cacheDir}`],
-            cwd: Deno.cwd(),
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
+        const refreshed = await runSetup(cacheDir, Deno.cwd());
         strictEqual(refreshed.code, 0, decodeUtf8(refreshed.stderr));
 
         for (const path of [staleNode, staleNode + '.jsc', staleNode + '.jsc.mt', staleHttp, staleHttp + '.jsc', staleHttp + '.jsc.mt']) {
@@ -184,7 +163,6 @@ Deno.test('setup: a failed refresh clears completion state so a later setup retr
     const bunSrc = join(root, 'cno', 'src', 'bun');
     const utilsSrc = join(root, 'cno', 'src', 'utils');
     const entry = join(root, 'entry.ts');
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
 
     try {
         mkdirSync(join(nodeSrc, 'fs'), { recursive: true });
@@ -198,9 +176,7 @@ Deno.test('setup: a failed refresh clears completion state so a later setup retr
         writeFileSync(join(utilsSrc, 'path.ts'), 'export {};\n');
         writeFileSync(entry, 'export {};\n');
 
-        const initial = await new Deno.Command(execPath, {
-            args: ['setup', `--cache-dir=${cacheDir}`], cwd: root, stdout: 'piped', stderr: 'piped',
-        }).output();
+        const initial = await runSetup(cacheDir, root);
         strictEqual(initial.code, 0, decodeUtf8(initial.stderr));
 
         const marker = join(cacheDir, 'node', '.cno-setup-ready');
@@ -209,17 +185,13 @@ Deno.test('setup: a failed refresh clears completion state so a later setup retr
         rmSync(blocked);
         mkdirSync(blocked);
 
-        const failed = await new Deno.Command(execPath, {
-            args: ['setup', `--cache-dir=${cacheDir}`], cwd: root, stdout: 'piped', stderr: 'piped',
-        }).output();
+        const failed = await runSetup(cacheDir, root);
         ok(failed.code !== 0, decodeUtf8(failed.stderr));
         strictEqual(existsSync(marker), false, 'failed setup must not retain a ready marker');
         strictEqual(statSync(join(cacheDir, 'node', 'fs', 'index.ts')).isFile(), true);
 
         rmSync(blocked, { recursive: true });
-        const recovered = await new Deno.Command(execPath, {
-            args: ['setup', `--cache-dir=${cacheDir}`], cwd: root, stdout: 'piped', stderr: 'piped',
-        }).output();
+        const recovered = await runSetup(cacheDir, root);
         strictEqual(recovered.code, 0, decodeUtf8(recovered.stderr));
         strictEqual(statSync(blocked).isFile(), true, 'ensureNodePolyfills must repair the interrupted setup');
         ok(existsSync(marker));
@@ -234,7 +206,6 @@ Deno.test('setup: skips directory symlink loops in a local source tree', async (
     const nodeSrc = join(root, 'cno', 'src', 'node');
     const bunSrc = join(root, 'cno', 'src', 'bun');
     const utilsSrc = join(root, 'cno', 'src', 'utils');
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
 
     try {
         mkdirSync(join(nodeSrc, 'fs'), { recursive: true });
@@ -251,9 +222,7 @@ Deno.test('setup: skips directory symlink loops in a local source tree', async (
             return;
         }
 
-        const result = await new Deno.Command(execPath, {
-            args: ['setup', `--cache-dir=${cacheDir}`], cwd: root, stdout: 'piped', stderr: 'piped',
-        }).output();
+        const result = await runSetup(cacheDir, root);
         strictEqual(result.code, 0, decodeUtf8(result.stderr));
         strictEqual(statSync(join(cacheDir, 'node', 'fs', 'index.ts')).isFile(), true);
         strictEqual(existsSync(join(cacheDir, 'node', 'loop')), false);

@@ -1,9 +1,8 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { writeCachedNpmMeta, writeCachedNpmPackage } from '../_helpers/npm-fixture.ts';
 import { withTempDir } from '../_helpers/temp.ts';
-import { runCno, runCnoWithInput } from '../_helpers/cli-stage-run.ts';
+import { runCno } from '../_helpers/cli-stage-run.ts';
 
 Deno.test({ name: 'cli stage: test discovers nested tests and reports failures with exit code 1', timeout: 15000 }, async () => {
     await withTempDir('cli-test', async (root) => {
@@ -1122,30 +1121,3 @@ Deno.test({ name: 'cli stage upstream npm: npm specifier can match local node_mo
         strictEqual(result.stdout.trim(), '5');
     });
 });
-
-/**
- * Env that redirects the REPL's history DB into a temp dir.
- *
- * `HOME` alone is not enough: src/commands/repl/index.ts:24 picks
- * `USERPROFILE` on Windows, so a HOME-only env let these tests write to the
- * developer's real ~/.cno_history.sqlite and then fail reading the temp path
- * with "unable to open database file".
- */
-function replHistoryEnv(root: string): Record<string, string> {
-    return { CTS_SILENT: 'true', HOME: root, USERPROFILE: root };
-}
-
-/** Read lines from the REPL SQLite history DB (oldest → newest). */
-function readReplHistoryDb(home: string): string[] {
-    const sqlite3 = import.meta.use('sqlite3');
-    const path = join(home, '.cno_history.sqlite');
-    const db = sqlite3.open(path, sqlite3.O_READONLY);
-    try {
-        const rows = db.prepare('SELECT line FROM history ORDER BY id ASC').all();
-        return rows
-            .map((r: { line?: unknown }) => r.line)
-            .filter((l: unknown): l is string => typeof l === 'string' && l.length > 0);
-    } finally {
-        try { db.close(); } catch { /* */ }
-    }
-}

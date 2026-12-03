@@ -17,6 +17,7 @@ import { expandArgv, expandRedirectTarget, parseTaskScript } from '../../src/tas
 import { cwd, joinPaths, normalizePath } from '../../cts/src/utils/path.ts';
 import { entryAndDir } from '../../src/utils.ts';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
+import { runCno as runCnoTask } from '../_helpers/cli-stage-run';
 
 Deno.test('cts task shell parser: preserves ordered words, operators, and expansion', () => {
     const pipelines = parseTaskScript('echo "$VALUE" $MORE > "$OUTPUT" | cat && echo done');
@@ -42,25 +43,6 @@ Deno.test('cts task shell parser: rejects unsupported and malformed operator seq
         strictEqual(parseTaskScript(script), null, script);
     }
 });
-
-async function runCnoTask(args: string[], cwd: string, env: Record<string, string> = {}): Promise<{ code: number; stdout: string; stderr: string }> {
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
-    const output = await new Deno.Command(execPath, {
-        args,
-        cwd,
-        stdout: 'piped',
-        stderr: 'piped',
-        env: {
-            CTS_SILENT: 'true',
-            ...env,
-        },
-    }).output();
-    return {
-        code: output.code,
-        stdout: decodeUtf8(output.stdout),
-        stderr: decodeUtf8(output.stderr),
-    };
-}
 
 Deno.test('cts shell: parser preserves quoted operators and segment operators', () => {
     const segments = parseShellCommand(`echo "a && b" && deno run --allow-net main.ts "x y" || echo done; node script.js`);
