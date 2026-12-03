@@ -23,9 +23,7 @@ Deno.test('Intl.DateTimeFormat: default host zone formats local dates and parts'
 });
 
 Deno.test('Intl.DateTimeFormat: resolvedOptions returns config', () => {
-    const f = new Intl.DateTimeFormat('en-US', { dateStyle: 'full' });
-    const o = f.resolvedOptions();
-    ok(o.locale === 'en-US');
+    strictEqual(new Intl.DateTimeFormat('en-US', { dateStyle: 'full' }).resolvedOptions().locale, 'en-US');
 });
 
 // --- NumberFormat ---------------------------------------------------------
@@ -37,10 +35,9 @@ Deno.test('Intl.NumberFormat: formatRange', () => {
 });
 
 Deno.test('Intl.NumberFormat: resolvedOptions', () => {
-    const f = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'EUR' });
-    const o = f.resolvedOptions();
-    ok(o.style === 'currency');
-    ok(o.currency === 'EUR');
+    const o = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'EUR' }).resolvedOptions();
+    strictEqual(o.style, 'currency');
+    strictEqual(o.currency, 'EUR');
 });
 
 // --- Collator -------------------------------------------------------------
@@ -50,17 +47,11 @@ Deno.test('Intl.Collator: compare orders strings', () => {
     ok(c.compare('a', 'b') < 0);
     ok(c.compare('b', 'a') > 0);
     ok(c.compare('a', 'a') === 0);
-});
-
-Deno.test('Intl.Collator: case-insensitive ordering', () => {
-    const c = new Intl.Collator('en-US', { sensitivity: 'base' });
-    ok(c.compare('a', 'A') === 0);
+    strictEqual(new Intl.Collator('en-US', { sensitivity: 'base' }).compare('a', 'A'), 0);
 });
 
 Deno.test('Intl.Collator: resolvedOptions', () => {
-    const c = new Intl.Collator('en-US', { numeric: true });
-    const o = c.resolvedOptions();
-    ok(o.numeric === true);
+    strictEqual(new Intl.Collator('en-US', { numeric: true }).resolvedOptions().numeric, true);
 });
 
 Deno.test('Intl.Collator: supportedLocalesOf', () => {
@@ -90,28 +81,19 @@ Deno.test('Intl.PluralRules: resolvedOptions', () => {
 
 // --- DisplayNames ----------------------------------------------------------
 
-Deno.test('Intl.DisplayNames: language display', () => {
-    const d = new Intl.DisplayNames('en-US', { type: 'language' });
-    const s = d.of('fr');
-    ok(typeof s === 'string' && s.length > 0);
-});
-
-Deno.test('Intl.DisplayNames: region display', () => {
-    const d = new Intl.DisplayNames('en-US', { type: 'region' });
-    const s = d.of('US');
-    ok(typeof s === 'string' && s.length > 0);
-});
-
-Deno.test('Intl.DisplayNames: currency display', () => {
-    const d = new Intl.DisplayNames('en-US', { type: 'currency' });
-    const s = d.of('USD');
-    ok(typeof s === 'string' && s.length > 0);
+Deno.test('Intl.DisplayNames: language, region and currency display', () => {
+    const cases: [Intl.DisplayNamesOptions['type'], string][] = [
+        ['language', 'fr'], ['region', 'US'], ['currency', 'USD'],
+    ];
+    for (const [type, code] of cases) {
+        const d = new Intl.DisplayNames('en-US', { type });
+        const s = d.of(code);
+        ok(typeof s === 'string' && s.length > 0);
+    }
 });
 
 Deno.test('Intl.DisplayNames: resolvedOptions', () => {
-    const d = new Intl.DisplayNames('en-US', { type: 'region' });
-    const o = d.resolvedOptions();
-    ok(o.type === 'region');
+    strictEqual(new Intl.DisplayNames('en-US', { type: 'region' }).resolvedOptions().type, 'region');
 });
 
 // --- RelativeTimeFormat ---------------------------------------------------
@@ -160,9 +142,7 @@ Deno.test('Intl upstream: ListFormat honors type style iterables and formatToPar
 // --- getCanonicalLocales ---------------------------------------------------
 
 Deno.test('Intl.getCanonicalLocales normalizes', () => {
-    const out = Intl.getCanonicalLocales('EN-us');
-    ok(Array.isArray(out));
-    ok(out[0] === 'en-US');
+    deepStrictEqual(Intl.getCanonicalLocales('EN-us'), ['en-US']);
 });
 
 Deno.test('Intl upstream: v8BreakIterator is not exposed', () => {

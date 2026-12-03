@@ -74,14 +74,7 @@ Deno.test('Intl tz: named IANA zones throw RangeError naming the remedy', () => 
         'Australia/Sydney', 'Not/AZone', 'garbage']) {
         throws(
             () => new Intl.DateTimeFormat('en-US', { timeZone: tz }),
-            (err: unknown) => {
-                ok(err instanceof RangeError, 'RangeError for ' + tz);
-                const message = (err as Error).message;
-                ok(message.includes(tz), 'message names the zone');
-                // The remedy has to be in the message or the boundary is unlearnable.
-                match(message, /Etc\/GMT/);
-                return true;
-            },
+            (err: unknown) => err instanceof RangeError && err.message.includes(tz) && /Etc\/GMT/.test(err.message),
             'zone ' + tz,
         );
     }

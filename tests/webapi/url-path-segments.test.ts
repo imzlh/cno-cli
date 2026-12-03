@@ -55,10 +55,9 @@ Deno.test('URL: dot segments still collapse', () => {
 
 Deno.test('URL: percent-encoded dot segments are recognised', () => {
     // All four double-dot spellings, ASCII case-insensitive.
-    strictEqual(new URL('https://x/a/%2e%2e/b').pathname, '/b');
-    strictEqual(new URL('https://x/a/%2E%2E/b').pathname, '/b');
-    strictEqual(new URL('https://x/a/.%2e/b').pathname, '/b');
-    strictEqual(new URL('https://x/a/%2e./b').pathname, '/b');
+    for (const dot of ['%2e%2e', '%2E%2E', '.%2e', '%2e.']) {
+        strictEqual(new URL(`https://x/a/${dot}/b`).pathname, '/b');
+    }
     // And both single-dot spellings.
     strictEqual(new URL('https://x/a/%2e/b').pathname, '/a/b');
     strictEqual(new URL('https://x/a/%2E/b').pathname, '/a/b');
