@@ -21,48 +21,55 @@ export function nodeCommandArgv(args: string[], exePath: string, forwardedArgs: 
 /** Split command by operators; respects quotes. op is between segments. */
 export function parseShellCommand(input: string): CommandSegment[] {
     const segments: CommandSegment[] = [];
+    let parts: string[] = [];
     let current = '';
+    let tokenStarted = false;
     let i = 0;
 
     const flush = (op?: ShellOperator) => {
-        if (current.trim()) {
-            const seg = parseSegment(current);
+        if (tokenStarted) parts.push(current);
+        if (parts.length) {
+            const seg: CommandSegment = { bin: parts[0] || '', args: parts.slice(1) };
             if (op !== undefined) seg.op = op;
             segments.push(seg);
         }
+        parts = [];
         current = '';
+        tokenStarted = false;
     };
 
     while (i < input.length) {
         const ch = input.charAt(i);
 
-        if (ch === '\\' && i + 1 < input.length) {
-            current += ch + input.charAt(i + 1);
-            i += 2;
-            continue;
-        }
-
-        // Handle quoted strings — consume everything inside quotes without splitting
         if (ch === '"' || ch === "'") {
             const quote = ch;
-            current += ch;
+            tokenStarted = true;
             i++;
             while (i < input.length && input[i] !== quote) {
-                // Backslashes are literal in single quotes. In double quotes,
-                // they can prevent a quote from ending the quoted token.
                 if (quote === '"' && input[i] === '\\' && i + 1 < input.length) {
-                    current += input.charAt(i) + input.charAt(i + 1);
-                    i += 2;
+                    const next = input.charAt(i + 1);
+                    if (next === '"' || next === '\\' || next === '$' || next === '`') {
+                        current += next;
+                        i += 2;
+                    } else if (next === '\n') {
+                        i += 2;
+                    } else {
+                        current += '\\';
+                        i++;
+                    }
                 } else {
                     current += input.charAt(i);
                     i++;
                 }
             }
-            // Closing quote
-            if (i < input.length) {
-                current += input.charAt(i);
-                i++;
-            }
+            if (i < input.length) i++;
+            continue;
+        }
+
+        if (ch === '\\' && i + 1 < input.length) {
+            tokenStarted = true;
+            current += input.charAt(i + 1);
+            i += 2;
             continue;
         }
 
@@ -74,63 +81,9 @@ export function parseShellCommand(input: string): CommandSegment[] {
             continue;
         }
 
-        if (ch === ';') {
-            flush(';');
-            i++;
-            continue;
-        }
-        if (ch === '|' || ch === '&') {
+        if (ch === ';' || ch === '|' || ch === '&') {
             flush(ch);
             i++;
-            continue;
-        }
-
-        current += ch;
-        i++;
-    }
-    flush();
-    return segments;
-}
-
-/** Parse segment into { bin, args }; strip quotes. */
-function parseSegment(raw: string): CommandSegment {
-    const parts: string[] = [];
-    let current = '';
-    let tokenStarted = false;
-    let i = 0;
-
-    while (i < raw.length) {
-        const ch = raw.charAt(i);
-
-        if (ch === '"' || ch === "'") {
-            const quote = ch;
-            tokenStarted = true;
-            i++; // skip opening quote
-            while (i < raw.length && raw[i] !== quote) {
-                if (quote === '"' && raw[i] === '\\' && i + 1 < raw.length) {
-                    const next = raw.charAt(i + 1);
-                    if (next === '"' || next === '\\' || next === '$' || next === '`') {
-                        current += next;
-                        i += 2;
-                    } else if (next === '\n') {
-                        i += 2;
-                    } else {
-                        current += '\\';
-                        i++;
-                    }
-                } else {
-                    current += raw.charAt(i);
-                    i++;
-                }
-            }
-            if (i < raw.length) i++; // skip closing quote (if present — tolerate unclosed)
-            continue;
-        }
-
-        if (ch === '\\' && i + 1 < raw.length) {
-            tokenStarted = true;
-            current += raw.charAt(i + 1);
-            i += 2;
             continue;
         }
 
@@ -148,9 +101,8 @@ function parseSegment(raw: string): CommandSegment {
         current += ch;
         i++;
     }
-    if (tokenStarted) parts.push(current);
-
-    return { bin: parts[0] || '', args: parts.slice(1) };
+    flush();
+    return segments;
 }
 
 export function requiresShellEvaluation(input: string): boolean {
