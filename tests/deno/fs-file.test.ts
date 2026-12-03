@@ -546,11 +546,16 @@ Deno.test('deno FsFile: closed handles and disposal reject further operations', 
         throws(() => syncFile.statSync(), Deno.errors.BadResource);
 
         const asyncFile = await Deno.open(file, { read: true, write: true });
-        asyncFile.close();
-        await rejects(() => asyncFile.read(new Uint8Array(1)), Deno.errors.BadResource);
-        await rejects(() => asyncFile.write(Buffer.from('x')), Deno.errors.BadResource);
-        throws(() => asyncFile.statSync(), Deno.errors.BadResource);
-        asyncFile[Symbol.dispose]();
+        try {
+            asyncFile.close();
+            await rejects(() => asyncFile.read(new Uint8Array(1)), Deno.errors.BadResource);
+            await rejects(() => asyncFile.write(Buffer.from('x')), Deno.errors.BadResource);
+            await rejects(() => asyncFile.stat(), Deno.errors.BadResource);
+            throws(() => asyncFile.statSync(), Deno.errors.BadResource);
+            throws(() => asyncFile.close(), Deno.errors.BadResource);
+        } finally {
+            asyncFile[Symbol.dispose]();
+        }
 
         const disposed = await Deno.open(file, { read: true });
         strictEqual(typeof Reflect.get(disposed, Symbol.asyncDispose), 'undefined');

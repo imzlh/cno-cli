@@ -262,7 +262,7 @@ Deno.test('deno fs upstream: mkdir recursive accepts existing directories and UR
     });
 });
 
-Deno.test('deno fs upstream: readDir yields stable entry shapes', async () => {
+Deno.test('deno fs upstream: readDir yields stable entry shapes and iterates async-only', async () => {
     await withTempDir('deno-upstream-fs', async (root) => {
         Deno.writeTextFileSync(join(root, 'a.txt'), 'a');
         Deno.mkdirSync(join(root, 'b'));
@@ -276,7 +276,9 @@ Deno.test('deno fs upstream: readDir yields stable entry shapes', async () => {
         ]);
 
         const asyncEntries: Array<[string, boolean, boolean, boolean]> = [];
-        for await (const entry of Deno.readDir(root)) {
+        const iterator = Deno.readDir(root);
+        strictEqual(Reflect.get(iterator, Symbol.iterator), undefined);
+        for await (const entry of iterator) {
             asyncEntries.push([entry.name, entry.isFile, entry.isDirectory, entry.isSymlink]);
         }
         deepStrictEqual(asyncEntries.sort((a, b) => a[0].localeCompare(b[0])), syncEntries);
@@ -479,6 +481,15 @@ Deno.test('deno fs upstream: stat and lstat expose file directory timestamps and
 
         const syncInfo = Deno.statSync(file);
         const asyncInfo = await Deno.stat(file);
+        for (const field of ['mtime', 'atime', 'birthtime', 'ctime'] as const) {
+            ok(asyncInfo[field] instanceof Date, `${field} must be a Date`);
+        }
+        for (const field of ['dev', 'ino', 'mode', 'nlink', 'blocks'] as const) {
+            strictEqual(typeof asyncInfo[field], 'number', `${field} must be a number`);
+        }
+        strictEqual(asyncInfo.isFile, true);
+        strictEqual(asyncInfo.isDirectory, false);
+        strictEqual(asyncInfo.isSymlink, false);
         ok(syncInfo.dev !== 0);
         for (const field of ['dev', 'ino', 'nlink', 'uid', 'gid', 'rdev', 'blksize', 'blocks'] as const) {
             ok(syncInfo[field] !== null, field);

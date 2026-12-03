@@ -11,23 +11,6 @@ function idleChild(): Deno.ChildProcess {
     }).spawn();
 }
 
-Deno.test({ name: 'deno command upstream: non-piped stdio getters throw', timeout: 10000 }, async () => {
-    const child = new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'console.log("ignored")'],
-        stdout: 'null',
-        stderr: 'null',
-    }).spawn();
-
-    throws(() => child.stdin, TypeError);
-    throws(() => child.stdout, TypeError);
-    throws(() => child.stderr, TypeError);
-
-    const status = await child.status;
-    strictEqual(status.success, true);
-    strictEqual(status.code, 0);
-    strictEqual(status.signal, null);
-});
-
 Deno.test({ name: 'deno command upstream: spawned child exposes ChildProcess public shape and kill after status throws', timeout: 10000 }, async () => {
     throws(() => new (Deno.ChildProcess as unknown as new () => Deno.ChildProcess)(), TypeError);
     throws(() => new (Deno.Process as unknown as new () => Deno.Process)(), TypeError);
@@ -243,10 +226,13 @@ Deno.test({ name: 'deno command upstream: child output drains pipes while waitin
     strictEqual(decodeUtf8(output.stderr), 'child-output-done');
 });
 
-Deno.test({ name: 'deno command upstream: invalid signals throw before native kill', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno command upstream: non-piped stdio getters and invalid signals throw', timeout: 10000 }, async () => {
     const child = idleChild();
 
     try {
+        throws(() => child.stdin, TypeError);
+        throws(() => child.stdout, TypeError);
+        throws(() => child.stderr, TypeError);
         throws(() => child.kill('SIGEMT' as Deno.Signal), TypeError);
         throws(() => child.kill('CNO_BAD_SIGNAL' as Deno.Signal), TypeError);
 
@@ -378,21 +364,22 @@ Deno.test({ name: 'deno command upstream: URL command and cwd paths are accepted
     }
 });
 
-Deno.test({ name: 'deno command upstream: missing executable rejects output and outputSync throws', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno command upstream: missing executables fail as NotFound on every entry point', timeout: 10000 }, async () => {
     const root = Deno.makeTempDirSync({ prefix: 'cno-command-missing-' });
     try {
-        const missing = `${root}/missing-command`;
-        await rejects(async () => {
-            await new Deno.Command(missing).output();
-        }, Deno.errors.NotFound);
+        for (const missing of [`${root}/missing-command`, 'definitely-not-a-real-binary-cno-oracle']) {
+            await rejects(async () => {
+                await new Deno.Command(missing).output();
+            }, error => {
+                ok(error instanceof Deno.errors.NotFound);
+                strictEqual(error.name, 'NotFound');
+                strictEqual(Reflect.get(error, 'code'), 'ENOENT');
+                return true;
+            });
 
-        throws(() => {
-            new Deno.Command(missing).outputSync();
-        }, Deno.errors.NotFound);
-
-        throws(() => {
-            new Deno.Command(missing).spawn();
-        }, Deno.errors.NotFound);
+            throws(() => new Deno.Command(missing).outputSync(), Deno.errors.NotFound);
+            throws(() => new Deno.Command(missing).spawn(), Deno.errors.NotFound);
+        }
     } finally {
         Deno.removeSync(root, { recursive: true });
     }

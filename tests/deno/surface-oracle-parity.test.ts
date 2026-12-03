@@ -29,58 +29,6 @@ Deno.test('deno oracle: Deno.errors constructors preserve Error identity and fie
     }
 });
 
-Deno.test('deno oracle: operations on a closed FsFile raise BadResource', async () => {
-    await withTempDir('deno-oracle-fsfile', async (dir) => {
-        const file = join(dir, 'closed.txt');
-        await Deno.writeTextFile(file, 'x');
-        const fh = await Deno.open(file, { read: true });
-        fh.close();
-
-        await rejects(() => fh.stat(), Deno.errors.BadResource);
-        // Closing twice is an error in deno, not a silent no-op.
-        throws(() => fh.close(), Deno.errors.BadResource);
-    });
-});
-
-Deno.test('deno oracle: readDir preserves file types and iterates async-only', async () => {
-    await withTempDir('deno-oracle-readdir', async (dir) => {
-        await Deno.writeTextFile(join(dir, 'a.txt'), 'a');
-        await Deno.mkdir(join(dir, 'sub'));
-
-        const iterator = Deno.readDir(dir);
-        // readDir is async-iterable only; the sync protocol is absent.
-        strictEqual(typeof (iterator as unknown as Record<symbol, unknown>)[Symbol.iterator], 'undefined');
-
-        const entries = [];
-        for await (const entry of iterator) entries.push(entry);
-        entries.sort((left, right) => (left.name < right.name ? -1 : 1));
-
-        strictEqual(entries.length, 2);
-        strictEqual(`${entries[0].isFile}/${entries[0].isDirectory}/${entries[0].isSymlink}`, 'true/false/false');
-        strictEqual(`${entries[1].isFile}/${entries[1].isDirectory}/${entries[1].isSymlink}`, 'false/true/false');
-    });
-});
-
-Deno.test('deno oracle: stat reports timestamps as Dates and core ids as numbers', async () => {
-    await withTempDir('deno-oracle-stat', async (dir) => {
-        const file = join(dir, 'meta.txt');
-        await Deno.writeTextFile(file, 'meta');
-        const info = await Deno.stat(file) as unknown as Record<string, unknown>;
-
-        // All four timestamps are populated Dates on this platform in deno 2.9.3.
-        for (const field of ['mtime', 'atime', 'birthtime', 'ctime']) {
-            ok(info[field] instanceof Date, `${field} must be a Date`);
-        }
-        // These are non-null numbers on Windows in deno 2.9.3 (unlike uid/gid/rdev/blksize).
-        for (const field of ['dev', 'ino', 'mode', 'nlink', 'blocks']) {
-            strictEqual(typeof info[field], 'number', `${field} must be a number`);
-        }
-        strictEqual(info.isFile, true);
-        strictEqual(info.isDirectory, false);
-        strictEqual(info.isSymlink, false);
-    });
-});
-
 // Measured on Windows, but every assertion here is platform neutral: the child
 // is the current runtime (Deno.execPath()) so the exit codes come from
 // `Deno.exit` rather than cmd.exe builtins.
@@ -101,27 +49,6 @@ Deno.test({ name: 'deno oracle: CommandOutput success always agrees with code', 
     strictEqual(success.success, true);
     ok(success.stdout instanceof Uint8Array);
     ok(success.stderr instanceof Uint8Array);
-});
-
-Deno.test({ name: 'deno oracle: spawning a missing binary fails as NotFound on every entry point', timeout: 20000 }, async () => {
-    const missing = 'definitely-not-a-real-binary-cno-oracle';
-
-    // deno raises synchronously from output() while cno returns a rejected promise, so
-    // assert through a form that holds either way (see the sync-throw defect below).
-    let asyncFailure: (Error & { code?: string }) | undefined;
-    try {
-        await new Deno.Command(missing).output();
-    } catch (error) {
-        asyncFailure = error as Error & { code?: string };
-    }
-    ok(asyncFailure, 'output() must fail for a missing binary');
-    ok(asyncFailure instanceof Deno.errors.NotFound, 'output() must fail with NotFound');
-    strictEqual(asyncFailure.name, 'NotFound');
-    strictEqual(asyncFailure.code, 'ENOENT');
-
-    throws(() => new Deno.Command(missing).outputSync(), Deno.errors.NotFound);
-    // spawn() raises synchronously in both runtimes.
-    throws(() => new Deno.Command(missing).spawn(), Deno.errors.NotFound);
 });
 
 Deno.test({ name: 'deno oracle: env mutation round-trips and rejects malformed keys', timeout: 20000 }, () => {
