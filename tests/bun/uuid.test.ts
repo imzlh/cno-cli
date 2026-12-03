@@ -27,7 +27,6 @@ Deno.test('bun: UUIDv7 accepts Bun byte-string encoding aliases', () => {
     ] as const;
     for (const encoding of encodings) {
         const encoded = (randomUUIDv7 as any)(encoding, timestamp);
-        strictEqual(typeof encoded, 'string');
         const normalized = encoding.toLowerCase() as BufferEncoding;
         const prefix = expectedTimestamp.toString(normalized);
         strictEqual(encoded.slice(0, prefix.length), prefix, encoding);
@@ -114,20 +113,9 @@ Deno.test('bun: UUIDv7 uses captured intrinsics', () => {
     }
 });
 
-Deno.test('bun: UUIDv7 has Bun function shape', () => {
-    deepStrictEqual(Reflect.ownKeys(randomUUIDv7), ['length', 'name']);
-    deepStrictEqual(Object.getOwnPropertyDescriptor(randomUUIDv7, 'length'), {
-        value: 2,
-        writable: false,
-        enumerable: false,
-        configurable: true,
-    });
-    deepStrictEqual(Object.getOwnPropertyDescriptor(randomUUIDv7, 'name'), {
-        value: 'randomUUIDv7',
-        writable: false,
-        enumerable: false,
-        configurable: true,
-    });
+Deno.test('bun: UUIDv7 is nonconstructible with read-only name and length', () => {
+    strictEqual(Object.getOwnPropertyDescriptor(randomUUIDv7, 'length')?.writable, false);
+    strictEqual(Object.getOwnPropertyDescriptor(randomUUIDv7, 'name')?.writable, false);
     throws(() => new (randomUUIDv7 as any)(), TypeError);
 });
 

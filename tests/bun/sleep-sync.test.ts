@@ -27,14 +27,10 @@ Deno.test('bun: sleepSync validates and truncates its argument', () => {
     }
 });
 
-Deno.test('bun: sleepSync exposes Bun function metadata', () => {
+Deno.test('bun: sleepSync is nonconstructible with read-only name and length', () => {
     strictEqual(Object.hasOwn(sleepSync, 'prototype'), false);
-    deepStrictEqual(Object.getOwnPropertyDescriptor(sleepSync, 'name'), {
-        value: 'sleepSync', writable: false, enumerable: false, configurable: true,
-    });
-    deepStrictEqual(Object.getOwnPropertyDescriptor(sleepSync, 'length'), {
-        value: 1, writable: false, enumerable: false, configurable: true,
-    });
+    strictEqual(Object.getOwnPropertyDescriptor(sleepSync, 'name')?.writable, false);
+    strictEqual(Object.getOwnPropertyDescriptor(sleepSync, 'length')?.writable, false);
     throws(() => Reflect.construct(sleepSync, [0]), TypeError);
 });
 

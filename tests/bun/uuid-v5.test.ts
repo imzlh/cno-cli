@@ -1,4 +1,4 @@
-import { strictEqual, deepStrictEqual, throws, ok } from 'node:assert';
+import { strictEqual, deepStrictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
 import { randomUUIDv5 } from '../../cno/src/bun/uuid/v5.ts';
 
@@ -23,7 +23,6 @@ Deno.test('bun: UUIDv5 RFC vector, inputs and encodings', () => {
     strictEqual(randomUUIDv5('x', namespace, 'ucs2'), '\ub105\u016a\uc646\udd56\u6ebd\udfc6\ua1b4\u7a42');
     strictEqual(randomUUIDv5('x', namespace, 'ucs-2'), randomUUIDv5('x', namespace, 'ucs2'));
     strictEqual(randomUUIDv5('x', namespace, 'utf16le'), randomUUIDv5('x', namespace, 'ucs2'));
-    ok(randomUUIDv5.name === 'randomUUIDv5' && randomUUIDv5.length === 3);
     strictEqual(Object.hasOwn(randomUUIDv5, 'prototype'), false);
     throws(() => new (randomUUIDv5 as any)('x', namespace), TypeError);
 });

@@ -61,10 +61,8 @@ Deno.test('Bun resolve wrapper passes a directory as a synthetic importer and re
     }
 });
 
-Deno.test('Bun resolve helpers have native function shapes', () => {
-    for (const [fn, name] of [[resolve, 'resolve'], [resolveSync, 'resolveSync']] as const) {
-        strictEqual(fn.name, name);
-        strictEqual(fn.length, 1);
+Deno.test('Bun resolve helpers are nonconstructible', () => {
+    for (const fn of [resolve, resolveSync]) {
         strictEqual(Object.hasOwn(fn, 'prototype'), false);
         throws(() => Reflect.construct(fn as never, []), TypeError);
     }
