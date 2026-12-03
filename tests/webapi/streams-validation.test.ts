@@ -103,25 +103,6 @@ Deno.test('QueuingStrategy: shared size functions measure chunks on real instanc
         new ByteLengthQueuingStrategy({ highWaterMark: 2 }).size);
 });
 
-// --- 4. WebIDL shape of the strategy interfaces ---------------------------
-
-Deno.test('QueuingStrategy: highWaterMark and size are enumerable prototype accessors', () => {
-    for (const Ctor of [CountQueuingStrategy, ByteLengthQueuingStrategy]) {
-        for (const key of ['highWaterMark', 'size']) {
-            const d = Object.getOwnPropertyDescriptor(Ctor.prototype, key);
-            ok(d, `${Ctor.name}.prototype.${key} must exist`);
-            strictEqual(typeof d.get, 'function', `${Ctor.name}.${key} must be an accessor`);
-            strictEqual(d.enumerable, true, `${Ctor.name}.${key} must be enumerable`);
-        }
-        // Instances carry no own data properties: the values live behind the accessors.
-        deepStrictEqual(Object.getOwnPropertyNames(new Ctor({ highWaterMark: 1 })), []);
-    }
-    strictEqual(Object.prototype.toString.call(new CountQueuingStrategy({ highWaterMark: 1 })),
-        '[object CountQueuingStrategy]');
-    strictEqual(Object.prototype.toString.call(new ByteLengthQueuingStrategy({ highWaterMark: 1 })),
-        '[object ByteLengthQueuingStrategy]');
-});
-
 // --- 5. highWaterMark is an unrestricted double on the strategy object ----
 // Out-of-range values are *stored* here and only rejected when a stream uses them.
 

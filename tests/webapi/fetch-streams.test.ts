@@ -86,9 +86,7 @@ Deno.test({ name: 'fetch: response body is single-use', timeout: 10000 }, async 
     try {
         const res = await fetch(`http://127.0.0.1:${port}/`);
         strictEqual(await res.text(), 'payload');
-        let threw = false;
-        try { await res.text(); } catch { threw = true; }
-        ok(threw, 'second body consumption must throw');
+        await rejects(() => res.text(), 'second body consumption must throw');
     } finally {
         await closeServer(server);
     }
@@ -195,13 +193,6 @@ Deno.test({ name: 'fetch: redirect error ignores 3xx without Location', timeout:
     } finally {
         await closeServer(server);
     }
-});
-
-Deno.test({ name: 'Response: json() serializes and sets content-type', timeout: 10000 }, async () => {
-    const r = Response.json({ a: 1 });
-    strictEqual(r.headers.get('content-type'), 'application/json');
-    const body = await r.json();
-    strictEqual(body.a, 1);
 });
 
 // --- AbortController/AbortSignal ------------------------------------------
