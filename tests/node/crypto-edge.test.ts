@@ -1038,56 +1038,34 @@ Deno.test('crypto upstream: X25519 agreement reproduces the xeapi handshake shap
     );
 });
 
-Deno.test('crypto upstream: hkdfSync uses ArrayBufferView bytes and enforces info limit', () => {
-    const stringResult = crypto.hkdfSync('sha256', 'secret', 'salt', 'info', 10);
-    strictEqual(Buffer.from(stringResult).toString('hex'), 'f6d2fcc47cb939deafe3');
-
-    const uint16Result = crypto.hkdfSync(
-        'sha256',
-        'secret',
-        new Uint16Array(Buffer.from('salt')),
-        new Uint16Array(Buffer.from('info')),
-        10,
-    );
-    strictEqual(Buffer.from(uint16Result).toString('hex'), 'db570fbe9a3a81e18bef');
-
+Deno.test('crypto upstream: hkdf sync and async preserve input bytes and enforce info limit', async () => {
     const salt = Buffer.from('salt');
     const info = Buffer.from('info');
-    const dataViewResult = crypto.hkdfSync(
-        'sha256',
-        'secret',
-        new DataView(salt.buffer, salt.byteOffset, salt.byteLength),
-        new DataView(info.buffer, info.byteOffset, info.byteLength),
-        10,
-    );
-    strictEqual(Buffer.from(dataViewResult).toString('hex'), 'f6d2fcc47cb939deafe3');
+    for (const [saltInput, infoInput, expected] of [
+        ['salt', 'info', 'f6d2fcc47cb939deafe3'],
+        [new Uint16Array(salt), new Uint16Array(info), 'db570fbe9a3a81e18bef'],
+        [new DataView(salt.buffer, salt.byteOffset, salt.byteLength),
+            new DataView(info.buffer, info.byteOffset, info.byteLength), 'f6d2fcc47cb939deafe3'],
+    ] as const) {
+        strictEqual(Buffer.from(crypto.hkdfSync('sha256', 'secret', saltInput, infoInput, 10)).toString('hex'), expected);
+        let callbackCalled = false;
+        const asyncResult = await new Promise<ArrayBuffer | undefined>((resolve, reject) => {
+            const ret = crypto.hkdf('sha256', 'secret', saltInput, infoInput, 10, (err, derivedKey) => {
+                callbackCalled = true;
+                if (err) reject(err);
+                else resolve(derivedKey);
+            });
+            strictEqual(ret, undefined);
+            strictEqual(callbackCalled, false);
+        });
+        ok(asyncResult instanceof ArrayBuffer);
+        strictEqual(Buffer.from(asyncResult).toString('hex'), expected);
+    }
 
     throws(
         () => crypto.hkdfSync('sha256', 'secret', 'salt', new Uint8Array(1025), 10),
         /must not contain more than 1024 bytes/,
     );
-});
-
-Deno.test('crypto upstream: hkdf async callback matches the typed-array vector', async () => {
-    let callbackCalled = false;
-    const asyncResult = await new Promise<ArrayBuffer>((resolve, reject) => {
-        const ret = crypto.hkdf(
-            'sha256',
-            'secret',
-            new Uint16Array(Buffer.from('salt')),
-            new Uint16Array(Buffer.from('info')),
-            10,
-            (err, derivedKey) => {
-                callbackCalled = true;
-                if (err) reject(err);
-                else resolve(derivedKey!);
-            },
-        );
-        strictEqual(ret, undefined);
-        strictEqual(callbackCalled, false);
-    });
-
-    strictEqual(Buffer.from(asyncResult).toString('hex'), 'db570fbe9a3a81e18bef');
 });
 
 // --- RSA padding fidelity in the streaming sign/verify API ------------------
