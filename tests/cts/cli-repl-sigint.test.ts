@@ -38,8 +38,10 @@ Deno.test({ name: 'cli stage: REPL Ctrl+C cancels a busy evaluation and continue
 
         try {
             await waitFor(() => stdout.includes('cno > '));
-            await writer.write(new TextEncoder().encode('while (true) {}\n'));
-            await new Promise((resolve) => setTimeout(resolve, 200));
+            await writer.write(new TextEncoder().encode(
+                "console.log('__CTS_REPL_BUSY__'); while (true) {}\n",
+            ));
+            await waitFor(() => stdout.includes('__CTS_REPL_BUSY__'));
             child.kill('SIGINT');
             await waitFor(() => stdout.includes('\n^C\n') && stdout.split('cno > ').length >= 3);
             await writer.write(new TextEncoder().encode('6 * 7\n.q\n'));

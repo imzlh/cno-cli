@@ -1,5 +1,37 @@
 # TODO
 
+## Handoff Update (2026-12-04, REPL Evaluation Cancellation)
+
+REPL Ctrl-C cancellation is now implemented as a runtime-owned evaluation
+scope rather than a CLI-only exit path. QuickJS owns scope cancellation and
+continuation cleanup; libuv provides a signal-ingress hook that records the
+request without re-entering JavaScript; circu.js exposes the evaluation API;
+and the REPL restores its prompt after cancellation. CJS/ESM classification is
+not involved.
+
+### Commits And Validation
+
+- QuickJS: `aa2912f` adds cancellable execution scopes and cancellation of
+  associated promise, async-function, and async-generator continuations.
+- libuv: `4c8095d9` adds the internal signal-ingress/delivery hook while
+  preserving the public `uv_signal_t` layout.
+- circu.js: `791eb37` adds the Evaluation API, SIGINT integration, and native
+  lifecycle coverage. Root: `87dd260` wires the REPL; `b398bb6` adds the CLI
+  regression.
+- The native regression now also exercises a delayed targeted delivery while
+  a later evaluation is active; it must not cancel the later evaluation.
+- `ctest --test-dir circu.js/build -R '^evaluation_test$' --output-on-failure`
+  passed 1/1 after rebuilding the native target. The staged CLI regression
+  `tests/cts/cli-repl-sigint.test.ts` passed 1/1. No full suite was run.
+
+### Boundaries
+
+- Cancellation is limited to the active Evaluation scope. It does not cancel
+  arbitrary external I/O or unrelated host callbacks.
+- The staged CLI test may report an existing unsupported-lock-schema warning;
+  that warning is unrelated to the cancellation assertion and the test still
+  passed. A fresh root binary rebuild remains separate validation work.
+
 ## Handoff Update (2026-12-03, CTS v4 Unified Loader)
 
 CTS v4 replaces the split CJS/ESM execution architecture with one strict
