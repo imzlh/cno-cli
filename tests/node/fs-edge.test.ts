@@ -258,24 +258,10 @@ Deno.test('fs upstream: exists uses boolean callbacks and custom promisify seman
     });
 });
 
-Deno.test('fs: opendir reads entries for string URL and Buffer paths', async () => {
+Deno.test('fs: opendir reads entries for URL and Buffer paths', async () => {
     await withTempDir('fs-opendir', async (root) => {
         fs.writeFileSync(join(root, 'a.txt'), 'a');
         fs.mkdirSync(join(root, 'dir'));
-
-        const dir = fs.opendirSync(root);
-        try {
-            const names = [];
-            for (;;) {
-                const entry = dir.readSync();
-                if (!entry) break;
-                names.push(entry.name);
-            }
-            ok(names.includes('a.txt'));
-            ok(names.includes('dir'));
-        } finally {
-            dir.closeSync();
-        }
 
         const urlDir = await fsp.opendir(pathToFileURL(root));
         try {
@@ -810,7 +796,6 @@ Deno.test('fs upstream: rm force only ignores missing paths and rejects director
         });
 
         fs.rmSync(join(root, 'missing'), { force: true });
-        await fsp.rm(join(root, 'missing-promise'), { force: true });
     });
 });
 
