@@ -132,18 +132,14 @@ export class NetworkDomain extends Domain {
 			return {}
 		})
 		this.on('Network.disable', () => {
-			this.enabled = false
-			this.clearState()
+			this.setConnected(false)
 			return {}
 		})
 		this.on('Network.setUserAgentOverride', (p) => {
 			// `userAgent` is required. A wrong-typed value used to read as
 			// undefined and CLEAR a previously-installed override while
 			// reporting success — a destructive no-op on malformed input.
-			if (typeof p.userAgent !== 'string') {
-				throw new CDPError(CdpErrorCode.InvalidParams, "CDP param 'userAgent' is required")
-			}
-			setUserAgentOverride(p.userAgent || null)
+			setUserAgentOverride(this.reqStr(p, 'userAgent') || null)
 			return {}
 		})
 		this.on('Network.setExtraHTTPHeaders', (p) => {
@@ -571,7 +567,7 @@ export class NetworkDomain extends Domain {
 					method: data.method,
 					headers: data.headers,
 					hasPostData: data.postData != null,
-					postData: data.postData ? this.truncateUtf8(data.postData, 1024) : undefined,
+					postData: data.postData ? engine.decodeString(data.postData.subarray(0, Math.min(data.postData.byteLength, 1024))) : undefined,
 					initialPriority: 'High',
 					referrerPolicy: data.source === 'serve' ? 'no-referrer' : 'strict-origin-when-cross-origin',
 					isLinkPreload: false,
@@ -1015,12 +1011,6 @@ export class NetworkDomain extends Domain {
 			if (ch > 0x0d && ch < 0x20) return false
 		}
 		return true
-	}
-
-	private truncateUtf8(bytes: Uint8Array, maxBytes: number): string {
-		const len = Math.min(bytes.byteLength, maxBytes)
-		const slice = bytes.subarray(0, len)
-		return engine.decodeString(slice)
 	}
 
 	private connectionId(conn: FetchConnection): number {
