@@ -11,6 +11,17 @@ function nextWorkerMessage<T>(worker: Worker, start?: () => void): Promise<T> {
     });
 }
 
+function nextWorkerMessages<T>(worker: Worker, count: number): Promise<T[]> {
+    return new Promise((resolve, reject) => {
+        const messages: T[] = [];
+        worker.on('message', (value: T) => {
+            messages.push(value);
+            if (messages.length === count) resolve(messages);
+        });
+        worker.once('error', reject);
+    });
+}
+
 // worker_threads: the edge cases are (1) MessageChannel two-way round-trip,
 // (2) postMessage between ports with onmessage, (3) isMainThread/threadId
 // contract, (4) Worker + parentPort ping-pong, (5) workerData passthrough.
@@ -525,14 +536,9 @@ Deno.test({ name: 'worker_threads: large ArrayBuffer transfer detaches synchrono
     bytes[size - 1] = 241;
     const worker = new Worker(src, { eval: true });
     try {
-        const messages = new Promise<any[]>((resolve, reject) => {
-            const out: any[] = [];
-            worker.on('message', (value) => {
-                out.push(value);
-                if (out.length === 2) resolve(out);
-            });
-            worker.once('error', reject);
-        });
+        const messages = nextWorkerMessages<{
+            buffer?: ArrayBuffer; length?: number; first?: number; middle?: number; last?: number; workerDetached?: number;
+        }>(worker, 2);
         worker.postMessage({ buffer }, [buffer]);
         strictEqual(buffer.byteLength, 0, 'the sender must detach before postMessage returns');
 
@@ -812,14 +818,7 @@ Deno.test({ name: 'worker_threads: parentPort postMessage transfer detaches work
     `;
     const worker = new Worker(src, { eval: true });
     try {
-        const messages: any[] = await new Promise((resolve, reject) => {
-            const out: any[] = [];
-            worker.on('message', (value) => {
-                out.push(value);
-                if (out.length === 2) resolve(out);
-            });
-            worker.once('error', reject);
-        });
+        const messages = await nextWorkerMessages<{ view?: Uint8Array; afterDetach?: number }>(worker, 2);
         const received = messages[0].view;
         ok(received instanceof Uint8Array);
         strictEqual(received.byteOffset, 2);
@@ -870,14 +869,7 @@ Deno.test({ name: 'worker_threads: parentPort postMessage transfer-only ArrayBuf
     `;
     const worker = new Worker(src, { eval: true });
     try {
-        const messages: any[] = await new Promise((resolve, reject) => {
-            const out: any[] = [];
-            worker.on('message', (value) => {
-                out.push(value);
-                if (out.length === 2) resolve(out);
-            });
-            worker.once('error', reject);
-        });
+        const messages = await nextWorkerMessages<{ tag?: string; buffer?: ArrayBuffer; afterDetach?: number }>(worker, 2);
         strictEqual(messages[0].tag, 'buffer-only');
         strictEqual('buffer' in messages[0], false);
         strictEqual(messages[1].afterDetach, 0);
@@ -1090,11 +1082,7 @@ Deno.test({
         new Uint8Array(buffer)[size - 1] = 211;
         const started = performance.now();
         for (let round = 0; round < rounds; round++) {
-            buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
-                worker.once('message', resolve);
-                worker.once('error', reject);
-                worker.postMessage(buffer, [buffer]);
-            });
+            buffer = await nextWorkerMessage<ArrayBuffer>(worker, () => worker.postMessage(buffer, [buffer]));
             strictEqual(buffer.byteLength, size);
         }
         const elapsedMs = performance.now() - started;
@@ -1240,10 +1228,7 @@ Deno.test({ name: 'worker_threads: process.exit in worker is not catchable', tim
     const worker = new Worker(src, { eval: true });
     try {
         const message = await Promise.race([
-            new Promise((resolve, reject) => {
-                worker.once('message', resolve);
-                worker.once('error', reject);
-            }),
+            nextWorkerMessage(worker),
             new Promise((resolve) => setTimeout(() => resolve(undefined), 150)),
         ]);
         strictEqual(message, undefined);
