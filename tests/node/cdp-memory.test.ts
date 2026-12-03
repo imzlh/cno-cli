@@ -4,7 +4,7 @@ import { Evaluator } from '../../src/inspector/main/evaluator';
 import { Hooks } from '../../src/inspector/main/hooks';
 import { PauseController } from '../../src/inspector/main/pause-controller';
 import { Serializer } from '../../src/inspector/main/remote-object';
-import { registerRpcHandlers } from '../../src/inspector/main/rpc-handlers';
+import { createRpcHandlers } from '../../src/inspector/main/rpc-handlers';
 import { transportOf } from '../../src/inspector/shared/rpc-contract';
 import type { MainEndpoint, RpcHandlerTable } from '../../src/inspector/transport/main-endpoint';
 import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
@@ -14,22 +14,15 @@ const engine = import.meta.use('engine');
 const os = import.meta.use('os');
 
 function mainHandlers(): { handlers: RpcHandlerTable; serializer: Serializer; hooks: Hooks } {
-    let handlers: RpcHandlerTable = {};
-    const endpoint = {
-        registerMany: (table: RpcHandlerTable) => { handlers = table; },
-    } as unknown as MainEndpoint;
+    const endpoint = {} as unknown as MainEndpoint;
     const serializer = new Serializer();
     const hooks = new Hooks(endpoint, serializer);
-    registerRpcHandlers(endpoint, {
+    const handlers = createRpcHandlers(
         serializer,
+        new Evaluator(serializer),
         hooks,
-        evaluator: new Evaluator(serializer),
-        pauseController: new PauseController(endpoint, serializer, () => false, () => ({ scriptId: '', url: '' })),
-        onReady: () => {},
-        onConnectedChange: () => {},
-        onRuntimeReady: () => {},
-        onWorkerError: () => {},
-    });
+        new PauseController(endpoint, serializer, () => false, () => ({ scriptId: '', url: '' })),
+    );
     return { handlers, serializer, hooks };
 }
 

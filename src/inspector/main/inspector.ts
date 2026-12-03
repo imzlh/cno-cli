@@ -9,7 +9,7 @@ import { Evaluator } from './evaluator'
 import { Hooks } from './hooks'
 import { PauseController } from './pause-controller'
 import { Serializer } from './remote-object'
-import { registerRpcHandlers } from './rpc-handlers'
+import { createRpcHandlers } from './rpc-handlers'
 
 const worker = import.meta.use('worker')
 const console = import.meta.use('console')
@@ -140,18 +140,15 @@ export class Inspector {
 			this.serializer = serializer
 			this.hooks = hooks
 
-			registerRpcHandlers(endpoint, {
-				serializer,
-				evaluator,
-				hooks,
-				pauseController: pause,
-				onReady: (q) => {
-					if (!isCurrent()) return
+			endpoint.registerMany({
+				ready: (q) => {
+					if (!isCurrent()) return {}
 					readyResolve({ wsUrl: q.wsUrl ?? `ws://127.0.0.1:${this.port}/ws/unknown` })
 					if (this.readyReject === readyReject) this.readyReject = null
+					return {}
 				},
-				onConnectedChange: (connected) => {
-					if (!isCurrent()) return
+				setConnected: ({ connected }) => {
+					if (!isCurrent()) return {}
 					this.connected = connected
 					if (connected) {
 						this.everConnected = true
@@ -167,20 +164,24 @@ export class Inspector {
 						this.runtimeReadyWaiters.clear()
 						hooks.releasePendingIntercepts()
 					}
+					return {}
 				},
-				onRuntimeReady: () => {
-					if (!isCurrent()) return
+				runtimeReady: () => {
+					if (!isCurrent()) return {}
 					this.runtimeReady = true
 					for (const waiter of this.runtimeReadyWaiters) waiter.resolve()
 					this.runtimeReadyWaiters.clear()
+					return {}
 				},
-				onWorkerError: (error) => {
-					if (!isCurrent()) return
+				workerError: (error) => {
+					if (!isCurrent()) return {}
 					const phase = error.phase ? ` during ${error.phase}` : ''
 					log.error('inspector', () => `debug worker crashed${phase}: ${errMsg(error)}`)
 					const workerError = new Error(`inspector worker failed${phase}: ${error.message}`)
 					void this.beginStop(generation, debugWorker, workerError)
+					return {}
 				},
+				...createRpcHandlers(serializer, evaluator, hooks, pause),
 			})
 			this.inspectorUrl = (await ready).wsUrl
 			if (!isCurrent()) throw new Error('Inspector stopped while waiting for worker ready')

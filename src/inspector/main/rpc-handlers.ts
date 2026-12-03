@@ -1,12 +1,10 @@
 /**
- * The RPC methods the worker may call on the main thread: `inspect` and
- * `lifecycle` only; `control` methods never reach here.
+ * Main-thread inspection RPC handlers; lifecycle handlers live in Inspector.
  */
 
 import { getMemoryFile } from '../../../cts/src/utils/memfs'
 import { FrameOffset, native } from '../shared/native'
-import type { RpcParams } from '../shared/rpc-contract'
-import type { MainEndpoint } from '../transport/main-endpoint'
+import type { RpcHandlerTable } from '../transport/main-endpoint'
 import type { Serializer } from './remote-object'
 import type { Evaluator } from './evaluator'
 import type { Hooks } from './hooks'
@@ -25,38 +23,13 @@ function readScriptText(path: string): string {
 	}
 }
 
-export interface RpcHandlerDeps {
-	serializer: Serializer
-	evaluator: Evaluator
-	hooks: Hooks
-	pauseController: PauseController
-	onReady: (params: RpcParams['ready']) => void
-	onConnectedChange: (connected: boolean) => void
-	onRuntimeReady: () => void
-	onWorkerError: (params: RpcParams['workerError']) => void
-}
-
-export function registerRpcHandlers(endpoint: MainEndpoint, deps: RpcHandlerDeps): void {
-	const { serializer, evaluator, hooks } = deps
-
-	endpoint.registerMany({
-		ready: (q) => {
-			deps.onReady(q)
-			return {}
-		},
-		setConnected: (q) => {
-			deps.onConnectedChange(q.connected)
-			return {}
-		},
-		runtimeReady: () => {
-			deps.onRuntimeReady()
-			return {}
-		},
-		workerError: (q) => {
-			deps.onWorkerError(q)
-			return {}
-		},
-
+export function createRpcHandlers(
+	serializer: Serializer,
+	evaluator: Evaluator,
+	hooks: Hooks,
+	pauseController: PauseController,
+): RpcHandlerTable {
+	return {
 		getScriptSource: (q) => {
 			return { scriptSource: readScriptText(hooks.scriptSourcePath(q.scriptId)) }
 		},
@@ -102,7 +75,7 @@ export function registerRpcHandlers(endpoint: MainEndpoint, deps: RpcHandlerDeps
 		},
 		setVariableValue: (q) => {
 			const level = Number(q.callFrameId ?? 0) || 0
-			const scope = deps.pauseController.normalizeScope(String(q.callFrameId ?? '0'), q.scopeNumber ?? 0)
+			const scope = pauseController.normalizeScope(String(q.callFrameId ?? '0'), q.scopeNumber ?? 0)
 			// FrameOffset.PausedSetVariable: service loop only (no evaluateSync).
 			native.setVariable(FrameOffset.PausedSetVariable + level, q.variableName, evaluator.resolveArgument(q.newValue), scope)
 			return {}
@@ -144,5 +117,5 @@ export function registerRpcHandlers(endpoint: MainEndpoint, deps: RpcHandlerDeps
 		streamResourceContent: (q) => {
 			return { bufferedData: hooks.enableStreamingForRequest(q.requestId, q.source) }
 		},
-	})
+	}
 }
