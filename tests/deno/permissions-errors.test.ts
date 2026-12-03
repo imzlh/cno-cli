@@ -1,7 +1,7 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 
 Deno.test('deno.permissions: async and sync methods return stable granted status', async () => {
-    const desc = { name: 'read' } as Deno.PermissionDescriptor;
+    const desc: Deno.PermissionDescriptor = { name: 'read' };
     const queried = await Deno.permissions.query(desc);
     const queriedSync = Deno.permissions.querySync(desc);
     const requested = await Deno.permissions.request(desc);
@@ -48,7 +48,7 @@ Deno.test('deno.permissions: descriptor identity follows normalized descriptor s
         Deno.permissions.querySync({ name: 'read', path: url }),
     );
 
-    await Deno.permissions.query({ name: 'import', host: 'jsr.io:443' } as Deno.PermissionDescriptor);
+    await Deno.permissions.query({ name: 'import', host: 'jsr.io:443' });
 });
 
 Deno.test('deno.permissions: official sys and path-like descriptors validate', async () => {
@@ -80,7 +80,7 @@ Deno.test('deno.permissions: official sys and path-like descriptors validate', a
 });
 
 Deno.test('deno.permissions: PermissionStatus dispatches EventTarget listeners and onchange', () => {
-    const status = Deno.permissions.querySync({ name: 'env' } as Deno.PermissionDescriptor);
+    const status = Deno.permissions.querySync({ name: 'env' });
     const controller = new AbortController();
     const calls: string[] = [];
     const removed = () => calls.push('removed');

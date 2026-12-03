@@ -5,7 +5,7 @@ import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
 Deno.test('deno permissions: query/request/revoke always return granted status', async () => {
-    const syncStatus = Deno.permissions.querySync({ name: 'env' as Deno.PermissionName });
+    const syncStatus = Deno.permissions.querySync({ name: 'env' });
     strictEqual(syncStatus.state, 'granted');
     strictEqual(syncStatus.partial, false);
 
@@ -13,11 +13,11 @@ Deno.test('deno permissions: query/request/revoke always return granted status',
     syncStatus.onchange = listener;
     strictEqual(syncStatus.onchange, listener);
 
-    strictEqual((await Deno.permissions.query({ name: 'read' as Deno.PermissionName })).state, 'granted');
-    strictEqual((await Deno.permissions.request({ name: 'write' as Deno.PermissionName })).state, 'granted');
-    strictEqual((await Deno.permissions.revoke({ name: 'run' as Deno.PermissionName })).state, 'granted');
-    strictEqual(Deno.permissions.requestSync({ name: 'net' as Deno.PermissionName }).state, 'granted');
-    strictEqual(Deno.permissions.revokeSync({ name: 'ffi' as Deno.PermissionName }).state, 'granted');
+    strictEqual((await Deno.permissions.query({ name: 'read' })).state, 'granted');
+    strictEqual((await Deno.permissions.request({ name: 'write' })).state, 'granted');
+    strictEqual((await Deno.permissions.revoke({ name: 'run' })).state, 'granted');
+    strictEqual(Deno.permissions.requestSync({ name: 'net' }).state, 'granted');
+    strictEqual(Deno.permissions.revokeSync({ name: 'ffi' }).state, 'granted');
 });
 
 Deno.test('deno fs: sync text file operations accept string and file URL paths', () => {
