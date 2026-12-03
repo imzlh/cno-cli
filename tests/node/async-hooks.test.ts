@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual, ok } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import * as async_hooks from 'node:async_hooks';
 import process from 'node:process';
 import { setImmediate } from 'node:timers';
@@ -216,12 +216,7 @@ Deno.test('async_hooks upstream: run and exit forward extra arguments', () => {
 Deno.test('async_hooks upstream: synchronous throw in run restores the store', () => {
     const als = new async_hooks.AsyncLocalStorage<string>();
     strictEqual(als.getStore(), undefined);
-    try {
-        als.run('leaky', () => { throw new Error('boom'); });
-        ok(false, 'should throw');
-    } catch (e) {
-        strictEqual((e as Error).message, 'boom');
-    }
+    throws(() => als.run('leaky', () => { throw new Error('boom'); }), { message: 'boom' });
     strictEqual(als.getStore(), undefined);
 
     // nested: inner throw restores to the outer store
@@ -254,12 +249,7 @@ Deno.test('async_hooks upstream: AsyncResource accepts an options object', () =>
 });
 
 Deno.test('async_hooks upstream: AsyncResource requires a string type', () => {
-    try {
-        new (async_hooks.AsyncResource as unknown as new () => unknown)();
-        ok(false, 'should throw');
-    } catch (e) {
-        strictEqual((e as { code?: string }).code, 'ERR_INVALID_ARG_TYPE');
-    }
+    throws(() => new (async_hooks.AsyncResource as unknown as new () => unknown)(), { code: 'ERR_INVALID_ARG_TYPE' });
 });
 
 // --- executionAsyncResource ----------------------------------------------

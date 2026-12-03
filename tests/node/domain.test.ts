@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual } from 'node:assert';
+import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import domain from 'node:domain';
 import * as domainNs from 'node:domain';
 import { EventEmitter } from 'node:events';
@@ -12,16 +12,11 @@ Deno.test('node:domain run rethrows thrown errors', () => {
         errorEventFired = true;
     });
 
-    let thrown: Error | undefined;
-    try {
+    throws(() => {
         d.run(() => {
             throw new Error('a thrown error');
         });
-    } catch (error) {
-        thrown = error as Error;
-    }
-
-    strictEqual(thrown?.message, 'a thrown error');
+    }, { message: 'a thrown error' });
     strictEqual(errorEventFired, false);
     strictEqual(domainNs.active, null);
 });
@@ -118,13 +113,7 @@ Deno.test('node:domain bind preserves arguments and rethrows', () => {
         throw new Error('bound throw');
     });
 
-    let thrown: Error | undefined;
-    try {
-        bound(new Error('passed'), 2, 3);
-    } catch (err) {
-        thrown = err as Error;
-    }
-    strictEqual(thrown?.message, 'bound throw');
+    throws(() => bound(new Error('passed'), 2, 3), { message: 'bound throw' });
     deepStrictEqual(calls, ['passed', 2, 3]);
     strictEqual(errorEventFired, false);
 });
@@ -144,13 +133,7 @@ Deno.test('node:domain intercept handles the error argument before invoking call
         throw new Error('callback throw');
     });
 
-    let thrown: Error | undefined;
-    try {
-        intercepted(null, 2, 3);
-    } catch (err) {
-        thrown = err as Error;
-    }
-    strictEqual(thrown?.message, 'callback throw');
+    throws(() => intercepted(null, 2, 3), { message: 'callback throw' });
     strictEqual(intercepted(new Error('passed error'), 4, 5), undefined);
 
     deepStrictEqual(calls, [2, 3]);
