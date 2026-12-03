@@ -38,6 +38,44 @@ function connectTlsBody(port: number): Promise<string> {
     });
 }
 
+function createFramedTlsFixture(cert: string, key: string): { frame: Buffer; server: net.Server } {
+    const frameBody = Buffer.from(JSON.stringify({ ok: true }));
+    const frame = Buffer.alloc(9 + frameBody.length);
+    frame[0] = 1;
+    frame.writeInt32BE(0, 1);
+    frame.writeUInt32BE(frameBody.length, 5);
+    frameBody.copy(frame, 9);
+
+    const server = net.createServer((socket) => {
+        let buffered = Buffer.alloc(0);
+        const onData = (chunk: Buffer) => {
+            buffered = Buffer.concat([buffered, chunk]);
+            if (buffered.length < 9) return;
+            const length = buffered.readUInt32BE(5);
+            if (buffered.length < 9 + length) return;
+
+            socket.off('data', onData);
+            socket.pause();
+            const tail = buffered.subarray(9 + length);
+            if (tail.length > 0) socket.unshift(tail);
+
+            const tlsSocket = new tls.TLSSocket(socket, { isServer: true, cert, key, start: true });
+            let ended = false;
+            const endSecure = () => {
+                if (ended) return;
+                ended = true;
+                tlsSocket.end('secure-ok');
+            };
+            tlsSocket.once('secureConnect', endSecure);
+            tlsSocket.once('secure', endSecure);
+            tlsSocket.on('error', () => {});
+        };
+        socket.on('data', onData);
+        socket.resume();
+    });
+    return { frame, server };
+}
+
 // --- 6. rootCertificates is an array of strings ---------------------------
 
 Deno.test({ name: 'tls: rootCertificates is an array of strings', timeout: 10000 }, () => {
@@ -179,40 +217,7 @@ Deno.test({ name: 'tls: TLSSocket starts after unshifted ClientHello bytes', tim
 
 Deno.test({ name: 'tls: TLSSocket starts after a framed prefix with tail bytes', timeout: 10000 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
-    const frameBody = Buffer.from(JSON.stringify({ ok: true }));
-    const frame = Buffer.alloc(9 + frameBody.length);
-    frame[0] = 1;
-    frame.writeInt32BE(0, 1);
-    frame.writeUInt32BE(frameBody.length, 5);
-    frameBody.copy(frame, 9);
-
-    const server = net.createServer((socket) => {
-        let buffered = Buffer.alloc(0);
-        const onData = (chunk: Buffer) => {
-            buffered = Buffer.concat([buffered, chunk]);
-            if (buffered.length < 9) return;
-            const length = buffered.readUInt32BE(5);
-            if (buffered.length < 9 + length) return;
-
-            socket.off('data', onData);
-            socket.pause();
-            const tail = buffered.subarray(9 + length);
-            if (tail.length > 0) socket.unshift(tail);
-
-            const tlsSocket = new tls.TLSSocket(socket, { isServer: true, cert, key, start: true });
-            let ended = false;
-            const endSecure = () => {
-                if (ended) return;
-                ended = true;
-                tlsSocket.end('secure-ok');
-            };
-            tlsSocket.once('secureConnect', endSecure);
-            tlsSocket.once('secure', endSecure);
-            tlsSocket.on('error', () => {});
-        };
-        socket.on('data', onData);
-        socket.resume();
-    });
+    const { frame, server } = createFramedTlsFixture(cert, key);
 
     await withServer(server, async (port) => {
         const body = await new Promise<string>((resolve, reject) => {
@@ -238,40 +243,7 @@ Deno.test({ name: 'tls: TLSSocket starts after a framed prefix with tail bytes',
 
 Deno.test({ name: 'tls: TLSSocket continues after a partial framed ClientHello tail', timeout: 10000 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
-    const frameBody = Buffer.from(JSON.stringify({ ok: true }));
-    const frame = Buffer.alloc(9 + frameBody.length);
-    frame[0] = 1;
-    frame.writeInt32BE(0, 1);
-    frame.writeUInt32BE(frameBody.length, 5);
-    frameBody.copy(frame, 9);
-
-    const target = net.createServer((socket) => {
-        let buffered = Buffer.alloc(0);
-        const onData = (chunk: Buffer) => {
-            buffered = Buffer.concat([buffered, chunk]);
-            if (buffered.length < 9) return;
-            const length = buffered.readUInt32BE(5);
-            if (buffered.length < 9 + length) return;
-
-            socket.off('data', onData);
-            socket.pause();
-            const tail = buffered.subarray(9 + length);
-            if (tail.length > 0) socket.unshift(tail);
-
-            const tlsSocket = new tls.TLSSocket(socket, { isServer: true, cert, key, start: true });
-            let ended = false;
-            const endSecure = () => {
-                if (ended) return;
-                ended = true;
-                tlsSocket.end('secure-ok');
-            };
-            tlsSocket.once('secureConnect', endSecure);
-            tlsSocket.once('secure', endSecure);
-            tlsSocket.on('error', () => {});
-        };
-        socket.on('data', onData);
-        socket.resume();
-    });
+    const { frame, server: target } = createFramedTlsFixture(cert, key);
 
     await listen(target);
 
