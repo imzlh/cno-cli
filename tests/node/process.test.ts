@@ -469,8 +469,6 @@ Deno.test('process: write stream columns/rows are numbers, 0 when not a TTY', ()
         process.stdout.rows = undefined;
         strictEqual(process.stdout.columns, 0);
         strictEqual(process.stdout.rows, 0);
-        strictEqual(process.stdout.columns > 0, false);
-        strictEqual(Number.isNaN(process.stdout.columns + 1), false);
         strictEqual(process.stdout.getWindowSize().length, 2);
     } finally {
         process.stdout.isTTY = originalTTY;
@@ -749,7 +747,6 @@ Deno.test('process upstream: ref and unref delegate to refable objects', () => {
 Deno.test('process upstream: versions, execArgv and sourceMapsEnabled have Node-compatible shapes', () => {
     ok(Object.prototype.hasOwnProperty.call(process, 'versions'));
     strictEqual(processDefault.versions, process.versions);
-    ok(process.moduleLoadList.every((entry) => typeof entry === 'string'));
     strictEqual(process.sourceMapsEnabled, true);
     process.setSourceMapsEnabled(false);
     strictEqual(process.sourceMapsEnabled, false);

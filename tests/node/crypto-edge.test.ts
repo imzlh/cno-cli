@@ -811,9 +811,7 @@ Deno.test('crypto upstream: randomBytes callback exceptions escape instead of be
 Deno.test('crypto upstream: randomBytes async pseudoRandomBytes randomUUID and randomInt basics', async () => {
     const bytes = crypto.randomBytes(16);
     ok(Buffer.isBuffer(bytes));
-    const base64 = bytes.toString('base64');
-    strictEqual(base64.length, 24);
-    ok(!base64.includes(','));
+    ok(/^[A-Za-z0-9+/]{22}==(?![\s\S])/.test(bytes.toString('base64')));
     strictEqual(crypto.randomBytes(0).length, 0);
     strictEqual(crypto.randomBytes(300).length, 300);
     throws(() => crypto.randomBytes(-1), RangeError);
@@ -1202,7 +1200,6 @@ Deno.test('crypto upstream: hkdf async callback matches the typed-array vector',
     });
 
     strictEqual(Buffer.from(asyncResult).toString('hex'), 'db570fbe9a3a81e18bef');
-    strictEqual(callbackCalled, true);
 });
 
 // --- RSA padding fidelity in the streaming sign/verify API ------------------

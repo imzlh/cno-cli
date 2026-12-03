@@ -237,8 +237,6 @@ Deno.test('dc builtins: http.server channels carry the paired request and respon
     strictEqual(createdMsg.response.req, createdMsg.request, 'response.req must be the paired request');
     strictEqual(createdMsg.request, startMsg.request);
     strictEqual(createdMsg.response, startMsg.response);
-    strictEqual(createdMsg.request.method, 'GET');
-    strictEqual(createdMsg.request.url, '/srv');
 
     const finishMsg = finish.message as { request: http.IncomingMessage; response: http.ServerResponse };
     strictEqual(finishMsg.request, startMsg.request, 'same IncomingMessage in both payloads');

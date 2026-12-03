@@ -294,12 +294,8 @@ Deno.test({ name: 'assert: deepStrictEqual ignores what Node ignores', timeout: 
         const a = {};
         Object.defineProperty(a, 'hidden', { value: 1, enumerable: false });
         assert.deepStrictEqual(a, {});
-    }
-    {
-        const a = {};
-        Object.defineProperty(a, 'h', { value: 1, enumerable: false });
         const b = {};
-        Object.defineProperty(b, 'h', { value: 2, enumerable: false });
+        Object.defineProperty(b, 'hidden', { value: 2, enumerable: false });
         assert.deepStrictEqual(a, b);
     }
     // Property order is not significant.
