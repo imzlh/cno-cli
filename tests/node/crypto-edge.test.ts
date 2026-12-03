@@ -3,6 +3,7 @@ import * as crypto from 'node:crypto';
 import { Readable, pipeline } from 'node:stream';
 import { promisify } from 'node:util';
 import * as vm from 'node:vm';
+import { collectOutput } from '../_helpers/node-stream';
 
 const pipelineAsync = promisify(pipeline);
 const ecdsaCurves = [
@@ -336,27 +337,17 @@ Deno.test('crypto: createSign/createVerify support hex signature encoding', () =
     ok(verifier.verify(publicKey, signatureHex, 'hex'));
 });
 
-Deno.test('crypto: pbkdf2Sync is deterministic for same input', () => {
-    const pass = 'password';
-    const salt = 'salt';
-    const k1 = crypto.pbkdf2Sync(pass, salt, 1000, 32, 'sha256');
-    const k2 = crypto.pbkdf2Sync(pass, salt, 1000, 32, 'sha256');
-    strictEqual(k1.toString('hex'), k2.toString('hex'));
-    strictEqual(k1.length, 32);
-});
-
 Deno.test('crypto upstream: pbkdf2 supports official digest vectors and typed-array bytes', async () => {
-    const expected: Record<string, string> = {
-        sha1: '0c60c80f961f0e71f3a9b524af6012062fe037a6e0f0eb94fe8fc46bdc637164',
-        md5: 'f31afb6d931392daa5e3130f47f9a9b6e8e72029d8350b9fb27a9e0e00b9d991',
-        sha224: '3c198cbdb9464b7857966bd05b7bc92bc1cc4e6e63155d4e490557fd85989497',
-        sha384: 'c0e14f06e49e32d73f9f52ddf1d0c5c7191609233631dadd76a567db42b78676',
-        ripemd160: 'b725258b125e0bacb0e2307e34feb16a4d0d6aed6cb4b0eee458fc1829020428',
-    };
-
-    for (const [digest, hex] of Object.entries(expected)) {
-        strictEqual(crypto.pbkdf2Sync('password', 'salt', 1, 32, digest).toString('hex'), hex);
-        const asyncKey = await promisify(crypto.pbkdf2)('password', 'salt', 1, 32, digest);
+    for (const [digest, iterations, hex] of [
+        ['sha1', 1, '0c60c80f961f0e71f3a9b524af6012062fe037a6e0f0eb94fe8fc46bdc637164'],
+        ['md5', 1, 'f31afb6d931392daa5e3130f47f9a9b6e8e72029d8350b9fb27a9e0e00b9d991'],
+        ['sha224', 1, '3c198cbdb9464b7857966bd05b7bc92bc1cc4e6e63155d4e490557fd85989497'],
+        ['sha384', 1, 'c0e14f06e49e32d73f9f52ddf1d0c5c7191609233631dadd76a567db42b78676'],
+        ['ripemd160', 1, 'b725258b125e0bacb0e2307e34feb16a4d0d6aed6cb4b0eee458fc1829020428'],
+        ['sha256', 1000, '632c2812e46d4604102ba7618e9d6d7d2f8128f6266b4a03264d2a0460b7dcb3'],
+    ] as const) {
+        strictEqual(crypto.pbkdf2Sync('password', 'salt', iterations, 32, digest).toString('hex'), hex);
+        const asyncKey = await promisify(crypto.pbkdf2)('password', 'salt', iterations, 32, digest);
         strictEqual(asyncKey.toString('hex'), hex);
     }
 
@@ -850,16 +841,10 @@ Deno.test('crypto upstream: Hash and Hmac work as Transform streams', async () =
         ['hmac', () => crypto.createHmac('sha512-224', 'secret')],
     ] as const) {
         const stream = create();
-        const chunks: Buffer[] = [];
-        stream.on('data', chunk => chunks.push(Buffer.from(chunk)));
-        const done = new Promise<void>((resolve, reject) => {
-            stream.on('end', resolve);
-            stream.on('error', reject);
-        });
+        const done = collectOutput(stream);
         stream.write('stream-');
         stream.end(suffix);
-        await done;
-        strictEqual(Buffer.concat(chunks).toString('hex'), create().update(`stream-${suffix}`).digest('hex'));
+        strictEqual((await done).toString('hex'), create().update(`stream-${suffix}`).digest('hex'));
     }
 });
 
