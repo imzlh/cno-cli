@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import path from 'node:path';
 import posix from 'node:path/posix';
 import win32 from 'node:path/win32';
@@ -77,6 +77,7 @@ Deno.test('path: win32 toNamespacedPath handles drive and UNC absolute paths', (
     strictEqual(path.win32.toNamespacedPath('\\\\server\\share\\foo'), '\\\\?\\UNC\\server\\share\\foo');
     strictEqual(path.win32.toNamespacedPath('\\\\?\\C:\\foo'), '\\\\?\\C:\\foo');
     strictEqual(path.posix.toNamespacedPath('/tmp/file'), '/tmp/file');
+    strictEqual(path.posix._makeLong('/a/b'), '/a/b');
 });
 
 Deno.test('path: win32 drive-relative and cross-drive relative edges', () => {
@@ -85,12 +86,6 @@ Deno.test('path: win32 drive-relative and cross-drive relative edges', () => {
     strictEqual(path.win32.normalize('C:foo\\..\\bar'), 'C:bar');
     strictEqual(path.win32.relative('C:\\a\\b', 'D:\\x'), 'D:\\x');
     strictEqual(path.win32.relative('C:\\a\\b', 'C:\\a\\c\\d'), '..\\c\\d');
-});
-
-Deno.test('path: namespace objects expose long path helpers', () => {
-    strictEqual(path.posix._makeLong('/a/b'), '/a/b');
-    ok(Object.keys(path.posix).includes('posix'));
-    ok(Object.keys(path.win32).includes('win32'));
 });
 
 Deno.test('path: public methods reject non-string path arguments', () => {

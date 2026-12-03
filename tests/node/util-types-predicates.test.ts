@@ -2,7 +2,7 @@
  * Regression tests for util.types predicates that were missing or that threw.
  * Expectations captured from real `node` v24.
  */
-import { strictEqual, deepStrictEqual } from 'node:assert';
+import { strictEqual, doesNotThrow } from 'node:assert';
 import { types } from 'node:util';
 
 Deno.test('util.types: isBigIntObject exists and distinguishes boxed BigInt', () => {
@@ -33,20 +33,12 @@ Deno.test('util.types: isFloat16Array exists', () => {
 Deno.test('util.types: no predicate throws on a revoked proxy', () => {
     const { proxy, revoke } = Proxy.revocable({}, {});
     revoke();
-    const threw: string[] = [];
-    let sawTrue = 0;
     for (const [name, fn] of Object.entries(types)) {
         if (typeof fn !== 'function') continue;
-        try {
-            if ((fn as (v: unknown) => unknown)(proxy) === true) sawTrue++;
-        } catch (err) {
-            threw.push(`${name}: ${(err as Error).name}`);
-        }
+        doesNotThrow(() => Reflect.apply(fn, undefined, [proxy]), name);
     }
-    deepStrictEqual(threw, [], 'a type predicate must answer, not throw');
     // Sanity: the value really is a revoked proxy, so isProxy still reports it.
     strictEqual(types.isProxy(proxy), true);
-    strictEqual(sawTrue >= 1, true);
 });
 
 Deno.test('util.types: predicates answer for a live proxy without unwrapping', () => {
