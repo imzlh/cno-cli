@@ -118,12 +118,14 @@ Deno.test('BroadcastChannel: delivers to same-name peers but not the sender', as
     const b = new BroadcastChannel('cno-test-broadcast');
     const other = new BroadcastChannel('cno-test-broadcast-other');
     try {
+        strictEqual(a.unref(), a);
+        strictEqual(a.ref(), a);
         let senderCount = 0;
         let otherCount = 0;
         a.onmessage = () => { senderCount++; };
         other.onmessage = () => { otherCount++; };
 
-        const got = new Promise<any>((resolve) => {
+        const got = new Promise<{ nested: { value: number } }>((resolve) => {
             b.onmessage = (event) => resolve(event.data);
         });
         const payload = { nested: { value: 1 } };
@@ -156,23 +158,6 @@ Deno.test('BroadcastChannel: close prevents delivery and postMessage throws afte
         a.postMessage('notification');
         a.close();
         throws(() => a.postMessage('after-close'), { name: 'InvalidStateError' });
-    } finally {
-        a.close();
-        b.close();
-    }
-});
-
-Deno.test('BroadcastChannel: ref and unref are chainable without closing', async () => {
-    const a = new BroadcastChannel('cno-test-broadcast-ref');
-    const b = new BroadcastChannel('cno-test-broadcast-ref');
-    try {
-        strictEqual(a.unref(), a);
-        strictEqual(a.ref(), a);
-        const got = new Promise<string>((resolve) => {
-            b.onmessage = (event) => resolve(event.data);
-        });
-        a.postMessage('still-open');
-        strictEqual(await got, 'still-open');
     } finally {
         a.close();
         b.close();

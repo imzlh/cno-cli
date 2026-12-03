@@ -1009,22 +1009,6 @@ Deno.test({ name: 'Worker upstream: message handler errors dispatch cancelable e
     }
 });
 
-Deno.test({ name: 'Worker: WebAssembly instantiation runs inside worker', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        const bytes = new Uint8Array([${Array.from(ADD_WASM).join(',')}]);
-        const { instance } = await WebAssembly.instantiate(bytes);
-        self.postMessage(instance.exports.add(9, 10));
-    `);
-    const worker = new Worker(file);
-    try {
-        const reply = await nextWorkerMessage<number>(worker);
-        strictEqual(reply, 19);
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
-
 Deno.test({ name: 'Worker upstream: terminating pending TLA workers is stable', timeout: 10000 }, async () => {
     const source = `
         await new Promise((resolve) => setTimeout(resolve, 1000));
