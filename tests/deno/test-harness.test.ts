@@ -308,22 +308,12 @@ Deno.test({ name: 'deno test harness: noRun overload invalid-definition and benc
 Deno.test({ name: 'deno test harness: failing hooks make __startTest return false', timeout: 10000 }, async () => {
     const child = await runEval(`
         const order = [];
-        Deno.test.beforeAll(() => {
-            order.push('beforeAll');
-            throw new Error('beforeAll boom');
-        });
-        Deno.test.beforeEach(() => {
-            order.push('beforeEach');
-            throw new Error('beforeEach boom');
-        });
-        Deno.test.afterEach(() => {
-            order.push('afterEach');
-            throw new Error('afterEach boom');
-        });
-        Deno.test.afterAll(() => {
-            order.push('afterAll');
-            throw new Error('afterAll boom');
-        });
+        for (const hook of ['beforeAll', 'beforeEach', 'afterEach', 'afterAll']) {
+            Deno.test[hook](() => {
+                order.push(hook);
+                throw new Error(hook + ' boom');
+            });
+        }
         Deno.test('hook child', () => order.push('child'));
         const passed = await Deno.__startTest('hook-failure-child.ts', 'test');
         console.log('RESULT ' + JSON.stringify({ passed, order }));
@@ -536,14 +526,9 @@ Deno.test({ name: "after", fn() {} });
 Deno.test({ name: 'deno test upstream: hooks order before FIFO after LIFO', timeout: 15000 }, async () => {
     const child = await runEval(`
         const logs = [];
-        Deno.test.beforeAll(() => logs.push('beforeAll 1'));
-        Deno.test.beforeAll(() => logs.push('beforeAll 2'));
-        Deno.test.beforeEach(() => logs.push('beforeEach 1'));
-        Deno.test.beforeEach(() => logs.push('beforeEach 2'));
-        Deno.test.afterEach(() => logs.push('afterEach 1'));
-        Deno.test.afterEach(() => logs.push('afterEach 2'));
-        Deno.test.afterAll(() => logs.push('afterAll 1'));
-        Deno.test.afterAll(() => logs.push('afterAll 2'));
+        for (const hook of ['beforeAll', 'beforeEach', 'afterEach', 'afterAll']) {
+            for (const index of [1, 2]) Deno.test[hook](() => logs.push(hook + ' ' + index));
+        }
         Deno.test('first', () => logs.push('test 1'));
         Deno.test('second', () => logs.push('test 2'));
         const passed = await Deno.__startTest('hooks-order.ts', 'test');

@@ -8,6 +8,15 @@ function resultLine(text: string): unknown {
     return JSON.parse(line.slice('RESULT '.length));
 }
 
+function spawnStdinChild(source: string): Deno.ChildProcess {
+    return new Deno.Command(Deno.execPath(), {
+        args: ['eval', source],
+        stdin: 'piped',
+        stdout: 'piped',
+        stderr: 'piped',
+    }).spawn();
+}
+
 async function runInPty(source: string): Promise<unknown> {
     const command = [Deno.execPath(), 'eval', source]
         .map(value => `'${value.replaceAll("'", "'\\''")}'`).join(' ');
@@ -112,8 +121,7 @@ Deno.test('deno FsFile: readable rejects when the descriptor is not readable', a
 });
 
 Deno.test({ name: 'deno stdio: closing stdin interrupts a pending read', timeout: 10000 }, async () => {
-    const child = new Deno.Command(Deno.execPath(), {
-        args: ['eval', `
+    const child = spawnStdinChild(`
             const pending = Deno.stdin.read(new Uint8Array(1));
             await new Promise(resolve => setTimeout(resolve, 30));
             Deno.stdin.close();
@@ -123,11 +131,7 @@ Deno.test({ name: 'deno stdio: closing stdin interrupts a pending read', timeout
             } catch (error) {
                 console.log('RESULT ' + JSON.stringify(error.name));
             }
-        `],
-        stdin: 'piped',
-        stdout: 'piped',
-        stderr: 'piped',
-    }).spawn();
+    `);
 
     const [stdout, stderr, status] = await Promise.all([
         child.stdout.text(),
@@ -143,8 +147,7 @@ for (const withFdReads of [false, true]) {
         name: `deno stdio: readable cancel ${withFdReads ? 'interrupts all pending fd reads' : 'stops an active web read'}`,
         timeout: 10000,
     }, async () => {
-        const child = new Deno.Command(Deno.execPath(), {
-            args: ['eval', `
+        const child = spawnStdinChild(`
                 const settle = async promise => {
                     try { return await promise; }
                     catch (error) { return error.name; }
@@ -161,11 +164,7 @@ for (const withFdReads of [false, true]) {
                     direct: await Promise.all(direct),
                     web: await settle(pending),
                 }));
-            `],
-            stdin: 'piped',
-            stdout: 'piped',
-            stderr: 'piped',
-        }).spawn();
+        `);
 
         const [stdout, stderr, status] = await Promise.all([
             child.stdout.text(),
@@ -537,8 +536,7 @@ Deno.test({
     name: 'deno stdio: sync stdin reads can block alongside pending async reads',
     timeout: 10000,
     fn: async () => {
-        const child = new Deno.Command(Deno.execPath(), {
-            args: ['eval', `
+        const child = spawnStdinChild(`
                 const asyncBuffer = new Uint8Array(1);
                 const syncBuffer = new Uint8Array(1);
                 const pending = Deno.stdin.read(asyncBuffer);
@@ -557,11 +555,7 @@ Deno.test({
                     result.asyncError = { name: error.name, code: error.code };
                 }
                 console.log('RESULT ' + JSON.stringify(result));
-            `],
-            stdin: 'piped',
-            stdout: 'piped',
-            stderr: 'piped',
-        }).spawn();
+        `);
         const writer = child.stdin.getWriter();
         await new Promise(resolve => setTimeout(resolve, 100));
         await writer.write(new TextEncoder().encode('ab'));
