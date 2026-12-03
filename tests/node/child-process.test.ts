@@ -401,54 +401,15 @@ Deno.test({ name: 'child_process upstream: spawn missing command emits platform 
     else strictEqual(err.errno, -2);
 });
 
-// CVE-2024-27980. cmd.exe re-parses a batch file's argument string, so `&` in an
-// argument runs as its own command. Verified exploitable before the guard: the
-// `.bat` echoed `args=["a\"]` and `INJECTED` appeared on a *separate* line,
-// outside the script's own brackets. Node refuses the spawn (EINVAL) unless
-// `shell` is set; asserting only "`.bat` is rejected" would not catch a
-// regression that still ran the file, so assert INJECTED never executes.
 Deno.test({
-    name: 'child_process: refuses direct .bat/.cmd spawn (CVE-2024-27980 argument injection)',
+    name: 'child_process: shell true preserves batch arguments and direct exe spawn works',
     ignore: Deno.build.os !== 'windows',
     timeout: 20000,
 }, async () => {
     await withTempDir('child-process-batcve', async (dir) => {
         const bat = join(dir, 'hello.bat');
         fs.writeFileSync(bat, '@echo off\r\necho HELLO_FROM_BAT args=[%*]\r\n');
-        const cmdFile = join(dir, 'hello.cmd');
-        fs.writeFileSync(cmdFile, '@echo off\r\necho HELLO_FROM_CMD args=[%*]\r\n');
         const evil = 'a" & echo INJECTED & rem "b';
-
-        // spawnSync reports it in `error` (pid 0, status null) and runs nothing.
-        const sync = spawnSync(bat, [evil], { encoding: 'utf8' });
-        strictEqual(sync.status, null);
-        strictEqual(String(sync.stdout ?? '').includes('INJECTED'), false, 'injected command must not run');
-        strictEqual(String(sync.stdout ?? '').includes('HELLO_FROM_BAT'), false, 'the batch file must not run');
-        const syncErr = sync.error as NodeJS.ErrnoException | undefined;
-        ok(syncErr, 'spawnSync must report an error');
-        strictEqual(syncErr?.code, 'EINVAL');
-        strictEqual(syncErr?.errno, -4071);
-        strictEqual(syncErr?.syscall, `spawnSync ${bat}`);
-        strictEqual(syncErr?.message, `spawnSync ${bat} EINVAL`);
-        strictEqual(syncErr?.path, bat);
-        deepStrictEqual(Reflect.get(syncErr!, 'spawnargs'), [evil]);
-
-        // .cmd and an uppercase extension are the same case (Node matches both).
-        strictEqual((spawnSync(cmdFile, [evil], { encoding: 'utf8' }).error as NodeJS.ErrnoException).code, 'EINVAL');
-        strictEqual((spawnSync(bat.toUpperCase(), [evil], { encoding: 'utf8' }).error as NodeJS.ErrnoException).code, 'EINVAL');
-
-        // Async spawn throws synchronously — Node only defers ENOENT, not EINVAL.
-        throws(() => spawn(bat, [evil]).on('error', () => {}), (err: NodeJS.ErrnoException) => {
-            strictEqual(err.message, 'spawn EINVAL');
-            strictEqual(err.code, 'EINVAL');
-            strictEqual(err.errno, -4071);
-            strictEqual(err.syscall, 'spawn');
-            deepStrictEqual(Object.keys(err), ['errno', 'code', 'syscall']);
-            return true;
-        }, 'spawn must throw for a direct .bat');
-
-        // execFile delegates to spawn, so it throws the same way.
-        throws(() => execFile(bat, [evil], () => {}), { code: 'EINVAL' });
 
         // `shell: true` is the documented escape hatch: it runs, and the argument
         // stays one literal token inside the brackets (no separate INJECTED line).
@@ -484,6 +445,7 @@ Deno.test({
         fs.writeFileSync(bat, '@echo off\r\necho HELLO_BAT args=[%*]\r\n');
         const cmdFile = join(dir, 'hello.cmd');
         fs.writeFileSync(cmdFile, '@echo off\r\necho HELLO_CMD args=[%*]\r\n');
+        const batchFiles = [['bat', bat], ['cmd', cmdFile], ['BAT-upper', bat.toUpperCase()]] as const;
         const EVIL = 'a" & echo INJECTED & rem "b';
         const quoted = (p: string) => `"${p}"`;
 
@@ -492,7 +454,7 @@ Deno.test({
         };
 
         // --- spawn: throws synchronously, bare `spawn EINVAL` (no path/spawnargs).
-        for (const [label, file] of [['bat', bat], ['cmd', cmdFile], ['BAT-upper', bat.toUpperCase()]] as const) {
+        for (const [label, file] of batchFiles) {
             for (const [argLabel, args] of [['plain', ['plainarg']], ['injecting', [EVIL]]] as const) {
                 throws(() => spawn(file, args).on('error', () => {}), (err: NodeJS.ErrnoException) => {
                     strictEqual(err.code, 'EINVAL');
@@ -506,17 +468,21 @@ Deno.test({
         }
 
         // --- spawnSync: reports via `error`, status null, and carries path/spawnargs.
-        for (const [argLabel, args] of [['plain', ['plainarg']], ['injecting', [EVIL]]] as const) {
-            const r = spawnSync(bat, args, { encoding: 'utf8' });
-            const out = String(r.stdout ?? '') + String(r.stderr ?? '');
-            noInjection(out, `spawnSync ${argLabel}`);
-            strictEqual(out.includes('HELLO_BAT'), false, `spawnSync ${argLabel}: script ran`);
-            strictEqual(r.status, null);
-            const err = r.error as NodeJS.ErrnoException;
-            strictEqual(err?.code, 'EINVAL');
-            strictEqual(err?.message, `spawnSync ${bat} EINVAL`);
-            strictEqual(err?.path, bat);
-            deepStrictEqual(Reflect.get(err, 'spawnargs'), args);
+        for (const [label, file] of batchFiles) {
+            for (const [argLabel, args] of [['plain', ['plainarg']], ['injecting', [EVIL]]] as const) {
+                const r = spawnSync(file, args, { encoding: 'utf8' });
+                const out = String(r.stdout ?? '') + String(r.stderr ?? '');
+                noInjection(out, `spawnSync ${label}/${argLabel}`);
+                strictEqual(/HELLO_(BAT|CMD)/.test(out), false, `spawnSync ${label}/${argLabel}: script ran`);
+                strictEqual(r.status, null);
+                const err = r.error as NodeJS.ErrnoException;
+                strictEqual(err?.code, 'EINVAL');
+                strictEqual(err?.errno, -4071);
+                strictEqual(err?.syscall, `spawnSync ${file}`);
+                strictEqual(err?.message, `spawnSync ${file} EINVAL`);
+                strictEqual(err?.path, file);
+                deepStrictEqual(Reflect.get(err, 'spawnargs'), args);
+            }
         }
 
         // --- execFile: delegates to spawn, so it throws synchronously too.
