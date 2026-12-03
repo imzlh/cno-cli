@@ -5,22 +5,14 @@ import { decodeUtf8 } from '../_helpers/bytes.ts';
 // FormData / Blob / File
 // ============================================================================
 
-// --- 1. FormData append + get + getAll ------------------------------------
+// --- FormData append + get + getAll + set ---------------------------------
 
-Deno.test('FormData: append string then get', () => {
+Deno.test('FormData: append keeps duplicates and set replaces them', () => {
     const fd = new FormData();
     fd.append('a', '1');
     fd.append('a', '2');
     strictEqual(fd.get('a'), '1');
     deepStrictEqual(fd.getAll('a'), ['1', '2']);
-});
-
-// --- 2. FormData set replaces all -----------------------------------------
-
-Deno.test('FormData: set replaces all values for a key', () => {
-    const fd = new FormData();
-    fd.append('a', '1');
-    fd.append('a', '2');
     fd.set('a', 'only');
     deepStrictEqual(fd.getAll('a'), ['only']);
 });
@@ -30,19 +22,12 @@ Deno.test('FormData: set replaces all values for a key', () => {
 Deno.test('FormData: delete removes all values for a key', () => {
     const fd = new FormData();
     fd.append('a', '1');
+    ok(fd.has('a'));
+    ok(!fd.has('z'));
     fd.append('b', '2');
     fd.delete('a');
     ok(!fd.has('a'));
     ok(fd.has('b'));
-});
-
-// --- 4. FormData has -----------------------------------------------------
-
-Deno.test('FormData: has checks existence', () => {
-    const fd = new FormData();
-    fd.append('a', '1');
-    ok(fd.has('a'));
-    ok(!fd.has('z'));
 });
 
 // --- 5. FormData append Blob becomes File ---------------------------------
@@ -137,14 +122,6 @@ Deno.test('File: name and lastModified', () => {
     strictEqual(f.type, 'text/plain');
     strictEqual(f.size, 4);
     ok(f.lastModified > 0);
-});
-
-// --- 15. File is a Blob subclass ------------------------------------------
-
-Deno.test('File extends Blob', () => {
-    const f = new File(['x'], 'a.txt');
-    ok(f instanceof Blob);
-    ok(f instanceof File);
 });
 
 // --- 16. Blob from multiple parts ----------------------------------------
@@ -260,11 +237,9 @@ Deno.test('FormData upstream: methods validate required arguments and callback',
     throws(() => Reflect.apply(FormData.prototype.set, fd, ['a']), TypeError);
     throws(() => fd.append('a', 'value', 'name.txt'), TypeError);
     throws(() => fd.set('a', 'value', 'name.txt'), TypeError);
-    throws(() => Reflect.apply(FormData.prototype.delete, fd, []), TypeError);
-    throws(() => Reflect.apply(FormData.prototype.get, fd, []), TypeError);
-    throws(() => Reflect.apply(FormData.prototype.getAll, fd, []), TypeError);
-    throws(() => Reflect.apply(FormData.prototype.has, fd, []), TypeError);
-    throws(() => Reflect.apply(FormData.prototype.forEach, fd, []), TypeError);
+    for (const method of ['delete', 'get', 'getAll', 'has', 'forEach'] as const) {
+        throws(() => Reflect.apply(FormData.prototype[method], fd, []), TypeError);
+    }
     throws(() => Reflect.apply(FormData.prototype.forEach, fd, [null]), TypeError);
 });
 

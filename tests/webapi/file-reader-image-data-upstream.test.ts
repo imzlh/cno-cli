@@ -1,16 +1,12 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 
-Deno.test('webapi upstream: FileReader constants and initial state', () => {
-    const reader = new FileReader();
-    strictEqual(reader.readyState, FileReader.EMPTY);
-    strictEqual(FileReader.EMPTY, 0);
-    strictEqual(FileReader.LOADING, 1);
-    strictEqual(FileReader.DONE, 2);
-});
-
 Deno.test('webapi upstream: FileReader reads Blob text and dispatches ordered events', async () => {
     await new Promise<void>((resolve) => {
         const reader = new FileReader();
+        strictEqual(reader.readyState, FileReader.EMPTY);
+        strictEqual(FileReader.EMPTY, 0);
+        strictEqual(FileReader.LOADING, 1);
+        strictEqual(FileReader.DONE, 2);
         const calls: string[] = [];
 
         reader.addEventListener('loadstart', () => calls.push('listener-loadstart'));

@@ -26,20 +26,9 @@ Deno.test('webcrypto upstream: digest consumes only the supplied BufferSource vi
 });
 
 Deno.test('webcrypto upstream: unsupported digest algorithms reject', async () => {
-    // Both oracles throw a NotSupportedError DOMException (code 9) here, per the
-    // WebCrypto spec's "unrecognized algorithm name" path -- but their messages
-    // differ, so the name is the only portable assertion. OBSERVED 2026-08-03:
-    //   Node v24.18.0: NotSupportedError / 'Unrecognized algorithm name'
-    //   Deno 2.9.3:    NotSupportedError / "Algorithm 'SHA-999' is not supported"
-    //   cno:           NotSupportedError / 'Unrecognized algorithm name: SHA-999'
-    // The previous /Unsupported hash algorithm/ matched none of the three.
     await rejects(
         () => crypto.subtle.digest('SHA-999', new Uint8Array()),
-        (error: unknown) => {
-            ok(error instanceof DOMException, 'must be a DOMException');
-            strictEqual((error as DOMException).name, 'NotSupportedError');
-            return true;
-        },
+        error => error instanceof DOMException && error.name === 'NotSupportedError',
     );
 });
 
@@ -144,11 +133,7 @@ Deno.test('webcrypto upstream: RSA-OAEP preserves hashes, labels and plaintext s
 
             await rejects(
                 () => crypto.subtle.encrypt(algorithm, keyPair.publicKey, new Uint8Array(maxLength + 1)),
-                (error: unknown) => {
-                    ok(error instanceof DOMException);
-                    strictEqual(error.name, 'OperationError');
-                    return true;
-                },
+                error => error instanceof DOMException && error.name === 'OperationError',
             );
         }
     }
@@ -193,11 +178,7 @@ Deno.test('webcrypto upstream: AES-GCM rejects ciphertext shorter than its tag',
 
     await rejects(
         () => crypto.subtle.decrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, new Uint8Array(15)),
-        (error: unknown) => {
-            ok(error instanceof DOMException);
-            strictEqual((error as DOMException).name, 'OperationError');
-            return true;
-        },
+        error => error instanceof DOMException && error.name === 'OperationError',
     );
 });
 
@@ -222,8 +203,9 @@ Deno.test('webcrypto upstream: HMAC raw and JWK import export match known vector
     const raw = await crypto.subtle.importKey('raw', rawKey, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);
     const fromJwk = await crypto.subtle.importKey('jwk', jwk, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);
 
-    deepStrictEqual(new Uint8Array(await crypto.subtle.sign('HMAC', raw, new Uint8Array([1, 2, 3, 4]))), expected);
-    deepStrictEqual(new Uint8Array(await crypto.subtle.sign('HMAC', fromJwk, new Uint8Array([1, 2, 3, 4]))), expected);
+    for (const key of [raw, fromJwk]) {
+        deepStrictEqual(new Uint8Array(await crypto.subtle.sign('HMAC', key, new Uint8Array([1, 2, 3, 4]))), expected);
+    }
     deepStrictEqual(new Uint8Array(await crypto.subtle.exportKey('raw', raw)), rawKey);
     deepStrictEqual(await crypto.subtle.exportKey('jwk', fromJwk), jwk);
 });
@@ -298,8 +280,8 @@ Deno.test('webcrypto upstream: HMAC generation uses hash block-size defaults for
     strictEqual(exported.alg, 'HS512');
     deepStrictEqual(exported.key_ops, ['sign']);
     strictEqual(exported.ext, true);
-    strictEqual(typeof exported.k, 'string');
-    strictEqual(exported.k!.length, 171);
+    ok(typeof exported.k === 'string');
+    strictEqual(exported.k.length, 171);
 });
 
 Deno.test('webcrypto upstream: CryptoKey has native-like shape and is not directly constructable', async () => {
