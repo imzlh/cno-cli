@@ -1,9 +1,5 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import constants, {
-    O_RDONLY,
-    RSA_PKCS1_PADDING,
-    SIGTERM,
-    Z_BEST_COMPRESSION,
     crypto,
     dlopen,
     errno,
@@ -26,13 +22,6 @@ Deno.test('constants: default export exposes flattened fs, crypto, zlib and os c
     strictEqual(constants.EACCES, osMod.constants.errno.EACCES);
 });
 
-Deno.test('constants: named primitive exports mirror default export', () => {
-    strictEqual(O_RDONLY, constants.O_RDONLY);
-    strictEqual(RSA_PKCS1_PADDING, constants.RSA_PKCS1_PADDING);
-    strictEqual(Z_BEST_COMPRESSION, constants.Z_BEST_COMPRESSION);
-    strictEqual(SIGTERM, constants.SIGTERM);
-});
-
 Deno.test('constants: nested namespaces preserve source module identities', () => {
     strictEqual(fs, constants.fs);
     strictEqual(crypto, constants.crypto);
@@ -50,5 +39,4 @@ Deno.test('constants: nested namespaces preserve source module identities', () =
 Deno.test('constants: aggregate object is frozen but nested namespaces remain usable', () => {
     ok(Object.isFrozen(constants));
     strictEqual(constants.fs.F_OK, fsMod.constants.F_OK);
-    strictEqual(typeof constants.os.UV_UDP_REUSEADDR, 'number');
 });

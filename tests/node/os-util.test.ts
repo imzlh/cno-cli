@@ -43,18 +43,6 @@ Deno.test('os: cpus returns array of CpuInfo objects', () => {
     ok(c.times.idle >= 0);
 });
 
-// --- os: networkInterfaces returns object of arrays -------------------------
-
-Deno.test('os: networkInterfaces returns object of interface arrays', () => {
-    const nis = os.networkInterfaces();
-    ok(nis && typeof nis === 'object');
-    const keys = Object.keys(nis);
-    ok(keys.length > 0, 'must have at least one interface family');
-    for (const k of keys) {
-        ok(Array.isArray(nis[k]), `${k} must be an array`);
-    }
-});
-
 // --- os: userInfo returns object -------------------------------------------
 
 Deno.test('os: userInfo returns object with uid/gid/homedir', () => {
@@ -179,25 +167,6 @@ Deno.test('util: callbackify invokes callback asynchronously', async () => {
     });
 });
 
-// --- util: types helper ----------------------------------------------------
-
-Deno.test('util.types.isPromise distinguishes promises from plain objects', () => {
-    const types = util.types;
-    ok(types.isPromise(Promise.resolve()));
-    ok(!types.isPromise({ then: 1 }));
-});
-
-Deno.test('util.types recognizes boxed primitives', () => {
-    const types = util.types;
-    ok(types.isBoxedPrimitive(new Number(1)));
-    ok(types.isBoxedPrimitive(Object(Symbol('x'))));
-    ok(!types.isBoxedPrimitive(Symbol('x')));
-});
-
-Deno.test('util: toUSVString replaces lone surrogates', () => {
-    strictEqual(util.toUSVString('\uD800ok\uDC00'), '\uFFFDok\uFFFD');
-});
-
 Deno.test('util: parseArgs parses string and boolean options', () => {
     const parsed = util.parseArgs({
         args: ['--name', 'x', '--flag'],
@@ -258,8 +227,12 @@ Deno.test('util: transferableAbortController returns abort controller with signa
 
 // --- os: cidr is derived from the netmask, not hardcoded ---------------------
 
-Deno.test('os: networkInterfaces cidr prefix comes from the netmask', () => {
-    for (const entries of Object.values(os.networkInterfaces())) {
+Deno.test('os: networkInterfaces returns interface arrays with netmask-derived cidr', () => {
+    const interfaces = os.networkInterfaces();
+    ok(interfaces && typeof interfaces === 'object');
+    ok(Object.keys(interfaces).length > 0, 'must have at least one interface family');
+    for (const [name, entries] of Object.entries(interfaces)) {
+        ok(Array.isArray(entries), `${name} must be an array`);
         for (const iface of entries ?? []) {
             if (iface.cidr === null) continue;
             const [addr, prefix] = iface.cidr.split('/');

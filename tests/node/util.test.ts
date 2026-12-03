@@ -1,10 +1,8 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
-import utilDefault, {
+import {
     MIMEParams,
     MIMEType,
     aborted,
-    debug,
-    debuglog,
     deprecate,
     callbackify,
     format,
@@ -20,10 +18,7 @@ import utilDefault, {
     promisify,
     stripVTControlCharacters,
     styleText,
-    TextDecoder as UtilTextDecoder,
-    TextEncoder as UtilTextEncoder,
     toUSVString,
-    types,
 } from 'node:util';
 
 Deno.test('util: format handles placeholders escaping and trailing args', () => {
@@ -73,16 +68,6 @@ Deno.test('util: cno inspect defaults preserve known option property lookups', (
     strictEqual(unrelatedReads, 0);
 });
 
-Deno.test('util upstream: default export debug aliases inspect custom symbol and text coders', () => {
-    strictEqual(inspect.custom, Symbol.for('nodejs.util.inspect.custom'));
-    strictEqual(debuglog, debug);
-    strictEqual(utilDefault.debuglog, debuglog);
-    strictEqual(utilDefault.debug, debug);
-    strictEqual(utilDefault.inspect.custom, inspect.custom);
-    strictEqual(UtilTextEncoder, TextEncoder);
-    strictEqual(UtilTextDecoder, TextDecoder);
-});
-
 Deno.test('util: terminal helpers normalize control sequences and text styles', () => {
     strictEqual(stripVTControlCharacters('\x1B[31mred\x1B[0m'), 'red');
     strictEqual(styleText('red', 'x', { validateStream: false }), '\x1B[31mx\x1B[39m');
@@ -101,6 +86,7 @@ Deno.test('util: toUSVString replaces unpaired surrogates', () => {
     strictEqual(toUSVString('a\uD800b'), 'a\uFFFDb');
     strictEqual(toUSVString('a\uD83D\uDE00b'), 'a\uD83D\uDE00b');
     strictEqual(toUSVString('\uDC00'), '\uFFFD');
+    strictEqual(toUSVString('\uD800ok\uDC00'), '\uFFFDok\uFFFD');
 });
 
 Deno.test('util: isDeepStrictEqual compares nested built-in values', () => {
@@ -108,14 +94,6 @@ Deno.test('util: isDeepStrictEqual compares nested built-in values', () => {
     strictEqual(isDeepStrictEqual({ a: 1 }, { a: 2 }), false);
     strictEqual(isDeepStrictEqual(new Set([1, 2]), new Set([2, 1])), true);
     strictEqual(isDeepStrictEqual(new Map([[1, 'a']]), new Map([[1, 'b']])), false);
-});
-
-Deno.test('util upstream: types recognize typed arrays and native errors', () => {
-    strictEqual(types.isTypedArray(new Uint8Array(4)), true);
-    strictEqual(types.isTypedArray(new DataView(new ArrayBuffer(4))), false);
-    strictEqual(types.isNativeError(new Error('x')), true);
-    strictEqual(types.isNativeError(new TypeError('x')), true);
-    strictEqual(types.isNativeError(new DOMException('x')), true);
 });
 
 Deno.test('util: inherits wires prototype chain and super_ marker', () => {

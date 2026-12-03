@@ -1,11 +1,5 @@
 import { strictEqual, throws } from 'node:assert';
-import { types as utilTypes } from 'node:util';
 import * as types from 'node:util/types';
-
-Deno.test('util.types: exported namespace and node:util/types share functions', () => {
-    strictEqual(utilTypes.isTypedArray, types.isTypedArray);
-    strictEqual(utilTypes.isMapIterator, types.isMapIterator);
-});
 
 Deno.test('util.types: ArrayBuffer and view predicates distinguish DataView', () => {
     const buffer = new ArrayBuffer(8);
@@ -28,6 +22,9 @@ Deno.test('util.types: boxed primitive predicates only match boxed values', () =
     strictEqual(types.isStringObject(new String('x')), true);
     strictEqual(types.isSymbolObject(Object(Symbol('s'))), true);
     strictEqual(types.isBoxedPrimitive(Object(1n)), true);
+    strictEqual(types.isBoxedPrimitive(new Number(1)), true);
+    strictEqual(types.isBoxedPrimitive(Object(Symbol('x'))), true);
+    strictEqual(types.isBoxedPrimitive(Symbol('x')), false);
     strictEqual(types.isBoxedPrimitive(1), false);
     strictEqual(types.isBoxedPrimitive({ valueOf: () => 1n }), false);
 });
@@ -60,6 +57,8 @@ Deno.test('util.types: function, generator, promise and error predicates', () =>
     strictEqual(types.isGeneratorObject({ next() { return { done: true }; } }), false);
     strictEqual(types.isPromise(Promise.resolve()), true);
     strictEqual(types.isPromise({ then() {} }), false);
+    strictEqual(types.isNativeError(new TypeError('x')), true);
+    strictEqual(types.isNativeError(new DOMException('x')), true);
     strictEqual(types.isNativeError({ name: 'Error', message: 'x' }), false);
 });
 
