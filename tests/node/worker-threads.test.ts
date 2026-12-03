@@ -1,7 +1,15 @@
-import { deepStrictEqual, strictEqual, ok } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import process from 'node:process';
 import { BroadcastChannel, MessageChannel, MessagePort, Worker, parentPort, isMainThread, postMessageToThread, resourceLimits, threadId, workerData } from 'node:worker_threads';
 import { ADD_WASM } from '../_helpers/wasm.ts';
+
+function nextWorkerMessage<T>(worker: Worker, start?: () => void): Promise<T> {
+    return new Promise((resolve, reject) => {
+        worker.once('message', resolve);
+        worker.once('error', reject);
+        start?.();
+    });
+}
 
 // worker_threads: the edge cases are (1) MessageChannel two-way round-trip,
 // (2) postMessage between ports with onmessage, (3) isMainThread/threadId
@@ -138,13 +146,11 @@ Deno.test({ name: 'worker_threads: closed local MessagePort still validates and 
     const { port1, port2 } = new MessageChannel();
     port1.close();
     try {
-        let threw = false;
-        try {
-            port1.postMessage(Symbol('not cloneable'));
-        } catch (error) {
-            threw = !!error && typeof error === 'object' && Reflect.get(error, 'name') === 'DataCloneError';
-        }
-        ok(threw, 'closed ports must still reject uncloneable payloads');
+        throws(
+            () => port1.postMessage(Symbol('not cloneable')),
+            { name: 'DataCloneError' },
+            'closed ports must still reject uncloneable payloads',
+        );
 
         const buffer = new ArrayBuffer(4);
         port1.postMessage({ buffer }, [buffer]);
@@ -221,11 +227,7 @@ Deno.test({ name: 'worker_threads: Worker ping-pong via parentPort', timeout: 10
     `;
     const worker = new Worker(src, { eval: true });
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-            worker.postMessage('ping');
-        });
+        const reply = await nextWorkerMessage<{ echo: string }>(worker, () => worker.postMessage('ping'));
         strictEqual(reply.echo, 'ping');
     } finally {
         await worker.terminate();
@@ -309,10 +311,7 @@ Deno.test({ name: 'worker_threads: Worker can import WebAssembly modules', timeo
     `);
     const worker = new Worker(workerFile);
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-        });
+        const reply = await nextWorkerMessage<{ named: number; defaultExport: number }>(worker);
         strictEqual(reply.named, 42);
         strictEqual(reply.defaultExport, 15);
     } finally {
@@ -371,10 +370,7 @@ Deno.test({ name: 'worker_threads: Worker WebAssembly API is available inside ev
     `;
     const worker = new Worker(src, { eval: true });
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-        });
+        const reply = await nextWorkerMessage<{ error?: string; value?: number }>(worker);
         strictEqual(reply.error, undefined);
         strictEqual(reply.value, 29);
     } finally {
@@ -389,10 +385,7 @@ Deno.test({ name: 'worker_threads: Worker threadId differs from main', timeout: 
     `;
     const worker = new Worker(src, { eval: true });
     try {
-        const msg: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-        });
+        const msg = await nextWorkerMessage<{ isMainThread: boolean; threadId: number }>(worker);
         ok(!msg.isMainThread, 'inside worker, isMainThread must be false');
         ok(msg.threadId !== threadId, 'worker threadId must differ from main');
     } finally {
@@ -529,11 +522,9 @@ Deno.test({ name: 'worker_threads: Worker postMessage transfer detaches source A
     new Uint8Array(buffer).set([1, 2, 3, 4]);
     const worker = new Worker(src, { eval: true });
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-            worker.postMessage(new Uint8Array(buffer), [buffer]);
-        });
+        const reply = await nextWorkerMessage<{ isUint8Array: boolean; length: number; third: number }>(
+            worker, () => worker.postMessage(new Uint8Array(buffer), [buffer]),
+        );
         ok(reply.isUint8Array);
         strictEqual(reply.length, 4);
         strictEqual(reply.third, 3);
@@ -641,9 +632,10 @@ Deno.test({ name: 'worker_threads: Worker postMessage duplicate transfer throws 
     const worker = new Worker(src, { eval: true });
     try {
         const buffer = new ArrayBuffer(4);
-        let threw = false;
-        try { worker.postMessage({ buffer }, [buffer, buffer]); } catch { threw = true; }
-        ok(threw, 'duplicate transfer list entries must throw');
+        throws(
+            () => worker.postMessage({ buffer }, [buffer, buffer]),
+            'duplicate transfer list entries must throw',
+        );
         strictEqual(buffer.byteLength, 4);
     } finally {
         await worker.terminate();
@@ -659,21 +651,13 @@ Deno.test({ name: 'worker_threads: invalid transfer list is atomic and leaves th
     try {
         const buffer = new ArrayBuffer(8);
         new Uint8Array(buffer)[3] = 77;
-        let errorName: unknown;
-        try {
-            worker.postMessage({ buffer }, [buffer, {}]);
-        } catch (error) {
-            errorName = error && typeof error === 'object' ? Reflect.get(error, 'name') : undefined;
-        }
-        strictEqual(errorName, 'DataCloneError');
+        throws(() => worker.postMessage({ buffer }, [buffer, {}]), { name: 'DataCloneError' });
         strictEqual(buffer.byteLength, 8, 'validation failure must not detach an earlier transfer entry');
         strictEqual(new Uint8Array(buffer)[3], 77);
 
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-            worker.postMessage({ tag: 'after-invalid-transfer' });
-        });
+        const reply = await nextWorkerMessage<{ tag: string }>(
+            worker, () => worker.postMessage({ tag: 'after-invalid-transfer' }),
+        );
         strictEqual(reply.tag, 'after-invalid-transfer');
     } finally {
         await worker.terminate();
@@ -689,23 +673,15 @@ Deno.test({ name: 'worker_threads: serialization failure does not detach transfe
     try {
         const buffer = new ArrayBuffer(8);
         new Uint8Array(buffer)[5] = 109;
-        let errorName: unknown;
-        try {
-            // The serializer sees the transferable before reaching the function.
-            // A later failure must roll the whole operation back without detaching it.
-            worker.postMessage({ buffer, notCloneable() {} }, [buffer]);
-        } catch (error) {
-            errorName = error && typeof error === 'object' ? Reflect.get(error, 'name') : undefined;
-        }
-        strictEqual(errorName, 'DataCloneError');
+        // The serializer sees the transferable before reaching the function.
+        // A later failure must roll the whole operation back without detaching it.
+        throws(() => worker.postMessage({ buffer, notCloneable() {} }, [buffer]), { name: 'DataCloneError' });
         strictEqual(buffer.byteLength, 8);
         strictEqual(new Uint8Array(buffer)[5], 109);
 
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-            worker.postMessage({ tag: 'after-serialization-error' });
-        });
+        const reply = await nextWorkerMessage<{ tag: string }>(
+            worker, () => worker.postMessage({ tag: 'after-serialization-error' }),
+        );
         strictEqual(reply.tag, 'after-serialization-error');
     } finally {
         await worker.terminate();
@@ -726,11 +702,9 @@ Deno.test({ name: 'worker_threads: Worker postMessage transfer-only ArrayBuffer 
     new Uint8Array(buffer).set([1, 2, 3, 4]);
     const worker = new Worker(src, { eval: true });
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-            worker.postMessage({ tag: 'buffer-only' }, [buffer]);
-        });
+        const reply = await nextWorkerMessage<{ tag: string; hasBuffer: boolean }>(
+            worker, () => worker.postMessage({ tag: 'buffer-only' }, [buffer]),
+        );
         strictEqual(buffer.byteLength, 0);
         strictEqual(reply.tag, 'buffer-only');
         strictEqual(reply.hasBuffer, false);
@@ -753,9 +727,7 @@ Deno.test({ name: 'worker_threads: Worker postMessage from online waits for pare
     new Uint8Array(buffer).set([1, 2, 3, 4]);
     const worker = new Worker(src, { eval: true });
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
+        const reply = await nextWorkerMessage<{ tag: string; hasBuffer: boolean }>(worker, () => {
             worker.once('online', () => {
                 worker.postMessage({ tag: 'online-buffer-only' }, [buffer]);
             });
@@ -787,11 +759,9 @@ Deno.test({ name: 'worker_threads: Worker postMessage preserves shared backing b
     b.set([5, 6], 2);
     const worker = new Worker(src, { eval: true });
     try {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-            worker.postMessage({ a, b });
-        });
+        const reply = await nextWorkerMessage<{
+            sameBuffer: boolean; aOffset: number; bOffset: number; bFourth: number;
+        }>(worker, () => worker.postMessage({ a, b }));
         ok(reply.sameBuffer);
         strictEqual(reply.aOffset, 0);
         strictEqual(reply.bOffset, 2);
@@ -857,9 +827,14 @@ for (const source of ['Worker postMessage', 'workerData'] as const) {
         };
         const worker = new Worker(src, { eval: true, workerData: source === 'workerData' ? data : undefined });
         try {
-            const reply: any = await new Promise((resolve, reject) => {
-                worker.once('message', resolve);
-                worker.once('error', reject);
+            const reply = await nextWorkerMessage<{
+                isDate: boolean; dateTime: number; isRegExp: boolean;
+                regexSource: string; regexFlags: string; regexLastIndex: number;
+                isTypeError: boolean; errorName: string; errorMessage: string;
+                errorHasCode: boolean; errorCause: string; instanceProtoIsObject: boolean;
+                instanceValue: number; symbolCount: number; circular: boolean;
+                mapKeyMatchesRef: boolean; setHasRef: boolean;
+            }>(worker, () => {
                 if (source === 'Worker postMessage') worker.postMessage(data);
             });
             ok(reply.isDate);
@@ -935,10 +910,7 @@ Deno.test({ name: 'worker_threads: parentPort transfer failure is atomic inside 
     `;
     const worker = new Worker(src, { eval: true });
     try {
-        const result: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-        });
+        const result = await nextWorkerMessage<{ errorName: string; byteLength: number; preserved: number }>(worker);
         strictEqual(result.errorName, 'DataCloneError');
         strictEqual(result.byteLength, 8);
         strictEqual(result.preserved, 61);
@@ -985,10 +957,7 @@ Deno.test({ name: 'worker_threads: parentPort postMessage preserves shared backi
     `;
     const worker = new Worker(src, { eval: true });
     try {
-        const received: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-        });
+        const received = await nextWorkerMessage<{ a: Uint8Array; b: Uint8Array }>(worker);
         ok(received.a instanceof Uint8Array);
         ok(received.b instanceof Uint8Array);
         strictEqual(received.a.buffer, received.b.buffer);
@@ -1031,10 +1000,11 @@ Deno.test({ name: 'worker_threads: parentPort postMessage clones structured data
     `;
     const worker = new Worker(src, { eval: true });
     try {
-        const data: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-        });
+        const data = await nextWorkerMessage<{
+            date: Date; regex: RegExp; error: RangeError & { cause: { reason: string } };
+            instance: { value: number }; circular: { self: object }; ref: { id: number };
+            map: Map<object, string>; set: Set<object>;
+        }>(worker);
         ok(data.date instanceof Date);
         strictEqual(data.date.getTime(), 654321);
         ok(data.regex instanceof RegExp);
@@ -1073,10 +1043,7 @@ Deno.test({ name: 'worker_threads: setEnvironmentData is visible to new workers'
     `;
     const worker = new wt.Worker(src, { eval: true });
     try {
-        const msg: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-        });
+        const msg = await nextWorkerMessage<{ a: number }>(worker);
         strictEqual(msg.a, 1);
     } finally {
         wt.setEnvironmentData('cno-env-key', undefined);
@@ -1105,10 +1072,9 @@ Deno.test({ name: 'worker_threads: workerData transferList detaches source Array
         transferList: [buffer],
     });
     try {
-        const msg: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-        });
+        const msg = await nextWorkerMessage<{
+            isUint8Array: boolean; byteOffset: number; length: number; second: number; bufferLength: number;
+        }>(worker);
         ok(msg.isUint8Array);
         strictEqual(msg.byteOffset, 2);
         strictEqual(msg.length, 3);
@@ -1144,10 +1110,7 @@ Deno.test({ name: 'worker_threads: large workerData transfer preserves bytes and
     });
     try {
         strictEqual(buffer.byteLength, 0, 'workerData transfer must detach before construction returns');
-        const msg: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-        });
+        const msg = await nextWorkerMessage<{ length: number; first: number; middle: number; last: number }>(worker);
         strictEqual(msg.length, size);
         strictEqual(msg.first, 19);
         strictEqual(msg.middle, 101);
@@ -1160,17 +1123,11 @@ Deno.test({ name: 'worker_threads: large workerData transfer preserves bytes and
 Deno.test({ name: 'worker_threads: failed workerData serialization leaves transfer attached', timeout: 10000 }, () => {
     const buffer = new ArrayBuffer(8);
     new Uint8Array(buffer)[2] = 47;
-    let errorName: unknown;
-    try {
-        new Worker('setInterval(() => {}, 1000);', {
-            eval: true,
-            workerData: { buffer, notCloneable() {} },
-            transferList: [buffer],
-        });
-    } catch (error) {
-        errorName = error && typeof error === 'object' ? Reflect.get(error, 'name') : undefined;
-    }
-    strictEqual(errorName, 'DataCloneError');
+    throws(() => new Worker('setInterval(() => {}, 1000);', {
+        eval: true,
+        workerData: { buffer, notCloneable() {} },
+        transferList: [buffer],
+    }), { name: 'DataCloneError' });
     strictEqual(buffer.byteLength, 8);
     strictEqual(new Uint8Array(buffer)[2], 47);
 });
@@ -1210,17 +1167,11 @@ Deno.test({
 
 Deno.test({ name: 'worker_threads: workerData duplicate transferList throws before detach', timeout: 10000 }, () => {
     const buffer = new ArrayBuffer(4);
-    let threw = false;
-    try {
-        new Worker('setInterval(() => {}, 1000);', {
-            eval: true,
-            workerData: { buffer },
-            transferList: [buffer, buffer],
-        });
-    } catch {
-        threw = true;
-    }
-    ok(threw, 'duplicate workerData transferList entries must throw');
+    throws(() => new Worker('setInterval(() => {}, 1000);', {
+        eval: true,
+        workerData: { buffer },
+        transferList: [buffer, buffer],
+    }), 'duplicate workerData transferList entries must throw');
     strictEqual(buffer.byteLength, 4);
 });
 
@@ -1242,10 +1193,9 @@ Deno.test({ name: 'worker_threads: Worker exposes threadName and resourceLimits'
     } as unknown as ConstructorParameters<typeof Worker>[1]);
     try {
         strictEqual((worker as typeof worker & { threadName?: unknown }).threadName, 'named-worker');
-        const msg: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-        });
+        const msg = await nextWorkerMessage<{
+            threadName: string; resourceLimits: { maxOldGenerationSizeMb: number };
+        }>(worker);
         strictEqual(msg.threadName, 'named-worker');
         strictEqual(msg.resourceLimits.maxOldGenerationSizeMb, 64);
     } finally {
@@ -1300,9 +1250,7 @@ Deno.test({ name: 'worker_threads: markAsUncloneable rejects postMessage payload
     try {
         const value = { blocked: true };
         wt.markAsUncloneable(value);
-        let threw = false;
-        try { port1.postMessage(value); } catch { threw = true; }
-        ok(threw, 'marked object must not be cloned');
+        throws(() => port1.postMessage(value), 'marked object must not be cloned');
     } finally {
         port1.close();
         port2.close();
@@ -1318,9 +1266,7 @@ Deno.test({ name: 'worker_threads: markAsUntransferable rejects transfer without
     try {
         const buffer = new ArrayBuffer(4);
         wt.markAsUntransferable(buffer);
-        let threw = false;
-        try { port1.postMessage({ buffer }, [buffer]); } catch { threw = true; }
-        ok(threw, 'marked object must not be transferred');
+        throws(() => port1.postMessage({ buffer }, [buffer]), 'marked object must not be transferred');
         strictEqual(buffer.byteLength, 4);
     } finally {
         port1.close();

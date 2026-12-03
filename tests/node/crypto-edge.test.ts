@@ -631,73 +631,33 @@ Deno.test('crypto: PEM signatures verify with exported and derived public keys',
     ok(crypto.verify('sha256', data, derivedPublicKey, signature));
 });
 
-Deno.test('crypto: ieee-p1363 round-trips when r or s begins with 0x04', () => {
-    // Regression: normalizeDerInteger once skipped a leading 0x04 byte on each
-    // P1363 half. 0x04 is the uncompressed EC *point* prefix -- it has no meaning
-    // inside a raw r/s scalar, so the skip silently dropped a high-order byte and
-    // the rebuilt DER failed to verify for ~1 signature in 128.
-    const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    let sawLeading04 = 0;
-    let verified = 0;
-
-    for (let i = 0; i < 4000 && sawLeading04 < 3; i++) {
-        const data = Buffer.from(`p1363-leading-04:${i}`);
-        const signature = crypto.sign('sha256', data, { key: privateKey, dsaEncoding: 'ieee-p1363' });
-        strictEqual(signature.length, 64, 'P1363 P-256 signature must be exactly 64 bytes');
-
-        if (signature[0] === 0x04 || signature[32] === 0x04) sawLeading04++;
-
-        ok(
-            crypto.verify('sha256', data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, signature),
-            `P1363 signature ${i} must verify (r0=0x${signature[0].toString(16)}, `
-            + `s0=0x${signature[32].toString(16)})`,
-        );
-        verified++;
-    }
-
-    // Guard the guard: if no 0x04-leading signature ever appeared, this test
-    // proved nothing about the regression it exists for.
-    ok(sawLeading04 > 0, `expected at least one r/s half starting with 0x04 across ${verified} signatures`);
-});
-
-Deno.test('crypto: ieee-p1363 round-trips when a half is shorter than the coordinate size', () => {
-    // The mirror of the 0x04 defect, on the other converter. derToP1363 strips one
-    // leading zero from each DER integer, then right-aligns it in a fixed-width
-    // half. When r or s is genuinely SHORT -- its top byte is zero, so OpenSSL's
-    // minimal DER encoding is 31 bytes instead of 32 -- that alignment offset is
-    // the only thing keeping the scalar in the right place.
-    //
-    // ~1 half in 256, so a single-sample test never reaches it.
-    const curves = [
-        { namedCurve: 'P-256', hash: 'sha256', size: 32 },
-        { namedCurve: 'P-521', hash: 'sha512', size: 66 },
-    ] as const;
-
-    for (const { namedCurve, hash, size } of curves) {
+for (const [namedCurve, hash, size, prefix, leadingByte, limit] of [
+    ['P-256', 'sha256', 32, 'p1363-leading-04', 0x04, 4000],
+    ['P-256', 'sha256', 32, 'p1363-short-half:P-256', 0x00, 6000],
+    ['P-521', 'sha512', 66, 'p1363-short-half:P-521', 0x00, 6000],
+] as const) {
+    Deno.test(`crypto: ieee-p1363 ${namedCurve} round-trips with ${leadingByte === 0x04 ? '0x04-leading' : 'short'} scalar halves`, () => {
         const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve });
-        let sawShortHalf = 0;
+        let hits = 0;
         let checked = 0;
 
-        for (let i = 0; i < 6000 && sawShortHalf < 3; i++) {
-            const data = Buffer.from(`p1363-short-half:${namedCurve}:${i}`);
+        for (; checked < limit && hits < 3; checked++) {
+            const data = Buffer.from(`${prefix}:${checked}`);
             const signature = crypto.sign(hash, data, { key: privateKey, dsaEncoding: 'ieee-p1363' });
             strictEqual(signature.length, size * 2, `${namedCurve} P1363 signature must be ${size * 2} bytes`);
 
-            // A leading 0x00 on a half means the true scalar needed fewer than
-            // `size` bytes, i.e. derToP1363 had to left-pad it.
-            if (signature[0] === 0x00 || signature[size] === 0x00) sawShortHalf++;
+            if (signature[0] === leadingByte || signature[size] === leadingByte) hits++;
 
             ok(
                 crypto.verify(hash, data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, signature),
-                `${namedCurve} P1363 signature ${i} must verify `
+                `${namedCurve} P1363 signature ${checked} must verify `
                 + `(r0=0x${signature[0].toString(16)}, s0=0x${signature[size].toString(16)})`,
             );
-            checked++;
         }
 
-        ok(sawShortHalf > 0, `${namedCurve}: expected at least one short r/s half across ${checked} signatures`);
-    }
-});
+        ok(hits > 0, `${namedCurve}: expected an r/s half starting with 0x${leadingByte.toString(16).padStart(2, '0')} across ${checked} signatures`);
+    });
+}
 
 Deno.test('crypto: ieee-p1363 verify rejects a zero-extended signature', () => {
     // p1363ToDer used to infer the coordinate size as signature.length / 2, taking
