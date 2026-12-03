@@ -611,9 +611,6 @@ function resolveInternalTaskArgv(
         const stripped = stripDenoRunFlags(args.slice(1));
         return [os.exePath, ...forwardedArgs, 'run', ...stripped];
     }
-    if (bin === 'deno' && args[0] === 'task') {
-        return [os.exePath, ...forwardedArgs, 'task', ...args.slice(1)];
-    }
     // Other Deno subcommands (for example `deno serve`) are runtime CLI
     // commands too. Resolve the command name directly instead of letting the
     // child search PATH, where it could select a host Deno or a shim.
@@ -1082,13 +1079,7 @@ export class TaskRunner {
         if (!pattern.includes('*')) {
             return this.tasks[pattern] !== undefined ? [pattern] : [];
         }
-        let escaped = '';
-        for (let i = 0; i < pattern.length; i++) {
-            const ch = pattern[i]!;
-            if (ch === '*') escaped += '.*';
-            else if (/[.+?^${}()|[\]\\]/.test(ch)) escaped += `\\${ch}`;
-            else escaped += ch;
-        }
+        const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, character => character === '*' ? '.*' : `\\${character}`);
         const re = new RegExp(`^${escaped}$`);
         const matched: string[] = [];
         for (const name of Object.keys(this.tasks)) {
