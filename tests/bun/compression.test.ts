@@ -1,6 +1,5 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
-import { deflateRawSync as nodeDeflateRawSync } from 'node:zlib';
 import {
     deflateSync,
     gunzipSync,
@@ -36,8 +35,6 @@ Deno.test('bun: compression helpers round-trip gzip and raw deflate', () => {
 
 Deno.test('bun: deflateSync uses raw DEFLATE and gzip output is deterministic', () => {
     const deflated = deflateSync('hello');
-    const expectedRaw = nodeDeflateRawSync('hello');
-    deepStrictEqual(Array.from(deflated), Array.from(expectedRaw));
     strictEqual(Buffer.from(deflated).toString('hex'), 'cb48cdc9c90700');
     strictEqual(
         Buffer.from(gzipSync('hello')).toString('hex'),

@@ -105,7 +105,7 @@ test('bun: ArrayBufferSink write() is unaffected by replacing ArrayBuffer.isView
     } finally {
         ArrayBuffer.isView = original;
     }
-    assert.deepEqual(bytes(result!), [20, 21, 22, 23]);
+    assert.deepEqual(bytes(result), [20, 21, 22, 23]);
 });
 
 test('bun: ArrayBufferSink write() rejects unsupported chunks with TypeError', () => {

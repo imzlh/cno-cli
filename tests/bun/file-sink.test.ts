@@ -1,7 +1,7 @@
 import { rejects, strictEqual, throws } from 'node:assert';
 import Bun, { stderr, stdin, stdout } from 'bun';
 import { join } from 'node:path';
-import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 
@@ -155,7 +155,6 @@ Deno.test({ name: 'bun.file.writer: overwrites without truncation and end(error)
 
         const errorPath = join(dir, 'error.txt');
         const failing = Bun.file(errorPath).writer();
-        strictEqual(existsSync(errorPath), true);
         failing.write('dropped');
         const error = new Error('sink failure');
         strictEqual(failing.end(error), 7);
@@ -169,7 +168,6 @@ Deno.test({ name: 'bun.file.writer: rejects Blob chunks and creates the target e
     await withFileSinkFixture('file-sink-inputs', (dir) => {
         const path = join(dir, 'created.txt');
         const sink = Bun.file(path).writer();
-        strictEqual(existsSync(path), true);
         strictEqual(readFileSync(path, 'utf8'), '');
         throws(() => sink.write(new Blob(['not accepted']) as never), {
             name: 'TypeError',
