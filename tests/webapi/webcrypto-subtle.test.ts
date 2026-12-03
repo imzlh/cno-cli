@@ -1,26 +1,20 @@
 import { deepStrictEqual, notDeepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 import { decodeUtf8, encodeUtf8 } from '../_helpers/bytes.ts';
 
-// webcrypto subtle: tricky cases are (1) sign/verify round-trip, (2) digest
-// stability, (3) AES-GCM encrypt/decrypt with a random IV, and (4) the
-// CryptoKey.usages guard (a key made for sign must reject decrypt).
-
-Deno.test('webcrypto: SHA-256 digests are stable, sized and input-dependent', async () => {
-    const [first, repeated, left, right] = await Promise.all(
-        ['hello', 'hello', 'a', 'b'].map(input => crypto.subtle.digest('SHA-256', encodeUtf8(input))),
-    );
-    strictEqual(first.byteLength, 32);
-    deepStrictEqual(new Uint8Array(first), new Uint8Array(repeated));
-    notDeepStrictEqual(new Uint8Array(left), new Uint8Array(right));
-});
-
-Deno.test('webcrypto upstream: digest consumes only the supplied BufferSource view range', async () => {
+Deno.test('webcrypto: SHA-256 digests are stable, sized and respect BufferSource view ranges', async () => {
     const source = encodeUtf8('xxhelloyy');
     const view = new Uint8Array(source.buffer, source.byteOffset + 2, 5);
-    const sliced = await crypto.subtle.digest({ name: 'SHA-256' }, view);
-    const plain = await crypto.subtle.digest('SHA-256', encodeUtf8('hello'));
-    const full = await crypto.subtle.digest('SHA-256', source);
+    const [sliced, plain, repeated, changed, full] = await Promise.all([
+        crypto.subtle.digest({ name: 'SHA-256' }, view),
+        crypto.subtle.digest('SHA-256', encodeUtf8('hello')),
+        crypto.subtle.digest('SHA-256', encodeUtf8('hello')),
+        crypto.subtle.digest('SHA-256', new Uint8Array(encodeUtf8('jello'))),
+        crypto.subtle.digest('SHA-256', source),
+    ]);
 
+    strictEqual(plain.byteLength, 32);
+    deepStrictEqual(new Uint8Array(plain), new Uint8Array(repeated));
+    notDeepStrictEqual(new Uint8Array(plain), new Uint8Array(changed));
     deepStrictEqual(new Uint8Array(sliced), new Uint8Array(plain));
     notDeepStrictEqual(new Uint8Array(sliced), new Uint8Array(full));
 });

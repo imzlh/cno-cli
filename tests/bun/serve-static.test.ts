@@ -36,17 +36,23 @@ function makeAssetTree(root: string): string {
     return dir;
 }
 
+async function withServer<Server extends { stop(): Promise<void> }>(server: Server, fn: (server: Server) => Promise<void>): Promise<void> {
+    try {
+        await fn(server);
+    } finally {
+        await server.stop();
+    }
+}
+
 Deno.test({ name: 'bun: directory routes serve files with index resolution and redirects', timeout: 15000 }, async () => {
     await withTempDir('bun-serve-dir', async root => {
         const dir = makeAssetTree(root);
-        const server = serve({
+        await withServer(serve({
             hostname: '127.0.0.1',
             port: 0,
             routes: { '/assets/*': { dir } },
             fetch: request => new Response(`fallback:${new URL(request.url).pathname}`, { status: 409 }),
-        });
-
-        try {
+        }), async server => {
             const css = await fetch(new URL('/assets/style.css', server.url));
             strictEqual(css.status, 200);
             strictEqual(css.headers.get('content-type'), 'text/css;charset=utf-8');
@@ -94,9 +100,7 @@ Deno.test({ name: 'bun: directory routes serve files with index resolution and r
             strictEqual(head.status, 200);
             strictEqual(await head.text(), '');
             strictEqual(head.headers.get('content-type'), 'text/css;charset=utf-8');
-        } finally {
-            await server.stop();
-        }
+        });
     });
 });
 
@@ -116,14 +120,12 @@ Deno.test({ name: 'bun: directory routes reject traversal and non-canonical rema
             symlinkSync(backslashOutside, join(dir, 'backslash-escape'));
         }
 
-        const server = serve({
+        await withServer(serve({
             hostname: '127.0.0.1',
             port: 0,
             routes: { '/assets/*': { dir } },
             fetch: () => new Response('fallback', { status: 409 }),
-        });
-
-        try {
+        }), async server => {
             // WHATWG URL parsing normalizes literal and %2E dot segments away
             // before they can reach the server, so the encoded-separator,
             // empty-segment, and symlink guards are what a real client can hit.
@@ -150,9 +152,7 @@ Deno.test({ name: 'bun: directory routes reject traversal and non-canonical rema
             strictEqual(await (await fetch(new URL('/assets/v1.2.txt', server.url))).text(), 'dotted');
             // Internal symlinks stay inside the resolved root and are served.
             strictEqual(await (await fetch(new URL('/assets/internal-link', server.url))).text(), 'body { color: red; }\n');
-        } finally {
-            await server.stop();
-        }
+        });
     });
 });
 
@@ -161,7 +161,7 @@ Deno.test({ name: 'bun: directory routes are shadowed by exact-route exclusions 
         const dir = makeAssetTree(root);
         writeFileSync(join(dir, 'index.html'), 'root index');
         writeFileSync(join(dir, 'secret@.txt'), 'at secret');
-        const server = serve({
+        await withServer(serve({
             hostname: '127.0.0.1',
             port: 0,
             routes: {
@@ -171,9 +171,7 @@ Deno.test({ name: 'bun: directory routes are shadowed by exact-route exclusions 
                 '/assets/*': { dir },
             },
             fetch: () => new Response('excluded', { status: 403 }),
-        });
-
-        try {
+        }), async server => {
             // The exact-route exclusion wins for the literal path.
             const excluded = await fetch(new URL('/assets/index.html', server.url));
             strictEqual(excluded.status, 403);
@@ -193,9 +191,7 @@ Deno.test({ name: 'bun: directory routes are shadowed by exact-route exclusions 
             }
             // The directory route still serves its other files.
             strictEqual(await (await fetch(new URL('/assets/style.css', server.url))).text(), 'body { color: red; }\n');
-        } finally {
-            await server.stop();
-        }
+        });
     });
 });
 
@@ -222,13 +218,10 @@ Deno.test({ name: 'bun: directory route values are validated and must end in /*'
         throws(() => serve({ routes: { '/assets/*': { other: 1 } } }), TypeError);
         // Valid option sets accept both forms of the statCache flag.
         for (const options of [{ dir }, { dir, statCache: false }]) {
-            const server = serve({ routes: { '/assets/*': options } });
-            try {
+            await withServer(serve({ routes: { '/assets/*': options } }), async server => {
                 const response = await fetch(new URL('/assets/data.json', server.url));
                 deepStrictEqual(await response.json(), { ok: true });
-            } finally {
-                await server.stop();
-            }
+            });
         }
     });
 });
@@ -236,13 +229,11 @@ Deno.test({ name: 'bun: directory route values are validated and must end in /*'
 Deno.test({ name: 'bun: directory routes honor conditional GET with 304 responses', timeout: 15000 }, async () => {
     await withTempDir('bun-serve-dir-conditional', async root => {
         const dir = makeAssetTree(root);
-        const server = serve({
+        await withServer(serve({
             hostname: '127.0.0.1',
             port: 0,
             routes: { '/assets/*': { dir } },
-        });
-
-        try {
+        }), async server => {
             const fresh = await fetch(new URL('/assets/style.css', server.url));
             strictEqual(fresh.status, 200);
             const etag = fresh.headers.get('etag');
@@ -289,9 +280,7 @@ Deno.test({ name: 'bun: directory routes honor conditional GET with 304 response
                 headers: { 'if-modified-since': 'Mon, 01 Jan 1990 00:00:00 GMT' },
             });
             strictEqual(sinceOld.status, 200);
-        } finally {
-            await server.stop();
-        }
+        });
     });
 });
 
@@ -300,13 +289,11 @@ Deno.test({ name: 'bun: directory routes serve single ranges with 206 and 416', 
         const dir = makeAssetTree(root);
         const mtime = new Date('2023-11-14T00:00:00Z');
         utimesSync(join(dir, 'data.json'), mtime, mtime);
-        const server = serve({
+        await withServer(serve({
             hostname: '127.0.0.1',
             port: 0,
             routes: { '/assets/*': { dir } },
-        });
-
-        try {
+        }), async server => {
             const url = new URL('/assets/data.json', server.url);
             const full = await fetch(url);
             const bytes = new Uint8Array(await full.arrayBuffer());
@@ -379,9 +366,7 @@ Deno.test({ name: 'bun: directory routes serve single ranges with 206 and 416', 
             // Conditional GET still wins over Range.
             const conditional = await fetch(url, { headers: { range: 'bytes=0-1', 'if-none-match': etag } });
             strictEqual(conditional.status, 304);
-        } finally {
-            await server.stop();
-        }
+        });
     });
 });
 
@@ -396,8 +381,7 @@ Deno.test({ name: 'bun: directory ranges seek across file chunks and finish prom
         // Keep a deterministic, second-aligned validator for If-Range tests.
         utimesSync(file, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
 
-        const server = serve({ hostname: '127.0.0.1', port: 0, routes: { '/assets/*': { dir } } });
-        try {
+        await withServer(serve({ hostname: '127.0.0.1', port: 0, routes: { '/assets/*': { dir } } }), async server => {
             const start = 64 * 1024 + 17;
             const end = start + 70000;
             const response = await fetch(new URL('/assets/large.bin', server.url), {
@@ -406,9 +390,7 @@ Deno.test({ name: 'bun: directory ranges seek across file chunks and finish prom
             strictEqual(response.status, 206);
             strictEqual(response.headers.get('content-length'), String(end - start + 1));
             deepStrictEqual(new Uint8Array(await response.arrayBuffer()), bytes.slice(start, end + 1));
-        } finally {
-            await server.stop();
-        }
+        });
     });
 });
 
@@ -418,13 +400,12 @@ Deno.test({
     timeout: 15000,
 }, async () => {
     const candidate = positiveSizePseudoFile!;
-    const server = serve({
+    await withServer(serve({
         hostname: '127.0.0.1',
         port: 0,
         routes: { '/sys/*': { dir: candidate.dir } },
-    });
-    const url = new URL(`/sys/${candidate.name}`, server.url);
-    try {
+    }), async server => {
+        const url = new URL(`/sys/${candidate.name}`, server.url);
         const full = await fetch(url);
         strictEqual(full.status, 200);
         strictEqual(full.headers.get('content-length'), null);
@@ -440,7 +421,5 @@ Deno.test({
         strictEqual(range.status, 200);
         strictEqual(range.headers.get('content-range'), null);
         deepStrictEqual(new Uint8Array(await range.arrayBuffer()), candidate.bytes);
-    } finally {
-        await server.stop();
-    }
+    });
 });

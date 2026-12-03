@@ -219,24 +219,18 @@ Deno.test('bun: deepEquals keeps Date branding after prototype replacement', () 
 });
 
 Deno.test('bun: deepEquals keeps collection branding after prototype replacement', () => {
-    const map = Object.setPrototypeOf(new Map([['key', 1]]), null);
-    strictEqual(deepEquals(map, new Map([['key', 1]])), true);
-    strictEqual(deepEquals(map, new Map([['key', 2]])), false);
-    strictEqual(deepEquals(map, new Map([['key', 1]]), true), true);
-
-    const set = Object.setPrototypeOf(new Set([1]), null);
-    strictEqual(deepEquals(set, new Set([1])), true);
-    strictEqual(deepEquals(set, new Set([2])), false);
-    strictEqual(deepEquals(set, new Set([1]), true), true);
-
-    const mapWithSetPrototype = Object.setPrototypeOf(new Map([['key', 1]]), Set.prototype);
-    const setWithMapPrototype = Object.setPrototypeOf(new Set([1]), Map.prototype);
-    strictEqual(deepEquals(mapWithSetPrototype, new Map([['key', 1]])), true);
-    strictEqual(deepEquals(setWithMapPrototype, new Set([1])), true);
-
     const replaced = { constructor: class Replacement {} };
-    strictEqual(deepEquals(Object.setPrototypeOf(new Map([['key', 1]]), replaced), new Map([['key', 1]])), true);
-    strictEqual(deepEquals(Object.setPrototypeOf(new Set([1]), replaced), new Set([1])), true);
+    for (const { create, otherPrototype } of [
+        { create: (value: number) => new Map([['key', value]]), otherPrototype: Set.prototype },
+        { create: (value: number) => new Set([value]), otherPrototype: Map.prototype },
+    ]) {
+        const collection = Object.setPrototypeOf(create(1), null);
+        strictEqual(deepEquals(collection, create(1)), true);
+        strictEqual(deepEquals(collection, create(2)), false);
+        strictEqual(deepEquals(collection, create(1), true), true);
+        strictEqual(deepEquals(Object.setPrototypeOf(create(1), otherPrototype), create(1)), true);
+        strictEqual(deepEquals(Object.setPrototypeOf(create(1), replaced), create(1)), true);
+    }
 
     strictEqual(deepEquals(Object.create(Map.prototype), new Map()), false);
     strictEqual(deepEquals(Object.create(Set.prototype), new Set()), false);

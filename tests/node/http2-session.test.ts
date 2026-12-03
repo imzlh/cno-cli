@@ -19,6 +19,16 @@ function closeServer(server: { readonly listening: boolean; close(callback?: (er
     return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 }
 
+function listenServer(server: {
+    once(event: 'error', listener: (error: Error) => void): unknown;
+    listen(port: number, host: string, callback: () => void): unknown;
+}): Promise<void> {
+    return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+    });
+}
+
 Deno.test({
     name: 'http2: h2c client GET round-trip against createServer',
     ignore: !h2Available(),
@@ -178,10 +188,7 @@ Deno.test({
     });
     let session: http2.ClientHttp2Session | undefined;
     try {
-        await new Promise<void>((resolve, reject) => {
-            server.once('error', reject);
-            server.listen(0, '127.0.0.1', resolve);
-        });
+        await listenServer(server);
         const address = server.address();
         ok(address && typeof address === 'object');
         const activeSession = http2.connect(`http://127.0.0.1:${address.port}`, {
@@ -253,10 +260,7 @@ Deno.test({
     let original: http2.ClientHttp2Session | undefined;
     let next: http2.ClientHttp2Session | undefined;
     try {
-        await new Promise<void>((resolve, reject) => {
-            server.once('error', reject);
-            server.listen(0, '127.0.0.1', resolve);
-        });
+        await listenServer(server);
         const address = server.address();
         ok(address && typeof address === 'object');
         const authority = `http://127.0.0.1:${address.port}`;
@@ -384,10 +388,7 @@ for (const method of ['GET', 'POST']) Deno.test({
     });
     let session: http2.ClientHttp2Session | undefined;
     try {
-        await new Promise<void>((resolve, reject) => {
-            server.once('error', reject);
-            server.listen(0, '127.0.0.1', resolve);
-        });
+        await listenServer(server);
         const address = server.address();
         ok(address && typeof address === 'object');
         const activeSession = http2.connect(`http://127.0.0.1:${address.port}`);
@@ -425,10 +426,7 @@ Deno.test({
 }, async () => {
     const peer = net.createServer(socket => socket.destroy());
     try {
-        await new Promise<void>((resolve, reject) => {
-            peer.once('error', reject);
-            peer.listen(0, '127.0.0.1', resolve);
-        });
+        await listenServer(peer);
         const address = peer.address();
         ok(address && typeof address === 'object');
         for (const termination of ['peer-close', 'close', 'socket-close'] as const) {
@@ -476,10 +474,7 @@ Deno.test({
     let first: net.Socket | undefined;
     let second: net.Socket | undefined;
     try {
-        await new Promise<void>((resolve, reject) => {
-            server.once('error', reject);
-            server.listen(0, '127.0.0.1', resolve);
-        });
+        await listenServer(server);
         const address = server.address();
         ok(address && typeof address === 'object');
         first = net.connect(address.port, '127.0.0.1');
@@ -512,10 +507,7 @@ Deno.test({
             stream.respond({ ':status': 200 });
             stream.end('custom');
         });
-        await new Promise<void>((resolve, reject) => {
-            server.once('error', reject);
-            server.listen(0, '127.0.0.1', resolve);
-        });
+        await listenServer(server);
         const address = server.address();
         ok(address && typeof address === 'object');
         const authority = `http://127.0.0.1:${address.port}`;

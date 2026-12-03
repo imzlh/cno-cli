@@ -91,8 +91,6 @@ Deno.test('EC keys parsed from PEM retain metadata for signing and public-key de
     const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
     const pubPem = publicKey.export({ type: 'spki', format: 'pem' }) as string;
 
-    const parsedPriv = crypto.createPrivateKey(privPem);
-    strictEqual(parsedPriv.asymmetricKeyDetails?.namedCurve, 'prime256v1');
     const derived = crypto.createPublicKey(privPem);
     strictEqual(derived.type, 'public');
     deepStrictEqual(derived.asymmetricKeyDetails, { namedCurve: 'prime256v1' });

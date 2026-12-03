@@ -17,6 +17,11 @@ function once<T extends unknown[]>(
     });
 }
 
+function closeServer(server: { readonly listening: boolean; close(callback?: (error?: Error) => void): unknown }): Promise<void> {
+    if (!server.listening) return Promise.resolve();
+    return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+}
+
 Deno.test({
     name: 'http2: createSecureServer TLS+ALPN h2 GET round-trip',
     ignore: !h2Available(),
@@ -139,11 +144,7 @@ Deno.test({
     } finally {
         session?.destroy();
         socket?.destroy();
-        if (server.listening) {
-            await new Promise<void>((resolve, reject) => {
-                server.close(error => error ? reject(error) : resolve());
-            });
-        }
+        await closeServer(server);
     }
 });
 
@@ -190,11 +191,7 @@ Deno.test({
     } finally {
         original?.destroy();
         next?.destroy();
-        if (server.listening) {
-            await new Promise<void>((resolve, reject) => {
-                server.close(error => error ? reject(error) : resolve());
-            });
-        }
+        await closeServer(server);
     }
 });
 
