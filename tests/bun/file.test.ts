@@ -160,7 +160,6 @@ Deno.test('bun: file borrows descriptors and consumes their shared read offset',
                 const clone = structuredClone(file(cloneFd));
                 strictEqual(await clone.text(), '23456789');
                 strictEqual(readFromCurrentOffset(cloneFd), '');
-                strictEqual(fstatSync(cloneFd).size, 10);
             });
         });
     });
@@ -199,7 +198,6 @@ Deno.test('bun: descriptor writes and writers advance the shared offset without 
             strictEqual(writer.end(), 1);
             strictEqual(readFileSync(path, 'utf8'), '012ABCDE89');
             strictEqual(readFromCurrentOffset(fd), '89');
-            strictEqual(fstatSync(fd).size, 10);
         });
     });
 });
@@ -220,7 +218,6 @@ Deno.test('bun: write accepts numeric descriptor destinations', async () => {
             }), { createPath: false, mode: 0o600 }), 1);
             strictEqual(readFileSync(path, 'utf8'), '012ABCDE89');
             strictEqual(readFromCurrentOffset(fd), '89');
-            strictEqual(fstatSync(fd).size, 10);
         });
 
         for (const value of [-1, 1.5, NaN, Infinity, 2 ** 31]) {

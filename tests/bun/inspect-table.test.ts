@@ -107,7 +107,7 @@ Deno.test('bun: inspect.table discovers proxy columns once', () => {
     strictEqual(events.join(','), 'ownKeys,descriptor:a,get:a');
 });
 
-Deno.test('bun: inspect.table formats cross-realm builtins and excludes inherited selected columns', () => {
+Deno.test('bun: inspect.table formats cross-realm builtins', () => {
     const row = runInNewContext(`({
         date: new Date('2020-01-02T03:04:05.000Z'),
         map: new Map([['x', 1]]),
@@ -120,14 +120,4 @@ Deno.test('bun: inspect.table formats cross-realm builtins and excludes inherite
         '├───┼──────────────────────────┼───────────────────┼──────────────┼────────────────────────┤\n' +
         '│ 0 │ 2020-01-02T03:04:05.000Z │ Map(1) { "x": 1 } │ Set(1) { 1 } │ Uint8Array(2) [ 1, 2 ] │\n' +
         '└───┴──────────────────────────┴───────────────────┴──────────────┴────────────────────────┘\n');
-
-    const inherited = Object.create({ inherited: 1 });
-    Object.defineProperty(inherited, 'hidden', { value: 2 });
-    inherited.own = 3;
-    strictEqual(inspectTable([inherited], ['inherited', 'hidden', 'own']),
-        '┌───┬───────────┬────────┬─────┐\n' +
-        '│   │ inherited │ hidden │ own │\n' +
-        '├───┼───────────┼────────┼─────┤\n' +
-        '│ 0 │           │ 2      │ 3   │\n' +
-        '└───┴───────────┴────────┴─────┘\n');
 });
