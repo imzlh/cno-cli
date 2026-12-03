@@ -178,7 +178,7 @@ Deno.test('navigator: reports positive hardware concurrency', () => {
 
 Deno.test({ name: 'navigator: language falls back across locale env vars', timeout: 10000 }, async () => {
     const output = await new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'console.log(JSON.stringify({ language: navigator.language, languages: navigator.languages }))'],
+        args: ['eval', '--no-lock', 'console.log(JSON.stringify({ language: navigator.language, languages: navigator.languages }))'],
         clearEnv: true,
         env: { LC_ALL: 'zh_CN.UTF-8' },
     }).output();
