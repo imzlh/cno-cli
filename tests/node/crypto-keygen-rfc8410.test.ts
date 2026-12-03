@@ -74,7 +74,8 @@ Deno.test('crypto: generated RFC 8410 keys preserve metadata, node encoding and 
         strictEqual(fromDer.asymmetricKeyType, type, `${type} private der re-import`);
         deepStrictEqual(fromDer.asymmetricKeyDetails, {}, `${type} private der details`);
 
-        const fromPem = crypto.createPrivateKey(privateKey.export({ type: 'pkcs8', format: 'pem' }) as string);
+        const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+        const fromPem = crypto.createPrivateKey(privatePem);
         strictEqual(fromPem.asymmetricKeyType, type, `${type} private pem re-import`);
 
         const pubFromDer = crypto.createPublicKey({ key: pub, format: 'der', type: 'spki' });
@@ -86,6 +87,7 @@ Deno.test('crypto: generated RFC 8410 keys preserve metadata, node encoding and 
         // The public half returned by generation must be the one that actually
         // belongs to the private half, not merely a well-formed key.
         deepStrictEqual(publicDer(crypto.createPublicKey(privateKey)), pub, `${type} derived public`);
+        deepStrictEqual(publicDer(crypto.createPublicKey(privatePem)), pub, `${type} private pem derived public`);
     }
 });
 

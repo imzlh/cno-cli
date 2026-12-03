@@ -222,55 +222,6 @@ Deno.test('crypto upstream: RSA publicEncrypt/privateDecrypt round-trips KeyObje
     deepStrictEqual(decrypted, plaintext);
 });
 
-Deno.test('crypto upstream: AES-CBC chunk vectors and final padding match Node', () => {
-    const cipher = crypto.createCipheriv(
-        'aes-128-cbc',
-        new Uint8Array(16),
-        new Uint8Array(16),
-    );
-
-    strictEqual(
-        cipher.update(new Uint8Array(16), undefined, 'hex'),
-        '66e94bd4ef8a2c3b884cfa59ca342b2e',
-    );
-    strictEqual(
-        cipher.update(new Uint8Array(19), undefined, 'hex'),
-        'f795bd4a52e29ed713d313fa20e98dbc',
-    );
-    strictEqual(
-        cipher.update(new Uint8Array(55), undefined, 'hex'),
-        'a10cf66d0fddf3405370b4bf8df5bfb347c78395e0d8ae2194da0a90abc9888a94ee48f6c78fcd518a941c3896102cb1',
-    );
-    strictEqual(cipher.final('hex'), 'e11901dde4a2f99fe4efc707e48c6aed');
-});
-
-Deno.test('crypto upstream: decipher auto padding controls last chunk semantics', () => {
-    const key = Buffer.from(
-        '84dcdd964968734fdf0de4a2cba471c2e0a753930b841c014b1e77f456b5797b',
-        'hex',
-    );
-    const encrypted = Buffer.from(
-        'feabbdf66e2c71cc780d0cd2765dcce283e8ae7e58fcc1a9acafc678581e0e06',
-        'hex',
-    );
-    const iv = Buffer.alloc(16);
-
-    const noPadding = crypto.createDecipheriv('aes-256-cbc', key, iv);
-    noPadding.setAutoPadding(false);
-    strictEqual(
-        noPadding.update(encrypted, undefined, 'hex'),
-        'ed2c908f26571bf8e50d60b77fb9c25f95b933b59111543c6fac41ad6b47e681',
-    );
-    strictEqual(noPadding.final('hex'), '');
-
-    const withPadding = crypto.createDecipheriv('aes-256-cbc', key, iv);
-    strictEqual(
-        withPadding.update(encrypted, undefined, 'hex'),
-        'ed2c908f26571bf8e50d60b77fb9c25f',
-    );
-    throws(() => withPadding.final());
-});
-
 Deno.test('crypto upstream: cipher and decipher validate algorithm key and iv', () => {
     throws(
         () => crypto.createCipheriv('missing-cipher', new Uint8Array(16), new Uint8Array(16)),
@@ -325,6 +276,7 @@ Deno.test('crypto upstream: secret KeyObjects support metadata, raw/JWK export a
     const key = crypto.createSecretKey(material);
     strictEqual(key.type, 'secret');
     strictEqual(key.asymmetricKeyType, undefined);
+    strictEqual(key.asymmetricKeyDetails, undefined);
     strictEqual(key.symmetricKeySize, 6);
     deepStrictEqual(Buffer.from(key.export()), material);
     deepStrictEqual(key.export({ format: 'jwk' }), { kty: 'oct', k: 'c2VjcmV0' });
@@ -382,28 +334,6 @@ Deno.test('crypto: createSign/createVerify support hex signature encoding', () =
     const verifier = crypto.createVerify('sha256');
     verifier.update('chunk-a chunk-b');
     ok(verifier.verify(publicKey, signatureHex, 'hex'));
-});
-
-Deno.test('crypto upstream: sign and verify support RSA SHA224 and SHA384 aliases', () => {
-    const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-    const data = Buffer.from('some data to sign');
-
-    for (const [shortName, rsaName] of [['sha224', 'RSA-SHA224'], ['sha384', 'RSA-SHA384']] as const) {
-        const signer = crypto.createSign(shortName);
-        signer.update(data);
-        const signatureHex = signer.sign(privateKey, 'hex');
-        ok(typeof signatureHex === 'string');
-        ok(signatureHex.length > 0 && signatureHex.length % 2 === 0);
-
-        const verifier = crypto.createVerify(rsaName);
-        verifier.update(data);
-        ok(verifier.verify(publicKey, signatureHex, 'hex'), `${rsaName} signature must verify`);
-
-        const staticSignature = crypto.sign(rsaName, data, privateKey);
-        ok(Buffer.isBuffer(staticSignature));
-        ok(crypto.verify(shortName, data, publicKey, staticSignature), `${shortName} static signature must verify`);
-        ok(!crypto.verify('sha256', data, publicKey, staticSignature), `${shortName} signature must not verify as sha256`);
-    }
 });
 
 Deno.test('crypto: pbkdf2Sync is deterministic for same input', () => {

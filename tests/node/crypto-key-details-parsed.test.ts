@@ -55,12 +55,6 @@ Deno.test('asymmetricKeyDetails: RSA reports modulusLength and a BigInt publicEx
     }
 });
 
-Deno.test('asymmetricKeyDetails: secret keys report undefined', () => {
-    const secret = crypto.createSecretKey(Buffer.alloc(32));
-    strictEqual(secret.asymmetricKeyDetails, undefined);
-    strictEqual(secret.symmetricKeySize, 32);
-});
-
 Deno.test('EC keys parsed from PEM retain metadata for signing and public-key derivation', () => {
     // The end-to-end shape that was broken: read a curve off a parsed key, then
     // sign with the ieee-p1363 encoding ES256 requires. A throw here is the

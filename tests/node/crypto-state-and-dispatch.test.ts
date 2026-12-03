@@ -54,11 +54,18 @@ Deno.test('crypto: RSA digest aliases agree between one-shot and streaming signa
     const data = Buffer.from('signature dispatch');
     for (const algorithm of ['sha224', 'sha256', 'sha384', 'sha512']) {
         const alias = `RSA-${algorithm.toUpperCase()}`;
-        const signature = crypto.sign(algorithm, data, privateKey);
+        const signature = crypto.sign(alias, data, privateKey);
+        strictEqual(Buffer.isBuffer(signature), true, algorithm);
+        strictEqual(crypto.sign(algorithm, data, privateKey).toString('hex'), signature.toString('hex'), algorithm);
         const streamed = crypto.createSign(alias).update('signature ').update('dispatch').sign(privateKey);
         strictEqual(streamed.toString('hex'), signature.toString('hex'), algorithm);
+        const signatureHex = crypto.createSign(algorithm).update(data).sign(privateKey, 'hex');
+        strictEqual(signatureHex, signature.toString('hex'), algorithm);
+        strictEqual(crypto.createVerify(alias).update(data).verify(publicKey, signatureHex, 'hex'), true, algorithm);
         strictEqual(crypto.verify(alias, data, publicKey, streamed), true, algorithm);
+        strictEqual(crypto.verify(algorithm, data, publicKey, signature), true, algorithm);
         strictEqual(crypto.createVerify(algorithm.toUpperCase()).update(data).verify(publicKey, signature), true, algorithm);
+        if (algorithm !== 'sha256') strictEqual(crypto.verify('sha256', data, publicKey, signature), false, algorithm);
         strictEqual(crypto.verify(alias, Buffer.from('tampered'), publicKey, signature), false, algorithm);
         const altered = Buffer.from(signature);
         altered[0] ^= 1;
@@ -168,11 +175,15 @@ Deno.test('crypto: AES updates emit whole blocks and padded decipher retains the
         const algorithm = `aes-${bits}-${mode}`;
         const key = aesKey.subarray(0, bits / 8);
         const iv = mode === 'cbc' ? aesIv : null;
+        const wholeBlocks = crypto.createCipheriv(algorithm, key, iv);
+        strictEqual(wholeBlocks.update(aesPlaintext.subarray(0, 32), undefined, 'hex'), rawHex, algorithm);
+        strictEqual(wholeBlocks.update(aesPlaintext.subarray(32)).byteLength, 0, algorithm);
+        strictEqual(wholeBlocks.final('hex'), tails[7], algorithm);
         for (const padding of [true, false]) {
             const cipher = crypto.createCipheriv(algorithm, key, iv).setAutoPadding(padding);
             strictEqual(cipher.update(aesPlaintext.subarray(0, 15)).byteLength, 0, algorithm);
             strictEqual(cipher.update(aesPlaintext.subarray(15, 16)).toString('hex'), rawHex.slice(0, 32), algorithm);
-            strictEqual(cipher.update(aesPlaintext.subarray(16, 32)).toString('hex'), rawHex.slice(32), algorithm);
+            strictEqual(cipher.update(new Uint8Array(aesPlaintext.subarray(16, 32)), undefined, 'hex'), rawHex.slice(32), algorithm);
             strictEqual(cipher.final('hex'), padding ? tails[6] : '', algorithm);
             assertAesFinalized(cipher);
 
@@ -180,7 +191,7 @@ Deno.test('crypto: AES updates emit whole blocks and padded decipher retains the
             const encrypted = Buffer.from(rawHex + (padding ? tails[6] : ''), 'hex');
             for (let offset = 0; offset < encrypted.byteLength; offset += 16) {
                 const expectedOffset = padding ? offset - 16 : offset;
-                strictEqual(decipher.update(encrypted.subarray(offset, offset + 16)).toString('hex'),
+                strictEqual(decipher.update(encrypted.subarray(offset, offset + 16), undefined, 'hex'),
                     expectedOffset < 0 ? '' : aesPlaintext.subarray(expectedOffset, expectedOffset + 16).toString('hex'),
                     `${algorithm}/${padding}/${offset}`);
             }
