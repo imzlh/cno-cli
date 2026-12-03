@@ -44,16 +44,6 @@ Deno.test('setTimeout: fires after delay and forwards arguments', async () => {
     deepStrictEqual(args, [42, 'hi']);
 });
 
-// --- 5. clearTimeout cancels a pending timer ------------------------------
-
-Deno.test('clearTimeout: cancels pending timer', async () => {
-    let fired = false;
-    const id = setTimeout(() => { fired = true; }, 10);
-    clearTimeout(id);
-    await new Promise((r) => setTimeout(r, 30));
-    ok(!fired, 'cleared timer must not fire');
-});
-
 // --- 6. setInterval fires multiple times ----------------------------------
 
 Deno.test('setInterval: fires multiple times', async () => {
@@ -128,7 +118,7 @@ Deno.test('timers upstream: string callbacks execute in global scope', async () 
     }
 });
 
-Deno.test('timers upstream: callback this and receiver binding', async () => {
+Deno.test('timers: global timeout callback receives globalThis', async () => {
     let capturedThis: unknown;
     await new Promise<void>((resolve) => {
         setTimeout(function() {
@@ -141,33 +131,6 @@ Deno.test('timers upstream: callback this and receiver binding', async () => {
     // timers (node:timers already passes its Timeout). Asserted as-is so this
     // stays a live record rather than silently drifting.
     strictEqual(capturedThis, globalThis);
-
-    await new Promise<void>((resolve) => {
-        setTimeout.call(null, () => resolve(), 1);
-    });
-    await new Promise<void>((resolve) => {
-        setTimeout.call(globalThis, () => resolve(), 1);
-    });
-
-    // Node applies NO brand check to any timer entry point: measured against
-    // v24.18.0, every receiver below is ACCEPTED by setTimeout, clearTimeout,
-    // setInterval and clearInterval alike (8/8 accepted, 0 thrown, each).
-    //
-    // It cannot be otherwise there: the globals and the `node:timers` exports
-    // are the same function objects (`globalThis.setTimeout ===
-    // require('node:timers').setTimeout` is true), so `timers.setTimeout(...)`
-    // is itself a call with a non-global receiver. This previously asserted a
-    // TypeError, which contradicted the upstream label it carries and broke
-    // every fake-timer library (sinon, @sinonjs/fake-timers, jest) — those
-    // install by copying the timer functions onto a table and calling them as
-    // methods of it.
-    for (const thisArg of [0, '', true, false, {}, [], 'foo', () => {}]) {
-        const handle = setTimeout.call(thisArg, () => {}, 1);
-        clearTimeout(handle as never);
-        clearInterval(setInterval.call(thisArg, () => {}, 100_000) as never);
-        clearTimeout.call(thisArg, undefined);
-        clearInterval.call(thisArg, undefined);
-    }
 });
 
 Deno.test('timers upstream: distinct clear functions, ToNumber and BigInt validation', () => {

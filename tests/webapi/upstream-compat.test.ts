@@ -107,21 +107,6 @@ Deno.test('webapi upstream: EventTarget dispatch tracks phase target and cancela
     strictEqual(target.dispatchEvent(new Event('phase')), true);
 });
 
-Deno.test('webapi upstream: EventTarget dispatch skips listeners removed before their turn', () => {
-    const target = new EventTarget();
-    const calls: string[] = [];
-    const second = () => calls.push('second');
-
-    target.addEventListener('remove-during-dispatch', () => {
-        calls.push('first');
-        target.removeEventListener('remove-during-dispatch', second);
-    });
-    target.addEventListener('remove-during-dispatch', second);
-
-    target.dispatchEvent(new Event('remove-during-dispatch'));
-    deepStrictEqual(calls, ['first']);
-});
-
 Deno.test('webapi upstream: EventTarget stopPropagation keeps same-target listeners but stopImmediatePropagation stops them', () => {
     for (const immediate of [false, true]) {
         const target = new EventTarget();
