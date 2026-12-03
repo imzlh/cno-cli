@@ -5,10 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const thisFile = fileURLToPath(import.meta.url);
 
-// --- 1. isatty returns false for a regular file ---------------------------
-
 Deno.test('tty: isatty false for regular file', () => {
-    // A normal file fd is not a TTY.
     const fd = fs.openSync(thisFile, 'r');
     try {
         strictEqual(tty.isatty(fd), false);
@@ -24,18 +21,12 @@ Deno.test('tty: isatty on stdio fds matches process stdio isTTY flags', () => {
 });
 
 Deno.test('tty: stream prototypes have upstream isTTY defaults', () => {
-    strictEqual((tty.ReadStream.prototype as typeof tty.ReadStream.prototype & { isTTY?: unknown }).isTTY, undefined);
-    strictEqual((tty.WriteStream.prototype as typeof tty.WriteStream.prototype & { isTTY?: unknown }).isTTY, true);
-});
-
-// --- 7. isatty throws on invalid fd ---------------------------------------
-
-Deno.test('tty: isatty on negative fd returns false', () => {
-    strictEqual(tty.isatty(-1), false);
+    strictEqual(tty.ReadStream.prototype.isTTY, undefined);
+    strictEqual(tty.WriteStream.prototype.isTTY, true);
 });
 
 Deno.test('tty: isatty returns false for invalid fd values', () => {
-    for (const value of [0.5, 1.3, 'abc', {}, [], null, undefined]) {
+    for (const value of [-1, 0.5, 1.3, 'abc', {}, [], null, undefined]) {
         strictEqual(tty.isatty(value as number), false);
     }
 });
@@ -57,35 +48,28 @@ Deno.test('tty: WriteStream prototype color helpers match upstream shape', () =>
     ok([1, 4, 8, 24].includes(tty.WriteStream.prototype.getColorDepth()));
 });
 
-// --- tty: color gating matches Node's internal/tty.js -----------------------
-
 function colorProbe() {
-    const P = tty.WriteStream.prototype as unknown as {
-        getColorDepth(env?: Record<string, string>): number;
-        hasColors(count?: number | Record<string, string>, env?: Record<string, string>): boolean;
-    };
-    return { isTTY: true, getColorDepth: P.getColorDepth, hasColors: P.hasColors };
+    const { getColorDepth, hasColors } = tty.WriteStream.prototype;
+    return { isTTY: true, getColorDepth, hasColors };
 }
 
-Deno.test('tty: NO_COLOR and NODE_DISABLE_COLORS force depth 1', () => {
-    strictEqual(colorProbe().getColorDepth({ NO_COLOR: '1' }), 1);
-    strictEqual(colorProbe().getColorDepth({ NODE_DISABLE_COLORS: '1' }), 1);
-    strictEqual(colorProbe().getColorDepth({ TERM: 'dumb' }), 1);
-    // An empty NO_COLOR is ignored by Node (verified against v24.18): with a
-    // color-capable TERM the depth stays above 1. A bare {NO_COLOR:''} env has
-    // no TERM and still reports 1 — the ambient-env value is not deterministic.
-    strictEqual(colorProbe().getColorDepth({ NO_COLOR: '', TERM: 'xterm-256color' }), 8);
-});
-
-Deno.test('tty: FORCE_COLOR levels match Node', () => {
-    strictEqual(colorProbe().getColorDepth({ FORCE_COLOR: '0' }), 1);
-    strictEqual(colorProbe().getColorDepth({ FORCE_COLOR: '1' }), 4);
-    strictEqual(colorProbe().getColorDepth({ FORCE_COLOR: 'true' }), 4);
-    strictEqual(colorProbe().getColorDepth({ FORCE_COLOR: '' }), 4);
-    strictEqual(colorProbe().getColorDepth({ FORCE_COLOR: '2' }), 8);
-    strictEqual(colorProbe().getColorDepth({ FORCE_COLOR: '3' }), 24);
-    // An unrecognised value means "no color", not "fall through".
-    strictEqual(colorProbe().getColorDepth({ FORCE_COLOR: 'abc' }), 1);
+Deno.test('tty: color depth respects environment overrides', () => {
+    const cases: [Record<string, string>, number][] = [
+        [{ NO_COLOR: '1' }, 1],
+        [{ NODE_DISABLE_COLORS: '1' }, 1],
+        [{ TERM: 'dumb' }, 1],
+        [{ NO_COLOR: '', TERM: 'xterm-256color' }, 8],
+        [{ FORCE_COLOR: '0' }, 1],
+        [{ FORCE_COLOR: '1' }, 4],
+        [{ FORCE_COLOR: 'true' }, 4],
+        [{ FORCE_COLOR: '' }, 4],
+        [{ FORCE_COLOR: '2' }, 8],
+        [{ FORCE_COLOR: '3' }, 24],
+        [{ FORCE_COLOR: 'abc' }, 1],
+    ];
+    for (const [env, depth] of cases) {
+        strictEqual(colorProbe().getColorDepth(env), depth, JSON.stringify(env));
+    }
 });
 
 Deno.test('tty: hasColors() defaults count to 16 and respects NO_COLOR', () => {

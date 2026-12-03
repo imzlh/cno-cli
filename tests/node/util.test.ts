@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import utilDefault, {
     MIMEParams,
     MIMEType,
@@ -92,10 +92,7 @@ Deno.test('util: terminal helpers normalize control sequences and text styles', 
     strictEqual(styleText(['red', 'green'], 'error', { validateStream: false }), '\x1B[31m\x1B[32merror\x1B[39m\x1B[39m');
     for (const name of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
         for (const format of [name, ['bold', name]]) {
-            throws(() => styleText(format, 'x', { validateStream: false }), (error: TypeError & { code?: string }) => {
-                strictEqual(error.code, 'ERR_INVALID_ARG_VALUE');
-                return true;
-            });
+            throws(() => styleText(format, 'x', { validateStream: false }), { code: 'ERR_INVALID_ARG_VALUE' });
         }
     }
 });
@@ -145,60 +142,34 @@ Deno.test('util: promisify resolves rejects and honors custom implementation', a
     strictEqual(await add(2, 3), 5);
 
     const fail = promisify<number>((cb: (err: Error) => void) => cb(new Error('boom')));
-    await fail().then(
-        () => { throw new Error('expected rejection'); },
-        (err) => strictEqual(err.message, 'boom'),
-    );
+    await rejects(fail(), { message: 'boom' });
 
     const custom = () => {};
     const customImpl = () => Promise.resolve('custom');
-    custom[promisify.custom as unknown as keyof typeof custom] = customImpl as never;
+    Object.assign(custom, { [promisify.custom]: customImpl });
     strictEqual(promisify(custom), customImpl);
 });
 
 Deno.test('util: callbackify forwards fulfillment rejection and falsy rejection', async () => {
     const okFn = callbackify(async (value: number) => value * 2);
-    await new Promise<void>((resolve, reject) => {
-        okFn(4, (err: Error | null, value: number) => {
-            try {
-                strictEqual(err, null);
-                strictEqual(value, 8);
-                resolve();
-            } catch (e) {
-                reject(e);
-            }
-        });
+    const result = await new Promise<[Error | null, number]>((resolve) => {
+        okFn(4, (err, value) => resolve([err, value]));
     });
+    deepStrictEqual(result, [null, 8]);
 
     const rejectFn = callbackify(async () => {
         throw new TypeError('bad');
     });
-    await new Promise<void>((resolve, reject) => {
-        rejectFn((err: Error) => {
-            try {
-                strictEqual(err.name, 'TypeError');
-                strictEqual(err.message, 'bad');
-                resolve();
-            } catch (e) {
-                reject(e);
-            }
-        });
-    });
+    const error = await new Promise<Error>((resolve) => rejectFn(resolve));
+    strictEqual(error.name, 'TypeError');
+    strictEqual(error.message, 'bad');
 
     const falsyFn = callbackify(async () => {
         throw null;
     });
-    await new Promise<void>((resolve, reject) => {
-        falsyFn((err: Error & { code?: string; reason?: unknown }) => {
-            try {
-                strictEqual(err.code, 'ERR_FALSY_VALUE_REJECTION');
-                strictEqual(err.reason, null);
-                resolve();
-            } catch (e) {
-                reject(e);
-            }
-        });
-    });
+    const falsyError = await new Promise<Error & { code?: string; reason?: unknown }>((resolve) => falsyFn(resolve));
+    strictEqual(falsyError.code, 'ERR_FALSY_VALUE_REJECTION');
+    strictEqual(falsyError.reason, null);
 });
 
 Deno.test('util upstream: deprecate returns callable wrapper and callbackify validates input', () => {
@@ -261,10 +232,7 @@ Deno.test('util: parseArgs handles strings booleans defaults negation and tokens
     });
     deepStrictEqual({ ...changingType.values }, { verbose: 'x' });
     deepStrictEqual(changingType.positionals, ['VALUE']);
-    throws(() => parseArgs({ args: ['--unknown'], options: {} }), (err: Error & { code?: string }) => {
-        strictEqual(err.code, 'ERR_PARSE_ARGS_UNKNOWN_OPTION');
-        return true;
-    });
+    throws(() => parseArgs({ args: ['--unknown'], options: {} }), { code: 'ERR_PARSE_ARGS_UNKNOWN_OPTION' });
 });
 
 Deno.test('util: system error helpers expose errno map and validate arguments', () => {
