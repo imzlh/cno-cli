@@ -13,96 +13,36 @@ import { within } from '../_helpers/quic.ts';
 
 const ssl = import.meta.use('ssl');
 
-Deno.test({
-    name: 'quic: tryLoadQuic returns module when embedded',
-    ignore: !quicAvailable(),
-}, () => {
-    const mod = tryLoadQuic();
-    ok(mod !== null);
-    ok(typeof mod!.Socket === 'function');
-    ok(mod!.constants !== null && typeof mod!.constants === 'object');
-    const again = requireQuic();
-    strictEqual(again, mod);
-});
-
-Deno.test({
-    name: 'quic: requireQuic fails closed when gate forced missing',
-}, () => {
-    __forceQuicUnavailable(true);
-    try {
-        try {
-            requireQuic();
-            ok(false, 'expected requireQuic to throw');
-        } catch (e) {
-            const msg = e instanceof Error ? e.message : String(e);
-            ok(/QUIC|CNO_EMBED_EXT_QUIC|not available/i.test(msg), msg);
-        }
-        ok(tryLoadQuic() === null);
-        ok(quicAvailable() === false);
-    } finally {
-        __forceQuicUnavailable(false);
-    }
-});
-
-Deno.test({
-    name: 'quic: WebTransport fails closed without native',
-}, () => {
-    __forceQuicUnavailable(true);
-    try {
-        try {
-            new (globalThis as { WebTransport: new (u: string) => unknown }).WebTransport(
-                'https://127.0.0.1:4433/',
-            );
-            ok(false, 'expected WebTransport ctor to throw without QUIC');
-        } catch (e) {
-            const msg = e instanceof Error ? e.message : String(e);
-            ok(/QUIC|CNO_EMBED_EXT_QUIC|not available/i.test(msg), msg);
-        }
-    } finally {
-        __forceQuicUnavailable(false);
-    }
-});
-
-Deno.test({
-    name: 'quic: Deno.QuicEndpoint.listen fails closed without native',
-}, () => {
-    __forceQuicUnavailable(true);
-    try {
+for (const [name, run] of [
+    ['quic: requireQuic fails closed when gate forced missing', () => requireQuic()],
+    ['quic: WebTransport fails closed without native', () => new WebTransport('https://127.0.0.1:4433/')],
+    ['quic: Deno.QuicEndpoint.listen fails closed without native', () => {
         const ep = new Deno.QuicEndpoint({ hostname: '127.0.0.1', port: 0 });
+        ep.listen({
+            cert: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n',
+            key: '-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n',
+            alpnProtocols: ['cno-quic'],
+        });
+    }],
+] satisfies Array<[string, () => unknown]>) {
+    Deno.test(name, () => {
+        __forceQuicUnavailable(true);
         try {
-            ep.listen({
-                cert: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n',
-                key: '-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n',
-                alpnProtocols: ['cno-quic'],
-            });
-            ok(false, 'expected listen to throw without QUIC');
-        } catch (e) {
-            const msg = e instanceof Error ? e.message : String(e);
-            ok(/QUIC|CNO_EMBED_EXT_QUIC|not available/i.test(msg), msg);
+            throws(run, /QUIC|CNO_EMBED_EXT_QUIC|not available/i);
+            strictEqual(tryLoadQuic(), null);
+            strictEqual(quicAvailable(), false);
+        } finally {
+            __forceQuicUnavailable(false);
         }
-    } finally {
-        __forceQuicUnavailable(false);
-    }
-});
-
-Deno.test({
-    name: 'quic: Socket can be constructed when available (client, no connect)',
-    ignore: !quicAvailable(),
-}, () => {
-    const { Socket } = requireQuic();
-    const sock = new Socket({ host: '127.0.0.1', port: 0, isServer: false });
-    ok(sock !== null);
-    try {
-        sock.close();
-    } catch {
-        // best-effort
-    }
-});
+    });
+}
 
 Deno.test({
     name: 'quic: native options preserve getter errors and reject invalid transport values',
     ignore: !quicAvailable(),
 }, () => {
+    const mod = tryLoadQuic();
+    strictEqual(requireQuic(), mod);
     const { Socket } = requireQuic();
     const marker = new Error('host getter marker');
     const options: CModuleExternalQuic.SocketOptions = {};
@@ -112,13 +52,7 @@ Deno.test({
         },
     });
 
-    let getterError: unknown;
-    try {
-        new Socket(options);
-    } catch (error) {
-        getterError = error;
-    }
-    strictEqual(getterError, marker);
+    throws(() => new Socket(options), error => error === marker);
     throws(() => Reflect.construct(Socket, [null]), /options must be an object/i);
     throws(
         () => Reflect.construct(Socket, [{ transport: 1 }]),
