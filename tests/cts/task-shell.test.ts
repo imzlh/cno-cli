@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 import { LockStore } from '../../cts/src/lock.ts';
-import { parseShellCommand, isShellOperator, resolveUnixBinEntry, resolveWinBinEntry } from '../../cts/src/shell.ts';
+import { parseShellCommand, isShellOperator, resolveUnixBinEntry, resolveWinBinEntry } from '../../src/tasks/shell.ts';
 import {
     applyShellBuiltin,
     planLifecycleScript,
@@ -11,9 +11,9 @@ import {
     runLifecyclePlan,
     type LifecycleCommand,
     type LifecycleSession,
-} from '../../cts/src/runtime/lifecycle.ts';
-import { loadTasks, runTaskChild, taskShellArgv } from '../../cts/src/task.ts';
-import { expandArgv, expandRedirectTarget, parseTaskScript } from '../../cts/src/task-shell.ts';
+} from '../../src/loader/lifecycle-plan.ts';
+import { loadTasks, runTaskChild, taskShellArgv } from '../../src/tasks/index.ts';
+import { expandArgv, expandRedirectTarget, parseTaskScript } from '../../src/tasks/task-shell.ts';
 import { cwd, joinPaths, normalizePath } from '../../cts/src/utils/path.ts';
 import { entryAndDir } from '../../src/utils.ts';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
@@ -1243,7 +1243,7 @@ Deno.test({
         const root = makePosixTempDir('task-child-signals');
         const leaf = join(root, 'leaf.sh');
         const runner = join(root, 'runner.ts');
-        const taskModule = decodeURIComponent(new URL('../../cts/src/task.ts', import.meta.url).pathname);
+        const taskModule = decodeURIComponent(new URL('../../src/tasks/index.ts', import.meta.url).pathname);
         writeFileSync(leaf, [
             "trap 'exit 0' INT QUIT TSTP TTIN TTOU",
             ': > "$1"',
@@ -1309,7 +1309,7 @@ Deno.test({
         const root = makePosixTempDir('task-child-direct-signal');
         const leaf = join(root, 'leaf.sh');
         const runner = join(root, 'runner.ts');
-        const taskModule = decodeURIComponent(new URL('../../cts/src/task.ts', import.meta.url).pathname);
+        const taskModule = decodeURIComponent(new URL('../../src/tasks/index.ts', import.meta.url).pathname);
         writeFileSync(leaf, [
             'printf "%s" "$$" > "$1"',
             'while :; do sleep 1; done',

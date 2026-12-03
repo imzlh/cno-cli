@@ -1,4 +1,5 @@
 // CNO_TEST_BINARY=/path/to/cno node --test tests/cts/esm-cycle-live-binding.test.mjs
+// @cno-host: false
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -19,14 +20,14 @@ function cachedBytecode(cache) {
         for (const entry of readdirSync(directory, { withFileTypes: true })) {
             const path = join(directory, entry.name);
             if (entry.isDirectory()) visit(path);
-            else if (entry.name.endsWith('.jsc')) files.push(path);
+            else if (entry.name.endsWith('.ctsa')) files.push(path);
         }
     };
     visit(cache);
     return files;
 }
 
-test('pure ESM cycles retain live bindings from source and warm bytecode', {
+test('static module cycles retain live bindings from source and warm artifacts', {
     skip: !existsSync(binary) && !process.env.CNO_TEST_BINARY ? 'Build cno or set CNO_TEST_BINARY first' : false,
     timeout: 90_000,
 }, async t => {
@@ -76,8 +77,11 @@ test('pure ESM cycles retain live bindings from source and warm bytecode', {
             stdin: {
                 resolveDir: repository,
                 contents: `
-                    import { createRuntime } from './cts/src/api/index.ts';
-                    const runtime = createRuntime({
+                    import {
+                        ArtifactCache, createConfig, ImportScanner, LoaderExtensions,
+                        ModuleResolver, ResolverSourceLoader, Transformer, V4Runtime,
+                    } from './cts/src/api/index.ts';
+                    const config = createConfig({
                         cacheDir: ${JSON.stringify(runtimeCache)},
                         disableLock: true,
                         enableCache: true,
@@ -86,18 +90,33 @@ test('pure ESM cycles retain live bindings from source and warm bytecode', {
                         enableNode: false,
                         enableOxc: false,
                         silent: true,
-                    }, ${JSON.stringify(fixture)});
+                    });
+                    const resolver = new ModuleResolver(config, ${JSON.stringify(runtimeCache)}, true);
+                    const extensions = new LoaderExtensions();
+                    const transformer = new Transformer();
+                    transformer.setOxcLoader(() => null);
                     if (${warm}) {
-                        runtime.compiler.esm.compileEsm = () => {
-                            throw new Error('warm run compiled source instead of loading bytecode');
+                        transformer.transform = () => {
+                            throw new Error('warm run transformed source instead of loading an artifact');
+                        };
+                        transformer.transformBytes = () => {
+                            throw new Error('warm run transformed bytes instead of loading an artifact');
                         };
                     }
+                    const runtime = new V4Runtime({
+                        loader: new ResolverSourceLoader(resolver, extensions),
+                        transformer,
+                        importScanner: new ImportScanner(null),
+                        artifactCache: new ArtifactCache(${JSON.stringify(runtimeCache)}),
+                        transformKey: 'cycle-live-binding-v4',
+                    });
                     try {
-                        const module = await runtime.loadModule(${JSON.stringify(entry)}, {}, 'js');
-                        await runtime.compiler.evalTracked(module);
+                        await runtime.evaluateEntry(${JSON.stringify(entry)}, ${JSON.stringify(join(fixture, '<entry>'))});
                         console.log(${JSON.stringify(warm ? 'WARM_BYTECODE_OK' : 'COLD_SOURCE_OK')});
                     } finally {
-                        runtime.cleanup();
+                        runtime.dispose();
+                        extensions.dispose();
+                        resolver.close();
                     }
                 `,
             },

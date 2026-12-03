@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createRuntime } from '../../cts/src/api/index.ts';
+import { createLoaderApplication } from '../../src/loader/application.ts';
 import { toPosixPath } from '../../cts/src/utils/path.ts';
 
 // ModuleInfo.localPath is POSIX-INTERNAL BY DESIGN (cts/AGENT.md:230, AGENT.md:402).
@@ -27,7 +27,7 @@ Deno.test('path alias /* must not remap existing absolute paths', () => {
         },
     }));
 
-    const rt = createRuntime({
+    const rt = createLoaderApplication({
         cacheDir: join(root, '.cache'),
         disableLock: true,
         enableCache: false,
@@ -35,7 +35,7 @@ Deno.test('path alias /* must not remap existing absolute paths', () => {
         enableNode: false,
         pathAliases: { '/*': [join(root, 'public') + '/*', join(root, '') + '/*'] },
         baseUrl: root,
-    });
+    }, root, { execution: false });
     try {
         const abs = join(root, 'src', 'entry.ts');
         const info = rt.resolver.resolve(abs, join(root, '<entry>'));

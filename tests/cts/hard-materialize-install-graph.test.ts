@@ -14,8 +14,9 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
-import { createRuntime } from '../../cts/src/api/index.ts';
-import { materializeNodeModules } from '../../cts/src/resolve/linker.ts';
+import { createLoaderApplication, type LoaderApplication } from '../../src/loader/application.ts';
+import { CacheWorkflow } from '../../src/loader/cache-workflow.ts';
+import { materializeNodeModules } from '../../src/loader/linker.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
 
 function seedPkg(
@@ -50,6 +51,7 @@ function edge(parentSpecPath: string, name: string, childSpecPath: string, child
  */
 Deno.test('hard materialize: ensureInstallGraph links missing required dep then materializes', async () => {
     const root = makePosixTempDir('hard-mat-ensure');
+    let app: LoaderApplication | undefined;
     try {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
@@ -67,7 +69,7 @@ Deno.test('hard materialize: ensureInstallGraph links missing required dep then 
             dependencies: { errno: '0.1.8' },
         }));
 
-        const rt = createRuntime({
+        app = createLoaderApplication({
             cacheDir,
             lockDir: projectDir,
             enableCache: true,
@@ -79,10 +81,9 @@ Deno.test('hard materialize: ensureInstallGraph links missing required dep then 
             disableLock: true,
             ignoreScripts: true,
             nodeModulesMode: 'hard',
-        }, projectDir);
+        }, projectDir, { execution: false });
 
-        // Same entry path as runCacheNoArgs: scanFromSpecifiers via precacheFromSpecifiers.
-        const result = await rt.precacheFromSpecifiers(['npm:errno@0.1.8'], projectDir);
+        const result = await new CacheWorkflow(app).scan(['npm:errno@0.1.8'], projectDir);
         ok(result.errors.length === 0, `precache errors: ${JSON.stringify(result.errors)}`);
 
         ok(existsSync(join(prrDir, 'package.json')));
@@ -91,8 +92,8 @@ Deno.test('hard materialize: ensureInstallGraph links missing required dep then 
         // Project root from <cache> seed edge.
         ok(existsSync(join(projectDir, 'node_modules', 'errno', 'package.json'))
             || existsSync(join(projectDir, 'node_modules', 'errno')));
-        rt.cleanup();
     } finally {
+        app?.cleanup();
         rmSync(root, { recursive: true, force: true });
     }
 });
@@ -100,6 +101,7 @@ Deno.test('hard materialize: ensureInstallGraph links missing required dep then 
 /** Optional dep missing from store must not fail hard materialize. */
 Deno.test('hard materialize: optional missing dep is skipped', async () => {
     const root = makePosixTempDir('hard-mat-opt');
+    let app: LoaderApplication | undefined;
     try {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
@@ -110,7 +112,7 @@ Deno.test('hard materialize: optional missing dep is skipped', async () => {
         });
         writeFileSync(join(projectDir, 'main.ts'), `import 'npm:opt-host@1.0.0';\n`);
 
-        const rt = createRuntime({
+        app = createLoaderApplication({
             cacheDir,
             lockDir: projectDir,
             enableCache: true,
@@ -122,9 +124,9 @@ Deno.test('hard materialize: optional missing dep is skipped', async () => {
             disableLock: true,
             ignoreScripts: true,
             nodeModulesMode: 'hard',
-        }, projectDir);
+        }, projectDir, { execution: false });
 
-        const handlers = Reflect.get(rt.resolver, 'handlers') as Map<string, {
+        const handlers = Reflect.get(app.resolver, 'handlers') as Map<string, {
             isPackageViewComplete(dir: string): boolean;
         }>;
         const npm = handlers.get('npm');
@@ -135,15 +137,12 @@ Deno.test('hard materialize: optional missing dep is skipped', async () => {
             'a missing optional dependency must not invalidate an otherwise complete package view',
         );
 
-        const result = await rt.precache(
-            joinPaths(projectDir, 'main.ts'),
-            joinPaths(projectDir, 'main.ts'),
-        );
+        const result = await new CacheWorkflow(app).scan([joinPaths(projectDir, 'main.ts')], projectDir);
         ok(result.errors.length === 0, `errors: ${JSON.stringify(result.errors)}`);
         ok(existsSync(join(hostDir, 'package.json')));
         ok(!existsSync(join(cacheDir, 'npm', 'never-fetched-opt@1.0.0', 'package.json')));
-        rt.cleanup();
     } finally {
+        app?.cleanup();
         rmSync(root, { recursive: true, force: true });
     }
 });
@@ -154,6 +153,7 @@ Deno.test('hard materialize: optional missing dep is skipped', async () => {
  */
 Deno.test('hard materialize: required dep absent and unobtainable still fails closed', async () => {
     const root = makePosixTempDir('hard-mat-fail');
+    let app: LoaderApplication | undefined;
     try {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
@@ -161,7 +161,7 @@ Deno.test('hard materialize: required dep absent and unobtainable still fails cl
 
         const hostDir = seedPkg(cacheDir, 'hollow-host', '1.0.0', { 'ghost-dep': '1.0.0' });
 
-        const rt = createRuntime({
+        app = createLoaderApplication({
             cacheDir,
             lockDir: projectDir,
             enableCache: true,
@@ -173,10 +173,10 @@ Deno.test('hard materialize: required dep absent and unobtainable still fails cl
             disableLock: true,
             ignoreScripts: true,
             nodeModulesMode: 'hard',
-        }, projectDir);
+        }, projectDir, { execution: false });
 
         // ensureInstallGraph: soft on ghost-dep miss (cachedOnly cannot fetch).
-        await rt.resolver.ensureInstallGraph([{ name: 'hollow-host', version: '1.0.0' }]);
+        await app.resolver.ensureInstallGraph([{ name: 'hollow-host', version: '1.0.0' }]);
         ok(!existsSync(join(cacheDir, 'npm', 'ghost-dep@1.0.0', 'package.json')));
 
         await rejects(
@@ -191,8 +191,8 @@ Deno.test('hard materialize: required dep absent and unobtainable still fails cl
         );
         ok(!existsSync(join(projectDir, 'node_modules', '.cts-node-modules.json')),
             'must not write success manifest after fail-closed materialize');
-        rt.cleanup();
     } finally {
+        app?.cleanup();
         rmSync(root, { recursive: true, force: true });
     }
 });
@@ -203,6 +203,7 @@ Deno.test('hard materialize: required dep absent and unobtainable still fails cl
  */
 Deno.test('hard materialize: multi-level package.json deps filled from store', async () => {
     const root = makePosixTempDir('hard-mat-multi');
+    let app: LoaderApplication | undefined;
     try {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
@@ -214,7 +215,7 @@ Deno.test('hard materialize: multi-level package.json deps filled from store', a
         // Only top is imported; mid→leaf never scanned.
         writeFileSync(join(projectDir, 'main.ts'), `import 'npm:top-app@1.0.0';\n`);
 
-        const rt = createRuntime({
+        app = createLoaderApplication({
             cacheDir,
             lockDir: projectDir,
             enableCache: true,
@@ -226,12 +227,9 @@ Deno.test('hard materialize: multi-level package.json deps filled from store', a
             disableLock: true,
             ignoreScripts: true,
             nodeModulesMode: 'hard',
-        }, projectDir);
+        }, projectDir, { execution: false });
 
-        const result = await rt.precache(
-            joinPaths(projectDir, 'main.ts'),
-            joinPaths(projectDir, 'main.ts'),
-        );
+        const result = await new CacheWorkflow(app).scan([joinPaths(projectDir, 'main.ts')], projectDir);
         ok(result.errors.length === 0, `errors: ${JSON.stringify(result.errors)}`);
         ok(existsSync(join(mid, 'node_modules', 'leaf-prr', 'package.json'))
             || existsSync(join(mid, 'node_modules', 'leaf-prr')));
@@ -245,8 +243,8 @@ Deno.test('hard materialize: multi-level package.json deps filled from store', a
         } catch { /* hard copy */ }
         const pkg = JSON.parse(readFileSync(join(linkedPath, 'package.json'), 'utf8'));
         strictEqual(pkg.name, 'leaf-prr');
-        rt.cleanup();
     } finally {
+        app?.cleanup();
         rmSync(root, { recursive: true, force: true });
     }
 });

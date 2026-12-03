@@ -115,7 +115,7 @@ test('composition rejects unsupported map shapes and malformed VLQ segments', ()
   for (const invalid of [
     { ...valid, version: 2 },
     { ...valid, sources: [] },
-    { ...valid, sources: ['one', 'two'] },
+    { ...valid, sources: [1] },
     { ...valid, sections: [] },
     { ...valid, names: [1] },
     { ...valid, mappings: 'g' },
@@ -129,6 +129,7 @@ test('composition rejects unsupported map shapes and malformed VLQ segments', ()
     assert.throws(() => composeSourceMaps(invalid, valid));
     assert.throws(() => composeSourceMaps(valid, invalid));
   }
+  assert.throws(() => composeSourceMaps({ ...valid, sources: ['one', 'two'] }, valid));
 });
 
 test('position tracing uses zero-based coordinates and respects unmapped boundaries', () => {

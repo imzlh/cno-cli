@@ -11,7 +11,6 @@ import { applyAttrType, guessFileKind, isTypeDecl, validateAttrType } from '../.
 import { DataHandler } from '../../cts/src/resolve/protocols/data.ts';
 import { NpmHandler } from '../../cts/src/resolve/protocols/npm.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
-import { isRemote, JscCache } from '../../cts/src/source/cache.ts';
 import { moduleRef, moduleViewRef } from '../../cts/src/types.ts';
 import { dirname, joinPaths, parentDirKey } from '../../cts/src/utils/path.ts';
 
@@ -1102,18 +1101,6 @@ Deno.test('cts npm: stale parent localPath does not redirect dependency lookup t
         closeResolverQuietly(resolver);
         rmSync(root, { recursive: true, force: true });
     }
-});
-
-Deno.test('cts source cache: remote detection and empty local cache are stable', () => {
-    for (const spec of ['http://x/mod.ts', 'https://x/mod.ts', 'npm:pkg@1.0.0', 'jsr:@a/b@1.0.0', 'node:fs']) {
-        strictEqual(isRemote(spec), true);
-    }
-    for (const spec of ['./mod.ts', '/tmp/mod.ts', 'file:///tmp/mod.ts']) {
-        strictEqual(isRemote(spec), false);
-    }
-    const cache = new JscCache();
-    strictEqual(cache.checkFreshness('/tmp/nope.ts', false).fresh, false);
-    strictEqual(cache.load('/tmp/nope.ts', false), null);
 });
 
 Deno.test('cts errors: err attaches kind and formatError uses labels and hints', () => {

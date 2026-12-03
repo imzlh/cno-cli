@@ -1,7 +1,6 @@
 import { deepStrictEqual, rejects, strictEqual } from 'node:assert';
 import { rmSync } from 'node:fs';
 import { makePosixTempDir } from '../_helpers/temp.ts';
-import { TypeScriptRuntime } from '../../cts/src/runtime/index.ts';
 import { openKernelRuntime, type KernelContext, type KernelRuntime } from '../../src/kernel.ts';
 import { Inspector } from '../../src/inspector/main/inspector.ts';
 import { installInspectorBridge, type InstalledInspectorBridge } from '../../src/inspector/bridge.ts';
@@ -17,21 +16,19 @@ const kernel: KernelContext = {
     nodePreloads: [],
     initializeGlobals: async () => {},
     modules: { installInspectorBridge },
-    runtimeModule: () => import('../../cts/src/runtime/index.ts'),
+    runtimeModule: () => import('../../src/loader/application.ts'),
 };
 
 async function withInspectorMock(fn: (mock: {
     opened: Inspector[];
     detached: Inspector[];
     unrefed: Inspector[];
-    hooks: Array<NonNullable<Inspector['scriptInitHook']>>;
     attach?: (inspector: Inspector) => Promise<void>;
     detach?: (inspector: Inspector) => Promise<void>;
 }) => Promise<void>): Promise<void> {
     const published = bus.get('cno.inspector', 'bridge');
     const { attach, detach, allowProcessExit } = Inspector.prototype;
-    const { addInitHook } = TypeScriptRuntime.prototype;
-    const mock: Parameters<typeof fn>[0] = { opened: [], detached: [], unrefed: [], hooks: [] };
+    const mock: Parameters<typeof fn>[0] = { opened: [], detached: [], unrefed: [] };
     Inspector.prototype.attach = async function () {
         mock.opened.push(this);
         if (mock.attach) await mock.attach(this);
@@ -43,14 +40,9 @@ async function withInspectorMock(fn: (mock: {
         this.inspectorUrl = '';
     };
     Inspector.prototype.allowProcessExit = function () { mock.unrefed.push(this); };
-    TypeScriptRuntime.prototype.addInitHook = function (hook) {
-        mock.hooks.push(hook);
-        addInitHook.call(this, hook);
-    };
     try { await fn(mock); }
     finally {
         Object.assign(Inspector.prototype, { attach, detach, allowProcessExit });
-        TypeScriptRuntime.prototype.addInitHook = addInitHook;
         if (published !== undefined) bus.set('cno.inspector', 'bridge', published);
         else bus.delete('cno.inspector', 'bridge');
     }
@@ -68,7 +60,7 @@ async function withRuntime(context: KernelContext, fn: (session: KernelRuntime) 
     }
 }
 
-Deno.test('kernel lifecycle: globals initialize before Inspector and compiler ownership', async () => {
+Deno.test('kernel lifecycle: globals initialize before Inspector and loader application', async () => {
     await withInspectorMock(async (mock) => {
         const order: string[] = [];
         mock.attach = async () => { order.push('inspector'); };
@@ -116,7 +108,7 @@ Deno.test('kernel lifecycle: finish keeps the bridge usable and late inspectors 
     });
 });
 
-Deno.test('kernel lifecycle: one init hook follows the current inspector across reopen', async () => {
+Deno.test('kernel lifecycle: linked modules follow the current inspector across reopen', async () => {
     await withInspectorMock(async (mock) => {
         const notifications: Inspector[] = [];
         mock.attach = async (inspector) => {
@@ -127,13 +119,11 @@ Deno.test('kernel lifecycle: one init hook follows the current inspector across 
             await bridge.open();
             await bridge.close();
             await bridge.open();
-            strictEqual(mock.hooks.length, 1);
-            const info = { specPath: 'entry.ts', localPath: 'entry.ts', format: 'esm', fileKind: 'source' } as const;
-            mock.hooks[0]!('entry.ts', info);
+            await session.application.runtime.evaluateSourceEntry('export const value = 1;', 'entry.ts', { lang: 'ts' });
             deepStrictEqual(notifications, [mock.opened[1]]);
             await session.close();
-            mock.hooks[0]!('entry.ts', info);
-            strictEqual(notifications.length, 1);
+            await rejects(session.application.runtime.evaluateSourceEntry('export const next = 2;', 'next.ts', { lang: 'ts' }), /disposed/);
+            deepStrictEqual(notifications, [mock.opened[1]]);
         });
     });
 });
@@ -145,10 +135,10 @@ Deno.test('kernel lifecycle: initialization failures release resources and prese
         await withRuntime({ ...kernel, preloads: ['broken.ts'] }, async (session) => {
             const bridge = bus.get('cno.inspector', 'bridge') as InstalledInspectorBridge;
             await bridge.open();
-            session.runtime.loadModule = async () => { throw failure; };
-            const cleanup = session.runtime.cleanup.bind(session.runtime);
+            session.application.runtime.import = async () => { throw failure; };
+            const cleanup = session.application.cleanup.bind(session.application);
             let cleanups = 0;
-            session.runtime.cleanup = () => {
+            session.application.cleanup = () => {
                 cleanups++;
                 cleanup();
                 throw new Error('cleanup failed');

@@ -273,7 +273,7 @@ Deno.test('bridge: a throwing exit listener does not break teardown', () => {
  * regressed: `cno/src/webapi/index.ts` called `event.preventDefault()`
  * unconditionally on the JOB_EXCEPTION ErrorEvent, which set `ctx.handled` on
  * EVERY async throw, and the cts diagnostics receiver skips its `log.warn` on
- * `ctx.handled` (cts/src/runtime/index.ts:423). Net effect: an uncaught throw
+ * `ctx.handled`. Net effect: an uncaught throw
  * from a timer produced NO output at all and rc=0.
  *
  * MEASURED, same script against both staged binaries:

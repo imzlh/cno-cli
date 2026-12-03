@@ -6,9 +6,11 @@ import {
     runModuleLoadHooks,
     runModuleResolveHooks,
 } from '../../cts/src/module-hooks.ts';
-import { resolveWithModuleHooks } from '../../cts/src/runtime/meta.ts';
-import type { ModuleResolver } from '../../cts/src/resolve/index.ts';
-import type { ModuleInfo } from '../../cts/src/types.ts';
+import { createConfig } from '../../cts/src/config.ts';
+import { ResolverSourceLoader } from '../../cts/src/load/adapter.ts';
+import { ModuleResolver } from '../../cts/src/resolve/index.ts';
+import { joinPaths } from '../../cts/src/utils/path.ts';
+import { withTempDir } from '../_helpers/temp.ts';
 
 Deno.test('module hooks: resolve chain snapshots registrations and retains context defaults', () => {
     const context = { parentURL: 'file:///entry.mjs' };
@@ -94,49 +96,32 @@ Deno.test('module hooks: load chain preserves order, short circuits and thrown e
     strictEqual(hasModuleLoadHooks(), false);
 });
 
-Deno.test('module hooks: returning an earlier nextResolve result preserves its ModuleInfo', () => {
-    const parent: ModuleInfo = {
-        specPath: 'npm:parent@1.0.0/index.js',
-        localPath: '/cache/parent/index.js',
-        format: 'esm',
-        fileKind: 'source',
-    };
-    const first: ModuleInfo = {
-        specPath: 'npm:first@1.0.0/index.js',
-        localPath: '/cache/first/index.js',
-        format: 'esm',
-        fileKind: 'source',
-    };
-    const second: ModuleInfo = {
-        specPath: 'npm:second@1.0.0/index.js',
-        localPath: '/cache/second/index.js',
-        format: 'esm',
-        fileKind: 'source',
-    };
-    const resolver = {
-        getInfo(specifier: string): ModuleInfo {
-            if (specifier === parent.specPath) return parent;
-            throw new Error(`unexpected getInfo: ${specifier}`);
-        },
-        resolve(specifier: string): ModuleInfo {
-            if (specifier === 'first') return first;
-            if (specifier === 'second') return second;
-            throw new Error(`canonical result was resolved again: ${specifier}`);
-        },
-    } as unknown as ModuleResolver;
-
-    const controller = registerModuleHooks({
-        resolve(_specifier, context, nextResolve) {
-            const firstResult = nextResolve('first', context);
-            nextResolve('second', context);
-            return { ...firstResult };
-        },
+Deno.test('module hooks: returning an earlier nextResolve result preserves its location', async () => {
+    await withTempDir('module-hook-location', root => {
+        const directory = root.replaceAll('\\', '/');
+        const parent = joinPaths(directory, 'entry.js');
+        const first = joinPaths(directory, 'first.js');
+        const second = joinPaths(directory, 'second.js');
+        for (const filename of [parent, first, second]) Deno.writeTextFileSync(filename, 'export {};');
+        const resolver = new ModuleResolver(createConfig({
+            cacheDir: joinPaths(directory, '.cache'), disableLock: true, silent: true,
+        }), directory, true);
+        const loader = new ResolverSourceLoader(resolver);
+        const controller = registerModuleHooks({
+            resolve(_specifier, context, nextResolve) {
+                const firstResult = nextResolve('./first.js', context);
+                nextResolve('./second.js', context);
+                return { ...firstResult };
+            },
+        });
+        try {
+            const resolved = loader.resolve('probe', parent);
+            strictEqual(resolved.specPath, first);
+            strictEqual(resolved.localPath, first);
+        } finally {
+            controller.deregister();
+            loader.extensions.dispose();
+            resolver.close();
+        }
     });
-
-    try {
-        const resolved = resolveWithModuleHooks(resolver, 'probe', parent.specPath);
-        strictEqual(resolved, first);
-    } finally {
-        controller.deregister();
-    }
 });

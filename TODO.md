@@ -25,7 +25,9 @@ handoff; review and validation scope stayed intentionally narrow.
   unified runtime, moves host workflows out of CTS, and updates the Sucrase
   pointer; `02b9b56` adds its numeric module model, graph, transaction, loader
   extension and source-provider core.
-- Root integration and gitlink updates remain uncommitted at this handoff.
+- Root: `1de606d` commits the cno-cli composition, docs, maintainer guidance
+  and nested gitlink updates; `e3ea0af` separately commits CTS integration-test
+  migration.
 
 ### Review And Validation
 
@@ -42,11 +44,12 @@ handoff; review and validation scope stayed intentionally narrow.
 
 ### Next Steps
 
-1. Commit the root application integration, maintainer guide, v4 architecture
-   document, and matching nested gitlinks; commit the CTS integration tests in
-   a separate root commit.
-2. Preserve the unrelated dirty compatibility-test changes and any subsequent
-   maintainer edits. Do not blanket-stage, reset, clean or push.
+1. Recheck the current root and nested repository status before any further
+   work; the commits above are local and have not been pushed.
+2. Preserve the remaining unrelated dirty Node test edits in
+   `tests/node/fs-edge.test.ts`, `tests/node/fs-stream-options.test.ts`,
+   `tests/node/http-net-edge.test.ts`, and `tests/node/worker-threads.test.ts`.
+   Do not blanket-stage, reset, clean or push.
 3. If the user requests validation, choose only a focused check justified by
    the changed contract; do not run the full suite by default. Existing staged
    binaries may not contain these native/CTS changes.

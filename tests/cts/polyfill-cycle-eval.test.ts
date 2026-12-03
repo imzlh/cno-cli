@@ -1,38 +1,34 @@
 import { strictEqual } from 'node:assert';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createRuntime } from '../../cts/src/api/index.ts';
+import { createLoaderApplication } from '../../src/loader/application.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
-const PROBE = '__cts_polyfill_require_cycle_code__';
-
-Deno.test('cts polyfill: ESM-CJS self-cycle throws instead of re-evaluating the active module', async () => {
+Deno.test('cts unified modules share the initialized result through a static-require cycle', async () => {
     await withTempDir('polyfill-cycle', async (root) => {
         const polyfill = join(root, 'polyfill.mjs');
-        writeFileSync(polyfill, `import './bridge.cjs';\nexport const loaded = true;\n`);
+        writeFileSync(polyfill, `
+            import { parent } from './bridge.cjs';
+            export const loaded = true;
+            export const sameResult = parent === module.exports;
+        `);
         writeFileSync(join(root, 'bridge.cjs'), `
-            try {
-                require('./polyfill.mjs');
-                globalThis[${JSON.stringify(PROBE)}] = 'namespace-leaked';
-            } catch (error) {
-                globalThis[${JSON.stringify(PROBE)}] = error && error.code;
-            }
-            module.exports = {};
+            export const parent = require('./polyfill.mjs');
         `);
 
-        const runtime = createRuntime({
+        const application = createLoaderApplication({
             cacheDir: join(root, 'cache'),
             disableLock: true,
             enableCache: false,
             enableNode: false,
             silent: true,
-        }, root);
+        }, root, { execution: false });
         try {
-            await runtime.loadPolyfill(polyfill);
-            strictEqual(Reflect.get(globalThis, PROBE), 'ERR_REQUIRE_CYCLE_MODULE');
+            const namespace = await application.runtime.evaluateEntry(polyfill, join(root, '<entry>'));
+            strictEqual(namespace.loaded, true);
+            strictEqual(namespace.sameResult, true);
         } finally {
-            Reflect.deleteProperty(globalThis, PROBE);
-            runtime.cleanup();
+            application.cleanup();
         }
     });
 });

@@ -17,17 +17,16 @@ async function bundle(contents) {
         platform: 'node',
         target: 'es2024',
         write: false,
-        define: { 'import.meta.use': '__test_use__' },
+        define: { 'import.meta.use': '__test_use__', __CNO_EMBEDDED__: 'true' },
         stdin: { contents, resolveDir: repository },
     });
     return result.outputFiles[0].text;
 }
 
-const [ctsSource, cnoSource] = await Promise.all([
+const [loaderSource, nodeSource] = await Promise.all([
     bundle(`
-        export { installInternalBridge } from './cts/src/compile/bridge.ts';
-        export { getInternalBridge } from './cts/src/compile/internal-registry.ts';
-        export { getNodeModuleInterop } from './cts/src/compile/node-interop.ts';
+        export { installModuleLoader } from './cno/src/node/_internal/module-loader.ts';
+        export { getCtsBridge } from './cno/src/node/_internal/cts-bridge.ts';
     `),
     bundle(`
         export * as module from './cno/src/node/module/mod.ts';
@@ -74,17 +73,14 @@ function makeContext(evbus) {
             memoryUsage: () => ({ 'os.total': 1024 ** 3 }),
             platform: process.platform, pid: process.pid,
             STDERR_FILENO: 2, guessHandle: () => 'file',
-            getenv: () => undefined,
+            getenv: () => void 0,
             uname: () => ({ sysname: process.platform === 'win32' ? 'Windows_NT' : 'Linux' }),
         },
         console,
         timers: { setTimeout, clearTimeout, setInterval, clearInterval },
     };
     return createContext({
-        __test_use__: name => {
-            if (name === 'evbus' && evbus instanceof Error) throw evbus;
-            return native[name];
-        },
+        __test_use__: name => native[name],
         Buffer, console, process, TextDecoder, TextEncoder, URL, URLSearchParams,
         setTimeout, clearTimeout, setInterval, clearInterval,
     });
@@ -97,119 +93,79 @@ function load(context, source) {
     return context.module.exports;
 }
 
-function install(cts, options = {}) {
-    const calls = [];
-    const cache = new Map();
-    const require = Object.assign(() => options.marker, { resolve: id => id });
-    cts.installInternalBridge(
-        () => require,
-        () => undefined,
-        cache,
-        { getInfo: spec => ({ localPath: `/local/${spec}` }) },
-        {
-            replaceCache: value => calls.push(['replaceCache', value]),
-            resetCache: value => calls.push(['resetCache', value]),
-            replaceExtensions: value => calls.push(['replaceExtensions', value]),
-            resetExtensions: () => calls.push(['resetExtensions']),
+function install(loader, marker = 'value') {
+    const records = new Map();
+    const runtime = {
+        entry: void 0,
+        resolve: specPath => ({ specPath, localPath: `/local/${specPath}` }),
+        require(specifier) {
+            records.set(specifier, { id: specifier, exports: marker, loaded: true });
+            return marker;
         },
-    );
-    return { cache, calls, require };
+        requireSource: () => marker,
+        getModule: specifier => records.get(specifier),
+    };
+    const dispose = loader.installModuleLoader(runtime, {
+        builtinModules: ['fs'],
+        specToLocalPath: specifier => `/local/${specifier}`,
+    });
+    return { dispose, runtime };
 }
 
-test('evbus bridge: CTS and CNO share identity across isolated globals and reinstalls', () => {
+test('evbus bridge: isolated Node realms share the loader and reinstall preserves identity', () => {
     const bus = makeBus();
     const main = makeContext(bus);
     const sandbox = makeContext(bus);
-    const cts = load(main, ctsSource);
-    const initial = install(cts, { marker: 'first' });
-    const bridge = cts.getInternalBridge();
-    const node = load(sandbox, cnoSource);
+    const loader = load(main, loaderSource);
+    const first = install(loader, 'first');
+    const bridge = loader.getCtsBridge();
+    const node = load(sandbox, nodeSource);
 
-    assert.equal(bus.writes, 1);
     assert.equal(node.getCtsBridge(), bridge);
-    assert.equal(cts.getNodeModuleInterop(), bridge.nodeModuleInterop);
     assert.equal(bridge.nodeModuleInterop.getCache(), node.module.Module._cache);
     assert.equal(bridge.nodeModuleInterop.getExtensions(), node.module.Module._extensions);
     assert.equal(node.fileURLToPath('npm:example@1/index.js'), '/local/npm:example@1/index.js');
-    assert.equal(sandbox[legacySlot], undefined, 'discovery never needs a global slot');
-    assert.equal(globalThis[legacySlot], undefined, 'the legacy slot stays unwritten');
+    assert.equal(sandbox[legacySlot], void 0, 'no global slot is needed');
 
-    const replacementCache = { existing: 1 };
+    const replacement = install(loader, 'second');
+    assert.equal(loader.getCtsBridge(), bridge);
+    assert.equal(first.dispose(), false, 'old disposal cannot detach replacement');
+    assert.equal(bridge.mkRequire('/entry')('example'), 'second');
+    assert.equal(bus.writes, 1, 'reinstall must not transfer native entry ownership');
+
+    const replacementCache = { '/local/custom': { exports: 'cached' } };
     node.module.Module._cache = replacementCache;
-    assert.ok(initial.calls.some(([name, value]) => name === 'replaceCache' && value === replacementCache));
-
-    const reinstalled = install(cts, { marker: 'second' });
-    assert.equal(cts.getInternalBridge(), bridge);
-    assert.equal(cts.getNodeModuleInterop(), bridge.nodeModuleInterop);
-    assert.equal(bridge.mkRequire('/entry')(), 'second');
-    assert.ok(reinstalled.calls.some(([name, value]) => name === 'replaceCache' && value === replacementCache));
-    assert.equal(bus.writes, 1, 'reinstallation must not transfer native entry ownership');
-
-    const otherCts = load(sandbox, ctsSource);
-    install(otherCts, { marker: 'sandbox' });
-    assert.equal(otherCts.getInternalBridge(), bridge);
-    assert.equal(bus.get('cts.internal', 'bridge'), bridge, 'the bus entry stays the shared identity');
-    assert.equal(bus.writes, 1, 'sandbox installs must not take ownership of the shared entry');
+    assert.equal(bridge.mkRequire('/entry')('custom'), 'cached');
+    assert.equal(replacement.dispose(), true);
+    assert.equal(bridge.mkRequire, undefined);
 });
 
-test('evbus bridge: CNO waits for CTS before creating the shared bridge', () => {
+test('evbus bridge: Node loaded first waits for the application to own publication', () => {
     const bus = makeBus();
-    const cnoContext = makeContext(bus);
-    const ctsContext = makeContext(bus);
-    const node = load(cnoContext, cnoSource);
+    const context = makeContext(bus);
+    const node = load(context, nodeSource);
     assert.equal(node.getCtsBridge(), undefined);
-    assert.equal(bus.writes, 0, 'CNO must not make its realm the bridge owner');
-    assert.equal(cnoContext[legacySlot], undefined);
-
-    const cts = load(ctsContext, ctsSource);
-    const installed = install(cts);
-    const bridge = cts.getInternalBridge();
-    const interop = bridge.nodeModuleInterop;
+    assert.equal(bus.writes, 0);
+    const loader = load(makeContext(bus), loaderSource);
+    const installed = install(loader);
+    const bridge = loader.getCtsBridge();
     assert.equal(node.getCtsBridge(), bridge);
-    assert.equal(typeof interop.getCache, 'function');
-    assert.equal(cts.getNodeModuleInterop(), interop);
-    assert.ok(installed.calls.some(([name]) => name === 'resetCache'));
-    assert.ok(installed.calls.some(([name]) => name === 'resetExtensions'));
+    assert.equal(typeof bridge.nodeModuleInterop.getCache, 'function');
     assert.equal(node.module.isBuiltin('fs'), true);
-    assert.equal(node.fileURLToPath('npm:example@1/index.js'), '/local/npm:example@1/index.js');
     assert.equal(bus.writes, 1);
+    installed.dispose();
 });
 
-for (const absentBus of [null, new Error('old runtime')]) {
-    test(`evbus bridge: an absent bus degrades to a realm-local bridge (${absentBus === null ? 'missing' : 'throws'})`, () => {
-        const context = makeContext(absentBus);
-        const cts = load(context, ctsSource);
-        install(cts);
-        const bridge = cts.getInternalBridge();
-        assert.equal(bridge, cts.getInternalBridge(), 'realm-local bridge identity is stable');
-        const node = load(context, cnoSource);
-        assert.equal(node.getCtsBridge(), undefined, 'CNO cannot discover a bridge without a bus');
-        assert.equal(node.fileURLToPath('npm:example@1/index.js'), 'npm:example@1/index.js');
-        assert.equal(Object.getOwnPropertyDescriptor(context, legacySlot), undefined);
-    });
-}
-
-test('evbus bridge: preserve unrelated non-configurable legacy slots', () => {
+test('evbus bridge: a non-configurable legacy object never becomes the shared bridge', () => {
     const bus = makeBus();
     const context = makeContext(bus);
-    const sentinel = 'do not replace';
-    Object.defineProperty(context, legacySlot, { value: sentinel, configurable: false });
-    const cts = load(context, ctsSource);
-    install(cts);
-    const node = load(context, cnoSource);
-    assert.equal(context[legacySlot], sentinel, 'neither side writes the legacy slot');
-    assert.equal(node.getCtsBridge(), cts.getInternalBridge());
-    assert.equal(node.fileURLToPath('npm:example@1/index.js'), '/local/npm:example@1/index.js');
-});
-
-test('evbus bridge: a pre-existing legacy object is ignored in favour of the bus', () => {
-    const bus = makeBus();
-    const context = makeContext(bus);
-    const interop = {};
-    const legacy = { nodeModuleInterop: interop };
+    const legacy = { nodeModuleInterop: {} };
     Object.defineProperty(context, legacySlot, { value: legacy, configurable: false });
-    const cts = load(context, ctsSource);
-    install(cts);
-    assert.equal(bus.get('cts.internal', 'bridge'), cts.getInternalBridge());
-    assert.notEqual(cts.getInternalBridge(), legacy);
+    const loader = load(context, loaderSource);
+    const installed = install(loader);
+    const node = load(context, nodeSource);
+    assert.equal(context[legacySlot], legacy);
+    assert.equal(node.getCtsBridge(), loader.getCtsBridge());
+    assert.notEqual(node.getCtsBridge(), legacy);
+    installed.dispose();
 });

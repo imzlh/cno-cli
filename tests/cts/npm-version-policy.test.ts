@@ -26,8 +26,9 @@ import { ok, strictEqual } from 'node:assert';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
-import { createRuntime } from '../../cts/src/api/index.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
+import { createLoaderApplication } from '../../src/loader/application.ts';
+import { CacheWorkflow } from '../../src/loader/cache-workflow.ts';
 
 /** Extracted store package: <cache>/npm/<name>@<version>/. */
 function seedPkg(cacheDir: string, name: string, version: string): string {
@@ -114,17 +115,18 @@ async function precacheSpec(
         specs.map(s => `import '${s}';`).join('\n') + '\n',
     );
     const entry = joinPaths(projectDir, 'main.ts');
-    const rt = createRuntime(rtOpts(cacheDir, projectDir), projectDir);
+    const application = createLoaderApplication(rtOpts(cacheDir, projectDir), projectDir, { execution: false });
     const t0 = performance.now();
     let result: PrecacheLike = { errors: [], modules: [] };
     let threw: string | null = null;
     try {
-        result = await rt.precache(entry, entry) as unknown as PrecacheLike;
+        result = await new CacheWorkflow(application).scan([entry], projectDir);
     } catch (e) {
         threw = e instanceof Error ? e.message : String(e);
+    } finally {
+        application.cleanup();
     }
     const elapsed = performance.now() - t0;
-    rt.cleanup();
     return { result, elapsed, threw };
 }
 /**

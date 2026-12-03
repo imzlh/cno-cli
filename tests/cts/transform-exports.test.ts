@@ -88,13 +88,13 @@ Deno.test('cts: OXC uses explicit language for extensionless source entries', ()
     strictEqual(kind, 'ts');
 });
 
-Deno.test('cts: CJS transform preserves import-equals require side effects', () => {
+Deno.test('cts: CTS source preserves import-equals require side effects', () => {
     const t = new Transformer();
-    const out = t.transformForCjs('import test = require("./side-effect.js");', '<eval>.cts', 'cts');
+    const out = t.transform('import test = require("./side-effect.js");', '<eval>.cts', 'cts');
     ok(out.includes('const test = require("./side-effect.js")'), out);
 });
 
-Deno.test('cts: CJS decorator prepass preserves decorators and import-equals side effects', () => {
+Deno.test('cts: decorator transforms pass their source language directly to OXC', () => {
     const source = 'import unused = require("./side-effect.js"); @dec class Subject {}';
     for (const filename of ['decorated.cts', 'decorated.ts', 'decorated.tsx']) {
         let received: string | undefined;
@@ -109,11 +109,11 @@ Deno.test('cts: CJS decorator prepass preserves decorators and import-equals sid
             },
             scanImports() { return []; },
         }));
-        const output = transformer.transformForCjs(source, filename);
+        const output = transformer.transform(source, filename);
         strictEqual(output, received);
         ok(output.includes('@dec class Subject {}'), output);
-        ok(output.includes('const unused = require("./side-effect.js")'), output);
-        strictEqual(kind, 'js');
+        ok(output.includes('import unused = require("./side-effect.js")'), output);
+        strictEqual(kind, filename.endsWith('.tsx') ? 'tsx' : 'ts');
     }
 });
 
@@ -134,7 +134,6 @@ Deno.test('cts: resolveExports maps "." to package exports', () => {
     const r = resolveExports(ctx!, '.');
     ok(r, 'resolveExports(".") must resolve');
     ok(r!.path.endsWith('entry.js'), `expected entry.js, got ${r!.path}`);
-    strictEqual(r!.format, 'esm');
 });
 
 // --- 22. resolveExports: subpath "./utils" resolves under exports -----------

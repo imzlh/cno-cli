@@ -1,6 +1,8 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { Transformer } from '../../cts/src/source/transform.ts';
 import { OxcTranspiler, type OxcModule } from '../../cts/src/oxc.ts';
+import { ImportScanner } from '../../cts/src/import-scanner.ts';
+import { ModuleOperation } from '../../cts/src/types.ts';
 
 const engine = import.meta.use('engine');
 
@@ -18,7 +20,7 @@ Deno.test('cts: OXC string and byte failures retry through Sucrase', () => {
         transformer.transform(source, 'subject.ts'),
         transformer.transformCapture(source, 'subject.ts').code,
         transformer.transformBytes(bytes, 'subject.ts'),
-        transformer.transformForCjs(source, 'subject.cts'),
+        transformer.transform(source, 'subject.cts'),
     ];
     for (const result of outputs) {
         const output = typeof result === 'string' ? result : engine.decodeString(result);
@@ -32,15 +34,15 @@ Deno.test('cts: OXC string and byte failures retry through Sucrase', () => {
     );
 });
 
-Deno.test('cts: OXC receives the resolved format through every transform API', () => {
+Deno.test('cts: OXC transform APIs receive one execution mode and source language', () => {
     const source = "import { feature } from 'bun:bundle';\nclass Subject {}";
     const bytes = engine.encodeString(source);
     for (const api of ['compat', 'fast', 'bytes', 'shared'] as const) {
-        const formats: Array<boolean | undefined> = [];
+        const modes: Array<boolean | undefined> = [];
         const native: OxcModule = {
             version: 'format-test',
             transpile(code, options) {
-                formats.push(options?.isCjs);
+                modes.push(options?.isCjs);
                 strictEqual(options?.kind, 'js');
                 return { code, deps: [] };
             },
@@ -48,19 +50,19 @@ Deno.test('cts: OXC receives the resolved format through every transform API', (
         };
         if (api === 'fast') {
             native.transpileFast = (code, kind, _filename, isCjs) => {
-                formats.push(isCjs);
+                modes.push(isCjs);
                 strictEqual(kind, 0);
                 return { code };
             };
         } else if (api === 'bytes') {
             native.transpileBytes = (input, kind, _filename, isCjs) => {
-                formats.push(isCjs);
+                modes.push(isCjs);
                 strictEqual(kind, 0);
                 return { code: engine.decodeString(input) };
             };
         } else if (api === 'shared') {
             native.transpileSharedBytes = (input, kind, _filename, isCjs) => {
-                formats.push(isCjs);
+                modes.push(isCjs);
                 strictEqual(kind, 0);
                 return { code: input };
             };
@@ -69,16 +71,36 @@ Deno.test('cts: OXC receives the resolved format through every transform API', (
         const transformer = new Transformer({ sourceMaps: false });
         transformer.setOxc(oxc);
         if (api === 'bytes' || api === 'shared') {
-            ok(oxc.transpileBytes(bytes, 'package.js', undefined, 'js', true));
+            ok(oxc.transpileBytes(bytes, 'package.js', undefined, 'js'));
             ok(transformer.transformCaptureBytes(bytes, 'package.js'));
             transformer.transformBytes(bytes, 'package.js');
-            deepStrictEqual(formats, [true, false, false], api);
+            deepStrictEqual(modes, [undefined, undefined, undefined], api);
         } else {
-            transformer.transformForCjs(source, 'package.js');
             transformer.transform(source, 'package.js');
-            transformer.transformForCjs(source, 'explicit.cts');
+            transformer.transform(source, 'explicit.cjs');
             transformer.transformCapture(source, 'explicit.cjs');
-            deepStrictEqual(formats, [true, false, true, false], api);
+            deepStrictEqual(modes, [undefined, undefined, undefined], api);
         }
     }
+});
+
+Deno.test('cts: structured OXC requests preserve order and ranges', () => {
+    const source = `import './static.ts';\nconst value = require('./required.ts');`;
+    const requests = [
+        { specifier: './static.ts', operation: ModuleOperation.StaticImport, specifierStart: 7, specifierEnd: 20 },
+        { specifier: './required.ts', operation: ModuleOperation.Require, specifierStart: 44, specifierEnd: 59 },
+    ] as const;
+    const native: OxcModule = {
+        version: 'structured-scan-test',
+        transpile(code) { return { code, deps: [] }; },
+        scanImports() { return requests.map(request => request.specifier); },
+        scanRequests(code, kind) {
+            strictEqual(code, source);
+            strictEqual(kind, 0);
+            return requests.map(request => ({ ...request, runtimeUnknown: false }));
+        },
+    };
+    const scanner = new ImportScanner(new OxcTranspiler(native));
+    deepStrictEqual(scanner.scanRequests(source, 'subject.js'), requests);
+    deepStrictEqual(scanner.scanSource(source, 'subject.js'), requests.map(request => request.specifier));
 });

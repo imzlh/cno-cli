@@ -1,4 +1,4 @@
-// CNO_TEST_BINARY=/path/to/cno node --test tests/cts/module-id-cycle-guard.test.mjs
+// @cno-host: false
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -12,19 +12,16 @@ const repository = fileURLToPath(new URL('../../', import.meta.url));
 const binary = resolve(repository, process.env.CNO_TEST_BINARY
     ?? `build/stage/cno${process.platform === 'win32' ? '.exe' : ''}`);
 
-test('CTS cycle guards cover aliases, explicit views, compilation and evaluation', {
+test('CTS unified modules preserve cycle results, payload identity and async boundaries', {
     skip: !existsSync(binary) && !process.env.CNO_TEST_BINARY ? 'Build cno or set CNO_TEST_BINARY first' : false,
     timeout: 60_000,
-}, async t => {
+}, async context => {
     const directory = mkdtempSync(join(tmpdir(), 'cno-cycle-guards-'));
-    t.after(() => {
+    context.after(() => {
         assert.equal(dirname(directory), resolve(tmpdir()));
         rmSync(directory, { recursive: true, force: true });
     });
     const bundle = join(directory, 'cycle-probe.mjs');
-    // Importing CTS through its own source loader recursively transforms a large
-    // dependency graph. Bundle first; the assertions still use the real compiler
-    // methods and the staged binary's native Module implementation.
     await build({
         absWorkingDir: repository, bundle: true, format: 'esm', platform: 'node',
         target: 'es2024', keepNames: true, outfile: bundle,
@@ -33,9 +30,6 @@ test('CTS cycle guards cover aliases, explicit views, compilation and evaluation
             setup(plugin) {
                 plugin.onResolve({ filter: /^node:assert$/ }, () => ({
                     path: join(repository, 'cno/src/node/assert/mod.ts'),
-                }));
-                plugin.onResolve({ filter: /^node:path$/ }, () => ({
-                    path: join(repository, 'cno/src/node/path/index.ts'),
                 }));
             },
         }],
@@ -63,5 +57,5 @@ test('CTS cycle guards cover aliases, explicit views, compilation and evaluation
         return result.stdout;
     };
     run(['setup', `--cache-dir=${cache}`]);
-    assert.match(run(['run', `--cache-dir=${cache}`, '--no-lock', bundle]), /CYCLE_GUARDS_OK:13\b/);
+    assert.match(run(['run', `--cache-dir=${cache}`, '--no-lock', bundle]), /CYCLE_GUARDS_OK:3\b/);
 });

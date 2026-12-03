@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createRuntime } from '../../cts/src/api/index.ts';
+import { createLoaderApplication } from '../../src/loader/application.ts';
 import { toPosixPath } from '../../cts/src/utils/path.ts';
 
 // es5-ext ships a real directory named "#". Absolute filesystem parents must
@@ -30,13 +30,13 @@ Deno.test('cts resolve: absolute path with "#" directory segment', () => {
     writeFileSync(join(dir, 'index.js'), 'module.exports = require("./is-implemented");\n');
     writeFileSync(join(dir, 'is-implemented.js'), 'module.exports = function () { return false; };\n');
 
-    const rt = createRuntime({
+    const rt = createLoaderApplication({
         cacheDir: join(root, '.cache'),
         disableLock: true,
         enableCache: false,
         silent: true,
         enableNode: false,
-    });
+    }, root, { execution: false });
     try {
         const parent = join(dir, 'index.js');
         const info = rt.resolver.resolve('./is-implemented.js', parent);
@@ -57,13 +57,13 @@ Deno.test('cts resolve: file:// URL with encoded %23 path segment', () => {
     writeFileSync(join(dir, 'index.js'), 'export default 1;\n');
     writeFileSync(join(dir, 'shim.js'), 'export default 2;\n');
 
-    const rt = createRuntime({
+    const rt = createLoaderApplication({
         cacheDir: join(root, '.cache'),
         disableLock: true,
         enableCache: false,
         silent: true,
         enableNode: false,
-    });
+    }, root, { execution: false });
     try {
         // pathToFileURL-style: "#" must be %23 in the URL path
         const parentUrl = `file://${dir.replace(/#/g, '%23')}/index.js`;

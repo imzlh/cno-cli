@@ -3,6 +3,7 @@ import { TransformError } from '../../cts/src/errors.ts';
 import { Transformer } from '../../cts/src/source/transform.ts';
 import { OxcTranspiler, tryLoadOxc } from '../../cts/src/oxc.ts';
 
+const engine = import.meta.use('engine');
 const smap = import.meta.use('sourcemap');
 
 function throwPosition(code: string): { line: number; column: number } {
@@ -10,7 +11,7 @@ function throwPosition(code: string): { line: number; column: number } {
         code.indexOf("'decorated-cjs-sourcemap'"),
         code.indexOf('"decorated-cjs-sourcemap"'),
     );
-    ok(marker >= 0, `lowered CJS source must retain the probe throw:\n${code}`);
+    ok(marker >= 0, `lowered source must retain the probe throw:\n${code}`);
     const position = code.lastIndexOf('throw', marker);
     ok(position >= 0, `probe throw must have a generated position:\n${code}`);
     const prefix = code.slice(0, position);
@@ -20,21 +21,20 @@ function throwPosition(code: string): { line: number; column: number } {
 
 for (const backend of ['oxc', 'sucrase', 'failing-oxc'] as const) {
     for (const extension of ['ts', 'cts', 'tsx'] as const) {
-        Deno.test(`cts CJS decorators: ${backend} ${extension} maps the throw through TS and JSX removal`, () => {
+        Deno.test(`cts decorators: ${backend} ${extension} maps the throw through TS and JSX removal`, () => {
             const transformer = new Transformer({ sourceMaps: true });
             let nativeCalls = 0;
             if (backend === 'oxc') {
                 const oxc = tryLoadOxc();
-                ok(oxc, 'native OXC is required for CJS decorator source-map coverage');
+                ok(oxc, 'native OXC is required for decorator source-map coverage');
                 transformer.setOxc(oxc);
             } else if (backend === 'failing-oxc') {
                 transformer.setOxc(new OxcTranspiler({
                     version: 'source-map-fallback-test',
                     transpile(code, options) {
                         nativeCalls++;
-                        strictEqual(options?.kind, 'js');
-                        strictEqual(options?.isCjs, true);
-                        ok(!code.includes('type Removed'));
+                        strictEqual(options?.kind, extension === 'tsx' ? 'tsx' : 'ts');
+                        ok(code.includes('type Removed'));
                         throw new Error('native transform failed');
                     },
                     scanImports() { return []; },
@@ -57,7 +57,7 @@ module.exports = Subject;
 `;
 
             try {
-                const output = transformer.transformForCjs(source, filename, undefined, mapKey);
+                const output = transformer.transform(source, filename, extension, mapKey);
                 const generated = throwPosition(output);
                 const original = throwPosition(source);
                 const mapping = smap.getMapping(mapKey, generated.line, generated.column);
@@ -70,27 +70,28 @@ module.exports = Subject;
                     `${backend} ${extension} throw must map through removed types and JSX`);
 
                 const module = { exports: undefined as unknown };
-                new Function('module', output)(module);
+                const compiled = new engine.Module(output, mapKey, ['module']);
+                compiled.bind('module', module);
+                compiled.evalSync();
                 const Subject = module.exports as new () => { method(input: number): never };
                 const instance = new Subject();
                 let caught: unknown;
                 try { instance.method(1); } catch (error) { caught = error; }
                 ok(caught instanceof Error);
                 strictEqual(caught.message, 'decorated-cjs-sourcemap');
-                strictEqual(transformer.tookInlineSourceMap(mapKey), true,
-                    'mapped bytecode must stay source-cached');
-                strictEqual(transformer.tookInlineSourceMap(filename), false,
-                    'runtime identity owns the map marker');
+                ok(transformer.takeSourceMap(mapKey), 'mapped artifacts must retain their source map');
+                strictEqual(transformer.takeSourceMap(filename), void 0,
+                    'runtime identity owns the captured map');
                 if (backend === 'failing-oxc') strictEqual(nativeCalls, 1);
             } finally {
                 smap.remove(mapKey);
-                transformer.tookInlineSourceMap(mapKey);
+                transformer.takeSourceMap(mapKey);
             }
         });
     }
 }
 
-Deno.test('cts CJS decorators: native diagnostics trace through the TypeScript prepass without registering maps', () => {
+Deno.test('cts decorators: native diagnostics retain source positions without registering maps', () => {
     for (const sourceMaps of [true, false]) {
         for (const extension of ['cts', 'tsx']) {
             const filename = `decorator-cjs-diagnostic.${extension}`;
@@ -99,19 +100,18 @@ Deno.test('cts CJS decorators: native diagnostics trace through the TypeScript p
             const transformer = new Transformer({ sourceMaps });
             let nativeCalled = false;
             transformer.setOxc(new OxcTranspiler({
-                version: 'diagnostic-prepass-test',
+                version: 'diagnostic-source-test',
                 transpile(code, options) {
                     nativeCalled = true;
-                    strictEqual(options?.kind, 'js');
-                    ok(!code.includes('type Removed'));
-                    ok(!code.includes('<span'));
+                    strictEqual(options?.kind, extension === 'tsx' ? 'tsx' : 'ts');
+                    strictEqual(code, source);
                     const prefix = code.slice(0, code.indexOf('@decorate'));
                     const lines = prefix.split('\n');
                     throw new Error(`oxc: decorators: ${mapKey}:${lines.length}:${lines[lines.length - 1]!.length + 1}: invalid decorator target`);
                 },
                 scanImports() { return []; },
             }));
-            throws(() => transformer.transformForCjs(source, filename, undefined, mapKey), (error: unknown) => {
+            throws(() => transformer.transform(source, filename, extension, mapKey), (error: unknown) => {
                 ok(error instanceof TransformError);
                 strictEqual(error.fileName, filename);
                 strictEqual(error.line, 1);
@@ -121,12 +121,12 @@ Deno.test('cts CJS decorators: native diagnostics trace through the TypeScript p
             });
             strictEqual(nativeCalled, true);
             strictEqual(smap.has(mapKey), false);
-            strictEqual(transformer.tookInlineSourceMap(mapKey), false);
+            strictEqual(transformer.takeSourceMap(mapKey), void 0);
         }
     }
 });
 
-Deno.test('cts CJS decorators: real native diagnostics compose both preprocessing maps', () => {
+Deno.test('cts decorators: real native diagnostics map lowering through language removal', () => {
     const oxc = tryLoadOxc();
     ok(oxc, 'native OXC is required for diagnostic composition coverage');
     for (const sourceMaps of [true, false]) {
@@ -137,7 +137,7 @@ Deno.test('cts CJS decorators: real native diagnostics compose both preprocessin
             const transformer = new Transformer({ sourceMaps });
             transformer.setOxc(oxc);
 
-            throws(() => transformer.transformForCjs(source, filename, extension, mapKey), (error: unknown) => {
+            throws(() => transformer.transform(source, filename, extension, mapKey), (error: unknown) => {
                 ok(error instanceof TransformError);
                 strictEqual(error.fileName, filename);
                 strictEqual(error.line, 1);
@@ -145,7 +145,7 @@ Deno.test('cts CJS decorators: real native diagnostics compose both preprocessin
                 return true;
             });
             strictEqual(smap.has(mapKey), false);
-            strictEqual(transformer.tookInlineSourceMap(mapKey), false);
+            strictEqual(transformer.takeSourceMap(mapKey), void 0);
         }
     }
 });

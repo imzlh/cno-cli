@@ -12,9 +12,9 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
-import { buildInstallViewEdges, materializeNodeModules } from '../../cts/src/resolve/linker.ts';
+import { buildInstallViewEdges, materializeNodeModules } from '../../src/loader/linker.ts';
 import { readPkg } from '../../cts/src/resolve/pkg.ts';
-import type { ScanResult } from '../../cts/src/deps.ts';
+import type { ScanResult } from '../../src/loader/dependencies.ts';
 import { joinPaths, toPosixPath } from '../../cts/src/utils/path.ts';
 
 type Edge = ScanResult['edges'][number];
@@ -455,7 +455,7 @@ Deno.test('cts linker: install graph observes manifests changed after resolver c
 Deno.test('cts linker: materialize source never writes store package node_modules', () => {
     // Structural guard: materialize must only place under projectDir; store
     // soft links remain install-owned (npm.ts linkDependency).
-    const src = readFileSync(new URL('../../cts/src/resolve/linker.ts', import.meta.url), 'utf8');
+    const src = readFileSync(new URL('../../src/loader/linker.ts', import.meta.url), 'utf8');
     ok(!src.includes('linkViewEdge'), 'obsolete store-write view linker must stay gone');
     ok(src.includes('never writes the store'), 'store-read-only contract documented');
     ok(src.includes("skipNames: ['node_modules']"), 'hard body copy must skip store node_modules');

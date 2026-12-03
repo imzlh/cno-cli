@@ -13,7 +13,7 @@ import {
 } from '../../cts/src/pack/format.ts';
 import { bytesEqual, hasExpectedContent, safeExtractBaseName } from '../../cts/src/pack/integrity.ts';
 import { attributeViewId } from '../../cts/src/pack/identity.ts';
-import { sizeBucketForModule, summarizePackSizes } from '../../cts/src/pack/size.ts';
+import { sizeBucketForModule, summarizePackSizes } from '../../src/loader/pack-size.ts';
 import { moduleViewRef } from '../../cts/src/types.ts';
 import { schemeId } from '../../cts/src/utils/path.ts';
 

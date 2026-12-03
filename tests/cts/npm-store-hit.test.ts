@@ -17,8 +17,10 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
-import { createRuntime } from '../../cts/src/api/index.ts';
+import type { ConfigOptions } from '../../cts/src/api/index.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
+import { createLoaderApplication } from '../../src/loader/application.ts';
+import { CacheWorkflow } from '../../src/loader/cache-workflow.ts';
 
 function seedPkg(
     cacheDir: string,
@@ -68,6 +70,15 @@ function rtOpts(cacheDir: string, projectDir: string) {
     };
 }
 
+async function precacheProject(config: Partial<ConfigOptions>, projectDir: string) {
+    const application = createLoaderApplication(config, projectDir, { execution: false });
+    try {
+        return await new CacheWorkflow(application).scan([joinPaths(projectDir, 'main.ts')], projectDir);
+    } finally {
+        application.cleanup();
+    }
+}
+
 Deno.test('npm store hit: range resolves from flat store without meta.json', async () => {
     const root = makePosixTempDir('npm-store-hit');
     try {
@@ -85,13 +96,8 @@ Deno.test('npm store hit: range resolves from flat store without meta.json', asy
             dependencies: { host: '^1.0.0' },
         }));
 
-        const rt = createRuntime(rtOpts(cacheDir, projectDir), projectDir);
-
         // Must not throw ModuleNotFound / network — store hit path only.
-        const result = await rt.precache(
-            joinPaths(projectDir, 'main.ts'),
-            joinPaths(projectDir, 'main.ts'),
-        );
+        const result = await precacheProject(rtOpts(cacheDir, projectDir), projectDir);
         ok(result.errors.length === 0, `errors: ${JSON.stringify(result.errors)}`);
         const hostHit = result.modules.some(m => m.specPath.includes('npm:host@'));
         ok(hostHit, `expected host in modules: ${result.modules.map(m => m.specPath).join(', ')}`);
@@ -100,7 +106,6 @@ Deno.test('npm store hit: range resolves from flat store without meta.json', asy
         // No registry meta should have been required/created for dep range resolve.
         ok(!existsSync(join(cacheDir, 'npm', 'dep', 'meta.json')), 'must not fetch meta for store-hit range');
         ok(!existsSync(join(cacheDir, 'npm', 'host', 'meta.json')), 'must not fetch meta for store-hit range');
-        rt.cleanup();
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -115,15 +120,15 @@ Deno.test('npm store hit: a sole empty dependency name skips installation, inclu
         const plainDir = seedPkg(cacheDir, 'empty-name', '1.0.0', { '': '1.0.0' });
         const aliasDir = seedPkg(cacheDir, 'empty-alias', '1.0.0', { '': 'npm:missing-alias-target@1.0.0' });
 
-        const rt = createRuntime(rtOpts(cacheDir, projectDir), projectDir);
+        const application = createLoaderApplication(rtOpts(cacheDir, projectDir), projectDir, { execution: false });
         try {
             const parent = joinPaths(projectDir, 'main.ts');
-            strictEqual(rt.resolver.resolve('npm:empty-name@1.0.0', parent).localPath, joinPaths(plainDir, 'index.js'));
-            strictEqual(rt.resolver.resolve('npm:empty-alias@1.0.0', parent).localPath, joinPaths(aliasDir, 'index.js'));
+            strictEqual(application.resolver.resolve('npm:empty-name@1.0.0', parent).localPath, joinPaths(plainDir, 'index.js'));
+            strictEqual(application.resolver.resolve('npm:empty-alias@1.0.0', parent).localPath, joinPaths(aliasDir, 'index.js'));
             ok(!existsSync(join(cacheDir, 'npm', 'missing-alias-target', 'meta.json')));
             ok(!existsSync(join(cacheDir, 'npm', 'missing-alias-target@1.0.0')));
         } finally {
-            rt.cleanup();
+            application.cleanup();
         }
     } finally {
         rmSync(root, { recursive: true, force: true });
@@ -141,13 +146,11 @@ Deno.test('npm store hit: multi-version prefers matchLatest among store only', a
         seedPkg(cacheDir, 'host', '1.0.0', { dep: '^1.0.0' });
         writeFileSync(join(projectDir, 'main.ts'), `import 'npm:host@1.0.0';\n`);
 
-        const rt = createRuntime({
+        await precacheProject({
             ...rtOpts(cacheDir, projectDir),
             enableNode: true,
             nodeModulesMode: 'soft',
         }, projectDir);
-
-        await rt.precache(joinPaths(projectDir, 'main.ts'), joinPaths(projectDir, 'main.ts'));
         // Install graph links dep under host; without prior install link, store
         // match picks latest satisfying ^1.0.0 → 1.9.0.
         const hostNm = join(cacheDir, 'npm', 'host@1.0.0', 'node_modules', 'dep');
@@ -158,7 +161,6 @@ Deno.test('npm store hit: multi-version prefers matchLatest among store only', a
         } catch { /* hard or dir */ }
         const pkg = JSON.parse(readFileSync(join(verPath, 'package.json'), 'utf8'));
         strictEqual(pkg.version, '1.9.0');
-        rt.cleanup();
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -215,22 +217,13 @@ Deno.test('npm warm multi-package: complete views re-resolve under 2s', async ()
 
         // Cold-ish first pass (still store-only): builds any missing links.
         {
-            const rt1 = createRuntime(rtOpts(cacheDir, projectDir), projectDir);
-            const r1 = await rt1.precache(
-                joinPaths(projectDir, 'main.ts'),
-                joinPaths(projectDir, 'main.ts'),
-            );
+            const r1 = await precacheProject(rtOpts(cacheDir, projectDir), projectDir);
             ok(r1.errors.length === 0, `first pass errors: ${JSON.stringify(r1.errors)}`);
-            rt1.cleanup();
         }
 
         // Warm second pass — complete-view skip is the hot path.
         const t0 = performance.now();
-        const rt2 = createRuntime(rtOpts(cacheDir, projectDir), projectDir);
-        const r2 = await rt2.precache(
-            joinPaths(projectDir, 'main.ts'),
-            joinPaths(projectDir, 'main.ts'),
-        );
+        const r2 = await precacheProject(rtOpts(cacheDir, projectDir), projectDir);
         const elapsed = performance.now() - t0;
         ok(r2.errors.length === 0, `warm errors: ${JSON.stringify(r2.errors)}`);
         ok(elapsed < 2000, `warm multi-package precache took ${elapsed.toFixed(1)}ms (want <2000ms)`);
@@ -241,7 +234,6 @@ Deno.test('npm warm multi-package: complete views re-resolve under 2s', async ()
         // Deps remain linked under mid-x.
         ok(existsSync(join(midX, 'node_modules', 'leaf-a', 'package.json')));
         ok(existsSync(join(midX, 'node_modules', 'leaf-b', 'package.json')));
-        rt2.cleanup();
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -264,7 +256,6 @@ Deno.test('npm cycle: mutual deps finish without hang', async () => {
         seedPkg(cacheDir, 'cycle-b', '1.0.0', { 'cycle-a': '1.0.0' });
         writeFileSync(join(projectDir, 'main.ts'), `import 'npm:cycle-a@1.0.0';\n`);
 
-        const rt = createRuntime(rtOpts(cacheDir, projectDir), projectDir);
         let timedOut = false;
         const wall = new Promise<never>((_, reject) => {
             setTimeout(() => {
@@ -274,7 +265,7 @@ Deno.test('npm cycle: mutual deps finish without hang', async () => {
         });
         const t0 = performance.now();
         const result = await Promise.race([
-            rt.precache(joinPaths(projectDir, 'main.ts'), joinPaths(projectDir, 'main.ts')),
+            precacheProject(rtOpts(cacheDir, projectDir), projectDir),
             wall,
         ]);
         const elapsed = performance.now() - t0;
@@ -289,7 +280,6 @@ Deno.test('npm cycle: mutual deps finish without hang', async () => {
             existsSync(join(bToA, 'package.json')) || existsSync(bToA),
             `expected cycle link a→b or b→a`,
         );
-        rt.cleanup();
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -310,11 +300,7 @@ Deno.test('npm warm: incomplete package view is repaired on second pass', async 
 
         writeFileSync(join(projectDir, 'main.ts'), `import 'npm:hollow@1.0.0';\n`);
 
-        const rt = createRuntime(rtOpts(cacheDir, projectDir), projectDir);
-        const result = await rt.precache(
-            joinPaths(projectDir, 'main.ts'),
-            joinPaths(projectDir, 'main.ts'),
-        );
+        const result = await precacheProject(rtOpts(cacheDir, projectDir), projectDir);
         ok(result.errors.length === 0, `errors: ${JSON.stringify(result.errors)}`);
         // Repair: installDependencies links the missing dep from the store.
         const linked = join(hostDir, 'node_modules', 'need-me');
@@ -331,7 +317,6 @@ Deno.test('npm warm: incomplete package view is repaired on second pass', async 
         ok(existsSync(join(depDir, 'package.json')));
         ok(!existsSync(join(cacheDir, 'npm', 'need-me', 'meta.json')), 'repair must not need meta');
         ok(!existsSync(join(cacheDir, 'npm', 'hollow', 'meta.json')), 'repair must not need meta');
-        rt.cleanup();
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

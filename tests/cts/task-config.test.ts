@@ -1,7 +1,7 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { LockStore } from '../../cts/src/lock.ts';
-import { loadTasks } from '../../cts/src/task.ts';
+import { loadTasks } from '../../src/tasks/index.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 

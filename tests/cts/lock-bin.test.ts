@@ -6,8 +6,8 @@ import { createConfig } from '../../cts/src/config.ts';
 import { ErrorKind } from '../../cts/src/errors.ts';
 import { LockStore } from '../../cts/src/lock.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
-import { TypeScriptRuntime } from '../../cts/src/runtime/index.ts';
-import { BinResolver } from '../../cts/src/task.ts';
+import { createLoaderApplication } from '../../src/loader/application.ts';
+import { BinResolver } from '../../src/tasks/index.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
 
 Deno.test('cts lock: flush opens a fresh writable DB and persists pending entries', () => {
@@ -17,7 +17,6 @@ Deno.test('cts lock: flush opens a fresh writable DB and persists pending entrie
         store.setModule({
             specPath: 'npm:pkg@1.0.0/mod.ts',
             localPath: joinPaths(root, 'cache', 'pkg', 'mod.ts'),
-            format: 'esm',
             fileKind: 'source',
         });
         store.setSource('pkg', '/project/main.ts', 'npm:pkg@1.0.0/mod.ts');
@@ -35,7 +34,6 @@ Deno.test('cts lock: flush opens a fresh writable DB and persists pending entrie
             deepStrictEqual(read.getModule('npm:pkg@1.0.0/mod.ts'), {
                 specPath: 'npm:pkg@1.0.0/mod.ts',
                 localPath: joinPaths(root, 'cache', 'pkg', 'mod.ts'),
-                format: 'esm',
                 fileKind: 'source',
             });
             strictEqual(read.getSource('pkg', '/project/main.ts'), 'npm:pkg@1.0.0/mod.ts');
@@ -66,7 +64,6 @@ Deno.test('cts lock: single persist surface is flush (no rewrite dual name)', ()
         store.setModule({
             specPath: 'file:///single.ts',
             localPath: joinPaths(root, 'single.ts'),
-            format: 'esm',
             fileKind: 'source',
         });
         store.flush();
@@ -84,7 +81,6 @@ Deno.test('cts lock: single persist surface is flush (no rewrite dual name)', ()
         resolver2.lockStore.setModule({
             specPath: 'file:///via-resolver.ts',
             localPath: joinPaths(root, 'via-resolver.ts'),
-            format: 'esm',
             fileKind: 'source',
         });
         resolver2.flushLock();
@@ -110,7 +106,6 @@ Deno.test('cts lock: close persists pending entries before the DB is opened', ()
         store.setModule({
             specPath: 'npm:close@1.0.0/mod.ts',
             localPath: joinPaths(root, 'cache', 'close', 'mod.ts'),
-            format: 'esm',
             fileKind: 'source',
         });
         strictEqual(store.dirtyCount, 1);
@@ -121,7 +116,6 @@ Deno.test('cts lock: close persists pending entries before the DB is opened', ()
             deepStrictEqual(read.getModule('npm:close@1.0.0/mod.ts'), {
                 specPath: 'npm:close@1.0.0/mod.ts',
                 localPath: joinPaths(root, 'cache', 'close', 'mod.ts'),
-                format: 'esm',
                 fileKind: 'source',
             });
         } finally {
@@ -163,10 +157,10 @@ Deno.test('cts lock: findModuleSpecsByPrefix merges pending and persisted specs'
     const root = makePosixTempDir('lock-prefix');
     try {
         const store = new LockStore(root, false);
-        store.setModule({ specPath: 'npm:a@1.0.0/index.ts', localPath: '/a.ts', format: 'esm', fileKind: 'source' });
+        store.setModule({ specPath: 'npm:a@1.0.0/index.ts', localPath: '/a.ts', fileKind: 'source' });
         store.flush();
-        store.setModule({ specPath: 'npm:a@1.0.0/sub.ts', localPath: '/sub.ts', format: 'esm', fileKind: 'source' });
-        store.setModule({ specPath: 'npm:b@1.0.0/index.ts', localPath: '/b.ts', format: 'esm', fileKind: 'source' });
+        store.setModule({ specPath: 'npm:a@1.0.0/sub.ts', localPath: '/sub.ts', fileKind: 'source' });
+        store.setModule({ specPath: 'npm:b@1.0.0/index.ts', localPath: '/b.ts', fileKind: 'source' });
 
         deepStrictEqual(store.findModuleSpecsByPrefix('npm:a@1.0.0/').sort(), [
             'npm:a@1.0.0/index.ts',
@@ -184,7 +178,7 @@ Deno.test('cts runtime lock: discovers project lock read-only and --no-lock skip
         mkdirSync(join(root, 'src'), { recursive: true });
         writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'lock-runtime-target' }));
         const store = new LockStore(root, false);
-        store.setModule({ specPath: 'npm:a@1.0.0/index.ts', localPath: '/a.ts', format: 'esm', fileKind: 'source' });
+        store.setModule({ specPath: 'npm:a@1.0.0/index.ts', localPath: '/a.ts', fileKind: 'source' });
         store.flush();
         store.close();
 
@@ -193,27 +187,27 @@ Deno.test('cts runtime lock: discovers project lock read-only and --no-lock skip
             enableOxc: false,
             silent: true,
         });
-        const runtime = new TypeScriptRuntime(cfg, joinPaths(root, 'src'));
+        const runtime = createLoaderApplication(cfg, joinPaths(root, 'src'), { execution: false });
         try {
             strictEqual(runtime.resolver.lockPath, joinPaths(root, 'cts.lock'));
             strictEqual(runtime.resolver.lockStore.writable, false);
             ok(runtime.resolver.lockStore.getModule('npm:a@1.0.0/index.ts'));
         } finally {
-            LockStore.closeAllFast();
+            runtime.cleanup();
         }
 
-        const noLock = new TypeScriptRuntime(createConfig({
+        const noLock = createLoaderApplication({
             cacheDir: joinPaths(root, 'cache'),
             disableLock: true,
             enableOxc: false,
             silent: true,
-        }), joinPaths(root, 'src'));
+        }, joinPaths(root, 'src'), { execution: false });
         try {
             ok(noLock.resolver.lockPath !== joinPaths(root, 'cts.lock'));
             strictEqual(noLock.resolver.lockStore.enabled, false);
             strictEqual(noLock.resolver.lockStore.getModule('npm:a@1.0.0/index.ts'), undefined);
         } finally {
-            LockStore.closeAllFast();
+            noLock.cleanup();
         }
     } finally {
         rmSync(root, { recursive: true, force: true });
@@ -274,7 +268,7 @@ Deno.test('cts bin resolver: prefers local node_modules bin over lock index', ()
             // `reason` is platform-specific by design. The fixture writes a POSIX
             // `#!/bin/sh` shim into node_modules/.bin with no .cmd/.bat sibling.
             // On Windows resolveEntry() takes the documented fallback at
-            // cts/src/task.ts:276 ('win-posix-shim-entry'); on POSIX it takes the
+            // src/tasks/index.ts:276 ('win-posix-shim-entry'); on POSIX it takes the
             // branch at :280 ('unix-shim-entry'). `entry` and `fallback` — the
             // parts that actually matter — are identical on both.
             strictEqual(

@@ -12,14 +12,6 @@ const repository = fileURLToPath(new URL('../../', import.meta.url));
 const cno = resolve(process.env.CNO_NATIVE_BIN ?? join(repository, 'build/stage/cno'));
 
 async function bundle(contents, globalName) {
-    const stubs = {
-        '../types': 'export const moduleEvaluationKey = x => x; export const moduleRef = x => x;',
-        '../errors': 'export const isResolutionMiss = () => false; export const requireCycleError = () => {}; export const setErrorCode = () => {};',
-        '../resolve/builtins': 'export const builtinModuleNames = () => [];',
-        '../runtime-builtin': 'export const canonicalRuntimeBuiltinSpecifier = x => x; export const isRuntimeBuiltinSpecifier = () => false; export const runtimeBuiltinSpecifiers = () => [];',
-        '../utils': 'export const errMsg = String; export const log = { warn() {}, debug() {} };',
-        '../module-hooks': 'export const hasModuleLoadHooks = () => false; export const hasModuleResolveHooks = () => false; export const registerModuleHooks = () => {}; export const runModuleLoadHooks = () => {}; export const runModuleResolveHooks = () => {};',
-    };
     const result = await build({
         absWorkingDir: repository,
         bundle: true,
@@ -28,20 +20,7 @@ async function bundle(contents, globalName) {
         platform: 'neutral',
         target: 'es2024',
         write: false,
-        define: { 'import.meta.use': '__test_use__' },
-        plugins: [{
-            name: 'isolate-bridge-dependencies',
-            setup(build) {
-                build.onResolve({ filter: /^\.\.\// }, args => {
-                    if (args.importer.endsWith('/cts/src/compile/bridge.ts') && args.path in stubs) {
-                        return { path: args.path, namespace: 'bridge-test-stub' };
-                    }
-                });
-                build.onLoad({ filter: /.*/, namespace: 'bridge-test-stub' }, args => ({
-                    contents: stubs[args.path],
-                }));
-            },
-        }],
+        define: { 'import.meta.use': '__test_use__', __CNO_EMBEDDED__: 'true' },
         stdin: { contents, resolveDir: repository },
     });
     assert.deepEqual(result.outputFiles.length, 1);
@@ -52,12 +31,11 @@ test('native evbus bridge: real sandbox realms, ownership, GC and legacy slots',
     skip: !existsSync(cno) && `native binary not found: ${cno}`,
     timeout: 60_000,
 }, async () => {
-    const [ctsSource, cnoSource] = await Promise.all([
+    const [loaderSource, cnoSource] = await Promise.all([
         bundle(`
-            export { installInternalBridge } from './cts/src/compile/bridge.ts';
-            export { getInternalBridge } from './cts/src/compile/internal-registry.ts';
-            export { getNodeModuleInterop } from './cts/src/compile/node-interop.ts';
-        `, '__ctsBridge'),
+            export { installModuleLoader } from './cno/src/node/_internal/module-loader.ts';
+            export { getCtsBridge } from './cno/src/node/_internal/cts-bridge.ts';
+        `, '__loaderBridge'),
         bundle(`
             export { getCtsBridge, registerNodeModuleInterop } from './cno/src/node/_internal/cts-bridge.ts';
         `, '__cnoBridge'),
@@ -74,47 +52,49 @@ const namespace = 'cts.internal';
 const key = 'bridge';
 const saved = bus.get(namespace, key);
 const hadSaved = bus.has(namespace, key);
-const ctsSource = ${JSON.stringify(ctsSource)};
+const loaderSource = ${JSON.stringify(loaderSource)};
 const cnoSource = ${JSON.stringify(cnoSource)};
-${ctsSource}
+${loaderSource}
 function assert(value, message) { if (!value) throw new Error(message); }
 function sandbox() {
     const realm = new engine.Sandbox();
     realm.global.__test_use__ = __test_use__;
     return realm;
 }
-function install(cts, label) {
-    const cache = new Map();
-    cts.installInternalBridge(() => () => label, () => undefined, cache,
-        { getInfo: spec => ({ localPath: '/local/' + spec }) }, {
-            replaceCache() {}, resetCache() {}, replaceExtensions() {}, resetExtensions() {},
-        });
+function install(loader, label) {
+    return loader.installModuleLoader({
+        entry: void 0,
+        resolve: specPath => ({ specPath, localPath: '/local/' + specPath }),
+        require: () => label,
+        requireSource: () => label,
+        getModule: () => void 0,
+    }, { builtinModules: [] });
 }
 try {
     // Initial registration in a long-lived realm must not be transferred to a
     // second, short-lived realm when that realm reinstalls CTS.
     bus.delete(namespace, key);
     let owner = sandbox();
-    owner.call(ctsSource);
-    install(owner.global.__ctsBridge, 'owner');
+    owner.call(loaderSource);
+    install(owner.global.__loaderBridge, 'owner');
     const ownedBridge = bus.get(namespace, key);
     const ownedInterop = ownedBridge.nodeModuleInterop;
-    assert(owner.global.__ctsBridge.getInternalBridge() === ownedBridge, 'owner bridge identity');
+    assert(owner.global.__loaderBridge.getCtsBridge() === ownedBridge, 'owner bridge identity');
 
     let observer = sandbox();
     observer.call("Object.defineProperty(globalThis, Symbol.for('cts.internal'), {value: 'sentinel', configurable: false})");
     observer.call(cnoSource);
     observer.call('__cnoBridge.registerNodeModuleInterop(() => {})');
     assert(observer.global.__cnoBridge.getCtsBridge() === ownedBridge, 'CNO sandbox sees owner bridge');
-    observer.call(ctsSource);
-    install(observer.global.__ctsBridge, 'observer');
-    assert(observer.global.__ctsBridge.getInternalBridge() === ownedBridge, 'sandbox reinstall identity');
-    assert(observer.global.__ctsBridge.getNodeModuleInterop() === ownedInterop, 'sandbox interop identity');
+    observer.call(loaderSource);
+    install(observer.global.__loaderBridge, 'observer');
+    assert(observer.global.__loaderBridge.getCtsBridge() === ownedBridge, 'sandbox reinstall identity');
+    assert(ownedBridge.nodeModuleInterop === ownedInterop, 'sandbox interop identity');
     assert(observer.call("globalThis[Symbol.for('cts.internal')]") === 'sentinel', 'non-configurable slot preserved');
     observer = null;
     engine.gc.run();
     assert(bus.get(namespace, key) === ownedBridge, 'sandbox reinstall transferred ownership');
-    assert(__ctsBridge.getInternalBridge() === ownedBridge, 'main cached evbus sees sandbox bridge');
+    assert(__loaderBridge.getCtsBridge() === ownedBridge, 'main cached evbus sees sandbox bridge');
     owner = null;
     engine.gc.run();
     assert(!bus.has(namespace, key), 'owner sandbox cleanup must remove its entry');
@@ -133,18 +113,19 @@ try {
     early.call(cnoSource);
     early.call('__cnoBridge.registerNodeModuleInterop(interop => { interop.getCache = () => __cnoBridge.getCtsBridge() })');
     assert(!bus.has(namespace, key), 'CNO-before-CTS must wait without owning a bridge');
-    install(__ctsBridge, 'main');
+    const disposeMain = install(__loaderBridge, 'main');
     const pending = bus.get(namespace, key);
     const pendingInterop = pending.nodeModuleInterop;
     assert(seen.count === 0, 'collected sandbox received a bridge-ready event');
-    assert(__ctsBridge.getInternalBridge() === pending, 'main must own the bridge');
+    assert(__loaderBridge.getCtsBridge() === pending, 'main must own the bridge');
     assert(early.global.__cnoBridge.getCtsBridge() === pending, 'early CNO bridge identity');
     assert(pendingInterop.getCache() === pending, 'early CNO did not register its interop');
     early = null;
     engine.gc.run();
     assert(bus.get(namespace, key) === pending, 'sandbox cleanup removed main-owned bridge');
-    assert(__ctsBridge.getNodeModuleInterop() === pendingInterop, 'interop changed after sandbox GC');
+    assert(pending.nodeModuleInterop === pendingInterop, 'interop changed after sandbox GC');
     assert(pendingInterop.getCache() === pending, 'sandbox interop cannot read bridge after GC');
+    disposeMain();
     console.log('native evbus module bridge: ok');
 } finally {
     bus.delete(namespace, key);

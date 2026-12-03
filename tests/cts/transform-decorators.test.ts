@@ -5,7 +5,7 @@ import { OxcTranspiler, tryLoadOxc } from '../../cts/src/oxc.ts';
 
 const engine = import.meta.use('engine');
 
-Deno.test('cts: ESM decorators retry through Sucrase after an OXC failure', () => {
+Deno.test('cts: decorators retry through Sucrase after an OXC failure', () => {
     const transformer = new Transformer({ sourceMaps: false });
     let oxcCalls = 0;
     transformer.setOxc(new OxcTranspiler({
@@ -29,13 +29,13 @@ Deno.test('cts: ESM decorators retry through Sucrase after an OXC failure', () =
     ok(output.includes('Subject'), output);
 });
 
-Deno.test('cts: CJS TSX preprocessing preserves decorators for OXC', () => {
+Deno.test('cts: TSX source reaches OXC without an execution-mode prepass', () => {
     const transformer = new Transformer({ sourceMaps: false });
     let receivedCode = '';
     let receivedKind: string | undefined;
     let receivedIsCjs: boolean | undefined;
     transformer.setOxc(new OxcTranspiler({
-        version: 'cjs-tsx-prepass-test',
+        version: 'tsx-source-test',
         transpile(code, options) {
             receivedCode = code;
             receivedKind = options?.kind;
@@ -53,18 +53,16 @@ Deno.test('cts: CJS TSX preprocessing preserves decorators for OXC', () => {
         }
     `;
 
-    const code = transformer.transformForCjs(source, 'decorated-subject.tsx');
-    strictEqual(receivedKind, 'js');
-    strictEqual(receivedIsCjs, true);
-    ok(receivedCode.includes('@decorate'), receivedCode);
-    ok(!receivedCode.includes('<span'), receivedCode);
-    ok(!receivedCode.includes(': any') && !receivedCode.includes(': unknown'), receivedCode);
+    const code = transformer.transform(source, 'decorated-subject.tsx');
+    strictEqual(receivedKind, 'tsx');
+    strictEqual(receivedIsCjs, undefined);
+    strictEqual(receivedCode, source);
     const module = { exports: undefined as unknown };
     new Function('module', 'exports', code)(module, module.exports);
     strictEqual(module.exports, 42);
 });
 
-Deno.test('cts: decorated JavaScript in a CommonJS package loads through the CJS path', async () => {
+Deno.test('cts: decorated JavaScript loads independently of package execution metadata', async () => {
     const oxc = tryLoadOxc();
     ok(oxc, 'native OXC is required');
     const source = 'function decorate(value) { return value; }\n@decorate class Subject {}\nmodule.exports = Subject;';
@@ -76,7 +74,7 @@ Deno.test('cts: decorated JavaScript in a CommonJS package loads through the CJS
         const entry = join(directory, 'entry.mjs');
         Deno.writeTextFileSync(entry, `
             import result from './subject.js';
-            if (typeof result !== 'function') throw new Error('unexpected decorated CJS export');
+            if (typeof result !== 'function') throw new Error('unexpected decorated export');
         `);
         const result = await new Deno.Command(Deno.execPath(), {
             args: ['run', '--no-lock', '--disable-cache', entry],

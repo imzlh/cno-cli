@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import setArgs, {
     buildDenoArgs,
@@ -24,13 +24,11 @@ import {
     toPosixPath,
 } from '../../cno/src/utils/path.ts';
 import { isPosixCompatible } from '../../cno/src/utils/platform.ts';
-import { bridgeCjsToEsm } from '../../cts/src/compile/bridge.ts';
-import { clearDirPathsCache, buildPaths } from '../../cts/src/compile/cjs.ts';
+import { createConfig } from '../../cts/src/config.ts';
 import { runAsync, runSync, StepType } from '../../cts/src/flow.ts';
+import { createStandaloneLoader } from '../../cts/src/runtime/standalone.ts';
 import { ensureDir, ensureDirAsync } from '../../cts/src/utils/io.ts';
 import { withTempDir } from '../_helpers/temp.ts';
-
-const engine = import.meta.use('engine');
 
 type FlowGenerator<T> = Generator<{ type: StepType; [key: string]: unknown }, T, unknown>;
 
@@ -367,69 +365,39 @@ Deno.test('cts io: recursive directory creation rejects a same-named file', asyn
     });
 });
 
-Deno.test('cts cjs: buildPaths walks parent node_modules directories and caches', () => {
-    clearDirPathsCache();
-    const first = buildPaths('/a/b/c');
-    deepStrictEqual(first, [
-        '/a/b/c/node_modules',
-        '/a/b/node_modules',
-        '/a/node_modules',
-    ]);
-    strictEqual(buildPaths('/a/b/c'), first);
-    clearDirPathsCache();
-    ok(buildPaths('/a/b/c') !== first);
-});
+Deno.test('cts module results: function and arbitrary named exports keep identity without globals', async () => {
+    await withTempDir('runtime-result-names', async root => {
+        const before = Object.getOwnPropertyNames(globalThis);
+        const loader = createStandaloneLoader(createConfig({
+            cacheDir: `${root}/cache`, disableLock: true, enableCache: false,
+            enableOxc: false, silent: true,
+        }));
+        try {
+            const callable = await loader.runtime.evaluateSource(`
+                function Ajv2020() {}
+                module.exports = Object.assign(Ajv2020, {
+                    Ajv2020, ValidationError: class ValidationError extends Error {},
+                });
+            `, `${root}/function-result.js`);
+            strictEqual(callable.default, callable.Ajv2020);
+            strictEqual(typeof callable.default, 'function');
+            strictEqual(typeof callable.ValidationError, 'function');
 
-Deno.test('cts cjs bridge: exposes named exports attached to function exports', () => {
-    function Ajv2020() {}
-    Object.assign(Ajv2020, {
-        Ajv2020,
-        ValidationError: class ValidationError extends Error {},
+            const namespace = await loader.runtime.evaluateSource(`
+                module.exports = {
+                    exports: { kind: 'exports' },
+                    module: { kind: 'module' },
+                    require: () => 'require',
+                    'module.exports': { kind: 'result key' },
+                    'not an identifier\\n"quoted"': { kind: 'arbitrary name' },
+                };
+            `, `${root}/named-result.js`);
+            const result = namespace.default as Record<string, unknown>;
+            for (const name of Object.keys(result)) strictEqual(namespace[name], result[name]);
+            deepStrictEqual(Object.keys(namespace).sort(), ['default', ...Object.keys(result)].sort());
+            deepStrictEqual(Object.getOwnPropertyNames(globalThis), before);
+        } finally {
+            loader.dispose();
+        }
     });
-
-    const mod = bridgeCjsToEsm('/tmp/cjs-function-export.js', {}, Ajv2020);
-    engine.promiseResult(mod.eval());
-    strictEqual(mod.namespace.default, Ajv2020);
-    strictEqual(mod.namespace.Ajv2020, Ajv2020);
-    ok(typeof mod.namespace.ValidationError === 'function');
-});
-
-Deno.test('cts cjs bridge: exports real names without a temporary global slot', () => {
-    const bridgeGlobals = () => Object.getOwnPropertyNames(globalThis)
-        .filter((name) => name.startsWith('__cts_cjs_bridge_'));
-    deepStrictEqual(bridgeGlobals(), []);
-
-    const exportsBinding = { kind: 'exports' };
-    const moduleBinding = { kind: 'module' };
-    const requireBinding = () => 'require';
-    const moduleExportsBinding = { kind: 'real module.exports key' };
-    const stringBinding = { kind: 'arbitrary string name' };
-    const cjsExports = {
-        exports: exportsBinding,
-        module: moduleBinding,
-        require: requireBinding,
-        'module.exports': moduleExportsBinding,
-        'not an identifier\n"quoted"': stringBinding,
-    };
-
-    const mod = bridgeCjsToEsm('/tmp/cjs-dynamic-export-names.cjs', {}, cjsExports);
-    deepStrictEqual(bridgeGlobals(), [], 'constructing the wrapper must not publish exports globally');
-    engine.promiseResult(mod.eval());
-    deepStrictEqual(bridgeGlobals(), [], 'evaluating the wrapper must not leave bridge globals behind');
-
-    const ns = mod.namespace;
-    strictEqual(ns.default, cjsExports);
-    strictEqual(ns['module.exports'], moduleExportsBinding);
-    strictEqual(ns.exports, exportsBinding);
-    strictEqual(ns.module, moduleBinding);
-    strictEqual(ns.require, requireBinding);
-    strictEqual(ns['not an identifier\n"quoted"'], stringBinding);
-    deepStrictEqual(Object.keys(ns).sort(), [
-        'default',
-        'exports',
-        'module',
-        'module.exports',
-        'not an identifier\n"quoted"',
-        'require',
-    ]);
 });

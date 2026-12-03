@@ -2,14 +2,13 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CjsLoader, type CjsDeps } from '../../cts/src/compile/cjs.ts';
 import { createConfig } from '../../cts/src/config.ts';
-import { createRuntime } from '../../cts/src/api/index.ts';
+import { PayloadKind } from '../../cts/src/model/module.ts';
+import { createLoaderApplication } from '../../src/loader/application.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
 import { bunPayloadViewName, bunPayloadViewRef, canonicalBunSpecifier, isBunSpecifier } from '../../cts/src/resolve/bun-specifier.ts';
 import { PackHandler } from '../../cts/src/resolve/protocols/pack.ts';
 import type { PackManifest } from '../../cts/src/pack/format.ts';
-import type { ModuleInfo } from '../../cts/src/types.ts';
 
 function bunSources(cacheDir: string): string {
     const dir = join(cacheDir, 'bun');
@@ -407,84 +406,15 @@ Deno.test('cts bun resolver: Bun paths into node and shared sources reject escap
     }
 });
 
-function bunLoader() {
-    const resolutions: string[] = [];
-    const loads: string[] = [];
-    const bun = { api: 'bun' };
-    // The synthetic `bun` namespace carries the Bun object's keys and no `default`.
-    const bunNs = { argv: [] };
-    const sqliteNs = { Database: class {}, SQLiteError: class {}, constants: {}, Statement: class {} };
-    const sqlite = { ...sqliteNs, default: sqliteNs.Database };
-    const deps: CjsDeps = {
-        resolveBuiltin(name): ModuleInfo {
-            resolutions.push(name);
-            if (name !== 'bun' && name !== 'bun:sqlite') throw new Error(`unexpected builtin ${name}`);
-            return { specPath: name, localPath: `/payload/${name === 'bun' ? 'index' : 'sqlite'}.js`, format: 'esm', fileKind: 'source' };
-        },
-        loadEsmSync(info) {
-            loads.push(info.specPath);
-            return info.specPath === 'bun' ? bunNs : sqlite;
-        },
-        bunObject(info) {
-            if (info.specPath !== 'bun') throw new Error(`unexpected bunObject ${info.specPath}`);
-            return bun;
-        },
-        resolveExternal() { throw new Error('bun must never reach the external resolver'); },
-        prepareSource: () => null,
-    };
-    return { loader: new CjsLoader(deps), resolutions, loads, bun, sqlite };
-}
-
-Deno.test('cts bun cjs: require("bun") is the ESM default and require.resolve is canonical', () => {
-    const { loader, bun, loads } = bunLoader();
-    const require = loader.mkRequire('/project/entry.cjs');
-    strictEqual(require.resolve('bun'), 'bun');
-    strictEqual(require.resolve('bun:index'), 'bun');
-    strictEqual(require.resolve('bun:sqlite'), 'bun:sqlite');
-    strictEqual(require.resolve.paths('bun'), null);
-    strictEqual(require.resolve.paths('bun:sqlite'), null);
-    strictEqual(require('bun'), bun);
-    strictEqual(require('bun:index'), bun);
-    strictEqual(require('bun'), bun, 'identity is stable across calls');
-    strictEqual(Reflect.get(require('bun') as object, 'default'), undefined);
-    deepStrictEqual(loads, ['bun'], 'payload is evaluated once');
-});
-
-Deno.test('cts bun cjs: require("bun:sqlite") is a stable namespace-like object', () => {
-    const { loader, sqlite } = bunLoader();
-    const require = loader.mkRequire('/project/entry.cjs');
-    const view = require('bun:sqlite') as Record<string, unknown>;
-    strictEqual(require('bun:sqlite'), view);
-    strictEqual(view.__esModule, true);
-    strictEqual(view.Database, sqlite.Database);
-    strictEqual(view.default, sqlite.default);
-    strictEqual(view.SQLiteError, sqlite.SQLiteError);
-    ok('constants' in view && 'Statement' in view);
-});
-
-Deno.test('cts bun cjs: unknown or malformed bun:* never reaches deps', () => {
-    const { loader, resolutions } = bunLoader();
-    const require = loader.mkRequire('/project/entry.cjs');
-    for (const id of ['bun:', 'bun:../node', 'BUN:sqlite']) {
-        for (const op of [() => require(id), () => require.resolve(id)]) {
-            throws(op, (e: unknown) => Reflect.get(e as object, 'code') === 'ERR_UNKNOWN_BUILTIN_MODULE', id);
-        }
-        strictEqual(require.resolve.paths(id), null);
-    }
-    deepStrictEqual(resolutions, []);
-});
-
-Deno.test('cts bun esm: default import is the Bun object, but the namespace has no default key', async () => {
+Deno.test('cts bun: imports and require share the Bun object while its namespace hides default', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cts-bun-esm-'));
     const cacheDir = join(root, 'cache');
     const bunDir = join(cacheDir, 'bun');
     mkdirSync(join(bunDir, 'sqlite'), { recursive: true });
-    // Mirrors the real payload: `export default Bun` plus extra named exports that
-    // native Bun does not expose (payloadOnly), and lifecycle values that exist
-    // only as Bun object properties (argv).
+    // Match setup-managed source publication through the lexical result channel.
     writeFileSync(join(bunDir, 'index.ts'), [
         'const Bun = { argv: ["a"], env: { K: "v" }, version: "1.0.0", sleep() { return 1; } };',
-        'export const payloadOnly = 1;',
+        'Object.assign(exports, Bun); module.exports = Bun;',
         'export default Bun;',
         '',
     ].join('\n'));
@@ -516,37 +446,38 @@ Deno.test('cts bun esm: default import is the Bun object, but the namespace has 
         '  stable: require("bun") === a,',
         '  noDefault: a.default === undefined && !("default" in a),',
         '  resolved: require.resolve("bun"),',
+        '  alias: require("bun:index") === a && require.resolve("bun:index") === "bun",',
+        '  sqlite: require("bun:sqlite").default === require("bun:sqlite").Database,',
         '};',
         '',
     ].join('\n'));
 
-    const rt = createRuntime({
+    const application = createLoaderApplication({
         cacheDir, disableLock: true, enableCache: false,
         silent: true, enableNode: false,
-    });
+    }, root);
     try {
-        const entry = await rt.loadEntry(join(root, 'a.mjs'), {}, 'js');
-        await rt.compiler.evalTracked(entry);
+        await application.runtime.evaluateEntry(join(root, 'a.mjs'), join(root, 'entry.js'));
         const esm = Reflect.get(globalThis, '__bunProbe');
         strictEqual(esm.hasDefault, false, 'namespace must not own default');
         strictEqual(esm.dynHasDefault, false, 'dynamic import namespace must not own default');
         deepStrictEqual(esm.keys, ['argv', 'env', 'version', 'sleep'], 'keys are Object.keys(Bun)');
-        ok(!esm.names.includes('default') && !esm.names.includes('payloadOnly'), String(esm.names));
+        ok(!esm.names.includes('default'), String(esm.names));
         strictEqual(esm.dynIsNs, true, 'namespace identity is stable across static and dynamic import');
         strictEqual(esm.dynStable, true);
         strictEqual(esm.named, true, 'named imports bind Bun object properties');
         strictEqual(esm.sqliteDefault, true);
 
-        // CJS shares the same cached module and the same Bun object.
-        const cjs = await rt.loadModule(join(root, 'b.cjs'), {}, 'js');
-        await rt.compiler.evalTracked(cjs);
+        await application.runtime.import(join(root, 'b.cjs'), join(root, 'entry.js'));
         const c = Reflect.get(globalThis, '__bunCjsProbe');
         strictEqual(c.identity, true, 'require("bun") must be the ESM default object');
         strictEqual(c.stable, true);
         strictEqual(c.noDefault, true);
         strictEqual(c.resolved, 'bun');
+        strictEqual(c.alias, true);
+        strictEqual(c.sqlite, true);
     } finally {
-        rt.cleanup();
+        application.cleanup();
         for (const key of ['__bunProbe', '__bunCjsProbe', '__bunDefault']) Reflect.deleteProperty(globalThis, key);
         rmSync(root, { recursive: true, force: true });
     }
@@ -562,9 +493,8 @@ Deno.test('cts bun pack: the hidden implementation view resolves from setup sour
     // A pack holds the canonical edge only: no bun module and no payload view.
     const manifest: PackManifest = {
         entry,
-        modules: { [entry]: { localPath: entryPath, format: 'esm', fileKind: 'source', offset: 0, length: 0, sourceOffset: 0, sourceLength: 0 } },
+        modules: { [entry]: { payloadKind: PayloadKind.JavaScript, source: { offset: 0, length: 0 } } },
         edges: {},
-        bytecodeVersion: 'test',
     };
     const resolver = new ModuleResolver(createConfig({
         cacheDir, disableLock: true, silent: true,

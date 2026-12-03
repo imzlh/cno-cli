@@ -47,9 +47,10 @@ assert.ok(cliSource.includes("await import('./commands/test')"));
 const cliScript = await script(cliSource.replace("await import('./commands/test')", 'await __test_import__()') + `
     globalThis.cli = { mainEntry, installRequestExitCodeHandler, requestExitCode, syncExitCode };
 `);
-const runtimeScript = await script(await declarations('../../cts/src/runtime/index.ts', [
-    'CNO_RUNTIME_NAMESPACE', 'REQUEST_EXIT_CODE_KEY', 'requestFailureExitCode',
-]) + '\n globalThis.requestFailureExitCode = requestFailureExitCode;');
+const runtimeScript = await script(await declarations('../../src/channels.ts', [
+    'evbus', 'RUNTIME_CHANNEL_NAMESPACE', 'CHANNEL_REQUEST_EXIT_CODE',
+]) + '\n' + await declarations('../../src/loader/application.ts', ['requestFailureExitCode']) +
+    '\n globalThis.requestFailureExitCode = requestFailureExitCode;');
 
 const namespace = 'cno.runtime';
 const key = 'requestExitCode';
@@ -124,19 +125,10 @@ test('explicit process exit codes, including zero, retain precedence', () => {
     }
 });
 
-test('a missing, invalid, or unreadable bus disables the failure request', () => {
-    for (const use of [
-        () => null,
-        () => { throw new Error('broken host'); },
-        () => ({}),
-        () => ({ get: () => undefined }),
-        () => ({ get: () => 'not a function' }),
-        () => ({ get: () => { throw new Error('read failed'); } }),
-    ]) {
-        const codes = [];
-        runtimeRealm(use, undefined).requestFailureExitCode();
-        assert.deepEqual(codes, [], 'no legacy fallback exists');
-        void codes;
+test('an absent or invalid exit handler leaves the application status alone', () => {
+    for (const value of [void 0, 'not a function']) {
+        const bus = { get: () => value };
+        assert.doesNotThrow(() => runtimeRealm(null, bus).requestFailureExitCode());
     }
 });
 

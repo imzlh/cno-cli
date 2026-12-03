@@ -44,7 +44,7 @@ Deno.test('cts OXC: decorator diagnostics become located CTS transform errors', 
     );
 });
 
-Deno.test('cts OXC: ESM decorator diagnostics use the source filename, not the map key', () => {
+Deno.test('cts OXC: TypeScript decorator diagnostics use the source filename, not the map key', () => {
     const filename = '/workspace/subject.ts';
     const mapKey = 'pack:modules/subject.ts';
     const transformer = new Transformer();
@@ -64,7 +64,7 @@ Deno.test('cts OXC: ESM decorator diagnostics use the source filename, not the m
     strictEqual(caught.message, 'invalid decorator placement');
 });
 
-Deno.test('cts OXC: plain CJS decorator diagnostics use the source filename, not the map key', () => {
+Deno.test('cts OXC: JavaScript decorator diagnostics use the source filename, not the map key', () => {
     const filename = '/workspace/subject.js';
     const mapKey = 'pack:modules/subject.js';
     const transformer = new Transformer();
@@ -72,7 +72,7 @@ Deno.test('cts OXC: plain CJS decorator diagnostics use the source filename, not
 
     let caught: unknown;
     try {
-        transformer.transformForCjs('@decorate class Subject {}', filename, undefined, mapKey);
+        transformer.transform('@decorate class Subject {}', filename, 'js', mapKey);
     } catch (error) {
         caught = error;
     }
