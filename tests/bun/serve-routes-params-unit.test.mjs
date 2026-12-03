@@ -1,60 +1,7 @@
 // @cno-host: false
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
-
-const bundled = await build({
-    absWorkingDir: fileURLToPath(new URL('../..', import.meta.url)),
-    entryPoints: ['cno/src/bun/serve.ts'],
-    bundle: true,
-    format: 'esm',
-    platform: 'node',
-    target: 'es2024',
-    write: false,
-    banner: {
-        js: `import { types as nativeTypes } from 'node:util';
-        const testUse = name => {
-            if (name === 'engine') return nativeTypes;
-            if (name === 'algorithm') return {};
-            throw new Error('Unexpected native binding: ' + name);
-        };`,
-    },
-    define: { 'import.meta.use': 'testUse' },
-});
-const { serve } = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
-
-function host(t) {
-    const previous = Object.getOwnPropertyDescriptor(globalThis, 'Deno');
-    const bindings = [];
-    Object.defineProperty(globalThis, 'Deno', {
-        configurable: true,
-        value: {
-            serve(options, handler) {
-                bindings.push({ options, handler });
-                return {
-                    addr: { transport: 'tcp', port: 43113 },
-                    async shutdown() {},
-                };
-            },
-        },
-    });
-    t.after(() => {
-        if (previous) Object.defineProperty(globalThis, 'Deno', previous);
-        else delete globalThis.Deno;
-    });
-    return {
-        bindings,
-        async request(path, method = 'GET') {
-            const { handler, options } = bindings.at(-1);
-            try {
-                return await handler(new Request(`http://localhost${path}`, { method }));
-            } catch (error) {
-                return await options.onError(error) ?? new Response(null, { status: 500 });
-            }
-        },
-    };
-}
+import { host, serve } from './serve-fixture.mjs';
 
 /** A minimal stand-in for a real BunFile via the serve-target protocol. */
 function fakeBunFile(body, { exists = true, contentType = 'text/plain' } = {}) {
@@ -66,7 +13,7 @@ function fakeBunFile(body, { exists = true, contentType = 'text/plain' } = {}) {
 }
 
 test('serve params: captures one segment per ":name" and decodes it', async t => {
-    const mock = host(t);
+    const mock = host(t, 43113);
     const seen = [];
     const server = serve({
         routes: {
@@ -107,7 +54,7 @@ test('serve params: captures one segment per ":name" and decodes it', async t =>
 });
 
 test('serve params: request.params is a read-only non-enumerable own property', async t => {
-    const mock = host(t);
+    const mock = host(t, 43113);
     const observed = [];
     const server = serve({
         routes: {
@@ -142,7 +89,7 @@ test('serve params: request.params is a read-only non-enumerable own property', 
 });
 
 test('serve params: exact routes beat parameter routes beat wildcards', async t => {
-    const mock = host(t);
+    const mock = host(t, 43113);
     const server = serve({
         routes: {
             '/api/users': () => new Response('exact'),
@@ -171,7 +118,7 @@ test('serve params: exact routes beat parameter routes beat wildcards', async t 
 });
 
 test('serve params: disabled routes fall through to fetch and shadow later patterns', async t => {
-    const mock = host(t);
+    const mock = host(t, 43113);
     const server = serve({
         routes: {
             '/users/:id': false,
@@ -188,7 +135,7 @@ test('serve params: disabled routes fall through to fetch and shadow later patte
 });
 
 test('serve params: dynamic method maps dispatch methods and implicit HEAD', async t => {
-    const mock = host(t);
+    const mock = host(t, 43113);
     const server = serve({
         routes: {
             '/users/:id': {
@@ -214,7 +161,7 @@ test('serve params: dynamic method maps dispatch methods and implicit HEAD', asy
 });
 
 test('serve params: pattern grammar accepts root params and mixed prefix wildcards', async t => {
-    const mock = host(t);
+    const mock = host(t, 43113);
     const server = serve({
         routes: {
             '/:lang': request => new Response(request.params.lang),
@@ -230,7 +177,7 @@ test('serve params: pattern grammar accepts root params and mixed prefix wildcar
 });
 
 test('serve params: dynamic pattern count stays bounded', async t => {
-    const mock = host(t);
+    const mock = host(t, 43113);
     const many = Object.fromEntries(
         Array.from({ length: 1024 }, (_, index) => [`/p${index}/*`, () => new Response('ok')]),
     );
@@ -250,7 +197,7 @@ test('serve params: dynamic pattern count stays bounded', async t => {
 });
 
 test('serve params: BunFile routes snapshot bodies eagerly with HEAD and 404 handling', async t => {
-    const mock = host(t);
+    const mock = host(t, 43113);
     const source = new Response('file-payload', { headers: { 'x-unused': 'yes' } });
     const server = serve({
         routes: {
@@ -290,7 +237,7 @@ test('serve params: BunFile routes snapshot bodies eagerly with HEAD and 404 han
 });
 
 test('serve params: replacement and stop release BunFile snapshot state', { timeout: 5000 }, async t => {
-    const mock = host(t);
+    const mock = host(t, 43113);
     for (const action of ['reload', 'stop']) {
         let controller;
         // The cancel hook makes the trailing assertion real: the pending
@@ -327,7 +274,7 @@ test('serve params: replacement and stop release BunFile snapshot state', { time
 });
 
 test('serve params: descriptor objects without the protocol stay invalid', async t => {
-    const mock = host(t);
+    const mock = host(t, 43113);
     const bogus = [
         { path: '/x', exists: true, contentType: 'text/plain', stream: () => new Response('x').body },
         { [Symbol.for('cno.bun-file.serve-target')]: 42 },

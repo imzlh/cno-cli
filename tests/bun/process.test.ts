@@ -19,7 +19,6 @@ function assertResourceUsage(usage: BunProcessResourceUsage | undefined): void {
         usage.maxRSS, usage.messages.sent, usage.messages.received,
         usage.ops.in, usage.ops.out, usage.shmSize, usage.signalCount, usage.swapCount,
     ]) {
-        strictEqual(typeof value, 'number');
         ok(Number.isFinite(value) && value >= 0);
     }
     // Linux reports the child's actual peak RSS; an all-zero object is not rusage.

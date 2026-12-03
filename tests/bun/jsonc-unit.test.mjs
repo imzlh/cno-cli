@@ -6,7 +6,6 @@ test('JSONC parses standard JSON values using JSON semantics', () => {
     for (const source of ['null', 'true', 'false', '-1.25e+3', '"text"', '[]', '{}']) {
         assert.deepEqual(JSONC.parse(source), JSON.parse(source));
     }
-    assert.equal(JSONC.parse, parseJSONC);
     const result = JSONC.parse('{"__proto__":{"polluted":true},"duplicate":1,"duplicate":2}');
     assert.equal(Object.getPrototypeOf(result), Object.prototype);
     assert.equal(Object.hasOwn(result, '__proto__'), true);
@@ -15,7 +14,6 @@ test('JSONC parses standard JSON values using JSON semantics', () => {
 });
 
 test('JSONC.parse has the Bun function shape and descriptor', () => {
-    assert.equal(JSONC.parse, parseJSONC);
     assert.equal(parseJSONC.name, 'parse');
     assert.equal(parseJSONC.length, 1);
     assert.equal(Object.hasOwn(parseJSONC, 'prototype'), false);

@@ -1,62 +1,7 @@
 // @cno-host: false
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
-
-const bundled = await build({
-    absWorkingDir: fileURLToPath(new URL('../..', import.meta.url)),
-    entryPoints: ['cno/src/bun/serve.ts'],
-    bundle: true,
-    format: 'esm',
-    platform: 'node',
-    target: 'es2024',
-    write: false,
-    banner: {
-        js: `import { types as nativeTypes } from 'node:util';
-        const testUse = name => {
-            if (name === 'engine') return nativeTypes;
-            if (name === 'algorithm') return {};
-            throw new Error('Unexpected native binding: ' + name);
-        };`,
-    },
-    define: { 'import.meta.use': 'testUse' },
-});
-const { serve } = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
-
-function host(t) {
-    const previous = Object.getOwnPropertyDescriptor(globalThis, 'Deno');
-    const bindings = [];
-    let shutdowns = 0;
-    Object.defineProperty(globalThis, 'Deno', {
-        configurable: true,
-        value: {
-            serve(options, handler) {
-                bindings.push({ options, handler });
-                return {
-                    addr: { transport: 'tcp', port: 43111 },
-                    async shutdown() { shutdowns++; },
-                };
-            },
-        },
-    });
-    t.after(() => {
-        if (previous) Object.defineProperty(globalThis, 'Deno', previous);
-        else delete globalThis.Deno;
-    });
-    return {
-        bindings,
-        get shutdowns() { return shutdowns; },
-        async request(path, method = 'GET') {
-            const { handler, options } = bindings.at(-1);
-            try {
-                return await handler(new Request(`http://localhost${path}`, { method }));
-            } catch (error) {
-                return await options.onError(error) ?? new Response(null, { status: 500 });
-            }
-        },
-    };
-}
+import { host, serve } from './serve-fixture.mjs';
 
 function pendingStatic(t) {
     let controller;
@@ -87,7 +32,7 @@ function pendingStatic(t) {
 }
 
 test('serve routes: exact paths, query exclusion, receivers, and routes-only 404', async t => {
-    const mock = host(t);
+    const mock = host(t, 43111);
     const server = serve({
         port: 0,
         routes: {
@@ -116,7 +61,7 @@ test('serve routes: exact paths, query exclusion, receivers, and routes-only 404
 });
 
 test('serve routes: method maps, HEAD selection, and fetch fallthrough', async t => {
-    const mock = host(t);
+    const mock = host(t, 43111);
     const methods = Object.fromEntries(['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'].map(method => [
         method, async request => new Response(null, { headers: { selected: `${method}:${request.method}` } }),
     ]));
@@ -144,7 +89,7 @@ test('serve routes: method maps, HEAD selection, and fetch fallthrough', async t
 });
 
 test('serve routes: registration snapshots tables and reload replaces them', async t => {
-    const mock = host(t);
+    const mock = host(t, 43111);
     const methods = { GET: () => new Response('original') };
     const routes = { '/original': methods };
     const server = serve({ routes });
@@ -165,7 +110,7 @@ test('serve routes: registration snapshots tables and reload replaces them', asy
 });
 
 test('serve routes: static bodies and headers are reusable snapshots', async t => {
-    const mock = host(t);
+    const mock = host(t, 43111);
     const source = new Response('cached body', { status: 201, statusText: 'Created', headers: { marker: 'original' } });
     const clone = source.clone.bind(source);
     let clones = 0;
@@ -193,7 +138,7 @@ test('serve routes: static bodies and headers are reusable snapshots', async t =
 });
 
 test('serve routes: static response chunks are isolated with bounded copies', async t => {
-    const mock = host(t);
+    const mock = host(t, 43111);
     const payload = new Uint8Array(128 * 1024).fill(0x5a);
     const server = serve({ routes: { '/static': new Response(payload) } });
     try {
@@ -215,7 +160,7 @@ test('serve routes: static response chunks are isolated with bounded copies', as
 });
 
 test('serve routes: invalid configuration neither binds nor consumes static responses', async t => {
-    const mock = host(t);
+    const mock = host(t, 43111);
     const source = new Response('untouched');
     const used = new Response('used');
     await used.text();
@@ -249,7 +194,7 @@ test('serve routes: invalid configuration neither binds nor consumes static resp
 });
 
 test('serve routes: invalid reload preserves routes, fetch, and error handlers', async t => {
-    const mock = host(t);
+    const mock = host(t, 43111);
     const server = serve({
         routes: { '/old': () => { throw new Error('old route'); } },
         fetch() { throw new Error('old fetch'); },
@@ -274,7 +219,7 @@ test('serve routes: invalid reload preserves routes, fetch, and error handlers',
 });
 
 test('serve routes: stream failures and byte/read limits are cached without more pulls', { timeout: 10000 }, async t => {
-    const mock = host(t);
+    const mock = host(t, 43111);
     let fail;
     const broken = new Response(new ReadableStream({ start(controller) { fail = controller; } }));
     const chunk = new Uint8Array(64 * 1024);
@@ -326,7 +271,7 @@ test('serve routes: stream failures and byte/read limits are cached without more
 });
 
 test('serve routes: replacement, stop, and startup failure cancel unused snapshots', { timeout: 5000 }, async t => {
-    const mock = host(t);
+    const mock = host(t, 43111);
     for (const action of ['replace', 'stop', 'bind-failure', 'clone-failure']) {
         const pending = pendingStatic(t);
         if (action === 'clone-failure') {
@@ -355,7 +300,7 @@ test('serve routes: replacement, stop, and startup failure cancel unused snapsho
 });
 
 test('serve routes: replacement preserves a snapshot already used by an inflight request', { timeout: 5000 }, async t => {
-    const mock = host(t);
+    const mock = host(t, 43111);
     const pending = pendingStatic(t);
     const server = serve({ routes: { '/pending': pending.source } });
     const response = mock.request('/pending');
@@ -369,7 +314,7 @@ test('serve routes: replacement preserves a snapshot already used by an inflight
 });
 
 test('serve routes: option getters run once and stopped servers reject new routes before cloning', async t => {
-    const mock = host(t);
+    const mock = host(t, 43111);
     let reads = 0;
     const server = serve({ get routes() { reads++; return {}; } });
     assert.equal(reads, 1);
@@ -393,7 +338,7 @@ test('serve routes: option getters run once and stopped servers reject new route
 });
 
 test('serve routes: reload disposes routes when parsing re-enters stop', async t => {
-    const mock = host(t);
+    const mock = host(t, 43111);
     const server = serve({ routes: {} });
     const pending = pendingStatic(t);
 
