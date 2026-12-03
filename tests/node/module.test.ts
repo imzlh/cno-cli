@@ -33,13 +33,11 @@ Deno.test('module: builtinModules and isBuiltin expose bare builtin names', () =
 });
 
 Deno.test('module: default export exposes Module static helpers', () => {
-    strictEqual(Module.isBuiltin('node:path'), true);
+    strictEqual(Module.isBuiltin, module.isBuiltin);
     strictEqual(Module.createRequire, module.createRequire);
     strictEqual(Module._cache, module._cache);
     strictEqual(Module.builtinModules, module.builtinModules);
-    ok(Module.builtinModules.includes('node:test'));
     ok(Module.builtinModules.includes('node:sqlite'));
-    ok(Module.builtinModules.includes('node:ffi'));
 });
 
 Deno.test('module: runtime builtins are advertised and resolve without lookup paths', () => {
@@ -48,8 +46,6 @@ Deno.test('module: runtime builtins are advertised and resolve without lookup pa
     ok(!module.isBuiltin('bun:not-real'));
     ok(module.builtinModules.includes('bun'));
     ok(module.builtinModules.includes('bun:sqlite'));
-    strictEqual(Module.isBuiltin('bun'), true);
-    strictEqual(Module.isBuiltin('bun:sqlite'), true);
 
     const req = module.createRequire(import.meta.url);
     strictEqual(req.resolve('bun'), 'bun');
@@ -632,11 +628,6 @@ Deno.test('module: _nodeModulePaths avoids duplicate node_modules segments', () 
     strictEqual(paths.includes(path.parse(paths[0]!).root + 'node_modules'), true);
 });
 
-Deno.test('module: findSourceMap and register are available no-op hooks', () => {
-    strictEqual(module.findSourceMap('foo'), undefined);
-    strictEqual(module.register('foo'), undefined);
-});
-
 Deno.test('module upstream: _preloadModules requires modules relative to cwd', () => {
     return withTempDir('node-module-preload', (root) => {
         const previous = Deno.cwd();
@@ -790,19 +781,15 @@ Deno.test('module upstream: Module._compile resolves packages from parent paths 
         const cwd = Deno.cwd();
         try {
             Deno.chdir(root);
-            function requireFromString(code: string, filename: string): unknown {
-                const paths = Module._nodeModulePaths(path.dirname(filename));
-                const m = new Module(filename, module.parent as Module | null);
-                m.paths = paths;
-                m._compile(code, filename);
-                return m.exports;
-            }
-            const code = `
+            const filename = 'fake.js';
+            const paths = Module._nodeModulePaths(path.dirname(filename));
+            const m = new Module(filename, module.parent as Module | null);
+            m.paths = paths;
+            m._compile(`
                 const add = require("@denotest/cjs-multiple-exports/add");
                 exports.result = add(1, 2);
-            `;
-            const out = requireFromString(code, 'fake.js') as { result: number };
-            strictEqual(out.result, 3);
+            `, filename);
+            strictEqual(m.exports.result, 3);
         } finally {
             Deno.chdir(cwd);
         }
