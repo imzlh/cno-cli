@@ -3,23 +3,19 @@ import * as readline from 'node:readline';
 import * as readlinePromises from 'node:readline/promises';
 import { PassThrough, Readable, Writable } from 'node:stream';
 
-Deno.test('readline: createInterface emits line events', async () => {
-    const input = Readable.from(['a\nb\nc\n']);
-    const rl = readline.createInterface(input);
-    const lines: string[] = [];
-    rl.on('line', (l) => lines.push(l));
-    await new Promise<void>((resolve) => rl.on('close', () => resolve()));
-    deepStrictEqual(lines, ['a', 'b', 'c']);
-    rl.close();
-});
-
-Deno.test('readline: createInterface normalizes CRLF and flushes unterminated final line', async () => {
-    const input = Readable.from(['a\r\nb\nlast']);
-    const rl = readline.createInterface({ input, crlfDelay: Infinity });
-    const lines: string[] = [];
-    rl.on('line', (line) => lines.push(line));
-    await new Promise<void>((resolve) => rl.on('close', () => resolve()));
-    strictEqual(lines.join(','), 'a,b,last');
+Deno.test('readline: createInterface emits lines through both input forms', async () => {
+    for (const { source, expected, positional } of [
+        { source: 'a\nb\nc\n', expected: ['a', 'b', 'c'], positional: true },
+        { source: 'a\r\nb\nlast', expected: ['a', 'b', 'last'], positional: false },
+    ]) {
+        const input = Readable.from([source]);
+        const rl = positional ? readline.createInterface(input) : readline.createInterface({ input, crlfDelay: Infinity });
+        const lines: string[] = [];
+        rl.on('line', (line) => lines.push(line));
+        await new Promise<void>((resolve) => rl.on('close', () => resolve()));
+        deepStrictEqual(lines, expected);
+        rl.close();
+    }
 });
 
 Deno.test('readline: question resolves with answer', async () => {

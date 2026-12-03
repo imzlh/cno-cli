@@ -41,20 +41,6 @@ for (const [method, expected] of [
     });
 }
 
-// --- 4. removeListener removes a specific listener --------------------------
-
-Deno.test('events: removeListener removes only the matching listener', () => {
-    const ee = new EventEmitter();
-    const a = () => {};
-    const b = () => {};
-    ee.on('e', a);
-    ee.on('e', b);
-    strictEqual(ee.listenerCount('e'), 2);
-    ee.removeListener('e', a);
-    strictEqual(ee.listenerCount('e'), 1);
-    deepStrictEqual(ee.listeners('e'), [b]);
-});
-
 // --- 5. removeAllListeners clears all events --------------------------------
 
 Deno.test('events: removeAllListeners clears all events', () => {
@@ -528,6 +514,7 @@ Deno.test('events: _events matches Node\'s null-prototype object representation'
     const second = () => {};
     emitter.on('a', second);
     deepStrictEqual(store.a, [first, second]);
+    strictEqual(emitter.listenerCount('a'), 2);
 
     // Symbol names stay own keys but never appear in Object.keys.
     const sym = Symbol('s');
@@ -538,6 +525,8 @@ Deno.test('events: _events matches Node\'s null-prototype object representation'
 
     // Removing the last listener deletes the key outright.
     emitter.removeListener('a', first);
+    strictEqual(emitter.listenerCount('a'), 1);
+    deepStrictEqual(emitter.listeners('a'), [second]);
     emitter.removeListener('a', second);
     strictEqual('a' in store, false);
 });
