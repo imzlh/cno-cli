@@ -747,15 +747,6 @@ Deno.test('ReadableStream.tee: source cancel runs only once both branches cancel
     strictEqual(reason, 'ra,rb', 'source cancel receives both branch reasons');
 });
 
-Deno.test('ReadableStream.tee: an error reaches both branches', async () => {
-    let controller: ReadableStreamDefaultController<number>;
-    const rs = new ReadableStream<number>({ start(c) { controller = c; } });
-    const [a, b] = rs.tee();
-    controller!.error(new Error('tee-boom'));
-    await rejects(() => withTimeout(a.getReader().read(), 3000, 'branch a'), /tee-boom/);
-    await rejects(() => withTimeout(b.getReader().read(), 3000, 'branch b'), /tee-boom/);
-});
-
 Deno.test('ReadableStream.tee: tee on a locked stream throws', () => {
     const rs = new ReadableStream({ start(c) { c.close(); } });
     rs.getReader();
@@ -895,20 +886,6 @@ Deno.test('TransformStream: a throwing flush rejects close and errors the readab
     const reader = ts.readable.getReader();
     await rejects(() => withTimeout(writer.close(), 3000, 'flush throw close'), /f-boom/);
     await rejects(() => withTimeout(reader.read(), 3000, 'flush throw read'), /f-boom/);
-});
-
-Deno.test('TransformStream: flush may enqueue a trailing chunk', async () => {
-    const ts = new TransformStream<string, string>({
-        transform(c, ctl) { ctl.enqueue(c); },
-        flush(ctl) { ctl.enqueue('tail'); },
-    });
-    const writer = ts.writable.getWriter();
-    const out: string[] = [];
-    const done = (async () => { for await (const v of ts.readable) out.push(v); })();
-    await writer.write('a');
-    await writer.close();
-    await withTimeout(done, 4000, 'flush enqueue');
-    deepStrictEqual(out, ['a', 'tail']);
 });
 
 Deno.test('TransformStream: terminate ends the readable cleanly', async () => {

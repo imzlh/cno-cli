@@ -21,20 +21,26 @@ function makeSource(n: number, size: number, onCancel?: (r: unknown) => void) {
     });
 }
 
+function concatenate(parts: readonly Uint8Array[]): Uint8Array {
+    const result = new Uint8Array(parts.reduce((total, part) => total + part.byteLength, 0));
+    let offset = 0;
+    for (const part of parts) {
+        result.set(part, offset);
+        offset += part.byteLength;
+    }
+    return result;
+}
+
 async function drain(s: ReadableStream<Uint8Array>) {
     const rd = s.getReader();
     const parts: Uint8Array[] = [];
-    let total = 0;
     for (;;) {
         const { done, value } = await rd.read();
         if (done) break;
         parts.push(value!);
-        total += value!.byteLength;
     }
-    const all = new Uint8Array(total);
-    let off = 0;
-    for (const p of parts) { all.set(p, off); off += p.byteLength; }
-    return { chunks: parts.length, total, hash: sha(all) };
+    const all = concatenate(parts);
+    return { chunks: parts.length, total: all.byteLength, hash: sha(all) };
 }
 
 async function within<T>(promise: Promise<T>, label: string): Promise<T> {
@@ -76,12 +82,8 @@ Deno.test('tee: unequal consumption rates preserve both branches', async () => {
     const rb = await drain(b);
     const parts: Uint8Array[] = [first.value!];
     for (;;) { const x = await ra.read(); if (x.done) break; parts.push(x.value!); }
-    let total = 0;
-    for (const p of parts) total += p.byteLength;
-    const all = new Uint8Array(total);
-    let off = 0;
-    for (const p of parts) { all.set(p, off); off += p.byteLength; }
-    strictEqual(total, 3072, 'branch A total after catching up');
+    const all = concatenate(parts);
+    strictEqual(all.byteLength, 3072, 'branch A total after catching up');
     strictEqual(rb.total, 3072, 'branch B total');
     strictEqual(sha(all), rb.hash, 'both branches must hash equal');
 });
@@ -93,13 +95,7 @@ Deno.test('tee: 1 MiB lopsided consumption drops no bytes', async () => {
     for (let k = 0; k < 10; k++) { const x = await ra.read(); if (!x.done) pa.push(x.value!); }
     for (;;) { const x = await rb.read(); if (x.done) break; pb.push(x.value!); }
     for (;;) { const x = await ra.read(); if (x.done) break; pa.push(x.value!); }
-    const cat = (ps: Uint8Array[]) => {
-        let t = 0; for (const p of ps) t += p.byteLength;
-        const out = new Uint8Array(t); let o = 0;
-        for (const p of ps) { out.set(p, o); o += p.byteLength; }
-        return out;
-    };
-    const A = cat(pa), B = cat(pb);
+    const A = concatenate(pa), B = concatenate(pb);
     strictEqual(A.byteLength, 1048576, 'branch A must be exactly 1 MiB');
     strictEqual(B.byteLength, 1048576, 'branch B must be exactly 1 MiB');
     strictEqual(sha(A), sha(B), '1 MiB lopsided tee must hash equal');
@@ -328,13 +324,7 @@ Deno.test('Response.clone: stream-backed lopsided readers stay in sync', async (
     for (let k = 0; k < 5; k++) { const x = await ra.read(); if (!x.done) pa.push(x.value!); }
     for (;;) { const x = await rb.read(); if (x.done) break; pb.push(x.value!); }
     for (;;) { const x = await ra.read(); if (x.done) break; pa.push(x.value!); }
-    const cat = (ps: Uint8Array[]) => {
-        let t = 0; for (const p of ps) t += p.byteLength;
-        const out = new Uint8Array(t); let o = 0;
-        for (const p of ps) { out.set(p, o); o += p.byteLength; }
-        return out;
-    };
-    const A = cat(pa), B = cat(pb);
+    const A = concatenate(pa), B = concatenate(pb);
     strictEqual(A.byteLength, 131072, 'original total');
     strictEqual(B.byteLength, 131072, 'clone total');
     strictEqual(sha(A), sha(B), 'lopsided clone readers must hash equal');

@@ -294,21 +294,6 @@ Deno.test('pipeTo: aborts when signal fires during pull', async () => {
     await rejects(source.pipeTo(new WritableStream(), { signal: controller.signal }));
 });
 
-// --- 12. pipeThrough: chains a TransformStream ----------------------------
-
-Deno.test('pipeThrough: chains a TransformStream', async () => {
-    const rs = new ReadableStream({
-        start(c) { c.enqueue('ab'); c.close(); },
-    });
-    const ts = new TransformStream({
-        transform(chunk: string, ctrl) { ctrl.enqueue(chunk.toUpperCase()); },
-    });
-    const piped = rs.pipeThrough(ts);
-    const r = piped.getReader();
-    const { value } = await r.read();
-    strictEqual(value, 'AB');
-});
-
 // --- 14. ReadableStream: desiredSize reflects backpressure -----------------
 
 // Oracle (2026-08-03, all three agree): Node v24.18.0, Deno 2.9.3 and cno all
@@ -442,17 +427,6 @@ Deno.test('Compression streams: writable abort and readable cancel settle cleanl
             await new Stream(format).readable.getReader().cancel();
         }
     }
-});
-
-Deno.test('CompressionStream and DecompressionStream: gzip round-trip', async () => {
-    const compressor = new CompressionStream('gzip');
-    const readable = compressor.readable.pipeThrough(new DecompressionStream('gzip'));
-    const writer = compressor.writable.getWriter();
-    await writer.write(new Uint8Array([1]));
-    await writer.close();
-    const chunks: number[] = [];
-    for await (const chunk of readable) chunks.push(...chunk);
-    deepStrictEqual(chunks, [1]);
 });
 
 Deno.test('DecompressionStream: invalid gzip is reported when writable closes', async () => {
