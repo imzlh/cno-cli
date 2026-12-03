@@ -27,21 +27,13 @@ Deno.test('stream helpers: removed APIs and Writable.map stay absent', () => {
     strictEqual((Writable.prototype as never as Record<string, unknown>).map, undefined);
 });
 
-Deno.test('stream helpers: stream-returning ops return a Readable', () => {
-    const mk = () => Readable.from([1, 2, 3]);
-    ok(mk().map((x) => x) instanceof Readable);
-    ok(mk().filter(() => true) instanceof Readable);
-    ok(mk().take(1) instanceof Readable);
-    ok(mk().drop(1) instanceof Readable);
-    ok(mk().flatMap((x) => [x]) instanceof Readable);
-});
-
 Deno.test('stream helpers: derived stream is always objectMode, even from byte mode', async () => {
     // node wraps every stream-returning operator in Readable.from(), which is
     // objectMode:true — so a byte-mode source yields an objectMode result.
     const raw = new Readable({ read() { this.push('x'); this.push(null); } });
     strictEqual(raw.readableObjectMode, false, 'source is byte mode');
     const mapped = raw.map((x) => x);
+    ok(mapped instanceof Readable);
     strictEqual(mapped.readableObjectMode, true, 'derived stream is object mode');
     await mapped.toArray();
 });
@@ -73,11 +65,15 @@ Deno.test('stream helpers: forEach visits every item and resolves undefined', as
 
 Deno.test('stream helpers: take / drop', async () => {
     deepStrictEqual(await Readable.from([1, 2, 3]).take(0).toArray(), []);
-    deepStrictEqual(await Readable.from([1, 2, 3]).take(2).toArray(), [1, 2]);
+    const taken = Readable.from([1, 2, 3]).take(2);
+    ok(taken instanceof Readable);
+    deepStrictEqual(await taken.toArray(), [1, 2]);
     deepStrictEqual(await Readable.from([1, 2, 3]).take(9).toArray(), [1, 2, 3]);
     deepStrictEqual(await Readable.from([1, 2, 3]).take(Infinity).toArray(), [1, 2, 3]);
     deepStrictEqual(await Readable.from([1, 2, 3]).drop(0).toArray(), [1, 2, 3]);
-    deepStrictEqual(await Readable.from([1, 2, 3]).drop(2).toArray(), [3]);
+    const dropped = Readable.from([1, 2, 3]).drop(2);
+    ok(dropped instanceof Readable);
+    deepStrictEqual(await dropped.toArray(), [3]);
     deepStrictEqual(await Readable.from([1, 2, 3]).drop(9).toArray(), []);
 });
 
@@ -111,18 +107,20 @@ Deno.test('stream helpers: map concurrency emits in INPUT order with inverted de
 
 Deno.test('stream helpers: filter and flatMap preserve input order under concurrency', async () => {
     for (const concurrency of [1, 3]) {
-        const f = await Readable.from([1, 2, 3, 4, 5, 6]).filter(async (x) => {
+        const f = Readable.from([1, 2, 3, 4, 5, 6]).filter(async (x) => {
             await sleep((7 - (x as number)) * 15);
             return (x as number) % 2 === 0;
-        }, { concurrency }).toArray();
-        deepStrictEqual(f, [2, 4, 6], `filter order at concurrency=${concurrency}`);
+        }, { concurrency });
+        ok(f instanceof Readable);
+        deepStrictEqual(await f.toArray(), [2, 4, 6], `filter order at concurrency=${concurrency}`);
 
-        const fm = await Readable.from([1, 2, 3]).flatMap(async function* (x) {
+        const fm = Readable.from([1, 2, 3]).flatMap(async function* (x) {
             await sleep((4 - (x as number)) * 20);
             yield x;
             yield (x as number) * 100;
-        }, { concurrency }).toArray();
-        deepStrictEqual(fm, [1, 100, 2, 200, 3, 300], `flatMap order at concurrency=${concurrency}`);
+        }, { concurrency });
+        ok(fm instanceof Readable);
+        deepStrictEqual(await fm.toArray(), [1, 100, 2, 200, 3, 300], `flatMap order at concurrency=${concurrency}`);
     }
 });
 
