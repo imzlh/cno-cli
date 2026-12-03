@@ -2,7 +2,7 @@ import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
-import { LockStore } from '../../cts/src/lock.ts';
+import { withTaskLock } from '../_helpers/task';
 import { parseShellCommand, resolveUnixBinEntry, resolveWinBinEntry } from '../../src/tasks/shell.ts';
 import {
     applyShellBuiltin,
@@ -412,9 +412,7 @@ Deno.test({
     name: 'cts task: shell fallback appends extra args without expansion',
     ignore: Deno.build.os === 'windows',
     async fn() {
-        const root = makePosixTempDir('task-shell-extra-args');
-        const lock = new LockStore(root, true);
-        try {
+        await withTaskLock('task-shell-extra-args', async (root, lock) => {
             writeFileSync(join(root, 'deno.json'), JSON.stringify({
                 tasks: {
                     echo: 'echo 1 > args.txt',
@@ -425,10 +423,7 @@ Deno.test({
             ok(loaded);
             strictEqual(await loaded.runner.run('echo', ['$(echo 5)', 'two words']), 0);
             strictEqual(readFileSync(join(root, 'args.txt'), 'utf8'), '1 $(echo 5) two words\n');
-        } finally {
-            lock.close();
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
@@ -448,44 +443,25 @@ const appendLine = (word: string) =>
 Deno.test({
     name: 'cts task: package scripts run pre/post but deno tasks do not',
     async fn() {
-        const pkgRoot = makePosixTempDir('task-package-prepost');
-        const pkgLock = new LockStore(pkgRoot, true);
-        try {
-            writeFileSync(join(pkgRoot, 'package.json'), JSON.stringify({
-                scripts: {
-                    pretest: appendLine('pre'),
-                    test: appendLine('test'),
-                    posttest: appendLine('post'),
-                },
-            }));
+        const cases: [string, string, string, string][] = [
+            ['task-package-prepost', 'package.json', 'scripts', 'pre\ntest\npost\n'],
+            ['task-deno-no-prepost', 'deno.json', 'tasks', 'test\n'],
+        ];
+        for (const [prefix, file, field, expected] of cases) {
+            await withTaskLock(prefix, async (root, lock) => {
+                writeFileSync(join(root, file), JSON.stringify({
+                    [field]: {
+                        pretest: appendLine('pre'),
+                        test: appendLine('test'),
+                        posttest: appendLine('post'),
+                    },
+                }));
 
-            const loaded = loadTasks(pkgRoot, pkgLock);
-            ok(loaded);
-            strictEqual(await loaded.runner.run('test'), 0);
-            strictEqual(readFileSync(join(pkgRoot, 'order.txt'), 'utf8'), 'pre\ntest\npost\n');
-        } finally {
-            pkgLock.close();
-            rmSync(pkgRoot, { recursive: true, force: true });
-        }
-
-        const denoRoot = makePosixTempDir('task-deno-no-prepost');
-        const denoLock = new LockStore(denoRoot, true);
-        try {
-            writeFileSync(join(denoRoot, 'deno.json'), JSON.stringify({
-                tasks: {
-                    pretest: appendLine('pre'),
-                    test: appendLine('test'),
-                    posttest: appendLine('post'),
-                },
-            }));
-
-            const loaded = loadTasks(denoRoot, denoLock);
-            ok(loaded);
-            strictEqual(await loaded.runner.run('test'), 0);
-            strictEqual(readFileSync(join(denoRoot, 'order.txt'), 'utf8'), 'test\n');
-        } finally {
-            denoLock.close();
-            rmSync(denoRoot, { recursive: true, force: true });
+                const loaded = loadTasks(root, lock);
+                ok(loaded);
+                strictEqual(await loaded.runner.run('test'), 0);
+                strictEqual(readFileSync(join(root, 'order.txt'), 'utf8'), expected);
+            });
         }
     },
 });
@@ -494,9 +470,7 @@ Deno.test({
     name: 'cts task: package scripts expose npm env and run node through cno',
     ignore: Deno.build.os === 'windows',
     async fn() {
-        const root = makePosixTempDir('task-package-npm-env');
-        const lock = new LockStore(root, true);
-        try {
+        await withTaskLock('task-package-npm-env', async (root, lock) => {
             writeFileSync(join(root, 'probe.cjs'), `
                 const { appendFileSync } = require('node:fs');
                 const env = process.env;
@@ -552,19 +526,14 @@ Deno.test({
                 'node probe.cjs main',
                 'node probe.cjs post',
             ]);
-        } finally {
-            lock.close();
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
 Deno.test({
     name: 'cts task: command parsing resolves node and deno to cno',
     async fn() {
-        const root = makePosixTempDir('task-runtime-resolution');
-        const lock = new LockStore(root, true);
-        try {
+        await withTaskLock('task-runtime-resolution', async (root, lock) => {
             writeFileSync(join(root, 'probe.cjs'), `
                 const { appendFileSync } = require('node:fs');
                 appendFileSync('runtime.jsonl', JSON.stringify({
@@ -591,10 +560,7 @@ Deno.test({
             strictEqual(events[0].foo, undefined);
             strictEqual(events[1].foo, undefined);
             strictEqual(await loaded.runner.run('serveHelp'), 0);
-        } finally {
-            lock.close();
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
@@ -607,9 +573,7 @@ Deno.test({
 Deno.test({
     name: 'cts task: dependencies dedupe diamond graphs and reject cycles',
     async fn() {
-        const root = makePosixTempDir('task-diamond-deps');
-        const lock = new LockStore(root, true);
-        try {
+        await withTaskLock('task-diamond-deps', async (root, lock) => {
             writeFileSync(join(root, 'deno.jsonc'), `{
                 // a depends on b and c; both depend on d, which should run once.
                 "tasks": {
@@ -624,27 +588,19 @@ Deno.test({
             ok(loaded);
             strictEqual(await loaded.runner.run('a'), 0);
             strictEqual(readFileSync(join(root, 'order.txt'), 'utf8'), 'd\nb\nc\na\n');
-        } finally {
-            lock.close();
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
 
-        const cycleRoot = makePosixTempDir('task-cycle-deps');
-        const cycleLock = new LockStore(cycleRoot, true);
-        try {
-            writeFileSync(join(cycleRoot, 'deno.jsonc'), `{
+        await withTaskLock('task-cycle-deps', async (root, lock) => {
+            writeFileSync(join(root, 'deno.jsonc'), `{
                 "tasks": {
                     "a": { "command": ${JSON.stringify(appendLine('a'))}, "dependencies": ["a"] }
                 }
             }`);
 
-            const loaded = loadTasks(cycleRoot, cycleLock);
+            const loaded = loadTasks(root, lock);
             ok(loaded);
             strictEqual(await loaded.runner.run('a'), 1);
-        } finally {
-            cycleLock.close();
-            rmSync(cycleRoot, { recursive: true, force: true });
-        }
+        });
     },
 });
 
@@ -652,9 +608,7 @@ Deno.test({
     name: 'cts task: shell-only syntax runs through platform shell',
     ignore: Deno.build.os === 'windows',
     async fn() {
-        const root = makePosixTempDir('task-shell-fallback');
-        const lock = new LockStore(root, true);
-        try {
+        await withTaskLock('task-shell-fallback', async (root, lock) => {
             writeFileSync(join(root, 'deno.json'), JSON.stringify({
                 tasks: {
                     pipe: 'printf shell-ok | cat > shell-out.txt',
@@ -665,10 +619,7 @@ Deno.test({
             ok(loaded);
             strictEqual(await loaded.runner.run('pipe'), 0);
             strictEqual(readFileSync(join(root, 'shell-out.txt'), 'utf8'), 'shell-ok');
-        } finally {
-            lock.close();
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
@@ -677,7 +628,6 @@ Deno.test({
     ignore: Deno.build.os === 'windows',
     async fn() {
         const root = makePosixTempDir('task-shell-semantics');
-        const lock = new LockStore(root, true);
         try {
             writeFileSync(join(root, 'a.txt'), '');
             writeFileSync(join(root, 'b.txt'), '');
@@ -706,7 +656,6 @@ Deno.test({
             strictEqual(sequence.code, 0, sequence.stderr);
             strictEqual(sequence.stdout, 'GOOD\n');
         } finally {
-            lock.close();
             rmSync(root, { recursive: true, force: true });
         }
     },
@@ -793,9 +742,7 @@ Deno.test({
     name: 'cts task: shell fallback propagates exit codes and unknown tasks fail',
     ignore: Deno.build.os === 'windows',
     async fn() {
-        const root = makePosixTempDir('task-exit-codes');
-        const lock = new LockStore(root, true);
-        try {
+        await withTaskLock('task-exit-codes', async (root, lock) => {
             writeFileSync(join(root, 'deno.json'), JSON.stringify({
                 tasks: {
                     fail5: 'printf "10\\n" && exit 5',
@@ -806,10 +753,7 @@ Deno.test({
             ok(loaded);
             strictEqual(await loaded.runner.run('fail5'), 5);
             strictEqual(await loaded.runner.run('missing'), 1);
-        } finally {
-            lock.close();
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
@@ -817,10 +761,8 @@ Deno.test({
     name: 'cts task: INIT_CWD defaults to invocation directory and preserves existing env',
     ignore: Deno.build.os === 'windows',
     async fn() {
-        const root = makePosixTempDir('task-init-cwd');
-        const subdir = joinPaths(root, 'nested');
-        const lock = new LockStore(root, true);
-        try {
+        await withTaskLock('task-init-cwd', async (root, lock) => {
+            const subdir = joinPaths(root, 'nested');
             mkdirSync(join(subdir), { recursive: true });
             writeFileSync(join(root, 'deno.json'), JSON.stringify({
                 tasks: {
@@ -845,9 +787,7 @@ Deno.test({
             const previous = Deno.env.get('INIT_CWD');
             try {
                 Deno.env.set('INIT_CWD', 'EXISTING_INIT');
-                const inherited = makePosixTempDir('task-init-cwd-existing');
-                const inheritedLock = new LockStore(inherited, true);
-                try {
+                await withTaskLock('task-init-cwd-existing', async (inherited, inheritedLock) => {
                     writeFileSync(join(inherited, 'deno.json'), JSON.stringify({
                         tasks: { init: 'printf "$INIT_CWD" > init.txt' },
                     }));
@@ -855,18 +795,12 @@ Deno.test({
                     ok(inheritedTasks);
                     strictEqual(await inheritedTasks.runner.run('init'), 0);
                     strictEqual(readFileSync(join(inherited, 'init.txt'), 'utf8'), 'EXISTING_INIT');
-                } finally {
-                    inheritedLock.close();
-                    rmSync(inherited, { recursive: true, force: true });
-                }
+                });
             } finally {
                 if (previous === undefined) Deno.env.delete('INIT_CWD');
                 else Deno.env.set('INIT_CWD', previous);
             }
-        } finally {
-            lock.close();
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
@@ -1284,9 +1218,7 @@ Deno.test({
     name: 'cts task upstream: boolean_logic shell operators run via shell fallback',
     ignore: Deno.build.os === 'windows',
     async fn() {
-        const root = makePosixTempDir('task-boolean-logic');
-        const lock = new LockStore(root, true);
-        try {
+        await withTaskLock('task-boolean-logic', async (root, lock) => {
             writeFileSync(join(root, 'deno.json'), JSON.stringify({
                 tasks: {
                     boolean_logic: 'sleep 0.05 && echo 3 >> out.txt && echo 4 >> out.txt & echo 1 >> out.txt && echo 2 >> out.txt || echo NOPE >> out.txt',
@@ -1300,10 +1232,7 @@ Deno.test({
             const text = readFileSync(join(root, 'out.txt'), 'utf8');
             for (const n of ['1', '2', '3', '4']) ok(text.includes(n), text);
             ok(!text.includes('NOPE'), text);
-        } finally {
-            lock.close();
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 

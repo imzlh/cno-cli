@@ -1,23 +1,11 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { LockStore } from '../../cts/src/lock.ts';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { loadTasks } from '../../src/tasks/index.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
-import { makePosixTempDir } from '../_helpers/temp.ts';
-
-async function withTaskConfig(run: (root: string, lock: LockStore) => void | Promise<void>): Promise<void> {
-    const root = makePosixTempDir('task-config');
-    const lock = new LockStore(root, true);
-    try {
-        await run(root, lock);
-    } finally {
-        lock.close();
-        rmSync(root, { recursive: true, force: true });
-    }
-}
+import { withTaskLock } from '../_helpers/task';
 
 Deno.test('cts task config: discovery merges in order and keeps task provenance', async () => {
-    await withTaskConfig(async (root, lock) => {
+    await withTaskLock('task-config', async (root, lock) => {
         const packagePath = joinPaths(root, 'package.json');
         writeFileSync(packagePath, JSON.stringify({
             name: 'task-fixture',
@@ -56,7 +44,7 @@ Deno.test('cts task config: discovery merges in order and keeps task provenance'
 });
 
 Deno.test('cts task config: an empty task object stops discovery but cannot be explicitly selected', async () => {
-    await withTaskConfig((root, lock) => {
+    await withTaskLock('task-config', (root, lock) => {
         writeFileSync(joinPaths(root, 'deno.json'), JSON.stringify({ tasks: { parent: 'true' } }));
         for (const [file, field] of [['package.json', 'scripts'], ['deno.json', 'tasks']]) {
             const nested = joinPaths(root, field);
@@ -73,7 +61,7 @@ Deno.test('cts task config: an empty task object stops discovery but cannot be e
 });
 
 Deno.test('cts task config: discovery ignores primitive fields while explicit selection retains coercion', async () => {
-    await withTaskConfig((root, lock) => {
+    await withTaskLock('task-config', (root, lock) => {
         const parentPath = joinPaths(root, 'deno.json');
         writeFileSync(parentPath, JSON.stringify({ tasks: { parent: 'true' } }));
         for (const [file, field] of [['package.json', 'scripts'], ['deno.json', 'tasks']]) {
@@ -93,7 +81,7 @@ Deno.test('cts task config: discovery ignores primitive fields while explicit se
 });
 
 Deno.test('cts task config: a malformed override does not discard valid scripts or trigger explicit fallback', async () => {
-    await withTaskConfig((root, lock) => {
+    await withTaskLock('task-config', (root, lock) => {
         const packagePath = joinPaths(root, 'package.json');
         writeFileSync(packagePath, JSON.stringify({ scripts: { packageOnly: 'true' } }));
         const brokenPath = joinPaths(root, 'deno.json');
