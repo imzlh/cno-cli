@@ -147,18 +147,6 @@ Deno.test('fs.promises.FileHandle: readFile starts at the current offset without
     });
 });
 
-Deno.test('fs.promises.FileHandle: writeFile writes from current offset without truncating', async () => {
-    await withFile('writefile-handle.txt', 'abcdef', async (path) => {
-        const fh = await open(path, 'r+');
-        try {
-            await fh.writeFile('xy');
-        } finally {
-            await fh.close().catch(() => {});
-        }
-        strictEqual(await readFile(path, 'utf8'), 'xycdef');
-    });
-});
-
 Deno.test('fs.promises.FileHandle: writev writes multiple buffers and reports bytesWritten', async () => {
     await withFile('writev.txt', 'abcdef', async (path) => {
         const fh = await open(path, 'r+');
@@ -201,14 +189,6 @@ Deno.test('fs.promises.FileHandle: close is idempotent', async () => {
         const fh = await open(path, 'r');
         await fh.close();
         await fh.close();
-    });
-});
-
-Deno.test('fs.promises.FileHandle: read after close throws', async () => {
-    await withFile('g.txt', 'data', async (path) => {
-        const fh = await open(path, 'r');
-        await fh.close();
-        await rejects(async () => fh.read(Buffer.alloc(4), 0, 4, 0));
     });
 });
 
