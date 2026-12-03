@@ -315,7 +315,7 @@ Deno.test({ name: 'bun.net: reload replaces handlers for later connections', tim
 });
 
 Deno.test({ name: 'bun.net: Socket and Listener expose branded prototype surfaces', timeout: 10000 }, async () => {
-    let serverSocket: any;
+    let serverWriteAfterClose: number | undefined;
     let serverClosed = false;
     let clientClosed = false;
     const listener = listen({
@@ -323,16 +323,14 @@ Deno.test({ name: 'bun.net: Socket and Listener expose branded prototype surface
         port: 0,
         data: { side: 'listener' },
         socket: {
-            open(socket) {
-                serverSocket = socket;
-            },
             data(socket) {
                 listener.stop();
                 strictEqual(socket.listener, listener);
                 strictEqual(socket.write('pong'), 4);
                 strictEqual(socket.end(), 0);
             },
-            close() {
+            close(socket) {
+                serverWriteAfterClose = socket.write('after close');
                 serverClosed = true;
             },
         },
@@ -376,7 +374,7 @@ Deno.test({ name: 'bun.net: Socket and Listener expose branded prototype surface
 
     await until(() => serverClosed && clientClosed, 'shape connection close');
     deepStrictEqual(received, ['pong']);
-    strictEqual(serverSocket.write('after close'), -1);
+    strictEqual(serverWriteAfterClose, -1);
     strictEqual(client.write('after close'), -1);
 });
 

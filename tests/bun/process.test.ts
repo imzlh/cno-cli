@@ -444,17 +444,14 @@ Deno.test({ name: 'bun: FileSink.end treats its argument as metadata and always 
     const withTimeout = <T>(promise: Promise<T>, fallback: T) =>
         Promise.race([promise, new Promise<T>((resolve) => setTimeout(() => resolve(fallback), 2000))]);
 
-    const first = spawn(['/bin/cat'], { stdin: 'pipe', stdout: 'pipe' });
-    strictEqual(await first.stdin.write('ok'), 2);
-    strictEqual(await first.stdin.end('not-an-error' as never), 2);
-    strictEqual(await withTimeout(first.stdout.text(), 'HANG'), 'ok');
-    strictEqual(first.stdin.write('late'), true);
-
-    const second = spawn(['/bin/cat'], { stdin: 'pipe', stdout: 'pipe' });
-    strictEqual(await second.stdin.write('err'), 3);
-    strictEqual(await second.stdin.end(new Error('boom')), 3);
-    strictEqual(await withTimeout(second.stdout.text(), 'HANG'), 'err');
-    strictEqual(await second.exited, 0);
+    for (const [text, metadata] of [['ok', 'not-an-error' as never], ['err', new Error('boom')]] as const) {
+        const child = spawn(['/bin/cat'], { stdin: 'pipe', stdout: 'pipe' });
+        strictEqual(await child.stdin.write(text), text.length);
+        strictEqual(await child.stdin.end(metadata), text.length);
+        strictEqual(await withTimeout(child.stdout.text(), 'HANG'), text);
+        strictEqual(child.stdin.write('late'), true);
+        strictEqual(await child.exited, 0);
+    }
 });
 
 Deno.test({ name: 'bun: static stdin ignores early child close instead of killing it', ignore: isWindows, timeout: 10000 }, async () => {
