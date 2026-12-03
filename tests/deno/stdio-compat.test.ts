@@ -8,8 +8,16 @@ function resultLine(text: string): unknown {
     return JSON.parse(line.slice('RESULT '.length));
 }
 
-function shellQuote(value: string): string {
-    return `'${value.replaceAll("'", "'\\''")}'`;
+async function runInPty(source: string): Promise<unknown> {
+    const command = [Deno.execPath(), 'eval', source]
+        .map(value => `'${value.replaceAll("'", "'\\''")}'`).join(' ');
+    const output = await new Deno.Command('script', {
+        args: ['-qec', command, '/dev/null'],
+        stdout: 'piped',
+        stderr: 'piped',
+    }).output();
+    strictEqual(output.code, 0, decoder.decode(output.stderr));
+    return resultLine(decoder.decode(output.stdout));
 }
 
 Deno.test('deno stdio: facade classes and stream getters match upstream shape', () => {
@@ -214,15 +222,7 @@ Deno.test({
                 nullOptions,
             }));
         `;
-        const command = [Deno.execPath(), 'eval', childScript].map(shellQuote).join(' ');
-        const output = await new Deno.Command('script', {
-            args: ['-qec', command, '/dev/null'],
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-
-        strictEqual(output.code, 0, decoder.decode(output.stderr));
-        deepStrictEqual(resultLine(decoder.decode(output.stdout)), {
+        deepStrictEqual(await runInPty(childScript), {
             raw: false,
             cbreak: true,
             restored: true,
@@ -405,9 +405,7 @@ Deno.test({
             const writeFile = await Deno.open('/dev/full', { write: true });
             const writer = writeFile.writable.getWriter();
             try {
-                await rejects(() => writer.write(new Uint8Array(size)), error => {
-                    return Reflect.get(error, 'name') === 'Error' && Reflect.get(error, 'code') === 'ENOSPC';
-                });
+                await rejects(() => writer.write(new Uint8Array(size)), { name: 'Error', code: 'ENOSPC' });
             } finally {
                 try { writer.releaseLock(); } catch {}
                 writeFile[Symbol.dispose]();
@@ -448,14 +446,7 @@ Deno.test({
             }
             console.log('\nRESULT ' + JSON.stringify(result));
         `;
-        const command = [Deno.execPath(), 'eval', childScript].map(shellQuote).join(' ');
-        const output = await new Deno.Command('script', {
-            args: ['-qec', command, '/dev/null'],
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-        strictEqual(output.code, 0, decoder.decode(output.stderr));
-        deepStrictEqual(resultLine(decoder.decode(output.stdout)), {
+        deepStrictEqual(await runInPty(childScript), {
             terminal: true,
             syncWrite: 1,
             asyncWrite: 1,

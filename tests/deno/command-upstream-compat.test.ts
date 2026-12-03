@@ -148,27 +148,19 @@ Deno.test({ name: 'deno command upstream: piped stdin writes into child process'
     strictEqual(status.signal, null);
 });
 
-Deno.test('deno command upstream: output captures stdout and stderr by default', async () => {
-    const output = await new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'console.log("default-out"); console.error("default-err")'],
-    }).output();
-
-    strictEqual(output.success, true);
-    strictEqual(output.code, 0);
-    strictEqual(output.signal, null);
-    strictEqual(decodeUtf8(output.stdout).trim(), 'default-out');
-    strictEqual(decodeUtf8(output.stderr).trim(), 'default-err');
-});
-
-Deno.test('deno command upstream: outputSync keeps stdout and stderr separate', () => {
-    const output = new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'console.log("sync-out"); console.error("sync-err")'],
-    }).outputSync();
-
-    ok(output.success);
-    strictEqual(decodeUtf8(output.stdout).trim(), 'sync-out');
-    strictEqual(decodeUtf8(output.stderr).trim(), 'sync-err');
-});
+for (const method of ['output', 'outputSync'] as const) {
+    Deno.test(`deno command upstream: ${method} captures separate stdout and stderr by default`, async () => {
+        const command = new Deno.Command(Deno.execPath(), {
+            args: ['eval', 'console.log("default-out"); console.error("default-err")'],
+        });
+        const output = method === 'output' ? await command.output() : command.outputSync();
+        strictEqual(output.success, true);
+        strictEqual(output.code, 0);
+        strictEqual(output.signal, null);
+        strictEqual(decodeUtf8(output.stdout).trim(), 'default-out');
+        strictEqual(decodeUtf8(output.stderr).trim(), 'default-err');
+    });
+}
 
 Deno.test({ name: 'deno command upstream: output honors non-piped stdio before reporting capture errors', timeout: 10000 }, async () => {
     const root = Deno.makeTempDirSync({ prefix: 'cno-command-output-stdio-' });
@@ -413,29 +405,20 @@ Deno.test({ name: 'deno command upstream: missing executable rejects output and 
 });
 
 Deno.test({ name: 'deno command upstream: AbortSignal terminates spawned child', timeout: 10000 }, async () => {
-    const ac = new AbortController();
-    const child = new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'for (;;) {}'],
-        stdout: 'null',
-        stderr: 'null',
-        signal: ac.signal,
-    }).spawn();
-    ac.abort(new Error('stop child'));
-    const status = await child.status;
-    strictEqual(status.success, false);
-    ok(status.code !== 0 || status.signal !== null);
-
-    const preAborted = new AbortController();
-    preAborted.abort();
-    const child2 = new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'for (;;) {}'],
-        stdout: 'null',
-        stderr: 'null',
-        signal: preAborted.signal,
-    }).spawn();
-    const status2 = await child2.status;
-    strictEqual(status2.success, false);
-    ok(status2.code !== 0 || status2.signal !== null);
+    for (const preAborted of [false, true]) {
+        const controller = new AbortController();
+        if (preAborted) controller.abort();
+        const child = new Deno.Command(Deno.execPath(), {
+            args: ['eval', 'for (;;) {}'],
+            stdout: 'null',
+            stderr: 'null',
+            signal: controller.signal,
+        }).spawn();
+        if (!preAborted) controller.abort(new Error('stop child'));
+        const status = await child.status;
+        strictEqual(status.success, false);
+        ok(status.code !== 0 || status.signal !== null);
+    }
 });
 
 Deno.test({ name: 'deno command upstream: output after manually consuming streams returns empty pipes', timeout: 10000 }, async () => {
