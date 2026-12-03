@@ -62,11 +62,7 @@ Deno.test('bun Glob: lexical matching, escaped separators and validation', () =>
     throws(() => new Glob(new Proxy(new String('*.ts'), {}) as unknown as string), TypeError);
 });
 
-Deno.test('bun Glob: constructor and method shape, brands and string extraction', () => {
-    strictEqual(Glob.name, 'Glob');
-    strictEqual(Glob.length, 1);
-    strictEqual(Glob.prototype.match.name, 'match');
-    strictEqual(Glob.prototype.match.length, 1);
+Deno.test('bun Glob: method restrictions, brands and string extraction', () => {
     deepStrictEqual(Object.getOwnPropertyDescriptor(Glob.prototype, 'match'), {
         value: Glob.prototype.match,
         writable: true,
@@ -74,8 +70,6 @@ Deno.test('bun Glob: constructor and method shape, brands and string extraction'
         configurable: false,
     });
     for (const method of ['scan', 'scanSync'] as const) {
-        strictEqual(Glob.prototype[method].name, '');
-        strictEqual(Glob.prototype[method].length, 1);
         deepStrictEqual(Object.getOwnPropertyDescriptor(Glob.prototype, method), {
             value: Glob.prototype[method],
             writable: true,

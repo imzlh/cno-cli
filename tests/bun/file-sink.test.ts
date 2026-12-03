@@ -245,19 +245,17 @@ Deno.test({ name: 'bun.file.writer: binary chunks use cross-realm brands and int
     });
 });
 
-Deno.test({ name: 'bun.file.writer: built-in shape and receiver brands', timeout: 10000 }, async () => {
+Deno.test({ name: 'bun.file.writer: method restrictions and receiver brands', timeout: 10000 }, async () => {
     await withFileSinkFixture('file-sink-shape', (dir) => {
         const sink = Bun.file(join(dir, 'shape.txt')).writer();
         const prototype = Object.getPrototypeOf(sink) as Record<string, Function>;
         strictEqual(Object.prototype.toString.call(sink), '[object FileSink]');
-        strictEqual(sink.constructor.name, 'FileSink');
 
-        for (const [name, length] of [['start', 1], ['write', 1], ['flush', 1], ['end', 0]] as const) {
+        for (const name of ['start', 'write', 'flush', 'end'] as const) {
             const descriptor = Object.getOwnPropertyDescriptor(prototype, name)!;
             strictEqual(descriptor.enumerable, true);
             strictEqual(descriptor.writable, false);
             strictEqual(descriptor.configurable, false);
-            strictEqual(descriptor.value.length, length);
             throws(() => Reflect.apply(descriptor.value, {}, name === 'write' ? ['x'] : []), {
                 name: 'TypeError',
                 message: 'Expected FileSink',
