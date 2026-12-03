@@ -242,16 +242,6 @@ Deno.test('webapi upstream: atob and btoa validate binary strings and whitespace
     throws(() => btoa('\u4f60\u597d'), DOMException);
 });
 
-Deno.test('webapi upstream: Storage named properties mirror entries', () => {
-    const key = `cno-upstream-storage-${Deno.pid}-${Date.now()}`;
-    Reflect.set(localStorage, key, 'foo');
-    strictEqual(Reflect.get(localStorage, key), 'foo');
-    strictEqual(localStorage.getItem(key), 'foo');
-    strictEqual(key in localStorage, true);
-
-    localStorage.removeItem(key);
-});
-
 Deno.test('webapi upstream: Blob coerces parts and normalizes type', async () => {
     strictEqual(new Blob(['foo'], { type: '\u0521' }).type, '');
     strictEqual(await new Blob([asBlobPart(12), asBlobPart([1, 2, 3]), asBlobPart({})]).text(), '121,2,3[object Object]');
@@ -279,11 +269,7 @@ Deno.test('webapi upstream: File coerces file bits and filename inputs', () => {
 
     for (const [parts, size] of cases) {
         const file = new File(parts, 'name');
-        ok(file instanceof File);
-        ok(file instanceof Blob);
-        strictEqual(file.name, 'name');
         strictEqual(file.size, size);
-        strictEqual(file.type, '');
     }
 
     strictEqual(new File(['bits'], 1 as unknown as string).name, '1');

@@ -74,6 +74,8 @@ Deno.test('webapi upstream: storage proxy supports ordinary and symbol propertie
         localStorage.clear();
         localStorage.foo = 'foo';
         if (localStorage.foo !== 'foo') throw new Error('ordinary property did not round-trip');
+        if (localStorage.getItem('foo') !== 'foo') throw new Error('ordinary property did not persist');
+        if (!('foo' in localStorage)) throw new Error('ordinary property missing from proxy');
 
         const symbol = Symbol('bar');
         localStorage[symbol] = 'bar';
