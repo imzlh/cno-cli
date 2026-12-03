@@ -52,35 +52,6 @@ Deno.test('dns: lookup localhost with all=true returns address objects', async (
     ok(entries[0]!.family === 4 || entries[0]!.family === 6);
 });
 
-// --- 5. getServers / setServers round-trip ---------------------------------
-
-Deno.test('dns: getServers and setServers round-trip loopback server list', () => {
-    const previous = dns.getServers();
-    try {
-        ok(Array.isArray(previous));
-        dns.setServers(['127.0.0.1']);
-        strictEqual(dns.getServers().join(','), '127.0.0.1');
-    } finally {
-        dns.setServers(previous);
-    }
-});
-
-// --- 6. Resolver setServers/getServers -------------------------------------
-
-Deno.test('dns: Resolver getServers reflects setServers', () => {
-    const resolver = new dns.Resolver();
-    resolver.setServers(['127.0.0.1']);
-    strictEqual(resolver.getServers().join(','), '127.0.0.1');
-});
-
-// --- 7. promises Resolver setServers/getServers -----------------------------
-
-Deno.test('dns.promises: Resolver getServers reflects setServers', () => {
-    const resolver = new dnsp.Resolver();
-    resolver.setServers(['127.0.0.1']);
-    strictEqual(resolver.getServers().join(','), '127.0.0.1');
-});
-
 Deno.test('dns.promises: independent server entry points share callback API state', () => {
     const marker = Symbol('server-entry');
     for (const name of ['getServers', 'setServers'] as const) {
@@ -261,19 +232,6 @@ Deno.test('dns.reverse on 127.0.0.1 returns hostnames', async () => {
     ok(Array.isArray(r) && r.length >= 0);
 });
 
-// --- 11. default result order get/set round-trip ---------------------------
-
-Deno.test('dns: getDefaultResultOrder and setDefaultResultOrder round-trip', () => {
-    const previous = dns.getDefaultResultOrder();
-    const next = previous === 'verbatim' ? 'ipv4first' : 'verbatim';
-    try {
-        dns.setDefaultResultOrder(next);
-        strictEqual(dns.getDefaultResultOrder(), next);
-    } finally {
-        dns.setDefaultResultOrder(previous);
-    }
-});
-
 Deno.test('dns: lookup validates boolean and hint options', async () => {
     throws(() => dns.lookup('localhost', { all: 1 as unknown as boolean }, () => {}), TypeError);
     throws(() => dns.lookup('localhost', { verbatim: 'yes' as unknown as boolean }, () => {}), TypeError);
@@ -309,9 +267,10 @@ Deno.test('dns: default and per-call result order affect lookup all', async () =
     }
 });
 
-Deno.test('dns: callback and promise Resolvers inherit default servers', () => {
-    const callbackResolver = new dns.Resolver();
-    const promiseResolver = new dnsp.Resolver();
-    deepStrictEqual(callbackResolver.getServers(), dns.getServers());
-    deepStrictEqual(promiseResolver.getServers(), dns.getServers());
+Deno.test('dns: callback and promise Resolvers inherit and override default servers', () => {
+    for (const resolver of [new dns.Resolver(), new dnsp.Resolver()]) {
+        deepStrictEqual(resolver.getServers(), dns.getServers());
+        resolver.setServers(['127.0.0.1']);
+        deepStrictEqual(resolver.getServers(), ['127.0.0.1']);
+    }
 });

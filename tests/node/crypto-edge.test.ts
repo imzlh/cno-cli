@@ -1,6 +1,7 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import * as crypto from 'node:crypto';
 import { Readable, pipeline } from 'node:stream';
+import { promisify } from 'node:util';
 import * as vm from 'node:vm';
 
 const ecdsaCurves = [
@@ -8,8 +9,6 @@ const ecdsaCurves = [
     { namedCurve: 'P-384', hash: 'sha384', size: 48 },
     { namedCurve: 'P-521', hash: 'sha512', size: 66 },
 ] as const;
-
-// --- 1. AES-256-CBC cipher/decipher round-trip -----------------------------
 
 Deno.test('crypto: AES-256-CBC encrypt then decrypt round-trips', () => {
     const key = crypto.randomBytes(32);
@@ -113,8 +112,6 @@ Deno.test('crypto: cipher validates null and non-null IVs by mode', () => {
     throws(() => crypto.createDecipheriv('aes-128-cbc', Buffer.alloc(16), null), /initialization vector/i);
     throws(() => crypto.createCipheriv('aes-256-ecb', Buffer.alloc(31), null), /Invalid key length/);
 });
-
-// --- 2. AES-256-GCM round-trip with auth tag -------------------------------
 
 Deno.test('crypto: AES-256-GCM authenticates round-trips and rejects modified tags', () => {
     const key = crypto.randomBytes(32);
@@ -327,8 +324,6 @@ Deno.test('crypto upstream: cipher and decipher validate algorithm key and iv', 
     );
 });
 
-// --- 4. createSign / createVerify round-trip -------------------------------
-
 Deno.test('crypto: SHA256 streaming signatures verify original data but reject tampering', () => {
     const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const data = Buffer.from('signed-message');
@@ -344,8 +339,6 @@ Deno.test('crypto: SHA256 streaming signatures verify original data but reject t
     tamperedVerifier.update(Buffer.from('tampered'));
     ok(!tamperedVerifier.verify(publicKey, signature), 'tampered data must not verify');
 });
-
-// --- 6. crypto.sign / crypto.verify static API -----------------------------
 
 Deno.test('crypto: verify rejects signature from a different EC keypair', () => {
     const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -447,8 +440,6 @@ Deno.test('crypto upstream: sign and verify support RSA SHA224 and SHA384 aliase
     }
 });
 
-// --- 9. pbkdf2Sync derives deterministic key ------------------------------
-
 Deno.test('crypto: pbkdf2Sync is deterministic for same input', () => {
     const pass = 'password';
     const salt = 'salt';
@@ -469,12 +460,7 @@ Deno.test('crypto upstream: pbkdf2 supports official digest vectors and typed-ar
 
     for (const [digest, hex] of Object.entries(expected)) {
         strictEqual(crypto.pbkdf2Sync('password', 'salt', 1, 32, digest).toString('hex'), hex);
-        const asyncKey = await new Promise<Buffer>((resolve, reject) => {
-            crypto.pbkdf2('password', 'salt', 1, 32, digest, (err, key) => {
-                if (err) reject(err);
-                else resolve(key);
-            });
-        });
+        const asyncKey = await promisify(crypto.pbkdf2)('password', 'salt', 1, 32, digest);
         strictEqual(asyncKey.toString('hex'), hex);
     }
 
@@ -487,8 +473,6 @@ Deno.test('crypto upstream: pbkdf2 supports official digest vectors and typed-ar
         'b10c2ea742de7dd0525988761ee1733564c91380eeaa1b199f4fafcbf7144b0c',
     );
 });
-
-// --- 10. scryptSync derives key --------------------------------------------
 
 Deno.test('crypto: scryptSync derives expected length', () => {
     const k = crypto.scryptSync('password', 'salt', 32);
@@ -515,12 +499,9 @@ Deno.test('crypto: scryptSync accepts cost/blockSize/parallelization aliases', (
 
 Deno.test('crypto: scrypt callback matches scryptSync output', async () => {
     const expected = Buffer.from(crypto.scryptSync('password', 'salt', 16, { N: 1024, r: 8, p: 1 })).toString('hex');
-    const derived = await new Promise<Uint8Array>((resolve, reject) => {
-        crypto.scrypt('password', 'salt', 16, { cost: 1024, blockSize: 8, parallelization: 1 }, (err, key) => {
-            if (err) reject(err);
-            else resolve(key);
-        });
-    });
+    const derived = await promisify<crypto.BinaryLike, crypto.BinaryLike, number, crypto.ScryptOptions, Buffer>(crypto.scrypt)(
+        'password', 'salt', 16, { cost: 1024, blockSize: 8, parallelization: 1 },
+    );
     strictEqual(derived.length, 16);
     strictEqual(Buffer.from(derived).toString('hex'), expected);
 });
@@ -863,12 +844,7 @@ Deno.test('crypto upstream: randomBytes async pseudoRandomBytes randomUUID and r
     throws(() => crypto.randomBytes(-1), RangeError);
     strictEqual(crypto.pseudoRandomBytes(30).length, 30);
 
-    const asyncBytes = await new Promise<Buffer>((resolve, reject) => {
-        crypto.randomBytes(32, (err, bytes) => {
-            if (err) reject(err);
-            else resolve(bytes);
-        });
-    });
+    const asyncBytes = await promisify(crypto.randomBytes)(32);
     ok(Buffer.isBuffer(asyncBytes));
     strictEqual(asyncBytes.length, 32);
 
@@ -885,20 +861,10 @@ Deno.test('crypto upstream: randomBytes async pseudoRandomBytes randomUUID and r
 });
 
 Deno.test('crypto upstream: randomInt callback overloads return values in range', async () => {
-    const maxOnly = await new Promise<number>((resolve, reject) => {
-        crypto.randomInt(3, (err, value) => {
-            if (err) reject(err);
-            else resolve(value);
-        });
-    });
+    const maxOnly = await promisify<number, number>(crypto.randomInt)(3);
     ok(maxOnly >= 0 && maxOnly < 3);
 
-    const ranged = await new Promise<number>((resolve, reject) => {
-        crypto.randomInt(3, 5, (err, value) => {
-            if (err) reject(err);
-            else resolve(value);
-        });
-    });
+    const ranged = await promisify<number, number, number>(crypto.randomInt)(3, 5);
     ok(ranged >= 3 && ranged < 5);
 });
 
