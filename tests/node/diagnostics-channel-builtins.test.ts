@@ -200,18 +200,24 @@ Deno.test('dc builtins: subscribing to request.error adds no error listener', as
 
 // --- 6/8. http.server response.created / request.start / response.finish ---
 
-Deno.test('dc builtins: http.server channels carry the paired request and response', async () => {
+Deno.test('dc builtins: http.server channels preserve request order and paired payloads', async () => {
     let seen: Captured[] = [];
-    await withHttpServer((_req, res) => res.end('served'), async (port) => {
+    let publishedAtHandler: number | undefined;
+    await withHttpServer((_req, res) => {
+        publishedAtHandler = only(seen, 'http.server.request.start').length;
+        res.end('served');
+    }, async (port) => {
         seen = await capture(
             ['http.server.response.created', 'http.server.request.start', 'http.server.response.finish'],
-            async () => {
+            async (captured) => {
+                seen = captured;
                 const { body } = await get(port, '/srv');
                 strictEqual(body, 'served');
                 await new Promise((resolve) => setTimeout(resolve, 50));
             },
         );
     });
+    strictEqual(publishedAtHandler, 1, 'request.start must publish once before the request listener');
 
     // Node payload for both: { request, response, server, socket }.
     const start = firstOf(seen, 'http.server.request.start');
@@ -243,26 +249,6 @@ Deno.test('dc builtins: http.server channels carry the paired request and respon
     strictEqual(finishMsg.response, startMsg.response, 'same ServerResponse in both payloads');
     // response.finish must land after the response was actually completed.
     strictEqual(finishMsg.response.writableEnded, true);
-});
-
-// --- 7. server request.start must precede the request listener -----------
-
-Deno.test('dc builtins: http.server.request.start publishes before the handler runs', async () => {
-    const order: string[] = [];
-    const handler = (): void => { order.push('channel'); };
-    dc.subscribe('http.server.request.start', handler);
-    try {
-        await withHttpServer((_req, res) => {
-            order.push('handler');
-            res.end('x');
-        }, async (port) => {
-            await get(port);
-        });
-    } finally {
-        dc.unsubscribe('http.server.request.start', handler);
-    }
-    strictEqual(order[0], 'channel', 'request.start must publish before the request listener');
-    strictEqual(order[1], 'handler');
 });
 
 // --- 9-12. net.client.socket / net.server.socket -------------------------
