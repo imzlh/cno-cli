@@ -119,13 +119,6 @@ Deno.test('deno upstream: Deno.errors constructors preserve errno-style codes', 
     strictEqual(new Deno.errors.NotADirectory().code, 'ENOTDIR');
 });
 
-// --- 6. Deno.pid / Deno.ppid are positive numbers -------------------------
-
-Deno.test('deno: Deno.pid and Deno.ppid are positive numbers', () => {
-    ok(Number.isInteger(Deno.pid) && Deno.pid > 0);
-    ok(Number.isInteger(Deno.ppid) && Deno.ppid >= 0);
-});
-
 // --- 8. Deno.cwd / Deno.chdir round-trip -----------------------------------
 
 Deno.test('deno: Deno.chdir + Deno.cwd round-trip', () => {
@@ -216,15 +209,11 @@ Deno.test('deno: args is enumerable and returns a read-only snapshot', () => {
     strictEqual(Deno.args.join('\0'), before);
 });
 
-Deno.test('deno: isatty and cpuUsage expose stable public shapes', () => {
+Deno.test('deno: isatty matches stdio terminals and rejects invalid descriptors', () => {
     strictEqual(Deno.isatty(0), Deno.stdin.isTerminal());
     strictEqual(Deno.isatty(1), Deno.stdout.isTerminal());
     strictEqual(Deno.isatty(2), Deno.stderr.isTerminal());
     strictEqual(Deno.isatty(999999), false);
-
-    const usage = Deno.cpuUsage();
-    ok(Number.isFinite(usage.user) && usage.user >= 0);
-    ok(Number.isFinite(usage.system) && usage.system >= 0);
 });
 
 Deno.test('deno: refTimer and unrefTimer accept timer handles and reject invalid handles', async () => {

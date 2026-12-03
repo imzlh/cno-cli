@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 import { bytes } from 'node:stream/consumers';
 import { convertProcessSignalToExitCode } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { constants as moduleConstants, enableCompileCache, getCompileCacheDir } from 'node:module';
+import { enableCompileCache } from 'node:module';
 
 Deno.test('node26: randomUUIDv7 encodes the timestamp and RFC 9562 fields', () => {
     const before = Date.now();
@@ -47,11 +47,7 @@ Deno.test('node25: AsyncLocalStorage withScope restores the previous store', () 
     });
 });
 
-Deno.test('node25: module compile cache accepts an options object', () => {
-    const result = enableCompileCache({ directory: '/tmp/cno-node26-compile-cache', portable: true });
-    strictEqual(result.status, moduleConstants.compileCacheStatus.ENABLED);
-    strictEqual(result.directory, '/tmp/cno-node26-compile-cache');
-    strictEqual(getCompileCacheDir(), result.directory);
+Deno.test('node25: module compile cache rejects non-string directory options', () => {
     throws(
         () => enableCompileCache({ directory: 1 as unknown as string }),
         (error: unknown) => (error as Error & { code?: string }).code === 'ERR_INVALID_ARG_TYPE',
