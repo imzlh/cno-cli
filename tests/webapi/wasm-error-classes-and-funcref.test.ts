@@ -21,7 +21,7 @@
  *  - customSections(m, name) always returned exactly one entry, so a name that
  *    is absent reported length 1 with an empty buffer.
  */
-import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 import { uleb, sleb, str, vec, section, funcType as ftype, body } from '../_helpers/wasm.ts';
 
 const I32 = 0x7f;
@@ -97,56 +97,50 @@ function trapInstance(): TrapExports {
         .exports as unknown as TrapExports;
 }
 
-/* Assert `fn` throws, and hand the thrown value back for classification. */
-function caught(fn: () => unknown): unknown {
-    try { fn(); } catch (e) { return e; }
-    throw new Error('expected a throw, but the call returned normally');
-}
-
 // ============================================================================
 // Traps must be WebAssembly.RuntimeError
 // ============================================================================
 
 Deno.test('wasm: unreachable throws WebAssembly.RuntimeError', () => {
-    const e = caught(() => trapInstance().boom());
-    ok(e instanceof WebAssembly.RuntimeError, `expected RuntimeError, got ${(e as Error)?.constructor?.name}`);
-    ok(e instanceof Error, 'RuntimeError must also be an Error');
-    ok(typeof (e as Error).message === 'string' && (e as Error).message.length > 0, 'must carry a message');
+    throws(() => trapInstance().boom(), error => {
+        ok(error instanceof WebAssembly.RuntimeError, 'expected RuntimeError');
+        ok(error instanceof Error, 'RuntimeError must also be an Error');
+        ok(typeof error.message === 'string' && error.message.length > 0, 'must carry a message');
+        return true;
+    });
 });
 
 Deno.test('wasm: integer divide by zero throws RuntimeError', () => {
-    const e = caught(() => trapInstance().div(1, 0));
-    ok(e instanceof WebAssembly.RuntimeError, `expected RuntimeError, got ${(e as Error)?.constructor?.name}`);
+    throws(() => trapInstance().div(1, 0), WebAssembly.RuntimeError);
 });
 
 Deno.test('wasm: out-of-bounds memory access throws RuntimeError', () => {
     const x = trapInstance();
     strictEqual(x.load(0), 0, 'an in-bounds load must succeed first (negative control)');
-    const e = caught(() => x.load(65536));
-    ok(e instanceof WebAssembly.RuntimeError, `expected RuntimeError, got ${(e as Error)?.constructor?.name}`);
+    throws(() => x.load(65536), WebAssembly.RuntimeError);
 });
 
 Deno.test('wasm: indirect call to a null table slot throws RuntimeError', () => {
     const x = trapInstance();
     strictEqual(x.call_slot(0), 42, 'slot 0 holds a real function (negative control)');
     /* The table's declared minimum is 1, so slot 1 is beyond cur_size. */
-    const e = caught(() => x.call_slot(1));
-    ok(e instanceof WebAssembly.RuntimeError, `expected RuntimeError, got ${(e as Error)?.constructor?.name}`);
+    throws(() => x.call_slot(1), WebAssembly.RuntimeError);
 });
 
 Deno.test('wasm: a trap leaves the instance usable', () => {
     const x = trapInstance();
-    caught(() => x.boom());
+    throws(() => x.boom());
     strictEqual(x.five(), 42, 'exports must still work after a trap');
 });
 
 Deno.test('wasm: a trap carries a stack that names the calling JS frame', () => {
-    const e = caught(() => trapInstance().boom()) as Error;
-    ok(typeof e.stack === 'string' && e.stack.length > 0, 'a trap must have a stack');
-    ok(
-        e.stack.includes('wasm-error-classes-and-funcref'),
-        'the JS frame that called into wasm must survive in the stack',
-    );
+    throws(() => trapInstance().boom(), error => {
+        const stack = error instanceof Error ? error.stack : undefined;
+        ok(typeof stack === 'string' && stack.length > 0, 'a trap must have a stack');
+        ok(stack.includes('wasm-error-classes-and-funcref'),
+            'the JS frame that called into wasm must survive in the stack');
+        return true;
+    });
 });
 
 // ============================================================================
@@ -154,21 +148,16 @@ Deno.test('wasm: a trap carries a stack that names the calling JS frame', () => 
 // ============================================================================
 
 Deno.test('wasm: a bad magic word throws WebAssembly.CompileError', () => {
-    const e = caught(() => new WebAssembly.Module(Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8])));
-    ok(e instanceof WebAssembly.CompileError, `expected CompileError, got ${(e as Error)?.constructor?.name}`);
+    throws(() => new WebAssembly.Module(Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8])), WebAssembly.CompileError);
 });
 
 Deno.test('wasm: a truncated module throws CompileError', () => {
     const truncated = trapModule.slice(0, trapModule.length - 5);
-    const e = caught(() => new WebAssembly.Module(truncated));
-    ok(e instanceof WebAssembly.CompileError, `expected CompileError, got ${(e as Error)?.constructor?.name}`);
+    throws(() => new WebAssembly.Module(truncated), WebAssembly.CompileError);
 });
 
 Deno.test('wasm: compile() rejects with CompileError', async () => {
-    let err: unknown;
-    try { await WebAssembly.compile(Uint8Array.from([1, 2, 3, 4])); }
-    catch (e) { err = e; }
-    ok(err instanceof WebAssembly.CompileError, `expected CompileError, got ${(err as Error)?.constructor?.name}`);
+    await rejects(() => WebAssembly.compile(Uint8Array.from([1, 2, 3, 4])), WebAssembly.CompileError);
 });
 
 Deno.test('wasm: a valid module still compiles (negative control)', () => {
