@@ -21,86 +21,47 @@ function cConsole(): CConsole {
     return mod;
 }
 
-Deno.test({
-    name: 'C formatter D1: an embedded NUL must not truncate the string (fails until rebuild)',
-    ignore: true,
-    fn: () => {
-        // Node keeps the whole string and escapes the NUL. cno stops at the NUL,
-        // silently dropping every later character -- real data loss in a log line.
-        strictEqual(cConsole().inspect({ s: 'a\0b' }), "{ s: 'a\\x00b' }");
-    },
-});
+const nativeCases: [string, (native: CConsole) => void][] = [
+    ['C formatter D1: an embedded NUL must not truncate the string (fails until rebuild)', (native) => {
+        strictEqual(native.inspect({ s: 'a\0b' }), "{ s: 'a\\x00b' }");
+    }],
+    ['C formatter D2/D3: control chars use node\'s escapes and uppercase hex (fails until rebuild)', (native) => {
+        strictEqual(native.inspect({ s: 'a\x7fb' }), "{ s: 'a\\x7Fb' }");
+        strictEqual(native.inspect({ s: 'a\x1bb' }), "{ s: 'a\\x1Bb' }");
+        strictEqual(native.inspect({ s: 'a\vb' }), "{ s: 'a\\x0Bb' }");
+        strictEqual(native.inspect({ s: 'a\bb' }), "{ s: 'a\\bb' }");
+        strictEqual(native.inspect({ s: 'a\fb' }), "{ s: 'a\\fb' }");
+    }],
+    ['C formatter D6: a backtick is not chosen when the string contains ${ (fails until rebuild)', (native) => {
+        strictEqual(native.inspect({ s: "it's \"hi\" ${x}" }), "{ s: 'it\\'s \"hi\" ${x}' }");
+    }],
+    ['C formatter D10: spec-s inspects objects instead of String()-ing them (fails until rebuild)', (native) => {
+        strictEqual(native.format('%s', { a: 1 }), '{ a: 1 }');
+        strictEqual(native.format('%s', [1, 2]), '[ 1, 2 ]');
+        strictEqual(native.format('%s', { a: { b: { c: 1 } } }), '{ a: [Object] }');
+        strictEqual(native.format('%s', Object.create(null)), '[Object: null prototype] {}');
+        strictEqual(native.format('%s', { toString() { return 'TS'; } }), 'TS');
+    }],
+    ['C formatter D11/D12: spec-d, spec-i and spec-f are three behaviours (fails until rebuild)', (native) => {
+        strictEqual(native.format('%d', 3.9), '3.9');
+        strictEqual(native.format('%i', 3.9), '3');
+        strictEqual(native.format('%i', '42px'), '42');
+        strictEqual(native.format('%f', '3.5abc'), '3.5');
+        strictEqual(native.format('%d', 'abc'), 'NaN');
+    }],
+    ['C formatter D13/D14: BigInt keeps its n suffix and -0 stays signed (fails until rebuild)', (native) => {
+        strictEqual(native.format('%s', 10n), '10n');
+        strictEqual(native.format('%d', 10n), '10n');
+        strictEqual(native.format('%s', -0), '-0');
+    }],
+    ['C formatter D15: spec-o applies showHidden (fails until rebuild)', (native) => {
+        strictEqual(native.format('%o', [1, 2]), '[ 1, 2, [length]: 2 ]');
+    }],
+];
 
-Deno.test({
-    name: 'C formatter D2/D3: control chars use node\'s escapes and uppercase hex (fails until rebuild)',
-    ignore: true,
-    fn: () => {
-        const c = cConsole();
-        strictEqual(c.inspect({ s: 'a\x7fb' }), "{ s: 'a\\x7Fb' }"); // uppercase hex
-        strictEqual(c.inspect({ s: 'a\x1bb' }), "{ s: 'a\\x1Bb' }");
-        strictEqual(c.inspect({ s: 'a\vb' }), "{ s: 'a\\x0Bb' }");
-        strictEqual(c.inspect({ s: 'a\bb' }), "{ s: 'a\\bb' }");   // short escape
-        strictEqual(c.inspect({ s: 'a\fb' }), "{ s: 'a\\fb' }");   // short escape
-    },
-});
-
-Deno.test({
-    name: 'C formatter D6: a backtick is not chosen when the string contains ${ (fails until rebuild)',
-    ignore: true,
-    fn: () => {
-        // All three quote styles are unusable without escaping, so node falls back
-        // to single quotes and escapes. Choosing a backtick here turns the value
-        // into something that reads as a live template literal.
-        strictEqual(cConsole().inspect({ s: "it's \"hi\" ${x}" }), "{ s: 'it\\'s \"hi\" ${x}' }");
-    },
-});
-
-Deno.test({
-    name: 'C formatter D10: spec-s inspects objects instead of String()-ing them (fails until rebuild)',
-    ignore: true,
-    fn: () => {
-        const c = cConsole();
-        strictEqual(c.format('%s', { a: 1 }), '{ a: 1 }');
-        strictEqual(c.format('%s', [1, 2]), '[ 1, 2 ]');
-        strictEqual(c.format('%s', { a: { b: { c: 1 } } }), '{ a: [Object] }'); // depth 0
-        strictEqual(c.format('%s', Object.create(null)), '[Object: null prototype] {}');
-        // A user-supplied toString must still win -- this arm already passes, and
-        // guards against a fix that inspects unconditionally.
-        strictEqual(c.format('%s', { toString() { return 'TS'; } }), 'TS');
-    },
-});
-
-Deno.test({
-    name: 'C formatter D11/D12: spec-d, spec-i and spec-f are three behaviours (fails until rebuild)',
-    ignore: true,
-    fn: () => {
-        const c = cConsole();
-        strictEqual(c.format('%d', 3.9), '3.9');      // Number(), NOT truncation
-        strictEqual(c.format('%i', 3.9), '3');        // parseInt
-        strictEqual(c.format('%i', '42px'), '42');    // parseInt takes the prefix
-        strictEqual(c.format('%f', '3.5abc'), '3.5'); // parseFloat takes the prefix
-        strictEqual(c.format('%d', 'abc'), 'NaN');
-    },
-});
-
-Deno.test({
-    name: 'C formatter D13/D14: BigInt keeps its n suffix and -0 stays signed (fails until rebuild)',
-    ignore: true,
-    fn: () => {
-        const c = cConsole();
-        strictEqual(c.format('%s', 10n), '10n');
-        strictEqual(c.format('%d', 10n), '10n');
-        strictEqual(c.format('%s', -0), '-0');
-    },
-});
-
-Deno.test({
-    name: 'C formatter D15: spec-o applies showHidden (fails until rebuild)',
-    ignore: true,
-    fn: () => {
-        strictEqual(cConsole().format('%o', [1, 2]), '[ 1, 2, [length]: 2 ]');
-    },
-});
+for (const [name, check] of nativeCases) {
+    Deno.test({ name, ignore: true, fn: () => check(cConsole()) });
+}
 
 // Keep the TS formatter covered independently of the native formatter above.
 
