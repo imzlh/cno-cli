@@ -1,5 +1,6 @@
 import { ok, rejects, strictEqual, throws } from 'node:assert';
 import { createServer, type Server, type Socket } from 'node:net';
+import { close as closeServer } from '../_helpers/network.ts';
 
 // Keep fetch and HttpClient on the baked Web globals; disk imports mix AbortSignal realms.
 // Proxy routing is measured at real sockets, not by mocking curl options.
@@ -14,10 +15,6 @@ async function listen(handler: (socket: Socket) => void): Promise<ListeningServe
         throw error;
     }
     return { server, port: (server.address() as { port: number }).port };
-}
-
-function closeServer(server: Server): Promise<void> {
-    return new Promise(resolve => server.close(() => resolve()));
 }
 
 function requestRecorder(reply: (request: string) => string) {

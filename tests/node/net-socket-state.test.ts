@@ -3,16 +3,8 @@ import { rmSync } from 'node:fs';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { listen, close } from '../_helpers/network.ts';
 
-function listen(server: net.Server, port = 0, host = '127.0.0.1'): Promise<void> {
-    return new Promise((resolve, reject) => {
-        server.listen(port, host, () => resolve());
-        server.once('error', reject);
-    });
-}
-function close(server: net.Server): Promise<void> {
-    return new Promise((resolve) => server.close(() => resolve()));
-}
 function tcpAddress(server: net.Server): net.AddressInfo {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('no port');

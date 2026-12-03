@@ -3,26 +3,9 @@ import * as tls from 'node:tls';
 import * as net from 'node:net';
 import { Buffer } from 'node:buffer';
 import { Duplex } from 'node:stream';
+import { listen, withServer } from '../_helpers/network.ts';
 
 const ssl = import.meta.use('ssl');
-
-function listen(server: net.Server): Promise<void> {
-    return new Promise((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => resolve());
-        server.once('error', reject);
-    });
-}
-
-async function withServer(server: net.Server, run: (port: number) => Promise<void>): Promise<void> {
-    await listen(server);
-    try {
-        const addr = server.address();
-        if (!addr || typeof addr === 'string') throw new Error('no port');
-        await run(addr.port);
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-}
 
 function connectTlsBody(port: number): Promise<string> {
     return new Promise((resolve, reject) => {

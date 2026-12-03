@@ -21,6 +21,7 @@ import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { createServer, type Server, type Socket } from 'node:net';
 import { openTcp } from '../../cno/src/utils/http.ts';
 import { prependTunnelBytes, readHttpHead } from '../../cno/src/utils/proxy.ts';
+import { close as closeServer } from '../_helpers/network.ts';
 
 const CONNECT_HEAD = 'HTTP/1.1 200 Connection Established\r\n\r\n';
 
@@ -36,10 +37,6 @@ async function listen(handler: (socket: Socket) => void): Promise<ListeningServe
         throw error;
     }
     return { server, port: (server.address() as { port: number }).port };
-}
-
-function closeServer(server: Server): Promise<void> {
-    return new Promise(resolve => server.close(() => resolve()));
 }
 
 /** Deterministic payload: byte i is (i % 251), so any truncation or reorder shows up. */
