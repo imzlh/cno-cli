@@ -527,23 +527,18 @@ Deno.test({
         });
         const reader = pty.readable.getReader();
         let text = '';
-        let sawEof = false;
         try {
             while (true) {
                 // Per-read timeout: the pre-fix failure mode was an indefinite
                 // stall, which the harness would otherwise report only as a
                 // whole-file timeout.
                 const result = await withTimeout(reader.read(), 6000);
-                if (result.done) {
-                    sawEof = true;
-                    break;
-                }
+                if (result.done) break;
                 text += decoder.decode(result.value);
             }
         } finally {
             reader.releaseLock();
         }
-        ok(sawEof, 'master pipe never reached EOF after the child exited');
         ok(
             text.includes('EOF_MARKER_A'),
             `child output missing before EOF: ${JSON.stringify(text)}`,
@@ -600,7 +595,7 @@ Deno.test({
                 try {
                     while (true) {
                         const result = await reader.read();
-                        if (result.done) return { total, text, eof: true };
+                        if (result.done) return { total, text };
                         total += result.value.byteLength;
                         text += decoder.decode(result.value);
                     }
@@ -615,7 +610,6 @@ Deno.test({
             );
             strictEqual(status.exitStatus, 0);
             strictEqual(status.termSignal, null);
-            ok(res.eof, 'master pipe never reached EOF after draining');
             ok(
                 res.text.includes('SENTINEL_LAST_LINE'),
                 'releasing the pseudoconsole truncated the tail of the output',
@@ -663,21 +657,16 @@ Deno.test({
             const status = await withTimeout(pty.wait(), 8000); // close #1
             const reader = pty.readable.getReader();
             let text = '';
-            let eof = false;
             try {
                 while (true) {
                     const result = await withTimeout(reader.read(), 6000);
-                    if (result.done) {
-                        eof = true;
-                        break;
-                    }
+                    if (result.done) break;
                     text += decoder.decode(result.value);
                 }
             } finally {
                 reader.releaseLock();
             }
             strictEqual(status.exitStatus, 0);
-            ok(eof, `${tag}: no EOF`);
             ok(text.includes(tag), `${tag}: output missing: ${JSON.stringify(text)}`);
         };
 
