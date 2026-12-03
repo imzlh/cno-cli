@@ -70,7 +70,6 @@ interface BodyEntry {
 
 interface PendingBody {
 	truncated: boolean
-	liveStreamed: boolean
 	mimeType?: string
 }
 
@@ -607,16 +606,16 @@ export class NetworkDomain extends Domain {
 		// getResponseBody must never hand back.
 		if (!this.announced.has(data.requestId)) return
 		this.lastSeen.set(data.requestId, data.timestamp)
+		const liveStreamed = this.streamedBodies.has(data.requestId)
 		let entry = this.pendingBodies.get(data.requestId)
 		if (!entry) {
 			entry = {
 				truncated: false,
-				liveStreamed: this.streamedBodies.has(data.requestId),
 				mimeType: this.headerValue(this.reqMeta.get(data.requestId)?.responseHeaders, 'content-type'),
 			}
 			this.pendingBodies.set(data.requestId, entry)
 		}
-		if (!entry.liveStreamed && (!this.shouldBufferResponseBody(data.requestId) || data.byteLength > MAX_BODY_PREVIEW_BYTES / 2)) {
+		if (!liveStreamed && (!this.shouldBufferResponseBody(data.requestId) || data.byteLength > MAX_BODY_PREVIEW_BYTES / 2)) {
 			entry.truncated = true
 		}
 		const params: Record<string, unknown> = {
@@ -625,7 +624,7 @@ export class NetworkDomain extends Domain {
 			dataLength: data.byteLength,
 			encodedDataLength: data.byteLength,
 		}
-		if (this.streamedBodies.has(data.requestId)) params.data = nativeCrypto.base64Encode(data.data)
+		if (liveStreamed) params.data = nativeCrypto.base64Encode(data.data)
 		this.event('Network.dataReceived', params)
 	}
 
@@ -651,7 +650,7 @@ export class NetworkDomain extends Domain {
 				data: algorithm.bytesConcat(data.body),
 				mimeType: this.headerValue(meta?.responseHeaders, 'content-type'),
 			}
-		} else if (pendingEntry && !pendingEntry.liveStreamed) {
+		} else if (pendingEntry && !this.streamedBodies.has(data.requestId)) {
 			bodyEntry = {
 				data: pendingEntry.truncated ? null : new Uint8Array(0),
 				mimeType: !pendingEntry.mimeType && meta

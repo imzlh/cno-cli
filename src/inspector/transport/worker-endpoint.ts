@@ -5,26 +5,13 @@ import { log } from '../../../cts/src/utils/log';
 import { errMsg } from '../../../cts/src/utils/misc';
 import { isRecord } from '../shared/cdp';
 import { ChannelRecv, DebugState, ExceptionBreakMode, type DebugChannelWorker, type StepCode } from '../shared/native';
-import { transportOf, type PauseOnExceptionsState, type RpcMethod, type RpcParams } from '../shared/rpc-contract';
+import { transportOf, type RpcMethod, type RpcParams } from '../shared/rpc-contract';
 import { PipeKind, isWorkerEvent, type WorkerEvent } from '../shared/wire';
 
 const timers = import.meta.use('timers');
 
 type Pipe = CModuleWorker.MessagePipe;
 type Pending = { resolve: (value: unknown) => void; reject: (error: unknown) => void };
-
-function isExceptionBreakpointState(value: unknown): value is PauseOnExceptionsState {
-	return value === 'none' || value === 'caught' || value === 'uncaught' || value === 'all';
-}
-
-function exceptionBreakModeFromState(state: PauseOnExceptionsState): number {
-	switch (state) {
-		case 'none': return ExceptionBreakMode.None;
-		case 'caught': return ExceptionBreakMode.Caught;
-		case 'uncaught': return ExceptionBreakMode.Uncaught;
-		case 'all': return ExceptionBreakMode.All;
-	}
-}
 
 export class WorkerEndpoint {
 	private nextPipeId = 1;
@@ -129,8 +116,12 @@ export class WorkerEndpoint {
 				this.dc.setBreakpointsActive(!!record?.active);
 				break;
 			case 'setExceptionBreakpoint': {
-				const state = record?.state;
-				if (isExceptionBreakpointState(state)) this.dc.setExceptionBreakpoint(exceptionBreakModeFromState(state));
+				switch (record?.state) {
+					case 'none': this.dc.setExceptionBreakpoint(ExceptionBreakMode.None); break;
+					case 'caught': this.dc.setExceptionBreakpoint(ExceptionBreakMode.Caught); break;
+					case 'uncaught': this.dc.setExceptionBreakpoint(ExceptionBreakMode.Uncaught); break;
+					case 'all': this.dc.setExceptionBreakpoint(ExceptionBreakMode.All); break;
+				}
 				break;
 			}
 			default:

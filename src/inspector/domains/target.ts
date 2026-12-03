@@ -6,7 +6,6 @@ import {
 	CdpErrorCode,
 	formatCdpError,
 	type CDPDispatcher,
-	type CdpParams,
 	type EmitEvent,
 	type CDPSessionContext,
 } from '../worker/dispatcher'
@@ -43,7 +42,20 @@ export class TargetDomain extends Domain {
 		this.on('Target.createTarget', () => ({ targetId: TARGET_ID }))
 		this.on('Target.getBrowserContexts', () => ({ browserContextIds: [] }))
 		this.on('Target.createBrowserContext', () => ({ browserContextId: '' }))
-		this.on('Target.sendMessageToTarget', (p, session) => this.sendMessageToTarget(p, session))
+		this.on('Target.sendMessageToTarget', async (p, session) => {
+			const sessionId = this.str(p, 'sessionId') ?? SESSION_ID
+			const raw = this.reqStr(p, 'message')
+			const response = await this.dispatchNestedMessage(raw, session)
+			if (session && !session.isCurrent()) return {}
+			if (response) {
+				this.event('Target.receivedMessageFromTarget', {
+					sessionId,
+					targetId: TARGET_ID,
+					message: JSON.stringify(response),
+				})
+			}
+			return {}
+		})
 		this.onNoop(
 			'Target.activateTarget', 'Target.detachFromTarget',
 			'Target.disposeBrowserContext', 'Target.setRemoteLocations',
@@ -53,21 +65,6 @@ export class TargetDomain extends Domain {
 
 	setEntryUrl(url: string): void {
 		this.entryUrl = url
-	}
-
-	private async sendMessageToTarget(p: CdpParams, session?: CDPSessionContext): Promise<Record<string, never>> {
-		const sessionId = this.str(p, 'sessionId') ?? SESSION_ID
-		const raw = this.reqStr(p, 'message')
-		const response = await this.dispatchNestedMessage(raw, session)
-		if (session && !session.isCurrent()) return {}
-		if (response) {
-			this.event('Target.receivedMessageFromTarget', {
-				sessionId,
-				targetId: TARGET_ID,
-				message: JSON.stringify(response),
-			})
-		}
-		return {}
 	}
 
 	private async dispatchNestedMessage(raw: string, session?: CDPSessionContext): Promise<CDPMessage | null> {
