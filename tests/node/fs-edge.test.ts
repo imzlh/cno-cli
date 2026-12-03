@@ -19,6 +19,10 @@ const close = promisify(fs.close);
 const fstat = promisify(fs.fstat);
 const ftruncate = promisify(fs.ftruncate);
 const futimes = promisify(fs.futimes);
+const linkFile = promisify(fs.link);
+const readlinkFile = promisify(fs.readlink);
+const renameFile = promisify(fs.rename);
+const unlinkFile = promisify(fs.unlink);
 
 function assertStatFs(statFs: fs.StatsFs, options: { bigint?: boolean } = {}): void {
     strictEqual(statFs.constructor.name, 'StatFs');
@@ -196,26 +200,18 @@ Deno.test('fs upstream: Buffer paths work for link readlink rename and unlink', 
         const renamed = join(root, 'renamed.txt');
         fs.writeFileSync(source, 'buffer-path');
 
-        await new Promise<void>((resolve, reject) => {
-            fs.link(Buffer.from(source), Buffer.from(hardLink), (err) => err ? reject(err) : resolve());
-        });
+        await linkFile(Buffer.from(source), Buffer.from(hardLink));
         strictEqual(fs.readFileSync(hardLink, 'utf8'), 'buffer-path');
 
         fs.symlinkSync(Buffer.from(source), Buffer.from(symlink));
-        const target = await new Promise<string | Buffer>((resolve, reject) => {
-            fs.readlink(Buffer.from(symlink), (err, linkString) => err ? reject(err) : resolve(linkString));
-        });
+        const target = await readlinkFile(Buffer.from(symlink));
         strictEqual(String(target), source);
         strictEqual(String(fs.readlinkSync(Buffer.from(symlink))), source);
 
-        await new Promise<void>((resolve, reject) => {
-            fs.rename(Buffer.from(hardLink), Buffer.from(renamed), (err) => err ? reject(err) : resolve());
-        });
+        await renameFile(Buffer.from(hardLink), Buffer.from(renamed));
         strictEqual(fs.readFileSync(renamed, 'utf8'), 'buffer-path');
 
-        await new Promise<void>((resolve, reject) => {
-            fs.unlink(Buffer.from(renamed), (err) => err ? reject(err) : resolve());
-        });
+        await unlinkFile(Buffer.from(renamed));
         strictEqual(fs.existsSync(renamed), false);
         fs.unlinkSync(Buffer.from(symlink));
         strictEqual(fs.existsSync(symlink), false);
