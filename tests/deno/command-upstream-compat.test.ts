@@ -176,7 +176,11 @@ Deno.test({ name: 'deno command upstream: output honors non-piped stdio before r
                     });
 
                     const output = method === 'output' ? await command.output() : command.outputSync();
-                    throws(() => output[stream].length, new RegExp(`Cannot get '${stream}': '${stream}' is not piped`));
+                    strictEqual(output.success, true);
+                    strictEqual(output.code, 0);
+                    throws(() => output[stream].length, {
+                        name: 'TypeError', message: new RegExp(`Cannot get '${stream}': '${stream}' is not piped`),
+                    });
                     strictEqual(output[stream === 'stdout' ? 'stderr' : 'stdout'].length, 0);
                     strictEqual(Deno.readTextFileSync(marker), 'ran');
                 }
@@ -308,20 +312,21 @@ Deno.test({ name: 'deno command upstream: env inherits by default and clearEnv i
         `;
 
         const cases: [method: 'output' | 'outputSync', options: Deno.CommandOptions, expected: string][] = [
+            ['output', { args: ['eval', '--no-lock', code] }, JSON.stringify({ parent: 'from-parent', child: null })],
             ['output', {
-                args: ['eval', code], env: { [childKey]: 'from-child' },
+                args: ['eval', '--no-lock', code], env: { [childKey]: 'from-child' },
             }, JSON.stringify({ parent: 'from-parent', child: 'from-child' })],
             ['output', {
-                args: ['eval', code], clearEnv: true, env: { [childKey]: 'from-child' },
-            }, JSON.stringify({ parent: null, child: 'from-child' })],
+                args: ['eval', '--no-lock', code], clearEnv: true, env: { [parentKey]: 'explicit', [childKey]: 'from-child' },
+            }, JSON.stringify({ parent: 'explicit', child: 'from-child' })],
             ['output', {
-                args: ['eval', `console.log(Deno.env.get('${parentKey}') ?? 'missing')`], clearEnv: true,
+                args: ['eval', '--no-lock', `console.log(Deno.env.get('${parentKey}') ?? 'missing')`], clearEnv: true,
             }, 'missing'],
             ['outputSync', {
-                args: ['eval', code], clearEnv: true, env: { [childKey]: 'from-child-sync' },
+                args: ['eval', '--no-lock', code], clearEnv: true, env: { [childKey]: 'from-child-sync' },
             }, JSON.stringify({ parent: null, child: 'from-child-sync' })],
             ['outputSync', {
-                args: ['eval', `console.log(Deno.env.get('${parentKey}') ?? 'missing-sync')`], clearEnv: true,
+                args: ['eval', '--no-lock', `console.log(Deno.env.get('${parentKey}') ?? 'missing-sync')`], clearEnv: true,
             }, 'missing-sync'],
         ];
         for (const [method, options, expected] of cases) {

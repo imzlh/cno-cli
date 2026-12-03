@@ -284,32 +284,6 @@ Deno.test({
     strictEqual(JSON.stringify(asyncNames), JSON.stringify(syncNames));
 });
 
-// Ported to the current runtime so it runs on every platform: clearEnv drops the
-// parent's environment, while an explicit `env` map keeps applying (it is not
-// itself subject to clearEnv).
-Deno.test({ name: 'deno oracle: clearEnv drops the parent environment', timeout: 20000 }, async () => {
-    const probe = 'CNO_ORACLE_CLEARENV_PROBE';
-    const previousProbe = Deno.env.get(probe);
-    const read = async (options: { clearEnv?: boolean; env?: Record<string, string> }) => {
-        const result = await new Deno.Command(Deno.execPath(), {
-            args: ['eval', `console.log(Deno.env.get('${probe}') ?? 'absent')`],
-            ...options,
-        }).output();
-        return new TextDecoder().decode(result.stdout).trim();
-    };
-
-    Deno.env.set(probe, 'inherited');
-    try {
-        strictEqual(await read({ clearEnv: true }), 'absent');
-        strictEqual(await read({}), 'inherited');
-        // Explicit env entries survive clearEnv: they are not inherited.
-        strictEqual(await read({ clearEnv: true, env: { [probe]: 'explicit' } }), 'explicit');
-    } finally {
-        if (previousProbe === undefined) Deno.env.delete(probe);
-        else Deno.env.set(probe, previousProbe);
-    }
-});
-
 // Both NXDOMAIN and an existing name without the requested record type map to
 // Deno.errors.NotFound. Other resolver failures retain their original errors.
 Deno.test({ name: 'deno oracle: resolveDns raises NotFound when there are no records', timeout: 20000 }, async () => {
@@ -343,18 +317,6 @@ Deno.test('deno oracle: wrong-mode handle IO raises PermissionDenied', async () 
             writeOnly.close();
         }
     });
-});
-
-Deno.test({ name: 'deno oracle: output() runs the child when stdout is inherited or null', timeout: 20000 }, async () => {
-    for (const stdout of ['inherit', 'null'] as const) {
-        const result = await new Deno.Command(Deno.execPath(), { args: ['eval', '0'], stdout }).output();
-        strictEqual(result.success, true);
-        strictEqual(result.code, 0);
-        // stderr was still piped, so it reads normally.
-        strictEqual(result.stderr.length, 0);
-        // The non-piped stream is a throwing getter rather than an empty buffer.
-        throws(() => result.stdout.length, TypeError);
-    }
 });
 
 Deno.test('deno oracle: Deno.build target metadata is frozen and read-only', () => {
