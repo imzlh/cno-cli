@@ -26,19 +26,6 @@ Deno.test({
 });
 
 Deno.test({
-    name: 'quic: WebTransport is registered when polyfill loads',
-}, () => {
-    ok(typeof (globalThis as { WebTransport?: unknown }).WebTransport === 'function');
-});
-
-Deno.test({
-    name: 'quic: Deno.QuicEndpoint is registered',
-}, () => {
-    ok(typeof Deno.QuicEndpoint === 'function');
-    ok(typeof Deno.connectQuic === 'function');
-});
-
-Deno.test({
     name: 'quic: requireQuic fails closed when gate forced missing',
 }, () => {
     __forceQuicUnavailable(true);

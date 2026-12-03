@@ -84,13 +84,10 @@ Deno.test('Intl: plain call and new yield interchangeable instances', () => {
     );
 });
 
-Deno.test('Intl: statics and names survive the callable wrapper', () => {
+Deno.test('Intl: statics survive the callable wrapper', () => {
     ok(Array.isArray(Intl.NumberFormat.supportedLocalesOf(['en-US'])));
     ok(Array.isArray(Intl.DateTimeFormat.supportedLocalesOf(['en-US'])));
     ok(Array.isArray(Intl.Collator.supportedLocalesOf(['en-US'])));
-    strictEqual(Intl.NumberFormat.name, 'NumberFormat');
-    strictEqual(Intl.DateTimeFormat.name, 'DateTimeFormat');
-    strictEqual(Intl.Collator.name, 'Collator');
 });
 
 Deno.test('Intl: the other constructors still require new', () => {

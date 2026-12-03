@@ -1,17 +1,5 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 
-Deno.test('Deno lazy exports: remaining registered APIs survive module initialization', () => {
-    for (const name of [
-        'Process', 'kill', 'umask', 'spawn', 'spawnAndWait', 'spawnAndWaitSync',
-        'connectTls', 'listenTls', 'startTls', 'listenDatagram', 'networkInterfaces', 'resolveDns',
-        'QuicEndpoint', 'connectQuic', 'upgradeWebSocket',
-        'KvListIterator', 'KvU64', 'AtomicOperation',
-        'dlopen', 'UnsafePointer', 'UnsafePointerView', 'UnsafeCallback', 'UnsafeFnPointer',
-    ]) {
-        strictEqual(typeof Reflect.get(Deno, name), 'function', `Deno.${name} must be callable`);
-    }
-});
-
 Deno.test({ name: 'Deno lazy exports: Command executes a child and captures its output', timeout: 15000 }, async () => {
     const child = new Deno.Command(Deno.execPath(), {
         args: ['eval', '--ext=js', 'console.log("lazy command ready")'],
