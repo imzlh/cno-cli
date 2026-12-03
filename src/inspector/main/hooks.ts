@@ -561,7 +561,7 @@ export class Hooks {
 		state.totals.set(i.requestId, (state.totals.get(i.requestId) ?? 0) + i.data.byteLength)
 		let data: Uint8Array
 		if (state.live.has(i.requestId)) {
-			data = this.copyBytes(i.data)
+			data = new Uint8Array(i.data)
 		} else {
 			if (!state.dropped.has(i.requestId)) {
 				let buf = state.buffers.get(i.requestId)
@@ -579,7 +579,7 @@ export class Hooks {
 					buf.total = 0
 				} else if (this.ensureBodyCapacity(state, i.requestId, i.data.byteLength)) {
 					// Own only bytes that will be retained or forwarded, never a dropped chunk.
-					const copy = this.copyBytes(i.data)
+					const copy = new Uint8Array(i.data)
 					buf.chunks.push(copy)
 					buf.total += copy.byteLength
 					state.bytes += copy.byteLength
@@ -635,7 +635,7 @@ export class Hooks {
 		const active = state.buffers.get(requestId)
 		const chunks = completed ? [completed] : active?.chunks ?? []
 		// A multi-chunk merge already owns its bytes; only the single-chunk path aliases.
-		const data = chunks.length === 1 ? this.copyBytes(chunks[0]) : this.mergeChunks(chunks)
+		const data = chunks.length === 1 ? new Uint8Array(chunks[0]) : this.mergeChunks(chunks)
 		state.completed.delete(requestId)
 		this.dropBodyBuffer(state, requestId)
 		return data
@@ -707,12 +707,6 @@ export class Hooks {
 		const first = chunks[0]
 		if (chunks.length === 1 && first !== undefined) return first
 		return algorithm.bytesConcat(chunks)
-	}
-
-	private copyBytes(data: Uint8Array): Uint8Array {
-		const copy = new Uint8Array(data.byteLength)
-		copy.set(data)
-		return copy
 	}
 
 	private evictOldestBody(map: Map<string, unknown>): void {

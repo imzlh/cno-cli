@@ -28,7 +28,10 @@ function fixture({ preview = 16, budget = 8 } = {}) {
     const bus = { set() {}, delete() {} };
     const trackedUint8Array = new Proxy(Uint8Array, {
         construct(target, args) {
-            allocations.push(args[0]);
+            const input = args[0];
+            const copying = ArrayBuffer.isView(input);
+            allocations.push(copying ? input.byteLength : input);
+            if (copying) copies.push(input.byteLength);
             return Reflect.construct(target, args);
         },
     });
@@ -81,11 +84,6 @@ function fixture({ preview = 16, budget = 8 } = {}) {
             events.push({ ev, params });
         },
     }, {});
-    const copyBytes = hooks.copyBytes;
-    hooks.copyBytes = function(data) {
-        copies.push(data.byteLength);
-        return copyBytes.call(this, data);
-    };
     hooks.installNetwork();
     return {
         hooks, states: hooks.bodySources, callbacks, events, copies, allocations, clock, control,
