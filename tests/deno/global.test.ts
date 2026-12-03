@@ -78,7 +78,7 @@ Deno.test('deno: Deno.env.toObject is a snapshot and empty values stay present',
 });
 
 Deno.test('deno: Deno.env rejects invalid keys and values before touching the host env', () => {
-    for (const key of ['', '=', 'a=a', 'a\0a']) {
+    for (const key of ['', '=', 'a=a', 'a\0a', 'A=B', 'A\0B']) {
         throws(() => Deno.env.get(key), TypeError);
         throws(() => Deno.env.set(key, 'value'), TypeError);
         throws(() => Deno.env.delete(key), TypeError);
