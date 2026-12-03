@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { CryptoHasher } from '../../cno/src/bun/crypto/index.ts';
 
 const code = (expected: string) => (error: unknown) => (error as { code?: string }).code === expected;
+const SHA256_ABC = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
 
 Deno.test('bun: CryptoHasher branches incremental state across algorithms and reused chunks', () => {
     const input = Uint8Array.from({ length: 1031 }, (_, index) => (index * 29 + 7) & 255);
@@ -61,7 +62,7 @@ Deno.test('bun: CryptoHasher known vectors cover aliases, state transitions and 
             'bde52cb31de33e46245e05fbdbd6fb24',
             '31d6cfe0d16ae931b73c59d7e0c089c0'],
         ['SHA-256', 'sha256', 32,
-            'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+            SHA256_ABC,
             'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb',
             'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'],
     ];
@@ -133,13 +134,13 @@ Deno.test('bun: CryptoHasher validates algorithms and outputs', () => {
     throws(() => h.digest('invalid'), TypeError);
     throws(() => h.digest(''), TypeError);
     throws(() => h.digest('utf-16le'), TypeError);
-    strictEqual(h.digest('hex'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    strictEqual(h.digest('hex'), SHA256_ABC);
 });
 
 Deno.test('bun: CryptoHasher static hash has its own coercion and output contract', () => {
     const output = new Uint8Array(40).fill(42);
     strictEqual(CryptoHasher.hash('sha256', 'abc', output), output);
-    strictEqual(Buffer.from(output.subarray(0, 32)).toString('hex'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    strictEqual(Buffer.from(output.subarray(0, 32)).toString('hex'), SHA256_ABC);
     deepStrictEqual(Array.from(output.subarray(32)), Array(8).fill(42));
     throws(
         () => CryptoHasher.hash('sha256', 'abc', new Uint8Array(31)),
@@ -175,7 +176,7 @@ Deno.test('bun: CryptoHasher accepts views and preserves output offsets', () => 
     for (const output of [new ArrayBuffer(64), new DataView(new ArrayBuffer(64)), new Uint16Array(32), new Float64Array(8)]) {
         strictEqual(CryptoHasher.hash('SHA-256', 'abc', output), output);
         const bytes = output instanceof ArrayBuffer ? new Uint8Array(output) : new Uint8Array(output.buffer, output.byteOffset, output.byteLength);
-        strictEqual(Buffer.from(bytes.subarray(0, 32)).toString('hex'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+        strictEqual(Buffer.from(bytes.subarray(0, 32)).toString('hex'), SHA256_ABC);
     }
     const backing = new Uint8Array(80).fill(42);
     const output = backing.subarray(8, 72);
@@ -233,7 +234,7 @@ Deno.test('bun: CryptoHasher shape and receiver checks match Bun', () => {
     }
     const algorithm = Object.getOwnPropertyDescriptor(Hash.prototype, 'algorithm')!.get!;
     throws(() => algorithm.call(Object.create(Hash.prototype)), /only be used on instances of CryptoHasher/);
-    strictEqual(Reflect.apply(Hash.hash, null, ['sha256', 'abc', 'hex']), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    strictEqual(Reflect.apply(Hash.hash, null, ['sha256', 'abc', 'hex']), SHA256_ABC);
 });
 
 Deno.test('bun: CryptoHasher accepts cross-realm buffers and preserves view windows', () => {

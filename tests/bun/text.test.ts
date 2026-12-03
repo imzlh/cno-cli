@@ -16,9 +16,9 @@ Deno.test('bun: ANSI text helpers have native function shapes', () => {
 
 Deno.test('bun: ANSI slicing and wrapping snapshot arguments in native order', () => {
     const sliceLog: string[] = [];
-    const primitive = (name: string, value: unknown) => ({
+    const primitive = (log: string[], name: string, value: unknown) => ({
         [Symbol.toPrimitive](hint: string) {
-            sliceLog.push(`${name}:${hint}`);
+            log.push(`${name}:${hint}`);
             return value;
         },
     });
@@ -29,9 +29,9 @@ Deno.test('bun: ANSI slicing and wrapping snapshot arguments in native order', (
         },
     });
     strictEqual(sliceAnsi(
-        primitive('input', 'abcd') as unknown as string,
-        primitive('start', 1) as unknown as number,
-        primitive('end', 3) as unknown as number,
+        primitive(sliceLog, 'input', 'abcd') as unknown as string,
+        primitive(sliceLog, 'start', 1) as unknown as number,
+        primitive(sliceLog, 'end', 3) as unknown as number,
         sliceOptions,
     ), 'bc');
     deepStrictEqual(sliceLog, [
@@ -40,12 +40,7 @@ Deno.test('bun: ANSI slicing and wrapping snapshot arguments in native order', (
     ]);
 
     const errorLog: string[] = [];
-    const badStart = {
-        [Symbol.toPrimitive](hint: string) {
-            errorLog.push(`start:${hint}`);
-            return Symbol('start');
-        },
-    };
+    const badStart = primitive(errorLog, 'start', Symbol('start'));
     const unreadOptions = new Proxy({}, {
         get(_target, property) {
             errorLog.push(`get:${String(property)}`);
@@ -56,12 +51,7 @@ Deno.test('bun: ANSI slicing and wrapping snapshot arguments in native order', (
     deepStrictEqual(errorLog, ['start:number']);
 
     const wrapLog: string[] = [];
-    const columns = {
-        [Symbol.toPrimitive](hint: string) {
-            wrapLog.push(`columns:${hint}`);
-            return 0;
-        },
-    };
+    const columns = primitive(wrapLog, 'columns', 0);
     const wrapOptions = new Proxy({ hard: true, wordWrap: false, trim: false, ambiguousIsNarrow: true }, {
         get(target, property, receiver) {
             wrapLog.push(`get:${String(property)}`);

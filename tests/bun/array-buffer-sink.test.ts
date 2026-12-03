@@ -140,7 +140,6 @@ test('bun: ArrayBufferSink without stream flush() returns zero and keeps data', 
     sink.write('abc');
     sink.write('de');
     assert.equal(sink.flush(), 0);
-    assert.equal(sink.flush(), 0);
     sink.write('f');
     assert.equal(sink.flush(), 0);
     // flush() never drains in this mode: end() still returns everything.
