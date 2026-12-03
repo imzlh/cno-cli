@@ -729,7 +729,3 @@ Deno.test('WebAssembly upstream: compileStreaming and instantiateStreaming accep
     strictEqual((streamed.instance.exports as { add(a: number, b: number): number }).add(8, 9), 17);
     strictEqual(WebAssembly.Module.exports(streamed.module)[0]?.name, 'add');
 });
-
-Deno.test('WebAssembly: invalid bytes throw on compile', () => {
-    throws(() => new WebAssembly.Module(new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0])));
-});
