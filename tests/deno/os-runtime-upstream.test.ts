@@ -75,31 +75,6 @@ Deno.test('deno upstream: execPath uid and gid expose public OS values', () => {
     }
 });
 
-Deno.test('deno upstream: networkInterfaces returns Deno shaped entries', () => {
-    let interfaces: Deno.NetworkInterfaceInfo[];
-    try {
-        interfaces = Deno.networkInterfaces();
-    } catch (error) {
-        ok(error instanceof Deno.errors.NotSupported);
-        ok(String(error).includes('EPERM'));
-        return;
-    }
-
-    ok(Array.isArray(interfaces));
-    ok(interfaces.length > 0);
-
-    for (const { name, family, address, netmask, scopeid, cidr, mac } of interfaces) {
-        strictEqual(typeof name, 'string');
-        ok(family === 'IPv4' || family === 'IPv6');
-        strictEqual(typeof address, 'string');
-        strictEqual(typeof netmask, 'string');
-        if (family === 'IPv6') strictEqual(typeof scopeid, 'number');
-        else strictEqual(scopeid, null);
-        strictEqual(typeof cidr, 'string');
-        strictEqual(typeof mac, 'string');
-    }
-});
-
 Deno.test('deno upstream: child process ppid matches parent pid', async () => {
     const child = await new Deno.Command(Deno.execPath(), {
         args: ['eval', 'console.log(Deno.ppid)'],

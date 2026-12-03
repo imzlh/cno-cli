@@ -46,7 +46,7 @@ function assertNetworkInterface(info: Deno.NetworkInterfaceInfo): void {
     } else {
         ok(info.address.includes(':'), `IPv6 address must be IPv6-shaped: ${info.address}`);
         ok(prefix >= 0 && prefix <= 128, `IPv6 cidr prefix out of range: ${info.cidr}`);
-        ok(info.scopeid === null || Number.isInteger(info.scopeid));
+        ok(Number.isInteger(info.scopeid));
     }
 }
 
@@ -141,10 +141,13 @@ Deno.test('deno net: networkInterfaces returns Deno-shaped interface entries wit
     try {
         interfaces = Deno.networkInterfaces();
     } catch (error) {
+        ok(error instanceof Deno.errors.NotSupported);
+        ok(String(error).includes('EPERM'));
         if (isSandboxSocketError(error)) return;
         throw error;
     }
     ok(Array.isArray(interfaces));
+    ok(interfaces.length > 0);
 
     for (const info of interfaces) {
         assertNetworkInterface(info);
