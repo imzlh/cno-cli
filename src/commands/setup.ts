@@ -70,13 +70,8 @@ function assertNoSymlinkPath(path: string): void {
 }
 
 function assertNoSymlinksInTree(path: string): void {
-    let stat: ReturnType<typeof fs.lstat>;
-    try {
-        stat = fs.lstat(path);
-    } catch (error) {
-        if (isNotFound(error)) return;
-        throw error;
-    }
+    const stat = lstatIfPresent(path);
+    if (!stat) return;
     if (stat.isSymbolicLink) throw symlinkRefused(path);
     if (!stat.isDirectory) return;
     for (const name of fs.readdir(path)) {
@@ -94,24 +89,18 @@ function unlinkIfPresent(path: string): boolean {
     }
 }
 
-function pathExists(path: string): boolean {
+function lstatIfPresent(path: string): ReturnType<typeof fs.lstat> | undefined {
     try {
-        fs.lstat(path);
-        return true;
+        return fs.lstat(path);
     } catch (error) {
-        if (isNotFound(error)) return false;
+        if (isNotFound(error)) return undefined;
         throw error;
     }
 }
 
 function removeTree(path: string): void {
-    let stat: ReturnType<typeof fs.lstat>;
-    try {
-        stat = fs.lstat(path);
-    } catch (error) {
-        if (isNotFound(error)) return;
-        throw error;
-    }
+    const stat = lstatIfPresent(path);
+    if (!stat) return;
     if (stat.isDirectory && !stat.isSymbolicLink) {
         for (const name of fs.readdir(path)) removeTree(join(path, name));
         fs.rmdir(path);
@@ -121,15 +110,10 @@ function removeTree(path: string): void {
 }
 
 function copyTree(src: string, dst: string): void {
-    let stat: ReturnType<typeof fs.lstat>;
-    try {
-        stat = fs.lstat(src);
-    } catch (error) {
-        if (isNotFound(error)) {
-            ensureDirectorySync(dst, 0o755);
-            return;
-        }
-        throw error;
+    const stat = lstatIfPresent(src);
+    if (!stat) {
+        ensureDirectorySync(dst, 0o755);
+        return;
     }
     if (stat.isSymbolicLink) throw symlinkRefused(src);
     if (!stat.isDirectory) throw new Error(`Setup cache tree is not a directory: ${src}`);
@@ -643,15 +627,15 @@ function cleanupRemoteDownloads(cacheDir: string): void {
 
 function recoverRemotePublish(cacheDir: string): void {
     const transactionRoot = join(cacheDir, SETUP_PUBLISH_DIR);
-    if (!pathExists(transactionRoot)) return;
+    if (!lstatIfPresent(transactionRoot)) return;
     assertNoSymlinkPath(transactionRoot);
     assertNoSymlinksInTree(transactionRoot);
-    if (pathExists(join(transactionRoot, SETUP_PUBLISH_COMMITTED))) {
+    if (lstatIfPresent(join(transactionRoot, SETUP_PUBLISH_COMMITTED))) {
         cleanupCommittedPublish(transactionRoot);
         return;
     }
     const statePath = join(transactionRoot, SETUP_PUBLISH_STATE);
-    if (!pathExists(statePath)) {
+    if (!lstatIfPresent(statePath)) {
         // Publication cannot start before the publishing state is durable. An
         // unmarked tree is either an interrupted prepare or finished cleanup.
         removeTree(transactionRoot);
@@ -670,13 +654,13 @@ function recoverRemotePublish(cacheDir: string): void {
         const live = join(cacheDir, name);
         const next = join(nextRoot, name);
         if (original.has(name)) {
-            if (pathExists(backup)) {
+            if (lstatIfPresent(backup)) {
                 removeTree(live);
                 fs.rename(backup, live);
-            } else if (!pathExists(live)) {
+            } else if (!lstatIfPresent(live)) {
                 throw new Error(`Cannot recover incomplete setup publication: missing backup for ${name}`);
             }
-        } else if (!pathExists(next)) {
+        } else if (!lstatIfPresent(next)) {
             // This live tree did not exist before publication and was already
             // moved out of `next` when the process stopped.
             removeTree(live);
@@ -712,7 +696,7 @@ function publishRemoteInstall(cacheDir: string, revision: string, install: Remot
     writePublishState(transactionRoot, {
         version: 1,
         phase: 'prepared',
-        original: names.filter(name => pathExists(join(cacheDir, name))),
+        original: names.filter(name => lstatIfPresent(join(cacheDir, name))),
     });
     try {
         for (const name of names) copyTree(join(cacheDir, name), join(nextRoot, name));
@@ -735,11 +719,11 @@ function publishRemoteInstall(cacheDir: string, revision: string, install: Remot
             writePublishState(transactionRoot, {
                 version: 1,
                 phase: 'publishing',
-                original: names.filter(name => pathExists(join(cacheDir, name))),
+                original: names.filter(name => lstatIfPresent(join(cacheDir, name))),
             });
             for (const name of names) {
                 const live = join(cacheDir, name);
-                if (!pathExists(live)) continue;
+                if (!lstatIfPresent(live)) continue;
                 fs.rename(live, join(backupRoot, name));
                 movedLive.push(name);
             }
@@ -770,7 +754,7 @@ function publishRemoteInstall(cacheDir: string, revision: string, install: Remot
         rollbackComplete = true;
     } finally {
         if (rollbackComplete) {
-            if (pathExists(join(transactionRoot, SETUP_PUBLISH_COMMITTED))) {
+            if (lstatIfPresent(join(transactionRoot, SETUP_PUBLISH_COMMITTED))) {
                 cleanupCommittedPublish(transactionRoot);
             } else {
                 removeTree(transactionRoot);
@@ -811,7 +795,7 @@ function writeNodePolyfillMarker(cacheDir: string, revision: string | null, file
 function nodePolyfillsPresent(cacheDir: string): boolean {
     try {
         assertNoSymlinkPath(cacheDir);
-        if (pathExists(join(cacheDir, SETUP_PUBLISH_DIR))) return false;
+        if (lstatIfPresent(join(cacheDir, SETUP_PUBLISH_DIR))) return false;
         const marker = nodePolyfillMarker(cacheDir);
         assertNoSymlinkPath(marker);
         if (!fs.lstat(marker).isFile) return false;
