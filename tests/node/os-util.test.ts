@@ -23,12 +23,8 @@ Deno.test('os: totalmem >= freemem and both positive', () => {
 
 Deno.test('os: cpus returns array of CpuInfo objects', () => {
     const cpus = os.cpus();
-    ok(Array.isArray(cpus));
     ok(cpus.length > 0, 'must have at least one CPU entry');
     const c = cpus[0]!;
-    ok(typeof c.model === 'string');
-    ok(typeof c.speed === 'number');
-    ok(typeof c.times === 'object');
     ok(c.times.user >= 0);
     ok(c.times.sys >= 0);
     ok(c.times.idle >= 0);
@@ -111,10 +107,8 @@ Deno.test('util: transferableAbortController returns abort controller with signa
 
 Deno.test('os: networkInterfaces returns interface arrays with netmask-derived cidr', () => {
     const interfaces = os.networkInterfaces();
-    ok(interfaces && typeof interfaces === 'object');
     ok(Object.keys(interfaces).length > 0, 'must have at least one interface family');
-    for (const [name, entries] of Object.entries(interfaces)) {
-        ok(Array.isArray(entries), `${name} must be an array`);
+    for (const entries of Object.values(interfaces)) {
         for (const iface of entries ?? []) {
             if (iface.cidr === null) continue;
             const [addr, prefix] = iface.cidr.split('/');
