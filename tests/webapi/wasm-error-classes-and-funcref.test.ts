@@ -21,7 +21,7 @@
  *  - customSections(m, name) always returned exactly one entry, so a name that
  *    is absent reported length 1 with an empty buffer.
  */
-import { strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import { uleb, sleb, str, vec, section, funcType as ftype, body } from '../_helpers/wasm.ts';
 
 const I32 = 0x7f;
@@ -286,27 +286,18 @@ Deno.test('wasm: memory.grow from inside wasm detaches the JS-visible buffer', (
 // customSections
 // ============================================================================
 
-Deno.test('wasm: customSections returns an EMPTY array for an absent name', () => {
+Deno.test('wasm: customSections returns matching sections in module order', () => {
     const m = new WebAssembly.Module(buildCustomSectionModule());
-    strictEqual(WebAssembly.Module.customSections(m, 'nope').length, 0);
-    strictEqual(WebAssembly.Module.customSections(m, '').length, 0);
-    /* Section names are case-sensitive. */
-    strictEqual(WebAssembly.Module.customSections(m, 'META').length, 0);
-});
-
-Deno.test('wasm: customSections returns the bytes of a present section', () => {
-    const m = new WebAssembly.Module(buildCustomSectionModule());
-    const other = WebAssembly.Module.customSections(m, 'other');
-    strictEqual(other.length, 1);
-    strictEqual([...new Uint8Array(other[0])].join(','), '255');
-});
-
-Deno.test('wasm: customSections returns duplicate sections in module order', () => {
-    const m = new WebAssembly.Module(buildCustomSectionModule());
-    const sections = WebAssembly.Module.customSections(m, 'meta');
-    strictEqual(sections.length, 2);
-    strictEqual([...new Uint8Array(sections[0])].join(','), '1,2,3,4');
-    strictEqual([...new Uint8Array(sections[1])].join(','), '5,6');
+    for (const [name, expected] of [
+        ['nope', []],
+        ['', []],
+        ['META', []],
+        ['other', [[255]]],
+        ['meta', [[1, 2, 3, 4], [5, 6]]],
+    ] as const) {
+        const actual = WebAssembly.Module.customSections(m, name).map(buffer => [...new Uint8Array(buffer)]);
+        deepStrictEqual(actual, expected, `sections named ${JSON.stringify(name)}`);
+    }
 });
 
 // ============================================================================
