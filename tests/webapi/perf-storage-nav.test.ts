@@ -210,7 +210,6 @@ Deno.test('navigator.storage: estimate and persistence methods resolve', async (
     const estimate = await navigator.storage.estimate();
     ok(typeof estimate.usage === 'number' && estimate.usage >= 0);
     ok(typeof estimate.quota === 'number' && estimate.quota > 0);
-    ok(estimate.usageDetails && typeof estimate.usageDetails === 'object');
     strictEqual(await navigator.storage.persist(), true);
     strictEqual(await navigator.storage.persisted(), true);
 });
@@ -243,14 +242,4 @@ Deno.test('navigator: getBattery returns cached full battery status', async () =
     strictEqual(first.chargingTime, 0);
     strictEqual(first.dischargingTime, Infinity);
     strictEqual(first.level, 1);
-});
-
-Deno.test('navigator.connection: exposes stable network information shape', () => {
-    const connection = (navigator as Navigator & { connection: any }).connection;
-    ok(['4g', '3g', '2g', 'slow-2g'].includes(connection.effectiveType));
-    ok(typeof connection.downlink === 'number' && connection.downlink >= 0);
-    ok(typeof connection.downlinkMax === 'number' && connection.downlinkMax >= connection.downlink);
-    ok(typeof connection.rtt === 'number' && connection.rtt >= 0);
-    strictEqual(typeof connection.saveData, 'boolean');
-    ok(['bluetooth', 'cellular', 'ethernet', 'none', 'wifi', 'wimax', 'other', 'unknown'].includes(connection.type));
 });

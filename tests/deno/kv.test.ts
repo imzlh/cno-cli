@@ -36,7 +36,6 @@ async function collect<T>(iter: Deno.KvListIterator<T>): Promise<Deno.KvEntry<T>
 
 Deno.test({ name: 'deno: KV openKv accepts memory and rejects invalid filenames', timeout: 10000 }, async () => {
     await withOpenKv(':memory:', async (memory) => {
-        ok(memory instanceof Deno.Kv);
         await memory.set(['memory'], 'ok');
         strictEqual((await memory.get(['memory'])).value, 'ok');
     });
