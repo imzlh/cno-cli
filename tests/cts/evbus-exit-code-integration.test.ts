@@ -1,18 +1,7 @@
 import { ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
+import { runCno } from '../_helpers/cli-run';
 import { withTempDir } from '../_helpers/temp.ts';
-
-async function runCno(root: string, args: string[]) {
-    const output = await new Deno.Command(Deno.execPath().replace(/ \(deleted\)$/, ''), {
-        args,
-        cwd: root,
-        stdout: 'piped',
-        stderr: 'piped',
-        env: { NODE_OPTIONS: '', CTS_SILENT: 'true', CTS_CACHE_DIR: join(root, 'cache') },
-    }).output();
-    return { code: output.code, stdout: decodeUtf8(output.stdout), stderr: decodeUtf8(output.stderr) };
-}
 
 Deno.test({ name: 'evbus exit: a sandbox can request the CLI status without its global slot', timeout: 20000 }, async () => {
     await withTempDir('evbus-exit-sandbox', async root => {
@@ -30,7 +19,7 @@ Deno.test({ name: 'evbus exit: a sandbox can request the CLI status without its 
             \`);
             Deno.writeTextFileSync(${JSON.stringify(marker)}, 'continued');
         `);
-        const result = await runCno(root, ['run', file]);
+        const result = await runCno(['run', file], root, { NODE_OPTIONS: '', CTS_CACHE_DIR: join(root, 'cache') });
         strictEqual(result.code, 1, result.stdout + result.stderr);
         strictEqual(await Deno.readTextFile(marker), 'continued');
     });
@@ -46,7 +35,7 @@ Deno.test({ name: 'evbus exit: a throwing handler fails the request, not the run
             Promise.reject(new Error('expected rejection'));
             setTimeout(() => Deno.writeTextFileSync(${JSON.stringify(marker)}, String(evbusCalls)), 30);
         `);
-        const result = await runCno(root, ['run', file]);
+        const result = await runCno(['run', file], root, { NODE_OPTIONS: '', CTS_CACHE_DIR: join(root, 'cache') });
         strictEqual(result.code, 0, result.stdout + result.stderr);
         strictEqual(await Deno.readTextFile(marker), '1');
         ok(result.stderr.includes('expected rejection'), result.stderr);
@@ -63,7 +52,7 @@ Deno.test({ name: 'evbus exit: a test child ignores requested failure status', t
                 handler(1);
             });
         `);
-        const result = await runCno(root, ['test', file]);
+        const result = await runCno(['test', file], root, { NODE_OPTIONS: '', CTS_CACHE_DIR: join(root, 'cache') });
         strictEqual(result.code, 0, result.stdout + result.stderr);
         ok(result.stdout.includes('child exit hook is a no-op'), result.stdout);
     });
@@ -90,7 +79,7 @@ Deno.test({ name: 'evbus exit: a worker does not inherit the CLI exit handler', 
             };
             worker.onerror = error => { clearTimeout(timer); console.error(error.message); process.exitCode = 1; worker.terminate(); };
         `);
-        const result = await runCno(root, ['run', file]);
+        const result = await runCno(['run', file], root, { NODE_OPTIONS: '', CTS_CACHE_DIR: join(root, 'cache') });
         strictEqual(result.code, 0, result.stdout + result.stderr);
         strictEqual(await Deno.readTextFile(marker), 'undefined:undefined');
     });
