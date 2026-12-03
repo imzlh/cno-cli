@@ -57,12 +57,9 @@ Deno.test('deno upstream: assertion errors tolerate Object prototype getter poll
     let caught: unknown;
     objectProto.get = () => {};
     try {
-        try {
-            fail('test error');
-            throw new Error('expected fail() to throw');
-        } catch (error) {
-            caught = error;
-        }
+        fail('test error');
+    } catch (error) {
+        caught = error;
     } finally {
         delete objectProto.get;
     }

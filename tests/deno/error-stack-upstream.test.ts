@@ -12,8 +12,7 @@ Deno.test('deno upstream: Error.stack first line reflects current name and messa
 
     for (const [name, message, expected] of cases) {
         const error = new Error();
-        error.name = name as string;
-        error.message = message as string;
+        Object.assign(error, { name, message });
         match(error.stack!, expected);
     }
 });

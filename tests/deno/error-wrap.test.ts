@@ -128,27 +128,18 @@ Deno.test('Deno error wrappers map foreign promise rejections without reading th
     });
     strictEqual(foreignPromise instanceof Promise, false);
     const fail = wrapFixtureMethod(() => foreignPromise);
-    await rejects(fail.call(wrappedFixture), (error: unknown) => {
-        strictEqual(error instanceof sourceErrors.NotFound, true);
-        strictEqual((error as Error).message, 'foreign failure');
-        return true;
-    });
+    await rejects(fail.call(wrappedFixture), error =>
+        error instanceof sourceErrors.NotFound && error.message === 'foreign failure');
 });
 
 Deno.test('Deno error wrappers map synchronous native failures', () => {
-    throws(() => wrappedFixture.failSync(), (error: unknown) => {
-        strictEqual(error instanceof sourceErrors.NotFound, true);
-        strictEqual(Reflect.get(error as Error, 'code'), 'ENOENT');
-        return true;
-    });
+    throws(() => wrappedFixture.failSync(), error =>
+        error instanceof sourceErrors.NotFound && Reflect.get(error, 'code') === 'ENOENT');
 });
 
 Deno.test('Deno error wrappers map asynchronous native failures', async () => {
-    await rejects(() => wrappedFixture.failAsync(), (error: unknown) => {
-        strictEqual(error instanceof sourceErrors.NotFound, true);
-        strictEqual(Reflect.get(error as Error, 'code'), 'ENOENT');
-        return true;
-    });
+    await rejects(() => wrappedFixture.failAsync(), error =>
+        error instanceof sourceErrors.NotFound && Reflect.get(error, 'code') === 'ENOENT');
 });
 
 Deno.test('Deno error wrappers preserve non-Error thrown values', () => {
