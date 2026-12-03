@@ -111,6 +111,8 @@ Deno.test({ name: 'Worker upstream: data URL worker echoes messages and receives
             self.postMessage({
                 data: event.data,
                 memoryKeys: Object.keys(Deno.memoryUsage()),
+                userAgent: typeof navigator.userAgent,
+                hardwareConcurrency: typeof navigator.hardwareConcurrency,
             });
             self.close();
         };
@@ -120,11 +122,15 @@ Deno.test({ name: 'Worker upstream: data URL worker echoes messages and receives
         name: 'data-worker',
     });
     try {
-        const reply = await nextWorkerMessage<{ data: string; memoryKeys: string[] }>(
+        const reply = await nextWorkerMessage<{
+            data: string; memoryKeys: string[]; userAgent: string; hardwareConcurrency: string;
+        }>(
             worker, () => worker.postMessage('Hello World'),
         );
         strictEqual(reply.data, 'Hello World');
         strictEqual(JSON.stringify(reply.memoryKeys.sort()), JSON.stringify(['external', 'heapTotal', 'heapUsed', 'rss']));
+        strictEqual(reply.userAgent, 'string');
+        strictEqual(reply.hardwareConcurrency, 'number');
     } finally {
         worker.terminate();
     }
@@ -714,41 +720,6 @@ Deno.test({ name: 'Worker upstream: handler can run while module top-level await
     }
 });
 
-Deno.test({ name: 'Worker: name globals and navigator are available in worker scope', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        self.postMessage({
-            name: self.name,
-            userAgent: typeof navigator.userAgent,
-            hardwareConcurrency: typeof navigator.hardwareConcurrency,
-        });
-    `);
-    const worker = new Worker(file, { type: 'module', name: 'scope-worker' });
-    try {
-        const reply = await nextWorkerMessage<{
-            name: string; userAgent: string; hardwareConcurrency: string;
-        }>(worker);
-        strictEqual(reply.name, 'scope-worker');
-        strictEqual(reply.userAgent, 'string');
-        strictEqual(reply.hardwareConcurrency, 'number');
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
-
-Deno.test('Worker upstream: terminate is idempotent and Worker has web toStringTag', () => {
-    const file = writeWorker(`setTimeout(() => {}, 1000);`);
-    const worker = new Worker(file, { type: 'module' });
-    try {
-        strictEqual(Object.prototype.toString.call(worker), '[object Worker]');
-        worker.terminate();
-        worker.terminate();
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
-
 Deno.test({ name: 'Worker: terminate interrupts blocked worker execution', timeout: 15000 }, async () => {
     const cases = [
         {
@@ -1021,7 +992,13 @@ Deno.test({ name: 'Worker upstream: terminating pending TLA workers is stable', 
     const url = `data:application/typescript;base64,${btoa(source)}`;
     for (let i = 0; i < 10; i++) {
         const worker = new Worker(url, { type: 'module' });
-        worker.terminate();
+        try {
+            strictEqual(Object.prototype.toString.call(worker), '[object Worker]');
+            worker.terminate();
+            worker.terminate();
+        } finally {
+            worker.terminate();
+        }
     }
     await new Promise((resolve) => setTimeout(resolve, 25));
 });

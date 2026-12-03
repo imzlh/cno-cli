@@ -359,21 +359,6 @@ Deno.test({ name: 'worker_threads: Worker WebAssembly API is available inside ev
     }
 });
 
-Deno.test({ name: 'worker_threads: Worker threadId differs from main', timeout: 10000 }, async () => {
-    const src = `
-        const { parentPort, threadId, isMainThread } = require('node:worker_threads');
-        parentPort.postMessage({ threadId, isMainThread });
-    `;
-    const worker = new Worker(src, { eval: true });
-    try {
-        const msg = await nextWorkerMessage<{ isMainThread: boolean; threadId: number }>(worker);
-        ok(!msg.isMainThread, 'inside worker, isMainThread must be false');
-        ok(msg.threadId !== threadId, 'worker threadId must differ from main');
-    } finally {
-        await worker.terminate();
-    }
-});
-
 // Real Node v24.18.0 resolves terminate() with 1 for a live worker, and undefined for
 // an already-exited worker or a second call — never 0. Verified on win32:
 //   alive.terminate() -> 1 | second terminate() -> undefined | exited.terminate() -> undefined
@@ -1109,8 +1094,8 @@ Deno.test({ name: 'worker_threads: Worker exposes threadName and resourceLimits'
         Worker: typeof Worker;
     };
     const src = `
-        const { parentPort, threadName, resourceLimits } = require('node:worker_threads');
-        parentPort.postMessage({ threadName, resourceLimits });
+        const { parentPort, threadId, isMainThread, threadName, resourceLimits } = require('node:worker_threads');
+        parentPort.postMessage({ threadId, isMainThread, threadName, resourceLimits });
     `;
     // 8 MB cannot hold the polyfill bootstrap, so the worker would die before
     // reporting anything; the point here is that the limits are carried across
@@ -1123,8 +1108,11 @@ Deno.test({ name: 'worker_threads: Worker exposes threadName and resourceLimits'
     try {
         strictEqual((worker as typeof worker & { threadName?: unknown }).threadName, 'named-worker');
         const msg = await nextWorkerMessage<{
+            isMainThread: boolean; threadId: number;
             threadName: string; resourceLimits: { maxOldGenerationSizeMb: number };
         }>(worker);
+        ok(!msg.isMainThread, 'inside worker, isMainThread must be false');
+        ok(msg.threadId !== threadId, 'worker threadId must differ from main');
         strictEqual(msg.threadName, 'named-worker');
         strictEqual(msg.resourceLimits.maxOldGenerationSizeMb, 64);
     } finally {
