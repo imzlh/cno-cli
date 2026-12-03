@@ -593,24 +593,17 @@ Deno.test('fs upstream: Stats default constructor methods all return false', () 
 });
 
 Deno.test('fs upstream: stat rejects invalid path values with ERR_INVALID_ARG_TYPE', async () => {
+    const isInvalidPath = (error: unknown) => error instanceof TypeError && 'code' in error && error.code === 'ERR_INVALID_ARG_TYPE';
     await rejects(
         () => new Promise<fs.Stats>((resolve, reject) => {
             fs.stat(undefined as unknown as fs.PathLike, (err, stats) => err ? reject(err) : resolve(stats));
         }),
-        (err: unknown) => {
-            ok(err instanceof TypeError);
-            strictEqual((err as NodeJS.ErrnoException).code, 'ERR_INVALID_ARG_TYPE');
-            return true;
-        },
+        isInvalidPath,
     );
 
     throws(
         () => fs.statSync(undefined as unknown as fs.PathLike),
-        (err: unknown) => {
-            ok(err instanceof TypeError);
-            strictEqual((err as NodeJS.ErrnoException).code, 'ERR_INVALID_ARG_TYPE');
-            return true;
-        },
+        isInvalidPath,
     );
 });
 
@@ -679,23 +672,6 @@ Deno.test('fs upstream: copyFile COPYFILE_EXCL creates a fresh destination', asy
         const fresh = join(root, 'fresh.txt');
         await fsp.copyFile(src, fresh, fs.constants.COPYFILE_EXCL);
         strictEqual(fs.readFileSync(fresh, 'utf8'), 'new');
-    });
-});
-
-Deno.test('fs upstream: promises readFile rejects an already aborted signal', async () => {
-    await withTempDir('fs-readfile-abort', async (root) => {
-        const file = join(root, 'abort.txt');
-        fs.writeFileSync(file, 'Hello');
-        await rejects(
-            fsp.readFile(file, { signal: AbortSignal.abort() }),
-            (err: unknown) => {
-                // Node's AbortError carries ABORT_ERR rather than DOMException's numeric code.
-                ok(err instanceof Error);
-                strictEqual((err as Error).name, 'AbortError');
-                strictEqual((err as NodeJS.ErrnoException).code, 'ABORT_ERR');
-                return true;
-            },
-        );
     });
 });
 

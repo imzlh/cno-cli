@@ -641,7 +641,7 @@ Deno.test('fs FileHandle: aborted operations use ABORT_ERR', async () => {
         const handle = await fsp.open(file, 'r');
         // Measured Node v24.18.0: an AbortError (not a DOMException) with
         // code 'ABORT_ERR' and signal.reason on `.cause`.
-        const isAbort = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ABORT_ERR' && (e as Error).name === 'AbortError';
+        const isAbort = (error: unknown) => error instanceof Error && error.name === 'AbortError' && 'code' in error && error.code === 'ABORT_ERR';
         await rejects(() => handle.readFile({ signal: AbortSignal.abort() }), isAbort);
         await handle.close();
         await rejects(() => fsp.readFile(file, { signal: AbortSignal.abort() }), isAbort);
