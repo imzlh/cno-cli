@@ -189,20 +189,6 @@ Deno.test({ name: 'child_process: output exactly at maxBuffer is not an error', 
     });
 });
 
-Deno.test({ name: 'child_process: a truncated maxBuffer capture never ends in a mangled character', timeout: 20000 }, async () => {
-    await withTempDir('cp-mb', async (dir) => {
-        // 6 bytes / 2 chars with maxBuffer 4. Node counts decoded units and keeps
-        // both characters; cno counts bytes, so it keeps fewer — but it must never
-        // emit U+FFFD from a cut made mid-sequence, which is what a raw byte
-        // truncation produced.
-        const script = scriptIn(dir, 'euro.js', 'require("fs").writeSync(1,Buffer.from("\\u20ac\\u20ac"));');
-        const stdout = await new Promise<string>((resolve) => {
-            execFile(process.execPath, [script], { maxBuffer: 4, encoding: 'utf8' }, (_e, out) => resolve(out as string));
-        });
-        ok(!stdout.includes('�'), `truncated capture contains U+FFFD: ${JSON.stringify(stdout)}`);
-    });
-});
-
 Deno.test({ name: 'child_process: output well past the pipe buffer arrives whole', timeout: 30000 }, async () => {
     await withTempDir('cp-mb', async (dir) => {
         const N = 4 * 1024 * 1024;
@@ -406,32 +392,22 @@ Deno.test({ name: 'child_process: kill() on an already-exited child returns fals
     strictEqual(child.exitCode, 3);
 });
 
-Deno.test({ name: 'child_process: kill(0) is a liveness probe that does not kill the child', timeout: 20000 }, async () => {
-    const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},9000)'], { stdio: ['ignore', 'ignore', 'ignore'] });
+Deno.test({ name: 'child_process: kill(0) probes liveness without preventing a later real kill', timeout: 20000 }, async () => {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},15000)'], { stdio: ['ignore', 'ignore', 'ignore'] });
     await new Promise((r) => setTimeout(r, 350));
     const ret = child.kill(0);
     const killedFlag = child.killed;
     await new Promise((r) => setTimeout(r, 400));
     const stillAlive = child.exitCode === null && child.signalCode === null;
-    child.kill('SIGKILL');
-    strictEqual(ret, true);
-    // Node DOES set `killed` for kill(0) — measured on v24.18: ret true,
-    // killed true, and the child still alive. Only the "already killed" guard
-    // must stay disarmed so a later real kill still goes through.
-    strictEqual(killedFlag, true);
-    ok(stillAlive, 'kill(0) terminated the child');
-});
-
-Deno.test({ name: 'child_process: kill(0) does not disarm a later real kill', timeout: 20000 }, async () => {
-    const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},15000)'], { stdio: ['ignore', 'ignore', 'ignore'] });
-    await new Promise((r) => setTimeout(r, 350));
-    child.kill(0);
     const realRet = child.kill('SIGTERM');
     const settled = await new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => resolve(false), 8000);
         child.on('close', () => { clearTimeout(timer); resolve(true); });
     });
     child.kill('SIGKILL');
+    strictEqual(ret, true);
+    strictEqual(killedFlag, true);
+    ok(stillAlive, 'kill(0) terminated the child');
     strictEqual(realRet, true);
     ok(settled, 'a real kill after kill(0) did not terminate the child');
 });

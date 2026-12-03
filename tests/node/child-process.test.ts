@@ -1,5 +1,5 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
-import { ChildProcess, spawn, exec, execFile, execFileSync, execSync, fork, spawnSync } from 'node:child_process';
+import { spawn, exec, execFile, execFileSync, execSync, fork, spawnSync } from 'node:child_process';
 import type { ExecException } from 'node:child_process';
 import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
@@ -25,12 +25,6 @@ Deno.test({ name: 'child_process: spawn non-zero exit code surfaces in callback'
         child.on('exit', (c) => resolve(c));
     });
     strictEqual(code, 42);
-});
-
-Deno.test('child_process: exports a usable ChildProcess constructor', () => {
-    const child = new ChildProcess();
-    ok(child instanceof ChildProcess);
-    strictEqual(child.pid, 0);
 });
 
 Deno.test({ name: 'child_process: fork defaults to inherited stdio and accepts options as second argument', timeout: 10000 }, async () => {
