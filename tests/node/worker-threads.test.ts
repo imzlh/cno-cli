@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, throws, rejects } from 'node:assert';
 import process from 'node:process';
 import { BroadcastChannel, MessageChannel, MessagePort, Worker, parentPort, isMainThread, postMessageToThread, resourceLimits, threadId, workerData } from 'node:worker_threads';
 import { ADD_WASM } from '../_helpers/wasm.ts';
@@ -199,19 +199,11 @@ Deno.test({ name: 'worker_threads: closing during a MessagePort drain preserves 
 Deno.test({ name: 'worker_threads: postMessageToThread rejects clone errors asynchronously', timeout: 10000 }, async () => {
     const worker = new Worker('setInterval(() => {}, 1000);', { eval: true });
     try {
-        let promise: Promise<void>;
-        try {
-            promise = postMessageToThread(worker.threadId, Symbol('not cloneable'));
-        } catch (error) {
-            throw new Error(`postMessageToThread threw synchronously: ${String(error)}`);
-        }
-        let rejected = false;
-        try {
-            await promise;
-        } catch (error) {
-            rejected = !!error && typeof error === 'object' && Reflect.get(error, 'name') === 'DataCloneError';
-        }
-        ok(rejected, 'clone errors must reject the returned promise');
+        await rejects(
+            () => postMessageToThread(worker.threadId, Symbol('not cloneable')),
+            error => !!error && typeof error === 'object' && Reflect.get(error, 'name') === 'DataCloneError',
+            'clone errors must reject the returned promise',
+        );
     } finally {
         await worker.terminate();
     }

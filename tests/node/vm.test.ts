@@ -469,13 +469,11 @@ Deno.test('vm regression: columnOffset shifts the reported column by exactly tha
 });
 
 Deno.test('vm regression: a bare string in the options position is the filename', () => {
-    try {
-        vm.runInThisContext('throw new Error("boom")', 'vmstr-file.js');
-    } catch (error) {
-        ok(String((error as Error).stack).includes('vmstr-file.js:1:'), 'string options must set the filename');
-        return;
-    }
-    throw new Error('expected a throw');
+    throws(
+        () => vm.runInThisContext('throw new Error("boom")', 'vmstr-file.js'),
+        { stack: /vmstr-file\.js:1:/ },
+        'string options must set the filename',
+    );
 });
 
 // --- compile options do not inherit run-only timeout validation -------------
