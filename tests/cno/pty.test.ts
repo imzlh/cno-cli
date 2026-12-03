@@ -467,55 +467,9 @@ Deno.test({
 });
 
 Deno.test({
-    name: 'CNO.openpty: Windows child stdout reaches the master pipe',
-    // Was BLOCKED on a C defect in pty_win_spawn(): CreateProcessW was called
-    // without STARTF_USESTDHANDLES, so CreateProcess propagated *cno's* std handle
-    // values into the child and the pseudoconsole attach only replaced them when
-    // they were already console handles. Under any redirection -- a test harness,
-    // CI, MSYS bash -- the child kept cno's stdio and wrote there, so the master
-    // pipe carried only ConPTY's 16-byte init sequence.
-    //
-    // Fixed by setting STARTF_USESTDHANDLES with all three handles NULL, which
-    // makes ConPTY supply real ConDrv handles. bInheritHandles stays false; setting
-    // it TRUE is actively harmful (the child receives cno's literal handle value,
-    // which under a console parent is not inheritable and arrives as ftype=0).
-    // Note `mode con` reporting the right size never proved stdio was bound --
-    // mode.com opens CONOUT$ explicitly, bypassing std handles entirely.
-    ignore: Deno.build.os !== 'windows',
-    timeout: 10000,
-    fn: async () => {
-        const pty = await CNO.openpty({
-            name: 'cmd.exe',
-            argv: ['cmd.exe', '/c', 'echo RELAY_OK'],
-        });
-        const reader = pty.readable.getReader();
-        let text = '';
-        try {
-            while (!text.includes('RELAY_OK')) {
-                const result = await withTimeout(reader.read(), 5000);
-                if (result.done) break;
-                text += decoder.decode(result.value);
-            }
-        } finally {
-            reader.releaseLock();
-        }
-        ok(text.includes('RELAY_OK'), `master pipe never carried child output: ${JSON.stringify(text)}`);
-    },
-});
-
-Deno.test({
     name: 'CNO.openpty: Windows master pipe reaches EOF after the child exits',
-    // Windows counterpart to the EOF half of the POSIX
-    // 'forwards argv and exposes resize/getwinsize with EOF'. Deliberately does
-    // NOT restate argv/resize/getwinsize -- the three tests above already cover
-    // those on Windows -- so a failure here points at exactly one thing:
-    // process_finish() no longer releasing the pseudoconsole when the child is
-    // reaped. Kept minimal on purpose: it isolates EOF from throughput, which
-    // the large-drain test below cannot (that one could fail for either).
-    //
-    // Note the neighbouring 'child stdout reaches the master pipe' test breaks
-    // out of its read loop as soon as it sees its marker, so it never observes
-    // `done` -- EOF on a small payload is genuinely uncovered without this.
+    // Small-output relay and EOF coverage, separate from the large-drain test.
+    // Windows argv and resize/getwinsize behavior is covered above.
     ignore: Deno.build.os !== 'windows',
     timeout: 15000,
     fn: async () => {
