@@ -96,6 +96,34 @@ Deno.test('module hooks: load chain preserves order, short circuits and thrown e
     strictEqual(hasModuleLoadHooks(), false);
 });
 
+Deno.test('module hooks: skipped chains require an explicit short circuit', () => {
+    const resolve = registerModuleHooks({
+        resolve() { return { url: 'file:///virtual.mjs' }; },
+    });
+    try {
+        throws(
+            () => runModuleResolveHooks('virtual:', {}, () => ({ url: 'file:///fallback.mjs' })),
+            error => error instanceof TypeError &&
+                Reflect.get(error, 'code') === 'ERR_INVALID_RETURN_PROPERTY_VALUE',
+        );
+    } finally {
+        resolve.deregister();
+    }
+
+    const load = registerModuleHooks({
+        load() { return { source: 'export default 1;' }; },
+    });
+    try {
+        throws(
+            () => runModuleLoadHooks('file:///virtual.mjs', {}, () => ({ source: '' })),
+            error => error instanceof TypeError &&
+                Reflect.get(error, 'code') === 'ERR_INVALID_RETURN_PROPERTY_VALUE',
+        );
+    } finally {
+        load.deregister();
+    }
+});
+
 Deno.test('module hooks: returning an earlier nextResolve result preserves its location', async () => {
     await withTempDir('module-hook-location', root => {
         const directory = root.replaceAll('\\', '/');
