@@ -1,6 +1,6 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
+import { runCno } from '../_helpers/cli-run';
 import { withTempDir } from '../_helpers/temp.ts';
 
 /**
@@ -15,22 +15,6 @@ import { withTempDir } from '../_helpers/temp.ts';
  * positive ones. Suppressing the false positive by widening the silence would
  * pass the first half of this file and break the second.
  */
-
-async function runCno(args: string[], cwd?: string): Promise<{ code: number; stdout: string; stderr: string }> {
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
-    const output = await new Deno.Command(execPath, {
-        args,
-        cwd,
-        stdout: 'piped',
-        stderr: 'piped',
-        env: { CTS_SILENT: 'true' },
-    }).output();
-    return {
-        code: output.code,
-        stdout: decodeUtf8(output.stdout),
-        stderr: decodeUtf8(output.stderr),
-    };
-}
 
 const REJECTION_DIAGNOSTIC = 'unhandled promise rejection';
 

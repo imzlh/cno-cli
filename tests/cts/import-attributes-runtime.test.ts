@@ -1,23 +1,7 @@
 import { ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
+import { runCno } from '../_helpers/cli-run';
 import { withTempDir } from '../_helpers/temp.ts';
-
-async function runCno(args: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
-    const output = await new Deno.Command(execPath, {
-        args,
-        cwd,
-        stdout: 'piped',
-        stderr: 'piped',
-        env: { CTS_SILENT: 'true' },
-    }).output();
-    return {
-        code: output.code,
-        stdout: decodeUtf8(output.stdout),
-        stderr: decodeUtf8(output.stderr),
-    };
-}
 
 Deno.test({ name: 'cts runtime: data URL modules run through static and dynamic imports', timeout: 15000 }, async () => {
     await withTempDir('cts-data-url-runtime', async (root) => {

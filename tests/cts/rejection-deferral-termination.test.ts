@@ -1,6 +1,6 @@
 import { ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
+import { runCno } from '../_helpers/cli-run';
 import { withTempDir } from '../_helpers/temp.ts';
 
 /**
@@ -22,22 +22,6 @@ import { withTempDir } from '../_helpers/temp.ts';
  * positive ones: the false positive must not be traded for a false negative.
  * Trading one for the other would pass half this file and break the other half.
  */
-
-async function runCno(args: string[], cwd?: string): Promise<{ code: number; stdout: string; stderr: string }> {
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
-    const output = await new Deno.Command(execPath, {
-        args,
-        cwd,
-        stdout: 'piped',
-        stderr: 'piped',
-        env: { CTS_SILENT: 'true' },
-    }).output();
-    return {
-        code: output.code,
-        stdout: decodeUtf8(output.stdout),
-        stderr: decodeUtf8(output.stderr),
-    };
-}
 
 Deno.test({ name: 'rejection deferral: two rejections in one tick both report and terminate', timeout: 30000 }, async () => {
     await withTempDir('rejection-two-in-one-tick', async (root) => {
