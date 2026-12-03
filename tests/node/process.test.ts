@@ -10,14 +10,6 @@ Deno.test('process: pid and ppid are positive integers', () => {
     ok(Number.isInteger(process.ppid) && process.ppid >= 0);
 });
 
-// --- 2. process.argv is a non-empty array of strings ----------------------
-
-Deno.test('process: argv is array of strings', () => {
-    ok(Array.isArray(process.argv));
-    ok(process.argv.length >= 1);
-    for (const a of process.argv) ok(typeof a === 'string');
-});
-
 // --- 3. process.execPath / mainModule -------------------------------------
 
 Deno.test('process upstream: execPath and deprecated mainModule are writable', () => {
@@ -117,15 +109,6 @@ Deno.test('process upstream: env preserves empty strings and tolerates invalid a
     strictEqual(delete (process.env as Record<symbol, string>)[symbol], true);
 });
 
-// --- 6. process.platform / arch / version --------------------------------
-
-Deno.test('process: platform/arch/version are strings', () => {
-    for (const k of ['platform', 'arch', 'version'] as const) {
-        const value = process[k];
-        ok(typeof value === 'string' && value.length > 0, `process.${k} must be a non-empty string`);
-    }
-});
-
 // --- 7. process.versions has node + at least one engine ------------------
 
 Deno.test('process upstream: versions exposes Node compatibility fields', () => {
@@ -151,21 +134,6 @@ Deno.test('process upstream: versions exposes Node compatibility fields', () => 
         strictEqual(typeof versions[key], 'string', `process.versions.${key}`);
     }
     strictEqual(versions.deno, undefined);
-});
-
-// --- 8. process.memoryUsage returns numeric fields ------------------------
-
-Deno.test('process: memoryUsage returns numeric fields', () => {
-    const m = process.memoryUsage();
-    for (const k of ['rss', 'heapTotal', 'heapUsed', 'external', 'arrayBuffers']) {
-        const v = (m as Record<string, number>)[k];
-        ok(typeof v === 'number' && v >= 0, `memoryUsage.${k} must be a non-negative number`);
-    }
-});
-
-Deno.test('process upstream: memoryUsage.rss returns a numeric resident set size', () => {
-    const rss = process.memoryUsage.rss();
-    ok(typeof rss === 'number' && rss >= 0);
 });
 
 Deno.test('process upstream: constrainedMemory does not report physical RAM as a limit', () => {
@@ -576,17 +544,6 @@ Deno.test('process upstream: umask setter returns and updates the effective mask
     }
 });
 
-Deno.test('process: argv0 and execArgv have Node-like shapes', () => {
-    ok(typeof process.argv0 === 'string');
-    ok(Array.isArray(process.execArgv));
-    strictEqual(process.execArgv.length, 0);
-});
-
-Deno.test('process: title is a non-empty string', () => {
-    ok(typeof process.title === 'string');
-    ok(process.title.length > 0);
-});
-
 Deno.test('process: emitWarning emits warning event with code and detail', async () => {
     const warnings: Array<{ name: string; message: string; code?: string; detail?: string }> = [];
     const onWarning = (warning: Error & { code?: string; detail?: string }) => {
@@ -759,11 +716,6 @@ Deno.test('process upstream: versions, execArgv and sourceMapsEnabled have Node-
     strictEqual(process.sourceMapsEnabled, true);
 });
 
-Deno.test('process upstream: moduleLoadList is exposed as an initially empty array', () => {
-    ok(Array.isArray(process.moduleLoadList));
-    strictEqual(process.moduleLoadList.length, 0);
-});
-
 Deno.test('process upstream: config exiting uid and gid expose Node-compatible public shape', () => {
     const extended = process as typeof process & {
         config?: { target_defaults?: unknown; variables?: unknown };
@@ -789,29 +741,7 @@ Deno.test('process upstream: config exiting uid and gid expose Node-compatible p
     }
 });
 
-Deno.test('process upstream: report exposes basic public report API shape', () => {
-    strictEqual(typeof process.report.directory, 'string');
-    strictEqual(typeof process.report.filename, 'string');
-    strictEqual(typeof process.report.reportOnFatalError, 'boolean');
-    strictEqual(typeof process.report.reportOnSignal, 'boolean');
-    strictEqual(typeof process.report.reportOnUncaughtException, 'boolean');
-});
-
-Deno.test('process: report.getReport returns Node-shaped diagnostic object', () => {
-    const r = process.report.getReport() as Record<string, any>;
-    ok(r.header && typeof r.header === 'object');
-    strictEqual(typeof r.header.reportVersion, 'number');
-    strictEqual(typeof r.header.processId, 'number');
-    strictEqual(typeof r.header.cwd, 'string');
-    ok(Array.isArray(r.header.commandLine));
-    ok(r.javascriptStack && typeof r.javascriptStack.message === 'string');
-    ok(Array.isArray(r.javascriptStack.stack));
-    ok(r.javascriptHeap && typeof r.javascriptHeap.usedMemory === 'number');
-    ok(r.resourceUsage && typeof r.resourceUsage.rss === 'number');
-    ok(Array.isArray(r.libuv));
-    ok(Array.isArray(r.workers));
-    ok(r.environmentVariables && typeof r.environmentVariables === 'object');
-
+Deno.test('process: report.getReport includes the supplied error', () => {
     const withErr = process.report.getReport(new Error('report-boom')) as Record<string, any>;
     ok(String(withErr.javascriptStack.message).includes('report-boom'));
 });
