@@ -10,15 +10,7 @@ Deno.test({ name: 'bun module: static, dynamic, and CJS views share API identity
         await Deno.writeTextFile(cjs, `
             const bun = require('bun');
             module.exports = {
-                argv: bun.argv,
-                env: bun.env,
-                main: bun.main,
-                sleep: bun.sleep,
-                file: bun.file,
-                write: bun.write,
-                serve: bun.serve,
-                spawn: bun.spawn,
-                spawnSync: bun.spawnSync,
+                first: bun,
                 repeat: require('bun'),
             };
         `);
@@ -91,20 +83,8 @@ Deno.test({ name: 'bun module: static, dynamic, and CJS views share API identity
                     && inspect.custom === Bun.inspect.custom
                     && inspect.table === Bun.inspect.table,
                 dynamicDefaultAbsent: !Object.hasOwn(dynamicNamespace, 'default'),
-                dynamicNamed: dynamicNamespace.argv === Bun.argv
-                    && dynamicNamespace.env === Bun.env
-                    && dynamicNamespace.main === Bun.main
-                    && dynamicNamespace.sleep === Bun.sleep
-                    && dynamicNamespace.file === Bun.file && dynamicNamespace.write === Bun.write
-                    && dynamicNamespace.serve === Bun.serve && dynamicNamespace.spawn === Bun.spawn
-                    && dynamicNamespace.spawnSync === Bun.spawnSync,
                 dynamicRepeat: dynamicAgain === dynamicNamespace,
-                cjsNamed: cjs.argv === Bun.argv
-                    && cjs.env === Bun.env
-                    && cjs.main === Bun.main
-                    && cjs.sleep === Bun.sleep && cjs.file === Bun.file && cjs.write === Bun.write
-                    && cjs.serve === Bun.serve && cjs.spawn === Bun.spawn && cjs.spawnSync === Bun.spawnSync,
-                cjsRepeat: cjs.repeat === require('bun'),
+                cjsRepeat: cjs.first === cjs.repeat && cjs.repeat === require('bun'),
                 cjsDefaultAbsent: !Object.hasOwn(cjs.repeat, 'default'),
                 allExportIdentities: Object.keys(Bun).every((key) =>
                     staticNamespace[key] === Bun[key] && dynamicNamespace[key] === Bun[key]
@@ -132,8 +112,8 @@ Deno.test({ name: 'bun module: static, dynamic, and CJS views share API identity
         strictEqual(result.code, 0, outputOf(result));
         const probe = jsonLine(result, 'BUN_IDENTITY:');
         for (const key of [
-            'global', 'staticDefaultAbsent', 'staticNamed', 'dynamicDefaultAbsent', 'dynamicNamed',
-            'dynamicRepeat', 'inspectCustom', 'cjsNamed', 'cjsRepeat', 'cjsDefaultAbsent', 'allExportIdentities',
+            'global', 'staticDefaultAbsent', 'staticNamed', 'dynamicDefaultAbsent',
+            'dynamicRepeat', 'inspectCustom', 'cjsRepeat', 'cjsDefaultAbsent', 'allExportIdentities',
         ]) strictEqual(probe[key], true, key);
 
         const keys = [

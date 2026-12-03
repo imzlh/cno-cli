@@ -18,15 +18,11 @@ Deno.test({ name: 'bun cli: eval loads the builtin after environment setup and s
                 delayed: Date.now() - started >= 1,
             }));
         `;
+        const flags = ['--cached-only', '--no-http', '--no-jsr', '--no-lock', '--no-node', '--no-oxc'];
         const evaluated = await runCno([
             'eval',
             `--cache-dir=${cacheDir}`,
-            '--cached-only',
-            '--no-http',
-            '--no-jsr',
-            '--no-lock',
-            '--no-node',
-            '--no-oxc',
+            ...flags,
             code,
         ], root, cacheDir, { CNO_BUN_EVAL_ENV: 'from-parent-env' });
         strictEqual(evaluated.code, 0, outputOf(evaluated));
@@ -41,12 +37,7 @@ Deno.test({ name: 'bun cli: eval loads the builtin after environment setup and s
         const printed = await runCno([
             'eval',
             `--cache-dir=${printCache}`,
-            '--cached-only',
-            '--no-http',
-            '--no-jsr',
-            '--no-lock',
-            '--no-node',
-            '--no-oxc',
+            ...flags,
             '-p',
             '!Object.hasOwn(await import("bun"), "default")',
         ], root, printCache);

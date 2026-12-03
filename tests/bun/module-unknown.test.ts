@@ -26,17 +26,13 @@ Deno.test({ name: 'bun module: unknown bun:* imports fail closed without npm or 
         `);
         await Deno.writeTextFile(staticEntry, `import ${JSON.stringify(specifier)};\n`);
 
+        const flags = ['--cached-only', '--no-http', '--no-jsr', '--no-node', '--no-lock', '--no-oxc'];
         const cacheDir = join(root, 'cache-caught');
         prepareCache(cacheDir);
         const caughtResult = await runCno([
             'run',
             `--cache-dir=${cacheDir}`,
-            '--cached-only',
-            '--no-http',
-            '--no-jsr',
-            '--no-node',
-            '--no-lock',
-            '--no-oxc',
+            ...flags,
             caught,
         ], root, cacheDir);
         strictEqual(caughtResult.code, 0, outputOf(caughtResult));
@@ -50,12 +46,7 @@ Deno.test({ name: 'bun module: unknown bun:* imports fail closed without npm or 
         const staticResult = await runCno([
             'run',
             `--cache-dir=${staticCache}`,
-            '--cached-only',
-            '--no-http',
-            '--no-jsr',
-            '--no-node',
-            '--no-lock',
-            '--no-oxc',
+            ...flags,
             staticEntry,
         ], root, staticCache);
         strictEqual(staticResult.code !== 0, true, outputOf(staticResult));

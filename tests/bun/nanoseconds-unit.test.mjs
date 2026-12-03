@@ -26,14 +26,10 @@ test('nanoseconds ignores its receiver and arguments', () => {
     assert.ok(second >= first);
 });
 
-test('nanoseconds returns a non-negative integer', () => {
-    const value = nanoseconds();
-    assert.equal(Number.isInteger(value), true);
-    assert.ok(value >= 0);
-});
-
 test('nanoseconds is monotonic and advances across a delay', async () => {
     const first = nanoseconds();
+    assert.equal(Number.isInteger(first), true);
+    assert.ok(first >= 0);
     await new Promise((resolve) => setTimeout(resolve, 5));
     const second = nanoseconds();
     assert.ok(second >= first);
