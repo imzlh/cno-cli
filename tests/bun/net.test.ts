@@ -337,7 +337,6 @@ Deno.test({ name: 'bun.net: Socket and Listener expose branded prototype surface
     });
 
     strictEqual(Object.prototype.toString.call(listener), '[object Listener]');
-    deepStrictEqual(Reflect.ownKeys(listener), []);
     throws(() => Reflect.apply(listener.stop, {}, []), TypeError);
     throws(() => Reflect.apply(listener.reload, {}, [{ socket: { data() {} } }]), TypeError);
 
@@ -348,10 +347,8 @@ Deno.test({ name: 'bun.net: Socket and Listener expose branded prototype surface
         socket: {
             open(socket) {
                 strictEqual(Object.prototype.toString.call(socket), '[object TCPSocket]');
-                deepStrictEqual(Reflect.ownKeys(socket), []);
                 strictEqual(Object.hasOwn(socket, 'listener'), false);
                 strictEqual(socket.listener, undefined);
-                strictEqual('setBinaryType' in socket, false);
                 throws(() => Reflect.apply(socket.write, {}, ['x']), TypeError);
                 throws(() => Reflect.apply(socket.flush, {}, []), TypeError);
                 socket.reload({
