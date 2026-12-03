@@ -336,22 +336,27 @@ Deno.test({ name: 'child_process: execFile supports encoding buffer', timeout: 1
     strictEqual(stdout.toString('utf8'), 'Hello World!\n');
 });
 
-Deno.test({ name: 'child_process: execFile enforces stdout maxBuffer before callback', timeout: 10000 }, async () => {
-    const { cmd, args } = tinyChild("printf 'yikes!\\n'", 'process.stdout.write("yikes!\\n");');
-    const result = await new Promise<{ err: Error & { code?: string } | null; stdout: Buffer }>((resolve) => {
-        execFile(cmd, args, {
-            encoding: 'buffer',
-            maxBuffer: 3,
-        }, (err, stdout) => {
-            resolve({ err: err as Error & { code?: string } | null, stdout: stdout as Buffer });
+for (const [stream, name] of [
+    ['stdout', 'child_process: execFile enforces stdout maxBuffer before callback'],
+    ['stderr', 'child_process upstream: execFile enforces stderr maxBuffer before callback'],
+] as const) {
+    Deno.test({ name, timeout: 10000 }, async () => {
+        const { cmd, args } = tinyChild(
+            `printf 'yikes!\\n'${stream === 'stderr' ? ' >&2' : ''}`,
+            `process.${stream}.write("yikes!\\n");`,
+        );
+        const result = await new Promise<{ err: Error & { code?: string } | null; output: Buffer }>((resolve) => {
+            execFile(cmd, args, { encoding: 'buffer', maxBuffer: 3 }, (err, stdout, stderr) => {
+                resolve({ err: err as Error & { code?: string } | null, output: (stream === 'stdout' ? stdout : stderr) as Buffer });
+            });
         });
+        ok(result.err);
+        strictEqual(result.err?.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
+        strictEqual(result.err?.message, `${stream} maxBuffer length exceeded`);
+        ok(Buffer.isBuffer(result.output));
+        strictEqual(result.output.toString('utf8'), 'yik');
     });
-    ok(result.err);
-    strictEqual(result.err?.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
-    strictEqual(result.err?.message, 'stdout maxBuffer length exceeded');
-    ok(Buffer.isBuffer(result.stdout));
-    strictEqual(result.stdout.toString('utf8'), 'yik');
-});
+}
 
 Deno.test({ name: 'child_process: execFile maxBuffer preserves decoded Unicode text', timeout: 10000 }, async () => {
     // Octal escapes: /bin/sh printf predates \x support.
@@ -364,23 +369,6 @@ Deno.test({ name: 'child_process: execFile maxBuffer preserves decoded Unicode t
     });
     strictEqual(result.err?.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
     strictEqual(result.stdout, String.fromCharCode(0x20ac, 0x20ac));
-});
-
-Deno.test({ name: 'child_process upstream: execFile enforces stderr maxBuffer before callback', timeout: 10000 }, async () => {
-    const { cmd, args } = tinyChild("printf 'yikes!\\n' >&2", 'process.stderr.write("yikes!\\n");');
-    const result = await new Promise<{ err: Error & { code?: string } | null; stderr: Buffer }>((resolve) => {
-        execFile(cmd, args, {
-            encoding: 'buffer',
-            maxBuffer: 3,
-        }, (err, _stdout, stderr) => {
-            resolve({ err: err as Error & { code?: string } | null, stderr: stderr as Buffer });
-        });
-    });
-    ok(result.err);
-    strictEqual(result.err?.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
-    strictEqual(result.err?.message, 'stderr maxBuffer length exceeded');
-    ok(Buffer.isBuffer(result.stderr));
-    strictEqual(result.stderr.toString('utf8'), 'yik');
 });
 
 Deno.test({
@@ -456,18 +444,14 @@ Deno.test({
         strictEqual((spawnSync(bat.toUpperCase(), [evil], { encoding: 'utf8' }).error as NodeJS.ErrnoException).code, 'EINVAL');
 
         // Async spawn throws synchronously — Node only defers ENOENT, not EINVAL.
-        let asyncErr: NodeJS.ErrnoException | undefined;
-        try {
-            spawn(bat, [evil]).on('error', () => {});
-        } catch (err) {
-            asyncErr = err as NodeJS.ErrnoException;
-        }
-        ok(asyncErr, 'spawn must throw for a direct .bat');
-        strictEqual(asyncErr?.message, 'spawn EINVAL');
-        strictEqual(asyncErr?.code, 'EINVAL');
-        strictEqual(asyncErr?.errno, -4071);
-        strictEqual(asyncErr?.syscall, 'spawn');
-        deepStrictEqual(Object.keys(asyncErr!), ['errno', 'code', 'syscall']);
+        throws(() => spawn(bat, [evil]).on('error', () => {}), (err: NodeJS.ErrnoException) => {
+            strictEqual(err.message, 'spawn EINVAL');
+            strictEqual(err.code, 'EINVAL');
+            strictEqual(err.errno, -4071);
+            strictEqual(err.syscall, 'spawn');
+            deepStrictEqual(Object.keys(err), ['errno', 'code', 'syscall']);
+            return true;
+        }, 'spawn must throw for a direct .bat');
 
         // execFile delegates to spawn, so it throws the same way.
         throws(() => execFile(bat, [evil], () => {}), (err: NodeJS.ErrnoException) => err.code === 'EINVAL');
@@ -516,18 +500,14 @@ Deno.test({
         // --- spawn: throws synchronously, bare `spawn EINVAL` (no path/spawnargs).
         for (const [label, file] of [['bat', bat], ['cmd', cmdFile], ['BAT-upper', bat.toUpperCase()]] as const) {
             for (const [argLabel, args] of [['plain', ['plainarg']], ['injecting', [EVIL]]] as const) {
-                let thrown: NodeJS.ErrnoException | undefined;
-                try {
-                    spawn(file, args as string[]).on('error', () => {});
-                } catch (err) {
-                    thrown = err as NodeJS.ErrnoException;
-                }
-                ok(thrown, `spawn ${label}/${argLabel} must throw`);
-                strictEqual(thrown?.code, 'EINVAL');
-                strictEqual(thrown?.errno, -4071);
-                strictEqual(thrown?.message, 'spawn EINVAL');
-                strictEqual(thrown?.syscall, 'spawn');
-                deepStrictEqual(Object.keys(thrown!), ['errno', 'code', 'syscall']);
+                throws(() => spawn(file, args as string[]).on('error', () => {}), (err: NodeJS.ErrnoException) => {
+                    strictEqual(err.code, 'EINVAL');
+                    strictEqual(err.errno, -4071);
+                    strictEqual(err.message, 'spawn EINVAL');
+                    strictEqual(err.syscall, 'spawn');
+                    deepStrictEqual(Object.keys(err), ['errno', 'code', 'syscall']);
+                    return true;
+                }, `spawn ${label}/${argLabel} must throw`);
             }
         }
 
@@ -556,19 +536,17 @@ Deno.test({
 
         // --- execFileSync: rethrows the spawnSync error, decorated with the result.
         for (const [argLabel, args] of [['plain', ['plainarg']], ['injecting', [EVIL]]] as const) {
-            let thrown: NodeJS.ErrnoException | undefined;
-            try {
+            throws(() => {
                 execFileSync(bat, args as string[], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
-            } catch (err) {
-                thrown = err as NodeJS.ErrnoException;
-            }
-            ok(thrown, `execFileSync ${argLabel} must throw`);
-            noInjection(String(Reflect.get(thrown!, 'stdout') ?? ''), `execFileSync ${argLabel}`);
-            strictEqual(thrown?.code, 'EINVAL');
-            strictEqual(Reflect.get(thrown!, 'status'), null);
-            // Node builds this by ObjectAssign(err, result), so `error` is the error
-            // itself. Callers doing `e.error?.code` rely on it being present.
-            strictEqual(Reflect.get(thrown!, 'error'), thrown);
+            }, (err: NodeJS.ErrnoException) => {
+                noInjection(String(Reflect.get(err, 'stdout') ?? ''), `execFileSync ${argLabel}`);
+                strictEqual(err.code, 'EINVAL');
+                strictEqual(Reflect.get(err, 'status'), null);
+                // Node builds this by ObjectAssign(err, result), so `error` is the error
+                // itself. Callers doing `e.error?.code` rely on it being present.
+                strictEqual(Reflect.get(err, 'error'), err);
+                return true;
+            }, `execFileSync ${argLabel} must throw`);
         }
 
         // --- exec / execSync: EXEMPT (shell ?? true), matching Node. They run, and
@@ -769,28 +747,24 @@ Deno.test({ name: 'child_process: execFile error decoration matches Node per fai
 // builds it with ObjectAssign(err, result), so a result that has an `error` yields a
 // self-referencing `error` key — and a plain non-zero exit has no `error` key at all.
 Deno.test({ name: 'child_process: execFileSync/execSync error carries the spawnSync result shape', timeout: 20000 }, () => {
-    let nonZero: NodeJS.ErrnoException | undefined;
     const { cmd, args } = tinyChild('exit 3', 'process.exit(3)');
-    try {
+    throws(() => {
         execFileSync(cmd, args, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
-    } catch (err) {
-        nonZero = err as NodeJS.ErrnoException;
-    }
-    ok(nonZero, 'non-zero exit must throw');
-    strictEqual(Reflect.get(nonZero!, 'status'), 3);
-    strictEqual(Reflect.has(nonZero!, 'error'), false, 'a plain non-zero exit has no `error` key');
-    deepStrictEqual(Object.keys(nonZero!), ['status', 'signal', 'output', 'pid', 'stdout', 'stderr']);
+    }, (err: NodeJS.ErrnoException) => {
+        strictEqual(Reflect.get(err, 'status'), 3);
+        strictEqual(Reflect.has(err, 'error'), false, 'a plain non-zero exit has no `error` key');
+        deepStrictEqual(Object.keys(err), ['status', 'signal', 'output', 'pid', 'stdout', 'stderr']);
+        return true;
+    }, 'non-zero exit must throw');
 
-    let spawnFailure: NodeJS.ErrnoException | undefined;
-    try {
+    throws(() => {
         execFileSync(join('.', 'no-such-cno-execfilesync-target'), ['a'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
-    } catch (err) {
-        spawnFailure = err as NodeJS.ErrnoException;
-    }
-    ok(spawnFailure, 'missing command must throw');
-    strictEqual(spawnFailure?.code, 'ENOENT');
-    strictEqual(Reflect.get(spawnFailure!, 'error'), spawnFailure, '`error` must be the error itself');
-    strictEqual(Reflect.get(spawnFailure!, 'status'), null);
+    }, (err: NodeJS.ErrnoException) => {
+        strictEqual(err.code, 'ENOENT');
+        strictEqual(Reflect.get(err, 'error'), err, '`error` must be the error itself');
+        strictEqual(Reflect.get(err, 'status'), null);
+        return true;
+    }, 'missing command must throw');
 });
 
 Deno.test({ name: 'child_process upstream: kill can be called repeatedly without throwing', timeout: 10000 }, async () => {
