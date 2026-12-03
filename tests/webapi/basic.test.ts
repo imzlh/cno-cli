@@ -4,24 +4,19 @@ import { deepStrictEqual, notStrictEqual, strictEqual, ok, throws } from 'node:a
 // basic: queueMicrotask / timers / structuredClone / atob / btoa
 // ============================================================================
 
-// --- 1. queueMicrotask defers to after current work ------------------------
+// --- 1. queueMicrotask defers and passes no arguments ---------------------
 
-Deno.test('queueMicrotask: defers after current work', async () => {
-    let order = '';
-    order += 'a';
-    queueMicrotask(() => { order += 'b'; });
-    order += 'c';
-    await new Promise((r) => setTimeout(r, 10));
-    strictEqual(order, 'acb');
-});
-
-// --- 2. queueMicrotask passes no args -------------------------------------
-
-Deno.test('queueMicrotask: callback receives no arguments', async () => {
-    const args = await new Promise<any[]>((resolve) => {
-        queueMicrotask((...a: any[]) => resolve(a));
+Deno.test('queueMicrotask: defers after current work and passes no arguments', async () => {
+    let order = 'a';
+    const args = new Promise<unknown[]>((resolve) => {
+        queueMicrotask((...received: unknown[]) => {
+            order += 'b';
+            resolve(received);
+        });
     });
-    strictEqual(args.length, 0);
+    order += 'c';
+    deepStrictEqual(await args, []);
+    strictEqual(order, 'acb');
 });
 
 Deno.test('WeakRef: deref remains stable across same-turn promise resolution', async () => {
@@ -313,20 +308,10 @@ Deno.test('structuredClone: deep clones nested object', () => {
     ok(c.a !== o.a);
 });
 
-Deno.test('structuredClone: clones RegExp source and flags', () => {
-    const re = /a+b/gi;
-    re.lastIndex = 2;
-    const cloned = structuredClone(re);
-    ok(cloned instanceof RegExp);
-    strictEqual(cloned.source, 'a+b');
-    strictEqual(cloned.flags, 'gi');
-    strictEqual(cloned.lastIndex, 0);
-    ok(cloned !== re);
-});
-
 Deno.test('structuredClone: preserves repeated built-in object identity', () => {
     const date = new Date(123);
     const regexp = /identity/gi;
+    regexp.lastIndex = 2;
     const view = new Uint8Array([1, 2, 3]);
     const cloned = structuredClone({ dateA: date, dateB: date, regexpA: regexp, regexpB: regexp, viewA: view, viewB: view });
     strictEqual(cloned.dateA, cloned.dateB);
@@ -335,6 +320,10 @@ Deno.test('structuredClone: preserves repeated built-in object identity', () => 
     ok(cloned.dateA !== date);
     ok(cloned.regexpA !== regexp);
     ok(cloned.viewA !== view);
+    ok(cloned.regexpA instanceof RegExp);
+    strictEqual(cloned.regexpA.source, 'identity');
+    strictEqual(cloned.regexpA.flags, 'gi');
+    strictEqual(cloned.regexpA.lastIndex, 0);
 });
 
 Deno.test('structuredClone: preserves sparse array holes', () => {

@@ -728,7 +728,8 @@ Deno.test('structuredClone: non-serializable web objects throw DataCloneError', 
 // ============================================================================
 
 Deno.test('ReadableStream.tee: both branches receive every chunk', async () => {
-    const rs = new ReadableStream({ start(c) { c.enqueue(1); c.enqueue(2); c.enqueue(3); c.close(); } });
+    const obj = { v: 1 };
+    const rs = new ReadableStream({ start(c) { c.enqueue(1); c.enqueue(2); c.enqueue(3); c.enqueue(obj); c.close(); } });
     const [a, b] = rs.tee();
     ok(rs.locked, 'tee must lock the source');
     const drain = async (s: ReadableStream) => {
@@ -738,8 +739,10 @@ Deno.test('ReadableStream.tee: both branches receive every chunk', async () => {
         return out;
     };
     const [ra, rb] = await Promise.all([drain(a), drain(b)]);
-    deepStrictEqual(ra, [1, 2, 3]);
-    deepStrictEqual(rb, [1, 2, 3]);
+    deepStrictEqual(ra, [1, 2, 3, obj]);
+    deepStrictEqual(rb, [1, 2, 3, obj]);
+    strictEqual(ra[3], rb[3]);
+    strictEqual(ra[3], obj, 'tee must pass object chunks by reference');
 });
 
 Deno.test('ReadableStream.tee: cancelling one branch leaves the other readable', async () => {
@@ -768,16 +771,6 @@ Deno.test('ReadableStream.tee: an error reaches both branches', async () => {
     controller!.error(new Error('tee-boom'));
     await rejects(() => withTimeout(a.getReader().read(), 3000, 'branch a'), /tee-boom/);
     await rejects(() => withTimeout(b.getReader().read(), 3000, 'branch b'), /tee-boom/);
-});
-
-Deno.test('ReadableStream.tee: chunks are passed by reference, not cloned', async () => {
-    const obj = { v: 1 };
-    const rs = new ReadableStream({ start(c) { c.enqueue(obj); c.close(); } });
-    const [a, b] = rs.tee();
-    const first = async (s: ReadableStream) => (await withTimeout(s.getReader().read(), 3000, 'tee ref')).value;
-    const [ va, vb ] = await Promise.all([first(a), first(b)]);
-    strictEqual(va, vb);
-    strictEqual(va, obj);
 });
 
 Deno.test('ReadableStream.tee: tee on a locked stream throws', () => {
