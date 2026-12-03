@@ -109,19 +109,18 @@ Deno.test('process.env: spread and Object.assign copy every key', () => {
 // --- value coercion (Node applies ToString; undefined does NOT delete) ------
 
 Deno.test('process.env: values are coerced with ToString', () => {
-    process.env.CnoNum = 42 as unknown as string;
-    strictEqual(process.env.CnoNum, '42');
-    process.env.CnoObj = { a: 1 } as unknown as string;
-    strictEqual(process.env.CnoObj, '[object Object]');
-    process.env.CnoArr = [1, 2] as unknown as string;
-    strictEqual(process.env.CnoArr, '1,2');
-    process.env.CnoBool = true as unknown as string;
-    strictEqual(process.env.CnoBool, 'true');
-    process.env.CnoNull = null as unknown as string;
-    strictEqual(process.env.CnoNull, 'null');
-    process.env.CnoTP = { [Symbol.toPrimitive]: () => 'viaToPrimitive' } as unknown as string;
-    strictEqual(process.env.CnoTP, 'viaToPrimitive');
-    for (const k of ['CnoNum', 'CnoObj', 'CnoArr', 'CnoBool', 'CnoNull', 'CnoTP']) delete process.env[k];
+    for (const [key, value, expected] of [
+        ['CnoNum', 42, '42'],
+        ['CnoObj', { a: 1 }, '[object Object]'],
+        ['CnoArr', [1, 2], '1,2'],
+        ['CnoBool', true, 'true'],
+        ['CnoNull', null, 'null'],
+        ['CnoTP', { [Symbol.toPrimitive]: () => 'viaToPrimitive' }, 'viaToPrimitive'],
+    ] as const) {
+        process.env[key] = value as unknown as string;
+        strictEqual(process.env[key], expected);
+        delete process.env[key];
+    }
 });
 
 Deno.test('process.env: assigning undefined stores "undefined" and does not delete', () => {
@@ -167,17 +166,12 @@ Deno.test('process.env: a non-ASCII value round-trips', () => {
 
 // --- unusable names fail silently, the way Node fails ----------------------
 
-Deno.test('process.env: a key containing = is a silent no-op, not a throw', () => {
-    // Node v24.18/win32: the assignment does not throw and the read is undefined.
-    process.env['CnoA=B'] = 'z';
-    strictEqual(process.env['CnoA=B'], undefined);
-    ok(!Object.keys(process.env).includes('CnoA=B'));
-});
-
-Deno.test('process.env: an empty key is a silent no-op, not a throw', () => {
-    process.env[''] = 'ek';
-    strictEqual(process.env[''], undefined);
-    ok(!Object.keys(process.env).includes(''));
+Deno.test('process.env: unusable keys are silent no-ops', () => {
+    for (const [key, value] of [['CnoA=B', 'z'], ['', 'ek']] as const) {
+        process.env[key] = value;
+        strictEqual(process.env[key], undefined);
+        ok(!Object.keys(process.env).includes(key));
+    }
 });
 
 Deno.test('process.env: deleting a missing variable returns true', () => {

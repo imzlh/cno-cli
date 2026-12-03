@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, throws, doesNotThrow } from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import * as process from 'node:process';
 import processDefault from 'node:process';
@@ -81,13 +81,6 @@ Deno.test('process: env get/set/delete', () => {
     delete process.env[key];
     strictEqual(process.env[key], undefined);
     ok(!(key in process.env));
-});
-
-Deno.test('process: env coerces assigned non-string values to strings', () => {
-    const key = 'CNO_ENV_NUM';
-    (process.env as Record<string, any>)[key] = 123;
-    strictEqual(process.env[key], '123');
-    delete process.env[key];
 });
 
 Deno.test('process upstream: env preserves empty strings and tolerates invalid and symbol keys', () => {
@@ -226,20 +219,13 @@ Deno.test('process: hrtime(previous) returns a non-negative diff tuple', async (
 
 Deno.test('process: kill(pid, 0) checks own pid without killing', () => {
     // signal 0 does not actually send a signal, just checks liveness
-    let threw = false;
-    try { process.kill(process.pid, 0); } catch { threw = true; }
-    ok(!threw, 'kill(self, 0) must not throw for a live process');
+    doesNotThrow(() => process.kill(process.pid, 0));
 });
 
 // --- 13. process.kill on nonexistent pid throws ---------------------------
 
 Deno.test('process: kill(veryLargePid) throws ESRCH', () => {
-    let threw = false;
-    try { process.kill(99999999, 0); } catch (e: unknown) {
-        threw = true;
-        ok((e as NodeJS.ErrnoException).code === 'ESRCH', `expected ESRCH, got ${(e as NodeJS.ErrnoException).code}`);
-    }
-    ok(threw, 'kill on nonexistent pid must throw');
+    throws(() => process.kill(99999999, 0), { code: 'ESRCH' });
 });
 
 Deno.test('process: kill(pid, 0) preserves permission errors', () => {

@@ -170,14 +170,13 @@ Deno.test('process.dlopen: rejects bad module/filename args', () => {
 
 Deno.test('process.dlopen: missing file fails closed', () => {
     const mod: { exports?: unknown } = { exports: {} };
-    try {
-        process.dlopen(mod, '/tmp/grok-goal-90f99bded2f5/implementer/definitely-missing-addon.node');
-        ok(false, 'expected throw');
-    } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
+    throws(() => process.dlopen(mod, '/tmp/grok-goal-90f99bded2f5/implementer/definitely-missing-addon.node'), (error: unknown) => {
+        const msg = error instanceof Error ? error.message : String(error);
         ok(/Error loading shared library|ERR_DLOPEN|not found|No such file|failed|cannot load/i.test(msg), msg);
+        strictEqual(/is not supported/.test(msg), false, msg);
         ok(mod.exports === undefined || typeof mod.exports === 'object');
-    }
+        return true;
+    });
 });
 
 Deno.test('process.dlopen: loads Node-API fixture into module.exports', () => {
@@ -264,14 +263,5 @@ Deno.test({
             /legacy Node\/V8|only Node-API|ERR_DLOPEN|Error loading shared library/i.test(msg),
             msg,
         );
-    }
-});
-
-Deno.test('process.dlopen: is not unsupported()', () => {
-    try {
-        process.dlopen({ exports: {} }, '/no/such/addon.node');
-    } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        strictEqual(/is not supported/.test(msg), false, msg);
     }
 });
