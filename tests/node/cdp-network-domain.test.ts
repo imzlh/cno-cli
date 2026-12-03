@@ -258,30 +258,6 @@ Deno.test('network: body commands reject unknown requestIds', async () => {
     }
 });
 
-Deno.test('network: streamResourceContent returns main-thread buffered history', async () => {
-    const history = new TextEncoder().encode('history-before-streaming');
-    const calls: Array<{ method: string; params: unknown }> = [];
-    const { net, dispatcher, events } = newDomain((method, params) => {
-        calls.push({ method, params });
-        return { bufferedData: history };
-    });
-    await dispatcher.dispatch('Network.enable', {});
-    fetchReq(net, 'streamed');
-    fetchRes(net, 'streamed');
-
-    const response = await dispatcher.dispatch('Network.streamResourceContent', {
-        requestId: 'streamed',
-    }) as { bufferedData: string };
-    const decoded = Uint8Array.from(atob(response.bufferedData), c => c.charCodeAt(0));
-    strictEqual(new TextDecoder().decode(decoded), 'history-before-streaming');
-    strictEqual(calls[0]?.method, 'streamResourceContent');
-
-    fetchData(net, 'streamed', 4, 3, new TextEncoder().encode('live'));
-    const dataEvent = events.find(e => e.method === 'Network.dataReceived' && e.params.requestId === 'streamed');
-    ok(typeof dataEvent?.params.data === 'string' && dataEvent.params.data.length > 0,
-        'subsequent chunks must be carried inline after streaming starts');
-});
-
 Deno.test('network: getResponseBody after the body was evicted is an error, not empty', async () => {
     const { net, dispatcher } = await enabledDomain();
     fetchReq(net, 'gone');

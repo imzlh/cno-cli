@@ -275,20 +275,6 @@ function errorOf(msg: Record<string, unknown> | undefined): { code: number; mess
 
 // ---------------------------------------------------------------- tests
 
-Deno.test({ name: 'cdp wire: a real CDP command round-trips over the socket', timeout: 25_000 }, async () => {
-    await withHarness(async (h) => {
-        const client = await WireClient.open(h.port, h.handle.wsUrl);
-        strictEqual(h.connections, 1, 'the upgrade must reach handleDevToolsConnection');
-        client.send(JSON.stringify({ id: 1, method: 'Schema.getDomains' }));
-        await client.expect(1);
-        const reply = client.byId(1);
-        if (!reply) throw new Error('no reply to Schema.getDomains');
-        const result = reply.result as { domains: Array<{ name: string }> };
-        ok(result.domains.some((d) => d.name === 'Runtime'), 'the real dispatcher must answer');
-        client.close();
-    });
-});
-
 Deno.test({ name: 'cdp wire: malformed JSON gets a parse error, not a dropped socket', timeout: 25_000 }, async () => {
     await withHarness(async (h) => {
         const client = await WireClient.open(h.port, h.handle.wsUrl);
@@ -432,9 +418,13 @@ Deno.test({ name: 'cdp wire: an oversized payload does not kill the session', ti
 Deno.test({ name: 'cdp wire: a second client can attach after the first leaves', timeout: 30_000 }, async () => {
     await withHarness(async (h) => {
         const first = await WireClient.open(h.port, h.handle.wsUrl);
+        strictEqual(h.connections, 1, 'the upgrade must reach handleDevToolsConnection');
         first.send(JSON.stringify({ id: 1, method: 'Schema.getDomains' }));
         await first.expect(1);
-        ok(first.byId(1), 'first session must work');
+        const reply = first.byId(1);
+        if (!reply) throw new Error('no reply to Schema.getDomains');
+        const result = reply.result as { domains: Array<{ name: string }> };
+        ok(result.domains.some((d) => d.name === 'Runtime'), 'the real dispatcher must answer');
 
         // Hard close: no WS close handshake, exactly like a crashed frontend. This is
         // the case the `ws.onerror = detach` change exists for.
