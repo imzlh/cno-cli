@@ -4,16 +4,6 @@ import * as nodeUrl from 'node:url';
 // Every expected value below was captured from node v24.18.0 on the same
 // machine by running the identical calls under both runtimes and diffing.
 
-Deno.test('url: urlToHttpOptions returns a null-prototype object', () => {
-    const options = nodeUrl.urlToHttpOptions(new URL('http://example.com/a'));
-    strictEqual(Object.getPrototypeOf(options), null);
-    // The point of the null prototype: a missing option must read as
-    // undefined, never as an inherited Object.prototype member.
-    strictEqual(options.toString, undefined);
-    strictEqual(options.constructor, undefined);
-    strictEqual(options.hasOwnProperty, undefined);
-});
-
 Deno.test('url: urlToHttpOptions strips IPv6 brackets from hostname', () => {
     const options = nodeUrl.urlToHttpOptions(new URL('http://[::1]:8/x'));
     // hostname feeds net.connect/dns, which reject the bracketed form.

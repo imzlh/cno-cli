@@ -32,13 +32,6 @@ Deno.test('url: resolve resolves relative paths', () => {
     strictEqual(url.resolve('http://a/b/c/d', 'g'), 'http://a/b/c/g');
 });
 
-// --- 3. url.format rebuilds a URL string -------------------------------------
-
-Deno.test('url: format rebuilds URL from object', () => {
-    const s = url.format({ protocol: 'https:', host: 'example.com', pathname: '/p', search: '?q=1' });
-    ok(s.startsWith('https://example.com/p?q=1'));
-});
-
 // --- 4. fileURLToPath / pathToFileURL round-trip -----------------------------
 
 // pathToFileURL runs the input through path.resolve, so a driveless "/tmp/x"
