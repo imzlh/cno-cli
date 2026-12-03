@@ -4,21 +4,6 @@ import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 // Event / EventTarget / CustomEvent
 // ============================================================================
 
-// --- 1. EventTarget add + remove + dispatch -------------------------------
-
-Deno.test('EventTarget: add/dispatch/remove listener', () => {
-    const et = new EventTarget();
-    let count = 0;
-    const fn = () => { count++; };
-    et.removeEventListener('e', () => {});
-    et.addEventListener('e', fn);
-    et.dispatchEvent(new Event('e'));
-    strictEqual(count, 1);
-    et.removeEventListener('e', fn);
-    et.dispatchEvent(new Event('e'));
-    strictEqual(count, 1, 'removed listener must not fire');
-});
-
 // --- 3. addEventListener with options.signal (AbortSignal) ----------------
 
 Deno.test('AbortSignal removes listener on abort', () => {
@@ -95,14 +80,20 @@ Deno.test('ErrorEvent upstream: defaults init fields and inspect shape', () => {
 
 // --- 12. multiple listeners fire in order --------------------------------
 
-Deno.test('EventTarget: listeners fire in registration order', () => {
+Deno.test('EventTarget: dispatch snapshots listeners in registration order', () => {
     const et = new EventTarget();
     const order: number[] = [];
-    et.addEventListener('e', () => order.push(1));
+    et.removeEventListener('e', () => {});
+    et.addEventListener('e', () => {
+        order.push(1);
+        et.addEventListener('e', () => order.push(4));
+    });
     et.addEventListener('e', () => order.push(2));
     et.addEventListener('e', () => order.push(3));
     et.dispatchEvent(new Event('e'));
     deepStrictEqual(order, [1, 2, 3]);
+    et.dispatchEvent(new Event('e'));
+    deepStrictEqual(order, [1, 2, 3, 1, 2, 3, 4]);
 });
 
 Deno.test('EventTarget upstream: dispatch sets target and currentTarget', () => {
@@ -146,23 +137,6 @@ Deno.test('EventTarget upstream: object listeners and capture matching removal',
     target.removeEventListener('object-listener', listener, true);
     target.dispatchEvent(event);
     strictEqual(callCount, 2);
-});
-
-Deno.test('EventTarget upstream: dispatch uses a listener snapshot', () => {
-    const target = new EventTarget();
-    let callCount = 0;
-
-    target.addEventListener('snapshot', () => {
-        callCount++;
-        target.addEventListener('snapshot', () => {
-            callCount++;
-        });
-    });
-
-    target.dispatchEvent(new Event('snapshot'));
-    strictEqual(callCount, 1);
-    target.dispatchEvent(new Event('snapshot'));
-    strictEqual(callCount, 3);
 });
 
 Deno.test('EventTarget upstream: listener event type is stringified', () => {
