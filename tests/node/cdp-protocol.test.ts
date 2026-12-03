@@ -85,11 +85,12 @@ Deno.test('cdp: protocol support domain answers common DevTools probes', async (
 Deno.test('cdp: Runtime.queryObjects returns the RPC RemoteObject shape', async () => {
     const dispatcher = new CDPDispatcher();
     const calls: Array<{ method: string; params: unknown }> = [];
+    const objects = { type: 'object', subtype: 'array', description: 'Array(0)', objectId: 'obj:1' };
     const rpc = {
         isPaused: () => false,
         call: (method: string, params: unknown) => {
             calls.push({ method, params });
-            return { objects: { type: 'object', subtype: 'array', description: 'Array(0)', objectId: 'obj:1' } };
+            return { objects };
         },
     } as unknown as WorkerEndpoint;
     new RuntimeDomain(dispatcher, () => {}, rpc);
@@ -97,12 +98,10 @@ Deno.test('cdp: Runtime.queryObjects returns the RPC RemoteObject shape', async 
     const result = await dispatcher.dispatch('Runtime.queryObjects', {
         prototypeObjectId: 'obj:proto',
         objectGroup: 'console',
-    }) as { objects: { objectId?: string } };
+    });
 
-    strictEqual(result.objects.objectId, 'obj:1');
-    strictEqual(calls.length, 1);
-    strictEqual(calls[0]?.method, 'queryObjects');
-    strictEqual((calls[0]?.params as { prototypeObjectId?: string }).prototypeObjectId, 'obj:proto');
+    deepStrictEqual(result, { objects });
+    deepStrictEqual(calls, [{ method: 'queryObjects', params: { prototypeObjectId: 'obj:proto', objectGroup: 'console' } }]);
 });
 
 Deno.test('cdp: superseded DevTools sockets cannot dispatch commands', async () => {
@@ -296,10 +295,7 @@ Deno.test('cdp: a socket error detaches every domain, like a close', () => {
     // A transport error may never be followed by a clean close. Fetch/Debugger
     // hold the program at a paused request/safepoint until they are told to let go.
     socket.onerror?.();
-    ok(detached.includes('debugger'), 'debugger must be detached');
-    ok(detached.includes('runtime'), 'runtime must be detached');
-    ok(detached.includes('console'), 'console must be detached');
-    ok(detached.includes('fetch'), 'fetch must be detached');
+    deepStrictEqual(detached, ['debugger', 'runtime', 'console', 'network', 'fetch']);
 
     // A close arriving after the error must not double-detach.
     const seen = detached.length;
@@ -391,8 +387,9 @@ for (const { name, params, response } of [
 
         strictEqual(events.length, 1);
         strictEqual(events[0]?.method, 'Target.receivedMessageFromTarget');
-        const eventParams = events[0]?.params as { sessionId?: string; message?: string };
+        const eventParams = events[0]?.params as { sessionId?: string; targetId?: string; message?: string };
         strictEqual(eventParams.sessionId, 'session-1');
+        strictEqual(eventParams.targetId, 'cno-debug-1');
         deepStrictEqual(JSON.parse(eventParams.message ?? '{}'), response);
     });
 }

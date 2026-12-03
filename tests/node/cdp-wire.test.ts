@@ -109,7 +109,6 @@ interface Harness {
     connections: number;
     /** setConnected(false) receipts, so a test can prove a detach ran. */
     detached: string[];
-    dispatcher: CDPDispatcher;
 }
 
 /**
@@ -123,7 +122,7 @@ async function withHarness(fn: (h: Harness) => Promise<void>): Promise<void> {
         const port = randomPort();
         const dispatcher = new CDPDispatcher();
         const channel = new CdpChannel();
-        const h: Harness = { port, handle: null as unknown as ServerHandle, connections: 0, detached: [], dispatcher };
+        const h: Harness = { port, handle: null as unknown as ServerHandle, connections: 0, detached: [] };
         registerProtocolHandlers(dispatcher, {
             call: () => ({}),
         } as unknown as WorkerEndpoint);
@@ -242,11 +241,6 @@ class WireClient {
             await new Promise((r) => setTimeout(r, 25));
         }
         return this.messages();
-    }
-
-    /** Settle time for asserting that something did NOT arrive. */
-    async quiet(ms = 700): Promise<void> {
-        await new Promise((r) => setTimeout(r, ms));
     }
 
     private textFrames(): DecodedFrame[] {
@@ -456,7 +450,7 @@ Deno.test({ name: 'cdp wire: a superseding client takes over and the old socket 
 
         const before = first.messages().length;
         first.send(JSON.stringify({ id: 99, method: 'Schema.getDomains' }));
-        await first.quiet(900);
+        await new Promise((resolve) => setTimeout(resolve, 900));
         strictEqual(first.messages().length, before, 'a superseded socket must not be served');
 
         second.send(JSON.stringify({ id: 2, method: 'Schema.getDomains' }));

@@ -27,14 +27,9 @@ import type { ConsolePayload } from '../../src/inspector/shared/wire';
 
 interface Emitted { method: string; params: Record<string, unknown> }
 
-interface Harness {
-    domain: RuntimeDomain;
-    dispatcher: CDPDispatcher;
-    events: Emitted[];
-    consoleApi(): Emitted[];
-}
+type Harness = ReturnType<typeof newRuntime>;
 
-function newRuntime(): Harness {
+function newRuntime() {
     const dispatcher = new CDPDispatcher();
     const events: Emitted[] = [];
     const rpc = {
@@ -129,18 +124,16 @@ Deno.test('console forward: Runtime.disable stops forwarding', async () => {
     deepStrictEqual(texts(h), ['a'], 'a disabled Runtime must not forward');
 });
 
-Deno.test('console forward: the backlog is bounded', () => {
+Deno.test('console forward: the backlog is bounded', async () => {
     const h = newRuntime();
     // A process that logs in a loop while nothing is attached must not grow the
     // buffer forever. Bound matches ConsoleDomain's MAX_BACKLOG (300 at the normal
     // memory tier), oldest-first.
     for (let i = 0; i < 2000; i++) log(h, `m${i}`);
-    void h.dispatcher.dispatch('Runtime.enable', {});
-    const count = h.consoleApi().length;
-    ok(count > 0, 'some messages must survive');
-    ok(count <= 500, `the backlog must be bounded, replayed ${count}`);
-    // Oldest dropped, newest kept: the last message logged must be present.
-    ok(texts(h).includes('m1999'), 'the most recent message must be retained');
+    await h.dispatcher.dispatch('Runtime.enable', {});
+    const messages = texts(h);
+    ok(messages.length > 0 && messages.length <= 500, `the backlog must be bounded, replayed ${messages.length}`);
+    deepStrictEqual(messages, Array.from({ length: messages.length }, (_value, index) => `m${2000 - messages.length + index}`));
 });
 
 Deno.test('console forward: the level mapping is preserved', async () => {

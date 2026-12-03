@@ -135,52 +135,6 @@ function upgradeLines(port: number, path: string, extra: string[] = []): string[
     ];
 }
 
-Deno.test({ name: 'cdp endpoint: devtoolsFrontendUrl carries the ws token', timeout: 20_000 }, async () => {
-    await withEndpoint(async ({ port, handle }) => {
-        const res = await get(port, '/json');
-        strictEqual(res.status, 200, '/json must be reachable without a token');
-        const list = JSON.parse(res.body) as Array<Record<string, string>>;
-        const entry = list[0];
-        ok(entry, '/json must list one target');
-
-        // `ok()` is not an assertion signature here (no node ambients in this
-        // project's tsconfig), so narrow explicitly rather than leaning on it.
-        const token = new URL(handle.wsUrl).searchParams.get('token');
-        if (token === null || token.length === 0) throw new Error('webSocketDebuggerUrl must carry a token');
-        strictEqual(entry.webSocketDebuggerUrl, handle.wsUrl);
-
-        // The regression this pins: `ws=` used to be host+path only, so every
-        // "inspect" click from chrome://inspect opened a tokenless socket and got a
-        // 403 on the upgrade. No other test reads this field, so a fully green run
-        // did not catch it.
-        const frontend = entry.devtoolsFrontendUrl;
-        if (!frontend) throw new Error('devtoolsFrontendUrl must be present');
-        ok(frontend.includes(token), `devtoolsFrontendUrl must contain the token, got ${frontend}`);
-
-        // And it must be the token DevTools will actually send: parse the ws param
-        // back out the way the frontend does.
-        const wsParam = new URL(frontend.replace(/^devtools:\/\//, 'https://')).searchParams.get('ws');
-        if (wsParam === null) throw new Error('devtoolsFrontendUrl must have a ws param');
-        const reconstructed = new URL(`ws://${wsParam}`);
-        strictEqual(reconstructed.searchParams.get('token'), token);
-        strictEqual(reconstructed.pathname, new URL(handle.wsUrl).pathname);
-    });
-});
-
-Deno.test({ name: 'cdp endpoint: discovery is unauthenticated', timeout: 20_000 }, async () => {
-    await withEndpoint(async ({ port }) => {
-        // Gating these on the token is unsatisfiable: /json/version is how a client
-        // learns the token in the first place. This is what broke the six cdp tests.
-        for (const path of ['/json', '/json/list', '/json/version']) {
-            const res = await get(port, path);
-            strictEqual(res.status, 200, `${path} must be reachable without a token`);
-        }
-        const version = JSON.parse((await get(port, '/json/version')).body) as Record<string, string>;
-        strictEqual(version['Protocol-Version'], '1.3');
-        ok(version.webSocketDebuggerUrl.startsWith('ws://'));
-    });
-});
-
 Deno.test({ name: 'cdp endpoint: discovery sends no CORS headers', timeout: 20_000 }, async () => {
     await withEndpoint(async ({ port }) => {
         const res = await get(port, '/json/version', ['Origin: http://evil.example']);
@@ -257,28 +211,14 @@ Deno.test({ name: 'cdp endpoint: a duplicated Host fails closed', timeout: 20_00
         // The H1 parser rejects a duplicate Content-Length but not a duplicate Host.
         // A last-wins map lookup would read only one of these and let a rebound
         // origin through, so EVERY occurrence has to pass.
-        const sane = await raw(port, [
-            'GET /json/version HTTP/1.1',
-            `Host: ${HOST}:${port}`,
-            'Connection: close',
-        ]);
-        strictEqual(sane.status, 200, 'a single valid Host must still work');
-
-        const evilFirst = await raw(port, [
-            'GET /json/version HTTP/1.1',
-            'Host: evil.example',
-            `Host: ${HOST}:${port}`,
-            'Connection: close',
-        ]);
-        strictEqual(evilFirst.status, 400, 'evil.example + 127.0.0.1 must be rejected');
-
-        const evilLast = await raw(port, [
-            'GET /json/version HTTP/1.1',
-            `Host: ${HOST}:${port}`,
-            'Host: evil.example',
-            'Connection: close',
-        ]);
-        strictEqual(evilLast.status, 400, '127.0.0.1 + evil.example must be rejected');
+        for (const { hosts, status } of [
+            { hosts: [`Host: ${HOST}:${port}`], status: 200 },
+            { hosts: ['Host: evil.example', `Host: ${HOST}:${port}`], status: 400 },
+            { hosts: [`Host: ${HOST}:${port}`, 'Host: evil.example'], status: 400 },
+        ]) {
+            const res = await raw(port, ['GET /json/version HTTP/1.1', ...hosts, 'Connection: close']);
+            strictEqual(res.status, status, hosts.join(' + '));
+        }
     });
 });
 
@@ -292,10 +232,11 @@ Deno.test({ name: 'cdp endpoint: unknown paths 404 and leak no token', timeout: 
 });
 
 Deno.test({ name: 'cdp endpoint: ws upgrade without a token is refused', timeout: 20_000 }, async () => {
-    await withEndpoint(async ({ port, handle }) => {
-        const wsPath = new URL(handle.wsUrl).pathname;
-        const res = await raw(port, upgradeLines(port, wsPath));
+    await withEndpoint(async (ep) => {
+        const wsPath = new URL(ep.handle.wsUrl).pathname;
+        const res = await raw(ep.port, upgradeLines(ep.port, wsPath));
         strictEqual(res.status, 403, 'a tokenless upgrade must be refused');
+        strictEqual(ep.connections, 0, 'no CDP session may be established');
     });
 });
 
@@ -322,15 +263,6 @@ Deno.test({ name: 'cdp endpoint: cross-origin ws upgrade is refused even with th
             upgradeLines(port, `${url.pathname}${url.search}`, ['Origin: http://evil.example']),
         );
         strictEqual(res.status, 403);
-    });
-});
-
-Deno.test({ name: 'cdp endpoint: a valid token upgrades and reaches onConnect', timeout: 20_000 }, async () => {
-    await withEndpoint(async (ep) => {
-        const url = new URL(ep.handle.wsUrl);
-        const res = await raw(ep.port, upgradeLines(ep.port, `${url.pathname}${url.search}`));
-        strictEqual(res.status, 101, `an authenticated same-origin upgrade must switch protocols, got ${res.status}`);
-        ok(res.head.includes('sec-websocket-accept'), 'a 101 must carry Sec-WebSocket-Accept');
     });
 });
 
@@ -362,19 +294,8 @@ Deno.test({ name: 'cdp endpoint: an unauthenticated local process can reach code
 
         const res = await raw(ep.port, upgradeLines(ep.port, `${stolen.pathname}${stolen.search}`));
         strictEqual(res.status, 101, 'a token read from open discovery is accepted on the upgrade');
+        ok(res.head.includes('sec-websocket-accept'), 'a 101 must carry Sec-WebSocket-Accept');
         strictEqual(ep.connections, 1, 'and it reaches the CDP wiring, i.e. code execution');
-    });
-});
-
-Deno.test({ name: 'cdp endpoint: the ws path alone is not sufficient without the token', timeout: 20_000 }, async () => {
-    await withEndpoint(async (ep) => {
-        // The one thing the token does buy over node: guessing/leaking the path is
-        // not enough. Node's path UUID is its only secret, so a path leak there is
-        // full compromise; here the token is still required.
-        const url = new URL(ep.handle.wsUrl);
-        const res = await raw(ep.port, upgradeLines(ep.port, url.pathname));
-        strictEqual(res.status, 403);
-        strictEqual(ep.connections, 0, 'no CDP session may be established');
     });
 });
 
@@ -383,9 +304,13 @@ Deno.test({ name: 'cdp endpoint: /json/version carries a usable ws URL', timeout
         // /json/version is the endpoint whose token gate was unsatisfiable: it is how
         // a client learns the ws URL, so requiring the token to read it meant nothing
         // could ever attach. Prove the URL it serves actually works.
-        const version = JSON.parse((await get(ep.port, '/json/version')).body) as Record<string, string>;
+        const discovery = await get(ep.port, '/json/version');
+        strictEqual(discovery.status, 200, '/json/version must be reachable without a token');
+        const version = JSON.parse(discovery.body) as Record<string, string>;
+        strictEqual(version['Protocol-Version'], '1.3');
         const wsUrl = version.webSocketDebuggerUrl;
         if (!wsUrl) throw new Error('/json/version must carry webSocketDebuggerUrl');
+        ok(wsUrl.startsWith('ws://'));
         const url = new URL(wsUrl);
         const res = await raw(ep.port, upgradeLines(ep.port, `${url.pathname}${url.search}`));
         strictEqual(res.status, 101, 'the URL advertised by /json/version must be attachable');
@@ -393,23 +318,30 @@ Deno.test({ name: 'cdp endpoint: /json/version carries a usable ws URL', timeout
     });
 });
 
-Deno.test({ name: 'cdp endpoint: devtoolsFrontendUrl ws param is what DevTools will dial', timeout: 20_000 }, async () => {
-    await withEndpoint(async (ep) => {
-        // Closes the loop on the frontend-URL gap: extract `ws=` exactly as the
-        // DevTools frontend does, dial it, and require a 101. A test that only checks
-        // the token substring would still pass if the nested `?token=` were mangled
-        // into the wrong parameter.
-        const entry = (JSON.parse((await get(ep.port, '/json')).body) as Array<Record<string, string>>)[0];
-        if (!entry) throw new Error('discovery listed no target');
-        const wsParam = new URL(entry.devtoolsFrontendUrl!.replace(/^devtools:\/\//, 'https://')).searchParams.get('ws');
-        if (wsParam === null) throw new Error('devtoolsFrontendUrl must carry a ws param');
-
-        // DevTools prefixes the scheme and dials this verbatim.
-        const dialed = new URL(`ws://${wsParam}`);
-        strictEqual(dialed.host, `${HOST}:${ep.port}`, 'the ws param must name this endpoint');
-        const res = await raw(ep.port, upgradeLines(ep.port, `${dialed.pathname}${dialed.search}`));
-        strictEqual(res.status, 101, 'the ws param from devtoolsFrontendUrl must upgrade');
-        strictEqual(ep.connections, 1, 'a DevTools frontend can actually attach');
+for (const path of ['/json', '/json/list']) {
+    Deno.test({ name: `cdp endpoint: ${path} frontend URL carries a usable ws token`, timeout: 20_000 }, async () => {
+        await withEndpoint(async (ep) => {
+            const discovery = await get(ep.port, path);
+            strictEqual(discovery.status, 200, `${path} must be reachable without a token`);
+            const entry = (JSON.parse(discovery.body) as Array<Record<string, string>>)[0];
+            if (!entry) throw new Error('discovery listed no target');
+            const advertised = new URL(ep.handle.wsUrl);
+            const token = advertised.searchParams.get('token');
+            if (token === null || token.length === 0) throw new Error('webSocketDebuggerUrl must carry a token');
+            strictEqual(entry.webSocketDebuggerUrl, ep.handle.wsUrl);
+            const frontend = entry.devtoolsFrontendUrl;
+            if (!frontend) throw new Error('devtoolsFrontendUrl must be present');
+            ok(frontend.includes(token), `devtoolsFrontendUrl must contain the token, got ${frontend}`);
+            const wsParam = new URL(frontend.replace(/^devtools:\/\//, 'https://')).searchParams.get('ws');
+            if (wsParam === null) throw new Error('devtoolsFrontendUrl must carry a ws param');
+            const dialed = new URL(`ws://${wsParam}`);
+            strictEqual(dialed.host, `${HOST}:${ep.port}`, 'the ws param must name this endpoint');
+            strictEqual(dialed.pathname, advertised.pathname);
+            strictEqual(dialed.searchParams.get('token'), token);
+            const res = await raw(ep.port, upgradeLines(ep.port, `${dialed.pathname}${dialed.search}`));
+            strictEqual(res.status, 101, 'the ws param from devtoolsFrontendUrl must upgrade');
+            strictEqual(ep.connections, 1, 'a DevTools frontend can actually attach');
+        });
     });
-});
+}
 
