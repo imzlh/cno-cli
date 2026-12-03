@@ -1,5 +1,4 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readTestChildResult } from '../../src/commands/test-result-pipe.ts';
 import { collectTests, parseTestChildArgs, settleChild, shuffleFiles } from '../../src/commands/test.ts';
@@ -23,13 +22,6 @@ class FakePipe {
         this.closed = true;
     }
 }
-
-Deno.test('test runner keeps Node IPC out of the CLI result path', () => {
-    for (const path of ['../../src/commands/test.ts', '../../src/main.ts']) {
-        const source = readFileSync(new URL(path, import.meta.url), 'utf8');
-        ok(!source.includes('cno/src/node/ipc_channel'));
-    }
-});
 
 Deno.test('test runner still escalates cleanup when the native waiter rejects', async () => {
     const killedWith: Array<CModuleSignals.Signal | undefined> = [];

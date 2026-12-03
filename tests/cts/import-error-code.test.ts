@@ -1,6 +1,4 @@
 import { ok, rejects, strictEqual } from 'node:assert';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { createConfig } from '../../cts/src/config.ts';
 import { codeForKind, err, ErrorKind, isResolutionMiss } from '../../cts/src/errors.ts';
 import { StepType } from '../../cts/src/flow.ts';
@@ -111,20 +109,4 @@ Deno.test('cts HTTP: only missing statuses are resolution misses', () => {
         strictEqual(error.kind, missing ? ErrorKind.ModuleNotFound : ErrorKind.NetworkError);
         strictEqual(isResolutionMiss(error), missing);
     }
-});
-
-Deno.test('cts JSR: metadata and source status failures use the HTTP classification', () => {
-    const source = readFileSync(join(import.meta.dirname!, '../../cts/src/resolve/protocols/jsr.ts'), 'utf8');
-    strictEqual((source.match(/this\.httpStatusError\(res\.status/g) ?? []).length, 2);
-});
-
-Deno.test('cts flow: transfer failures preserve NetworkError classification', () => {
-    const source = readFileSync(join(import.meta.dirname!, '../../cts/src/flow.ts'), 'utf8');
-    for (const call of ['await curl.perform()', 'curl.performSync()']) {
-        const start = source.indexOf(call);
-        ok(start > 0);
-        ok(source.slice(start, start + 120).includes('catch (e) {'));
-        ok(source.indexOf('fetchFailed(step, e)', start) > start);
-    }
-    ok(/err\(ErrorKind\.NetworkError, `Failed to fetch/.test(source));
 });

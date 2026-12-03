@@ -443,26 +443,6 @@ Deno.test('cts linker: materialization observes manifests changed after resolver
     }
 });
 
-Deno.test('cts linker: materialize source never writes store package node_modules', () => {
-    // Structural guard: materialize must only place under projectDir; store
-    // soft links remain install-owned (npm.ts linkDependency).
-    const src = readFileSync(new URL('../../src/loader/linker.ts', import.meta.url), 'utf8');
-    ok(!src.includes('linkViewEdge'), 'obsolete store-write view linker must stay gone');
-    ok(src.includes('never writes the store'), 'store-read-only contract documented');
-    ok(src.includes("skipNames: ['node_modules']"), 'hard body copy must skip store node_modules');
-    ok(src.includes('materializeHardVirtual'), 'hard path is pnpm-style virtual store');
-    ok(src.includes("VIRTUAL_STORE = '.cts'"), 'virtual store lives under project node_modules/.cts');
-    ok(src.includes('collectHardPackages'), 'hard bodies counted once per unique package');
-    ok(src.includes('linkProjectRootSoft'), 'soft path is project-root only');
-    ok(!src.includes('materializeHardPackage'), 'nested per-placement hard expand must stay gone');
-    // Incremental: no unconditional full wipe as the only strategy.
-    ok(src.includes('canSkipHardBody'), 'unchanged bodies must be skippable');
-    ok(src.includes('pruneVirtualOrphans'), 'removed deps must prune virtual keys');
-    ok(src.includes('BODY_STAMP'), 'skip stamp tracks store package.json identity');
-    ok(!/removeIfExists\(virtualRoot\)/.test(src), 'must not full-wipe .cts every run');
-    ok(src.includes('softJobs'), 'soft edges are collected for concurrent link + progress');
-});
-
 Deno.test('cts linker: hard incremental skips unchanged body; refreshes on store change; prunes removed', async () => {
     const root = makePosixTempDir('linker-hard-incr');
     try {

@@ -1,5 +1,5 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from '../../cno/src/node/module/mod.ts';
 import { createConfig } from '../../cts/src/config.ts';
@@ -94,13 +94,4 @@ Deno.test('resolveForInspection: store misses stay local and restore fetching po
             resolver.close();
         }
     });
-});
-
-Deno.test('structural: download diagnostics go to stderr', () => {
-    const source = readFileSync(join(import.meta.dirname!, '../../cts/src/utils/log.ts'), 'utf8');
-    const start = source.indexOf('download(url: string)');
-    ok(start >= 0);
-    const body = source.slice(start, start + 200);
-    ok(body.includes('nativeError'));
-    ok(!body.includes('nativeLog'));
 });

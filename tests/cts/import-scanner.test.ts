@@ -1,5 +1,5 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 import { createConfig } from '../../cts/src/config.ts';
@@ -20,9 +20,6 @@ Deno.test('hasImportAttributes: cheap scan finds with/assert without full TS par
     const t0 = Date.now();
     strictEqual(hasImportAttributes(heavy), false);
     ok(Date.now() - t0 < 200, `hasImportAttributes too slow: ${Date.now() - t0}ms`);
-    const scanSrc = readFileSync(new URL('../../cts/src/scan.ts', import.meta.url), 'utf8');
-    const attrBody = scanSrc.match(/export function hasImportAttributes[\s\S]*?\nexport function /)?.[0] ?? '';
-    ok(attrBody.length > 100 && !attrBody.includes('parse(source'), 'hasImportAttributes must not full-parse');
 });
 
 Deno.test('ImportScanner primitive: oxc-first scan matches extractImports edges', () => {

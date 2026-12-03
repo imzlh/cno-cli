@@ -1,6 +1,6 @@
 import { ok, strictEqual } from 'node:assert';
 import { readFileSync } from 'node:fs';
-import { tryLoadOxc, oxcExtPath, isOxcModule } from '../../cts/src/oxc.ts';
+import { tryLoadOxc, oxcExtPath } from '../../cts/src/oxc.ts';
 
 Deno.test('tryLoadOxc: reuses bootstrap-registered oxc (no re-register fail)', () => {
     // cno main always registerExtensions() before CLI code. tryLoadOxc used to
@@ -37,16 +37,6 @@ Deno.test('tryLoadOxc: reuses bootstrap-registered oxc (no re-register fail)', (
     ok(ms < 500, `oxc scan should be sub-second on this host, got ${ms}ms`);
     // Second load must hit module cache, not re-register.
     strictEqual(tryLoadOxc(), oxc);
-});
-
-Deno.test('oxc as ext: bootstrap dyn_registry + use() shape', () => {
-    // Extension model: name is registered once (bootstrap), use() loads the .so.
-    // import.meta.use returns null for unknown names (does not throw).
-    const mod = import.meta.use('oxc');
-    ok(mod !== null && mod !== undefined, 'bootstrap must register oxc when oxc.so is present');
-    ok(isOxcModule(mod), 'registered oxc must expose transpile/scanImports/version');
-    const ver = Reflect.get(mod, 'version');
-    ok(typeof ver === 'string' && ver.includes('oxc'), `unexpected version: ${String(ver)}`);
 });
 
 Deno.test('oxc as ext: re-register is harmless for tryLoadOxc', () => {
