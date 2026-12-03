@@ -56,6 +56,7 @@ export class CnoRepl implements LineEditorHost {
     #pstate = '';
     #running = true;
     #evaluating = false;
+    #evaluation: CModuleEngine.Evaluation | undefined;
     #lastEmptyCtrlCAt = 0;
 
     // Terminal
@@ -108,10 +109,7 @@ export class CnoRepl implements LineEditorHost {
         // Keep Ctrl+C under REPL control while a read is active.
         const sig = import.meta.use('signals');
         let debounce = 0;
-        this.#sigintHandle = sig.signal(sig.signals.SIGINT, () => {
-            if (this.#running && !this.#evaluating) {
-                this.#stopReadingQuietly();
-            }
+        this.#sigintHandle = sig.signal(sig.signals.SIGINT, (targeted) => {
             const now = Date.now();
             if (now - debounce < 300) {
                 // Double-press within 300ms: force exit
@@ -120,8 +118,12 @@ export class CnoRepl implements LineEditorHost {
                 return;
             }
             debounce = now;
-            this.handleCtrlC();
-        });
+            if (targeted) return;
+            if (this.#running && !this.#evaluating) {
+                this.#stopReadingQuietly();
+            }
+            this.ctrlC();
+        }, true);
 
         // Cleanup on exit (TTY restore + close history DB)
         this.#exitCallback = () => {
@@ -209,10 +211,7 @@ export class CnoRepl implements LineEditorHost {
 
     ctrlC(): void {
         if (this.#evaluating) {
-            this.print('\n^C\n');
-            this.flush();
-            this.cleanup();
-            os.exit(130);
+            this.#evaluation?.cancel();
             return;
         }
         this.handleCtrlC();
@@ -469,10 +468,12 @@ export class CnoRepl implements LineEditorHost {
     }
 
     async #evaluate(expr: string): Promise<void> {
+        let evaluation: CModuleEngine.Evaluation | undefined;
         try {
             this.#evaluating = true;
             const code = this.#transform(expr);
-            const result = (await engine.eval<{ value: unknown }>(code, '<eval>', engine.EVAL_ASYNC | engine.EVAL_NEW_BACKTRACE)).value;
+            this.#evaluation = evaluation = engine.createEvaluation();
+            const result = (await evaluation.run<unknown>(code, '<eval>')).value;
 
             // ANSI color belongs only on a terminal.
             this.#printColor(COLOR.brightWhite);
@@ -491,8 +492,14 @@ export class CnoRepl implements LineEditorHost {
 
             Reflect.set(globalThis, '_', result);
         } catch (e) {
-            this.#printError(e);
+            if (evaluation?.cancelled) {
+                this.print('\n^C\n');
+                this.flush();
+            } else {
+                this.#printError(e);
+            }
         } finally {
+            this.#evaluation = undefined;
             this.#evaluating = false;
             engine.gc.run();
         }
