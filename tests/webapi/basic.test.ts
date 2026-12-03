@@ -326,13 +326,6 @@ Deno.test('structuredClone: ignores symbol-keyed properties and rejects symbol v
     throws(() => structuredClone({ value: Symbol('value') }), 'symbol values must not be cloneable');
 });
 
-Deno.test('structuredClone: boxed numbers drop custom properties', () => {
-    const number = Object.assign(new Number(7), { extra: 'drop' });
-    const cloned = structuredClone({ number });
-    strictEqual(cloned.number.valueOf(), 7);
-    strictEqual('extra' in cloned.number, false);
-});
-
 for (const transfer of [false, true]) {
     Deno.test(`structuredClone: ${transfer ? 'transfer ' : ''}preserves resizable ArrayBuffer metadata`, () => {
         const source = new ArrayBuffer(4, { maxByteLength: 16 });
@@ -437,7 +430,8 @@ Deno.test('structuredClone: Map, Set and boxed primitives use internal slots', (
     Object.defineProperty(map, Symbol.iterator, { value() { throw new Error('shadowed Map iterator called'); } });
     const set = new Set<unknown>([2]);
     Object.defineProperty(set, Symbol.iterator, { value() { throw new Error('shadowed Set iterator called'); } });
-    const number = new Number(3);
+    const plainNumber = Object.assign(new Number(7), { extra: 'drop' });
+    const number = Object.assign(new Number(7), { extra: 'drop' });
     const string = new String('x');
     const boolean = new Boolean(true);
     const bigint = Object(4n);
@@ -448,12 +442,15 @@ Deno.test('structuredClone: Map, Set and boxed primitives use internal slots', (
         });
     }
 
-    const cloned = structuredClone({ map, set, number, string, boolean, bigint });
+    const cloned = structuredClone({ map, set, plainNumber, number, string, boolean, bigint });
     notStrictEqual(cloned.map, map);
     notStrictEqual(cloned.set, set);
     strictEqual(cloned.map.get(1), 'x');
     strictEqual(cloned.set.has(2), true);
-    strictEqual(Number.prototype.valueOf.call(cloned.number), 3);
+    strictEqual(Number.prototype.valueOf.call(cloned.plainNumber), 7);
+    strictEqual('extra' in cloned.plainNumber, false);
+    strictEqual(Number.prototype.valueOf.call(cloned.number), 7);
+    strictEqual('extra' in cloned.number, false);
     strictEqual(String.prototype.valueOf.call(cloned.string), 'x');
     strictEqual(Boolean.prototype.valueOf.call(cloned.boolean), true);
     strictEqual(BigInt.prototype.valueOf.call(cloned.bigint), 4n);
@@ -595,20 +592,17 @@ Deno.test('structuredClone upstream: transfers MessagePort through self.structur
 
 Deno.test('structuredClone upstream: DataCloneError messages for invalid and detached transfer list entries', () => {
     const sab = new SharedArrayBuffer(1024);
-    throws(() => {
-        structuredClone(sab, { transfer: [sab as unknown as Transferable] });
-    }, { name: 'DataCloneError', message: 'Value not transferable' });
+    throws(() => structuredClone(sab, { transfer: [sab as unknown as Transferable] }),
+        { name: 'DataCloneError', message: 'Value not transferable' });
 
     const detached = new ArrayBuffer(1);
     structuredClone(detached, { transfer: [detached] });
-    throws(() => {
-        structuredClone(detached, { transfer: [detached] });
-    }, { name: 'DataCloneError', message: 'ArrayBuffer at index 0 is already detached' });
+    throws(() => structuredClone(detached, { transfer: [detached] }),
+        { name: 'DataCloneError', message: 'ArrayBuffer at index 0 is already detached' });
 
     const zeroLength = new ArrayBuffer(0);
-    throws(() => {
-        structuredClone([zeroLength, detached], { transfer: [zeroLength, detached] });
-    }, { name: 'DataCloneError', message: 'ArrayBuffer at index 1 is already detached' });
+    throws(() => structuredClone([zeroLength, detached], { transfer: [zeroLength, detached] }),
+        { name: 'DataCloneError', message: 'ArrayBuffer at index 1 is already detached' });
 
     structuredClone(zeroLength, { transfer: [zeroLength] });
 });

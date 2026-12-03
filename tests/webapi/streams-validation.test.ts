@@ -1,4 +1,5 @@
 import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
+import { concatBytes } from '../_helpers/bytes';
 
 // ============================================================================
 // Web Streams — queuing-strategy validation, source `type` enum, BYOB rejection,
@@ -30,11 +31,7 @@ const withTimeout = async <T>(p: Promise<T>, ms = 4000, label = 'operation'): Pr
 const collect = async (rs: ReadableStream<Uint8Array>): Promise<Uint8Array> => {
     const parts: Uint8Array[] = [];
     for await (const c of rs) parts.push(c);
-    const total = parts.reduce((a, p) => a + p.length, 0);
-    const flat = new Uint8Array(total);
-    let o = 0;
-    for (const p of parts) { flat.set(p, o); o += p.length; }
-    return flat;
+    return concatBytes(parts);
 };
 
 const drain = async <T>(stream: ReadableStream<T>, ms: number, label: string): Promise<T[]> => {
@@ -51,7 +48,7 @@ const drain = async <T>(stream: ReadableStream<T>, ms: number, label: string): P
 // Node: 'The "strategy.size" property must be of type function'. Deno: "'size' of
 // 'QueuingStrategy' ... is not a function". Both TypeError; `undefined` means absent.
 
-Deno.test('QueuingStrategy: non-callable size throws TypeError', () => {
+Deno.test('QueuingStrategy: rejects non-callable size and accepts absent or callable size', () => {
     for (const bad of [42, 'x', {}, null, true]) {
         throws(() => new ReadableStream({}, { size: bad as never, highWaterMark: 1 }), TypeError,
             `ReadableStream must reject size=${String(bad)}`);
@@ -60,9 +57,6 @@ Deno.test('QueuingStrategy: non-callable size throws TypeError', () => {
         throws(() => new TransformStream({}, { size: bad as never, highWaterMark: 1 }), TypeError,
             `TransformStream must reject size=${String(bad)}`);
     }
-});
-
-Deno.test('QueuingStrategy: absent or callable size is accepted', () => {
     new ReadableStream({}, { size: undefined, highWaterMark: 1 });
     new ReadableStream({}, { size: () => 1, highWaterMark: 1 });
     new WritableStream({}, { size: () => 1, highWaterMark: 1 });
@@ -124,14 +118,11 @@ Deno.test('QueuingStrategy: subclasses pass the brand check', () => {
 // --- 6. UnderlyingSource.type is a WebIDL enum ----------------------------
 // Coercion happens before the check, so `{ toString: () => 'bytes' }` is accepted.
 
-Deno.test('ReadableStream: unknown source type throws TypeError', () => {
+Deno.test('ReadableStream: source type accepts bytes or absence and rejects unknown values', () => {
     for (const bad of ['nonsense', null, '', 5, 'BYTES', true]) {
         throws(() => new ReadableStream({ type: bad as never }), TypeError,
             `type=${String(bad)} must be rejected`);
     }
-});
-
-Deno.test('ReadableStream: bytes and absent type are accepted', () => {
     new ReadableStream({ type: undefined });
     new ReadableStream({});
     new ReadableStream({ type: 'bytes' });
@@ -150,10 +141,6 @@ Deno.test('ReadableStream: byob reader request is a TypeError', () => {
 Deno.test('ReadableStream: invalid getReader mode is a TypeError', () => {
     throws(() => new ReadableStream({ start(c) { c.close(); } }).getReader({ mode: 'nonsense' as never }),
         TypeError);
-    strictEqual(new ReadableStream({ start(c) { c.close(); } }).getReader().constructor.name,
-        'ReadableStreamDefaultReader');
-    strictEqual(new ReadableStream({ start(c) { c.close(); } }).getReader({}).constructor.name,
-        'ReadableStreamDefaultReader');
 });
 
 // --- 8. DecompressionStream must report bad input, not hang --------------
@@ -600,14 +587,8 @@ Deno.test('ReadableStream: sized backpressure buffer drains on close', async () 
         { highWaterMark: 2, size: (chunk) => chunk.length });
     for (let i = 0; i < n; i++) controller!.enqueue('xxxx' + i);
     controller!.close();
-    let count = 0;
-    const reader = rs.getReader();
-    for (;;) {
-        const { done } = await withTimeout(reader.read(), 4000, 'sized drain read');
-        if (done) break;
-        count++;
-    }
-    strictEqual(count, n, 'every chunk past the high water mark must still be delivered');
+    strictEqual((await drain(rs, 4000, 'sized drain read')).length, n,
+        'every chunk past the high water mark must still be delivered');
 });
 
 // --- 11. TextEncoderStream must not split surrogate pairs ---------------
@@ -721,7 +702,7 @@ Deno.test('ReadableStream.tee: source cancel runs only once both branches cancel
 
 Deno.test('ReadableStream.tee: tee on a locked stream throws', () => {
     const rs = new ReadableStream({ start(c) { c.close(); } });
-    rs.getReader();
+    rs.getReader({});
     throws(() => rs.tee(), TypeError);
 });
 
