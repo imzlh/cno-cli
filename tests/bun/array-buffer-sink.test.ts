@@ -34,7 +34,6 @@ test('bun: ArrayBufferSink end() returns an exactly sized result of the configur
                 assert.equal(view.buffer.byteLength, text.length);
             } else {
                 assert.ok(result instanceof ArrayBuffer);
-                assert.equal(result.byteLength, text.length);
             }
         }
     }

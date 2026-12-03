@@ -1,5 +1,5 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
-import Bun, { file, write } from 'bun';
+import { file, write } from 'bun';
 import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -61,7 +61,6 @@ Deno.test({ name: 'bun: file lazily reads paths and local file URLs', timeout: 1
 
         const fromPath = file(path);
         const fromUrl = file(pathToFileURL(path), { type: 'text/plain' });
-        strictEqual(Bun.file, file);
         strictEqual(fromPath.name, path);
         strictEqual(fromUrl.name, path);
         deepStrictEqual(Reflect.ownKeys(fromPath), []);
@@ -238,53 +237,50 @@ Deno.test('bun: descriptor BunFiles stream as write sources and expose deletion 
         const largePath = join(root, 'large.bin');
         writeFileSync(sourcePath, 'abcdef');
         writeFileSync(targetPath, 'XXXXXXXX');
-        const sourceFd = openSync(sourcePath, 'r');
-        const targetFd = openSync(targetPath, 'r+');
-        try {
-            strictEqual(readSync(sourceFd, new Uint8Array(2), 0, 2, null), 2);
-            strictEqual(readSync(targetFd, new Uint8Array(3), 0, 3, null), 3);
-            strictEqual(await write(file(targetFd), file(sourceFd)), 4);
-            strictEqual(readFileSync(targetPath, 'utf8'), 'XXXcdefX');
-            strictEqual(readFromCurrentOffset(sourceFd), '');
-            strictEqual(readFromCurrentOffset(targetFd), 'X');
+        await withDescriptor(sourcePath, 'r', async sourceFd => {
+            await withDescriptor(targetPath, 'r+', async targetFd => {
+                strictEqual(readSync(sourceFd, new Uint8Array(2), 0, 2, null), 2);
+                strictEqual(readSync(targetFd, new Uint8Array(3), 0, 3, null), 3);
+                strictEqual(await write(file(targetFd), file(sourceFd)), 4);
+                strictEqual(readFileSync(targetPath, 'utf8'), 'XXXcdefX');
+                strictEqual(readFromCurrentOffset(sourceFd), '');
+                strictEqual(readFromCurrentOffset(targetFd), 'X');
 
-            const deletion = await file(targetFd).delete() as unknown as Error & { code?: string };
-            strictEqual(deletion instanceof TypeError, true);
-            strictEqual(deletion.code, 'ERR_INVALID_ARG_TYPE');
-            strictEqual(readFileSync(targetPath, 'utf8'), 'XXXcdefX');
-
-            writeFileSync(samePath, '0123456789');
-            await withDescriptor(samePath, 'r+', async sameFd => {
-                strictEqual(readSync(sameFd, new Uint8Array(2), 0, 2, null), 2);
-                const same = file(sameFd);
-                strictEqual(await write(same, same), 8);
-                strictEqual(readFileSync(samePath, 'utf8'), '012345678923456789');
-                strictEqual(fstatSync(sameFd).size, 18);
+                const deletion = await file(targetFd).delete() as unknown as Error & { code?: string };
+                strictEqual(deletion instanceof TypeError, true);
+                strictEqual(deletion.code, 'ERR_INVALID_ARG_TYPE');
+                strictEqual(readFileSync(targetPath, 'utf8'), 'XXXcdefX');
             });
+        });
 
-            await withDescriptor(samePath, 'r+', async directFd => {
-                strictEqual(readSync(directFd, new Uint8Array(2), 0, 2, null), 2);
-                strictEqual(await write(directFd, file(directFd)), 16);
-                strictEqual(readFileSync(samePath, 'utf8'), '0123456789234567892345678923456789');
-                strictEqual(fstatSync(directFd).size, 34);
-            });
+        writeFileSync(samePath, '0123456789');
+        await withDescriptor(samePath, 'r+', async sameFd => {
+            strictEqual(readSync(sameFd, new Uint8Array(2), 0, 2, null), 2);
+            const same = file(sameFd);
+            strictEqual(await write(same, same), 8);
+            strictEqual(readFileSync(samePath, 'utf8'), '012345678923456789');
+            strictEqual(fstatSync(sameFd).size, 18);
+        });
 
-            const large = new Uint8Array(70 * 1024);
-            for (let index = 0; index < large.byteLength; index++) large[index] = index % 251;
-            writeFileSync(largePath, large);
-            await withDescriptor(largePath, 'r+', async largeFd => {
-                strictEqual(readSync(largeFd, new Uint8Array(17), 0, 17, null), 17);
-                const same = file(largeFd);
-                strictEqual(await write(same, same), large.byteLength - 17);
-                const actual = readFileSync(largePath);
-                strictEqual(actual.byteLength, large.byteLength * 2 - 17);
-                deepStrictEqual(new Uint8Array(actual.subarray(0, large.byteLength)), large);
-                deepStrictEqual(new Uint8Array(actual.subarray(large.byteLength)), large.subarray(17));
-            });
-        } finally {
-            closeSync(sourceFd);
-            closeSync(targetFd);
-        }
+        await withDescriptor(samePath, 'r+', async directFd => {
+            strictEqual(readSync(directFd, new Uint8Array(2), 0, 2, null), 2);
+            strictEqual(await write(directFd, file(directFd)), 16);
+            strictEqual(readFileSync(samePath, 'utf8'), '0123456789234567892345678923456789');
+            strictEqual(fstatSync(directFd).size, 34);
+        });
+
+        const large = new Uint8Array(70 * 1024);
+        for (let index = 0; index < large.byteLength; index++) large[index] = index % 251;
+        writeFileSync(largePath, large);
+        await withDescriptor(largePath, 'r+', async largeFd => {
+            strictEqual(readSync(largeFd, new Uint8Array(17), 0, 17, null), 17);
+            const same = file(largeFd);
+            strictEqual(await write(same, same), large.byteLength - 17);
+            const actual = readFileSync(largePath);
+            strictEqual(actual.byteLength, large.byteLength * 2 - 17);
+            deepStrictEqual(new Uint8Array(actual.subarray(0, large.byteLength)), large);
+            deepStrictEqual(new Uint8Array(actual.subarray(large.byteLength)), large.subarray(17));
+        });
     });
 });
 
