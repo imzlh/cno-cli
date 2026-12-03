@@ -21,15 +21,6 @@ const runIsolatedStorageEval = async (source: string) => {
     }
 };
 
-Deno.test('webapi: localStorage set/get/remove round-trip', () => {
-    const key = uniqueKey('round-trip');
-    strictEqual(localStorage.getItem(key), null);
-    localStorage.setItem(key, 'value-1');
-    strictEqual(localStorage.getItem(key), 'value-1');
-    localStorage.removeItem(key);
-    strictEqual(localStorage.getItem(key), null);
-});
-
 Deno.test('webapi: localStorage key indices and clear in an isolated storage directory', async () => {
     await runIsolatedStorageEval(`
         localStorage.clear();
@@ -47,22 +38,19 @@ Deno.test('webapi: localStorage key indices and clear in an isolated storage dir
     `);
 });
 
-Deno.test('webapi: sessionStorage set/get/remove round-trip', () => {
-    const key = uniqueKey('session');
-    sessionStorage.setItem(key, 'sess-value');
-    strictEqual(sessionStorage.getItem(key), 'sess-value');
-    sessionStorage.removeItem(key);
-    strictEqual(sessionStorage.getItem(key), null);
-});
-
 Deno.test('webapi: localStorage and sessionStorage are independent', () => {
     const key = uniqueKey('shared');
+    strictEqual(localStorage.getItem(key), null);
+    strictEqual(sessionStorage.getItem(key), null);
     localStorage.setItem(key, 'local-value');
     sessionStorage.setItem(key, 'session-value');
     strictEqual(localStorage.getItem(key), 'local-value');
     strictEqual(sessionStorage.getItem(key), 'session-value');
     localStorage.removeItem(key);
+    strictEqual(localStorage.getItem(key), null);
+    strictEqual(sessionStorage.getItem(key), 'session-value');
     sessionStorage.removeItem(key);
+    strictEqual(sessionStorage.getItem(key), null);
 });
 
 Deno.test('webapi upstream: storage globals are assignable without replacing storage objects', () => {

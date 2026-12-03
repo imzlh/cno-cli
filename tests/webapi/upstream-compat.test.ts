@@ -272,7 +272,9 @@ Deno.test('webapi upstream: Storage named properties mirror entries', () => {
 Deno.test('webapi upstream: Blob coerces parts and normalizes type', async () => {
     strictEqual(new Blob(['foo'], { type: '\u0521' }).type, '');
     strictEqual(await new Blob([asBlobPart(12), asBlobPart([1, 2, 3]), asBlobPart({})]).text(), '121,2,3[object Object]');
-    strictEqual(new Blob([], Object.create(null)).size, 0);
+    const empty = new Blob([], Object.create(null));
+    strictEqual(empty.size, 0);
+    strictEqual(empty.type, '');
     strictEqual(Deno.inspect(new Blob(), { colors: false }), 'Blob { size: 0, type: "" }');
     strictEqual(Deno.inspect(Blob.prototype, { colors: false }).includes('Blob'), true);
 });

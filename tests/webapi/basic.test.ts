@@ -392,6 +392,8 @@ for (const transfer of [false, true]) {
         if (!transfer) ok(cloned.a.buffer !== ab);
         strictEqual(cloned.a.byteOffset, 0);
         strictEqual(cloned.b.byteOffset, 2);
+        strictEqual(cloned.b.length, 4);
+        strictEqual(cloned.b.buffer.byteLength, 8);
         strictEqual(cloned.b[3], 6);
         strictEqual(ab.byteLength, transfer ? 0 : 8);
     });
@@ -462,19 +464,6 @@ Deno.test('structuredClone: Map, Set and boxed primitives use internal slots', (
     strictEqual(String.prototype.valueOf.call(cloned.string), 'x');
     strictEqual(Boolean.prototype.valueOf.call(cloned.boolean), true);
     strictEqual(BigInt.prototype.valueOf.call(cloned.bigint), 4n);
-});
-
-Deno.test('structuredClone: transfer detaches ArrayBuffer and preserves typed view', () => {
-    const ab = new ArrayBuffer(8);
-    const view = new Uint8Array(ab, 2, 3);
-    view.set([7, 8, 9]);
-    const cloned = structuredClone({ view }, { transfer: [ab] });
-    ok(cloned.view instanceof Uint8Array);
-    strictEqual(cloned.view.byteOffset, 2);
-    strictEqual(cloned.view.length, 3);
-    strictEqual(cloned.view[1], 8);
-    strictEqual(cloned.view.buffer.byteLength, 8);
-    strictEqual(ab.byteLength, 0);
 });
 
 Deno.test('structuredClone: transfer preserves BigInt typed arrays', () => {

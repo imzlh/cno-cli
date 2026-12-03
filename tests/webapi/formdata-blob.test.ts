@@ -29,17 +29,6 @@ Deno.test('FormData: delete removes all values for a key', () => {
     ok(fd.has('b'));
 });
 
-// --- 5. FormData append Blob becomes File ---------------------------------
-
-Deno.test('FormData: append Blob with filename becomes File', () => {
-    const fd = new FormData();
-    const blob = new Blob(['content'], { type: 'text/plain' });
-    fd.append('f', blob, 'name.txt');
-    const entry = fd.get('f');
-    ok(entry instanceof File, 'Blob appended with filename must be a File');
-    strictEqual(entry.name, 'name.txt');
-});
-
 // --- 6. FormData iteration: entries/keys/values --------------------------
 
 Deno.test('FormData: entries/keys/values iteration', () => {
@@ -52,21 +41,6 @@ Deno.test('FormData: entries/keys/values iteration', () => {
     deepStrictEqual(entries.map(([k, v]) => `${k}=${v}`).sort(), ['a=1', 'b=2']);
     deepStrictEqual(keys.sort(), ['a', 'b']);
     deepStrictEqual(values.sort(), ['1', '2']);
-});
-
-// --- 10. Blob text() decodes utf8 ----------------------------------------
-
-Deno.test('Blob: text() decodes utf8', async () => {
-    const b = new Blob(['café']);
-    strictEqual(await b.text(), 'café');
-});
-
-// --- 17. Blob empty -------------------------------------------------------
-
-Deno.test('Blob: empty blob has size 0', () => {
-    const b = new Blob([]);
-    strictEqual(b.size, 0);
-    strictEqual(b.type, '');
 });
 
 Deno.test('Blob upstream: constructor snapshots binary parts and coerces objects once', async () => {
@@ -106,7 +80,7 @@ Deno.test('Blob upstream: constructor accepts nested blobs buffers and unusual o
     };
     strictEqual(new Blob(['Hello World'], hasOwnPropertyOption as BlobPropertyBag).size, 11);
     strictEqual(new Blob(['Hello World'], Object.create(null)).size, 11);
-    strictEqual(await new Blob([new Blob(['Hello']), ' World']).text(), 'Hello World');
+    strictEqual(await new Blob([new Blob(['café']), ' World']).text(), 'café World');
 });
 
 Deno.test('Blob composition honors subclass byte storage', async () => {
@@ -164,9 +138,14 @@ Deno.test('FormData upstream: methods validate required arguments and callback',
     throws(() => Reflect.apply(FormData.prototype.forEach, fd, [null]), TypeError);
 });
 
-Deno.test('FormData upstream: filename override accepts empty string for File values', () => {
+Deno.test('FormData upstream: filenames wrap Blobs and override File names including empty strings', () => {
     const fd = new FormData();
     const file = new File(['content'], 'original.txt', { type: 'text/plain' });
+
+    fd.append('blob', new Blob(['content'], { type: 'text/plain' }), 'name.txt');
+    const fromBlob = fd.get('blob');
+    ok(fromBlob instanceof File, 'Blob appended with filename must be a File');
+    strictEqual(fromBlob.name, 'name.txt');
 
     fd.append('file', file, '');
     const appended = fd.get('file');
