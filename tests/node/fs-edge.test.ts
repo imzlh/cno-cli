@@ -20,11 +20,6 @@ const fstat = promisify(fs.fstat);
 const ftruncate = promisify(fs.ftruncate);
 const futimes = promisify(fs.futimes);
 
-function isEexist(err: unknown): true {
-    strictEqual((err as NodeJS.ErrnoException).code, 'EEXIST');
-    return true;
-}
-
 function assertStatFs(statFs: fs.StatsFs, options: { bigint?: boolean } = {}): void {
     strictEqual(statFs.constructor.name, 'StatFs');
     const expectedType = options.bigint ? 'bigint' : 'number';
@@ -125,9 +120,9 @@ Deno.test('fs: writeFile and appendFile honor explicit flags', async () => {
         const exclusivePath = join(root, 'exclusive.txt');
         fs.writeFileSync(exclusivePath, 'exists');
 
-        await rejects(appendFile(exclusivePath, 'x', { flag: 'ax' }), isEexist);
-        throws(() => fs.appendFileSync(exclusivePath, 'x', { flag: 'ax' }), isEexist);
-        await rejects(fsp.appendFile(exclusivePath, 'x', { flag: 'ax' }), isEexist);
+        await rejects(appendFile(exclusivePath, 'x', { flag: 'ax' }), { code: 'EEXIST' });
+        throws(() => fs.appendFileSync(exclusivePath, 'x', { flag: 'ax' }), { code: 'EEXIST' });
+        await rejects(fsp.appendFile(exclusivePath, 'x', { flag: 'ax' }), { code: 'EEXIST' });
         strictEqual(fs.readFileSync(exclusivePath, 'utf8'), 'exists');
     });
 });
@@ -172,9 +167,9 @@ Deno.test('fs: numeric open flags preserve append read-write and exclusive seman
 
         const exclusivePath = join(root, 'exclusive-open.txt');
         fs.writeFileSync(exclusivePath, 'exists');
-        throws(() => fs.openSync(exclusivePath, O_APPEND | O_CREAT | O_WRONLY | O_EXCL), isEexist);
-        await rejects(openFile(exclusivePath, O_APPEND | O_CREAT | O_RDWR | O_EXCL), isEexist);
-        await rejects(fsp.open(exclusivePath, O_TRUNC | O_CREAT | O_RDWR | O_EXCL), isEexist);
+        throws(() => fs.openSync(exclusivePath, O_APPEND | O_CREAT | O_WRONLY | O_EXCL), { code: 'EEXIST' });
+        await rejects(openFile(exclusivePath, O_APPEND | O_CREAT | O_RDWR | O_EXCL), { code: 'EEXIST' });
+        await rejects(fsp.open(exclusivePath, O_TRUNC | O_CREAT | O_RDWR | O_EXCL), { code: 'EEXIST' });
     });
 });
 
@@ -626,14 +621,8 @@ Deno.test('fs upstream: statfs works for callback sync promises Buffer paths and
 Deno.test('fs upstream: statfs reports ENOENT for missing paths', async () => {
     await withTempDir('fs-statfs-missing', async (root) => {
         const missing = join(root, 'missing');
-        await rejects(fsp.statfs(missing), (err: unknown) => {
-            strictEqual((err as NodeJS.ErrnoException).code, 'ENOENT');
-            return true;
-        });
-        throws(() => fs.statfsSync(missing), (err: unknown) => {
-            strictEqual((err as NodeJS.ErrnoException).code, 'ENOENT');
-            return true;
-        });
+        await rejects(fsp.statfs(missing), { code: 'ENOENT' });
+        throws(() => fs.statfsSync(missing), { code: 'ENOENT' });
     });
 });
 
@@ -670,35 +659,23 @@ Deno.test('fs upstream: rename errors include source path and destination', asyn
     await withTempDir('fs-rename-errors', async (root) => {
         const oldPath = join(root, 'missing.txt');
         const newPath = join(root, 'new.txt');
-        const assertRenameError = (err: unknown, syscall: string): true => {
-            const nodeErr = err as NodeJS.ErrnoException & { dest?: string };
-            strictEqual(nodeErr.code, 'ENOENT');
-            strictEqual(nodeErr.syscall, syscall);
-            strictEqual(nodeErr.path, oldPath);
-            strictEqual(nodeErr.dest, newPath);
-            return true;
-        };
+        const expectedError = { code: 'ENOENT', syscall: 'rename', path: oldPath, dest: newPath };
 
         await rejects(
             () => new Promise<void>((resolve, reject) => {
                 fs.rename(oldPath, newPath, (err) => err ? reject(err) : resolve());
             }),
-            (err: unknown) => assertRenameError(err, 'rename'),
+            expectedError,
         );
 
         throws(
             () => fs.renameSync(oldPath, newPath),
-            // 'rename', not 'renameSync'. Node reports the libuv operation name
-            // for every form (measured v24.18.0: all three of renameSync,
-            // fs.rename and fsp.rename report syscall 'rename'), which is why the
-            // callback and promise arms above already expect it. This arm used to
-            // expect 'renameSync' and was pinning cno's JS-name defect in place.
-            (err: unknown) => assertRenameError(err, 'rename'),
+            expectedError,
         );
 
         await rejects(
             () => fsp.rename(oldPath, newPath),
-            (err: unknown) => assertRenameError(err, 'rename'),
+            expectedError,
         );
     });
 });
@@ -706,10 +683,7 @@ Deno.test('fs upstream: rename errors include source path and destination', asyn
 Deno.test('fs upstream: statSync maps missing jsr-style path to ENOENT', () => {
     throws(
         () => fs.statSync('jsr:@std/assert'),
-        (err: unknown) => {
-            strictEqual((err as NodeJS.ErrnoException).code, 'ENOENT');
-            return true;
-        },
+        { code: 'ENOENT' },
     );
 });
 
@@ -828,14 +802,8 @@ Deno.test('fs upstream: rm force only ignores missing paths and rejects director
         fs.mkdirSync(nonEmpty);
         fs.writeFileSync(join(nonEmpty, 'file.txt'), 'x');
 
-        throws(() => fs.rmSync(empty, { force: true }), (error: NodeJS.ErrnoException) => {
-            strictEqual(error.code, 'ERR_FS_EISDIR');
-            return true;
-        });
-        await rejects(fsp.rm(nonEmpty, { force: true }), (error: NodeJS.ErrnoException) => {
-            strictEqual(error.code, 'ERR_FS_EISDIR');
-            return true;
-        });
+        throws(() => fs.rmSync(empty, { force: true }), { code: 'ERR_FS_EISDIR' });
+        await rejects(fsp.rm(nonEmpty, { force: true }), { code: 'ERR_FS_EISDIR' });
         await new Promise<void>((resolve, reject) => {
             fs.rm(empty, { force: true }, (error) => {
                 try {
@@ -925,12 +893,7 @@ Deno.test('fs upstream: cp honors overwrite options and callback timing', async 
         strictEqual(fs.readFileSync(destination, 'utf8'), 'old');
         throws(
             () => fs.cpSync(source, destination, { force: false, errorOnExist: true }),
-            (error: NodeJS.ErrnoException) => {
-                strictEqual(error.code, 'ERR_FS_CP_EEXIST');
-                strictEqual(error.syscall, 'cp');
-                strictEqual(error.path, destination);
-                return true;
-            },
+            { code: 'ERR_FS_CP_EEXIST', syscall: 'cp', path: destination },
         );
 
         let synchronous = true;
@@ -970,18 +933,11 @@ Deno.test('fs upstream: cp honors overwrite options and callback timing', async 
 
         await rejects(
             fsp.cp(sourceDirectory, join(sourceDirectory, 'nested'), { recursive: true }),
-            (error: NodeJS.ErrnoException) => {
-                strictEqual(error.code, 'ERR_FS_CP_EINVAL');
-                strictEqual(error.syscall, 'cp');
-                return true;
-            },
+            { code: 'ERR_FS_CP_EINVAL', syscall: 'cp' },
         );
         await rejects(
             fsp.cp(sourceDirectory, join(root, 'not-recursive')),
-            (error: NodeJS.ErrnoException) => {
-                strictEqual(error.code, 'ERR_FS_EISDIR');
-                return true;
-            },
+            { code: 'ERR_FS_EISDIR' },
         );
     });
 });
@@ -1109,24 +1065,15 @@ Deno.test('fs upstream: Dirent names honor readdir encoding', async () => {
 
         throws(
             () => fs.readdirSync(root, { encoding: 'bogus' as BufferEncoding }),
-            (error: NodeJS.ErrnoException) => {
-                strictEqual(error.code, 'ERR_INVALID_ARG_VALUE');
-                return true;
-            },
+            { code: 'ERR_INVALID_ARG_VALUE' },
         );
         throws(
             () => fs.readdir(root, { encoding: 'bogus' as BufferEncoding }, () => {}),
-            (error: NodeJS.ErrnoException) => {
-                strictEqual(error.code, 'ERR_INVALID_ARG_VALUE');
-                return true;
-            },
+            { code: 'ERR_INVALID_ARG_VALUE' },
         );
         await rejects(
             fsp.readdir(root, { encoding: 'bogus' as BufferEncoding }),
-            (error: NodeJS.ErrnoException) => {
-                strictEqual(error.code, 'ERR_INVALID_ARG_VALUE');
-                return true;
-            },
+            { code: 'ERR_INVALID_ARG_VALUE' },
         );
     });
 });
@@ -1160,16 +1107,10 @@ Deno.test('fs upstream: openAsBlob exposes file data and rejects reads after mut
         strictEqual(await blob.slice(1, 4).text(), 'ell');
 
         fs.writeFileSync(file, 'changed contents');
-        await rejects(blob.text(), (error: DOMException) => {
-            strictEqual(error.name, 'NotReadableError');
-            return true;
-        });
+        await rejects(blob.text(), { name: 'NotReadableError' });
         throws(
             () => fs.openAsBlob(join(root, 'missing.txt')),
-            (error: NodeJS.ErrnoException) => {
-                strictEqual(error.code, 'ERR_INVALID_ARG_VALUE');
-                return true;
-            },
+            { code: 'ERR_INVALID_ARG_VALUE' },
         );
     });
 });

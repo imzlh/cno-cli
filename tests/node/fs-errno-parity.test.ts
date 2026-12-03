@@ -21,7 +21,7 @@
  * Every expectation below was measured against real Node v24.18.0 on
  * Windows 11, not recalled.
  */
-import { strictEqual } from 'node:assert';
+import { rejects, strictEqual, throws } from 'node:assert';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { join } from 'node:path';
@@ -336,15 +336,7 @@ Deno.test('fs errno: no fs error exposes a numeric code', async () => {
         const missing = join(dir, 'nope');
         const BOGUS = 99999;
 
-        const checkType = (label: string, e: unknown): void => {
-            if (e === undefined) return;
-            const code = (e as NodeJS.ErrnoException).code;
-            strictEqual(
-                typeof code,
-                'string',
-                `${label} exposed a ${typeof code} code (${String(code)}) — string comparisons fail silently`,
-            );
-        };
+        const stringCode = { code: /./ };
 
         const syncCases: Array<[string, () => unknown]> = [
             ['readFileSync(dir)', () => fs.readFileSync(sub)],
@@ -363,9 +355,7 @@ Deno.test('fs errno: no fs error exposes a numeric code', async () => {
             ['openSync(dir,w)', () => fs.openSync(sub, 'w')],
         ];
         for (const [label, run] of syncCases) {
-            let caught: unknown;
-            try { run(); } catch (e) { caught = e; }
-            checkType(label, caught);
+            throws(run, stringCode, label);
         }
 
         const asyncCases: Array<[string, () => Promise<unknown>]> = [
@@ -376,19 +366,18 @@ Deno.test('fs errno: no fs error exposes a numeric code', async () => {
             ['fsp.opendir(file)', () => fsp.opendir(file)],
         ];
         for (const [label, run] of asyncCases) {
-            let caught: unknown;
-            try { await run(); } catch (e) { caught = e; }
-            checkType(label, caught);
+            await rejects(run, stringCode, label);
         }
 
         // FileHandle: on a live read-only handle, then on every method after
         // close. `write` on a handle opened 'r' rejected with the raw number
         // -4083 rather than 'EBADF'.
         const ro = await fsp.open(file, 'r');
-        let caught: unknown;
-        try { await ro.write(Buffer.from('x')); } catch (e) { caught = e; }
-        checkType('FileHandle.write on read-only handle', caught);
-        await ro.close();
+        try {
+            await rejects(ro.write(Buffer.from('x')), stringCode, 'FileHandle.write on read-only handle');
+        } finally {
+            await ro.close();
+        }
 
         const handleCases: Array<[string, () => Promise<unknown>]> = [
             ['read', () => ro.read(Buffer.alloc(4), 0, 4, 0)],
@@ -404,9 +393,7 @@ Deno.test('fs errno: no fs error exposes a numeric code', async () => {
             ['utimes', () => ro.utimes(new Date(), new Date())],
         ];
         for (const [label, run] of handleCases) {
-            let e2: unknown;
-            try { await run(); } catch (e) { e2 = e; }
-            checkType(`closed FileHandle.${label}`, e2);
+            await rejects(run, stringCode, `closed FileHandle.${label}`);
         }
     });
 });
