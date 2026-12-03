@@ -464,33 +464,13 @@ Deno.test({ name: 'net: socket.connect({ port, host }) object form works', timeo
     }
 });
 
-Deno.test({ name: 'net: server connection socket exposes remoteFamily', timeout: 10000 }, async () => {
-    const server = net.createServer();
-    const family = new Promise<string>((resolve) => {
-        server.once('connection', (socket) => {
-            resolve(socket.remoteFamily ?? '');
-            socket.end();
-        });
-    });
-    await listen(server);
-    try {
-        const addr = tcpAddress(server);
-        const socket = net.createConnection(addr.port, '127.0.0.1');
-        socket.resume();
-        socket.on('error', () => {});
-        strictEqual(await family, 'IPv4');
-        socket.destroy();
-    } finally {
-        await close(server);
-    }
-});
-
 Deno.test({ name: 'net upstream: connection event receives the accepted socket', timeout: 10000 }, async () => {
     const server = net.createServer();
     const accepted = new Promise<void>((resolve, reject) => {
         server.once('connection', (socket) => {
             try {
                 ok(socket instanceof net.Socket);
+                strictEqual(socket.remoteFamily, 'IPv4');
                 socket.end();
                 resolve();
             } catch (error) {

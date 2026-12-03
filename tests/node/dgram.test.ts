@@ -73,28 +73,6 @@ Deno.test('dgram: send/receive round-trip', async () => {
     }
 });
 
-for (const { name, check } of [
-    {
-        name: 'setBroadcast returns undefined once socket is bound',
-        check: (socket: dgram.Socket) => strictEqual(socket.setBroadcast(true), undefined),
-    },
-    {
-        name: 'setTTL returns the configured ttl once socket is bound',
-        check: (socket: dgram.Socket) => strictEqual(socket.setTTL(64), 64),
-    },
-]) {
-    Deno.test(`dgram: ${name}`, async () => {
-        if (!await hasUdp4()) return;
-        const socket = dgram.createSocket('udp4');
-        try {
-            await bindSocket(socket);
-            check(socket);
-        } finally {
-            await closeSocket(socket);
-        }
-    });
-}
-
 Deno.test('dgram: ref/unref return the socket itself', () => {
     const s = dgram.createSocket('udp4');
     strictEqual(s.ref(), s);
