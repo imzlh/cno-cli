@@ -483,7 +483,7 @@ Deno.test({
     });
 });
 
-Deno.test('deno fs upstream: stat and lstat expose file directory and timestamp shape', async () => {
+Deno.test('deno fs upstream: stat and lstat expose file directory timestamps and platform fields', async () => {
     await withTempDir('deno-upstream-fs', async (root) => {
         const file = join(root, 'stat.txt');
         Deno.writeTextFileSync(file, 'stat');
@@ -498,15 +498,6 @@ Deno.test('deno fs upstream: stat and lstat expose file directory and timestamp 
         strictEqual(dirInfo.isDirectory, true);
         strictEqual(dirInfo.isFile, false);
         ok(dirInfo.atime instanceof Date);
-    });
-});
-
-Deno.test({
-    name: 'deno fs upstream: FileInfo exposes platform stat extension fields',
-}, async () => {
-    await withTempDir('deno-upstream-fs', async (root) => {
-        const file = join(root, 'stat-fields.txt');
-        Deno.writeFileSync(file, Buffer.from('Hello'), { mode: 0o666 });
 
         const syncInfo = Deno.statSync(file);
         const asyncInfo = await Deno.stat(file);

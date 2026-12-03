@@ -576,7 +576,7 @@ Deno.test('deno FsFile: wrong access mode raises PermissionDenied without closin
     });
 });
 
-Deno.test('deno FsFile: closed handles reject further operations', async () => {
+Deno.test('deno FsFile: closed handles and disposal reject further operations', async () => {
     await withTempDir('deno-fsfile', async (dir) => {
         const file = join(dir, 'closed.txt');
         Deno.writeTextFileSync(file, 'closed');
@@ -591,23 +591,13 @@ Deno.test('deno FsFile: closed handles reject further operations', async () => {
         asyncFile.close();
         await rejects(() => asyncFile.read(new Uint8Array(1)), Deno.errors.BadResource);
         await rejects(() => asyncFile.write(Buffer.from('x')), Deno.errors.BadResource);
-    });
-});
-
-Deno.test('deno FsFile upstream: Symbol.dispose closes and repeated close is harmless', async () => {
-    await withTempDir('deno-fsfile', async (dir) => {
-        const file = join(dir, 'dispose.txt');
-        Deno.writeTextFileSync(file, 'dispose');
+        throws(() => asyncFile.statSync(), Deno.errors.BadResource);
+        asyncFile[Symbol.dispose]();
 
         const disposed = await Deno.open(file, { read: true });
         strictEqual(typeof Reflect.get(disposed, Symbol.asyncDispose), 'undefined');
         disposed[Symbol.dispose]();
         throws(() => disposed.statSync(), Deno.errors.BadResource);
         disposed[Symbol.dispose]();
-
-        const manuallyClosed = await Deno.open(file, { read: true });
-        manuallyClosed.close();
-        throws(() => manuallyClosed.statSync(), Deno.errors.BadResource);
-        manuallyClosed[Symbol.dispose]();
     });
 });
