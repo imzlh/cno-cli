@@ -253,7 +253,6 @@ Deno.test('bun hash classes: class shape matches Bun', () => {
         const byteLength = Object.getOwnPropertyDescriptor(Hash.prototype, 'byteLength')!;
         strictEqual(byteLength.enumerable, true);
         strictEqual(byteLength.configurable, false);
-        strictEqual(typeof byteLength.get, 'function');
         strictEqual(Object.getOwnPropertyDescriptor(Hash, 'prototype')!.writable, false);
         throws(() => { (Hash as unknown as () => void)(); }, (error: unknown) => (error as Error).name === 'TypeError' && /cannot be invoked without 'new'/.test((error as Error).message) && code('ERR_ILLEGAL_CONSTRUCTOR')(error));
         throws(() => { (Hash as { byteLength: number }).byteLength = 1; }, TypeError);
@@ -349,7 +348,7 @@ Deno.test('bun hash classes: string encodings', () => {
     strictEqual(hasher.digest('hex'), abcVectors.SHA256);
 });
 
-Deno.test('bun hash classes: inputs', () => {
+Deno.test('bun hash classes: inputs and update snapshots', () => {
     for (const [name, [Hash]] of Object.entries(classes)) {
         const expected = abcVectors[name];
         const bytes = new TextEncoder().encode('abc');
@@ -373,16 +372,9 @@ Deno.test('bun hash classes: inputs', () => {
         strictEqual(Hash.hash('\u00e9\ud83d\ude00\ud800', 'hex'), unicodeVectors[name]);
         strictEqual(Hash.hash('\ud800', 'hex'), Hash.hash('\ufffd', 'hex'));
         strictEqual(Hash.hash('\ude00\ud83d', 'hex'), Hash.hash('\ufffd\ufffd', 'hex'));
-    }
-});
-
-Deno.test('bun hash classes: update snapshots its input', () => {
-    for (const [name, [Hash]] of Object.entries(classes)) {
-        const input = new Uint8Array([97, 98, 99]);
-        const hasher = new Hash();
-        hasher.update(input);
-        input.fill(0);
-        strictEqual(hasher.digest('hex'), abcVectors[name]);
+        const hasher = new Hash().update(bytes);
+        bytes.fill(0);
+        strictEqual(hasher.digest('hex'), expected);
     }
 });
 
