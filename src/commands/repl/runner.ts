@@ -110,6 +110,7 @@ export class CnoRepl implements LineEditorHost {
         const sig = import.meta.use('signals');
         let debounce = 0;
         this.#sigintHandle = sig.signal(sig.signals.SIGINT, (targeted) => {
+            if (!targeted && this.#evaluating) return;
             const now = Date.now();
             if (now - debounce < 300) {
                 // Double-press within 300ms: force exit

@@ -204,7 +204,7 @@ test('REPL editor tracks shared output width and retains its fallback', async ()
     assert.equal(sizeReads, reads);
 });
 
-async function replFixture(t, { startRead, stopRead } = {}) {
+async function replFixture(t, { startRead, stopRead, evaluationFactory, now = () => Date.now(), onExit } = {}) {
     let signal;
     let input;
     let outputs = 0;
@@ -221,7 +221,10 @@ async function replFixture(t, { startRead, stopRead } = {}) {
             STDIN_FILENO: 0, STDOUT_FILENO: 1, guessHandle: () => 'tty',
             uname: () => ({ sysname: 'Linux' }),
             getenv() { throw new Error('unset'); },
-            exit(code) { throw new Error(`unexpected exit: ${code}`); },
+            exit(code) {
+                if (onExit) return onExit(code);
+                throw new Error(`unexpected exit: ${code}`);
+            },
         },
         streams: { TTY, TTY_MODE_RAW_VT: 2, TTY_MODE_NORMAL: 0 },
         signals: {
@@ -229,18 +232,70 @@ async function replFixture(t, { startRead, stopRead } = {}) {
             signal(_number, callback) { signal = callback; return { close() {} }; },
         },
         console: { log() {}, warn() {}, error() {} },
-        engine: { encodeString: value => new TextEncoder().encode(value) },
+        engine: {
+            encodeString: value => new TextEncoder().encode(value),
+            createEvaluation: evaluationFactory,
+            gc: { run() {} },
+        },
         error: { errno: { EIO: -5 } },
         fs: { write() {} },
     };
+    const TestDate = class extends Date { static now() { return now(); } };
     const { CnoRepl } = await fixture('src/commands/repl/runner.ts', {
+        Date: TestDate,
         __test_use__: name => native[name],
     });
-    const repl = new CnoRepl({ history: { resetCursor() {}, close() {} } });
+    const repl = new CnoRepl({ history: { resetCursor() {}, append() {}, close() {} } });
     assert.equal(outputs, 1);
     t.after(() => repl.cleanup());
-    return { repl, input, interrupt: () => signal() };
+    return { repl, input, interrupt: (targeted = false) => signal(targeted) };
 }
+
+test('REPL ignores delayed idle SIGINT during evaluation without poisoning debounce', { timeout: 1000 }, async t => {
+    let resolveEvaluation;
+    let notifyEvaluationStarted;
+    let cancelCount = 0;
+    let readCount = 0;
+    let now = 1000;
+    const exitCodes = [];
+    const evaluationStarted = new Promise(resolve => { notifyEvaluationStarted = resolve; });
+    const evaluationResult = new Promise(resolve => { resolveEvaluation = resolve; });
+    let notifyInputRestarted;
+    const inputRestarted = new Promise(resolve => { notifyInputRestarted = resolve; });
+    const { repl, input, interrupt } = await replFixture(t, {
+        now: () => now,
+        onExit: code => exitCodes.push(code),
+        startRead() {
+            if (++readCount === 2) notifyInputRestarted();
+        },
+        evaluationFactory: () => ({
+            run() {
+                notifyEvaluationStarted();
+                return evaluationResult;
+            },
+            cancel() { cancelCount++; },
+        }),
+    });
+    const session = repl.start();
+    input.onread(new TextEncoder().encode('1 + 1\n'), undefined);
+    await evaluationStarted;
+
+    interrupt(false);
+    assert.equal(cancelCount, 0, 'an idle-time signal must not cancel a later evaluation');
+
+    resolveEvaluation({ value: 2 });
+    await inputRestarted;
+    now += 100;
+    interrupt(false);
+    assert.deepEqual(exitCodes, [], 'a real empty-line Ctrl+C must still be the first press');
+    assert.equal(cancelCount, 0);
+    now += 100;
+    interrupt(false);
+    assert.deepEqual(exitCodes, [130], 'the next real empty-line Ctrl+C must trigger the double-press exit');
+    input.onread(null, undefined);
+    repl.cleanup();
+    await session;
+});
 
 test('REPL finishes when restarting a canceled read finds a detached terminal', { timeout: 1000 }, async t => {
     let reads = 0;
@@ -310,9 +365,12 @@ for (const mode of ['file', 'tty']) {
             console: { log() {}, warn() {}, error() {} },
             engine: {
                 encodeString: value => new TextEncoder().encode(value),
-                eval: () => ++evalCount === 1
-                    ? evaluation.then(() => ({ value: 1 }))
-                    : Promise.resolve({ value: 2 }),
+                createEvaluation: () => ({
+                    run: () => ++evalCount === 1
+                        ? evaluation.then(() => ({ value: 1 }))
+                        : Promise.resolve({ value: 2 }),
+                    cancel() {},
+                }),
                 gc: { run() {} },
             },
             error: { errno: { EIO: -5 } },
