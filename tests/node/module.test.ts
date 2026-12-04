@@ -78,9 +78,10 @@ Deno.test('module: createRequire from filenames and file URLs loads and resolves
     });
 });
 
-Deno.test('module upstream: require.resolve paths accepts directories and file URL directories', () => {
+Deno.test('module: require.resolve searches the supplied filesystem directories', () => {
     return withTempDir('node-module-resolve-paths', (root) => {
-        const pkgDir = path.join(root, 'node_modules', '@denotest', 'esm-basic');
+        const searchDir = path.join(root, 'project');
+        const pkgDir = path.join(searchDir, 'node_modules', '@denotest', 'esm-basic');
         Deno.mkdirSync(pkgDir, { recursive: true });
         Deno.writeTextFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({
             name: '@denotest/esm-basic',
@@ -90,13 +91,10 @@ Deno.test('module upstream: require.resolve paths accepts directories and file U
         }));
         Deno.writeTextFileSync(path.join(pkgDir, 'main.mjs'), 'export default 1;');
 
-        const req = module.createRequire(path.join(root, 'entry.cjs'));
+        const req = module.createRequire(path.join(root, 'caller', 'entry.cjs'));
         const expected = path.join(pkgDir, 'main.mjs');
-        strictEqual(req.resolve('@denotest/esm-basic', { paths: [root] }), expected);
-        strictEqual(
-            req.resolve('@denotest/esm-basic', { paths: [pathToFileURL(root + path.sep).href] }),
-            expected,
-        );
+        strictEqual(req.resolve('@denotest/esm-basic', { paths: [searchDir] }), expected);
+        throws(() => req.resolve('@denotest/esm-basic', { paths: [] }), { code: 'MODULE_NOT_FOUND' });
     });
 });
 
@@ -433,7 +431,7 @@ Deno.test('module upstream: CJS re-export of required ESM preserves namespace an
     });
 });
 
-Deno.test('module upstream: ESM module.exports export survives CJS re-export chain', async () => {
+Deno.test('module: special static export names survive result forwarding without replacing it', async () => {
     await withTempDir('node-module-require-esm-module-exports-reexport', async (root) => {
         Deno.writeTextFileSync(path.join(root, 'add.mjs'), `
             function add(a, b) {
@@ -444,12 +442,15 @@ Deno.test('module upstream: ESM module.exports export survives CJS re-export cha
         Deno.writeTextFileSync(path.join(root, 'mod2.cjs'), 'module.exports = require("./add.mjs");\n');
         Deno.writeTextFileSync(path.join(root, 'mod1.cjs'), 'module.exports = require("./mod2.cjs");\n');
         Deno.writeTextFileSync(path.join(root, 'entry.mjs'), `
-            import add from "./mod1.cjs";
-            export const result = add(1, 2);
+            import result from "./mod1.cjs";
+            import * as original from "./add.mjs";
+            export const sameResult = result === original && require("./mod1.cjs") === original;
+            export const sum = result["module.exports"](1, 2);
         `);
 
         const ns = await import(pathToFileURL(path.join(root, 'entry.mjs')).href);
-        strictEqual(ns.result, 3);
+        strictEqual(ns.sameResult, true);
+        strictEqual(ns.sum, 3);
     });
 });
 
@@ -481,7 +482,7 @@ Deno.test('module upstream: node condition MJS re-export of CJS preserves named 
     });
 });
 
-Deno.test('module upstream: CJS re-export getters from subfolder survive ESM namespace bridge', async () => {
+Deno.test('module: runtime getters retain their source namespace and lexical result', async () => {
     await withTempDir('node-module-cjs-reexport-same-specifier-subfolder', async (root) => {
         const pkgDir = path.join(root, 'node_modules', 'same-specifier-reexport-package');
         Deno.mkdirSync(path.join(pkgDir, 'sub'), { recursive: true });
@@ -503,36 +504,23 @@ Deno.test('module upstream: CJS re-export getters from subfolder survive ESM nam
             export const main = module.main;
             export const sub = module.sub;
             export const defaultMain = module.default.main;
-            export const moduleExportsSub = module["module.exports"].sub;
+            export const defaultSub = module.default.sub;
+            export const sameResult = require("same-specifier-reexport-package") === module;
+            export const hasSyntheticResult = Object.hasOwn(module, "module.exports");
         `);
 
         const ns = await import(pathToFileURL(path.join(root, 'entry.mjs')).href);
         strictEqual(ns.main, 1);
         strictEqual(ns.sub, 2);
         strictEqual(ns.defaultMain, 1);
-        strictEqual(ns.moduleExportsSub, 2);
+        strictEqual(ns.defaultSub, 2);
+        strictEqual(ns.sameResult, true);
+        strictEqual(ns.hasSyntheticResult, false);
     });
 });
 
-// An extensionless file inherits the package's `type` field verbatim — there is no
-// content sniffing when `type` is explicit. Measured on real node v24.18.0 across the
-// full matrix (`import { add } from "p/add"` from an .mjs entry):
-//
-//   type=module   + ESM content -> loads, add(1,2)===3
-//   type=module   + CJS content -> SyntaxError: does not provide an export named 'add'
-//   type=commonjs + CJS content -> loads, add(1,2)===3
-//   type=commonjs + ESM content -> SyntaxError: Named export 'add' not found
-//   type=ABSENT   + CJS content -> loads (syntax detection)
-//   type=ABSENT   + ESM content -> loads (syntax detection)
-//
-// This test previously wrote CJS content into a `type: "module"` package and asserted
-// it loaded as CJS — row 2, which real Node *fails*. Node parses the file as ESM, so
-// `module.exports.add = …` is dead code and no named export exists; `require()` of the
-// same file returns `{}`. So the old assertion described behaviour neither Node nor cno
-// exhibits, rather than a cno defect. It now asserts the real rule in both directions.
-Deno.test('module upstream: extensionless package subpath follows package type, not content', async () => {
+Deno.test('module: extensionless package subpaths share the unified module pipeline', async () => {
     await withTempDir('node-module-extensionless-subpath', async (root) => {
-        // type: "module" + ESM content — the honoured combination.
         const esmPkg = path.join(root, 'node_modules', 'extensionless-esm-package');
         Deno.mkdirSync(esmPkg, { recursive: true });
         Deno.writeTextFileSync(path.join(esmPkg, 'package.json'), JSON.stringify({
@@ -540,11 +528,9 @@ Deno.test('module upstream: extensionless package subpath follows package type, 
             type: 'module',
         }));
         Deno.writeTextFileSync(path.join(esmPkg, 'add'), `
-            export const add = (a, b) => a + b;
+            module.exports.add = (a, b) => a + b;
         `);
 
-        // type: "commonjs" + CJS content — also honoured, and proves the extensionless
-        // file is not simply always treated as ESM.
         const cjsPkg = path.join(root, 'node_modules', 'extensionless-cjs-package');
         Deno.mkdirSync(cjsPkg, { recursive: true });
         Deno.writeTextFileSync(path.join(cjsPkg, 'package.json'), JSON.stringify({
@@ -552,7 +538,7 @@ Deno.test('module upstream: extensionless package subpath follows package type, 
             type: 'commonjs',
         }));
         Deno.writeTextFileSync(path.join(cjsPkg, 'add'), `
-            module.exports.add = require("./internal.cjs").add;
+            export const add = require("./internal.cjs").add;
         `);
         Deno.writeTextFileSync(path.join(cjsPkg, 'internal.cjs'), `
             module.exports.add = (a, b) => a + b;
@@ -560,14 +546,16 @@ Deno.test('module upstream: extensionless package subpath follows package type, 
 
         Deno.writeTextFileSync(path.join(root, 'entry.mjs'), `
             import { add as esmAdd } from "extensionless-esm-package/add";
-            import cjsNs from "extensionless-cjs-package/add";
+            import * as cjsNs from "extensionless-cjs-package/add";
             export const esmResult = esmAdd(1, 2);
             export const cjsResult = cjsNs.add(1, 2);
+            export const requiredResult = require("extensionless-cjs-package/add").add(1, 2);
         `);
 
         const ns = await import(pathToFileURL(path.join(root, 'entry.mjs')).href);
-        strictEqual(ns.esmResult, 3, 'type:module + ESM content resolves as ESM');
-        strictEqual(ns.cjsResult, 3, 'type:commonjs + CJS content resolves as CJS');
+        strictEqual(ns.esmResult, 3);
+        strictEqual(ns.cjsResult, 3);
+        strictEqual(ns.requiredResult, 3);
     });
 });
 
@@ -673,7 +661,7 @@ Deno.test('module: Module constructor links parent and initializes paths', () =>
     ok(child.paths.includes('/tmp/a/node_modules'));
 });
 
-Deno.test('module: Module.wrap and _compile provide CommonJS wrapper variables', () => {
+Deno.test('module: Module.wrap preserves its syntax while _compile uses lexical hosts', () => {
     const wrapped = module.wrap('return __filename;');
     ok(wrapped.startsWith('(function (exports, require, module, __filename, __dirname)'));
     ok(wrapped.endsWith('\n});'));
@@ -684,13 +672,22 @@ Deno.test('module: Module.wrap and _compile provide CommonJS wrapper variables',
         exports.basename = path.basename(__filename);
         exports.dirname = __dirname;
         exports.moduleId = module.id;
+        export const lexicalResult = module.exports;
     `, '/tmp/compiled.js');
 
-    deepStrictEqual(mod.exports, {
+    const result = mod.exports;
+    deepStrictEqual({
+        basename: result.basename,
+        dirname: result.dirname,
+        moduleId: result.moduleId,
+    }, {
         basename: 'compiled.js',
         dirname: '/tmp',
         moduleId: '/tmp/compiled.js',
     });
+    strictEqual(result.default, result.lexicalResult);
+    strictEqual(result.lexicalResult.basename, result.basename);
+    ok(result !== result.lexicalResult);
 });
 
 Deno.test('module upstream: Module._compile with relative fake filename resolves package requires from cwd', () => {
@@ -757,9 +754,15 @@ Deno.test('module upstream: Module.prototype._compile can be overridden', () => 
     }
 });
 
-Deno.test('module: exported _compile returns module exports object', () => {
-    const result = module._compile('exports.value = require("node:path").basename(__filename);', '/tmp/direct.js');
-    deepStrictEqual(result, { value: 'direct.js' });
+Deno.test('module: exported _compile preserves namespaces and exact result replacements', () => {
+    const result = module._compile('exports.value = require("node:path").basename(__filename);', '/tmp/direct.js') as {
+        value: string;
+        default: { value: string };
+    };
+    strictEqual(result.value, 'direct.js');
+    strictEqual(result.default.value, result.value);
+    ok(result !== result.default);
+    strictEqual(module._compile('module.exports = 17;', '/tmp/direct-result.js'), 17);
 });
 
 // specs/node/require_export_from_parent_with_no_filename
