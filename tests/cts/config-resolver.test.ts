@@ -11,8 +11,8 @@ import { applyAttrType, guessFileKind, isTypeDecl, validateAttrType } from '../.
 import { DataHandler } from '../../cts/src/resolve/protocols/data.ts';
 import { NpmHandler } from '../../cts/src/resolve/protocols/npm.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
-import { moduleRef, moduleViewRef } from '../../cts/src/types.ts';
-import { dirname, joinPaths, parentDirKey } from '../../cts/src/utils/path.ts';
+import { ModuleOperation, moduleRef, moduleViewRef } from '../../cts/src/types.ts';
+import { dirname, joinPaths, parentDirKey, toFileUrl } from '../../cts/src/utils/path.ts';
 
 /**
  * A ModuleResolver owns a SQLite handle on cts.lock. SQLite opens through its
@@ -124,39 +124,87 @@ Deno.test('cts config: external import map targets resolve from the map file', (
     }
 });
 
-Deno.test('cts resolver: import map suffixes stay out of mapped physical paths', async () => {
+Deno.test('cts resolver: suffix identities preserve physical parents and canonical lock keys', async () => {
     const root = makePosixTempDir('import-map-suffix');
+    let resolver: ModuleResolver | null = null;
     try {
         const mapDir = joinPaths(root, 'config');
         const target = joinPaths(mapDir, 'targets', 'dep.ts');
+        const child = joinPaths(mapDir, 'targets', 'child.ts');
+        const coldChild = joinPaths(mapDir, 'targets', 'cold-child.ts');
+        const suffix = '?redirect=./nested/../../../../elsewhere#fragment/part';
+        const hash = '#nested/part';
         mkdirSync(join(mapDir, 'targets'), { recursive: true });
         writeFileSync(join(root, 'deno.json'), JSON.stringify({ importMap: './config/import_map.json' }));
         writeFileSync(join(mapDir, 'import_map.json'), JSON.stringify({
             imports: {
-                exact: './targets/dep.ts?mode=exact#fragment',
+                exact: `./targets/dep.ts${suffix}`,
                 'prefix/': './targets/',
             },
         }));
         writeFileSync(target, 'export const value = 1;\n');
+        writeFileSync(child, 'export const value = 2;\n');
+        writeFileSync(coldChild, 'export const value = 3;\n');
+        const pkgDir = joinPaths(mapDir, 'targets', 'node_modules', 'suffix-child');
+        mkdirSync(pkgDir, { recursive: true });
+        writeFileSync(joinPaths(pkgDir, 'package.json'), JSON.stringify({
+            name: 'suffix-child', version: '1.0.0', exports: './index.js',
+        }));
+        writeFileSync(joinPaths(pkgDir, 'index.js'), 'export const value = 4;\n');
 
-        const resolver = new ModuleResolver(createConfig({
+        const config = createConfig({
             ...loadConfigFile(root),
             cacheDir: joinPaths(root, 'cache'),
-            disableLock: true,
+            cachedOnly: true,
+            ignoreScripts: true,
             enableOxc: false,
             silent: true,
-        }), root, true);
+        });
+        resolver = new ModuleResolver(config, root);
         const exact = resolver.resolve('exact', joinPaths(root, 'entry.ts'));
         const prefix = await resolver.resolveAsync(
-            'prefix/dep.ts?mode=prefix#fragment',
+            `prefix/dep.ts${hash}`,
             joinPaths(root, 'entry.ts'),
         );
 
         strictEqual(exact.localPath, target);
-        strictEqual(exact.specPath, `${target}?mode=exact#fragment`);
+        strictEqual(exact.specPath, `${target}${suffix}`);
         strictEqual(prefix.localPath, target);
-        strictEqual(prefix.specPath, `${target}?mode=prefix#fragment`);
+        strictEqual(prefix.specPath, `${target}${hash}`);
+        const resolvedChild = resolver.resolve('./child.ts', exact.specPath);
+        strictEqual(resolvedChild.localPath, child);
+        strictEqual((await resolver.resolveAsync('./child.ts', prefix.specPath)).localPath, child);
+        strictEqual(resolver.resolve('suffix-child', exact.specPath).localPath, joinPaths(pkgDir, 'index.js'));
+        strictEqual(resolver.resolveForInspection('./child.ts', exact.specPath).localPath, child);
+        strictEqual(resolver.resolve('./child.ts', exact.specPath), resolvedChild);
+
+        for (const name of Deno.build.os === 'windows' ? ['#literal'] : ['#literal', '?literal']) {
+            const literalDir = joinPaths(mapDir, name);
+            const literalParent = joinPaths(literalDir, 'parent.ts');
+            const literalChild = joinPaths(literalDir, 'child.ts');
+            mkdirSync(literalDir, { recursive: true });
+            writeFileSync(literalParent, 'export {};\n');
+            writeFileSync(literalChild, 'export {};\n');
+            strictEqual(resolver.resolve(literalParent, target).localPath, literalParent);
+            strictEqual(resolver.resolve('./child.ts', literalParent).localPath, literalChild);
+            const urlParent = resolver.resolve(`${toFileUrl(literalParent)}${suffix}`, target);
+            strictEqual(resolver.resolve('./child.ts', urlParent.specPath).localPath, literalChild);
+        }
+
+        const profile = resolver.profileForRequest();
+        resolver.lockStore.setResolvedImportEdge({
+            parentSpecPath: exact.specPath, specifier: './child.ts', occurrence: 0,
+            operation: ModuleOperation.StaticImport, ...profile, childSpecPath: resolvedChild.specPath,
+        });
+        resolver.flushLock();
+        resolver.close();
+        resolver = new ModuleResolver(config, root, true);
+        strictEqual(resolver.resolve('./cold-child.ts', exact.specPath).localPath, coldChild);
+        config.frozen = true;
+        strictEqual(resolver.resolve('./child.ts', exact.specPath).localPath, child);
+        throws(() => resolver!.resolve('./child.ts', target), (error: Error) => error.kind === ErrorKind.LockFrozen);
     } finally {
+        closeResolverQuietly(resolver);
         rmSync(root, { recursive: true, force: true });
     }
 });
@@ -183,6 +231,7 @@ Deno.test('cts resolver: import map scopes use longest parent match with global 
         writeFileSync(join(root, 'scoped.ts'), 'export const source = "scoped";\n');
         writeFileSync(join(root, 'nested.ts'), 'export const source = "nested";\n');
         writeFileSync(join(root, 'outer.ts'), 'export const source = "outer";\n');
+        writeFileSync(join(root, 'src', 'nested', 'parent.ts'), 'export {};\n');
 
         const fileCfg = loadConfigFile(joinPaths(root, 'src', 'nested'));
         const resolver = new ModuleResolver(createConfig({
@@ -201,6 +250,11 @@ Deno.test('cts resolver: import map scopes use longest parent match with global 
             resolver.resolve('dep', `file://${joinPaths(root, 'src', 'nested', 'entry.ts')}`).localPath,
             joinPaths(root, 'nested.ts'),
         );
+        const suffixedParent = resolver.resolve(
+            './src/nested/parent.ts?redirect=./nested/../../../../outside#tail',
+            joinPaths(root, 'entry.ts'),
+        );
+        strictEqual(resolver.resolve('dep', suffixedParent.specPath).localPath, joinPaths(root, 'nested.ts'));
         strictEqual(
             resolver.resolve('fallback', joinPaths(root, 'src', 'nested', 'entry.ts')).localPath,
             joinPaths(root, 'global-fallback.ts'),

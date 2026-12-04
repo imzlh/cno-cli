@@ -249,15 +249,51 @@ Deno.test({ name: 'cli stage: run supports local query hash imports and BOM sour
     await withTempDir('cli-run-local-specs', async (root) => {
         await Deno.writeTextFile(join(root, 'hello.js'), 'console.log("HELLO-JS");\n');
         await Deno.writeTextFile(join(root, 'hello.ts'), 'console.log("HELLO-TS");\n');
+        await Deno.writeTextFile(join(root, 'dep.mjs'), 'export const marker = {};\n');
+        await Deno.writeTextFile(join(root, 'parent.mjs'), `
+            import * as dependency from './dep.mjs';
+            export async function load() {
+                const child = './dep.mjs';
+                const dynamic = await import(child);
+                const required = require(child);
+                return {
+                    url: import.meta.url,
+                    identity: dependency === dynamic && dynamic === required,
+                    resolved: import.meta.resolve(child).endsWith('/dep.mjs') &&
+                        require.resolve(child).replaceAll('\\\\', '/').endsWith('/dep.mjs'),
+                };
+            }
+        `);
+        const suffixes = ['?redirect=./nested/../value#tail', '#nested/part'];
         await Deno.writeTextFile(join(root, 'query.ts'), `
             import './hello.js?a=b#c';
             import './hello.ts?a=b#c';
+            import * as first from './parent.mjs${suffixes[0]}';
+            import * as second from './parent.mjs${suffixes[1]}';
+            console.log('VIEWS:' + JSON.stringify({
+                distinct: first !== second,
+                modules: [await first.load(), await second.load()],
+            }));
         `);
 
-        const query = await runCno(['run', join(root, 'query.ts')], root);
-        strictEqual(query.code, 0, query.stderr);
-        ok(query.stdout.includes('HELLO-JS'), query.stdout);
-        ok(query.stdout.includes('HELLO-TS'), query.stdout);
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const query = await runCno([
+                'run', '--no-lock', `--cache-dir=${join(root, 'cache')}`, join(root, 'query.ts'),
+            ], root);
+            strictEqual(query.code, 0, query.stderr);
+            ok(query.stdout.includes('HELLO-JS'), query.stdout);
+            ok(query.stdout.includes('HELLO-TS'), query.stdout);
+            const views = query.stdout.split('\n').find(line => line.startsWith('VIEWS:'));
+            ok(views, query.stdout);
+            deepStrictEqual(JSON.parse(views.slice('VIEWS:'.length)), {
+                distinct: true,
+                modules: suffixes.map(suffix => ({
+                    url: pathToFileURL(join(root, 'parent.mjs')).href + suffix,
+                    identity: true,
+                    resolved: true,
+                })),
+            });
+        }
 
         const bom = join(root, 'bom.ts');
         await Deno.writeFile(bom, new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode(`

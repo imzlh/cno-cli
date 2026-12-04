@@ -2,7 +2,9 @@ import { ok, rejects, strictEqual } from 'node:assert';
 import { createConfig } from '../../cts/src/config.ts';
 import { codeForKind, err, ErrorKind, isResolutionMiss } from '../../cts/src/errors.ts';
 import { StepType } from '../../cts/src/flow.ts';
+import { sourceLocationUrl } from '../../cts/src/load/location.ts';
 import { HttpHandler } from '../../cts/src/resolve/protocols/http.ts';
+import { registerModuleHooks } from '../../cts/src/module-hooks.ts';
 import { createStandaloneLoader } from '../../cts/src/runtime/standalone.ts';
 import { toFileUrl } from '../../cts/src/utils/path.ts';
 import { withTempDir } from '../_helpers/temp.ts';
@@ -73,6 +75,39 @@ Deno.test('cts import: real hook errors preserve missing URLs, specific codes an
                     return true;
                 });
             }
+
+            const hookedParent = `${directory}/hook-parent.js`;
+            const hookedUrl = toFileUrl(hookedParent).replace(/^file:\/\/\/([A-Z]):/, (_match, drive: string) => `file:///${drive.toLowerCase()}:`);
+            Deno.writeTextFileSync(hookedParent, 'export const probe = specifier => import(specifier);');
+            Deno.writeTextFileSync(`${directory}/hook-child.js`, 'export const value = 42;');
+            const driveParent = `c:/cts-hook-parent.js${suffix}`;
+            loader.resolver.registerRuntimeModule({ specPath: driveParent, localPath: hookedParent, fileKind: 'source' });
+            strictEqual(loader.resolver.getInfo(`C:${driveParent.slice(2)}`).specPath, driveParent);
+            strictEqual(loader.resolver.resolve('./hook-child.js', driveParent).localPath, `${directory}/hook-child.js`);
+            const hooks = registerModuleHooks({
+                resolve(specifier, context, next) {
+                    return specifier === 'hook-parent'
+                        ? { url: `${hookedUrl}${suffix}`, shortCircuit: true }
+                        : next(specifier, context);
+                },
+            });
+            let hooked: Record<string, unknown>;
+            try {
+                const location = await loader.runtime.resolveAsync('hook-parent', parent);
+                strictEqual(sourceLocationUrl(location), `${hookedUrl}${suffix}`);
+                strictEqual(loader.resolver.getInfo(location.specPath).specPath, location.specPath);
+                hooked = await loader.runtime.evaluate(location);
+            } finally {
+                hooks.deregister();
+            }
+            const hookedProbe = hooked.probe as (specifier: string) => Promise<unknown>;
+            strictEqual(Reflect.get(await hookedProbe('./hook-child.js') as object, 'value'), 42);
+            await rejects(() => hookedProbe('./hook-missing.js'), error => {
+                ok(error instanceof Error);
+                strictEqual(Reflect.get(error, 'code'), 'ERR_MODULE_NOT_FOUND');
+                strictEqual(Reflect.get(error, 'url'), hookedUrl.replace(/hook-parent\.js$/, 'hook-missing.js'));
+                return true;
+            });
         } finally {
             loader.dispose();
         }
