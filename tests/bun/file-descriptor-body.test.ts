@@ -2,7 +2,7 @@ import { deepStrictEqual, strictEqual } from 'node:assert';
 import { file, write } from 'bun';
 import { fstatSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { withDescriptor } from '../_helpers/bun-file.ts';
+import { withDescriptor } from '../_helpers/bun-file';
 import { withTempDir } from '../_helpers/temp.ts';
 
 function readCurrent(fd: number, length: number): Buffer {

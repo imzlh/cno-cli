@@ -4,7 +4,7 @@ import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { withDescriptor } from '../_helpers/bun-file.ts';
+import { withDescriptor } from '../_helpers/bun-file';
 import { withTempDir } from '../_helpers/temp.ts';
 
 function stagingFiles(): string[] {
