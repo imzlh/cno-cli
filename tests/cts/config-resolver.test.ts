@@ -272,12 +272,12 @@ Deno.test('cts resolver: import map scopes use longest parent match with global 
     }
 });
 
-Deno.test('cts resolver upstream: ESM package subpaths do not add extensions or directory indexes', () => {
-    const root = makePosixTempDir('resolver-esm-package-subpath-strict');
+Deno.test('cts resolver: package subpaths use request operations for extension and index lookup', () => {
+    const root = makePosixTempDir('resolver-operation-package-subpath');
     try {
         const pkgDir = join(root, 'node_modules', 'package');
         mkdirSync(join(pkgDir, 'dir'), { recursive: true });
-        writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'package', type: 'module' }));
+        writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'package', version: '1.0.0', type: 'module' }));
         writeFileSync(join(pkgDir, 'module.js'), 'export const value = 1;\n');
         writeFileSync(join(pkgDir, 'esm.mjs'), 'export const value = 2;\n');
         writeFileSync(join(pkgDir, 'commonjs.cjs'), 'module.exports.value = 3;\n');
@@ -286,20 +286,22 @@ Deno.test('cts resolver upstream: ESM package subpaths do not add extensions or 
 
         const resolver = new ModuleResolver(createConfig({ cacheDir: joinPaths(root, '.cache') }), root, true);
         const parent = joinPaths(root, 'entry.mjs');
+        const importOptions = { operation: ModuleOperation.StaticImport };
+        const requireOptions = { operation: ModuleOperation.Require };
 
-        throws(() => resolver.resolve('package/module2', parent), /Cannot resolve "module2"/);
-        throws(() => resolver.resolve('package/module', parent), /Cannot resolve "module"/);
-        throws(() => resolver.resolve('package/esm', parent), /Cannot resolve "esm"/);
-        throws(() => resolver.resolve('package/commonjs', parent), /Cannot resolve "commonjs"/);
-        throws(() => resolver.resolve('package/dir', parent), /Cannot resolve "dir"/);
+        throws(() => resolver.resolve('package/module2', parent, importOptions), /Cannot resolve "module2"/);
+        throws(() => resolver.resolve('package/module', parent, importOptions), /Cannot resolve "module"/);
+        throws(() => resolver.resolve('package/esm', parent, importOptions), /Cannot resolve "esm"/);
+        throws(() => resolver.resolve('package/commonjs', parent, importOptions), /Cannot resolve "commonjs"/);
+        throws(() => resolver.resolve('package/dir', parent, importOptions), /Cannot resolve "dir"/);
 
-        const exact = resolver.resolve('package/extensionless', parent);
+        const exact = resolver.resolve('package/extensionless', parent, importOptions);
         strictEqual(exact.localPath, joinPaths(pkgDir, 'extensionless'));
-        strictEqual(exact.format, 'esm');
+        strictEqual(exact.fileKind, 'source');
+        strictEqual(moduleRef(exact), 'npm:package@1.0.0/extensionless');
 
-        const cjsParent = joinPaths(root, 'entry.cjs');
-        strictEqual(resolver.resolve('package/module', cjsParent, { cjs: true }).localPath, joinPaths(pkgDir, 'module.js'));
-        strictEqual(resolver.resolve('package/dir', cjsParent, { cjs: true }).localPath, joinPaths(pkgDir, 'dir', 'index.js'));
+        strictEqual(resolver.resolve('package/module', parent, requireOptions).localPath, joinPaths(pkgDir, 'module.js'));
+        strictEqual(resolver.resolve('package/dir', parent, requireOptions).localPath, joinPaths(pkgDir, 'dir', 'index.js'));
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -315,7 +317,7 @@ Deno.test('cts path: parentDirKey collapses same-dir file parents', () => {
     strictEqual(parentDirKey('npm:pkg@1.0.0/mod.js'), 'npm:pkg@1.0.0');
 });
 
-Deno.test('cts resolver: same-dir relative edges share exact resolve cache', () => {
+Deno.test('cts resolver: same-dir parents retain their own repeated request cache', () => {
     const root = makePosixTempDir('exact-resolve-cache');
     try {
         mkdirSync(root, { recursive: true });
@@ -336,9 +338,9 @@ Deno.test('cts resolver: same-dir relative edges share exact resolve cache', () 
 
         strictEqual(fromA.localPath, joinPaths(root, 'util.js'));
         strictEqual(fromB.localPath, fromA.localPath);
-        // Same object identity → exact-hit cache (not a fresh ModuleInfo).
-        ok(fromA === fromB, 'same-dir relative resolve must reuse exact cache entry');
-        ok(fromA === again, 'repeat resolve from same parent file must reuse exact cache entry');
+        strictEqual(moduleRef(fromA), moduleRef(fromB));
+        strictEqual(again, fromA);
+        strictEqual(resolver.resolve('./util.js', joinPaths(root, 'b.js')), fromB);
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -397,8 +399,11 @@ Deno.test('cts resolver: package imports use default condition from local packag
         const info = resolver.resolve('#add', joinPaths(root, 'main.ts'));
 
         strictEqual(info.localPath, joinPaths(root, 'add.ts'));
-        strictEqual(info.specPath, 'npm:@denotest/pkg-json-imports@1.0.0/add.ts');
-        strictEqual(info.format, 'esm');
+        strictEqual(moduleRef(info), 'npm:@denotest/pkg-json-imports@1.0.0/add.ts');
+        strictEqual(info.fileKind, 'source');
+        strictEqual(moduleRef(resolver.resolve('#add', joinPaths(root, 'main.ts'), {
+            operation: ModuleOperation.Require,
+        })), moduleRef(info));
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -431,8 +436,11 @@ Deno.test('cts resolver: package imports can redirect to an external package', (
         const info = resolver.resolve('#dep', joinPaths(root, 'main.ts'));
 
         strictEqual(info.localPath, joinPaths(depDir, 'index.js'));
-        strictEqual(info.specPath, 'npm:pkg-imports-dep@1.0.0/index.js');
-        strictEqual(info.format, 'cjs');
+        strictEqual(moduleRef(info), 'npm:pkg-imports-dep@1.0.0/index.js');
+        strictEqual(info.fileKind, 'source');
+        strictEqual(moduleRef(resolver.resolve('#dep', joinPaths(root, 'main.ts'), {
+            operation: ModuleOperation.Require,
+        })), moduleRef(info));
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -458,7 +466,7 @@ Deno.test('cts npm: package imports missing entries expose Node error code', () 
         }), root, true);
 
         throws(
-            () => resolver.resolve('#missing', joinPaths(root, 'index.js'), { cjs: true }),
+            () => resolver.resolve('#missing', joinPaths(root, 'index.js'), { operation: ModuleOperation.Require }),
             (error: NodeJS.ErrnoException) => {
                 strictEqual(error.code, 'ERR_PACKAGE_IMPORT_NOT_DEFINED');
                 ok(String(error.message).includes('#missing'));
@@ -493,8 +501,9 @@ Deno.test('cts npm: package exports without matching condition do not fall back 
             silent: true,
         }), root, true);
 
+        const parent = joinPaths(root, 'entry.mjs');
         throws(
-            () => resolver.resolve('condition-only-package', joinPaths(root, 'entry.mjs')),
+            () => resolver.resolve('condition-only-package', parent, { operation: ModuleOperation.StaticImport }),
             (error: NodeJS.ErrnoException) => {
                 strictEqual(error.code, 'ERR_PACKAGE_PATH_NOT_EXPORTED');
                 ok(String(error.message).includes('condition-only-package'));
@@ -502,9 +511,10 @@ Deno.test('cts npm: package exports without matching condition do not fall back 
             },
         );
 
-        const cjs = resolver.resolve('condition-only-package', joinPaths(root, 'entry.cjs'), { cjs: true });
-        strictEqual(cjs.localPath, joinPaths(pkgDir, 'require.cjs'));
-        strictEqual(cjs.format, 'cjs');
+        const required = resolver.resolve('condition-only-package', parent, { operation: ModuleOperation.Require });
+        strictEqual(required.localPath, joinPaths(pkgDir, 'require.cjs'));
+        strictEqual(required.fileKind, 'source');
+        strictEqual(moduleRef(required), 'npm:condition-only-package@1.0.0/require.cjs');
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -673,7 +683,7 @@ Deno.test('cts npm: dependency bin metadata cannot unlink or link outside the pa
             enableOxc: false,
             silent: true,
         }), root, true);
-        resolver.resolve('npm:parent@1.0.0', joinPaths(root, 'entry.ts'), { cjs: true });
+        resolver.resolve('npm:parent@1.0.0', joinPaths(root, 'entry.ts'), { operation: ModuleOperation.Require });
 
         strictEqual(readFileSync(joinPaths(parentDir, 'victim'), 'utf8'), 'keep\n');
         ok(!existsSync(joinPaths(parentDir, 'node_modules', '.bin', 'tool')));
@@ -715,7 +725,7 @@ Deno.test('cts npm: invalid dependency names cannot select cache or link paths',
             silent: true,
         }), root, true);
         throws(
-            () => resolver.resolve('npm:parent@1.0.0', joinPaths(root, 'entry.ts'), { cjs: true }),
+            () => resolver.resolve('npm:parent@1.0.0', joinPaths(root, 'entry.ts'), { operation: ModuleOperation.Require }),
             /Invalid npm package name/,
         );
         strictEqual(readFileSync(joinPaths(escapedDir, 'sentinel'), 'utf8'), 'keep\n');
@@ -752,19 +762,23 @@ Deno.test('cts npm: package directory subpaths prefer index.js over ts json and 
 
         const rootEntry = resolver.resolve('npm:package@1.0.0', joinPaths(root, 'entry.ts'));
         strictEqual(rootEntry.localPath, joinPaths(pkgDir, 'index.js'));
-        strictEqual(rootEntry.format, 'cjs');
+        strictEqual(rootEntry.fileKind, 'source');
+        strictEqual(moduleRef(rootEntry), 'npm:package@1.0.0/index.js');
 
-        const subdir = resolver.resolve('npm:package@1.0.0/subdir', joinPaths(root, 'entry.ts'), { cjs: true });
+        const subdir = resolver.resolve('npm:package@1.0.0/subdir', joinPaths(root, 'entry.ts'), { operation: ModuleOperation.Require });
         strictEqual(subdir.localPath, joinPaths(pkgDir, 'subdir', 'index.js'));
-        strictEqual(subdir.format, 'cjs');
+        strictEqual(subdir.fileKind, 'source');
+        strictEqual(moduleRef(subdir), 'npm:package@1.0.0/subdir/index.js');
 
-        const json = resolver.resolve('npm:package@1.0.0/json', joinPaths(root, 'entry.ts'), { cjs: true });
+        const json = resolver.resolve('npm:package@1.0.0/json', joinPaths(root, 'entry.ts'), { operation: ModuleOperation.Require });
         strictEqual(json.localPath, joinPaths(pkgDir, 'json', 'index.js'));
         strictEqual(json.fileKind, 'source');
+        strictEqual(moduleRef(json), 'npm:package@1.0.0/json/index.js');
 
-        const wasm = resolver.resolve('npm:package@1.0.0/wasm', joinPaths(root, 'entry.ts'), { cjs: true });
+        const wasm = resolver.resolve('npm:package@1.0.0/wasm', joinPaths(root, 'entry.ts'), { operation: ModuleOperation.Require });
         strictEqual(wasm.localPath, joinPaths(pkgDir, 'wasm', 'index.js'));
         strictEqual(wasm.fileKind, 'source');
+        strictEqual(moduleRef(wasm), 'npm:package@1.0.0/wasm/index.js');
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -819,7 +833,7 @@ Deno.test('cts npm: nested npm parents resolve dependency ranges from their own 
         const parentChild = resolver.resolve(
             '@denotest/different-nested-dep-child',
             'npm:@denotest/different-nested-dep@1.0.0/main.js',
-            { cjs: true },
+            { operation: ModuleOperation.Require },
         );
         strictEqual(parentChild.localPath, joinPaths(childV1Dir, 'main.js'));
         strictEqual(parentChild.specPath, 'npm:@denotest/different-nested-dep-child@1.0.0/main.js');
@@ -859,7 +873,7 @@ Deno.test('cts npm: local package lookup follows symlink real paths for private 
             enableOxc: false,
             silent: true,
         }), root, true);
-        const info = resolver.resolve('dep-fixture', joinPaths(linkPkg, 'index.js'), { cjs: true });
+        const info = resolver.resolve('dep-fixture', joinPaths(linkPkg, 'index.js'), { operation: ModuleOperation.Require });
 
         strictEqual(info.localPath, joinPaths(depDir, 'index.js'));
         strictEqual(info.specPath, 'npm:dep-fixture@1.0.0/index.js');
@@ -999,7 +1013,6 @@ Deno.test('cts resolver: trusts remote lock entries without revalidation', () =>
         lock.setModule({
             specPath: spec,
             localPath: stale,
-            format: 'esm',
             fileKind: 'source',
         });
         lock.flush();
@@ -1032,53 +1045,61 @@ Deno.test('cts resolver: trusts remote lock entries without revalidation', () =>
     }
 });
 
-Deno.test('cts resolver: trusts locked npm path and format without revalidation', () => {
-    const root = makePosixTempDir('stale-npm-format-lock');
+Deno.test('cts resolver: frozen request edges retain locked targets after package metadata changes', () => {
+    const root = makePosixTempDir('frozen-npm-request-lock');
     let resolver: ModuleResolver | null = null;
     try {
         const cacheDir = joinPaths(root, 'cache');
-        const pkgDir = joinPaths(cacheDir, 'npm', 'format-fixture@1.0.0');
+        const pkgDir = joinPaths(cacheDir, 'npm', 'lock-fixture@1.0.0');
         mkdirSync(pkgDir, { recursive: true });
         writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
-            name: 'format-fixture',
+            name: 'lock-fixture',
             version: '1.0.0',
-            main: 'index.js',
+            main: 'mod.js',
         }));
         writeFileSync(join(pkgDir, 'index.js'), 'module.exports = 1;\n');
         writeFileSync(join(pkgDir, 'mod.js'), 'export default 2;\n');
 
         const parent = `${root}/entry.ts`;
-        const staleSpec = 'npm:format-fixture@1.0.0/mod.js';
-        const lock = new LockStore(root, false);
-        lock.setModule({
-            specPath: staleSpec,
-            localPath: joinPaths(pkgDir, 'mod.js'),
-            format: 'esm',
-            fileKind: 'source',
+        const specifier = 'npm:lock-fixture@1.0.0';
+        const request = { operation: ModuleOperation.StaticImport, occurrence: 0 };
+        const config = createConfig({
+            cacheDir, enableOxc: false, cachedOnly: true, ignoreScripts: true, silent: true,
         });
-        lock.setSourceByKey(`esm\0npm:format-fixture@1.0.0\0${parent}\0`, staleSpec);
-        lock.flush();
-        lock.close();
+        resolver = new ModuleResolver(config, root);
+        const original = resolver.resolve(specifier, parent, request);
+        strictEqual(moduleRef(original), 'npm:lock-fixture@1.0.0/mod.js');
+        const profile = resolver.profileForRequest(request);
+        resolver.lockStore.setResolvedImportEdge({
+            parentSpecPath: parent, specifier, ...request, ...profile,
+            childSpecPath: moduleRef(original),
+        });
+        resolver.flushLock();
+        resolver.close();
+        writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
+            name: 'lock-fixture', version: '1.0.0', main: 'index.js',
+        }));
 
-        resolver = new ModuleResolver({
-            cacheDir,
-            enableHttp: true,
-            enableJsr: true,
-            enableNode: true,
-            enableCache: true,
-            enableOxc: false,
-            ignoreScripts: true,
-            nodeModulesMode: 'normal',
-            silent: true,
-            requestTimeout: 1000,
-            jsrCacheTTL: 0,
-            polyfill: '',
-            _offset: 0,
-        } as any, root, false);
-        const info = resolver.resolve('npm:format-fixture@1.0.0', parent);
+        resolver = new ModuleResolver(config, root, true);
+        resolver.clearFileResolutionCaches();
+        strictEqual(resolver.resolveForInspection(specifier, parent, request).localPath, joinPaths(pkgDir, 'index.js'));
+        const locked = resolver.resolve(specifier, parent, request);
+        strictEqual(locked.localPath, joinPaths(pkgDir, 'mod.js'));
+        strictEqual(moduleRef(locked), moduleRef(original));
+        resolver.close();
+        resolver = new ModuleResolver({ ...config, frozen: true }, root, true);
+        const info = resolver.resolve(specifier, parent, request);
 
         strictEqual(info.localPath, joinPaths(pkgDir, 'mod.js'));
-        strictEqual(info.format, 'esm');
+        strictEqual(info.fileKind, 'source');
+        strictEqual(moduleRef(info), moduleRef(original));
+        for (const [requestParent, operation] of [
+            [`${root}/other.ts`, ModuleOperation.StaticImport],
+            [parent, ModuleOperation.Require],
+        ] as const) {
+            throws(() => resolver!.resolve(specifier, requestParent, { ...request, operation }),
+                (error: Error) => error.kind === ErrorKind.LockFrozen);
+        }
     } finally {
         closeResolverQuietly(resolver);
         rmSync(root, { recursive: true, force: true });
@@ -1127,7 +1148,6 @@ Deno.test('cts npm: stale parent localPath does not redirect dependency lookup t
         lock.setModule({
             specPath: parentSpec,
             localPath: joinPaths(oldParentDir, 'index.js'),
-            format: 'cjs',
             fileKind: 'source',
         });
         lock.flush();
@@ -1148,7 +1168,7 @@ Deno.test('cts npm: stale parent localPath does not redirect dependency lookup t
             polyfill: '',
             _offset: 0,
         } as any, root, false);
-        const info = resolver.resolve('dep-fixture', parentSpec, { cjs: true });
+        const info = resolver.resolve('dep-fixture', parentSpec, { operation: ModuleOperation.Require });
 
         strictEqual(info.localPath, joinPaths(depDir, 'index.js'));
     } finally {
