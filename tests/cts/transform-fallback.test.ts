@@ -1,5 +1,6 @@
 import { deepStrictEqual, strictEqual, throws, ok } from 'node:assert';
 import { Transformer } from '../../cts/src/source/transform.ts';
+import { OxcSourceFeature, OxcTranspiler, type OxcModule } from '../../cts/src/oxc.ts';
 import { ModuleOperation } from '../../cts/src/types.ts';
 
 const engine = import.meta.use('engine');
@@ -50,7 +51,7 @@ Deno.test('cts: fallback rejects an escaped bun:bundle import', () => {
 
 Deno.test('cts: JS passthrough reuses parsed requests without lowering annotations or strings', () => {
     const transformer = new Transformer({ sourceMaps: false });
-    transformer.setOxcLoader(() => { throw new Error('passthrough must not load OXC'); });
+    transformer.setOxcLoader(() => null);
     const source = `/* @__PURE__ */
 const feature = '@ bun:bundle';
 import './static.js' with { type: 'json' };
@@ -82,4 +83,81 @@ const pending = import('./dynamic.js');`;
     deepStrictEqual(shebang.requests?.map(request => (
         String(shebang.code).slice(request.specifierStart, request.specifierEnd)
     )), ["'./static.js'", "'./type-binding.js'", "'./required.js'", "'./dynamic.js'"]);
+});
+
+Deno.test('cts: native analysis preserves JS passthrough and falls back without analysis support', () => {
+    const plain = 'export const value = 42;';
+    const plainBytes = engine.encodeString(plain);
+    const lazy = new Transformer({ sourceMaps: false });
+    lazy.setOxcLoader(() => { throw new Error('ordinary JS must not load OXC'); });
+    strictEqual(lazy.transform(plain, 'plain.js'), plain);
+    strictEqual(lazy.transformCaptureBytes(plainBytes, 'plain.js')?.code, plainBytes);
+
+    const source = "/* @__PURE__ */\nexport const value = '@ bun:bundle';";
+    const bytes = engine.encodeString(source);
+    const lowered = 'export const value = 42;';
+    const loweredBytes = engine.encodeString(lowered);
+    let featureFlags = 0;
+    let transforms = 0;
+    const analyzed: string[] = [];
+    const native: OxcModule = {
+        version: 'source-analysis-test',
+        analyzeSource(_source, kind) {
+            strictEqual(kind, 0);
+            analyzed.push('string');
+            return { featureFlags, requests: [] };
+        },
+        analyzeSourceBytes(_bytes, kind) {
+            strictEqual(kind, 0);
+            analyzed.push('bytes');
+            return { featureFlags, requests: [] };
+        },
+        transpile() {
+            transforms++;
+            return { code: lowered, deps: [] };
+        },
+        transpileSharedBytes() {
+            transforms++;
+            return { code: loweredBytes };
+        },
+        scanImports() { return []; },
+    };
+    const transformer = new Transformer({ sourceMaps: false });
+    transformer.setOxc(new OxcTranspiler(native));
+    strictEqual(transformer.transformCapture(source, 'annotations.js').code, source);
+    strictEqual(transformer.transformCaptureBytes(bytes, 'annotations.js')?.code, bytes);
+    strictEqual(transforms, 0);
+
+    featureFlags = OxcSourceFeature.Decorators;
+    const decorated = 'function identity(value) { return value; }\n@identity class Subject {}';
+    strictEqual(transformer.transform(decorated, 'decorated.js'), lowered);
+    strictEqual(transformer.transformCaptureBytes(engine.encodeString(decorated), 'decorated.js')?.code, loweredBytes);
+    strictEqual(transforms, 2);
+    deepStrictEqual(analyzed, ['string', 'bytes', 'string', 'bytes']);
+
+    for (const mode of ['missing', 'throwing'] as const) {
+        const fallback = new Transformer({ sourceMaps: false });
+        const unavailable: OxcModule = {
+            version: `source-analysis-${mode}`,
+            transpile() { throw new Error('native transform unavailable'); },
+            transpileBytes() { throw new Error('native byte transform unavailable'); },
+            scanImports() { return []; },
+        };
+        if (mode === 'throwing') {
+            unavailable.analyzeSource = unavailable.analyzeSourceBytes = () => {
+                throw new Error('native analysis unavailable');
+            };
+        }
+        fallback.setOxc(new OxcTranspiler(unavailable));
+        const input = `${decorated}\nexport const value = 42;`;
+        const outputs = [
+            fallback.transform(input, `${mode}.js`),
+            fallback.transformBytes(engine.encodeString(input), `${mode}.js`),
+        ];
+        for (const [index, output] of outputs.entries()) {
+            const compiled = new engine.Module(output, `${mode}-analysis-fallback-${index}.js`);
+            compiled.evalSync();
+            strictEqual(compiled.namespace.value, 42);
+        }
+    }
 });
