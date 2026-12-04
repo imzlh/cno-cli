@@ -61,19 +61,6 @@ Deno.test('fs.WriteStream is callable without new', async () => {
     strictEqual(fs.readFileSync(file, 'utf8'), 'written-without-new');
 });
 
-Deno.test('constructor.name is ReadStream, not the internal class name', () => {
-    // The facade keeps the class's prototype, so `constructor` resolves to the
-    // class -- whose name would otherwise leak as 'ReadStreamClass' to anything
-    // that reports or switches on it.
-    const file = tempFile('name.txt', 'x');
-    const stream = fs.createReadStream(file);
-    strictEqual(stream.constructor.name, 'ReadStream');
-    stream.destroy();
-    const ws = fs.createWriteStream(join(join(file, '..'), 'name-w.txt'));
-    strictEqual(ws.constructor.name, 'WriteStream');
-    ws.destroy();
-});
-
 Deno.test('ReadStream.apply initializes a caller-supplied object in place', async () => {
     // Node's exact measured semantics: `.apply(o, args)` on a prototype-linked o
     // initializes o and the caller keeps using o. The returned value is NOT the

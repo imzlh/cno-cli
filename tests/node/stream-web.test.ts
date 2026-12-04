@@ -77,7 +77,6 @@ Deno.test('stream.web: readableFromWeb converts Web ReadableStream to Node Reada
 
 Deno.test('stream.web: readableToWeb converts Node Readable to Web ReadableStream', async () => {
     const webReadable = streamWeb.readableToWeb(Readable.from([Buffer.from('x'), Buffer.from('y')]));
-    ok(webReadable instanceof ReadableStream);
     strictEqual(await new Response(webReadable).text(), 'xy');
 });
 

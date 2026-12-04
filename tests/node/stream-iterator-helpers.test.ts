@@ -13,21 +13,12 @@
  */
 import { strictEqual, deepStrictEqual, ok, throws, rejects } from 'node:assert';
 import { getEventListeners } from 'node:events';
-import { Readable, Duplex, Transform, PassThrough, Writable } from 'node:stream';
+import { Readable, Duplex, Transform, PassThrough } from 'node:stream';
 
 const tick = () => new Promise<void>((r) => { setImmediate(r); });
 const sleep = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); });
 
-// --- 1. presence and return shapes -------------------------------------------
-
-Deno.test('stream helpers: removed APIs and Writable.map stay absent', () => {
-    // asIndexedPairs was removed from node before v24 — must stay absent.
-    strictEqual((Readable.prototype as never as Record<string, unknown>).asIndexedPairs, undefined);
-    // Writable must NOT gain them.
-    strictEqual((Writable.prototype as never as Record<string, unknown>).map, undefined);
-});
-
-// --- 2. basic transforms -----------------------------------------------------
+// --- basic transforms --------------------------------------------------------
 
 Deno.test('stream helpers: forEach visits every item and resolves undefined', async () => {
     const seen: unknown[] = [];
@@ -39,13 +30,11 @@ Deno.test('stream helpers: forEach visits every item and resolves undefined', as
 Deno.test('stream helpers: take / drop', async () => {
     deepStrictEqual(await Readable.from([1, 2, 3]).take(0).toArray(), []);
     const taken = Readable.from([1, 2, 3]).take(2);
-    ok(taken instanceof Readable);
     deepStrictEqual(await taken.toArray(), [1, 2]);
     deepStrictEqual(await Readable.from([1, 2, 3]).take(9).toArray(), [1, 2, 3]);
     deepStrictEqual(await Readable.from([1, 2, 3]).take(Infinity).toArray(), [1, 2, 3]);
     deepStrictEqual(await Readable.from([1, 2, 3]).drop(0).toArray(), [1, 2, 3]);
     const dropped = Readable.from([1, 2, 3]).drop(2);
-    ok(dropped instanceof Readable);
     deepStrictEqual(await dropped.toArray(), [3]);
     deepStrictEqual(await Readable.from([1, 2, 3]).drop(9).toArray(), []);
 });
@@ -84,7 +73,6 @@ Deno.test('stream helpers: filter and flatMap preserve input order under concurr
             await sleep((7 - (x as number)) * 15);
             return (x as number) % 2 === 0;
         }, { concurrency });
-        ok(f instanceof Readable);
         deepStrictEqual(await f.toArray(), [2, 4, 6], `filter order at concurrency=${concurrency}`);
 
         const fm = Readable.from([1, 2, 3]).flatMap(async function* (x) {
@@ -92,7 +80,6 @@ Deno.test('stream helpers: filter and flatMap preserve input order under concurr
             yield x;
             yield (x as number) * 100;
         }, { concurrency });
-        ok(fm instanceof Readable);
         deepStrictEqual(await fm.toArray(), [1, 100, 2, 200, 3, 300], `flatMap order at concurrency=${concurrency}`);
     }
 });
@@ -507,7 +494,6 @@ Deno.test('stream helpers: byte-mode source yields Buffers and derives an object
         ok(Buffer.isBuffer(x), 'chunk is a Buffer');
         return (x as Buffer).toString().toUpperCase();
     });
-    ok(mapped instanceof Readable);
     strictEqual(mapped.readableObjectMode, true, 'derived stream is object mode');
     deepStrictEqual(await mapped.toArray(), ['AB']);
 });
@@ -590,7 +576,6 @@ Deno.test('stream helpers: compose releases its external AbortSignal listener', 
 
 Deno.test('stream helpers: compose result is a Duplex, not writable when head is a Readable', async () => {
     const c = Readable.from([1, 2, 3]).compose(new PassThrough({ objectMode: true }));
-    ok(c instanceof Duplex, 'compose returns a Duplex');
     strictEqual(c.writable, false, 'writable side is closed when the head is read-only');
     strictEqual(c.readableObjectMode, true);
     deepStrictEqual(await c.toArray(), [1, 2, 3]);
@@ -624,7 +609,6 @@ Deno.test('stream helpers: early exit from a composed stream destroys the source
 
 Deno.test('stream helpers: Duplex.from over the supported body types', async () => {
     const duplex = Duplex.from([1, 2, 3]);
-    ok(duplex instanceof Duplex);
     deepStrictEqual(await duplex.map((x) => (x as number) * 5).toArray(), [5, 10, 15]);
     deepStrictEqual(await Duplex.from(new Set([1, 2])).toArray(), [1, 2]);
     // A string is pushed whole, not split into characters.

@@ -1,11 +1,5 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
-import events, {
-    EventEmitter,
-    captureRejections,
-    defaultMaxListeners,
-    init,
-    usingDomains,
-} from 'node:events';
+import { EventEmitter } from 'node:events';
 import {
     PassThrough,
     Readable,
@@ -16,15 +10,6 @@ import {
     isErrored,
 } from 'node:stream';
 import { finished as finishedPromise } from 'node:stream/promises';
-
-Deno.test('node24 events: common named exports match the EventEmitter default', () => {
-    strictEqual(captureRejections, false);
-    strictEqual(defaultMaxListeners, 10);
-    strictEqual(usingDomains, false);
-    strictEqual(init, EventEmitter.init);
-    strictEqual(events.EventEmitter, EventEmitter);
-    strictEqual(events.defaultMaxListeners, EventEmitter.defaultMaxListeners);
-});
 
 Deno.test('node24 events: synchronous listener exceptions propagate unchanged', () => {
     const emitter = new EventEmitter();

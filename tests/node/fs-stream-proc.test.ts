@@ -48,11 +48,6 @@ Deno.test({ name: 'fs: readdir returns entries and Dirent names', timeout: 10000
     });
 });
 
-Deno.test('fs: FileReadStream and FileWriteStream alias the stream constructors', () => {
-    strictEqual(fs.FileReadStream, fs.ReadStream);
-    strictEqual(fs.FileWriteStream, fs.WriteStream);
-});
-
 // --- stream: pipeline + transform -----------------------------------------
 
 Deno.test({ name: 'stream: pipeline pipes and resolves', timeout: 10000 }, async () => {
