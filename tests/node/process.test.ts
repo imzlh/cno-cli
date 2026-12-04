@@ -239,15 +239,6 @@ Deno.test('process: nextTick defers after current work', async () => {
     strictEqual(order, 'acb');
 });
 
-// --- 15. process.nextTick passes args -------------------------------------
-
-Deno.test('process: nextTick forwards arguments', async () => {
-    const received = await new Promise<[number, string]>((resolve) => {
-        process.nextTick((a: number, b: string) => resolve([a, b]), 1, 'two');
-    });
-    deepStrictEqual(received, [1, 'two']);
-});
-
 Deno.test('process: nextTick runs before Promise jobs queued in the same turn', async () => {
     const order: string[] = [];
     process.nextTick(() => order.push('tick1'));

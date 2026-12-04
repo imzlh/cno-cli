@@ -20,13 +20,6 @@ async function runScript(dir: string, source: string): Promise<RunResult> {
     };
 }
 
-/** Renders `expr` through the GLOBAL console and returns the single output line. */
-async function renderGlobal(dir: string, expr: string): Promise<string> {
-    const res = await runScript(dir, `console.log(${expr});\n`);
-    strictEqual(res.code, 0, `probe exited ${res.code}: ${res.stderr}`);
-    return res.stdout;
-}
-
 const globalCases: [name: string, prefix: string, cases: [expression: string, expected: string, compareNode?: boolean][]][] = [
     ['global console: typed arrays report the element count, not byteLength', 'gconsole-ta', [
         ['new Float64Array([1.5])', 'Float64Array(1) [ 1.5 ]', true],
@@ -96,9 +89,10 @@ const globalCases: [name: string, prefix: string, cases: [expression: string, ex
 for (const [name, prefix, cases] of globalCases) {
     Deno.test(name, async () => {
         await withTempDir(prefix, async (dir) => {
-            for (const [expression, expected] of cases) {
-                strictEqual(await renderGlobal(dir, expression), expected);
-            }
+            const source = cases.map(([expression]) => `console.log(${expression});`).join('\n');
+            const result = await runScript(dir, source);
+            strictEqual(result.code, 0, `probe exited ${result.code}: ${result.stderr}`);
+            strictEqual(result.stdout, cases.map(([, expected]) => expected).join('\n'));
         });
     });
 }
