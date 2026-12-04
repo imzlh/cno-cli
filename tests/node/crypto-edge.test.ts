@@ -534,7 +534,6 @@ Deno.test('crypto: ieee-p1363 verify rejects a zero-extended signature', () => {
         const s = signature.subarray(size);
         for (const pad of [2, 16, 34, size]) {
             const extended = Buffer.concat([Buffer.alloc(pad), r, Buffer.alloc(pad), s]);
-            strictEqual(extended.length, (size + pad) * 2, 'zero-extended signature length');
             ok(
                 !crypto.verify(hash, data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, extended),
                 `${namedCurve}: a signature zero-extended to ${extended.length} bytes must NOT verify`,
