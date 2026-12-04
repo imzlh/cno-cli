@@ -4,6 +4,7 @@ import { formatError } from '../../cts/src/errors';
 import { LoaderExtensions } from '../../cts/src/extensions/registry';
 import { ImportScanner } from '../../cts/src/import-scanner';
 import { ResolverSourceLoader } from '../../cts/src/load/adapter';
+import { sourceLocationUrl } from '../../cts/src/load/location';
 import { LockStore } from '../../cts/src/lock';
 import { registerModuleHooks } from '../../cts/src/module-hooks';
 import { tryLoadOxc, type OxcTranspiler } from '../../cts/src/oxc';
@@ -17,7 +18,7 @@ import { V4Runtime } from '../../cts/src/runtime/v4';
 import { Transformer } from '../../cts/src/source/transform';
 import { createCompilerCache } from '../../cts/src/source/compiler-options';
 import { ModuleOperation, type ConfigOptions, type RuntimeConfig } from '../../cts/src/types';
-import { dirname, joinPaths, resolvePath, toPosixPath } from '../../cts/src/utils/path';
+import { dirname, isAbsolute, joinPaths, normalizePath, resolvePath, toFileUrl, toPosixPath } from '../../cts/src/utils/path';
 import { log } from '../../cts/src/utils/log';
 import { CHANNEL_REQUEST_EXIT_CODE, RUNTIME_CHANNEL_NAMESPACE } from '../channels';
 
@@ -164,19 +165,31 @@ export function createLoaderApplication(
         });
         resources.register(() => runtime.dispose());
         if (options.execution !== false) {
+            const nodeParentRef = (parent: string): string => {
+                if (!isAbsolute(parent)) return parent;
+                try { return runtime.location(parent).specPath; } catch {}
+                return toFileUrl(normalizePath(parent));
+            };
             const disposeBridge = installModuleLoader({
                 get entry() { return runtime.entry; },
-                resolve: (specifier, parent) => runtime.resolve(specifier, parent, { operation: ModuleOperation.Require }),
-                require: (specifier, parent) => runtime.require(specifier, parent),
+                resolve: (specifier, parent) => runtime.resolve(specifier, nodeParentRef(parent), { operation: ModuleOperation.Require }),
+                require: (specifier, parent) => runtime.require(specifier, nodeParentRef(parent)),
                 requireLocation: location => runtime.requireLocation(runtime.location(location.specPath)),
-                requireSource: (source, filename) => runtime.requireSource(source, filename),
+                requireSource: (source, filename) => {
+                    const localPath = normalizePath(filename);
+                    return runtime.requireSource(source, toFileUrl(localPath), { localPath });
+                },
                 getModule: specifier => runtime.getModule(specifier),
             }, {
                 builtinModules: [...builtinModuleNames(), ...BUN_MODULES],
                 moduleHooks: { registerModuleHooks },
                 resolveForInspection: (specifier, parent, inspectOptions) => {
                     runtime.assertOpen();
+                    parent = nodeParentRef(parent);
+                    let parentURL: string | undefined;
+                    try { parentURL = sourceLocationUrl(runtime.location(parent)); } catch {}
                     return loader.resolveForInspection(specifier, parent, {
+                        parentURL,
                         operation: inspectOptions?.esm === true ? ModuleOperation.StaticImport : ModuleOperation.Require,
                         conditions: config.conditions,
                     });

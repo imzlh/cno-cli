@@ -187,7 +187,14 @@ Deno.test('cache command: absolute entry discovers its project config and runs f
             imports: { 'configured-dependency': './dependency.ts' },
         }));
         writeFileSync(join(project, 'dependency.ts'), 'export const configured = true;\n');
-        writeFileSync(entry, 'import { configured } from "configured-dependency"; console.log(`FROZEN:${configured}`);\n');
+        writeFileSync(entry, `
+            import { createRequire } from 'node:module';
+            import { configured } from 'configured-dependency';
+            const lexical = require('configured-dependency');
+            const request = 'configured-dependency';
+            const required = createRequire(import.meta.url)(request);
+            console.log('FROZEN:' + (configured && lexical === required));
+        `);
 
         const output = await new Deno.Command(execPath, {
             args: ['cache', '--silent', '--no-oxc', `--cache-dir=${cacheDir}`, entry],

@@ -130,6 +130,8 @@ Deno.test('cts resolver: suffix identities preserve physical parents and canonic
     try {
         const mapDir = joinPaths(root, 'config');
         const target = joinPaths(mapDir, 'targets', 'dep.ts');
+        const literalPath = `${target}#view`;
+        const parent = joinPaths(root, 'entry.ts');
         const child = joinPaths(mapDir, 'targets', 'child.ts');
         const coldChild = joinPaths(mapDir, 'targets', 'cold-child.ts');
         const suffix = '?redirect=./nested/../../../../elsewhere#fragment/part';
@@ -139,10 +141,12 @@ Deno.test('cts resolver: suffix identities preserve physical parents and canonic
         writeFileSync(join(mapDir, 'import_map.json'), JSON.stringify({
             imports: {
                 exact: `./targets/dep.ts${suffix}`,
+                view: './targets/dep.ts#view',
                 'prefix/': './targets/',
             },
         }));
         writeFileSync(target, 'export const value = 1;\n');
+        writeFileSync(literalPath, 'export const value = "literal";\n');
         writeFileSync(child, 'export const value = 2;\n');
         writeFileSync(coldChild, 'export const value = 3;\n');
         const pkgDir = joinPaths(mapDir, 'targets', 'node_modules', 'suffix-child');
@@ -161,16 +165,22 @@ Deno.test('cts resolver: suffix identities preserve physical parents and canonic
             silent: true,
         });
         resolver = new ModuleResolver(config, root);
-        const exact = resolver.resolve('exact', joinPaths(root, 'entry.ts'));
+        const literal = resolver.resolve(literalPath, parent);
+        strictEqual(literal.localPath, literalPath);
+        strictEqual(literal.specPath, toFileUrl(literalPath));
+        const view = resolver.resolve('view', parent);
+        strictEqual(view.localPath, target);
+        strictEqual(view.specPath, `${toFileUrl(target)}#view`);
+        const exact = resolver.resolve('exact', parent);
         const prefix = await resolver.resolveAsync(
             `prefix/dep.ts${hash}`,
-            joinPaths(root, 'entry.ts'),
+            parent,
         );
 
         strictEqual(exact.localPath, target);
-        strictEqual(exact.specPath, `${target}${suffix}`);
+        strictEqual(exact.specPath, `${toFileUrl(target)}${suffix}`);
         strictEqual(prefix.localPath, target);
-        strictEqual(prefix.specPath, `${target}${hash}`);
+        strictEqual(prefix.specPath, `${toFileUrl(target)}${hash}`);
         const resolvedChild = resolver.resolve('./child.ts', exact.specPath);
         strictEqual(resolvedChild.localPath, child);
         strictEqual((await resolver.resolveAsync('./child.ts', prefix.specPath)).localPath, child);
@@ -192,15 +202,28 @@ Deno.test('cts resolver: suffix identities preserve physical parents and canonic
         }
 
         const profile = resolver.profileForRequest();
-        resolver.lockStore.setResolvedImportEdge({
-            parentSpecPath: exact.specPath, specifier: './child.ts', occurrence: 0,
-            operation: ModuleOperation.StaticImport, ...profile, childSpecPath: resolvedChild.specPath,
-        });
+        for (const [parentSpecPath, specifier, childSpecPath] of [
+            [exact.specPath, './child.ts', resolvedChild.specPath],
+            [parent, 'view', view.specPath],
+            [parent, literalPath, literal.specPath],
+        ]) {
+            resolver.lockStore.setResolvedImportEdge({
+                parentSpecPath, specifier, childSpecPath, occurrence: 0,
+                operation: ModuleOperation.StaticImport, ...profile,
+            });
+        }
         resolver.flushLock();
         resolver.close();
+        rmSync(target);
+        rmSync(literalPath);
         resolver = new ModuleResolver(config, root, true);
+        const coldParent = joinPaths(root, 'cold.ts');
+        deepStrictEqual(resolver.resolve('view', coldParent), view);
+        deepStrictEqual(resolver.resolve(literalPath, coldParent), literal);
         strictEqual(resolver.resolve('./cold-child.ts', exact.specPath).localPath, coldChild);
         config.frozen = true;
+        deepStrictEqual(resolver.resolve('view', parent), view);
+        deepStrictEqual(resolver.resolve(literalPath, parent), literal);
         strictEqual(resolver.resolve('./child.ts', exact.specPath).localPath, child);
         throws(() => resolver!.resolve('./child.ts', target), (error: Error) => error.kind === ErrorKind.LockFrozen);
     } finally {
@@ -224,6 +247,9 @@ Deno.test('cts resolver: import map scopes use longest parent match with global 
                     'outer-only': './outer.ts',
                 },
                 './src/nested/': { dep: './nested.ts' },
+                './src/nested/parent.ts?redirect=./nested/../../../../outside#tail': { scoped: './outer.ts' },
+                './src/%23literal/': { dep: './outer.ts' },
+                '.\\backslash\\': { dep: './outer.ts' },
             },
         }));
         writeFileSync(join(root, 'global.ts'), 'export const source = "global";\n');
@@ -255,6 +281,13 @@ Deno.test('cts resolver: import map scopes use longest parent match with global 
             joinPaths(root, 'entry.ts'),
         );
         strictEqual(resolver.resolve('dep', suffixedParent.specPath).localPath, joinPaths(root, 'nested.ts'));
+        strictEqual(resolver.resolve('scoped', suffixedParent.specPath).localPath, joinPaths(root, 'outer.ts'));
+        strictEqual(resolver.resolve('dep', toFileUrl(joinPaths(root, 'src', '#literal', 'entry.ts'))).localPath,
+            joinPaths(root, 'outer.ts'));
+        strictEqual(resolver.resolve('dep', toFileUrl(joinPaths(root, 'backslash', 'entry.ts'))).localPath,
+            joinPaths(root, 'outer.ts'));
+        strictEqual(resolver.resolve('dep', toFileUrl(joinPaths(root, 'backslash-other', 'entry.ts'))).localPath,
+            joinPaths(root, 'global.ts'));
         strictEqual(
             resolver.resolve('fallback', joinPaths(root, 'src', 'nested', 'entry.ts')).localPath,
             joinPaths(root, 'global-fallback.ts'),
@@ -369,7 +402,7 @@ Deno.test('cts resolver: tsconfig paths resolve relative to baseUrl', () => {
         const info = resolver.resolve('@alias/dep', joinPaths(root, 'src', 'nested', 'entry.ts'));
 
         strictEqual(info.localPath, joinPaths(root, 'src', 'aliases', 'dep.ts'));
-        strictEqual(info.specPath, info.localPath);
+        strictEqual(info.specPath, toFileUrl(info.localPath));
         strictEqual(info.fileKind, 'source');
     } finally {
         rmSync(root, { recursive: true, force: true });
@@ -524,32 +557,45 @@ Deno.test('cts npm: canonical exported targets reload without reopening deep imp
     const root = makePosixTempDir('pkg-canonical-export-target');
     try {
         const cacheDir = joinPaths(root, 'cache');
-        const pkgDir = joinPaths(cacheDir, 'npm', 'canonical-package@1.0.0');
-        mkdirSync(joinPaths(pkgDir, 'src'), { recursive: true });
-        writeFileSync(joinPaths(pkgDir, 'package.json'), JSON.stringify({
-            name: 'canonical-package',
-            version: '1.0.0',
-            type: 'module',
-            exports: {
-                './feature': './src/feature.js',
-            },
-        }));
-        writeFileSync(joinPaths(pkgDir, 'src/feature.js'), 'export { value } from "./internal.js";\n');
-        writeFileSync(joinPaths(pkgDir, 'src/internal.js'), 'export const value = 1;\n');
+        for (const pkgDir of [
+            joinPaths(cacheDir, 'npm', 'canonical-package@1.0.0'),
+            joinPaths(root, 'node_modules', 'canonical-package'),
+        ]) {
+            mkdirSync(joinPaths(pkgDir, 'src'), { recursive: true });
+            writeFileSync(joinPaths(pkgDir, 'package.json'), JSON.stringify({
+                name: 'canonical-package',
+                version: '1.0.0',
+                type: 'module',
+                exports: {
+                    './feature': './src/feature.js',
+                },
+            }));
+            const target = joinPaths(pkgDir, 'src/feature.js');
+            writeFileSync(target, 'export { value } from "./internal.js";\n');
+            writeFileSync(joinPaths(pkgDir, 'src/internal.js'), 'export const value = 1;\n');
 
-        const resolver = new ModuleResolver(createConfig({
-            cacheDir,
-            enableOxc: false,
-            silent: true,
-        }), root, true);
-        const feature = resolver.resolve('npm:canonical-package@1.0.0/feature', joinPaths(root, 'entry.mjs'));
-        strictEqual(feature.specPath, 'npm:canonical-package@1.0.0/src/feature.js');
-        strictEqual(resolver.getInfo(feature.specPath).localPath, joinPaths(pkgDir, 'src/feature.js'));
+            const resolver = new ModuleResolver(createConfig({
+                cacheDir,
+                enableOxc: false,
+                silent: true,
+            }), root, true);
+            try {
+                const parent = joinPaths(root, 'entry.mjs');
+                const feature = resolver.resolve('npm:canonical-package@1.0.0/feature', parent);
+                strictEqual(feature.specPath, 'npm:canonical-package@1.0.0/src/feature.js');
+                strictEqual(resolver.getInfo(feature.specPath).localPath, target);
+                for (const specifier of [target, toFileUrl(target), toFileUrl(target).replace(/feature\.js$/, '%66eature.js')]) {
+                    deepStrictEqual(resolver.resolve(specifier, parent), feature);
+                }
 
-        throws(
-            () => resolver.resolve('npm:canonical-package@1.0.0/src/feature.js', joinPaths(root, 'entry.mjs')),
-            (error: NodeJS.ErrnoException) => error.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED',
-        );
+                throws(
+                    () => resolver.resolve('npm:canonical-package@1.0.0/src/feature.js', parent),
+                    (error: NodeJS.ErrnoException) => error.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED',
+                );
+            } finally {
+                resolver.close();
+            }
+        }
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

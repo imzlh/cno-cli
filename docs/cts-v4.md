@@ -77,10 +77,14 @@ evaluation; changing the user realm's JSON methods does not change the payload.
 ## Identity And Resolution
 
 `specPath` is the canonical module identity. `localPath` identifies readable
-source/cache bytes and may differ from it. Payload views have distinct module
-identities while retaining the source location needed for relative resolution.
+source/cache bytes and may differ from it. Ordinary local files use encoded
+file URLs, so filesystem paths and equivalent file URLs share one identity.
+Literal query/fragment characters in filenames are encoded separately from
+request suffixes. npm, builtins, packs and custom providers own their identities.
+Payload views have distinct module identities while retaining the source
+location needed for relative resolution.
 Query/hash suffixes and original hook URLs must survive canonicalization and
-import.meta conversion.
+import.meta conversion. Hook URL metadata does not create another graph identity.
 
 Each scanned request retains its occurrence, operation, decoded specifier,
 attributes and optional UTF-16 source span. Resolution also records effective
@@ -184,7 +188,7 @@ explicitly rather than silently applying incorrect line/column offsets.
 
 ## Lock And JSPACK
 
-The resolution lock uses schema 5. Its module rows retain canonical specifier,
+The resolution lock uses schema 6. Its module rows retain canonical specifier,
 readable path and payload kind. Ordered requests and resolved edges are separate
 from source/artifact content: edges retain parent, occurrence, operation,
 specifier, conditions, attributes, policy version and target. Writable cache

@@ -1,6 +1,6 @@
 import { loadConfigFile } from '../../cts/src/config';
 import type { ConfigOptions } from '../../cts/src/types';
-import { joinPaths } from '../../cts/src/utils/path';
+import { joinPaths, toFileUrl } from '../../cts/src/utils/path';
 import { CliCommandError } from '../command-error';
 import { flagsToConfig } from '../config';
 import { publishChannel, CHANNEL_MAIN_SCRIPT } from '../channels';
@@ -45,7 +45,7 @@ export async function runEval(opts: EvalOpts): Promise<void> {
         const code = flags.print === true
             ? `console.log(await (${opts.code}))`
             : opts.code;
-        await runtime.evaluateSourceEntry(code, evalPath, { lang: ext });
+        await runtime.evaluateSourceEntry(code, toFileUrl(evalPath), { lang: ext, localPath: evalPath });
         resolver.flushLock();
     } catch (e) {
         if (e instanceof CliCommandError) throw e;

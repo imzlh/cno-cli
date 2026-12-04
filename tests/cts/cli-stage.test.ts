@@ -256,9 +256,12 @@ Deno.test({ name: 'cli stage: run supports local query hash imports and BOM sour
                 const child = './dep.mjs';
                 const dynamic = await import(child);
                 const required = require(child);
+                const byUrl = await import(import.meta.resolve(child));
+                const byPath = await import(require.resolve(child));
+                const byDot = await import(__dirname + '/./dep.mjs');
                 return {
                     url: import.meta.url,
-                    identity: dependency === dynamic && dynamic === required,
+                    identity: dependency === dynamic && dynamic === required && required === byUrl && byUrl === byPath && byPath === byDot,
                     resolved: import.meta.resolve(child).endsWith('/dep.mjs') &&
                         require.resolve(child).replaceAll('\\\\', '/').endsWith('/dep.mjs'),
                 };
@@ -269,21 +272,40 @@ Deno.test({ name: 'cli stage: run supports local query hash imports and BOM sour
                 throw new Error('missing dependency loaded');
             }
         `);
-        const suffixes = ['?redirect=./nested/../value#tail', '#nested/part'];
-        const literalParent = join(root, 'parent.mjs#nested', 'part');
+        const suffixes = ['?redirect=./nested/../value#tail', '#nested/part.mjs'];
+        const parentUrl = pathToFileURL(join(root, 'parent.mjs')).href;
+        const literalParent = join(root, 'parent.mjs#nested', 'part.mjs');
+        const percentPath = join(root, 'percent%20name.mjs');
+        const spacedPath = join(root, 'percent name.mjs');
         await Deno.mkdir(join(root, 'parent.mjs#nested'));
-        await Deno.writeTextFile(literalParent, 'export {};\n');
+        await Deno.writeTextFile(literalParent, 'export const marker = "literal"; export const url = import.meta.url;\n');
+        await Deno.writeTextFile(percentPath, 'export const marker = "percent"; export const url = import.meta.url;\n');
+        await Deno.writeTextFile(spacedPath, 'export const marker = "space";\n');
         await Deno.writeTextFile(join(root, 'query.ts'), `
             import './hello.js?a=b#c';
             import './hello.ts?a=b#c';
             import * as first from './parent.mjs${suffixes[0]}';
             import * as second from './parent.mjs${suffixes[1]}';
+            import * as firstUrl from ${JSON.stringify(parentUrl + suffixes[0])};
+            import * as literal from ${JSON.stringify(literalParent)};
+            import * as literalUrl from ${JSON.stringify(pathToFileURL(literalParent).href)};
+            import * as percent from ${JSON.stringify(percentPath)};
+            import * as percentUrl from ${JSON.stringify(pathToFileURL(percentPath).href)};
+            import * as spaced from ${JSON.stringify(pathToFileURL(spacedPath).href)};
             const modules = [await first.load(), await second.load()];
             const before = await second.missing('./missing.js');
             require.resolve(${JSON.stringify(literalParent)});
             const after = await second.missing('././missing.js');
             console.log('VIEWS:' + JSON.stringify({
                 distinct: first !== second,
+                aliases: first === firstUrl && first === await import(${JSON.stringify(parentUrl + suffixes[0])}) &&
+                    second === await import(${JSON.stringify(parentUrl + suffixes[1])}) &&
+                    require(${JSON.stringify(parentUrl + suffixes[0])}) === first &&
+                    require(${JSON.stringify(parentUrl + suffixes[1])}) === second,
+                literal: literal === literalUrl && literal !== second && literal.marker === 'literal' &&
+                    literal.url === ${JSON.stringify(pathToFileURL(literalParent).href)},
+                percent: percent === percentUrl && percent !== spaced && percent.marker === 'percent' &&
+                    spaced.marker === 'space' && percent.url === ${JSON.stringify(pathToFileURL(percentPath).href)},
                 modules,
                 missing: [before, after],
             }));
@@ -300,8 +322,11 @@ Deno.test({ name: 'cli stage: run supports local query hash imports and BOM sour
             ok(views, query.stdout);
             deepStrictEqual(JSON.parse(views.slice('VIEWS:'.length)), {
                 distinct: true,
+                aliases: true,
+                literal: true,
+                percent: true,
                 modules: suffixes.map(suffix => ({
-                    url: pathToFileURL(join(root, 'parent.mjs')).href + suffix,
+                    url: parentUrl + suffix,
                     identity: true,
                     resolved: true,
                 })),

@@ -5,7 +5,7 @@ import { loadPack } from '../../cts/src/pack/reader';
 import { BinResolver } from '../tasks';
 import { log } from '../../cts/src/utils/log';
 import { errMsg } from '../../cts/src/utils/misc';
-import { extname } from '../../cts/src/utils/path';
+import { extname, toFileUrl } from '../../cts/src/utils/path';
 import type { ConfigOptions } from '../../cts/src/types';
 import { dispatchLoadEvent } from '../../cts/src/runtime/event-mux';
 import { entryAndDir, entryUrl, hasUrlScheme, sourceExtension } from '../utils';
@@ -157,10 +157,10 @@ export async function runFile(opts: RunOpts): Promise<void> {
             // Extensionless local files default to TypeScript; URL-like entries use the normal loader.
             if (isStdin) {
                 const source = await readStdinSource();
-                const options = { lang: sourceLang };
+                const options = { lang: sourceLang, localPath: runEntry };
                 namespace = asMain
-                    ? await runtime.evaluateSourceEntry(source, runEntry, options)
-                    : await runtime.evaluateSource(source, runEntry, options);
+                    ? await runtime.evaluateSourceEntry(source, toFileUrl(runEntry), options)
+                    : await runtime.evaluateSource(source, toFileUrl(runEntry), options);
             } else {
                 let location = await runtime.resolveAsync(runEntry, parent);
                 const lang = npmBinSourceEntry ? 'js' : !resolved.npmBin && (

@@ -95,6 +95,10 @@ function externalLocalId(m: ScanModule): string {
 }
 
 function localSpecifierSuffix(m: ScanModule): string {
+    if (schemeId(m.specPath) === 'file') {
+        const start = m.specPath.search(/[?#]/);
+        return start === -1 ? '' : m.specPath.slice(start);
+    }
     if (!m.specPath.startsWith(m.localPath)) return '';
     const suffix = m.specPath.slice(m.localPath.length);
     return suffix.startsWith('?') || suffix.startsWith('#') ? suffix : '';
@@ -152,7 +156,7 @@ function classifyModules(modules: ScanModule[], workspaceRoots: string[]): Class
             for (const root of workspaceRoots) {
                 const rel = relativePath(root, m.localPath);
                 if (rel !== null) {
-                    id = `pack:/${rel}${localSpecifierSuffix(m)}`;
+                    id = `pack:/${rel.split('/').map(encodeURIComponent).join('/')}${localSpecifierSuffix(m)}`;
                     break;
                 }
             }

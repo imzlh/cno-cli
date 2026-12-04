@@ -9,7 +9,8 @@ import {
 import { createConfig } from '../../cts/src/config.ts';
 import { ResolverSourceLoader } from '../../cts/src/load/adapter.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
-import { joinPaths } from '../../cts/src/utils/path.ts';
+import { V4Runtime } from '../../cts/src/runtime/v4.ts';
+import { joinPaths, toFileUrl } from '../../cts/src/utils/path.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
 Deno.test('module hooks: resolve chain snapshots registrations and retains context defaults', () => {
@@ -125,29 +126,75 @@ Deno.test('module hooks: skipped chains require an explicit short circuit', () =
 });
 
 Deno.test('module hooks: returning an earlier nextResolve result preserves its location', async () => {
-    await withTempDir('module-hook-location', root => {
+    await withTempDir('module-hook-location', async root => {
         const directory = root.replaceAll('\\', '/');
         const parent = joinPaths(directory, 'entry.js');
         const first = joinPaths(directory, 'first.js');
         const second = joinPaths(directory, 'second.js');
-        for (const filename of [parent, first, second]) Deno.writeTextFileSync(filename, 'export {};');
+        const firstUrl = toFileUrl(first);
+        const rawUrl = firstUrl.replace(/first\.js$/, '%66irst.js').replace(/^file:/, 'FILE:');
+        const source = `
+            import * as self from ${JSON.stringify(firstUrl)};
+            export { self };
+            export const url = import.meta.url;
+            export function load() { return require('./second.js'); }
+        `;
+        Deno.writeTextFileSync(parent, 'export {};');
+        Deno.writeTextFileSync(first, source);
+        Deno.writeTextFileSync(second, 'export const value = "second";');
         const resolver = new ModuleResolver(createConfig({
             cacheDir: joinPaths(directory, '.cache'), disableLock: true, silent: true,
         }), directory, true);
         const loader = new ResolverSourceLoader(resolver);
+        const runtime = new V4Runtime({ loader });
+        const secondParents: Array<string | undefined> = [];
+        const loadUrls: string[] = [];
         const controller = registerModuleHooks({
-            resolve(_specifier, context, nextResolve) {
-                const firstResult = nextResolve('./first.js', context);
-                nextResolve('./second.js', context);
-                return { ...firstResult };
+            resolve(specifier, context, nextResolve) {
+                if (specifier === 'probe') {
+                    const firstResult = nextResolve('./first.js', context);
+                    nextResolve('./second.js', context);
+                    return { ...firstResult };
+                }
+                if (specifier === 'alias') return { url: rawUrl, shortCircuit: true };
+                if (specifier === 'text') return { ...nextResolve('./first.js', context), format: 'text' };
+                if (specifier === './second.js') secondParents.push(context.parentURL);
+                return nextResolve(specifier, context);
+            },
+            load(url, context, nextLoad) {
+                loadUrls.push(url);
+                return nextLoad(url, context);
             },
         });
         try {
             const resolved = loader.resolve('probe', parent);
-            strictEqual(resolved.specPath, first);
+            strictEqual(resolved.specPath, firstUrl);
             strictEqual(resolved.localPath, first);
+            runtime.compiler.prepare(runtime.resolve(firstUrl, parent));
+            strictEqual(runtime.graph.records().length, 0);
+            const alias = runtime.resolve('alias', parent);
+            strictEqual(alias.specPath, firstUrl);
+            strictEqual(alias.url, rawUrl);
+            const namespace = await runtime.evaluate(alias);
+            strictEqual(namespace.self, namespace);
+            strictEqual(namespace.url, rawUrl);
+            strictEqual(await runtime.import(firstUrl, parent), namespace);
+            strictEqual(runtime.location(firstUrl).url, rawUrl);
+            secondParents.length = 0;
+            strictEqual((namespace.load as () => Record<string, unknown>)().value, 'second');
+            strictEqual((runtime.require('./second.js', firstUrl) as Record<string, unknown>).value, 'second');
+            strictEqual((await runtime.import('./second.js', firstUrl)).value, 'second');
+            deepStrictEqual(secondParents, [rawUrl, rawUrl, rawUrl]);
+            strictEqual(runtime.location(firstUrl).url, rawUrl);
+
+            const text = runtime.resolve('text', parent);
+            loadUrls.length = 0;
+            strictEqual((await runtime.evaluate(text)).default, source);
+            strictEqual(loadUrls.length > 0, true);
+            strictEqual(loadUrls.every(url => url === firstUrl), true);
         } finally {
             controller.deregister();
+            runtime.dispose();
             loader.extensions.dispose();
             resolver.close();
         }

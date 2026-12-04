@@ -706,6 +706,7 @@ export class Hooks {
 }
 
 function devtoolsScriptUrl(specPath: string, sourcePath: string): string {
+	if (specPath.startsWith('file:')) return specPath
 	if (specPath.startsWith('http://') || specPath.startsWith('https://')) return specPath
 	if (specPath.startsWith('jsr:')) return jsrDevtoolsUrl(specPath)
 	if (specPath.startsWith('npm:')) return npmDevtoolsUrl(specPath)

@@ -1,6 +1,7 @@
 import { deepStrictEqual, notDeepStrictEqual, strictEqual, throws } from 'node:assert';
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { makePosixTempDir } from '../../_helpers/temp.ts';
 import {
     decodePack,
@@ -207,6 +208,13 @@ const next: number = Number(Reflect.get(globalThis, '__packQueryCount') ?? 0) + 
 Reflect.set(globalThis, '__packQueryCount', next);
 export const value = next;
 `.trimStart());
+        const counterUrl = pathToFileURL(join(projectDir, 'counter.ts')).href;
+        const literalPath = join(projectDir, 'counter.ts#hash.ts');
+        const percentPath = join(projectDir, 'percent%20name.ts');
+        const spacedPath = join(projectDir, 'percent name.ts');
+        writeFileSync(literalPath, 'export const marker = "literal";\n');
+        writeFileSync(percentPath, 'export const marker = "percent";\n');
+        writeFileSync(spacedPath, 'export const marker = "space";\n');
         writeFileSync(join(projectDir, 'payload.ts'), `export const payloadMarker: string = 'PACK_ATTRIBUTE_SOURCE';\n`);
         writeFileSync(join(projectDir, 'attribute.cjs'), `
 module.exports = async function () {
@@ -215,14 +223,26 @@ module.exports = async function () {
 };
 `.trimStart());
         writeFileSync(join(projectDir, 'entry.ts'), `
-import { value as query } from './counter.ts?query';
-import { value as hash } from './counter.ts#hash';
+import * as query from './counter.ts?query';
+import * as queryUrl from ${JSON.stringify(counterUrl + '?query')};
+import * as hash from './counter.ts#hash.ts';
+import * as hashUrl from ${JSON.stringify(counterUrl + '#hash.ts')};
+import * as literal from ${JSON.stringify(literalPath)};
+import * as literalUrl from ${JSON.stringify(pathToFileURL(literalPath).href)};
+import * as percent from ${JSON.stringify(percentPath)};
+import * as percentUrl from ${JSON.stringify(pathToFileURL(percentPath).href)};
+import * as spaced from ${JSON.stringify(pathToFileURL(spacedPath).href)};
 import { payloadMarker as queryCollision } from './payload.ts#cts-view=text';
 import text from './payload.ts' with { type: 'text' };
 import bytes from './payload.ts' with { type: 'bytes' };
 import cjsAttribute from './attribute.cjs';
 
-console.log('IDENTITIES', query, hash);
+console.log('IDENTITIES', query.value, hash.value);
+console.log('ALIASES', query === queryUrl && hash === hashUrl &&
+    query === await import(${JSON.stringify(counterUrl + '?query')}) &&
+    hash === require(${JSON.stringify(counterUrl + '#hash.ts')}));
+console.log('LITERAL', literal === literalUrl && literal !== hash && literal.marker === 'literal');
+console.log('PERCENT', percent === percentUrl && percent !== spaced && percent.marker === 'percent' && spaced.marker === 'space');
 console.log('QUERY_COLLISION', queryCollision);
 console.log('ATTR_TEXT', text.includes('PACK_ATTRIBUTE_SOURCE'));
 console.log('ATTR_BYTES', new TextDecoder().decode(bytes).includes('PACK_ATTRIBUTE_SOURCE'));
@@ -244,9 +264,13 @@ console.log('ATTR_CJS', await cjsAttribute());
             .filter(([id]) => /(^|\/)counter\.ts([?#]|$)/.test(id))
             .map(([, entry]) => entry);
         strictEqual(counterEntries.length, 2, Object.keys(decoded.manifest.modules).join(','));
-        strictEqual(counterEntries[0]!.sourceOffset, counterEntries[1]!.sourceOffset,
+        strictEqual(counterEntries[0]!.source.offset, counterEntries[1]!.source.offset,
             'query/hash variants should share original source bytes');
+        strictEqual(Object.keys(decoded.manifest.modules).filter(id => /(^|\/)counter\.ts%23hash\.ts$/.test(id)).length, 1);
         Deno.copyFileSync(join(projectDir, 'nested', 'out.jspack'), join(runDir, 'out.jspack'));
+        for (const filename of [
+            'counter.ts', 'counter.ts#hash.ts', 'percent%20name.ts', 'percent name.ts', 'payload.ts', 'attribute.cjs', 'entry.ts',
+        ]) Deno.removeSync(join(projectDir, filename));
 
         // Run twice from the same container file. Import-attribute modules must
         // stay source-only; load stays memory-only (no pack-extract).
@@ -259,6 +283,9 @@ console.log('ATTR_CJS', await cjsAttribute());
             );
             strictEqual(result.code, 0, result.output);
             strictEqual(result.output.includes('IDENTITIES 1 2'), true, result.output);
+            strictEqual(result.output.includes('ALIASES true'), true, result.output);
+            strictEqual(result.output.includes('LITERAL true'), true, result.output);
+            strictEqual(result.output.includes('PERCENT true'), true, result.output);
             strictEqual(result.output.includes('QUERY_COLLISION PACK_ATTRIBUTE_SOURCE'), true, result.output);
             strictEqual(result.output.includes('ATTR_TEXT true'), true, result.output);
             strictEqual(result.output.includes('ATTR_BYTES true'), true, result.output);

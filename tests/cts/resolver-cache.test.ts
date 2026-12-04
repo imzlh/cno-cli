@@ -5,7 +5,7 @@ import { ErrorKind } from '../../cts/src/errors.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
 import { ModuleOperation, moduleRef, moduleViewRef, type ModuleInfo } from '../../cts/src/types.ts';
 import { clearNegativeCache } from '../../cts/src/utils/io.ts';
-import { canonicalizePath, joinPaths } from '../../cts/src/utils/path.ts';
+import { canonicalizePath, joinPaths, toFileUrl } from '../../cts/src/utils/path.ts';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 
 for (const method of ['resolve', 'resolveAsync'] as const) {
@@ -17,13 +17,19 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
         try {
             const entry = canonicalizePath(joinPaths(root, 'entry.ts'));
             const locked: ModuleInfo = {
-                specPath: entry,
+                specPath: toFileUrl(entry),
                 localPath: entry,
                 fileKind: 'source',
             };
             resolver.lockStore.setModule(locked);
 
-            deepStrictEqual(await resolver[method](entry, `${root}/<entry>`), locked);
+            for (const specifier of [
+                entry,
+                locked.specPath.replace(/entry\.ts$/, '%65ntry.ts').replace(/^file:/, 'FILE:'),
+                `${root}/./entry.ts`,
+            ]) {
+                deepStrictEqual(await resolver[method](specifier, `${root}/<entry>`), locked);
+            }
         } finally {
             resolver.close();
             rmSync(root, { recursive: true, force: true });
@@ -214,7 +220,7 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
                 for (const operation of [ModuleOperation.StaticImport, ModuleOperation.DynamicImport, ModuleOperation.Require]) {
                     const request = { operation };
                     const info = await resolver[method](specifier, parent, request);
-                    strictEqual(moduleRef(info), expectedPath);
+                    strictEqual(moduleRef(info), toFileUrl(expectedPath));
                     strictEqual(info.localPath, expectedPath);
                     strictEqual(info.fileKind, 'source');
                     strictEqual(await resolver[method](specifier, parent, request), info);

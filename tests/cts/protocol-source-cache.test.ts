@@ -1,6 +1,7 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createConfig } from '../../cts/src/config.ts';
 import { err, ErrorKind } from '../../cts/src/errors.ts';
 import { runSync, StepType, type Flow, type Step } from '../../cts/src/flow.ts';
@@ -62,12 +63,19 @@ Deno.test('cts file protocol: resolves encoded file URLs and payload kinds', asy
         const handler = new FileHandler(createConfig({ cacheDir: joinPaths(root, 'cache') }));
         const modPath = join(root, 'spaced file.cts').replaceAll('\\', '/');
         writeFileSync(modPath, 'module.exports = 1;\n');
-        const url = `file://${modPath.replace('spaced file', 'spaced%20file')}`;
-        deepStrictEqual(runSync(handler.resolve(url, '/entry.ts')), {
-            specPath: url, localPath: modPath, fileKind: 'source',
-        });
-        strictEqual(handler.localPath(url), modPath);
-        throws(() => runSync(handler.resolve(`file://${join(root, 'missing.ts')}`, '/entry.ts')), /File not found/);
+        const url = pathToFileURL(modPath).href;
+        const suffix = '?redirect=./nested/../value#tail/part';
+        for (const [specifier, expected] of [
+            [url, url],
+            [url.replace('file.cts', '%66ile.cts').replace(/^file:/, 'FILE:'), url],
+            [url + suffix, url + suffix],
+        ]) {
+            deepStrictEqual(runSync(handler.resolve(specifier, '/entry.ts')), {
+                specPath: expected, localPath: modPath, fileKind: 'source',
+            });
+            strictEqual(handler.localPath(specifier), modPath);
+        }
+        throws(() => runSync(handler.resolve(pathToFileURL(join(root, 'missing.ts')).href, '/entry.ts')), /File not found/);
     });
 });
 
