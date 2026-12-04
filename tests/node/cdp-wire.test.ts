@@ -314,29 +314,21 @@ wireTest('cdp wire: unknown methods and bad params answer per-id', async (client
     ok(!client.closed);
 });
 
-wireTest('cdp wire: a message with no id is still answered', async (client) => {
-    // MEASURED, node v24.18: {"method":"Runtime.enable"} with no id answers
-    // {"error":{"code":-32600,"message":"Message must have integer 'id' property"}}.
-    // cno used to `return` silently, so a client that omitted the id — or sent a
-    // string/float id, which parseCDPMessage discards — waited forever with no
-    // indication anything was wrong.
-    client.send(JSON.stringify({ method: 'Schema.getDomains' }));
-    await client.expect(1);
-    const err = errorOf(client.messages()[0]);
-    strictEqual(err.code, -32600);
-    ok(err.message.toLowerCase().includes('id'), `message should name the id: ${err.message}`);
-});
-
-wireTest('cdp wire: a non-integer id is reported, not silently dropped', async (client) => {
+wireTest('cdp wire: missing and invalid ids are reported, not dropped', async (client) => {
     // parseCDPMessage only keeps `id` when it is a number or null, so a string id
     // arrives as absent. Node also refuses these (MEASURED: id:"1" and id:1.5 both
     // answer an error). Either way the client must not be left hanging.
+    client.send(JSON.stringify({ method: 'Schema.getDomains' }));
     client.send(JSON.stringify({ id: '7', method: 'Schema.getDomains' }));
     client.send(JSON.stringify({ id: null, method: 'Schema.getDomains' }));
-    await client.expect(2);
+    await client.expect(3);
     const msgs = client.messages();
-    strictEqual(msgs.length, 2, 'both malformed ids must be answered');
-    for (const m of msgs) strictEqual(errorOf(m).code, -32600);
+    strictEqual(msgs.length, 3, 'every missing or invalid id must be answered');
+    for (const msg of msgs) {
+        const error = errorOf(msg);
+        strictEqual(error.code, -32600);
+        ok(error.message.toLowerCase().includes('id'), `message should name the id: ${error.message}`);
+    }
 });
 
 wireTest('cdp wire: a duplicate id gets two replies, like node', async (client) => {

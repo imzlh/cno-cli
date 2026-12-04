@@ -6,7 +6,6 @@ import * as querystring from 'node:querystring';
 Deno.test('querystring: stringify handles values and custom separators', () => {
     strictEqual(querystring.stringify({ a: '1', b: '2' }), 'a=1&b=2');
     strictEqual(querystring.stringify({ a: '1', b: '2' }, ';', ':'), 'a:1;b:2');
-    strictEqual(querystring.stringify({ q: 'hello world' }), 'q=hello%20world');
     strictEqual(querystring.stringify({ q: 'hello world', n: '42' }), 'q=hello%20world&n=42');
     strictEqual(querystring.stringify({ a: ['1', '2'] }), 'a=1&a=2');
     strictEqual(querystring.stringify({ a: '' }), 'a=');
