@@ -284,9 +284,8 @@ Deno.test({ name: 'net: socket readable event supports read() consumption', time
 });
 
 Deno.test({ name: 'net: socket timeout does not keep an unconnected socket alive', timeout: 10000 }, async () => {
-    const socketSource = new URL('../../cno/src/node/net/socket.ts', import.meta.url).href;
-    const child = new Deno.Command(Deno.execPath(), {
-        args: ['eval', `import { Socket } from ${JSON.stringify(socketSource)}; new Socket().setTimeout(60_000);`],
+    const child = new Deno.Command(Deno.execPath().replace(/ \(deleted\)$/, ''), {
+        args: ['--no-lock', 'eval', "import { Socket } from 'node:net'; new Socket().setTimeout(60_000);"],
         stdout: 'piped',
         stderr: 'piped',
     }).spawn();
@@ -301,13 +300,12 @@ Deno.test({ name: 'net: socket timeout does not keep an unconnected socket alive
     strictEqual(output.success, true, new TextDecoder().decode(output.stderr));
     strictEqual(timedOut, false, 'Socket#setTimeout kept the child process alive');
 
-    const { Socket: SourceSocket } = await import('../../cno/src/node/net/socket.ts');
     const server = net.createServer((socket) => socket.resume());
     await listen(server);
     try {
         const address = tcpAddress(server);
         const timedOut = await new Promise<boolean>((resolve, reject) => {
-            const socket = new SourceSocket();
+            const socket = new net.Socket();
             socket.once('error', reject);
             socket.once('timeout', () => {
                 socket.destroy();
@@ -570,39 +568,127 @@ Deno.test({ name: 'net: bidirectional pipe closes after short response', timeout
     }
 });
 
-Deno.test({ name: 'net: custom lookup resolves hostname and emits lookup before connect', timeout: 10000 }, async () => {
+Deno.test({ name: 'net: family defaults and overrides control lookup and address fallback', timeout: 10000 }, async () => {
     const server = net.createServer((socket) => socket.end());
     await listen(server);
+    const originalFamily = net.getDefaultAutoSelectFamily();
+    const originalTimeout = net.getDefaultAutoSelectFamilyAttemptTimeout();
     try {
         const address = tcpAddress(server);
-        const events: string[] = [];
-        let lookupCalls = 0;
+        strictEqual(originalFamily, true);
+        strictEqual(originalTimeout, 250);
+        net.setDefaultAutoSelectFamilyAttemptTimeout(1);
+        strictEqual(net.getDefaultAutoSelectFamilyAttemptTimeout(), 10);
+        throws(() => net.setDefaultAutoSelectFamily(1 as unknown as boolean), { code: 'ERR_INVALID_ARG_TYPE' });
+        throws(() => net.setDefaultAutoSelectFamilyAttemptTimeout('20' as unknown as number), { code: 'ERR_INVALID_ARG_TYPE' });
+        for (const timeout of [0, 1.5, NaN, 2147483648]) {
+            throws(() => net.setDefaultAutoSelectFamilyAttemptTimeout(timeout), { code: 'ERR_OUT_OF_RANGE' });
+        }
+        strictEqual(net.getDefaultAutoSelectFamilyAttemptTimeout(), 10);
+        net.setDefaultAutoSelectFamilyAttemptTimeout(100);
+
+        const candidates = [
+            { address: '127.0.0.2', family: 4 },
+            { address: '127.0.0.3', family: 4 },
+            { address: '::1', family: 6 },
+            { address: '127.0.0.2', family: 4 },
+            { address: '127.0.0.1', family: 4 },
+        ];
+        const attempted = ['127.0.0.2', '::1', '127.0.0.3', '127.0.0.1'];
+        const cases: Array<{ defaultFamily: boolean; options: Partial<net.TcpSocketConnectOpts>; all: boolean }> = [
+            { defaultFamily: false, options: {}, all: false },
+            { defaultFamily: false, options: { autoSelectFamily: true }, all: true },
+            { defaultFamily: true, options: { autoSelectFamily: false }, all: false },
+            { defaultFamily: true, options: { family: 4 }, all: false },
+            { defaultFamily: true, options: { localAddress: '127.0.0.1' }, all: false },
+            { defaultFamily: true, options: {}, all: true },
+        ];
+        for (const scenario of cases) {
+            net.setDefaultAutoSelectFamily(scenario.defaultFamily);
+            const events: string[] = [];
+            const attempts: string[] = [];
+            const failures: string[] = [];
+            let lookupCalls = 0;
+
+            await new Promise<void>((resolve, reject) => {
+                const socket = net.createConnection({
+                    ...scenario.options,
+                    port: address.port,
+                    host: 'virtual.test',
+                    lookup(_hostname, options, callback) {
+                        lookupCalls++;
+                        strictEqual(options.family, scenario.options.family ?? 0);
+                        strictEqual(options.all, scenario.all ? true : undefined);
+                        queueMicrotask(() => {
+                            if (scenario.all) callback(null, candidates);
+                            else callback(null, '127.0.0.1', 4);
+                        });
+                    },
+                });
+                socket.on('lookup', (_error, resolved, family, hostname) => {
+                    events.push('lookup');
+                    ok(candidates.some(candidate => candidate.address === resolved && candidate.family === family));
+                    strictEqual(hostname, 'virtual.test');
+                });
+                socket.on('connectionAttempt', (resolved, port) => {
+                    strictEqual(port, address.port);
+                    attempts.push(resolved);
+                });
+                socket.on('connectionAttemptFailed', (resolved, port, _family, error) => {
+                    strictEqual(port, address.port);
+                    ok(error.code);
+                    failures.push(resolved);
+                });
+                socket.on('connect', () => {
+                    events.push('connect');
+                    deepStrictEqual(socket.autoSelectFamilyAttemptedAddresses, scenario.all
+                        ? attempted.map(ip => `${ip}:${address.port}`)
+                        : undefined);
+                });
+                socket.on('ready', () => events.push('ready'));
+                socket.on('close', () => resolve());
+                socket.on('error', reject);
+            });
+
+            strictEqual(lookupCalls, 1);
+            deepStrictEqual(attempts, scenario.all ? attempted : ['127.0.0.1']);
+            deepStrictEqual(failures, scenario.all ? attempted.slice(0, -1) : []);
+            deepStrictEqual(events, [...Array(scenario.all ? candidates.length : 1).fill('lookup'), 'connect', 'ready']);
+        }
 
         await new Promise<void>((resolve, reject) => {
             const socket = net.createConnection({
+                host: 'refused.test',
                 port: address.port,
-                host: 'virtual.test',
-                lookup(_hostname, options, callback) {
-                    lookupCalls++;
-                    strictEqual(options.family, 0);
-                    queueMicrotask(() => callback(null, '127.0.0.1', 4));
+                lookup(_hostname, _options, callback) {
+                    queueMicrotask(() => callback(null, candidates.slice(0, 2)));
                 },
             });
-            socket.on('lookup', (_error, resolved, family, hostname) => {
-                events.push('lookup');
-                strictEqual(resolved, '127.0.0.1');
-                strictEqual(family, 4);
-                strictEqual(hostname, 'virtual.test');
+            let errorCount = 0;
+            let seenError: (AggregateError & { code?: string }) | undefined;
+            socket.on('connect', () => reject(new Error('unexpected connection')));
+            socket.on('error', (error: AggregateError & { code?: string }) => {
+                errorCount++;
+                seenError = error;
             });
-            socket.on('connect', () => events.push('connect'));
-            socket.on('ready', () => events.push('ready'));
-            socket.on('close', () => resolve());
-            socket.on('error', reject);
+            socket.on('close', () => {
+                try {
+                    strictEqual(errorCount, 1);
+                    ok(seenError instanceof AggregateError);
+                    strictEqual(seenError.code, 'ECONNREFUSED');
+                    deepStrictEqual(seenError.errors.map(failure => [failure.code, failure.address, failure.port]), [
+                        ['ECONNREFUSED', '127.0.0.2', address.port],
+                        ['ECONNREFUSED', '127.0.0.3', address.port],
+                    ]);
+                    resolve();
+                } catch (error) {
+                    reject(error);
+                }
+            });
         });
-
-        strictEqual(lookupCalls, 1);
-        strictEqual(events.join(','), 'lookup,connect,ready');
     } finally {
+        net.setDefaultAutoSelectFamily(originalFamily);
+        net.setDefaultAutoSelectFamilyAttemptTimeout(originalTimeout);
         await close(server);
     }
 });
