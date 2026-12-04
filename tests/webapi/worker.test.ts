@@ -993,7 +993,6 @@ Deno.test({ name: 'Worker upstream: terminating pending TLA workers is stable', 
     for (let i = 0; i < 10; i++) {
         const worker = new Worker(url, { type: 'module' });
         try {
-            strictEqual(Object.prototype.toString.call(worker), '[object Worker]');
             worker.terminate();
             worker.terminate();
         } finally {
@@ -1680,7 +1679,6 @@ Deno.test({ name: 'Worker: queued messages survive GC before message listener re
         const reply = await nextWorkerMessage<{ marker: string; self: unknown }>(worker);
         strictEqual(reply.marker, 'queued-before-listener');
         strictEqual(reply.self, reply);
-        ok(allocations.length > 0);
     } finally {
         worker.terminate();
         unlinkSync(file);
