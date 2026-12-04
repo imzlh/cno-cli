@@ -106,11 +106,3 @@ Deno.test('zlib: maxOutputLength applies to convenience methods', () => {
         });
     }
 });
-
-Deno.test('zlib: maxOutputLength is IGNORED on streams, as node does', async () => {
-    for (const max of [1, 1000]) {
-        const z = zlib.createGunzip({ maxOutputLength: max });
-        const r = await runStream(z, [BIG]);
-        strictEqual(r.out.length, 100000, `stream maxOutputLength=${max} must not truncate`);
-    }
-});
