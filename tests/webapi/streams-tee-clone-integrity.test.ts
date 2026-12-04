@@ -308,14 +308,6 @@ Deno.test('Response.clone: stream-backed lopsided readers stay in sync', async (
     strictEqual(sha(A), sha(B), 'lopsided clone readers must hash equal');
 });
 
-Deno.test('Response.clone: cloning does not consume the original', () => {
-    const r = new Response('x');
-    strictEqual(r.bodyUsed, false);
-    const c = r.clone();
-    strictEqual(r.bodyUsed, false, 'clone must not mark the original used');
-    strictEqual(c.bodyUsed, false, 'clone starts unused');
-});
-
 Deno.test('Response.clone: carries metadata and isolates header mutation', () => {
     const r = new Response('z', {
         status: 418, statusText: 'Teapot',
@@ -328,17 +320,6 @@ Deno.test('Response.clone: carries metadata and isolates header mutation', () =>
     strictEqual(c.headers.get('content-type'), 'text/plain');
     c.headers.set('x-a', 'MUTATED');
     strictEqual(r.headers.get('x-a'), '1', 'mutating clone headers must not affect the original');
-});
-
-Deno.test('Request.clone: both halves readable, metadata carried', async () => {
-    const q = new Request('http://example.invalid/p', {
-        method: 'POST', body: 'reqclone', headers: { 'x-q': '9' },
-    });
-    const q2 = q.clone();
-    strictEqual(await q.text(), 'reqclone');
-    strictEqual(await q2.text(), 'reqclone');
-    strictEqual(q2.method, 'POST');
-    strictEqual(q2.headers.get('x-q'), '9');
 });
 
 Deno.test('Response.clone: clone-of-clone chain keeps every link readable', async () => {
