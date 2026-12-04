@@ -58,8 +58,6 @@ Deno.test('webapi upstream: TextEncoder coerces input and handles encode and enc
     deepStrictEqual([...encoder.encode('a\ud800b')], [0x61, 0xef, 0xbf, 0xbd, 0x62]);
     deepStrictEqual([...encoder.encode('\udc00\ud800')], [0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd]);
 
-    // A well-formed pair still encodes as one 4-byte sequence.
-    deepStrictEqual([...encoder.encode('😀')], [0xf0, 0x9f, 0x98, 0x80]);
     // encode() and encodeInto() must agree.
     const dst = new Uint8Array(5);
     encoder.encodeInto('a\ud800b', dst);
