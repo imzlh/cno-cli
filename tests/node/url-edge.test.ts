@@ -275,6 +275,16 @@ Deno.test('url upstream: format only adds // for slashes or a slashed protocol',
     strictEqual(nodeUrl.format({ protocol: 'foo:', host: 'h', slashes: true }), 'foo://h');
 });
 
+Deno.test('url upstream: format strings retain explicit default ports', () => {
+    strictEqual(nodeUrl.format('http://EXAMPLE.COM:80/a'), 'http://example.com:80/a');
+    strictEqual(nodeUrl.format('https://EXAMPLE.COM:443/a'), 'https://example.com:443/a');
+    strictEqual(
+        nodeUrl.format('http://EXAMPLE.COM:80/a?q=1#frag', { search: false, fragment: false }),
+        'http://example.com:80/a?q=1#frag',
+    );
+    strictEqual(nodeUrl.format(new URL('http://EXAMPLE.COM:80/a')), 'http://example.com/a');
+});
+
 Deno.test('url upstream: resolve falls back to the legacy resolver for a bare path base', () => {
     strictEqual(url.resolve('/a/b/c', 'd'), '/a/b/d');
 });
@@ -295,6 +305,22 @@ Deno.test('url: domainToASCII handles international domains and separators', () 
         strictEqual(nodeUrl.domainToUnicode(input), '', input);
     }
     for (const input of ['a\u00a0b.com', 'a\uff05b.com', 'a\uff0fb.com', 'a\uff1fb.com', 'a\uff20b.com']) {
+        strictEqual(nodeUrl.domainToASCII(input), '', input);
+        strictEqual(nodeUrl.domainToUnicode(input), '', input);
+    }
+});
+
+Deno.test('url: domain conversion canonicalizes numeric IPv4 hosts', () => {
+    for (const [input, expected] of [
+        ['127.1', '127.0.0.1'],
+        ['0x7f.1', '127.0.0.1'],
+        ['0177.1', '127.0.0.1'],
+        ['0xffffffff', '255.255.255.255'],
+    ]) {
+        strictEqual(nodeUrl.domainToASCII(input), expected, input);
+        strictEqual(nodeUrl.domainToUnicode(input), expected, input);
+    }
+    for (const input of ['1.2.3.256', '08', 'foo.123', '1..2']) {
         strictEqual(nodeUrl.domainToASCII(input), '', input);
         strictEqual(nodeUrl.domainToUnicode(input), '', input);
     }
