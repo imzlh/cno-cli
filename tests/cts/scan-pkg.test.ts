@@ -11,8 +11,6 @@ import {
 import {
     clearPkgCache,
     createCtx,
-    detectFormat,
-    detectPackageJsonFormat,
     resolveExports,
     resolveImports,
     resolveMain,
@@ -20,6 +18,7 @@ import {
     readPkg,
     readPkgFresh,
 } from '../../cts/src/resolve/pkg.ts';
+import { ModuleOperation } from '../../cts/src/types.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
 
 function write(root: string, rel: string, content = ''): string {
@@ -42,6 +41,8 @@ Deno.test('cts scan: extracts runtime imports and skips type-only references', (
         import type * as TypeNS from './type-ns';
         import type DefaultType from './default-type';
         import type from './binding-named-type';
+        import type, { other } from './type-and-named';
+        import type, * as ns from './type-and-namespace';
         export { named as renamed } from './re-export';
         export type { Exported } from './export-types';
         export * from './star';
@@ -58,6 +59,8 @@ Deno.test('cts scan: extracts runtime imports and skips type-only references', (
         './value',
         './config.json',
         './binding-named-type',
+        './type-and-named',
+        './type-and-namespace',
         './re-export',
         './star',
         './dynamic',
@@ -105,151 +108,21 @@ Deno.test('cts scan: path helpers match scan extension policy', () => {
     strictEqual(isWasmPath('mod.wasm.js'), false);
 });
 
-Deno.test('cts pkg: detectFormat follows extension, package type and deno defaults', () => {
-    const root = makePosixTempDir('pkg-format');
-    try {
-        clearPkgCache();
-        strictEqual(detectFormat(write(root, 'esm.mjs')), 'esm');
-        strictEqual(detectFormat(write(root, 'cjs.cjs')), 'cjs');
-
-        const moduleDir = joinPaths(root, 'module');
-        mkdirSync(moduleDir, { recursive: true });
-        writeFileSync(joinPaths(moduleDir, 'package.json'), JSON.stringify({ type: 'module' }));
-        strictEqual(detectFormat(write(moduleDir, 'index.js')), 'esm');
-
-        const commonDir = joinPaths(root, 'common');
-        mkdirSync(commonDir, { recursive: true });
-        writeFileSync(joinPaths(commonDir, 'package.json'), JSON.stringify({ type: 'commonjs' }));
-        strictEqual(detectFormat(write(commonDir, 'index.js')), 'cjs');
-
-        const denoDir = joinPaths(root, 'deno');
-        mkdirSync(denoDir, { recursive: true });
-        writeFileSync(joinPaths(denoDir, 'deno.json'), '{}');
-        strictEqual(detectFormat(write(denoDir, 'index.js')), 'esm');
-
-        const plainDir = joinPaths(root, 'plain');
-        mkdirSync(plainDir, { recursive: true });
-        strictEqual(detectFormat(write(plainDir, 'index.js')), 'esm');
-
-        const packageDir = joinPaths(root, 'package');
-        mkdirSync(packageDir, { recursive: true });
-        writeFileSync(joinPaths(packageDir, 'package.json'), JSON.stringify({ name: 'pkg' }));
-        strictEqual(detectFormat(write(packageDir, 'index.js')), 'cjs');
-        strictEqual(detectFormat(write(packageDir, 'esm.js', 'export const value = 1;\n')), 'cjs');
-    } finally {
-        clearPkgCache();
-        rmSync(root, { recursive: true, force: true });
-    }
-});
-
-// Node's rule for a `.js` file with no package.json anywhere up the tree is
-// CommonJS when it is reached by require(). cno keeps the Deno-style ESM default
-// for the import side, so the same path answers differently per context and both
-// answers have to be pinned: a regression in either direction is silent, and
-// getting require() wrong makes a plain `module.exports = 7` child die with
-// "ReferenceError: module is not defined" on its first line.
-Deno.test('cts pkg: detectFormat splits require and import for no-package.json .js', () => {
-    const root = makePosixTempDir('pkg-format-kind');
-    try {
-        clearPkgCache();
-        const bare = write(root, 'bare/child.js', 'module.exports = 7;\n');
-
-        strictEqual(detectFormat(bare, 'require'), 'cjs', 'require() of a no-manifest .js is CJS (node)');
-        strictEqual(detectFormat(bare, 'import'), 'esm', 'import of a no-manifest .js stays Deno-style ESM');
-        strictEqual(detectFormat(bare), 'esm', 'default kind is the import side');
-
-        // Extension always wins over context, in both directions.
-        const mjs = write(root, 'bare/m.mjs');
-        const cjs = write(root, 'bare/c.cjs');
-        strictEqual(detectFormat(mjs, 'require'), 'esm');
-        strictEqual(detectFormat(mjs, 'import'), 'esm');
-        strictEqual(detectFormat(cjs, 'require'), 'cjs');
-        strictEqual(detectFormat(cjs, 'import'), 'cjs');
-
-        // A manifest resolves both contexts identically — only the no-manifest
-        // tail is context-dependent.
-        const noType = joinPaths(root, 'notype');
-        mkdirSync(noType, { recursive: true });
-        writeFileSync(joinPaths(noType, 'package.json'), JSON.stringify({ name: 'notype' }));
-        const noTypeJs = write(noType, 'index.js');
-        strictEqual(detectFormat(noTypeJs, 'require'), 'cjs');
-        strictEqual(detectFormat(noTypeJs, 'import'), 'cjs');
-
-        const moduleType = joinPaths(root, 'moduletype');
-        mkdirSync(moduleType, { recursive: true });
-        writeFileSync(joinPaths(moduleType, 'package.json'), JSON.stringify({ type: 'module' }));
-        const moduleJs = write(moduleType, 'index.js');
-        strictEqual(detectFormat(moduleJs, 'require'), 'esm');
-        strictEqual(detectFormat(moduleJs, 'import'), 'esm');
-
-        // deno.json stays ESM in both contexts.
-        const denoDir = joinPaths(root, 'denodir');
-        mkdirSync(denoDir, { recursive: true });
-        writeFileSync(joinPaths(denoDir, 'deno.json'), '{}');
-        const denoJs = write(denoDir, 'index.js');
-        strictEqual(detectFormat(denoJs, 'require'), 'esm');
-        strictEqual(detectFormat(denoJs, 'import'), 'esm');
-    } finally {
-        clearPkgCache();
-        rmSync(root, { recursive: true, force: true });
-    }
-});
-
-// The format caches are keyed by path only, so a naive per-context answer stored
-// under a shared key would let whichever context ran first dictate the other's
-// result. The caches store the *reason* (no manifest found) instead, so both
-// query orders must produce both answers.
-Deno.test('cts pkg: no-package.json format cache is not poisoned by query order', () => {
-    const root = makePosixTempDir('pkg-format-cache');
-    try {
-        // import first, then require, on one path.
-        clearPkgCache();
-        const a = write(root, 'a/child.js');
-        strictEqual(detectFormat(a, 'import'), 'esm');
-        strictEqual(detectFormat(a, 'require'), 'cjs', 'import first must not pin the require answer');
-
-        // require first, then import, on one path.
-        clearPkgCache();
-        const b = write(root, 'b/child.js');
-        strictEqual(detectFormat(b, 'require'), 'cjs');
-        strictEqual(detectFormat(b, 'import'), 'esm', 'require first must not pin the import answer');
-
-        // Warm, no clear: the directory walk back-fills every visited parent, so
-        // a sibling deeper in the same manifest-less tree must still answer per
-        // context rather than inheriting the first caller's format.
-        const deep = write(root, 'b/nested/deeper/child.js');
-        strictEqual(detectFormat(deep, 'require'), 'cjs');
-        strictEqual(detectFormat(deep, 'import'), 'esm');
-        const sibling = write(root, 'b/nested/deeper/other.js');
-        strictEqual(detectFormat(sibling, 'import'), 'esm');
-        strictEqual(detectFormat(sibling, 'require'), 'cjs');
-    } finally {
-        clearPkgCache();
-        rmSync(root, { recursive: true, force: true });
-    }
-});
-
-Deno.test('cts pkg: an unrecognized package type keeps the CJS metadata default', () => {
+Deno.test('cts pkg: package metadata rejects non-string type values', () => {
     const root = makePosixTempDir('pkg-invalid-type');
     try {
-        writeFileSync(joinPaths(root, 'package.json'), JSON.stringify({ type: 'module' }));
         for (const [index, value] of ['invalid', ''].entries()) {
             const dir = joinPaths(root, `case-${index}`);
             mkdirSync(dir, { recursive: true });
             writeFileSync(joinPaths(dir, 'package.json'), JSON.stringify({ type: value }));
-            const file = write(dir, 'index.js', 'export const value = 1;\n');
-            clearPkgCache();
-            strictEqual(detectFormat(file), 'cjs');
-            strictEqual(detectPackageJsonFormat(file), 'cjs');
+            strictEqual(readPkg(dir)?.type, value);
         }
         for (const [index, value] of [null, 1, true, []].entries()) {
             const dir = joinPaths(root, `invalid-${index}`);
             mkdirSync(dir, { recursive: true });
             writeFileSync(joinPaths(dir, 'package.json'), JSON.stringify({ type: value }));
-            const file = write(dir, 'index.js', 'export const value = 1;\n');
-            clearPkgCache();
             throws(
-                () => detectFormat(file),
+                () => createCtx(dir),
                 (error: unknown) => (error as { code?: unknown }).code === 'ERR_INVALID_PACKAGE_CONFIG',
             );
         }
@@ -265,13 +138,12 @@ Deno.test('cts pkg: malformed package.json is not treated as a missing manifest'
         const dir = joinPaths(root, 'broken');
         mkdirSync(dir, { recursive: true });
         writeFileSync(joinPaths(dir, 'package.json'), '{\n');
-        const file = write(dir, 'index.js', 'export const value = 1;\n');
         const hasInvalidConfigCode = (error: unknown): boolean =>
             (error as { code?: unknown }).code === 'ERR_INVALID_PACKAGE_CONFIG';
 
         throws(() => readPkg(dir), hasInvalidConfigCode);
         throws(() => readPkgFresh(dir), hasInvalidConfigCode);
-        throws(() => detectFormat(file), hasInvalidConfigCode);
+        throws(() => createCtx(dir), hasInvalidConfigCode);
 
         const notDirectory = write(root, 'not-a-directory', 'file');
         strictEqual(readPkg(notDirectory), null);
@@ -288,6 +160,7 @@ Deno.test('cts pkg: resolveExports honors import/require conditions and wildcard
         write(root, 'esm.js');
         write(root, 'cjs.cjs');
         write(root, 'fallback.js');
+        write(root, 'custom.js');
         write(root, 'features/a.js');
         write(root, 'features/b.js');
         writeFileSync(joinPaths(root, 'package.json'), JSON.stringify({
@@ -299,19 +172,24 @@ Deno.test('cts pkg: resolveExports honors import/require conditions and wildcard
                     default: './fallback.js',
                 },
                 './features/*': './features/*.js',
+                './conditional': { custom: './custom.js', default: './fallback.js' },
             },
         }));
 
         clearPkgCache();
-        const esmCtx = createCtx(root)!;
-        const cjsCtx = createCtx(root, { forceCjs: true })!;
+        const importCtx = createCtx(root)!;
+        const requireCtx = createCtx(root, { operation: ModuleOperation.Require })!;
+        const dynamicCtx = createCtx(root, { operation: ModuleOperation.DynamicImport })!;
+        const customCtx = createCtx(root, { conditions: ['custom'] })!;
 
-        strictEqual(resolveExports(esmCtx, '.')?.path, joinPaths(root, 'esm.js'));
-        strictEqual(resolveExports(esmCtx, '.')?.format, 'esm');
-        strictEqual(resolveExports(cjsCtx, '.')?.path, joinPaths(root, 'cjs.cjs'));
-        strictEqual(resolveExports(cjsCtx, '.')?.format, 'cjs');
-        strictEqual(resolveExports(esmCtx, './features/a')?.path, joinPaths(root, 'features/a.js'));
-        strictEqual(resolveExports(esmCtx, './missing'), null);
+        strictEqual(resolveExports(importCtx, '.')?.path, joinPaths(root, 'esm.js'));
+        strictEqual(resolveExports(requireCtx, '.')?.path, joinPaths(root, 'cjs.cjs'));
+        strictEqual(resolveExports(dynamicCtx, '.')?.path, joinPaths(root, 'esm.js'));
+        strictEqual(resolveExports(importCtx, './features/a')?.path, joinPaths(root, 'features/a.js'));
+        strictEqual(resolveExports(importCtx, './conditional')?.path, joinPaths(root, 'fallback.js'));
+        strictEqual(resolveExports(customCtx, './conditional')?.path, joinPaths(root, 'custom.js'));
+        strictEqual(resolveExports(importCtx, './conditional')?.path, joinPaths(root, 'fallback.js'));
+        strictEqual(resolveExports(importCtx, './missing'), null);
     } finally {
         clearPkgCache();
         rmSync(root, { recursive: true, force: true });
@@ -434,10 +312,11 @@ Deno.test('cts pkg: package map errors and array fallbacks match Node', () => {
             hasCode('ERR_INVALID_MODULE_SPECIFIER'));
 
         const requireCtx = setPackage({ '.': { require: './ok.js' } });
-        const requireJs = resolveExports({ ...requireCtx, forceCjs: true }, '.');
-        strictEqual(requireJs?.format, 'esm', 'require condition must not override package type');
+        strictEqual(resolveExports(requireCtx, '.'), null);
+        const requireJs = resolveExports({ ...requireCtx, operation: ModuleOperation.Require }, '.');
+        strictEqual(requireJs?.path, joinPaths(root, 'ok.js'));
         const importJs = resolveExports(setPackage({ '.': { import: './ok.js' } }, 'commonjs'), '.');
-        strictEqual(importJs?.format, 'cjs', 'import condition must not override package type');
+        strictEqual(importJs?.path, joinPaths(root, 'ok.js'));
     } finally {
         clearPkgCache();
         rmSync(root, { recursive: true, force: true });
@@ -476,7 +355,7 @@ Deno.test('cts pkg: resolveImports handles direct and wildcard package imports',
     }
 });
 
-Deno.test('cts pkg: resolveMain and resolveSubpath keep ESM subpaths strict but CJS fallbacks wide', () => {
+Deno.test('cts pkg: import subpaths are exact while require probes extensions and indexes', () => {
     const root = makePosixTempDir('pkg-main');
     try {
         write(root, 'module-entry.js');
@@ -493,22 +372,21 @@ Deno.test('cts pkg: resolveMain and resolveSubpath keep ESM subpaths strict but 
         }));
 
         clearPkgCache();
-        const esmCtx = createCtx(root)!;
-        const cjsCtx = createCtx(root, { forceCjs: true })!;
+        const importCtx = createCtx(root)!;
+        const requireCtx = createCtx(root, { operation: ModuleOperation.Require })!;
         const untypedCtx = createCtx(untypedDir)!;
-        strictEqual(resolveMain(esmCtx)?.path, joinPaths(root, 'module-entry.js'));
-        strictEqual(resolveMain(esmCtx)?.format, 'esm');
-        strictEqual(resolveMain(cjsCtx)?.path, joinPaths(root, 'main-entry.cjs'));
-        strictEqual(resolveMain(cjsCtx)?.format, 'cjs');
-        strictEqual(resolveSubpath(esmCtx, './sub'), null);
-        strictEqual(resolveSubpath(cjsCtx, './sub')?.path, joinPaths(root, 'sub/index.js'));
-        strictEqual(resolveSubpath(esmCtx, './module-entry'), null);
-        strictEqual(resolveSubpath(cjsCtx, './module-entry')?.path, joinPaths(root, 'module-entry.js'));
-        strictEqual(resolveSubpath(esmCtx, './extensionless')?.format, 'esm');
-        strictEqual(resolveSubpath(cjsCtx, './extensionless')?.format, 'esm');
-        strictEqual(resolveSubpath(esmCtx, './extensionless')?.fileKind, 'source');
-        strictEqual(resolveSubpath(untypedCtx, './extensionless')?.format, 'cjs');
-        strictEqual(resolveSubpath(esmCtx, './missing'), null);
+        strictEqual(resolveMain(importCtx)?.path, joinPaths(root, 'module-entry.js'));
+        strictEqual(resolveMain(requireCtx)?.path, joinPaths(root, 'main-entry.cjs'));
+        strictEqual(resolveSubpath(importCtx, './sub'), null);
+        strictEqual(resolveSubpath(requireCtx, './sub')?.path, joinPaths(root, 'sub/index.js'));
+        strictEqual(resolveSubpath(importCtx, './module-entry'), null);
+        strictEqual(resolveSubpath(requireCtx, './module-entry')?.path, joinPaths(root, 'module-entry.js'));
+        for (const ctx of [importCtx, requireCtx]) {
+            strictEqual(resolveSubpath(ctx, './extensionless')?.path, joinPaths(root, 'extensionless'));
+            strictEqual(resolveSubpath(ctx, './extensionless')?.fileKind, 'source');
+        }
+        strictEqual(resolveSubpath(untypedCtx, './extensionless')?.path, joinPaths(untypedDir, 'extensionless'));
+        strictEqual(resolveSubpath(importCtx, './missing'), null);
     } finally {
         clearPkgCache();
         rmSync(root, { recursive: true, force: true });

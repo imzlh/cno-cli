@@ -45,6 +45,7 @@ for (const backend of ['oxc', 'sucrase', 'failing-oxc'] as const) {
             const filename = `decorated-cjs-sourcemap-${backend}.${extension}`;
             const mapKey = `pack:decorator-map/${filename}`;
             const source = `
+/** @jsxRuntime classic */
 type Removed = { value: number };
 interface RemovedInterface { value: number }
 const React = { createElement() { return 1; } };

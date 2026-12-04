@@ -90,6 +90,9 @@ Deno.test('cts: structured OXC requests preserve order and ranges', () => {
         { specifier: './static.ts', operation: ModuleOperation.StaticImport, specifierStart: 7, specifierEnd: 20 },
         { specifier: './required.ts', operation: ModuleOperation.Require, specifierStart: 44, specifierEnd: 59 },
     ] as const;
+    const fallbackRequests = Object.freeze([{ ...requests[0], specifier: './fallback.ts' }]);
+    let rejectBytes = false;
+    let rejectStrings = false;
     const native: OxcModule = {
         version: 'structured-scan-test',
         transpile(code) { return { code, deps: [] }; },
@@ -97,10 +100,30 @@ Deno.test('cts: structured OXC requests preserve order and ranges', () => {
         scanRequests(code, kind) {
             strictEqual(code, source);
             strictEqual(kind, 0);
+            if (rejectStrings) throw new Error('native string scan unavailable');
+            return requests.map(request => ({ ...request, runtimeUnknown: false }));
+        },
+        scanRequestsBytes(input, kind) {
+            strictEqual(engine.decodeString(input), source);
+            strictEqual(kind, 0);
+            if (rejectBytes) throw new Error('native byte scan unavailable');
             return requests.map(request => ({ ...request, runtimeUnknown: false }));
         },
     };
     const scanner = new ImportScanner(new OxcTranspiler(native));
     deepStrictEqual(scanner.scanRequests(source, 'subject.js'), requests);
     deepStrictEqual(scanner.scanSource(source, 'subject.js'), requests.map(request => request.specifier));
+    deepStrictEqual(scanner.scanRequests(source, 'subject.js', 'js', true, fallbackRequests), requests);
+    const bytes = engine.encodeString(source);
+    deepStrictEqual(scanner.scanRequestsBytes(bytes, 'subject.js', 'js', true, fallbackRequests), requests);
+
+    rejectBytes = true;
+    deepStrictEqual(scanner.scanRequestsBytes(bytes, 'subject.js', 'js', true, fallbackRequests), requests);
+    rejectStrings = true;
+    strictEqual(scanner.scanRequests(source, 'subject.js', 'js', true, fallbackRequests), fallbackRequests);
+    strictEqual(scanner.scanRequestsBytes(bytes, 'subject.js', 'js', true, fallbackRequests), fallbackRequests);
+
+    const fallbackScanner = new ImportScanner(null);
+    strictEqual(fallbackScanner.scanRequests(source, 'subject.js', 'js', true, fallbackRequests), fallbackRequests);
+    strictEqual(fallbackScanner.scanRequestsBytes(bytes, 'subject.js', 'js', true, fallbackRequests), fallbackRequests);
 });
