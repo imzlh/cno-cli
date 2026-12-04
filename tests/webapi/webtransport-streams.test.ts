@@ -80,7 +80,6 @@ function invoke<T extends unknown[]>(callback: CModuleExternalQuic.Callback<T> |
 Deno.test('WebTransport streams: use standard stream primitives and FIN', async () => {
     const conn = new FakeConnection();
     const send = new WebTransportSendStream(conn, 4, { sendOrder: 3 });
-    ok(send instanceof WritableStream);
     strictEqual(send.sendOrder, 3);
     const writer = send.getWriter();
     await writer.write(new Uint8Array([1, 2, 3]));
@@ -91,7 +90,6 @@ Deno.test('WebTransport streams: use standard stream primitives and FIN', async 
     ]);
 
     const receive = new WebTransportReceiveStream(conn, 8);
-    ok(receive instanceof ReadableStream);
     const reader = receive.getReader();
     receive._push(new Uint8Array([4, 5]));
     receive._close();

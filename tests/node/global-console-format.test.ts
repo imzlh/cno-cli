@@ -27,11 +27,11 @@ async function renderGlobal(dir: string, expr: string): Promise<string> {
     return res.stdout;
 }
 
-const globalCases: [name: string, prefix: string, cases: [expression: string, expected: string][]][] = [
+const globalCases: [name: string, prefix: string, cases: [expression: string, expected: string, compareNode?: boolean][]][] = [
     ['global console: typed arrays report the element count, not byteLength', 'gconsole-ta', [
-        ['new Float64Array([1.5])', 'Float64Array(1) [ 1.5 ]'],
+        ['new Float64Array([1.5])', 'Float64Array(1) [ 1.5 ]', true],
         ['new Float64Array([1.5, 2.5])', 'Float64Array(2) [ 1.5, 2.5 ]'],
-        ['new Int32Array([7, 8])', 'Int32Array(2) [ 7, 8 ]'],
+        ['new Int32Array([7, 8])', 'Int32Array(2) [ 7, 8 ]', true],
         ['new Uint16Array([9])', 'Uint16Array(1) [ 9 ]'],
         ['new Float32Array([1, 2, 3])', 'Float32Array(3) [ 1, 2, 3 ]'],
         ['new BigInt64Array([1n])', 'BigInt64Array(1) [ 1n ]'],
@@ -41,17 +41,17 @@ const globalCases: [name: string, prefix: string, cases: [expression: string, ex
         ['new Uint8Array(0)', 'Uint8Array(0) [  ]'],
     ]],
     ['global console: function kinds match node', 'gconsole-fn', [
-        ['function named(){}', '[Function: named]'],
-        ['async function af(){}', '[AsyncFunction: af]'],
-        ['function* gf(){}', '[GeneratorFunction: gf]'],
+        ['function named(){}', '[Function: named]', true],
+        ['async function af(){}', '[AsyncFunction: af]', true],
+        ['function* gf(){}', '[GeneratorFunction: gf]', true],
         ['async function* agf(){}', '[AsyncGeneratorFunction: agf]'],
         ['({m(){}}).m', '[Function: m]'],
         ['(function nn(){}).bind(null)', '[Function: bound nn]'],
-        ['class Klass{}', '[class Klass]'],
+        ['class Klass{}', '[class Klass]', true],
         ['class Sub extends Array{}', '[class Sub extends Array]'],
-        ['Array', '[Function: Array]'],
+        ['Array', '[Function: Array]', true],
         ['Math.max', '[Function: max]'],
-        ['() => {}', '[Function (anonymous)]'],
+        ['() => {}', '[Function (anonymous)]', true],
         ['function(){}', '[Function (anonymous)]'],
         ['class{}', '[class (anonymous)]'],
         [
@@ -60,35 +60,35 @@ const globalCases: [name: string, prefix: string, cases: [expression: string, ex
         ],
     ]],
     ['global console: null-prototype marker is preserved', 'gconsole-np', [
-        ['Object.create(null)', '[Object: null prototype] {}'],
-        ['Object.assign(Object.create(null), {a: 1})', '[Object: null prototype] { a: 1 }'],
+        ['Object.create(null)', '[Object: null prototype] {}', true],
+        ['Object.assign(Object.create(null), {a: 1})', '[Object: null prototype] { a: 1 }', true],
         ['({a: Object.create(null)})', '{ a: [Object: null prototype] {} }'],
         ['({a: 1})', '{ a: 1 }'],
     ]],
     ['global console: a bare object does not leak __proto__', 'gconsole-proto', [
-        ['({})', '{}'],
+        ['({})', '{}', true],
         ['({a: {}})', '{ a: {} }'],
     ]],
     ['global console: depth cutoff matches node console.log', 'gconsole-depth', [
-        ['({a: {b: {c: {d: 1}}}})', '{ a: { b: { c: [Object] } } }'],
+        ['({a: {b: {c: {d: 1}}}})', '{ a: { b: { c: [Object] } } }', true],
         ['({a: {b: {c: {d: {e: 1}}}}})', '{ a: { b: { c: [Object] } } }'],
         ['({a: {b: {c: 1}}})', '{ a: { b: { c: 1 } } }'],
         ['({a: {b: {c: function foo(){}}}})', '{ a: { b: { c: [Function: foo] } } }'],
     ]],
     ['global console: Date renders as ISO, independent of host timezone', 'gconsole-date', [
-        ['new Date(0)', '1970-01-01T00:00:00.000Z'],
+        ['new Date(0)', '1970-01-01T00:00:00.000Z', true],
         ['new Date(NaN)', 'Invalid Date'],
         ['({a: {b: {c: new Date(0)}}})', '{ a: { b: { c: 1970-01-01T00:00:00.000Z } } }'],
     ]],
     ['global console: Promise uses node spelling and shows rejection', 'gconsole-promise', [
-        ['Promise.resolve(1)', 'Promise { 1 }'],
+        ['Promise.resolve(1)', 'Promise { 1 }', true],
         ['new Promise(() => {})', 'Promise { <pending> }'],
     ]],
     ['global console: Infinity carries no plus sign', 'gconsole-inf', [
-        ['[NaN, Infinity, -Infinity]', '[ NaN, Infinity, -Infinity ]'],
+        ['[NaN, Infinity, -Infinity]', '[ NaN, Infinity, -Infinity ]', true],
     ]],
     ['global console: string quoting picks the quote needing fewest escapes', 'gconsole-quote', [
-        [`({a: "it's"})`, `{ a: "it's" }`],
+        [`({a: "it's"})`, `{ a: "it's" }`, true],
         [`({a: 'plain'})`, `{ a: 'plain' }`],
     ]],
 ];
@@ -138,24 +138,8 @@ Deno.test('global console: agrees with node:console on these shapes', async () =
     await withTempDir('gconsole-parity', async (dir) => {
         // The point of the whole exercise: the two implementations must not
         // disagree, so formatting work verified against one reaches the other.
-        const exprs = [
-            'new Float64Array([1.5])',
-            'new Int32Array([7, 8])',
-            'function named(){}',
-            'async function af(){}',
-            'function* gf(){}',
-            'class Klass{}',
-            'Object.create(null)',
-            'Object.assign(Object.create(null), {a: 1})',
-            '({})',
-            '({a: {b: {c: {d: 1}}}})',
-            'new Date(0)',
-            'Promise.resolve(1)',
-            '[NaN, Infinity, -Infinity]',
-            `({a: "it's"})`,
-            'Array',
-            '() => {}',
-        ];
+        const exprs = globalCases.flatMap(([, , cases]) =>
+            cases.filter(([, , compareNode]) => compareNode).map(([expression]) => expression));
         const src = `import nodeConsole from 'node:console';\n`
             + exprs.map((e) =>
                 `{ const v = (${e}); console.log(v); nodeConsole.log(v); }`).join('\n')

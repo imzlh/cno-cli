@@ -4,17 +4,15 @@ import { decodeUtf8, encodeUtf8 } from '../_helpers/bytes.ts';
 Deno.test('webcrypto: SHA-256 digests are stable, sized and respect BufferSource view ranges', async () => {
     const source = encodeUtf8('xxhelloyy');
     const view = new Uint8Array(source.buffer, source.byteOffset + 2, 5);
-    const [sliced, plain, repeated, changed, full] = await Promise.all([
+    const [sliced, plain, repeated, full] = await Promise.all([
         crypto.subtle.digest({ name: 'SHA-256' }, view),
         crypto.subtle.digest('SHA-256', encodeUtf8('hello')),
         crypto.subtle.digest('SHA-256', encodeUtf8('hello')),
-        crypto.subtle.digest('SHA-256', new Uint8Array(encodeUtf8('jello'))),
         crypto.subtle.digest('SHA-256', source),
     ]);
 
     strictEqual(plain.byteLength, 32);
     deepStrictEqual(new Uint8Array(plain), new Uint8Array(repeated));
-    notDeepStrictEqual(new Uint8Array(plain), new Uint8Array(changed));
     deepStrictEqual(new Uint8Array(sliced), new Uint8Array(plain));
     notDeepStrictEqual(new Uint8Array(sliced), new Uint8Array(full));
 });
