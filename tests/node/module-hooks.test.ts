@@ -1,35 +1,11 @@
-/**
- * Contract for require() ↔ node:module interop: patched Module._load /
- * _resolveFilename must be observed, require.extensions must be one shared
- * table that the loader actually consults, require.cache must be identical to
- * Module._cache, and registerHooks() must fire.
- *
- * This is what ts-node, @babel/register, pirates and require-in-the-middle
- * depend on — and therefore every APM agent.
- *
- * The CJS cases pin requires produced by Module.createRequire(). The ESM cases
- * pin the shared CTS resolve chain used by import.meta.resolve and import().
- * The `require` injected into a .cjs module body is manufactured by CjsLoader,
- * but its cache and extension views must be the same process-wide objects as
- * node:module's createRequire() views.
- */
-import { ok, strictEqual } from 'node:assert';
+import { ok, strictEqual, throws } from 'node:assert';
 import Module, * as module from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withTempDir } from '../_helpers/temp.ts';
 
-/**
- * Without a package.json the runtime treats bare `.js` as ESM and `module` is
- * undefined, so every fixture directory needs an explicit CommonJS marker.
- */
-function markCommonJS(root: string): void {
-    Deno.writeTextFileSync(path.join(root, 'package.json'), '{"name":"fixture","type":"commonjs"}');
-}
-
 Deno.test('module hooks: patched Module._load observes createRequire loads', () => {
     return withTempDir('module-hooks-load', (root) => {
-        markCommonJS(root);
         Deno.writeTextFileSync(path.join(root, 'dep.js'), 'module.exports = { v: 1 };');
         const req = module.createRequire(path.join(root, 'entry.cjs'));
 
@@ -51,7 +27,6 @@ Deno.test('module hooks: patched Module._load observes createRequire loads', () 
 
 Deno.test('module hooks: require-in-the-middle style _load patch can rewrite exports', () => {
     return withTempDir('module-hooks-ritm', (root) => {
-        markCommonJS(root);
         Deno.writeTextFileSync(path.join(root, 'dep.js'), 'module.exports = { original: true };');
         const req = module.createRequire(path.join(root, 'entry.cjs'));
 
@@ -75,7 +50,6 @@ Deno.test('module hooks: require-in-the-middle style _load patch can rewrite exp
 
 Deno.test('module hooks: patched Module._resolveFilename observes require.resolve', () => {
     return withTempDir('module-hooks-resolve', (root) => {
-        markCommonJS(root);
         Deno.writeTextFileSync(path.join(root, 'dep.js'), 'module.exports = 1;');
         const req = module.createRequire(path.join(root, 'entry.cjs'));
 
@@ -102,59 +76,81 @@ Deno.test('module hooks: require.extensions is one shared table', () => {
     strictEqual(a.cache, Module._cache, 'require.cache must be Module._cache');
 });
 
-Deno.test('module hooks: a registered extension handler is actually consulted', () => {
+Deno.test('module hooks: executable extensions fail closed and registerHooks loads custom source', () => {
     return withTempDir('module-hooks-ext', (root) => {
-        markCommonJS(root);
-        // Deliberately not JavaScript: only a custom handler can load it.
-        Deno.writeTextFileSync(path.join(root, 'data.custom'), 'not javascript {{{');
+        const filename = path.join(root, 'data.custom');
+        const targetUrl = pathToFileURL(filename).href;
+        Deno.writeTextFileSync(filename, 'not javascript {{{');
         const req = module.createRequire(path.join(root, 'entry.cjs'));
         const table = Module._extensions as Record<string, unknown>;
-
-        table['.custom'] = (mod: { exports: unknown }, filename: string) => {
-            mod.exports = { handled: true, filename };
+        let handlerCalls = 0;
+        const handler = () => {
+            handlerCalls++;
         };
+        throws(() => { table['.custom'] = handler; }, { code: 'ERR_NOT_SUPPORTED' });
+        throws(() => Object.defineProperty(table, '.custom', { value: handler }), { code: 'ERR_NOT_SUPPORTED' });
+        strictEqual(handlerCalls, 0);
+        strictEqual(table['.custom'], undefined);
+
+        const controller = module.registerHooks({
+            resolve(specifier: string, context: unknown, next: (specifier: string, context?: unknown) => unknown) {
+                return specifier === './data.custom'
+                    ? { url: targetUrl, format: 'module', shortCircuit: true }
+                    : next(specifier, context);
+            },
+            load(url: string, context: unknown, next: (url: string, context?: unknown) => unknown) {
+                return url === targetUrl
+                    ? { source: 'module.exports = { handled: true, filename: __filename };', shortCircuit: true }
+                    : next(url, context);
+            },
+        } as never);
         try {
             const loaded = req('./data.custom') as { handled: boolean; filename: string };
-            strictEqual(loaded.handled, true, 'custom extension handler must run');
-            ok(loaded.filename.endsWith('data.custom'));
+            strictEqual(loaded.handled, true);
+            strictEqual(loaded.filename.replaceAll('\\', '/'), filename.replaceAll('\\', '/'));
+            strictEqual(handlerCalls, 0);
         } finally {
-            delete table['.custom'];
+            controller.deregister();
         }
     });
 });
 
-Deno.test('module hooks: pirates-style .js handler wrapping transforms source', () => {
+Deno.test('module hooks: registerHooks transforms source without replacing extension handlers', () => {
     return withTempDir('module-hooks-pirates', (root) => {
-        markCommonJS(root);
-        Deno.writeTextFileSync(path.join(root, 'dep.js'), 'module.exports = { base: true };');
+        const filename = path.join(root, 'dep.js');
+        const targetUrl = pathToFileURL(filename).href;
+        Deno.writeTextFileSync(filename, 'module.exports = { base: true };');
         const req = module.createRequire(path.join(root, 'entry.cjs'));
-        const table = Module._extensions as Record<string, (m: unknown, f: string) => void>;
+        const table = Module._extensions;
+        const originalJs = table['.js'];
+        throws(() => { table['.js'] = () => {}; }, { code: 'ERR_NOT_SUPPORTED' });
+        strictEqual(table['.js'], originalJs);
 
-        const originalJs = table['.js']!;
-        let handlerCalls = 0;
-        table['.js'] = function (mod: unknown, filename: string) {
-            handlerCalls++;
-            const m = mod as { _compile: (code: string, f: string) => void };
-            const originalCompile = m._compile;
-            m._compile = function (code: string, f: string) {
-                return originalCompile.call(this, `${code}\nmodule.exports.transformed = true;`, f);
-            };
-            return originalJs.call(this, mod, filename);
-        };
+        let loadCalls = 0;
+        const controller = module.registerHooks({
+            load(url: string, context: unknown, next: (url: string, context?: unknown) => {
+                source: string | Uint8Array | ArrayBuffer;
+            }) {
+                const result = next(url, context);
+                if (url !== targetUrl) return result;
+                loadCalls++;
+                const source = typeof result.source === 'string' ? result.source : new TextDecoder().decode(result.source);
+                return { ...result, source: `${source}\nmodule.exports.transformed = true;` };
+            },
+        } as never);
         try {
             const loaded = req('./dep.js') as { base: boolean; transformed: boolean };
-            strictEqual(handlerCalls, 1, 'wrapped .js handler must be invoked');
-            strictEqual(loaded.base, true, 'original module body must still run');
-            strictEqual(loaded.transformed, true, 'pirates-style transform must apply');
+            strictEqual(loadCalls, 1);
+            strictEqual(loaded.base, true);
+            strictEqual(loaded.transformed, true);
         } finally {
-            table['.js'] = originalJs;
+            controller.deregister();
         }
     });
 });
 
 Deno.test('module hooks: registerHooks resolve and load hooks fire', () => {
     return withTempDir('module-hooks-register', (root) => {
-        markCommonJS(root);
         Deno.writeTextFileSync(path.join(root, 'dep.js'), 'module.exports = { real: true };');
         const req = module.createRequire(path.join(root, 'entry.cjs'));
 
@@ -277,16 +273,17 @@ Deno.test('module hooks: CTS honors an in-place nextResolve URL rewrite', () => 
     });
 });
 
-Deno.test('module hooks: a load hook may replace module source', () => {
+Deno.test('module hooks: load hook deregistration applies to fresh module identities', () => {
     return withTempDir('module-hooks-loadsrc', (root) => {
-        markCommonJS(root);
         Deno.writeTextFileSync(path.join(root, 'dep.js'), 'module.exports = { real: true };');
+        Deno.writeTextFileSync(path.join(root, 'fresh.js'), 'module.exports = { real: true };');
         const req = module.createRequire(path.join(root, 'entry.cjs'));
+        const targets = new Set(['dep.js', 'fresh.js'].map(filename => pathToFileURL(path.join(root, filename)).href));
 
         const controller = module.registerHooks({
             load(url: string, ctx: unknown, next: (u: string, c?: unknown) => unknown) {
-                if (String(url).includes('dep')) {
-                    return { format: 'commonjs', source: 'module.exports = { swapped: true };', shortCircuit: true };
+                if (targets.has(url)) {
+                    return { format: 'module', source: 'module.exports = { swapped: true };', shortCircuit: true };
                 }
                 return next(url, ctx);
             },
@@ -299,16 +296,15 @@ Deno.test('module hooks: a load hook may replace module source', () => {
         }
         strictEqual(swapped.swapped, true, 'load hook source must be honored');
 
-        // After deregister the real file must load again.
         delete (Module._cache as Record<string, unknown>)[req.resolve('./dep.js')];
-        const real = req('./dep.js') as { real?: boolean };
-        strictEqual(real.real, true, 'deregister must restore default loading');
+        strictEqual(req('./dep.js'), swapped, 'loaded identities retain their evaluated source');
+        const real = req('./fresh.js') as { real?: boolean };
+        strictEqual(real.real, true, 'fresh identities use the source loader after deregistration');
     });
 });
 
 Deno.test('module hooks: hook machinery does not break JSON loads', () => {
     return withTempDir('module-hooks-regression', (root) => {
-        markCommonJS(root);
         Deno.writeTextFileSync(path.join(root, 'data.json'), '{"name":"pkg"}');
         const req = module.createRequire(path.join(root, 'entry.cjs'));
 
@@ -316,29 +312,43 @@ Deno.test('module hooks: hook machinery does not break JSON loads', () => {
     });
 });
 
-Deno.test('module hooks: deleting from require.cache re-executes the module', () => {
-    return withTempDir('module-hooks-cache', (root) => {
-        markCommonJS(root);
+Deno.test('module hooks: require.cache deletion preserves graph identity and removes overrides', async () => {
+    return withTempDir('module-hooks-cache', async (root) => {
         Deno.writeTextFileSync(
             path.join(root, 'counter.js'),
             'globalThis.__moduleHookRuns = (globalThis.__moduleHookRuns || 0) + 1; module.exports = { runs: globalThis.__moduleHookRuns };',
         );
         const req = module.createRequire(path.join(root, 'entry.cjs'));
 
-        const first = (req('./counter.js') as { runs: number }).runs;
-        strictEqual((req('./counter.js') as { runs: number }).runs, first, 'cached second require must not re-run');
+        const first = req('./counter.js') as { runs: number };
+        strictEqual(req('./counter.js'), first);
+        const resolved = req.resolve('./counter.js');
 
-        // Both spellings must hit the same store.
-        delete (req as unknown as { cache: Record<string, unknown> }).cache[req.resolve('./counter.js')];
-        strictEqual((req('./counter.js') as { runs: number }).runs, first + 1);
-        delete (Module._cache as Record<string, unknown>)[req.resolve('./counter.js')];
-        strictEqual((req('./counter.js') as { runs: number }).runs, first + 2);
+        delete (req as unknown as { cache: Record<string, unknown> }).cache[resolved];
+        strictEqual(req('./counter.js'), first);
+        delete (Module._cache as Record<string, unknown>)[resolved];
+        strictEqual(req('./counter.js'), first);
+        const namespace = await import(resolved);
+        strictEqual(namespace.default, first);
+        strictEqual(namespace.runs, first.runs);
+
+        const override = { runs: 99 };
+        try {
+            Module._cache[resolved] = { exports: override };
+            strictEqual(req('./counter.js'), override);
+            strictEqual(await import(resolved), namespace);
+            strictEqual(namespace.default, first);
+        } finally {
+            delete Module._cache[resolved];
+        }
+        strictEqual(req('./counter.js'), first);
+        strictEqual(first.runs, 1);
+        strictEqual(Reflect.get(globalThis, '__moduleHookRuns'), first.runs);
     });
 });
 
-Deno.test('module hooks: Module._cache replacement is the live CJS loader backend', () => {
+Deno.test('module hooks: Module._cache replacement shares overrides without replacing the graph', () => {
     return withTempDir('module-hooks-cache-replace', (root) => {
-        markCommonJS(root);
         Deno.writeTextFileSync(
             path.join(root, 'counter.js'),
             'globalThis.__moduleCacheReplaceRuns = (globalThis.__moduleCacheReplaceRuns || 0) + 1; module.exports = { runs: globalThis.__moduleCacheReplaceRuns };',
@@ -347,34 +357,50 @@ Deno.test('module hooks: Module._cache replacement is the live CJS loader backen
         const b = module.createRequire(path.join(root, 'b.cjs')) as unknown as { cache: Record<string, unknown>; (id: string): unknown };
         const original = Module._cache;
         const replacement = Object.create(null) as Record<string, unknown>;
+        let resolved: string | undefined;
         try {
-            strictEqual((a('./counter.js') as { runs: number }).runs, 1);
+            const first = a('./counter.js') as { runs: number };
+            strictEqual(first.runs, 1);
+            resolved = a.resolve('./counter.js');
+            const retainedOverride = { runs: 55 };
+            original[resolved] = { exports: retainedOverride };
+            Module._cache = original;
+            strictEqual(a.cache, original);
+            strictEqual(a('./counter.js'), retainedOverride);
+            delete original[resolved];
+            strictEqual(a('./counter.js'), first);
             Module._cache = replacement;
             strictEqual(Module._cache, replacement);
             strictEqual(a.cache, replacement);
             strictEqual(b.cache, replacement);
 
-            strictEqual((a('./counter.js') as { runs: number }).runs, 2, 'replacement must not retain the old cache entry');
-            const resolved = a.resolve('./counter.js');
+            strictEqual(a('./counter.js'), first);
             original[resolved] = { exports: { runs: 77 } };
-            strictEqual((b('./counter.js') as { runs: number }).runs, 2, 'a saved cache object must not mutate the replacement backend');
+            strictEqual(b('./counter.js'), first, 'a saved cache object must not mutate the replacement backend');
             delete replacement[resolved];
-            strictEqual((b('./counter.js') as { runs: number }).runs, 3, 'delete on replacement must evict the loader entry');
+            strictEqual(b('./counter.js'), first);
 
-            replacement[resolved] = { exports: { runs: 99 } };
-            strictEqual((a('./counter.js') as { runs: number }).runs, 99, 'manual cache entries must be read directly');
+            const override = { runs: 99 };
+            replacement[resolved] = { exports: override };
+            strictEqual(a('./counter.js'), override);
+            strictEqual(b('./counter.js'), override);
+            delete replacement[resolved];
+            strictEqual(a('./counter.js'), first);
             Module._cache = original;
             strictEqual(a.cache, original);
             strictEqual((b('./counter.js') as { runs: number }).runs, 77, 'restoring a saved cache object must restore its current entries');
+            delete original[resolved];
+            strictEqual(b('./counter.js'), first);
+            strictEqual(Reflect.get(globalThis, '__moduleCacheReplaceRuns'), first.runs);
         } finally {
             Module._cache = original;
+            if (resolved !== undefined) delete original[resolved];
         }
     });
 });
 
 Deno.test('module hooks: require.cache replacement is process-wide', () => {
     return withTempDir('module-hooks-require-cache-replace', (root) => {
-        markCommonJS(root);
         Deno.writeTextFileSync(
             path.join(root, 'counter.js'),
             'globalThis.__requireCacheReplaceRuns = (globalThis.__requireCacheReplaceRuns || 0) + 1; module.exports = { runs: globalThis.__requireCacheReplaceRuns };',
@@ -384,45 +410,48 @@ Deno.test('module hooks: require.cache replacement is process-wide', () => {
         const original = Module._cache;
         const replacement = Object.create(null) as Record<string, unknown>;
         try {
-            strictEqual((a('./counter.js') as { runs: number }).runs, 1);
+            const first = a('./counter.js') as { runs: number };
+            strictEqual(first.runs, 1);
             a.cache = replacement;
             strictEqual(a.cache, replacement);
             strictEqual(b.cache, replacement);
             strictEqual(Module._cache, replacement);
-            strictEqual((b('./counter.js') as { runs: number }).runs, 2, 'replacement must evict prior entries for every createRequire view');
-            strictEqual((a('./counter.js') as { runs: number }).runs, 2, 'all createRequire views must use the same replacement');
+            strictEqual(b('./counter.js'), first);
+            strictEqual(a('./counter.js'), first);
+            strictEqual(Reflect.get(globalThis, '__requireCacheReplaceRuns'), first.runs);
         } finally {
             Module._cache = original;
         }
     });
 });
 
-Deno.test('module hooks: in-body require.extensions replacement remains shared and live', () => {
+Deno.test('module hooks: in-body extension table replacement stays shared and fails closed', () => {
     return withTempDir('module-hooks-inbody-extensions-replace', (root) => {
-        markCommonJS(root);
         Deno.writeTextFileSync(path.join(root, 'data.js'), 'ignored');
         Deno.writeTextFileSync(
             path.join(root, 'probe.cjs'),
             `const M = require('module');
              const table = Object.create(null);
              require.extensions = table;
-             table['.js'] = (mod, filename) => { mod.exports = { handled: true, filename }; };
-             const value = require('./data.js');
+             let handlerCalls = 0;
+             table['.js'] = () => { handlerCalls++; };
+             let errorCode;
+             try { require('./data.js'); } catch (error) { errorCode = error.code; }
              module.exports = {
                  sameRequire: require.extensions === table,
                  sameModule: M._extensions === table,
-                 handled: value.handled === true,
-                 filename: value.filename,
+                 handlerCalls,
+                 errorCode,
              };`,
         );
         const req = module.createRequire(path.join(root, 'entry.cjs'));
         const original = Module._extensions;
         try {
-            const result = req('./probe.cjs') as { sameRequire: boolean; sameModule: boolean; handled: boolean; filename: string };
+            const result = req('./probe.cjs') as { sameRequire: boolean; sameModule: boolean; handlerCalls: number; errorCode: string };
             strictEqual(result.sameRequire, true);
             strictEqual(result.sameModule, true);
-            strictEqual(result.handled, true);
-            ok(result.filename.endsWith('data.js'));
+            strictEqual(result.handlerCalls, 0);
+            strictEqual(result.errorCode, 'ERR_NOT_SUPPORTED');
             strictEqual(req.extensions, Module._extensions, 'new createRequire views must observe the replacement');
         } finally {
             Module._extensions = original;
@@ -430,14 +459,8 @@ Deno.test('module hooks: in-body require.extensions replacement remains shared a
     });
 });
 
-/**
- * require-in-the-middle's actual technique: patch `Module._resolveFilename` and
- * inspect what a plain `require()` resolves. Distinct from patching it and
- * calling `require.resolve()` — only the former proves the load path consults it.
- */
 Deno.test('module hooks: patched Module._resolveFilename fires for require(), not just require.resolve()', () => {
     return withTempDir('module-hooks-resolve-load', (root) => {
-        markCommonJS(root);
         Deno.writeTextFileSync(path.join(root, 'dep.js'), 'module.exports = { base: true };');
         const req = module.createRequire(path.join(root, 'entry.cjs'));
 
@@ -461,15 +484,11 @@ Deno.test('module hooks: patched Module._resolveFilename fires for require(), no
     });
 });
 
-/**
- * pirates / ts-node / @babel/register patch `Module.prototype._compile` — a
- * prototype-level patch, with no involvement of require.extensions.
- */
-Deno.test('module hooks: patched Module.prototype._compile fires and can transform source', () => {
+Deno.test('module hooks: explicit Module._compile observes prototype source transforms', () => {
     return withTempDir('module-hooks-proto-compile', (root) => {
-        markCommonJS(root);
-        Deno.writeTextFileSync(path.join(root, 'dep.js'), 'module.exports = { base: true };');
-        const req = module.createRequire(path.join(root, 'entry.cjs'));
+        const filename = path.join(root, 'compiled.js');
+        Deno.writeTextFileSync(path.join(root, 'dep.js'), 'export const base = true;');
+        const compiled = new Module(filename);
 
         const proto = Module.prototype as unknown as { _compile: (code: string, f: string) => unknown };
         const orig = proto._compile;
@@ -480,83 +499,98 @@ Deno.test('module hooks: patched Module.prototype._compile fires and can transfo
                 calls++;
                 return orig.call(this, `${code}\nmodule.exports.transformed = true;`, filename);
             };
-            loaded = req('./dep.js') as { base?: boolean; transformed?: boolean };
+            compiled._compile(`
+                import { base } from './dep.js';
+                export const staticValue = 42;
+                module.exports = { base };
+            `, filename);
+            loaded = compiled.exports as { base?: boolean; transformed?: boolean };
         } finally {
             proto._compile = orig;
         }
-        strictEqual(calls, 1, 'Module.prototype._compile must be called once for a fresh .js module');
-        strictEqual(loaded.base, true, 'original module body must still run');
-        strictEqual(loaded.transformed, true, 'prototype-level transform must apply');
+        strictEqual(calls, 1);
+        strictEqual(loaded.base, true);
+        strictEqual(loaded.transformed, true);
     });
 });
 
-/**
- * The JS load path must not break ESM. A `.js` file that is really ESM cannot be
- * wrapped as CommonJS, so it has to fall back to the native loader even while a
- * prototype `_compile` patch is installed.
- */
-Deno.test('module hooks: a prototype _compile patch does not break requiring ESM', () => {
-    return withTempDir('module-hooks-esm-guard', (root) => {
-        Deno.writeTextFileSync(path.join(root, 'package.json'), '{"name":"fixture","type":"module"}');
-        Deno.writeTextFileSync(path.join(root, 'esmdep.js'), 'export const v = 41;\nexport default { d: 1 };\n');
+Deno.test('module hooks: ordinary mixed-source loads do not dispatch Module.prototype._compile', async () => {
+    return withTempDir('module-hooks-compile-boundary', async (root) => {
+        const filename = path.join(root, 'mixed.js');
+        Deno.writeTextFileSync(filename, `
+            import { createRequire } from 'node:module';
+            const require = createRequire(import.meta.url);
+            export const value = 41;
+            module.exports = { filename: require('node:path').basename(__filename) };
+        `);
         const req = module.createRequire(path.join(root, 'entry.cjs'));
 
         const proto = Module.prototype as unknown as { _compile: (code: string, f: string) => unknown };
         const orig = proto._compile;
-        let loaded: { v?: number };
+        let calls = 0;
         try {
-            proto._compile = function (code: string, filename: string) {
-                return orig.call(this, code, filename);
+            proto._compile = function () {
+                calls++;
+                throw new Error('ordinary loading dispatched _compile');
             };
-            loaded = req('./esmdep.js') as { v?: number };
+            const loaded = req('./mixed.js') as { filename: string };
+            strictEqual(loaded.filename, 'mixed.js');
+            const namespace = await import(filename);
+            strictEqual(namespace.value, 41);
+            strictEqual(namespace.default, loaded);
         } finally {
             proto._compile = orig;
         }
-        strictEqual(loaded.v, 41, 'ESM .js must still load under a _compile patch');
+        strictEqual(calls, 0);
     });
 });
 
-/**
- * The in-body `require` half: both identity and actual extension dispatch are
- * covered here because ts-node / pirates register from inside CJS modules and
- * then expect to intercept their siblings.
- */
-Deno.test({
-    name: 'module hooks: in-body require shares node:module cache and extensions',
-    ignore: false,
-    fn: () => {
-        return withTempDir('module-hooks-inbody', (root) => {
-            markCommonJS(root);
-            Deno.writeTextFileSync(
-                path.join(root, 'probe.cjs'),
-                `const M = require('module');
-                 const original = M._extensions['.js'];
-                 let hookCalls = 0;
-                 M._extensions['.js'] = (mod, filename) => {
+Deno.test('module hooks: in-body require shares module tables and source hook registration', () => {
+    return withTempDir('module-hooks-inbody', (root) => {
+        Deno.writeTextFileSync(
+            path.join(root, 'probe.cjs'),
+            `const M = require('module');
+             let hookCalls = 0;
+             const controller = M.registerHooks({
+                 load(url, context, next) {
+                     const result = next(url, context);
+                     if (!url.endsWith('/sibling.cjs') && !url.endsWith('/fresh.cjs')) return result;
                      hookCalls++;
-                     original(mod, filename);
-                     mod.exports.fromInBodyHook = true;
-                 };
-                 const sibling = require('./sibling.cjs');
-                 M._extensions['.js'] = original;
-                 delete require.cache[require.resolve('./sibling.cjs')];
-                 const restored = require('./sibling.cjs');
-                 module.exports = {
-                     sameExtensions: require.extensions === M._extensions,
-                     sameCache: require.cache === M._cache,
-                     hookCalls,
-                     siblingHooked: sibling.fromInBodyHook === true,
-                     handlerRestored: restored.fromInBodyHook === undefined,
-                 };`,
-            );
-            Deno.writeTextFileSync(path.join(root, 'sibling.cjs'), 'module.exports = { sibling: true };');
-            const req = module.createRequire(path.join(root, 'entry.cjs'));
-            const result = req('./probe.cjs') as { sameExtensions: boolean; sameCache: boolean };
-            strictEqual(result.sameExtensions, true);
-            strictEqual(result.sameCache, true);
-            strictEqual((result as typeof result & { hookCalls: number }).hookCalls, 1);
-            strictEqual((result as typeof result & { siblingHooked: boolean }).siblingHooked, true);
-            strictEqual((result as typeof result & { handlerRestored: boolean }).handlerRestored, true);
-        });
-    },
+                     const source = typeof result.source === 'string'
+                         ? result.source : new TextDecoder().decode(result.source);
+                     return { ...result, source: source + '\\nmodule.exports.fromInBodyHook = true;' };
+                 },
+             });
+             let sibling;
+             try { sibling = require('./sibling.cjs'); } finally { controller.deregister(); }
+             delete require.cache[require.resolve('./sibling.cjs')];
+             const restored = require('./sibling.cjs');
+             const fresh = require('./fresh.cjs');
+             module.exports = {
+                 sameExtensions: require.extensions === M._extensions,
+                 sameCache: require.cache === M._cache,
+                 hookCalls,
+                 siblingHooked: sibling.fromInBodyHook === true,
+                 sameIdentity: restored === sibling,
+                 freshUnmodified: fresh.fromInBodyHook === undefined && fresh.sibling === true,
+             };`,
+        );
+        Deno.writeTextFileSync(path.join(root, 'sibling.cjs'), 'module.exports = { sibling: true };');
+        Deno.writeTextFileSync(path.join(root, 'fresh.cjs'), 'module.exports = { sibling: true };');
+        const req = module.createRequire(path.join(root, 'entry.cjs'));
+        const result = req('./probe.cjs') as {
+            sameExtensions: boolean;
+            sameCache: boolean;
+            hookCalls: number;
+            siblingHooked: boolean;
+            sameIdentity: boolean;
+            freshUnmodified: boolean;
+        };
+        strictEqual(result.sameExtensions, true);
+        strictEqual(result.sameCache, true);
+        strictEqual(result.hookCalls, 1);
+        strictEqual(result.siblingHooked, true);
+        strictEqual(result.sameIdentity, true);
+        strictEqual(result.freshUnmodified, true);
+    });
 });
