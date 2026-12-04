@@ -30,11 +30,21 @@ Deno.test('cts import: real hook errors preserve missing URLs, specific codes an
             );
             const probe = namespace.probe as (specifier: string) => Promise<unknown>;
             const missingUrl = toFileUrl(`${directory}/missing.js`);
-            for (const specifier of ['./missing.js', missingUrl]) {
+            const suffix = '?redirect=./nested/../value#./part/../tail';
+            for (const [specifier, expectedUrl] of [
+                ['./missing.js', missingUrl],
+                ['././missing.js', missingUrl],
+                ['./nested/../missing.js', missingUrl],
+                [`${directory}/nested/../missing.js`, missingUrl],
+                [`./nested/../missing.js${suffix}`, `${missingUrl}${suffix}`],
+                ['./nested/../missing.js#./part/../tail', `${missingUrl}#./part/../tail`],
+                [`${directory}/./missing#part.js`, toFileUrl(`${directory}/missing#part.js`)],
+                [missingUrl, missingUrl],
+            ] as const) {
                 await rejects(() => probe(specifier), error => {
                     ok(error instanceof Error);
                     strictEqual(Reflect.get(error, 'code'), 'ERR_MODULE_NOT_FOUND');
-                    strictEqual(Reflect.get(error, 'url'), missingUrl);
+                    strictEqual(Reflect.get(error, 'url'), expectedUrl);
                     ok(error.kind === ErrorKind.FileNotFound || error.kind === ErrorKind.ModuleNotFound);
                     return true;
                 });
@@ -87,9 +97,8 @@ Deno.test('cts err: error codes distinguish source errors, resolution misses and
     strictEqual(codeForKind(ErrorKind.FileNotFound), 'ENOENT');
 });
 
-function httpStatusOutcome(status: number): unknown {
-    const config = createConfig({ cacheDir: '/unused-import-error-cache', silent: true });
-    const flow = new HttpHandler(config).resolve('https://example.invalid/mod.js', '/entry.js');
+function httpStatusOutcome(status: number, handler: HttpHandler): unknown {
+    const flow = handler.resolve('https://example.invalid/mod.js', '/entry.js');
     let step = flow.next();
     while (!step.done && step.value.type !== StepType.NET_FETCH) step = flow.next(undefined);
     ok(!step.done, 'expected a transport request');
@@ -101,12 +110,15 @@ function httpStatusOutcome(status: number): unknown {
     throw new Error('status unexpectedly resolved');
 }
 
-Deno.test('cts HTTP: only missing statuses are resolution misses', () => {
-    for (const status of [404, 410, 429, 500, 503]) {
-        const error = httpStatusOutcome(status);
-        ok(error instanceof Error);
-        const missing = status === 404 || status === 410;
-        strictEqual(error.kind, missing ? ErrorKind.ModuleNotFound : ErrorKind.NetworkError);
-        strictEqual(isResolutionMiss(error), missing);
-    }
+Deno.test('cts HTTP: only missing statuses are resolution misses', async () => {
+    await withTempDir('import-http-errors', root => {
+        const handler = new HttpHandler(createConfig({ cacheDir: `${root}/cache`, silent: true }));
+        for (const status of [404, 410, 429, 500, 503]) {
+            const error = httpStatusOutcome(status, handler);
+            ok(error instanceof Error);
+            const missing = status === 404 || status === 410;
+            strictEqual(error.kind, missing ? ErrorKind.ModuleNotFound : ErrorKind.NetworkError);
+            strictEqual(isResolutionMiss(error), missing);
+        }
+    });
 });
