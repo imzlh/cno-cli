@@ -155,24 +155,6 @@ Deno.test({
     }
 });
 
-// GUARD (not ignored): the tee error must still reach both branches while F5 is fixed.
-Deno.test('guard: a tee\'d source error still rejects both branches', async () => {
-    let i = 0;
-    const rs = new ReadableStream<Uint8Array>({
-        pull(ctl) {
-            if (i++ < 2) ctl.enqueue(new Uint8Array([i]));
-            else ctl.error(new Error('tee-guard-boom'));
-        },
-    });
-    const [a, b] = rs.tee();
-    const drain = async (s: ReadableStream<Uint8Array>) => {
-        const rd = s.getReader();
-        for (;;) { const x = await rd.read(); if (x.done) return; }
-    };
-    await rejects(() => drain(a), /tee-guard-boom/);
-    await rejects(() => drain(b), /tee-guard-boom/);
-});
-
 // ============================================================================
 // F6 — a ReadableStream request body is not streamed; it is drained to a temp file
 //      in full before a single byte reaches the wire

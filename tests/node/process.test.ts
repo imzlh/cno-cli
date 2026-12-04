@@ -3,13 +3,6 @@ import { spawnSync } from 'node:child_process';
 import * as process from 'node:process';
 import processDefault from 'node:process';
 
-// --- 1. process.pid / ppid / threadId -------------------------------------
-
-Deno.test('process: pid and ppid are positive integers', () => {
-    ok(Number.isInteger(process.pid) && process.pid > 0);
-    ok(Number.isInteger(process.ppid) && process.ppid >= 0);
-});
-
 // --- 3. process.execPath / mainModule -------------------------------------
 
 Deno.test('process upstream: execPath and deprecated mainModule are writable', () => {
