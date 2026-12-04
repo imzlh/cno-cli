@@ -9,6 +9,7 @@ import { registerModuleHooks } from '../../cts/src/module-hooks';
 import { tryLoadOxc, type OxcTranspiler } from '../../cts/src/oxc';
 import { ModuleResolver } from '../../cts/src/resolve/index';
 import { builtinModuleNames } from '../../cts/src/resolve/builtins';
+import { BUN_MODULES } from '../../cts/src/resolve/bun-specifier';
 import { installEventReceiver, installWebApiCompatBridge, PRIORITY_DIAGNOSTICS } from '../../cts/src/runtime/event-mux';
 import { installEngineHooksV4 } from '../../cts/src/runtime/hooks-v4';
 import { ResourceManager } from '../../cts/src/runtime/resources';
@@ -171,7 +172,7 @@ export function createLoaderApplication(
                 requireSource: (source, filename) => runtime.requireSource(source, filename),
                 getModule: specifier => runtime.getModule(specifier),
             }, {
-                builtinModules: builtinModuleNames(),
+                builtinModules: [...builtinModuleNames(), ...BUN_MODULES],
                 moduleHooks: { registerModuleHooks },
                 resolveForInspection: (specifier, parent, inspectOptions) => {
                     runtime.assertOpen();
