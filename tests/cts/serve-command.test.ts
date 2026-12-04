@@ -87,38 +87,43 @@ function removeTree(path: string): void {
     try { Deno.removeSync(path, { recursive: true }); } catch { /* best effort */ }
 }
 
-Deno.test({ name: 'cli: serve starts the default.fetch export', timeout: 15000 }, async () => {
-    const dir = Deno.makeTempDirSync();
-    const cacheDir = Deno.makeTempDirSync();
-    const entry = `${dir}/server.ts`;
-    Deno.writeTextFileSync(entry, `
+for (const hostname of ['127.0.0.1', 'localhost']) {
+    Deno.test({ name: `cli: serve starts the default.fetch export on ${hostname}`, timeout: 15000 }, async () => {
+        const dir = Deno.makeTempDirSync();
+        const cacheDir = Deno.makeTempDirSync();
+        const entry = `${dir}/server.ts`;
+        Deno.writeTextFileSync(entry, `
 export default {
     fetch(request) {
         return new Response('serve-command:' + new URL(request.url).pathname + ':' + Deno.args[0]);
     },
     onListen(addr) {
-        console.log('serve-command-listening:' + addr.port);
+        console.log('serve-command-listening:' + JSON.stringify(addr));
     },
 };
 `);
 
-    const child = startCno(
-        ['serve', '--host', '127.0.0.1', '--port', '0', entry, 'entry-argument'],
-        dir,
-        cacheDir,
-    );
-    try {
-        const match = await waitForOutput(child, /serve-command-listening:(\d+)/);
-        const port = Number(match[1]);
-        const response = await fetch(`http://127.0.0.1:${port}/hello`);
-        strictEqual(response.status, 200);
-        strictEqual(await response.text(), 'serve-command:/hello:entry-argument');
-    } finally {
-        await stop(child);
-        removeTree(dir);
-        removeTree(cacheDir);
-    }
-});
+        const child = startCno(
+            ['serve', '--host', hostname, '--port', '0', entry, 'entry-argument'],
+            dir,
+            cacheDir,
+        );
+        try {
+            const match = await waitForOutput(child, /serve-command-listening:(\{[^\n]+\})/);
+            const address = JSON.parse(match[1]) as Deno.NetAddr;
+            strictEqual(address.transport, 'tcp');
+            ok(address.port > 0);
+            const host = address.hostname.includes(':') ? `[${address.hostname}]` : address.hostname;
+            const response = await fetch(`http://${host}:${address.port}/hello`);
+            strictEqual(response.status, 200);
+            strictEqual(await response.text(), 'serve-command:/hello:entry-argument');
+        } finally {
+            await stop(child);
+            removeTree(dir);
+            removeTree(cacheDir);
+        }
+    });
+}
 
 Deno.test({ name: 'cli: serve rejects an entry without default.fetch', timeout: 10000 }, async () => {
     await assertServeFailure(
