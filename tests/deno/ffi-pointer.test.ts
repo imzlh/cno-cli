@@ -216,10 +216,12 @@ Deno.test('deno ffi: dlopen calls native functions and handles optional symbols'
     const library = dlopen(ffi.libraries.c, {
         strlen: { parameters: ['buffer'], result: 'usize' },
         missing: { name: 'cno_missing_symbol_for_ffi_test', parameters: [], result: 'void', optional: true },
+        ['__proto__']: { name: 'abs', parameters: ['i32'], result: 'i32' },
     }) as {
         symbols: {
             strlen(input: Uint8Array): bigint;
             missing: null | (() => void);
+            ['__proto__'](value: number): number;
         };
         close(): void;
     };
@@ -227,11 +229,15 @@ Deno.test('deno ffi: dlopen calls native functions and handles optional symbols'
     try {
         strictEqual(library.symbols.missing, null);
         strictEqual(Number(library.symbols.strlen(engine.encodeString('hello\0'))), 5);
+        strictEqual(Object.getPrototypeOf(library.symbols), Object.prototype);
+        deepStrictEqual(Object.keys(library.symbols), ['strlen', 'missing', '__proto__']);
+        strictEqual(library.symbols.__proto__(-42), 42);
     } finally {
         library.close();
     }
     library.close();
     throws(() => library.symbols.strlen(engine.encodeString('closed\0')), /Library is closed/);
+    throws(() => library.symbols.__proto__(-42), /Library is closed/);
 });
 
 Deno.test('deno ffi: nonblocking dlopen symbols reject without executing and retain close semantics', async () => {
