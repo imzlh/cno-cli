@@ -14,6 +14,13 @@ Deno.test('url: parse splits host, path, query, hash', () => {
     strictEqual(u.pathname, '/p');
     strictEqual(u.hash, '#frag');
     strictEqual(u.auth, 'user:pass');
+
+    const encoded = url.parse('http://u%40v@example.com/');
+    strictEqual(encoded.auth, 'u@v');
+    strictEqual(encoded.href, 'http://u%40v@example.com/');
+    for (const auth of ['%zz', '%E0%A4%A']) {
+        throws(() => url.parse(`http://${auth}@example.com/`), URIError);
+    }
 });
 
 Deno.test('url: parse with parseQueryString returns parsed query', () => {
