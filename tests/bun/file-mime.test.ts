@@ -1,7 +1,8 @@
 import { strictEqual } from 'node:assert';
 import { file } from 'bun';
-import { closeSync, openSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { withDescriptor } from '../_helpers/bun-file';
 import { withTempDir } from '../_helpers/temp.ts';
 
 function assertMimeInheritance(source: ReturnType<typeof file>, expected: string, label: string): void {
@@ -93,11 +94,10 @@ Deno.test('bun: file MIME interning includes uncommon registered names and exact
 });
 
 Deno.test('bun: absent, empty, and invalid file MIME options keep path or descriptor defaults', async () => {
-    await withTempDir('bun-file-mime-defaults', root => {
+    await withTempDir('bun-file-mime-defaults', async root => {
         const path = join(root, 'source.json');
         writeFileSync(path, 'abcdef');
-        const fd = openSync(path, 'r');
-        try {
+        await withDescriptor(path, 'r', fd => {
             const targets: ReadonlyArray<readonly [string | number, string]> = [
                 [path, 'application/json;charset=utf-8'],
                 [join(root, 'missing.txt'), 'text/plain;charset=utf-8'],
@@ -113,9 +113,7 @@ Deno.test('bun: absent, empty, and invalid file MIME options keep path or descri
                     assertMimeInheritance(source, expected, label);
                 }
             }
-        } finally {
-            closeSync(fd);
-        }
+        });
     });
 });
 
