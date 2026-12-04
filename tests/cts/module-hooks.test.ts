@@ -36,7 +36,7 @@ Deno.test('module hooks: resolve chain snapshots registrations and retains conte
     try {
         const result = runModuleResolveHooks('probe', context, (specifier, received) => {
             calls.push('terminal');
-            strictEqual(received, context);
+            strictEqual(received, override);
             return { url: specifier };
         });
         strictEqual(result.url, 'probe/child');
