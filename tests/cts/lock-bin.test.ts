@@ -216,18 +216,26 @@ Deno.test('cts runtime lock: discovers project lock read-only and --no-lock skip
 
 Deno.test('cts resolver lock: frozen rejects modules missing from the lock', () => {
     const root = makePosixTempDir('lock-frozen');
+    const resolver = new ModuleResolver(createConfig({
+        cacheDir: joinPaths(root, 'cache'),
+        frozen: true,
+        enableOxc: false,
+        silent: true,
+    }), root, true);
     try {
         writeFileSync(join(root, 'main.ts'), 'import "./dep.ts";\n');
         writeFileSync(join(root, 'dep.ts'), 'export const value = 1;\n');
-        const resolver = new ModuleResolver(createConfig({
-            cacheDir: joinPaths(root, 'cache'),
-            frozen: true,
-            enableOxc: false,
-            silent: true,
-        }), root, true);
 
         throws(
             () => resolver.resolve('./dep.ts', joinPaths(root, 'main.ts')),
+            (error: unknown) => {
+                strictEqual((error as { kind?: unknown }).kind, ErrorKind.LockFrozen);
+                ok(String((error as Error).message).includes('Resolved edge not in lock'));
+                return true;
+            },
+        );
+        throws(
+            () => resolver.resolve(joinPaths(root, 'dep.ts'), joinPaths(root, '<entry>')),
             (error: unknown) => {
                 strictEqual((error as { kind?: unknown }).kind, ErrorKind.LockFrozen);
                 ok(String((error as Error).message).includes('Module not in lock'));
@@ -235,6 +243,7 @@ Deno.test('cts resolver lock: frozen rejects modules missing from the lock', () 
             },
         );
     } finally {
+        resolver.close();
         rmSync(root, { recursive: true, force: true });
     }
 });

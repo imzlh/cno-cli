@@ -173,7 +173,7 @@ Deno.test('cache command: entry-mode specifier collection can exclude deno impor
     }
 });
 
-Deno.test('cache command: absolute entry discovers its project config outside the invocation cwd', async () => {
+Deno.test('cache command: absolute entry discovers its project config and runs frozen outside the invocation cwd', async () => {
     const root = makePosixTempDir('cache-absolute-entry-config');
     const caller = join(root, 'caller');
     const project = join(root, 'project');
@@ -187,7 +187,7 @@ Deno.test('cache command: absolute entry discovers its project config outside th
             imports: { 'configured-dependency': './dependency.ts' },
         }));
         writeFileSync(join(project, 'dependency.ts'), 'export const configured = true;\n');
-        writeFileSync(entry, 'import { configured } from "configured-dependency"; export { configured };\n');
+        writeFileSync(entry, 'import { configured } from "configured-dependency"; console.log(`FROZEN:${configured}`);\n');
 
         const output = await new Deno.Command(execPath, {
             args: ['cache', '--silent', '--no-oxc', `--cache-dir=${cacheDir}`, entry],
@@ -205,6 +205,22 @@ Deno.test('cache command: absolute entry discovers its project config outside th
         strictEqual(output.code, 0, text);
         strictEqual(existsSync(join(project, 'cts.lock')), true, 'lock belongs to the entry project');
         strictEqual(existsSync(join(caller, 'cts.lock')), false, 'invocation cwd does not own the entry lock');
+
+        const run = () => new Deno.Command(execPath, {
+            args: ['run', '--silent', '--no-oxc', '--frozen', `--cache-dir=${cacheDir}`, entry],
+            cwd: caller,
+            stdout: 'piped',
+            stderr: 'piped',
+        }).output();
+        const frozen = await run();
+        strictEqual(frozen.code, 0, decoder.decode(frozen.stderr));
+        strictEqual(decoder.decode(frozen.stdout).trim(), 'FROZEN:true');
+
+        writeFileSync(entry, `import ${JSON.stringify(join(project, 'dependency.ts'))};\n`);
+        const missingEdge = await run();
+        strictEqual(missingEdge.code, 1, decoder.decode(missingEdge.stdout) + decoder.decode(missingEdge.stderr));
+        strictEqual(decoder.decode(missingEdge.stderr).includes('Resolved edge not in lock'), true,
+            decoder.decode(missingEdge.stderr));
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

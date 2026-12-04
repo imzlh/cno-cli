@@ -3,8 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createConfig } from '../../cts/src/config.ts';
 import { ErrorKind } from '../../cts/src/errors.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
-import { detectFormat } from '../../cts/src/resolve/pkg.ts';
-import { moduleViewRef, type ModuleInfo } from '../../cts/src/types.ts';
+import { ModuleOperation, moduleRef, moduleViewRef, type ModuleInfo } from '../../cts/src/types.ts';
 import { clearNegativeCache } from '../../cts/src/utils/io.ts';
 import { canonicalizePath, joinPaths } from '../../cts/src/utils/path.ts';
 import { makePosixTempDir } from '../_helpers/temp.ts';
@@ -20,7 +19,6 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
             const locked: ModuleInfo = {
                 specPath: entry,
                 localPath: entry,
-                format: 'esm',
                 fileKind: 'source',
             };
             resolver.lockStore.setModule(locked);
@@ -34,33 +32,42 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
 
     Deno.test(`cts ${method}: source lock wins over local packages and canonical lock entries`, async () => {
         const root = makePosixTempDir('resolver-source-cache');
-        const resolver = new ModuleResolver(createConfig({
-            cacheDir: joinPaths(root, 'cache'), disableLock: true, frozen: true, ignoreScripts: true,
-        }), root);
+        const config = createConfig({
+            cacheDir: joinPaths(root, 'cache'), cachedOnly: true, ignoreScripts: true,
+        });
+        let resolver = new ModuleResolver(config, root);
         try {
             const pkgDir = joinPaths(root, 'node_modules', 'cache-fixture');
             mkdirSync(pkgDir, { recursive: true });
             writeFileSync(joinPaths(pkgDir, 'package.json'), JSON.stringify({
-                name: 'cache-fixture', version: '1.0.0', main: 'index.cjs',
+                name: 'cache-fixture', version: '1.0.0', main: 'locked.js',
             }));
+            writeFileSync(joinPaths(pkgDir, 'locked.js'), 'export default "locked";');
             writeFileSync(joinPaths(pkgDir, 'index.cjs'), 'module.exports = "local";');
-            const request = 'npm:cache-fixture@1.0.0';
+            const request = 'npm:cache-fixture';
             const parent = canonicalizePath(joinPaths(root, 'entry.ts'));
+            const original = await resolver[method](request, parent);
+            strictEqual(moduleRef(original), 'npm:cache-fixture@1.0.0/locked.js');
             const locked: ModuleInfo = {
-                specPath: `${request}/locked.js`,
+                ...original,
                 localPath: joinPaths(root, 'old-cache', 'missing.cjs'),
-                format: 'esm',
-                fileKind: 'source',
             };
             resolver.lockStore.setModule(locked);
             resolver.lockStore.setModule({ ...locked, specPath: request, localPath: 'wrong-canonical-hit.js' });
-            resolver.lockStore.setSourceByKey(`esm\0${request}\0${parent}\0`, locked.specPath);
+            resolver.flushLock();
+            resolver.close();
+            writeFileSync(joinPaths(pkgDir, 'package.json'), JSON.stringify({
+                name: 'cache-fixture', version: '1.0.0', main: 'index.cjs',
+            }));
+
+            resolver = new ModuleResolver(config, root);
+            resolver.clearFileResolutionCaches();
+            strictEqual(resolver.resolveForInspection(request, parent).localPath, joinPaths(pkgDir, 'index.cjs'));
             const info = await resolver[method](request, parent);
             deepStrictEqual(info, locked);
 
             resolver.lockStore.setModule({ ...locked, localPath: 'new-lock-path.js' });
             strictEqual(await resolver[method](request, parent), info);
-            // Empty attributes bypass the exact cache, but share the source cache.
             strictEqual(await resolver[method](request, parent, {}), info);
         } finally {
             resolver.close();
@@ -68,7 +75,7 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
         }
     });
 
-    Deno.test(`cts ${method}: canonical lock hits retain views and frozen misses still fail`, async () => {
+    Deno.test(`cts ${method}: frozen edges retain payload views and reject missing request profiles`, async () => {
         const root = makePosixTempDir('resolver-canonical-cache');
         const resolver = new ModuleResolver(createConfig({
             cacheDir: joinPaths(root, 'cache'), disableLock: true, frozen: true, ignoreScripts: true,
@@ -78,21 +85,48 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
             const locked: ModuleInfo = {
                 specPath: 'data:text/javascript,export%20default%201',
                 localPath: joinPaths(root, 'missing.cjs'),
-                format: 'esm',
                 fileKind: 'source',
             };
+            const request = { operation: ModuleOperation.StaticImport, occurrence: 0 };
+            const textRequest = { ...request, type: 'text' };
+            const jsonRequest = { ...request, type: 'json' };
             resolver.lockStore.setModule(locked);
-            const info = await resolver[method](locked.specPath, parent);
+            for (const [attributes, childSpecPath] of [
+                [request, locked.specPath],
+                [textRequest, moduleViewRef(locked.specPath, 'text')],
+            ] as const) {
+                resolver.lockStore.setResolvedImportEdge({
+                    parentSpecPath: parent,
+                    specifier: locked.specPath,
+                    operation: attributes.operation,
+                    occurrence: attributes.occurrence,
+                    ...resolver.profileForRequest(attributes),
+                    childSpecPath,
+                });
+            }
+            const info = await resolver[method](locked.specPath, parent, request);
             deepStrictEqual(info, locked);
-            const text = await resolver[method](locked.specPath, parent, { type: 'text' });
+            const text = await resolver[method](locked.specPath, parent, textRequest);
             deepStrictEqual(text, {
-                ...locked, fileKind: 'text', moduleId: moduleViewRef(locked.specPath, 'text'), cacheBytecode: false,
+                ...locked, fileKind: 'text', moduleId: moduleViewRef(locked.specPath, 'text'),
             });
-            strictEqual(await resolver[method](locked.specPath, parent), info);
-            await rejects(async () => resolver[method](locked.specPath, parent, { type: 'json' }), {
+            deepStrictEqual(await resolver[method](locked.specPath, parent, request), info);
+            for (const attributes of [jsonRequest, { ...request, operation: ModuleOperation.Require }]) {
+                await rejects(async () => resolver[method](locked.specPath, parent, attributes), {
+                    kind: ErrorKind.LockFrozen,
+                });
+            }
+            resolver.lockStore.setResolvedImportEdge({
+                parentSpecPath: parent,
+                specifier: locked.specPath,
+                ...request,
+                ...resolver.profileForRequest(jsonRequest),
+                childSpecPath: locked.specPath,
+            });
+            await rejects(async () => resolver[method](locked.specPath, parent, jsonRequest), {
                 code: 'ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE',
             });
-            await rejects(async () => resolver[method]('data:text/javascript,missing', parent), {
+            await rejects(async () => resolver[method]('data:text/javascript,missing', parent, request), {
                 kind: ErrorKind.LockFrozen,
             });
         } finally {
@@ -152,8 +186,8 @@ Deno.test('cts resolver: inspection misses do not survive a later successful res
 });
 
 for (const method of ['resolve', 'resolveAsync'] as const) {
-    Deno.test(`cts ${method}: local path formats follow the require context`, async () => {
-        const root = makePosixTempDir('resolver-local-cjs-format');
+    Deno.test(`cts ${method}: local paths keep source identity across request operations`, async () => {
+        const root = makePosixTempDir('resolver-local-operations');
         const baseUrl = joinPaths(root, 'src');
         const parent = canonicalizePath(joinPaths(root, 'entry.ts'));
         const relative = canonicalizePath(joinPaths(root, 'relative.js'));
@@ -177,13 +211,14 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
                 [absolute, absolute],
                 ['@alias/aliased.js', alias],
             ]) {
-                const imported = await resolver[method](specifier, parent);
-                strictEqual(imported.localPath, expectedPath);
-                strictEqual(imported.format, 'esm');
-
-                const required = await resolver[method](specifier, parent, { cjs: true });
-                strictEqual(required.localPath, expectedPath);
-                strictEqual(required.format, 'cjs');
+                for (const operation of [ModuleOperation.StaticImport, ModuleOperation.DynamicImport, ModuleOperation.Require]) {
+                    const request = { operation };
+                    const info = await resolver[method](specifier, parent, request);
+                    strictEqual(moduleRef(info), expectedPath);
+                    strictEqual(info.localPath, expectedPath);
+                    strictEqual(info.fileKind, 'source');
+                    strictEqual(await resolver[method](specifier, parent, request), info);
+                }
             }
         } finally {
             resolver.close();
@@ -194,9 +229,10 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
 
 Deno.test('cts resolver: lifecycle retry clears local npm package misses', async () => {
     const root = makePosixTempDir('resolver-local-npm-retry');
-    const resolver = new ModuleResolver(createConfig({
-        cacheDir: joinPaths(root, 'cache'), disableLock: true, frozen: true, ignoreScripts: true,
-    }), root);
+    const config = createConfig({
+        cacheDir: joinPaths(root, 'cache'), disableLock: true, cachedOnly: true, ignoreScripts: true,
+    });
+    const resolver = new ModuleResolver(config, root);
     const parent = canonicalizePath(joinPaths(root, 'entry.ts'));
     const pkgDir = joinPaths(root, 'node_modules', 'lifecycle-local-fixture');
     const index = joinPaths(pkgDir, 'index.js');
@@ -204,9 +240,8 @@ Deno.test('cts resolver: lifecycle retry clears local npm package misses', async
         writeFileSync(parent, '');
         mkdirSync(pkgDir, { recursive: true });
         writeFileSync(index, 'module.exports = 1;');
-        strictEqual(detectFormat(index), 'esm');
         await rejects(resolver.resolveAsync('lifecycle-local-fixture', parent), {
-            kind: ErrorKind.LockFrozen,
+            kind: ErrorKind.ModuleNotFound,
         });
 
         writeFileSync(joinPaths(pkgDir, 'package.json'), JSON.stringify({
@@ -216,7 +251,12 @@ Deno.test('cts resolver: lifecycle retry clears local npm package misses', async
         resolver.clearFileResolutionCaches();
         const resolved = await resolver.resolveAsync('lifecycle-local-fixture', parent);
         strictEqual(resolved.localPath, index);
-        strictEqual(resolved.format, 'cjs');
+        strictEqual(moduleRef(resolved), 'npm:lifecycle-local-fixture@1.0.0/index.js');
+        strictEqual(resolved.fileKind, 'source');
+        config.frozen = true;
+        await rejects(resolver.resolveAsync('lifecycle-local-fixture', parent), {
+            kind: ErrorKind.LockFrozen,
+        });
     } finally {
         resolver.close();
         rmSync(root, { recursive: true, force: true });
