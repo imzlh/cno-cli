@@ -1,8 +1,9 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import { O_APPEND, O_CREAT, O_EXCL, O_RDWR, O_TRUNC, O_WRONLY } from 'node:constants';
-import * as fs from 'node:fs';
+import fsDefault, * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -56,6 +57,31 @@ await new Promise((resolve) => {
     const stderr = new TextDecoder().decode(output.stderr);
     ok(stderr.includes('callback-success-once'), `missing callback marker for ${invocation}\n${stderr}`);
 }
+
+Deno.test('fs: default and require share a mutable object with independent named exports', () => {
+    const require = createRequire(import.meta.url);
+    const requiredFs = require('fs');
+    strictEqual(requiredFs, fsDefault);
+    strictEqual(require('node:fs'), fsDefault);
+    strictEqual(require('fs'), fsDefault);
+    strictEqual(fsDefault.promises, fs.promises);
+    strictEqual(fsDefault.constants, fs.constants);
+
+    const extension = Symbol('fs-extension');
+    const queue: unknown[] = [];
+    const originalReadFile = requiredFs.readFileSync;
+    try {
+        Object.defineProperty(requiredFs, extension, { configurable: true, get: () => queue });
+        requiredFs.readFileSync = () => 'patched';
+        strictEqual(Reflect.get(fsDefault, extension), queue);
+        strictEqual(fsDefault.readFileSync('fs-extension-probe', 'utf8'), 'patched');
+        strictEqual(fs.readFileSync, originalReadFile);
+        strictEqual(Reflect.get(fs, extension), undefined);
+    } finally {
+        requiredFs.readFileSync = originalReadFile;
+        Reflect.deleteProperty(requiredFs, extension);
+    }
+});
 
 Deno.test('fs: readFile honors w+ flag and creates an empty file', async () => {
     await withTempDir('fs-readfile-flag', async (root) => {
