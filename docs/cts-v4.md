@@ -69,6 +69,11 @@ bytes `4`. Payload adapters produce modules through the same graph. Numeric
 `ModuleOperation` selects static import `0`, dynamic import `1` or require `2`.
 It describes an edge, not the target's execution format.
 
+JSON payloads accept strict JSON with an optional leading BOM. Their default
+export and require result share the exact parsed value, including null and
+scalar roots. Parsing uses a private loader binding on cold and artifact-backed
+evaluation; changing the user realm's JSON methods does not change the payload.
+
 ## Identity And Resolution
 
 `specPath` is the canonical module identity. `localPath` identifies readable
