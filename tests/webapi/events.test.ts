@@ -62,7 +62,6 @@ Deno.test('ErrorEvent upstream: defaults and init fields', () => {
 Deno.test('EventTarget: dispatch snapshots listeners in registration order', () => {
     const et = new EventTarget();
     const order: number[] = [];
-    et.removeEventListener('e', () => {});
     et.addEventListener('e', () => {
         order.push(1);
         et.addEventListener('e', () => order.push(4));

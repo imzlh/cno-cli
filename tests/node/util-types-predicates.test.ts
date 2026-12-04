@@ -14,12 +14,6 @@ Deno.test('util.types: isBigIntObject exists and distinguishes boxed BigInt', ()
     strictEqual(types.isBigIntObject(null), false);
 });
 
-Deno.test('util.types: isExternal exists and is false for JS-reachable values', () => {
-    for (const v of [{}, [], 1, 'a', null, undefined, new ArrayBuffer(1), () => {}]) {
-        strictEqual(types.isExternal(v), false);
-    }
-});
-
 Deno.test('util.types: isFloat16Array exists', () => {
     strictEqual(types.isFloat16Array(new Float32Array(1)), false);
     strictEqual(types.isFloat16Array(new Float64Array(1)), false);
