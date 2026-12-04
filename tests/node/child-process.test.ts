@@ -100,7 +100,13 @@ Deno.test({ name: 'child_process: spawn rejects invalid AbortSignal before start
     );
 
     await withTempDir('child-process-invalid-signal', async (dir) => {
-        const cases = [null, {}];
+        const cases: unknown[] = [
+            null,
+            {},
+            { aborted: false },
+            { aborted: false, addEventListener: true, removeEventListener() {} },
+            { aborted: false, addEventListener() {}, removeEventListener: 0 },
+        ];
         const results: Array<{ marker: string; error: unknown }> = [];
         for (let index = 0; index < cases.length; index++) {
             const marker = join(dir, `started-${index}`);
@@ -125,6 +131,28 @@ Deno.test({ name: 'child_process: spawn rejects invalid AbortSignal before start
             ok(error instanceof TypeError);
             strictEqual((error as NodeJS.ErrnoException).code, 'ERR_INVALID_ARG_TYPE');
         }
+
+        const marker = join(dir, 'started-after-subscribe-error');
+        const { cmd, args } = tinyChild(
+            `printf started > '${marker}'`,
+            `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'started')`,
+        );
+        let subscribeError: unknown;
+        try {
+            spawn(cmd, args, {
+                signal: {
+                    aborted: false,
+                    addEventListener() { throw new Error('signal subscription failed'); },
+                    removeEventListener() {},
+                } as unknown as AbortSignal,
+                stdio: 'ignore',
+            });
+        } catch (error) {
+            subscribeError = error;
+        }
+        strictEqual((subscribeError as Error).message, 'signal subscription failed');
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        strictEqual(fs.existsSync(marker), false, 'a failed abort subscription must not start a child');
     });
 });
 
@@ -140,6 +168,24 @@ Deno.test({ name: 'child_process: abort after close does not emit a late error',
     controller.abort();
     await new Promise<void>((resolve) => setTimeout(resolve, 20));
     strictEqual(abortErrors, 0);
+});
+
+Deno.test({ name: 'child_process: spawn aborts a running child through its signal', timeout: 10000 }, async () => {
+    const controller = new AbortController();
+    const { cmd, args } = tinyChild('sleep 5', 'setTimeout(() => {}, 5000);');
+    const child = spawn(cmd, args, { signal: controller.signal, stdio: 'ignore' });
+    const abortError = new Promise<Error & { code?: string }>((resolve) => {
+        child.once('error', (error) => {
+            if ((error as Error & { code?: string }).code === 'ABORT_ERR') {
+                resolve(error as Error & { code?: string });
+            }
+        });
+    });
+    const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+    controller.abort();
+    const error = await abortError;
+    await closed;
+    strictEqual(error.name, 'AbortError');
 });
 
 Deno.test({ name: 'child_process: execFile runs a file with args', timeout: 10000 }, async () => {
