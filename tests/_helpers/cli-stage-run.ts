@@ -7,7 +7,12 @@ import { concatChunks } from '../../cno/src/utils/bytes';
 export { ADD_WASM } from './wasm.ts';
 export { runCno } from './cli-run';
 
-export async function runCnoWithInput(args: string[], input: string, cwd?: string): Promise<{ code: number; stdout: string; stderr: string }> {
+export async function runCnoWithInput(
+    args: string[],
+    input: string,
+    cwd?: string,
+    env?: Record<string, string>,
+): Promise<{ code: number; stdout: string; stderr: string }> {
     const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
     const child = new Deno.Command(execPath, {
         args,
@@ -17,6 +22,7 @@ export async function runCnoWithInput(args: string[], input: string, cwd?: strin
         stderr: 'piped',
         env: {
             CTS_SILENT: 'true',
+            ...env,
         },
     }).spawn();
     // Drain stdout/stderr while stdin is still being written: a child that

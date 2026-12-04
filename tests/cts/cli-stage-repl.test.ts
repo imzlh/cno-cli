@@ -34,22 +34,8 @@ function readReplHistoryDb(home: string): string[] {
 
 Deno.test({ name: 'cli stage: repl .q exits through cleanup and writes history', timeout: 10000 }, async () => {
     await withTempDir('cli-repl-history', async (root) => {
-        const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
-        const child = new Deno.Command(execPath, {
-            args: ['repl'],
-            cwd: root,
-            stdin: 'piped',
-            stdout: 'piped',
-            stderr: 'piped',
-            env: replHistoryEnv(root),
-        }).spawn();
-
-        const writer = child.stdin.getWriter();
-        await writer.write(new TextEncoder().encode('1 + 1\n.q\n'));
-        await writer.close();
-
-        const output = await child.output();
-        strictEqual(output.code, 0, decodeUtf8(output.stderr));
+        const output = await runCnoWithInput(['repl'], '1 + 1\n.q\n', root, replHistoryEnv(root));
+        strictEqual(output.code, 0, output.stderr);
 
         const lines = readReplHistoryDb(root);
         ok(lines.includes('1 + 1'), lines.join('\n'));
@@ -66,24 +52,12 @@ Deno.test({ name: 'cli stage: repl .q exits through cleanup and writes history',
 
 Deno.test({ name: 'cli stage: repl reloads prior history on next session', timeout: 15000 }, async () => {
     await withTempDir('cli-repl-history-reload', async (root) => {
-        const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
         const env = replHistoryEnv(root);
 
         // Seed a prior session.
         {
-            const child = new Deno.Command(execPath, {
-                args: ['repl'],
-                cwd: root,
-                stdin: 'piped',
-                stdout: 'piped',
-                stderr: 'piped',
-                env,
-            }).spawn();
-            const writer = child.stdin.getWriter();
-            await writer.write(new TextEncoder().encode('const seed = 42\n.q\n'));
-            await writer.close();
-            const output = await child.output();
-            strictEqual(output.code, 0, decodeUtf8(output.stderr));
+            const output = await runCnoWithInput(['repl'], 'const seed = 42\n.q\n', root, env);
+            strictEqual(output.code, 0, output.stderr);
         }
 
         const seeded = readReplHistoryDb(root);
@@ -91,19 +65,8 @@ Deno.test({ name: 'cli stage: repl reloads prior history on next session', timeo
 
         // Second session should append, keeping the prior line.
         {
-            const child = new Deno.Command(execPath, {
-                args: ['repl'],
-                cwd: root,
-                stdin: 'piped',
-                stdout: 'piped',
-                stderr: 'piped',
-                env,
-            }).spawn();
-            const writer = child.stdin.getWriter();
-            await writer.write(new TextEncoder().encode('const next = 7\n.q\n'));
-            await writer.close();
-            const output = await child.output();
-            strictEqual(output.code, 0, decodeUtf8(output.stderr));
+            const output = await runCnoWithInput(['repl'], 'const next = 7\n.q\n', root, env);
+            strictEqual(output.code, 0, output.stderr);
         }
 
         const history = readReplHistoryDb(root);
@@ -148,24 +111,15 @@ Deno.test({
     timeout: 20000,
 }, async () => {
     await withTempDir('cli-repl-nontty-echo', async (root) => {
-        const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
         const line = 'const someVariableName = 1234567890 + 987654321;';
-        const child = new Deno.Command(execPath, {
-            args: ['repl'],
-            cwd: root,
-            stdin: 'piped',
-            stdout: 'piped',
-            stderr: 'piped',
-            env: replHistoryEnv(root),
-        }).spawn();
-
-        const writer = child.stdin.getWriter();
-        await writer.write(new TextEncoder().encode(`${line}\nsomeVariableName\n.q\n`));
-        await writer.close();
-
-        const output = await child.output();
-        strictEqual(output.code, 0, decodeUtf8(output.stderr));
-        const stdout = decodeUtf8(output.stdout);
+        const output = await runCnoWithInput(
+            ['repl'],
+            `${line}\nsomeVariableName\n.q\n`,
+            root,
+            replHistoryEnv(root),
+        );
+        strictEqual(output.code, 0, output.stderr);
+        const stdout = output.stdout;
 
         // The line editor used to run its full repaint for every printable
         // character even on a pipe: this input produced 3764 bytes and 506
@@ -188,31 +142,20 @@ Deno.test({
     timeout: 20000,
 }, async () => {
     await withTempDir('cli-repl-timer-throw', async (root) => {
-        const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
-        const child = new Deno.Command(execPath, {
-            args: ['repl'],
-            cwd: root,
-            stdin: 'piped',
-            stdout: 'piped',
-            stderr: 'piped',
-            env: replHistoryEnv(root),
-        }).spawn();
-
-        const writer = child.stdin.getWriter();
         // The REPL's runtime-evbus listener must use the per-event safe value.
         // `false` is fatal for EV_JOB_EXCEPTION (circu.js/src/utils.c:180 calls
         // TJS_Stop), so a timer throw must not tear down the session.
-        await writer.write(new TextEncoder().encode(
+        const output = await runCnoWithInput(
+            ['repl'],
             'setTimeout(() => { throw new Error("BOOM"); }, 5)\n'
             + 'await new Promise((r) => setTimeout(r, 200))\n'
             + '6 * 7\n'
             + '.q\n',
-        ));
-        await writer.close();
-
-        const output = await child.output();
-        strictEqual(output.code, 0, decodeUtf8(output.stderr));
-        const stdout = decodeUtf8(output.stdout);
+            root,
+            replHistoryEnv(root),
+        );
+        strictEqual(output.code, 0, output.stderr);
+        const stdout = output.stdout;
         // The expression AFTER the async throw must still evaluate.
         ok(stdout.includes('42'), `REPL died on the timer throw: ${stdout}`);
         ok(!stdout.includes('CALLED'), stdout);
@@ -224,30 +167,19 @@ Deno.test({
     timeout: 20000,
 }, async () => {
     await withTempDir('cli-repl-rejection', async (root) => {
-        const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
-        const child = new Deno.Command(execPath, {
-            args: ['repl'],
-            cwd: root,
-            stdin: 'piped',
-            stdout: 'piped',
-            stderr: 'piped',
-            env: replHistoryEnv(root),
-        }).spawn();
-
-        const writer = child.stdin.getWriter();
-        await writer.write(new TextEncoder().encode(
+        const output = await runCnoWithInput(
+            ['repl'],
             'Promise.reject(new Error("REJECTED_MARKER"))\n'
             + 'await new Promise((r) => setTimeout(r, 200))\n'
             + '1 + 1\n'
             + '.q\n',
-        ));
-        await writer.close();
-
-        const output = await child.output();
-        strictEqual(output.code, 0, decodeUtf8(output.stderr));
+            root,
+            replHistoryEnv(root),
+        );
+        strictEqual(output.code, 0, output.stderr);
         // REPL and diagnostics are independent runtime-evbus subscriptions;
         // the REPL fallback must not prevent diagnostics from seeing rejection.
-        const combined = decodeUtf8(output.stdout) + decodeUtf8(output.stderr);
+        const combined = output.stdout + output.stderr;
         ok(combined.includes('REJECTED_MARKER'), `rejection was silent: ${combined}`);
         ok(combined.includes('2'), combined);
     });
@@ -261,26 +193,15 @@ Deno.test({
     timeout: 20000,
 }, async () => {
     await withTempDir('cli-repl-directives', async (root) => {
-        const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
         const savePath = join(root, 'session.js');
-        const child = new Deno.Command(execPath, {
-            args: ['repl'],
-            cwd: root,
-            stdin: 'piped',
-            stdout: 'piped',
-            stderr: 'piped',
-            env: replHistoryEnv(root),
-        }).spawn();
-
-        const writer = child.stdin.getWriter();
-        await writer.write(new TextEncoder().encode(
+        const output = await runCnoWithInput(
+            ['repl'],
             `const saved = 5\n.save ${savePath.replace(/\\/g, '/')}\n.exit\n`,
-        ));
-        await writer.close();
-
-        const output = await child.output();
-        strictEqual(output.code, 0, decodeUtf8(output.stderr));
-        const stdout = decodeUtf8(output.stdout);
+            root,
+            replHistoryEnv(root),
+        );
+        strictEqual(output.code, 0, output.stderr);
+        const stdout = output.stdout;
         ok(!stdout.includes('Unknown directive'), stdout);
 
         // `.save` writes the session's code, not the directives themselves.
