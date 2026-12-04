@@ -285,7 +285,19 @@ Deno.test('url: domainToASCII handles international domains and separators', () 
         ['münchen.de', 'xn--mnchen-3ya.de'],
         ['www.中文.com', 'www.xn--fiq228c.com'],
         ['中文。com', 'xn--fiq228c.com'],
+        ['%65xample.com', 'example.com'],
+        ['a%2eb.com', 'a.b.com'],
+        ['xn--a', 'xn--a'],
+        ['xn--a.com', 'xn--a.com'],
     ]) strictEqual(nodeUrl.domainToASCII(input), expected, input);
+    for (const input of ['a%2fb.com', 'a%zz.com']) {
+        strictEqual(nodeUrl.domainToASCII(input), '', input);
+        strictEqual(nodeUrl.domainToUnicode(input), '', input);
+    }
+    for (const input of ['a\u00a0b.com', 'a\uff05b.com', 'a\uff0fb.com', 'a\uff1fb.com', 'a\uff20b.com']) {
+        strictEqual(nodeUrl.domainToASCII(input), '', input);
+        strictEqual(nodeUrl.domainToUnicode(input), '', input);
+    }
 });
 
 Deno.test('url: domainToASCII normalizes bracketed IPv6 literals', () => {
@@ -347,12 +359,12 @@ Deno.test('url: domainToUnicode preserves bracketed IPv6 literals', () => {
 });
 
 // UTS-46 runs with VerifyDnsLength=false and UseSTD3ASCIIRules=false, so a long
-// ASCII label and `!$&'()*+,;=~` are all legal, while `xn--`/`xn--a` are not
-// valid A-labels (they decode to nothing / to a C1 control).
+// ASCII label and `!$&'()*+,;=~` are legal. Node preserves malformed ASCII
+// A-labels rather than failing the conversion.
 Deno.test('url upstream: domainToASCII follows the UTS-46 ASCII rules', () => {
-    strictEqual(nodeUrl.domainToASCII('xn--'), '');
-    strictEqual(nodeUrl.domainToASCII('xn--a'), '');
-    strictEqual(nodeUrl.domainToASCII('xn--aa'), '');
+    strictEqual(nodeUrl.domainToASCII('xn--'), 'xn--');
+    strictEqual(nodeUrl.domainToASCII('xn--a'), 'xn--a');
+    strictEqual(nodeUrl.domainToASCII('xn--aa'), 'xn--aa');
     strictEqual(nodeUrl.domainToASCII('a!b'), 'a!b');
     strictEqual(nodeUrl.domainToASCII('a~b'), 'a~b');
     strictEqual(nodeUrl.domainToASCII("a'b"), "a'b");
@@ -370,11 +382,12 @@ Deno.test('url upstream: domainToASCII follows the UTS-46 ASCII rules', () => {
     strictEqual(nodeUrl.domainToASCII('a|b'), '');
 });
 
-Deno.test('url upstream: domainToUnicode lowercases and rejects invalid A-labels', () => {
+Deno.test('url upstream: domainToUnicode preserves ASCII and malformed A-labels', () => {
     strictEqual(nodeUrl.domainToUnicode('EXAMPLE.COM'), 'example.com');
     strictEqual(nodeUrl.domainToUnicode('XN--FIQ228C.COM'), '中文.com');
-    strictEqual(nodeUrl.domainToUnicode('xn--a'), '');
-    strictEqual(nodeUrl.domainToUnicode('xn--a.com'), '');
+    strictEqual(nodeUrl.domainToUnicode('xn--a'), 'xn--a');
+    strictEqual(nodeUrl.domainToUnicode('xn--a.com'), 'xn--a.com');
+    strictEqual(nodeUrl.domainToUnicode('xn--bcher-kva.xn--a'), 'bücher.xn--a');
 });
 
 Deno.test('url: format URL object can drop auth, search, and fragment', () => {

@@ -22,6 +22,86 @@ Deno.test('URL: parses http URL completely', () => {
     strictEqual(u.origin, 'http://example.com:8080');
 });
 
+Deno.test('URL: special hosts apply IDNA, percent decoding, and IPv4 parsing', () => {
+    for (const [input, expected] of [
+        ['http://BÜCHER.de/', 'http://xn--bcher-kva.de/'],
+        ['http://ｅｘａｍｐｌｅ.com/', 'http://example.com/'],
+        ['http://%65xample.com/', 'http://example.com/'],
+        ['http://a%2eb.com/', 'http://a.b.com/'],
+        ['http://127.1/', 'http://127.0.0.1/'],
+        ['http://0x/', 'http://0.0.0.0/'],
+        ['http://[2001:DB8:0:0:1:0:0:1]/', 'http://[2001:db8::1:0:0:1]/'],
+        ['http://[::ffff:192.0.2.128]/', 'http://[::ffff:c000:280]/'],
+        ['http://xn--a/', 'http://xn--a/'],
+        ['http://xn--a.com/', 'http://xn--a.com/'],
+        ['http://./', 'http://./'],
+        ['http://1../', 'http://1../'],
+    ]) strictEqual(new URL(input).href, expected, input);
+
+    for (const input of [
+        'http://a%2fb.com/',
+        'http://a b.com/',
+        'http://a‍b.com/',
+        'http://a\u00a0b.com/',
+        'http://a\uff05b.com/',
+        'http://a\uff0fb.com/',
+        'http://a\uff1fb.com/',
+        'http://a\uff20b.com/',
+    ]) {
+        ok(!URL.canParse(input), input);
+    }
+    ok(!URL.canParse('http://0x100000000/'));
+});
+
+Deno.test('URL: special authority recovers hosts after extra slashes', () => {
+    strictEqual(new URL('http:///example.com/path').href, 'http://example.com/path');
+    strictEqual(new URL('http:////example.com/path').href, 'http://example.com/path');
+    for (const input of ['http://', 'http://:80/', 'http:///']) {
+        ok(!URL.canParse(input), input);
+    }
+});
+
+Deno.test('URL: invalid host setters leave host and port unchanged', () => {
+    const url = new URL('http://example.com:8080/');
+    url.hostname = 'bad host';
+    strictEqual(url.host, 'example.com:8080');
+    url.host = 'bad host:9090';
+    strictEqual(url.host, 'example.com:8080');
+    url.host = '[bad]';
+    strictEqual(url.host, 'example.com:8080');
+    url.host = '[::1]junk';
+    strictEqual(url.host, 'example.com:8080');
+    url.host = '[';
+    strictEqual(url.host, 'example.com:8080');
+
+    url.host = 'new.com:';
+    strictEqual(url.host, 'new.com:8080');
+    url.host = '';
+    strictEqual(url.host, 'new.com:8080');
+
+    url.hostname = '[::1]';
+    strictEqual(url.host, '[::1]:8080');
+    url.hostname = '[bad]';
+    strictEqual(url.host, '[::1]:8080');
+    url.hostname = '';
+    strictEqual(url.host, '[::1]:8080');
+
+    url.host = 'new.test/path';
+    strictEqual(url.href, 'http://new.test:8080/');
+    url.host = 'next.test?query';
+    strictEqual(url.href, 'http://next.test:8080/');
+    url.host = 'last.test:123x';
+    strictEqual(url.href, 'http://last.test:123/');
+    url.hostname = 'host.test#fragment';
+    strictEqual(url.href, 'http://host.test:123/');
+    url.hostname = '[2001:DB8:0:0:1:0:0:1]';
+    strictEqual(url.href, 'http://[2001:db8::1:0:0:1]:123/');
+    url.host = 'kept-port.test:bad';
+    strictEqual(url.href, 'http://kept-port.test:123/');
+    url.host = 'first-colon.test:12:34';
+    strictEqual(url.href, 'http://first-colon.test:12/');
+});
+
 for (const [name, input, port, host, origin] of [
     ['default http port (80) is omitted', 'http://x.com:80/path', '', 'x.com', 'http://x.com'],
     ['non-default port is retained', 'https://x.com:8443/', '8443', 'x.com:8443', 'https://x.com:8443'],
@@ -159,6 +239,21 @@ Deno.test('URL: setting host updates hostname', () => {
     strictEqual(u.hostname, 'y.com');
     strictEqual(u.port, '9090');
     strictEqual(u.host, 'y.com:9090');
+});
+
+Deno.test('URL: non-special host setter splits at the first port delimiter', () => {
+    const url = new URL('foo://old.test:8080/a');
+
+    url.host = 'new.test:123';
+    strictEqual(url.href, 'foo://new.test:123/a');
+
+    url.host = 'bad-port.test:bad';
+    strictEqual(url.href, 'foo://bad-port.test:123/a');
+    url.host = 'overflow.test:65536';
+    strictEqual(url.href, 'foo://overflow.test:123/a');
+
+    url.host = 'multiple-colons.test:12:34';
+    strictEqual(url.href, 'foo://multiple-colons.test:12/a');
 });
 
 // --- 24. URL: setting hostname alone does not drop port -------------------
