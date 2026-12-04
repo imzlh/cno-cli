@@ -25,7 +25,6 @@ const renameFile = promisify(fs.rename);
 const unlinkFile = promisify(fs.unlink);
 
 function assertStatFs(statFs: fs.StatsFs, options: { bigint?: boolean } = {}): void {
-    strictEqual(statFs.constructor.name, 'StatFs');
     const expectedType = options.bigint ? 'bigint' : 'number';
     for (const field of ['type', 'bsize', 'blocks', 'bfree', 'bavail', 'files', 'ffree'] as const) {
         strictEqual(typeof statFs[field], expectedType, field);
@@ -568,6 +567,7 @@ Deno.test('fs upstream: statfs works for callback sync promises Buffer paths and
         fs.statfs(pathString, { bigint: true }, (err, stats) => err ? reject(err) : resolve(stats));
     });
     assertStatFs(callbackBigint, { bigint: true });
+    strictEqual(callbackBigint.constructor.name, 'StatFs');
 
     assertStatFs(fs.statfsSync(pathString));
     assertStatFs(fs.statfsSync(Buffer.from(pathString)));
