@@ -1,4 +1,4 @@
-import { ok, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createLoaderApplication } from '../../src/loader/application.ts';
@@ -40,29 +40,44 @@ Deno.test('cts application disposal closes its owned lock and rejects further lo
     });
 });
 
-Deno.test('cts pack VFS is released by its owning resolver only', async () => {
-    await withTempDir('runtime-cleanup-pack-vfs', (root) => {
+Deno.test('cts pack sources and cleanup stay with their owning resolver', async () => {
+    await withTempDir('runtime-cleanup-pack-vfs', async (root) => {
         const application = createLoaderApplication({ cacheDir: `${root}/cache`, silent: true }, root,
+            { execution: false });
+        const replacement = createLoaderApplication({ cacheDir: `${root}/replacement-cache`, silent: true }, root,
             { execution: false });
         const unrelated = new ModuleResolver(createConfig({
             cacheDir: `${root}/other-cache`, silent: true,
         }), root);
         const packPath = join(root, 'fixture.jspack');
+        const replacementPath = join(root, 'replacement.jspack');
         const entry = 'pack:/entry.txt';
         try {
-            writeFileSync(packPath, encodePack({
+            const manifest = {
                 entry,
                 modules: { [entry]: { payloadKind: PayloadKind.Text, source: { offset: 0, length: 1 } } },
                 edges: {},
-            }, new Uint8Array([120])));
+            };
+            writeFileSync(packPath, encodePack(manifest, new Uint8Array([120])));
+            writeFileSync(replacementPath, encodePack(manifest, new Uint8Array([121])));
             const store = loadPack(packPath, application.resolver).session.store;
+            const location = application.runtime.resolve(entry, `${root}/<entry>`);
             strictEqual(getActiveFileStore(), store);
+            const replacementStore = loadPack(replacementPath, replacement.resolver).session.store;
+            const replacementLocation = replacement.runtime.resolve(entry, `${root}/<entry>`);
             unrelated.close();
-            strictEqual(getActiveFileStore(), store);
+            strictEqual(getActiveFileStore(), replacementStore);
+            deepStrictEqual(application.runtime.loader.loadSync(location).source, new Uint8Array([120]));
+            deepStrictEqual((await application.runtime.loader.load(location)).source, new Uint8Array([120]));
+            deepStrictEqual(replacement.runtime.loader.loadSync(replacementLocation).source, new Uint8Array([121]));
+            replacement.cleanup();
+            strictEqual(getActiveFileStore(), null);
+            strictEqual((await application.runtime.evaluate(location)).default, 'x');
             application.cleanup();
             strictEqual(getActiveFileStore(), null);
         } finally {
             unrelated.close();
+            replacement.cleanup();
             application.cleanup();
         }
     });
