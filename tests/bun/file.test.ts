@@ -4,16 +4,8 @@ import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { withDescriptor } from '../_helpers/bun-file.ts';
 import { withTempDir } from '../_helpers/temp.ts';
-
-async function withDescriptor<T>(path: string, flags: 'r' | 'r+', run: (fd: number) => T | Promise<T>): Promise<T> {
-    const fd = openSync(path, flags);
-    try {
-        return await run(fd);
-    } finally {
-        closeSync(fd);
-    }
-}
 
 function stagingFiles(): string[] {
     return [...Deno.readDirSync(tmpdir())]

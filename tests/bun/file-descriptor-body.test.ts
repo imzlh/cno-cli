@@ -1,17 +1,9 @@
 import { deepStrictEqual, strictEqual } from 'node:assert';
 import { file, write } from 'bun';
-import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { fstatSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { withDescriptor } from '../_helpers/bun-file.ts';
 import { withTempDir } from '../_helpers/temp.ts';
-
-async function withDescriptor<T>(path: string, run: (fd: number) => T | Promise<T>): Promise<T> {
-    const fd = openSync(path, 'r');
-    try {
-        return await run(fd);
-    } finally {
-        closeSync(fd);
-    }
-}
 
 function readCurrent(fd: number, length: number): Buffer {
     const buffer = Buffer.alloc(length);
@@ -22,7 +14,7 @@ Deno.test('bun: descriptor streams retain identity and terminal state per file v
     await withTempDir('bun-fd-stream-identity', async root => {
         const path = join(root, 'source.txt');
         writeFileSync(path, '0123456789');
-        await withDescriptor(path, async fd => {
+        await withDescriptor(path, 'r', async fd => {
             const source = file(fd);
             const stream = source.stream();
             strictEqual(source.stream(), stream);
@@ -87,7 +79,7 @@ Deno.test('bun: sliced descriptor bodies seek, bound reads, and keep the descrip
             ['structuredClone', source => structuredClone(source).text()],
         ];
         for (const [name, consume] of consumers) {
-            await withDescriptor(path, async fd => {
+            await withDescriptor(path, 'r', async fd => {
                 strictEqual(readCurrent(fd, 4).toString(), '0123', name);
                 const source = file(fd).slice(2, 5);
                 strictEqual(await consume(source), '234', name);
@@ -104,7 +96,7 @@ Deno.test('bun: descriptor body slices preserve zero-start cursors and compose n
     await withTempDir('bun-fd-slice-cursors', async root => {
         const path = join(root, 'source.txt');
         writeFileSync(path, '0123456789');
-        await withDescriptor(path, async fd => {
+        await withDescriptor(path, 'r', async fd => {
             strictEqual(readCurrent(fd, 4).toString(), '0123');
             const source = file(fd).slice(0, 3);
             strictEqual(await source.text(), '456');
@@ -112,7 +104,7 @@ Deno.test('bun: descriptor body slices preserve zero-start cursors and compose n
             strictEqual(readCurrent(fd, 1).length, 0);
             strictEqual(fstatSync(fd).size, 10);
         });
-        await withDescriptor(path, async fd => {
+        await withDescriptor(path, 'r', async fd => {
             strictEqual(readCurrent(fd, 4).toString(), '0123');
             strictEqual(await file(fd).slice(0, -Infinity).text(), '');
             strictEqual(readCurrent(fd, 1).toString(), '4');
@@ -120,7 +112,7 @@ Deno.test('bun: descriptor body slices preserve zero-start cursors and compose n
             strictEqual(readCurrent(fd, 10).toString(), '89');
             strictEqual(fstatSync(fd).size, 10);
         });
-        await withDescriptor(path, async fd => {
+        await withDescriptor(path, 'r', async fd => {
             strictEqual(readCurrent(fd, 4).toString(), '0123');
             strictEqual(await file(fd).slice(5, 2).text(), '');
             strictEqual(readCurrent(fd, 10).toString(), '56789');
@@ -139,7 +131,7 @@ Deno.test('bun: descriptor body slices stop exactly after a window spanning mult
         const input = Buffer.alloc(2 * 64 * 1024 + 101);
         for (let index = 0; index < input.length; index++) input[index] = index % 251;
         writeFileSync(path, input);
-        await withDescriptor(path, async fd => {
+        await withDescriptor(path, 'r', async fd => {
             strictEqual(readCurrent(fd, 4).length, 4);
             const start = 13;
             const end = start + 64 * 1024 + 19;
@@ -155,7 +147,7 @@ Deno.test('bun: write copies borrowed descriptor input from its cursor without t
         const path = join(root, 'source.txt');
         const output = join(root, 'output.txt');
         writeFileSync(path, '0123456789');
-        await withDescriptor(path, async fd => {
+        await withDescriptor(path, 'r', async fd => {
             strictEqual(readCurrent(fd, 4).toString(), '0123');
             strictEqual(await write(output, file(fd).slice(2, 5)), 6);
             strictEqual(readFileSync(output, 'utf8'), '456789');
