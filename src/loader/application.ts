@@ -176,10 +176,10 @@ export function createLoaderApplication(
                 moduleHooks: { registerModuleHooks },
                 resolveForInspection: (specifier, parent, inspectOptions) => {
                     runtime.assertOpen();
-                    return runtime.location(loader.resolveForInspection(specifier, parent, {
+                    return loader.resolveForInspection(specifier, parent, {
                         operation: inspectOptions?.esm === true ? ModuleOperation.StaticImport : ModuleOperation.Require,
                         conditions: config.conditions,
-                    }));
+                    });
                 },
             });
             resources.register(() => { disposeBridge(); });

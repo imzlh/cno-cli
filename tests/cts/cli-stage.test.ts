@@ -263,16 +263,29 @@ Deno.test({ name: 'cli stage: run supports local query hash imports and BOM sour
                         require.resolve(child).replaceAll('\\\\', '/').endsWith('/dep.mjs'),
                 };
             }
+            export async function missing(specifier) {
+                try { await import(specifier); }
+                catch (error) { return { code: error.code, url: error.url }; }
+                throw new Error('missing dependency loaded');
+            }
         `);
         const suffixes = ['?redirect=./nested/../value#tail', '#nested/part'];
+        const literalParent = join(root, 'parent.mjs#nested', 'part');
+        await Deno.mkdir(join(root, 'parent.mjs#nested'));
+        await Deno.writeTextFile(literalParent, 'export {};\n');
         await Deno.writeTextFile(join(root, 'query.ts'), `
             import './hello.js?a=b#c';
             import './hello.ts?a=b#c';
             import * as first from './parent.mjs${suffixes[0]}';
             import * as second from './parent.mjs${suffixes[1]}';
+            const modules = [await first.load(), await second.load()];
+            const before = await second.missing('./missing.js');
+            require.resolve(${JSON.stringify(literalParent)});
+            const after = await second.missing('././missing.js');
             console.log('VIEWS:' + JSON.stringify({
                 distinct: first !== second,
-                modules: [await first.load(), await second.load()],
+                modules,
+                missing: [before, after],
             }));
         `);
 
@@ -291,6 +304,10 @@ Deno.test({ name: 'cli stage: run supports local query hash imports and BOM sour
                     url: pathToFileURL(join(root, 'parent.mjs')).href + suffix,
                     identity: true,
                     resolved: true,
+                })),
+                missing: [0, 1].map(() => ({
+                    code: 'ERR_MODULE_NOT_FOUND',
+                    url: pathToFileURL(join(root, 'missing.js')).href,
                 })),
             });
         }
