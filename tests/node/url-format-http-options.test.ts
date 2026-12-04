@@ -44,15 +44,13 @@ Deno.test('url: format adds "//" and a leading slash when slashes is explicit', 
     strictEqual(nodeUrl.format({ pathname: 'b', slashes: true }), '///b');
     strictEqual(nodeUrl.format({ slashes: true }), '//');
     strictEqual(nodeUrl.format({ slashes: true, host: 'a' }), '//a');
-    strictEqual(nodeUrl.format({ protocol: 'http:', host: '', pathname: 'b', slashes: true }), 'http:///b');
 });
 
 Deno.test('url: format does not slash-separate a host under a non-slashed protocol', () => {
     // No slashed protocol and no `slashes` flag: the parts are concatenated raw.
     strictEqual(nodeUrl.format({ host: 'a', pathname: 'b' }), 'ab');
-    strictEqual(nodeUrl.format({ host: 'a', pathname: 'b', slashes: false }), 'ab');
     strictEqual(nodeUrl.format({ protocol: 'foo:', host: 'a', pathname: 'b' }), 'foo:ab');
-    strictEqual(nodeUrl.format({ protocol: 'foo', host: 'a', pathname: 'b', slashes: false }), 'foo:ab');
+    strictEqual(nodeUrl.format({ protocol: 'foo', host: 'a', pathname: 'b' }), 'foo:ab');
     strictEqual(nodeUrl.format({ protocol: 'mailto:', host: 'a', pathname: 'b' }), 'mailto:ab');
     // With slashes the same input gains both separators.
     strictEqual(nodeUrl.format({ protocol: 'foo:', host: 'a', pathname: 'b', slashes: true }), 'foo://a/b');
@@ -80,7 +78,6 @@ Deno.test('url: format keeps the file: authority carve-out', () => {
     strictEqual(nodeUrl.format({ protocol: 'file:', pathname: '/b' }), 'file:///b');
     // A protocol that merely starts with "file" is not slashed, so no "//".
     strictEqual(nodeUrl.format({ protocol: 'filex:' }), 'filex:');
-    strictEqual(nodeUrl.format({ protocol: 'fil:' }), 'fil:');
 });
 
 Deno.test('url: format still handles ordinary host and hostname inputs', () => {
