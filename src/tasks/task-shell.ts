@@ -39,7 +39,10 @@ function isUnsupportedBare(ch: string): boolean {
     return ch === '`' || ch === '*' || ch === '?' || ch === '[' || ch === '<';
 }
 
-type TaskToken = { kind: 'word'; word: Word } | { kind: 'op'; op: TaskOperator | '|' | RedirectOp };
+type TaskToken =
+    | { kind: 'word'; word: Word }
+    | { kind: 'op'; op: TaskOperator | '|' | RedirectOp }
+    | { kind: 'newline' };
 
 /**
  * Lex a script into an ordered stream of words and operators.
@@ -98,6 +101,10 @@ function lex(script: string): TaskToken[] | null {
                 if (c === '"') { closed = true; i++; break; }
                 if (c === '\\') {
                     const next = script.charAt(i + 1);
+                    if (next === '\n' || next === '\r' && script.charAt(i + 2) === '\n') {
+                        i += next === '\n' ? 2 : 3;
+                        continue;
+                    }
                     if (next === '"' || next === '\\' || next === '$' || next === '`') {
                         lit += next;
                         i += 2;
@@ -127,9 +134,26 @@ function lex(script: string): TaskToken[] | null {
         if (ch === '\\') {
             const next = script.charAt(i + 1);
             if (next === '') return null;
+            if (next === '\n' || next === '\r' && script.charAt(i + 2) === '\n') {
+                i += next === '\n' ? 2 : 3;
+                continue;
+            }
             started = true;
             lit += next;
             i += 2;
+            continue;
+        }
+
+        if (ch === '#' && !started) {
+            while (i < script.length && script.charAt(i) !== '\n') i++;
+            continue;
+        }
+
+        if (ch === '\n' || ch === '\r') {
+            if (ch === '\r' && script.charAt(i + 1) !== '\n') return null;
+            endWord();
+            tokens.push({ kind: 'newline' });
+            i += ch === '\r' ? 2 : 1;
             continue;
         }
 
@@ -158,7 +182,7 @@ function lex(script: string): TaskToken[] | null {
         // Leading `~` is home expansion — outside the subset.
         if (ch === '~' && !started) return null;
 
-        if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+        if (ch === ' ' || ch === '\t') {
             endWord();
             i++;
             continue;
@@ -214,12 +238,20 @@ export function parseTaskScript(script: string): TaskPipeline[] | null {
         return true;
     };
 
-    let previousWasOperator = false;
+    let previousOperator: TaskOperator | '|' | RedirectOp | undefined;
     for (const token of tokens) {
+        if (token.kind === 'newline') {
+            if (pendingRedirect) return null;
+            if (current.words.length || current.redirect) {
+                if (!endPipeline(';')) return null;
+                previousOperator = ';';
+            }
+            continue;
+        }
         if (token.kind === 'op') {
             // Two operators in a row (`a && && b`) are outside the subset.
-            if (previousWasOperator) return null;
-            previousWasOperator = true;
+            if (previousOperator) return null;
+            previousOperator = token.op;
             if (token.op === '>' || token.op === '>>') {
                 if (pendingRedirect) return null;
                 pendingRedirect = token.op;
@@ -228,7 +260,7 @@ export function parseTaskScript(script: string): TaskPipeline[] | null {
             } else if (!endPipeline(token.op)) return null;
             continue;
         }
-        previousWasOperator = false;
+        previousOperator = undefined;
         const word = token.word;
         if (pendingRedirect) {
             if (current.redirect) return null;      // two redirects on one command
@@ -240,8 +272,10 @@ export function parseTaskScript(script: string): TaskPipeline[] | null {
     }
 
     if (pendingRedirect) return null;
-    if (!endPipeline()) return null;
-    // A trailing operator with nothing after it is a syntax error.
+    if (current.words.length || current.redirect) {
+        if (!endPipeline()) return null;
+    } else if (commands.length || previousOperator !== ';') return null;
+    delete pipelines[pipelines.length - 1]!.op;
     return pipelines;
 }
 

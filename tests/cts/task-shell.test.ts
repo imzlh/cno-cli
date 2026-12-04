@@ -33,12 +33,53 @@ Deno.test('cts task shell parser: preserves ordered words, operators, and expans
     strictEqual(expandRedirectTarget(first.redirect, { OUTPUT: 'out file.txt' }), 'out file.txt');
     strictEqual(pipelines[0]?.op, '&&');
     deepStrictEqual(expandArgv(pipelines[1]?.commands[0]!, {}), ['echo', 'done']);
+
+    for (const script of [
+        'echo first\necho second',
+        '\r\n# heading && echo BAD\r\necho first # ignored && echo BAD\r\n\r\necho second;\r\n',
+        'echo first # ignored\\\necho second # ignored\r',
+        'echo first;\n\necho second;\n',
+    ]) {
+        const parsed = parseTaskScript(script);
+        ok(parsed, script);
+        deepStrictEqual(parsed.map(pipeline => ({
+            argv: pipeline.commands.map(command => expandArgv(command, {})),
+            op: pipeline.op,
+        })), [
+            { argv: [['echo', 'first']], op: ';' },
+            { argv: [['echo', 'second']], op: undefined },
+        ], script);
+    }
+    for (const operator of ['&&', '||', '|']) {
+        deepStrictEqual(
+            parseTaskScript(`echo first ${operator}\r\n# ignored && echo BAD\n\necho second\n`),
+            parseTaskScript(`echo first ${operator} echo second`),
+            operator,
+        );
+    }
+    for (const [script, expected] of [
+        [String.raw`echo word#tail '#single' "#double" \#escaped`, ['echo', 'word#tail', '#single', '#double', '#escaped']],
+        ['echo first\\\nsecond \\\r\nthird', ['echo', 'firstsecond', 'third']],
+        ['echo "first\\\nsecond" "third\\\r\nfourth"', ['echo', 'firstsecond', 'thirdfourth']],
+        ['echo "first\nsecond" \'third\r\nfourth\'', ['echo', 'first\nsecond', 'third\r\nfourth']],
+        ['echo "first\rsecond" \'third\rfourth\'', ['echo', 'first\rsecond', 'third\rfourth']],
+        ['echo $VA\\\nR $\\\nVAR "$VA\\\nR"', ['echo', 'shortR', '$VAR', 'shortR']],
+        ['echo \\\n# ignored\necho after', ['echo']],
+    ] as const) {
+        const parsed = parseTaskScript(script);
+        ok(parsed, script);
+        deepStrictEqual(expandArgv(parsed[0]!.commands[0]!, { VA: 'short', VAR: 'long' }), expected, script);
+    }
 });
 
 Deno.test('cts task shell parser: rejects unsupported and malformed operator sequences', () => {
     for (const script of [
         '', '&& echo x', 'echo x &&', 'echo x && && echo y',
         'echo x |', 'echo x >', 'echo x > a > b', 'echo $(pwd)',
+        '\n&& echo x', 'echo x &&\n# pending', 'echo x |\n# pending',
+        'echo x ;\n&& echo y', 'echo x\n; echo y', 'echo x |\n|| echo y',
+        'echo x >\nout', 'echo x > # ignored\nout', 'echo x\recho y',
+        'echo x; ; echo y', 'echo x &&\n; echo y',
     ]) {
         strictEqual(parseTaskScript(script), null, script);
     }
@@ -681,6 +722,20 @@ Deno.test({
                     pipe: 'echo value | node stdin.cjs',
                     scopedEnv: 'ONCE=one node env.cjs ; node env.cjs',
                     state: 'cd nested ; export KEEP=yes ; node ../env.cjs ; pwd',
+                    multiline: [
+                        '# heading && echo BAD',
+                        'echo first # ignored && echo BAD',
+                        '',
+                        'echo con\\',
+                        'tinued && # continue && echo BAD',
+                        '# ignored || echo BAD',
+                        'echo value | # pipe && echo BAD',
+                        'node stdin.cjs',
+                        'false || # fallback',
+                        'echo "quo\\',
+                        'ted" word#tail \\#escaped;',
+                        '',
+                    ].join('\r\n'),
                 },
             }));
 
@@ -712,6 +767,10 @@ Deno.test({
             const state = await runCnoTask(['task', '-q', 'state'], root);
             strictEqual(state.code, 0, state.stderr);
             strictEqual(state.stdout, `:yes\n${normalizePath(joinPaths(root, 'nested'))}\n`);
+
+            const multiline = await runCnoTask(['task', '-q', 'multiline'], root);
+            strictEqual(multiline.code, 0, multiline.stderr);
+            strictEqual(multiline.stdout, 'first\ncontinued\ngot:value\nquoted word#tail #escaped\n');
         } finally {
             rmSync(root, { recursive: true, force: true });
         }
