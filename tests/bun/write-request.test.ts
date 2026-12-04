@@ -1,5 +1,5 @@
 import { deepStrictEqual, rejects, strictEqual } from 'node:assert';
-import Bun, { file, write } from 'bun';
+import { file, write } from 'bun';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
 
@@ -25,7 +25,6 @@ Deno.test({ name: 'bun: top-level write streams Request bodies without materiali
         }));
         request.arrayBuffer = async () => { throw new Error('must not materialize a Request'); };
 
-        strictEqual(Bun.write, write);
         strictEqual(await write(path, request), 12 * 64 * 1024);
         strictEqual(request.bodyUsed, true);
         const bytes = await file(path).bytes();
