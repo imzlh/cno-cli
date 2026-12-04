@@ -90,6 +90,44 @@ Deno.test('child_process: spawn rejects more than one IPC stdio pipe', () => {
     );
 });
 
+Deno.test({ name: 'child_process: spawn rejects invalid AbortSignal before starting the child', timeout: 6000 }, async () => {
+    throws(
+        () => spawn('/bin/true', [], { signal: null as unknown as AbortSignal, stdio: ['invalid'] as never }),
+        {
+            code: 'ERR_INVALID_ARG_TYPE',
+            message: 'The "options.signal" property must be an instance of AbortSignal. Received null',
+        },
+    );
+
+    await withTempDir('child-process-invalid-signal', async (dir) => {
+        const cases = [null, {}];
+        const results: Array<{ marker: string; error: unknown }> = [];
+        for (let index = 0; index < cases.length; index++) {
+            const marker = join(dir, `started-${index}`);
+            const { cmd, args } = tinyChild(
+                `printf started > '${marker}'`,
+                `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'started')`,
+            );
+            let child: ReturnType<typeof spawn> | undefined;
+            let error: unknown;
+            try {
+                child = spawn(cmd, args, { signal: cases[index] as unknown as AbortSignal, stdio: 'ignore' });
+            } catch (caught) {
+                error = caught;
+            }
+            child?.on('error', () => {});
+            results.push({ marker, error });
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        for (const { marker, error } of results) {
+            strictEqual(fs.existsSync(marker), false, 'invalid signals must not start a child');
+            ok(error instanceof TypeError);
+            strictEqual((error as NodeJS.ErrnoException).code, 'ERR_INVALID_ARG_TYPE');
+        }
+    });
+});
+
 Deno.test({ name: 'child_process: abort after close does not emit a late error', timeout: 10000 }, async () => {
     const controller = new AbortController();
     const { cmd, args } = tinyChild('exit 0', '0');
