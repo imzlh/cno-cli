@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 import { writeCachedNpmPackage } from '../_helpers/npm-fixture.ts';
 import { buildCacheConfig, collectSpecifiers } from '../../src/commands/cache-utils.ts';
-import { joinPaths, type ConfigOptions } from '../../cts/src/api/index.ts';
+import type { ConfigOptions } from '../../cts/src/types.ts';
+import { joinPaths } from '../../cts/src/utils/path.ts';
 import { LockStore } from '../../cts/src/lock.ts';
 
 const decoder = new TextDecoder();
@@ -330,7 +331,6 @@ Deno.test({ name: 'cache command: executes lifecycle scripts for cached npm pack
         lock.setModule({
             specPath: 'npm:native-fixture@1.0.0',
             localPath: joinPaths(pkgDir, 'index.js'),
-            format: 'cjs',
             fileKind: 'source',
         });
         lock.flush();
@@ -458,7 +458,7 @@ Deno.test({
             const pkgDir = joinPaths(cacheDir, 'npm', 'needs-node@1.0.0');
             const marker = joinPaths(pkgDir, 'ran.txt');
             mkdirSync(pkgDir, { recursive: true });
-            // Real npm packages use require/fs; keep CJS so `cno run` matches Node.
+            // Exercise Node builtins from an actual install.js script.
             writeFileSync(join(pkgDir, 'install.js'), [
                 "const fs = require('fs');",
                 "const path = require('path');",
@@ -574,7 +574,7 @@ Deno.test({ name: 'cache command: fails when dependency scanning reports errors'
         const result = await runCacheCommand(root, cacheDir, [entry]);
 
         strictEqual(result.code, 1, result.output);
-        strictEqual(/Precache failed with 1 dependency error\(s\)/.test(result.output), true, result.output);
+        strictEqual(/Dependency scan failed with 1 error\(s\)/.test(result.output), true, result.output);
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -620,7 +620,7 @@ Deno.test({ name: 'cache command: releases owned stores on success and every fai
             const cases = [
                 { files: [], error: 'CLI exited with code 1' },
                 { files: ['missing-entry.ts'], error: 'CLI exited with code 1' },
-                { files: [], scan: true, error: 'Precache failed with 1 dependency error(s)' },
+                { files: [], scan: true, error: 'Dependency scan failed with 1 error(s)' },
                 { files: ['valid.json'], error: '' },
             ];
             for (const testCase of cases) {

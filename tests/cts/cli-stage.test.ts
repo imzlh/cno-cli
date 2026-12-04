@@ -458,7 +458,7 @@ Deno.test({ name: 'cli stage: run dedupes concurrent dynamic imports already eva
     });
 });
 
-Deno.test({ name: 'cli stage: run supports mts type imports and CJS entry semantics', timeout: 15000 }, async () => {
+Deno.test({ name: 'cli stage: run supports mts imports and Node main module identity', timeout: 15000 }, async () => {
     await withTempDir('cli-run-module-kinds', async (root) => {
         await Deno.writeTextFile(join(root, 'mod.mjs'), 'export const a = "a";\n');
         await Deno.writeTextFile(join(root, 'types.d.mts'), 'export type A = "a";\n');
@@ -473,12 +473,17 @@ Deno.test({ name: 'cli stage: run supports mts type imports and CJS entry semant
         strictEqual(mts.stdout.trim(), 'a');
 
         const cjsEntry = join(root, 'main.cjs');
+        await Deno.writeTextFile(join(root, 'child.cjs'), 'module.exports = { value: 42 };\n');
         await Deno.writeTextFile(cjsEntry, `
-            console.log(require.main === module, require.main.id, require.main.filename.endsWith("main.cjs"));
+            const Module = require('node:module');
+            const child = module.require('./child.cjs');
+            console.log(require.main === module, require.main.id, require.main.filename.endsWith("main.cjs"),
+                child.value, Module._load('./child.cjs', module) === child,
+                Module._resolveFilename('./child.cjs', module) === require.resolve('./child.cjs'));
         `);
         const cjs = await runCno(['run', cjsEntry], root);
         strictEqual(cjs.code, 0, cjs.stderr);
-        strictEqual(cjs.stdout.trim(), 'true . true');
+        strictEqual(cjs.stdout.trim(), 'true . true 42 true true');
 
         await Deno.writeTextFile(join(root, 'output.cjs'), 'console.log("Hello"); module.exports = 1;\n');
         const dynamicCjsEntry = join(root, 'dynamic-cjs.ts');
@@ -793,60 +798,78 @@ Deno.test({ name: 'cli stage: run supports multiple require preloads with CJS me
     });
 });
 
-Deno.test({ name: 'cli stage: run requires sync ESM from CJS and rejects TLA ESM', timeout: 15000 }, async () => {
+Deno.test({ name: 'cli stage: run shares module namespaces across require and import', timeout: 15000 }, async () => {
     await withTempDir('cli-run-require-esm', async (root) => {
         await Deno.writeTextFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-        await Deno.writeTextFile(join(root, 'sync.js'), 'export const sync_js = 1;\n');
-        await Deno.writeTextFile(join(root, 'sync.mjs'), 'export const sync_mjs = 1;\n');
-        await Deno.writeTextFile(join(root, 'async.js'), 'export const async_js = 1;\nawait {};\n');
+        await Deno.writeTextFile(join(root, 'sync.js'), `
+            export const sync_js = 1;
+            export const initialExports = exports;
+            export const readLexicalExports = () => module.exports;
+        `);
+        await Deno.writeTextFile(join(root, 'sync.mjs'), `
+            export const sync_mjs = 1;
+            export const initialExports = exports;
+            export const readLexicalExports = () => module.exports;
+        `);
+        await Deno.writeTextFile(join(root, 'async.js'), `
+            await Promise.resolve();
+            globalThis.__cnoAsyncModuleRuns = (globalThis.__cnoAsyncModuleRuns ?? 0) + 1;
+            export const async_js = 1;
+        `);
         const main = join(root, 'main.cjs');
         await Deno.writeTextFile(main, `
-            console.log(JSON.stringify(require("./sync.js")));
-            console.log(JSON.stringify(require("./sync.mjs")));
+            const syncJs = require('./sync.js');
+            const syncMjs = require('./sync.mjs');
+            console.log(syncJs.sync_js, syncJs.default === syncJs.initialExports,
+                syncJs.default === syncJs.readLexicalExports(), require('./sync.js') === syncJs,
+                syncJs === await import('./sync.js'));
+            console.log(syncMjs.sync_mjs, syncMjs.default === syncMjs.initialExports,
+                syncMjs.default === syncMjs.readLexicalExports(), require('./sync.mjs') === syncMjs,
+                syncMjs === await import('./sync.mjs'));
             try {
-                require("./async.js");
+                require('./async.js');
             } catch (error) {
-                console.log(error instanceof Error);
-                console.log(
-                    error.message.includes("Top-level await") ||
-                    error.message.includes("synchronous") ||
-                    error.message.includes("async ESM") ||
-                    error.message.includes("dynamic import"),
-                );
+                console.log(error instanceof Error, error.code, globalThis.__cnoAsyncModuleRuns ?? 0);
             }
+            const asyncNamespace = await import('./async.js');
+            console.log(asyncNamespace.async_js, globalThis.__cnoAsyncModuleRuns,
+                require('./async.js') === asyncNamespace);
         `);
 
         const result = await runCno(['run', main], root);
         strictEqual(result.code, 0, result.stderr);
         deepStrictEqual(result.stdout.trim().split(/\r?\n/), [
-            '{"sync_js":1}',
-            '{"sync_mjs":1}',
-            'true',
-            'true',
+            '1 true true true true',
+            '1 true true true true',
+            'true ERR_REQUIRE_ASYNC_MODULE 0',
+            '1 1 true',
         ]);
     });
 });
 
-Deno.test({ name: 'cli stage: runtime SyntaxError in implicit CJS is not retried as ESM', timeout: 15000 }, async () => {
+Deno.test({ name: 'cli stage: runtime SyntaxError preserves strict module state and cached error identity', timeout: 15000 }, async () => {
     await withTempDir('cli-run-cjs-runtime-syntax', async (root) => {
         await Deno.writeTextFile(join(root, 'child.js'), `
             globalThis.__cnoRuntimeSyntaxRuns = (globalThis.__cnoRuntimeSyntaxRuns || 0) + 1;
-            globalThis.__cnoRuntimeSyntaxCjs = module.exports === exports && this === exports;
+            globalThis.__cnoRuntimeSyntaxState = [module.exports === exports, this === undefined];
             throw new SyntaxError('user runtime error');
         `);
         const main = join(root, 'main.cjs');
         await Deno.writeTextFile(main, `
-            try {
-                require('./child.js');
-            } catch (error) {
-                console.log(error instanceof SyntaxError, error.message,
-                    globalThis.__cnoRuntimeSyntaxRuns, globalThis.__cnoRuntimeSyntaxCjs);
-            }
+            const fail = operation => {
+                try { return operation(); } catch (error) { return error; }
+            };
+            const first = fail(() => require('./child.js'));
+            const second = fail(() => require('./child.js'));
+            const third = await import('./child.js').then(() => null, error => error);
+            console.log(first instanceof SyntaxError, first.message,
+                globalThis.__cnoRuntimeSyntaxRuns, ...globalThis.__cnoRuntimeSyntaxState,
+                first === second, second === third);
         `);
 
         const result = await runCno(['run', main], root);
         strictEqual(result.code, 0, result.stdout + result.stderr);
-        strictEqual(result.stdout.trim(), 'true user runtime error 1 true');
+        strictEqual(result.stdout.trim(), 'true user runtime error 1 true true true true');
     });
 });
 
@@ -1133,7 +1156,7 @@ Deno.test({ name: 'cli stage: run handles duplicate dynamic imports and async ca
     });
 });
 
-Deno.test({ name: 'cli stage: run keeps Deno args and runtime-written dynamic imports fresh', timeout: 20000 }, async () => {
+Deno.test({ name: 'cli stage: run resolves runtime-written dynamic imports and requires', timeout: 30000 }, async () => {
     await withTempDir('cli-run-dynamic-written', async (root) => {
         const argsMain = join(root, 'args.ts');
         await Deno.writeTextFile(argsMain, `
@@ -1143,34 +1166,49 @@ Deno.test({ name: 'cli stage: run keeps Deno args and runtime-written dynamic im
         strictEqual(args.code, 0, args.stderr);
         deepStrictEqual(args.stdout.trim().split(/\r?\n/), ['--arg1', 'val1', '--arg2=val2', '--', 'arg3', 'arg4']);
 
-        const directMain = join(root, 'direct.ts');
-        await Deno.writeTextFile(directMain, `
-            Deno.writeTextFileSync("./a.ts", "console.log(1);");
-            await import("./a.ts");
-            Deno.writeTextFileSync("./a.ts", "console.log(2);");
-        `);
-        const firstDirect = await runCno(['run', directMain], root);
-        strictEqual(firstDirect.code, 0, firstDirect.stderr);
-        strictEqual(firstDirect.stdout.trim(), '1');
-        const secondDirect = await runCno(['run', directMain], root);
-        strictEqual(secondDirect.code, 0, secondDirect.stderr);
-        strictEqual(secondDirect.stdout.trim(), '1');
+        for (const [mode, flags] of [
+            ['plain', []],
+            ['precache', ['--precache']],
+            ['reload', ['--reload']],
+        ] as const) {
+            const dir = join(root, mode);
+            await Deno.mkdir(dir);
+            const directMain = join(dir, 'direct.ts');
+            await Deno.writeTextFile(directMain, `
+                Deno.writeTextFileSync("./a.ts", "console.log(1);");
+                await import("./a.ts");
+                Deno.writeTextFileSync("./a.ts", "console.log(2);");
+                Deno.writeTextFileSync("./required.cjs", 'module.exports = "required";');
+                Deno.writeTextFileSync("./package.json", JSON.stringify({ imports: { "#late": "./required.cjs" } }));
+                console.log(require("./required.cjs"), require("#late"));
+            `);
+            const firstDirect = await runCno(['run', ...flags, directMain], dir);
+            strictEqual(firstDirect.code, 0, firstDirect.stderr);
+            ok(!firstDirect.stderr.includes('(in pre-caching)'), firstDirect.stderr);
+            deepStrictEqual(firstDirect.stdout.trim().split(/\r?\n/), ['1', 'required required']);
+            const secondDirect = await runCno(['run', ...flags, directMain], dir);
+            strictEqual(secondDirect.code, 0, secondDirect.stderr);
+            ok(!secondDirect.stderr.includes('(in pre-caching)'), secondDirect.stderr);
+            deepStrictEqual(secondDirect.stdout.trim().split(/\r?\n/), ['1', 'required required']);
 
-        await Deno.writeTextFile(join(root, 'dep.ts'), 'import "./b.ts";\n');
-        const depMain = join(root, 'dep_main.ts');
-        await Deno.writeTextFile(depMain, `
-            Deno.writeTextFileSync("./b.ts", "console.log(1);");
-            const specifier = "./dep.ts" + "";
-            await import(specifier);
-            await import("./b.ts");
-            Deno.writeTextFileSync("./b.ts", "console.log(2);");
-        `);
-        const firstDep = await runCno(['run', depMain], root);
-        strictEqual(firstDep.code, 0, firstDep.stderr);
-        strictEqual(firstDep.stdout.trim(), '1');
-        const secondDep = await runCno(['run', depMain], root);
-        strictEqual(secondDep.code, 0, secondDep.stderr);
-        strictEqual(secondDep.stdout.trim(), '1');
+            await Deno.writeTextFile(join(dir, 'dep.ts'), 'import "./b.ts";\n');
+            const depMain = join(dir, 'dep_main.ts');
+            await Deno.writeTextFile(depMain, `
+                Deno.writeTextFileSync("./b.ts", "console.log(1);");
+                const specifier = "./dep.ts" + "";
+                await import(specifier);
+                await import("./b.ts");
+                Deno.writeTextFileSync("./b.ts", "console.log(2);");
+            `);
+            const firstDep = await runCno(['run', ...flags, depMain], dir);
+            strictEqual(firstDep.code, 0, firstDep.stderr);
+            ok(!firstDep.stderr.includes('(in pre-caching)'), firstDep.stderr);
+            strictEqual(firstDep.stdout.trim(), '1');
+            const secondDep = await runCno(['run', ...flags, depMain], dir);
+            strictEqual(secondDep.code, 0, secondDep.stderr);
+            ok(!secondDep.stderr.includes('(in pre-caching)'), secondDep.stderr);
+            strictEqual(secondDep.stdout.trim(), '1');
+        }
     });
 });
 

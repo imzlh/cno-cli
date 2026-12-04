@@ -123,6 +123,7 @@ export class CacheWorkflow {
             throw error;
         } finally {
             progress?.stop();
+            resolver.clearFileResolutionCaches();
             try {
                 resolver.flushLock();
             } catch (error) {

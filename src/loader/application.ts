@@ -154,12 +154,13 @@ export function createLoaderApplication(
         const oxc = config.enableOxc ? tryLoadOxc() : null;
         if (config.enableOxc && !oxc) log.debug('oxc', () => 'extension unavailable; using Sucrase');
         if (oxc) transformer.setOxc(oxc);
-        const runtime = new V4Runtime({
+        const runtime: V4Runtime = new V4Runtime({
             ...createCompilerCache(config, oxc),
             loader,
             transformer,
             importScanner: new ImportScanner(oxc),
             conditions: config.conditions,
+            moduleId: (location): string | undefined => location.specPath === runtime.entry ? '.' : undefined,
             createRequire: createModuleRequire,
             hiddenNamespaceExports: location => location.specPath === 'bun' ? ['default'] : [],
         });

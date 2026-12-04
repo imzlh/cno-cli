@@ -3,10 +3,11 @@ import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { makePosixTempDir } from '../../_helpers/temp.ts';
+import { PayloadKind } from '../../../cts/src/model/module.ts';
+import { ModuleOperation } from '../../../cts/src/types.ts';
 import {
     decodePack,
     encodePack,
-    encodePackHeader,
     readBlob,
     readSourceBlob,
     type PackManifest,
@@ -104,8 +105,6 @@ export function esmGreet(name: string): string {
 `.trimStart());
 
     writeFileSync(join(root, 'lib', 'dynamic-mod.ts'), `export const dynamicMessage = 'hello from dynamic import';\n`);
-    writeFileSync(join(root, 'lib', 'hidden.ts'), `export const hidden = true;\n`);
-
     writeFileSync(join(root, 'entry.ts'), `
 import { esmGreet } from './lib/esm-helper.ts';
 import * as greetMod from './lib/greet.cjs';
@@ -121,14 +120,6 @@ async function main() {
 
     const dyn = await import('./lib/dynamic-mod.ts');
     console.log(dyn.dynamicMessage);
-
-    try {
-        const unresolvableId = ['hidden'].join('');
-        await import('./lib/' + unresolvableId + '.ts');
-        console.log('ERROR: unresolvable dynamic import unexpectedly succeeded');
-    } catch (e) {
-        console.log('caught expected pack resolution error');
-    }
 
     console.log('DONE');
 }
@@ -179,18 +170,35 @@ Deno.test({ name: 'pack command: packs a mixed ESM/CJS/JSON project and runs fro
         strictEqual(runResult.output.includes('DATA_OK path.txt'), true, runResult.output);
         strictEqual(runResult.output.includes('CJS-Hello, world (via cjs)'), true, runResult.output);
         strictEqual(runResult.output.includes('hello from dynamic import'), true, runResult.output);
-        strictEqual(runResult.output.includes('caught expected pack resolution error'), true, runResult.output);
         strictEqual(runResult.output.includes('DONE'), true, runResult.output);
         strictEqual(runResult.output.includes('ERROR:'), false, runResult.output);
 
         const decoded = decodePack(new Uint8Array(readFileSync(packedPath)));
         strictEqual(Object.keys(decoded.manifest.modules).some(id => id.startsWith('pack:node/')), false,
             'runtime-provided node modules must not enter the container');
-        decoded.manifest.bytecodeVersion = 'incompatible-review-abi';
+        for (const [id, module] of Object.entries(decoded.manifest.modules)) {
+            strictEqual(module.artifact, undefined, `${id}: pack writer must retain source without compiler artifacts`);
+            strictEqual(readSourceBlob(decoded, module, id).byteLength, module.source.length);
+        }
+        const entryModule = decoded.manifest.modules[decoded.manifest.entry]!;
+        throws(() => readBlob(decoded, entryModule, decoded.manifest.entry), /has no compiler artifact/);
+        const incompatibleArtifact = new TextEncoder().encode('incompatible compiler artifact');
+        const fallbackBlob = new Uint8Array(decoded.blob.byteLength + incompatibleArtifact.byteLength);
+        fallbackBlob.set(decoded.blob);
+        fallbackBlob.set(incompatibleArtifact, decoded.blob.byteLength);
+        entryModule.artifact = {
+            offset: decoded.blob.byteLength,
+            length: incompatibleArtifact.byteLength,
+            fingerprint: 'incompatible-review-abi',
+        };
+        decoded.manifest.blobLength = fallbackBlob.byteLength;
         const sourceFallbackPath = join(runDir, 'source-fallback.jspack');
-        writeFileSync(sourceFallbackPath, encodePack(decoded.manifest, decoded.blob));
+        writeFileSync(sourceFallbackPath, encodePack(decoded.manifest, fallbackBlob));
         const fallbackResult = await runCno([sourceFallbackPath], runDir);
         strictEqual(fallbackResult.code, 0, fallbackResult.output);
+        strictEqual(fallbackResult.output.includes('hello from json, world (via esm)'), true, fallbackResult.output);
+        strictEqual(fallbackResult.output.includes('CJS-Hello, world (via cjs)'), true, fallbackResult.output);
+        strictEqual(fallbackResult.output.includes('hello from dynamic import'), true, fallbackResult.output);
         strictEqual(fallbackResult.output.includes('DONE'), true, fallbackResult.output);
     } finally {
         Deno.removeSync(projectDir, { recursive: true });
@@ -367,7 +375,11 @@ Deno.test({ name: 'pack command: extensionless entries match run language defaul
         strictEqual(result.output.includes('EXTENSIONLESS_TS'), true, result.output);
 
         const fallback = decodePack(new Uint8Array(readFileSync(join(projectDir, 'script.jspack'))));
-        fallback.manifest.bytecodeVersion = 'incompatible-extensionless-abi';
+        const scriptEntry = fallback.manifest.modules[fallback.manifest.entry]!;
+        strictEqual(scriptEntry.payloadKind, PayloadKind.JavaScript);
+        strictEqual(scriptEntry.lang, 'ts');
+        strictEqual(scriptEntry.artifact, undefined);
+        strictEqual(decoder.decode(readSourceBlob(fallback, scriptEntry)).includes('const typed: string'), true);
         writeFileSync(join(runDir, 'script-fallback.jspack'), encodePack(fallback.manifest, fallback.blob));
         const fallbackResult = await runCno([join(runDir, 'script-fallback.jspack')], runDir);
         strictEqual(fallbackResult.code, 0, fallbackResult.output);
@@ -376,10 +388,42 @@ Deno.test({ name: 'pack command: extensionless entries match run language defaul
         writeFileSync(join(projectDir, 'plain'), `console.log('EXTENSIONLESS_JS');\n`);
         const jsPacked = await runCno(['pack', 'plain', '--ext=js', '-o', 'plain.jspack', '--no-oxc'], projectDir);
         strictEqual(jsPacked.code, 0, jsPacked.output);
+        const jsContainer = decodePack(new Uint8Array(readFileSync(join(projectDir, 'plain.jspack'))));
+        strictEqual(jsContainer.manifest.modules[jsContainer.manifest.entry]!.lang, 'js');
         Deno.copyFileSync(join(projectDir, 'plain.jspack'), join(runDir, 'plain.jspack'));
         const jsResult = await runCno([join(runDir, 'plain.jspack')], runDir);
         strictEqual(jsResult.code, 0, jsResult.output);
         strictEqual(jsResult.output.includes('EXTENSIONLESS_JS'), true, jsResult.output);
+
+        writeFileSync(join(projectDir, 'language.ts'), `
+import { type Imported } from './effects.js';
+export { type Forwarded } from './forwarded.js';
+import type { Missing } from './missing-type.js';
+export type { Hidden } from './missing-export-type.js';
+console.log('CTS_DONE');
+`.trimStart());
+        writeFileSync(join(projectDir, 'effects.js'), `console.log('CTS_IMPORT');\n`);
+        writeFileSync(join(projectDir, 'forwarded.js'), `console.log('CTS_EXPORT');\n`);
+        for (const backend of ['oxc', 'sucrase']) {
+            const flags = backend === 'sucrase' ? ['--no-oxc'] : [];
+            const packed = await runCno(['pack', 'language.ts', '--ext=cts', '-o', `${backend}.jspack`, ...flags], projectDir);
+            strictEqual(packed.code, 0, packed.output);
+            const container = decodePack(new Uint8Array(readFileSync(join(projectDir, `${backend}.jspack`))));
+            strictEqual(container.manifest.modules[container.manifest.entry]!.lang, 'cts');
+            deepStrictEqual(container.manifest.edges[container.manifest.entry]!.map(edge => edge.specifier), [
+                './effects.js', './forwarded.js',
+            ]);
+            Deno.copyFileSync(join(projectDir, `${backend}.jspack`), join(runDir, `${backend}.jspack`));
+        }
+        for (const filename of ['language.ts', 'effects.js', 'forwarded.js']) Deno.removeSync(join(projectDir, filename));
+        for (const backend of ['oxc', 'sucrase']) {
+            const flags = backend === 'sucrase' ? ['--no-oxc'] : [];
+            const result = await runCno(['run', ...flags, join(runDir, `${backend}.jspack`)], runDir);
+            strictEqual(result.code, 0, result.output);
+            deepStrictEqual(result.output.trim().split(/\r?\n/).filter(line => line.startsWith('CTS_')), [
+                'CTS_IMPORT', 'CTS_EXPORT', 'CTS_DONE',
+            ]);
+        }
     } finally {
         Deno.removeSync(projectDir, { recursive: true });
         Deno.removeSync(runDir, { recursive: true });
@@ -414,8 +458,18 @@ Deno.test({ name: 'pack command: preserves source kind and edges for extensionle
         );
         strictEqual(!!indexId, true, `extensionless module missing: ${Object.keys(decoded.manifest.modules).join(',')}`);
         strictEqual(!!depId, true, `extensionless dependency missing: ${Object.keys(decoded.manifest.modules).join(',')}`);
-        strictEqual(decoded.manifest.modules[indexId!]?.fileKind, 'source');
-        strictEqual(decoded.manifest.edges[indexId!]?.['./dep.js'], depId);
+        strictEqual(decoded.manifest.modules[indexId!]?.payloadKind, PayloadKind.JavaScript);
+        deepStrictEqual(decoded.manifest.edges[indexId!], [{
+            occurrence: 0,
+            operation: ModuleOperation.StaticImport,
+            specifier: './dep.js',
+            attributes: {},
+            conditions: ['default', 'import', 'module-sync', 'node', 'node-addons'],
+            policyVersion: 1,
+            target: depId,
+            specifierStart: 22,
+            specifierEnd: 32,
+        }]);
 
         Deno.copyFileSync(join(projectDir, 'app.jspack'), join(runDir, 'app.jspack'));
         const result = await runCno([join(runDir, 'app.jspack')], runDir);
@@ -487,7 +541,7 @@ Deno.test({ name: 'pack command: includes local npm CJS packages and nested depe
     }
 });
 
-Deno.test({ name: 'pack command: rejects incomplete CJS graphs and invalid CLI output arguments', timeout: 60000 }, async () => {
+Deno.test({ name: 'pack command: rejects incomplete graphs and invalid CLI output arguments', timeout: 60000 }, async () => {
     const projectDir = makePosixTempDir('pack-invalid-cli');
     try {
         const entry = join(projectDir, 'entry.cjs');
@@ -497,6 +551,18 @@ Deno.test({ name: 'pack command: rejects incomplete CJS graphs and invalid CLI o
         strictEqual(missingDep.code !== 0, true, missingDep.output);
         strictEqual(missingDep.output.includes('missing.cjs'), true, missingDep.output);
         strictEqual(existsSync(join(projectDir, 'out.jspack')), false);
+
+        writeFileSync(join(projectDir, 'hidden.ts'), `export const hidden = true;\n`);
+        for (const operation of ['import', 'require']) {
+            writeFileSync(join(projectDir, 'computed.ts'), `
+const name = ['hidden'].join('');
+try { ${operation}('./' + name + '.ts'); } catch {}
+`.trimStart());
+            const computed = await runCno(['pack', 'computed.ts', '-o', 'computed.jspack', '--no-oxc'], projectDir);
+            strictEqual(computed.code !== 0, true, computed.output);
+            strictEqual(computed.output.includes('cannot include non-literal runtime module request'), true, computed.output);
+            strictEqual(existsSync(join(projectDir, 'computed.jspack')), false);
+        }
 
         const missingOut = await runCno(['pack', 'entry.cjs', '-o', '--no-oxc'], projectDir);
         strictEqual(missingOut.code !== 0, true, missingOut.output);
@@ -540,15 +606,11 @@ Deno.test({ name: 'pack runtime: validates blob bounds and contains hostile modu
             entry: hostileId,
             modules: {
                 [hostileId]: {
-                    localPath: hostileId,
-                    format: 'esm',
-                    fileKind: 'json',
-                    offset: 0,
-                    length: payload.byteLength,
+                    payloadKind: PayloadKind.Json,
+                    source: { offset: 0, length: payload.byteLength },
                 },
             },
             edges: {},
-            bytecodeVersion: 'test',
         };
         const hostilePack = join(root, 'hostile.jspack');
         writeFileSync(hostilePack, encodePack(manifest, payload));
@@ -562,16 +624,24 @@ Deno.test({ name: 'pack runtime: validates blob bounds and contains hostile modu
         strictEqual(existsSync(target), false, 'hostile module id escaped the extraction directory');
 
         const invalidManifest = structuredClone(manifest);
-        invalidManifest.modules[hostileId]!.offset = payload.byteLength + 1;
+        invalidManifest.modules[hostileId]!.source.offset = payload.byteLength + 1;
         throws(() => encodePack(invalidManifest, payload), /out of bounds/);
 
         const invalidMetadata = structuredClone(manifest);
-        invalidMetadata.modules[hostileId]!.sourceOnly = true;
-        throws(() => encodePack(invalidMetadata, payload), /non-source module has source metadata/);
+        invalidMetadata.modules[hostileId]!.lang = 'ts';
+        throws(() => encodePack(invalidMetadata, payload), /invalid source language/);
 
         const invalidSpecifier = structuredClone(manifest);
-        invalidSpecifier.edges[hostileId] = { ['bad\0specifier']: hostileId };
-        throws(() => encodePack(invalidSpecifier, payload), /invalid edge/);
+        invalidSpecifier.edges[hostileId] = [{
+            occurrence: 0,
+            operation: ModuleOperation.StaticImport,
+            specifier: 'bad\0specifier',
+            attributes: {},
+            conditions: ['default', 'import', 'module-sync', 'node', 'node-addons'],
+            policyVersion: 1,
+            target: hostileId,
+        }];
+        throws(() => encodePack(invalidSpecifier, payload), /invalid typed edge/);
 
         // Two containers, because the manifest digest and the bounds check are
         // now separate layers and each must be shown to work on its own.
@@ -648,14 +718,13 @@ console.log('ASSET_JSON', data.tag);
         Deno.copyFileSync(join(projectDir, 'asset.jspack'), join(runDir, 'asset.jspack'));
         const packBytes = new Uint8Array(readFileSync(join(runDir, 'asset.jspack')));
         const decoded = decodePack(packBytes);
-        strictEqual(typeof encodePackHeader === 'function', true);
-        strictEqual(typeof readBlob === 'function', true);
-        strictEqual(typeof readSourceBlob === 'function', true);
         const entry = decoded.manifest.modules[decoded.manifest.entry];
-        strictEqual(entry?.fileKind, 'source');
+        strictEqual(entry?.payloadKind, PayloadKind.JavaScript);
         const markerId = Object.keys(decoded.manifest.modules).find(id => id.includes('marker.json'));
         strictEqual(!!markerId, true, 'marker module missing from manifest');
-        const markerBytes = readBlob(decoded, decoded.manifest.modules[markerId!]!);
+        const marker = decoded.manifest.modules[markerId!]!;
+        strictEqual(marker.payloadKind, PayloadKind.Json);
+        const markerBytes = readSourceBlob(decoded, marker, markerId);
         strictEqual(decoder.decode(markerBytes).includes('ASSET_MARKER_OK__'), true);
 
         const warm = await runCno([join(runDir, 'asset.jspack')], runDir, cacheDir);
@@ -669,11 +738,10 @@ console.log('ASSET_JSON', data.tag);
         const badPath = join(runDir, 'asset-bad.jspack');
         writeFileSync(badPath, bad);
         const badRun = await runCno([badPath], runDir, cacheDir);
-        // JSON still parses; marker string changes — expect BAD tag, not heal-from-disk.
-        if (badRun.code === 0) {
-            strictEqual(badRun.output.includes('ASSET_MARKER_BAD_'), true, badRun.output);
-            strictEqual(badRun.output.includes('ASSET_MARKER_OK__'), false, badRun.output);
-        }
+        strictEqual(badRun.code !== 0, true, badRun.output);
+        strictEqual(badRun.output.includes('source digest mismatch'), true, badRun.output);
+        strictEqual(badRun.output.includes('ASSET_JSON ASSET_MARKER_BAD_'), false, badRun.output);
+        strictEqual(badRun.output.includes('ASSET_JSON ASSET_MARKER_OK__'), false, badRun.output);
         assertNoPackExtract(cacheDir, 'asset after container tamper');
     } finally {
         Deno.removeSync(projectDir, { recursive: true });
@@ -715,8 +783,16 @@ console.log('WASM_GLUE', run());
         const glueId = Object.keys(decoded.manifest.modules).find(id => id.includes('glue.js'));
         strictEqual(!!wasmId, true, `wasm module missing: ${Object.keys(decoded.manifest.modules).join(',')}`);
         strictEqual(!!glueId, true, `glue module missing: ${Object.keys(decoded.manifest.modules).join(',')}`);
-        strictEqual(decoded.manifest.edges[wasmId!]?.['./glue.js'], glueId,
-            `pack edges must map wasm -> ./glue.js; got ${JSON.stringify(decoded.manifest.edges[wasmId!] ?? null)}`);
+        strictEqual(decoded.manifest.modules[wasmId!]?.payloadKind, PayloadKind.Wasm);
+        deepStrictEqual(decoded.manifest.edges[wasmId!], [{
+            occurrence: 0,
+            operation: ModuleOperation.StaticImport,
+            specifier: './glue.js',
+            attributes: {},
+            conditions: ['default', 'import', 'module-sync', 'node', 'node-addons'],
+            policyVersion: 1,
+            target: glueId,
+        }]);
 
         Deno.copyFileSync(join(projectDir, 'app.jspack'), join(runDir, 'app.jspack'));
         const runResult = await runCno([join(runDir, 'app.jspack')], runDir);

@@ -1,15 +1,16 @@
 # Architecture
 
-`cno-cli` is an integrated runtime built from several layers in this checkout.
-The final user-facing binary is `cno`.
+`cno-cli` is an integrated runtime whose user-facing binary is `cno`. The
+loader is a separate, reusable CTS v4 component; compatibility APIs and
+project workflows remain in the host application.
 
 ```text
-user command
-  -> src/main.ts
-  -> src/commands/*
-  -> cts TypeScriptRuntime
-  -> cno Web/Deno/Node/CNO polyfills
-  -> circu.js native runtime
+cno command
+  -> src/main.ts / src/kernel.ts
+  -> src/loader/application.ts
+  -> CTS V4Runtime
+  -> cno Web, Deno, Node, and Bun APIs
+  -> circu.js native modules
   -> QuickJS + libuv
 ```
 
@@ -17,104 +18,111 @@ user command
 
 | Layer | Directory | Responsibility |
 | --- | --- | --- |
-| CLI | `src/` | Argument parsing, command dispatch, inspector setup, test/task/cache/setup |
-| Loader | `cts/` | Module resolution, source transform, module compile, lock/cache |
-| Polyfills | `cno/` | Web API, Deno API, Node builtins, CNO namespace |
-| Protocol helpers | `http/` | Raw HTTP/TCP/TLS helpers used by higher layers |
-| Native core | `circu.js/` | QuickJS runtime, libuv loop, native modules, bytecode compiler |
-| Native extensions | `ext-oxc/`, `ext-quic/`, `http/ext-h2/` | Optional runtime capabilities |
+| CLI and kernel | `src/` | Parsing, dispatch, Inspector, setup/cache/tasks/tests, process lifetime |
+| Application loader | `src/loader/` | CTS composition, Node bridge, dependency installation, lifecycle scripts, pack writing |
+| CTS | `cts/` | Resolution, source providers, transforms, unified graph/evaluation, locks and pack reader |
+| Compatibility APIs | `cno/` | Web, Deno, Node, Bun, and CNO namespaces |
+| Protocol library | `http/` | Raw HTTP/TCP/TLS protocol helpers |
+| Native runtime | `circu.js/` | QuickJS, libuv, native modules, workers, bytecode and native lifetimes |
+| Optional extensions | `ext-oxc/`, `ext-quic/`, `http/ext-h2/` | Native transforms, QUIC, and HTTP/2 support |
 
-## Normal Run Path
+## Command And Runtime Flow
 
-`cno run app.ts` and implicit `cno app.ts` follow this path:
+`src/main.ts` initializes the compatibility layer and prepares kernel options.
+For commands that execute code, `src/kernel.ts` attaches Inspector hooks first,
+then `src/loader/application.ts` creates the resolver, extension registry,
+transformer, `V4Runtime`, and engine hook lease. The command loads and evaluates
+an entry through CTS. Closing the kernel disposes Inspector and the application
+exactly once.
 
 ```text
 src/main.ts
-  dispatch()
-  runEntry()
-
-src/commands/run.ts
-  parse inspector flags
-  attach inspector if requested
-  load config files
-  createRuntime()
-  load entry module
-  eval module
-
-cts/src/runtime/index.ts
-  create resolver
-  create compiler
-  try load OXC
-  install engine hooks
-
-cts/src/resolve/index.ts
-  resolve entry and imports to ModuleInfo
-
-cts/src/compile/index.ts
-  load ESM/CJS/WASM/JSON/text/binary
+  -> src/kernel.ts
+  -> src/commands/run.ts | eval.ts | repl/ | test.ts
+  -> src/loader/application.ts
+  -> cts/src/runtime/v4.ts
+  -> resolve -> load -> transform -> graph transaction -> evaluate
 ```
 
-## Bootstrap Order
+Standalone CTS (`cts/main.ts`) supports loader-focused run/eval entry points.
+It does not own npm installation, setup, tasks, lifecycle scripts, or the CLI's
+pack writer. Those remain application responsibilities.
 
-`src/main.ts` imports `../cno/src/main` before dispatching user commands.
-`cno/src/main.ts` installs polyfills in this order:
+## Compatibility Bootstrap
+
+`src/main.ts` imports `cno/src/main.ts` before dispatch. The bootstrap order is:
 
 ```text
 cno/src/webapi/index.ts
-cno/src/deno/index.ts
-cno/src/cno/index.ts
-cno/src/node/_internal/inject.ts
+  -> cno/src/deno/index.ts
+  -> cno/src/cno/index.ts
+  -> cno/src/node/_internal/inject.ts
+  -> cno/src/bun/_internal/inject.ts
 ```
 
-That means Web API and Deno globals exist before user code runs. Node globals
-such as `process` and `Buffer` are lazy getters backed by the runtime
-`require()` bridge.
+`process`, `Buffer`, and Bun globals are lazy bridges. Bun implementations stay
+setup-managed source; only their small lazy injector belongs in the main
+application bundle.
 
-## Package Boundaries
+## Ownership Boundaries
 
-`cts/` must not become a Web/Deno/Node compatibility layer. It can know how to
-resolve `node:` builtins, but the implementation of those builtins lives in
-`cno/src/node`.
+- CTS owns loading mechanics. It must not absorb Web, Deno, Node, task, or
+  installation implementations.
+- `src/loader/` owns project composition, dependency scans, cache workflows,
+  lifecycle scripts, and JSPACK construction.
+- `cno/` owns compatibility APIs and obtains shared native functionality through
+  `import.meta.use()`.
+- `http/` owns raw protocol state. Web `Request`/`Response`/`Headers` and Node
+  server compatibility belong in `cno/`.
+- `circu.js/` owns QuickJS, libuv, native module behavior, and resource
+  lifetimes; native declaration changes update `circu.js/types/`.
 
-`cno/` should implement compatibility APIs in TypeScript and call native
-modules through `import.meta.use()`.
+## One Module Pipeline
 
-`http/` should stay a raw protocol helper package. It should not expose Web API
-objects such as `Request`, `Response`, `Headers`, or `URL` as core concepts.
+CTS v4 treats JavaScript and TypeScript as inputs to one strict QuickJS module
+pipeline. A module may combine static imports/exports, dynamic import,
+`require()`, and `module.exports`; no CJS/ESM execution bit exists in graph
+identity, lock rows, or packs. File extensions select source language, while
+package conditions select resolution targets for a request.
 
-`circu.js/` owns QuickJS, libuv, and native module behavior. When a native
-module API changes, update `circu.js/types/` too.
+The graph uses numeric payload and operation enums, canonical `specPath`
+identities, private lexical host cells, staged transactions, and live export
+cells. Synchronous require never runs a nested event loop. Runtime-created
+export names do not propagate through `export *`. These contracts are defined
+in `docs/cts-v4.md` and implemented under `cts/src/model/`, `graph/`, and
+`compile/unified.ts`.
 
-## Single Runtime Hook Constraint
+## Hooks And Cross-Realm Coordination
 
-The native engine exposes replacement-style hooks for module loading, events,
-and promises. A process should treat `TypeScriptRuntime` as the owner of those
-hooks. Creating another runtime in the same process replaces the previous hook
-set and can invalidate assumptions in loaded modules.
+The native engine exposes replacement-style module hooks. One active
+`V4Runtime` owns a hook lease per QuickJS runtime, shared by its contexts.
+Installing another CTS runtime replaces the active lease, and disposing an old
+one cannot detach its replacement. Inspector attachment precedes CTS hook
+installation so both can compose.
 
-Workers have independent JS contexts, so the hook replacement concern is
-per-process or per-worker context, not global across all workers.
+Lifecycle events, worker configuration, exit status, and shared bridges use
+the existing evbus channels. New global current-runtime slots are not part of
+the architecture. Workers own separate QuickJS runtimes and hook leases.
 
-## Command Categories
+## Stores And Artifacts
 
-| Category | Commands |
-| --- | --- |
-| Execute code | `run`, implicit run, `eval`, `repl` |
-| Project tooling | `task`, `exec` |
-| Cache/setup | `cache`, `pack`, `setup` |
-| Validation | `test` |
-| Diagnostics | `--inspect`, `--inspect-brk`, `--inspect-wait`, `DEBUG=*` |
-
-## Data Stores
-
-| Store | Default location | Owner |
+| Store | Typical location | Owner |
 | --- | --- | --- |
-| CTS cache | `~/.cts` or `CTS_CACHE_DIR` | `cts/src/config.ts` |
-| Bytecode cache | inside CTS cache | `cts/src/source/cache.ts` |
-| npm package cache | `<cacheDir>/npm/<name>@<version>` | `cts/src/resolve/protocols/npm.ts` |
-| Node polyfills | `<cacheDir>/node` | `src/commands/setup.ts` |
-| Packed module load | mapped buffer + lazy 0-copy + on-demand deserialize | `cts/src/pack/session.ts` |
-| Resolution lock | project root or cache dir | `cts/src/runtime/index.ts`, `cts/src/lock.ts` |
+| CTS cache | `~/.cts` or `CTS_CACHE_DIR` | CTS configuration and source/artifact cache |
+| npm store | `<cacheDir>/npm/<name>@<version>` | application cache workflow and npm resolver |
+| Node/Bun setup | cache-managed source tree | `src/commands/setup.ts` |
+| Resolution lock | project root or cache directory | `cts/src/lock.ts` and application policy |
+| JSPACK | one mapped container, lazy views | application writer and CTS pack reader |
 
-`cno cache` is the command that persists `cts.lock`. Normal runtime commands
-use read-only or in-memory lock stores.
+`cno cache` is the command that scans dependencies, writes `cts.lock`, and may
+materialize package links or run lifecycle scripts. Normal run/eval/repl/test
+commands read existing lock state or use memory-only resolution.
+
+## Native And Validation Boundaries
+
+Changes in `src/`, CTS, Web/Deno/bootstrap code, or native modules normally
+require a staged binary rebuild. Node/Bun/utils-only changes can usually use
+`cno setup` to refresh setup-managed sources. Native and extension changes must
+also review callback ownership, QuickJS value lifetimes, allocator pairing, and
+the matching declarations. Tests should target important public contracts and
+remain focused; architecture documentation is not a release certificate.

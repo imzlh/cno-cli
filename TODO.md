@@ -1,5 +1,61 @@
 # TODO
 
+## Handoff Update (2026-12-05, Runtime Edges And Analysis Reuse)
+
+The unified compiler now prefetches only static imports. Dynamic imports and
+require edges are recorded as deferred requests and resolve when executed, so
+compiler preparation cannot cache a missing runtime-created file or invoke
+user resolution hooks early. Application cache scans still traverse literal
+runtime requests to prepare dependencies; they now clear filesystem discovery
+misses on success or failure before execution resumes. This includes cached
+missing package owners, while successful resolutions and lock state remain
+authoritative. Unchanged JavaScript also reuses ordered OXC analysis requests;
+the public ImportScanner fallback behavior remains unchanged, and byte sources
+with a shebang do not reuse misaligned ranges.
+
+### Commits And Validation
+
+- CTS: `b89df43` defers runtime edges and reuses unchanged source-analysis
+  requests. `6e802f4` retains source ranges in the scanner fallback fixture;
+  `c18abf6` invalidates package-owner discovery with local resolution caches.
+- Root integration, cache-scan cleanup, focused coverage, architecture docs,
+  and this handoff are included in the same maintenance change. The root
+  `cno`, `cts`, and `ext-oxc` gitlinks point to their reviewed local commits;
+  nothing has been pushed.
+- Root and CTS type-checks passed. `cmake --build build --target cno -j2`
+  completed. After the final resolver change, the full
+  `tests/cts/cli-stage.test.ts`, OXC API tests, cache-command and
+  resolver-cache files passed; `node --test tests/cts/pack-command.test.mjs`
+  also passed. After adding explicit pre-caching failure assertions,
+  `--filter=runtime-written` passed; the CTS analysis-request fixture passed
+  against the rebuilt staged binary.
+- An isolated npm-identity probe copied
+  `rebrowser-playwright-core@1.64.102` into a private cache. `cno cache` took
+  17.52 seconds and reported 16 cached modules plus four non-fatal resolution
+  errors. Running its package entry afterward took 2.85 seconds total, with
+  `require()` completing in 2.482 seconds. The reported hours-long CPU stall
+  was not reproduced; the probe does not establish the exact user's project
+  configuration or cache state.
+- The four cache-scan misses were two private `chromium-bidi` subpaths and two
+  optional `kerberos` native binaries. They remained deferred runtime requests;
+  the package entry loaded successfully without resolving them.
+- Follow-up review reproduced two remaining `--precache` failures: a newly
+  written dynamic-import target hit the scan's file miss, and a newly written
+  package `imports` entry hit a cached missing package owner. Both are fixed at
+  the scan/resolver ownership boundaries. The existing CLI test now covers
+  plain, precache, and reload execution in separate directories, with cold and
+  warm runs, direct require/import, package imports, and indirect dependencies.
+  It also rejects swallowed pre-caching failures as a false success.
+
+### Remaining Checks
+
+1. If the user's actual project still stalls, compare its `cno cache` lock,
+   request conditions and artifact keys with this npm-identity probe; do not
+   treat these four expected misses as the cause without evidence.
+2. Continue project-wide maintenance across CLI/Inspector, CTS, compatibility
+   APIs, HTTP, circu.js, extensions, and their owned tests. Keep validation
+   focused and do not claim full-suite coverage.
+
 ## Handoff Update (2026-12-04, REPL Evaluation Cancellation)
 
 REPL Ctrl-C cancellation is now implemented as a runtime-owned evaluation

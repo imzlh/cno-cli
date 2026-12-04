@@ -32,6 +32,20 @@ Deno.test('cts: OXC string and byte failures retry through Sucrase', () => {
         null,
         'byte capture must let its caller retry with a string transform',
     );
+    let unsupportedCalls = 0;
+    const oldOxc = new OxcTranspiler({
+        version: 'old-language-kinds',
+        transpile(code) { unsupportedCalls++; return { code, deps: [] }; },
+        transpileBytes(input) { unsupportedCalls++; return { code: engine.decodeString(input) }; },
+        scanImports() { unsupportedCalls++; return []; },
+    });
+    const importEquals = 'import unused = require("effects");';
+    strictEqual(oldOxc.transpileCapture(importEquals, 'subject.cts'), null);
+    strictEqual(oldOxc.transpileBytes(engine.encodeString(importEquals), 'subject.cts'), null);
+    strictEqual(oldOxc.scanImports(importEquals, 'subject.cts'), null);
+    transformer.setOxc(oldOxc);
+    ok(transformer.transform(importEquals, 'subject.cts').includes('require("effects")'));
+    strictEqual(unsupportedCalls, 0);
 });
 
 Deno.test('cts: OXC transform APIs receive one execution mode and source language', () => {
@@ -39,11 +53,13 @@ Deno.test('cts: OXC transform APIs receive one execution mode and source languag
     const bytes = engine.encodeString(source);
     for (const api of ['compat', 'fast', 'bytes', 'shared'] as const) {
         const modes: Array<boolean | undefined> = [];
+        const kinds: Array<number | string | undefined> = [];
         const native: OxcModule = {
             version: 'format-test',
+            maxSourceKind: 4,
             transpile(code, options) {
                 modes.push(options?.isCjs);
-                strictEqual(options?.kind, 'js');
+                kinds.push(options?.kind);
                 return { code, deps: [] };
             },
             scanImports() { return []; },
@@ -51,19 +67,19 @@ Deno.test('cts: OXC transform APIs receive one execution mode and source languag
         if (api === 'fast') {
             native.transpileFast = (code, kind, _filename, isCjs) => {
                 modes.push(isCjs);
-                strictEqual(kind, 0);
+                kinds.push(kind);
                 return { code };
             };
         } else if (api === 'bytes') {
             native.transpileBytes = (input, kind, _filename, isCjs) => {
                 modes.push(isCjs);
-                strictEqual(kind, 0);
+                kinds.push(kind);
                 return { code: engine.decodeString(input) };
             };
         } else if (api === 'shared') {
             native.transpileSharedBytes = (input, kind, _filename, isCjs) => {
                 modes.push(isCjs);
-                strictEqual(kind, 0);
+                kinds.push(kind);
                 return { code: input };
             };
         }
@@ -81,6 +97,27 @@ Deno.test('cts: OXC transform APIs receive one execution mode and source languag
             transformer.transformCapture(source, 'explicit.cjs');
             deepStrictEqual(modes, [undefined, undefined, undefined], api);
         }
+        deepStrictEqual(kinds, Array(3).fill(api === 'compat' ? 'js' : 0), api);
+        modes.length = 0;
+        kinds.length = 0;
+        const ctsSource = 'import unused = require("effects");';
+        if (api === 'bytes' || api === 'shared') {
+            const ctsBytes = engine.encodeString(ctsSource);
+            ok(oxc.transpileBytes(ctsBytes, 'subject.ts', 'inline:entry', 'cts'));
+            ok(transformer.transformCaptureBytes(ctsBytes, 'subject.cts', undefined, 'inline:entry'));
+        } else {
+            transformer.transform(ctsSource, 'subject.cts', undefined, 'inline:entry');
+            transformer.transform(ctsSource, 'subject.ts', 'cts', 'inline:entry');
+        }
+        deepStrictEqual(modes, [undefined, undefined], `${api}: CTS keeps one execution pipeline`);
+        deepStrictEqual(kinds, Array(2).fill(api === 'compat' ? 'cts' : 4), api);
+        kinds.length = 0;
+        if (api === 'bytes' || api === 'shared') {
+            ok(oxc.transpileBytes(engine.encodeString(ctsSource), 'subject.cts', 'inline:entry', 'ts'));
+        } else {
+            ok(oxc.transpileCapture(ctsSource, 'subject.cts', 'inline:entry', 'ts'));
+        }
+        deepStrictEqual(kinds, [api === 'compat' ? 'ts' : 2], api);
     }
 });
 
