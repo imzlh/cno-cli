@@ -1,4 +1,4 @@
-import { ok, rejects, strictEqual } from 'node:assert';
+import { ok, rejects, strictEqual, throws } from 'node:assert';
 import { Server } from '../../http/src/server.ts';
 import { TcpSocket } from '../../http/src/socket.ts';
 import type { SocketTransport } from '../../http/src/socket.ts';
@@ -6,6 +6,44 @@ import { h1 } from '../../http/src/h1.ts';
 import type { ProtocolConnection } from '../../http/src/protocol.ts';
 import { H2Connection } from '../../http/src/h2.ts';
 import { h2Available, requireH2 } from '../../http/src/h2-native.ts';
+
+const nativeError = import.meta.use('error');
+
+Deno.test('http server: failed startup releases its listener and preserves retry ownership', () => {
+    const blocker = new Server(() => {}, { hostname: '127.0.0.1', port: 0 });
+    const server = new Server(() => {}, { hostname: '127.0.0.1', port: 0 });
+    blocker.listen();
+    const tcpPrototype = Object.getPrototypeOf(Reflect.get(blocker, 'listener'));
+    const originalBind = tcpPrototype.bind;
+    let candidate: CModuleStreams.TCP | undefined;
+    try {
+        server.config.port = blocker.config.port;
+        tcpPrototype.bind = function (this: CModuleStreams.TCP, address: { ip: string; port: number }, flags?: number) {
+            candidate = this;
+            return originalBind.call(this, address, flags);
+        };
+        throws(() => server.listen(), { name: 'IOError', code: nativeError.errno.EADDRINUSE });
+        strictEqual(Reflect.get(server, 'listener'), null);
+        strictEqual(Reflect.get(server, 'listening'), false);
+        const failed = candidate;
+        ok(failed);
+        throws(() => failed.fileno);
+
+        server.config.port = 0;
+        server.listen();
+        const active = Reflect.get(server, 'listener');
+        ok(active);
+        ok(server.config.port > 0);
+        const descriptor = active.fileno;
+        throws(() => server.listen(), /already listening/);
+        strictEqual(Reflect.get(server, 'listener'), active);
+        strictEqual(active.fileno, descriptor);
+    } finally {
+        tcpPrototype.bind = originalBind;
+        server.close();
+        blocker.close();
+    }
+});
 
 for (const fail of [false, true]) {
     Deno.test({ name: `http h2: output ${fail ? 'failure rejects completion after native close' : 'completion and graceful drain wait for transport writes'}`, ignore: !h2Available() }, async () => {
