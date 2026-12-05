@@ -1,6 +1,7 @@
 import { strictEqual, ok, throws } from 'node:assert';
 import * as http from 'node:http';
 import * as net from 'node:net';
+import { promiseHooks } from 'node:v8';
 import { close as tcpClose, listen } from '../_helpers/network.ts';
 
 // --- helpers ---------------------------------------------------------------
@@ -693,6 +694,31 @@ Deno.test({ name: 'http: server.close callback fires and stops accepting', timeo
     ok(refused, 'connection must be refused after server closes');
 });
 
+Deno.test({ name: 'http: repeated listen preserves ownership and allows retry after close', timeout: 10000 }, async () => {
+    await withTcpServer(net.createServer(), async occupiedPort => {
+        const server = http.createServer((_req, res) => res.end('owned'));
+        await listen(server);
+        try {
+            const port = serverPort(server);
+            for (const target of [0, occupiedPort]) {
+                throws(() => server.listen(target, '127.0.0.1'), { code: 'ERR_SERVER_ALREADY_LISTEN' });
+                strictEqual(serverPort(server), port);
+                strictEqual(server.listening, true);
+            }
+            strictEqual((await httpGet(`http://127.0.0.1:${port}/`)).body, 'owned');
+            const closed = close(server);
+            strictEqual(server.address(), null);
+            const reopened = listen(server, port);
+            await closed;
+            await reopened;
+            strictEqual(serverPort(server), port);
+            strictEqual((await httpGet(`http://127.0.0.1:${port}/`)).body, 'owned');
+        } finally {
+            if (server.listening) await close(server);
+        }
+    });
+});
+
 Deno.test({ name: 'http: server.close lets an active response finish', timeout: 10000 }, async () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -720,13 +746,24 @@ Deno.test({ name: 'http: server.close lets an active response finish', timeout: 
     try {
         await entered.promise;
         closeDone = new Promise<void>((resolve, reject) => {
-            server.close((err?: Error) => {
-                if (err) { reject(err); return; }
-                closed = true;
-                closeEvents.push('first');
+            let reentered = false;
+            const stop = promiseHooks.onInit(() => {
+                stop();
+                reentered = true;
+                server.close();
             });
+            try {
+                server.close((err?: Error) => {
+                    if (err) { reject(err); return; }
+                    closed = true;
+                    closeEvents.push('first');
+                });
+            } finally {
+                stop();
+            }
+            strictEqual(reentered, true, 'the promise hook must reenter graceful close');
             server.close((err?: Error) => {
-                if (err) { reject(err); return; }
+                strictEqual((err as NodeJS.ErrnoException)?.code, 'ERR_SERVER_NOT_RUNNING');
                 closeEvents.push('second');
                 resolve();
             });
@@ -736,15 +773,21 @@ Deno.test({ name: 'http: server.close lets an active response finish', timeout: 
         await new Promise<void>((resolve) => setTimeout(resolve, 20));
         strictEqual(closed, false, 'close callback must wait for the active request');
         strictEqual(closeEvents.join(','), 'returned', 'close event and callbacks must wait for the active request');
+        await listen(server, port);
         release.resolve();
         strictEqual(await response, 'complete');
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        strictEqual(closed, false, 'an old drain cannot close the new listener');
+        strictEqual(serverPort(server), port);
+        strictEqual(server.listening, true);
+        await close(server);
         await closeDone;
         strictEqual(closed, true);
         strictEqual(closeEvents.join(','), 'returned,close,first,second', 'close must emit once before callbacks in registration order');
     } finally {
         release.resolve();
+        if (server.listening) await close(server);
         if (closeDone) await closeDone.catch(() => {});
-        else if (server.listening) await close(server);
     }
 });
 
