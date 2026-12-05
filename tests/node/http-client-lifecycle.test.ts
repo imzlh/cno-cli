@@ -1,5 +1,6 @@
 import { strictEqual, deepStrictEqual, ok, throws } from 'node:assert';
 import * as http from 'node:http';
+import * as https from 'node:https';
 import * as net from 'node:net';
 import { close as tcpClose } from '../_helpers/network.ts';
 
@@ -60,6 +61,20 @@ function collect(
             finish();
         });
     });
+}
+
+async function within<T>(operation: Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            operation,
+            new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => reject(new Error('HTTP lifecycle operation timed out')), 4000);
+            }),
+        ]);
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+    }
 }
 
 // --- 'close' is emitted in every terminal path ------------------------------
@@ -520,6 +535,224 @@ Deno.test({ name: "http client: Agent emits 'free' when a socket returns to the 
         agent.destroy();
         await tcpClose(server);
     }
+});
+
+Deno.test({ name: 'http client: Agent.destroy preserves queued requests and remains reusable', timeout: 15000 }, async () => {
+    const paths: string[] = [];
+    const requests: http.ClientRequest[] = [];
+    let started!: () => void;
+    const activeStarted = new Promise<void>((resolve) => { started = resolve; });
+    const server = http.createServer((req, res) => {
+        paths.push(req.url ?? '');
+        if (req.url === '/hold') started();
+        else res.end(req.url);
+    });
+    const port = await tcpListen(server);
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1, maxTotalSockets: 1 });
+    const name = agent.getName({ host: '127.0.0.1', port });
+    const get = (path: string) => new Promise<string>((resolve, reject) => {
+        const req = http.get({ host: '127.0.0.1', port, path, agent }, (res) => {
+            let body = '';
+            res.setEncoding('utf8');
+            res.on('data', (chunk: string) => { body += chunk; });
+            res.once('end', () => resolve(body));
+            res.once('error', reject);
+        });
+        requests.push(req);
+        req.on('error', reject);
+    });
+    try {
+        let activeError: string | undefined;
+        const active = http.get({ host: '127.0.0.1', port, path: '/hold', agent });
+        requests.push(active);
+        active.on('error', (error: NodeJS.ErrnoException) => { activeError = error.code; });
+        const activeClosed = new Promise<void>((resolve) => active.once('close', resolve));
+        await within(activeStarted);
+        const queued = get('/queued');
+        void queued.catch(() => {});
+        strictEqual(agent.requests[name]?.length, 1);
+        agent.destroy();
+        strictEqual(agent.requests[name]?.length, 1);
+        const [, body] = await within(Promise.all([activeClosed, queued]));
+        strictEqual(activeError, 'ECONNRESET');
+        strictEqual(body, '/queued');
+        strictEqual(await within(get('/reused')), '/reused');
+        deepStrictEqual(paths, ['/hold', '/queued', '/reused']);
+    } finally {
+        for (const request of requests) {
+            if (!request.destroyed && !request.res?.complete) request.destroy();
+        }
+        agent.destroy();
+        server.closeAllConnections();
+        await within(tcpClose(server));
+    }
+});
+
+Deno.test({ name: 'http client: Agent owns connecting sockets and rejects late factory results', timeout: 20000 }, async () => {
+    const accepted = new Set<net.Socket>();
+    let acceptedCount = 0;
+    const server = net.createServer((socket) => {
+        acceptedCount++;
+        accepted.add(socket);
+        socket.on('error', () => {});
+        socket.once('close', () => accepted.delete(socket));
+    });
+    const port = await tcpListen(server);
+    try {
+        for (const factory of ['return', 'connection-callback', 'socket-callback'] as const) {
+            const agent = new http.Agent({ maxSockets: 1, maxTotalSockets: 1 });
+            const owned = new Set<net.Socket>();
+            let ready!: () => void;
+            const factoryReady = new Promise<void>((resolve) => { ready = resolve; });
+            let deliver!: (error: Error | null, socket: net.Socket) => void;
+            let releaseLookup: (() => void) | undefined;
+            const makeSocket = (delayLookup: boolean) => {
+                const socket = new net.Socket();
+                owned.add(socket);
+                socket.on('error', () => {});
+                socket.connect({
+                    host: delayLookup ? 'agent-ownership.test' : '127.0.0.1',
+                    port,
+                    family: 4,
+                    lookup(_host, _options, callback) {
+                        releaseLookup = () => callback(null, '127.0.0.1', 4);
+                        ready();
+                    },
+                });
+                return socket;
+            };
+            if (factory === 'return') {
+                agent.createConnection = (_options, callback) => {
+                    const socket = makeSocket(true);
+                    socket.once('connect', () => callback?.(null, socket));
+                    return socket;
+                };
+            } else if (factory === 'connection-callback') {
+                agent.createConnection = (_options, callback) => {
+                    deliver = callback!;
+                    ready();
+                    return null;
+                };
+            } else {
+                Reflect.set(agent, 'createSocket', (_request: http.ClientRequest, _options: http.ClientRequestArgs, callback: typeof deliver) => {
+                    deliver = callback;
+                    ready();
+                });
+            }
+            const errors: string[] = [];
+            const req = http.get({ host: '127.0.0.1', port, agent });
+            req.on('error', (error: NodeJS.ErrnoException) => errors.push(error.code ?? 'unknown'));
+            let assignments = 0;
+            req.on('socket', () => { assignments++; });
+            const closed = new Promise<void>((resolve) => req.once('close', resolve));
+            try {
+                await within(factoryReady);
+                if (factory === 'return') {
+                    strictEqual(agent.totalSocketCount, 1);
+                    strictEqual(Object.values(agent.sockets).flat().length, 1);
+                    agent.destroy();
+                    releaseLookup?.();
+                    await within(closed);
+                    deepStrictEqual(errors, ['ECONNRESET']);
+                    strictEqual(acceptedCount, 0);
+                } else {
+                    req.destroy();
+                    await within(closed);
+                    const socket = makeSocket(false);
+                    const socketClosed = new Promise<void>((resolve) => socket.once('close', resolve));
+                    deliver(null, socket);
+                    await within(socketClosed);
+                    strictEqual(assignments, 0);
+                }
+                strictEqual(agent.totalSocketCount, 0);
+                strictEqual(Object.values(agent.sockets).flat().length, 0);
+                for (const socket of owned) strictEqual(socket.destroyed, true);
+            } finally {
+                req.destroy();
+                agent.destroy();
+                releaseLookup?.();
+                for (const socket of owned) socket.destroy();
+            }
+        }
+    } finally {
+        for (const socket of accepted) socket.destroy();
+        await within(tcpClose(server));
+    }
+});
+
+Deno.test({ name: 'http client: Agent registration preserves ownership during listener reentry', timeout: 15000 }, async () => {
+    const paths: string[] = [];
+    const requests: http.ClientRequest[] = [];
+    let entered!: () => void;
+    const bothStarted = new Promise<void>((resolve) => { entered = resolve; });
+    const server = http.createServer((req) => {
+        paths.push(req.url ?? '');
+        if (paths.length === 2) entered();
+    });
+    const port = await tcpListen(server);
+    const agent = new http.Agent({ maxSockets: 2, maxTotalSockets: 2 });
+    const createConnection = agent.createConnection.bind(agent);
+    let reentered = false;
+    const start = (path: string) => {
+        const req = http.request({ host: '127.0.0.1', port, path, agent });
+        requests.push(req);
+        req.on('error', () => {});
+        req.end();
+    };
+    agent.createConnection = (options, callback) => {
+        const socket = createConnection(options, callback);
+        socket?.on('newListener', (event) => {
+            if (event !== 'close' || reentered) return;
+            reentered = true;
+            start('/second');
+        });
+        return socket;
+    };
+    try {
+        start('/first');
+        await within(bothStarted);
+        deepStrictEqual(paths.sort(), ['/first', '/second']);
+        strictEqual(agent.totalSocketCount, 2);
+        strictEqual(Object.values(agent.requests).flat().length, 0);
+    } finally {
+        for (const req of requests) req.destroy();
+        agent.destroy();
+        server.closeAllConnections();
+        await within(tcpClose(server));
+    }
+
+    await withSilentPeer(async (tlsPort) => {
+        const tlsAgent = new https.Agent();
+        const createTlsConnection = tlsAgent.createConnection.bind(tlsAgent);
+        let interrupted = false;
+        tlsAgent.createConnection = (options, callback) => {
+            const socket = createTlsConnection(options, callback);
+            if (socket) socket.on('newListener', (event) => {
+                if (event !== 'close' || interrupted) return;
+                interrupted = true;
+                socket.destroy();
+            });
+            return socket;
+        };
+        const events: string[] = [];
+        const req = https.request({ host: '127.0.0.1', port: tlsPort, agent: tlsAgent, rejectUnauthorized: false });
+        req.on('error', (error: NodeJS.ErrnoException) => events.push('error:' + error.code));
+        const closed = new Promise<void>((resolve) => req.once('close', () => {
+            events.push('close');
+            resolve();
+        }));
+        try {
+            req.end();
+            await within(closed);
+            strictEqual(interrupted, true);
+            deepStrictEqual(events, ['error:ECONNRESET', 'close']);
+            strictEqual(tlsAgent.totalSocketCount, 0);
+            strictEqual(Object.values(tlsAgent.sockets).flat().length, 0);
+        } finally {
+            req.destroy();
+            tlsAgent.destroy();
+        }
+    });
 });
 
 // Node exposes the IncomingMessage as `req.res` from the moment the response
