@@ -694,6 +694,48 @@ Deno.test({ name: 'http: server.close callback fires and stops accepting', timeo
     ok(refused, 'connection must be refused after server closes');
 });
 
+Deno.test({ name: 'http: listener ref state survives startup and relisten', timeout: 15000 }, async () => {
+    for (const mode of ['before', 'after', 'ref-again', 'relisten']) {
+        const source = `
+            import http from 'node:http';
+            const mode = ${JSON.stringify(mode)};
+            const server = http.createServer();
+            if (mode === 'before') server.unref();
+            server.listen(0, '127.0.0.1', () => {
+                process.stdout.write('listening;');
+                if (mode !== 'before') server.unref();
+                if (mode === 'ref-again') {
+                    server.ref();
+                    setTimeout(() => {
+                        process.stdout.write('alive;');
+                        server.close();
+                    }, 40).unref();
+                } else if (mode === 'relisten') {
+                    server.close(() => server.listen(0, '127.0.0.1', () => process.stdout.write('reopened;')));
+                }
+            });
+        `;
+        const child = new Deno.Command(Deno.execPath().replace(/ \(deleted\)$/, ''), {
+            args: ['eval', '--no-lock', source],
+            stdout: 'piped',
+            stderr: 'piped',
+        }).spawn();
+        const timeout = setTimeout(() => {
+            try { child.kill('SIGKILL'); } catch { /* child already exited */ }
+        }, 2500);
+        try {
+            const output = await child.output();
+            const stdout = new TextDecoder().decode(output.stdout);
+            const stderr = new TextDecoder().decode(output.stderr);
+            strictEqual(output.success, true, `${mode}: stdout=${stdout} stderr=${stderr}`);
+            strictEqual(stdout, mode === 'ref-again' ? 'listening;alive;'
+                : mode === 'relisten' ? 'listening;reopened;' : 'listening;');
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
+});
+
 Deno.test({ name: 'http: repeated listen preserves ownership and allows retry after close', timeout: 10000 }, async () => {
     await withTcpServer(net.createServer(), async occupiedPort => {
         const server = http.createServer((_req, res) => res.end('owned'));
