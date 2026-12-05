@@ -476,11 +476,86 @@ Deno.test('module hooks: patched Module._resolveFilename fires for require(), no
             };
             const loaded = req('./dep.js') as { base: boolean };
             strictEqual(loaded.base, true, 'module must still load');
+            strictEqual(calls, 1, 'require() must consult Module._resolveFilename');
+            ok(seen.endsWith('dep.js'), `resolver must see the target, got ${seen}`);
+
+            Module._resolveFilename = function (request: string, parent: unknown, isMain: boolean, options: unknown) {
+                return request === './alias.js'
+                    ? path.join(root, 'dep.js')
+                    : orig.call(this, request, parent, isMain, options);
+            };
+            strictEqual(req.resolve('./alias.js'), path.join(root, 'dep.js'));
+            strictEqual(req('./alias.js'), loaded, 'a resolver redirect must not resolve the missing original request');
+
+            const virtual = path.join(root, 'virtual.js');
+            const controller = module.registerHooks({
+                load(url: string, context: unknown, next: (url: string, context: unknown) => unknown) {
+                    return url === pathToFileURL(virtual).href
+                        ? { source: 'module.exports = { virtual: true };', shortCircuit: true }
+                        : next(url, context);
+                },
+            } as never);
+            try {
+                Module._resolveFilename = function (request: string, parent: unknown, isMain: boolean, options: unknown) {
+                    return request === './virtual-alias.js' ? virtual : orig.call(this, request, parent, isMain, options);
+                };
+                strictEqual(req('./virtual-alias.js').virtual, true);
+            } finally {
+                controller.deregister();
+            }
         } finally {
             Module._resolveFilename = orig;
         }
-        strictEqual(calls, 1, 'require() must consult Module._resolveFilename');
-        ok(seen.endsWith('dep.js'), `resolver must see the target, got ${seen}`);
+    });
+});
+
+Deno.test('module hooks: resolver captures isolate inspections and reject ambiguous identities', () => {
+    return withTempDir('module-hooks-capture', (root) => {
+        const filename = path.join(root, 'shared.js');
+        const target = pathToFileURL(filename).href;
+        Deno.writeTextFileSync(filename, 'module.exports = { url: import.meta.url };');
+        const req = module.createRequire(path.join(root, 'entry.js'));
+        const original = Module._resolveFilename;
+        let phase = 'inspection';
+        let loadConditions: string[] | undefined;
+        const controller = module.registerHooks({
+            resolve(specifier: string, context: { conditions: string[] }, next: (specifier: string, context: unknown) => unknown) {
+                if (specifier === 'capture:probe') {
+                    return next('./shared.js', { ...context, conditions: [...context.conditions, phase] });
+                }
+                if (specifier === 'capture:first' || specifier === 'capture:second') {
+                    return { url: `${target}?${specifier.slice('capture:'.length)}`, shortCircuit: true };
+                }
+                return next(specifier, context);
+            },
+            load(url: string, context: { conditions: string[] }, next: (url: string, context: unknown) => unknown) {
+                if (url === target) loadConditions = context.conditions;
+                return next(url, context);
+            },
+        } as never);
+        try {
+            Module._resolveFilename = function (request: string, parent: unknown, isMain: boolean, options: unknown) {
+                if (request === 'capture:entry') {
+                    req.resolve('capture:probe');
+                    phase = 'execution';
+                    return original.call(this, 'capture:probe', parent, isMain, options);
+                }
+                if (request === 'capture:ambiguous') {
+                    const first = original.call(this, 'capture:first', parent, isMain, options);
+                    original.call(this, 'capture:second', parent, isMain, options);
+                    return first;
+                }
+                return original.call(this, request, parent, isMain, options);
+            };
+            strictEqual(req('capture:entry').url, target);
+            ok(loadConditions?.includes('execution'));
+            ok(!loadConditions?.includes('inspection'));
+            throws(() => req('capture:ambiguous'), /ambiguous filename/);
+            strictEqual(req('capture:first').url, `${target}?first`);
+        } finally {
+            Module._resolveFilename = original;
+            controller.deregister();
+        }
     });
 });
 

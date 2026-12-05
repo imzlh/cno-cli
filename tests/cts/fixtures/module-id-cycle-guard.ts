@@ -65,18 +65,20 @@ Deno.test('cts unified cycle keeps one body execution and the initialized result
     }
 });
 
-Deno.test('cts unified identities keep explicit payload views independent', () => {
+Deno.test('cts unified identities keep explicit payload views independent', async () => {
     const localPath = '/virtual/shared-payload';
     const runtime = fixture({
         'view:json': { source: '{"answer":42}', payloadKind: PayloadKind.Json, localPath },
         'view:text': { source: '{"answer":42}', payloadKind: PayloadKind.Text, localPath },
     });
     try {
-        const json = runtime.require('view:json', 'fixture:root') as { default: { answer: number } };
+        const json = runtime.require('view:json', 'fixture:root') as { answer: number };
         const text = runtime.require('view:text', 'fixture:root') as { default: string };
-        strictEqual(json.default.answer, 42);
+        strictEqual(json.answer, 42);
+        strictEqual((await runtime.import('view:json', 'fixture:root')).default, json);
         strictEqual(text.default, '{"answer":42}');
         strictEqual(runtime.require('view:json', 'fixture:root'), json);
+        strictEqual(runtime.require('view:text', 'fixture:root'), text);
         strictEqual(runtime.graph.records().length, 2);
     } finally {
         runtime.dispose();

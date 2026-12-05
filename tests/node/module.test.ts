@@ -5,6 +5,17 @@ import { pathToFileURL } from 'node:url';
 import { withTempDir } from '../_helpers/temp.ts';
 
 Deno.test('module: builtinModules and isBuiltin expose bare builtin names', () => {
+    const builtins = module.builtinModules;
+    strictEqual(Module.builtinModules, builtins);
+    ok(Object.isFrozen(builtins));
+    deepStrictEqual(Object.keys(builtins), Array.from(builtins.keys(), String));
+    deepStrictEqual(Object.getOwnPropertyDescriptor(builtins, 'length'), {
+        value: builtins.length,
+        writable: false,
+        enumerable: false,
+        configurable: false,
+    });
+    throws(() => builtins.push('not-real'), TypeError);
     ok(module.builtinModules.includes('fs'));
     ok(module.builtinModules.includes('module'));
     ok(!module.builtinModules.includes('node:fs'));
@@ -672,6 +683,8 @@ Deno.test('module: Module.wrap preserves its syntax while _compile uses lexical 
         exports.basename = path.basename(__filename);
         exports.dirname = __dirname;
         exports.moduleId = module.id;
+        exports.filename = module.filename;
+        exports.url = import.meta.url;
         export const lexicalResult = module.exports;
     `, '/tmp/compiled.js');
 
@@ -680,10 +693,14 @@ Deno.test('module: Module.wrap preserves its syntax while _compile uses lexical 
         basename: result.basename,
         dirname: result.dirname,
         moduleId: result.moduleId,
+        filename: result.filename,
+        url: result.url,
     }, {
         basename: 'compiled.js',
         dirname: '/tmp',
         moduleId: '/tmp/compiled.js',
+        filename: '/tmp/compiled.js',
+        url: pathToFileURL('/tmp/compiled.js').href,
     });
     strictEqual(result.default, result.lexicalResult);
     strictEqual(result.lexicalResult.basename, result.basename);

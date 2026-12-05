@@ -1,4 +1,5 @@
 import { createModuleRequire, installModuleLoader } from '../../cno/src/node/_internal/module-loader';
+import { createModuleLoaderHost } from '../../cno/src/node/_internal/module-loader-host';
 import { createConfig } from '../../cts/src/config';
 import { formatError } from '../../cts/src/errors';
 import { LoaderExtensions } from '../../cts/src/extensions/registry';
@@ -160,7 +161,9 @@ export function createLoaderApplication(
             transformer,
             importScanner: new ImportScanner(oxc),
             conditions: config.conditions,
-            moduleId: (location): string | undefined => location.specPath === runtime.entry ? '.' : undefined,
+            moduleId: (location): string | undefined => location.specPath === runtime.entry ? '.'
+                : location.specPath.startsWith('file:') && !location.specPath.includes('?') && !location.specPath.includes('#')
+                    ? location.localPath : undefined,
             createRequire: createModuleRequire,
             hiddenNamespaceExports: location => location.specPath === 'bun' ? ['default'] : [],
         });
@@ -174,6 +177,16 @@ export function createLoaderApplication(
             const disposeBridge = installModuleLoader({
                 get entry() { return runtime.entry; },
                 resolve: (specifier, parent) => runtime.resolve(specifier, nodeParentRef(parent), { operation: ModuleOperation.Require }),
+                resolveFinalTarget: (specifier, parent) => {
+                    const location = loader.resolveFinalTarget(specifier, nodeParentRef(parent), {
+                        operation: ModuleOperation.Require,
+                    });
+                    const remembered = runtime.location(location);
+                    return {
+                        specPath: remembered.specPath,
+                        ...(remembered.localPath === undefined ? {} : { localPath: remembered.localPath }),
+                    };
+                },
                 require: (specifier, parent) => runtime.require(specifier, nodeParentRef(parent)),
                 requireLocation: location => runtime.requireLocation(runtime.location(location.specPath)),
                 requireSource: (source, filename) => {
@@ -183,6 +196,7 @@ export function createLoaderApplication(
                 getModule: specifier => runtime.getModule(specifier),
             }, {
                 builtinModules: [...builtinModuleNames(), ...BUN_MODULES],
+                host: createModuleLoaderHost(),
                 moduleHooks: { registerModuleHooks },
                 resolveForInspection: (specifier, parent, inspectOptions) => {
                     runtime.assertOpen();

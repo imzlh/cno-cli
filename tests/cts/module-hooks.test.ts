@@ -10,6 +10,7 @@ import { createConfig } from '../../cts/src/config.ts';
 import { ResolverSourceLoader } from '../../cts/src/load/adapter.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
 import { V4Runtime } from '../../cts/src/runtime/v4.ts';
+import { ModuleOperation } from '../../cts/src/types.ts';
 import { joinPaths, toFileUrl } from '../../cts/src/utils/path.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
@@ -133,6 +134,10 @@ Deno.test('module hooks: returning an earlier nextResolve result preserves its l
         const second = joinPaths(directory, 'second.js');
         const firstUrl = toFileUrl(first);
         const rawUrl = firstUrl.replace(/first\.js$/, '%66irst.js').replace(/^file:/, 'FILE:');
+        const virtual = joinPaths(directory, 'virtual.js');
+        const virtualUrl = toFileUrl(virtual);
+        const lockedUrl = toFileUrl(joinPaths(directory, 'locked.js'));
+        const scopedUrl = `${virtualUrl}?mode=one#scope`;
         const source = `
             import * as self from ${JSON.stringify(firstUrl)};
             export { self };
@@ -144,11 +149,13 @@ Deno.test('module hooks: returning an earlier nextResolve result preserves its l
         Deno.writeTextFileSync(second, 'export const value = "second";');
         const resolver = new ModuleResolver(createConfig({
             cacheDir: joinPaths(directory, '.cache'), disableLock: true, silent: true,
-        }), directory, true);
+            importMap: { [firstUrl]: toFileUrl(second) },
+        }), directory);
         const loader = new ResolverSourceLoader(resolver);
         const runtime = new V4Runtime({ loader });
         const secondParents: Array<string | undefined> = [];
         const loadUrls: string[] = [];
+        const options = { operation: ModuleOperation.Require, attributes: { purpose: 'final-target' } };
         const controller = registerModuleHooks({
             resolve(specifier, context, nextResolve) {
                 if (specifier === 'probe') {
@@ -156,17 +163,22 @@ Deno.test('module hooks: returning an earlier nextResolve result preserves its l
                     nextResolve('./second.js', context);
                     return { ...firstResult };
                 }
-                if (specifier === 'alias') return { url: rawUrl, shortCircuit: true };
+                if (specifier === 'alias' || specifier === firstUrl) return { url: rawUrl, shortCircuit: true };
                 if (specifier === 'text') return { ...nextResolve('./first.js', context), format: 'text' };
                 if (specifier === './second.js') secondParents.push(context.parentURL);
                 return nextResolve(specifier, context);
             },
             load(url, context, nextLoad) {
                 loadUrls.push(url);
+                if (url.startsWith(virtualUrl)) {
+                    strictEqual(context.importAttributes?.purpose, 'final-target');
+                    return { source: 'export const value = "virtual";', shortCircuit: true };
+                }
                 return nextLoad(url, context);
             },
         });
         try {
+            strictEqual(loader.resolveFinalTarget(firstUrl, parent, options).specPath, firstUrl);
             const resolved = loader.resolve('probe', parent);
             strictEqual(resolved.specPath, firstUrl);
             strictEqual(resolved.localPath, first);
@@ -192,6 +204,17 @@ Deno.test('module hooks: returning an earlier nextResolve result preserves its l
             strictEqual((await runtime.evaluate(text)).default, source);
             strictEqual(loadUrls.length > 0, true);
             strictEqual(loadUrls.every(url => url === firstUrl), true);
+
+            strictEqual(loader.resolveFinalTarget(rawUrl, parent, options).specPath, firstUrl);
+            strictEqual(loader.resolveFinalTarget(virtual, parent, options).specPath, virtualUrl);
+            strictEqual((runtime.requireLocation(loader.resolveFinalTarget(virtualUrl, parent, options)) as { value: string }).value, 'virtual');
+            const scoped = loader.resolveFinalTarget(scopedUrl, parent, options);
+            strictEqual(scoped.specPath, scopedUrl);
+            strictEqual(scoped.localPath, virtual);
+            strictEqual((runtime.requireLocation(scoped) as { value: string }).value, 'virtual');
+
+            resolver.lockStore.setModule({ specPath: lockedUrl, localPath: first, fileKind: 'source' });
+            strictEqual(loader.resolveFinalTarget(lockedUrl, parent, options).localPath, first);
         } finally {
             controller.deregister();
             runtime.dispose();

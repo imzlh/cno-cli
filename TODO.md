@@ -1,5 +1,37 @@
 # TODO
 
+## Handoff Update (2026-12-05, Node Bridge And Authoritative Targets)
+
+The Node bridge now separates sandbox-safe loader mechanics from host-only
+capabilities. The core bridge no longer requires Node path helpers, regular
+expression intrinsics, `WeakMap`, or `Proxy`, while the application supplies a
+host adapter for path lookup, cache reflection, and weak module identities.
+Resolution captures are scoped to the exact parent object, so inspection calls
+cannot alter execution conditions; ambiguous filenames that map to multiple
+module identities now fail explicitly.
+
+Authoritative filenames returned by `Module._resolveFilename` use a dedicated
+CTS file-target canonicalizer. It preserves lock and npm identities, accepts
+load-hook-provided source for missing file targets, and does not reapply import
+maps, resolver hooks, or pack escape paths.
+
+### Commits And Validation
+
+- cno: `fdf827e` isolates host capabilities and repairs resolution capture
+  ownership in the Node bridge.
+- CTS: `5ee65c9` adds authoritative file-target canonicalization in the loader
+  adapter and resolver.
+- Root validation passed `pnpm run type-check`, `pnpm --dir cno run type-check`,
+  `pnpm --dir cts run type-check`, and `cmake --build build --target cno -j2`.
+  The focused Node module, Node hook, and CTS hook files passed 3/3; the
+  evbus bridge and native sandbox checks passed 4/4; cycle guards and the Node
+  main-module identity check passed. No full suite was run and nothing was
+  pushed.
+- The ordinary-file Node façade reports a filesystem `module.id`, while
+  canonical `import.meta.url` and graph identities remain file URLs. Custom
+  receiver IDs in `new Module(id)._compile()` remain a separate compatibility
+  boundary.
+
 ## Handoff Update (2026-12-05, Runtime Edges And Analysis Reuse)
 
 The unified compiler now prefetches only static imports. Dynamic imports and

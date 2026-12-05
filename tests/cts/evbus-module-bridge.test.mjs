@@ -144,6 +144,7 @@ test('evbus bridge: Node loaded first waits for the application to own publicati
     const bus = makeBus();
     const context = makeContext(bus);
     const node = load(context, nodeSource);
+    const builtins = node.module.builtinModules;
     assert.equal(node.getCtsBridge(), undefined);
     assert.equal(bus.writes, 0);
     const loader = load(makeContext(bus), loaderSource);
@@ -152,6 +153,10 @@ test('evbus bridge: Node loaded first waits for the application to own publicati
     assert.equal(node.getCtsBridge(), bridge);
     assert.equal(typeof bridge.nodeModuleInterop.getCache, 'function');
     assert.equal(node.module.isBuiltin('fs'), true);
+    assert.equal(node.module.builtinModules, builtins);
+    assert.equal(node.module.Module.builtinModules, builtins);
+    assert.equal(Object.isFrozen(builtins), true);
+    assert.equal(Object.keys(builtins).length, builtins.length);
     assert.equal(bus.writes, 1);
     installed.dispose();
 });
