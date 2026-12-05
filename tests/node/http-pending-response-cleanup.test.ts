@@ -78,6 +78,56 @@ for (const cleanup of ['idle', 'all', 'socket'] as const) {
     });
 }
 
+Deno.test({ name: 'http: force cleanup owns partial requests before and after close while preserving upgrades', timeout: 10000 }, async () => {
+    let upgradedSocket: import('node:net').Socket | undefined;
+    let requests = 0;
+    const server = createServer(() => { requests++; });
+    server.on('upgrade', (_request, socket) => {
+        upgradedSocket = socket;
+        socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n');
+        socket.pipe(socket);
+    });
+    const port = await listen(server);
+    let upgraded: Deno.TcpConn | undefined;
+    let partial: Deno.TcpConn | undefined;
+    let closing: Promise<void> | undefined;
+    try {
+        upgraded = await Deno.connect({ hostname: '127.0.0.1', port });
+        await writeAll(upgraded, encode('GET / HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n'));
+        await readUntil(upgraded, '\r\n\r\n');
+        for (const closeListener of [false, true]) {
+            const core = Reflect.get(server, '_httpServer');
+            partial = await Deno.connect({ hostname: '127.0.0.1', port });
+            await writeAll(partial, encode('GET /unfinished HTTP/1.1\r\nHost: local'));
+            await waitFor(() => [...core.connections].some(connection =>
+                !connection.isUpgraded && connection.requestInProgress));
+            if (closeListener) {
+                closing = new Promise<void>((resolve, reject) => {
+                    server.close(error => error ? reject(error) : resolve());
+                });
+            }
+            server.closeAllConnections();
+            await waitFor(() => core.connections.size === 1 && core.inflight.size === 0);
+            strictEqual(await partial.read(new Uint8Array(1024)), null);
+            partial.close();
+            partial = undefined;
+            strictEqual(server.listening, !closeListener);
+            ok(upgradedSocket);
+            strictEqual(upgradedSocket.destroyed, false);
+            const message = closeListener ? 'after-close' : 'still-listening';
+            await writeAll(upgraded, encode(message));
+            strictEqual(await readUntil(upgraded, message), message);
+        }
+        strictEqual(requests, 0, 'incomplete headers must never dispatch a request');
+    } finally {
+        try { partial?.close(); } catch { /* already closed */ }
+        try { upgraded?.close(); } catch { /* already closed */ }
+        upgradedSocket?.destroy();
+        if (server.listening) await close(server);
+        await closing;
+    }
+});
+
 for (const mode of ['GET', 'POST', 'SSE'] as const) {
     Deno.test({ name: `http: disconnect releases an idle ${mode} response`, timeout: 10000 }, async () => {
         let ready = false;
