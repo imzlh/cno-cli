@@ -6,7 +6,7 @@ import { Worker } from 'node:worker_threads';
 /** Runs an eval worker and resolves the code its 'exit' event carries. */
 function exitCodeOf(source: string, timeoutMs = 10000): Promise<number | 'timeout'> {
     const worker = new Worker(source, { eval: true });
-    return new Promise<number | 'timeout'>((resolve) => {
+    return new Promise<number | 'timeout'>((resolve, reject) => {
         let settled = false;
         let timer: ReturnType<typeof setTimeout>;
         const done = (v: number | 'timeout') => {
@@ -15,7 +15,12 @@ function exitCodeOf(source: string, timeoutMs = 10000): Promise<number | 'timeou
             clearTimeout(timer);
             resolve(v);
         };
-        worker.on('error', () => {});
+        worker.once('error', error => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(error);
+        });
         worker.on('exit', (code: number) => done(code));
         timer = setTimeout(() => {
             void worker.terminate();
@@ -54,6 +59,7 @@ Deno.test({
     timeout: 20000,
 }, async () => {
     strictEqual(await exitCodeOf(`require('node:process');`), 0);
+    strictEqual(await exitCodeOf(`self.close(); throw new Error('worker continued after close');`), 0);
 });
 
 Deno.test({

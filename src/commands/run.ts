@@ -81,12 +81,6 @@ async function readStdinSource(): Promise<string> {
     return engine.decodeString(algorithm.bytesConcat(chunks));
 }
 
-function isInternalWorkerClose(value: unknown): boolean {
-    return (typeof value === 'object' || typeof value === 'function')
-        && value !== null
-        && Reflect.get(value, '__cno_worker_close') === true;
-}
-
 export async function runFile(opts: RunOpts): Promise<void> {
     const isStdin = opts.file === '-';
     const flags = effectiveRuntimeFlags(opts.kernel, opts.flags);
@@ -177,7 +171,6 @@ export async function runFile(opts: RunOpts): Promise<void> {
         dispatchLoadEvent();
         resolver.flushLock();
     } catch (e) {
-        if (isInternalWorkerClose(e)) throw e;
         if (e instanceof CliCommandError) throw e;
         throw new CliCommandError(e, entry);
     } finally {

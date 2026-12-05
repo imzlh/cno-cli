@@ -424,7 +424,8 @@ async function workerEntry(): Promise<void> {
             const kernel = await prepareKernel({ kernelOptions: [], commandOptions: [] }, { inheritNodeOptions: false });
             await runEntry(file, {}, makeRunArgs(file), kernel, decodeWorkerRuntimeConfig(workerData?.__cts_runtime_config));
         } catch (e) {
-            if (!isWorkerCloseError(e)) throw e;
+            const { error } = commandErrorInfo(e);
+            if (!isWorkerCloseError(error)) throw e;
         }
         return;
     }
@@ -464,8 +465,8 @@ async function mainEntry(): Promise<void> {
 // start main app
 mainEntry().catch(e => {
     if (e instanceof CliExit) exitWithCode(e.code);
-    if (worker.isWorker && isWorkerCloseError(e)) return;
     const { error: cause, context } = commandErrorInfo(e);
+    if (worker.isWorker && isWorkerCloseError(cause)) return;
     if (worker.isWorker && isNodeWorkerData(worker.workerData)) {
         worker.pipe?.postMessage({ __cno_node_worker_error__: nodeWorkerErrorInfo(cause) });
         return;
