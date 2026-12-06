@@ -1,9 +1,10 @@
 import { ok, rejects, strictEqual, throws } from 'node:assert';
+import { promiseHooks } from 'node:v8';
 import { Server } from '../../http/src/server.ts';
 import { TcpSocket } from '../../http/src/socket.ts';
 import type { SocketTransport } from '../../http/src/socket.ts';
 import { h1 } from '../../http/src/h1.ts';
-import type { ProtocolConnection } from '../../http/src/protocol.ts';
+import { HttpVersion, type ProtocolConnection } from '../../http/src/protocol.ts';
 import { H2Connection } from '../../http/src/h2.ts';
 import { h2Available, requireH2 } from '../../http/src/h2-native.ts';
 
@@ -131,7 +132,7 @@ Deno.test({ name: 'http h2: bodyless client HEADERS completion survives synchron
     }
 });
 
-for (const mode of ['close', 'shutdown', 'escalate'] as const) {
+for (const mode of ['close', 'shutdown', 'escalate', 'shutdown-before-inflight'] as const) {
     Deno.test(`http server: ${mode} closes a transport still in its handshake`, async () => {
         const server = new Server(() => {}, { port: 0 });
         let listenerClosed = false;
@@ -145,12 +146,13 @@ for (const mode of ['close', 'shutdown', 'escalate'] as const) {
         await server.acceptLoop();
 
         let resolveRead: (size: number) => void = () => {};
+        let readStarted = false;
         let transportCloses = 0;
         const transport = {
             onread() {},
             startRead() {},
             stopRead() {},
-            read: () => new Promise<number>(resolve => { resolveRead = resolve; }),
+            read: () => new Promise<number>(resolve => { resolveRead = resolve; readStarted = true; }),
             write: async () => 0,
             close() { transportCloses++; resolveRead(0); },
         } as SocketTransport;
@@ -162,21 +164,49 @@ for (const mode of ['close', 'shutdown', 'escalate'] as const) {
                 throw Object.assign(new Error('handshake closed'), { code: 'ECONNRESET' });
             });
         };
+        let connectionDone: Promise<void> | undefined;
+        let reentrantDrain: Promise<void> | undefined;
+        let stopInit: (() => void) | undefined;
+        if (mode === 'shutdown-before-inflight') {
+            stopInit = promiseHooks.onInit(() => {
+                if (!readStarted) return;
+                stopInit!();
+                strictEqual(server.connectionCount, 1);
+                strictEqual(Reflect.get(server, 'inflight').size, 0);
+                connectionDone = server.whenConnectionsClosed();
+                reentrantDrain = server.shutdown();
+            });
+        }
         try {
             listener.onconnection(undefined, transport as CModuleStreams.Stream);
-            strictEqual(transportCloses, 0);
-            if (mode === 'close') server.close();
-            else {
-                const graceful = mode === 'escalate' ? server.closeGracefully() : undefined;
-                const drained = server.shutdown();
+            if (mode === 'shutdown-before-inflight') {
+                ok(reentrantDrain, 'shutdown must run before inflight registration');
                 strictEqual(transportCloses, 1, 'force shutdown must close the pending read immediately');
-                await drained;
-                if (graceful) await graceful;
+                await reentrantDrain;
+            } else {
+                strictEqual(transportCloses, 0);
+                strictEqual(server.connectionCount, 1);
+                let connectionsClosed = false;
+                connectionDone = server.whenConnectionsClosed().then(() => { connectionsClosed = true; });
+                await Promise.resolve();
+                strictEqual(connectionsClosed, false);
+                if (mode === 'close') server.close();
+                else {
+                    const graceful = mode === 'escalate' ? server.closeGracefully() : undefined;
+                    const drained = server.shutdown();
+                    strictEqual(transportCloses, 1, 'force shutdown must close the pending read immediately');
+                    await drained;
+                    if (graceful) await graceful;
+                }
             }
             strictEqual(listenerClosed, true);
             strictEqual(transportCloses, 1);
+            ok(connectionDone);
+            await connectionDone;
+            strictEqual(server.connectionCount, 0);
             await rejects(handshake!, { code: 'ECONNRESET' });
         } finally {
+            stopInit?.();
             TcpSocket.prototype.serverHandshake = originalHandshake;
             transport.close();
             server.close();
@@ -288,6 +318,60 @@ Deno.test('http server: a protocol accepted during close is released before serv
     } finally {
         clearTimeout(timer);
         h1.server.accept = originalAccept;
+        server.close();
+    }
+});
+
+Deno.test({ name: 'http server: H2 shutdown before loop listeners releases connection and resources', ignore: !h2Available() }, async () => {
+    const server = new Server(() => { throw new Error('closed server cannot serve requests'); }, {
+        port: 0, protocols: [HttpVersion.HTTP2],
+    });
+    const listener = {
+        onconnection: null as unknown as CModuleStreams.Stream['onconnection'],
+        close() {},
+    };
+    Reflect.set(server, 'listener', listener);
+    Reflect.set(server, 'listening', true);
+    await server.acceptLoop();
+
+    let transportCloses = 0;
+    const transport = {
+        onread() {}, startRead() {}, stopRead() {},
+        read: async () => 0, write: async () => 0,
+        close() { transportCloses++; },
+    } as unknown as CModuleStreams.Stream;
+    const completed = Promise.withResolvers<void>();
+    let connection: H2Connection | undefined;
+    let beforeLoop = false;
+    let countAfterShutdown = -1;
+    const stopInit = promiseHooks.onInit(() => {
+        if (server.connectionCount !== 1 || Reflect.get(server, 'pendingConnections').size !== 0) return;
+        stopInit();
+        connection = [...Reflect.get(server, 'connections')][0];
+        beforeLoop = connection!.onStreamOpen === null;
+        const closed = server.whenConnectionsClosed();
+        const drained = server.shutdown();
+        countAfterShutdown = server.connectionCount;
+        void Promise.all([closed, drained]).then(() => completed.resolve(), completed.reject);
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        listener.onconnection(undefined, transport);
+        await Promise.race([
+            completed.promise,
+            new Promise<void>((_, reject) => {
+                timer = setTimeout(() => reject(new Error('H2 shutdown retained connection or resources')), 1000);
+            }),
+        ]);
+        ok(connection instanceof H2Connection);
+        strictEqual(beforeLoop, true);
+        strictEqual(countAfterShutdown, 0);
+        strictEqual(server.connectionCount, 0);
+        strictEqual(connection.isClosed(), true);
+        strictEqual(transportCloses, 1);
+    } finally {
+        stopInit();
+        clearTimeout(timer);
         server.close();
     }
 });

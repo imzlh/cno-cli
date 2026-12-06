@@ -200,6 +200,8 @@ Deno.test({ name: 'http: server emits upgrade event on Connection: Upgrade', tim
     const server = http.createServer();
     let upgraded = false;
     let upgradedSocket: import('node:net').Socket | null = null;
+    let closing: Promise<void> | undefined;
+    let closed = false;
     server.on('upgrade', (req, socket, head) => {
         upgraded = true;
         upgradedSocket = socket;
@@ -238,22 +240,29 @@ Deno.test({ name: 'http: server emits upgrade event on Connection: Upgrade', tim
             server.closeAllConnections();
             server.closeIdleConnections();
             strictEqual(upgradedSocket.destroyed, false, 'HTTP connection cleanup must exclude upgraded sockets');
-            await new Promise<void>((resolve, reject) => {
-                server.close((err?: Error) => err ? reject(err) : resolve());
+            closing = new Promise<void>((resolve, reject) => {
+                server.close((err?: Error) => {
+                    if (err) { reject(err); return; }
+                    closed = true;
+                    resolve();
+                });
             });
-            strictEqual(upgradedSocket.destroyed, false, 'server.close must finish without closing an upgraded socket');
+            strictEqual(server.listening, false);
+            strictEqual(upgradedSocket.destroyed, false, 'server.close must preserve an upgraded socket');
             const echoed = new Promise<string>((resolve, reject) => {
                 client.once('data', chunk => resolve(chunk.toString()));
                 client.once('error', reject);
             });
             client.write('after-close');
             strictEqual(await echoed, 'after-close', 'upgraded socket must remain usable after server.close');
+            strictEqual(closed, false, 'server.close callback must wait for the upgraded socket');
         } finally {
             client.destroy();
         }
     } finally {
         upgradedSocket?.destroy();
         if (server.listening) await close(server);
+        await closing;
     }
 });
 

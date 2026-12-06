@@ -51,6 +51,18 @@ function retainedConnections(server: Server): number {
         + core.connections.size + core.inflight.size;
 }
 
+function connectionCount(server: Server): Promise<number> {
+    let returned = false;
+    const count = new Promise<number>((resolve, reject) => server.getConnections((error, value) => {
+        if (error) { reject(error); return; }
+        try { strictEqual(returned, true, 'connection count callback must be asynchronous'); }
+        catch (error) { reject(error); return; }
+        resolve(value);
+    }));
+    returned = true;
+    return count;
+}
+
 for (const cleanup of ['idle', 'all', 'socket'] as const) {
     Deno.test({ name: `http: ${cleanup} cleanup closes a keep-alive connection after its response detached`, timeout: 10000 }, async () => {
         let accepted: import('node:net').Socket | undefined;
@@ -101,6 +113,7 @@ Deno.test({ name: 'http: force cleanup owns partial requests before and after cl
             await writeAll(partial, encode('GET /unfinished HTTP/1.1\r\nHost: local'));
             await waitFor(() => [...core.connections].some(connection =>
                 !connection.isUpgraded && connection.requestInProgress));
+            strictEqual(await connectionCount(server), 2, 'partial requests and upgrades both count');
             if (closeListener) {
                 closing = new Promise<void>((resolve, reject) => {
                     server.close(error => error ? reject(error) : resolve());
@@ -108,6 +121,7 @@ Deno.test({ name: 'http: force cleanup owns partial requests before and after cl
             }
             server.closeAllConnections();
             await waitFor(() => core.connections.size === 1 && core.inflight.size === 0);
+            strictEqual(await connectionCount(server), 1, 'the upgrade remains owned after force cleanup');
             strictEqual(await partial.read(new Uint8Array(1024)), null);
             partial.close();
             partial = undefined;
@@ -118,6 +132,15 @@ Deno.test({ name: 'http: force cleanup owns partial requests before and after cl
             await writeAll(upgraded, encode(message));
             strictEqual(await readUntil(upgraded, message), message);
         }
+        const reopened = await listen(server);
+        partial = await Deno.connect({ hostname: '127.0.0.1', port: reopened });
+        await writeAll(partial, encode('GET /reopened HTTP/1.1\r\nHost: local'));
+        const current = Reflect.get(server, '_httpServer');
+        await waitFor(() => [...current.connections].some(connection => connection.requestInProgress));
+        strictEqual(await connectionCount(server), 2, 'relisten counts current and draining connections once');
+        server.closeAllConnections();
+        await waitFor(() => current.connectionCount === 0);
+        strictEqual(await connectionCount(server), 1);
         strictEqual(requests, 0, 'incomplete headers must never dispatch a request');
     } finally {
         try { partial?.close(); } catch { /* already closed */ }
