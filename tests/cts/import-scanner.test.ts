@@ -210,10 +210,10 @@ Deno.test('DepScanner: warm import caches retain invalid runtime builtin edges',
         const firstResolver = new ModuleResolver(config(), root, false);
         const first = await new DepScanner(firstResolver, config()).scan(main, main);
         strictEqual(first.errors.length, 1);
-        const requests = first.scannedRequests.find(item => item.parentSpecPath === main)?.requests;
-        ok(requests);
-        deepStrictEqual(requests.map(request => request.specifier), [invalid]);
-        firstResolver.lockStore.setImportRequests(main, requests);
+        const [scanned] = first.scannedRequests;
+        ok(scanned);
+        deepStrictEqual(scanned.requests.map(request => request.specifier), [invalid]);
+        firstResolver.lockStore.setImportRequests(scanned.parentSpecPath, scanned.requests);
         firstResolver.flushLock();
         firstResolver.lockStore.close();
 

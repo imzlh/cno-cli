@@ -197,9 +197,7 @@ function escapeRegExp(value: string): string {
     return value.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
 }
 
-interface ExcludeMatcher {
-    matches(path: string): boolean;
-}
+type ExcludeMatcher = (path: string) => boolean;
 
 function compileExcludeMatchers(patterns: string[], base: string): ExcludeMatcher[] {
     return patterns.map(rawPattern => {
@@ -214,12 +212,10 @@ function compileExcludeMatchers(patterns: string[], base: string): ExcludeMatche
                 if (real !== targetPath) targets.push(real);
             } catch { /* a missing exclusion can still match lexically */ }
             const keys = targets.map(target => isWindows ? target.toLowerCase() : target);
-            return {
-                matches(path: string): boolean {
-                    const candidate = isWindows ? path.toLowerCase() : path;
-                    return keys.some(target => candidate === target ||
-                        candidate.startsWith(target.endsWith('/') ? target : `${target}/`));
-                },
+            return (path: string) => {
+                const candidate = isWindows ? path.toLowerCase() : path;
+                return keys.some(target => candidate === target ||
+                    candidate.startsWith(target.endsWith('/') ? target : `${target}/`));
             };
         }
         const wildcard = normalized.search(/[?*]/);
@@ -240,16 +236,14 @@ function compileExcludeMatchers(patterns: string[], base: string): ExcludeMatche
             `^${escapeRegExp(prefix.replace(/\/$/, ''))}/${globSource(globSuffix)}$`,
             isWindows ? 'i' : '',
         ));
-        return {
-            matches(path: string): boolean {
-                let candidate = path;
-                while (true) {
-                    if (patterns.some(pattern => pattern.test(candidate))) return true;
-                    const slash = candidate.lastIndexOf('/');
-                    if (slash < 0) return false;
-                    candidate = candidate.slice(0, slash);
-                }
-            },
+        return (path: string) => {
+            let candidate = path;
+            while (true) {
+                if (patterns.some(pattern => pattern.test(candidate))) return true;
+                const slash = candidate.lastIndexOf('/');
+                if (slash < 0) return false;
+                candidate = candidate.slice(0, slash);
+            }
         };
     });
 }
@@ -257,10 +251,10 @@ function compileExcludeMatchers(patterns: string[], base: string): ExcludeMatche
 function isExcluded(path: string, matchers: ExcludeMatcher[]): boolean {
     if (!matchers.length) return false;
     const lexical = normalizePath(toPosixPath(path));
-    if (matchers.some(matcher => matcher.matches(lexical))) return true;
+    if (matchers.some(matcher => matcher(lexical))) return true;
     try {
         const real = normalizePath(toPosixPath(fs.realpath(path)));
-        return real !== lexical && matchers.some(matcher => matcher.matches(real));
+        return real !== lexical && matchers.some(matcher => matcher(real));
     } catch {
         return false;
     }
