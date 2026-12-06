@@ -34,7 +34,6 @@ const tier = getTierLimits()
 const MAX_CACHED_BODIES = { low: 20, normal: 100, high: 200 }[getMemoryTier()] ?? 100
 const { inspectorPreviewBodyBytes: MAX_BODY_PREVIEW_BYTES } = tier
 const BODY_PREVIEW_UNAVAILABLE = 'Content too large to display'
-/** Cap on SearchMatch entries returned by Network.searchInResponseBody. */
 const MAX_SEARCH_MATCHES = 1000
 const MAX_REQUEST_BODY_BYTES = { low: 16 * 1024, normal: 128 * 1024, high: 256 * 1024 }[getMemoryTier()] ?? 128 * 1024
 const FETCH_CONTEXT = { frameId: 'cno-fetch-frame-1', loaderId: 'cno-fetch-loader-1' }
@@ -111,7 +110,6 @@ export class NetworkDomain extends Domain {
 	private lastSeen = new Map<string, number>()
 	private lastCleanupTime = 0
 
-	/** Return to the detached state; all per-session state is dropped. */
 	setConnected(connected: boolean): void {
 		if (connected) return
 		this.enabled = false
@@ -129,21 +127,13 @@ export class NetworkDomain extends Domain {
 			return {}
 		})
 		this.on('Network.setUserAgentOverride', (p) => {
-			// `userAgent` is required. A wrong-typed value used to read as
-			// undefined and CLEAR a previously-installed override while
-			// reporting success — a destructive no-op on malformed input.
 			setUserAgentOverride(this.reqStr(p, 'userAgent') || null)
 			return {}
 		})
 		this.on('Network.setExtraHTTPHeaders', (p) => {
-			// `headers` is required by the CDP spec. Missing or wrong-typed used to
-			// degrade to `{}` and silently WIPE any override a previous call had
-			// installed, while answering {} as though it had succeeded.
 			if (!isRecord(p.headers)) {
 				throw new CDPError(CdpErrorCode.InvalidParams, "CDP param 'headers' is required")
 			}
-			// Non-string VALUES inside a well-formed record stay best-effort: they
-			// are skipped, not rejected.
 			const headers: Record<string, string> = {}
 			for (const [name, value] of Object.entries(p.headers)) {
 				if (typeof value === 'string') headers[name] = value
@@ -153,8 +143,7 @@ export class NetworkDomain extends Domain {
 		})
 		this.on('Network.canEmulateNetworkConditions', () => ({ result: false }))
 		this.on('Network.emulateNetworkConditions', (p) => {
-			// canEmulateNetworkConditions is false here, so only a no-throttle
-			// request may succeed; real emulation is refused, not silently ignored.
+			// Only no-throttle requests are supported.
 			if (typeof p.offline !== 'boolean') {
 				throw new CDPError(CdpErrorCode.InvalidParams, "CDP param 'offline' is required")
 			}
@@ -179,9 +168,6 @@ export class NetworkDomain extends Domain {
 		)
 		this.on('Network.streamResourceContent', async (p) => {
 			const requestId = this.reqStr(p, 'requestId')
-			// MEASURED against node v24.18: streaming an id that was never seen
-			// answers -32602 "Request not found". Previously this fell through and
-			// RPC'd the main thread for a request that does not exist.
 			if (!this.announced.has(requestId)) {
 				throw new CDPError(CdpErrorCode.InvalidParams, 'Request not found')
 			}
@@ -197,22 +183,14 @@ export class NetworkDomain extends Domain {
 			const bufferedData = mainData.byteLength > 0 ? nativeCrypto.base64Encode(mainData) : ''
 			return { bufferedData }
 		})
-		/**
-		 * Search a cached response body, one SearchMatch per matching line.
-		 * An unknown id is an error, as in getResponseBody.
-		 */
 		this.on('Network.searchInResponseBody', (p) => {
 			const requestId = this.reqStr(p, 'requestId')
 			const query = this.reqStr(p, 'query')
 			const entry = this.responseBodyCache.get(requestId)
-			// Same standard as getResponseBody: an unknown or already-evicted id is
-			// an error, not an empty result set.
 			if (!entry) {
 				throw new CDPError(CdpErrorCode.InvalidParams, 'Request not found')
 			}
-			// A truncated entry holds no bytes — only the "too large" placeholder.
-			// Answering `[]` would claim a search of content we never had, and
-			// searching the placeholder text would invent matches. Say so instead.
+			// Truncated entries contain no searchable bytes.
 			if (entry.data === null) {
 				throw new CDPError(CdpErrorCode.InvalidParams, BODY_PREVIEW_UNAVAILABLE)
 			}
@@ -221,9 +199,7 @@ export class NetworkDomain extends Domain {
 			let matches: (line: string) => boolean
 			if (isRegex) {
 				let re: RegExp
-				// A client-supplied pattern can be invalid; that is InvalidParams,
-				// not an internal error. No 'm' flag: each line is tested on its
-				// own, so ^/$ already anchor per line.
+				// Each line is tested separately, so ^/$ need no multiline flag.
 				try {
 					re = new RegExp(query, caseSensitive ? '' : 'i')
 				} catch {
@@ -238,8 +214,6 @@ export class NetworkDomain extends Domain {
 			const result: Array<{ lineNumber: number; lineContent: string }> = []
 			const lines = text.split('\n')
 			for (let i = 0; i < lines.length; i++) {
-				// A query like `.*` matches every line; cap the answer. The body is
-				// already capped, so this bounds serialization only.
 				if (result.length >= MAX_SEARCH_MATCHES) break
 				let line = lines[i] ?? ''
 				if (line.endsWith('\r')) line = line.slice(0, -1)
@@ -248,13 +222,9 @@ export class NetworkDomain extends Domain {
 			return { result }
 		})
 
-		// Cookies.
 		this.on('Network.getCookies', () => ({ cookies: this.cookies }))
 		this.on('Network.getAllCookies', () => ({ cookies: this.cookies }))
 		this.on('Network.deleteCookies', (p) => {
-			// `name` is required. Missing used to read as undefined, so the filter
-			// `c.name !== undefined` kept every cookie and the command answered {}:
-			// a client that deleted a cookie and saw success still had it.
 			const name = this.reqStr(p, 'name')
 			this.cookies = this.cookies.filter((c) => c.name !== name)
 			return {}
@@ -264,17 +234,12 @@ export class NetworkDomain extends Domain {
 			return {}
 		})
 		this.on('Network.setCookie', (p) => {
-			// `name` and `value` are both required. They used to default to '', so
-			// `setCookie {}` stored an empty-name cookie — observable afterwards via
-			// getCookies — and answered {success:true}, an explicit claim.
 			this.reqStr(p, 'name')
 			this.reqStr(p, 'value')
 			this.cookies.push(this.makeCookie(p))
 			return { success: true }
 		})
 		this.on('Network.setCookies', (p) => {
-			// `cookies` is required and must be an array; malformed ENTRIES inside
-			// a well-formed array stay best-effort.
 			if (!Array.isArray(p.cookies)) {
 				throw new CDPError(CdpErrorCode.InvalidParams, "CDP param 'cookies' is required")
 			}
@@ -283,12 +248,9 @@ export class NetworkDomain extends Domain {
 		})
 		this.onNoop('Network.clearBrowserCache')
 
-		// Bodies.
 		this.on('Network.getResponseBody', (p) => {
 			const requestId = this.reqStr(p, 'requestId')
 			const entry = this.responseBodyCache.get(requestId)
-			// An unknown or evicted requestId is an error, not an empty body: node
-			// answers -32602 "Request not found".
 			if (!entry) {
 				throw new CDPError(CdpErrorCode.InvalidParams, 'Request not found')
 			}
@@ -302,7 +264,6 @@ export class NetworkDomain extends Domain {
 		this.on('Network.getRequestPostData', (p) => {
 			const requestId = this.reqStr(p, 'requestId')
 			const body = this.requestBodyCache.get(requestId)
-			// MEASURED against node v24.18: -32602 "Request not found".
 			if (!body) {
 				throw new CDPError(CdpErrorCode.InvalidParams, 'Request not found')
 			}
@@ -394,7 +355,7 @@ export class NetworkDomain extends Domain {
 					meta.responseHeaders = data.headers
 					meta.resourceType = resourceType
 				}
-				// Detect WebSocket upgrade — mark so HTTP lifecycle doesn't close the entry.
+				// HTTP completion must not close WebSocket upgrades.
 				if (resourceType === 'WebSocket') {
 					this.wsUpgradeRequests.add(data.requestId)
 				}
@@ -499,8 +460,6 @@ export class NetworkDomain extends Domain {
 					})
 				}
 				this.event('Network.webSocketClosed', { requestId: data.requestId, timestamp: data.timestamp })
-				// Release unconditionally: a 'fetch' websocket never enters
-				// wsUpgradeRequests, and deleting an absent key is a no-op.
 				this.wsUpgradeRequests.delete(data.requestId)
 				this.reqMeta.delete(data.requestId)
 				this.wsMeta.delete(data.requestId)
@@ -523,8 +482,7 @@ export class NetworkDomain extends Domain {
 			responseHeaders: {},
 			resourceType,
 		})
-		// The WS hook announces upgrades; an HTTP announcement would leave a
-		// phantom pending entry for the same requestId.
+		// The WebSocket hook owns upgrade announcements.
 		if (data.source === 'serve' && resourceType === 'WebSocket') {
 			this.wsUpgradeRequests.add(data.requestId)
 		} else {
@@ -601,9 +559,7 @@ export class NetworkDomain extends Domain {
 	}
 
 	private handleNetworkDataEvent(data: NetworkData): void {
-		// No requestWillBeSent for this id in this session → DevTools would get a
-		// dataReceived for an unknown request. Also avoids buffering a body that
-		// getResponseBody must never hand back.
+		// Unannounced requests must not emit events or expose cached bodies.
 		if (!this.announced.has(data.requestId)) return
 		this.lastSeen.set(data.requestId, data.timestamp)
 		const liveStreamed = this.streamedBodies.has(data.requestId)
@@ -633,9 +589,7 @@ export class NetworkDomain extends Domain {
 		const meta = this.reqMeta.get(data.requestId)
 		const pendingEntry = this.pendingBodies.get(data.requestId)
 		this.pendingBodies.delete(data.requestId)
-		// Unannounced (started before Network.enable, or belonging to a previous
-		// session): emit nothing, but still release every map keyed by this id so a
-		// request that spans an enable boundary cannot leak.
+		// Requests crossing an enable boundary still need state cleanup.
 		if (!announced) {
 			this.reqMeta.delete(data.requestId)
 			this.streamedBodies.delete(data.requestId)
@@ -768,9 +722,7 @@ export class NetworkDomain extends Domain {
 	}
 
 	private buildTiming(start: number, conn?: FetchConnection): Record<string, number> {
-		// Use curl's absolute *End timestamps (seconds since epoch) and compute
-		// per-phase ms deltas.  Duration fields are cumulative from request start
-		// (receiveHeadersDuration = full TTFB), so summing them over-counts.
+		// curl phase durations are cumulative from request start; do not sum them.
 		const t = conn?.timing
 		if (!t) return { ...EMPTY_TIMING, requestTime: start }
 
@@ -976,8 +928,7 @@ export class NetworkDomain extends Domain {
 	}
 
 	private connectionId(conn: FetchConnection): number {
-		// CDP connection ids are numeric; native FNV-1a over the remote endpoint
-		// keeps them deterministic without a hand-rolled hash loop.
+		// Hash the remote endpoint into a deterministic numeric CDP connection id.
 		return algorithm.fnv1a32(engine.encodeString(`${conn.remoteIPAddress ?? ''}:${conn.remotePort ?? 0}`))
 	}
 
@@ -987,10 +938,7 @@ export class NetworkDomain extends Domain {
 		return sslVerifyResult === 0 ? 'secure' : 'insecure'
 	}
 
-	/**
-	 * Evict requestId-keyed entries untouched for 120 s, at most once per 30 s.
-	 * Keyed on `lastSeen`, not start time, so long-lived downloads keep metadata.
-	 */
+	// Evict by last activity so long-lived downloads keep their metadata.
 	private cleanupStaleEntries(now: number): void {
 		if (now - this.lastCleanupTime < 30) return
 		this.lastCleanupTime = now
