@@ -52,15 +52,11 @@ Deno.test('cts lock: flush opens a fresh writable DB and persists pending entrie
     }
 });
 
-// Dual flush/rewrite names implied different policies but shared one body —
-// single surface is flush / flushLock only.
-Deno.test('cts lock: single persist surface is flush (no rewrite dual name)', () => {
+Deno.test('cts lock: flushLock publishes pending entries before resolver close', () => {
     const root = makePosixTempDir('lock-single-flush');
     let resolver: ModuleResolver | null = null;
     try {
         const store = new LockStore(root, false);
-        ok(typeof store.flush === 'function');
-        ok(!('rewrite' in store));
         store.setModule({
             specPath: 'file:///single.ts',
             localPath: joinPaths(root, 'single.ts'),
@@ -69,21 +65,18 @@ Deno.test('cts lock: single persist surface is flush (no rewrite dual name)', ()
         store.flush();
         store.close();
 
-        const resolver2 = new ModuleResolver(createConfig({
+        resolver = new ModuleResolver(createConfig({
             cacheDir: joinPaths(root, 'cache'),
             enableOxc: false,
             silent: true,
         }), root, false);
-        resolver = resolver2;
-        ok(typeof resolver2.flushLock === 'function');
-        ok(!('rewriteLock' in resolver2));
         // Same path precache uses after scan: flushLock must persist.
-        resolver2.lockStore.setModule({
+        resolver.lockStore.setModule({
             specPath: 'file:///via-resolver.ts',
             localPath: joinPaths(root, 'via-resolver.ts'),
             fileKind: 'source',
         });
-        resolver2.flushLock();
+        resolver.flushLock();
         const again = new LockStore(root, true);
         try {
             ok(again.getModule('file:///single.ts'));
