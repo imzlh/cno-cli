@@ -357,8 +357,7 @@ Deno.test({ name: 'cli stage upstream npm: dual package import and cjs subpath r
     });
 });
 
-// CTS intentionally does not implement Deno's source-content ESM detection.
-Deno.test({ name: 'cli stage: CJS package .js is never reclassified from source syntax', timeout: 20000 }, async () => {
+Deno.test({ name: 'cli stage: JavaScript packages share one module pipeline regardless of package type', timeout: 20000 }, async () => {
     await withTempDir('cli-detect-esm-as-cjs', async (root) => {
         const untyped = join(root, 'node_modules', 'package');
         await Deno.mkdir(untyped, { recursive: true });
@@ -369,8 +368,8 @@ Deno.test({ name: 'cli stage: CJS package .js is never reclassified from source 
             console.log(add(1, 2));
         `);
         const untypedResult = await runCno(['run', 'main.ts'], root);
-        ok(untypedResult.code !== 0);
-        ok(untypedResult.stderr.includes('unsupported keyword: export'));
+        strictEqual(untypedResult.code, 0, untypedResult.stderr);
+        strictEqual(untypedResult.stdout.trim(), '3');
 
         const typed = join(root, 'pkg-commonjs');
         await Deno.mkdir(typed, { recursive: true });
@@ -384,11 +383,11 @@ Deno.test({ name: 'cli stage: CJS package .js is never reclassified from source 
             const { add } = require("./add");
             console.log(add(1, 2));
         `);
-        const esm = await runCno(['run', 'main_esm.js'], typed);
-        ok(esm.code !== 0);
-        const cjs = await runCno(['run', 'main_cjs.js'], typed);
-        strictEqual(cjs.code, 0, cjs.stderr);
-        strictEqual(cjs.stdout.trim(), '3');
+        for (const entry of ['main_esm.js', 'main_cjs.js']) {
+            const result = await runCno(['run', entry], typed);
+            strictEqual(result.code, 0, result.stderr);
+            strictEqual(result.stdout.trim(), '3');
+        }
     });
 });
 
