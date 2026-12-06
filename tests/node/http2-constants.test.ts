@@ -3,30 +3,8 @@ import * as http2 from 'node:http2';
 import * as net from 'node:net';
 import { h2Available } from '@cnojs/http/h2-native';
 
-// http2 in this runtime is an h1/https redirect, but the *constants* contract
-// must still hold: numeric NGHTTP2_* and HTTP2_HEADER_* values are part of
-// the public node: surface and many libraries switch on them.
-
-Deno.test('http2 upstream: extended constants preserve Node values', () => {
-    strictEqual(http2.constants.NGHTTP2_ERR_FRAME_SIZE_ERROR, -522);
-    strictEqual(http2.constants.NGHTTP2_DEFAULT_WEIGHT, 16);
-    strictEqual(http2.constants.DEFAULT_SETTINGS_MAX_FRAME_SIZE, 16384);
-    strictEqual(http2.constants.DEFAULT_SETTINGS_INITIAL_WINDOW_SIZE, 65535);
-    strictEqual(http2.constants.DEFAULT_SETTINGS_MAX_CONCURRENT_STREAMS, 4294967295);
-    strictEqual(http2.constants.MAX_INITIAL_WINDOW_SIZE, 2147483647);
-    strictEqual(http2.constants.MAX_MAX_FRAME_SIZE, 16777215);
-    strictEqual(http2.constants.MIN_MAX_FRAME_SIZE, 16384);
-    strictEqual(http2.constants.PADDING_STRATEGY_NONE, 0);
-    strictEqual(http2.constants.PADDING_STRATEGY_MAX, 2);
-    strictEqual(http2.constants.NGHTTP2_STREAM_STATE_RESERVED_LOCAL, 3);
-    strictEqual(http2.constants.HTTP2_METHOD_MKCALENDAR, 'MKCALENDAR');
-    strictEqual(http2.constants.HTTP2_HEADER_X_FRAME_OPTIONS, 'x-frame-options');
-    strictEqual(http2.constants.HTTP_STATUS_TEAPOT, 418);
-});
-
 Deno.test('http2 upstream: sensitiveHeaders is an unregistered symbol', () => {
     strictEqual(typeof http2.sensitiveHeaders, 'symbol');
-    // Node uses an unregistered symbol described "sensitiveHeaders".
     strictEqual(http2.sensitiveHeaders.description, 'sensitiveHeaders');
     strictEqual(Symbol.keyFor(http2.sensitiveHeaders), undefined);
 });
@@ -51,23 +29,25 @@ Deno.test('http2: protocol constants preserve Node values', () => {
         ['NGHTTP2_SESSION_SERVER', 0], ['NGHTTP2_SESSION_CLIENT', 1],
         ['NGHTTP2_STREAM_STATE_IDLE', 1], ['NGHTTP2_STREAM_STATE_OPEN', 2],
         ['NGHTTP2_STREAM_STATE_HALF_CLOSED_REMOTE', 6], ['NGHTTP2_STREAM_STATE_CLOSED', 7],
+        ['NGHTTP2_ERR_FRAME_SIZE_ERROR', -522], ['NGHTTP2_DEFAULT_WEIGHT', 16],
+        ['DEFAULT_SETTINGS_MAX_FRAME_SIZE', 16384], ['DEFAULT_SETTINGS_INITIAL_WINDOW_SIZE', 65535],
+        ['DEFAULT_SETTINGS_MAX_CONCURRENT_STREAMS', 4294967295], ['MAX_INITIAL_WINDOW_SIZE', 2147483647],
+        ['MAX_MAX_FRAME_SIZE', 16777215], ['MIN_MAX_FRAME_SIZE', 16384],
+        ['PADDING_STRATEGY_NONE', 0], ['PADDING_STRATEGY_MAX', 2],
+        ['NGHTTP2_STREAM_STATE_RESERVED_LOCAL', 3], ['HTTP2_METHOD_MKCALENDAR', 'MKCALENDAR'],
+        ['HTTP2_HEADER_X_FRAME_OPTIONS', 'x-frame-options'], ['HTTP_STATUS_TEAPOT', 418],
     ] as const) {
         strictEqual(http2.constants[constant], expected, constant);
     }
 });
 
-// The server factories need the native nghttp2 extension. Since v1 they fail
-// closed rather than handing back a server that can never speak h2, so the
-// assertion depends on the build. NOTE this is a deliberate divergence from
-// real Node v24, where createServer()/createSecureServer() never throw and the
-// failure only surfaces on the wire (measured against node v24.18.0).
+// Server factories require the native H2 extension and otherwise fail closed.
 Deno.test({
     name: 'http2: server factories build a listenable server when H2 is available',
     ignore: !h2Available(),
 }, () => {
     const s = http2.createServer();
     try {
-        // Node's Http2Server is a net.Server subclass.
         ok(s instanceof net.Server, 'Http2Server must extend net.Server');
     } finally {
         s.close();
@@ -86,11 +66,6 @@ Deno.test({
     }
 });
 
-// ---------------------------------------------------------------------------
-// Parity gaps found by diffing the whole module surface against node v24.18.0.
-// Each of these was measured wrong before being fixed.
-// ---------------------------------------------------------------------------
-
 Deno.test('http2 upstream: each constant is non-writable and non-configurable', () => {
     const d = Object.getOwnPropertyDescriptor(http2.constants, 'NGHTTP2_NO_ERROR');
     strictEqual(d?.writable, false);
@@ -99,7 +74,6 @@ Deno.test('http2 upstream: each constant is non-writable and non-configurable', 
     // Node leaves the container extensible and unfrozen.
     strictEqual(Object.isFrozen(http2.constants), false);
     strictEqual(Object.isExtensible(http2.constants), true);
-    // A silent overwrite must not be possible.
     try {
         (http2.constants as unknown as Record<string, number>)['NGHTTP2_NO_ERROR'] = 123;
     } catch { /* strict-mode TypeError is fine too */ }
@@ -117,7 +91,6 @@ Deno.test('http2 upstream: getDefaultSettings returns a null-prototype object', 
 });
 
 Deno.test('http2 upstream: getPackedSettings treats a missing argument as {}', () => {
-    // Node returns an empty buffer for undefined but throws for null.
     strictEqual(http2.getPackedSettings().length, 0);
     strictEqual(http2.getPackedSettings(undefined).length, 0);
     throws(() => {
@@ -140,7 +113,6 @@ Deno.test('http2 upstream: enablePush/enableConnectProtocol accept only booleans
 Deno.test('http2 upstream: unknown SETTINGS ids surface as customSettings', () => {
     // Unknown ids are collected, keyed by numeric id, last-one-wins.
     const u = http2.getUnpackedSettings(Buffer.from('009900000001', 'hex'));
-    ok(u.customSettings, 'customSettings must be present for unknown ids');
     strictEqual((u.customSettings as Record<string, number>)['153'], 1);
     const dup = http2.getUnpackedSettings(Buffer.from('009900000001009900000002', 'hex'));
     strictEqual((dup.customSettings as Record<string, number>)['153'], 2);
@@ -148,7 +120,6 @@ Deno.test('http2 upstream: unknown SETTINGS ids surface as customSettings', () =
     const mixed = http2.getUnpackedSettings(Buffer.from('000100001000009900000003', 'hex'));
     strictEqual(mixed.headerTableSize, 4096);
     strictEqual((mixed.customSettings as Record<string, number>)['153'], 3);
-    // A buffer with only known ids has no customSettings key at all.
     ok(!('customSettings' in http2.getUnpackedSettings(Buffer.from('000100001000', 'hex'))));
 });
 
@@ -164,7 +135,7 @@ Deno.test('http2 upstream: customSettings is packed back onto the wire', () => {
         ).toString('hex'),
         '000100001000009900000007',
     );
-    // >10 custom entries is Node's MAX_ADDITIONAL_SETTINGS ceiling.
+    // MAX_ADDITIONAL_SETTINGS permits at most 10 custom entries.
     const many = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [200 + i, 1]));
     throws(() => {
         http2.getPackedSettings({ customSettings: many } as unknown as undefined);
@@ -175,7 +146,6 @@ Deno.test('http2 upstream: customSettings is packed back onto the wire', () => {
         ).length,
         60,
     );
-    // Out-of-range id / value.
     for (const bad of [{ 65536: 1 }, { '-1': 1 }, { foo: 1 }, { 0x99: -1 }, { 0x99: 2 ** 32 }]) {
         throws(() => {
             http2.getPackedSettings({ customSettings: bad } as unknown as undefined);
@@ -183,11 +153,7 @@ Deno.test('http2 upstream: customSettings is packed back onto the wire', () => {
     }
 });
 
-// DELIBERATE DIVERGENCE from node v24.18.0. Node cannot repack its own
-// getUnpackedSettings output when a custom id or value is 0: it raises
-// ERR_HTTP2_INVALID_SETTING_VALUE with the literal string "Range Error" where
-// the setting name belongs, which is an upstream message-formatting defect.
-// cno keeps pack(unpack(x)) === x instead. Do NOT "fix" this to match Node.
+// Preserve zero custom ids and values on round-trip, deliberately unlike Node.
 Deno.test('http2: customSettings survives a pack/unpack round-trip (diverges from Node)', () => {
     for (const hex of ['009900000000', '000000000000', '009900000007']) {
         const un = http2.getUnpackedSettings(Buffer.from(hex, 'hex'));
