@@ -117,21 +117,6 @@ export class HistoryStore {
         }
     }
 
-    /** Seed from an external list (tests / explicit import). Does not write DB. */
-    importLines(history: string[]): void {
-        const cleaned: string[] = [];
-        for (const line of history) {
-            if (!line.length) continue;
-            if (cleaned[cleaned.length - 1] === line) continue;
-            cleaned.push(line);
-        }
-        this.#lines = cleaned.length > this.#limit
-            ? cleaned.slice(-this.#limit)
-            : cleaned;
-        this.#index = this.#lines.length;
-        this.#draft = '';
-    }
-
     /** Append one line, writing it to SQLite immediately; duplicates are ignored. */
     append(line: string): boolean {
         if (!line.length) return false;
