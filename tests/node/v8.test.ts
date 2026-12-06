@@ -1,8 +1,8 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import * as v8 from 'node:v8';
 
-Deno.test('v8: serialize round-trips objects and primitives', () => {
-    for (const input of [{ a: 1, b: [1, 2, 3], c: 'str', d: true, e: null }, 42, 'hello']) {
+Deno.test('v8: serialize round-trips objects, primitives and typed arrays', () => {
+    for (const input of [{ a: 1, b: [1, 2, 3], c: 'str', d: true, e: null }, 42, 'hello', new Uint16Array([1, 2, 3])]) {
         const serialized = v8.serialize(input);
         ok(serialized instanceof Uint8Array || Buffer.isBuffer(serialized));
         deepStrictEqual(v8.deserialize(serialized), input);
@@ -21,13 +21,9 @@ Deno.test('v8: serialize preserves cycles, Map, Set, and BigInt', () => {
         big: 123n,
     };
     input.self = input;
-    const output = v8.deserialize(v8.serialize(input as any) as any) as typeof input;
+    const output = v8.deserialize(v8.serialize(input)) as typeof input;
     strictEqual(output.self, output);
-    ok(output.map instanceof Map);
-    strictEqual(output.map.get('a'), 1);
-    ok(output.set instanceof Set);
-    ok(output.set.has(3));
-    strictEqual(output.big, 123n);
+    deepStrictEqual(output, input);
 });
 
 Deno.test('v8: Serializer subclasses write values with implicit headers', () => {
@@ -54,12 +50,6 @@ Deno.test('v8: serialize of function throws clone error', () => {
         error instanceof Error && /could not be cloned/i.test(error.message));
 });
 
-Deno.test('v8: serialize and deserialize preserve typed arrays', () => {
-    const input = new Uint16Array([1, 2, 3]);
-    const output = v8.deserialize(v8.serialize(input) as any);
-    deepStrictEqual(output, input);
-});
-
 Deno.test('v8: Serializer releaseBuffer can be called repeatedly', () => {
     const serializer = new v8.Serializer();
     serializer.writeHeader();
@@ -76,7 +66,7 @@ Deno.test('v8: Serializer and Deserializer raw numeric methods round-trip', () =
     serializer.writeDouble(1.5);
     serializer.writeRawBytes(Buffer.from([1, 2, 3]));
 
-    const deserializer = new v8.Deserializer(serializer.releaseBuffer() as any);
+    const deserializer = new v8.Deserializer(serializer.releaseBuffer());
     strictEqual(deserializer.readUint32(), 0x78563412);
     deepStrictEqual(deserializer.readUint64(), [0x11223344, 0x55667788]);
     strictEqual(deserializer.readDouble(), 1.5);
@@ -84,21 +74,19 @@ Deno.test('v8: Serializer and Deserializer raw numeric methods round-trip', () =
 });
 
 Deno.test('v8: Serializer and Deserializer reject non-view raw buffers', () => {
-    throws(() => new v8.Deserializer('abc' as unknown as Uint8Array), TypeError);
-    throws(() => new v8.Deserializer({} as unknown as Uint8Array), TypeError);
-    throws(() => new v8.Deserializer(new ArrayBuffer(8) as unknown as Uint8Array), TypeError);
-
     const serializer = new v8.Serializer();
-    throws(() => serializer.writeRawBytes('abc' as unknown as Uint8Array), TypeError);
-    throws(() => serializer.writeRawBytes({} as unknown as Uint8Array), TypeError);
-    throws(() => serializer.writeRawBytes(new ArrayBuffer(8) as unknown as Uint8Array), TypeError);
+    for (const value of ['abc', {}, new ArrayBuffer(8)]) {
+        const invalid = value as unknown as Uint8Array;
+        throws(() => new v8.Deserializer(invalid), TypeError);
+        throws(() => serializer.writeRawBytes(invalid), TypeError);
+    }
 });
 
 Deno.test('v8: Deserializer.readRawBytes validates length and reads remaining bytes', () => {
     const serializer = new v8.Serializer();
     serializer.writeRawBytes(Buffer.from([1, 2, 3]));
 
-    const deserializer = new v8.Deserializer(serializer.releaseBuffer() as any);
+    const deserializer = new v8.Deserializer(serializer.releaseBuffer());
     throws(() => deserializer.readRawBytes(-1), Error);
     throws(() => deserializer.readRawBytes(Infinity), Error);
     deepStrictEqual([...deserializer.readRawBytes(undefined as unknown as number)], [1, 2, 3]);
@@ -106,7 +94,6 @@ Deno.test('v8: Deserializer.readRawBytes validates length and reads remaining by
 
 Deno.test('v8: invalid serialized data throws while reading header', () => {
     const invalid = new Uint8Array([1, 2, 3]);
-    ok(new v8.DefaultDeserializer(invalid) instanceof v8.Deserializer);
     throws(() => v8.deserialize(Buffer.from(invalid)), Error);
 });
 

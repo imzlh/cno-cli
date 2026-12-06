@@ -65,35 +65,26 @@ Deno.test('node:domain run sets active for the duration of the callback', () => 
     deepStrictEqual(order, ['outer', 'inner', 'outer2', 'null']);
 });
 
-Deno.test('node:domain add forwards EventEmitter error events', async () => {
+Deno.test('node:domain add/remove controls EventEmitter error forwarding', () => {
     const d = domain.create();
     const emitter = new EventEmitter();
-    const seen = new Promise<Error>((resolve) => d.on('error', resolve));
+    const domainErrors: string[] = [];
+    d.on('error', (error: Error) => domainErrors.push(error.message));
 
     d.add(emitter);
     emitter.emit('error', new Error('an emitted error'));
 
-    strictEqual((await seen).message, 'an emitted error');
+    deepStrictEqual(domainErrors, ['an emitted error']);
     strictEqual(emitter.domain, d);
     deepStrictEqual(d.members, [emitter]);
-});
-
-Deno.test('node:domain remove detaches EventEmitter error forwarding', async () => {
-    const d = domain.create();
-    const emitter = new EventEmitter();
-    let domainErrors = 0;
-
-    d.on('error', () => {
-        domainErrors++;
-    });
-    d.add(emitter);
     d.remove(emitter);
 
-    const seen = new Promise<Error>((resolve) => emitter.on('error', resolve));
+    const localErrors: string[] = [];
+    emitter.on('error', (error: Error) => localErrors.push(error.message));
     emitter.emit('error', new Error('local only'));
 
-    strictEqual((await seen).message, 'local only');
-    strictEqual(domainErrors, 0);
+    deepStrictEqual(localErrors, ['local only']);
+    deepStrictEqual(domainErrors, ['an emitted error']);
     strictEqual(emitter.domain, null);
     deepStrictEqual(d.members, []);
 });
