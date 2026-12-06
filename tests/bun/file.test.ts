@@ -35,17 +35,6 @@ const positiveSizePseudoFile = (() => {
     return undefined;
 })();
 
-function readFromCurrentOffset(fd: number): string {
-    const chunks: Uint8Array[] = [];
-    while (true) {
-        const buffer = new Uint8Array(32);
-        const count = readSync(fd, buffer, 0, buffer.byteLength, null);
-        if (count === 0) break;
-        chunks.push(buffer.slice(0, count));
-    }
-    return chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
-}
-
 Deno.test({ name: 'bun: file lazily reads paths and local file URLs', timeout: 10000 }, async () => {
     await withTempDir('bun-file-read', async (root) => {
         const path = join(root, 'message.txt');
@@ -71,58 +60,47 @@ Deno.test({ name: 'bun: file lazily reads paths and local file URLs', timeout: 1
 });
 
 Deno.test('bun: file infers Bun 1.4.4 MIME types for common extensions', () => {
-    const cases: Record<string, string> = {
-        avif: 'image/avif',
-        bmp: 'image/x-ms-bmp',
-        cjs: 'text/javascript;charset=utf-8',
-        css: 'text/css;charset=utf-8',
-        csv: 'text/csv',
-        cts: 'text/javascript;charset=utf-8',
-        eot: 'application/vnd.ms-fontobject',
-        gif: 'image/gif',
-        gz: 'application/gzip',
-        htm: 'text/html;charset=utf-8',
-        html: 'text/html;charset=utf-8',
-        ico: 'image/x-icon',
-        jpeg: 'image/jpeg',
-        jpg: 'image/jpeg',
-        js: 'text/javascript;charset=utf-8',
-        json: 'application/json;charset=utf-8',
-        jsx: 'text/javascript;charset=utf-8',
-        map: 'application/json;charset=utf-8',
-        md: 'text/markdown',
-        mjs: 'text/javascript;charset=utf-8',
-        mp3: 'audio/mpeg',
-        mp4: 'video/mp4',
-        mts: 'text/javascript;charset=utf-8',
-        otf: 'font/otf',
-        pdf: 'application/pdf',
-        png: 'image/png',
-        svg: 'image/svg+xml',
-        tar: 'application/x-tar',
-        ts: 'text/javascript;charset=utf-8',
-        tsx: 'text/javascript;charset=utf-8',
-        ttf: 'font/ttf',
-        txt: 'text/plain;charset=utf-8',
-        wasm: 'application/wasm',
-        wav: 'audio/x-wav',
-        webm: 'video/webm',
-        webmanifest: 'application/manifest+json',
-        webp: 'image/webp',
-        woff: 'font/woff',
-        woff2: 'font/woff2',
-        xml: 'application/xml',
-        yaml: 'text/yaml',
-        yml: 'text/yaml',
-        zip: 'application/zip',
+    const cases: Record<string, string[]> = {
+        'image/avif': ['avif'],
+        'image/x-ms-bmp': ['bmp'],
+        'text/javascript;charset=utf-8': ['cjs', 'cts', 'js', 'jsx', 'mjs', 'mts', 'ts', 'tsx'],
+        'text/css;charset=utf-8': ['css'],
+        'text/csv': ['csv'],
+        'application/vnd.ms-fontobject': ['eot'],
+        'image/gif': ['gif'],
+        'application/gzip': ['gz'],
+        'text/html;charset=utf-8': ['htm', 'html'],
+        'image/x-icon': ['ico'],
+        'image/jpeg': ['jpeg', 'jpg'],
+        'application/json;charset=utf-8': ['json', 'map'],
+        'text/markdown': ['md'],
+        'audio/mpeg': ['mp3'],
+        'video/mp4': ['mp4'],
+        'font/otf': ['otf'],
+        'application/pdf': ['pdf'],
+        'image/png': ['png'],
+        'image/svg+xml': ['svg'],
+        'application/x-tar': ['tar'],
+        'font/ttf': ['ttf'],
+        'text/plain;charset=utf-8': ['txt'],
+        'application/wasm': ['wasm'],
+        'audio/x-wav': ['wav'],
+        'video/webm': ['webm'],
+        'application/manifest+json': ['webmanifest'],
+        'image/webp': ['webp'],
+        'font/woff': ['woff'],
+        'font/woff2': ['woff2'],
+        'application/xml': ['xml'],
+        'text/yaml': ['yaml', 'yml'],
+        'application/zip': ['zip'],
+        'application/octet-stream': ['jsonc', 'constructor', 'unknown'],
     };
-    for (const [extension, type] of Object.entries(cases)) {
-        strictEqual(file(`asset.${extension}`).type, type, extension);
+    for (const [type, extensions] of Object.entries(cases)) {
+        for (const extension of extensions) {
+            strictEqual(file(`asset.${extension}`).type, type, extension);
+        }
     }
     strictEqual(file('ASSET.TXT').type, 'text/plain;charset=utf-8');
-    strictEqual(file('asset.jsonc').type, 'application/octet-stream');
-    strictEqual(file('asset.constructor').type, 'application/octet-stream');
-    strictEqual(file('asset.unknown').type, 'application/octet-stream');
     strictEqual(file('no-extension').type, 'application/octet-stream');
 });
 
@@ -150,7 +128,7 @@ Deno.test('bun: file borrows descriptors and consumes their shared read offset',
                 strictEqual(readSync(cloneFd, new Uint8Array(2), 0, 2, null), 2);
                 const clone = structuredClone(file(cloneFd));
                 strictEqual(await clone.text(), '23456789');
-                strictEqual(readFromCurrentOffset(cloneFd), '');
+                strictEqual(readFileSync(cloneFd, 'utf8'), '');
             });
         });
     });
@@ -166,10 +144,10 @@ Deno.test('bun: descriptor streams and nonnegative slices use positional reads',
             strictEqual(await new Response(file(fd).stream()).text(), '0123456789');
             strictEqual(await new Response(file(fd).slice(2, 5).stream()).text(), '234');
             strictEqual(await new Response(file(fd).slice(-Infinity, 3).stream()).text(), '012');
-            strictEqual(readFromCurrentOffset(fd), '456789');
+            strictEqual(readFileSync(fd, 'utf8'), '456789');
             throws(() => file(fd).slice(-1), /Negative slices/);
             strictEqual(await file(fd).slice(1, 3).text(), '12');
-            strictEqual(readFromCurrentOffset(fd), '3456789');
+            strictEqual(readFileSync(fd, 'utf8'), '3456789');
         });
     });
 });
@@ -188,7 +166,7 @@ Deno.test('bun: descriptor writes and writers advance the shared offset without 
             strictEqual(writer.write('E'), 1);
             strictEqual(writer.end(), 1);
             strictEqual(readFileSync(path, 'utf8'), '012ABCDE89');
-            strictEqual(readFromCurrentOffset(fd), '89');
+            strictEqual(readFileSync(fd, 'utf8'), '89');
         });
     });
 });
@@ -208,7 +186,7 @@ Deno.test('bun: write accepts numeric descriptor destinations', async () => {
                 },
             }), { createPath: false, mode: 0o600 }), 1);
             strictEqual(readFileSync(path, 'utf8'), '012ABCDE89');
-            strictEqual(readFromCurrentOffset(fd), '89');
+            strictEqual(readFileSync(fd, 'utf8'), '89');
         });
 
         for (const value of [-1, 1.5, NaN, Infinity, 2 ** 31]) {
@@ -235,8 +213,8 @@ Deno.test('bun: descriptor BunFiles stream as write sources and expose deletion 
                 strictEqual(readSync(targetFd, new Uint8Array(3), 0, 3, null), 3);
                 strictEqual(await write(file(targetFd), file(sourceFd)), 4);
                 strictEqual(readFileSync(targetPath, 'utf8'), 'XXXcdefX');
-                strictEqual(readFromCurrentOffset(sourceFd), '');
-                strictEqual(readFromCurrentOffset(targetFd), 'X');
+                strictEqual(readFileSync(sourceFd, 'utf8'), '');
+                strictEqual(readFileSync(targetFd, 'utf8'), 'X');
 
                 const deletion = await file(targetFd).delete() as unknown as Error & { code?: string };
                 strictEqual(deletion instanceof TypeError, true);
