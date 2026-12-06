@@ -8,7 +8,7 @@ const TEST_TIMEOUT_MS = 60_000;
 
 const TARGET = fileURLToPath(new URL('./targets/cdp-discovery.target.ts', import.meta.url));
 
-function sendCommand(wsUrl: string, command: Record<string, unknown>): Promise<any> {
+function sendCommand(wsUrl: string, command: Record<string, unknown>): Promise<{ error?: { code: number } }> {
     return new Promise((resolve, reject) => {
         const ws = new WebSocket(wsUrl);
         const timer = setTimeout(() => {
@@ -30,34 +30,19 @@ function sendCommand(wsUrl: string, command: Record<string, unknown>): Promise<a
     });
 }
 
-Deno.test({ name: 'cdp: Debugger rejects invalid breakpoint line numbers', timeout: TEST_TIMEOUT_MS }, async () => {
-    const target = startCdpProcess(TARGET, PORT);
-    try {
-        const wsUrl = await target.discoverWsUrl();
-        const reply = await sendCommand(wsUrl, {
-            id: 1,
-            method: 'Debugger.setBreakpointByUrl',
-            params: { url: `file://${TARGET}`, lineNumber: -1 },
-        });
-        ok(reply.error, 'invalid breakpoint request must return an error');
-        strictEqual(reply.error.code, -32602);
-    } finally {
-        await target.stop();
-    }
-});
-
-Deno.test({ name: 'cdp: Debugger rejects invalid pause-on-exceptions state', timeout: TEST_TIMEOUT_MS }, async () => {
-    const target = startCdpProcess(TARGET, PORT);
-    try {
-        const wsUrl = await target.discoverWsUrl();
-        const reply = await sendCommand(wsUrl, {
-            id: 1,
-            method: 'Debugger.setPauseOnExceptions',
-            params: { state: 'sometimes' },
-        });
-        ok(reply.error, 'invalid pause-on-exceptions request must return an error');
-        strictEqual(reply.error.code, -32602);
-    } finally {
-        await target.stop();
-    }
-});
+for (const { name, method, params } of [
+    { name: 'breakpoint line numbers', method: 'Debugger.setBreakpointByUrl', params: { url: `file://${TARGET}`, lineNumber: -1 } },
+    { name: 'pause-on-exceptions state', method: 'Debugger.setPauseOnExceptions', params: { state: 'sometimes' } },
+]) {
+    Deno.test({ name: `cdp: Debugger rejects invalid ${name}`, timeout: TEST_TIMEOUT_MS }, async () => {
+        const target = startCdpProcess(TARGET, PORT);
+        try {
+            const wsUrl = await target.discoverWsUrl();
+            const reply = await sendCommand(wsUrl, { id: 1, method, params });
+            ok(reply.error, `invalid ${name} request must return an error`);
+            strictEqual(reply.error.code, -32602);
+        } finally {
+            await target.stop();
+        }
+    });
+}

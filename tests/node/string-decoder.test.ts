@@ -15,18 +15,14 @@ Deno.test('string_decoder: write decodes supported encodings and defaults to utf
     }
 });
 
-Deno.test('string_decoder: end flushes final bytes and resets decoder state for later writes', () => {
+Deno.test('string_decoder: end flushes final utf8 and hex bytes and resets decoder state', () => {
     const d = new StringDecoder('utf8');
     d.write(Buffer.from('hel'));
     strictEqual(d.end(Buffer.from('lo')), 'lo');
     d.write(Buffer.from('a'));
     strictEqual(d.end(), '');
     strictEqual(d.write(Buffer.from('b')), 'b');
-});
-
-Deno.test('string_decoder: hex end with buffer encodes final bytes as hex', () => {
-    const d = new StringDecoder('hex');
-    strictEqual(d.end(Buffer.from('ab')), '6162');
+    strictEqual(new StringDecoder('hex').end(Buffer.from('ab')), '6162');
 });
 
 Deno.test('string_decoder: incremental writes and incomplete byte sequences match Node output', () => {

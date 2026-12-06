@@ -89,7 +89,7 @@ Deno.test('timers: setImmediate forwards extra arguments', async () => {
 Deno.test('timers: Timeout refresh reschedules pending callback', async () => {
     let fired = 0;
     const id = timers.setTimeout(() => { fired++; }, 60);
-    await timersP.setTimeout(10);
+    strictEqual(await timersP.setTimeout(10, 'done'), 'done');
     strictEqual(id.refresh(), id);
     await timersP.setTimeout(30);
     strictEqual(fired, 0);
@@ -106,20 +106,6 @@ Deno.test('timers upstream: Timeout refresh after clearTimeout does not reactiva
     strictEqual(fired, false);
 });
 
-// --- 8. timers.promises.setTimeout resolves --------------------------------
-
-Deno.test('timers.promises: setTimeout resolves', async () => {
-    const v = await timersP.setTimeout(10, 'done');
-    strictEqual(v, 'done');
-});
-
-// --- 9. timers.promises.setImmediate resolves -------------------------------
-
-Deno.test('timers.promises: setImmediate resolves', async () => {
-    const v = await timersP.setImmediate('imm');
-    strictEqual(v, 'imm');
-});
-
 Deno.test('timers.promises: unref immediate resolves with ref false', async () => {
     const keepAlive = setTimeout(() => {}, 1000);
     try {
@@ -132,7 +118,10 @@ Deno.test('timers.promises: unref immediate resolves with ref false', async () =
 
 Deno.test('timers.promises: setImmediate runs after queued microtasks', async () => {
     const order: string[] = [];
-    const immediate = timersP.setImmediate().then(() => order.push('immediate'));
+    const immediate = timersP.setImmediate('imm').then(value => {
+        strictEqual(value, 'imm');
+        order.push('immediate');
+    });
     queueMicrotask(() => order.push('microtask'));
     await immediate;
     strictEqual(order.join(','), 'microtask,immediate');
@@ -151,7 +140,8 @@ Deno.test('timers.promises: setInterval async iterator yields', async () => {
 });
 
 Deno.test('timers.promises: throws for invalid delay and options arguments', () => {
-    throws(() => timersP.setTimeout('1' as unknown as number), TypeError);
+    throws(() => timersP.setTimeout('1' as unknown as number),
+        error => error instanceof TypeError && Reflect.get(error, 'code') === 'ERR_INVALID_ARG_TYPE');
     throws(() => timersP.setTimeout(null as unknown as number), TypeError);
     throws(() => timersP.setTimeout(1, 'x', 'bad' as unknown as Parameters<typeof timersP.setTimeout>[2]), TypeError);
     throws(() => timersP.setImmediate('x', null as unknown as Parameters<typeof timersP.setImmediate>[1]), TypeError);
@@ -274,7 +264,6 @@ Deno.test('timers upstream: callback validation uses ERR_INVALID_ARG_TYPE', () =
 
         assertInvalidArgInspection(method, validate);
     }
-    throws(() => timersP.setTimeout('5' as unknown as number), { code: 'ERR_INVALID_ARG_TYPE' });
 });
 
 Deno.test('timers upstream: clearImmediate ignores foreign handles', () => {

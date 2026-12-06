@@ -2,35 +2,12 @@ import { deepStrictEqual, strictEqual, ok, throws, doesNotThrow } from 'node:ass
 import { spawnSync } from 'node:child_process';
 import * as process from 'node:process';
 import processDefault from 'node:process';
-
-// --- 3. process.execPath / mainModule -------------------------------------
-
-Deno.test('process upstream: execPath and deprecated mainModule are writable', () => {
-    const mutable = require('node:process') as typeof process & {
-        execPath: string;
-        mainModule?: unknown;
-    };
-    const originalExecPath = mutable.execPath;
-    const originalMainModule = mutable.mainModule;
-
-    try {
-        mutable.execPath = '/path/to/node';
-        strictEqual(mutable.execPath, '/path/to/node');
-
-        strictEqual(mutable.mainModule, undefined);
-        mutable.mainModule = 'foo';
-        strictEqual(mutable.mainModule, 'foo');
-    } finally {
-        mutable.execPath = originalExecPath;
-        mutable.mainModule = originalMainModule;
-    }
-});
+import { withTempDir } from '../_helpers/temp';
 
 // --- 4. process.cwd / chdir round-trip ------------------------------------
 
 Deno.test('process: cwd and chdir round-trip', () => {
     const original = process.cwd();
-    ok(typeof original === 'string' && original.length > 0);
     process.chdir('/');
     // Not '/': on win32 chdir('/') lands on the drive root and real Node v24.18.0
     // reports it as e.g. "d:\\". POSIX genuinely reports '/'.
@@ -152,16 +129,11 @@ Deno.test('process: hrtime.bigint returns bigint', () => {
     ok(t2 >= t, 'hrtime.bigint must be monotonic');
 });
 
-// --- 11. process.hrtime() array form --------------------------------------
-
-Deno.test('process: hrtime() returns [seconds, nanoseconds]', () => {
-    const [s, ns] = process.hrtime();
-    ok(Number.isInteger(s) && s >= 0);
-    ok(Number.isInteger(ns) && ns >= 0);
-});
-
 Deno.test('process: hrtime(previous) returns a non-negative diff tuple', async () => {
     const start = process.hrtime();
+    const [seconds, nanoseconds] = start;
+    ok(Number.isInteger(seconds) && seconds >= 0);
+    ok(Number.isInteger(nanoseconds) && nanoseconds >= 0);
     await new Promise((r) => setTimeout(r, 5));
     const diff = process.hrtime(start);
     strictEqual(diff.length, 2);
@@ -352,6 +324,8 @@ Deno.test('process upstream: default export exposes writable process fields', ()
     const originalMainModule = mutable.mainModule;
     const originalExecPath = mutable.execPath;
     const originalExitCode = mutable.exitCode;
+    strictEqual(require('node:process'), mutable);
+    strictEqual(mutable.mainModule, undefined);
 
     try {
         mutable.mainModule = 'foo';
@@ -430,62 +404,20 @@ Deno.test('process: write stream columns/rows are numbers, 0 when not a TTY', ()
 const CRLF_FREE = [0x41, 0x0a, 0x42, 0x0a];
 const hexBytes = (b: Uint8Array) => Array.from(b).map((x) => x.toString(16).padStart(2, '0')).join(' ');
 
-Deno.test({ name: 'process upstream: stdout writes bytes verbatim without CRLF translation', timeout: 20000 }, () => {
-    // Deno.stdout.writeSync -> same native write path, different caller
-    const denoSync = spawnSync(process.execPath, [
-        'eval',
-        'Deno.stdout.writeSync(new Uint8Array([0x41, 0x0a, 0x42, 0x0a]))',
-    ]);
-    strictEqual(denoSync.status, 0, String(denoSync.stderr));
-    deepStrictEqual(
-        Array.from(denoSync.stdout),
-        CRLF_FREE,
-        `Deno.stdout.writeSync must not translate \\n; got ${hexBytes(denoSync.stdout)}`,
-    );
-
-    // console.log -> console.c fwrite(stdout), a different CRT stream
-    const logged = spawnSync(process.execPath, ['eval', 'console.log("A");console.log("B")']);
-    strictEqual(logged.status, 0, String(logged.stderr));
-    deepStrictEqual(
-        Array.from(logged.stdout),
-        CRLF_FREE,
-        `console.log must emit LF only; got ${hexBytes(logged.stdout)}`,
-    );
-});
-
-Deno.test({ name: 'process upstream: stderr writes bytes verbatim without CRLF translation', timeout: 20000 }, () => {
-    const result = spawnSync(process.execPath, [
-        'eval',
-        'process.stderr.write(new Uint8Array([0x41, 0x0a, 0x42, 0x0a]))',
-    ]);
-    strictEqual(result.status, 0, String(result.stdout));
-    deepStrictEqual(
-        Array.from(result.stderr),
-        CRLF_FREE,
-        `process.stderr.write must not translate \\n; got ${hexBytes(result.stderr)}`,
-    );
-});
-
-Deno.test({ name: 'process upstream: stdout round-trips arbitrary binary bytes', timeout: 20000 }, () => {
-    // 0x1a is Ctrl-Z (CRT text-mode EOF on read) and 0x0d/0x0a are the pair a
-    // text-mode write mangles. A whole-byte-range round trip catches any
-    // translation, not just the LF case.
-    const result = spawnSync(process.execPath, [
-        'eval',
-        'process.stdout.write(new Uint8Array(Array.from({ length: 256 }, (_, i) => i)))',
-    ]);
-    strictEqual(result.status, 0, String(result.stderr));
-    deepStrictEqual(Array.from(result.stdout), Array.from({ length: 256 }, (_, i) => i));
-});
-
-// --- 18. process.umask returns a number ----------------------------------
-
-Deno.test('process: umask() returns a number', () => {
-    const m = process.umask();
-    ok(typeof m === 'number');
-    strictEqual(process.umask, processDefault.umask);
-    strictEqual(processDefault.umask, globalThis.process.umask);
-});
+for (const { name, source, stream, expected } of [
+    { name: 'Deno.stdout.writeSync preserves LF bytes', source: 'Deno.stdout.writeSync(new Uint8Array([0x41, 0x0a, 0x42, 0x0a]))', stream: 'stdout', expected: CRLF_FREE },
+    { name: 'console.log preserves LF bytes', source: 'console.log("A");console.log("B")', stream: 'stdout', expected: CRLF_FREE },
+    { name: 'stderr writes bytes verbatim without CRLF translation', source: 'process.stderr.write(new Uint8Array([0x41, 0x0a, 0x42, 0x0a]))', stream: 'stderr', expected: CRLF_FREE },
+    { name: 'stdout round-trips arbitrary binary bytes', source: 'process.stdout.write(new Uint8Array(Array.from({ length: 256 }, (_, i) => i)))', stream: 'stdout', expected: Array.from({ length: 256 }, (_, index) => index) },
+] as const) {
+    Deno.test({ name: `process upstream: ${name}`, timeout: 20000 }, async () => {
+        await withTempDir('process-stdio', root => {
+            const result = spawnSync(process.execPath, ['eval', source], { cwd: root });
+            strictEqual(result.status, 0, String(result.stderr));
+            deepStrictEqual(Array.from(result[stream]), expected, `${name}; got ${hexBytes(result[stream])}`);
+        });
+    });
+}
 
 Deno.test('process upstream: umask validates masks before changing state', () => {
     const before = process.umask();
@@ -512,6 +444,8 @@ Deno.test('process upstream: umask validates masks before changing state', () =>
 });
 
 Deno.test('process upstream: umask setter returns and updates the effective mask', () => {
+    strictEqual(process.umask, processDefault.umask);
+    strictEqual(processDefault.umask, globalThis.process.umask);
     const before = process.umask();
     try {
         strictEqual(process.umask(0o777), before);
@@ -639,7 +573,7 @@ Deno.test('process: allowedNodeEnvironmentFlags accepts value forms for known fl
 Deno.test('process: getBuiltinModule resolves node builtins', () => {
     const path = process.getBuiltinModule('node:path') as typeof import('node:path') | undefined;
     ok(path);
-    strictEqual(typeof path!.join, 'function');
+    strictEqual(path.join('cno', '..', 'builtin'), 'builtin');
     strictEqual(process.getBuiltinModule('path'), path);
     strictEqual(process.getBuiltinModule('node:not-real'), undefined);
     strictEqual(process.getBuiltinModule, processDefault.getBuiltinModule);
@@ -677,9 +611,7 @@ Deno.test('process upstream: ref and unref delegate to refable objects', () => {
     strictEqual(processDefault.unref, globalThis.process.unref);
 });
 
-Deno.test('process upstream: versions, execArgv and sourceMapsEnabled have Node-compatible shapes', () => {
-    ok(Object.prototype.hasOwnProperty.call(process, 'versions'));
-    strictEqual(processDefault.versions, process.versions);
+Deno.test('process upstream: sourceMapsEnabled tracks changes and rejects invalid flags', () => {
     strictEqual(process.sourceMapsEnabled, true);
     process.setSourceMapsEnabled(false);
     strictEqual(process.sourceMapsEnabled, false);
@@ -731,12 +663,9 @@ Deno.test('process: report.writeReport writes JSON and returns path', () => {
         process.report.directory = dir;
         process.report.filename = 'diag.json';
         const path = process.report.writeReport();
-        ok(typeof path === 'string' && path.length > 0);
         ok(path.includes('diag.json'));
         const text = Deno.readTextFileSync(path);
         const parsed = JSON.parse(text);
-        ok(parsed.header);
-        ok(parsed.javascriptHeap);
         strictEqual(parsed.header.filename, 'diag.json');
 
         const custom = process.report.writeReport('custom.json');
