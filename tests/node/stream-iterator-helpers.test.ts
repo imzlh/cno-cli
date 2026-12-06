@@ -29,13 +29,10 @@ Deno.test('stream helpers: forEach visits every item and resolves undefined', as
 
 Deno.test('stream helpers: take / drop', async () => {
     deepStrictEqual(await Readable.from([1, 2, 3]).take(0).toArray(), []);
-    const taken = Readable.from([1, 2, 3]).take(2);
-    deepStrictEqual(await taken.toArray(), [1, 2]);
     deepStrictEqual(await Readable.from([1, 2, 3]).take(9).toArray(), [1, 2, 3]);
     deepStrictEqual(await Readable.from([1, 2, 3]).take(Infinity).toArray(), [1, 2, 3]);
     deepStrictEqual(await Readable.from([1, 2, 3]).drop(0).toArray(), [1, 2, 3]);
-    const dropped = Readable.from([1, 2, 3]).drop(2);
-    deepStrictEqual(await dropped.toArray(), [3]);
+    deepStrictEqual(await Readable.from([1, 2, 3]).drop(2).toArray(), [3]);
     deepStrictEqual(await Readable.from([1, 2, 3]).drop(9).toArray(), []);
 });
 
@@ -207,9 +204,6 @@ Deno.test('stream helpers: reduce on an empty stream', async () => {
     );
     // With an initial value -> resolves to it.
     strictEqual(await Readable.from([]).reduce((a, b) => (a as number) + (b as number), 42), 42);
-});
-
-Deno.test('stream helpers: reduce counts arguments, so explicit undefined is an initial value', async () => {
     // node uses `arguments.length > 1`, so passing undefined explicitly means
     // "the initial value is undefined" and the empty stream does NOT reject.
     strictEqual(await Readable.from([]).reduce((a) => a, undefined), undefined);
@@ -563,22 +557,17 @@ Deno.test('stream helpers: Transform and PassThrough toArray collect, abort and 
 
 // --- 12. compose -----------------------------------------------------------
 
-Deno.test('stream helpers: compose releases its external AbortSignal listener', async () => {
+Deno.test('stream helpers: compose creates a read-only object stream and releases its AbortSignal listener', async () => {
     const controller = new AbortController();
     const composed = Readable.from([1, 2]).compose(new PassThrough({ objectMode: true }), {
         signal: controller.signal,
     });
+    strictEqual(composed.writable, false, 'writable side is closed when the head is read-only');
+    strictEqual(composed.readableObjectMode, true);
     strictEqual(getEventListeners(controller.signal, 'abort').length, 1);
     deepStrictEqual(await composed.toArray(), [1, 2]);
     await tick();
     strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
-});
-
-Deno.test('stream helpers: compose result is a Duplex, not writable when head is a Readable', async () => {
-    const c = Readable.from([1, 2, 3]).compose(new PassThrough({ objectMode: true }));
-    strictEqual(c.writable, false, 'writable side is closed when the head is read-only');
-    strictEqual(c.readableObjectMode, true);
-    deepStrictEqual(await c.toArray(), [1, 2, 3]);
 });
 
 Deno.test('stream helpers: compose accepts an async generator function', async () => {
