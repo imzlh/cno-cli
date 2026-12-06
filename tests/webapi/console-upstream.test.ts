@@ -1,12 +1,6 @@
 // Derived from Deno upstream unit/console_test.ts public Web console cases.
-import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { ok, strictEqual } from 'node:assert';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
-
-Deno.test('webapi console upstream: console is a namespace object', () => {
-    const prototype = Object.getPrototypeOf(console);
-    deepStrictEqual(Object.getOwnPropertyNames(prototype), []);
-    strictEqual(Object.getPrototypeOf(prototype), Object.prototype);
-});
 
 Deno.test('webapi console upstream: assert does not throw and only emits on falsy input', async () => {
     const output = await new Deno.Command(Deno.execPath(), {

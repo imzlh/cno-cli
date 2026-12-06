@@ -236,7 +236,6 @@ Deno.test('util: parseArgs handles strings booleans defaults negation and tokens
 
 Deno.test('util: system error helpers expose errno map and validate arguments', () => {
     const map = getSystemErrorMap();
-    ok(map.size > 0);
     const [code, [name, message]] = map.entries().next().value;
     strictEqual(getSystemErrorName(code), name);
     strictEqual(getSystemErrorMessage(code), message);

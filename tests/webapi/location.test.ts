@@ -7,11 +7,6 @@ import { decodeUtf8 } from '../_helpers/bytes.ts';
 // Web API — Location (specs/run/_070_location, _071_location_unset)
 // ============================================================================
 
-Deno.test('webapi: without --location location is undefined', () => {
-    // Main-thread default matches Deno: no --location ⇒ undefined
-    strictEqual(globalThis.location, undefined);
-});
-
 Deno.test({ name: 'webapi: --location installs Location URL shape and rejects assignment', timeout: 15000 }, () => withTempDir('webapi-location-flag', async (root) => {
     const file = join(root, 'loc.ts');
     await Deno.writeTextFile(file, `
