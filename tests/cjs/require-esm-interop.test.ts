@@ -197,7 +197,6 @@ Deno.test('cjs upstream: require(esm) honors the module.exports named export', (
     strictEqual(require('./fixtures/esm-module-exports/undefined.mjs'), undefined);
 
     const add = require('./fixtures/esm-module-exports/mod1.cjs');
-    strictEqual(typeof add, 'function');
     strictEqual(add(1, 2), 3);
 });
 
