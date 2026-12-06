@@ -57,7 +57,7 @@ Deno.test('scheduler upstream: delayed postTask aborts before callback runs', as
     strictEqual(ran, false);
 });
 
-Deno.test('scheduler upstream: postTask validates callback priority and delay', async () => {
+Deno.test('scheduler upstream: postTask validates callback priority and delay', () => {
     throws(() => scheduler.postTask(undefined as unknown as () => void), TypeError);
     throws(() => scheduler.postTask(() => {}, { priority: 'urgent' as SchedulerPostTaskOptions['priority'] }), TypeError);
     throws(() => scheduler.postTask(() => {}, { delay: -1 }), TypeError);

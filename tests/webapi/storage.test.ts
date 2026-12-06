@@ -5,8 +5,6 @@ import { decodeUtf8 } from '../_helpers/bytes.ts';
 // Web API — Storage (localStorage / sessionStorage)
 // ============================================================================
 
-const uniqueKey = (name: string) => `cno-storage-${Deno.pid}-${Date.now()}-${name}`;
-
 const runIsolatedStorageEval = async (source: string) => {
     const dir = Deno.makeTempDirSync({ prefix: 'cno-storage-' });
     try {
@@ -21,8 +19,7 @@ const runIsolatedStorageEval = async (source: string) => {
     }
 };
 
-Deno.test('webapi: localStorage key indices and clear in an isolated storage directory', async () => {
-    await runIsolatedStorageEval(`
+Deno.test('webapi: localStorage key indices and clear in an isolated storage directory', () => runIsolatedStorageEval(`
         localStorage.clear();
         localStorage.setItem('k1', 'v1');
         localStorage.setItem('k2', 'v2');
@@ -35,11 +32,10 @@ Deno.test('webapi: localStorage key indices and clear in an isolated storage dir
         if (localStorage.getItem('k1') !== null) throw new Error('k1 remained');
         if (localStorage.getItem('k2') !== null) throw new Error('k2 remained');
         console.log('ok');
-    `);
-});
+    `));
 
 Deno.test('webapi: localStorage and sessionStorage are independent', () => {
-    const key = uniqueKey('shared');
+    const key = `cno-storage-${Deno.pid}-${Date.now()}-shared`;
     strictEqual(localStorage.getItem(key), null);
     strictEqual(sessionStorage.getItem(key), null);
     localStorage.setItem(key, 'local-value');
@@ -69,8 +65,7 @@ Deno.test('webapi upstream: storage globals are assignable without replacing sto
     }
 });
 
-Deno.test('webapi upstream: storage proxy supports ordinary and symbol properties', async () => {
-    await runIsolatedStorageEval(`
+Deno.test('webapi upstream: storage proxy supports ordinary and symbol properties', () => runIsolatedStorageEval(`
         localStorage.clear();
         localStorage.foo = 'foo';
         if (localStorage.foo !== 'foo') throw new Error('ordinary property did not round-trip');
@@ -83,11 +78,9 @@ Deno.test('webapi upstream: storage proxy supports ordinary and symbol propertie
         if (!(symbol in localStorage)) throw new Error('symbol property missing from proxy');
         Object.getOwnPropertyDescriptor(localStorage, Symbol('missing'));
         console.log('ok');
-    `);
-});
+    `));
 
-Deno.test('webapi upstream: storage proxy hides implementation fields', async () => {
-    await runIsolatedStorageEval(`
+Deno.test('webapi upstream: storage proxy hides implementation fields', () => runIsolatedStorageEval(`
         localStorage.clear();
         const internalKeys = ['db', 'options', 'eventListeners', 'stmtCache', '_initialized'];
 
@@ -110,11 +103,9 @@ Deno.test('webapi upstream: storage proxy hides implementation fields', async ()
         if (!Object.keys(localStorage).includes('db')) throw new Error('storage key named db was hidden');
         localStorage.removeItem('db');
         console.log('ok');
-    `);
-});
+    `));
 
-Deno.test('webapi upstream: localStorage quota rejects oversize writes atomically', async () => {
-    await runIsolatedStorageEval(`
+Deno.test('webapi upstream: localStorage quota rejects oversize writes atomically', () => runIsolatedStorageEval(`
         localStorage.clear();
         const bigValue = 'v'.repeat(11 * 1024 * 1024);
         const bigKey = 'k'.repeat(11 * 1024 * 1024);
@@ -137,5 +128,4 @@ Deno.test('webapi upstream: localStorage quota rejects oversize writes atomicall
         }
 
         console.log('ok');
-    `);
-});
+    `));
