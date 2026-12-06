@@ -1,4 +1,5 @@
 import { strictEqual, deepStrictEqual, ok, throws } from 'node:assert';
+import { ADDRCONFIG } from 'node:dns';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import * as net from 'node:net';
@@ -506,6 +507,8 @@ Deno.test({ name: 'http client: Agent.getName matches node exactly', timeout: 10
     // family is part of the key: a v4 and a v6 socket are not interchangeable.
     strictEqual(agent.getName({ host: 'h', port: 8080, family: 6 } as any), 'h:8080::6');
     strictEqual(agent.getName({ host: 'h', port: 8080, family: 4 } as any), 'h:8080::4');
+    strictEqual(agent.getName({ host: 'h', port: 8080, socketPath: '/one.sock' }), 'h:8080::/one.sock');
+    strictEqual(agent.getName({ host: 'h', port: 8080, socketPath: '/two.sock' }), 'h:8080::/two.sock');
     // no port => empty segment, NOT the agent's defaultPort.
     strictEqual(agent.getName({} as any), 'localhost::');
     agent.destroy();
@@ -534,6 +537,90 @@ Deno.test({ name: "http client: Agent emits 'free' when a socket returns to the 
     } finally {
         agent.destroy();
         await tcpClose(server);
+    }
+});
+
+Deno.test({ name: 'http client: Agent forwards TCP options and separates socketPath from request path', timeout: 15000 }, async () => {
+    const accepted = new Set<net.Socket>();
+    const paths: string[] = [];
+    const peers: string[] = [];
+    const requests: http.ClientRequest[] = [];
+    const server = net.createServer((socket) => {
+        accepted.add(socket);
+        socket.on('error', () => {});
+        socket.once('close', () => accepted.delete(socket));
+        let head = '';
+        const onData = (chunk: Buffer) => {
+            head += chunk.toString();
+            if (!head.includes('\r\n\r\n')) return;
+            socket.off('data', onData);
+            paths.push(head.split('\r\n')[0]);
+            peers.push(socket.remoteAddress ?? '');
+            socket.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok');
+        };
+        socket.on('data', onData);
+    });
+    const port = await tcpListen(server);
+    const agent = new http.Agent();
+    let pipeDir: string | undefined;
+    const get = (options: http.ClientRequestArgs & Pick<net.TcpSocketConnectOpts, 'autoSelectFamily'>) => within(new Promise<string>((resolve, reject) => {
+        const req = http.get(options, (res) => {
+            let body = '';
+            res.setEncoding('utf8');
+            res.on('data', (chunk: string) => { body += chunk; });
+            res.once('end', () => resolve(body));
+            res.once('error', reject);
+        });
+        requests.push(req);
+        req.on('error', reject);
+    }));
+    try {
+        for (const [family, all, localAddress] of [[4, false, '127.0.0.2'], [0, false, undefined], [0, true, undefined]] as const) {
+            let lookups = 0;
+            strictEqual(await get({
+                host: 'http-agent-options.test', port, path: `/tcp?family=${family}&all=${all}`,
+                agent: all ? agent : undefined,
+                family,
+                localAddress,
+                hints: ADDRCONFIG,
+                autoSelectFamily: all,
+                lookup(hostname, options, callback) {
+                    lookups++;
+                    strictEqual(hostname, 'http-agent-options.test');
+                    strictEqual(options.family, family);
+                    strictEqual(options.hints, ADDRCONFIG);
+                    strictEqual(options.all, all ? true : undefined);
+                    if (options.all) callback(null, [{ address: '127.0.0.1', family: 4 }]);
+                    else callback(null, '127.0.0.1', 4);
+                },
+            }), 'ok');
+            strictEqual(lookups, 1);
+        }
+        strictEqual(peers[0], '127.0.0.2');
+        await within(tcpClose(server));
+        if (Deno.build.os !== 'windows') pipeDir = await Deno.makeTempDir({ prefix: 'cno-http-agent-' });
+        const socketPath = pipeDir ? `${pipeDir}/agent.sock` : `\\\\.\\pipe\\cno-http-agent-${Deno.pid}-${Date.now()}`;
+        await within(new Promise<void>((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(socketPath, resolve);
+        }));
+        strictEqual(await get({
+            socketPath, host: 'ignored.invalid', port: 1, path: '/pipe?ok=1', agent,
+            lookup() { throw new Error('socketPath must bypass DNS'); },
+        }), 'ok');
+        deepStrictEqual(paths, [
+            'GET /tcp?family=4&all=false HTTP/1.1', 'GET /tcp?family=0&all=false HTTP/1.1',
+            'GET /tcp?family=0&all=true HTTP/1.1', 'GET /pipe?ok=1 HTTP/1.1',
+        ]);
+    } finally {
+        for (const req of requests) if (!req.destroyed && !req.res?.complete) req.destroy();
+        agent.destroy();
+        for (const socket of accepted) socket.destroy();
+        try {
+            await within(tcpClose(server));
+        } finally {
+            if (pipeDir) Deno.removeSync(pipeDir, { recursive: true });
+        }
     }
 });
 
