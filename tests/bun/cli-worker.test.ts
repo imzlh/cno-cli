@@ -1,7 +1,7 @@
-import { ok, strictEqual } from 'node:assert';
+import { strictEqual } from 'node:assert';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
-import { jsonLine, outputOf, prepareLocalSetupSource, runCno } from '../_helpers/bun-cli.ts';
+import { assertBunWorkerProbe, bunWorkerProbeSource, jsonLine, outputOf, prepareLocalSetupSource, runCno } from '../_helpers/bun-cli.ts';
 
 Deno.test({ name: 'bun cli: worker contexts install an independent Bun object and module view', timeout: 110000 }, async () => {
     await withTempDir('bun-worker', async (root) => {
@@ -15,21 +15,8 @@ Deno.test({ name: 'bun cli: worker contexts install an independent Bun object an
             import Bun, { argv, env, main, sleep, fetch as bunFetch, isMainThread } from 'bun';
             import { parentPort } from 'node:worker_threads';
             const marker = '__cno_bun_worker_marker';
-            Reflect.set(Bun, marker, true);
-            const dynamic = await import('bun');
-            await sleep(2);
-            parentPort!.postMessage({
-                global: Bun === globalThis.Bun,
-                threadAndFetch: !isMainThread && isMainThread === Bun.isMainThread
-                    && bunFetch === Bun.fetch && bunFetch !== globalThis.fetch
-                    && dynamic.fetch === Bun.fetch && dynamic.isMainThread === Bun.isMainThread,
-                staticNamed: argv === Bun.argv && env === Bun.env && main === Bun.main && sleep === Bun.sleep,
-                dynamicDefaultAbsent: !Object.hasOwn(dynamic, 'default'),
-                dynamicNamed: dynamic.argv === Bun.argv && dynamic.env === Bun.env
-                    && dynamic.main === Bun.main && dynamic.sleep === Bun.sleep,
-                workerMarker: Reflect.get(Bun, marker) === true,
-                main: Bun.main,
-            });
+            ${bunWorkerProbeSource}
+            parentPort!.postMessage(readBunWorkerProbe());
         `);
         await Deno.writeTextFile(entry, `
             import Bun, { fetch as bunFetch, isMainThread } from 'bun';
@@ -68,14 +55,6 @@ Deno.test({ name: 'bun cli: worker contexts install an independent Bun object an
             entry,
         ], root, cacheDir);
         strictEqual(result.code, 0, outputOf(result));
-        const probe = jsonLine(result, 'BUN_WORKER:');
-        strictEqual(probe.main, true);
-        strictEqual(probe.threadAndFetch, true);
-        strictEqual(probe.mainMarker, true);
-        const workerProbe = probe.worker as Record<string, unknown>;
-        for (const key of ['global', 'staticNamed', 'dynamicDefaultAbsent', 'dynamicNamed', 'workerMarker', 'threadAndFetch']) {
-            strictEqual(workerProbe[key], true, key);
-        }
-        ok(String(workerProbe.main).replaceAll('\\', '/').endsWith('/worker.ts'), String(workerProbe.main));
+        assertBunWorkerProbe(jsonLine(result, 'BUN_WORKER:'));
     });
 });

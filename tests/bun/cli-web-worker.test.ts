@@ -1,7 +1,7 @@
-import { ok, strictEqual } from 'node:assert';
+import { strictEqual } from 'node:assert';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
-import { jsonLine, outputOf, prepareCache, runCno } from '../_helpers/bun-cli.ts';
+import { assertBunWorkerProbe, bunWorkerProbeSource, jsonLine, outputOf, prepareCache, runCno } from '../_helpers/bun-cli.ts';
 
 Deno.test({ name: 'bun cli: Web Worker contexts load bun without Node compatibility', timeout: 110000 }, async () => {
     await withTempDir('bun-web-worker', async (root) => {
@@ -10,24 +10,10 @@ Deno.test({ name: 'bun cli: Web Worker contexts load bun without Node compatibil
         await Deno.writeTextFile(worker, `
             import Bun, { argv, env, main, sleep, fetch as bunFetch, isMainThread } from 'bun';
             const marker = '__cno_bun_web_worker_marker';
-            Reflect.set(Bun, marker, true);
-            const dynamic = await import('bun');
-            await sleep(2);
+            ${bunWorkerProbeSource}
 
             self.onmessage = () => {
-                self.postMessage({
-                    global: Bun === globalThis.Bun,
-                    threadAndFetch: !isMainThread && isMainThread === Bun.isMainThread
-                        && bunFetch === Bun.fetch && bunFetch !== globalThis.fetch
-                        && dynamic.fetch === Bun.fetch && dynamic.isMainThread === Bun.isMainThread,
-                    staticNamed: argv === Bun.argv && env === Bun.env
-                        && main === Bun.main && sleep === Bun.sleep,
-                    dynamicDefaultAbsent: !Object.hasOwn(dynamic, 'default'),
-                    dynamicNamed: dynamic.argv === Bun.argv && dynamic.env === Bun.env
-                        && dynamic.main === Bun.main && dynamic.sleep === Bun.sleep,
-                    workerMarker: Reflect.get(Bun, marker) === true,
-                    main: Bun.main,
-                });
+                self.postMessage(readBunWorkerProbe());
             };
         `);
         await Deno.writeTextFile(entry, `
@@ -74,14 +60,6 @@ Deno.test({ name: 'bun cli: Web Worker contexts load bun without Node compatibil
             entry,
         ], root, cacheDir);
         strictEqual(result.code, 0, outputOf(result));
-        const probe = jsonLine(result, 'BUN_WEB_WORKER:');
-        strictEqual(probe.main, true);
-        strictEqual(probe.threadAndFetch, true);
-        strictEqual(probe.mainMarker, true);
-        const workerProbe = probe.worker as Record<string, unknown>;
-        for (const key of ['global', 'staticNamed', 'dynamicDefaultAbsent', 'dynamicNamed', 'workerMarker', 'threadAndFetch']) {
-            strictEqual(workerProbe[key], true, key);
-        }
-        ok(String(workerProbe.main).replaceAll('\\', '/').endsWith('/worker.ts'), String(workerProbe.main));
+        assertBunWorkerProbe(jsonLine(result, 'BUN_WEB_WORKER:'));
     });
 });

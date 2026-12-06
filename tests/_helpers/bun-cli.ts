@@ -87,6 +87,37 @@ export function jsonLine(result: CommandResult, prefix: string): Record<string, 
     return JSON.parse(line.slice(prefix.length)) as Record<string, unknown>;
 }
 
+export const bunWorkerProbeSource = `
+    Reflect.set(Bun, marker, true);
+    const dynamic = await import('bun');
+    await sleep(2);
+    const readBunWorkerProbe = () => ({
+        global: Bun === globalThis.Bun,
+        threadAndFetch: !isMainThread && isMainThread === Bun.isMainThread
+            && bunFetch === Bun.fetch && bunFetch !== globalThis.fetch
+            && dynamic.fetch === Bun.fetch && dynamic.isMainThread === Bun.isMainThread,
+        staticNamed: argv === Bun.argv && env === Bun.env && main === Bun.main && sleep === Bun.sleep,
+        dynamicDefaultAbsent: !Object.hasOwn(dynamic, 'default'),
+        dynamicNamed: dynamic.argv === Bun.argv && dynamic.env === Bun.env
+            && dynamic.main === Bun.main && dynamic.sleep === Bun.sleep,
+        workerMarker: Reflect.get(Bun, marker) === true,
+        main: Bun.main,
+    });
+`;
+
+export function assertBunWorkerProbe(probe: Record<string, unknown>): void {
+    strictEqual(probe.main, true);
+    strictEqual(probe.threadAndFetch, true);
+    strictEqual(probe.mainMarker, true);
+    const worker = probe.worker;
+    ok(typeof worker === 'object' && worker !== null);
+    for (const key of ['global', 'staticNamed', 'dynamicDefaultAbsent', 'dynamicNamed', 'workerMarker', 'threadAndFetch']) {
+        strictEqual(Reflect.get(worker, key), true, key);
+    }
+    const main = String(Reflect.get(worker, 'main'));
+    ok(main.replaceAll('\\', '/').endsWith('/worker.ts'), main);
+}
+
 export function normalizedPath(value: unknown): string {
     return String(value).replaceAll('\\', '/');
 }
