@@ -4,6 +4,15 @@ import { join } from 'node:path';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 
+async function withSetupDir(prefix: string, fn: (root: string) => Promise<void>): Promise<void> {
+    const root = makePosixTempDir(prefix);
+    try {
+        await fn(root);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+}
+
 function runSetup(cacheDir: string, cwd: string): Promise<Deno.CommandOutput> {
     const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
     return new Deno.Command(execPath, {
@@ -29,204 +38,174 @@ function assertOnlyTypeScriptSources(root: string, allowMarker = false): void {
     visit(root);
 }
 
-Deno.test('setup: staged command installs local Node and Bun sources without transaction artifacts', async () => {
-    const root = makePosixTempDir('setup-command');
+Deno.test('setup: staged command installs local Node and Bun sources without transaction artifacts', () => withSetupDir('setup-command', async root => {
     const cacheDir = join(root, 'cache');
 
-    try {
-        // A staged binary must find the checkout beside its executable even
-        // when invoked from an unrelated project directory.
-        const output = await runSetup(cacheDir, root);
-        const stdout = decodeUtf8(output.stdout);
-        const stderr = decodeUtf8(output.stderr);
+    // A staged binary must find the checkout beside its executable even
+    // when invoked from an unrelated project directory.
+    const output = await runSetup(cacheDir, root);
+    const stdout = decodeUtf8(output.stdout);
+    const stderr = decodeUtf8(output.stderr);
 
-        strictEqual(output.code, 0, stderr);
-        ok(stdout.includes('Node polyfills ready at:'), stdout);
-        ok(stdout.includes('Bun polyfills ready at:'), stdout);
-        ok(existsSync(join(cacheDir, 'node', 'fs', 'index.ts')));
-        ok(existsSync(join(cacheDir, 'bun', 'index.ts')));
-        ok(existsSync(join(cacheDir, 'bun', 'sqlite', 'index.ts')));
-        ok(existsSync(join(cacheDir, 'utils', 'path.ts')));
-        assertOnlyTypeScriptSources(join(cacheDir, 'node'), true);
-        assertOnlyTypeScriptSources(join(cacheDir, 'bun'));
-        assertOnlyTypeScriptSources(join(cacheDir, 'utils'));
-        strictEqual(
-            readdirSync(join(cacheDir, 'node')).some(name => name.includes('.tmp-') || name.includes('.old-')),
-            false,
-        );
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    strictEqual(output.code, 0, stderr);
+    ok(stdout.includes('Node polyfills ready at:'), stdout);
+    ok(stdout.includes('Bun polyfills ready at:'), stdout);
+    ok(existsSync(join(cacheDir, 'node', 'fs', 'index.ts')));
+    ok(existsSync(join(cacheDir, 'bun', 'index.ts')));
+    ok(existsSync(join(cacheDir, 'bun', 'sqlite', 'index.ts')));
+    ok(existsSync(join(cacheDir, 'utils', 'path.ts')));
+    assertOnlyTypeScriptSources(join(cacheDir, 'node'), true);
+    assertOnlyTypeScriptSources(join(cacheDir, 'bun'));
+    assertOnlyTypeScriptSources(join(cacheDir, 'utils'));
+    strictEqual(
+        readdirSync(join(cacheDir, 'node')).some(name => name.includes('.tmp-') || name.includes('.old-')),
+        false,
+    );
+}));
 
-Deno.test('setup: staged command does not replace a destination directory', async () => {
-    const root = makePosixTempDir('setup-directory-target');
+Deno.test('setup: staged command does not replace a destination directory', () => withSetupDir('setup-directory-target', async root => {
     const cacheDir = join(root, 'cache');
     const destination = join(cacheDir, 'node', 'fs', 'index.ts');
 
-    try {
-        const initial = await runSetup(cacheDir, Deno.cwd());
-        strictEqual(initial.code, 0, decodeUtf8(initial.stderr));
+    const initial = await runSetup(cacheDir, Deno.cwd());
+    strictEqual(initial.code, 0, decodeUtf8(initial.stderr));
 
-        rmSync(destination);
-        mkdirSync(destination);
+    rmSync(destination);
+    mkdirSync(destination);
 
-        const result = await runSetup(cacheDir, Deno.cwd());
+    const result = await runSetup(cacheDir, Deno.cwd());
 
-        ok(result.code !== 0);
-        ok(statSync(destination).isDirectory());
-        strictEqual(
-            readdirSync(join(cacheDir, 'node', 'fs')).some(name => name.includes('index.ts.old-')),
-            false,
-        );
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    ok(result.code !== 0);
+    ok(statSync(destination).isDirectory());
+    strictEqual(
+        readdirSync(join(cacheDir, 'node', 'fs')).some(name => name.includes('index.ts.old-')),
+        false,
+    );
+}));
 
-Deno.test('setup: rejects symlinks in managed cache destinations', async () => {
-    const root = makePosixTempDir('setup-destination-symlink');
+Deno.test('setup: rejects symlinks in managed cache destinations', () => withSetupDir('setup-destination-symlink', async root => {
     const outside = join(root, 'outside');
 
-    try {
-        mkdirSync(outside, { recursive: true });
-        for (const [name, prepare] of [
-            ['root', (cache: string) => symlinkSync(outside, join(cache, 'node'), 'junction')],
-            ['nested', (cache: string) => {
-                mkdirSync(join(cache, 'node'), { recursive: true });
-                symlinkSync(outside, join(cache, 'node', 'fs'), 'junction');
-            }],
-            ['file', (cache: string) => {
-                mkdirSync(join(cache, 'node', 'fs'), { recursive: true });
-                symlinkSync(join(outside, 'index.ts'), join(cache, 'node', 'fs', 'index.ts'), 'file');
-            }],
-        ] as const) {
-            const cache = join(root, `cache-${name}`);
-            mkdirSync(cache, { recursive: true });
-            try {
-                prepare(cache);
-            } catch {
-                // Symlink creation may be unavailable under the host policy.
-                return;
-            }
-            const result = await runSetup(cache, Deno.cwd());
-            ok(result.code !== 0, `${name} symlink must be rejected`);
-            strictEqual(existsSync(join(outside, 'index.ts')), false);
+    mkdirSync(outside, { recursive: true });
+    for (const [name, prepare] of [
+        ['root', (cache: string) => symlinkSync(outside, join(cache, 'node'), 'junction')],
+        ['nested', (cache: string) => {
+            mkdirSync(join(cache, 'node'), { recursive: true });
+            symlinkSync(outside, join(cache, 'node', 'fs'), 'junction');
+        }],
+        ['file', (cache: string) => {
+            mkdirSync(join(cache, 'node', 'fs'), { recursive: true });
+            symlinkSync(join(outside, 'index.ts'), join(cache, 'node', 'fs', 'index.ts'), 'file');
+        }],
+    ] as const) {
+        const cache = join(root, `cache-${name}`);
+        mkdirSync(cache, { recursive: true });
+        try {
+            prepare(cache);
+        } catch {
+            // Symlink creation may be unavailable under the host policy.
+            return;
         }
-    } finally {
-        rmSync(root, { recursive: true, force: true });
+        const result = await runSetup(cache, Deno.cwd());
+        ok(result.code !== 0, `${name} symlink must be rejected`);
+        strictEqual(existsSync(join(outside, 'index.ts')), false);
     }
-});
+}));
 
-Deno.test('setup: refresh prunes stale managed files and bytecode', async () => {
-    const root = makePosixTempDir('setup-refresh');
+Deno.test('setup: refresh prunes stale managed files and bytecode', () => withSetupDir('setup-refresh', async root => {
     const cacheDir = join(root, 'cache');
 
-    try {
-        const initial = await runSetup(cacheDir, Deno.cwd());
-        strictEqual(initial.code, 0, decodeUtf8(initial.stderr));
+    const initial = await runSetup(cacheDir, Deno.cwd());
+    strictEqual(initial.code, 0, decodeUtf8(initial.stderr));
 
-        const nodeDir = join(cacheDir, 'node');
-        const staleNode = join(nodeDir, '__setup_stale__.ts');
-        const keptNodeFile = join(nodeDir, '__setup_kept__.txt');
-        const retainedBytecode = join(nodeDir, 'fs', 'index.ts.jsc');
-        writeFileSync(staleNode, 'stale source');
-        writeFileSync(staleNode + '.jsc', 'stale bytecode');
-        writeFileSync(staleNode + '.jsc.mt', 'stale metadata');
-        writeFileSync(keptNodeFile, 'not managed by setup');
-        writeFileSync(retainedBytecode, 'bytecode for unchanged source');
+    const nodeDir = join(cacheDir, 'node');
+    const staleNode = join(nodeDir, '__setup_stale__.ts');
+    const keptNodeFile = join(nodeDir, '__setup_kept__.txt');
+    const retainedBytecode = join(nodeDir, 'fs', 'index.ts.jsc');
+    writeFileSync(staleNode, 'stale source');
+    writeFileSync(staleNode + '.jsc', 'stale bytecode');
+    writeFileSync(staleNode + '.jsc.mt', 'stale metadata');
+    writeFileSync(keptNodeFile, 'not managed by setup');
+    writeFileSync(retainedBytecode, 'bytecode for unchanged source');
 
-        const httpStore = readdirSync(join(cacheDir, 'npm', '@cnojs')).find(name => name.startsWith('http@'));
-        ok(httpStore, 'setup must install the workspace HTTP package');
-        const staleHttp = join(cacheDir, 'npm', '@cnojs', httpStore, '__setup_stale__.ts');
-        writeFileSync(staleHttp, 'stale source');
-        writeFileSync(staleHttp + '.jsc', 'stale bytecode');
-        writeFileSync(staleHttp + '.jsc.mt', 'stale metadata');
+    const httpStore = readdirSync(join(cacheDir, 'npm', '@cnojs')).find(name => name.startsWith('http@'));
+    ok(httpStore, 'setup must install the workspace HTTP package');
+    const staleHttp = join(cacheDir, 'npm', '@cnojs', httpStore, '__setup_stale__.ts');
+    writeFileSync(staleHttp, 'stale source');
+    writeFileSync(staleHttp + '.jsc', 'stale bytecode');
+    writeFileSync(staleHttp + '.jsc.mt', 'stale metadata');
 
-        const refreshed = await runSetup(cacheDir, Deno.cwd());
-        strictEqual(refreshed.code, 0, decodeUtf8(refreshed.stderr));
+    const refreshed = await runSetup(cacheDir, Deno.cwd());
+    strictEqual(refreshed.code, 0, decodeUtf8(refreshed.stderr));
 
-        for (const path of [staleNode, staleNode + '.jsc', staleNode + '.jsc.mt', staleHttp, staleHttp + '.jsc', staleHttp + '.jsc.mt']) {
-            strictEqual(existsSync(path), false, path);
-        }
-        strictEqual(existsSync(keptNodeFile), true);
-        strictEqual(existsSync(retainedBytecode), true, 'unchanged source bytecode should remain cached');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
+    for (const path of [staleNode, staleNode + '.jsc', staleNode + '.jsc.mt', staleHttp, staleHttp + '.jsc', staleHttp + '.jsc.mt']) {
+        strictEqual(existsSync(path), false, path);
     }
-});
+    strictEqual(existsSync(keptNodeFile), true);
+    strictEqual(existsSync(retainedBytecode), true, 'unchanged source bytecode should remain cached');
+}));
 
-Deno.test('setup: a failed refresh clears completion state so a later setup retries it', async () => {
-    const root = makePosixTempDir('setup-retry');
+Deno.test('setup: a failed refresh clears completion state so a later setup retries it', () => withSetupDir('setup-retry', async root => {
     const cacheDir = join(root, 'cache');
     const nodeSrc = join(root, 'cno', 'src', 'node');
     const bunSrc = join(root, 'cno', 'src', 'bun');
     const utilsSrc = join(root, 'cno', 'src', 'utils');
     const entry = join(root, 'entry.ts');
 
-    try {
-        mkdirSync(join(nodeSrc, 'fs'), { recursive: true });
-        mkdirSync(join(nodeSrc, 'z'), { recursive: true });
-        writeFileSync(join(nodeSrc, 'fs', 'index.ts'), 'export const fsReady = true;\n');
-        writeFileSync(join(nodeSrc, 'z', 'index.ts'), 'export const zReady = true;\n');
-        mkdirSync(join(bunSrc, 'sqlite'), { recursive: true });
-        writeFileSync(join(bunSrc, 'index.ts'), 'export default {};\n');
-        writeFileSync(join(bunSrc, 'sqlite', 'index.ts'), 'export default class Database {}\n');
-        mkdirSync(utilsSrc, { recursive: true });
-        writeFileSync(join(utilsSrc, 'path.ts'), 'export {};\n');
-        writeFileSync(entry, 'export {};\n');
+    mkdirSync(join(nodeSrc, 'fs'), { recursive: true });
+    mkdirSync(join(nodeSrc, 'z'), { recursive: true });
+    writeFileSync(join(nodeSrc, 'fs', 'index.ts'), 'export const fsReady = true;\n');
+    writeFileSync(join(nodeSrc, 'z', 'index.ts'), 'export const zReady = true;\n');
+    mkdirSync(join(bunSrc, 'sqlite'), { recursive: true });
+    writeFileSync(join(bunSrc, 'index.ts'), 'export default {};\n');
+    writeFileSync(join(bunSrc, 'sqlite', 'index.ts'), 'export default class Database {}\n');
+    mkdirSync(utilsSrc, { recursive: true });
+    writeFileSync(join(utilsSrc, 'path.ts'), 'export {};\n');
+    writeFileSync(entry, 'export {};\n');
 
-        const initial = await runSetup(cacheDir, root);
-        strictEqual(initial.code, 0, decodeUtf8(initial.stderr));
+    const initial = await runSetup(cacheDir, root);
+    strictEqual(initial.code, 0, decodeUtf8(initial.stderr));
 
-        const marker = join(cacheDir, 'node', '.cno-setup-ready');
-        const blocked = join(cacheDir, 'node', 'z', 'index.ts');
-        ok(existsSync(marker));
-        rmSync(blocked);
-        mkdirSync(blocked);
+    const marker = join(cacheDir, 'node', '.cno-setup-ready');
+    const blocked = join(cacheDir, 'node', 'z', 'index.ts');
+    ok(existsSync(marker));
+    rmSync(blocked);
+    mkdirSync(blocked);
 
-        const failed = await runSetup(cacheDir, root);
-        ok(failed.code !== 0, decodeUtf8(failed.stderr));
-        strictEqual(existsSync(marker), false, 'failed setup must not retain a ready marker');
-        strictEqual(statSync(join(cacheDir, 'node', 'fs', 'index.ts')).isFile(), true);
+    const failed = await runSetup(cacheDir, root);
+    ok(failed.code !== 0, decodeUtf8(failed.stderr));
+    strictEqual(existsSync(marker), false, 'failed setup must not retain a ready marker');
+    strictEqual(statSync(join(cacheDir, 'node', 'fs', 'index.ts')).isFile(), true);
 
-        rmSync(blocked, { recursive: true });
-        const recovered = await runSetup(cacheDir, root);
-        strictEqual(recovered.code, 0, decodeUtf8(recovered.stderr));
-        strictEqual(statSync(blocked).isFile(), true, 'ensureNodePolyfills must repair the interrupted setup');
-        ok(existsSync(marker));
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    rmSync(blocked, { recursive: true });
+    const recovered = await runSetup(cacheDir, root);
+    strictEqual(recovered.code, 0, decodeUtf8(recovered.stderr));
+    strictEqual(statSync(blocked).isFile(), true, 'ensureNodePolyfills must repair the interrupted setup');
+    ok(existsSync(marker));
+}));
 
-Deno.test('setup: skips directory symlink loops in a local source tree', async () => {
-    const root = makePosixTempDir('setup-symlink-loop');
+Deno.test('setup: skips directory symlink loops in a local source tree', () => withSetupDir('setup-symlink-loop', async root => {
     const cacheDir = join(root, 'cache');
     const nodeSrc = join(root, 'cno', 'src', 'node');
     const bunSrc = join(root, 'cno', 'src', 'bun');
     const utilsSrc = join(root, 'cno', 'src', 'utils');
 
+    mkdirSync(join(nodeSrc, 'fs'), { recursive: true });
+    writeFileSync(join(nodeSrc, 'fs', 'index.ts'), 'export const fsReady = true;\n');
+    mkdirSync(join(bunSrc, 'sqlite'), { recursive: true });
+    writeFileSync(join(bunSrc, 'index.ts'), 'export default {};\n');
+    writeFileSync(join(bunSrc, 'sqlite', 'index.ts'), 'export default class Database {}\n');
+    mkdirSync(utilsSrc, { recursive: true });
+    writeFileSync(join(utilsSrc, 'path.ts'), 'export {};\n');
     try {
-        mkdirSync(join(nodeSrc, 'fs'), { recursive: true });
-        writeFileSync(join(nodeSrc, 'fs', 'index.ts'), 'export const fsReady = true;\n');
-        mkdirSync(join(bunSrc, 'sqlite'), { recursive: true });
-        writeFileSync(join(bunSrc, 'index.ts'), 'export default {};\n');
-        writeFileSync(join(bunSrc, 'sqlite', 'index.ts'), 'export default class Database {}\n');
-        mkdirSync(utilsSrc, { recursive: true });
-        writeFileSync(join(utilsSrc, 'path.ts'), 'export {};\n');
-        try {
-            symlinkSync(nodeSrc, join(nodeSrc, 'loop'), 'junction');
-        } catch {
-            // Creating links can be prohibited by the host policy.
-            return;
-        }
-
-        const result = await runSetup(cacheDir, root);
-        strictEqual(result.code, 0, decodeUtf8(result.stderr));
-        strictEqual(statSync(join(cacheDir, 'node', 'fs', 'index.ts')).isFile(), true);
-        strictEqual(existsSync(join(cacheDir, 'node', 'loop')), false);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
+        symlinkSync(nodeSrc, join(nodeSrc, 'loop'), 'junction');
+    } catch {
+        // Creating links can be prohibited by the host policy.
+        return;
     }
-});
+
+    const result = await runSetup(cacheDir, root);
+    strictEqual(result.code, 0, decodeUtf8(result.stderr));
+    strictEqual(statSync(join(cacheDir, 'node', 'fs', 'index.ts')).isFile(), true);
+    strictEqual(existsSync(join(cacheDir, 'node', 'loop')), false);
+}));

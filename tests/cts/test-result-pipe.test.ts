@@ -4,6 +4,20 @@ import { readTestChildResult } from '../../src/commands/test-result-pipe.ts';
 import { collectTests, parseTestChildArgs, settleChild, shuffleFiles } from '../../src/commands/test.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
+async function runTestCli(args: string[], cwd?: string, env?: Record<string, string>): Promise<{ code: number; text: string }> {
+    const output = await new Deno.Command(Deno.execPath(), {
+        args,
+        cwd,
+        stdout: 'piped',
+        stderr: 'piped',
+        env,
+    }).output();
+    return {
+        code: output.code,
+        text: new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr),
+    };
+}
+
 class FakePipe {
     onread: CModuleStreams.Stream['onread'] = () => {};
     started = false;
@@ -76,12 +90,8 @@ Deno.test({ name: 'test result pipe waits for a large child result write', timeo
             });
         `);
 
-        const output = await new Deno.Command(Deno.execPath(), {
-            args: ['test', file, '--concurrency=1'],
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-        const text = new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr);
+        const output = await runTestCli(['test', file, '--concurrency=1']);
+        const text = output.text;
         strictEqual(output.code, 1, text);
         ok(text.includes('RESULT_PIPE_TAIL:'), text);
         ok(!text.includes('without reporting a result'), text);
@@ -209,45 +219,27 @@ Deno.test({ name: 'test runner applies exclude aliases before spawning children'
         await Deno.writeTextFile(skip, 'throw new Error("EXCLUDED_DIRECTORY_RAN");\n');
         await Deno.writeTextFile(slow, 'throw new Error("EXCLUDED_GLOB_RAN");\n');
 
-        const output = await new Deno.Command(Deno.execPath(), {
-            args: ['test', '--concurrency=1', '--exclude=skip', '--ignore=**/slow*', root],
-            cwd: root,
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-        const text = new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr);
+        const output = await runTestCli(['test', '--concurrency=1', '--exclude=skip', '--ignore=**/slow*', root], root);
+        const text = output.text;
         strictEqual(output.code, 0, text);
         ok(text.includes('1/1'), text);
         ok(!text.includes('EXCLUDED_DIRECTORY_RAN'), text);
         ok(!text.includes('EXCLUDED_GLOB_RAN'), text);
         ok(!text.includes('BOM_HOST_MARKER_FILE_WAS_RUN'), text);
 
-        const comma = await new Deno.Command(Deno.execPath(), {
-            args: ['test', '--concurrency=1', '--ignore=skip,**/slow*', root],
-            cwd: root,
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-        const commaText = new TextDecoder().decode(comma.stdout) + new TextDecoder().decode(comma.stderr);
+        const comma = await runTestCli(['test', '--concurrency=1', '--ignore=skip,**/slow*', root], root);
+        const commaText = comma.text;
         strictEqual(comma.code, 0, commaText);
         ok(commaText.includes('1/1'), commaText);
         ok(!commaText.includes('BOM_HOST_MARKER_FILE_WAS_RUN'), commaText);
 
-        const empty = await new Deno.Command(Deno.execPath(), {
-            args: ['test', '--permit-no-files', `--exclude=${keep}`, keep],
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-        const emptyText = new TextDecoder().decode(empty.stdout) + new TextDecoder().decode(empty.stderr);
+        const empty = await runTestCli(['test', '--permit-no-files', `--exclude=${keep}`, keep]);
+        const emptyText = empty.text;
         strictEqual(empty.code, 0, emptyText);
         ok(emptyText.includes('0/0'), emptyText);
 
-        const rejectedEmpty = await new Deno.Command(Deno.execPath(), {
-            args: ['test', `--exclude=${keep}`, keep],
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-        const rejectedText = new TextDecoder().decode(rejectedEmpty.stdout) + new TextDecoder().decode(rejectedEmpty.stderr);
+        const rejectedEmpty = await runTestCli(['test', `--exclude=${keep}`, keep]);
+        const rejectedText = rejectedEmpty.text;
         strictEqual(rejectedEmpty.code, 1, rejectedText);
         ok(rejectedText.includes('No test modules found'), rejectedText);
     });
@@ -273,25 +265,15 @@ Deno.test({ name: 'test runner --no-run discovers files without executing them',
         await Deno.writeTextFile(good, 'Deno.test("good", () => {});\n');
         await Deno.writeTextFile(bad, 'throw new Error("NO_RUN_STILL_LOADED");\n');
 
-        const output = await new Deno.Command(Deno.execPath(), {
-            args: ['test', '--no-run', root],
-            cwd: root,
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-        const text = new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr);
+        const output = await runTestCli(['test', '--no-run', root], root);
+        const text = output.text;
         strictEqual(output.code, 0, text);
         ok(text.includes('found 2 test modules'), text);
         ok(!text.includes('NO_RUN_STILL_LOADED'), text);
 
         // An empty set is still an error: --no-run proves discovery, not absence.
-        const none = await new Deno.Command(Deno.execPath(), {
-            args: ['test', '--no-run', join(root, 'missing')],
-            cwd: root,
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-        const noneText = new TextDecoder().decode(none.stdout) + new TextDecoder().decode(none.stderr);
+        const none = await runTestCli(['test', '--no-run', join(root, 'missing')], root);
+        const noneText = none.text;
         strictEqual(none.code, 1, noneText);
         ok(noneText.includes('No test modules found'), noneText);
     });
@@ -307,34 +289,18 @@ Deno.test({ name: 'test runner --timeout kills a stalled worker ahead of the env
         ].join('\n'));
 
         // The flag must win over CNO_TEST_CHILD_TIMEOUT_MS, not lose to it.
-        const output = await new Deno.Command(Deno.execPath(), {
-            args: ['test', '--jobs=1', '--timeout=500', root],
-            cwd: root,
-            stdout: 'piped',
-            stderr: 'piped',
-            env: { CNO_TEST_CHILD_TIMEOUT_MS: '60000' },
-        }).output();
-        const text = new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr);
+        const output = await runTestCli(['test', '--jobs=1', '--timeout=500', root], root, { CNO_TEST_CHILD_TIMEOUT_MS: '60000' });
+        const text = output.text;
         strictEqual(output.code, 1, text);
         ok(text.includes('timed out after 500ms'), text);
 
-        const invalid = await new Deno.Command(Deno.execPath(), {
-            args: ['test', '--timeout=abc', root],
-            cwd: root,
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-        const invalidText = new TextDecoder().decode(invalid.stdout) + new TextDecoder().decode(invalid.stderr);
+        const invalid = await runTestCli(['test', '--timeout=abc', root], root);
+        const invalidText = invalid.text;
         strictEqual(invalid.code, 1, invalidText);
         ok(invalidText.includes('--timeout must be a positive integer'), invalidText);
 
-        const bare = await new Deno.Command(Deno.execPath(), {
-            args: ['test', '--timeout', root],
-            cwd: root,
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-        const bareText = new TextDecoder().decode(bare.stdout) + new TextDecoder().decode(bare.stderr);
+        const bare = await runTestCli(['test', '--timeout', root], root);
+        const bareText = bare.text;
         strictEqual(bare.code, 1, bareText);
         ok(bareText.includes('--timeout must be a positive integer'), bareText);
     });
@@ -359,17 +325,12 @@ Deno.test({ name: 'test runner preserves kernel and command regions in every chi
         `;
         for (const file of files) await Deno.writeTextFile(file, source);
 
-        const output = await new Deno.Command(Deno.execPath(), {
-            args: [
-                ...kernelArgs, 'test', '--concurrency=2', '--filter=selected',
-                '--inspect-wait=127.0.0.1:0', '--conditions=ignored',
-                ...files, '--', ...scriptArgs,
-            ],
-            stdout: 'piped',
-            stderr: 'piped',
-            env: { NODE_OPTIONS: '', CNO_TEST_CHILD_TIMEOUT_MS: '5000' },
-        }).output();
-        const text = new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr);
+        const output = await runTestCli([
+            ...kernelArgs, 'test', '--concurrency=2', '--filter=selected',
+            '--inspect-wait=127.0.0.1:0', '--conditions=ignored',
+            ...files, '--', ...scriptArgs,
+        ], undefined, { NODE_OPTIONS: '', CNO_TEST_CHILD_TIMEOUT_MS: '5000' });
+        const text = output.text;
         strictEqual(output.code, 0, text);
         ok(text.includes('concurrency=2'), text);
         ok(!text.includes('Debugger listening'), text);
