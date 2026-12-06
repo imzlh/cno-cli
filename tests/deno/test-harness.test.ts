@@ -474,33 +474,25 @@ Deno.test('test 3', () => {});
 // specs/test/exit_code, exit_code2, exit_code3
 Deno.test({ name: 'deno test upstream: Deno.exitCode sanitizer fails tests and sticks', timeout: 20000 }, async () => {
     await withTempDir('deno-test-exit-code', async (root) => {
-        const exit1 = join(root, 'exit1.js');
-        await Deno.writeTextFile(exit1, `
+        for (const [name, source, patterns] of [
+            ['exit1.js', `
 Deno.test("Deno.exitCode", () => { Deno.exitCode = 42; });
-`);
-        const { code: code1, text: t1 } = await runTestFiles(exit1);
-        strictEqual(code1, 1, t1);
-        ok(/exit code set to 42|fail Deno\.exitCode/i.test(t1), t1);
-
-        const exit2 = join(root, 'exit2.js');
-        await Deno.writeTextFile(exit2, `
+`, [/exit code set to 42|fail Deno\.exitCode/i]],
+            ['exit2.js', `
 Deno.test("Deno.exitCode", () => { Deno.exitCode = 5; throw new Error(""); });
 Deno.test("success", () => {});
-`);
-        const { code: code2, text: t2 } = await runTestFiles(exit2);
-        strictEqual(code2, 1, t2);
-        ok(/fail Deno\.exitCode/i.test(t2), t2);
-        ok(/fail success|exit code set to 5/i.test(t2), t2);
-
-        const exit3 = join(root, 'exit3.js');
-        await Deno.writeTextFile(exit3, `
+`, [/fail Deno\.exitCode/i, /fail success|exit code set to 5/i]],
+            ['exit3.js', `
 Deno.test("Deno.exitCode", () => { Deno.exitCode = 42; });
 Deno.test("success", () => {});
-`);
-        const { code: code3, text: t3 } = await runTestFiles(exit3);
-        strictEqual(code3, 1, t3);
-        ok(/fail Deno\.exitCode|exit code set to 42/i.test(t3), t3);
-        ok(/ok success/i.test(t3), t3);
+`, [/fail Deno\.exitCode|exit code set to 42/i, /ok success/i]],
+        ] as const) {
+            const file = join(root, name);
+            await Deno.writeTextFile(file, source);
+            const { code, text } = await runTestFiles(file);
+            strictEqual(code, 1, text);
+            for (const pattern of patterns) ok(pattern.test(text), text);
+        }
     });
 });
 

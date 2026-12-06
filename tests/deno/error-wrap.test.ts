@@ -1,4 +1,4 @@
-import { rejects, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
 // wrap.ts imports this source module directly. The embedded global Deno.errors
 // is initialized through a separate module graph, so its constructors are not
@@ -10,25 +10,7 @@ const engine = import.meta.use('engine');
 const nativeError = import.meta.use('error');
 const thrownValue = Symbol('thrown value');
 
-class ErrorWrapFixture {
-    value = 'fixture';
-
-    failSync(this: ErrorWrapFixture): never {
-        throw nativeError.Error(nativeError.errno.ENOENT);
-    }
-
-    async failAsync(this: ErrorWrapFixture): Promise<never> {
-        throw nativeError.Error(nativeError.errno.ENOENT);
-    }
-
-    failWithValue(this: ErrorWrapFixture): never {
-        throw thrownValue;
-    }
-
-    receiverValue(this: ErrorWrapFixture): string {
-        return this.value;
-    }
-}
+type ErrorWrapFixture = { value: string };
 
 // Invoke the replacement directly to isolate wrapper behavior from decorator lowering.
 function wrapFixtureMethod<Args extends unknown[], Return>(
@@ -37,14 +19,13 @@ function wrapFixtureMethod<Args extends unknown[], Return>(
     return wrapDenoError(method, undefined as never);
 }
 
-const wrappedMethods = {
-    failSync: wrapFixtureMethod(ErrorWrapFixture.prototype.failSync),
-    failAsync: wrapFixtureMethod(ErrorWrapFixture.prototype.failAsync),
-    failWithValue: wrapFixtureMethod(ErrorWrapFixture.prototype.failWithValue),
-    receiverValue: wrapFixtureMethod(ErrorWrapFixture.prototype.receiverValue),
+const wrappedFixture = {
+    value: 'fixture',
+    failSync: wrapFixtureMethod(() => { throw nativeError.Error(nativeError.errno.ENOENT); }),
+    failAsync: wrapFixtureMethod(async () => { throw nativeError.Error(nativeError.errno.ENOENT); }),
+    failWithValue: wrapFixtureMethod(() => { throw thrownValue; }),
+    receiverValue: wrapFixtureMethod(function () { return this.value; }),
 };
-
-const wrappedFixture = Object.assign(new ErrorWrapFixture(), wrappedMethods);
 
 Deno.test('Deno filesystem error mapping preserves special native errors', () => {
     const unknown = wrapFSErr(nativeError.Error(nativeError.errno.UNKNOWN));
@@ -143,7 +124,7 @@ Deno.test('Deno error wrappers map asynchronous native failures', async () => {
 });
 
 Deno.test('Deno error wrappers preserve non-Error thrown values', () => {
-    throws(() => wrappedMethods.failWithValue.call(new ErrorWrapFixture()), error => error === thrownValue);
+    throws(() => wrappedFixture.failWithValue.call({ value: 'fixture' }), error => error === thrownValue);
 });
 
 Deno.test('Error propagation preserves captured stacks without invoking formatters', async () => {
@@ -151,14 +132,11 @@ Deno.test('Error propagation preserves captured stacks without invoking formatte
     // Web API Error constructor/stack accessors.
     const sandbox = new engine.Sandbox();
     sandbox.initGlobal(['promise']);
-    const result = await sandbox.call<Promise<{
-        identical: boolean;
-        formats: number;
-        reads: number;
-        writes: number;
-        stacksPreserved: boolean;
-        descriptorsPreserved: boolean;
-    }>>(`(async () => {
+    const expected = {
+        identical: true, formats: 0, reads: 0, writes: 0,
+        stacksPreserved: true, descriptorsPreserved: true,
+    };
+    const result = await sandbox.call<Promise<typeof expected>>(`(async () => {
         const plain = new Error('captured stack');
         const originalStack = plain.stack;
         const assigned = new Error('assigned stack');
@@ -206,24 +184,17 @@ Deno.test('Error propagation preserves captured stacks without invoking formatte
             }),
         };
     })()`);
-    strictEqual(result.identical, true);
-    strictEqual(result.stacksPreserved, true);
-    strictEqual(result.descriptorsPreserved, true);
-    strictEqual(result.reads, 0);
-    strictEqual(result.writes, 0);
-    strictEqual(result.formats, 0);
+    deepStrictEqual({ ...result }, expected);
 });
 
 Deno.test('Error capture retains undefined formatter results across rethrows', () => {
     const sandbox = new engine.Sandbox();
     sandbox.initGlobal(['domexception']);
-    const result = sandbox.call<{
-        construction: boolean;
-        rethrow: boolean;
-        explicitCapture: boolean;
-        nativeCapture: boolean;
-        uninitializedStack: boolean;
-    }>(`(() => {
+    const expected = {
+        construction: true, rethrow: true, explicitCapture: true,
+        nativeCapture: true, uninitializedStack: true,
+    };
+    const result = sandbox.call<typeof expected>(`(() => {
         const formatted = [];
         Error.prepareStackTrace = error => { formatted.push(error); return undefined; };
         const failure = new Error('undefined stack');
@@ -249,11 +220,7 @@ Deno.test('Error capture retains undefined formatter results across rethrows', (
             uninitializedStack: DOMException.prototype.stack === undefined,
         };
     })()`);
-    strictEqual(result.construction, true);
-    strictEqual(result.rethrow, true);
-    strictEqual(result.explicitCapture, true);
-    strictEqual(result.nativeCapture, true);
-    strictEqual(result.uninitializedStack, true);
+    deepStrictEqual({ ...result }, expected);
 });
 
 Deno.test('Deno error wrappers preserve stack formatter identity and results', async () => {
