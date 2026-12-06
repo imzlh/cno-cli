@@ -11,6 +11,7 @@ const fs = import.meta.use('fs');
 const process = import.meta.use('process');
 const signals = import.meta.use('signals');
 const engine = import.meta.use('engine');
+const algorithm = import.meta.use('algorithm');
 import.meta.use('streams');     // prerequires
 
 const taskTerminalSignalNames = [
@@ -627,29 +628,15 @@ function resolveInternalTaskArgv(
     return [os.exePath, `--lock-dir=${session.cwd}`, ...forwardedArgs, 'run', resolved.entry, ...args];
 }
 
-function concatTaskChunks(chunks: Uint8Array[], total: number): Uint8Array {
-    if (chunks.length === 1) return chunks[0] ?? new Uint8Array(0);
-    const output = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-        output.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    return output;
-}
-
 async function readTaskPipe(pipe: CModuleProcess.Pipe): Promise<Uint8Array> {
     const chunks: Uint8Array[] = [];
     const buffer = new Uint8Array(64 * 1024);
-    let total = 0;
     for (;;) {
         const count = await pipe.read(buffer);
         if (count === 0) break;
-        const chunk = buffer.slice(0, count);
-        chunks.push(chunk);
-        total += chunk.byteLength;
+        chunks.push(buffer.slice(0, count));
     }
-    return concatTaskChunks(chunks, total);
+    return chunks.length === 1 ? chunks[0] : algorithm.bytesConcat(chunks);
 }
 
 function runInternalTaskBuiltin(
