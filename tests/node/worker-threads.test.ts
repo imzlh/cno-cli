@@ -47,52 +47,47 @@ Deno.test({ name: 'worker_threads: main-thread globals match Node defaults', tim
     strictEqual(BroadcastChannel, globalThis.BroadcastChannel);
 });
 
-Deno.test({ name: 'worker_threads: a closed native parentPort drops later messages', timeout: 10000 }, async () => {
-    await withEvalWorker(`
+Deno.test({ name: 'worker_threads: a closed native parentPort drops later messages', timeout: 10000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
         parentPort.postMessage('ready');
         parentPort.close();
         parentPort.postMessage('late');
     `, async (worker) => {
-        const messages: unknown[] = [];
-        worker.on('message', message => messages.push(message));
-        await new Promise<void>((resolve, reject) => {
-            const onMessage = (message: unknown) => {
-                if (message !== 'ready') return;
-                worker.off('message', onMessage);
-                worker.off('error', onError);
-                resolve();
-            };
-            const onError = (error: Error) => {
-                worker.off('message', onMessage);
-                reject(error);
-            };
-            worker.on('message', onMessage);
-            worker.on('error', onError);
-        });
-        await new Promise(resolve => setTimeout(resolve, 30));
-        deepStrictEqual(messages, ['ready']);
+    const messages: unknown[] = [];
+    worker.on('message', message => messages.push(message));
+    await new Promise<void>((resolve, reject) => {
+        const onMessage = (message: unknown) => {
+            if (message !== 'ready') return;
+            worker.off('message', onMessage);
+            worker.off('error', onError);
+            resolve();
+        };
+        const onError = (error: Error) => {
+            worker.off('message', onMessage);
+            reject(error);
+        };
+        worker.on('message', onMessage);
+        worker.on('error', onError);
     });
-});
+    await new Promise(resolve => setTimeout(resolve, 30));
+    deepStrictEqual(messages, ['ready']);
+}));
 
-Deno.test({ name: 'worker_threads: a closed native parentPort still commits ArrayBuffer transfers', timeout: 10000 }, async () => {
-    await withEvalWorker(`
+Deno.test({ name: 'worker_threads: a closed native parentPort still commits ArrayBuffer transfers', timeout: 10000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
         const buffer = new ArrayBuffer(4);
         parentPort.close();
         parentPort.postMessage({ dropped: true }, [buffer]);
         process.exitCode = buffer.byteLength === 0 ? 0 : 42;
     `, async (worker) => {
-        const exitCode = await new Promise<number>((resolve, reject) => {
-            worker.once('exit', resolve);
-            worker.once('error', reject);
-        });
-        strictEqual(exitCode, 0, 'closed native ports must commit valid transfers');
+    const exitCode = await new Promise<number>((resolve, reject) => {
+        worker.once('exit', resolve);
+        worker.once('error', reject);
     });
-});
+    strictEqual(exitCode, 0, 'closed native ports must commit valid transfers');
+}));
 
-Deno.test({ name: 'worker_threads: explicit parentPort ref survives listener removal', timeout: 10000 }, async () => {
-    await withEvalWorker(`
+Deno.test({ name: 'worker_threads: explicit parentPort ref survives listener removal', timeout: 10000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
         const onMessage = () => {
             parentPort.ref();
@@ -101,27 +96,26 @@ Deno.test({ name: 'worker_threads: explicit parentPort ref survives listener rem
         };
         parentPort.on('message', onMessage);
     `, async (worker) => {
-        let exited = false;
-        worker.on('exit', () => { exited = true; });
-        worker.postMessage('remove-listener');
-        const reply = await new Promise<unknown>((resolve, reject) => {
-            const timer = setTimeout(() => {
-                reject(new Error('worker did not confirm explicit ref'));
-            }, 5000);
-            worker.once('message', (value: unknown) => {
-                clearTimeout(timer);
-                resolve(value);
-            });
-            worker.once('error', (error: Error) => {
-                clearTimeout(timer);
-                reject(error);
-            });
+    let exited = false;
+    worker.on('exit', () => { exited = true; });
+    worker.postMessage('remove-listener');
+    const reply = await new Promise<unknown>((resolve, reject) => {
+        const timer = setTimeout(() => {
+            reject(new Error('worker did not confirm explicit ref'));
+        }, 5000);
+        worker.once('message', (value: unknown) => {
+            clearTimeout(timer);
+            resolve(value);
         });
-        strictEqual(reply, 'explicit-ref-retained');
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        strictEqual(exited, false, 'removing the message listener must not undo parentPort.ref()');
+        worker.once('error', (error: Error) => {
+            clearTimeout(timer);
+            reject(error);
+        });
     });
-});
+    strictEqual(reply, 'explicit-ref-retained');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    strictEqual(exited, false, 'removing the message listener must not undo parentPort.ref()');
+}));
 
 Deno.test({ name: 'worker_threads: MessagePort echo (reply on same channel)', timeout: 10000 }, async () => {
     const { port1, port2 } = new MessageChannel();
@@ -195,27 +189,23 @@ Deno.test({ name: 'worker_threads: closing during a MessagePort drain preserves 
     }
 });
 
-Deno.test({ name: 'worker_threads: postMessageToThread rejects clone errors asynchronously', timeout: 10000 }, async () => {
-    await withEvalWorker('setInterval(() => {}, 1000);', async (worker) => {
-        await rejects(
-            () => postMessageToThread(worker.threadId, Symbol('not cloneable')),
-            error => !!error && typeof error === 'object' && Reflect.get(error, 'name') === 'DataCloneError',
-            'clone errors must reject the returned promise',
-        );
-    });
-});
+Deno.test({ name: 'worker_threads: postMessageToThread rejects clone errors asynchronously', timeout: 10000 }, () => withEvalWorker('setInterval(() => {}, 1000);', async (worker) => {
+    await rejects(
+        () => postMessageToThread(worker.threadId, Symbol('not cloneable')),
+        error => !!error && typeof error === 'object' && Reflect.get(error, 'name') === 'DataCloneError',
+        'clone errors must reject the returned promise',
+    );
+}));
 
-Deno.test({ name: 'worker_threads: Worker ping-pong via parentPort', timeout: 10000 }, async () => {
-    await withEvalWorker(`
+Deno.test({ name: 'worker_threads: Worker ping-pong via parentPort', timeout: 10000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
         parentPort.onmessage = (event) => {
             parentPort.postMessage({ echo: event.data });
         };
     `, async (worker) => {
-        const reply = await nextWorkerMessage<{ echo: string }>(worker, () => worker.postMessage('ping'));
-        strictEqual(reply.echo, 'ping');
-    });
-});
+    const reply = await nextWorkerMessage<{ echo: string }>(worker, () => worker.postMessage('ping'));
+    strictEqual(reply.echo, 'ping');
+}));
 
 Deno.test({ name: 'worker_threads: pre-ready postMessage queue does not drop bursts', timeout: 15000 }, async () => {
     const count = 1030;
@@ -318,8 +308,7 @@ Deno.test({ name: 'worker_threads upstream: worker keeps independent dynamic imp
     }
 });
 
-Deno.test({ name: 'worker_threads: Worker WebAssembly API is available inside eval worker', timeout: 10000 }, async () => {
-    await withEvalWorker(`
+Deno.test({ name: 'worker_threads: Worker WebAssembly API is available inside eval worker', timeout: 10000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
         const bytes = new Uint8Array([${Array.from(ADD_WASM).join(',')}]);
         WebAssembly.instantiate(bytes).then(({ instance }) => {
@@ -330,11 +319,10 @@ Deno.test({ name: 'worker_threads: Worker WebAssembly API is available inside ev
             parentPort.postMessage({ error: String(error && error.message || error) });
         });
     `, async (worker) => {
-        const reply = await nextWorkerMessage<{ error?: string; value?: number }>(worker);
-        strictEqual(reply.error, undefined);
-        strictEqual(reply.value, 29);
-    });
-});
+    const reply = await nextWorkerMessage<{ error?: string; value?: number }>(worker);
+    strictEqual(reply.error, undefined);
+    strictEqual(reply.value, 29);
+}));
 
 // Real Node v24.18.0 resolves terminate() with 1 for a live worker, and undefined for
 // an already-exited worker or a second call — never 0. Verified on win32:

@@ -204,8 +204,7 @@ Deno.test({ name: 'Worker upstream: blob URL worker can dynamically import blob 
 });
 
 for (const useOptions of [false, true]) {
-    Deno.test({ name: `Worker: postMessage transfers ArrayBuffer views (${useOptions ? 'options' : 'array'})`, timeout: 10000 }, async () => {
-        await withWorkerFile(`
+    Deno.test({ name: `Worker: postMessage transfers ArrayBuffer views (${useOptions ? 'options' : 'array'})`, timeout: 10000 }, () => withWorkerFile(`
             self.onmessage = (event) => {
                 const view = event.data.view;
                 self.postMessage({
@@ -218,30 +217,28 @@ for (const useOptions of [false, true]) {
                 });
             };
         `, async (worker) => {
-            const values = useOptions ? [51, 52, 53] : [10, 11, 12];
-            const buffer = new ArrayBuffer(8);
-            const view = new Uint8Array(buffer, 2, 3);
-            view.set(values);
-            const reply = await nextWorkerMessage<{
-                isUint8Array: boolean; byteOffset: number; length: number;
-                first: number; second: number; bufferLength: number;
-            }>(worker, () => {
-                if (useOptions) worker.postMessage({ view }, { transfer: [buffer] });
-                else worker.postMessage({ view }, [buffer]);
-            });
-            ok(reply.isUint8Array);
-            strictEqual(reply.byteOffset, 2);
-            strictEqual(reply.length, 3);
-            strictEqual(reply.first, values[0]);
-            strictEqual(reply.second, values[1]);
-            strictEqual(reply.bufferLength, 8);
-            strictEqual(buffer.byteLength, 0);
+        const values = useOptions ? [51, 52, 53] : [10, 11, 12];
+        const buffer = new ArrayBuffer(8);
+        const view = new Uint8Array(buffer, 2, 3);
+        view.set(values);
+        const reply = await nextWorkerMessage<{
+            isUint8Array: boolean; byteOffset: number; length: number;
+            first: number; second: number; bufferLength: number;
+        }>(worker, () => {
+            if (useOptions) worker.postMessage({ view }, { transfer: [buffer] });
+            else worker.postMessage({ view }, [buffer]);
         });
-    });
+        ok(reply.isUint8Array);
+        strictEqual(reply.byteOffset, 2);
+        strictEqual(reply.length, 3);
+        strictEqual(reply.first, values[0]);
+        strictEqual(reply.second, values[1]);
+        strictEqual(reply.bufferLength, 8);
+        strictEqual(buffer.byteLength, 0);
+    }));
 }
 
-Deno.test({ name: 'Worker: postMessage transfer-only ArrayBuffer detaches without payload reference', timeout: 10000 }, async () => {
-    await withWorkerFile(`
+Deno.test({ name: 'Worker: postMessage transfer-only ArrayBuffer detaches without payload reference', timeout: 10000 }, () => withWorkerFile(`
         self.onmessage = (event) => {
             self.postMessage({
                 tag: event.data.tag,
@@ -249,19 +246,17 @@ Deno.test({ name: 'Worker: postMessage transfer-only ArrayBuffer detaches withou
             });
         };
     `, async (worker) => {
-        const buffer = new ArrayBuffer(4);
-        new Uint8Array(buffer).set([1, 2, 3, 4]);
-        const reply = await nextWorkerMessage<{ tag: string; hasBuffer: boolean }>(
-            worker, () => worker.postMessage({ tag: 'buffer-only' }, [buffer]),
-        );
-        strictEqual(buffer.byteLength, 0);
-        strictEqual(reply.tag, 'buffer-only');
-        strictEqual(reply.hasBuffer, false);
-    });
-});
+    const buffer = new ArrayBuffer(4);
+    new Uint8Array(buffer).set([1, 2, 3, 4]);
+    const reply = await nextWorkerMessage<{ tag: string; hasBuffer: boolean }>(
+        worker, () => worker.postMessage({ tag: 'buffer-only' }, [buffer]),
+    );
+    strictEqual(buffer.byteLength, 0);
+    strictEqual(reply.tag, 'buffer-only');
+    strictEqual(reply.hasBuffer, false);
+}));
 
-Deno.test({ name: 'Worker: postMessage preserves shared backing buffer without transfer', timeout: 10000 }, async () => {
-    await withWorkerFile(`
+Deno.test({ name: 'Worker: postMessage preserves shared backing buffer without transfer', timeout: 10000 }, () => withWorkerFile(`
         self.onmessage = (event) => {
             const a = event.data.a;
             const b = event.data.b;
@@ -273,24 +268,22 @@ Deno.test({ name: 'Worker: postMessage preserves shared backing buffer without t
             });
         };
     `, async (worker) => {
-        const buffer = new ArrayBuffer(8);
-        const a = new Uint8Array(buffer, 0, 4);
-        const b = new Uint8Array(buffer, 2, 4);
-        a.set([1, 2, 3, 4]);
-        b.set([5, 6], 2);
-        const reply = await nextWorkerMessage<{
-            sameBuffer: boolean; aOffset: number; bOffset: number; bFourth: number;
-        }>(worker, () => worker.postMessage({ a, b }));
-        ok(reply.sameBuffer);
-        strictEqual(reply.aOffset, 0);
-        strictEqual(reply.bOffset, 2);
-        strictEqual(reply.bFourth, 6);
-        strictEqual(buffer.byteLength, 8);
-    });
-});
+    const buffer = new ArrayBuffer(8);
+    const a = new Uint8Array(buffer, 0, 4);
+    const b = new Uint8Array(buffer, 2, 4);
+    a.set([1, 2, 3, 4]);
+    b.set([5, 6], 2);
+    const reply = await nextWorkerMessage<{
+        sameBuffer: boolean; aOffset: number; bOffset: number; bFourth: number;
+    }>(worker, () => worker.postMessage({ a, b }));
+    ok(reply.sameBuffer);
+    strictEqual(reply.aOffset, 0);
+    strictEqual(reply.bOffset, 2);
+    strictEqual(reply.bFourth, 6);
+    strictEqual(buffer.byteLength, 8);
+}));
 
-Deno.test({ name: 'Worker: postMessage clones structured data types', timeout: 10000 }, async () => {
-    await withWorkerFile(`
+Deno.test({ name: 'Worker: postMessage clones structured data types', timeout: 10000 }, () => withWorkerFile(`
         self.onmessage = (event) => {
             const data = event.data;
             const mapKey = Array.from(data.map.keys())[0];
@@ -315,71 +308,68 @@ Deno.test({ name: 'Worker: postMessage clones structured data types', timeout: 1
             });
         };
     `, async (worker) => {
-        class Box {
-            value = 33;
-            read() { return this.value; }
-        }
-        const symbol = Symbol('hidden');
-        const instance = new Box() as Box & { [symbol]?: number };
-        instance[symbol] = 44;
-        const circular: { name: string; self?: unknown } = { name: 'root' };
-        circular.self = circular;
-        const ref = { id: 1 };
-        const regex = /worker-data/gy;
-        regex.lastIndex = 3;
-        const error = new TypeError('bad main payload') as TypeError & { code?: string; cause?: unknown };
-        error.code = 'DROP_ME';
-        error.cause = { reason: 'nested' };
-        const reply = await nextWorkerMessage<{
-            isDate: boolean; dateTime: number; isRegExp: boolean; regexSource: string;
-            regexFlags: string; regexLastIndex: number; isTypeError: boolean;
-            errorName: string; errorMessage: string; errorHasCode: boolean; errorCause: string;
-            instanceProtoIsObject: boolean; instanceValue: number; symbolCount: number;
-            circular: boolean; mapKeyMatchesRef: boolean; setHasRef: boolean;
-        }>(worker, () => {
-            worker.postMessage({
-                date: new Date(123456),
-                regex,
-                error,
-                instance,
-                circular,
-                ref,
-                map: new Map([[ref, 'value']]),
-                set: new Set([ref]),
-            });
+    class Box {
+        value = 33;
+        read() { return this.value; }
+    }
+    const symbol = Symbol('hidden');
+    const instance = new Box() as Box & { [symbol]?: number };
+    instance[symbol] = 44;
+    const circular: { name: string; self?: unknown } = { name: 'root' };
+    circular.self = circular;
+    const ref = { id: 1 };
+    const regex = /worker-data/gy;
+    regex.lastIndex = 3;
+    const error = new TypeError('bad main payload') as TypeError & { code?: string; cause?: unknown };
+    error.code = 'DROP_ME';
+    error.cause = { reason: 'nested' };
+    const reply = await nextWorkerMessage<{
+        isDate: boolean; dateTime: number; isRegExp: boolean; regexSource: string;
+        regexFlags: string; regexLastIndex: number; isTypeError: boolean;
+        errorName: string; errorMessage: string; errorHasCode: boolean; errorCause: string;
+        instanceProtoIsObject: boolean; instanceValue: number; symbolCount: number;
+        circular: boolean; mapKeyMatchesRef: boolean; setHasRef: boolean;
+    }>(worker, () => {
+        worker.postMessage({
+            date: new Date(123456),
+            regex,
+            error,
+            instance,
+            circular,
+            ref,
+            map: new Map([[ref, 'value']]),
+            set: new Set([ref]),
         });
-        ok(reply.isDate);
-        strictEqual(reply.dateTime, 123456);
-        ok(reply.isRegExp);
-        strictEqual(reply.regexSource, 'worker-data');
-        strictEqual(reply.regexFlags, 'gy');
-        strictEqual(reply.regexLastIndex, 0);
-        ok(reply.isTypeError);
-        strictEqual(reply.errorName, 'TypeError');
-        strictEqual(reply.errorMessage, 'bad main payload');
-        strictEqual(reply.errorHasCode, false);
-        strictEqual(reply.errorCause, 'nested');
-        ok(reply.instanceProtoIsObject);
-        strictEqual(reply.instanceValue, 33);
-        strictEqual(reply.symbolCount, 0);
-        ok(reply.circular);
-        ok(reply.mapKeyMatchesRef);
-        ok(reply.setHasRef);
     });
-});
+    ok(reply.isDate);
+    strictEqual(reply.dateTime, 123456);
+    ok(reply.isRegExp);
+    strictEqual(reply.regexSource, 'worker-data');
+    strictEqual(reply.regexFlags, 'gy');
+    strictEqual(reply.regexLastIndex, 0);
+    ok(reply.isTypeError);
+    strictEqual(reply.errorName, 'TypeError');
+    strictEqual(reply.errorMessage, 'bad main payload');
+    strictEqual(reply.errorHasCode, false);
+    strictEqual(reply.errorCause, 'nested');
+    ok(reply.instanceProtoIsObject);
+    strictEqual(reply.instanceValue, 33);
+    strictEqual(reply.symbolCount, 0);
+    ok(reply.circular);
+    ok(reply.mapKeyMatchesRef);
+    ok(reply.setHasRef);
+}));
 
-Deno.test({ name: 'Worker: postMessage is queued until worker installs onmessage', timeout: 10000 }, async () => {
-    await withWorkerFile(`
+Deno.test({ name: 'Worker: postMessage is queued until worker installs onmessage', timeout: 10000 }, () => withWorkerFile(`
         queueMicrotask(() => {
             self.onmessage = (event) => {
                 self.postMessage({ value: event.data });
             };
         });
     `, async (worker) => {
-        const reply = await nextWorkerMessage<{ value: string }>(worker, () => worker.postMessage('queued'));
-        strictEqual(reply.value, 'queued');
-    });
-});
+    const reply = await nextWorkerMessage<{ value: string }>(worker, () => worker.postMessage('queued'));
+    strictEqual(reply.value, 'queued');
+}));
 
 Deno.test({ name: 'Worker: message listener cleanup releases its control pipe', timeout: 50000 }, async () => {
     const workerProgram = (workerSource: string, receiveMessage: boolean) => `
@@ -603,8 +593,7 @@ Deno.test({ name: 'Worker: recoverable messageerror preserves pipe leases and lo
     }
 });
 
-Deno.test({ name: 'Worker: listener-free message gaps are not replayed after re-registration', timeout: 10000 }, async () => {
-    await withWorkerFile(`
+Deno.test({ name: 'Worker: listener-free message gaps are not replayed after re-registration', timeout: 10000 }, () => withWorkerFile(`
         const first = () => {};
         self.addEventListener('message', first);
         self.removeEventListener('message', first);
@@ -617,20 +606,18 @@ Deno.test({ name: 'Worker: listener-free message gaps are not replayed after re-
             self.postMessage('listening');
         }, 100);
     `, async (worker) => {
-        const received = await new Promise<unknown>((resolve, reject) => {
-            worker.onerror = reject;
-            worker.onmessage = (event) => {
-                if (event.data === 'ready') worker.postMessage('dropped');
-                else if (event.data === 'listening') worker.postMessage('live');
-                else resolve(event.data);
-            };
-        });
-        strictEqual(received, 'live');
+    const received = await new Promise<unknown>((resolve, reject) => {
+        worker.onerror = reject;
+        worker.onmessage = (event) => {
+            if (event.data === 'ready') worker.postMessage('dropped');
+            else if (event.data === 'listening') worker.postMessage('live');
+            else resolve(event.data);
+        };
     });
-});
+    strictEqual(received, 'live');
+}));
 
-Deno.test({ name: 'Worker upstream: postMessage undefined round-trips without messageerror', timeout: 10000 }, async () => {
-    await withWorkerFile(`
+Deno.test({ name: 'Worker upstream: postMessage undefined round-trips without messageerror', timeout: 10000 }, () => withWorkerFile(`
         self.onmessage = (event) => {
             self.postMessage({
                 isUndefined: typeof event.data === 'undefined',
@@ -639,42 +626,38 @@ Deno.test({ name: 'Worker upstream: postMessage undefined round-trips without me
             self.postMessage(undefined);
         };
     `, async (worker) => {
-        const replies = await new Promise<unknown[]>((resolve, reject) => {
-            const messages: unknown[] = [];
-            worker.onmessage = (event) => {
-                messages.push(event.data);
-                if (messages.length === 2) resolve(messages);
-            };
-            worker.onmessageerror = () => reject(new Error('unexpected messageerror'));
-            worker.onerror = reject;
-            worker.postMessage(undefined);
-        });
-        deepStrictEqual(replies, [{ isUndefined: true, hasDataProperty: true }, undefined]);
-    }, { type: 'module' });
-});
+    const replies = await new Promise<unknown[]>((resolve, reject) => {
+        const messages: unknown[] = [];
+        worker.onmessage = (event) => {
+            messages.push(event.data);
+            if (messages.length === 2) resolve(messages);
+        };
+        worker.onmessageerror = () => reject(new Error('unexpected messageerror'));
+        worker.onerror = reject;
+        worker.postMessage(undefined);
+    });
+    deepStrictEqual(replies, [{ isUndefined: true, hasDataProperty: true }, undefined]);
+}, { type: 'module' }));
 
-Deno.test({ name: 'Worker: message event handlers run in registration order', timeout: 10000 }, async () => {
-    await withWorkerFile(`
+Deno.test({ name: 'Worker: message event handlers run in registration order', timeout: 10000 }, () => withWorkerFile(`
         self.onmessage = (event) => {
             self.postMessage(event.data);
         };
     `, async (worker) => {
-        const order: number[] = [];
-        const done = new Promise<void>((resolve, reject) => {
-            worker.addEventListener('message', () => order.push(1));
-            worker.onmessage = () => order.push(2);
-            worker.addEventListener('message', () => order.push(3));
-            worker.addEventListener('message', () => resolve());
-            worker.onerror = reject;
-        });
-        worker.postMessage('order');
-        await done;
-        strictEqual(JSON.stringify(order), JSON.stringify([1, 2, 3]));
+    const order: number[] = [];
+    const done = new Promise<void>((resolve, reject) => {
+        worker.addEventListener('message', () => order.push(1));
+        worker.onmessage = () => order.push(2);
+        worker.addEventListener('message', () => order.push(3));
+        worker.addEventListener('message', () => resolve());
+        worker.onerror = reject;
     });
-});
+    worker.postMessage('order');
+    await done;
+    strictEqual(JSON.stringify(order), JSON.stringify([1, 2, 3]));
+}));
 
-Deno.test({ name: 'Worker upstream: handler can run while module top-level await is pending', timeout: 10000 }, async () => {
-    await withWorkerFile(`
+Deno.test({ name: 'Worker upstream: handler can run while module top-level await is pending', timeout: 10000 }, () => withWorkerFile(`
         self.onmessage = () => {
             self.postMessage('triggered worker handler');
             self.close();
@@ -683,16 +666,15 @@ Deno.test({ name: 'Worker upstream: handler can run while module top-level await
         await new Promise((resolve) => setTimeout(resolve, 1000));
         self.postMessage('never');
     `, async (worker) => {
-        await new Promise<void>((resolve, reject) => {
-            worker.onerror = reject;
-            worker.onmessage = (event) => {
-                if (event.data === 'ready') worker.postMessage('trigger worker handler');
-                else if (event.data === 'triggered worker handler') resolve();
-                else reject(new Error(`unexpected worker message: ${String(event.data)}`));
-            };
-        });
-    }, { type: 'module' });
-});
+    await new Promise<void>((resolve, reject) => {
+        worker.onerror = reject;
+        worker.onmessage = (event) => {
+            if (event.data === 'ready') worker.postMessage('trigger worker handler');
+            else if (event.data === 'triggered worker handler') resolve();
+            else reject(new Error(`unexpected worker message: ${String(event.data)}`));
+        };
+    });
+}, { type: 'module' }));
 
 Deno.test({ name: 'Worker: terminate interrupts blocked worker execution', timeout: 15000 }, async () => {
     const cases = [
@@ -827,30 +809,23 @@ for (const [name, source, message] of [
     ['runtime errors dispatch cancelable error events', "throw new Error('worker boom')", 'worker boom'],
     ['unhandled rejections dispatch error events', "Promise.reject(new Error('worker rejection'))", 'worker rejection'],
 ] as const) {
-    Deno.test({ name: `Worker: ${name}`, timeout: 10000 }, async () => {
-        const file = writeWorker(`
+    Deno.test({ name: `Worker: ${name}`, timeout: 10000 }, () => withWorkerFile(`
             setTimeout(() => {
                 ${source};
             }, 0);
-        `);
-        const worker = new Worker(file, { type: 'module' });
-        try {
-            const event = await new Promise<ErrorEvent>((resolve, reject) => {
-                worker.onmessage = () => reject(new Error('unexpected worker message'));
-                worker.onerror = (error) => {
-                    error.preventDefault();
-                    resolve(error);
-                };
-            });
-            strictEqual(event.message, message);
-            ok(event.error instanceof Error);
-            strictEqual((event.error as Error).message, message);
-            strictEqual(event.defaultPrevented, true);
-        } finally {
-            worker.terminate();
-            unlinkSync(file);
-        }
-    });
+        `, async (worker) => {
+        const event = await new Promise<ErrorEvent>((resolve, reject) => {
+            worker.onmessage = () => reject(new Error('unexpected worker message'));
+            worker.onerror = (error) => {
+                error.preventDefault();
+                resolve(error);
+            };
+        });
+        strictEqual(event.message, message);
+        ok(event.error instanceof Error);
+        strictEqual((event.error as Error).message, message);
+        strictEqual(event.defaultPrevented, true);
+    }, { type: 'module' }));
 }
 
 Deno.test({ name: 'Worker: preventDefault on rejection error suppresses core stderr', timeout: 15000 }, async () => {
@@ -898,16 +873,14 @@ Deno.test({ name: 'Worker: preventDefault on rejection error suppresses core std
 for (const useOptions of [false, true]) {
     Deno.test({ name: `Worker: self.postMessage transfers ArrayBuffer views (${useOptions ? 'options' : 'array'})`, timeout: 10000 }, async () => {
         const values = useOptions ? [61, 62, 63] : [31, 32, 33];
-        const file = writeWorker(`
+        await withWorkerFile(`
             const buffer = new ArrayBuffer(8);
             const view = new Uint8Array(buffer, 2, 3);
             view.set(${JSON.stringify(values)});
             if (${useOptions}) self.postMessage({ view }, { transfer: [buffer] });
             else self.postMessage({ view }, [buffer]);
             self.postMessage({ afterDetach: buffer.byteLength });
-        `);
-        const worker = new Worker(file);
-        try {
+        `, async (worker) => {
             const messages: any[] = await new Promise((resolve, reject) => {
                 const out: any[] = [];
                 worker.onmessage = (event) => {
@@ -924,34 +897,29 @@ for (const useOptions of [false, true]) {
             strictEqual(received[index], values[index]);
             strictEqual(received.buffer.byteLength, 8);
             strictEqual(messages[1].afterDetach, 0);
-        } finally {
-            worker.terminate();
-            unlinkSync(file);
-        }
+        });
     });
 }
 
-Deno.test({ name: 'Worker upstream: message handler errors dispatch cancelable error events', timeout: 10000 }, async () => {
-    await withWorkerFile(`
+Deno.test({ name: 'Worker upstream: message handler errors dispatch cancelable error events', timeout: 10000 }, () => withWorkerFile(`
         self.postMessage('ready');
         self.onmessage = () => {
             throw new Error('message handler boom');
         };
     `, async (worker) => {
-        const event = await new Promise<ErrorEvent>((resolve, reject) => {
-            worker.onmessage = () => worker.postMessage('go');
-            worker.onerror = (error) => {
-                error.preventDefault();
-                resolve(error);
-            };
-            setTimeout(() => reject(new Error('worker error timeout')), 5000);
-        });
-        strictEqual(event.message, 'message handler boom');
-        ok(event.error instanceof Error);
-        strictEqual((event.error as Error).message, 'message handler boom');
-        strictEqual(event.defaultPrevented, true);
-    }, { type: 'module', name: 'handler-error-worker' });
-});
+    const event = await new Promise<ErrorEvent>((resolve, reject) => {
+        worker.onmessage = () => worker.postMessage('go');
+        worker.onerror = (error) => {
+            error.preventDefault();
+            resolve(error);
+        };
+        setTimeout(() => reject(new Error('worker error timeout')), 5000);
+    });
+    strictEqual(event.message, 'message handler boom');
+    ok(event.error instanceof Error);
+    strictEqual((event.error as Error).message, 'message handler boom');
+    strictEqual(event.defaultPrevented, true);
+}, { type: 'module', name: 'handler-error-worker' }));
 
 Deno.test({ name: 'Worker upstream: terminating pending TLA workers is stable', timeout: 10000 }, async () => {
     const source = `
@@ -971,8 +939,7 @@ Deno.test({ name: 'Worker upstream: terminating pending TLA workers is stable', 
     await new Promise((resolve) => setTimeout(resolve, 25));
 });
 
-Deno.test({ name: 'Worker: WebAssembly streaming APIs work inside worker', timeout: 10000 }, async () => {
-    await withWorkerFile(`
+Deno.test({ name: 'Worker: WebAssembly streaming APIs work inside worker', timeout: 10000 }, () => withWorkerFile(`
         const bytes = new Uint8Array([${Array.from(ADD_WASM).join(',')}]);
         const response = () => new Response(bytes, {
             headers: { 'Content-Type': 'application/wasm' },
@@ -985,11 +952,10 @@ Deno.test({ name: 'Worker: WebAssembly streaming APIs work inside worker', timeo
             streamed: streamed.instance.exports.add(8, 9),
         });
     `, async (worker) => {
-        const reply = await nextWorkerMessage<{ compiled: number; streamed: number }>(worker);
-        strictEqual(reply.compiled, 10);
-        strictEqual(reply.streamed, 17);
-    });
-});
+    const reply = await nextWorkerMessage<{ compiled: number; streamed: number }>(worker);
+    strictEqual(reply.compiled, 10);
+    strictEqual(reply.streamed, 17);
+}));
 
 Deno.test({ name: 'Worker: can import WebAssembly modules', timeout: 10000 }, async () => {
     const dir = Deno.makeTempDirSync({ prefix: 'cno-web-worker-wasm-' });
@@ -1034,29 +1000,26 @@ Deno.test({ name: 'Worker: WebAssembly remains usable across sequential workers'
     strictEqual((instance.exports as { add: (a: number, b: number) => number }).add(3, 4), 7);
 });
 
-Deno.test({ name: 'Worker: self.postMessage transfer-only ArrayBuffer detaches without payload reference', timeout: 10000 }, async () => {
-    await withWorkerFile(`
+Deno.test({ name: 'Worker: self.postMessage transfer-only ArrayBuffer detaches without payload reference', timeout: 10000 }, () => withWorkerFile(`
         const buffer = new ArrayBuffer(4);
         new Uint8Array(buffer).set([1, 2, 3, 4]);
         self.postMessage({ tag: 'buffer-only' }, [buffer]);
         self.postMessage({ afterDetach: buffer.byteLength });
     `, async (worker) => {
-        const messages: any[] = await new Promise((resolve, reject) => {
-            const out: any[] = [];
-            worker.onmessage = (event) => {
-                out.push(event.data);
-                if (out.length === 2) resolve(out);
-            };
-            worker.onerror = reject;
-        });
-        strictEqual(messages[0].tag, 'buffer-only');
-        strictEqual('buffer' in messages[0], false);
-        strictEqual(messages[1].afterDetach, 0);
+    const messages: any[] = await new Promise((resolve, reject) => {
+        const out: any[] = [];
+        worker.onmessage = (event) => {
+            out.push(event.data);
+            if (out.length === 2) resolve(out);
+        };
+        worker.onerror = reject;
     });
-});
+    strictEqual(messages[0].tag, 'buffer-only');
+    strictEqual('buffer' in messages[0], false);
+    strictEqual(messages[1].afterDetach, 0);
+}));
 
-Deno.test({ name: 'Worker: self.postMessage preserves shared backing buffer without transfer', timeout: 10000 }, async () => {
-    await withWorkerFile(`
+Deno.test({ name: 'Worker: self.postMessage preserves shared backing buffer without transfer', timeout: 10000 }, () => withWorkerFile(`
         const buffer = new ArrayBuffer(8);
         const a = new Uint8Array(buffer, 0, 4);
         const b = new Uint8Array(buffer, 2, 4);
@@ -1064,18 +1027,16 @@ Deno.test({ name: 'Worker: self.postMessage preserves shared backing buffer with
         b.set([5, 6], 2);
         self.postMessage({ a, b });
     `, async (worker) => {
-        const received = await nextWorkerMessage<{ a: Uint8Array; b: Uint8Array }>(worker);
-        ok(received.a instanceof Uint8Array);
-        ok(received.b instanceof Uint8Array);
-        strictEqual(received.a.buffer, received.b.buffer);
-        strictEqual(received.a.byteOffset, 0);
-        strictEqual(received.b.byteOffset, 2);
-        strictEqual(received.b[3], 6);
-    });
-});
+    const received = await nextWorkerMessage<{ a: Uint8Array; b: Uint8Array }>(worker);
+    ok(received.a instanceof Uint8Array);
+    ok(received.b instanceof Uint8Array);
+    strictEqual(received.a.buffer, received.b.buffer);
+    strictEqual(received.a.byteOffset, 0);
+    strictEqual(received.b.byteOffset, 2);
+    strictEqual(received.b[3], 6);
+}));
 
-Deno.test({ name: 'Worker: self.postMessage clones structured data types', timeout: 10000 }, async () => {
-    const file = writeWorker(`
+Deno.test({ name: 'Worker: self.postMessage clones structured data types', timeout: 10000 }, () => withWorkerFile(`
         class Box {
             constructor() { this.value = 74; }
             read() { return this.value; }
@@ -1101,37 +1062,31 @@ Deno.test({ name: 'Worker: self.postMessage clones structured data types', timeo
             map: new Map([[ref, 'value']]),
             set: new Set([ref]),
         });
-    `);
-    const worker = new Worker(file);
-    try {
-        const data = await nextWorkerMessage<{
-            date: Date; regex: RegExp; error: RangeError & { cause: { reason: string } };
-            instance: { value: number }; circular: { self: unknown }; ref: { id: number };
-            map: Map<object, string>; set: Set<object>;
-        }>(worker);
-        ok(data.date instanceof Date);
-        strictEqual(data.date.getTime(), 654321);
-        ok(data.regex instanceof RegExp);
-        strictEqual(data.regex.source, 'from-worker');
-        strictEqual(data.regex.flags, 'gi');
-        strictEqual(data.regex.lastIndex, 0);
-        ok(data.error instanceof RangeError);
-        strictEqual(data.error.name, 'RangeError');
-        strictEqual(data.error.message, 'bad worker payload');
-        strictEqual('code' in data.error, false);
-        strictEqual(data.error.cause.reason, 'worker-nested');
-        strictEqual(Object.getPrototypeOf(data.instance), Object.prototype);
-        strictEqual(data.instance.value, 74);
-        strictEqual(Object.getOwnPropertySymbols(data.instance).length, 0);
-        strictEqual(data.circular.self, data.circular);
-        const [mapKey] = data.map.keys();
-        strictEqual(mapKey, data.ref);
-        ok(data.set.has(data.ref));
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
+    `, async (worker) => {
+    const data = await nextWorkerMessage<{
+        date: Date; regex: RegExp; error: RangeError & { cause: { reason: string } };
+        instance: { value: number }; circular: { self: unknown }; ref: { id: number };
+        map: Map<object, string>; set: Set<object>;
+    }>(worker);
+    ok(data.date instanceof Date);
+    strictEqual(data.date.getTime(), 654321);
+    ok(data.regex instanceof RegExp);
+    strictEqual(data.regex.source, 'from-worker');
+    strictEqual(data.regex.flags, 'gi');
+    strictEqual(data.regex.lastIndex, 0);
+    ok(data.error instanceof RangeError);
+    strictEqual(data.error.name, 'RangeError');
+    strictEqual(data.error.message, 'bad worker payload');
+    strictEqual('code' in data.error, false);
+    strictEqual(data.error.cause.reason, 'worker-nested');
+    strictEqual(Object.getPrototypeOf(data.instance), Object.prototype);
+    strictEqual(data.instance.value, 74);
+    strictEqual(Object.getOwnPropertySymbols(data.instance).length, 0);
+    strictEqual(data.circular.self, data.circular);
+    const [mapKey] = data.map.keys();
+    strictEqual(mapKey, data.ref);
+    ok(data.set.has(data.ref));
+}));
 
 for (const useOptions of [false, true]) {
     Deno.test({ name: `Worker: transferred MessagePort relays messages (${useOptions ? 'options' : 'array'})`, timeout: 10000 }, async () => {
@@ -1507,30 +1462,22 @@ Deno.test({ name: 'Worker: duplicate ArrayBuffer transfer throws before detach',
     }
 });
 
-Deno.test({ name: 'Worker: Deno.exit is not catchable inside worker', timeout: 10000 }, async () => {
-    const file = writeWorker(`
+Deno.test({ name: 'Worker: Deno.exit is not catchable inside worker', timeout: 10000 }, () => withWorkerFile(`
         try {
             Deno.exit(0);
         } catch (e) {
             self.postMessage({ caught: String(e && e.message || e) });
         }
         self.postMessage({ afterExit: true });
-    `);
-    const worker = new Worker(file);
-    try {
-        const message = await Promise.race([
-            nextWorkerMessage<unknown>(worker),
-            new Promise((resolve) => setTimeout(() => resolve(undefined), 150)),
-        ]);
-        strictEqual(message, undefined);
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
+    `, async (worker) => {
+    const message = await Promise.race([
+        nextWorkerMessage<unknown>(worker),
+        new Promise((resolve) => setTimeout(() => resolve(undefined), 150)),
+    ]);
+    strictEqual(message, undefined);
+}));
 
-Deno.test({ name: 'Worker upstream: top-level await runs before message handlers', timeout: 10000 }, async () => {
-    const file = writeWorker(`
+Deno.test({ name: 'Worker upstream: top-level await runs before message handlers', timeout: 10000 }, () => withWorkerFile(`
         let ready = false;
         await Promise.resolve().then(() => {
             ready = true;
@@ -1539,75 +1486,61 @@ Deno.test({ name: 'Worker upstream: top-level await runs before message handlers
         self.onmessage = (event) => {
             self.postMessage({ ready, data: event.data });
         };
-    `);
-    const worker = new Worker(file, { type: 'module' });
-    try {
-        const messages: any[] = await new Promise((resolve, reject) => {
-            const out: any[] = [];
-            worker.onmessage = (event) => {
-                out.push(event.data);
-                if (event.data === 'ready') worker.postMessage('trigger');
-                if (out.length === 2) resolve(out);
-            };
-            worker.onerror = reject;
-        });
-        strictEqual(messages[0], 'ready');
-        strictEqual(messages[1].ready, true);
-        strictEqual(messages[1].data, 'trigger');
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
+    `, async (worker) => {
+    const messages: any[] = await new Promise((resolve, reject) => {
+        const out: any[] = [];
+        worker.onmessage = (event) => {
+            out.push(event.data);
+            if (event.data === 'ready') worker.postMessage('trigger');
+            if (out.length === 2) resolve(out);
+        };
+        worker.onerror = reject;
+    });
+    strictEqual(messages[0], 'ready');
+    strictEqual(messages[1].ready, true);
+    strictEqual(messages[1].data, 'trigger');
+}, { type: 'module' }));
 
-Deno.test({ name: 'Worker upstream: message and error listeners all receive events', timeout: 10000 }, async () => {
-    const file = writeWorker(`
+Deno.test({ name: 'Worker upstream: message and error listeners all receive events', timeout: 10000 }, () => withWorkerFile(`
         self.onmessage = (event) => {
             if (event.data === 'boom') {
                 throw new Error('worker listener boom');
             }
             self.postMessage('pong');
         };
-    `);
-    const worker = new Worker(file, { type: 'module' });
-    try {
-        const messageCalls: string[] = [];
-        const messageDone = new Promise<void>((resolve, reject) => {
-            worker.onmessage = () => messageCalls.push('onmessage');
-            worker.addEventListener('message', () => messageCalls.push('listener-a'));
-            worker.addEventListener('message', () => {
-                messageCalls.push('listener-b');
-                resolve();
-            });
-            worker.onerror = reject;
-            worker.postMessage('ping');
+    `, async (worker) => {
+    const messageCalls: string[] = [];
+    const messageDone = new Promise<void>((resolve, reject) => {
+        worker.onmessage = () => messageCalls.push('onmessage');
+        worker.addEventListener('message', () => messageCalls.push('listener-a'));
+        worker.addEventListener('message', () => {
+            messageCalls.push('listener-b');
+            resolve();
         });
-        await messageDone;
-        strictEqual(JSON.stringify(messageCalls), JSON.stringify(['onmessage', 'listener-a', 'listener-b']));
+        worker.onerror = reject;
+        worker.postMessage('ping');
+    });
+    await messageDone;
+    strictEqual(JSON.stringify(messageCalls), JSON.stringify(['onmessage', 'listener-a', 'listener-b']));
 
-        const errorCalls: string[] = [];
-        const errorDone = new Promise<void>((resolve) => {
-            worker.onerror = (event) => {
-                event.preventDefault();
-                errorCalls.push('onerror');
-            };
-            worker.addEventListener('error', () => errorCalls.push('error-listener-a'));
-            worker.addEventListener('error', () => {
-                errorCalls.push('error-listener-b');
-                resolve();
-            });
-            worker.postMessage('boom');
+    const errorCalls: string[] = [];
+    const errorDone = new Promise<void>((resolve) => {
+        worker.onerror = (event) => {
+            event.preventDefault();
+            errorCalls.push('onerror');
+        };
+        worker.addEventListener('error', () => errorCalls.push('error-listener-a'));
+        worker.addEventListener('error', () => {
+            errorCalls.push('error-listener-b');
+            resolve();
         });
-        await errorDone;
-        strictEqual(JSON.stringify(errorCalls), JSON.stringify(['onerror', 'error-listener-a', 'error-listener-b']));
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
+        worker.postMessage('boom');
+    });
+    await errorDone;
+    strictEqual(JSON.stringify(errorCalls), JSON.stringify(['onerror', 'error-listener-a', 'error-listener-b']));
+}, { type: 'module' }));
 
-Deno.test({ name: 'Worker: queued messages survive GC before message listener registration', timeout: 10000 }, async () => {
-    const file = writeWorker(`
+Deno.test({ name: 'Worker: queued messages survive GC before message listener registration', timeout: 10000 }, () => withWorkerFile(`
         const value = { marker: 'queued-before-listener' };
         value.self = value;
         self.onmessage = (event) => {
@@ -1615,22 +1548,16 @@ Deno.test({ name: 'Worker: queued messages survive GC before message listener re
             event.ports[0].close();
         };
         self.postMessage(value);
-    `);
-    const worker = new Worker(file, { type: 'module' });
-    try {
-        await waitForQueuedMessages(worker);
-        const allocations: Uint8Array[] = [];
-        for (let i = 0; i < 256; i++) {
-            allocations.push(new Uint8Array(256 * 1024));
-        }
-        const reply = await nextWorkerMessage<{ marker: string; self: unknown }>(worker);
-        strictEqual(reply.marker, 'queued-before-listener');
-        strictEqual(reply.self, reply);
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
+    `, async (worker) => {
+    await waitForQueuedMessages(worker);
+    const allocations: Uint8Array[] = [];
+    for (let i = 0; i < 256; i++) {
+        allocations.push(new Uint8Array(256 * 1024));
     }
-});
+    const reply = await nextWorkerMessage<{ marker: string; self: unknown }>(worker);
+    strictEqual(reply.marker, 'queued-before-listener');
+    strictEqual(reply.self, reply);
+}, { type: 'module' }));
 
 Deno.test({ name: 'Worker: late message listeners do not replay queued messages after natural exit', timeout: 10000 }, async () => {
     const file = writeWorker(`
