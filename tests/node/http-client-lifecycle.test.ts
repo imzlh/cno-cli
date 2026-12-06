@@ -5,6 +5,8 @@ import * as https from 'node:https';
 import * as net from 'node:net';
 import { close as tcpClose } from '../_helpers/network.ts';
 
+const ssl = import.meta.use('ssl');
+
 /**
  * Client-side http.request semantics, every expectation measured against real
  * node v24 first (probes in /d/tmp/ag-http/). These cover defects where cno was
@@ -75,6 +77,46 @@ async function within<T>(operation: Promise<T>): Promise<T> {
         ]);
     } finally {
         if (timer !== undefined) clearTimeout(timer);
+    }
+}
+
+type PooledGet = (
+    path: string,
+    callback: (response: http.IncomingMessage) => void,
+    signal?: AbortSignal,
+) => http.ClientRequest;
+type LifecycleError = Error & { code?: string };
+
+async function withPooledServer(
+    secure: boolean,
+    listener: http.RequestListener,
+    run: (get: PooledGet, agent: http.Agent) => Promise<void>,
+): Promise<void> {
+    const credentials = secure ? ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 }) : undefined;
+    const server = credentials ? https.createServer(credentials, listener) : http.createServer(listener);
+    const agent = credentials
+        ? new https.Agent({ ca: credentials.cert, keepAlive: true, maxSockets: 1, maxTotalSockets: 1 })
+        : new http.Agent({ keepAlive: true, maxSockets: 1, maxTotalSockets: 1 });
+    const requests: http.ClientRequest[] = [];
+    try {
+        const port = await tcpListen(server);
+        const get: PooledGet = (path, callback, signal) => {
+            const options: https.RequestOptions = {
+                host: '127.0.0.1', port, path, agent, signal,
+                ...(credentials ? { ca: credentials.cert, servername: 'localhost' } : {}),
+            };
+            const request = secure ? https.get(options, callback) : http.get(options, callback);
+            requests.push(request);
+            return request;
+        };
+        await run(get, agent);
+    } finally {
+        for (const request of requests) {
+            if (!request.destroyed && !request.res?.complete) request.destroy();
+        }
+        agent.destroy();
+        server.closeAllConnections();
+        await within(tcpClose(server));
     }
 }
 
@@ -443,58 +485,184 @@ Deno.test({ name: 'http client: flushHeaders() puts the head on the wire before 
     }
 });
 
-// --- res.destroy() mid-body ------------------------------------------------
+// --- response cancellation and pooled transport ownership ------------------
 
-Deno.test({ name: "http client: res.destroy() mid-body emits 'aborted'", timeout: 15000 }, async () => {
-    const server = http.createServer((_req, res) => {
-        res.writeHead(200, { 'content-type': 'text/plain' });
-        res.write('AAAA');
-        setTimeout(() => res.write('BBBB'), 80);
-        setTimeout(() => res.end('CCCC'), 160);
-    });
-    const port = await tcpListen(server);
-    try {
-        const events = await collect((record, done) => {
-            const req = http.request({ host: '127.0.0.1', port, path: '/', agent: false }, (res) => {
-                res.on('data', (c: Buffer) => { record('data:' + c.length); res.destroy(); });
-                res.on('aborted', () => record('aborted'));
-                res.on('close', () => { record('close:complete=' + res.complete); done(); });
-                res.on('error', (e: any) => record('res-error:' + e.code));
+Deno.test({ name: 'http client: cancelling an incomplete response releases the pooled transport', timeout: 45000 }, async () => {
+    for (const secure of [false, true]) {
+        for (const cancellation of ['response', 'request', 'error', 'signal', 'abort'] as const) {
+            const label = `${secure ? 'https' : 'http'}: ${cancellation}`;
+            await withPooledServer(secure, (req, res) => {
+                if (req.url === '/hold') res.write('FIRST');
+                else res.end('QUEUED');
+            }, async (get, agent) => {
+                const controller = new AbortController();
+                const requestErrors: LifecycleError[] = [];
+                const responseErrors: LifecycleError[] = [];
+                const events: string[] = [];
+                let requestCloses = 0;
+                let responseCloses = 0;
+                let socketCloses = 0;
+                let aborted = 0;
+                let ended = 0;
+                let abortEvents = 0;
+                let socketDestroyedAtRequestError: boolean | undefined;
+                let request!: http.ClientRequest;
+                let closeRequest!: () => void;
+                const requestClosed = new Promise<void>((resolve) => { closeRequest = resolve; });
+                const active = new Promise<{
+                    response: http.IncomingMessage;
+                    socket: net.Socket;
+                    responseClosed: Promise<void>;
+                    socketClosed: Promise<void>;
+                }>((resolve, reject) => {
+                    request = get('/hold', (response) => {
+                        const socket = response.socket;
+                        const socketClosed = new Promise<void>((done) => {
+                            socket.on('close', () => { socketCloses++; done(); });
+                        });
+                        const responseClosed = new Promise<void>((done) => {
+                            response.on('close', () => { responseCloses++; done(); });
+                        });
+                        response.on('aborted', () => { aborted++; });
+                        response.on('aborted', () => { events.push('response-aborted'); });
+                        response.on('end', () => { ended++; });
+                        response.on('error', (error) => { responseErrors.push(error); events.push('response-error'); });
+                        response.once('data', () => resolve({ response, socket, responseClosed, socketClosed }));
+                    }, controller.signal);
+                    request.on('abort', () => { abortEvents++; });
+                    request.on('close', () => { requestCloses++; closeRequest(); });
+                    request.on('error', (error) => {
+                        requestErrors.push(error);
+                        events.push('request-error');
+                        socketDestroyedAtRequestError = request.socket.destroyed;
+                        reject(error);
+                    });
+                });
+                const { response, socket, responseClosed, socketClosed } = await within(active);
+                const queued = new Promise<string>((resolve, reject) => {
+                    const next = get('/queued', (res) => {
+                        let body = '';
+                        res.setEncoding('utf8');
+                        res.on('data', (chunk: string) => { body += chunk; });
+                        res.once('end', () => resolve(body));
+                        res.once('error', reject);
+                    });
+                    next.on('error', reject);
+                });
+                void queued.catch(() => {});
+                strictEqual(Object.values(agent.requests).flat().length, 1, label);
+                const suppliedError = Object.assign(new Error('cancel request'), { code: 'CUSTOM' });
+                if (cancellation === 'response') response.destroy();
+                else if (cancellation === 'signal') controller.abort();
+                else if (cancellation === 'abort') request.abort();
+                else request.destroy(cancellation === 'error' ? suppliedError : undefined);
+                const [, , , body] = await within(Promise.all([responseClosed, socketClosed, requestClosed, queued]));
+                strictEqual(body, 'QUEUED', label);
+                strictEqual(socket.destroyed, true, label);
+                strictEqual(response.destroyed, true, label);
+                strictEqual(response.complete, false, label);
+                strictEqual(response.aborted, true, label);
+                deepStrictEqual([requestCloses, responseCloses, socketCloses, aborted, ended], [1, 1, 1, 1, 0], label);
+                deepStrictEqual(Object.values(agent.requests).flat(), [], label);
+                deepStrictEqual(responseErrors.map((error) => error.code), cancellation === 'response' ? [] : ['ECONNRESET'], label);
+                strictEqual(events[0], cancellation === 'signal' || cancellation === 'error' ? 'request-error' : 'response-aborted', label);
+                strictEqual(abortEvents, cancellation === 'abort' ? 1 : 0, label);
+                strictEqual(request.aborted, cancellation === 'abort', label);
+                if (cancellation === 'signal' || cancellation === 'error') {
+                    strictEqual(socketDestroyedAtRequestError, true, label);
+                }
+                if (cancellation === 'signal') {
+                    strictEqual(requestErrors.length, 1, label);
+                    strictEqual(requestErrors[0].name, 'AbortError', label);
+                    strictEqual(requestErrors[0].code, 'ABORT_ERR', label);
+                } else if (cancellation === 'error') {
+                    deepStrictEqual(requestErrors, [suppliedError], label);
+                    strictEqual(requestErrors[0], suppliedError, label);
+                } else {
+                    deepStrictEqual(requestErrors, [], label);
+                }
             });
-            req.on('error', (e: any) => record('req-error:' + e.code));
-            req.end();
-        });
-        ok(events.includes('aborted'), `destroying an incomplete response must emit 'aborted'; got ${JSON.stringify(events)}`);
-        ok(events.includes('close:complete=false'), `got ${JSON.stringify(events)}`);
-    } finally {
-        await tcpClose(server);
+        }
     }
 });
 
-Deno.test({ name: 'http client: a complete response is not marked aborted by destroy()', timeout: 15000 }, async () => {
-    const server = http.createServer((_req, res) => {
-        res.writeHead(200, { 'content-type': 'text/plain' });
-        res.end('DONE');
-    });
-    const port = await tcpListen(server);
-    try {
-        const result = await new Promise<{ aborted: boolean; sawAborted: boolean }>((resolve, reject) => {
-            const req = http.request({ host: '127.0.0.1', port, path: '/', agent: false }, (res) => {
-                let sawAborted = false;
-                res.on('aborted', () => { sawAborted = true; });
-                res.resume();
-                res.on('end', () => {
-                    res.destroy();
-                    setTimeout(() => resolve({ aborted: res.aborted, sawAborted }), 50);
-                });
+Deno.test({ name: 'http client: completed owners cannot destroy a reused pooled transport', timeout: 20000 }, async () => {
+    for (const secure of [false, true]) {
+        const label = secure ? 'https' : 'http';
+        let finishNext!: () => void;
+        await withPooledServer(secure, (req, res) => {
+            if (req.url === '/next') {
+                finishNext = () => res.end('DONE');
+                res.write('NEXT');
+            } else {
+                res.end('FIRST');
+            }
+        }, async (get) => {
+            const controller = new AbortController();
+            const errors: Error[] = [];
+            let requestCloses = 0;
+            let responseCloses = 0;
+            let socketCloses = 0;
+            let aborted = 0;
+            let firstRequest!: http.ClientRequest;
+            const first = new Promise<{
+                response: http.IncomingMessage;
+                socket: net.Socket;
+                closed: Promise<void>;
+                body: string;
+            }>((resolve, reject) => {
+                firstRequest = get('/first', (response) => {
+                    const socket = response.socket;
+                    socket.on('close', () => { socketCloses++; });
+                    const closed = new Promise<void>((done) => {
+                        response.on('close', () => { responseCloses++; done(); });
+                    });
+                    let body = '';
+                    response.setEncoding('utf8');
+                    response.on('data', (chunk: string) => { body += chunk; });
+                    response.on('aborted', () => { aborted++; });
+                    response.on('error', (error) => { errors.push(error); reject(error); });
+                    response.once('end', () => resolve({ response, socket, closed, body }));
+                }, controller.signal);
+                firstRequest.on('error', (error) => { errors.push(error); reject(error); });
+                firstRequest.on('close', () => { requestCloses++; });
             });
-            req.on('error', reject);
-            req.end();
+            const requestClosed = new Promise<void>((resolve) => firstRequest.once('close', resolve));
+            const { response, socket, closed, body } = await within(first);
+            await within(Promise.all([closed, requestClosed]));
+            strictEqual(body, 'FIRST', label);
+            let nextRequest!: http.ClientRequest;
+            let nextSocket: net.Socket | undefined;
+            let started!: () => void;
+            const nextStarted = new Promise<void>((resolve) => { started = resolve; });
+            const next = new Promise<string>((resolve, reject) => {
+                nextRequest = get('/next', (res) => {
+                    nextSocket = res.socket;
+                    let body = '';
+                    res.setEncoding('utf8');
+                    res.once('data', started);
+                    res.on('data', (chunk: string) => { body += chunk; });
+                    res.once('end', () => resolve(body));
+                    res.once('error', reject);
+                });
+                nextRequest.on('error', reject);
+            });
+            void next.catch(() => {});
+            await within(nextStarted);
+            strictEqual(nextRequest.reusedSocket, true, label);
+            strictEqual(nextSocket, socket, label);
+            response.destroy();
+            firstRequest.destroy();
+            controller.abort();
+            strictEqual(socket.destroyed, false, label);
+            finishNext();
+            strictEqual(await within(next), 'NEXTDONE', label);
+            strictEqual(socket.destroyed, false, label);
+            strictEqual(response.complete, true, label);
+            strictEqual(response.aborted, false, label);
+            deepStrictEqual(errors, [], label);
+            deepStrictEqual([requestCloses, responseCloses, socketCloses, aborted], [1, 1, 0, 0], label);
         });
-        strictEqual(result.aborted, false, 'destroying an already-complete response must not set aborted');
-        strictEqual(result.sawAborted, false, "and must not emit 'aborted'");
-    } finally {
-        await tcpClose(server);
     }
 });
 
