@@ -92,7 +92,7 @@ export class DepScanner {
     async scan(entrySpecPath: string, entryLocalPath: string): Promise<ScanResult> {
         this.init();
         // Seed with the entry file — resolveAsync will handle local file resolution
-        return this.queueLoopInternal([{ spec: entrySpecPath, parent: `${os.cwd}/<entry>` }]);
+        return this.queueLoopInternal([entrySpecPath], `${os.cwd}/<entry>`);
     }
 
     /** BFS from an explicit specifier set (no entry file). */
@@ -101,12 +101,7 @@ export class DepScanner {
         if (!specifiers.length) {
             return { visited: 0, errors: [], modules: [], edges: [], resolutions: [], scannedParents: [], scannedRequests: [] };
         }
-        const parent = `${parentDir}/<cache>`;
-        const seeds: Array<{ spec: string; parent: string }> = [];
-        for (const spec of specifiers) {
-            seeds.push({ spec, parent });
-        }
-        return this.queueLoopInternal(seeds);
+        return this.queueLoopInternal(specifiers, `${parentDir}/<cache>`);
     }
 
     private init(): void {
@@ -121,7 +116,8 @@ export class DepScanner {
 
     /** Concurrent BFS: pull/resolve/enqueue without batch barriers. */
     private async queueLoopInternal(
-        seeds: Array<{ spec: string; parent: string }>,
+        specifiers: string[],
+        parent: string,
     ): Promise<ScanResult> {
         // Queue holds requests to resolve, retaining source occurrence metadata.
         const queue: Array<ScanQueueItem | undefined> = [];
@@ -140,9 +136,10 @@ export class DepScanner {
             wake();
         };
 
-        for (const [occurrence, seed] of seeds.entries()) {
-            enqueue({ specifier: seed.spec, operation: ModuleOperation.StaticImport }, seed.parent, occurrence);
-            this.scannedParents.add(seed.parent);
+        let occurrence = 0;
+        for (const specifier of specifiers) {
+            enqueue({ specifier, operation: ModuleOperation.StaticImport }, parent, occurrence++);
+            this.scannedParents.add(parent);
         }
 
         if (pending === 0) {
