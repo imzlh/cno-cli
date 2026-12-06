@@ -1,23 +1,9 @@
 import { ok, strictEqual } from 'node:assert';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { close, listen, readUntil, writeAll } from '../_helpers/http-connection';
 
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const encode = (value: string) => new TextEncoder().encode(value);
-
-async function listen(server: Server): Promise<number> {
-    await new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', resolve);
-    });
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('missing server address');
-    return address.port;
-}
-
-async function close(server: Server): Promise<void> {
-    server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
-}
 
 async function waitFor(predicate: () => boolean): Promise<void> {
     const deadline = Date.now() + 3000;
@@ -25,11 +11,6 @@ async function waitFor(predicate: () => boolean): Promise<void> {
         if (Date.now() >= deadline) throw new Error('request state timeout');
         await delay(5);
     }
-}
-
-async function writeAll(conn: Deno.TcpConn, bytes: Uint8Array): Promise<void> {
-    let offset = 0;
-    while (offset < bytes.length) offset += await conn.write(bytes.subarray(offset));
 }
 
 async function upload(conn: Deno.TcpConn, size: number): Promise<void> {
@@ -47,17 +28,6 @@ async function readAll(conn: Deno.TcpConn): Promise<string> {
         const count = await conn.read(buffer);
         if (count === null) return result;
         result += decoder.decode(buffer.subarray(0, count));
-    }
-}
-
-async function readUntil(conn: Deno.TcpConn, marker: string): Promise<void> {
-    const buffer = new Uint8Array(65536);
-    const decoder = new TextDecoder();
-    let received = '';
-    while (!received.includes(marker)) {
-        const count = await conn.read(buffer);
-        if (count === null) throw new Error(`connection closed before ${marker}`);
-        received += decoder.decode(buffer.subarray(0, count));
     }
 }
 

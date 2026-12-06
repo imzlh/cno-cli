@@ -5,13 +5,12 @@
  * proxy fixtures control the clients under test.
  */
 import { ok, strictEqual } from 'node:assert';
-import { createHash } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
 import { createServer as createTlsServer } from 'node:tls';
 import { setRawConnectionHook } from '../../cno/src/utils/network-hooks.ts';
 import { createProxyConnector, type ProxyConfig, type ProxyType } from '../../cno/src/utils/proxy.ts';
 import { close as closeServer } from '../_helpers/network';
-import { SocketReader, connectUpstream, listenServer, type ListeningServer } from '../_helpers/proxy-fixture';
+import { handleHttpProxySocket, handleTargetSocket, listenServer, type HttpProxyRequests, type ListeningServer } from '../_helpers/proxy-fixture';
 
 const ssl = import.meta.use('ssl');
 
@@ -29,72 +28,30 @@ const { WebSocket } = await import('../../cno/src/webapi/websocket.ts');
 
 // --- fixtures ----------------------------------------------------------------
 
-function handleTargetSocket(socket: Socket): void {
-    const reader = new SocketReader(socket);
-    void reader.readUntil(Buffer.from('\r\n\r\n')).then(request => {
-        const text = request.toString();
-        if (text.startsWith('GET /sse ')) {
-            socket.end('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: proxy-sse\n\n');
-            return;
-        }
-        if (text.startsWith('GET /ws ')) {
-            const key = text.match(/sec-websocket-key:\s*([^\r\n]+)/i)?.[1];
-            if (!key) { socket.destroy(); return; }
-            const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
-            socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-            setTimeout(() => socket.write(Buffer.from([0x81, 0x08, ...Buffer.from('proxy-ws')])), 10);
-            return;
-        }
-        socket.end('HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nproxy-ok');
-    }).catch(() => socket.destroy());
+function handleClientTargetSocket(socket: Socket): void {
+    handleTargetSocket(socket);
     socket.on('error', () => {});
 }
 
 async function startTargetServer(): Promise<ListeningServer | null> {
-    return listenServer(createServer(handleTargetSocket));
+    return listenServer(createServer(handleClientTargetSocket));
 }
 
 async function startSecureTargetServer(): Promise<(ListeningServer & { cert: string }) | null> {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
-    const server = createTlsServer({ cert, key }, handleTargetSocket);
+    const server = createTlsServer({ cert, key }, handleClientTargetSocket);
     server.on('tlsClientError', () => {});
     const listening = await listenServer(server);
     return listening ? { ...listening, cert } : null;
 }
 
-async function startHttpProxy(): Promise<(ListeningServer & { connects: string[]; forwards: string[]; authorizations: string[] }) | null> {
-    const connects: string[] = [];
-    const forwards: string[] = [];
-    const authorizations: string[] = [];
+async function startHttpProxy(): Promise<(ListeningServer & HttpProxyRequests) | null> {
+    const requests: HttpProxyRequests = { connects: [], forwards: [], authorizations: [] };
     const listening = await listenServer(createServer((socket: Socket) => {
-        const reader = new SocketReader(socket);
-        void reader.readUntil(Buffer.from('\r\n\r\n')).then(async request => {
-            const text = request.toString();
-            const authorization = text.match(/^proxy-authorization:\s*([^\r\n]+)/im)?.[1];
-            if (authorization) authorizations.push(authorization);
-            const authority = text.match(/^CONNECT\s+([^\s]+)/)?.[1];
-            const absoluteTarget = text.match(/^GET\s+(https?:\/\/[^\s]+)\s+HTTP\/1\.1/)?.[1];
-            if (!authority && !absoluteTarget) { socket.destroy(); return; }
-            const target = authority ? null : new URL(absoluteTarget!);
-            if (authority) connects.push(authority);
-            else forwards.push(absoluteTarget!);
-            const separator = authority?.lastIndexOf(':') ?? -1;
-            const host = authority ? authority.slice(0, separator).replace(/^\[(.*)\]$/, '$1') : target!.hostname;
-            const port = authority ? Number(authority.slice(separator + 1)) : Number(target!.port || 80);
-            const upstream = await connectUpstream(port, host);
-            upstream.on('error', () => socket.destroy());
-            // Detach reader and pause before 200 so a TLS ClientHello cannot race past us.
-            const leftover = reader.takeRest();
-            socket.pause();
-            if (authority) socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-            else upstream.write(request.toString().replace(absoluteTarget!, `${target!.pathname}${target!.search}`));
-            if (leftover.length) upstream.write(leftover);
-            socket.pipe(upstream).pipe(socket);
-            socket.resume();
-        }).catch(() => socket.destroy());
+        handleHttpProxySocket(socket, requests);
         socket.on('error', () => {});
     }));
-    return listening ? { ...listening, connects, forwards, authorizations } : null;
+    return listening ? { ...listening, ...requests } : null;
 }
 
 /**

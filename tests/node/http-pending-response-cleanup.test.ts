@@ -1,23 +1,9 @@
 import { ok, strictEqual } from 'node:assert';
 import { createServer, type Server } from 'node:http';
+import { close, listen, readUntil, writeAll } from '../_helpers/http-connection';
 
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const encode = (value: string) => new TextEncoder().encode(value);
-
-async function listen(server: Server): Promise<number> {
-    await new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', resolve);
-    });
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('missing server address');
-    return address.port;
-}
-
-async function close(server: Server): Promise<void> {
-    server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
-}
 
 async function waitFor(predicate: () => boolean): Promise<void> {
     const deadline = Date.now() + 3000;
@@ -25,23 +11,6 @@ async function waitFor(predicate: () => boolean): Promise<void> {
         if (Date.now() >= deadline) throw new Error('HTTP connection cleanup timeout');
         await delay(5);
     }
-}
-
-async function writeAll(conn: Deno.TcpConn, data: Uint8Array): Promise<void> {
-    let offset = 0;
-    while (offset < data.length) offset += await conn.write(data.subarray(offset));
-}
-
-async function readUntil(conn: Deno.TcpConn, marker: string): Promise<string> {
-    const buffer = new Uint8Array(65536);
-    const decoder = new TextDecoder();
-    let received = '';
-    while (!received.includes(marker)) {
-        const count = await conn.read(buffer);
-        if (count === null) throw new Error(`connection closed before ${marker}`);
-        received += decoder.decode(buffer.subarray(0, count));
-    }
-    return received;
 }
 
 function retainedConnections(server: Server): number {
