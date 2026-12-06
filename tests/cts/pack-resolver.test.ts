@@ -66,7 +66,6 @@ Deno.test('pack resolver: manifest edges precede import maps and external protoc
             edges: {
                 [entry]: edges,
             },
-            bytecodeVersion: 'test',
         };
         resolver.registerPackHandler(new PackHandler(manifest, attr => resolver.profileForRequest(attr)));
 

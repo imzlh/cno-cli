@@ -442,7 +442,7 @@ Deno.test({ name: 'pack command: preserves source kind and edges for extensionle
             type: 'module',
             exports: './index',
         }));
-        writeFileSync(join(packageDir, 'index'), `import { value } from './dep.js'; export { value };\n`);
+        writeFileSync(join(packageDir, 'index'), `/*# sourceMappingURL=REMOVE */import { value } from './dep.js'; export { value };\n`);
         writeFileSync(join(packageDir, 'dep.js'), `export const value = 'EXTENSIONLESS_NPM_OK';\n`);
         writeFileSync(join(projectDir, 'entry.ts'), `import { value } from 'pack-extensionless-npm'; console.log(value);\n`);
 
@@ -467,9 +467,12 @@ Deno.test({ name: 'pack command: preserves source kind and edges for extensionle
             conditions: ['default', 'import', 'module-sync', 'node', 'node-addons'],
             policyVersion: 1,
             target: depId,
-            specifierStart: 22,
-            specifierEnd: 32,
+            specifierStart: 23,
+            specifierEnd: 33,
         }]);
+        const packedSource = decoder.decode(readSourceBlob(decoded, decoded.manifest.modules[indexId!]!, indexId));
+        strictEqual(packedSource.startsWith(' import '), true, packedSource);
+        strictEqual(packedSource.includes('REMOVE'), false, packedSource);
 
         Deno.copyFileSync(join(projectDir, 'app.jspack'), join(runDir, 'app.jspack'));
         const result = await runCno([join(runDir, 'app.jspack')], runDir);

@@ -211,7 +211,9 @@ export async function writePack(
         const captureSource = (localPath: string): SourceSnapshot => {
             const file = captureFile(localPath);
             if (file.source) return file.source;
-            const stripped = stripSourceMappingURL(engine.decodeString(file.raw.bytes));
+            const lang = (localPath === entryInfo.localPath ? options.entryLang : undefined)
+                ?? extname(localPath).slice(1);
+            const stripped = stripSourceMappingURL(engine.decodeString(file.raw.bytes), lang);
             if (stripped.removed > 0) {
                 log.debug('pack', () => `stripped ${stripped.removed} sourceMappingURL annotation(s) from ${localPath}`);
             }
@@ -224,9 +226,9 @@ export async function writePack(
         };
         // Scan the exact bytes embedded in the pack. This keeps typed edge
         // occurrences aligned with sanitized source snapshots.
-        const readSource = (localPath: string): { bytes: Uint8Array; lang?: string } => {
+        const readSource = (localPath: string, resolvedKind?: FileKind): { bytes: Uint8Array; lang?: string } => {
             const lang = localPath === entryInfo.localPath ? options.entryLang : undefined;
-            const fileKind = lang !== undefined ? 'source' : guessFileKind(localPath);
+            const fileKind = lang !== undefined ? 'source' : resolvedKind ?? guessFileKind(localPath);
             const snapshot = fileKind === 'source' ? captureSource(localPath) : captureFile(localPath).raw;
             return { bytes: snapshot.bytes, lang };
         };

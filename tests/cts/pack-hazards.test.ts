@@ -1,6 +1,6 @@
 /**
- * Pack hazard gates: full-byte extract integrity, attribute/view identity,
- * sourceOnly / ABI fallback. Drives shipped pack APIs + cno pack/run.
+ * Pack hazard gates: full-byte integrity, attribute/view identity and source
+ * preservation. Drives shipped pack APIs + cno pack/run.
  */
 import { ok, strictEqual } from 'node:assert';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -14,6 +14,7 @@ import {
 import { bytesEqual, hasExpectedContent, safeExtractBaseName } from '../../cts/src/pack/integrity.ts';
 import { attributeViewId } from '../../cts/src/pack/identity.ts';
 import { sizeBucketForModule, summarizePackSizes } from '../../src/loader/pack-size.ts';
+import { stripSourceMappingURL } from '../../src/loader/pack-sourcemap.ts';
 import { moduleViewRef } from '../../cts/src/types.ts';
 import { PayloadKind } from '../../cts/src/model/module';
 import { schemeId } from '../../cts/src/utils/path.ts';
@@ -118,20 +119,50 @@ Deno.test('pack integrity: full-byte compare rejects same-length tamper', () => 
 });
 
 Deno.test({
-    name: 'pack hazards: sourceOnly modules, ABI fallback, and memory-only load',
+    name: 'pack hazards: source annotations, attribute views, and memory-only load',
     timeout: 120000,
 }, async () => {
     const projectDir = makePosixTempDir('pack-hazard-proj');
     const runDir = makePosixTempDir('pack-hazard-run');
     const cacheDir = makePosixTempDir('pack-hazard-cache');
     try {
+        for (const [lang, source] of [
+            ['js', 'console.log(`A\n//# sourceMappingURL=KEEP\nB`);'],
+            ['js', 'console.log(`A\n/*# sourceMappingURL=KEEP\n*/\nB`);'],
+            ['js', 'const x = "//# sourceMappingURL=KEEP"; const re = /[/*# sourceMappingURL=KEEP]/;'],
+            ['js', '/* Documentation example:\n//# sourceMappingURL=KEEP\n*/'],
+            ['js', '#! /usr/bin/env cno //# sourceMappingURL=KEEP\nconsole.log(1);'],
+            ['jsx', 'const x = <div>\n//# sourceMappingURL=KEEP\n</div>;'],
+            ['tsx', 'const x: unknown = <div>\n/*# sourceMappingURL=KEEP */\n</div>;'],
+            ['ts', 'const x = <string>`\n//# sourceMappingURL=KEEP\n`;'],
+        ]) {
+            const stripped = stripSourceMappingURL(source!, lang!);
+            strictEqual(stripped.text, source);
+            strictEqual(stripped.removed, 0);
+        }
+        const annotated = 'const x = `A${1/*# sourceMappingURL=REMOVE */}B`;\r\n'
+            + '/*@ sourceMappingURL=REMOVE\r\n\u2028\u2029*/console.log(x);//# sourceMappingURL=REMOVE\n';
+        const stripped = stripSourceMappingURL(annotated, 'js');
+        strictEqual(stripped.text, 'const x = `A${1 }B`;\r\n \r\n\u2028\u2029console.log(x); \n');
+        strictEqual(stripped.removed, 3);
+
         writeFileSync(join(projectDir, 'payload.ts'), `export const marker: string = 'HAZARD_SOURCE_OK_';\n`);
         writeFileSync(join(projectDir, 'entry.ts'), `
 import text from './payload.ts' with { type: 'text' };
 import { marker } from './payload.ts';
 console.log('VIEW', text.includes('HAZARD_SOURCE_OK_'));
 console.log('SRC', marker);
+const literal = \`A
+//# sourceMappingURL=KEEP_LITERAL
+/*# sourceMappingURL=KEEP_BLOCK */
+B\`;
+console.log('LITERAL', JSON.stringify(literal));
+function split() { return/*# sourceMappingURL=REMOVE_INLINE */marker; }
+console.log('SPLIT', split());
+/*# sourceMappingURL=REMOVE_BLOCK
+*/console.log('BLOCK');
 console.log('DONE');
+//# sourceMappingURL=REMOVE_LINE
 `.trimStart());
 
         const packed = await runCno(['pack', 'entry.ts', '-q', '-o', 'h.jspack', '--no-oxc'], projectDir, cacheDir);
@@ -140,34 +171,28 @@ console.log('DONE');
         const packBytes = new Uint8Array(readFileSync(packPath));
         const decoded = decodePack(packBytes);
 
-        // Modules whose *own* source contains import attributes must be
-        // sourceOnly — serialized bytecode drops attribute semantics on the
-        // importer, not on the attribute target (which becomes a ctsview:).
-        const entryEntry = decoded.manifest.modules[decoded.manifest.entry];
-        ok(entryEntry?.sourceOnly === true,
-            `entry with import attributes must be sourceOnly: ${JSON.stringify(entryEntry)}`);
+        const entryEntry = decoded.manifest.modules[decoded.manifest.entry]!;
+        strictEqual(entryEntry.payloadKind, PayloadKind.JavaScript);
+        strictEqual(entryEntry.artifact, undefined);
+        const entrySource = decoder.decode(decoded.blob.subarray(
+            entryEntry.source.offset, entryEntry.source.offset + entryEntry.source.length));
+        strictEqual(entrySource.includes('REMOVE_'), false, entrySource);
+        strictEqual(entrySource.includes('KEEP_LITERAL'), true, entrySource);
+        strictEqual(entrySource.includes('KEEP_BLOCK'), true, entrySource);
         const payloadEntries = Object.entries(decoded.manifest.modules)
             .filter(([id]) => id.includes('payload.ts'));
         ok(payloadEntries.length >= 1, 'payload module missing');
 
         Deno.copyFileSync(packPath, join(runDir, 'h.jspack'));
+        const direct = await runCno(['--no-oxc', join(projectDir, 'entry.ts')], projectDir, cacheDir);
+        strictEqual(direct.code, 0, direct.output);
         const warm = await runCno([join(runDir, 'h.jspack')], runDir, cacheDir);
         strictEqual(warm.code, 0, warm.output);
+        strictEqual(warm.output, direct.output);
         strictEqual(warm.output.includes('VIEW true'), true, warm.output);
         strictEqual(warm.output.includes('SRC HAZARD_SOURCE_OK_'), true, warm.output);
         strictEqual(existsSync(join(cacheDir, 'pack-extract')), false,
             'memory pack load must not create pack-extract');
-
-        // ABI mismatch: force source fallback path (still sourceOnly-safe).
-        const abi: PackManifest = structuredClone(decoded.manifest);
-        abi.bytecodeVersion = 'incompatible-hazard-abi';
-        const abiPath = join(runDir, 'h-abi.jspack');
-        writeFileSync(abiPath, encodePack(abi, decoded.blob));
-        const abiRun = await runCno([abiPath], runDir, cacheDir);
-        strictEqual(abiRun.code, 0, abiRun.output);
-        strictEqual(abiRun.output.includes('VIEW true'), true, abiRun.output);
-        strictEqual(abiRun.output.includes('DONE'), true, abiRun.output);
-        strictEqual(existsSync(join(cacheDir, 'pack-extract')), false);
 
         // cno pack must not leave a project cts.lock (cache-owned side effect).
         strictEqual(existsSync(join(projectDir, 'cts.lock')), false);
