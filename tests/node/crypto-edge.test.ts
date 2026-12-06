@@ -877,21 +877,6 @@ Deno.test('crypto upstream: ECDH invalid points expose the Node error code', () 
     });
 });
 
-Deno.test('crypto upstream: diffieHellman accepts generated EC KeyObjects', () => {
-    const alice = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const bob = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const left = crypto.diffieHellman({ privateKey: alice.privateKey, publicKey: bob.publicKey });
-    const right = crypto.diffieHellman({ privateKey: bob.privateKey, publicKey: alice.publicKey });
-    strictEqual(left.toString('hex'), right.toString('hex'));
-    strictEqual(alice.privateKey.asymmetricKeyDetails?.namedCurve, 'P-256');
-});
-
-/* diffieHellman used to require BOTH keys to be `raw` EC -- the only shape our
- * own generateKeyPairSync('ec') produces -- so every other origin threw
- * "Only raw EC KeyObjects are supported by diffieHellman". That rejected X25519
- * (generated as PKCS#8/SPKI DER) and anything from createPrivateKey/
- * createPublicKey on a PEM, i.e. the two ways real callers obtain keys. */
-
 Deno.test('crypto upstream: diffieHellman derives the RFC 7748 X25519 test vector', () => {
     // RFC 7748 s.6.1, so this pins the derived bytes and not merely symmetry.
     const privateKey = crypto.createPrivateKey({
@@ -918,46 +903,38 @@ Deno.test('crypto upstream: diffieHellman derives the RFC 7748 X25519 test vecto
     );
 });
 
-Deno.test('crypto upstream: diffieHellman agrees for generated X25519 and X448 pairs', () => {
-    for (const [type, length] of [['x25519', 32], ['x448', 56]] as const) {
-        const alice = crypto.generateKeyPairSync(type);
-        const bob = crypto.generateKeyPairSync(type);
-        const left = crypto.diffieHellman({ privateKey: alice.privateKey, publicKey: bob.publicKey });
-        const right = crypto.diffieHellman({ privateKey: bob.privateKey, publicKey: alice.publicKey });
-        strictEqual(left.length, length, `${type} secret length`);
-        strictEqual(left.toString('hex'), right.toString('hex'), `${type} agreement`);
-    }
-});
-
-Deno.test('crypto upstream: diffieHellman accepts EC KeyObjects reloaded from PEM', () => {
-    for (const [namedCurve, length] of [['prime256v1', 32], ['secp384r1', 48], ['secp521r1', 66]] as const) {
-        const alice = crypto.generateKeyPairSync('ec', { namedCurve });
-        const bob = crypto.generateKeyPairSync('ec', { namedCurve });
-        // Round-tripping through PEM is what a key loaded from disk looks like.
-        const reloadPrivate = (key: crypto.KeyObject) =>
-            crypto.createPrivateKey(key.export({ type: 'pkcs8', format: 'pem' }) as string);
-        const reloadPublic = (key: crypto.KeyObject) =>
-            crypto.createPublicKey(key.export({ type: 'spki', format: 'pem' }) as string);
-
+for (const { name, create, length, pem } of [
+    { name: 'P-256', create: () => crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }), length: 32, pem: false },
+    { name: 'x25519', create: () => crypto.generateKeyPairSync('x25519'), length: 32, pem: false },
+    { name: 'x448', create: () => crypto.generateKeyPairSync('x448'), length: 56, pem: false },
+    { name: 'prime256v1', create: () => crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' }), length: 32, pem: true },
+    { name: 'secp384r1', create: () => crypto.generateKeyPairSync('ec', { namedCurve: 'secp384r1' }), length: 48, pem: true },
+    { name: 'secp521r1', create: () => crypto.generateKeyPairSync('ec', { namedCurve: 'secp521r1' }), length: 66, pem: true },
+]) {
+    Deno.test(`crypto upstream: diffieHellman ${pem ? 'PEM-reloaded EC' : 'generated'} KeyObjects agree (${name})`, () => {
+        const alice = create();
+        const bob = create();
+        const privateKey = (key: crypto.KeyObject) => pem
+            ? crypto.createPrivateKey(key.export({ type: 'pkcs8', format: 'pem' })) : key;
+        const publicKey = (key: crypto.KeyObject) => pem
+            ? crypto.createPublicKey(key.export({ type: 'spki', format: 'pem' })) : key;
         const left = crypto.diffieHellman({
-            privateKey: reloadPrivate(alice.privateKey),
-            publicKey: reloadPublic(bob.publicKey),
+            privateKey: privateKey(alice.privateKey), publicKey: publicKey(bob.publicKey),
         });
         const right = crypto.diffieHellman({
-            privateKey: reloadPrivate(bob.privateKey),
-            publicKey: reloadPublic(alice.publicKey),
+            privateKey: privateKey(bob.privateKey), publicKey: publicKey(alice.publicKey),
         });
-        strictEqual(left.length, length, `${namedCurve} secret length`);
-        strictEqual(left.toString('hex'), right.toString('hex'), `${namedCurve} agreement`);
-
-        // A raw KeyObject paired with an encoded one must reach the same secret.
-        const mixed = crypto.diffieHellman({
-            privateKey: alice.privateKey,
-            publicKey: reloadPublic(bob.publicKey),
-        });
-        strictEqual(mixed.toString('hex'), left.toString('hex'), `${namedCurve} mixed raw/encoded`);
-    }
-});
+        strictEqual(left.length, length, `${name} secret length`);
+        strictEqual(left.toString('hex'), right.toString('hex'), `${name} agreement`);
+        if (pem) {
+            // A raw private key and PEM-reloaded public key must reach the same secret.
+            const mixed = crypto.diffieHellman({ privateKey: alice.privateKey, publicKey: publicKey(bob.publicKey) });
+            strictEqual(mixed.toString('hex'), left.toString('hex'), `${name} mixed raw/encoded`);
+        } else if (name === 'P-256') {
+            strictEqual(alice.privateKey.asymmetricKeyDetails?.namedCurve, 'P-256');
+        }
+    });
+}
 
 Deno.test('crypto upstream: diffieHellman rejects mismatched and non-agreement keys', () => {
     const x25519 = crypto.generateKeyPairSync('x25519');
