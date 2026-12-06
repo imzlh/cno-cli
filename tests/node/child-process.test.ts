@@ -1,6 +1,6 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import { spawn, exec, execFile, execFileSync, execSync, fork, spawnSync } from 'node:child_process';
-import type { ExecException } from 'node:child_process';
+import type { ExecException, ForkOptions } from 'node:child_process';
 import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
 import * as fs from 'node:fs';
@@ -15,6 +15,24 @@ const nativeError = import.meta.use('error');
 function tinyChild(shCode: string, jsCode: string): { cmd: string; args: string[] } {
     if (Deno.build.os === 'windows') return { cmd: process.execPath, args: ['-e', jsCode] };
     return { cmd: '/bin/sh', args: ['-c', shCode] };
+}
+
+function withForkScript(
+    prefix: string,
+    source: string,
+    run: (child: ReturnType<typeof fork>) => Promise<void>,
+    options: Pick<ForkOptions, 'serialization'> = {},
+): Promise<void> {
+    return withTempDir(prefix, (dir) => {
+        const script = join(dir, 'child.js');
+        fs.writeFileSync(script, source);
+        const child = fork(script, [], {
+            silent: true,
+            env: { ...process.env, CTS_DISABLE_CACHE: 'true' },
+            ...options,
+        });
+        return run(child);
+    });
 }
 
 Deno.test({ name: 'child_process: spawn non-zero exit code surfaces in callback', timeout: 10000 }, async () => {
@@ -806,76 +824,55 @@ Deno.test({ name: 'child_process upstream: kill can be called repeatedly without
     });
 });
 
-Deno.test({ name: 'child_process upstream: fork buffers child messages until listener is attached', timeout: 10000 }, async () => {
-    await withTempDir('child-process-ipc-buffer', async (dir) => {
-        const script = join(dir, 'child.js');
-        fs.writeFileSync(script, `
+Deno.test({ name: 'child_process upstream: fork buffers child messages until listener is attached', timeout: 10000 }, () => withForkScript('child-process-ipc-buffer', `
             process.send('hello');
             process.send('world');
             console.error('sent messages');
             process.on('message', (message) => {
                 if (message === 'ready') process.disconnect();
             });
-        `);
-
-        const child = fork(script, [], {
-            silent: true,
-            env: { ...process.env, CTS_DISABLE_CACHE: 'true' },
+        `, async (child) => {
+    const messages: unknown[] = [];
+    await new Promise<void>((resolve, reject) => {
+        child.on('error', reject);
+        child.stderr?.on('data', (chunk) => {
+            if (!String(chunk).includes('sent messages')) return;
+            child.on('message', (message) => messages.push(message));
+            child.send('ready');
         });
-        const messages: unknown[] = [];
-        await new Promise<void>((resolve, reject) => {
-            child.on('error', reject);
-            child.stderr?.on('data', (chunk) => {
-                if (!String(chunk).includes('sent messages')) return;
-                child.on('message', (message) => messages.push(message));
-                child.send('ready');
-            });
-            child.on('close', () => resolve());
-        });
-
-        deepStrictEqual(messages, ['hello', 'world']);
+        child.on('close', () => resolve());
     });
-});
 
-Deno.test({ name: 'child_process: fork child exits after IPC listener is removed', timeout: 10000 }, async () => {
-    await withTempDir('child-process-ipc-unref', async (dir) => {
-        const script = join(dir, 'child.js');
-        fs.writeFileSync(script, `
+    deepStrictEqual(messages, ['hello', 'world']);
+}));
+
+Deno.test({ name: 'child_process: fork child exits after IPC listener is removed', timeout: 10000 }, () => withForkScript('child-process-ipc-unref', `
             const onMessage = () => {};
             process.on('message', onMessage);
             process.off('message', onMessage);
             process.stdout.write('removed');
-        `);
+        `, async (child) => {
+    const timeout = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+    }, 3000);
 
-        const child = fork(script, [], {
-            silent: true,
-            env: { ...process.env, CTS_DISABLE_CACHE: 'true' },
+    try {
+        const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string }>((resolve, reject) => {
+            let stdout = '';
+            child.stdout?.on('data', (chunk) => (stdout += decodeUtf8(chunk)));
+            child.on('error', reject);
+            child.on('close', (code, signal) => resolve({ code, signal, stdout }));
         });
-        const timeout = setTimeout(() => {
-            try { child.kill('SIGKILL'); } catch {}
-        }, 3000);
+        strictEqual(result.code, 0);
+        strictEqual(result.signal, null);
+        strictEqual(result.stdout, 'removed');
+    } finally {
+        clearTimeout(timeout);
+        try { child.kill('SIGKILL'); } catch {}
+    }
+}));
 
-        try {
-            const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string }>((resolve, reject) => {
-                let stdout = '';
-                child.stdout?.on('data', (chunk) => (stdout += decodeUtf8(chunk)));
-                child.on('error', reject);
-                child.on('close', (code, signal) => resolve({ code, signal, stdout }));
-            });
-            strictEqual(result.code, 0);
-            strictEqual(result.signal, null);
-            strictEqual(result.stdout, 'removed');
-        } finally {
-            clearTimeout(timeout);
-            try { child.kill('SIGKILL'); } catch {}
-        }
-    });
-});
-
-Deno.test({ name: 'child_process upstream: fork json IPC serializes typed array views as arrays', timeout: 10000 }, async () => {
-    await withTempDir('child-process-ipc-json', async (dir) => {
-        const script = join(dir, 'child.js');
-        fs.writeFileSync(script, `
+Deno.test({ name: 'child_process upstream: fork json IPC serializes typed array views as arrays', timeout: 10000 }, () => withForkScript('child-process-ipc-json', `
             const shared = new SharedArrayBuffer(3);
             new Uint8Array(shared).set([4, 5, 6]);
             process.send({
@@ -883,28 +880,19 @@ Deno.test({ name: 'child_process upstream: fork json IPC serializes typed array 
                 nested: { shared: new Uint8Array(shared) },
             });
             process.disconnect();
-        `);
-
-        const child = fork(script, [], {
-            silent: true,
-            env: { ...process.env, CTS_DISABLE_CACHE: 'true' },
-        });
-        const message = await new Promise<unknown>((resolve, reject) => {
-            child.on('message', resolve);
-            child.on('error', reject);
-        });
-
-        deepStrictEqual(message, {
-            bytes: [1, 2, 3],
-            nested: { shared: [4, 5, 6] },
-        });
+        `, async (child) => {
+    const message = await new Promise<unknown>((resolve, reject) => {
+        child.on('message', resolve);
+        child.on('error', reject);
     });
-});
 
-Deno.test({ name: 'child_process upstream: fork advanced IPC preserves structured values', timeout: 10000 }, async () => {
-    await withTempDir('child-process-ipc-advanced', async (dir) => {
-        const script = join(dir, 'child.js');
-        fs.writeFileSync(script, `
+    deepStrictEqual(message, {
+        bytes: [1, 2, 3],
+        nested: { shared: [4, 5, 6] },
+    });
+}));
+
+Deno.test({ name: 'child_process upstream: fork advanced IPC preserves structured values', timeout: 10000 }, () => withForkScript('child-process-ipc-advanced', `
             process.on('message', (message) => {
                 process.send({
                     big: message.big + 1n,
@@ -915,53 +903,37 @@ Deno.test({ name: 'child_process upstream: fork advanced IPC preserves structure
                 });
                 process.disconnect();
             });
-        `);
-
-        const child = fork(script, [], {
-            silent: true,
-            env: { ...process.env, CTS_DISABLE_CACHE: 'true' },
-            serialization: 'advanced',
+        `, async (child) => {
+    const reply = await new Promise<any>((resolve, reject) => {
+        child.on('message', resolve);
+        child.on('error', reject);
+        child.send({
+            big: 41n,
+            view: new Uint8Array([1, 2, 3]),
+            map: new Map([['key', 'value']]),
+            set: new Set([7]),
         });
-        const reply = await new Promise<any>((resolve, reject) => {
-            child.on('message', resolve);
-            child.on('error', reject);
-            child.send({
-                big: 41n,
-                view: new Uint8Array([1, 2, 3]),
-                map: new Map([['key', 'value']]),
-                set: new Set([7]),
-            });
-        });
-
-        strictEqual(reply.big, 42n);
-        ok(reply.view instanceof Uint8Array);
-        deepStrictEqual(Array.from(reply.view), [4, 5, 6]);
-        deepStrictEqual(reply.receivedView, [1, 2, 3]);
-        strictEqual(reply.mapValue, 'value');
-        strictEqual(reply.setHas, true);
     });
-});
 
-Deno.test({ name: 'child_process upstream: send after IPC close reports ERR_IPC_CHANNEL_CLOSED', timeout: 10000 }, async () => {
-    await withTempDir('child-process-ipc-closed', async (dir) => {
-        const script = join(dir, 'child.js');
-        fs.writeFileSync(script, 'process.disconnect();\n');
+    strictEqual(reply.big, 42n);
+    ok(reply.view instanceof Uint8Array);
+    deepStrictEqual(Array.from(reply.view), [4, 5, 6]);
+    deepStrictEqual(reply.receivedView, [1, 2, 3]);
+    strictEqual(reply.mapValue, 'value');
+    strictEqual(reply.setHas, true);
+}, { serialization: 'advanced' }));
 
-        const child = fork(script, [], {
-            silent: true,
-            env: { ...process.env, CTS_DISABLE_CACHE: 'true' },
+Deno.test({ name: 'child_process upstream: send after IPC close reports ERR_IPC_CHANNEL_CLOSED', timeout: 10000 }, () => withForkScript('child-process-ipc-closed', 'process.disconnect();\n', async (child) => {
+    const code = await new Promise<string | undefined>((resolve, reject) => {
+        child.on('error', reject);
+        child.on('disconnect', () => {
+            const sent = child.send('late', (error) => resolve((error as NodeJS.ErrnoException | null)?.code));
+            strictEqual(sent, false);
         });
-        const code = await new Promise<string | undefined>((resolve, reject) => {
-            child.on('error', reject);
-            child.on('disconnect', () => {
-                const sent = child.send('late', (error) => resolve((error as NodeJS.ErrnoException | null)?.code));
-                strictEqual(sent, false);
-            });
-        });
-
-        strictEqual(code, 'ERR_IPC_CHANNEL_CLOSED');
     });
-});
+
+    strictEqual(code, 'ERR_IPC_CHANNEL_CLOSED');
+}));
 
 Deno.test({ name: 'child_process upstream: spawn supports ipc stdio entry outside fd 3 tuple shape', timeout: 10000 }, async () => {
     await withTempDir('child-process-stdio-ipc', async (dir) => {
@@ -1038,94 +1010,76 @@ Deno.test({ name: 'child_process upstream: spawn exposes extra pipe stdio entrie
 // unidirectional: child->parent worked while every parent->child send() failed
 // EPIPE (-4047). Node reference, measured on v24.18.0: send() === true, then
 // messages ["ready", {"echo":{"hello":1}}].
-Deno.test({ name: 'child_process upstream: fork IPC round-trips parent send to child and back', timeout: 15000 }, async () => {
-    await withTempDir('child-process-ipc-roundtrip', async (dir) => {
-        const script = join(dir, 'child.js');
-        fs.writeFileSync(script, `
+Deno.test({ name: 'child_process upstream: fork IPC round-trips parent send to child and back', timeout: 15000 }, () => withForkScript('child-process-ipc-roundtrip', `
             process.send('ready');
             process.on('message', (m) => {
                 process.send({ echo: m });
                 process.disconnect();
             });
-        `);
+        `, async (child) => {
+    const messages: unknown[] = [];
+    let sendReturned: unknown = '<send never called>';
+    let sendCallbackError: unknown = '<callback never fired>';
 
-        const child = fork(script, [], {
-            silent: true,
-            env: { ...process.env, CTS_DISABLE_CACHE: 'true' },
-        });
-        const messages: unknown[] = [];
-        let sendReturned: unknown = '<send never called>';
-        let sendCallbackError: unknown = '<callback never fired>';
-
-        try {
-            await new Promise<void>((resolve, reject) => {
-                child.on('error', reject);
-                child.on('message', (message) => {
-                    messages.push(message);
-                    if (messages.length !== 1) return;
-                    sendReturned = child.send({ hello: 1 }, (error) => {
-                        sendCallbackError = error === null || error === undefined ? null : String(error);
-                    });
+    try {
+        await new Promise<void>((resolve, reject) => {
+            child.on('error', reject);
+            child.on('message', (message) => {
+                messages.push(message);
+                if (messages.length !== 1) return;
+                sendReturned = child.send({ hello: 1 }, (error) => {
+                    sendCallbackError = error === null || error === undefined ? null : String(error);
                 });
-                child.on('close', () => resolve());
             });
+            child.on('close', () => resolve());
+        });
 
-            deepStrictEqual(messages[0], 'ready', 'child->parent direction must deliver the first message');
-            strictEqual(sendReturned, true, `parent->child send() must return true, got ${String(sendReturned)} (callback error: ${String(sendCallbackError)})`);
-            strictEqual(sendCallbackError, null, `send() must not report a write error, got ${String(sendCallbackError)}`);
-            deepStrictEqual(messages, ['ready', { echo: { hello: 1 } }], 'the child must receive the payload and echo it back');
-        } finally {
-            try { child.kill('SIGKILL'); } catch {}
-        }
-    });
-});
+        deepStrictEqual(messages[0], 'ready', 'child->parent direction must deliver the first message');
+        strictEqual(sendReturned, true, `parent->child send() must return true, got ${String(sendReturned)} (callback error: ${String(sendCallbackError)})`);
+        strictEqual(sendCallbackError, null, `send() must not report a write error, got ${String(sendCallbackError)}`);
+        deepStrictEqual(messages, ['ready', { echo: { hello: 1 } }], 'the child must receive the payload and echo it back');
+    } finally {
+        try { child.kill('SIGKILL'); } catch {}
+    }
+}));
 
-Deno.test({ name: 'child_process upstream: fork IPC survives repeated parent sends in both directions', timeout: 15000 }, async () => {
-    await withTempDir('child-process-ipc-pingpong', async (dir) => {
-        const script = join(dir, 'child.js');
-        fs.writeFileSync(script, `
+Deno.test({ name: 'child_process upstream: fork IPC survives repeated parent sends in both directions', timeout: 15000 }, () => withForkScript('child-process-ipc-pingpong', `
             process.on('message', (m) => {
                 if (m === 'stop') { process.disconnect(); return; }
                 process.send(m * 2);
             });
             process.send('go');
-        `);
+        `, async (child) => {
+    const replies: number[] = [];
+    const sendResults: unknown[] = [];
+    const sendErrors: string[] = [];
+    // Supplying a callback keeps a write failure off the 'error' event, so a
+    // broken channel surfaces as a failed assertion rather than a rejection.
+    const record = (error: Error | null) => { if (error) sendErrors.push(String(error)); };
 
-        const child = fork(script, [], {
-            silent: true,
-            env: { ...process.env, CTS_DISABLE_CACHE: 'true' },
-        });
-        const replies: number[] = [];
-        const sendResults: unknown[] = [];
-        const sendErrors: string[] = [];
-        // Supplying a callback keeps a write failure off the 'error' event, so a
-        // broken channel surfaces as a failed assertion rather than a rejection.
-        const record = (error: Error | null) => { if (error) sendErrors.push(String(error)); };
-
-        try {
-            await new Promise<void>((resolve, reject) => {
-                child.on('error', reject);
-                child.on('message', (message) => {
-                    if (message === 'go') {
-                        for (const n of [1, 2, 3, 4, 5]) sendResults.push(child.send(n, record));
-                        // Nothing will come back on a broken channel; stop waiting.
-                        if (sendResults.some((r) => r === false)) child.kill('SIGKILL');
-                        return;
-                    }
-                    replies.push(message as number);
-                    if (replies.length === 5) sendResults.push(child.send('stop', record));
-                });
-                child.on('close', () => resolve());
+    try {
+        await new Promise<void>((resolve, reject) => {
+            child.on('error', reject);
+            child.on('message', (message) => {
+                if (message === 'go') {
+                    for (const n of [1, 2, 3, 4, 5]) sendResults.push(child.send(n, record));
+                    // Nothing will come back on a broken channel; stop waiting.
+                    if (sendResults.some((r) => r === false)) child.kill('SIGKILL');
+                    return;
+                }
+                replies.push(message as number);
+                if (replies.length === 5) sendResults.push(child.send('stop', record));
             });
+            child.on('close', () => resolve());
+        });
 
-            deepStrictEqual(sendErrors, [], `no send() may report a write error, got ${sendErrors.join('; ')}`);
-            deepStrictEqual(sendResults, [true, true, true, true, true, true], 'every send() must succeed');
-            deepStrictEqual(replies, [2, 4, 6, 8, 10], 'each payload must reach the child intact');
-        } finally {
-            try { child.kill('SIGKILL'); } catch {}
-        }
-    });
-});
+        deepStrictEqual(sendErrors, [], `no send() may report a write error, got ${sendErrors.join('; ')}`);
+        deepStrictEqual(sendResults, [true, true, true, true, true, true], 'every send() must succeed');
+        deepStrictEqual(replies, [2, 4, 6, 8, 10], 'each payload must reach the child intact');
+    } finally {
+        try { child.kill('SIGKILL'); } catch {}
+    }
+}));
 
 Deno.test({ name: 'child_process upstream: fork execArgv conditions affect child package exports', timeout: 10000 }, async () => {
     await withTempDir('child-process-fork-conditions', async (dir) => {
