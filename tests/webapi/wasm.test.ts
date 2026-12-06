@@ -671,16 +671,6 @@ Deno.test('WebAssembly: JS callback re-export identity is per Instance', () => {
     strictEqual(first.a(), 31);
 });
 
-Deno.test('WebAssembly: Memory.grow increases size and replaces its buffer', () => {
-    const mem = new WebAssembly.Memory({ initial: 1 });
-    const before = mem.buffer;
-    ok(before instanceof ArrayBuffer);
-    const byteLength = before.byteLength;
-    strictEqual(mem.grow(1), 1);
-    strictEqual(mem.buffer.byteLength, byteLength + 65536);
-    ok(before !== mem.buffer, 'buffer reference must update after grow');
-});
-
 Deno.test('WebAssembly: standalone Table preserves function values', () => {
     const tbl = new WebAssembly.Table({ initial: 2, element: 'anyfunc' });
     strictEqual(tbl.length, 2);

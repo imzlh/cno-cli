@@ -1,6 +1,7 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
 import { TOML } from '../../cno/src/bun/utils/toml.ts';
+import { shadowBufferGetters } from '../_helpers/bun-parser';
 
 denoTest('document syntax and constructor restrictions', () => {
     throws(() => new (TOML.parse as any)('a=1'), TypeError);
@@ -69,20 +70,12 @@ denoTest('byte inputs use intrinsic windows and empty invalidated views', () => 
     const encoder = new TextEncoder();
     const backing = encoder.encode('xxa=1yy').buffer;
     for (const view of [new Uint8Array(backing, 2, 3), new DataView(backing, 2, 3)]) {
-        for (const key of ['buffer', 'byteOffset', 'byteLength']) {
-            Object.defineProperty(view, key, {
-                configurable: true,
-                get() { throw new Error(`shadowed ${key} getter ran`); },
-            });
-        }
+        shadowBufferGetters(view);
         deepStrictEqual(TOML.parse(view), { a: 1 });
     }
 
     const raw = encoder.encode('a=1').buffer;
-    Object.defineProperty(raw, 'byteLength', {
-        configurable: true,
-        get() { throw new Error('shadowed byteLength getter ran'); },
-    });
+    shadowBufferGetters(raw, ['byteLength']);
     deepStrictEqual(TOML.parse(raw), { a: 1 });
 
     if (typeof SharedArrayBuffer === 'function') {
@@ -90,30 +83,17 @@ denoTest('byte inputs use intrinsic windows and empty invalidated views', () => 
         new Uint8Array(shared).set(encoder.encode('a=1'));
         deepStrictEqual(TOML.parse(new Uint8Array(shared)), { a: 1 });
         const view = new DataView(shared);
-        for (const key of ['buffer', 'byteOffset', 'byteLength']) {
-            Object.defineProperty(view, key, {
-                configurable: true,
-                get() { throw new Error(`shadowed ${key} getter ran`); },
-            });
-        }
-        Object.defineProperty(shared, 'byteLength', {
-            configurable: true,
-            get() { throw new Error('shadowed byteLength getter ran'); },
-        });
+        shadowBufferGetters(view);
+        shadowBufferGetters(shared, ['byteLength']);
         deepStrictEqual(TOML.parse(view), { a: 1 });
         deepStrictEqual(TOML.parse(shared), { a: 1 });
     }
 
-    for (const makeInput of [
-        (buffer: ArrayBuffer): ArrayBuffer | ArrayBufferView => buffer,
-        (buffer: ArrayBuffer): ArrayBuffer | ArrayBufferView => new Uint8Array(buffer),
-        (buffer: ArrayBuffer): ArrayBuffer | ArrayBufferView => new DataView(buffer),
-    ]) {
-        const buffer = encoder.encode('a=1').buffer;
-        const input = makeInput(buffer);
-        structuredClone(buffer, { transfer: [buffer] });
-        deepStrictEqual(TOML.parse(input), {});
-    }
+    const buffer = encoder.encode('a=1').buffer;
+    const typed = new Uint8Array(buffer);
+    const data = new DataView(buffer);
+    structuredClone(buffer, { transfer: [buffer] });
+    for (const input of [buffer, typed, data]) deepStrictEqual(TOML.parse(input), {});
 
     if (typeof ArrayBuffer.prototype.resize === 'function') {
         for (const makeView of [

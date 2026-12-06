@@ -47,18 +47,7 @@ Deno.test('setTimeout: fires after delay and forwards arguments', async () => {
 // --- 6. setInterval fires multiple times ----------------------------------
 
 Deno.test('setInterval: fires multiple times', async () => {
-    // The requested 5 ms is NOT the delivered cadence on Windows: every runtime
-    // here is clamped by the ~15.6 ms system timer tick, so 3 fires need ~47 ms
-    // and can never happen inside the 30 ms window this test used to allow.
-    // Measured 2026-08-03, 20 fires at a requested 5 ms interval:
-    //   cno 15.65 ms/fire, Node v24.18.0 15.75 ms/fire, Deno 2.9.3 15.90 ms/fire
-    // (median gap 16 ms, min 15, max 17 in all three). Node itself produced only
-    // 2 fires in 30 ms on 3/3 runs, so the old bound asserted behaviour no
-    // upstream runtime exhibits. Waiting on the third fire rather than on a
-    // wall-clock deadline keeps the real assertion -- that the timer repeats --
-    // without re-encoding a platform-specific clamp. The 2000 ms cap is ~40x the
-    // measured 47 ms requirement and only exists so a non-repeating timer fails
-    // instead of hanging.
+    // Windows may clamp timers to ~16 ms; wait for the third fire with a generous failure deadline.
     let count = 0;
     const fired = new Promise<void>((resolve) => {
         const id = setInterval(() => {
@@ -151,7 +140,7 @@ Deno.test('timers upstream: distinct clear functions, ToNumber and BigInt valida
     throws(() => clearTimeout(1n as unknown as number), TypeError);
 });
 
-Deno.test('timers upstream: timeout ordering and microtask checkpoints', async () => {
+Deno.test('timers upstream: timeout callbacks preserve registration order', async () => {
     const order: number[] = [];
     await new Promise<void>((resolve) => {
         function push(value: number) {
@@ -167,24 +156,6 @@ Deno.test('timers upstream: timeout ordering and microtask checkpoints', async (
         }
     });
     deepStrictEqual(order, [1, 2, 3, 4, 5, 6]);
-
-    let microtaskOrder = '';
-    await new Promise<void>((resolve) => {
-        let count = 0;
-        setTimeout(() => {
-            Promise.resolve().then(() => {
-                count++;
-                microtaskOrder += 'de';
-                if (count === 2) resolve();
-            });
-        });
-        setTimeout(() => {
-            count++;
-            microtaskOrder += 'no';
-            if (count === 2) resolve();
-        });
-    });
-    strictEqual(microtaskOrder, 'deno');
 });
 
 Deno.test('timers upstream: nested microtasks run before following timer turns', async () => {

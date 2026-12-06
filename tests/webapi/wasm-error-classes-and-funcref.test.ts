@@ -1,26 +1,4 @@
-/*
- * WebAssembly JS-API conformance: error classes, funcref tables, grow refusal,
- * customSections, and argument validation.
- *
- * Measured against node v24.18.0. cno embeds WAMR rather than V8, so message
- * text and stack format differ legitimately -- every assertion here is on
- * observable behaviour: the error CLASS, the VALUE, or the shape.
- *
- * What these lock down (all were wrong before):
- *  - A trap threw a plain Error, not WebAssembly.RuntimeError, so
- *    `e instanceof WebAssembly.RuntimeError` was false for every trap. The C
- *    layer tags the class on a `wasmError` property (tjs_throw_wasm_error in
- *    circu.js/src/mod_wasm.c) but wrapWasmError only read `name`/`code`.
- *  - A compile failure likewise surfaced as a plain Error.
- *  - Table.get() on a funcref table returned a raw function INDEX (a number)
- *    instead of a callable, and Table.set() accepted any value: the C layer
- *    coerces with JS_ToUint32, so a plain JS function became NaN -> 0 and
- *    silently aliased the slot to function index 0.
- *  - Memory.grow / Table.grow past the maximum returned -1 instead of throwing
- *    RangeError, so an over-max grow looked like success.
- *  - customSections(m, name) always returned exactly one entry, so a name that
- *    is absent reported length 1 with an empty buffer.
- */
+// Assert error classes and behavior without depending on engine-specific messages or stack formatting.
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 import { uleb, sleb, str, vec, section, funcType as ftype, body } from '../_helpers/wasm.ts';
 
@@ -101,13 +79,19 @@ function trapInstance(): TrapExports {
 // Traps must be WebAssembly.RuntimeError
 // ============================================================================
 
-Deno.test('wasm: unreachable throws WebAssembly.RuntimeError', () => {
-    throws(() => trapInstance().boom(), error => {
+Deno.test('wasm: traps preserve RuntimeError details, JS stack and instance usability', () => {
+    const x = trapInstance();
+    throws(() => x.boom(), error => {
         ok(error instanceof WebAssembly.RuntimeError, 'expected RuntimeError');
         ok(error instanceof Error, 'RuntimeError must also be an Error');
         ok(typeof error.message === 'string' && error.message.length > 0, 'must carry a message');
+        const stack = error.stack;
+        ok(typeof stack === 'string' && stack.length > 0, 'a trap must have a stack');
+        ok(stack.includes('wasm-error-classes-and-funcref'),
+            'the JS frame that called into wasm must survive in the stack');
         return true;
     });
+    strictEqual(x.five(), 42, 'exports must still work after a trap');
 });
 
 Deno.test('wasm: integer divide by zero throws RuntimeError', () => {
@@ -127,42 +111,15 @@ Deno.test('wasm: indirect call to a null table slot throws RuntimeError', () => 
     throws(() => x.call_slot(1), WebAssembly.RuntimeError);
 });
 
-Deno.test('wasm: a trap leaves the instance usable', () => {
-    const x = trapInstance();
-    throws(() => x.boom());
-    strictEqual(x.five(), 42, 'exports must still work after a trap');
-});
-
-Deno.test('wasm: a trap carries a stack that names the calling JS frame', () => {
-    throws(() => trapInstance().boom(), error => {
-        const stack = error instanceof Error ? error.stack : undefined;
-        ok(typeof stack === 'string' && stack.length > 0, 'a trap must have a stack');
-        ok(stack.includes('wasm-error-classes-and-funcref'),
-            'the JS frame that called into wasm must survive in the stack');
-        return true;
-    });
-});
-
 // ============================================================================
 // Compile failures must be WebAssembly.CompileError
 // ============================================================================
 
-Deno.test('wasm: a bad magic word throws WebAssembly.CompileError', () => {
-    throws(() => new WebAssembly.Module(Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8])), WebAssembly.CompileError);
-});
-
-Deno.test('wasm: a truncated module throws CompileError', () => {
-    const truncated = trapModule.slice(0, trapModule.length - 5);
-    throws(() => new WebAssembly.Module(truncated), WebAssembly.CompileError);
-});
-
-Deno.test('wasm: compile() rejects with CompileError', async () => {
-    await rejects(() => WebAssembly.compile(Uint8Array.from([1, 2, 3, 4])), WebAssembly.CompileError);
-});
-
-Deno.test('wasm: a valid module still compiles (negative control)', () => {
-    ok(new WebAssembly.Module(trapModule) instanceof WebAssembly.Module);
+Deno.test('wasm: malformed modules fail with CompileError', async () => {
     strictEqual(WebAssembly.validate(trapModule), true);
+    throws(() => new WebAssembly.Module(Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8])), WebAssembly.CompileError);
+    throws(() => new WebAssembly.Module(trapModule.slice(0, trapModule.length - 5)), WebAssembly.CompileError);
+    await rejects(() => WebAssembly.compile(Uint8Array.from([1, 2, 3, 4])), WebAssembly.CompileError);
 });
 
 // ============================================================================
@@ -173,7 +130,6 @@ Deno.test('wasm: Table.get on a funcref slot returns a callable, not an index', 
     const x = trapInstance();
     const t = x.table;
     const f = t.get(0);
-    strictEqual(typeof f, 'function', 'a funcref slot must read back as a function');
     strictEqual((f as () => number)(), 42, 'and calling it must reach the wasm function');
     strictEqual(t.get(0), f, 'repeated reads of the same funcref preserve identity');
     strictEqual(f, x.five, 'an exported function and the same table element share identity');
@@ -184,22 +140,16 @@ Deno.test('wasm: a wasm export can be stored into a funcref table and called', (
     x.table.grow(1);                 // slot 1 now exists
     x.table.set(1, x.five as unknown as WebAssembly.ExportValue);
     const back = x.table.get(1);
-    strictEqual(typeof back, 'function');
     strictEqual((back as () => number)(), 42);
     strictEqual(x.call_slot(1), 42, 'wasm must see the same function through call_indirect');
 });
 
-Deno.test('wasm: Table.set rejects a plain JS function', () => {
-    const t = trapInstance().table;
-    throws(() => t.set(0, (() => 7) as unknown as WebAssembly.ExportValue), TypeError);
-    /* The slot must be untouched by the refusal. */
-    strictEqual((t.get(0) as () => number)(), 42);
-});
-
-Deno.test('wasm: Table.set rejects a number', () => {
-    const t = trapInstance().table;
-    throws(() => t.set(0, 5 as unknown as WebAssembly.ExportValue), TypeError);
-    strictEqual((t.get(0) as () => number)(), 42, 'slot 0 must not have been aliased');
+Deno.test('wasm: Table.set rejects non-funcrefs without changing the slot', () => {
+    for (const value of [() => 7, 5]) {
+        const t = trapInstance().table;
+        throws(() => Reflect.apply(t.set, t, [0, value]), TypeError);
+        strictEqual((t.get(0) as () => number)(), 42, 'slot 0 must not have been aliased');
+    }
 });
 
 Deno.test('wasm: Table.set accepts null and reads back null', () => {
@@ -239,18 +189,21 @@ Deno.test('wasm: Table.grow past the maximum throws RangeError', () => {
 // Memory.grow detaches the old buffer (spec requirement)
 // ============================================================================
 
-Deno.test('wasm: Memory.grow detaches the previously exposed buffer', () => {
-    const m = new WebAssembly.Memory({ initial: 1, maximum: 4 });
-    const before = m.buffer;
-    strictEqual(before.byteLength, 65536);
-    new Uint8Array(before)[7] = 0x5a;
-    m.grow(1);
-    const after = m.buffer;
-    ok(before !== after, 'grow must expose a new ArrayBuffer');
-    strictEqual(after.byteLength, 131072);
-    strictEqual(before.byteLength, 0, 'the old buffer must be DETACHED (byteLength 0)');
-    strictEqual(new Uint8Array(after)[7], 0x5a, 'contents must survive the grow');
-});
+for (const descriptor of [{ initial: 1 }, { initial: 1, maximum: 4 }]) {
+    Deno.test(`wasm: Memory.grow detaches old buffer (maximum ${descriptor.maximum ?? 'unbounded'})`, () => {
+        const m = new WebAssembly.Memory(descriptor);
+        const before = m.buffer;
+        ok(before instanceof ArrayBuffer);
+        strictEqual(before.byteLength, 65536);
+        new Uint8Array(before)[7] = 0x5a;
+        strictEqual(m.grow(1), 1);
+        const after = m.buffer;
+        ok(before !== after, 'grow must expose a new ArrayBuffer');
+        strictEqual(after.byteLength, 131072);
+        strictEqual(before.byteLength, 0, 'the old buffer must be DETACHED (byteLength 0)');
+        strictEqual(new Uint8Array(after)[7], 0x5a, 'contents must survive the grow');
+    });
+}
 
 Deno.test('wasm: memory.grow from inside wasm detaches the JS-visible buffer', () => {
     /* Module that grows its own memory by one page. */
@@ -301,7 +254,6 @@ Deno.test('wasm: validate rejects a non-BufferSource with TypeError', () => {
 
 Deno.test('wasm: Memory requires an initial size', () => {
     throws(() => new WebAssembly.Memory({} as WebAssembly.MemoryDescriptor), TypeError);
-    ok(new WebAssembly.Memory({ initial: 1 }) instanceof WebAssembly.Memory);
 });
 
 Deno.test('wasm: Memory sizes use WebAssembly numeric conversion', () => {

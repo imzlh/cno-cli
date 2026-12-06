@@ -1,6 +1,7 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
 import { JSON5 } from '../../cno/src/bun/utils/json5.ts';
+import { shadowBufferGetters } from '../_helpers/bun-parser';
 
 Deno.test('bun: JSON5 methods are not constructors', () => {
     throws(() => Reflect.construct(JSON5.parse, ['1']), TypeError);
@@ -72,12 +73,7 @@ Deno.test('bun: JSON5 uses binary brands and intrinsic view windows', () => {
 
     const backing = new Uint8Array([120, 52, 50, 121]);
     for (const view of [new Uint8Array(backing.buffer, 1, 2), new DataView(backing.buffer, 1, 2)]) {
-        for (const key of ['buffer', 'byteOffset', 'byteLength']) {
-            Object.defineProperty(view, key, {
-                configurable: true,
-                get() { throw new Error(`shadowed ${key} getter ran`); },
-            });
-        }
+        shadowBufferGetters(view);
         strictEqual(JSON5.parse(view), 42);
     }
 
@@ -85,10 +81,7 @@ Deno.test('bun: JSON5 uses binary brands and intrinsic view windows', () => {
     if (typeof SharedArrayBuffer === 'function') rawBuffers.push(new SharedArrayBuffer(2));
     for (const raw of rawBuffers) {
         new Uint8Array(raw).set([52, 50]);
-        Object.defineProperty(raw, 'byteLength', {
-            configurable: true,
-            get() { throw new Error('shadowed byteLength getter ran'); },
-        });
+        shadowBufferGetters(raw, ['byteLength']);
         strictEqual(JSON5.parse(raw), 42);
     }
 
