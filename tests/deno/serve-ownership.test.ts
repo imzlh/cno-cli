@@ -392,13 +392,7 @@ Deno.test('Deno.serve: response observers report normal and upgrade headers exac
             'GET /upgrade HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
             + 'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==\r\n\r\n',
         ));
-        const buffer = new Uint8Array(1024);
-        let handshake = '';
-        while (!handshake.includes('\r\n\r\n')) {
-            const size: number | null = await deadline(connection.read(buffer), 'upgrade response did not arrive');
-            ok(size !== null, 'upgrade connection closed before its response');
-            handshake += new TextDecoder().decode(buffer.subarray(0, size));
-        }
+        const handshake = await readUntil(connection, '\r\n\r\n');
         ok(handshake.startsWith('HTTP/1.1 101 '), handshake);
         const upgradeHeaders = new Headers();
         for (const line of handshake.split('\r\n').slice(1)) {

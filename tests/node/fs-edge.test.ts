@@ -24,8 +24,9 @@ const linkFile = promisify(fs.link);
 const readlinkFile = promisify(fs.readlink);
 const renameFile = promisify(fs.rename);
 const unlinkFile = promisify(fs.unlink);
+const statFileSystem = promisify(fs.statfs);
 
-function assertStatFs(statFs: fs.StatsFs, options: { bigint?: boolean } = {}): void {
+function assertStatFs(statFs: fs.StatsFs | fs.BigIntStatsFs, options: { bigint?: boolean } = {}): void {
     const expectedType = options.bigint ? 'bigint' : 'number';
     for (const field of ['type', 'bsize', 'blocks', 'bfree', 'bavail', 'files', 'ffree'] as const) {
         strictEqual(typeof statFs[field], expectedType, field);
@@ -549,19 +550,9 @@ Deno.test('fs upstream: statfs works for callback sync promises Buffer paths and
     // ("/D:/..."), which real Node also rejects with ENOENT — convert properly.
     const pathString = fileURLToPath(import.meta.url);
 
-    const callbackStats = await new Promise<fs.StatsFs>((resolve, reject) => {
-        fs.statfs(pathString, (err, stats) => err ? reject(err) : resolve(stats));
-    });
-    assertStatFs(callbackStats);
-
-    const bufferStats = await new Promise<fs.StatsFs>((resolve, reject) => {
-        fs.statfs(Buffer.from(pathString), (err, stats) => err ? reject(err) : resolve(stats));
-    });
-    assertStatFs(bufferStats);
-
-    const callbackBigint = await new Promise<fs.StatsFs>((resolve, reject) => {
-        fs.statfs(pathString, { bigint: true }, (err, stats) => err ? reject(err) : resolve(stats));
-    });
+    assertStatFs(await statFileSystem(pathString));
+    assertStatFs(await statFileSystem(Buffer.from(pathString)));
+    const callbackBigint = await statFileSystem(pathString, { bigint: true });
     assertStatFs(callbackBigint, { bigint: true });
     strictEqual(callbackBigint.constructor.name, 'StatFs');
 

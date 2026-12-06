@@ -448,18 +448,13 @@ Deno.test({ name: 'dc builtins: https publishes the same client and server chann
     }
 
     // Same key sets as the plaintext path.
-    deepStrictEqual(firstOf(seen, 'http.client.request.created').keys, ['request']);
-    deepStrictEqual(firstOf(seen, 'http.client.request.start').keys, ['request']);
-    deepStrictEqual(firstOf(seen, 'http.client.response.finish').keys, ['request', 'response']);
-    deepStrictEqual(firstOf(seen, 'http.server.response.created').keys, ['request', 'response']);
-    deepStrictEqual(
-        firstOf(seen, 'http.server.request.start').keys,
-        ['request', 'response', 'server', 'socket'],
-    );
-    deepStrictEqual(
-        firstOf(seen, 'http.server.response.finish').keys,
-        ['request', 'response', 'server', 'socket'],
-    );
+    for (const [names, keys] of [
+        [['http.client.request.created', 'http.client.request.start'], ['request']],
+        [['http.client.response.finish', 'http.server.response.created'], ['request', 'response']],
+        [['http.server.request.start', 'http.server.response.finish'], ['request', 'response', 'server', 'socket']],
+    ]) {
+        for (const name of names) deepStrictEqual(firstOf(seen, name).keys, keys);
+    }
 
     // And the payloads describe the real TLS exchange, not placeholders.
     const clientFinish = firstOf(seen, 'http.client.response.finish').message as {
@@ -490,10 +485,7 @@ Deno.test('dc builtins: node has no dns.lookup diagnostics channels', async () =
     // be a cno-only invention that no APM tool listens for, and would then have
     // to be maintained as a divergence.
     const names = ['dns.lookup.start', 'dns.lookup.end', 'dns.lookup.error'];
-    let fired = 0;
-    const handler = (): void => { fired++; };
-    for (const name of names) dc.subscribe(name, handler);
-    try {
+    const seen = await capture(names, async () => {
         // hasSubscribers is true because subscribe() created the channel — this
         // is the exact trap: a truthy hasSubscribers does not imply a publisher.
         for (const name of names) strictEqual(dc.hasSubscribers(name), true);
@@ -503,8 +495,6 @@ Deno.test('dc builtins: node has no dns.lookup diagnostics channels', async () =
             dns.lookup('localhost', () => resolve());
         });
         await new Promise((resolve) => setTimeout(resolve, 80));
-    } finally {
-        for (const name of names) dc.unsubscribe(name, handler);
-    }
-    strictEqual(fired, 0, 'no dns.* channel is published to, matching Node');
+    });
+    strictEqual(seen.length, 0, 'no dns.* channel is published to, matching Node');
 });

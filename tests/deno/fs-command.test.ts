@@ -4,28 +4,26 @@ import { Buffer } from 'node:buffer';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
-Deno.test('deno fs: async write/copy/rename/readDir/remove round-trip', async () => {
-    await withTempDir('deno-api', async (root) => {
-        const a = join(root, 'a.txt');
-        const b = join(root, 'b.txt');
-        const c = join(root, 'c.txt');
-        await Deno.writeFile(a, new Uint8Array([65, 66, 67]));
-        deepStrictEqual([...await Deno.readFile(a)], [65, 66, 67]);
+Deno.test('deno fs: async write/copy/rename/readDir/remove round-trip', () => withTempDir('deno-api', async (root) => {
+    const a = join(root, 'a.txt');
+    const b = join(root, 'b.txt');
+    const c = join(root, 'c.txt');
+    await Deno.writeFile(a, new Uint8Array([65, 66, 67]));
+    deepStrictEqual([...await Deno.readFile(a)], [65, 66, 67]);
 
-        await Deno.copyFile(a, b);
-        strictEqual(await Deno.readTextFile(b), 'ABC');
+    await Deno.copyFile(a, b);
+    strictEqual(await Deno.readTextFile(b), 'ABC');
 
-        await Deno.rename(b, c);
-        strictEqual(await Deno.readTextFile(c), 'ABC');
+    await Deno.rename(b, c);
+    strictEqual(await Deno.readTextFile(c), 'ABC');
 
-        const names: string[] = [];
-        for await (const entry of Deno.readDir(root)) names.push(entry.name);
-        deepStrictEqual(names.sort(), ['a.txt', 'c.txt']);
+    const names: string[] = [];
+    for await (const entry of Deno.readDir(root)) names.push(entry.name);
+    deepStrictEqual(names.sort(), ['a.txt', 'c.txt']);
 
-        await Deno.remove(c);
-        strictEqual(Deno.readDirSync(root).next().value?.isFile, true);
-    });
-});
+    await Deno.remove(c);
+    strictEqual(Deno.readDirSync(root).next().value?.isFile, true);
+}));
 
 Deno.test('deno command: outputSync captures stdout, stderr and status', () => {
     const output = new Deno.Command(new URL(`file://${Deno.execPath()}`), {

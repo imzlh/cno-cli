@@ -5,6 +5,14 @@ import { basename, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { withTempDir } from '../_helpers/temp.ts';
 
+async function withFile<T>(file: Deno.FsFile, run: (file: Deno.FsFile) => T | Promise<T>): Promise<T> {
+    try {
+        return await run(file);
+    } finally {
+        file.close();
+    }
+}
+
 async function rejectsQueuedAbort(operation: (signal: AbortSignal) => Promise<unknown>, reason: unknown): Promise<void> {
     const controller = new AbortController();
     queueMicrotask(() => controller.abort(reason));
@@ -263,13 +271,10 @@ Deno.test('deno fs upstream: readDir yields stable entry shapes and iterates asy
 
 Deno.test('deno fs upstream: readTextFile replaces malformed utf8 bytes consistently', () => withTempDir('deno-upstream-fs', async (root) => {
     const file = join(root, 'malformed-utf8.txt');
-    const handle = await Deno.open(file, { write: true, create: true, truncate: true });
-    try {
+    await withFile(await Deno.open(file, { write: true, create: true, truncate: true }), async (handle) => {
         await handle.write(Buffer.from('hello '));
         await handle.write(new Uint8Array([0xc0]));
-    } finally {
-        handle.close();
-    }
+    });
 
     strictEqual(await Deno.readTextFile(file), 'hello \uFFFD');
     strictEqual(Deno.readTextFileSync(file), 'hello \uFFFD');
@@ -427,18 +432,17 @@ Deno.test('deno fs upstream: stat and lstat expose file directory timestamps and
     const file = join(root, 'stat.txt');
     Deno.writeTextFileSync(file, 'stat');
 
-    const fileInfo = Deno.statSync(new URL(`file://${file}`));
-    strictEqual(fileInfo.isFile, true);
-    strictEqual(fileInfo.isDirectory, false);
-    ok(fileInfo.mtime instanceof Date);
-    ok(fileInfo.ctime instanceof Date);
+    const syncInfo = Deno.statSync(new URL(`file://${file}`));
+    strictEqual(syncInfo.isFile, true);
+    strictEqual(syncInfo.isDirectory, false);
+    ok(syncInfo.mtime instanceof Date);
+    ok(syncInfo.ctime instanceof Date);
 
     const dirInfo = await Deno.lstat(root);
     strictEqual(dirInfo.isDirectory, true);
     strictEqual(dirInfo.isFile, false);
     ok(dirInfo.atime instanceof Date);
 
-    const syncInfo = Deno.statSync(file);
     const asyncInfo = await Deno.stat(file);
     for (const field of ['mtime', 'atime', 'birthtime', 'ctime'] as const) {
         ok(asyncInfo[field] instanceof Date, `${field} must be a Date`);
@@ -523,15 +527,12 @@ Deno.test('deno fs upstream: truncate path and FsFile clamp negative lengths to 
     strictEqual((await Deno.readFile(asyncFile)).byteLength, 0);
 
     const handleFile = join(root, 'truncate-handle.txt');
-    const file = Deno.openSync(handleFile, { create: true, read: true, write: true });
-    try {
+    await withFile(Deno.openSync(handleFile, { create: true, read: true, write: true }), (file) => {
         file.truncateSync(8);
         strictEqual(Deno.readFileSync(handleFile).byteLength, 8);
         file.truncateSync(-8);
         strictEqual(Deno.readFileSync(handleFile).byteLength, 0);
-    } finally {
-        file.close();
-    }
+    });
 }));
 
 Deno.test('deno fs upstream: realPath follows symlinks and accepts file URLs', () => withTempDir('deno-upstream-fs', async (root) => {
@@ -665,8 +666,7 @@ Deno.test('deno fs upstream: utime preserves Date brands and quantizes number se
         ['NaN', NaN, 0], ['numeric string', '1.25', 1250], ['null', null, 0],
         ['fake Date', Object.defineProperty({}, 'getTime', poisonedGetTime), 0],
     ];
-    const handle = Deno.openSync(file, { read: true, write: true });
-    try {
+    await withFile(Deno.openSync(file, { read: true, write: true }), async (handle) => {
         for (const target of utimeTargets(new URL(`file://${file}`), handle)) {
             for (const [label, input, expected] of cases) {
                 await target.write(input as number | Date, input as number | Date);
@@ -674,9 +674,7 @@ Deno.test('deno fs upstream: utime preserves Date brands and quantizes number se
                 deepStrictEqual([info.atime?.getTime(), info.mtime?.getTime()], [expected, expected], `${target.name}: ${label}`);
             }
         }
-    } finally {
-        handle.close();
-    }
+    });
 }));
 
 Deno.test('deno fs upstream: utime preserves conversion order and asynchronous rejection semantics', () => withTempDir('deno-upstream-fs', async (root) => {
@@ -693,7 +691,7 @@ Deno.test('deno fs upstream: utime preserves conversion order and asynchronous r
             return value;
         },
     });
-    try {
+    await withFile(handle, async () => {
         for (const target of utimeTargets(file, handle)) {
             for (const [atime, mtime, expected] of [[1.25, 2.5, [1250, 2500]], [NaN, NaN, [0, 0]]] as const) {
                 events.length = 0;
@@ -707,9 +705,7 @@ Deno.test('deno fs upstream: utime preserves conversion order and asynchronous r
                 await assertUtimeFailure(target, 0, invalid, (error) => error instanceof TypeError);
             }
         }
-    } finally {
-        handle.close();
-    }
+    });
 
     for (const target of utimeTargets(new URL('https://example.com/utime'), handle)) {
         events.length = 0;
@@ -728,17 +724,14 @@ Deno.test('deno fs upstream: utime preserves conversion order and asynchronous r
 Deno.test({ name: 'cno deno fs: utime rejects unrepresentable seconds before native conversion', ignore: !('CNO' in globalThis) }, () => withTempDir('deno-upstream-fs', async (root) => {
     const file = join(root, 'utime-range.txt');
     Deno.writeTextFileSync(file, 'time');
-    const handle = Deno.openSync(file, { read: true, write: true });
-    try {
+    await withFile(Deno.openSync(file, { read: true, write: true }), async (handle) => {
         for (const target of utimeTargets(file, handle)) {
             for (const invalid of [Infinity, -Infinity, Number.MAX_VALUE, -Number.MAX_VALUE]) {
                 await assertUtimeFailure(target, invalid, 0, (error) => error instanceof RangeError);
                 await assertUtimeFailure(target, 0, invalid, (error) => error instanceof RangeError);
             }
         }
-    } finally {
-        handle.close();
-    }
+    });
 }));
 
 Deno.test('deno fs upstream: utime accepts directories and large number seconds', () => withTempDir('deno-upstream-fs', async (root) => {

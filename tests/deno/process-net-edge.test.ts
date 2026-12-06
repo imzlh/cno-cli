@@ -419,14 +419,10 @@ Deno.test({
         client = await Deno.connect({ transport: 'unix', path: socketPath });
         serverConn = await withTimeout(accepted);
 
-        strictEqual(client.localAddr.transport, 'unix');
-        strictEqual(client.localAddr.path, socketPath);
-        strictEqual(client.remoteAddr.transport, 'unix');
-        strictEqual(client.remoteAddr.path, socketPath);
-        strictEqual(serverConn.localAddr.transport, 'unix');
-        strictEqual(serverConn.localAddr.path, socketPath);
-        strictEqual(serverConn.remoteAddr.transport, 'unix');
-        strictEqual(serverConn.remoteAddr.path, socketPath);
+        for (const addr of [client.localAddr, client.remoteAddr, serverConn.localAddr, serverConn.remoteAddr]) {
+            strictEqual(addr.transport, 'unix');
+            strictEqual(addr.path, socketPath);
+        }
 
         strictEqual(await serverConn.write(encoder.encode('hello')), 5);
         const fromServer = new Uint8Array(5);

@@ -1,6 +1,7 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { writeFileSync, unlinkSync } from 'node:fs';
 import { ADD_WASM } from '../_helpers/wasm.ts';
+import { withTempDir } from '../_helpers/temp';
 
 const decodeUtf8 = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 
@@ -323,13 +324,7 @@ Deno.test({ name: 'Worker: postMessage clones structured data types', timeout: 1
     const error = new TypeError('bad main payload') as TypeError & { code?: string; cause?: unknown };
     error.code = 'DROP_ME';
     error.cause = { reason: 'nested' };
-    const reply = await nextWorkerMessage<{
-        isDate: boolean; dateTime: number; isRegExp: boolean; regexSource: string;
-        regexFlags: string; regexLastIndex: number; isTypeError: boolean;
-        errorName: string; errorMessage: string; errorHasCode: boolean; errorCause: string;
-        instanceProtoIsObject: boolean; instanceValue: number; symbolCount: number;
-        circular: boolean; mapKeyMatchesRef: boolean; setHasRef: boolean;
-    }>(worker, () => {
+    const reply = await nextWorkerMessage(worker, () => {
         worker.postMessage({
             date: new Date(123456),
             regex,
@@ -341,23 +336,13 @@ Deno.test({ name: 'Worker: postMessage clones structured data types', timeout: 1
             set: new Set([ref]),
         });
     });
-    ok(reply.isDate);
-    strictEqual(reply.dateTime, 123456);
-    ok(reply.isRegExp);
-    strictEqual(reply.regexSource, 'worker-data');
-    strictEqual(reply.regexFlags, 'gy');
-    strictEqual(reply.regexLastIndex, 0);
-    ok(reply.isTypeError);
-    strictEqual(reply.errorName, 'TypeError');
-    strictEqual(reply.errorMessage, 'bad main payload');
-    strictEqual(reply.errorHasCode, false);
-    strictEqual(reply.errorCause, 'nested');
-    ok(reply.instanceProtoIsObject);
-    strictEqual(reply.instanceValue, 33);
-    strictEqual(reply.symbolCount, 0);
-    ok(reply.circular);
-    ok(reply.mapKeyMatchesRef);
-    ok(reply.setHasRef);
+    deepStrictEqual(reply, {
+        isDate: true, dateTime: 123456, isRegExp: true, regexSource: 'worker-data',
+        regexFlags: 'gy', regexLastIndex: 0, isTypeError: true,
+        errorName: 'TypeError', errorMessage: 'bad main payload', errorHasCode: false, errorCause: 'nested',
+        instanceProtoIsObject: true, instanceValue: 33, symbolCount: 0,
+        circular: true, mapKeyMatchesRef: true, setHasRef: true,
+    });
 }));
 
 Deno.test({ name: 'Worker: postMessage is queued until worker installs onmessage', timeout: 10000 }, () => withWorkerFile(`
@@ -428,7 +413,7 @@ Deno.test({ name: 'Worker: message listener cleanup releases its control pipe', 
 
 Deno.test({ name: 'Worker: self.close completes teardown when a BroadcastChannel close listener throws', timeout: 10000 }, async () => {
     for (const thrown of ["new Error('close listener failed')", 'undefined', 'null']) {
-        const file = writeWorker(`
+        await withWorkerFile(`
             const { pipe } = import.meta.use('worker');
             const receive = pipe.onmessage;
             const receiveError = pipe.onmessageerror;
@@ -460,9 +445,7 @@ Deno.test({ name: 'Worker: self.close completes teardown when a BroadcastChannel
                 });
             };
             self.postMessage('ready');
-        `);
-        const worker = new Worker(file, { type: 'module' });
-        try {
+        `, async (worker) => {
             const ready = nextWorkerMessage<unknown>(worker);
             strictEqual(await ready, 'ready');
 
@@ -473,16 +456,13 @@ Deno.test({ name: 'Worker: self.close completes teardown when a BroadcastChannel
                 messages: 1, messageErrors: 0, preservedError: true, receiving: false,
             });
             await waitForWorkerExit(worker);
-        } finally {
-            worker.terminate();
-            unlinkSync(file);
-        }
+        }, { type: 'module' });
     }
 });
 
 Deno.test({ name: 'Worker: self.close discards queued messages before and during flush', timeout: 10000 }, async () => {
     for (const closeBeforeFlush of [false, true]) {
-        const file = writeWorker(`
+        await withWorkerFile(`
             const { pipe } = import.meta.use('worker');
             const receive = pipe.onmessage;
             const messages = [];
@@ -499,16 +479,11 @@ Deno.test({ name: 'Worker: self.close discards queued messages before and during
                 receive('after-close');
                 self.postMessage(messages);
             });
-        `);
-        const worker = new Worker(file, { type: 'module' });
-        try {
+        `, async (worker) => {
             const messages = await nextWorkerMessage<unknown>(worker);
             deepStrictEqual(messages, closeBeforeFlush ? [] : ['first']);
             await waitForWorkerExit(worker);
-        } finally {
-            worker.terminate();
-            unlinkSync(file);
-        }
+        }, { type: 'module' });
     }
 });
 
@@ -769,8 +744,7 @@ Deno.test({ name: 'Worker: terminate interrupts blocked worker execution', timeo
     ok(!isolation.stderr.includes('InternalError: interrupted'), `runtime targeting: ${isolation.stderr}`);
 });
 
-Deno.test({ name: 'Worker: nested workers can exchange messages', timeout: 10000 }, async () => {
-    const dir = Deno.makeTempDirSync({ prefix: 'cno-web-worker-nested-' });
+Deno.test({ name: 'Worker: nested workers can exchange messages', timeout: 10000 }, () => withTempDir('web-worker-nested', async (dir) => {
     const childFile = `${dir}/child.ts`;
     const parentFile = `${dir}/parent.ts`;
     writeFileSync(childFile, `
@@ -801,9 +775,8 @@ Deno.test({ name: 'Worker: nested workers can exchange messages', timeout: 10000
         strictEqual(reply.data.value, 'hello nested');
     } finally {
         worker.terminate();
-        Deno.removeSync(dir, { recursive: true });
     }
-});
+}));
 
 for (const [name, source, message] of [
     ['runtime errors dispatch cancelable error events', "throw new Error('worker boom')", 'worker boom'],
@@ -957,8 +930,7 @@ Deno.test({ name: 'Worker: WebAssembly streaming APIs work inside worker', timeo
     strictEqual(reply.streamed, 17);
 }));
 
-Deno.test({ name: 'Worker: can import WebAssembly modules', timeout: 10000 }, async () => {
-    const dir = Deno.makeTempDirSync({ prefix: 'cno-web-worker-wasm-' });
+Deno.test({ name: 'Worker: can import WebAssembly modules', timeout: 10000 }, () => withTempDir('web-worker-wasm', async (dir) => {
     const wasmFile = `${dir}/add.wasm`;
     const workerFile = `${dir}/worker.ts`;
     writeFileSync(wasmFile, ADD_WASM);
@@ -980,9 +952,8 @@ Deno.test({ name: 'Worker: can import WebAssembly modules', timeout: 10000 }, as
         strictEqual((instance.exports as { add: (a: number, b: number) => number }).add(1, 2), 3);
     } finally {
         worker.terminate();
-        Deno.removeSync(dir, { recursive: true });
     }
-});
+}));
 
 Deno.test({ name: 'Worker: WebAssembly remains usable across sequential workers', timeout: 10000 }, async () => {
     const runWorker = async (left: number, right: number) => {
@@ -1449,18 +1420,11 @@ for (const duplicate of [false, true]) {
     });
 }
 
-Deno.test({ name: 'Worker: duplicate ArrayBuffer transfer throws before detach', timeout: 10000 }, () => {
-    const file = writeWorker(`self.onmessage = () => {};`);
-    const worker = new Worker(file);
-    try {
-        const buffer = new ArrayBuffer(4);
-        throws(() => worker.postMessage({ buffer }, [buffer, buffer]), 'duplicate transferred ArrayBuffer must throw');
-        strictEqual(buffer.byteLength, 4);
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
+Deno.test({ name: 'Worker: duplicate ArrayBuffer transfer throws before detach', timeout: 10000 }, () => withWorkerFile(`self.onmessage = () => {};`, (worker) => {
+    const buffer = new ArrayBuffer(4);
+    throws(() => worker.postMessage({ buffer }, [buffer, buffer]), 'duplicate transferred ArrayBuffer must throw');
+    strictEqual(buffer.byteLength, 4);
+}));
 
 Deno.test({ name: 'Worker: Deno.exit is not catchable inside worker', timeout: 10000 }, () => withWorkerFile(`
         try {
