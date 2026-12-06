@@ -18,20 +18,25 @@ function fileWithHandle(handle: object, tty?: object): Record<string, unknown> {
     return file;
 }
 
+async function withFile<T>(file: Deno.FsFile, run: (file: Deno.FsFile) => T | Promise<T>): Promise<T> {
+    try {
+        return await run(file);
+    } finally {
+        file.close();
+    }
+}
+
 Deno.test('deno FsFile upstream: default read survives invalid seek and open accepts URL create paths', async () => {
     await withTempDir('deno-fsfile', async (dir) => {
         const existing = join(dir, 'default-read.txt');
         Deno.writeTextFileSync(existing, 'default read');
 
-        const defaultOpen = await Deno.open(existing);
-        try {
+        await withFile(await Deno.open(existing), async (defaultOpen) => {
             await rejects(() => defaultOpen.seek(1, -1 as Deno.SeekMode), TypeError);
             const buf = new Uint8Array(12);
             strictEqual(await defaultOpen.read(buf), 12);
             strictEqual(decodeUtf8(buf), 'default read');
-        } finally {
-            defaultOpen.close();
-        }
+        });
 
         for (const synchronous of [true, false]) {
             const url = new URL(`file://${join(dir, `${synchronous ? 'sync' : 'async'}-url.txt`)}`);
@@ -50,8 +55,7 @@ Deno.test('deno FsFile upstream: default read survives invalid seek and open acc
 Deno.test('deno FsFile upstream: concurrent operations share an ordered file cursor', async () => {
     await withTempDir('deno-fsfile-cursor', async (dir) => {
         const path = join(dir, 'cursor.txt');
-        const file = Deno.openSync(path, { read: true, write: true, create: true });
-        try {
+        await withFile(Deno.openSync(path, { read: true, write: true, create: true }), async (file) => {
             const chunks = ['ab', 'cd', 'ef'].map((value) => Buffer.from(value));
             deepStrictEqual(await Promise.all(chunks.map((chunk) => file.write(chunk))), [2, 2, 2]);
             strictEqual(Deno.readTextFileSync(path), 'abcdef');
@@ -84,9 +88,7 @@ Deno.test('deno FsFile upstream: concurrent operations share an ordered file cur
             await rejects(failedSeek, TypeError);
             strictEqual(await afterFailure, 1);
             strictEqual(Deno.readTextFileSync(path), '12cd!');
-        } finally {
-            file.close();
-        }
+        });
     });
 });
 
@@ -242,8 +244,7 @@ Deno.test('deno FsFile: empty reads return zero and EOF returns null', async () 
         Deno.writeTextFileSync(file, 'xy');
 
         for (const synchronous of [true, false]) {
-            const handle = synchronous ? Deno.openSync(file, { read: true }) : await Deno.open(file, { read: true });
-            try {
+            await withFile(synchronous ? Deno.openSync(file, { read: true }) : await Deno.open(file, { read: true }), async (handle) => {
                 const empty = new Uint8Array(0);
                 strictEqual(synchronous ? handle.readSync(empty) : await handle.read(empty), 0);
                 const buf = new Uint8Array(2);
@@ -251,9 +252,7 @@ Deno.test('deno FsFile: empty reads return zero and EOF returns null', async () 
                 strictEqual(decodeUtf8(buf), 'xy');
                 const tail = new Uint8Array(1);
                 strictEqual(synchronous ? handle.readSync(tail) : await handle.read(tail), null);
-            } finally {
-                handle.close();
-            }
+            });
         }
     });
 });
@@ -267,8 +266,7 @@ Deno.test('deno FsFile: create helpers truncate and expose FsFile constructor sh
 
         for (const synchronous of [true, false]) {
             const text = synchronous ? 'sync' : 'async';
-            const handle = synchronous ? Deno.createSync(file) : await Deno.create(new URL(`file://${file}`));
-            try {
+            await withFile(synchronous ? Deno.createSync(file) : await Deno.create(new URL(`file://${file}`)), async (handle) => {
                 ok(handle instanceof Deno.FsFile);
                 strictEqual((synchronous ? Deno.statSync(file) : await Deno.stat(file)).size, 0);
                 const bytes = Buffer.from(text);
@@ -277,9 +275,7 @@ Deno.test('deno FsFile: create helpers truncate and expose FsFile constructor sh
                 const buf = new Uint8Array(bytes.byteLength);
                 strictEqual(synchronous ? handle.readSync(buf) : await handle.read(buf), bytes.byteLength);
                 strictEqual(decodeUtf8(buf), text);
-            } finally {
-                handle.close();
-            }
+            });
         }
     });
 });
@@ -319,8 +315,7 @@ Deno.test('deno FsFile upstream: syncData and sync preserve written bytes', asyn
         for (const synchronous of [true, false]) {
             const path = join(dir, `sync-data-${synchronous ? 'sync' : 'async'}.txt`);
             const options = { read: true, write: true, create: true };
-            const file = synchronous ? Deno.openSync(path, options) : await Deno.open(path, options);
-            try {
+            await withFile(synchronous ? Deno.openSync(path, options) : await Deno.open(path, options), async (file) => {
                 const text = synchronous ? 'sync-data' : 'async-data';
                 const bytes = Buffer.from(text);
                 strictEqual(synchronous ? file.writeSync(bytes) : await file.write(bytes), bytes.byteLength);
@@ -335,9 +330,7 @@ Deno.test('deno FsFile upstream: syncData and sync preserve written bytes', asyn
                     await file.sync();
                 }
                 strictEqual(synchronous ? Deno.readTextFileSync(path) : await Deno.readTextFile(path), text);
-            } finally {
-                file.close();
-            }
+            });
         }
     });
 });
@@ -366,15 +359,12 @@ Deno.test('deno open: options require an explicit access mode and compatible cre
 Deno.test('deno FsFile: read and write reject null buffers', async () => {
     await withTempDir('deno-fsfile', async (dir) => {
         const file = join(dir, 'null-buffer.txt');
-        const fh = await Deno.open(file, { read: true, write: true, create: true, truncate: true });
-        try {
+        await withFile(await Deno.open(file, { read: true, write: true, create: true, truncate: true }), async (fh) => {
             await rejects(() => fh.write(null as unknown as Uint8Array), TypeError);
             await rejects(() => fh.read(null as unknown as Uint8Array), TypeError);
             throws(() => fh.writeSync(null as unknown as Uint8Array), TypeError);
             throws(() => fh.readSync(null as unknown as Uint8Array), TypeError);
-        } finally {
-            fh.close();
-        }
+        });
     });
 });
 
@@ -383,8 +373,7 @@ Deno.test('deno FsFile: seek follows Deno offsets from start current and end', a
         const file = join(dir, 'seek.txt');
         Deno.writeTextFileSync(file, 'abcdef');
 
-        const syncFile = Deno.openSync(file, { read: true, write: true });
-        try {
+        await withFile(Deno.openSync(file, { read: true, write: true }), (syncFile) => {
             strictEqual(syncFile.seekSync(2, Deno.SeekMode.Start), 2);
             strictEqual(syncFile.writeSync(Buffer.from('Z')), 1);
             strictEqual(Deno.readTextFileSync(file), 'abZdef');
@@ -397,12 +386,9 @@ Deno.test('deno FsFile: seek follows Deno offsets from start current and end', a
             strictEqual(syncFile.seekSync(10, Deno.SeekMode.Start), 10);
             strictEqual(syncFile.writeSync(Buffer.from('Z')), 1);
             strictEqual(syncFile.statSync().size, 11);
-        } finally {
-            syncFile.close();
-        }
+        });
 
-        const asyncFile = await Deno.open(file, { read: true, write: true });
-        try {
+        await withFile(await Deno.open(file, { read: true, write: true }), async (asyncFile) => {
             strictEqual(await asyncFile.seek(-1, Deno.SeekMode.End), 10);
             const last = new Uint8Array(1);
             strictEqual(await asyncFile.read(last), 1);
@@ -411,9 +397,7 @@ Deno.test('deno FsFile: seek follows Deno offsets from start current and end', a
             await rejects(() => asyncFile.seek(-20, Deno.SeekMode.Current));
             strictEqual(await asyncFile.write(Buffer.from('Q')), 1);
             strictEqual(await Deno.readTextFile(file), 'abZdef' + '\u0000\u0000\u0000\u0000' + 'ZQ');
-        } finally {
-            asyncFile.close();
-        }
+        });
     });
 });
 
@@ -422,23 +406,17 @@ Deno.test('deno FsFile: append mode writes at EOF regardless of seek position', 
         const file = join(dir, 'append.txt');
         Deno.writeTextFileSync(file, 'base');
 
-        const syncFile = Deno.openSync(file, { write: true, append: true });
-        try {
+        await withFile(Deno.openSync(file, { write: true, append: true }), (syncFile) => {
             strictEqual(syncFile.seekSync(0, Deno.SeekMode.Start), 0);
             strictEqual(syncFile.writeSync(Buffer.from('-sync')), 5);
             strictEqual(Deno.readTextFileSync(file), 'base-sync');
-        } finally {
-            syncFile.close();
-        }
+        });
 
-        const asyncFile = await Deno.open(file, { write: true, append: true });
-        try {
+        await withFile(await Deno.open(file, { write: true, append: true }), async (asyncFile) => {
             strictEqual(await asyncFile.seek(0, Deno.SeekMode.Start), 0);
             strictEqual(await asyncFile.write(Buffer.from('-async')), 6);
             strictEqual(await Deno.readTextFile(file), 'base-sync-async');
-        } finally {
-            asyncFile.close();
-        }
+        });
 
         const streamFile = await Deno.open(file, { write: true, append: true });
         try {
@@ -458,15 +436,12 @@ Deno.test('deno FsFile: lock tryLock unlock and disposal are callable', async ()
         const file = join(dir, 'lock.txt');
         Deno.writeTextFileSync(file, 'lock');
 
-        const syncFile = Deno.openSync(file, { read: true, write: true });
-        try {
+        await withFile(Deno.openSync(file, { read: true, write: true }), (syncFile) => {
             syncFile.lockSync();
             syncFile.unlockSync();
             strictEqual(syncFile.tryLockSync(true), true);
             syncFile.unlockSync();
-        } finally {
-            syncFile.close();
-        }
+        });
 
         const asyncFile = await Deno.open(file, { read: true, write: true });
         try {
@@ -505,8 +480,7 @@ Deno.test('deno FsFile: wrong access mode raises PermissionDenied without closin
         const file = join(dir, 'mode.txt');
         Deno.writeTextFileSync(file, 'x');
 
-        const readOnly = Deno.openSync(file, { read: true });
-        try {
+        await withFile(Deno.openSync(file, { read: true }), async (readOnly) => {
             throws(() => readOnly.writeSync(Buffer.from('x')), Deno.errors.PermissionDenied);
             await rejects(() => readOnly.write(Buffer.from('x')), Deno.errors.PermissionDenied);
             throws(() => readOnly.truncateSync(0), Deno.errors.PermissionDenied);
@@ -516,20 +490,15 @@ Deno.test('deno FsFile: wrong access mode raises PermissionDenied without closin
             ok(readOnly.statSync().isFile);
             strictEqual(readOnly.isTerminal(), false);
             throws(() => readOnly.setRaw(true), Deno.errors.NotSupported);
-        } finally {
-            readOnly.close();
-        }
+        });
 
-        const writeOnly = await Deno.open(file, { write: true, truncate: true });
-        try {
+        await withFile(await Deno.open(file, { write: true, truncate: true }), async (writeOnly) => {
             strictEqual((await Deno.stat(file)).size, 0);
             strictEqual(await writeOnly.write(Buffer.from('new')), 3);
             throws(() => writeOnly.readSync(new Uint8Array(1)), Deno.errors.PermissionDenied);
             await rejects(() => writeOnly.read(new Uint8Array(1)), Deno.errors.PermissionDenied);
             ok(writeOnly.statSync().isFile);
-        } finally {
-            writeOnly.close();
-        }
+        });
         strictEqual(await Deno.readTextFile(file), 'new');
     });
 });
