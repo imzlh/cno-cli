@@ -154,22 +154,9 @@ export class CnoRepl implements LineEditorHost {
 
     async #readLineLoop(): Promise<void> {
         while (this.#running) {
-            let line: string | null;
             try {
-                line = await this.#readLine();
-            } catch (e) {
-                this.#printError(e);
-                this.#releaseInputQueue();
-                continue;
-            }
-            if (line === null) {
-                // null means cancelled (Ctrl+C) — just loop for next line
-                this.#releaseInputQueue();
-                if (!this.#running) break;
-                continue;
-            }
-            try {
-                await this.#handleCommand(line);
+                const line = await this.#readLine();
+                if (line !== null) await this.#handleCommand(line);
             } catch (e) {
                 // Directives such as `.load` can fail independently of eval.
                 // Keep the interactive session alive after reporting them.

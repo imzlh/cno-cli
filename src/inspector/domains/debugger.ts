@@ -337,7 +337,7 @@ export class DebuggerDomain extends Domain {
 	 * Map a DevTools url/scriptId to native breakpoint paths.
 	 * ESM frames use scriptId (module name); CJS frames use localPath/sourcePath.
 	 */
-	private resolveScriptPath(rawUrl: string): { path: string; altPath?: string; scriptId: string } {
+	private resolveScriptPath(rawUrl: string): { scriptId: string; altPath?: string } {
 		const normalized = normalizeScriptPath(rawUrl)
 		for (const script of this.knownScripts.values()) {
 			if (
@@ -349,16 +349,25 @@ export class DebuggerDomain extends Domain {
 					&& normalizeScriptPath(script.sourcePath) !== normalizeScriptPath(script.scriptId)
 					? script.sourcePath
 					: undefined
-				return { path: script.scriptId, altPath: alt, scriptId: script.scriptId }
+				return { scriptId: script.scriptId, altPath: alt }
 			}
 		}
-		return { path: normalized, scriptId: normalized }
+		return { scriptId: normalized }
 	}
 
-	private makeBreakpoint(url: string, altUrl: string | undefined, line: number, col?: number): CdpBreakpoint {
+	private addBreakpoint(
+		resolved: { scriptId: string; altPath?: string },
+		lineNumber: number,
+		columnNumber?: number,
+	): string {
+		const id = `bp-${this.nextBpId++}`
+		const url = resolved.scriptId
+		const altUrl = resolved.altPath
+		const line = lineNumber + 1
+		const col = columnNumber != null && columnNumber > 0 ? columnNumber + 1 : undefined
 		const matchUrl = normalizeScriptPath(url)
 		const matchAltUrl = altUrl ? normalizeScriptPath(altUrl) : undefined
-		return {
+		const breakpoint: CdpBreakpoint = {
 			url,
 			altUrl: matchAltUrl && matchAltUrl !== matchUrl ? altUrl : undefined,
 			matchUrl,
@@ -366,20 +375,6 @@ export class DebuggerDomain extends Domain {
 			line,
 			col,
 		}
-	}
-
-	private addBreakpoint(
-		resolved: { path: string; altPath?: string },
-		lineNumber: number,
-		columnNumber?: number,
-	): string {
-		const id = `bp-${this.nextBpId++}`
-		const breakpoint = this.makeBreakpoint(
-			resolved.path,
-			resolved.altPath,
-			lineNumber + 1,
-			columnNumber != null && columnNumber > 0 ? columnNumber + 1 : undefined,
-		)
 		this.cdpBreakpoints.set(id, breakpoint)
 		if (this.breakpointsActive) this.installNativeBreakpointSafely(breakpoint)
 		return id
