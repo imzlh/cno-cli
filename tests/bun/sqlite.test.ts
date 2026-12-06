@@ -4,10 +4,11 @@ import {
     Database,
     SQLiteError,
     Statement,
+    type DatabaseOptions,
 } from '../../cno/src/bun/sqlite/index.ts';
 
-function withDatabase(run: (db: Database) => void): void {
-    const db = new Database(':memory:');
+function withDatabase(run: (db: Database) => void, options?: DatabaseOptions): void {
+    const db = new Database(':memory:', options);
     try {
         run(db);
     } finally {
@@ -183,8 +184,7 @@ Deno.test('bun:sqlite matches Bun named and positional binding rules', () => wit
     strictEqual(db.query('SELECT $name AS value').get({ name: 'bare', $name: 'prefixed' })?.value, 'prefixed');
     strictEqual(db.query('SELECT $name AS value').get({ typo: 'ignored' })?.value, null);
 
-    const strictDb = new Database(':memory:', { strict: true });
-    try {
+    withDatabase(strictDb => {
         strictEqual(strictDb.query('SELECT $name AS value').get({ name: 'present' })?.value, 'present');
         strictEqual(strictDb.query('SELECT $name AS value').get({ name: 'bare', $name: 'prefixed' })?.value, 'bare');
         strictEqual(strictDb.query('SELECT $name AS value').get({ name: 'present', typo: 'ignored' })?.value, 'present');
@@ -196,9 +196,7 @@ Deno.test('bun:sqlite matches Bun named and positional binding rules', () => wit
             () => strictDb.query('SELECT ? AS value').get({ value: 1 }),
             /Missing parameter "\?1"/,
         );
-    } finally {
-        strictDb.close();
-    }
+    }, { strict: true });
 }));
 
 Deno.test('bun:sqlite safeIntegers controls rows, results, and overflow binding', () => {
@@ -222,8 +220,7 @@ Deno.test('bun:sqlite safeIntegers controls rows, results, and overflow binding'
         }
     });
 
-    const safeDb = new Database(':memory:', { safeIntegers: true });
-    try {
+    withDatabase(safeDb => {
         safeDb.run('CREATE TABLE values_table (value INTEGER)');
         for (const input of [max + 1n, min - 1n, 1n << 64n, -(1n << 64n) - 5n]) {
             throws(() => safeDb.run('INSERT INTO values_table VALUES (?)', input), /out of range/);
@@ -235,9 +232,7 @@ Deno.test('bun:sqlite safeIntegers controls rows, results, and overflow binding'
             changes: 1,
             lastInsertRowid: 3n,
         });
-    } finally {
-        safeDb.close();
-    }
+    }, { safeIntegers: true });
 });
 
 Deno.test('bun:sqlite safeIntegers coerces setters and rejects finalized statements', () => withDatabase(db => {

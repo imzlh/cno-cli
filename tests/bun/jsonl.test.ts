@@ -113,17 +113,8 @@ Deno.test('bun: JSONL.parseChunk leaves unfinished data unread for the next chun
 });
 
 Deno.test('bun: JSONL.parseChunk reports an error without throwing', () => {
-    const bad = parseJSONLChunk('{"a":1}\n{bad}\n');
-    deepStrictEqual(bad.values, [{ a: 1 }]);
-    strictEqual(bad.read, 7);
-    strictEqual(bad.done, false);
-    strictEqual(bad.error instanceof SyntaxError, true);
-    strictEqual(bad.error?.message, 'Failed to parse JSONL');
-
-    const none = parseJSONLChunk('{bad}\n{"a":1}\n');
-    deepStrictEqual(none.values, []);
-    strictEqual(none.read, 0);
-    strictEqual(none.error instanceof SyntaxError, true);
+    deepStrictEqual(parseJSONLChunk('{"a":1}\n{bad}\n'), { values: [{ a: 1 }], read: 7, done: false, error: new SyntaxError('Failed to parse JSONL') });
+    deepStrictEqual(parseJSONLChunk('{bad}\n{"a":1}\n'), { values: [], read: 0, done: false, error: new SyntaxError('Failed to parse JSONL') });
 
     strictEqual(parseJSONLChunk('"中"\n@').error instanceof SyntaxError, true);
     strictEqual(parseJSONLChunk('1x\n').read, 1);
@@ -244,11 +235,8 @@ Deno.test('bun: JSONL byte read offsets count replacement-decoded UTF-8', () => 
     deepStrictEqual(parseJSONLChunk(new Uint8Array([0x22, 0xff, 0x22, 0x40]), 0, 3),
         { values: ['\uFFFD'], read: 5, done: true, error: null });
 
-    const partial = parseJSONLChunk(new Uint8Array([0x22, 0xff, 0x22, 0x0a, 0x31, 0x65]));
-    deepStrictEqual(partial.values, ['\uFFFD', 1]);
-    strictEqual(partial.read, 7);
-    strictEqual(partial.done, false);
-    strictEqual(partial.error instanceof SyntaxError, true);
+    deepStrictEqual(parseJSONLChunk(new Uint8Array([0x22, 0xff, 0x22, 0x0a, 0x31, 0x65])),
+        { values: ['\uFFFD', 1], read: 7, done: false, error: new SyntaxError('Failed to parse JSONL') });
 });
 
 Deno.test('bun: JSONL accepts CR as whitespace but not as a line separator', () => {
@@ -334,12 +322,9 @@ Deno.test('bun: JSONL single-byte EOF classification matches the oracle', () => 
     }
 });
 
-Deno.test('bun: JSONL parse and parseChunk are exported from the same module as JSONL', () => {
+Deno.test('bun: JSONL preserves its brand, receiver independence and function restrictions', () => {
     strictEqual(JSONL.parse, parseJSONL);
     strictEqual(JSONL.parseChunk, parseJSONLChunk);
-});
-
-Deno.test('bun: JSONL preserves its brand, receiver independence and function restrictions', () => {
     strictEqual(Object.prototype.toString.call(JSONL), '[object JSONL]');
     strictEqual(Object.hasOwn(JSONL.parse, 'prototype'), false);
     strictEqual(Object.hasOwn(JSONL.parseChunk, 'prototype'), false);

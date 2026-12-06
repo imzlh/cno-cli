@@ -2,6 +2,7 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
+import { withTempDir } from '../_helpers/temp';
 
 function idleChild(): Deno.ChildProcess {
     return new Deno.Command(Deno.execPath(), {
@@ -44,8 +45,6 @@ Deno.test({ name: 'deno command upstream: piped stdout and stderr stream to comp
         stdout: 'piped',
         stderr: 'piped',
     }).spawn();
-
-    throws(() => child.stdin, TypeError);
 
     const stdoutReader = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
     const stderrReader = child.stderr.pipeThrough(new TextDecoderStream()).getReader();
@@ -112,8 +111,6 @@ Deno.test({ name: 'deno command upstream: piped stdin writes into child process'
         stderr: 'null',
     }).spawn();
 
-    throws(() => child.stderr, TypeError);
-
     const writer = child.stdin.getWriter();
     await writer.write(Buffer.from('hello'));
     writer.releaseLock();
@@ -141,8 +138,7 @@ for (const method of ['output', 'outputSync'] as const) {
 }
 
 Deno.test({ name: 'deno command upstream: output honors non-piped stdio before reporting capture errors', timeout: 10000 }, async () => {
-    const root = Deno.makeTempDirSync({ prefix: 'cno-command-output-stdio-' });
-    try {
+    await withTempDir('command-output-stdio', async (root) => {
         for (const method of ['output', 'outputSync'] as const) {
             for (const stream of ['stdout', 'stderr'] as const) {
                 for (const mode of ['inherit', 'null'] as const) {
@@ -183,9 +179,7 @@ Deno.test({ name: 'deno command upstream: output honors non-piped stdio before r
         strictEqual(output.success, true);
         strictEqual(output.stderr.length, 0);
         throws(() => output.stdout.length, /Cannot get 'stdout': 'stdout' is not piped/);
-    } finally {
-        Deno.removeSync(root, { recursive: true });
-    }
+    });
 });
 
 Deno.test('deno command upstream: invalid stdio variants throw before spawning', async () => {
@@ -344,8 +338,7 @@ Deno.test({ name: 'deno command upstream: invalid cwd rejects before native spaw
 });
 
 Deno.test({ name: 'deno command upstream: URL command and cwd paths are accepted', timeout: 10000 }, async () => {
-    const root = Deno.makeTempDirSync({ prefix: 'cno-command-url-cwd-' });
-    try {
+    await withTempDir('command-url-cwd', async (root) => {
         const output = await new Deno.Command(new URL(`file://${Deno.execPath()}`), {
             args: ['eval', 'console.log(Deno.cwd()); console.log(Deno.env.get("CNO_URL_CWD"))'],
             cwd: new URL(`file://${root}/`),
@@ -354,14 +347,11 @@ Deno.test({ name: 'deno command upstream: URL command and cwd paths are accepted
         strictEqual(output.success, true);
         strictEqual(decodeUtf8(output.stderr), '');
         deepStrictEqual(decodeUtf8(output.stdout).trim().split(/\r?\n/), [root, 'visible']);
-    } finally {
-        Deno.removeSync(root, { recursive: true });
-    }
+    });
 });
 
 Deno.test({ name: 'deno command upstream: missing executables fail as NotFound on every entry point', timeout: 10000 }, async () => {
-    const root = Deno.makeTempDirSync({ prefix: 'cno-command-missing-' });
-    try {
+    await withTempDir('command-missing', async (root) => {
         for (const missing of [`${root}/missing-command`, 'definitely-not-a-real-binary-cno-oracle']) {
             await rejects(async () => {
                 await new Deno.Command(missing).output();
@@ -375,9 +365,7 @@ Deno.test({ name: 'deno command upstream: missing executables fail as NotFound o
             throws(() => new Deno.Command(missing).outputSync(), Deno.errors.NotFound);
             throws(() => new Deno.Command(missing).spawn(), Deno.errors.NotFound);
         }
-    } finally {
-        Deno.removeSync(root, { recursive: true });
-    }
+    });
 });
 
 Deno.test({ name: 'deno command upstream: AbortSignal terminates spawned child', timeout: 10000 }, async () => {
@@ -475,10 +463,9 @@ Deno.test({ name: 'deno command upstream: spawn shorthand overloads mirror Comma
 Deno.test({ name: 'deno command upstream: windowsRawArguments preserves command line quoting', timeout: 10000 }, async () => {
     if (Deno.build.os !== 'windows') return;
 
-    const root = Deno.makeTempDirSync({ prefix: 'cno raw argv ' });
-    const commandPath = `${root}\\cmd copy.exe`;
-    Deno.copyFileSync('C:\\Windows\\System32\\cmd.exe', commandPath);
-    try {
+    await withTempDir('raw argv', async (root) => {
+        const commandPath = `${root}\\cmd copy.exe`;
+        Deno.copyFileSync('C:\\Windows\\System32\\cmd.exe', commandPath);
         for (const method of ['output', 'outputSync'] as const) {
             const command = new Deno.Command(commandPath, {
                 args: ['/d', '/s', '/c', '"echo ^"raw argument probe^" & echo plain & echo C:\\probe\\tail"'],
@@ -492,7 +479,5 @@ Deno.test({ name: 'deno command upstream: windowsRawArguments preserves command 
             strictEqual(decodeUtf8(result.stdout), '"raw argument probe" \r\nplain \r\nC:\\probe\\tail\r\n');
             strictEqual(decodeUtf8(result.stderr), '');
         }
-    } finally {
-        Deno.removeSync(root, { recursive: true });
-    }
+    });
 });

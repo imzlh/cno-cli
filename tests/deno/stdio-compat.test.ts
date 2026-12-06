@@ -1,4 +1,6 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
+import { join } from 'node:path';
+import { withTempDir } from '../_helpers/temp';
 
 const decoder = new TextDecoder();
 
@@ -290,9 +292,8 @@ for (const windows of [false, true]) {
         Deno.test({
             name: `deno stdio: redirected ${stream} shares ${stream === 'stdout' ? 'the operating-system file cursor' : 'its cursor with node fs'}${windows ? ' (Windows)' : ''}`,
             ignore: (Deno.build.os === 'windows') !== windows,
-            fn: async () => {
-                const path = Deno.makeTempFileSync({ prefix: `cno-stdio-${stream}-` });
-                const files = [path];
+            fn: () => withTempDir('stdio-redirect', async (dir) => {
+                const path = join(dir, `${stream}.txt`);
                 const redirect = stream === 'stdout' ? '>' : '<';
                 const source = stream === 'stdout'
                     ? `console.log('A'); Deno.stdout.writeSync(new TextEncoder().encode('B')); console.log('C')`
@@ -304,36 +305,30 @@ for (const windows of [false, true]) {
                         readSync(0, second, 0, 1, null);
                         console.log(String.fromCharCode(first[0], second[0]));
                     `;
-                try {
-                    if (stream === 'stdin') Deno.writeTextFileSync(path, 'abc');
-                    let command: Deno.Command;
-                    if (windows) {
-                        const script = Deno.makeTempFileSync({ prefix: 'cno-stdio-script-', suffix: '.mjs' });
-                        files.push(script);
-                        const wrapper = Deno.makeTempFileSync({ prefix: 'cno-stdio-wrapper-', suffix: '.cmd' });
-                        files.push(wrapper);
-                        // cmd needs a wrapper to preserve quoting around the executable and redirection paths.
-                        Deno.writeTextFileSync(script, source);
-                        Deno.writeTextFileSync(wrapper, `@echo off\r\n"${Deno.execPath()}" run "${script}" ${redirect} "${path}"\r\n`);
-                        command = new Deno.Command('cmd', {
-                            args: ['/d', '/s', '/c', wrapper], stdout: 'piped', stderr: 'piped',
-                        });
-                    } else {
-                        command = new Deno.Command('/bin/sh', {
-                            args: ['-c', `exec "$1" eval "$2" ${redirect} "$3"`, 'stdio-test', Deno.execPath(), source, path],
-                            stdout: 'piped', stderr: 'piped',
-                        });
-                    }
-                    const child = await command.output();
-                    strictEqual(child.code, 0, decoder.decode(child.stderr));
-                    strictEqual(
-                        stream === 'stdout' ? Deno.readTextFileSync(path) : decoder.decode(child.stdout),
-                        stream === 'stdout' ? 'A\nBC\n' : 'ab\n',
-                    );
-                } finally {
-                    for (const file of files) Deno.removeSync(file);
+                if (stream === 'stdin') Deno.writeTextFileSync(path, 'abc');
+                let command: Deno.Command;
+                if (windows) {
+                    const script = join(dir, 'stdio-script.mjs');
+                    const wrapper = join(dir, 'stdio-wrapper.cmd');
+                    // cmd needs a wrapper to preserve quoting around the executable and redirection paths.
+                    Deno.writeTextFileSync(script, source);
+                    Deno.writeTextFileSync(wrapper, `@echo off\r\n"${Deno.execPath()}" run "${script}" ${redirect} "${path}"\r\n`);
+                    command = new Deno.Command('cmd', {
+                        args: ['/d', '/s', '/c', wrapper], stdout: 'piped', stderr: 'piped',
+                    });
+                } else {
+                    command = new Deno.Command('/bin/sh', {
+                        args: ['-c', `exec "$1" eval "$2" ${redirect} "$3"`, 'stdio-test', Deno.execPath(), source, path],
+                        stdout: 'piped', stderr: 'piped',
+                    });
                 }
-            },
+                const child = await command.output();
+                strictEqual(child.code, 0, decoder.decode(child.stderr));
+                strictEqual(
+                    stream === 'stdout' ? Deno.readTextFileSync(path) : decoder.decode(child.stdout),
+                    stream === 'stdout' ? 'A\nBC\n' : 'ab\n',
+                );
+            }),
         });
     }
 }

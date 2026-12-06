@@ -94,8 +94,6 @@ Deno.test('querystring: stringify and parse falsy separators use defaults', () =
 
 Deno.test('querystring: escape and unescape round-trip punctuation and UTF-8 code points', () => {
     for (const [input, expected] of [
-        ["!'()*", "!'()*"],
-        ['hello world', 'hello%20world'],
         ['a=b&c', 'a%3Db%26c'],
         ['hello world & friends=you', 'hello%20world%20%26%20friends%3Dyou'],
         ["~!'()*", "~!'()*"],

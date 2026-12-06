@@ -1,5 +1,7 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 
+const { DatabaseSync, Session, backup, constants } = require('node:sqlite');
+
 function withDatabase<T extends { close(): void }>(db: T, run: (db: T) => void): void {
     try {
         run(db);
@@ -13,14 +15,12 @@ function withDatabase<T extends { close(): void }>(db: T, run: (db: T) => void):
 // ============================================================================
 
 Deno.test('sqlite: constants expose stable numeric changeset codes', () => {
-    const { constants } = require('node:sqlite');
     strictEqual(constants.SQLITE_CHANGESET_OMIT, 0);
     strictEqual(constants.SQLITE_CHANGESET_REPLACE, 1);
     strictEqual(constants.SQLITE_CHANGESET_ABORT, 2);
 });
 
 Deno.test('sqlite upstream: DatabaseSync accepts Buffer and file URL paths', () => {
-    const { DatabaseSync } = require('node:sqlite');
     const dir = Deno.makeTempDirSync({ prefix: 'cno-sqlite-paths-' });
     try {
         for (const { path, name } of [
@@ -39,7 +39,6 @@ Deno.test('sqlite upstream: DatabaseSync accepts Buffer and file URL paths', () 
 });
 
 Deno.test('sqlite: DatabaseSync.location is a prototype method matching Node', () => {
-    const { DatabaseSync } = require('node:sqlite');
     const dir = Deno.makeTempDirSync({ prefix: 'cno-sqlite-location-' });
     const dbPath = `${dir}/u.db`;
     try {
@@ -81,7 +80,6 @@ Deno.test('sqlite: DatabaseSync.location is a prototype method matching Node', (
 });
 
 Deno.test('sqlite: location is null without a backing file and fixed at open time', () => {
-    const { DatabaseSync } = require('node:sqlite');
     // '' is a SQLite private temp database — also no reportable path.
     for (const source of [':memory:', '']) {
         withDatabase(new DatabaseSync(source), db => {
@@ -95,8 +93,7 @@ Deno.test('sqlite: location is null without a backing file and fixed at open tim
         Deno.chdir(dir);
         withDatabase(new DatabaseSync('rel.db'), db => {
             const resolved = db.location();
-            ok(typeof resolved === 'string');
-            ok(resolved!.endsWith('rel.db'));
+            ok(typeof resolved === 'string' && resolved.endsWith('rel.db'));
             ok(resolved !== 'rel.db', 'relative path must be resolved absolute');
             // SQLite captures the path at open time, so a later chdir must not move it.
             Deno.chdir(cwd);
@@ -109,7 +106,6 @@ Deno.test('sqlite: location is null without a backing file and fixed at open tim
 });
 
 Deno.test('sqlite: non-file URL paths are rejected with ERR_INVALID_URL_SCHEME', () => {
-    const { DatabaseSync } = require('node:sqlite');
     throws(() => new DatabaseSync(new URL('http://example.com/x.db')), (e: Error) => {
         ok(e instanceof TypeError);
         strictEqual((e as { code?: string }).code, 'ERR_INVALID_URL_SCHEME');
@@ -119,7 +115,6 @@ Deno.test('sqlite: non-file URL paths are rejected with ERR_INVALID_URL_SCHEME',
 });
 
 Deno.test('sqlite upstream: sqlite-type symbol and in-memory rows match Node shape', () => {
-    const { DatabaseSync } = require('node:sqlite');
     const sqliteType = Symbol.for('sqlite-type');
     const db1 = new DatabaseSync(':memory:');
     const db2 = new DatabaseSync(':memory:');
@@ -139,7 +134,6 @@ Deno.test('sqlite upstream: sqlite-type symbol and in-memory rows match Node sha
 });
 
 Deno.test('sqlite upstream: exec accepts batch statements', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         db.exec(`
             CREATE TABLE one(id INTEGER PRIMARY KEY);
@@ -153,7 +147,6 @@ Deno.test('sqlite upstream: exec accepts batch statements', () => {
 });
 
 Deno.test('sqlite: DatabaseSync isOpen follows open and close lifecycle', () => {
-    const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:', { open: false });
     strictEqual(db.isOpen, false);
     db.open();
@@ -163,7 +156,6 @@ Deno.test('sqlite: DatabaseSync isOpen follows open and close lifecycle', () => 
 });
 
 Deno.test('sqlite: object rows, array rows and ordered iteration', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         db.exec('CREATE TABLE g (id INTEGER PRIMARY KEY, val TEXT)');
         const inserted = db.prepare('INSERT INTO g (val) VALUES (?)').run('x');
@@ -186,7 +178,6 @@ Deno.test('sqlite: object rows, array rows and ordered iteration', () => {
 });
 
 Deno.test('sqlite: StatementSync setReadBigInts returns bigint rowids', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         db.exec('CREATE TABLE big (id INTEGER PRIMARY KEY, val TEXT)');
         const stmt = db.prepare('INSERT INTO big (val) VALUES (?)');
@@ -204,7 +195,6 @@ Deno.test('sqlite: StatementSync setReadBigInts returns bigint rowids', () => {
 });
 
 Deno.test('sqlite upstream: numbered positional parameters can be reused and reordered', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         db.exec(`
             CREATE TABLE users (
@@ -245,7 +235,6 @@ Deno.test('sqlite upstream: numbered positional parameters can be reused and reo
 });
 
 Deno.test('sqlite upstream: named parameters support bare names and unknown-name filtering', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         db.exec('CREATE TABLE named (id INTEGER PRIMARY KEY, variable1 TEXT NOT NULL, variable2 INT NOT NULL)');
         const stmt = db.prepare(
@@ -274,7 +263,6 @@ Deno.test('sqlite upstream: named parameters support bare names and unknown-name
 });
 
 Deno.test('sqlite upstream: empty blobs and large integer rows keep Node shapes', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         db.exec('CREATE TABLE blobs (data BLOB NOT NULL)');
         db.prepare('INSERT INTO blobs (data) VALUES (?)').run(new Uint8Array([]));
@@ -285,7 +273,6 @@ Deno.test('sqlite upstream: empty blobs and large integer rows keep Node shapes'
 });
 
 Deno.test('sqlite: ArrayBuffer views bind as blob bytes', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         db.exec('CREATE TABLE blobs (data BLOB NOT NULL)');
         const backing = new Uint8Array([9, 1, 2, 8]);
@@ -300,7 +287,6 @@ Deno.test('sqlite: ArrayBuffer views bind as blob bytes', () => {
 });
 
 Deno.test('sqlite upstream: reset after reads does not lock later schema changes', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         db.exec('CREATE TABLE foo(a integer, b text)');
         db.exec('CREATE TABLE bar(a integer, b text)');
@@ -312,7 +298,6 @@ Deno.test('sqlite upstream: reset after reads does not lock later schema changes
 });
 
 Deno.test('sqlite: DatabaseSync isTransaction toggles around BEGIN/COMMIT', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         strictEqual(db.isTransaction, false);
         db.exec('BEGIN');
@@ -323,7 +308,6 @@ Deno.test('sqlite: DatabaseSync isTransaction toggles around BEGIN/COMMIT', () =
 });
 
 Deno.test('sqlite: DatabaseSync.function registers UDF and SELECT uses it', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         db.exec('CREATE TABLE nums(x INTEGER); INSERT INTO nums VALUES (3), (5)');
         db.function('js_double', (x: number) => x * 2);
@@ -342,7 +326,6 @@ Deno.test('sqlite: DatabaseSync.function registers UDF and SELECT uses it', () =
 });
 
 Deno.test('sqlite: function validates arguments and boolean options', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         throws(() => (db.function as any)('x'), TypeError);
         throws(() => (db.function as any)('', () => 1), TypeError);
@@ -364,7 +347,6 @@ Deno.test('sqlite: function validates arguments and boolean options', () => {
 });
 
 Deno.test('sqlite: UDF arguments preserve embedded NUL and reject unsafe integers', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         let textCodes: number[] = [];
         db.function('inspect_text', (value: string) => {
@@ -395,7 +377,6 @@ Deno.test('sqlite: UDF arguments preserve embedded NUL and reject unsafe integer
 });
 
 Deno.test('sqlite: UDF replacement and failed registration keep callback state valid', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         for (let i = 0; i < 64; i++) db.function('replace_me', () => i);
         strictEqual(db.prepare('SELECT replace_me() AS value').get()?.value, 63);
@@ -407,7 +388,6 @@ Deno.test('sqlite: UDF replacement and failed registration keep callback state v
 });
 
 Deno.test('sqlite: directOnly functions reject indirect schema use', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         db.function('secret_value', { directOnly: true }, () => 7);
         db.exec('CREATE VIEW secret_view AS SELECT secret_value() AS value');
@@ -417,7 +397,6 @@ Deno.test('sqlite: directOnly functions reject indirect schema use', () => {
 });
 
 Deno.test('sqlite: backup copies rows to destination path', async () => {
-    const { DatabaseSync, backup } = require('node:sqlite');
     const dir = Deno.makeTempDirSync({ prefix: 'cno-sqlite-backup-' });
     const srcPath = `${dir}/src.db`;
     const db = new DatabaseSync(srcPath);
@@ -444,7 +423,6 @@ Deno.test('sqlite: backup copies rows to destination path', async () => {
 });
 
 Deno.test('sqlite: backup rejects missing path', async () => {
-    const { DatabaseSync, backup } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
     try {
         await rejects(async () => (backup as any)(db), TypeError);
@@ -454,7 +432,6 @@ Deno.test('sqlite: backup rejects missing path', async () => {
 });
 
 Deno.test('sqlite: DatabaseSync.aggregate registers UDF and SELECT uses it', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         db.exec('CREATE TABLE nums(x INTEGER); INSERT INTO nums VALUES (1), (2), (3)');
         db.aggregate('mysum', {
@@ -482,7 +459,6 @@ Deno.test('sqlite: DatabaseSync.aggregate registers UDF and SELECT uses it', () 
 });
 
 Deno.test('sqlite: aggregate validates arguments and options and coerces results', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         throws(() => (db.aggregate as any)('x', { start: 0 }), TypeError);
         throws(() => (db.aggregate as any)('', { start: 0, step: () => 0 }), TypeError);
@@ -518,7 +494,6 @@ Deno.test('sqlite: aggregate validates arguments and options and coerces results
 });
 
 Deno.test('sqlite: aggregate inverse supports sliding windows', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         db.exec('CREATE TABLE nums(x INTEGER); INSERT INTO nums VALUES (1), (2), (3)');
         db.aggregate('rolling_sum', {
@@ -544,13 +519,11 @@ Deno.test('sqlite: aggregate inverse supports sliding windows', () => {
 });
 
 Deno.test('sqlite: Session constructor throws runtime-specific not-implemented error', () => {
-    const { Session } = require('node:sqlite');
     throws(() => new Session(), (error: unknown) => error instanceof Error
         && error.message === 'node:sqlite Session is not implemented by this runtime');
 });
 
 Deno.test('sqlite: createSession remains fail-closed', () => {
-    const { DatabaseSync } = require('node:sqlite');
     withDatabase(new DatabaseSync(':memory:'), db => {
         throws(() => db.createSession(), /createSession is not implemented/);
     });
@@ -561,7 +534,6 @@ Deno.test('sqlite: createSession remains fail-closed', () => {
 // and the sqlite3_stmt kept serving cached rows after its connection was gone —
 // a statement outliving its database. Measured against node v24.18.0.
 Deno.test('sqlite: closing invalidates the database and outstanding statements', () => {
-    const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
     strictEqual(db.isOpen, true);
     db.exec('CREATE TABLE t(a INTEGER); INSERT INTO t VALUES(11); INSERT INTO t VALUES(22);');
@@ -598,7 +570,6 @@ Deno.test('sqlite: closing invalidates the database and outstanding statements',
 // ============================================================================
 
 Deno.test('sqlite: a NUL byte does not truncate text', () => {
-    const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
     db.exec('CREATE TABLE n (v TEXT)');
     db.prepare('INSERT INTO n VALUES (?)').run('a\0b');
@@ -616,7 +587,6 @@ Deno.test('sqlite: a NUL byte does not truncate text', () => {
 });
 
 Deno.test('sqlite: BigInt binds in range and throws outside it', () => {
-    const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
 
     // Before: an inline BigInt carried JS_TAG_SHORT_BIG_INT and fell through to
@@ -641,7 +611,6 @@ Deno.test('sqlite: BigInt binds in range and throws outside it', () => {
 });
 
 Deno.test('sqlite: errors carry ERR_SQLITE_ERROR with errcode and errstr', () => {
-    const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
     db.exec('CREATE TABLE u (k TEXT UNIQUE)');
     db.prepare('INSERT INTO u VALUES (?)').run('dup');
@@ -669,7 +638,6 @@ Deno.test('sqlite: errors carry ERR_SQLITE_ERROR with errcode and errstr', () =>
 });
 
 Deno.test('sqlite: an int64 past 2**53 is never returned silently wrong', () => {
-    const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(':memory:');
     db.exec('CREATE TABLE big (v INTEGER)');
     db.exec('INSERT INTO big VALUES (9007199254740993)');

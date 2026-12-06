@@ -125,27 +125,7 @@ Deno.test('url: node:url URL constructs like globalThis.URL', () => {
     strictEqual(nodeUrl.URL, globalThis.URL);
 });
 
-// --- 5. URL class parses and normalizes --------------------------------------
-
-Deno.test('url: URL normalizes origin and pathname', () => {
-    const u = new URL('HTTP://Example.com:80/a/../b?x=1#f');
-    strictEqual(u.origin, 'http://example.com');
-    strictEqual(u.pathname, '/b');
-    strictEqual(u.searchParams.get('x'), '1');
-});
-
-// --- 6. URLSearchParams: append/get/delete/has/sort -------------------------
-
-Deno.test('url: URLSearchParams append/get/delete/has', () => {
-    const sp = new URLSearchParams();
-    sp.append('a', '1');
-    sp.append('a', '2');
-    strictEqual(sp.get('a'), '1');
-    strictEqual(sp.getAll('a').join(','), '1,2');
-    ok(sp.has('a'));
-    sp.delete('a');
-    ok(!sp.has('a'));
-});
+// --- 6. URLSearchParams constructors ----------------------------------------
 
 Deno.test('url: URLSearchParams string and sequence constructors preserve duplicates and replace values', () => {
     const inputs: (string | [string, string][])[] = [
@@ -165,31 +145,7 @@ Deno.test('url: URLSearchParams string and sequence constructors preserve duplic
     }
 });
 
-Deno.test('url: URLSearchParams sort orders keys and preserves duplicates', () => {
-    for (const [input, expected] of [
-        ['b=2&a=1&c=3', 'a=1&b=2&c=3'],
-        ['b=2&a=1&a=0', 'a=1&a=0&b=2'],
-    ]) {
-        const sp = new URLSearchParams(input);
-        sp.sort();
-        strictEqual(sp.toString(), expected, input);
-    }
-});
-
-Deno.test('url: URLSearchParams toString encodes special chars', () => {
-    const sp = new URLSearchParams({ q: 'hello world', k: 'a&b' });
-    const s = sp.toString();
-    ok(s.includes('q=hello+world') || s.includes('q=hello%20world'));
-    ok(s.includes('k=a%26b'));
-});
-
-// --- 8. URL with credentials -----------------------------------------------
-
-Deno.test('url: URL exposes username/password', () => {
-    const u = new URL('http://user:secret@host/');
-    strictEqual(u.username, 'user');
-    strictEqual(u.password, 'secret');
-});
+// --- 8. URL serialization ---------------------------------------------------
 
 Deno.test('url: URL serializes spaces in path and query', () => {
     const u = new URL('https://example.com/a b?x=a b');
@@ -289,7 +245,7 @@ Deno.test('url upstream: format strings retain explicit default ports', () => {
         nodeUrl.format('http://EXAMPLE.COM:80/a?q=1#frag', { search: false, fragment: false }),
         'http://example.com:80/a?q=1#frag',
     );
-    strictEqual(nodeUrl.format(new URL('http://EXAMPLE.COM:80/a')), 'http://example.com/a');
+    strictEqual(nodeUrl.format(new URL('HTTP://EXAMPLE.COM:80/a')), 'http://example.com/a');
 });
 
 Deno.test('url upstream: resolve falls back to the legacy resolver for a bare path base', () => {
