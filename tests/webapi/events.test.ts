@@ -64,31 +64,6 @@ Deno.test('EventTarget: dispatch snapshots listeners in registration order', () 
     deepStrictEqual(order, [1, 2, 3, 1, 2, 3, 4]);
 });
 
-Deno.test('EventTarget upstream: object listeners and capture matching removal', () => {
-    const target = new EventTarget();
-    const event = new Event('object-listener');
-    let callCount = 0;
-    const listener = {
-        handleEvent(dispatched: Event) {
-            strictEqual(dispatched, event);
-            strictEqual(dispatched.target, target);
-            callCount++;
-        },
-    };
-
-    target.addEventListener('object-listener', listener, true);
-    target.dispatchEvent(event);
-    strictEqual(callCount, 1);
-
-    target.removeEventListener('object-listener', listener, false);
-    target.dispatchEvent(event);
-    strictEqual(callCount, 2);
-
-    target.removeEventListener('object-listener', listener, true);
-    target.dispatchEvent(event);
-    strictEqual(callCount, 2);
-});
-
 Deno.test('EventTarget upstream: listener event type is stringified', () => {
     const target = new EventTarget();
     const type = { toString: () => 'stringified-type' };

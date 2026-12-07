@@ -3,46 +3,56 @@ import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 
 const asBlobPart = (value: unknown): BlobPart => value as BlobPart;
 
-Deno.test('webapi upstream: EventTarget removeEventListener matches listener and capture', () => {
-    const target = new EventTarget();
-    let count = 0;
-    const listener = () => { count++; };
+for (const objectListener of [false, true]) {
+    Deno.test(`webapi upstream: EventTarget removeEventListener matches listener and capture (${objectListener ? 'object' : 'function'} listener)`, () => {
+        const target = new EventTarget();
+        const event = objectListener ? new Event('incr') : undefined;
+        let count = 0;
+        const listener = objectListener ? {
+            handleEvent(dispatched: Event) {
+                strictEqual(dispatched, event);
+                strictEqual(dispatched.target, target);
+                count++;
+            },
+        } : () => { count++; };
+        const dispatch = () => target.dispatchEvent(event ?? new Event('incr'));
 
-    target.addEventListener('incr', listener, true);
-    target.dispatchEvent(new Event('incr'));
-    strictEqual(count, 1);
+        target.addEventListener('incr', listener, true);
+        dispatch();
+        strictEqual(count, 1);
 
-    target.removeEventListener('incr', listener, false);
-    target.dispatchEvent(new Event('incr'));
-    strictEqual(count, 2);
+        target.removeEventListener('incr', listener, false);
+        dispatch();
+        strictEqual(count, 2);
 
-    target.removeEventListener('incr', listener, true);
-    target.dispatchEvent(new Event('incr'));
-    strictEqual(count, 2);
+        target.removeEventListener('incr', listener, true);
+        dispatch();
+        strictEqual(count, 2);
 
-    target.addEventListener('incr', listener, { passive: true });
-    target.dispatchEvent(new Event('incr'));
-    strictEqual(count, 3);
+        target.addEventListener('incr', listener, { passive: true });
+        dispatch();
+        strictEqual(count, 3);
 
-    target.removeEventListener('incr', listener, { capture: true });
-    target.removeEventListener('incr', listener, true);
-    target.dispatchEvent(new Event('incr'));
-    strictEqual(count, 4);
+        target.removeEventListener('incr', listener, { capture: true });
+        target.removeEventListener('incr', listener, true);
+        dispatch();
+        strictEqual(count, 4);
 
-    target.removeEventListener('incr', listener);
-    target.dispatchEvent(new Event('incr'));
-    strictEqual(count, 4);
+        target.removeEventListener('incr', listener);
+        dispatch();
+        strictEqual(count, 4);
 
-    target.addEventListener('incr', listener, { passive: true });
-    target.removeEventListener('incr', listener, false);
-    target.dispatchEvent(new Event('incr'));
-    strictEqual(count, 4);
+        target.addEventListener('incr', listener, { passive: true });
+        target.removeEventListener('incr', listener, false);
+        dispatch();
+        strictEqual(count, 4);
 
-    target.addEventListener('incr', listener, { passive: true });
-    target.removeEventListener('incr', listener, { capture: false });
-    target.dispatchEvent(new Event('incr'));
-    strictEqual(count, 4);
-});
+        target.addEventListener('incr', listener, { passive: true });
+        target.removeEventListener('incr', listener, { capture: false });
+        dispatch();
+        strictEqual(count, 4);
+    });
+}
 
 Deno.test('webapi upstream: EventTarget subclass object-prototype event names and duplicate listeners', () => {
     class NicerEventTarget extends EventTarget {}
