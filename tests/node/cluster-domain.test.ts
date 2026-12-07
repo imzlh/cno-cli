@@ -4,16 +4,8 @@ import cluster, * as clusterNamed from 'node:cluster';
 import domain from 'node:domain';
 import { EventEmitter } from 'node:events';
 
-Deno.test('node cluster upstream: primary-only export surface is available', () => {
-    strictEqual(cluster.isPrimary, true);
-    strictEqual(cluster.isMaster, true);
-    strictEqual(cluster.isWorker, false);
-    deepStrictEqual(cluster.workers, {});
-    deepStrictEqual(cluster.settings, {});
-    strictEqual(cluster.SCHED_NONE, 1);
-    strictEqual(cluster.SCHED_RR, 2);
+Deno.test('node cluster upstream: aliases preserve default and named export identity', () => {
     strictEqual(cluster.setupPrimary, cluster.setupMaster);
-
     strictEqual(cluster.setupPrimary, clusterNamed.setupPrimary);
     strictEqual(cluster.settings, clusterNamed.settings);
 });

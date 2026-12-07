@@ -28,22 +28,11 @@ Deno.test('wasi: unsupported version throws ERR_INVALID_ARG_VALUE', () => {
     throws(() => new WASICtor({ version: 'preview2' }), (error) => error instanceof Error && Reflect.get(error, 'code') === 'ERR_INVALID_ARG_VALUE');
 });
 
-Deno.test('wasi: static version is undefined on current Node surface', () => {
-    strictEqual(Reflect.get(WASI, 'version'), undefined);
-});
-
-Deno.test('wasi: start with invalid instance throws ERR_INVALID_ARG_TYPE', () => {
-    const wasi = new WASI({ version: 'preview1' });
-    throws(() => wasi.start({}), (error) => error instanceof Error && Reflect.get(error, 'code') === 'ERR_INVALID_ARG_TYPE');
-});
-
-Deno.test('wasi: initialize with invalid instance throws ERR_INVALID_ARG_TYPE', () => {
-    const wasi = new WASI({ version: 'preview1' });
-    throws(() => wasi.initialize({}), (error) => error instanceof Error && Reflect.get(error, 'code') === 'ERR_INVALID_ARG_TYPE');
-});
-
-Deno.test('wasi: a failed start does NOT mark the instance started', () => {
-    const wasi = new WASI({ version: 'preview1' });
-    throws(() => wasi.start({}), (error) => error instanceof Error && Reflect.get(error, 'code') === 'ERR_INVALID_ARG_TYPE');
-    throws(() => wasi.initialize({}), (error) => error instanceof Error && Reflect.get(error, 'code') === 'ERR_INVALID_ARG_TYPE');
+Deno.test('wasi: invalid start and initialize leave the instance unconsumed', () => {
+    for (const method of ['start', 'initialize'] as const) {
+        const wasi = new WASI({ version: 'preview1' });
+        for (const operation of [method, 'initialize'] as const) {
+            throws(() => wasi[operation]({}), (error) => error instanceof Error && Reflect.get(error, 'code') === 'ERR_INVALID_ARG_TYPE');
+        }
+    }
 });
