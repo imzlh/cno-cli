@@ -1419,38 +1419,27 @@ Deno.test({
     name: 'cts task upstream: deno tasks override package scripts; package-only scripts run',
     ignore: Deno.build.os === 'windows',
     async fn() {
-        const both = makePosixTempDir('task-both-prefers');
-        try {
-            writeFileSync(join(both, 'package.json'), JSON.stringify({
-                scripts: {
-                    output: 'echo should-never-run',
-                },
-            }));
-            writeFileSync(join(both, 'deno.json'), JSON.stringify({
-                tasks: {
-                    output: 'echo from-deno',
-                },
-            }));
-            const prefer = await runCnoTask(['task', '-q', 'output', 'extra'], both);
-            strictEqual(prefer.code, 0, prefer.stderr);
-            ok(prefer.stdout.includes('from-deno'), prefer.stdout);
-            ok(!prefer.stdout.includes('should-never-run'), prefer.stdout);
-        } finally {
-            rmSync(both, { recursive: true, force: true });
-        }
-
-        const pkgOnly = makePosixTempDir('task-pkg-echo');
-        try {
-            writeFileSync(join(pkgOnly, 'package.json'), JSON.stringify({
-                scripts: {
-                    echo: 'echo package-echo',
-                },
-            }));
-            const result = await runCnoTask(['task', '-q', 'echo'], pkgOnly);
-            strictEqual(result.code, 0, result.stderr);
-            ok(result.stdout.includes('package-echo'), result.stdout);
-        } finally {
-            rmSync(pkgOnly, { recursive: true, force: true });
+        for (const fixture of [
+            {
+                prefix: 'task-both-prefers', scripts: { output: 'echo should-never-run' },
+                tasks: { output: 'echo from-deno' }, args: ['output', 'extra'], expected: 'from-deno',
+            },
+            {
+                prefix: 'task-pkg-echo', scripts: { echo: 'echo package-echo' },
+                args: ['echo'], expected: 'package-echo',
+            },
+        ]) {
+            const root = makePosixTempDir(fixture.prefix);
+            try {
+                writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: fixture.scripts }));
+                if (fixture.tasks) writeFileSync(join(root, 'deno.json'), JSON.stringify({ tasks: fixture.tasks }));
+                const result = await runCnoTask(['task', '-q', ...fixture.args], root);
+                strictEqual(result.code, 0, result.stderr);
+                ok(result.stdout.includes(fixture.expected), result.stdout);
+                if (fixture.tasks) ok(!result.stdout.includes('should-never-run'), result.stdout);
+            } finally {
+                rmSync(root, { recursive: true, force: true });
+            }
         }
     },
 });
