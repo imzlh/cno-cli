@@ -17,14 +17,8 @@ const REG_KEY = 'Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings
 type ProxyConfigPair = { http: ProxyConfig | null; https: ProxyConfig | null };
 type ProxyTarget = { protocol: string };
 
-type EnvProxyConfigs = {
-    configs: ProxyConfigPair;
-    specified: { http: boolean; https: boolean };
-};
-
 const NO_PROXIES: ProxyConfigPair = { http: null, https: null };
 
-let config:  ProxyConfig | null = null;
 let rawConfigs: ProxyConfigPair = NO_PROXIES;
 let watcher: CModuleWin32.RegWatch | null = null;
 let skipCertVerify = false;
@@ -54,28 +48,19 @@ function envNoProxy(): string | null {
     return readEnv('no_proxy') ?? readEnv('NO_PROXY') ?? null;
 }
 
-/**
- * Proxy config from the environment, or null when none is named. Never throws:
- * a malformed value degrades to "no env proxy".
- */
-function readEnvConfigs(): EnvProxyConfigs | null {
+/** Undefined schemes use the registry; empty or invalid values disable them. */
+function readEnvConfigs(): Partial<ProxyConfigPair> | null {
     const noProxy = envNoProxy();
     const all = readEnv('all_proxy') ?? readEnv('ALL_PROXY') ?? null;
     const http = readEnv('http_proxy') ?? readEnv('HTTP_PROXY') ?? all;
     const https = readEnv('https_proxy') ?? readEnv('HTTPS_PROXY') ?? all;
-    const specified = { http: http !== null, https: https !== null };
-    if (!specified.http && !specified.https) return null;
-    const parse = (raw: string | null): ProxyConfig | null => {
+    if (http === null && https === null) return null;
+    const parse = (raw: string | null): ProxyConfig | null | undefined => {
+        if (raw === null) return undefined;
         if (!raw) return null;
         try { return { ...parseProxyUrl(raw), noProxy }; } catch { return null; }
     };
-    return {
-        configs: {
-            http: parse(http),
-            https: parse(https),
-        },
-        specified,
-    };
+    return { http: parse(http), https: parse(https) };
 }
 
 function parseRegistryProxies(server: string, noProxy: string | null): ProxyConfigPair {
@@ -136,7 +121,6 @@ function refreshConfig(registry: NonNullable<typeof win32> | null): void {
 
     if (!fromRegistry && !fromEnv) {
         rawConfigs = NO_PROXIES;
-        config = null;
         return;
     }
 
@@ -145,10 +129,9 @@ function refreshConfig(registry: NonNullable<typeof win32> | null): void {
         entry && envBypass ? { ...entry, noProxy: envBypass } : entry;
 
     rawConfigs = {
-        http:  fromEnv?.specified.http  ? fromEnv.configs.http  : withEnvBypass(fromRegistry?.http  ?? null),
-        https: fromEnv?.specified.https ? fromEnv.configs.https : withEnvBypass(fromRegistry?.https ?? null),
+        http: fromEnv?.http !== undefined ? fromEnv.http : withEnvBypass(fromRegistry?.http ?? null),
+        https: fromEnv?.https !== undefined ? fromEnv.https : withEnvBypass(fromRegistry?.https ?? null),
     };
-    config = rawConfigs.https ?? rawConfigs.http;
 }
 
 function rawProxyFor(url: ProxyTarget): ProxyConfig | null {
@@ -215,7 +198,10 @@ export async function startProxy(): Promise<void> {
         }
     }
 
-    log.debug('http', () => config ? `successful setup proxy bypass: ${config.url}` : 'proxy not configured');
+    log.debug('http', () => {
+        const proxy = rawConfigs.https ?? rawConfigs.http;
+        return proxy ? `successful setup proxy bypass: ${proxy.url}` : 'proxy not configured';
+    });
     setNetworkCurlHooks(applyNetwork);
     setRawConnectionHook(createProxyConnector(rawProxyFor));
 }
@@ -223,12 +209,7 @@ export async function startProxy(): Promise<void> {
 export function stopNetwork(): void {
     // RegWatch close/finalize blocks; retain the unreferenced process-lifetime handle.
     watcher?.unref();
-    config = null;
     rawConfigs = NO_PROXIES;
     setNetworkCurlHooks(null);
     setRawConnectionHook(null);
-}
-
-export function getProxyInfo(): ProxyConfig | null {
-    return config;
 }

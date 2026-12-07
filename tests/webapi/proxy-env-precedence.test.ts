@@ -1,34 +1,14 @@
 /**
- * Proxy configuration sources: environment variables vs the Windows registry,
- * and whether the raw clients (WebSocket / EventSource) honour the result.
- *
- * WHY THIS FILE MEASURES AT THE SOCKET
- * ------------------------------------
- * The obvious harness — install a counting hook via
- * `import '../../cno/src/utils/network-hooks.ts'` and assert it fired — cannot
- * work, and produced three false failures in proxy-transport.test.ts before.
- * The baked globals resolve `getRawConnectionHook()` against the *baked* copy of
- * network-hooks.ts; a disk import creates a *second* module instance with its own
- * hook variable. Nothing joins them, so the counter reads 0 while traffic flows.
- *
- * So nothing here counts through a hook. Every assertion counts TCP arrivals at
- * a `net.createServer` bound to 127.0.0.1 — a real socket cannot be fooled by
- * module identity. The sink also records each first request line, which is what
- * distinguishes "proxied" (absolute-form `GET http://example.invalid/x`) from
- * "went direct" (no arrival at all).
- *
- * The target is always `example.invalid`. It is unroutable by RFC 6761, so if a
- * bypass regression ever reappears the request fails to resolve rather than
- * leaking to a third party.
- *
- * `src/network.ts` is baked into the binary, so `startProxy()` is exercised
- * through a disk import here. That keeps one coherent graph: the disk
- * `src/network.ts` writes the hook that the disk `EventSource`/`WebSocket` read.
+ * Precedence uses hooks from one disk-imported graph. Raw client integration
+ * records loopback proxy traffic: baked globals have separate hook instances.
+ * example.invalid prevents bypass failures from reaching a third-party host.
  */
 import { deepStrictEqual, strictEqual, ok } from 'node:assert';
 import { createServer, type Server, type Socket } from 'node:net';
 import { getCurlInitHook as getCnoCurlInitHook, getRawConnectionHook, setRawConnectionHook } from '../../cno/src/utils/network-hooks.ts';
 import { getCurlInitHook as getCtsCurlInitHook } from '../../cts/src/utils/curl.ts';
+
+const curl = import.meta.use('curl');
 
 const PROXY_ENV = [
     'HTTP_PROXY', 'http_proxy',
@@ -38,7 +18,7 @@ const PROXY_ENV = [
 ] as const;
 
 /** The disk copy of the module under test, so its hook writes are observable. */
-const { startProxy, stopNetwork, getProxyInfo } = await import('../../src/network.ts');
+const { startProxy, stopNetwork } = await import('../../src/network.ts');
 
 const { EventSource } = await import('../../cno/src/webapi/sse.ts');
 const { WebSocket } = await import('../../cno/src/webapi/websocket.ts');
@@ -57,20 +37,23 @@ interface Sink {
 interface CurlRecorder {
     handle: CModuleCURL.CURL;
     proxies: Array<{ url: string; type: unknown }>;
+    options: Map<number, unknown>;
 }
 
 function recordCurl(): CurlRecorder {
     const proxies: Array<{ url: string; type: unknown }> = [];
+    const options = new Map<number, unknown>();
     const handle = {
         setProxy(url: string, type?: unknown) {
             proxies.push({ url, type });
             return this;
         },
-        setOpt(_option: number, _value: unknown) {
+        setOpt(option: number, value: unknown) {
+            options.set(option, value);
             return this;
         },
     } as unknown as CModuleCURL.CURL;
-    return { handle, proxies };
+    return { handle, proxies, options };
 }
 
 function startSink(): Promise<Sink> {
@@ -195,128 +178,50 @@ function settle(client: { close(): void }, label: string, timeoutMs = 4000): Pro
 
 // --- tests: precedence and merging ------------------------------------------
 
-Deno.test('env: HTTP_PROXY is honoured on every platform, registry or not', async () => {
+Deno.test('proxy sources merge per scheme for both curl hooks', async () => {
     try {
-        await withProxyEnv({ HTTP_PROXY: 'http://127.0.0.1:19001' });
-        const hook = getCnoCurlInitHook();
-        ok(hook, 'HTTP_PROXY must install the curl hook');
-        const http = recordCurl();
-        hook(http.handle, new URL('http://example.invalid/'));
-        strictEqual(http.proxies[0]?.url, 'http://127.0.0.1:19001/');
-        strictEqual(http.proxies[0]?.type, 'http');
-    } finally { clearProxyEnv(); stopNetwork(); }
-});
-
-Deno.test('env wins over the Windows registry', async () => {
-    try {
-        await withProxyEnv({ HTTP_PROXY: 'http://127.0.0.1:19002', HTTPS_PROXY: 'http://127.0.0.1:19002' });
-        const config = getProxyInfo();
-        ok(config, 'a proxy must be configured');
-        strictEqual(new URL(config.url).port, '19002',
-            'the env var must beat any registry ProxyServer');
-    } finally { clearProxyEnv(); stopNetwork(); }
-});
-
-Deno.test('registry is the fallback when the env names no proxy', async () => {
-    try {
-        clearProxyEnv();
-        await startProxy();
-        const config = getProxyInfo();
-        if (REGISTRY_PROXY) ok(config, 'an enabled registry proxy must still be used');
-        else strictEqual(config, null, 'no registry proxy and no env means no proxy');
-    } finally { stopNetwork(); }
-});
-
-Deno.test('neither source configured leaves no proxy', async () => {
-    if (REGISTRY_PROXY) return; // not expressible on this machine
-    try {
-        clearProxyEnv();
-        await startProxy();
-        strictEqual(getProxyInfo(), null);
-    } finally { stopNetwork(); }
-});
-
-Deno.test('per-scheme merge: HTTPS_PROXY alone does not blank the http proxy', async () => {
-    try {
-        await withProxyEnv({ HTTPS_PROXY: 'http://127.0.0.1:19003' });
-        const config = getProxyInfo();
-        ok(config, 'HTTPS_PROXY must produce a proxy config');
-        strictEqual(new URL(config.url).port, '19003');
-    } finally { clearProxyEnv(); stopNetwork(); }
-});
-
-Deno.test('ALL_PROXY is the fallback and a scheme-specific var overrides it', async () => {
-    try {
-        await withProxyEnv({ ALL_PROXY: 'http://127.0.0.1:19004' });
-        strictEqual(new URL(getProxyInfo()!.url).port, '19004');
-        await withProxyEnv({ ALL_PROXY: 'http://127.0.0.1:19004', HTTPS_PROXY: 'http://127.0.0.1:19005' });
-        strictEqual(new URL(getProxyInfo()!.url).port, '19005',
-            'HTTPS_PROXY must beat ALL_PROXY for https, matching curl');
-    } finally { clearProxyEnv(); stopNetwork(); }
-});
-
-Deno.test('lowercase env spellings are honoured', async () => {
-    try {
-        await withProxyEnv({ http_proxy: 'http://127.0.0.1:19006' });
-        const hook = getCnoCurlInitHook();
-        ok(hook, 'http_proxy must install the curl hook');
-        const http = recordCurl();
-        hook(http.handle, new URL('http://example.invalid/'));
-        strictEqual(http.proxies[0]?.url, 'http://127.0.0.1:19006/');
-    } finally { clearProxyEnv(); stopNetwork(); }
-});
-
-Deno.test('a malformed env proxy does not prevent hook installation', async () => {
-    try {
-        await withProxyEnv({ HTTP_PROXY: 'gopher://nope', HTTPS_PROXY: 'gopher://nope' });
-        // The value is unusable, but startProxy must not throw out and leave the
-        // raw clients unhooked — that is the bypass this file exists to prevent.
-        ok(getRawConnectionHook(), 'the raw-connection hook must be installed anyway');
-    } finally { clearProxyEnv(); stopNetwork(); }
-});
-
-Deno.test('CURL hooks select the system proxy from the target scheme', async () => {
-    try {
-        await withProxyEnv({
-            HTTP_PROXY: 'http://127.0.0.1:19008',
-            HTTPS_PROXY: 'http://127.0.0.1:19009',
+        await withProxyEnv({});
+        const registryHook = getCnoCurlInitHook();
+        ok(registryHook);
+        const registry = ['http', 'https'].map(scheme => {
+            const recorder = recordCurl();
+            registryHook(recorder.handle, new URL(`${scheme}://example.invalid/x`));
+            return recorder.proxies;
         });
-        for (const hook of [getCnoCurlInitHook(), getCtsCurlInitHook()]) {
-            ok(hook, 'startProxy() must install each curl hook');
-            const http = recordCurl();
-            hook(http.handle, new URL('http://example.invalid/x'));
-            strictEqual(http.proxies[0]?.url, 'http://127.0.0.1:19008/');
+        strictEqual(registry.some(proxies => proxies.length > 0), REGISTRY_PROXY,
+            'only an enabled registry proxy may supply the fallback');
 
-            const https = recordCurl();
-            hook(https.handle, new URL('https://example.invalid/x'));
-            strictEqual(https.proxies[0]?.url, 'http://127.0.0.1:19009/');
+        const httpUrl = 'http://127.0.0.1:19008/';
+        const httpsUrl = 'http://127.0.0.1:19009/';
+        const http = [{ url: httpUrl, type: 'http' }];
+        const https = [{ url: httpsUrl, type: 'http' }];
+        const cases: Array<[Record<string, string>, Array<CurlRecorder['proxies']>]> = [
+            [{}, registry],
+            [{ HTTP_PROXY: httpUrl }, [http, registry[1]]],
+            [{ HTTPS_PROXY: httpsUrl }, [registry[0], https]],
+            [{ HTTP_PROXY: httpUrl, HTTPS_PROXY: httpsUrl }, [http, https]],
+            [{ ALL_PROXY: httpUrl }, [http, http]],
+            [{ ALL_PROXY: httpUrl, HTTPS_PROXY: httpsUrl }, [http, https]],
+            [{ http_proxy: httpUrl, https_proxy: httpsUrl }, [http, https]],
+            [{ HTTP_PROXY: httpsUrl, http_proxy: httpUrl, HTTPS_PROXY: httpUrl, https_proxy: httpsUrl }, [http, https]],
+            [{ HTTP_PROXY: 'gopher://invalid', HTTPS_PROXY: 'gopher://invalid' }, [[], []]],
+            [{ HTTP_PROXY: httpUrl, HTTPS_PROXY: 'gopher://invalid' }, [http, []]],
+            [{ HTTP_PROXY: '', HTTPS_PROXY: '' }, [[], []]],
+            [{ ALL_PROXY: '' }, [[], []]],
+            [{ HTTP_PROXY: httpUrl, http_proxy: '', HTTPS_PROXY: httpsUrl, https_proxy: '' }, [[], []]],
+        ];
+        for (const [env, expected] of cases) {
+            await withProxyEnv(env);
+            ok(getRawConnectionHook(), 'even invalid proxies must install the raw hook');
+            for (const hook of [getCnoCurlInitHook(), getCtsCurlInitHook()]) {
+                ok(hook, 'startProxy() must install each curl hook');
+                for (const [index, scheme] of ['http', 'https'].entries()) {
+                    const recorder = recordCurl();
+                    hook(recorder.handle, new URL(`${scheme}://example.invalid/x`));
+                    deepStrictEqual(recorder.proxies, expected[index], `${scheme}: ${JSON.stringify(env)}`);
+                }
+            }
         }
-    } finally { clearProxyEnv(); stopNetwork(); }
-});
-
-Deno.test('a malformed HTTPS_PROXY does not fall back to HTTP_PROXY', async () => {
-    try {
-        await withProxyEnv({
-            HTTP_PROXY: 'http://127.0.0.1:19010',
-            HTTPS_PROXY: 'gopher://invalid',
-        });
-        const hook = getCnoCurlInitHook();
-        ok(hook, 'startProxy() must install the curl hook');
-
-        const http = recordCurl();
-        hook(http.handle, new URL('http://example.invalid/x'));
-        strictEqual(http.proxies[0]?.url, 'http://127.0.0.1:19010/');
-
-        const https = recordCurl();
-        hook(https.handle, new URL('https://example.invalid/x'));
-        strictEqual(https.proxies.length, 0);
-    } finally { clearProxyEnv(); stopNetwork(); }
-});
-
-Deno.test('startProxy installs the raw-connection hook that the clients read', async () => {
-    try {
-        await withProxyEnv({ HTTP_PROXY: 'http://127.0.0.1:19007' });
-        ok(getRawConnectionHook(), 'WebSocket/EventSource read this hook via connectHttp()');
     } finally { clearProxyEnv(); stopNetwork(); }
 });
 
@@ -508,20 +413,37 @@ Deno.test('env NO_PROXY applies to a registry-sourced proxy', async () => {
     if (!REGISTRY_PROXY) return; // needs a registry proxy to override
     try {
         await withProxyEnv({ NO_PROXY: 'example.invalid' });
-        const config = getProxyInfo();
-        ok(config, 'the registry proxy must still be in effect');
-        strictEqual(config.noProxy, 'example.invalid',
-            'env NO_PROXY must reach a registry-sourced proxy');
+        let proxied = 0;
+        for (const hook of [getCnoCurlInitHook(), getCtsCurlInitHook()]) {
+            ok(hook);
+            for (const scheme of ['http', 'https']) {
+                const recorder = recordCurl();
+                hook(recorder.handle, new URL(`${scheme}://example.invalid/x`));
+                proxied += recorder.proxies.length;
+                if (recorder.proxies.length) strictEqual(recorder.options.get(curl.CURLOPT_NOPROXY), 'example.invalid');
+            }
+        }
+        ok(proxied, 'the registry proxy must still be in effect');
     } finally { clearProxyEnv(); stopNetwork(); }
 });
 
-Deno.test('stopNetwork clears the hook and the config', async () => {
-    await withProxyEnv({ HTTP_PROXY: 'http://127.0.0.1:19008' });
-    ok(getProxyInfo());
-    clearProxyEnv();
-    stopNetwork();
-    strictEqual(getProxyInfo(), null);
-    strictEqual(getRawConnectionHook(), null);
-    strictEqual(getCnoCurlInitHook(), null);
-    strictEqual(getCtsCurlInitHook(), null);
+Deno.test('stopNetwork clears hooks and the retained curl hook proxy', async () => {
+    try {
+        await withProxyEnv({ HTTP_PROXY: 'http://127.0.0.1:19008' });
+        const hook = getCnoCurlInitHook();
+        ok(hook);
+        const before = recordCurl();
+        hook(before.handle, new URL('http://example.invalid/'));
+        strictEqual(before.proxies[0]?.url, 'http://127.0.0.1:19008/');
+        clearProxyEnv();
+        stopNetwork();
+        strictEqual(getRawConnectionHook(), null);
+        strictEqual(getCnoCurlInitHook(), null);
+        strictEqual(getCtsCurlInitHook(), null);
+        const after = recordCurl();
+        hook(after.handle, new URL('http://example.invalid/'));
+        deepStrictEqual(after.proxies, []);
+        strictEqual(after.options.get(curl.CURLOPT_PROXY), null);
+        strictEqual(after.options.get(curl.CURLOPT_NOPROXY), null);
+    } finally { clearProxyEnv(); stopNetwork(); }
 });
