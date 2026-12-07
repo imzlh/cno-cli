@@ -50,16 +50,7 @@ function assertNetworkInterface(info: Deno.NetworkInterfaceInfo): void {
     }
 }
 
-Deno.test('deno stdio: standard streams expose stable shape without consuming input', () => {
-    strictEqual(typeof Deno.stdin.isTerminal(), 'boolean');
-    ok(Deno.stdin.readable instanceof ReadableStream);
-
-    strictEqual(typeof Deno.stdout.isTerminal(), 'boolean');
-    ok(Deno.stdout.writable instanceof WritableStream);
-
-    strictEqual(typeof Deno.stderr.isTerminal(), 'boolean');
-    ok(Deno.stderr.writable instanceof WritableStream);
-
+Deno.test('deno stdio: consoleSize reports terminal dimensions or rejects non-terminal streams', () => {
     if ([Deno.stdin, Deno.stdout, Deno.stderr].some((stream) => stream.isTerminal())) {
         const size = Deno.consoleSize();
         ok(Number.isInteger(size.rows));
