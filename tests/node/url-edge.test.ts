@@ -33,10 +33,11 @@ Deno.test('url: parse with parseQueryString returns parsed query', () => {
 
 // --- 2. url.resolve resolves relative paths ----------------------------------
 
-Deno.test('url: resolve resolves relative paths', () => {
+Deno.test('url: resolve handles URL and bare-path bases', () => {
     strictEqual(url.resolve('http://a/b/c/d', '../g'), 'http://a/b/g');
     strictEqual(url.resolve('http://a/b/c/d', '/g'), 'http://a/g');
     strictEqual(url.resolve('http://a/b/c/d', 'g'), 'http://a/b/c/g');
+    strictEqual(url.resolve('/a/b/c', 'd'), '/a/b/d');
 });
 
 // --- 4. fileURLToPath / pathToFileURL round-trip -----------------------------
@@ -49,10 +50,6 @@ Deno.test('url: fileURLToPath and pathToFileURL round-trip', () => {
     ok(u instanceof URL);
     strictEqual(u.protocol, 'file:');
     strictEqual(url.fileURLToPath(u), p);
-});
-
-Deno.test('url: pathToFileURL percent-encodes URL syntax characters', () => {
-    strictEqual(url.pathToFileURL('/tmp/a#b?c', { windows: false }).href, 'file:///tmp/a%23b%3Fc');
 });
 
 Deno.test('url: pathToFileURL resolves driveless and drive-relative Windows paths', () => {
@@ -82,6 +79,7 @@ Deno.test('url: pathToFileURL resolves driveless and drive-relative Windows path
 });
 
 Deno.test('url: pathToFileURL encodes the Node file-URL set, including ~', () => {
+    strictEqual(url.pathToFileURL('/tmp/a#b?c', { windows: false }).href, 'file:///tmp/a%23b%3Fc');
     strictEqual(url.pathToFileURL('C:\\a b\\c', { windows: true }).href, 'file:///C:/a%20b/c');
     strictEqual(url.pathToFileURL('C:\\a~b', { windows: true }).href, 'file:///C:/a%7Eb');
     strictEqual(url.pathToFileURL('C:\\a%b', { windows: true }).href, 'file:///C:/a%25b');
@@ -99,16 +97,13 @@ Deno.test('url: pathToFileURL handles UNC paths and rejects malformed ones', () 
     throws(() => url.pathToFileURL('\\\\\\x', { windows: true }), { code: 'ERR_INVALID_ARG_VALUE' });
 });
 
-Deno.test('url: fileURLToPath maps UNC hosts and rejects driveless Windows paths', () => {
+Deno.test('url: fileURLToPath maps UNC hosts and rejects invalid Windows and POSIX paths', () => {
     strictEqual(url.fileURLToPath('file://srv/share/f', { windows: true }), '\\\\srv\\share\\f');
     strictEqual(url.fileURLToPath('file://xn--e1afmkfd.xn--p1ai/s/f', { windows: true }), '\\\\пример.рф\\s\\f');
     strictEqual(url.fileURLToPath('file:///C:/a%20b', { windows: true }), 'C:\\a b');
     throws(() => url.fileURLToPath('file:///tmp/foo.txt', { windows: true }), { code: 'ERR_INVALID_FILE_URL_PATH' });
     throws(() => url.fileURLToPath('file:///C:/a%5Cb', { windows: true }), { code: 'ERR_INVALID_FILE_URL_PATH' });
     throws(() => url.fileURLToPath('file://host/x', { windows: false }), { code: 'ERR_INVALID_FILE_URL_HOST' });
-});
-
-Deno.test('url: fileURLToPath rejects encoded slash on POSIX paths', () => {
     throws(() => url.fileURLToPath('file:///tmp/a%2Fb'), TypeError);
 });
 
@@ -147,15 +142,11 @@ Deno.test('url: URLSearchParams string and sequence constructors preserve duplic
 
 // --- 8. URL serialization ---------------------------------------------------
 
-Deno.test('url: URL serializes spaces in path and query', () => {
+Deno.test('url: URL serializes spaces and setters remain writable after node:url patching', () => {
     const u = new URL('https://example.com/a b?x=a b');
     strictEqual(u.pathname, '/a%20b');
     strictEqual(u.search, '?x=a%20b');
     strictEqual(u.href, 'https://example.com/a%20b?x=a%20b');
-});
-
-Deno.test('url: URL setters remain writable after node:url patching', () => {
-    const u = new URL('https://example.com/a b?x=1');
     const params = u.searchParams;
 
     u.pathname = '/next path';
@@ -246,10 +237,6 @@ Deno.test('url upstream: format strings retain explicit default ports', () => {
         'http://example.com:80/a?q=1#frag',
     );
     strictEqual(nodeUrl.format(new URL('HTTP://EXAMPLE.COM:80/a')), 'http://example.com/a');
-});
-
-Deno.test('url upstream: resolve falls back to the legacy resolver for a bare path base', () => {
-    strictEqual(url.resolve('/a/b/c', 'd'), '/a/b/d');
 });
 
 Deno.test('url: domainToASCII handles international domains and separators', () => {

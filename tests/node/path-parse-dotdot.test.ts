@@ -22,14 +22,8 @@ Deno.test('path: the posix ".." quirk does not leak past its exact shape', () =>
         deepStrictEqual(path.posix.parse(input), rootDotDot, input);
     }
     deepStrictEqual(path.posix.parse('///..'), { ...rootDotDot, dir: '//' });
-    // A '..' that is not the first component is ordinary.
-    for (const input of ['/a/..', '/./..', '/../../', '/x/../..']) {
-        const parsed = path.posix.parse(input);
-        strictEqual(parsed.ext, '', input);
-        strictEqual(parsed.name, '..', input);
-    }
-    // Relative '..' has no root, so it never qualifies.
-    for (const input of ['..', '../', 'a/..']) {
+    // Nested and relative '..' never qualify for the root-only quirk.
+    for (const input of ['/a/..', '/./..', '/../../', '/x/../..', '..', '../', 'a/..']) {
         const parsed = path.posix.parse(input);
         strictEqual(parsed.ext, '', input);
         strictEqual(parsed.name, '..', input);

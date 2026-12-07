@@ -12,38 +12,13 @@ Deno.test('path: posix and win32 submodules are shared namespace singletons', ()
     strictEqual(path.win32.win32, path.win32);
 });
 
-Deno.test('path: posix root and trailing directory parse like Node', () => {
-    deepStrictEqual(path.posix.parse('/'), {
-        root: '/',
-        dir: '/',
-        base: '',
-        ext: '',
-        name: '',
-    });
-    deepStrictEqual(path.posix.parse('/foo/bar/'), {
-        root: '/',
-        dir: '/foo',
-        base: 'bar',
-        ext: '',
-        name: 'bar',
-    });
-});
-
-Deno.test('path: win32 parse preserves drive and UNC roots in dir', () => {
-    deepStrictEqual(path.win32.parse('C:\\'), {
-        root: 'C:\\',
-        dir: 'C:\\',
-        base: '',
-        ext: '',
-        name: '',
-    });
-    deepStrictEqual(path.win32.parse('\\\\server\\share\\foo.txt'), {
-        root: '\\\\server\\share\\',
-        dir: '\\\\server\\share\\',
-        base: 'foo.txt',
-        ext: '.txt',
-        name: 'foo',
-    });
+Deno.test('path: parse preserves POSIX, drive and UNC roots and trailing directories', () => {
+    for (const [flavor, input, expected] of [
+        [path.posix, '/', { root: '/', dir: '/', base: '', ext: '', name: '' }],
+        [path.posix, '/foo/bar/', { root: '/', dir: '/foo', base: 'bar', ext: '', name: 'bar' }],
+        [path.win32, 'C:\\', { root: 'C:\\', dir: 'C:\\', base: '', ext: '', name: '' }],
+        [path.win32, '\\\\server\\share\\foo.txt', { root: '\\\\server\\share\\', dir: '\\\\server\\share\\', base: 'foo.txt', ext: '.txt', name: 'foo' }],
+    ] as const) deepStrictEqual(flavor.parse(input), expected, input);
 });
 
 Deno.test('path: win32 dirname preserves drive, UNC and device root boundaries', () => {
