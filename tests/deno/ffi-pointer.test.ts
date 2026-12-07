@@ -256,21 +256,16 @@ Deno.test('deno ffi: nonblocking dlopen symbols reject without executing and ret
 
 Deno.test('deno ffi: dlopen validates symbol definitions before loading', () => {
     const ffi = import.meta.use('ffi');
-    throws(() => dlopen(ffi.libraries.c, null as unknown as Record<string, unknown>), TypeError);
-    throws(() => (dlopen as unknown as (filename: string) => unknown)(ffi.libraries.c), TypeError);
-    throws(() => dlopen(ffi.libraries.c, { malloc: null }), TypeError);
-    throws(() => dlopen(ffi.libraries.c, {
-        strlen: { parameters: ['not-a-native-type'], result: 'usize' },
-    }), TypeError);
-    throws(() => dlopen(ffi.libraries.c, {
-        errno: { parameters: [], result: 'not-a-result-type' },
-    }), TypeError);
-    throws(() => dlopen(ffi.libraries.c, {
-        strlen: { name: 1, parameters: ['buffer'], result: 'usize' },
-    }), TypeError);
-    throws(() => dlopen(ffi.libraries.c, {
-        strlen: { parameters: ['buffer'], result: 'usize', nonblocking: 'yes' },
-    }), TypeError);
+    const invalidDefinitions: Array<() => unknown> = [
+        () => dlopen(ffi.libraries.c, null as unknown as Record<string, unknown>),
+        () => (dlopen as unknown as (filename: string) => unknown)(ffi.libraries.c),
+        () => dlopen(ffi.libraries.c, { malloc: null }),
+        () => dlopen(ffi.libraries.c, { strlen: { parameters: ['not-a-native-type'], result: 'usize' } }),
+        () => dlopen(ffi.libraries.c, { errno: { parameters: [], result: 'not-a-result-type' } }),
+        () => dlopen(ffi.libraries.c, { strlen: { name: 1, parameters: ['buffer'], result: 'usize' } }),
+        () => dlopen(ffi.libraries.c, { strlen: { parameters: ['buffer'], result: 'usize', nonblocking: 'yes' } }),
+    ];
+    for (const invalid of invalidDefinitions) throws(invalid, TypeError);
     throws(() => dlopen(ffi.libraries.c, {
         invalid: { parameters: [{ struct: [] }], result: 'void', optional: true },
     }), /at least one member/);
