@@ -1,11 +1,11 @@
 import { deepStrictEqual, strictEqual } from 'node:assert';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 import { writeCachedNpmPackage } from '../_helpers/npm-fixture.ts';
 import { buildCacheConfig, collectSpecifiers } from '../../src/commands/cache-utils.ts';
 import type { ConfigOptions } from '../../cts/src/types.ts';
-import { joinPaths } from '../../cts/src/utils/path.ts';
+import { joinPaths, toFileUrl } from '../../cts/src/utils/path.ts';
 import { LockStore } from '../../cts/src/lock.ts';
 
 const decoder = new TextDecoder();
@@ -246,21 +246,37 @@ Deno.test('cache command: absolute entry discovers its project config and runs f
     try {
         mkdirSync(caller, { recursive: true });
         mkdirSync(join(project, 'src'), { recursive: true });
+        writeFileSync(join(caller, 'deno.json'), JSON.stringify({
+            imports: { 'configured-dependency': './wrong-dependency.ts' },
+        }));
         writeFileSync(join(project, 'deno.json'), JSON.stringify({
             imports: { 'configured-dependency': './dependency.ts' },
         }));
         writeFileSync(join(project, 'dependency.ts'), 'export const configured = true;\n');
+        writeFileSync(join(project, 'src', 'relative.ts'), 'export const relative = true;\n');
         writeFileSync(entry, `
             import { createRequire } from 'node:module';
             import { configured } from 'configured-dependency';
+            import { relative } from './relative.ts';
             const lexical = require('configured-dependency');
             const request = 'configured-dependency';
             const required = createRequire(import.meta.url)(request);
-            console.log('FROZEN:' + (configured && lexical === required));
+            console.log('FROZEN:' + (configured && relative && lexical === required));
         `);
+        const linkedEntry = join(caller, 'linked #entry.ts');
+        const linkedSuffix = '?cache=1#entry';
+        const cacheEntries = [entry];
+        let linked = false;
+        try {
+            symlinkSync(entry, linkedEntry, 'file');
+            linked = true;
+        } catch (error) {
+            if (Deno.build.os !== 'windows') throw error;
+        }
+        if (linked) cacheEntries.unshift(linkedEntry, toFileUrl(linkedEntry) + linkedSuffix);
 
         const output = await new Deno.Command(execPath, {
-            args: ['cache', '--silent', '--no-oxc', `--cache-dir=${cacheDir}`, entry],
+            args: ['cache', '--silent', '--no-oxc', `--cache-dir=${cacheDir}`, ...cacheEntries],
             cwd: caller,
             env: {
                 ALL_PROXY: '', HTTPS_PROXY: '', HTTP_PROXY: '',
@@ -275,9 +291,20 @@ Deno.test('cache command: absolute entry discovers its project config and runs f
         strictEqual(output.code, 0, text);
         strictEqual(existsSync(join(project, 'cts.lock')), true, 'lock belongs to the entry project');
         strictEqual(existsSync(join(caller, 'cts.lock')), false, 'invocation cwd does not own the entry lock');
+        if (linked) {
+            const lock = new LockStore(project, true);
+            try {
+                strictEqual(lock.getModule(toFileUrl(Deno.realPathSync(entry)) + linkedSuffix) !== undefined, true,
+                    'file URL entries retain query/hash identity at the real source path');
+                strictEqual(lock.getModule(toFileUrl(linkedEntry)), undefined,
+                    'the symlink must not create a separate execution identity');
+            } finally {
+                lock.close();
+            }
+        }
 
-        const run = () => new Deno.Command(execPath, {
-            args: ['run', '--silent', '--no-oxc', '--frozen', `--cache-dir=${cacheDir}`, entry],
+        const run = (target = entry) => new Deno.Command(execPath, {
+            args: ['run', '--silent', '--no-oxc', '--frozen', `--cache-dir=${cacheDir}`, target],
             cwd: caller,
             stdout: 'piped',
             stderr: 'piped',
@@ -285,6 +312,13 @@ Deno.test('cache command: absolute entry discovers its project config and runs f
         const frozen = await run();
         strictEqual(frozen.code, 0, decoder.decode(frozen.stderr));
         strictEqual(decoder.decode(frozen.stdout).trim(), 'FROZEN:true');
+        if (linked) {
+            for (const target of [linkedEntry, toFileUrl(linkedEntry) + linkedSuffix, toFileUrl(entry) + linkedSuffix]) {
+                const frozenLink = await run(target);
+                strictEqual(frozenLink.code, 0, decoder.decode(frozenLink.stderr));
+                strictEqual(decoder.decode(frozenLink.stdout).trim(), 'FROZEN:true');
+            }
+        }
 
         writeFileSync(entry, `import ${JSON.stringify(join(project, 'dependency.ts'))};\n`);
         const missingEdge = await run();

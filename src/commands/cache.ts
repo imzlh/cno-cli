@@ -3,13 +3,14 @@ import { cwd, dirname, fileUrlToPath } from '../../cts/src/utils/path';
 import { C } from '../help';
 import { createLoaderApplication } from '../loader/application';
 import { CacheWorkflow } from '../loader/cache-workflow';
-import { entryAndDir, hasUrlScheme } from '../utils';
+import { canonicalEntryAndDir, hasUrlScheme } from '../utils';
 import { CliExit } from '../command-error';
 import { buildCacheConfig, collectSpecifiers, findProjectConfigDir } from './cache-utils';
 import { ensureNodePolyfills } from './setup';
 import { effectiveRuntimeFlags, type KernelContext } from '../kernel';
 
 const console = import.meta.use('console');
+
 function localEntryDirectory(entry: string): string | null {
     if (!hasUrlScheme(entry)) return dirname(entry);
     if (!/^file:/i.test(entry)) return null;
@@ -54,7 +55,7 @@ export async function runCache(
 ): Promise<void> {
     const flags = kernel ? effectiveRuntimeFlags(kernel, commandFlags) : commandFlags;
     const invocationDir = cwd();
-    const parsedEntries = files.map(file => entryAndDir(file).entry);
+    const parsedEntries = files.map(file => canonicalEntryAndDir(file).entry);
     const projectDir = cacheProjectDir(parsedEntries, invocationDir);
     const fileCfg = loadConfigFile(projectDir);
     const cfg = buildCacheConfig(fileCfg, flags, kernel?.config);

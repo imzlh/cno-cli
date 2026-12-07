@@ -8,7 +8,7 @@ import { errMsg } from '../../cts/src/utils/misc';
 import { extname, toFileUrl } from '../../cts/src/utils/path';
 import type { ConfigOptions } from '../../cts/src/types';
 import { dispatchLoadEvent } from '../../cts/src/runtime/event-mux';
-import { entryAndDir, entryUrl, hasUrlScheme, sourceExtension } from '../utils';
+import { canonicalEntryAndDir, entryUrl, hasUrlScheme, sourceExtension } from '../utils';
 import { CliCommandError } from '../command-error';
 import type { Args } from '../../cno/src/utils/args';
 import { flagsToConfig } from '../config';
@@ -21,7 +21,6 @@ const os = import.meta.use('os');
 const console = import.meta.use('console');
 const engine = import.meta.use('engine');
 const streams = import.meta.use('streams');
-const fs = import.meta.use('fs');
 const algorithm = import.meta.use('algorithm');
 
 interface RunOpts {
@@ -87,21 +86,9 @@ export async function runFile(opts: RunOpts): Promise<void> {
     const explicitExt = sourceExtension(flags.ext);
     const sourceLang = explicitExt ?? 'ts';
     applyLocationFlag(flags);
-    let { entry, dir } = isStdin
+    const { entry, dir } = isStdin
         ? { entry: `${os.cwd}/$deno$stdin.${sourceLang}`, dir: os.cwd }
-        : entryAndDir(opts.file);
-    // Realpath symlinked bins so relative requires resolve inside the package.
-    if (!isStdin) {
-        try {
-            if (fs.exists(entry)) {
-                const real = fs.realpath(entry);
-                if (real && real !== entry) {
-                    entry = real;
-                    dir = entryAndDir(entry).dir;
-                }
-            }
-        } catch { /* keep original entry */ }
-    }
+        : canonicalEntryAndDir(opts.file);
     const isPack = !isStdin && extname(entry).toLowerCase() === '.jspack';
     // Packs contain their own graph and must not inherit project settings.
     const fileCfg = isPack ? {} : loadConfigFile(dir);
