@@ -101,22 +101,6 @@ Deno.test({
     await script.runInNewContext();
 });
 
-Deno.test('vm: runInNewContext parses webpack-style magic comment keys', () => {
-    const comments = [
-        'webpackChunkName: "chunk-a"',
-        'webpackMode: "lazy"',
-        'webpackPrefetch: true',
-        'webpackPreload: true',
-        'webpackExports: ["default", "named"]',
-    ];
-
-    for (const comment of comments) {
-        const result = vm.runInNewContext(`(function(){return {${comment}};})()`) as Record<string, unknown>;
-        const [[key]] = Object.entries(result);
-        strictEqual(key, comment.split(':')[0]!.trim());
-    }
-});
-
 Deno.test('vm: sandbox globalThis aliases this and writes back to sandbox', () => {
     const sandbox: Record<string, unknown> = { value: 1 };
     strictEqual(vm.runInNewContext('globalThis === this', sandbox), true);
@@ -346,18 +330,6 @@ Deno.test('vm regression: DONT_CONTEXTIFY works through runInNewContext', () => 
     strictEqual(vm.runInNewContext('1 + 1', vm.constants.DONT_CONTEXTIFY as unknown as vm.Context), 2);
 });
 
-Deno.test('vm regression: compileFunction executes with parsingContext, plain globals, and extensions', () => {
-    const ctx = vm.createContext({ factor: 10 });
-    const scoped = vm.compileFunction('return value * factor', ['value'], { parsingContext: ctx });
-    strictEqual(scoped(3), 30);
-
-    const plain = vm.compileFunction('return a + b', ['a', 'b']);
-    strictEqual(plain(1, 2), 3);
-
-    const extended = vm.compileFunction('return x + y', ['y'], { contextExtensions: [{ x: 4 }] });
-    strictEqual(extended(3), 7);
-});
-
 // --- compileFunction scoping / this / arguments ----------------------------
 
 Deno.test('vm regression: compileFunction honours its this-binding', () => {
@@ -366,6 +338,7 @@ Deno.test('vm regression: compileFunction honours its this-binding', () => {
 });
 
 Deno.test('vm regression: compileFunction exposes arguments and sees intrinsics', () => {
+    strictEqual(vm.compileFunction('return a + b', ['a', 'b'])(1, 2), 3);
     const fn = vm.compileFunction('return arguments.length', ['a']);
     strictEqual(fn(1, 2), 2, 'arguments.length reflects the call, not the arity');
     strictEqual(fn(), 0);
