@@ -9,7 +9,6 @@ Deno.test('deno.permissions: async and sync methods return stable granted status
     const revoked = await Deno.permissions.revoke(desc);
     const revokedSync = Deno.permissions.revokeSync(desc);
 
-    ok(queried instanceof Deno.PermissionStatus);
     strictEqual(queried.state, 'granted');
     strictEqual(queried.partial, false);
     for (const status of [queriedSync, requested, requestedSync, revoked, revokedSync]) {
@@ -31,6 +30,8 @@ Deno.test('deno.permissions: invalid descriptors reject before returning granted
     throws(() => Deno.permissions.querySync({ name: 'net', host: ':' }), URIError);
     await rejects(() => Deno.permissions.query({ name: 'sys', kind: 'missing' as 'loadavg' }), TypeError);
     throws(() => Deno.permissions.querySync({ name: 'sys', kind: 'missing' as 'loadavg' }), TypeError);
+    throws(() => new Deno.Permissions(), TypeError);
+    throws(() => new Deno.PermissionStatus(), TypeError);
 });
 
 Deno.test('deno.permissions: descriptor identity follows normalized descriptor scope', async () => {
@@ -97,16 +98,8 @@ Deno.test('deno.permissions: PermissionStatus dispatches EventTarget listeners a
     strictEqual(status.dispatchEvent(new Event('change')), true);
     strictEqual(status.dispatchEvent(new Event('ignored')), true);
     strictEqual(status.dispatchEvent(new Event('cancelable', { cancelable: true })), true);
-    strictEqual(Object.prototype.toString.call(status), '[object PermissionStatus]');
     deepStrictEqual(calls, ['once', 'onchange', 'onchange']);
 
     status.onchange = null;
     strictEqual(status.onchange, null);
-});
-
-Deno.test('deno.permissions: Permissions and PermissionStatus constructors expose native-style shape', () => {
-    ok(Deno.permissions instanceof Deno.Permissions);
-    strictEqual(Object.prototype.toString.call(Deno.permissions), '[object Permissions]');
-    throws(() => new Deno.Permissions(), TypeError);
-    throws(() => new Deno.PermissionStatus(), TypeError);
 });

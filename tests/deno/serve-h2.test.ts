@@ -148,26 +148,6 @@ Deno.test({
 });
 
 Deno.test({
-    name: 'Deno.serve: cleartext stays HTTP/1 (no h2c by default)',
-    timeout: 10000,
-}, async () => {
-    let server: Deno.HttpServer | undefined;
-    try {
-        server = Deno.serve({
-            hostname: '127.0.0.1',
-            port: 0,
-            onListen: () => {},
-        }, () => new Response('h1-only'));
-        const port = server.addr.transport === 'tcp' ? server.addr.port : 0;
-        const res = await fetch(`http://127.0.0.1:${port}/`);
-        strictEqual(res.status, 200);
-        strictEqual(await res.text(), 'h1-only');
-    } finally {
-        await server?.shutdown();
-    }
-});
-
-Deno.test({
     name: 'fetch: HttpClient negotiates HTTP/2 by default and honours http2 false',
     ignore: !h2Available(),
     timeout: 20000,

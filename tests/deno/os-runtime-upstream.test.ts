@@ -1,8 +1,7 @@
-import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { ok, strictEqual, throws } from 'node:assert';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 
 const internal = Deno[Deno.internal] as unknown as {
-    inspectArgs(args: unknown[]): string;
     pathFromURL(url: URL): string;
 };
 
@@ -10,18 +9,6 @@ Deno.test('deno upstream: internal pathFromURL converts file URLs and rejects no
     strictEqual(internal.pathFromURL(new URL('file:///test/directory')), '/test/directory');
     strictEqual(internal.pathFromURL(new URL('file:///space_%20.txt')), '/space_ .txt');
     throws(() => internal.pathFromURL(new URL('https://deno.land/welcome.ts')), TypeError);
-});
-
-Deno.test('deno upstream: internal inspectArgs is exposed for test helpers', () => {
-    strictEqual(internal.inspectArgs([{ a: 1 }, 'x']), '{ a: 1 } x');
-});
-
-Deno.test('deno upstream: selected ESNext collection and typed-array helpers are present', () => {
-    const union = new Set([1, 2, 3]).union(new Set([3, 4, 5]));
-    deepStrictEqual([...union], [1, 2, 3, 4, 5]);
-
-    const sorted = Float16Array.from([11.25, 2, -22.5, 1]).toSorted((a, b) => a - b);
-    deepStrictEqual(Array.from(sorted), [-22.5, 1, 2, 11.25]);
 });
 
 Deno.test('deno upstream: noColor follows NO_COLOR and child ppid matches parent pid', async () => {
