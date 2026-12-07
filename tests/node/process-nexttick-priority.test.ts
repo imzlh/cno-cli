@@ -28,12 +28,6 @@
 // outranks queueMicrotask), so it lives in C: tjs__execute_jobs() drains ticks
 // before the pending-job loop and again after it (circu.js/src/vm.c), through
 // engine.setNextTickDrain()/notifyNextTick() (circu.js/src/mod_engine.c).
-//
-// PENDING A REBUILD: circu.js/src/** is compiled into the binary. Against a
-// binary that predates the hook, process/mod.ts feature-detects and falls back
-// to queueMicrotask, so the CONTROL and the nextTick-internal cases pass while
-// the three ordering discriminators fail. That is the expected pre-rebuild
-// result, not a bad test.
 import { strictEqual } from 'node:assert';
 import * as nodeProcess from 'node:process';
 
