@@ -2,6 +2,16 @@ import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import { MessageChannel, MessagePort, receiveMessageOnPort } from 'node:worker_threads';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 
+async function withMessageChannel<T>(fn: (channel: MessageChannel) => T | Promise<T>): Promise<T> {
+    const channel = new MessageChannel();
+    try {
+        return await fn(channel);
+    } finally {
+        channel.port1.close();
+        channel.port2.close();
+    }
+}
+
 Deno.test('worker_threads upstream: receiveMessageOnPort drains started and unstarted independent queues', () => {
     const channels = [new MessageChannel(), new MessageChannel(), new MessageChannel()];
     try {
@@ -65,165 +75,123 @@ Deno.test('worker_threads upstream: MessagePort.off removes a message listener',
     }
 });
 
-Deno.test('worker_threads: postMessage clones nested objects', async () => {
-    const { port1, port2 } = new MessageChannel();
+Deno.test('worker_threads: postMessage clones nested objects', () => withMessageChannel(async ({ port1, port2 }) => {
     ok(port1 instanceof MessagePort);
     ok(port2 instanceof MessagePort);
     const got = new Promise<any>((resolve) => { port2.onmessage = (e) => resolve(e.data); });
     port1.postMessage({ deep: { arr: [1, 2, { x: 'y' }] } });
     const msg = await got;
     strictEqual(msg.deep.arr[2].x, 'y');
-    port1.close();
-    port2.close();
-});
+}));
 
-Deno.test('worker_threads: receiveMessageOnPort clones Buffer payloads as Uint8Array', () => {
-    const { port1, port2 } = new MessageChannel();
+Deno.test('worker_threads: receiveMessageOnPort clones Buffer payloads as Uint8Array', () => withMessageChannel(({ port1, port2 }) => {
     port2.postMessage(Buffer.from('abc'));
     const msg = receiveMessageOnPort(port1);
     ok(msg);
     ok(msg!.message instanceof Uint8Array);
     ok(!Buffer.isBuffer(msg!.message));
     strictEqual(decodeUtf8(msg!.message as Uint8Array), 'abc');
-    port1.close();
-    port2.close();
-});
+}));
 
-Deno.test('worker_threads: postMessage transfer detaches source ArrayBuffer', async () => {
-    const { port1, port2 } = new MessageChannel();
-    try {
-        const buffer = new ArrayBuffer(4);
-        new Uint8Array(buffer).set([1, 2, 3, 4]);
-        const got = new Promise<Uint8Array>((resolve) => {
-            port1.on('message', (value) => resolve(value as Uint8Array));
-        });
-        port2.postMessage(new Uint8Array(buffer), [buffer]);
-        const received = await got;
-        ok(received instanceof Uint8Array);
-        strictEqual(received.length, 4);
-        strictEqual(received[2], 3);
-        strictEqual(buffer.byteLength, 0);
-    } finally {
-        port1.close();
-        port2.close();
-    }
-});
+Deno.test('worker_threads: postMessage transfer detaches source ArrayBuffer', () => withMessageChannel(async ({ port1, port2 }) => {
+    const buffer = new ArrayBuffer(4);
+    new Uint8Array(buffer).set([1, 2, 3, 4]);
+    const got = new Promise<Uint8Array>((resolve) => {
+        port1.on('message', (value) => resolve(value as Uint8Array));
+    });
+    port2.postMessage(new Uint8Array(buffer), [buffer]);
+    const received = await got;
+    ok(received instanceof Uint8Array);
+    strictEqual(received.length, 4);
+    strictEqual(received[2], 3);
+    strictEqual(buffer.byteLength, 0);
+}));
 
-Deno.test('worker_threads: postMessage transfer preserves typed array view metadata', async () => {
-    const { port1, port2 } = new MessageChannel();
-    try {
-        const buffer = new ArrayBuffer(8);
-        const view = new Uint8Array(buffer, 2, 3);
-        view.set([5, 6, 7]);
-        const got = new Promise<Uint8Array>((resolve) => {
-            port1.on('message', (value) => resolve((value as { view: Uint8Array }).view));
-        });
-        port2.postMessage({ view }, [buffer]);
-        const received = await got;
-        ok(received instanceof Uint8Array);
-        strictEqual(received.byteOffset, 2);
-        strictEqual(received.length, 3);
-        strictEqual(received[1], 6);
-        strictEqual(received.buffer.byteLength, 8);
-        strictEqual(buffer.byteLength, 0);
-    } finally {
-        port1.close();
-        port2.close();
-    }
-});
+Deno.test('worker_threads: postMessage transfer preserves typed array view metadata', () => withMessageChannel(async ({ port1, port2 }) => {
+    const buffer = new ArrayBuffer(8);
+    const view = new Uint8Array(buffer, 2, 3);
+    view.set([5, 6, 7]);
+    const got = new Promise<Uint8Array>((resolve) => {
+        port1.on('message', (value) => resolve((value as { view: Uint8Array }).view));
+    });
+    port2.postMessage({ view }, [buffer]);
+    const received = await got;
+    ok(received instanceof Uint8Array);
+    strictEqual(received.byteOffset, 2);
+    strictEqual(received.length, 3);
+    strictEqual(received[1], 6);
+    strictEqual(received.buffer.byteLength, 8);
+    strictEqual(buffer.byteLength, 0);
+}));
 
-Deno.test('worker_threads: postMessage transfer preserves shared backing buffer across views', async () => {
-    const { port1, port2 } = new MessageChannel();
-    try {
-        const buffer = new ArrayBuffer(8);
-        const a = new Uint8Array(buffer, 0, 4);
-        const b = new Uint8Array(buffer, 2, 4);
-        a.set([1, 2, 3, 4]);
-        b.set([5, 6], 2);
-        const got = new Promise<{ a: Uint8Array; b: Uint8Array }>((resolve) => {
-            port1.on('message', (value) => resolve(value as { a: Uint8Array; b: Uint8Array }));
-        });
-        port2.postMessage({ a, b }, [buffer]);
-        const received = await got;
-        strictEqual(received.a.buffer, received.b.buffer);
-        strictEqual(received.a.byteOffset, 0);
-        strictEqual(received.b.byteOffset, 2);
-        strictEqual(received.b[3], 6);
-        strictEqual(buffer.byteLength, 0);
-    } finally {
-        port1.close();
-        port2.close();
-    }
-});
+Deno.test('worker_threads: postMessage transfer preserves shared backing buffer across views', () => withMessageChannel(async ({ port1, port2 }) => {
+    const buffer = new ArrayBuffer(8);
+    const a = new Uint8Array(buffer, 0, 4);
+    const b = new Uint8Array(buffer, 2, 4);
+    a.set([1, 2, 3, 4]);
+    b.set([5, 6], 2);
+    const got = new Promise<{ a: Uint8Array; b: Uint8Array }>((resolve) => {
+        port1.on('message', (value) => resolve(value as { a: Uint8Array; b: Uint8Array }));
+    });
+    port2.postMessage({ a, b }, [buffer]);
+    const received = await got;
+    strictEqual(received.a.buffer, received.b.buffer);
+    strictEqual(received.a.byteOffset, 0);
+    strictEqual(received.b.byteOffset, 2);
+    strictEqual(received.b[3], 6);
+    strictEqual(buffer.byteLength, 0);
+}));
 
-Deno.test('worker_threads: postMessage transfer preserves DataView metadata', async () => {
-    const { port1, port2 } = new MessageChannel();
-    try {
-        const buffer = new ArrayBuffer(8);
-        const view = new DataView(buffer, 2, 4);
-        view.setUint16(0, 0xabcd);
-        const got = new Promise<DataView>((resolve) => {
-            port1.on('message', (value) => resolve((value as { view: DataView }).view));
-        });
-        port2.postMessage({ view }, [buffer]);
-        const received = await got;
-        ok(received instanceof DataView);
-        strictEqual(received.byteOffset, 2);
-        strictEqual(received.byteLength, 4);
-        strictEqual(received.getUint16(0), 0xabcd);
-        strictEqual(received.buffer.byteLength, 8);
-        strictEqual(buffer.byteLength, 0);
-    } finally {
-        port1.close();
-        port2.close();
-    }
-});
+Deno.test('worker_threads: postMessage transfer preserves DataView metadata', () => withMessageChannel(async ({ port1, port2 }) => {
+    const buffer = new ArrayBuffer(8);
+    const view = new DataView(buffer, 2, 4);
+    view.setUint16(0, 0xabcd);
+    const got = new Promise<DataView>((resolve) => {
+        port1.on('message', (value) => resolve((value as { view: DataView }).view));
+    });
+    port2.postMessage({ view }, [buffer]);
+    const received = await got;
+    ok(received instanceof DataView);
+    strictEqual(received.byteOffset, 2);
+    strictEqual(received.byteLength, 4);
+    strictEqual(received.getUint16(0), 0xabcd);
+    strictEqual(received.buffer.byteLength, 8);
+    strictEqual(buffer.byteLength, 0);
+}));
 
-Deno.test('worker_threads: transfer-only ArrayBuffer detaches without payload reference', async () => {
-    const { port1, port2 } = new MessageChannel();
-    try {
-        const buffer = new ArrayBuffer(4);
-        new Uint8Array(buffer).set([1, 2, 3, 4]);
-        const got = new Promise<any>((resolve) => {
-            port1.on('message', (value) => resolve(value));
-        });
-        port2.postMessage({ tag: 'buffer-only' }, [buffer]);
-        strictEqual(buffer.byteLength, 0);
-        const received = await got;
-        strictEqual(received.tag, 'buffer-only');
-        strictEqual('buffer' in received, false);
-    } finally {
-        port1.close();
-        port2.close();
-    }
-});
+Deno.test('worker_threads: transfer-only ArrayBuffer detaches without payload reference', () => withMessageChannel(async ({ port1, port2 }) => {
+    const buffer = new ArrayBuffer(4);
+    new Uint8Array(buffer).set([1, 2, 3, 4]);
+    const got = new Promise<any>((resolve) => {
+        port1.on('message', (value) => resolve(value));
+    });
+    port2.postMessage({ tag: 'buffer-only' }, [buffer]);
+    strictEqual(buffer.byteLength, 0);
+    const received = await got;
+    strictEqual(received.tag, 'buffer-only');
+    strictEqual('buffer' in received, false);
+}));
 
-Deno.test('worker_threads: postMessage preserves shared backing buffer without transfer', async () => {
-    const { port1, port2 } = new MessageChannel();
-    try {
-        const buffer = new ArrayBuffer(8);
-        const a = new Uint8Array(buffer, 0, 4);
-        const b = new Uint8Array(buffer, 2, 4);
-        a.set([1, 2, 3, 4]);
-        b.set([5, 6], 2);
-        const got = new Promise<{ a: Uint8Array; b: Uint8Array }>((resolve) => {
-            port1.on('message', (value) => resolve(value as { a: Uint8Array; b: Uint8Array }));
-        });
-        port2.postMessage({ a, b });
-        const received = await got;
-        ok(received.a instanceof Uint8Array);
-        ok(received.b instanceof Uint8Array);
-        strictEqual(received.a.buffer, received.b.buffer);
-        ok(received.a.buffer !== buffer);
-        strictEqual(received.a.byteOffset, 0);
-        strictEqual(received.b.byteOffset, 2);
-        strictEqual(received.b[3], 6);
-        strictEqual(buffer.byteLength, 8);
-    } finally {
-        port1.close();
-        port2.close();
-    }
-});
+Deno.test('worker_threads: postMessage preserves shared backing buffer without transfer', () => withMessageChannel(async ({ port1, port2 }) => {
+    const buffer = new ArrayBuffer(8);
+    const a = new Uint8Array(buffer, 0, 4);
+    const b = new Uint8Array(buffer, 2, 4);
+    a.set([1, 2, 3, 4]);
+    b.set([5, 6], 2);
+    const got = new Promise<{ a: Uint8Array; b: Uint8Array }>((resolve) => {
+        port1.on('message', (value) => resolve(value as { a: Uint8Array; b: Uint8Array }));
+    });
+    port2.postMessage({ a, b });
+    const received = await got;
+    ok(received.a instanceof Uint8Array);
+    ok(received.b instanceof Uint8Array);
+    strictEqual(received.a.buffer, received.b.buffer);
+    ok(received.a.buffer !== buffer);
+    strictEqual(received.a.byteOffset, 0);
+    strictEqual(received.b.byteOffset, 2);
+    strictEqual(received.b[3], 6);
+    strictEqual(buffer.byteLength, 8);
+}));
 
 Deno.test('worker_threads: ArrayBuffer view is not transferable', () => {
     const { port1, port2 } = new MessageChannel();
