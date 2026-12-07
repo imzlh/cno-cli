@@ -14,7 +14,7 @@
  *   2. The Host cases need a forged and even duplicated Host header, which the
  *      fetch API forbids by design.
  *
- * Ports are randomised: a fixed port fails spuriously when test files run at once.
+ * Ports are OS-assigned so concurrent test files do not compete for fixed ports.
  */
 
 import { ok, strictEqual } from 'node:assert';
@@ -22,10 +22,6 @@ import { connect } from 'node:net';
 import { startServer, type ServerHandle } from '../../src/inspector/worker/server';
 
 const HOST = '127.0.0.1';
-// Well above the ephemeral range the fixed-port cdp-* tests use.
-function randomPort(): number {
-    return 40000 + Math.floor(Math.random() * 20000);
-}
 
 interface Endpoint {
     port: number;
@@ -34,37 +30,25 @@ interface Endpoint {
     connections: number;
 }
 
-async function withEndpoint(fn: (ep: Endpoint) => Promise<void>): Promise<void> {
-    let lastError: unknown = null;
-    // A random port can still collide; retry a few times before giving up.
-    for (let attempt = 0; attempt < 5; attempt++) {
-        const port = randomPort();
-        const ep: Endpoint = { port, handle: null as unknown as ServerHandle, connections: 0 };
-        let handle: ServerHandle;
-        try {
-            handle = await startServer({
-                port,
-                host: HOST,
-                entryUrl: 'file:///test/entry.ts',
-                onConnect: () => { ep.connections++; },
-            });
-        } catch (e) {
-            lastError = e;
-            continue;
-        }
-        ep.handle = handle;
-        try {
-            await fn(ep);
-            return;
-        } finally {
-            try { handle.close(); } catch { /* already down */ }
-        }
+async function withEndpoint(fn: (ep: Endpoint) => Promise<void>, host: string): Promise<void> {
+    const ep: Endpoint = { port: 0, handle: null as unknown as ServerHandle, connections: 0 };
+    const handle = await startServer({
+        port: 0,
+        host,
+        entryUrl: 'file:///test/entry.ts',
+        onConnect: () => { ep.connections++; },
+    });
+    ep.handle = handle;
+    try {
+        ep.port = Number(new URL(handle.wsUrl).port);
+        await fn(ep);
+    } finally {
+        handle.close();
     }
-    throw new Error(`could not bind an inspector endpoint: ${lastError}`);
 }
 
-function endpointTest(name: string, run: (ep: Endpoint) => Promise<void>): void {
-    Deno.test({ name: `cdp endpoint: ${name}`, timeout: 20_000 }, () => withEndpoint(run));
+function endpointTest(name: string, run: (ep: Endpoint) => Promise<void>, host = HOST): void {
+    Deno.test({ name: `cdp endpoint: ${name}`, timeout: 20_000 }, () => withEndpoint(run, host));
 }
 
 interface RawResponse {
@@ -79,9 +63,9 @@ interface RawResponse {
  * the end-of-response signal; a 101 never closes, so that is detected explicitly.
  * The explicit timeout keeps a hang from surfacing as an opaque outer timeout.
  */
-function raw(port: number, requestLines: string[]): Promise<RawResponse> {
+function raw(port: number, requestLines: string[], host = HOST): Promise<RawResponse> {
     return new Promise((resolve, reject) => {
-        const socket = connect({ host: HOST, port }, () => {
+        const socket = connect({ host, port }, () => {
             socket.write(requestLines.join('\r\n') + '\r\n\r\n');
         });
         let buf = '';
@@ -127,10 +111,10 @@ function get(port: number, path: string, extra: string[] = [], host = `${HOST}:$
     return raw(port, [`GET ${path} HTTP/1.1`, `Host: ${host}`, 'Connection: close', ...extra]);
 }
 
-function upgradeLines(port: number, path: string, extra: string[] = []): string[] {
+function upgradeLines(port: number, path: string, extra: string[] = [], host = `${HOST}:${port}`): string[] {
     return [
         `GET ${path} HTTP/1.1`,
-        `Host: ${HOST}:${port}`,
+        `Host: ${host}`,
         'Upgrade: websocket',
         'Connection: Upgrade',
         'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
@@ -173,6 +157,11 @@ endpointTest('malformed IP literals and ports are rejected', async ({ port }) =>
         '[12345::1]',
         '127.0.0.1:not-a-port',
         '127.0.0.1:65536',
+        '127.0.0.1:9229@evil.example',
+        '127.0.0.1:9229/path',
+        '127.0.0.1:9229?other=value',
+        '127.0.0.1:9229#fragment',
+        '[::1]:9229&other=value',
         // The bracketed forms below all parsed as a valid IPv6 host under the cno
         // URL polyfill (real node throws on every one), so the old URL-round-trip
         // isIpv6Literal accepted them and the rebinding guard was bypassable.
@@ -296,4 +285,47 @@ for (const path of ['/json', '/json/list']) {
         strictEqual(ep.connections, 2, 'a DevTools frontend can actually attach');
     });
 }
+
+endpointTest('wildcard discovery uses the reachable authority and preserves target identity', async (ep) => {
+    const bound = new URL(ep.handle.wsUrl);
+    const reachableHost = HOST;
+    const authority = `${reachableHost}:${ep.port}`;
+    strictEqual(bound.hostname, '0.0.0.0');
+    ok(ep.port > 0 && ep.port <= 65535);
+    for (const path of ['/json', '/json/list', '/json/version']) {
+        const discovery = await get(ep.port, path, [], authority);
+        strictEqual(discovery.status, 200);
+        const value = JSON.parse(discovery.body);
+        const entry = path === '/json/version' ? value : value[0];
+        const advertised = new URL(entry.webSocketDebuggerUrl);
+        strictEqual(advertised.host, authority);
+        strictEqual(advertised.pathname, bound.pathname);
+        strictEqual(advertised.search, bound.search);
+        if (path !== '/json/version') {
+            const frontend = new URL(entry.devtoolsFrontendUrl).searchParams.get('ws');
+            strictEqual(frontend, entry.webSocketDebuggerUrl.slice('ws://'.length));
+        }
+        const attached = await raw(
+            Number(advertised.port),
+            upgradeLines(Number(advertised.port), `${advertised.pathname}${advertised.search}`, [], advertised.host),
+            advertised.hostname,
+        );
+        strictEqual(attached.status, 101);
+    }
+    strictEqual(ep.connections, 3);
+
+    for (const [requestHost, expected] of [
+        [reachableHost, authority],
+        ['[::1]', `[::1]:${ep.port}`],
+        ['::1', `[::1]:${ep.port}`],
+        ['[::1]:9555', '[::1]:9555'],
+    ]) {
+        const discovery = await get(ep.port, '/json/version', [], requestHost);
+        strictEqual(discovery.status, 200);
+        strictEqual(new URL(JSON.parse(discovery.body).webSocketDebuggerUrl).host, expected);
+    }
+    const noHost = await raw(ep.port, ['GET /json/version HTTP/1.0', 'Connection: close']);
+    strictEqual(noHost.status, 200);
+    strictEqual(JSON.parse(noHost.body).webSocketDebuggerUrl, ep.handle.wsUrl);
+}, '0.0.0.0');
 

@@ -14,7 +14,7 @@ export interface ServerOptions {
 	host?: string
 	entryUrl: string
 	onConnect: (ws: WebSocket) => void
-	/** Bearer required on the websocket upgrade and on /json discovery. */
+	/** Bearer required on the websocket upgrade. */
 	token?: string
 }
 
@@ -29,6 +29,7 @@ export function startServer(opts: ServerOptions): Promise<ServerHandle> {
 	const wsPath = `/${targetId}`
 	const hostname = opts.host || '127.0.0.1'
 	const token = opts.token ?? nativeCrypto.randomUUID()
+	const wsTarget = `${wsPath}?token=${encodeURIComponent(token)}`
 
 	async function respondJson(res: HttpResponse, value: unknown): Promise<void> {
 		const body = JSON.stringify(value)
@@ -91,27 +92,32 @@ export function startServer(opts: ServerOptions): Promise<ServerHandle> {
 	 * DNS-rebinding guard: a browser cannot forge the Host header, so only IP
 	 * literals and `localhost` are accepted.
 	 */
-	function isAllowedHost(hostHeader: string | undefined): boolean {
+	function validatedAuthority(hostHeader: string | undefined): string | null {
 		// No Host at all is HTTP/1.0 or a raw non-browser client; a browser always sends one.
-		if (hostHeader === undefined || hostHeader === '') return true
+		if (hostHeader === undefined || hostHeader === '') return host
 		let name = hostHeader.trim().toLowerCase()
+		let port = String(boundPort)
 		if (name.startsWith('[')) {
 			const close = name.indexOf(']')
-			if (close === -1) return false
+			if (close === -1) return null
 			const rest = name.slice(close + 1)
-			if (rest !== '' && (!rest.startsWith(':') || !isValidPort(rest.slice(1)))) return false
-			return isIpv6Literal(name.slice(1, close))
+			if (rest !== '') {
+				if (!rest.startsWith(':') || !isValidPort(rest.slice(1))) return null
+				port = rest.slice(1)
+			}
+			name = name.slice(1, close)
+			return isIpv6Literal(name) ? `[${name}]:${port}` : null
 		}
 		const colonCount = name.split(':').length - 1
-		if (colonCount > 1) return isIpv6Literal(name)
+		if (colonCount > 1) return isIpv6Literal(name) ? `[${name}]:${port}` : null
 		if (colonCount === 1) {
 			const colon = name.lastIndexOf(':')
-			if (!isValidPort(name.slice(colon + 1))) return false
+			port = name.slice(colon + 1)
+			if (!isValidPort(port)) return null
 			name = name.slice(0, colon)
 		}
-		if (name === 'localhost') return true
-		if (name === hostname.toLowerCase()) return true	// the address we were told to bind
-		return isIpv4Literal(name)
+		return name === 'localhost' || name === hostname.toLowerCase() || isIpv4Literal(name)
+			? `${name}:${port}` : null
 	}
 
 	/**
@@ -122,7 +128,7 @@ export function startServer(opts: ServerOptions): Promise<ServerHandle> {
 		if (origin === undefined || origin === '') return true
 		if (origin.startsWith('devtools://') || origin.startsWith('chrome-devtools://')) return true
 		try {
-			return isAllowedHost(new URL(origin).host)
+			return validatedAuthority(new URL(origin).host) !== null
 		} catch {
 			return false
 		}
@@ -136,7 +142,8 @@ export function startServer(opts: ServerOptions): Promise<ServerHandle> {
 		// rebound origin may reach it. Every Host occurrence must pass — the parser
 		// does not reject duplicates, and last-wins would let `evil.com, 127.0.0.1` in.
 		const hostValues = req.headers.filter(([n]) => n.toLowerCase() === 'host').map(([, v]) => v)
-		if (!hostValues.every((v) => isAllowedHost(v))) {
+		const authorities = hostValues.map(validatedAuthority)
+		if (authorities.some((authority) => authority === null)) {
 			await res.writeHead(400, 'Bad Request', [['Content-Length', '0']]); await res.end(); return
 		}
 
@@ -165,12 +172,17 @@ export function startServer(opts: ServerOptions): Promise<ServerHandle> {
 		// Discovery is unauthenticated, as in the real node inspector: a client must
 		// read /json/version to learn the token, so gating it on that token cannot
 		// work. The Host check above is the rebinding defense.
-		if (path === '/json' || path === '/json/list') {
-			await respondJson(res, [listEntry])
-			return
-		}
-		if (path === '/json/version') {
-			await respondJson(res, versionInfo)
+		if (path === '/json' || path === '/json/list' || path === '/json/version') {
+			const wsRef = `${authorities[0] ?? host}${wsTarget}`
+			const webSocketDebuggerUrl = `ws://${wsRef}`
+			await respondJson(res, path === '/json/version'
+				? { ...versionInfo, webSocketDebuggerUrl }
+				: [{
+					...listEntry,
+					// Keep ws last so its token query remains part of the DevTools websocket URL.
+					devtoolsFrontendUrl: `devtools://devtools/bundled/js_app.html?experiments=true&v8only=true&ws=${wsRef}`,
+					webSocketDebuggerUrl,
+				}])
 			return
 		}
 
@@ -184,18 +196,15 @@ export function startServer(opts: ServerOptions): Promise<ServerHandle> {
 		server.close()
 		throw new Error('Inspector server did not bind a TCP address')
 	}
-	const host = `${hostname.includes(':') ? `[${hostname}]` : hostname}:${address.port}`
-	// Keep ws last so its token query remains part of the DevTools websocket URL.
-	const wsRef = `${host}${wsPath}?token=${encodeURIComponent(token)}`
-	const wsUrl = `ws://${wsRef}`
+	const boundPort = address.port
+	const host = `${hostname.includes(':') ? `[${hostname}]` : hostname}:${boundPort}`
+	const wsUrl = `ws://${host}${wsTarget}`
 	const listEntry = {
 		description: 'cno',
-		devtoolsFrontendUrl: `devtools://devtools/bundled/js_app.html?experiments=true&v8only=true&ws=${wsRef}`,
 		id: targetId,
 		title: 'cno',
 		type: 'node',
 		url: entryUrl,
-		webSocketDebuggerUrl: wsUrl,
 	}
 	const versionInfo = {
 		Browser: 'cno/1.0',
@@ -203,7 +212,6 @@ export function startServer(opts: ServerOptions): Promise<ServerHandle> {
 		'User-Agent': 'cno',
 		'V8-Version': '14.9.207.27',	// Chrome 149
 		'WebKit-Version': '0.0',
-		webSocketDebuggerUrl: wsUrl,
 	}
 	void server.acceptLoop()
 	return Promise.resolve({ wsUrl, close: () => server.close() })
