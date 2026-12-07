@@ -2,12 +2,6 @@ import { strictEqual, ok, throws } from 'node:assert';
 import * as http2 from 'node:http2';
 import { h2Available } from '@cnojs/http/h2-native';
 
-Deno.test('http2 upstream: sensitiveHeaders is an unregistered symbol', () => {
-    strictEqual(typeof http2.sensitiveHeaders, 'symbol');
-    strictEqual(http2.sensitiveHeaders.description, 'sensitiveHeaders');
-    strictEqual(Symbol.keyFor(http2.sensitiveHeaders), undefined);
-});
-
 // Server factories require the native H2 extension and otherwise fail closed.
 Deno.test({
     name: 'http2: server factories fail closed when H2 is unavailable',

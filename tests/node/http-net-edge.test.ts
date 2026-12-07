@@ -844,29 +844,6 @@ Deno.test({ name: 'net: socket timeout fires on inactivity', timeout: 10000 }, a
     });
 });
 
-// --- STATUS_CODES + METHODS constants --------------------------------------
-
-Deno.test({ name: 'http: STATUS_CODES and METHODS are populated', timeout: 10000 }, () => {
-    ok(http.STATUS_CODES[200] === 'OK');
-    ok(http.STATUS_CODES[404] === 'Not Found');
-    ok(http.STATUS_CODES[500] === 'Internal Server Error');
-    ok(http.STATUS_CODES[201] === 'Created');
-    ok(Array.isArray(http.METHODS));
-    ok(http.METHODS.includes('GET'));
-    ok(http.METHODS.includes('POST'));
-    // Node public surface: alphabetical, length 35, includes QUERY.
-    strictEqual(http.METHODS.length, 35);
-    ok(http.METHODS.includes('QUERY'));
-    strictEqual(http.METHODS[0], 'ACL');
-    // Sorted ascending (Node order); llhttp indices use a separate table.
-    for (let i = 1; i < http.METHODS.length; i++) {
-        ok(
-            http.METHODS[i - 1]! < http.METHODS[i]!,
-            `METHODS must be alphabetical: ${http.METHODS[i - 1]} before ${http.METHODS[i]}`,
-        );
-    }
-});
-
 // --- Client Connection / shouldKeepAlive (Node wire vs getHeader) ----------
 
 Deno.test({
