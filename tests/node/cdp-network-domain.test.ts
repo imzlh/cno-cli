@@ -565,53 +565,36 @@ Deno.test('network: websocket events for an unknown id do not crash', async () =
 
 // ── 7. staleness eviction must not evict a live long request ─────────
 
-Deno.test('network: a long-running request is not evicted while still active', async () => {
-    const { net, dispatcher, events } = await enabledDomain();
-    fetchReq(net, 'slow', 0);
-    fetchRes(net, 'slow', 1);
-    await dispatcher.dispatch('Network.streamResourceContent', { requestId: 'slow' });
-    for (let t = 10; t <= 190; t += 10) {
-        fetchData(net, 'slow', 2, t, new TextEncoder().encode('ab'));
-    }
-    // An unrelated request completing at t=200 drives the cleanup tick (cutoff=80).
-    fetchReq(net, 'other', 200);
-    fetchDone(net, 'other', true, 200);
-    for (let t = 210; t <= 290; t += 10) {
-        fetchData(net, 'slow', 2, t, new TextEncoder().encode('ab'));
-    }
-    fetchDone(net, 'slow', true, 300);
+for (const onStart of [false, true]) {
+    Deno.test(`network: ${onStart ? 'a stream survives request-start cleanup ticks' : 'a long-running request is not evicted while still active'}`, async () => {
+        const { net, dispatcher, events } = await enabledDomain();
+        const requestId = onStart ? 'stream' : 'slow';
+        fetchReq(net, requestId, 0);
+        fetchRes(net, requestId, 1);
+        await dispatcher.dispatch('Network.streamResourceContent', { requestId });
+        for (let timestamp = 10; timestamp <= (onStart ? 300 : 290); timestamp += 10) {
+            if (!onStart && timestamp === 200) {
+                fetchReq(net, 'other', 200);
+                fetchDone(net, 'other', true, 200);
+                continue;
+            }
+            fetchData(net, requestId, 2, timestamp, new TextEncoder().encode('ab'));
+            if (onStart) fetchReq(net, `noise-${timestamp}`, timestamp);
+        }
+        fetchDone(net, requestId, true, onStart ? 310 : 300);
 
-    const seq = forId(events, 'slow');
-    const chunks = seq.filter((m) => m === 'Network.dataReceived').length;
-    ok(seq.includes('Network.loadingFinished'), 'a still-active request must reach its terminal event');
-    strictEqual(chunks, 28);
-    const streamed = events.filter((event) => event.method === 'Network.dataReceived' && event.params.requestId === 'slow');
-    ok(streamed.every((event) => atob(String(event.params.data)) === 'ab'));
-    await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId: 'slow' }),
-        CdpErrorCode.InvalidParams, 'live bytes are not retained twice');
-});
-
-Deno.test('network: a stream survives request-start cleanup ticks', async () => {
-    const { net, dispatcher, events } = await enabledDomain();
-    fetchReq(net, 'stream', 0);
-    fetchRes(net, 'stream', 1);
-    await dispatcher.dispatch('Network.streamResourceContent', { requestId: 'stream' });
-    for (let t = 10; t <= 300; t += 10) {
-        fetchData(net, 'stream', 2, t, new TextEncoder().encode('ab'));
-        // Unrelated request STARTING (not completing) now drives a tick too.
-        fetchReq(net, `noise-${t}`, t);
-    }
-    fetchDone(net, 'stream', true, 310);
-
-    const seq = forId(events, 'stream');
-    const chunks = seq.filter((m) => m === 'Network.dataReceived').length;
-    strictEqual(chunks, 30, 'precondition: every chunk was reported');
-    ok(seq.includes('Network.loadingFinished'), 'the stream must still reach its terminal event');
-    const streamed = events.filter((event) => event.method === 'Network.dataReceived' && event.params.requestId === 'stream');
-    ok(streamed.every((event) => atob(String(event.params.data)) === 'ab'));
-    await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId: 'stream' }),
-        CdpErrorCode.InvalidParams, 'live bytes are not retained twice');
-});
+        const seq = forId(events, requestId);
+        const chunks = seq.filter((method) => method === 'Network.dataReceived').length;
+        if (!onStart) ok(seq.includes('Network.loadingFinished'), 'a still-active request must reach its terminal event');
+        if (onStart) strictEqual(chunks, 30, 'precondition: every chunk was reported');
+        else strictEqual(chunks, 28);
+        if (onStart) ok(seq.includes('Network.loadingFinished'), 'the stream must still reach its terminal event');
+        const streamed = events.filter((event) => event.method === 'Network.dataReceived' && event.params.requestId === requestId);
+        ok(streamed.every((event) => atob(String(event.params.data)) === 'ab'));
+        await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId }),
+            CdpErrorCode.InvalidParams, 'live bytes are not retained twice');
+    });
+}
 
 Deno.test('network: an abandoned request is evicted once it goes stale', async () => {
     const { net, dispatcher } = await enabledDomain();
