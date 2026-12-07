@@ -51,7 +51,7 @@ export async function spawnBinary(
         cacheArgs.push(`--lock-dir=${lockDir}`);
         cacheArgs.push(...commandOptionTokensFor(invocation, 'cache'));
         cacheArgs.push(packageSpec);
-        const cacheCode = await rawExec(cacheArgs, cacheEnv, os.tmpDir);
+        const cacheCode = await rawExec(cacheArgs, cacheEnv, cwd);
         if (cacheCode !== 0) return cacheCode;
 
         resolved = withBinResolver(cwd, requestedCacheDir, resolver => resolver.resolve(binName, cwd, { global: true }));

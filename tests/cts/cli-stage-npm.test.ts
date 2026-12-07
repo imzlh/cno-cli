@@ -1,5 +1,10 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { withServer } from '../_helpers/network.ts';
 import { writeCachedNpmMeta, writeCachedNpmPackage } from '../_helpers/npm-fixture.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 import { runCno } from '../_helpers/cli-stage-run.ts';
@@ -280,6 +285,93 @@ Deno.test({ name: 'cli stage: exec resolves bins from CTS cache, not local node_
         const result = await runCno(['exec', `--cache-dir=${cacheDir}`, 'tool'], root);
         strictEqual(result.code, 0, result.stderr);
         strictEqual(result.stdout.trim(), 'cache');
+    });
+});
+
+Deno.test({ name: 'cli stage: exec installs in the project cache with its npm configuration', timeout: 30000 }, async () => {
+    await withTempDir('cli-exec-project-cache', async (root) => {
+        const scope = `@cno-exec-cache-${Deno.pid}-${Date.now().toString(36)}`;
+        const packageName = `${scope}/tool`;
+        const metadataPath = `/project/${packageName}`;
+        const files = {
+            'package.json': JSON.stringify({ name: packageName, version: '1.0.0', bin: './cli.js' }),
+            'cli.js': 'console.log("EXEC:" + JSON.stringify({ cwd: process.cwd(), cache: process.env.CTS_CACHE_DIR }));\n',
+        };
+        const blocks: Buffer[] = [];
+        for (const [name, source] of Object.entries(files)) {
+            const body = Buffer.from(source);
+            const header = Buffer.alloc(512);
+            header.write(`package/${name}`);
+            header.write('0000755\0', 100);
+            header.write(body.length.toString(8).padStart(11, '0') + '\0', 124);
+            header.fill(0x20, 148, 156);
+            header[156] = 0x30;
+            header.write('ustar\0', 257);
+            header.write('00', 263);
+            const checksum = header.reduce((sum, byte) => sum + byte, 0);
+            header.write(checksum.toString(8).padStart(6, '0') + '\0 ', 148);
+            blocks.push(header, body, Buffer.alloc((512 - body.length % 512) % 512));
+        }
+        const tarball = gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
+        const shasum = createHash('sha1').update(tarball).digest('hex');
+        const requests: string[] = [];
+        const server = createServer((req, res) => {
+            const requestPath = decodeURIComponent(req.url ?? '');
+            requests.push(requestPath);
+            res.setHeader('Connection', 'close');
+            if (requestPath === metadataPath) {
+                const address = server.address();
+                if (!address || typeof address === 'string') throw new Error('registry has no TCP address');
+                res.setHeader('Content-Type', 'application/json');
+                res.end(JSON.stringify({
+                    versions: {
+                        '1.0.0': {
+                            version: '1.0.0',
+                            dist: { tarball: `http://127.0.0.1:${address.port}/package.tgz`, shasum },
+                        },
+                    },
+                    'dist-tags': { latest: '1.0.0' },
+                }));
+            } else if (requestPath === '/package.tgz') {
+                res.end(tarball);
+            } else {
+                res.writeHead(404);
+                res.end();
+            }
+        });
+        await withServer(server, async (port) => {
+            await Deno.writeTextFile(join(root, '.npmrc'), `${scope}:registry=http://127.0.0.1:${port}/project\n`);
+            await Deno.writeTextFile(join(root, 'package.json'), JSON.stringify({
+                dependencies: { 'unrelated-project-dependency': '1.0.0' },
+            }));
+            for (const mode of ['flag', 'environment']) {
+                const cacheDir = `cache-${mode}`;
+                const lockDir = `lock-${mode}`;
+                const args = [`--lock-dir=${lockDir}`, 'exec'];
+                if (mode === 'flag') args.push(`--cache-dir=${cacheDir}`);
+                args.push(`npm:${packageName}@1.0.0`);
+                const result = await runCno(args, root, {
+                    CTS_CACHE_DIR: cacheDir,
+                    NPM_CONFIG_REGISTRY: `http://127.0.0.1:${port}/fallback`,
+                    CTS_REQUEST_TIMEOUT: '2000',
+                    NODE_OPTIONS: '',
+                    HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '',
+                    http_proxy: '', https_proxy: '', all_proxy: '',
+                    NO_PROXY: '*', no_proxy: '*',
+                });
+                strictEqual(result.code, 0, result.stdout + result.stderr);
+                const output = result.stdout.split(/\r?\n/).find(line => line.startsWith('EXEC:'));
+                ok(output, result.stdout);
+                deepStrictEqual(JSON.parse(output.slice('EXEC:'.length)), { cwd: root, cache: cacheDir });
+                ok(existsSync(join(root, cacheDir, 'npm', `${packageName}@1.0.0`, 'cli.js')));
+                ok(existsSync(join(root, lockDir, 'cts.lock')));
+                ok(!existsSync(join(root, cacheDir, 'npm', 'unrelated-project-dependency@1.0.0')));
+            }
+            strictEqual(requests.filter(path => path === metadataPath).length, 2);
+            strictEqual(requests.filter(path => path === '/package.tgz').length, 2);
+            strictEqual(requests.some(path => path.startsWith('/fallback/')), false);
+            strictEqual(requests.some(path => path.includes('unrelated-project-dependency')), false);
+        });
     });
 });
 
