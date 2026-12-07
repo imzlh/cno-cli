@@ -88,6 +88,14 @@ Deno.test('bun: stripANSI removes CSI, OSC hyperlinks, and keeps plain text', ()
     strictEqual(stripANSI('a\x1b'), 'a');
     strictEqual(stripANSI('a\x1b[31'), 'a');
     strictEqual(stripANSI('a\x1b]8;;unterminated'), 'a');
+    strictEqual(stripANSI('a\x1b[31\x1b[32mb'), 'a\x1b[31b');
+    strictEqual(stripANSI('a\x1b\x1b[31mb'), 'a\x1b\x1b[31mb');
+    strictEqual(stripANSI('a\x1b \x1b[31mb'), 'a\x1b b');
+    for (const input of ['a\x9b31', 'a\x9d8;;unterminated']) {
+        strictEqual(stripANSI(input), 'a');
+        strictEqual(sliceAnsi(input), input);
+        strictEqual(wrapAnsi(input, 80), input);
+    }
     strictEqual(stripANSI('plain café'), 'plain café');
     strictEqual(stripANSI(1 as unknown as string), '1');
     throws(() => stripANSI(Symbol('x') as unknown as string), TypeError);
