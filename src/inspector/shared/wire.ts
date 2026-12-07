@@ -2,7 +2,17 @@
 
 import type { RpcMethod } from './rpc-contract'
 import type { RemoteObject } from './cdp'
-import type { FetchConnectionInfo } from '../../../cno/src/utils/network-hooks'
+import type {
+	FetchConnectionInfo,
+	NetworkCallFrame,
+	NetworkSource,
+	WSCreatedInfo,
+	WSHandshakeInfo,
+	WSFrameInfo,
+	WSClosedInfo,
+} from '../../../cno/src/utils/network-hooks'
+
+export type { NetworkSource } from '../../../cno/src/utils/network-hooks'
 
 export enum PipeKind {
 	RpcReq = 0,  // worker main
@@ -61,13 +71,7 @@ export interface ScriptParsedPayload {
 /** A console argument is just a main-thread-minted RemoteObject. */
 export type ConsoleArg = RemoteObject
 
-export interface ConsoleCallFrame {
-	functionName: string
-	scriptId: string
-	url: string
-	lineNumber: number
-	columnNumber: number
-}
+export type ConsoleCallFrame = NetworkCallFrame
 
 export interface ConsolePayload {
 	method: string
@@ -95,8 +99,6 @@ export interface FetchInterceptCanceledPayload {
 }
 
 export type FetchConnection = FetchConnectionInfo
-
-export type NetworkSource = 'fetch' | 'serve'
 
 export type NetworkRequest = {
 	ev: NetworkEventKind.Req
@@ -150,42 +152,22 @@ export type NetworkDone = {
 export type NetworkEvent = NetworkRequest | NetworkResponse | NetworkData | NetworkDone
 
 // network: websocket and fetch events
-export interface NetWSCreated {
+export interface NetWSCreated extends WSCreatedInfo {
 	ev: NetWSKind.Created
-	source: NetworkSource
-	requestId: string
-	url: string
-	requestHeaders?: Array<[string, string]>
-	callFrames?: ConsoleCallFrame[]
-	timestamp: number
 }
 
-export interface NetWSHandshake {
+export interface NetWSHandshake extends WSHandshakeInfo {
 	ev: NetWSKind.Handshake
-	source: NetworkSource
-	requestId: string
-	status: number
-	headers: Array<[string, string]>
-	timestamp: number
 }
 
-export interface NetWSFrame {
+export interface NetWSFrame extends Omit<WSFrameInfo, 'payloadLength'> {
 	ev: NetWSKind.Recv | NetWSKind.Sent
-	source: NetworkSource
-	requestId: string
-	opcode: number
-	masked: boolean
-	payloadData: string
-	timestamp: number
 }
 
-export interface NetWSClosed {
+export interface NetWSClosed extends Omit<WSClosedInfo, 'code' | 'reason'> {
 	ev: NetWSKind.Closed
-	source: NetworkSource
-	requestId: string
 	code?: number
 	reason?: string
-	timestamp: number
 }
 
 export type NetWSEvent = NetWSCreated | NetWSHandshake | NetWSFrame | NetWSClosed
