@@ -953,53 +953,38 @@ Deno.test('cts resolver: file kind and attr helpers classify common paths', () =
     ok(!isTypeDecl('/x/index.ts'));
 });
 
-Deno.test('cts resolver: data handler emits filesystem flow for plain data URLs', () => {
+Deno.test('cts resolver: data handler emits filesystem flow for plain and base64 payloads', () => {
     const root = makePosixTempDir('data-cache');
     try {
         const cacheDir = joinPaths(root, 'cache');
-        const spec = 'data:text/javascript,export%20default%201';
         const handler = new DataHandler({ cacheDir } as any);
-        const flow = handler.resolve(spec, '');
+        for (const [spec, expected, fileKind, extension] of [
+            ['data:text/javascript,export%20default%201', 'export default 1', 'source', '.js'],
+            ['data:application/json;base64,eyJhIjoxfQ==', '{"a":1}', 'json', '.json'],
+        ]) {
+            const flow = handler.resolve(spec, '');
 
-        const exists = flow.next();
-        strictEqual(exists.done, false);
-        strictEqual(exists.value.type, StepType.FS_EXISTS);
-        ok(exists.value.path.endsWith('.js'));
+            const exists = flow.next();
+            strictEqual(exists.done, false);
+            strictEqual(exists.value.type, StepType.FS_EXISTS);
+            ok(exists.value.path.endsWith(extension));
 
-        const ensure = flow.next(false);
-        strictEqual(ensure.done, false);
-        strictEqual(ensure.value.type, StepType.FS_ENSURE_DIR);
+            const ensure = flow.next(false);
+            strictEqual(ensure.done, false);
+            strictEqual(ensure.value.type, StepType.FS_ENSURE_DIR);
 
-        const write = flow.next();
-        strictEqual(write.done, false);
-        strictEqual(write.value.type, StepType.FS_WRITE_BYTES);
-        strictEqual(decodeBytes(write.value.data), 'export default 1');
+            const write = flow.next();
+            strictEqual(write.done, false);
+            strictEqual(write.value.type, StepType.FS_WRITE_BYTES);
+            strictEqual(decodeBytes(write.value.data), expected);
 
-        const done = flow.next();
-        strictEqual(done.done, true);
-        strictEqual(done.value.specPath, spec);
-        strictEqual(done.value.localPath, handler.localPath(spec));
-        strictEqual(done.value.fileKind, 'source');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
-
-Deno.test('cts resolver: data handler decodes base64 JSON and rejects invalid URLs', () => {
-    const root = makePosixTempDir('data-cache');
-    try {
-        const handler = new DataHandler({ cacheDir: joinPaths(root, 'cache') } as any);
-        const flow = handler.resolve('data:application/json;base64,eyJhIjoxfQ==', '');
-        flow.next();
-        flow.next(false);
-        const write = flow.next();
-        strictEqual(write.done, false);
-        strictEqual(write.value.type, StepType.FS_WRITE_BYTES);
-        strictEqual(decodeBytes(write.value.data), '{"a":1}');
-        const done = flow.next();
-        strictEqual(done.done, true);
-        strictEqual(done.value.fileKind, 'json');
-        ok(done.value.localPath.endsWith('.json'));
+            const done = flow.next();
+            strictEqual(done.done, true);
+            strictEqual(done.value.specPath, spec);
+            strictEqual(done.value.localPath, handler.localPath(spec));
+            strictEqual(done.value.fileKind, fileKind);
+            ok(done.value.localPath.endsWith(extension));
+        }
 
         const missingComma = handler.resolve('data:text/plain', '');
         throws(() => missingComma.next(), /Invalid data URL/);

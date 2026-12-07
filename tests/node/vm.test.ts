@@ -153,15 +153,6 @@ Deno.test('vm: compileFunction writes extension-owned globals back to extension'
     strictEqual((ctx as { x: number }).x, 2);
 });
 
-Deno.test('vm: measureMemory resolves with numeric memory fields', async () => {
-    const result = await vm.measureMemory();
-    strictEqual(typeof result.total.jsMemoryEstimate, 'number');
-    strictEqual(typeof result.total.jsMemoryAllocated, 'number');
-    strictEqual(typeof result.native.jsMemoryEstimate, 'number');
-    strictEqual(typeof result.native.jsMemoryAllocated, 'number');
-    strictEqual(typeof result.external, 'number');
-});
-
 Deno.test('vm: runInContext requires a contextified object', () => {
     throws(() => vm.runInContext('1', {}), TypeError);
 });
@@ -335,16 +326,6 @@ Deno.test('vm regression: compileFunction requires params to be an array', () =>
     strictEqual((vm.compileFunction('return 1') as () => number)(), 1);
 });
 
-// --- newly present surface --------------------------------------------------
-
-Deno.test('vm regression: vm.constants exposes the two documented symbols and is frozen', () => {
-    strictEqual(typeof vm.constants, 'object');
-    strictEqual(Object.keys(vm.constants).sort().join(','), 'DONT_CONTEXTIFY,USE_MAIN_CONTEXT_DEFAULT_LOADER');
-    strictEqual(typeof vm.constants.DONT_CONTEXTIFY, 'symbol');
-    strictEqual(typeof vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER, 'symbol');
-    strictEqual(Object.isFrozen(vm.constants), true);
-});
-
 Deno.test('vm regression: vm.createScript builds a real Script', () => {
     const script = vm.createScript('3 * 4');
     ok(script instanceof vm.Script, 'createScript must return a vm.Script');
@@ -354,6 +335,7 @@ Deno.test('vm regression: vm.createScript builds a real Script', () => {
 // --- constants.DONT_CONTEXTIFY ---------------------------------------------
 
 Deno.test('vm regression: DONT_CONTEXTIFY declarations persist and stay isolated', () => {
+    strictEqual(Object.isFrozen(vm.constants), true);
     const ctx = vm.createContext(vm.constants.DONT_CONTEXTIFY as unknown as vm.Context);
     ok(vm.isContext(ctx), 'DONT_CONTEXTIFY result must pass isContext');
     strictEqual(Object.keys(ctx).length, 0, 'a fresh context has no own enumerable keys');

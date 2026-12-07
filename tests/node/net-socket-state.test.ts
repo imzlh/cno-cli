@@ -3,7 +3,7 @@ import { rmSync } from 'node:fs';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { listen, close } from '../_helpers/network.ts';
+import { listen, close, withServer } from '../_helpers/network.ts';
 
 function tcpAddress(server: net.Server): net.AddressInfo {
     const address = server.address();
@@ -32,19 +32,14 @@ function unlinkPipe(pipePath: string): void {
 
 Deno.test({ name: 'net: Socket readyState is open after connect', timeout: 10000 }, async () => {
     const server = net.createServer((s) => s.end());
-    await listen(server);
-    try {
-        const addr = tcpAddress(server);
-
+    await withServer(server, async (port) => {
         const state = await new Promise<string>((resolve, reject) => {
-            const sock = net.connect(addr.port, '127.0.0.1');
+            const sock = net.connect(port, '127.0.0.1');
             sock.on('connect', () => resolve(sock.readyState));
             sock.on('error', reject);
         });
         strictEqual(state, 'open', 'readyState must be open after connect');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 2. connect to refused port emits 'error' with ECONNREFUSED -------------
@@ -79,12 +74,9 @@ Deno.test({ name: 'net: refused connection emits ECONNREFUSED before close', tim
 
 Deno.test({ name: 'net: bytesWritten accumulates across writes', timeout: 10000 }, async () => {
     const server = net.createServer((s) => s.resume());
-    await listen(server);
-    try {
-        const addr = tcpAddress(server);
-
+    await withServer(server, async (port) => {
         const written = await new Promise<number>((resolve, reject) => {
-            const sock = net.connect(addr.port, '127.0.0.1', () => {
+            const sock = net.connect(port, '127.0.0.1', () => {
                 sock.write('aaaa');
                 sock.write('bbbb');
                 sock.write('cccc');
@@ -94,21 +86,16 @@ Deno.test({ name: 'net: bytesWritten accumulates across writes', timeout: 10000 
             setTimeout(() => reject(new Error('timeout')), 3000);
         });
         strictEqual(written, 12, `expected 12 bytesWritten, got ${written}`);
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 4. write callback fires after flush ------------------------------------
 
 Deno.test({ name: 'net: write(data, callback) callback fires', timeout: 10000 }, async () => {
     const server = net.createServer((s) => s.resume());
-    await listen(server);
-    try {
-        const addr = tcpAddress(server);
-
+    await withServer(server, async (port) => {
         const fired = await new Promise<boolean>((resolve, reject) => {
-            const sock = net.connect(addr.port, '127.0.0.1', () => {
+            const sock = net.connect(port, '127.0.0.1', () => {
                 let okcb = false;
                 sock.write('x', () => { okcb = true; });
                 sock.end(() => resolve(okcb));
@@ -117,9 +104,7 @@ Deno.test({ name: 'net: write(data, callback) callback fires', timeout: 10000 },
             setTimeout(() => reject(new Error('timeout')), 3000);
         });
         ok(fired, 'write callback must fire');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 5. socket.end(data) sends data then closes gracefully ------------------
@@ -393,20 +378,15 @@ Deno.test({ name: 'net: server.maxConnections limits accepted sockets', timeout:
 
 Deno.test({ name: 'net: socket.bytesRead counts received bytes', timeout: 10000 }, async () => {
     const server = net.createServer((s) => s.end('hello-world'));
-    await listen(server);
-    try {
-        const addr = tcpAddress(server);
-
+    await withServer(server, async (port) => {
         const n = await new Promise<number>((resolve, reject) => {
-            const sock = net.connect(addr.port, '127.0.0.1');
+            const sock = net.connect(port, '127.0.0.1');
             sock.resume();
             sock.on('close', () => resolve(sock.bytesRead));
             sock.on('error', reject);
         });
         strictEqual(n, 11, `expected 11 bytesRead, got ${n}`);
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 10. socket.connect with options object ---------------------------------

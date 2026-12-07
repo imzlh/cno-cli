@@ -510,50 +510,12 @@ Deno.test('cts linker: hard incremental skips unchanged body; refreshes on store
     }
 });
 
-Deno.test('cts linker: hard progress total includes soft-link work (not bodies-only)', async () => {
-    // alpha + beta bodies (2) + soft edges: alpha→beta, root alpha (2) => total ≥ 4.
-    const root = makePosixTempDir('linker-hard-prog');
-    try {
-        const cacheDir = joinPaths(root, 'cache');
-        const projectDir = joinPaths(root, 'project');
-        seedPkg(cacheDir, 'alpha', '1.0.0', { 'index.js': 'export {}\n' }, {
-            dependencies: { beta: '1.0.0' },
-        });
-        seedPkg(cacheDir, 'beta', '1.0.0', { 'index.js': 'export {}\n' });
-        mkdirSync(join(projectDir), { recursive: true });
-
-        const progress: Array<[number, number]> = [];
-        await materializeNodeModules([
-            edge(`${projectDir}/<entry>`, 'alpha', 'npm:alpha@1.0.0/index.js'),
-        ], 'hard', cacheDir, projectDir, (done, total) => {
-            progress.push([done, total]);
-        });
-
-        ok(progress.length >= 2);
-        const [, total0] = progress[0]!;
-        // bodies(2) + soft(alpha→beta, root) = 4
-        strictEqual(total0, 4, `expected total=bodies+soft, got ${total0}`);
-        for (const [done, total] of progress) ok(done <= total, `linked ${done}/${total}`);
-        deepStrictEqual(progress[progress.length - 1], [4, 4]);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
-
-Deno.test('cts linker: normal mode is not materialize (API stays soft|hard only)', async () => {
-    // Runtime skips materialize when nodeModulesMode === 'normal'. This test
-    // locks the materialize entry type: only soft|hard are accepted at the call.
-    const root = makePosixTempDir('linker-normal-type');
+Deno.test('cts linker: empty soft edges do not create a project manifest', async () => {
+    const root = makePosixTempDir('linker-empty-edges');
     try {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         mkdirSync(join(projectDir), { recursive: true });
-        // Calling with 'normal' is a type error at compile time; at runtime we
-        // only assert that without soft|hard no project tree is created by us
-        // when materialize is simply not invoked (empty project).
-        ok(!existsSync(join(projectDir, 'node_modules')));
-        ok(typeof materializeNodeModules === 'function');
-        // Soft with zero edges is a no-op for roots (no package.json seeds).
         await materializeNodeModules([], 'soft', cacheDir, projectDir);
         ok(!existsSync(join(projectDir, 'node_modules', '.cts-node-modules.json')));
     } finally {

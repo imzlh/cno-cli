@@ -43,10 +43,7 @@ Deno.test({
 
     let session: http2.ClientHttp2Session | undefined;
     try {
-        await new Promise<void>((resolve, reject) => {
-            server.on('error', reject);
-            server.listen(0, '127.0.0.1', () => resolve());
-        });
+        await listenServer(server);
 
         const addr = server.address();
         ok(addr && typeof addr === 'object' && 'port' in addr, 'server has port');
@@ -116,10 +113,7 @@ Deno.test({
 
     let session: http2.ClientHttp2Session | undefined;
     try {
-        await new Promise<void>((resolve, reject) => {
-            server.on('error', reject);
-            server.listen(0, '127.0.0.1', resolve);
-        });
+        await listenServer(server);
         const address = server.address();
         ok(address && typeof address === 'object' && 'port' in address);
         session = http2.connect(`http://127.0.0.1:${(address as { port: number }).port}`);
@@ -585,10 +579,7 @@ Deno.test({
 
     let session: http2.ClientHttp2Session | undefined;
     try {
-        await new Promise<void>((resolve, reject) => {
-            server.listen(0, '127.0.0.1', resolve);
-            server.on('error', reject);
-        });
+        await listenServer(server);
         const addr = server.address();
         ok(addr && typeof addr === 'object' && 'port' in addr, 'server has port');
         const port = (addr as { port: number }).port;

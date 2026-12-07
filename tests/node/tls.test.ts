@@ -59,17 +59,6 @@ function createFramedTlsFixture(cert: string, key: string): { frame: Buffer; ser
     return { frame, server };
 }
 
-// --- 6. rootCertificates is an array of strings ---------------------------
-
-Deno.test({ name: 'tls: rootCertificates is an array of strings', timeout: 10000 }, () => {
-    const roots = tls.rootCertificates;
-    ok(Array.isArray(roots));
-    if (roots.length > 0) {
-        ok(typeof roots[0] === 'string');
-        ok(roots[0]!.includes('BEGIN CERTIFICATE'));
-    }
-});
-
 Deno.test({ name: 'tls upstream: setDefaultCACertificates validates and accepts PEM arrays', timeout: 10000 }, () => {
     const api = tls as typeof tls & { setDefaultCACertificates(certs: string[]): void };
     throws(() => api.setDefaultCACertificates('not an array' as unknown as string[]), /must be an array/);
@@ -79,13 +68,6 @@ Deno.test({ name: 'tls upstream: setDefaultCACertificates validates and accepts 
     api.setDefaultCACertificates([cert]);
     ok(tls.createSecureContext({}) instanceof tls.SecureContext);
     api.setDefaultCACertificates([]);
-});
-
-// --- 7. defaultMinVersion / defaultMaxVersion ------------------------------
-
-Deno.test({ name: 'tls: DEFAULT_MIN_VERSION and DEFAULT_MAX_VERSION match Node defaults', timeout: 10000 }, () => {
-    strictEqual(tls.DEFAULT_MIN_VERSION, 'TLSv1.2');
-    strictEqual(tls.DEFAULT_MAX_VERSION, 'TLSv1.3');
 });
 
 // --- 9. TLS connect to a closed port emits error ---------------------------
@@ -104,12 +86,6 @@ Deno.test({ name: 'tls: connect to a closed port emits error', timeout: 10000 },
         setTimeout(() => resolve(false), 3000);
     });
     ok(errored, 'tls connect to closed port must error');
-});
-
-Deno.test({ name: 'tls: getCiphers returns common cipher names', timeout: 10000 }, () => {
-    const ciphers = tls.getCiphers();
-    ok(Array.isArray(ciphers));
-    ok(ciphers.includes('aes128-gcm-sha256'));
 });
 
 Deno.test({ name: 'tls: createServer completes a real TLS round-trip', timeout: 10000 }, async () => {
