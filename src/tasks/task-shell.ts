@@ -217,7 +217,7 @@ function readVar(script: string, i: number): { name: string; next: number } | un
  */
 export function parseTaskScript(script: string): TaskPipeline[] | null {
     const tokens = lex(script);
-    if (!tokens || !tokens.some((token) => token.kind === 'word')) return null;
+    if (!tokens) return null;
 
     const pipelines: TaskPipeline[] = [];
     let commands: TaskCommand[] = [];
@@ -253,7 +253,6 @@ export function parseTaskScript(script: string): TaskPipeline[] | null {
             if (previousOperator) return null;
             previousOperator = token.op;
             if (token.op === '>' || token.op === '>>') {
-                if (pendingRedirect) return null;
                 pendingRedirect = token.op;
             } else if (token.op === '|') {
                 if (!endCommand()) return null;
