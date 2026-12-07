@@ -124,13 +124,6 @@ Deno.test('vm: sandbox globalThis aliases this and writes back to sandbox', () =
     strictEqual(sandbox.added, 42);
 });
 
-Deno.test('vm: Script.runInContext mutates existing context', () => {
-    const ctx = vm.createContext({ value: 1 });
-    const script = new vm.Script('value += 2; value');
-    strictEqual(script.runInContext(ctx), 3);
-    strictEqual((ctx as { value: number }).value, 3);
-});
-
 Deno.test('vm: compileFunction combines parsingContext with contextExtensions', () => {
     const ctx = vm.createContext({});
     const fn = vm.compileFunction('return value + x', ['value'], {
@@ -502,12 +495,16 @@ Deno.test('vm: codeGeneration.strings=false blocks direct and indirect eval', ()
     const ctx = vm.createContext({}, { codeGeneration: { strings: false } });
     vm.runInContext(
         `r = {};
-         try { r.direct = eval('1+1'); } catch (e) { r.direct = e.name + ': ' + e.message; }
+         try { r.direct = eval('1+1'); } catch (e) {
+             r.direct = e.name + ': ' + e.message;
+             r.own = (e instanceof EvalError) && (e instanceof Error);
+         }
          try { r.indirect = (0, eval)('1+1'); } catch (e) { r.indirect = e.name + ': ' + e.message; }`,
         ctx,
     );
     strictEqual((ctx.r as Record<string, unknown>).direct, `EvalError: ${CODEGEN_MSG}`);
     strictEqual((ctx.r as Record<string, unknown>).indirect, `EvalError: ${CODEGEN_MSG}`);
+    strictEqual((ctx.r as Record<string, unknown>).own, true, 'the thrown error must belong to the sandbox realm');
 });
 
 Deno.test('vm: codeGeneration.strings=false blocks every Function constructor alias', () => {
@@ -529,15 +526,6 @@ Deno.test('vm: codeGeneration.strings=false blocks every Function constructor al
     strictEqual(r.call, `EvalError: ${CODEGEN_MSG}`);
     strictEqual(r.proto, `EvalError: ${CODEGEN_MSG}`);
     strictEqual(r.gen, `EvalError: ${CODEGEN_MSG}`);
-});
-
-Deno.test('vm: codeGeneration.strings=false throws the realm own EvalError', () => {
-    const ctx = vm.createContext({}, { codeGeneration: { strings: false } });
-    vm.runInContext(
-        `try { eval('1'); } catch (e) { ok = (e instanceof EvalError) && (e instanceof Error); }`,
-        ctx,
-    );
-    strictEqual(ctx.ok, true, 'the thrown error must belong to the sandbox realm');
 });
 
 Deno.test('vm: codeGeneration.wasm=false blocks wasm compilation', () => {

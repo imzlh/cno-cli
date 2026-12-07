@@ -18,15 +18,6 @@ const lineOf = (tag: string, body: string, options: Record<string, unknown> = {}
     throw new Error(`expected ${tag} to throw`);
 };
 
-Deno.test('vm regression: compileFunction reports a line-1 throw on line 1', () => {
-    strictEqual(lineOf('cf-one.js', 'throw new Error("x")'), 1);
-});
-
-Deno.test('vm regression: compileFunction reports the real line of a multi-line body', () => {
-    const body = 'const a = 1;\nconst b = 2;\nthrow new Error("x");';
-    strictEqual(lineOf('cf-multi.js', body), 3);
-});
-
 Deno.test('vm regression: compileFunction counts a leading blank line in the body', () => {
     strictEqual(lineOf('cf-lead.js', '\nthrow new Error("x")'), 2);
 });
@@ -44,7 +35,7 @@ Deno.test('vm regression: compileFunction lineOffset adds to the reported line',
 
 Deno.test('vm regression: compileFunction body still starts on line 1 relative to the wrapper', () => {
     // Distinct filler bindings avoid matching a redeclaration SyntaxError's frame.
-    for (const lines of [1, 2, 5, 12]) {
+    for (const lines of [1, 2, 3, 5, 12]) {
         const filler = Array.from({ length: lines - 1 }, (_, i) => `const v${i} = ${i};`).join('\n');
         const body = `${filler}${lines > 1 ? '\n' : ''}throw new Error("x");`;
         strictEqual(lineOf(`cf-count-${lines}.js`, body), lines, `body of ${lines} lines`);
