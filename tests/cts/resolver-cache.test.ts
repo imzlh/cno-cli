@@ -219,10 +219,20 @@ Deno.test('cts resolver: lifecycle-created files can be resolved after miss cach
     const target = canonicalizePath(joinPaths(root, 'generated.ts'));
     try {
         writeFileSync(parent, '');
-        await rejects(resolver.resolveAsync('./generated.ts', parent), {
-            kind: ErrorKind.FileNotFound,
-            code: 'ENOENT',
+        let failure: Error | undefined;
+        await rejects(resolver.resolveAsync('./generated.ts', parent), error => {
+            strictEqual(error instanceof Error, true);
+            failure = error as Error;
+            strictEqual(failure.kind, ErrorKind.FileNotFound);
+            strictEqual(Reflect.get(failure, 'code'), 'ENOENT');
+            match(failure.message, /Cannot resolve "\.\/generated\.ts" from/);
+            strictEqual(failure.message.includes(parent), true);
+            return true;
         });
+        const message = failure!.message;
+        throws(() => resolver.resolve('./generated.ts', parent), error => error === failure);
+        await rejects(resolver.resolveAsync('./generated.ts', parent), error => error === failure);
+        strictEqual(failure!.message, message);
 
         writeFileSync(target, 'export default 1;');
         resolver.clearFileResolutionCaches();
