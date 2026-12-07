@@ -102,32 +102,24 @@ Deno.test({ name: 'net: socket.end(data) sends final data then closes', timeout:
             s.end();
         });
     });
-    await listen(server);
-    try {
-        const addr = tcpAddress(server);
-
+    await withServer(server, async (port) => {
         await new Promise<void>((resolve, reject) => {
-            const sock = net.connect(addr.port, '127.0.0.1', () => {
+            const sock = net.connect(port, '127.0.0.1', () => {
                 sock.end('final', () => resolve());
             });
             sock.on('error', reject);
             setTimeout(() => reject(new Error('timeout')), 3000);
         });
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 6. socket.destroy() transitions readyState to closed ------------------
 
 Deno.test({ name: 'net: socket.destroy sets destroyed and closes', timeout: 10000 }, async () => {
     const server = net.createServer((s) => s.resume());
-    await listen(server);
-    try {
-        const addr = tcpAddress(server);
-
+    await withServer(server, async (port) => {
         await new Promise<void>((resolve, reject) => {
-            const sock = net.connect(addr.port, '127.0.0.1', () => {
+            const sock = net.connect(port, '127.0.0.1', () => {
                 sock.destroy();
                 ok(sock.destroyed, 'destroyed must be true after destroy()');
                 strictEqual(sock.readyState, 'closed', `expected closed, got ${sock.readyState}`);
@@ -136,9 +128,7 @@ Deno.test({ name: 'net: socket.destroy sets destroyed and closes', timeout: 1000
             sock.on('error', () => {}); // destroy may surface an error; ignore
             sock.on('close', () => resolve());
         });
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 7. connectListener argument attaches once ------------------------------
@@ -146,27 +136,22 @@ Deno.test({ name: 'net: socket.destroy sets destroyed and closes', timeout: 1000
 Deno.test({ name: 'net: connect factories share their alias and listener behavior', timeout: 10000 }, async () => {
     strictEqual(net.createConnection, net.connect);
     const server = net.createServer((s) => s.end());
-    await listen(server);
-    try {
-        const addr = tcpAddress(server);
-
+    await withServer(server, async (port) => {
         for (const factory of [net.connect, net.createConnection]) {
             for (const form of ['port', 'options'] as const) {
                 const count = await new Promise<number>((resolve, reject) => {
                     let calls = 0;
                     const connected = () => { calls++; };
                     const sock = form === 'port'
-                        ? factory(addr.port, '127.0.0.1', connected)
-                        : factory({ port: addr.port, host: '127.0.0.1' }, connected);
+                        ? factory(port, '127.0.0.1', connected)
+                        : factory({ port, host: '127.0.0.1' }, connected);
                     sock.on('error', reject);
                     sock.on('close', () => resolve(calls));
                 });
                 strictEqual(count, 1, `${form} connectListener must fire exactly once`);
             }
         }
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'net: Unix pipe server supports ref unref and close', timeout: 10000 }, async () => {
@@ -230,12 +215,9 @@ Deno.test({ name: 'net: socket readable event supports read() consumption', time
     const server = net.createServer((s) => {
         s.end('readable-data');
     });
-    await listen(server);
-    try {
-        const addr = tcpAddress(server);
-
+    await withServer(server, async (port) => {
         const body = await new Promise<string>((resolve, reject) => {
-            const sock = net.connect(addr.port, '127.0.0.1');
+            const sock = net.connect(port, '127.0.0.1');
             const chunks: Buffer[] = [];
             sock.on('readable', () => {
                 let chunk: Buffer | null;
@@ -247,9 +229,7 @@ Deno.test({ name: 'net: socket readable event supports read() consumption', time
             sock.on('error', reject);
         });
         strictEqual(body, 'readable-data');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'net: socket timeout does not keep an unconnected socket alive', timeout: 10000 }, async () => {
@@ -270,9 +250,7 @@ Deno.test({ name: 'net: socket timeout does not keep an unconnected socket alive
     strictEqual(timedOut, false, 'Socket#setTimeout kept the child process alive');
 
     const server = net.createServer((socket) => socket.resume());
-    await listen(server);
-    try {
-        const address = tcpAddress(server);
+    await withServer(server, async (port) => {
         const timedOut = await new Promise<boolean>((resolve, reject) => {
             const socket = new net.Socket();
             socket.once('error', reject);
@@ -281,12 +259,10 @@ Deno.test({ name: 'net: socket timeout does not keep an unconnected socket alive
                 resolve(true);
             });
             socket.once('connect', () => socket.setTimeout(50));
-            socket.connect(address.port, '127.0.0.1');
+            socket.connect(port, '127.0.0.1');
         });
         strictEqual(timedOut, true, 'an unref timer must still fire while the socket is referenced');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'net: readable data survives a read() deferred past EOF', timeout: 10000 }, async () => {
@@ -298,12 +274,9 @@ Deno.test({ name: 'net: readable data survives a read() deferred past EOF', time
     const server = net.createServer((s) => {
         s.end('deferred-payload');
     });
-    await listen(server);
-    try {
-        const addr = tcpAddress(server);
-
+    await withServer(server, async (port) => {
         const result = await new Promise<{ body: string; ended: boolean }>((resolve, reject) => {
-            const sock = net.connect(addr.port, '127.0.0.1');
+            const sock = net.connect(port, '127.0.0.1');
             const chunks: Buffer[] = [];
             let ended = false;
             let deferred = false;
@@ -327,9 +300,7 @@ Deno.test({ name: 'net: readable data survives a read() deferred past EOF', time
 
         strictEqual(result.body, 'deferred-payload');
         ok(result.ended, "'end' must fire once the buffer drains");
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 8. server maxConnections drops excess ---------------------------------
@@ -341,21 +312,16 @@ Deno.test({ name: 'net: server.maxConnections limits accepted sockets', timeout:
     let dropped = 0;
     server.on('connection', (s) => { accepted++; s.resume(); });
     server.on('drop', () => { dropped++; });
-    await listen(server);
-    try {
-        const addr = tcpAddress(server);
-
-        const a = net.connect(addr.port, '127.0.0.1');
-        const b = net.connect(addr.port, '127.0.0.1');
+    await withServer(server, async (port) => {
+        const a = net.connect(port, '127.0.0.1');
+        const b = net.connect(port, '127.0.0.1');
         await new Promise((r) => setTimeout(r, 200));
         a.destroy();
         b.destroy();
         await new Promise((r) => setTimeout(r, 200));
         strictEqual(accepted, 1, 'only one connection should be accepted');
         strictEqual(dropped, 1, 'the excess connection should emit drop');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 // --- 9. socket.bytesRead counts received bytes -----------------------------
@@ -377,22 +343,17 @@ Deno.test({ name: 'net: socket.bytesRead counts received bytes', timeout: 10000 
 
 Deno.test({ name: 'net: socket.connect({ port, host }) object form works', timeout: 10000 }, async () => {
     const server = net.createServer((s) => s.end());
-    await listen(server);
-    try {
-        const addr = tcpAddress(server);
-
+    await withServer(server, async (port) => {
         await new Promise<void>((resolve, reject) => {
             const sock = new net.Socket();
-            sock.connect({ port: addr.port, host: '127.0.0.1' }, () => {
+            sock.connect({ port, host: '127.0.0.1' }, () => {
                 strictEqual(sock.readyState, 'open');
                 sock.end();
             });
             sock.on('error', reject);
             sock.on('close', () => resolve());
         });
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'net upstream: connection event receives the accepted socket', timeout: 10000 }, async () => {
@@ -411,19 +372,14 @@ Deno.test({ name: 'net upstream: connection event receives the accepted socket',
         server.once('error', reject);
     });
 
-    await listen(server);
-    try {
-        const addr = tcpAddress(server);
-
+    await withServer(server, async (port) => {
         await new Promise<void>((resolve, reject) => {
-            const socket = net.createConnection(addr.port, '127.0.0.1');
+            const socket = net.createConnection(port, '127.0.0.1');
             socket.on('end', resolve);
             socket.on('error', reject);
         });
         await accepted;
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'net upstream: server can listen on the same port after close', timeout: 10000 }, async () => {
@@ -663,12 +619,10 @@ Deno.test({ name: 'net: localAddress binds the client socket', timeout: 10000 },
         remoteAddress = socket.remoteAddress ?? '';
         socket.end();
     });
-    await listen(server);
-    try {
-        const address = tcpAddress(server);
+    await withServer(server, async (port) => {
         await new Promise<void>((resolve, reject) => {
             const socket = net.createConnection({
-                port: address.port,
+                port,
                 host: '127.0.0.1',
                 localAddress: '127.0.0.1',
             });
@@ -677,9 +631,7 @@ Deno.test({ name: 'net: localAddress binds the client socket', timeout: 10000 },
             socket.on('error', reject);
         });
         strictEqual(remoteAddress, '127.0.0.1');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'net: server.close waits for active sockets without destroying them', timeout: 10000 }, async () => {
