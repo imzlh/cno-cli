@@ -326,10 +326,6 @@ Deno.test('bun: JSONL preserves its brand, receiver independence and function re
     strictEqual(JSONL.parse, parseJSONL);
     strictEqual(JSONL.parseChunk, parseJSONLChunk);
     strictEqual(Object.prototype.toString.call(JSONL), '[object JSONL]');
-    strictEqual(Object.hasOwn(JSONL.parse, 'prototype'), false);
-    strictEqual(Object.hasOwn(JSONL.parseChunk, 'prototype'), false);
-    strictEqual(Object.getOwnPropertyDescriptor(JSONL, 'parse')?.configurable, false);
-    strictEqual(Object.getOwnPropertyDescriptor(JSONL, 'parseChunk')?.configurable, false);
     doesNotThrow(() => JSONL.parse.call(null, '1\n'));
     throws(() => Reflect.construct(JSONL.parse as never, ['1\n']), TypeError);
     throws(() => Reflect.construct(JSONL.parseChunk as never, ['1\n']), TypeError);

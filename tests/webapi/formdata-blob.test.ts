@@ -1,12 +1,6 @@
 import { strictEqual, ok, deepStrictEqual, throws } from 'node:assert';
 
-// ============================================================================
-// FormData / Blob / File
-// ============================================================================
-
-// --- FormData append + get + getAll + set ---------------------------------
-
-Deno.test('FormData: append keeps duplicates and set replaces them', () => {
+Deno.test('FormData: append, set, iteration and delete preserve entry order', () => {
     const fd = new FormData();
     fd.append('before', '0');
     fd.append('a', '1');
@@ -15,36 +9,19 @@ Deno.test('FormData: append keeps duplicates and set replaces them', () => {
     fd.append('after', '3');
     strictEqual(fd.get('a'), '1');
     deepStrictEqual(fd.getAll('a'), ['1', '2']);
+    deepStrictEqual([...fd.entries()], [['before', '0'], ['a', '1'], ['between', '2'], ['a', '2'], ['after', '3']]);
+    deepStrictEqual([...fd.keys()], ['before', 'a', 'between', 'a', 'after']);
+    deepStrictEqual([...fd.values()], ['0', '1', '2', '2', '3']);
     fd.set('a', 'only');
     deepStrictEqual(fd.getAll('a'), ['only']);
     deepStrictEqual([...fd], [['before', '0'], ['a', 'only'], ['between', '2'], ['after', '3']]);
-});
-
-// --- 3. FormData delete ---------------------------------------------------
-
-Deno.test('FormData: delete removes all values for a key', () => {
-    const fd = new FormData();
-    fd.append('a', '1');
+    fd.append('a', 'again');
     ok(fd.has('a'));
     ok(!fd.has('z'));
-    fd.append('b', '2');
     fd.delete('a');
     ok(!fd.has('a'));
-    ok(fd.has('b'));
-});
-
-// --- 6. FormData iteration: entries/keys/values --------------------------
-
-Deno.test('FormData: entries/keys/values iteration', () => {
-    const fd = new FormData();
-    fd.append('a', '1');
-    fd.append('b', '2');
-    const entries = [...fd.entries()];
-    const keys = [...fd.keys()];
-    const values = [...fd.values()];
-    deepStrictEqual(entries.map(([k, v]) => `${k}=${v}`).sort(), ['a=1', 'b=2']);
-    deepStrictEqual(keys.sort(), ['a', 'b']);
-    deepStrictEqual(values.sort(), ['1', '2']);
+    ok(fd.has('between'));
+    deepStrictEqual([...fd], [['before', '0'], ['between', '2'], ['after', '3']]);
 });
 
 Deno.test('Blob upstream: constructor snapshots binary parts and coerces objects once', async () => {

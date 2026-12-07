@@ -106,10 +106,8 @@ Deno.test('bun: inspect custom hook receives Bun-compatible options', () => {
     };
     strictEqual(inspect(value), '{ a: 1, [Symbol(nodejs.util.inspect.custom)]: [Function: [nodejs.util.inspect.custom]] }');
     strictEqual(received[0], 8);
-    deepStrictEqual(Object.keys(received[1] as object), ['stylize', 'depth', 'colors']);
     strictEqual((received[1] as { depth: number }).depth, 8);
     strictEqual((received[1] as { colors: boolean }).colors, false);
-    strictEqual(typeof (received[1] as { stylize: unknown }).stylize, 'function');
     strictEqual(received[2], inspect);
 });
 

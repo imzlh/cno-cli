@@ -126,22 +126,20 @@ Deno.test('wasm: malformed modules fail with CompileError', async () => {
 // funcref tables: get() yields a callable, set() rejects non-funcrefs
 // ============================================================================
 
-Deno.test('wasm: Table.get on a funcref slot returns a callable, not an index', () => {
+Deno.test('wasm: funcref Table get/set preserve callable identity and indirect calls', () => {
     const x = trapInstance();
     const t = x.table;
     const f = t.get(0);
     strictEqual((f as () => number)(), 42, 'and calling it must reach the wasm function');
     strictEqual(t.get(0), f, 'repeated reads of the same funcref preserve identity');
     strictEqual(f, x.five, 'an exported function and the same table element share identity');
-});
-
-Deno.test('wasm: a wasm export can be stored into a funcref table and called', () => {
-    const x = trapInstance();
-    x.table.grow(1);                 // slot 1 now exists
-    x.table.set(1, x.five as unknown as WebAssembly.ExportValue);
-    const back = x.table.get(1);
+    t.grow(1);                       // slot 1 now exists
+    t.set(1, x.five as unknown as WebAssembly.ExportValue);
+    const back = t.get(1);
     strictEqual((back as () => number)(), 42);
     strictEqual(x.call_slot(1), 42, 'wasm must see the same function through call_indirect');
+    t.set(0, null);
+    strictEqual(t.get(0), null);
 });
 
 Deno.test('wasm: Table.set rejects non-funcrefs without changing the slot', () => {
@@ -150,12 +148,6 @@ Deno.test('wasm: Table.set rejects non-funcrefs without changing the slot', () =
         throws(() => Reflect.apply(t.set, t, [0, value]), TypeError);
         strictEqual((t.get(0) as () => number)(), 42, 'slot 0 must not have been aliased');
     }
-});
-
-Deno.test('wasm: Table.set accepts null and reads back null', () => {
-    const t = trapInstance().table;
-    t.set(0, null);
-    strictEqual(t.get(0), null);
 });
 
 Deno.test('wasm: Table.set rejects a funcref from another instance', () => {

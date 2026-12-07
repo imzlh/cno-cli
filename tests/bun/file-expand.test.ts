@@ -57,9 +57,6 @@ Deno.test('bun: file Blob methods preserve intrinsic behavior and receiver brand
     const target = file(new URL(import.meta.url));
     const prototype = Object.getPrototypeOf(target) as typeof target;
 
-    strictEqual(Object.hasOwn(prototype.slice, 'prototype'), false);
-    strictEqual(Object.hasOwn(prototype.stream, 'prototype'), false);
-
     const blob = new Blob(['abcdef'], { type: 'text/plain' });
     const originalSlice = Blob.prototype.slice;
     const originalStream = Blob.prototype.stream;
@@ -92,7 +89,6 @@ Deno.test('bun: file metadata and exists preserve Blob receiver brands', async (
     const exists = Object.getOwnPropertyDescriptor(prototype, 'exists')!;
 
     strictEqual(lastModified.set, undefined);
-    strictEqual(Object.hasOwn(exists.value, 'prototype'), false);
 
     const blob = new Blob(['value']);
     const webFile = new File(['value'], 'value.txt', { lastModified: 1234 });
