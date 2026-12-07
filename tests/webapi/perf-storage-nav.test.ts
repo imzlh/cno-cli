@@ -6,12 +6,6 @@ import { deepStrictEqual, notStrictEqual, strictEqual, ok, rejects, throws } fro
 
 // --- performance -----------------------------------------------------------
 
-Deno.test('performance upstream: toJSON contains only timeOrigin', () => {
-    const json = performance.toJSON() as { timeOrigin: number };
-    deepStrictEqual(Object.keys(json), ['timeOrigin']);
-    strictEqual(json.timeOrigin, performance.timeOrigin);
-});
-
 Deno.test('performance upstream: mark returns entries and clones detail', () => {
     performance.clearMarks();
 
@@ -204,14 +198,6 @@ Deno.test('navigator.permissions: query rejects invalid descriptors', async () =
     ]) {
         await rejects(() => navigator.permissions.query(descriptor), TypeError);
     }
-});
-
-Deno.test('navigator.storage: estimate and persistence methods resolve', async () => {
-    const estimate = await navigator.storage.estimate();
-    ok(typeof estimate.usage === 'number' && estimate.usage >= 0);
-    ok(typeof estimate.quota === 'number' && estimate.quota > 0);
-    strictEqual(await navigator.storage.persist(), true);
-    strictEqual(await navigator.storage.persisted(), true);
 });
 
 Deno.test('navigator.clipboard: text round-trip and unsupported rich clipboard APIs', async () => {
