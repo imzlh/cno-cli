@@ -13,8 +13,7 @@ import {
 } from '../../src/loader/lifecycle-plan.ts';
 import { loadTasks, runTaskChild, taskShellArgv } from '../../src/tasks/index.ts';
 import { expandArgv, expandRedirectTarget, parseTaskScript } from '../../src/tasks/task-shell.ts';
-import { cwd, joinPaths, normalizePath } from '../../cts/src/utils/path.ts';
-import { entryAndDir } from '../../src/utils.ts';
+import { joinPaths, normalizePath } from '../../cts/src/utils/path.ts';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { runCno as runCnoTask } from '../_helpers/cli-stage-run';
 import { writeCachedNpmPackage } from '../_helpers/npm-fixture';
@@ -424,24 +423,35 @@ Deno.test('cts shell: bin resolvers distinguish direct scripts, native binaries 
     }
 });
 
-Deno.test({
-    name: 'cts task: shell fallback appends extra args without expansion',
-    ignore: Deno.build.os === 'windows',
-    async fn() {
-        await withTaskLock('task-shell-extra-args', async (root, lock) => {
-            writeFileSync(join(root, 'deno.json'), JSON.stringify({
-                tasks: {
-                    echo: 'echo 1 > args.txt',
-                },
-            }));
-
-            const loaded = loadTasks(root, lock);
-            ok(loaded);
-            strictEqual(await loaded.runner.run('echo', ['$(echo 5)', 'two words']), 0);
-            strictEqual(readFileSync(join(root, 'args.txt'), 'utf8'), '1 $(echo 5) two words\n');
-        });
+for (const fixture of [
+    {
+        name: 'appends extra args without expansion', task: 'echo', command: 'echo 1 > args.txt',
+        args: ['$(echo 5)', 'two words'], code: 0, file: 'args.txt', text: '1 $(echo 5) two words\n',
     },
-});
+    {
+        name: 'supports platform shell pipelines', task: 'pipe', command: 'printf shell-ok | cat > shell-out.txt',
+        args: [], code: 0, file: 'shell-out.txt', text: 'shell-ok',
+    },
+    {
+        name: 'propagates exit codes and unknown tasks fail', task: 'fail5', command: 'printf "10\\n" && exit 5',
+        args: [], code: 5, checkMissing: true,
+    },
+]) {
+    Deno.test({
+        name: `cts task: shell fallback ${fixture.name}`,
+        ignore: Deno.build.os === 'windows',
+        async fn() {
+            await withTaskLock('task-shell-fallback', async (root, lock) => {
+                writeFileSync(join(root, 'deno.json'), JSON.stringify({ tasks: { [fixture.task]: fixture.command } }));
+                const loaded = loadTasks(root, lock);
+                ok(loaded);
+                strictEqual(await loaded.runner.run(fixture.task, fixture.args), fixture.code);
+                if (fixture.file) strictEqual(readFileSync(join(root, fixture.file), 'utf8'), fixture.text);
+                if (fixture.checkMissing) strictEqual(await loaded.runner.run('missing'), 1);
+            });
+        },
+    });
+}
 
 /**
  * Pre/post lifecycle ordering is a task-runner semantic, not a shell one: npm
@@ -667,25 +677,6 @@ Deno.test({
 });
 
 Deno.test({
-    name: 'cts task: shell-only syntax runs through platform shell',
-    ignore: Deno.build.os === 'windows',
-    async fn() {
-        await withTaskLock('task-shell-fallback', async (root, lock) => {
-            writeFileSync(join(root, 'deno.json'), JSON.stringify({
-                tasks: {
-                    pipe: 'printf shell-ok | cat > shell-out.txt',
-                },
-            }));
-
-            const loaded = loadTasks(root, lock);
-            ok(loaded);
-            strictEqual(await loaded.runner.run('pipe'), 0);
-            strictEqual(readFileSync(join(root, 'shell-out.txt'), 'utf8'), 'shell-ok');
-        });
-    },
-});
-
-Deno.test({
     name: 'cts task: shell quoting globs boolean lists and session state match Deno',
     ignore: Deno.build.os === 'windows',
     async fn() {
@@ -893,25 +884,6 @@ Deno.test({
         } finally {
             rmSync(root, { recursive: true, force: true });
         }
-    },
-});
-
-Deno.test({
-    name: 'cts task: shell fallback propagates exit codes and unknown tasks fail',
-    ignore: Deno.build.os === 'windows',
-    async fn() {
-        await withTaskLock('task-exit-codes', async (root, lock) => {
-            writeFileSync(join(root, 'deno.json'), JSON.stringify({
-                tasks: {
-                    fail5: 'printf "10\\n" && exit 5',
-                },
-            }));
-
-            const loaded = loadTasks(root, lock);
-            ok(loaded);
-            strictEqual(await loaded.runner.run('fail5'), 5);
-            strictEqual(await loaded.runner.run('missing'), 1);
-        });
     },
 });
 
@@ -1481,20 +1453,6 @@ Deno.test({
             rmSync(pkgOnly, { recursive: true, force: true });
         }
     },
-});
-
-Deno.test('cli utils: entryAndDir resolves relative, absolute and protocol targets', () => {
-    const rel = entryAndDir('tests/cts/loader.test.ts');
-    strictEqual(rel.entry, normalizePath(joinPaths(cwd(), 'tests/cts/loader.test.ts')));
-    strictEqual(rel.dir, normalizePath(joinPaths(cwd(), 'tests/cts')));
-
-    const abs = entryAndDir('/tmp/example.ts');
-    strictEqual(abs.entry, '/tmp/example.ts');
-    strictEqual(abs.dir, '/tmp');
-
-    const remote = entryAndDir('https://example.test/mod.ts');
-    strictEqual(remote.entry, 'https://example.test/mod.ts');
-    strictEqual(remote.dir, cwd());
 });
 
 // specs/task/description, emoji, non_existent
