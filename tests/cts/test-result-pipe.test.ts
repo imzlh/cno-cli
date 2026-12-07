@@ -39,10 +39,12 @@ class FakePipe {
 
 Deno.test('test runner still escalates cleanup when the native waiter rejects', async () => {
     const killedWith: Array<CModuleSignals.Signal | undefined> = [];
+    const cleanupSignals: CModuleSignals.Signal[] = [];
     const child = { kill: (signal?: CModuleSignals.Signal) => { killedWith.push(signal); } };
     const failure = Promise.reject<CModuleProcess.ExitInfo>(new Error('wait failed'));
-    strictEqual(await settleChild(child, failure, [0, 1, 1]), undefined);
+    strictEqual(await settleChild(child, failure, [0, 1, 1], signal => { cleanupSignals.push(signal); }), undefined);
     deepStrictEqual(killedWith, [undefined, import.meta.use('signals').signals.SIGKILL]);
+    deepStrictEqual(cleanupSignals, [import.meta.use('signals').signals.SIGTERM, import.meta.use('signals').signals.SIGKILL]);
 });
 
 Deno.test('test result pipe reassembles a split JSON frame and waits for EOF', async () => {
@@ -81,20 +83,68 @@ Deno.test('test result pipe rejects non-object result frames', async () => {
     reader.close();
 });
 
-Deno.test({ name: 'test result pipe waits for a large child result write', timeout: 15000 }, async () => {
+Deno.test({ name: 'test runner preserves child reports and validates natural exit', timeout: 20000 }, async () => {
     await withTempDir('test-result-pipe', async (root) => {
         const file = join(root, 'large_failure.test.ts');
         await Deno.writeTextFile(file, `
             Deno.test('large diagnostic', () => {
                 throw new Error('RESULT_PIPE_TAIL:' + 'x'.repeat(96 * 1024));
             });
+            addEventListener('unload', () => { Deno.exitCode = 7; });
         `);
 
-        const output = await runTestCli(['test', file, '--concurrency=1']);
+        const output = await runTestCli(['test', file, '--concurrency=1', '--timeout=2000']);
         const text = output.text;
         strictEqual(output.code, 1, text);
-        ok(text.includes('RESULT_PIPE_TAIL:'), text);
+        const failures = text.slice(text.indexOf('Failed tests:'));
+        ok(failures.includes('RESULT_PIPE_TAIL:'), text);
+        ok(failures.includes('large diagnostic'), text);
+        ok(text.includes('code=7'), text);
         ok(!text.includes('without reporting a result'), text);
+
+        const moduleFailure = join(root, 'module_failure.test.ts');
+        await Deno.writeTextFile(moduleFailure, `
+            addEventListener('unload', () => { Deno.exitCode = 7; });
+            throw new Error('RESULT_MODULE_FAILURE');
+        `);
+        const failedModule = await runTestCli(['test', moduleFailure, '--concurrency=1', '--timeout=2000']);
+        strictEqual(failedModule.code, 1, failedModule.text);
+        ok(failedModule.text.includes('RESULT_MODULE_FAILURE'), failedModule.text);
+        ok(failedModule.text.includes('code=7'), failedModule.text);
+
+        const passing = join(root, 'passing.test.ts');
+        await Deno.writeTextFile(passing, `
+            Deno.test('body passes', () => {});
+            addEventListener('unload', () => { Deno.exitCode = 7; });
+        `);
+        const abnormalExit = await runTestCli(['test', passing, '--concurrency=1', '--timeout=2000']);
+        strictEqual(abnormalExit.code, 1, abnormalExit.text);
+        ok(abnormalExit.text.includes('code=7'), abnormalExit.text);
+        ok(abnormalExit.text.includes('after reporting a result'), abnormalExit.text);
+
+        await Deno.writeTextFile(passing, `
+            Deno.test('body passes', () => {});
+            addEventListener('unload', () => { Deno.kill(Deno.pid, 'SIGKILL'); });
+        `);
+        const missingReport = await runTestCli(['test', passing, '--concurrency=1', '--timeout=2000']);
+        strictEqual(missingReport.code, 1, missingReport.text);
+        ok(missingReport.text.includes('without reporting a result'), missingReport.text);
+
+        await Deno.writeTextFile(passing, `
+            import process from 'node:process';
+            Deno.test('body passes', () => {});
+            process.once('exit', () => { Deno.kill(Deno.pid, 'SIGKILL'); });
+        `);
+        const signaled = await runTestCli(['test', passing, '--concurrency=1', '--timeout=2000']);
+        strictEqual(signaled.code, 1, signaled.text);
+        ok(signaled.text.includes('after reporting a result'), signaled.text);
+
+        await Deno.writeTextFile(passing, `
+            Deno.test('body passes', () => {});
+            setInterval(() => {}, 1000);
+        `);
+        const cleanedUp = await runTestCli(['test', passing, '--concurrency=1', '--timeout=2000']);
+        strictEqual(cleanedUp.code, 0, cleanedUp.text);
     });
 });
 

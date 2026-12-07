@@ -118,6 +118,7 @@ export async function settleChild(
     child: KillableChild,
     waitPromise: Promise<CModuleProcess.ExitInfo>,
     delays: readonly [initial: number, term: number, kill: number] = [500, 1000, 1000],
+    onKill?: (signal: CModuleSignals.Signal) => void,
 ): Promise<CModuleProcess.ExitInfo | undefined> {
     let info: CModuleProcess.ExitInfo | undefined;
     const state: { value: 'pending' | 'exited' | 'rejected' } = { value: 'pending' };
@@ -150,9 +151,11 @@ export async function settleChild(
     // stop waiting after the final grace rather than hanging the whole suite.
     const exited = await waitForExit(delays[0]);
     if (exited) return info;
+    onKill?.(signals.signals.SIGTERM);
     killChildQuietly(child);
     const reaped = await waitForExit(delays[1]);
     if (reaped) return info;
+    onKill?.(signals.signals.SIGKILL);
     killChildQuietly(child, signals.signals.SIGKILL);
     await waitForExit(delays[2]);
     return info;
@@ -384,13 +387,14 @@ interface TestResult {
 function failureText(error: unknown): string {
     if (typeof error === 'string') return error;
     if (isRecord(error)) {
-        const stack = error.stack;
-        if (typeof stack === 'string' && stack) return stack;
         const message = error.message;
-        if (typeof message === 'string' && message) {
-            const name = typeof error.name === 'string' ? error.name : 'Error';
-            return `${name}: ${message}`;
+        const name = typeof error.name === 'string' ? error.name : 'Error';
+        const detail = typeof message === 'string' && message ? `${name}: ${message}` : undefined;
+        const stack = error.stack;
+        if (typeof stack === 'string' && stack) {
+            return detail && !stack.includes(detail) ? `${detail}\n${stack}` : stack;
         }
+        if (detail) return detail;
     }
     return String(error);
 }
@@ -497,9 +501,15 @@ async function runOne(
         };
     }
     const waitPromise = child.wait();
+    let waitFailure: { error: unknown } | undefined;
+    void waitPromise.catch(error => { waitFailure = { error }; });
+    const cleanupSignals = new Set<CModuleSignals.Signal>();
+    let settlement: Promise<CModuleProcess.ExitInfo | undefined> | undefined;
+    const settle = (): Promise<CModuleProcess.ExitInfo | undefined> =>
+        settlement ??= settleChild(child, waitPromise, undefined, signal => { cleanupSignals.add(signal); });
     if (!child.ipc) {
         killChildQuietly(child);
-        await settleChild(child, waitPromise);
+        await settle();
         return {
             file,
             passed: false,
@@ -511,9 +521,27 @@ async function runOne(
     const resultReader = readTestChildResult(child.ipc);
     try {
         const report = resultReader.outcome.then((value) => ({ kind: 'report' as const, value }));
-        const toResult = (received: TestChildMessage): TestResult => {
+        const toResult = async (received: TestChildMessage): Promise<TestResult> => {
+            const info = await settle();
+            let lifecycleError: string | undefined;
+            if (waitFailure) {
+                lifecycleError = `test worker wait failed: ${errorText(waitFailure.error) ?? String(waitFailure.error)}`;
+            } else if (info === undefined) {
+                lifecycleError = 'test worker did not exit after reporting a result';
+            } else if ((info.exit_status !== 0 || info.term_signal !== null)
+                && (info.term_signal === null || !cleanupSignals.has(info.term_signal))) {
+                lifecycleError = `test worker exited (code=${info.exit_status}, signal=${info.term_signal ?? 'none'}) after reporting a result`;
+            }
+            const reportedError = errorText(received.error);
             const failedTests = parseFailedTests(received.failedTests);
-            return { file, passed: received.passed === true, duration: performance.now() - start, error: received.error, failedTests };
+            return {
+                file,
+                passed: received.passed === true && lifecycleError === undefined,
+                duration: performance.now() - start,
+                error: lifecycleError === undefined ? received.error
+                    : reportedError ? `${reportedError}\n${lifecycleError}` : lifecycleError,
+                failedTests,
+            };
         };
         let timeoutId: number | undefined;
         const timeoutPromise = new Promise<{ kind: 'timeout' }>((resolve) => {
@@ -554,16 +582,16 @@ async function runOne(
 
         if (outcome.kind === 'report') {
             if (outcome.value.kind === 'result') {
-                return toResult(outcome.value.message);
+                return await toResult(outcome.value.message);
             }
             if (outcome.value.kind === 'error') {
                 throw new Error(`test worker result pipe failed: ${errorText(outcome.value.error) ?? String(outcome.value.error)}`);
             }
-            const info = await settleChild(child, waitPromise);
+            const info = await settle();
             throw new Error(`test worker exited (code=${info?.exit_status ?? 'unknown'}, signal=${info?.term_signal ?? 'none'}) without reporting a result`);
         }
 
-        if (resultReader.message !== undefined) return toResult(resultReader.message);
+        if (resultReader.message !== undefined) return await toResult(resultReader.message);
         if (outcome.kind === 'wait-error') {
             throw new Error(`test worker wait failed: ${errorText(outcome.error) ?? String(outcome.error)}`);
         }
@@ -572,7 +600,7 @@ async function runOne(
         return { file, passed: false, duration: performance.now() - start, error: e, failedTests: [] };
     } finally {
         resultReader.close();
-        await settleChild(child, waitPromise);
+        await settle();
     }
 }
 
