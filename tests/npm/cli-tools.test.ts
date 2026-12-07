@@ -1,47 +1,6 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
-
-function cacheDir(): string | undefined {
-    try {
-        return Deno.env.get('CTS_CACHE_DIR') || undefined;
-    } catch {
-        return undefined;
-    }
-}
-
-async function runCno(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-    return runCnoWithTimeout(args);
-}
-
-async function runCnoWithTimeout(args: string[], timeoutMs?: number): Promise<{ code: number; stdout: string; stderr: string }> {
-    const dir = cacheDir();
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
-    const command = new Deno.Command(execPath, {
-        args,
-        stdout: 'piped',
-        stderr: 'piped',
-        env: dir ? { CTS_CACHE_DIR: dir } : undefined,
-    });
-    const output = timeoutMs === undefined
-        ? await command.output()
-        : await (async () => {
-            const child = command.spawn();
-            const timeoutId = setTimeout(() => {
-                try { child.kill('SIGKILL'); } catch {}
-            }, timeoutMs);
-            try {
-                return await child.output();
-            } finally {
-                clearTimeout(timeoutId);
-            }
-        })();
-    return {
-        code: output.code,
-        stdout: decodeUtf8(output.stdout),
-        stderr: decodeUtf8(output.stderr),
-    };
-}
+import { runCno } from '../_helpers/npm-cli';
 
 Deno.test({ name: 'prettier: formats source through parser plugins', timeout: 60000 }, async () => {
     const prettier = await import('npm:prettier');
@@ -112,7 +71,7 @@ Deno.test({ name: 'tsx bin: executes TypeScript through IPC preflight and exits'
         const script = join(dir, 'app.ts');
         await Deno.writeTextFile(script, 'console.log("tsx-run-ok", 21 * 2)\n');
 
-        const result = await runCnoWithTimeout(['exec', 'tsx', '--', script], 15000);
+        const result = await runCno(['exec', 'tsx', '--', script], { timeoutMs: 15000 });
         strictEqual(result.code, 0, result.stderr || result.stdout);
         ok(result.stdout.includes('tsx-run-ok 42'), result.stdout);
     } finally {

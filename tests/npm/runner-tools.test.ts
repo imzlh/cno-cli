@@ -1,31 +1,6 @@
 import { ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
-
-function cacheDir(): string | undefined {
-    try {
-        return Deno.env.get('CTS_CACHE_DIR') || undefined;
-    } catch {
-        return undefined;
-    }
-}
-
-async function runCno(args: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
-    const dir = cacheDir();
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
-    const output = await new Deno.Command(execPath, {
-        args: dir ? [`--cache-dir=${dir}`, ...args] : args,
-        cwd,
-        stdout: 'piped',
-        stderr: 'piped',
-        env: dir ? { CTS_CACHE_DIR: dir } : undefined,
-    }).output();
-    return {
-        code: output.code,
-        stdout: decodeUtf8(output.stdout),
-        stderr: decodeUtf8(output.stderr),
-    };
-}
+import { runCno } from '../_helpers/npm-cli';
 
 Deno.test({ name: 'uvu bin: runs a directory test suite', timeout: 60000 }, async () => {
     await import('npm:uvu');
@@ -40,7 +15,7 @@ Deno.test({ name: 'uvu bin: runs a directory test suite', timeout: 60000 }, asyn
             'test.run();',
         ].join('\n'));
 
-        const result = await runCno(['exec', 'uvu', '--', 'test'], dir);
+        const result = await runCno(['exec', 'uvu', '--', 'test'], { cwd: dir, cacheFlag: true });
         strictEqual(result.code, 0, result.stderr);
         ok(result.stdout.includes('Passed:    1'), result.stdout);
     } finally {
@@ -57,7 +32,7 @@ Deno.test({ name: 'tape bin: runs a CommonJS test file', timeout: 60000 }, async
             'test("adds", (t) => { t.equal(1 + 1, 2); t.end(); });',
         ].join('\n'));
 
-        const result = await runCno(['exec', 'tape', '--', 'test.cjs'], dir);
+        const result = await runCno(['exec', 'tape', '--', 'test.cjs'], { cwd: dir, cacheFlag: true });
         strictEqual(result.code, 0, result.stderr);
         ok(result.stdout.includes('ok 1 should be strictly equal') || result.stdout.includes('# pass  1'), result.stdout);
     } finally {
@@ -76,7 +51,7 @@ Deno.test({ name: 'mocha bin: runs a CommonJS test file', timeout: 60000 }, asyn
             '});',
         ].join('\n'));
 
-        const result = await runCno(['exec', 'mocha', '--', 'test.cjs'], dir);
+        const result = await runCno(['exec', 'mocha', '--', 'test.cjs'], { cwd: dir, cacheFlag: true });
         strictEqual(result.code, 0, result.stderr);
         ok(result.stdout.includes('1 passing'), result.stdout);
     } finally {
