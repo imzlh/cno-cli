@@ -313,17 +313,6 @@ for (const resizable of [false, true]) {
     });
 }
 
-Deno.test('structuredClone: preserves ArrayBuffer identity without transfer', () => {
-    const ab = new ArrayBuffer(4);
-    new Uint8Array(ab).set([1, 2, 3, 4]);
-    const cloned = structuredClone({ a: ab, b: ab });
-    ok(cloned.a instanceof ArrayBuffer);
-    strictEqual(cloned.a, cloned.b);
-    ok(cloned.a !== ab);
-    strictEqual(new Uint8Array(cloned.a)[2], 3);
-    strictEqual(ab.byteLength, 4);
-});
-
 for (const transfer of [false, true]) {
     Deno.test(`structuredClone: preserves shared backing buffer across views (${transfer ? 'transfer' : 'clone'})`, () => {
         const ab = new ArrayBuffer(8);
@@ -331,9 +320,14 @@ for (const transfer of [false, true]) {
         const b = new Uint8Array(ab, 2, 4);
         a.set([1, 2, 3, 4]);
         b.set([5, 6], 2);
-        const cloned = transfer ? structuredClone({ a, b }, { transfer: [ab] }) : structuredClone({ a, b });
+        const source = { a, b, raw: ab, repeated: ab };
+        const cloned = transfer ? structuredClone(source, { transfer: [ab] }) : structuredClone(source);
         ok(cloned.a instanceof Uint8Array);
         ok(cloned.b instanceof Uint8Array);
+        ok(cloned.raw instanceof ArrayBuffer);
+        strictEqual(cloned.raw, cloned.repeated);
+        strictEqual(cloned.raw, cloned.a.buffer);
+        strictEqual(new Uint8Array(cloned.raw)[2], 3);
         strictEqual(cloned.a.buffer, cloned.b.buffer);
         if (!transfer) ok(cloned.a.buffer !== ab);
         strictEqual(cloned.a.byteOffset, 0);
@@ -502,29 +496,23 @@ Deno.test('structuredClone: SharedArrayBuffer is cloneable but not transferable'
     throws(() => structuredClone({ sab }, { transfer: [sab as unknown as Transferable] }), 'SharedArrayBuffer must not be accepted as a transfer entry');
 });
 
-Deno.test('structuredClone: transfers buffers nested in Map and Set', () => {
+Deno.test('structuredClone: transfers shared buffers through Map keys, values and Set entries', () => {
     const ab = new ArrayBuffer(4);
     new Uint8Array(ab).set([3, 4, 5, 6]);
     const map = new Map([['buf', ab]]);
+    const keyed = new Map([[ab, { tag: 'keyed' }]]);
     const set = new Set([ab]);
-    const cloned = structuredClone({ map, set }, { transfer: [ab] });
+    const cloned = structuredClone({ map, keyed, set, ref: ab }, { transfer: [ab] });
     const mapBuffer = cloned.map.get('buf');
     const [setBuffer] = cloned.set;
+    const [key] = cloned.keyed.keys();
     ok(mapBuffer instanceof ArrayBuffer);
-    strictEqual(mapBuffer, setBuffer);
-    strictEqual(new Uint8Array(mapBuffer)[2], 5);
-    strictEqual(ab.byteLength, 0);
-});
-
-Deno.test('structuredClone: transfers ArrayBuffer used as Map key', () => {
-    const ab = new ArrayBuffer(4);
-    new Uint8Array(ab).set([6, 7, 8, 9]);
-    const map = new Map([[ab, { tag: 'keyed' }]]);
-    const cloned = structuredClone({ map, ref: ab }, { transfer: [ab] });
-    const [key] = cloned.map.keys();
     ok(key instanceof ArrayBuffer);
+    strictEqual(mapBuffer, setBuffer);
     strictEqual(key, cloned.ref);
-    strictEqual(new Uint8Array(key)[0], 6);
+    strictEqual(key, mapBuffer);
+    strictEqual(new Uint8Array(key)[0], 3);
+    strictEqual(new Uint8Array(mapBuffer)[2], 5);
     strictEqual(ab.byteLength, 0);
 });
 

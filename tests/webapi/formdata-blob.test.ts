@@ -24,13 +24,17 @@ Deno.test('FormData: append, set, iteration and delete preserve entry order', ()
     deepStrictEqual([...fd], [['before', '0'], ['between', '2'], ['after', '3']]);
 });
 
-Deno.test('Blob upstream: constructor snapshots binary parts and coerces objects once', async () => {
+Deno.test('Blob upstream: binary snapshots, object coercion and independent streams', async () => {
     const typed = new Uint8Array([65, 66, 67, 68]);
     const view = new DataView(typed.buffer, 1, 2);
     const blobFromView = new Blob([view]);
     typed[1] = 120;
     typed[2] = 121;
     strictEqual(await blobFromView.text(), 'BC');
+    const stream = blobFromView.stream();
+    ok(stream instanceof ReadableStream);
+    strictEqual(await new Response(stream).text(), 'BC');
+    strictEqual(await new Response(blobFromView.stream()).text(), 'BC');
 
     const buffer = new ArrayBuffer(3);
     const bufferBytes = new Uint8Array(buffer);
@@ -158,14 +162,6 @@ Deno.test('Blob upstream: endings option normalizes only string parts', async ()
     const bytes = new Uint8Array([13, 10]);
     strictEqual(await new Blob([bytes], { endings: 'native' }).text(), '\r\n');
     throws(() => new Blob([], { endings: 'invalid' as EndingType }), TypeError);
-});
-
-Deno.test('Blob upstream: stream reads are independent', async () => {
-    const blob = new Blob(['read twice']);
-    const stream = blob.stream();
-    ok(stream instanceof ReadableStream);
-    strictEqual(await new Response(stream).text(), 'read twice');
-    strictEqual(await new Response(blob.stream()).text(), 'read twice');
 });
 
 Deno.test('File upstream: constructor metadata defaults and string tag', async () => {
