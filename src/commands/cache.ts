@@ -31,14 +31,13 @@ function cacheProjectDir(entries: readonly string[], invocationDir: string): str
         .filter((dir): dir is string => dir !== null);
     if (localDirs.length === 0) return invocationDir;
 
-    const projectDirs = new Set<string>();
-    for (const dir of new Set(localDirs)) {
-        const projectDir = findProjectConfigDir(dir);
-        if (projectDir) projectDirs.add(projectDir);
-    }
+    const contexts = [...new Set(localDirs)].map(dir => ({ dir, projectDir: findProjectConfigDir(dir) }));
+    const projectDirs = new Set(contexts.map(context => context.projectDir));
     if (projectDirs.size > 1) {
         console.error(`${C.warn('⚠')} Cache entries belong to different project config roots:`);
-        for (const dir of projectDirs) console.error(`  ${dir}`);
+        for (const dir of new Set(contexts.map(context => context.projectDir ?? context.dir))) {
+            console.error(`  ${dir}`);
+        }
         console.error('Run cno cache separately for each project.');
         throw new CliExit(1);
     }

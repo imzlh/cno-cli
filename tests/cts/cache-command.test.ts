@@ -315,29 +315,35 @@ Deno.test('cache command: rejects local entries from different project config ro
             writeFileSync(join(project, 'main.ts'), 'export { value } from "project-dependency";\n');
         }
 
-        const output = await new Deno.Command(execPath, {
-            args: [
-                'cache', '--silent', '--no-oxc', `--cache-dir=${cacheDir}`,
-                join(firstProject, 'main.ts'), join(secondProject, 'main.ts'),
-            ],
-            cwd: caller,
-            env: {
-                ALL_PROXY: '', HTTPS_PROXY: '', HTTP_PROXY: '',
-                all_proxy: '', https_proxy: '', http_proxy: '',
-                NO_PROXY: '*', no_proxy: '*',
-            },
-            stdout: 'piped',
-            stderr: 'piped',
-        }).output();
-        const text = decoder.decode(output.stdout) + decoder.decode(output.stderr);
+        for (const secondConfigured of [true, false]) {
+            if (!secondConfigured) rmSync(join(secondProject, 'deno.json'));
+            for (const projects of [[firstProject, secondProject], [secondProject, firstProject]]) {
+                const output = await new Deno.Command(execPath, {
+                    args: [
+                        'cache', '--silent', '--no-oxc', `--cache-dir=${cacheDir}`,
+                        ...projects.map(project => join(project, 'main.ts')),
+                    ],
+                    cwd: caller,
+                    env: {
+                        ALL_PROXY: '', HTTPS_PROXY: '', HTTP_PROXY: '',
+                        all_proxy: '', https_proxy: '', http_proxy: '',
+                        NO_PROXY: '*', no_proxy: '*',
+                    },
+                    stdout: 'piped',
+                    stderr: 'piped',
+                }).output();
+                const text = decoder.decode(output.stdout) + decoder.decode(output.stderr);
 
-        strictEqual(output.code, 1, text);
-        strictEqual(text.includes('different project config roots'), true, text);
-        strictEqual(text.includes(firstProject), true, text);
-        strictEqual(text.includes(secondProject), true, text);
-        strictEqual(text.includes('Run cno cache separately for each project.'), true, text);
-        strictEqual(existsSync(join(firstProject, 'cts.lock')), false, 'must fail before writing the first project lock');
-        strictEqual(existsSync(join(secondProject, 'cts.lock')), false, 'must fail before writing the second project lock');
+                strictEqual(output.code, 1, text);
+                strictEqual(text.includes('different project config roots'), true, text);
+                strictEqual(text.includes(firstProject), true, text);
+                strictEqual(text.includes(secondProject), true, text);
+                strictEqual(text.includes('Run cno cache separately for each project.'), true, text);
+                strictEqual(existsSync(join(firstProject, 'cts.lock')), false, 'must fail before writing the first project lock');
+                strictEqual(existsSync(join(secondProject, 'cts.lock')), false, 'must fail before writing the second project lock');
+                strictEqual(existsSync(cacheDir), false, 'must reject mixed contexts before installing polyfills');
+            }
+        }
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -678,7 +684,8 @@ Deno.test({ name: 'cache command: scans every provided entry file', timeout: 300
     try {
         const cacheDir = joinPaths(root, 'cache');
         const first = join(root, 'first.ts');
-        const second = join(root, 'second.ts');
+        const second = join(root, 'nested', 'second.ts');
+        mkdirSync(join(root, 'nested'));
         writeFileSync(first, `export const ok = true;\n`);
         writeFileSync(second, `import './missing-from-second.ts';\n`);
 
