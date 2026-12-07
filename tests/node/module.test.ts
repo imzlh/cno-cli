@@ -124,6 +124,16 @@ Deno.test('module upstream: require loads node_modules package main entry', () =
         const req = module.createRequire(path.join(root, 'entry.cjs'));
         deepStrictEqual(req('main-entry-package'), { kind: 'main' });
         strictEqual(req.resolve('main-entry-package'), path.join(pkgDir, 'lib', 'main.cjs'));
+
+        const localDir = path.join(root, 'lib');
+        Deno.mkdirSync(localDir);
+        Deno.writeTextFileSync(path.join(localDir, 'package.json'), JSON.stringify({
+            main: './chosen.cjs', module: './wrong.js', exports: './wrong.js',
+        }));
+        Deno.writeTextFileSync(path.join(localDir, 'chosen.cjs'), 'module.exports = { kind: "local-main" };\n');
+        Deno.writeTextFileSync(path.join(localDir, 'index.js'), 'module.exports = { kind: "wrong-index" };\n');
+        deepStrictEqual(req('./lib'), { kind: 'local-main' });
+        strictEqual(req.resolve('./lib'), path.join(localDir, 'chosen.cjs'));
     });
 });
 

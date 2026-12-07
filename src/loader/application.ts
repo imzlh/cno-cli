@@ -134,7 +134,10 @@ export function createLoaderApplication(
     entryDir = os.cwd,
     options: LoaderApplicationOptions = {},
 ): LoaderApplication {
-    const config = createConfig(partial);
+    const config = createConfig({
+        ...partial,
+        npmConfigDir: partial.npmConfigDir ?? findProjectRoot(entryDir) ?? entryDir,
+    });
     const resources = new ResourceManager();
     try {
         const target = lockTarget(config, entryDir);

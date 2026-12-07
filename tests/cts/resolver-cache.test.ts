@@ -289,11 +289,27 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
             writeFileSync(absolute, 'module.exports = 2;');
             mkdirSync(baseUrl, { recursive: true });
             writeFileSync(alias, 'module.exports = 3;');
+            const directory = joinPaths(baseUrl, 'directory');
+            const chosen = joinPaths(directory, 'chosen.ts');
+            mkdirSync(directory);
+            writeFileSync(joinPaths(directory, 'package.json'), JSON.stringify({
+                main: './chosen', module: './wrong.js', exports: './wrong.js',
+            }));
+            writeFileSync(chosen, 'export const value = 4;');
+            writeFileSync(joinPaths(directory, 'chosen.js'), 'module.exports = 5;');
+            writeFileSync(joinPaths(directory, 'index.js'), 'module.exports = 6;');
+            const literalDirectory = joinPaths(baseUrl, 'literal%2Fdir');
+            mkdirSync(literalDirectory);
+            writeFileSync(joinPaths(literalDirectory, 'index.js'), 'module.exports = 7;');
 
             for (const [specifier, expectedPath] of [
                 ['./relative.js', relative],
                 [absolute, absolute],
                 ['@alias/aliased.js', alias],
+                ['./src/directory', chosen],
+                [directory, chosen],
+                ['@alias/directory', chosen],
+                ['@alias/literal%2Fdir', joinPaths(literalDirectory, 'index.js')],
             ]) {
                 for (const operation of [ModuleOperation.StaticImport, ModuleOperation.DynamicImport, ModuleOperation.Require]) {
                     const request = { operation };

@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 import { clearResolveCache, resolveFile } from '../../cts/src/utils/io.ts';
+import { clearPkgCache, resolvePackagePath } from '../../cts/src/resolve/pkg.ts';
 import { toPosixPath } from '../../cts/src/utils/path.ts';
 import { createConfig } from '../../cts/src/config.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
@@ -49,10 +50,18 @@ Deno.test('cts resolveFile: extension order is honored among files', () => {
     });
 });
 
-Deno.test('cts resolveFile: custom extension caches are isolated from default order', () => {
+Deno.test('cts resolveFile: extension and directory-main caches remain isolated', () => {
     withResolveTree('resolve-file-cache-exts', {
         'entry.ts': 'export const value = 1;\n',
         'entry.js': 'module.exports = 1;\n',
+        'directory/package.json': '{"main":"./chosen"}',
+        'directory/chosen.js': 'module.exports = 1;\n',
+        'directory/chosen.ts': 'export const value = 2;\n',
+        'directory/index.js': 'module.exports = 0;\n',
+        'main-only/package.json': '{"main":"./chosen.js"}',
+        'main-only/chosen.js': 'module.exports = 1;\n',
+        'invalid/package.json': '{"main":',
+        'invalid/index.js': 'module.exports = 0;\n',
     }, root => {
         const base = toPosixPath(join(root, 'entry'));
         strictEqual(resolveFile(base), `${base}.ts`);
@@ -61,6 +70,25 @@ Deno.test('cts resolveFile: custom extension caches are isolated from default or
         clearResolveCache();
         strictEqual(resolveFile(base, ['.js']), `${base}.js`);
         strictEqual(resolveFile(base), `${base}.ts`);
+
+        const directory = toPosixPath(join(root, 'directory'));
+        const mainOnly = toPosixPath(join(root, 'main-only'));
+        const invalid = toPosixPath(join(root, 'invalid'));
+        strictEqual(resolveFile(directory), `${directory}/index.js`);
+        strictEqual(resolvePackagePath(directory), `${directory}/chosen.js`);
+        strictEqual(resolvePackagePath(directory, ['.ts', '.js']), `${directory}/chosen.ts`);
+        strictEqual(resolveFile(directory), `${directory}/index.js`);
+        throws(() => resolveFile(mainOnly), /Cannot resolve/);
+        strictEqual(resolvePackagePath(mainOnly), `${mainOnly}/chosen.js`);
+        for (let attempt = 0; attempt < 2; attempt++) {
+            throws(() => resolvePackagePath(invalid), { code: 'ERR_INVALID_PACKAGE_CONFIG' });
+        }
+        writeFileSync(join(directory, 'package.json'), '{"main":"./next.js"}');
+        clearPkgCache();
+        strictEqual(resolvePackagePath(directory), `${directory}/index.js`);
+        writeFileSync(join(directory, 'next.js'), 'module.exports = 3;\n');
+        clearPkgCache();
+        strictEqual(resolvePackagePath(directory), `${directory}/next.js`);
     });
 });
 

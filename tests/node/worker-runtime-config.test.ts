@@ -2,6 +2,8 @@ import { ok, strictEqual, deepStrictEqual } from 'node:assert';
 import { Worker } from 'node:worker_threads';
 import { WORKER_RUNTIME_CONFIG_KEYS } from '../../src/config.ts';
 
+const evbus = import.meta.use('evbus');
+
 /**
  * Reads the raw worker bootstrap record from inside a worker. This is the record
  * as it crossed the thread boundary, before worker_threads/mod.ts filters
@@ -56,6 +58,9 @@ Deno.test({
         /^([a-zA-Z]:[\\/]|\/)/.test(cacheDir),
         `cacheDir must be absolute so polyfill resolution is cwd-independent, got ${cacheDir}`,
     );
+    ok(typeof cfg.npmConfigDir === 'string' && /^([a-zA-Z]:[\\/]|\/)/.test(cfg.npmConfigDir));
+    const parentConfig = evbus.get('cno.runtime', 'workerRuntimeConfig') as Record<string, unknown>;
+    strictEqual(cfg.npmConfigDir, parentConfig.npmConfigDir, 'workers must inherit the application npm configuration directory');
     // Without this the worker silently disagrees with the parent about whether
     // TS goes through oxc or the interpreted Sucrase fallback. Sucrase compiles
     // `namespace N { export const x = 1 }` to `";"`, so the use site throws

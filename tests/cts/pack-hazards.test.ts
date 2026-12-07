@@ -14,7 +14,7 @@ import {
 import { hasExpectedContent, safeExtractBaseName } from '../../cts/src/pack/integrity.ts';
 import { attributeViewId } from '../../cts/src/pack/identity.ts';
 import { sizeBucketForModule, summarizePackSizes } from '../../src/loader/pack-size.ts';
-import { stripSourceMappingURL } from '../../src/loader/pack-sourcemap.ts';
+import { stripSourceMappingURL, stripSourceMappingURLBytes } from '../../src/loader/pack-sourcemap.ts';
 import { moduleViewRef } from '../../cts/src/types.ts';
 import { PayloadKind } from '../../cts/src/model/module';
 import { schemeId } from '../../cts/src/utils/path.ts';
@@ -144,6 +144,17 @@ Deno.test({
         strictEqual(stripped.text, 'const x = `A${1 }B`;\r\n \r\n\u2028\u2029console.log(x); \n');
         strictEqual(stripped.removed, 3);
 
+        const utf8Annotated = 'const text = "中文😀";\r\n/*# sourceMappingURL=REMOVE\r\n\u2028\u2029*/console.log(text);\n';
+        const utf8Encoded = encoder.encode(utf8Annotated);
+        const backing = new Uint8Array(utf8Encoded.byteLength + 2).fill(0xff);
+        backing.set(utf8Encoded, 1);
+        const utf8Stripped = stripSourceMappingURLBytes(backing.subarray(1, -1), 'ts', join(projectDir, 'utf8.ts'));
+        strictEqual(decoder.decode(utf8Stripped.bytes), 'const text = "中文😀";\r\n \r\n\u2028\u2029console.log(text);\n');
+        strictEqual(utf8Stripped.removed, 1);
+        const lossy = new Uint8Array([...encoder.encode('export default "'), 0xe9, ...encoder.encode('";\n//# sourceMappingURL=REMOVE\n')]);
+        const lossyStripped = stripSourceMappingURLBytes(lossy, 'js', join(projectDir, 'lossy.js'));
+        strictEqual(decoder.decode(lossyStripped.bytes), 'export default "\ufffd";\n \n');
+
         writeFileSync(join(projectDir, 'payload.ts'), `export const marker: string = 'HAZARD_SOURCE_OK_';\n`);
         writeFileSync(join(projectDir, 'entry.ts'), `
 import text from './payload.ts' with { type: 'text' };
@@ -194,6 +205,16 @@ console.log('DONE');
 
         // cno pack must not leave a project cts.lock (cache-owned side effect).
         strictEqual(existsSync(join(projectDir, 'cts.lock')), false);
+
+        const malformed = new Uint8Array([
+            ...encoder.encode('const value: string = "caf'), 0xe9,
+            ...encoder.encode('";\n//# sourceMappingURL=bad.map\n'),
+        ]);
+        writeFileSync(join(projectDir, 'malformed.ts'), malformed);
+        const malformedPack = await runCno(['pack', 'malformed.ts', '-q', '-o', 'malformed.jspack', '--no-oxc'], projectDir, cacheDir);
+        strictEqual(malformedPack.code !== 0, true, malformedPack.output);
+        strictEqual(malformedPack.output.includes('not valid UTF-8'), true, malformedPack.output);
+        strictEqual(existsSync(join(projectDir, 'malformed.jspack')), false);
     } finally {
         Deno.removeSync(projectDir, { recursive: true });
         Deno.removeSync(runDir, { recursive: true });

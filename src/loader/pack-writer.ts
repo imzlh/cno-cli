@@ -8,7 +8,7 @@ import { err, ErrorKind } from '../../cts/src/errors';
 import { encodePackHeader, completePackManifest, type PackBlobSource, type PackManifest, type PackModuleEntry } from '../../cts/src/pack/format';
 import { writeAll, writeAtomicallyStreamed } from '../../cts/src/pack/integrity';
 import type { LoaderApplication } from './application';
-import { stripSourceMappingURL } from './pack-sourcemap';
+import { stripSourceMappingURLBytes } from './pack-sourcemap';
 
 const fs = import.meta.use('fs');
 const engine = import.meta.use('engine');
@@ -206,11 +206,11 @@ export async function writePack(
             if (file.source) return file.source;
             const lang = (localPath === entryInfo.localPath ? options.entryLang : undefined)
                 ?? extname(localPath).slice(1);
-            const stripped = stripSourceMappingURL(engine.decodeString(file.raw.bytes), lang);
+            const stripped = stripSourceMappingURLBytes(file.raw.bytes, lang, localPath);
             if (stripped.removed > 0) {
                 log.debug('pack', () => `stripped ${stripped.removed} sourceMappingURL annotation(s) from ${localPath}`);
             }
-            file.source = stripped.removed > 0 ? { bytes: engine.encodeString(stripped.text) } : file.raw;
+            file.source = stripped.removed > 0 ? { bytes: stripped.bytes } : file.raw;
             return file.source;
         };
         const blobRange = (snapshot: SourceSnapshot): BlobRange => {

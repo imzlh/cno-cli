@@ -288,7 +288,7 @@ Deno.test({ name: 'cli stage: exec resolves bins from CTS cache, not local node_
     });
 });
 
-Deno.test({ name: 'cli stage: exec installs in the project cache with its npm configuration', timeout: 30000 }, async () => {
+Deno.test({ name: 'cli stage: npm configuration follows the project independently of cwd and lock directory', timeout: 45000 }, async () => {
     await withTempDir('cli-exec-project-cache', async (root) => {
         const scope = `@cno-exec-cache-${Deno.pid}-${Date.now().toString(36)}`;
         const packageName = `${scope}/tool`;
@@ -297,8 +297,9 @@ Deno.test({ name: 'cli stage: exec installs in the project cache with its npm co
         const hostToken = 'host-fixture-token';
         const projectToken = 'project-fixture-token';
         const files = {
-            'package.json': JSON.stringify({ name: packageName, version: '1.0.0', bin: './cli.js' }),
+            'package.json': JSON.stringify({ name: packageName, version: '1.0.0', main: './index.js', bin: './cli.js' }),
             'cli.js': 'console.log("EXEC:" + JSON.stringify({ cwd: process.cwd(), cache: process.env.CTS_CACHE_DIR }));\n',
+            'index.js': 'export const marker = "PROJECT";\n',
         };
         const blocks: Buffer[] = [];
         for (const [name, source] of Object.entries(files)) {
@@ -349,6 +350,14 @@ Deno.test({ name: 'cli stage: exec installs in the project cache with its npm co
             }
         });
         await withServer(server, async (port) => {
+            const env = {
+                NPM_CONFIG_REGISTRY: `http://127.0.0.1:${port}/fallback`,
+                CTS_REQUEST_TIMEOUT: '2000',
+                NODE_OPTIONS: '',
+                HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '',
+                http_proxy: '', https_proxy: '', all_proxy: '',
+                NO_PROXY: '*', no_proxy: '*',
+            };
             await Deno.writeTextFile(join(root, 'package.json'), JSON.stringify({
                 dependencies: { 'unrelated-project-dependency': '1.0.0' },
             }));
@@ -369,13 +378,8 @@ Deno.test({ name: 'cli stage: exec installs in the project cache with its npm co
                 if (mode === 'flag') args.push(`--cache-dir=${cacheDir}`);
                 args.push(`npm:${packageName}@1.0.0`);
                 const result = await runCno(args, root, {
+                    ...env,
                     CTS_CACHE_DIR: cacheDir,
-                    NPM_CONFIG_REGISTRY: `http://127.0.0.1:${port}/fallback`,
-                    CTS_REQUEST_TIMEOUT: '2000',
-                    NODE_OPTIONS: '',
-                    HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '',
-                    http_proxy: '', https_proxy: '', all_proxy: '',
-                    NO_PROXY: '*', no_proxy: '*',
                 });
                 strictEqual(result.code, 0, result.stdout + result.stderr);
                 const output = result.stdout.split(/\r?\n/).find(line => line.startsWith('EXEC:'));
@@ -385,8 +389,49 @@ Deno.test({ name: 'cli stage: exec installs in the project cache with its npm co
                 ok(existsSync(join(root, lockDir, 'cts.lock')));
                 ok(!existsSync(join(root, cacheDir, 'npm', 'unrelated-project-dependency@1.0.0')));
             }
-            strictEqual(requests.filter(path => path === metadataPath).length, 2);
-            strictEqual(requests.filter(path => path === tarballPath).length, 2);
+
+            const nested = join(root, 'src');
+            const caller = join(root, 'caller');
+            await Deno.mkdir(nested);
+            await Deno.mkdir(caller);
+            await Deno.writeTextFile(join(caller, 'package.json'), '{}');
+            await Deno.writeTextFile(join(root, 'package.json'), JSON.stringify({
+                dependencies: { [packageName]: '1.0.0' },
+            }));
+            const decoyConfig = `${scope}:registry=${env.NPM_CONFIG_REGISTRY}\n`;
+            await Deno.writeTextFile(join(nested, '.npmrc'), decoyConfig);
+            await Deno.writeTextFile(join(caller, '.npmrc'), decoyConfig);
+            const entry = join(nested, 'main.ts');
+            await Deno.writeTextFile(entry, `
+                Deno.chdir(${JSON.stringify(caller)});
+                const specifier = ${JSON.stringify(`npm:${packageName}@1.0.0`)};
+                const { marker } = await import(specifier);
+                console.log("LOADED:" + marker);
+            `);
+            for (const context of [
+                { name: 'nested', cwd: nested, entry: 'main.ts', cacheEntries: [] },
+                { name: 'external', cwd: caller, entry, cacheEntries: [entry] },
+            ]) {
+                const lockDir = join(root, `lock-${context.name}`);
+                await Deno.mkdir(lockDir);
+                await Deno.writeTextFile(join(lockDir, '.npmrc'), decoyConfig);
+                const lockFlag = `--lock-dir=${lockDir}`;
+                const cached = await runCno([
+                    'cache', `--cache-dir=${join(root, `cache-${context.name}`)}`, lockFlag, ...context.cacheEntries,
+                ], context.cwd, env);
+                strictEqual(cached.code, 0, cached.stdout + cached.stderr);
+                ok(existsSync(join(lockDir, 'cts.lock')));
+
+                const runCacheDir = join(root, `run-cache-${context.name}`);
+                const executed = await runCno([
+                    'run', `--cache-dir=${runCacheDir}`, '--no-lock', context.entry,
+                ], context.cwd, env);
+                strictEqual(executed.code, 0, executed.stdout + executed.stderr);
+                strictEqual(executed.stdout.trim(), 'LOADED:PROJECT');
+                ok(existsSync(join(runCacheDir, 'npm', `${packageName}@1.0.0`, 'index.js')));
+            }
+            strictEqual(requests.filter(path => path === metadataPath).length, 6);
+            strictEqual(requests.filter(path => path === tarballPath).length, 6);
             strictEqual(requests.some(path => path.startsWith('/fallback/')), false);
             strictEqual(requests.some(path => path.includes('unrelated-project-dependency')), false);
         });
