@@ -108,6 +108,16 @@ export function tableImportWasm(moduleName: string, element: number, maximum?: n
     );
 }
 
+export function memoryImportWasm(moduleName: string, maximum?: number, initial = 1): Uint8Array<ArrayBuffer> {
+    const limits = maximum === undefined ? [0, initial] : [1, initial, ...uleb(maximum)];
+    return moduleBytes(
+        section(2, vec([[
+            ...str(moduleName), ...str('memory'), 2, ...limits,
+        ]])),
+        section(7, vec([[...str('memory'), 2, 0]])),
+    );
+}
+
 export const ADD_WASM = new Uint8Array([
     0x00, 0x61, 0x73, 0x6d,
     0x01, 0x00, 0x00, 0x00,

@@ -161,9 +161,11 @@ Deno.test('module hooks: adapter preserves resolution identity and forwarded sou
         const runtime = new V4Runtime({ loader });
         const secondParents: Array<string | undefined> = [];
         const loadUrls: string[] = [];
+        const requestContexts: Array<{ url: string; conditions: string[]; attributes: Record<string, unknown> }> = [];
         const options = { operation: ModuleOperation.Require, attributes: { purpose: 'final-target' } };
         const controller = registerModuleHooks({
             resolve(specifier, context, nextResolve) {
+                if (specifier.startsWith('hook-context:')) return { url: specifier, shortCircuit: true };
                 if (specifier === 'probe') {
                     const firstResult = nextResolve('./first.js', context);
                     nextResolve('./second.js', context);
@@ -182,6 +184,16 @@ Deno.test('module hooks: adapter preserves resolution identity and forwarded sou
             },
             load(url, context, nextLoad) {
                 loadUrls.push(url);
+                if (url.startsWith('hook-context:')) {
+                    requestContexts.push({
+                        url, conditions: [...(context.conditions ?? [])], attributes: { ...context.importAttributes },
+                    });
+                    if (context.conditions?.includes('require')) {
+                        if (url === 'hook-context:retry-load') throw new Error('require source unavailable');
+                        if (url === 'hook-context:retry-parse') return { source: 'export const = ;', shortCircuit: true };
+                    }
+                    return { source: 'export const value = 42;', shortCircuit: true };
+                }
                 if (url.startsWith(virtualUrl)) {
                     strictEqual(context.importAttributes?.purpose, 'final-target');
                     return { source: 'export const value = "virtual";', shortCircuit: true };
@@ -260,6 +272,55 @@ Deno.test('module hooks: adapter preserves resolution identity and forwarded sou
                 const invalidPayload = loader.resolve(`${typedUrl}?${suffix}`, parent);
                 throws(() => loader.loadSync(invalidPayload), /cannot change the resolved payload kind/);
             }
+
+            for (const failure of ['load', 'parse']) {
+                const specifier = `hook-context:retry-${failure}`;
+                const published = runtime.graph.records().length;
+                throws(() => runtime.require(specifier, parent));
+                strictEqual(runtime.graph.records().length, published);
+                strictEqual(runtime.graph.get(specifier), undefined);
+                const namespace = await runtime.import(specifier, parent);
+                strictEqual(namespace.value, 42);
+                strictEqual(runtime.require(specifier, parent), namespace);
+                deepStrictEqual(requestContexts.filter(context => context.url === specifier)
+                    .map(context => context.conditions.includes('require')), [true, false]);
+            }
+
+            const sharedUrl = 'hook-context:shared';
+            const [firstRequest, secondRequest] = await Promise.all([
+                runtime.resolveAsync(sharedUrl, parent, {
+                    operation: ModuleOperation.Require, conditions: ['request-first'], attributes: { purpose: 'first' },
+                }),
+                runtime.resolveAsync(sharedUrl, parent, {
+                    operation: ModuleOperation.DynamicImport, conditions: ['request-second'], attributes: { purpose: 'second' },
+                }),
+            ]);
+            const finalRequest = loader.resolveFinalTarget(sharedUrl, parent, {
+                conditions: ['request-final'], attributes: { purpose: 'final' },
+            });
+            strictEqual(loader.resolveForInspection(sharedUrl, parent, {
+                conditions: ['request-inspection'], attributes: { purpose: 'inspection' },
+            }).specPath, sharedUrl);
+            await Promise.all([
+                runtime.loader.load(secondRequest), runtime.loader.load(firstRequest), runtime.loader.load(finalRequest),
+            ]);
+            deepStrictEqual(requestContexts.filter(context => context.url === sharedUrl), [
+                {
+                    url: sharedUrl,
+                    conditions: ['default', 'import', 'module-sync', 'node', 'node-addons', 'request-second'],
+                    attributes: { purpose: 'second' },
+                },
+                {
+                    url: sharedUrl,
+                    conditions: ['default', 'module-sync', 'node', 'node-addons', 'request-first', 'require'],
+                    attributes: { purpose: 'first' },
+                },
+                {
+                    url: sharedUrl,
+                    conditions: ['default', 'import', 'module-sync', 'node', 'node-addons', 'request-final'],
+                    attributes: { purpose: 'final' },
+                },
+            ]);
         } finally {
             controller.deregister();
             runtime.dispose();

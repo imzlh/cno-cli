@@ -1,5 +1,5 @@
 import { deepStrictEqual, rejects, strictEqual, ok, throws } from 'node:assert';
-import { ADD_WASM, uleb, str as utf8, vec as vector, section, moduleBytes, funcType, body, tableStartWasm, tableImportWasm } from '../_helpers/wasm.ts';
+import { ADD_WASM, uleb, str as utf8, vec as vector, section, moduleBytes, funcType, body, memoryImportWasm, tableStartWasm, tableImportWasm } from '../_helpers/wasm.ts';
 
 // ============================================================================
 // WebAssembly — Module/Instance/Memory/Table
@@ -418,6 +418,45 @@ Deno.test('WebAssembly: imported externs retain identity and live state across i
     strictEqual(table.grow(1, secondValue), 3);
     strictEqual(first.tableSize(), 4);
     strictEqual(second.getT(3), secondValue);
+});
+
+Deno.test('WebAssembly: Memory declared limits survive imports and preserve identity', () => {
+    const providerModules = [
+        (maximum: number | undefined) => new WebAssembly.Memory({ initial: 1, maximum }),
+        (maximum: number | undefined) => new WebAssembly.Instance(
+            new WebAssembly.Module(moduleBytes(
+                section(5, vector([[...(maximum === undefined ? [0, 1] : [1, 1, ...uleb(maximum)])]])),
+                section(7, vector([[...utf8('memory'), 2, 0]])),
+            )),
+        ).exports.memory as WebAssembly.Memory,
+    ];
+    for (const createProvider of providerModules) {
+        for (const providerMaximum of [undefined, 3, 65536]) {
+            const provider = createProvider(providerMaximum);
+            for (const consumerMaximum of [undefined, 3, 65536]) {
+                const consumer = new WebAssembly.Module(memoryImportWasm('env', consumerMaximum));
+                const instantiate = () => new WebAssembly.Instance(consumer, { env: { memory: provider } });
+                const compatible = consumerMaximum === undefined
+                    || providerMaximum !== undefined && providerMaximum <= consumerMaximum;
+                if (!compatible) {
+                    throws(instantiate, WebAssembly.LinkError);
+                    continue;
+                }
+                const instance = instantiate();
+                strictEqual(instance.exports.memory, provider);
+            }
+            if (providerMaximum === undefined || providerMaximum > 1) {
+                strictEqual(provider.grow(1), 1);
+                strictEqual(provider.buffer.byteLength, 2 * 65536);
+            }
+        }
+    }
+});
+
+Deno.test('WebAssembly: live memory providers keep the consumer declaration', () => {
+    const provider = new WebAssembly.Memory({ initial: 1, maximum: 3 });
+    const consumer = new WebAssembly.Module(memoryImportWasm('env', 4, 3));
+    throws(() => new WebAssembly.Instance(consumer, { env: { memory: provider } }), WebAssembly.LinkError);
 });
 
 Deno.test('WebAssembly: Table import limits preserve growth and shared backing', () => {

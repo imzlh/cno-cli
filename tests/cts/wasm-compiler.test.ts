@@ -2,7 +2,7 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { join } from 'node:path';
 import { createLoaderApplication } from '../../src/loader/application.ts';
 import { withTempDir } from '../_helpers/temp.ts';
-import { moduleBytes, section, str, tableImportWasm, tableStartWasm, uleb, vec } from '../_helpers/wasm.ts';
+import { moduleBytes, memoryImportWasm, section, str, tableImportWasm, tableStartWasm, uleb, vec } from '../_helpers/wasm.ts';
 
 const WASM_GLUE_IMPORT = Uint8Array.from([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60, 0x00, 0x01, 0x7f, 0x60,
@@ -127,6 +127,45 @@ Deno.test('cts wasm: Table limits survive source adapters and native reimports',
                     } else {
                         throws(() => new WebAssembly.Instance(bounded, { env: { table } }), WebAssembly.LinkError);
                     }
+                }
+            } finally {
+                application.cleanup();
+            }
+        });
+    }
+});
+
+Deno.test('cts wasm: Memory limits survive source adapters and native reimports', async () => {
+    for (const maximum of [undefined, 3, 65536]) {
+        await withTempDir('wasm-memory-limits', async root => {
+            Deno.writeFileSync(join(root, 'local.wasm'), moduleBytes(
+                section(5, vec([[...(maximum === undefined ? [0, 1] : [1, 1, ...uleb(maximum)])]])),
+                section(7, vec([[...str('memory'), 2, 0]])),
+            ));
+            Deno.writeTextFileSync(join(root, 'provider.js'), 'export { memory } from "./local.wasm";');
+            Deno.writeFileSync(join(root, 'first.wasm'), memoryImportWasm('./provider.js'));
+            Deno.writeFileSync(join(root, 'again.wasm'), memoryImportWasm('./first.wasm'));
+            const application = createLoaderApplication({
+                cacheDir: join(root, 'cache'), disableLock: true, enableCache: false, enableOxc: false, silent: true,
+            }, root);
+            try {
+                const parent = join(root, 'entry.js');
+                const provider = await application.runtime.import('./provider.js', parent);
+                const imported = application.runtime.require('./first.wasm', parent) as { memory: WebAssembly.Memory };
+                const again = application.runtime.require('./again.wasm', parent) as { memory: WebAssembly.Memory };
+                strictEqual(imported.memory, provider.memory);
+                strictEqual(again.memory, provider.memory);
+                if (maximum === undefined) {
+                    strictEqual(provider.memory.grow(1), 1);
+                } else {
+                    strictEqual(provider.memory.grow(1), 1);
+                    strictEqual(provider.memory.buffer.byteLength, 2 * 65536);
+                }
+                const bounded = new WebAssembly.Module(memoryImportWasm('./provider.js', 3));
+                if (maximum === 3) {
+                    strictEqual(new WebAssembly.Instance(bounded, { './provider.js': provider }).exports.memory, provider.memory);
+                } else {
+                    throws(() => new WebAssembly.Instance(bounded, { './provider.js': provider }), WebAssembly.LinkError);
                 }
             } finally {
                 application.cleanup();

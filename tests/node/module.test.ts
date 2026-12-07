@@ -700,7 +700,7 @@ Deno.test('module upstream: runMain loads the current process argv entry', () =>
     });
 });
 
-Deno.test('module: Module constructor links parent and initializes paths', () => {
+Deno.test('module: Module constructor links parents and resolves from filenames', () => {
     const parent = new module.Module('/tmp/parent.js');
     const child = new module.Module('/tmp/a/child.js', parent);
 
@@ -710,6 +710,31 @@ Deno.test('module: Module constructor links parent and initializes paths', () =>
     strictEqual(child.parent, parent);
     strictEqual(parent.children[0], child);
     ok(child.paths.includes('/tmp/a/node_modules'));
+
+    return withTempDir('node-module-parent-id', root => {
+        const dependency = path.join(root, 'dep.cjs');
+        Deno.writeTextFileSync(dependency, 'module.exports = 42;');
+        const custom = new Module('custom-module-id');
+        custom.filename = path.join(root, 'entry.cjs');
+        custom.paths = Module._nodeModulePaths(root);
+        strictEqual(Module._resolveFilename('./dep.cjs', custom), dependency);
+        strictEqual(custom.require('./dep.cjs'), 42);
+
+        const originalResolve = Module._resolveFilename;
+        let calls = 0;
+        try {
+            Module._resolveFilename = function (request, parent, isMain, options) {
+                calls++;
+                return originalResolve.call(this, request, parent, isMain, options);
+            };
+            strictEqual(custom.require('./dep.cjs'), 42);
+            strictEqual(calls, 1);
+        } finally {
+            Module._resolveFilename = originalResolve;
+        }
+        strictEqual(custom.id, 'custom-module-id');
+        strictEqual(custom.filename, path.join(root, 'entry.cjs'));
+    });
 });
 
 Deno.test('module: Module.wrap preserves its syntax while _compile uses lexical hosts', () => {

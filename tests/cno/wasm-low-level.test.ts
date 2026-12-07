@@ -1,5 +1,5 @@
-import { deepStrictEqual, strictEqual } from 'node:assert';
-import { ADD_WASM, moduleBytes, section, str, uleb, vec } from '../_helpers/wasm.ts';
+import { deepStrictEqual, strictEqual, throws } from 'node:assert';
+import { ADD_WASM, memoryImportWasm, moduleBytes, section, str, uleb, vec } from '../_helpers/wasm.ts';
 
 const wasm = import.meta.use('wasm');
 
@@ -54,7 +54,7 @@ Deno.test('CNO native wasm: collecting an Instance detaches retained memory buff
     strictEqual(buffer.byteLength, 0);
 });
 
-Deno.test('CNO native wasm: descriptors expose stable extern indices and declared Table limits', () => {
+Deno.test('CNO native wasm: descriptors expose stable extern indices and declared limits', () => {
     const module = wasm.load(FUNCTION_ALIAS_WASM);
     const exports = module.exports();
     strictEqual(exports.length, 2);
@@ -78,6 +78,41 @@ Deno.test('CNO native wasm: descriptors expose stable extern indices and declare
         strictEqual(tables.tableInfoAt(0).maximum, maximum);
         strictEqual(tables.tableInfo('table').maximum, maximum);
     }
+
+    for (const maximum of [undefined, 3]) {
+        const memoryModule = wasm.load(moduleBytes(
+            section(5, vec([[...(maximum === undefined ? [0, 1] : [1, 1, maximum])]])),
+            section(7, vec([[...str('memory'), 2, 0]])),
+        ));
+        const descriptor = memoryModule.exports()[0];
+        strictEqual(descriptor.kind, 'memory');
+        const instance = memoryModule.instantiate();
+        strictEqual(instance.memoryInfoAt(0).maximumPages, maximum);
+        strictEqual(instance.memoryInfo().maximumPages, maximum);
+    }
+
+    const clampedModule = wasm.load(moduleBytes(
+        section(5, vec([[1, 1, 3]])),
+        section(7, vec([[...str('memory'), 2, 0]])),
+    ));
+    const clamped = clampedModule.instantiate({ maxMemoryPages: 2 });
+    strictEqual(clamped.memoryInfoAt(0).maximumPages, 3);
+    strictEqual(clamped.growMemoryAt(0, 1), 1);
+    throws(() => clamped.growMemoryAt(0, 1), RangeError);
+
+    const linkedModule = wasm.load(memoryImportWasm('env', 5));
+    linkedModule.resolveMemories([{ module: 'env', name: 'memory', initial: 2, maximum: 3 }]);
+    const linked = linkedModule.instantiate();
+    strictEqual(linked.memoryInfoAt(0).currentPages, 2);
+    strictEqual(linked.memoryInfoAt(0).maximumPages, 3);
+    strictEqual(linked.growMemoryAt(0, 1), 2);
+    throws(() => linked.growMemoryAt(0, 1), RangeError);
+
+    const unboundedLinkedModule = wasm.load(memoryImportWasm('env'));
+    unboundedLinkedModule.resolveMemories([{ module: 'env', name: 'memory', initial: 2 }]);
+    const unboundedLinked = unboundedLinkedModule.instantiate();
+    strictEqual(unboundedLinked.memoryInfoAt(0).maximumPages, undefined);
+    strictEqual(unboundedLinked.growMemoryAt(0, 1), 2);
 });
 
 Deno.test('CNO native wasm: function callbacks are configured per Instance', () => {
