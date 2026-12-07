@@ -133,15 +133,6 @@ Deno.test('sqlite upstream: exec accepts batch statements', () => {
     });
 });
 
-Deno.test('sqlite: DatabaseSync isOpen follows open and close lifecycle', () => {
-    const db = new DatabaseSync(':memory:', { open: false });
-    strictEqual(db.isOpen, false);
-    db.open();
-    strictEqual(db.isOpen, true);
-    db.close();
-    strictEqual(db.isOpen, false);
-});
-
 Deno.test('sqlite: object rows, array rows and ordered iteration', () => {
     withDatabase(new DatabaseSync(':memory:'), db => {
         db.exec('CREATE TABLE g (id INTEGER PRIMARY KEY, val TEXT)');
@@ -521,7 +512,9 @@ Deno.test('sqlite: createSession remains fail-closed', () => {
 // and the sqlite3_stmt kept serving cached rows after its connection was gone —
 // a statement outliving its database. Measured against node v24.18.0.
 Deno.test('sqlite: closing invalidates the database and outstanding statements', () => {
-    const db = new DatabaseSync(':memory:');
+    const db = new DatabaseSync(':memory:', { open: false });
+    strictEqual(db.isOpen, false);
+    db.open();
     strictEqual(db.isOpen, true);
     db.exec('CREATE TABLE t(a INTEGER); INSERT INTO t VALUES(11); INSERT INTO t VALUES(22);');
     const stmt = db.prepare('SELECT a FROM t ORDER BY a');
