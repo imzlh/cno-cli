@@ -411,7 +411,7 @@ Deno.test('cts bin resolver: global lookup ignores local bins and lock bins', ()
     }
 });
 
-Deno.test('cts bin resolver: direct package bins beat earlier custom bin matches', () => {
+Deno.test('cts bin resolver: direct package bins beat earlier custom bin matches and honor aliases', () => {
     const root = makePosixTempDir('bin-cache-priority');
     const cacheDir = joinPaths(root, 'cache');
     const customDir = joinPaths(cacheDir, 'npm', 'custom-package@1.0.0');
@@ -438,6 +438,18 @@ Deno.test('cts bin resolver: direct package bins beat earlier custom bin matches
         try {
             const resolver = new BinResolver(lock, { cacheDir });
             strictEqual(resolver.resolve('chosen-tool', root)?.entry, directEntry);
+            writeFileSync(join(root, 'package.json'), JSON.stringify({
+                devDependencies: { alias: 'npm:chosen-tool@^1.0.0' },
+            }));
+            strictEqual(resolver.resolve('chosen-tool', root)?.entry, directEntry);
+            writeFileSync(join(root, 'package.json'), JSON.stringify({
+                optionalDependencies: { 'chosen-tool': 'npm:custom-package@^1.0.0' },
+            }));
+            strictEqual(resolver.resolve('chosen-tool', root)?.entry, customEntry);
+            writeFileSync(join(root, 'package.json'), JSON.stringify({
+                dependencies: { alias: 'npm:chosen-tool@^2.0.0' },
+            }));
+            strictEqual(resolver.resolve('chosen-tool', root), null);
         } finally {
             lock.close();
         }

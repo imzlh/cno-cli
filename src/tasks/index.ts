@@ -1,4 +1,4 @@
-import { basename, dirname, joinPaths, normalizePath, pathRoot, toPosixPath, readText, stripJsonc, safeParse, errMsg, matchLatestVersion, latestVersion, compareVersions, log, findLocalBin, WIN_BIN_EXTS, isWindows, hashString, isValidNpmPackageName, isOpaqueNpmDependencyRange } from '../../cts/src/utils';
+import { basename, dirname, joinPaths, normalizePath, pathRoot, toPosixPath, readText, stripJsonc, safeParse, errMsg, matchLatestVersion, latestVersion, compareVersions, log, findLocalBin, WIN_BIN_EXTS, isWindows, hashString, isValidNpmPackageName, isOpaqueNpmDependencyRange, npmDepTarget } from '../../cts/src/utils';
 import { nodeCommandArgv, scanShellCommand, resolveWinBinEntry, resolveUnixBinEntry, type CommandSegment } from './shell';
 import { expandArgv, expandRedirectTarget, parseTaskScript, type TaskCommand, type TaskPipeline } from './task-shell';
 import { applyShellBuiltin, shellBuiltinNeedsShell, type ShellSession } from './shell-session';
@@ -436,7 +436,8 @@ function findCachedBinInDeps(
         if (directOnly !== (pkgName === binName)) continue;
         const range = deps[pkgName];
         if (typeof range !== 'string' || !range) continue;
-        const installedDir = findCachedPackageDir(cacheDir, pkgName, range);
+        const dependency = npmDepTarget(pkgName, range);
+        const installedDir = findCachedPackageDir(cacheDir, dependency.name, dependency.range);
         if (!installedDir) continue;
         const cachedPkg = readPkgFresh(installedDir);
         if (!cachedPkg) continue;

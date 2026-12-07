@@ -599,7 +599,7 @@ Deno.test({
                 'cli.js': 'import { taskCacheMarker } from "node:path"; console.log(taskCacheMarker);\n',
             });
             writeFileSync(join(root, 'package.json'), JSON.stringify({
-                devDependencies: { [toolName]: '1.0.0' },
+                devDependencies: { 'aliased-task-tool': `npm:${toolName}@^1.0.0` },
             }));
             writeFileSync(join(nested, 'cache-probe.mjs'), `
                 import { taskCacheMarker } from 'node:path';
