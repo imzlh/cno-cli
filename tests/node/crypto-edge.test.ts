@@ -443,57 +443,40 @@ for (const [namedCurve, hash, size, prefix, leadingByte, limit] of [
     });
 }
 
-Deno.test('crypto: ieee-p1363 verify rejects a zero-extended signature', () => {
+Deno.test('crypto: ieee-p1363 verify rejects malformed and zero-extended signatures', () => {
     // Coordinate size comes from the curve; stripping injected zeros must not validate an oversized signature.
     for (const { namedCurve, hash, size } of ecdsaCurves) {
         const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve });
-        const data = Buffer.from(`p1363-extend:${namedCurve}`);
-        const signature = crypto.sign(hash, data, { key: privateKey, dsaEncoding: 'ieee-p1363' });
+        const data = Buffer.from(`p1363-malformed:${namedCurve}`);
+        const good = crypto.sign(hash, data, { key: privateKey, dsaEncoding: 'ieee-p1363' });
 
         ok(
-            crypto.verify(hash, data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, signature),
+            crypto.verify(hash, data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, good),
             `${namedCurve}: the unmodified signature must verify`,
         );
 
-        const r = signature.subarray(0, size);
-        const s = signature.subarray(size);
+        const malformed: Array<[string, Buffer]> = [
+            ['empty', Buffer.alloc(0)],
+            ['odd length', Buffer.from(good.subarray(0, size * 2 - 1))],
+            ['one trailing zero', Buffer.concat([good, Buffer.alloc(1)])],
+            ['truncated by two', Buffer.from(good.subarray(0, size * 2 - 2))],
+            ['single half', Buffer.from(good.subarray(0, size))],
+            ['two bytes', Buffer.from([1, 1])],
+            ['DER signature presented as p1363', crypto.sign(hash, data, privateKey)],
+        ];
+        const r = good.subarray(0, size);
+        const s = good.subarray(size);
         for (const pad of [2, 16, 34, size]) {
             const extended = Buffer.concat([Buffer.alloc(pad), r, Buffer.alloc(pad), s]);
-            ok(
-                !crypto.verify(hash, data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, extended),
-                `${namedCurve}: a signature zero-extended to ${extended.length} bytes must NOT verify`,
+            malformed.push([`zero-extended to ${extended.length} bytes`, extended]);
+        }
+        for (const [label, signature] of malformed) {
+            strictEqual(
+                crypto.verify(hash, data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, signature),
+                false,
+                `${namedCurve}/${label}: must return false, not throw or accept`,
             );
         }
-    }
-});
-
-Deno.test('crypto: ieee-p1363 verify returns false for a malformed signature instead of throwing', () => {
-    const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const data = Buffer.from('p1363-malformed');
-    const good = crypto.sign('sha256', data, { key: privateKey, dsaEncoding: 'ieee-p1363' });
-
-    ok(
-        crypto.verify('sha256', data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, good),
-        'the unmodified signature must verify',
-    );
-
-    const der = crypto.sign('sha256', data, privateKey);
-    const malformed: Array<[string, Buffer]> = [
-        ['empty', Buffer.alloc(0)],
-        ['odd length 63', Buffer.from(good.subarray(0, 63))],
-        ['one trailing zero (65)', Buffer.concat([good, Buffer.alloc(1)])],
-        ['truncated to 62', Buffer.from(good.subarray(0, 62))],
-        ['single half (32)', Buffer.from(good.subarray(0, 32))],
-        ['two bytes', Buffer.from([1, 1])],
-        ['DER signature presented as p1363', Buffer.from(der)],
-    ];
-
-    for (const [label, signature] of malformed) {
-        strictEqual(
-            crypto.verify('sha256', data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, signature),
-            false,
-            `${label}: must return false, not throw or accept`,
-        );
     }
 });
 

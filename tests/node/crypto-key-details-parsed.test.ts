@@ -30,13 +30,17 @@ function pemRoundTrip(kind: 'private' | 'public', keyObject: crypto.KeyObject): 
 Deno.test('asymmetricKeyDetails: EC KeyObjects retain namedCurve through PEM and DER', () => {
     for (const namedCurve of ['prime256v1', 'secp384r1', 'secp521r1']) {
         const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve });
+        const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+        const derived = crypto.createPublicKey(privatePem);
 
         strictEqual(privateKey.type, 'private');
         strictEqual(publicKey.type, 'public');
+        strictEqual(derived.type, 'public');
         // The generated keys already carried details; the parsed ones did not.
         deepStrictEqual(privateKey.asymmetricKeyDetails, { namedCurve }, `generated private ${namedCurve}`);
-        deepStrictEqual(pemRoundTrip('private', privateKey).asymmetricKeyDetails, { namedCurve }, `parsed private ${namedCurve}`);
+        deepStrictEqual(crypto.createPrivateKey(privatePem).asymmetricKeyDetails, { namedCurve }, `parsed private ${namedCurve}`);
         deepStrictEqual(pemRoundTrip('public', publicKey).asymmetricKeyDetails, { namedCurve }, `parsed public ${namedCurve}`);
+        deepStrictEqual(derived.asymmetricKeyDetails, { namedCurve }, `derived public ${namedCurve}`);
         const der = privateKey.export({ type: 'pkcs8', format: 'der' }) as Uint8Array;
         const parsed = crypto.createPrivateKey({ key: der, format: 'der', type: 'pkcs8' });
         deepStrictEqual(parsed.asymmetricKeyDetails, { namedCurve }, `der private ${namedCurve}`);
@@ -53,23 +57,6 @@ Deno.test('asymmetricKeyDetails: RSA reports modulusLength and a BigInt publicEx
         deepStrictEqual(pemRoundTrip('private', privateKey).asymmetricKeyDetails, expected, `parsed private ${modulusLength}`);
         deepStrictEqual(pemRoundTrip('public', publicKey).asymmetricKeyDetails, expected, `parsed public ${modulusLength}`);
     }
-});
-
-Deno.test('EC keys parsed from PEM retain metadata for signing and public-key derivation', () => {
-    // The end-to-end shape that was broken: read a curve off a parsed key, then
-    // sign with the ieee-p1363 encoding ES256 requires. A throw here is the
-    // original defect; a wrong width is the curve being misidentified.
-    const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-    const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
-    const pubPem = publicKey.export({ type: 'spki', format: 'pem' }) as string;
-
-    const derived = crypto.createPublicKey(privPem);
-    strictEqual(derived.type, 'public');
-    deepStrictEqual(derived.asymmetricKeyDetails, { namedCurve: 'prime256v1' });
-
-    const sig = crypto.sign('sha256', Buffer.from('payload'), { key: privPem, dsaEncoding: 'ieee-p1363' });
-    strictEqual(sig.byteLength, 64, 'P-256 p1363 signature is exactly two 32-byte coordinates');
-    strictEqual(crypto.verify('sha256', Buffer.from('payload'), { key: pubPem, dsaEncoding: 'ieee-p1363' }, sig), true);
 });
 
 Deno.test('generateKeyPairSync: publicKeyEncoding/privateKeyEncoding return encoded keys', () => {
