@@ -215,7 +215,7 @@ Deno.test({ name: 'child_process: spawn aborts a running child through its signa
     strictEqual(error.name, 'AbortError');
 });
 
-Deno.test({ name: 'child_process: execFile runs a file with args', timeout: 10000 }, async () => {
+Deno.test({ name: 'child_process: execFile runs a file with args and respects cwd', timeout: 10000 }, async () => {
     await withTempDir('child-process-args', async (dir) => {
         // The file-with-args shape is the subject, so the child stays a real
         // script file; sh joins args with the first IFS char.
@@ -224,19 +224,19 @@ Deno.test({ name: 'child_process: execFile runs a file with args', timeout: 1000
         let argList: string[];
         if (Deno.build.os === 'windows') {
             script = join(dir, 'args.js');
-            fs.writeFileSync(script, 'process.stdout.write(process.argv.slice(2).join(","));\n');
+            fs.writeFileSync(script, 'process.stdout.write(process.argv.slice(2).join(",") + "|" + process.cwd());\n');
             cmd = process.execPath;
             argList = [script, 'a', 'b', 'c'];
         } else {
-            fs.writeFileSync(script, 'IFS=,; printf %s "$*"\n');
+            fs.writeFileSync(script, 'IFS=,; printf %s "$*"; printf "|%s" "$(pwd)"\n');
             argList = [script, 'a', 'b', 'c'];
         }
         const r = await new Promise<string>((resolve, reject) => {
-            execFile(cmd, argList, (err, stdout) => {
+            execFile(cmd, argList, { cwd: dir }, (err, stdout) => {
                 if (err) reject(err); else resolve(stdout);
             });
         });
-        strictEqual(r, 'a,b,c');
+        strictEqual(r, `a,b,c|${dir}`);
     });
 });
 
@@ -258,19 +258,6 @@ Deno.test({ name: 'child_process: child.kill sends signal and resolves exit', ti
     });
     // SIGTERM default action is termination; code may be null with signal set.
     ok(code !== 0, 'killed child must exit non-zero or via signal');
-});
-
-Deno.test({ name: 'child_process: execFile respects cwd option', timeout: 10000 }, async () => {
-    await withTempDir('child-process-cwd', async (dir) => {
-        const { cmd, args } = tinyChild('printf %s "$(pwd)"', 'process.stdout.write(process.cwd())');
-        const out = await new Promise<string>((resolve, reject) => {
-            execFile(cmd, args, { cwd: dir }, (err, stdout) => {
-                if (err) reject(err);
-                else resolve(stdout);
-            });
-        });
-        strictEqual(out, dir);
-    });
 });
 
 Deno.test({ name: 'child_process: spawn passes string env overrides and coerces non-string values', timeout: 10000 }, async () => {

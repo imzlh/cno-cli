@@ -52,27 +52,33 @@ Deno.test({
     }
 });
 
-Deno.test({
-    name: 'Deno QUIC: rejects incompatible ALPN protocols',
-    ignore: !quicAvailable(),
-    timeout: 15000,
-}, async () => {
-    const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
-    const endpoint = new Deno.QuicEndpoint({ hostname: '127.0.0.1', port: 0 });
-    try {
-        endpoint.listen({ cert, key, alpnProtocols: ['server-only'] });
-        await rejects(within(Deno.connectQuic({
-            hostname: '127.0.0.1', port: endpoint.addr.port,
-            serverName: 'localhost', caCerts: [cert], alpnProtocols: ['client-only'],
-        }), 'ALPN rejection', 10000), error => {
-            ok(error instanceof Error);
-            ok(!/timed out/.test(error.message), error.message);
-            return true;
-        });
-    } finally {
-        endpoint.close();
-    }
-});
+for (const [name, serverProtocol, clientProtocol, serverName, trusted] of [
+    ['incompatible ALPN protocols', 'server-only', 'client-only', 'localhost', true],
+    ['untrusted certificates', 'cno-quic', 'cno-quic', 'localhost', false],
+    ['hostname mismatches', 'cno-quic', 'cno-quic', 'wrong.example.invalid', true],
+] as const) {
+    Deno.test({
+        name: `Deno QUIC: rejects ${name}`,
+        ignore: !quicAvailable(),
+        timeout: 15000,
+    }, async () => {
+        const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
+        const endpoint = new Deno.QuicEndpoint({ hostname: '127.0.0.1', port: 0 });
+        try {
+            endpoint.listen({ cert, key, alpnProtocols: [serverProtocol] });
+            await rejects(within(Deno.connectQuic({
+                hostname: '127.0.0.1', port: endpoint.addr.port,
+                serverName, caCerts: trusted ? [cert] : [], alpnProtocols: [clientProtocol],
+            }), name, 10000), error => {
+                ok(error instanceof Error);
+                ok(!/timed out/.test(error.message), error.message);
+                return true;
+            });
+        } finally {
+            endpoint.close();
+        }
+    });
+}
 
 Deno.test({
     name: 'Deno QUIC: honors client bind port, reuses explicit endpoints and releases implicit endpoints',
@@ -178,33 +184,6 @@ Deno.test({
     } finally {
         clientEndpoint.close();
         serverEndpoint.close();
-    }
-});
-
-Deno.test({
-    name: 'Deno QUIC: rejects untrusted certificates and hostname mismatches',
-    ignore: !quicAvailable(),
-    timeout: 30000,
-}, async () => {
-    const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
-    const endpoint = new Deno.QuicEndpoint({ hostname: '127.0.0.1', port: 0 });
-    try {
-        endpoint.listen({ cert, key, alpnProtocols: ['cno-quic'] });
-        for (const options of [
-            { serverName: 'localhost', caCerts: [] },
-            { serverName: 'wrong.example.invalid', caCerts: [cert] },
-        ]) {
-            await rejects(within(Deno.connectQuic({
-                hostname: '127.0.0.1', port: endpoint.addr.port,
-                alpnProtocols: ['cno-quic'], ...options,
-            }), 'certificate validation', 10000), error => {
-                ok(error instanceof Error);
-                ok(!/timed out/.test(error.message), error.message);
-                return true;
-            });
-        }
-    } finally {
-        endpoint.close();
     }
 });
 

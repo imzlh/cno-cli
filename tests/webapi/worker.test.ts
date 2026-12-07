@@ -1100,32 +1100,12 @@ Deno.test({ name: 'Worker: postMessage exposes transfer-only MessagePort in even
         strictEqual(status.tag, 'transfer-only');
         strictEqual(status.portCount, 1);
         strictEqual(status.hasPayloadPort, false);
+        throws(() => worker.postMessage({ tag: 'second' }, [channel.port1]),
+            'already transferred source port must not be transferable again');
 
         const reply = nextPortMessage<{ echo: string }>(channel.port2);
         channel.port2.postMessage('ping-transfer-only');
         strictEqual((await reply).echo, 'ping-transfer-only');
-    } finally {
-        worker.terminate();
-        channel.port2.close();
-        unlinkSync(file);
-    }
-});
-
-Deno.test({ name: 'Worker: transferred MessagePort cannot be posted again from main', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        self.onmessage = (event) => {
-            self.postMessage({ portCount: event.ports.length });
-        };
-    `);
-    const worker = new Worker(file);
-    const channel = new MessageChannel();
-    try {
-        const ready = nextWorkerMessage<{ portCount: number }>(worker);
-        worker.postMessage({ tag: 'first' }, [channel.port1]);
-        strictEqual((await ready).portCount, 1);
-
-        throws(() => worker.postMessage({ tag: 'second' }, [channel.port1]),
-            'already transferred source port must not be transferable again');
     } finally {
         worker.terminate();
         channel.port2.close();
