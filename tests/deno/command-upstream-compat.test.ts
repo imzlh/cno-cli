@@ -124,16 +124,20 @@ Deno.test({ name: 'deno command upstream: piped stdin writes into child process'
 });
 
 for (const method of ['output', 'outputSync'] as const) {
-    Deno.test(`deno command upstream: ${method} captures separate stdout and stderr by default`, async () => {
-        const command = new Deno.Command(Deno.execPath(), {
-            args: ['eval', 'console.log("default-out"); console.error("default-err")'],
-        });
-        const output = method === 'output' ? await command.output() : command.outputSync();
-        strictEqual(output.success, true);
-        strictEqual(output.code, 0);
-        strictEqual(output.signal, null);
-        strictEqual(decodeUtf8(output.stdout).trim(), 'default-out');
-        strictEqual(decodeUtf8(output.stderr).trim(), 'default-err');
+    Deno.test(`deno command upstream: ${method} captures separate default pipes and reports exit status`, async () => {
+        for (const code of [0, method === 'output' ? 3 : 7]) {
+            const command = new Deno.Command(Deno.execPath(), {
+                args: ['eval', `console.log("default-out"); console.error("default-err"); ${code === 0 ? '' : `Deno.exit(${code})`}`],
+            });
+            const output = method === 'output' ? await command.output() : command.outputSync();
+            strictEqual(output.success, code === 0);
+            strictEqual(output.code, code);
+            strictEqual(output.signal, null);
+            ok(output.stdout instanceof Uint8Array);
+            ok(output.stderr instanceof Uint8Array);
+            strictEqual(decodeUtf8(output.stdout).trim(), 'default-out');
+            strictEqual(decodeUtf8(output.stderr).trim(), 'default-err');
+        }
     });
 }
 

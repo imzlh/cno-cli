@@ -11,29 +11,6 @@ import { ok, rejects, strictEqual, throws } from 'node:assert';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
 
-// Measured on Windows, but every assertion here is platform neutral: the child
-// is the current runtime (Deno.execPath()) so the exit codes come from
-// `Deno.exit` rather than cmd.exe builtins.
-Deno.test({ name: 'deno oracle: CommandOutput success always agrees with code', timeout: 20000 }, async () => {
-    const exitWith = (code: number) => new Deno.Command(Deno.execPath(), { args: ['eval', `Deno.exit(${code})`] });
-
-    const failure = await exitWith(3).output();
-    strictEqual(failure.code, 3);
-    strictEqual(failure.success, false);
-    strictEqual(failure.signal, null);
-
-    const failureSync = exitWith(7).outputSync();
-    strictEqual(failureSync.code, 7);
-    strictEqual(failureSync.success, false);
-    strictEqual(failureSync.signal, null);
-
-    const success = await exitWith(0).output();
-    strictEqual(success.code, 0);
-    strictEqual(success.success, true);
-    ok(success.stdout instanceof Uint8Array);
-    ok(success.stderr instanceof Uint8Array);
-});
-
 // ---------------------------------------------------------------------------
 // Open defects. Each block holds the deno 2.9.3 expectation. Keep genuinely
 // unresolved cases ignored, but run a case as soon as its implementation lands.
