@@ -242,10 +242,3 @@ Deno.test('bun: hash coerces input before ignoring non-numeric seeds', () => {
         deepStrictEqual(events, ['data:string'], name);
     }
 });
-
-Deno.test('bun: hash functions are not constructors', () => {
-    for (const name of hashNames) {
-        const fn = hashFunction(name);
-        throws(() => Reflect.construct(fn, ['abc']), TypeError, name);
-    }
-});

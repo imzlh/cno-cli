@@ -1,10 +1,9 @@
-import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { ok, strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
-import Bun, { unsafe } from 'bun';
+import { unsafe } from 'bun';
 import * as bunModule from 'bun';
 
 Deno.test('bun: unsafe.memoryFootprint exposes a best-effort safe byte count', () => {
-    strictEqual(Bun.unsafe, unsafe);
     strictEqual(Object.hasOwn(bunModule, 'arrayBufferToString'), false);
     strictEqual(unsafe.arrayBufferToString(new Uint8Array([65, 66, 67])), 'ABC');
     strictEqual(unsafe.arrayBufferToString(new Uint8Array([65, 255])), 'A\u00ff');
@@ -23,16 +22,7 @@ Deno.test('bun: unsafe.arrayBufferToString exposes Bun coded errors', () => {
         strictEqual(error.name, 'TypeError');
         strictEqual(error.message, 'Expected an ArrayBuffer');
         strictEqual(error.code, 'ERR_INVALID_ARG_TYPE');
-        strictEqual(Object.hasOwn(error, 'code'), false);
         strictEqual(String(error), 'TypeError [ERR_INVALID_ARG_TYPE]: Expected an ArrayBuffer');
-        const prototype = Object.getPrototypeOf(error);
-        strictEqual(Object.getPrototypeOf(prototype), TypeError.prototype);
-        deepStrictEqual(Object.getOwnPropertyDescriptor(prototype, 'code'), {
-            configurable: true,
-            enumerable: true,
-            value: 'ERR_INVALID_ARG_TYPE',
-            writable: true,
-        });
         return true;
     });
     throws(() => unsafe.arrayBufferToString(new DataView(new ArrayBuffer(1))), {

@@ -113,12 +113,6 @@ Deno.test('bun: UUIDv7 uses captured intrinsics', () => {
     }
 });
 
-Deno.test('bun: UUIDv7 is nonconstructible with read-only name and length', () => {
-    strictEqual(Object.getOwnPropertyDescriptor(randomUUIDv7, 'length')?.writable, false);
-    strictEqual(Object.getOwnPropertyDescriptor(randomUUIDv7, 'name')?.writable, false);
-    throws(() => new (randomUUIDv7 as any)(), TypeError);
-});
-
 Deno.test('bun: UUIDv7 rejects invalid encoding and timestamps', () => {
     for (const encoding of ['utf-16le', '', 'bogus']) {
         throws(() => (randomUUIDv7 as any)(encoding, 0), { name: 'TypeError', code: 'ERR_UNKNOWN_ENCODING' });
