@@ -32,7 +32,13 @@ function seedCachedPackage(cacheDir: string, name: string, version: string, main
     return writeCachedNpmPackage(cacheDir, name, version, { main }, { [main]: 'module.exports = 1;\n' });
 }
 
-async function runCacheCommand(root: string, cacheDir: string, entries: string[] = [], lockDir = root): Promise<{ code: number; output: string }> {
+async function runCacheCommand(
+    root: string,
+    cacheDir: string,
+    entries: string[] = [],
+    lockDir = root,
+    env: Record<string, string> = {},
+): Promise<{ code: number; output: string }> {
     prepareLocalSetupSource(root);
     const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
     const output = await new Deno.Command(execPath, {
@@ -54,6 +60,7 @@ async function runCacheCommand(root: string, cacheDir: string, entries: string[]
             http_proxy: '',
             NO_PROXY: '*',
             no_proxy: '*',
+            ...env,
         },
         stdout: 'piped',
         stderr: 'piped',
@@ -415,16 +422,35 @@ Deno.test({ name: 'cache command: executes lifecycle scripts for cached npm pack
     try {
         const cacheDir = joinPaths(root, 'cache');
         const pkgDir = joinPaths(cacheDir, 'npm', 'native-fixture@1.0.0');
-        const marker = joinPaths(pkgDir, 'lifecycle-marker.txt');
-        mkdirSync(pkgDir, { recursive: true });
+        const nestedDir = joinPaths(pkgDir, 'nested');
+        const scripts = {
+            install: 'cd nested && export SESSION_VALUE=install && unset PARENT_ONLY && node ../capture.js',
+            postinstall: 'node capture.js',
+        };
+        mkdirSync(nestedDir, { recursive: true });
         writeFileSync(join(pkgDir, 'index.js'), 'module.exports = 1;\n');
+        writeFileSync(join(pkgDir, 'capture.js'), `
+            const os = import.meta.use('os');
+            const env = os.environ();
+            const record = {
+                event: env.npm_lifecycle_event,
+                script: env.npm_lifecycle_script,
+                name: env.npm_package_name,
+                version: env.npm_package_version,
+                packageJson: env.npm_package_json,
+                cwd: os.cwd.replace(/\\\\/g, '/'),
+                session: env.SESSION_VALUE ?? null,
+                parent: env.PARENT_ONLY ?? null,
+            };
+            const output = record.packageJson.slice(0, -'package.json'.length) + record.event + '.json';
+            import.meta.use('fs').writeFile(output,
+                import.meta.use('engine').encodeString(JSON.stringify(record)));
+        `);
         writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
             name: 'native-fixture',
             version: '1.0.0',
             main: 'index.js',
-            scripts: {
-                install: `node -e "import.meta.use('fs').writeFile('${marker}', import.meta.use('engine').encodeString('ran'))"`,
-            },
+            scripts,
         }));
         writeFileSync(join(root, 'package.json'), JSON.stringify({
             dependencies: { 'native-fixture': '1.0.0' },
@@ -438,11 +464,29 @@ Deno.test({ name: 'cache command: executes lifecycle scripts for cached npm pack
         lock.flush();
         lock.close();
 
-        const result = await runCacheCommand(root, cacheDir);
+        const result = await runCacheCommand(root, cacheDir, [], root, {
+            npm_lifecycle_event: 'parent-build',
+            npm_lifecycle_script: 'parent-command',
+            npm_package_name: 'parent-project',
+            npm_package_version: '9.9.9',
+            npm_package_json: joinPaths(root, 'package.json'),
+            SESSION_VALUE: 'parent',
+            PARENT_ONLY: 'parent',
+        });
 
         strictEqual(result.code, 0, result.output);
-        strictEqual(existsSync(marker), true);
-        strictEqual(readFileSync(marker, 'utf8'), 'ran');
+        for (const lifecycle of ['install', 'postinstall'] as const) {
+            deepStrictEqual(JSON.parse(readFileSync(join(pkgDir, lifecycle + '.json'), 'utf8')), {
+                event: lifecycle,
+                script: scripts[lifecycle],
+                name: 'native-fixture',
+                version: '1.0.0',
+                packageJson: joinPaths(pkgDir, 'package.json'),
+                cwd: lifecycle === 'install' ? nestedDir : pkgDir,
+                session: lifecycle === 'install' ? 'install' : 'parent',
+                parent: lifecycle === 'install' ? null : 'parent',
+            });
+        }
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

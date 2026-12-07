@@ -6,7 +6,7 @@ import {
     type LifecycleCommand,
 } from './lifecycle-plan';
 import type { ShellSession } from '../tasks/shell-session';
-import type { RuntimeConfig } from '../../cts/src/types';
+import type { LifecycleScriptEntry, RuntimeConfig } from '../../cts/src/types';
 import { errMsg } from '../../cts/src/utils/misc';
 import { dirname, joinPaths, pathRoot, toPosixPath } from '../../cts/src/utils/path';
 import { isWindows } from '../../cts/src/utils/platform';
@@ -48,13 +48,18 @@ async function createNodeShim(): Promise<string | null> {
     }
 }
 
-function newSession(cwd: string, cacheDir: string): ShellSession {
+function newSession(entry: LifecycleScriptEntry, cacheDir: string): ShellSession {
     const env: Record<string, string> = Object.assign(Object.create(null), os.environ());
     for (const key of Object.keys(env)) {
         if (key.toLowerCase() === 'cts_cache_dir') delete env[key];
     }
     env.CTS_CACHE_DIR = cacheDir;
-    return { cwd: toPosixPath(cwd), env };
+    env.npm_lifecycle_event = entry.lifecycle;
+    env.npm_lifecycle_script = entry.script;
+    env.npm_package_name = entry.name;
+    env.npm_package_version = entry.version;
+    env.npm_package_json = joinPaths(entry.dir, 'package.json');
+    return { cwd: toPosixPath(entry.dir), env };
 }
 
 function commandEnv(session: ShellSession, shimDir: string | null): Record<string, string> {
@@ -157,7 +162,8 @@ export async function runInstallScripts(
     const failures: string[] = [];
     const shimDir = await createNodeShim();
     try {
-        for (const { name, version, dir, lifecycle, script } of scripts) {
+        for (const entry of scripts) {
+            const { name, version, lifecycle, script } = entry;
             log.debug('lifecycle', () => `${lifecycle} ${name}@${version}: ${script}`);
             if (!config.silent) {
                 progress?.clearForOutput();
@@ -165,7 +171,7 @@ export async function runInstallScripts(
             }
             let failure: string | undefined;
             try {
-                const session = newSession(dir, config.cacheDir);
+                const session = newSession(entry, config.cacheDir);
                 const plan = planLifecycleScript(script, {
                     exePath: os.exePath,
                     shell: isWindows ? 'cmd.exe' : 'sh',
