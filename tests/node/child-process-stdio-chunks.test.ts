@@ -43,26 +43,18 @@ Deno.test({ name: 'child_process: stdout data chunks are Buffers', timeout: 2000
     strictEqual(result.seen.every(Boolean), true, 'every stdout chunk should be a Buffer');
 });
 
-Deno.test({ name: 'child_process: setEncoding decodes stderr, not byte lists', timeout: 20000 }, async () => {
+Deno.test({ name: 'child_process: setEncoding gives stdout strings and decodes stderr', timeout: 20000 }, async () => {
     const result = await runInner([
-        'let err = "";',
-        'child.stderr.setEncoding("utf8");',
-        'child.stderr.on("data", (chunk) => { err += chunk; });',
-        'child.on("close", (code) => process.stdout.write(JSON.stringify({ code, err })));',
-    ]) as { code: number; err: string };
-    strictEqual(result.code, 0);
-    strictEqual(result.err, 'oops\n');
-});
-
-Deno.test({ name: 'child_process: setEncoding gives stdout strings', timeout: 20000 }, async () => {
-    const result = await runInner([
-        'let out = "";',
+        'let out = "", err = "";',
         'const kinds = [];',
         'child.stdout.setEncoding("utf8");',
+        'child.stderr.setEncoding("utf8");',
         'child.stdout.on("data", (chunk) => { kinds.push(typeof chunk); out += chunk; });',
-        'child.on("close", (code) => process.stdout.write(JSON.stringify({ code, out, kinds })));',
-    ]) as { code: number; out: string; kinds: string[] };
+        'child.stderr.on("data", (chunk) => { err += chunk; });',
+        'child.on("close", (code) => process.stdout.write(JSON.stringify({ code, out, err, kinds })));',
+    ]) as { code: number; out: string; err: string; kinds: string[] };
     strictEqual(result.code, 0);
     strictEqual(result.out, 'hello\n');
+    strictEqual(result.err, 'oops\n');
     ok(result.kinds.length > 0 && result.kinds.every((kind) => kind === 'string'), 'setEncoding should emit strings');
 });
