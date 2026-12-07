@@ -586,8 +586,8 @@ Deno.test('crypto upstream: randomBytes async pseudoRandomBytes and randomInt ba
     const maxOnly = await promisify<number, number>(crypto.randomInt)(3);
     ok(maxOnly >= 0 && maxOnly < 3);
 
-    const ranged = await promisify<number, number, number>(crypto.randomInt)(3, 5);
-    ok(ranged >= 3 && ranged < 5);
+    const callbackRange = await promisify<number, number, number>(crypto.randomInt)(3, 5);
+    ok(callbackRange >= 3 && callbackRange < 5);
 });
 
 Deno.test('crypto: randomFillSync and randomFill validate ranges and fill views', async () => {
@@ -610,12 +610,12 @@ Deno.test('crypto: randomFillSync and randomFill validate ranges and fill views'
 
     throws(() => crypto.randomFillSync(Buffer.alloc(10), 1, 10), RangeError);
 
-    const bytes = Buffer.alloc(10);
-    const filled = await promisify<Buffer, number, number, Buffer>(crypto.randomFill)(bytes, 5, 5);
+    const filledBytes = Buffer.alloc(10);
+    const filled = await promisify<Buffer, number, number, Buffer>(crypto.randomFill)(filledBytes, 5, 5);
 
-    strictEqual(filled, bytes);
-    deepStrictEqual([...bytes.subarray(0, 5)], [0, 0, 0, 0, 0]);
-    ok(bytes.subarray(5).some((byte) => byte !== 0));
+    strictEqual(filled, filledBytes);
+    deepStrictEqual([...filledBytes.subarray(0, 5)], [0, 0, 0, 0, 0]);
+    ok(filledBytes.subarray(5).some((byte) => byte !== 0));
     const buffer = Buffer.alloc(4);
     let synchronous = true;
     const [error, wasSynchronous] = await new Promise<[Error | null, boolean]>((resolve) => {
