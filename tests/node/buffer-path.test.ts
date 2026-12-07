@@ -5,15 +5,12 @@ import { Buffer } from 'node:buffer';
 
 // --- path: join collapses and normalizes -----------------------------------
 
-Deno.test('path: join collapses separators and dots', () => {
+Deno.test('path: join collapses separators and dots and defaults empty paths to dot', () => {
     // Bare `path` is win32 here, and real Node returns '\a\c' / 'a\b\c' for
     // these inputs, so pin the flavour rather than the separator.
     strictEqual(path.posix.join('/a', 'b', '..', 'c'), '/a/c');
     strictEqual(path.posix.join('a', 'b', 'c'), 'a/b/c');
     strictEqual(path.win32.join('/a', 'b', '..', 'c'), '\\a\\c');
-});
-
-Deno.test('path: join with no non-empty segments returns dot', () => {
     strictEqual(path.join('', ''), '.');
     strictEqual(path.posix.join(), '.');
     strictEqual(path.win32.join('', ''), '.');
@@ -30,12 +27,20 @@ Deno.test('path: resolve and isAbsolute handle absolute and relative paths', () 
 
 // --- path: dirname / basename / extname ------------------------------------
 
-Deno.test('path: dirname/basename/extname decompose', () => {
+Deno.test('path: parse, dirname, basename and extname preserve components and suffixes', () => {
     strictEqual(path.dirname('/a/b/c.js'), '/a/b');
     strictEqual(path.basename('/a/b/c.js'), 'c.js');
     strictEqual(path.basename('/a/b/c.js', '.js'), 'c');
     strictEqual(path.extname('/a/b/c.js'), '.js');
     strictEqual(path.extname('/a/b/c'), '');
+    deepStrictEqual(path.parse('/a/b/c.js'), {
+        root: '/', dir: '/a/b', base: 'c.js', ext: '.js', name: 'c',
+    });
+    strictEqual(path.extname('.bashrc'), '');
+    strictEqual(path.extname('index.'), '.');
+    strictEqual(path.extname('archive.tar.gz'), '.gz');
+    strictEqual(path.basename('/tmp/file.html', '.txt'), 'file.html');
+    strictEqual(path.basename('/tmp/file.html', '.html'), 'file');
 });
 
 // --- path: normalize removes redundant separators --------------------------
@@ -48,32 +53,10 @@ Deno.test('path: normalize removes redundant separators', () => {
     strictEqual(path.win32.normalize('C:\\temp\\\\foo\\..\\bar'), 'C:\\temp\\bar');
 });
 
-// --- path: parse returns components -----------------------------------------
+// --- path: format and relative behavior ------------------------------------
 
-Deno.test('path: parse returns root/dir/base/ext/name', () => {
-    deepStrictEqual(path.parse('/a/b/c.js'), {
-        root: '/', dir: '/a/b', base: 'c.js', ext: '.js', name: 'c',
-    });
-});
-
-// --- path: edge-case basename/extname/format behavior -----------------------
-
-Deno.test('path: extname handles dotfiles and trailing dots like Node', () => {
-    strictEqual(path.extname('.bashrc'), '');
-    strictEqual(path.extname('index.'), '.');
-    strictEqual(path.extname('archive.tar.gz'), '.gz');
-});
-
-Deno.test('path: basename only strips an exact suffix match', () => {
-    strictEqual(path.basename('/tmp/file.html', '.txt'), 'file.html');
-    strictEqual(path.basename('/tmp/file.html', '.html'), 'file');
-});
-
-Deno.test('path: format uses name/ext when base is absent', () => {
+Deno.test('path: format uses name/ext without base and otherwise gives base precedence', () => {
     strictEqual(path.posix.format({ dir: '/a/b', name: 'c', ext: '.js' }), '/a/b/c.js');
-});
-
-Deno.test('path: format base takes precedence over name and ext', () => {
     strictEqual(path.posix.format({ root: '/', dir: '/a/b', base: 'file.txt', name: 'ignored', ext: '.js' }), '/a/b/file.txt');
     strictEqual(path.win32.format({ dir: 'C:\\a', base: 'file.txt', name: 'ignored', ext: '.js' }), 'C:\\a\\file.txt');
 });
@@ -93,13 +76,10 @@ Deno.test('buffer: Buffer.from base64 uses Node-compatible loose decoding', () =
 
 // --- Buffer: alloc with fill ------------------------------------------------
 
-Deno.test('buffer upstream: Buffer.alloc rejects non-number sizes', () => {
+Deno.test('buffer upstream: Buffer.alloc validates sizes and repeats decoded string and byte fills', () => {
     for (const size of [{}, '1', 'foo', []]) {
         throws(() => Buffer.alloc(size as unknown as number), TypeError);
     }
-});
-
-Deno.test('buffer upstream: Buffer.alloc repeats decoded string and byte fills', () => {
     strictEqual(Buffer.alloc(5, 'ab').toString(), 'ababa');
     deepStrictEqual([...Buffer.alloc(11, 'aGVsbG8gd29ybGQ=', 'base64')], [
         104, 101, 108, 108, 111, 32, 119, 111, 114, 108, 100,
@@ -167,13 +147,10 @@ Deno.test('buffer: compare and equals', () => {
 
 // --- Buffer: concat ---------------------------------------------------------
 
-Deno.test('buffer: Buffer.concat joins buffers and honors explicit totalLength', () => {
+Deno.test('buffer: Buffer.concat validates totalLength and joins, truncates or pads buffers', () => {
     strictEqual(Buffer.concat([Buffer.from('a'), Buffer.from('b'), Buffer.from('c')]).toString(), 'abc');
     strictEqual(Buffer.concat([Buffer.from('abc'), Buffer.from('def')], 4).toString(), 'abcd');
     strictEqual(Buffer.concat([Buffer.from('ab')], 4).toString('latin1'), 'ab\x00\x00');
-});
-
-Deno.test('buffer upstream: Buffer.concat validates explicit totalLength type and range', () => {
     throws(() => Buffer.concat([Buffer.from('abc')], '2' as unknown as number), TypeError);
     throws(() => Buffer.concat([Buffer.from('abc')], NaN), RangeError);
     throws(() => Buffer.concat([Buffer.from('abc')], -1), RangeError);
@@ -236,14 +213,11 @@ Deno.test('buffer upstream: Buffer.toJSON exposes type and byte data', () => {
 
 // --- Buffer: swap16 / swap32 / swap64 --------------------------------------
 
-Deno.test('buffer: swap16 swaps bytes', () => {
+Deno.test('buffer: swap methods swap bytes and reject incompatible lengths', () => {
     const b = Buffer.from([0x01, 0x02]);
     const swapped = b.swap16();
     strictEqual(swapped[0], 0x02);
     strictEqual(swapped[1], 0x01);
-});
-
-Deno.test('buffer: swap methods reject incompatible lengths', () => {
     for (const [method, bytes] of [
         ['swap16', [1]],
         ['swap32', [1, 2]],
@@ -253,7 +227,7 @@ Deno.test('buffer: swap methods reject incompatible lengths', () => {
     }
 });
 
-Deno.test('buffer upstream: byteLength handles common encodings and fallbacks', () => {
+Deno.test('buffer upstream: byteLength handles encodings, fallbacks and array buffer views', () => {
     strictEqual(Buffer.byteLength('café', 'utf8'), 5);
     strictEqual(Buffer.byteLength('café', 'latin1'), 4);
     strictEqual(Buffer.byteLength('', 'ascii'), 0);
@@ -268,17 +242,11 @@ Deno.test('buffer upstream: byteLength handles common encodings and fallbacks', 
     strictEqual(Buffer.byteLength('aaaa==', 'base64'), 3);
     strictEqual(Buffer.byteLength('Il était tué', 'latin1'), 12);
     strictEqual(Buffer.byteLength('Il était tué', 'utf16le'), 24);
-});
-
-Deno.test('buffer: byteLength for base64 follows Node estimated length', () => {
     strictEqual(Buffer.byteLength('SGVsbG8=', 'base64'), 5);
     strictEqual(Buffer.byteLength('SGVsbG8!!!!', 'base64'), 8);
     strictEqual(Buffer.byteLength('SGV sbG8=', 'base64'), 6);
     strictEqual(Buffer.byteLength('A===', 'base64'), 1);
     strictEqual(Buffer.byteLength('＋＋＋＋', 'base64'), 3);
-});
-
-Deno.test('buffer: byteLength accepts DataView and typed array views', () => {
     const ab = new ArrayBuffer(8);
     strictEqual(Buffer.byteLength(new DataView(ab, 2, 4)), 4);
     strictEqual(Buffer.byteLength(new Uint16Array(ab, 0, 2)), 4);
