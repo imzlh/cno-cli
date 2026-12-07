@@ -542,7 +542,7 @@ export function taskShellEnv(env: Record<string, string>, cwd: string): Record<s
         dir = up;
     }
     const current = merged[pathKey] ?? '';
-    return { ...env, PWD: cwd, [pathKey]: current ? `${pathPrefix}${sep}${current}` : pathPrefix };
+    return { ...merged, PWD: cwd, [pathKey]: current ? `${pathPrefix}${sep}${current}` : pathPrefix };
 }
 
 /**
@@ -741,7 +741,7 @@ async function executeInternalTaskShell(
 ): Promise<number> {
     const session: ShellSession = {
         cwd,
-        env: { ...os.environ(), ...taskShellEnv(envOverrides, cwd), PWD: cwd },
+        env: taskShellEnv(envOverrides, cwd),
     };
     let code = 0;
     let previousOp: TaskPipeline['op'];
@@ -791,7 +791,7 @@ async function execCommand(
         if (internal) return executeInternalTaskShell(internal, env, cwd, resolver, forwardedArgs);
     }
     const { segments, needsShell } = scanShellCommand(cmd);
-    const session: ShellSession = { cwd, env: { ...os.environ(), ...taskShellEnv(env, cwd) } };
+    const session: ShellSession = { cwd, env: taskShellEnv(env, cwd) };
     const last = segments[segments.length - 1];
     if (last) last.args.push(...extraArgs);
     if (needsShell || hasShellOnlySyntax(segments, session.env)) {
