@@ -2,10 +2,17 @@ import { deepStrictEqual, rejects, strictEqual } from 'node:assert';
 import { rmSync } from 'node:fs';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 import { openKernelRuntime, type KernelContext, type KernelRuntime } from '../../src/kernel.ts';
+import { createLoaderApplication } from '../../src/loader/application.ts';
 import { Inspector } from '../../src/inspector/main/inspector.ts';
 import { installInspectorBridge, type InstalledInspectorBridge } from '../../src/inspector/bridge.ts';
 
 const bus = import.meta.use('evbus');
+
+const applicationModule: Awaited<ReturnType<KernelContext['runtimeModule']>> = {
+    createLoaderApplication(config, dir) {
+        return createLoaderApplication(config, dir, { execution: false });
+    },
+};
 
 // The staged test runner has already installed globals from the bundled polyfill.
 const kernel: KernelContext = {
@@ -16,7 +23,7 @@ const kernel: KernelContext = {
     nodePreloads: [],
     initializeGlobals: async () => {},
     modules: { installInspectorBridge },
-    runtimeModule: () => import('../../src/loader/application.ts'),
+    runtimeModule: async () => applicationModule,
 };
 
 async function withInspectorMock(fn: (mock: {
