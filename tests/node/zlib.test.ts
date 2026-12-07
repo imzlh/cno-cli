@@ -164,7 +164,7 @@ Deno.test('zlib upstream: BrotliDecompress accepts a split compressed frame', as
     strictEqual((await output).toString(), 'split-brotli-payload');
 });
 
-Deno.test('zlib upstream: flush, reset, params, and close are functional', async () => {
+Deno.test('zlib upstream: flush, reset, and params are functional', async () => {
     const deflate = zlib.createDeflate();
     const compressed = collectOutput(deflate);
     deflate.write('first');
@@ -179,19 +179,6 @@ Deno.test('zlib upstream: flush, reset, params, and close are functional', async
     const head = reusable._processChunk(Buffer.from('kept'), zlib.constants.Z_NO_FLUSH);
     const tail = reusable._processChunk(Buffer.alloc(0), zlib.constants.Z_FINISH);
     strictEqual(zlib.inflateSync(Buffer.concat([head, tail])).toString(), 'kept');
-
-    for (const closable of [
-        zlib.createDeflate(),
-        zlib.createInflate(),
-        zlib.createGzip(),
-        zlib.createGunzip(),
-        zlib.createDeflateRaw(),
-        zlib.createInflateRaw(),
-        zlib.createUnzip(),
-    ]) {
-        await new Promise<void>(resolve => closable.close(resolve));
-        strictEqual(closable.destroyed, true);
-    }
 });
 
 Deno.test('zlib upstream: callback is required, validates options synchronously and fires asynchronously', async () => {

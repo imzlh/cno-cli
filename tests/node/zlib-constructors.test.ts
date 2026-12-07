@@ -12,7 +12,7 @@ const codecs = [
     ['Unzip', zlib.Unzip, zlib.createUnzip],
 ] as const;
 
-Deno.test('zlib: every constructor supports new, calls, factories and subclasses', () => {
+Deno.test('zlib: every constructor supports new, calls, factories and subclasses', async () => {
     for (const [name, Constructor, create] of codecs) {
         class Derived extends Constructor {}
         const receiver = Object.create(Constructor.prototype);
@@ -28,8 +28,9 @@ Deno.test('zlib: every constructor supports new, calls, factories and subclasses
             strictEqual(Object.getPrototypeOf(derived), Derived.prototype);
             strictEqual(derived.constructor, Derived);
         } finally {
-            for (const stream of streams) stream.close();
+            await Promise.all(streams.map(stream => new Promise<void>(resolve => stream.close(resolve))));
         }
+        for (const stream of streams) strictEqual(stream.destroyed, true, name);
     }
 });
 
