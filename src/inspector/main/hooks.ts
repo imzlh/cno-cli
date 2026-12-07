@@ -104,8 +104,24 @@ export class Hooks {
 	private readonly streamRegisteredAt = new Map<string, number>()
 	private consoleOriginals: Record<string, ConsoleMethod> | null = null
 
-	/** Set by installScript(); run.ts wires this into runtime.addInitHook(). */
-	scriptInitHook: ((specPath: string, info: ModuleInfo) => void) | null = null
+	readonly scriptInitHook = (specPath: string, info: ModuleInfo): void => {
+		const sourcePath = info.localPath || specPath
+		this.scriptSourcePaths.set(specPath, sourcePath)
+		const url = devtoolsScriptUrl(specPath, sourcePath)
+		let length = 0
+		let endLine = 0
+		try {
+			// pack:/VFS localPaths are not on disk — prefer active store.
+			const mem = getMemoryFile(sourcePath)
+			const buf = mem !== undefined ? mem : fs.readFile(sourcePath)
+			const str = engine.decodeString(buf)
+			length = str.length
+			endLine = (str.match(/\n/g) ?? []).length
+		} catch {
+			/* unreadable source — report zero length */
+		}
+		this.safeEmit(WorkerEvent.ScriptParsed, { scriptId: specPath, url, sourcePath, length, endLine } satisfies ScriptParsedPayload)
+	}
 
 	constructor(private readonly endpoint: MainEndpoint, private readonly serializer: Serializer) {}
 
@@ -130,34 +146,11 @@ export class Hooks {
 	}
 
 	installAll(): void {
-		this.installScript()
 		this.installNetwork()
 		this.installConsole()
 	}
 
 	// ── script ──────────────────────────────────────────────────────
-	private installScript(): void {
-		if (this.scriptInitHook) return
-		this.scriptInitHook = (specPath: string, info: ModuleInfo) => {
-			const sourcePath = info.localPath || specPath
-			this.scriptSourcePaths.set(specPath, sourcePath)
-			const url = devtoolsScriptUrl(specPath, sourcePath)
-			let length = 0
-			let endLine = 0
-			try {
-				// pack:/VFS localPaths are not on disk — prefer active store.
-				const mem = getMemoryFile(sourcePath)
-				const buf = mem !== undefined ? mem : fs.readFile(sourcePath)
-				const str = engine.decodeString(buf)
-				length = str.length
-				endLine = (str.match(/\n/g) ?? []).length
-			} catch {
-				/* unreadable source — report zero length */
-			}
-			this.safeEmit(WorkerEvent.ScriptParsed, { scriptId: specPath, url, sourcePath, length, endLine } satisfies ScriptParsedPayload)
-		}
-	}
-
 	scriptSourcePath(scriptId: string): string {
 		const direct = this.scriptSourcePaths.get(scriptId)
 		if (direct) return direct
@@ -477,7 +470,6 @@ export class Hooks {
 			state.completed.clear()
 		}
 		this.streamRegisteredAt.clear()
-		this.scriptInitHook = null
 		if (this.consoleOriginals) {
 			const originals = this.consoleOriginals
 			this.consoleOriginals = null

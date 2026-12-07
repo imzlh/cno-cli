@@ -200,7 +200,7 @@ export class Inspector {
 
 			// Hooks must be live before the entry module is loaded.
 			hooks.installAll()
-			this.scriptInitHook = hooks.scriptInitHook ?? undefined
+			this.scriptInitHook = hooks.scriptInitHook
 
 			// onBreak runs at the next safepoint; the worker triggers it via dc.interrupt().
 			native.start(
