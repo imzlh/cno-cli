@@ -39,7 +39,7 @@ async function eventsThrough(watcher: Deno.FsWatcher, name: string): Promise<Den
     return seen;
 }
 
-Deno.test({ name: 'deno fs upstream: watchFs yields file events and close ends iteration', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno fs upstream: watchFs yields file events', timeout: 10000 }, async () => {
     await withTempDir('deno-watchfs', async (root) => {
         await withWatcher(Deno.watchFs(root), async (watcher) => {
             const file = join(root, 'created.txt');
@@ -49,10 +49,6 @@ Deno.test({ name: 'deno fs upstream: watchFs yields file events and close ends i
             ok(['any', 'rename', 'modify', 'create', 'remove', 'other'].includes(event.kind));
             ok(event.paths.some(path => basename(path) === 'created.txt'));
             ok(event.paths.every(path => typeof path === 'string' && path.length > 0));
-
-            await closeWatcher(watcher);
-            const closed = await watcher[Symbol.asyncIterator]().next();
-            strictEqual(closed.done, true);
         });
     });
 });

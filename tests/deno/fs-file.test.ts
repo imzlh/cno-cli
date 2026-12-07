@@ -2,7 +2,7 @@ import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
-import { withTempDir } from '../_helpers/temp.ts';
+import { withTempDir, withTempPath } from '../_helpers/temp.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
 
 const nativeError = import.meta.use('error');
@@ -53,8 +53,7 @@ Deno.test('deno FsFile upstream: default read survives invalid seek and open acc
 });
 
 Deno.test('deno FsFile upstream: concurrent operations share an ordered file cursor', async () => {
-    await withTempDir('deno-fsfile-cursor', async (dir) => {
-        const path = join(dir, 'cursor.txt');
+    await withTempPath('deno-fsfile-cursor', async (path) => {
         await withFile(Deno.openSync(path, { read: true, write: true, create: true }), async (file) => {
             const chunks = ['ab', 'cd', 'ef'].map((value) => Buffer.from(value));
             deepStrictEqual(await Promise.all(chunks.map((chunk) => file.write(chunk))), [2, 2, 2]);
@@ -93,8 +92,7 @@ Deno.test('deno FsFile upstream: concurrent operations share an ordered file cur
 });
 
 Deno.test('deno FsFile upstream: sync and stream operations use the same kernel cursor', async () => {
-    await withTempDir('deno-fsfile-cursor', async (dir) => {
-        const path = join(dir, 'shared-cursor.txt');
+    await withTempPath('deno-fsfile-cursor', async (path) => {
         Deno.writeTextFileSync(path, 'abcdef');
         const readerFile = Deno.openSync(path, { read: true });
         try {
@@ -129,8 +127,7 @@ Deno.test('deno FsFile upstream: sync and stream operations use the same kernel 
 });
 
 Deno.test('deno FsFile upstream: close interrupts queued reads and preserves accepted writes', async () => {
-    await withTempDir('deno-fsfile-close', async (dir) => {
-        const path = join(dir, 'pending.txt');
+    await withTempPath('deno-fsfile-close', async (path) => {
         Deno.writeTextFileSync(path, 'abcd');
         const reader = Deno.openSync(path, { read: true });
         const reads = [reader.read(new Uint8Array(2)), reader.read(new Uint8Array(2))];
@@ -149,8 +146,7 @@ Deno.test('deno FsFile upstream: close interrupts queued reads and preserves acc
 });
 
 Deno.test('deno FsFile: a synchronous waiter-settled hook preserves accepted writes when closing', async () => {
-    await withTempDir('deno-fsfile-close-reentry', async (dir) => {
-        const path = join(dir, 'settled.txt');
+    await withTempPath('deno-fsfile-close-reentry', async (path) => {
         const file = Deno.openSync(path, { write: true, create: true });
         const previous = engine.promiseHook();
         let waiter: Promise<unknown> | undefined;
@@ -184,8 +180,7 @@ Deno.test('deno FsFile: a synchronous waiter-settled hook preserves accepted wri
 });
 
 Deno.test('deno FsFile: synchronous waiter initialization keeps reentrant writes ordered', async () => {
-    await withTempDir('deno-fsfile-init-reentry', async (dir) => {
-        const path = join(dir, 'ordered.txt');
+    await withTempPath('deno-fsfile-init-reentry', async (path) => {
         const file = Deno.openSync(path, { write: true, create: true });
         const previous = engine.promiseHook();
         let nested: Promise<number> | undefined;
@@ -239,8 +234,7 @@ Deno.test({ name: 'deno FsFile upstream: close cancels an active FIFO read befor
 });
 
 Deno.test('deno FsFile: empty reads return zero and EOF returns null', async () => {
-    await withTempDir('deno-fsfile', async (dir) => {
-        const file = join(dir, 'eof.txt');
+    await withTempPath('deno-fsfile', async (file) => {
         Deno.writeTextFileSync(file, 'xy');
 
         for (const synchronous of [true, false]) {
@@ -257,9 +251,8 @@ Deno.test('deno FsFile: empty reads return zero and EOF returns null', async () 
     });
 });
 
-Deno.test('deno FsFile: create helpers truncate and expose FsFile constructor shape', async () => {
-    await withTempDir('deno-fsfile', async (dir) => {
-        const file = join(dir, 'create.txt');
+Deno.test('deno FsFile: create helpers truncate and sync preserves written bytes', async () => {
+    await withTempPath('deno-fsfile', async (file) => {
         Deno.writeTextFileSync(file, 'old-content');
 
         throws(() => new (Deno.FsFile as unknown as new () => Deno.FsFile)(), TypeError);
@@ -271,6 +264,17 @@ Deno.test('deno FsFile: create helpers truncate and expose FsFile constructor sh
                 strictEqual((synchronous ? Deno.statSync(file) : await Deno.stat(file)).size, 0);
                 const bytes = Buffer.from(text);
                 strictEqual(synchronous ? handle.writeSync(bytes) : await handle.write(bytes), bytes.byteLength);
+                if (synchronous) {
+                    handle.syncDataSync();
+                    handle.syncSync();
+                } else {
+                    const info = await handle.stat();
+                    strictEqual(info.isFile, true);
+                    strictEqual(info.size, bytes.byteLength);
+                    await handle.syncData();
+                    await handle.sync();
+                }
+                strictEqual(synchronous ? Deno.readTextFileSync(file) : await Deno.readTextFile(file), text);
                 strictEqual(synchronous ? handle.seekSync(0, Deno.SeekMode.Start) : await handle.seek(0, Deno.SeekMode.Start), 0);
                 const buf = new Uint8Array(bytes.byteLength);
                 strictEqual(synchronous ? handle.readSync(buf) : await handle.read(buf), bytes.byteLength);
@@ -281,8 +285,7 @@ Deno.test('deno FsFile: create helpers truncate and expose FsFile constructor sh
 });
 
 Deno.test('deno FsFile: readable and writable streams take ownership of the handle', async () => {
-    await withTempDir('deno-fsfile', async (dir) => {
-        const file = join(dir, 'stream-close.txt');
+    await withTempPath('deno-fsfile', async (file) => {
         Deno.writeTextFileSync(file, 'stream-close');
 
         const readableFile = await Deno.open(file, { read: true });
@@ -310,31 +313,6 @@ Deno.test('deno FsFile: readable and writable streams take ownership of the hand
     });
 });
 
-Deno.test('deno FsFile upstream: syncData and sync preserve written bytes', async () => {
-    await withTempDir('deno-fsfile', async (dir) => {
-        for (const synchronous of [true, false]) {
-            const path = join(dir, `sync-data-${synchronous ? 'sync' : 'async'}.txt`);
-            const options = { read: true, write: true, create: true };
-            await withFile(synchronous ? Deno.openSync(path, options) : await Deno.open(path, options), async (file) => {
-                const text = synchronous ? 'sync-data' : 'async-data';
-                const bytes = Buffer.from(text);
-                strictEqual(synchronous ? file.writeSync(bytes) : await file.write(bytes), bytes.byteLength);
-                if (synchronous) {
-                    file.syncDataSync();
-                    file.syncSync();
-                } else {
-                    const info = await file.stat();
-                    strictEqual(info.isFile, true);
-                    strictEqual(info.size, bytes.byteLength);
-                    await file.syncData();
-                    await file.sync();
-                }
-                strictEqual(synchronous ? Deno.readTextFileSync(path) : await Deno.readTextFile(path), text);
-            });
-        }
-    });
-});
-
 Deno.test('deno open: options require an explicit access mode and compatible create/truncate flags', async () => {
     await withTempDir('deno-fsfile', async (dir) => {
         const existing = join(dir, 'existing.txt');
@@ -357,8 +335,7 @@ Deno.test('deno open: options require an explicit access mode and compatible cre
 });
 
 Deno.test('deno FsFile: read and write reject null buffers', async () => {
-    await withTempDir('deno-fsfile', async (dir) => {
-        const file = join(dir, 'null-buffer.txt');
+    await withTempPath('deno-fsfile', async (file) => {
         await withFile(await Deno.open(file, { read: true, write: true, create: true, truncate: true }), async (fh) => {
             await rejects(() => fh.write(null as unknown as Uint8Array), TypeError);
             await rejects(() => fh.read(null as unknown as Uint8Array), TypeError);
@@ -369,8 +346,7 @@ Deno.test('deno FsFile: read and write reject null buffers', async () => {
 });
 
 Deno.test('deno FsFile: seek follows Deno offsets from start current and end', async () => {
-    await withTempDir('deno-fsfile', async (dir) => {
-        const file = join(dir, 'seek.txt');
+    await withTempPath('deno-fsfile', async (file) => {
         Deno.writeTextFileSync(file, 'abcdef');
 
         await withFile(Deno.openSync(file, { read: true, write: true }), (syncFile) => {
@@ -402,8 +378,7 @@ Deno.test('deno FsFile: seek follows Deno offsets from start current and end', a
 });
 
 Deno.test('deno FsFile: append mode writes at EOF regardless of seek position', async () => {
-    await withTempDir('deno-fsfile', async (dir) => {
-        const file = join(dir, 'append.txt');
+    await withTempPath('deno-fsfile', async (file) => {
         Deno.writeTextFileSync(file, 'base');
 
         await withFile(Deno.openSync(file, { write: true, append: true }), (syncFile) => {
@@ -432,8 +407,7 @@ Deno.test('deno FsFile: append mode writes at EOF regardless of seek position', 
 });
 
 Deno.test('deno FsFile: lock tryLock unlock and disposal are callable', async () => {
-    await withTempDir('deno-fsfile', async (dir) => {
-        const file = join(dir, 'lock.txt');
+    await withTempPath('deno-fsfile', async (file) => {
         Deno.writeTextFileSync(file, 'lock');
 
         await withFile(Deno.openSync(file, { read: true, write: true }), (syncFile) => {
@@ -476,8 +450,7 @@ Deno.test('deno FsFile: low-level errors from lock and close methods use Deno er
 });
 
 Deno.test('deno FsFile: wrong access mode raises PermissionDenied without closing the handle', async () => {
-    await withTempDir('deno-fsfile-mode', async (dir) => {
-        const file = join(dir, 'mode.txt');
+    await withTempPath('deno-fsfile-mode', async (file) => {
         Deno.writeTextFileSync(file, 'x');
 
         await withFile(Deno.openSync(file, { read: true }), async (readOnly) => {
@@ -504,8 +477,7 @@ Deno.test('deno FsFile: wrong access mode raises PermissionDenied without closin
 });
 
 Deno.test('deno FsFile: closed handles and disposal reject further operations', async () => {
-    await withTempDir('deno-fsfile', async (dir) => {
-        const file = join(dir, 'closed.txt');
+    await withTempPath('deno-fsfile', async (file) => {
         Deno.writeTextFileSync(file, 'closed');
 
         const syncFile = Deno.openSync(file, { read: true, write: true });
