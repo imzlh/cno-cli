@@ -91,14 +91,24 @@ function startWSServer(
     });
 }
 
-async function expectHandshakeFailure(
+async function withWSServer(
+    started: ReturnType<typeof startWSServer>,
+    run: (port: number) => Promise<void>,
+): Promise<void> {
+    const result = await started;
+    if (!result) return;
+    try {
+        await run(result.port);
+    } finally {
+        result.server.close();
+    }
+}
+
+function expectHandshakeFailure(
     handshake: { connection?: string; upgrade?: string; extraHeaders?: string[] },
     protocols?: string[],
 ): Promise<void> {
-    const started = await startWSServer(undefined, handshake);
-    if (!started) return;
-    const { server, port } = started;
-    try {
+    return withWSServer(startWSServer(undefined, handshake), async (port) => {
         const ws = new WebSocket(`ws://127.0.0.1:${port}/`, protocols);
         const events: string[] = [];
         ws.onerror = () => { events.push('error'); };
@@ -106,9 +116,7 @@ async function expectHandshakeFailure(
         strictEqual(close.code, 1006);
         strictEqual(close.wasClean, false);
         deepStrictEqual(events, ['error']);
-    } finally {
-        server.close();
-    }
+    });
 }
 
 function wsConnect(url: string): Promise<WebSocket> {
@@ -223,95 +231,64 @@ for (const [name, payload, useListener] of [
     ['send/receive echo', 'hello-ws', false],
     ['addEventListener message works', 'via-add', true],
 ] as const) {
-    Deno.test({ name: `WebSocket: ${name}`, timeout: 10000 }, async () => {
-        const started = await startWSServer();
-        if (!started) return;
-        const { server, port } = started;
-        try {
-            const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
-            strictEqual(ws.readyState, WebSocket.OPEN);
-            strictEqual(ws.url, `ws://127.0.0.1:${port}/`);
-            const reply = await new Promise<unknown>((resolve) => {
-                const onMessage = (event: MessageEvent) => resolve(event.data);
-                if (useListener) ws.addEventListener('message', onMessage);
-                else ws.onmessage = onMessage;
-                ws.send(payload);
-            });
-            strictEqual(reply, payload);
-            ws.close();
-        } finally {
-            server.close();
-        }
-    });
+    Deno.test({ name: `WebSocket: ${name}`, timeout: 10000 }, () => withWSServer(startWSServer(), async (port) => {
+        const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
+        strictEqual(ws.readyState, WebSocket.OPEN);
+        strictEqual(ws.url, `ws://127.0.0.1:${port}/`);
+        const reply = await new Promise<unknown>((resolve) => {
+            const onMessage = (event: MessageEvent) => resolve(event.data);
+            if (useListener) ws.addEventListener('message', onMessage);
+            else ws.onmessage = onMessage;
+            ws.send(payload);
+        });
+        strictEqual(reply, payload);
+        ws.close();
+    }));
 }
 
-Deno.test({ name: 'WebSocket: send converts non-BufferSource values to text', timeout: 10000 }, async () => {
-    const started = await startWSServer();
-    if (!started) return;
-    const { server, port } = started;
-    try {
-        const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
-        for (const [input, expected] of [[123, '123'], [null, 'null'], [{ a: 1 }, '[object Object]']] as const) {
-            const reply = new Promise<string>((resolve) => { ws.onmessage = (event) => resolve(String(event.data)); });
-            ws.send(input as unknown as string);
-            strictEqual(await reply, expected);
-        }
-        throws(() => ws.send(Symbol('x') as unknown as string), TypeError);
-        ws.close();
-    } finally {
-        server.close();
+Deno.test({ name: 'WebSocket: send converts non-BufferSource values to text', timeout: 10000 }, () => withWSServer(startWSServer(), async (port) => {
+    const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
+    for (const [input, expected] of [[123, '123'], [null, 'null'], [{ a: 1 }, '[object Object]']] as const) {
+        const reply = new Promise<string>((resolve) => { ws.onmessage = (event) => resolve(String(event.data)); });
+        ws.send(input as unknown as string);
+        strictEqual(await reply, expected);
     }
-});
+    throws(() => ws.send(Symbol('x') as unknown as string), TypeError);
+    ws.close();
+}));
 
-Deno.test({ name: 'WebSocket: Blob bytes count synchronously in bufferedAmount', timeout: 10000 }, async () => {
-    const started = await startWSServer();
-    if (!started) return;
-    const { server, port } = started;
-    try {
-        const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
-        const reply = new Promise<void>((resolve) => { ws.onmessage = () => resolve(); });
-        const blob = new Blob([new Uint8Array([1, 2, 3, 4])]);
-        ws.send(blob);
-        strictEqual(ws.bufferedAmount, blob.size);
-        await reply;
-        strictEqual(ws.bufferedAmount, 0);
-        ws.close();
-    } finally {
-        server.close();
-    }
-});
+Deno.test({ name: 'WebSocket: Blob bytes count synchronously in bufferedAmount', timeout: 10000 }, () => withWSServer(startWSServer(), async (port) => {
+    const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
+    const reply = new Promise<void>((resolve) => { ws.onmessage = () => resolve(); });
+    const blob = new Blob([new Uint8Array([1, 2, 3, 4])]);
+    ws.send(blob);
+    strictEqual(ws.bufferedAmount, blob.size);
+    await reply;
+    strictEqual(ws.bufferedAmount, 0);
+    ws.close();
+}));
 
-Deno.test({ name: 'WebSocket: invalid UTF-8 text fails the connection with 1007', timeout: 10000 }, async () => {
-    const started = await startWSServer(new Uint8Array([0x81, 0x02, 0xc3, 0x28]));
-    if (!started) return;
-    const { server, port } = started;
-    try {
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
-        let messageSeen = false;
-        ws.onmessage = () => { messageSeen = true; };
-        const events: string[] = [];
-        const close = await new Promise<CloseEvent>((resolve) => {
-            ws.onclose = resolve;
-            ws.onerror = () => { events.push(`error:${ws.readyState}`); };
-        });
-        strictEqual(messageSeen, false);
-        strictEqual(close.code, 1006);
-        strictEqual(close.wasClean, false);
-        deepStrictEqual(events, ['error:3']);
-    } finally {
-        server.close();
-    }
-});
+Deno.test({ name: 'WebSocket: invalid UTF-8 text fails the connection with 1007', timeout: 10000 }, () => withWSServer(startWSServer(new Uint8Array([0x81, 0x02, 0xc3, 0x28])), async (port) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
+    let messageSeen = false;
+    ws.onmessage = () => { messageSeen = true; };
+    const events: string[] = [];
+    const close = await new Promise<CloseEvent>((resolve) => {
+        ws.onclose = resolve;
+        ws.onerror = () => { events.push(`error:${ws.readyState}`); };
+    });
+    strictEqual(messageSeen, false);
+    strictEqual(close.code, 1006);
+    strictEqual(close.wasClean, false);
+    deepStrictEqual(events, ['error:3']);
+}));
 
-Deno.test({ name: 'WebSocket: data coalesced after CLOSE is discarded', timeout: 10000 }, async () => {
+Deno.test({ name: 'WebSocket: data coalesced after CLOSE is discarded', timeout: 10000 }, () => {
     const closeThenText = new Uint8Array([
         0x88, 0x02, 0x03, 0xe8,
         0x81, 0x04, 0x6c, 0x61, 0x74, 0x65,
     ]);
-    const started = await startWSServer(closeThenText);
-    if (!started) return;
-    const { server, port } = started;
-    try {
+    return withWSServer(startWSServer(closeThenText), async (port) => {
         const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
         let messageSeen = false;
         ws.onmessage = () => { messageSeen = true; };
@@ -319,149 +296,105 @@ Deno.test({ name: 'WebSocket: data coalesced after CLOSE is discarded', timeout:
         strictEqual(close.code, 1000);
         strictEqual(close.wasClean, true);
         strictEqual(messageSeen, false);
-    } finally {
-        server.close();
-    }
+    });
 });
 
-Deno.test({ name: 'WebSocket: close fires onclose event', timeout: 10000 }, async () => {
-    const started = await startWSServer();
-    if (!started) return;
-    const { server, port } = started;
-    try {
-        const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
-        const closeEv = await new Promise<any>((resolve) => {
-            ws.onclose = (ev) => resolve(ev);
-            ws.close(1000, 'normal');
-        });
-        strictEqual(ws.readyState, WebSocket.CLOSED);
-        strictEqual(closeEv.code, 1000);
-        strictEqual(closeEv.reason, 'normal');
-        strictEqual(closeEv.wasClean, true);
-    } finally {
-        server.close();
-    }
-});
+Deno.test({ name: 'WebSocket: close fires onclose event', timeout: 10000 }, () => withWSServer(startWSServer(), async (port) => {
+    const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
+    const closeEv = await new Promise<any>((resolve) => {
+        ws.onclose = (ev) => resolve(ev);
+        ws.close(1000, 'normal');
+    });
+    strictEqual(ws.readyState, WebSocket.CLOSED);
+    strictEqual(closeEv.code, 1000);
+    strictEqual(closeEv.reason, 'normal');
+    strictEqual(closeEv.wasClean, true);
+}));
 
-Deno.test({ name: 'WebSocket: bufferedAmount counts payload bytes and excludes CLOSE', timeout: 10000 }, async () => {
-    const started = await startWSServer();
-    if (!started) return;
-    const { server, port } = started;
-    try {
-        const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
-        const echoed = new Promise<void>((resolve) => { ws.onmessage = () => resolve(); });
-        ws.send('x');
-        strictEqual(ws.bufferedAmount, 1, 'frame header and mask must not count');
-        await echoed;
-        strictEqual(ws.bufferedAmount, 0);
-        ws.close();
-        strictEqual(ws.bufferedAmount, 0, 'CLOSE control frame must not count');
-    } finally {
-        server.close();
-    }
-});
+Deno.test({ name: 'WebSocket: bufferedAmount counts payload bytes and excludes CLOSE', timeout: 10000 }, () => withWSServer(startWSServer(), async (port) => {
+    const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
+    const echoed = new Promise<void>((resolve) => { ws.onmessage = () => resolve(); });
+    ws.send('x');
+    strictEqual(ws.bufferedAmount, 1, 'frame header and mask must not count');
+    await echoed;
+    strictEqual(ws.bufferedAmount, 0);
+    ws.close();
+    strictEqual(ws.bufferedAmount, 0, 'CLOSE control frame must not count');
+}));
 
-Deno.test({ name: 'WebSocket upstream: echoes Uint8Array as Blob by default', timeout: 10000 }, async () => {
-    const started = await startWSServer();
-    if (!started) return;
-    const { server, port } = started;
-    try {
-        const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
-        strictEqual(ws.binaryType, 'blob');
-        const reply = await new Promise<Blob>((resolve) => {
-            ws.onmessage = (ev) => resolve(ev.data as Blob);
-            ws.send(new Uint8Array([102, 111, 111]));
-        });
-        ok(reply instanceof Blob);
-        strictEqual(await reply.text(), 'foo');
-        ws.close();
-    } finally {
-        server.close();
-    }
-});
+Deno.test({ name: 'WebSocket upstream: echoes Uint8Array as Blob by default', timeout: 10000 }, () => withWSServer(startWSServer(), async (port) => {
+    const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
+    strictEqual(ws.binaryType, 'blob');
+    const reply = await new Promise<Blob>((resolve) => {
+        ws.onmessage = (ev) => resolve(ev.data as Blob);
+        ws.send(new Uint8Array([102, 111, 111]));
+    });
+    ok(reply instanceof Blob);
+    strictEqual(await reply.text(), 'foo');
+    ws.close();
+}));
 
-Deno.test({ name: 'WebSocket upstream: echoes Blob and ArrayBuffer as ArrayBuffer when requested', timeout: 10000 }, async () => {
-    const started = await startWSServer();
-    if (!started) return;
-    const { server, port } = started;
-    try {
-        const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
-        strictEqual(ws.binaryType, 'blob');
-        ws.binaryType = 'arraybuffer';
-        strictEqual(ws.binaryType, 'arraybuffer');
-        ws.binaryType = 'blob';
-        strictEqual(ws.binaryType, 'blob');
-        ws.binaryType = 'arraybuffer';
+Deno.test({ name: 'WebSocket upstream: echoes Blob and ArrayBuffer as ArrayBuffer when requested', timeout: 10000 }, () => withWSServer(startWSServer(), async (port) => {
+    const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
+    strictEqual(ws.binaryType, 'blob');
+    ws.binaryType = 'arraybuffer';
+    strictEqual(ws.binaryType, 'arraybuffer');
+    ws.binaryType = 'blob';
+    strictEqual(ws.binaryType, 'blob');
+    ws.binaryType = 'arraybuffer';
 
-        const blobReply = await new Promise<ArrayBuffer>((resolve) => {
-            ws.onmessage = (ev) => resolve(ev.data as ArrayBuffer);
-            ws.send(new Blob(['foo']));
-        });
-        deepStrictEqual(new Uint8Array(blobReply), new Uint8Array([102, 111, 111]));
+    const blobReply = await new Promise<ArrayBuffer>((resolve) => {
+        ws.onmessage = (ev) => resolve(ev.data as ArrayBuffer);
+        ws.send(new Blob(['foo']));
+    });
+    deepStrictEqual(new Uint8Array(blobReply), new Uint8Array([102, 111, 111]));
 
-        const arrayBufferReply = await new Promise<ArrayBuffer>((resolve) => {
-            ws.onmessage = (ev) => resolve(ev.data as ArrayBuffer);
-            ws.send(new Uint8Array([98, 97, 114]).buffer);
-        });
-        deepStrictEqual(new Uint8Array(arrayBufferReply), new Uint8Array([98, 97, 114]));
-        ws.close();
-    } finally {
-        server.close();
-    }
-});
+    const arrayBufferReply = await new Promise<ArrayBuffer>((resolve) => {
+        ws.onmessage = (ev) => resolve(ev.data as ArrayBuffer);
+        ws.send(new Uint8Array([98, 97, 114]).buffer);
+    });
+    deepStrictEqual(new Uint8Array(arrayBufferReply), new Uint8Array([98, 97, 114]));
+    ws.close();
+}));
 
-Deno.test({ name: 'WebSocket: preserves Blob send order and flushes accepted data before CLOSE', timeout: 10000 }, async () => {
-    const started = await startWSServer();
-    if (!started) return;
-    const { server, port } = started;
-    try {
-        const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
-        ws.binaryType = 'arraybuffer';
-        const messages: string[] = [];
-        const received = new Promise<void>((resolve) => {
-            ws.onmessage = (event) => {
-                const value = typeof event.data === 'string'
-                    ? event.data
-                    : String.fromCharCode(...new Uint8Array(event.data as ArrayBuffer));
-                messages.push(value);
-                if (messages.length === 2) resolve();
-            };
-        });
-        const closed = new Promise<CloseEvent>((resolve) => { ws.onclose = resolve; });
-        ws.send(new Blob(['first']));
-        ws.send('second');
-        ws.close(1000, 'done');
-        await received;
-        const close = await closed;
-        deepStrictEqual(messages, ['first', 'second']);
-        strictEqual(close.code, 1000);
-        strictEqual(close.wasClean, true);
-    } finally {
-        server.close();
-    }
-});
+Deno.test({ name: 'WebSocket: preserves Blob send order and flushes accepted data before CLOSE', timeout: 10000 }, () => withWSServer(startWSServer(), async (port) => {
+    const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
+    ws.binaryType = 'arraybuffer';
+    const messages: string[] = [];
+    const received = new Promise<void>((resolve) => {
+        ws.onmessage = (event) => {
+            const value = typeof event.data === 'string'
+                ? event.data
+                : String.fromCharCode(...new Uint8Array(event.data as ArrayBuffer));
+            messages.push(value);
+            if (messages.length === 2) resolve();
+        };
+    });
+    const closed = new Promise<CloseEvent>((resolve) => { ws.onclose = resolve; });
+    ws.send(new Blob(['first']));
+    ws.send('second');
+    ws.close(1000, 'done');
+    await received;
+    const close = await closed;
+    deepStrictEqual(messages, ['first', 'second']);
+    strictEqual(close.code, 1000);
+    strictEqual(close.wasClean, true);
+}));
 
-Deno.test({ name: 'WebSocket: missing CLOSE response becomes an abnormal empty-reason close', timeout: 10000 }, async () => {
-    const started = await startWSServer(undefined, { echoClose: false });
-    if (!started) return;
-    const { server, port } = started;
-    try {
-        const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
-        const events: string[] = [];
-        ws.onerror = () => { events.push('error'); };
-        const closed = new Promise<CloseEvent>((resolve) => {
-            ws.onclose = (event) => { events.push('close'); resolve(event); };
-        });
-        ws.close(1000, 'local reason');
-        const close = await closed;
-        deepStrictEqual(events, ['error', 'close']);
-        strictEqual(close.code, 1006);
-        strictEqual(close.reason, '');
-        strictEqual(close.wasClean, false);
-    } finally {
-        server.close();
-    }
-});
+Deno.test({ name: 'WebSocket: missing CLOSE response becomes an abnormal empty-reason close', timeout: 10000 }, () => withWSServer(startWSServer(undefined, { echoClose: false }), async (port) => {
+    const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
+    const events: string[] = [];
+    ws.onerror = () => { events.push('error'); };
+    const closed = new Promise<CloseEvent>((resolve) => {
+        ws.onclose = (event) => { events.push('close'); resolve(event); };
+    });
+    ws.close(1000, 'local reason');
+    const close = await closed;
+    deepStrictEqual(events, ['error', 'close']);
+    strictEqual(close.code, 1006);
+    strictEqual(close.reason, '');
+    strictEqual(close.wasClean, false);
+}));
 
 Deno.test({ name: 'WebSocketStream: abnormal connection rejects opened and closed', timeout: 10000 }, async () => {
     const stream = new WebSocketStream('ws://127.0.0.1:1/');
