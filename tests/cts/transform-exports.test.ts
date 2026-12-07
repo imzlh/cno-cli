@@ -32,28 +32,30 @@ Deno.test('cts: TransformError carries fileName/line/column on syntax error', ()
 
 // --- 2. Transformer: strips a shebang line before parsing ------------------
 
+const shebangLineBreaks = ['\n', '\r\n', '\r', '\u2028', '\u2029'];
+
 Deno.test('cts: transformer strips shebang before transform', () => {
     const t = new Transformer();
-    const code = '#!/usr/bin/env node\nconst a: number = 1;';
-    const out = t.transform(code, 'she.ts');
-    ok(!out.startsWith('#!'), 'shebang must be stripped');
-    ok(out.includes('const a = 1') || out.includes('const a: number = 1') || out.includes('number = 1'),
-        'transformed body must remain');
+    for (const lineBreak of shebangLineBreaks) {
+        const out = t.transform(`#!/usr/bin/env node${lineBreak}const a: number = 1;`, 'she.ts');
+        strictEqual(out, `${lineBreak}const a = 1;`);
+        strictEqual(t.transform(`#!/usr/bin/env node${lineBreak}`, 'she.ts'), lineBreak);
+    }
+    strictEqual(t.transform('#!/usr/bin/env node', 'she.ts'), '');
 });
 
 Deno.test('cts: passthrough byte sources strip shebangs', () => {
     const t = new Transformer({ sourceMaps: false });
-    const source = '#!/usr/bin/env node\nexport const value = 1;\n';
-    const output = t.transformBytes(engine.encodeString(source), 'plain.js');
-    const code = typeof output === 'string' ? output : engine.decodeString(output);
-    ok(!code.startsWith('#!'), 'passthrough bytes must not expose a shebang to QuickJS');
-    ok(code.includes('export const value = 1;'), code);
-
-    const extensionless = t.transformBytes(engine.encodeString(source), 'entry');
-    const extensionlessCode = typeof extensionless === 'string'
-        ? extensionless
-        : engine.decodeString(extensionless);
-    ok(!extensionlessCode.startsWith('#!'), extensionlessCode);
+    for (const lineBreak of ['', ...shebangLineBreaks]) {
+        for (const body of lineBreak === '' ? [''] : ['', 'export const value = 1;\n']) {
+            const source = engine.encodeString(`#!/usr/bin/env node${lineBreak}${body}`);
+            const expected = `${lineBreak}${body}`;
+            for (const filename of ['plain.js', 'entry']) {
+                strictEqual(t.transformBytes(source, filename), expected);
+                strictEqual(t.transformCaptureBytes(source, filename)?.code, expected);
+            }
+        }
+    }
 });
 
 Deno.test('cts: transformer loads OXC lazily only for transformable source', () => {
@@ -102,6 +104,7 @@ Deno.test('cts: decorator transforms pass their source language directly to OXC'
         const transformer = new Transformer({ sourceMaps: false });
         transformer.setOxc(new OxcTranspiler({
             version: 'test',
+            maxSourceKind: 4,
             transpile(code, options) {
                 received = code;
                 kind = options?.kind;
@@ -113,7 +116,7 @@ Deno.test('cts: decorator transforms pass their source language directly to OXC'
         strictEqual(output, received);
         ok(output.includes('@dec class Subject {}'), output);
         ok(output.includes('import unused = require("./side-effect.js")'), output);
-        strictEqual(kind, filename.endsWith('.tsx') ? 'tsx' : 'ts');
+        strictEqual(kind, filename.endsWith('.cts') ? 'cts' : filename.endsWith('.tsx') ? 'tsx' : 'ts');
     }
 });
 
