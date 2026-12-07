@@ -27,27 +27,6 @@ Deno.test({ name: 'fs: sync read/write/stat/unlink round-trip', ignore: false },
     });
 });
 
-Deno.test({ name: 'fs: readdir returns entries and Dirent names', timeout: 10000 }, () => {
-    return withTempDir('node-fs', (root) => {
-        touch(root, 'one.txt');
-        touch(root, 'two.txt');
-        fs.mkdirSync(join(root, 'dir'));
-
-        const names = fs.readdirSync(root).sort();
-        ok(names.includes('one.txt'));
-        ok(names.includes('two.txt'));
-        ok(names.includes('dir'));
-
-        const dirents = fs.readdirSync(root, { withFileTypes: true });
-        for (const d of dirents) {
-            ok(d instanceof fs.Dirent);
-            ok(typeof d.name === 'string' && d.name.length > 0);
-        }
-        ok(dirents.find((d) => d.name === 'dir')?.isDirectory());
-        ok(dirents.find((d) => d.name === 'one.txt')?.isFile());
-    });
-});
-
 // --- stream: pipeline + transform -----------------------------------------
 
 Deno.test({ name: 'stream: pipeline transforms chunks through PassThrough and resolves', timeout: 10000 }, async () => {
@@ -75,16 +54,4 @@ Deno.test({ name: 'stream: pipeline rejects when source errors', timeout: 10000 
     await rejects(new Promise<void>((resolve, reject) => {
         stream.pipeline(src, dst, (err) => (err ? reject(err) : resolve()));
     }), { message: /boom/ });
-});
-
-// --- events: EventEmitter edge cases --------------------------------------
-
-Deno.test({ name: 'events: removeAllListeners clears all', timeout: 10000 }, () => {
-    const { EventEmitter } = require('node:events') as typeof import('node:events');
-    const ee = new EventEmitter();
-    ee.on('e', () => {});
-    ee.on('e', () => {});
-    strictEqual(ee.listenerCount('e'), 2);
-    ee.removeAllListeners('e');
-    strictEqual(ee.listenerCount('e'), 0);
 });

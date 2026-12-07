@@ -444,6 +444,12 @@ Deno.test('events: _events matches Node\'s null-prototype object representation'
     strictEqual('a' in store, false);
 
     emitter.on('b', first);
+    emitter.on('b', second);
+    strictEqual(emitter.listenerCount('b'), 2);
+    emitter.removeAllListeners('b');
+    strictEqual(emitter.listenerCount('b'), 0);
+    strictEqual(emitter.listenerCount(sym), 1);
+    emitter.on('b', first);
     emitter.removeAllListeners();
     deepStrictEqual(emitter.eventNames(), []);
     strictEqual(emitter.listenerCount('b'), 0);

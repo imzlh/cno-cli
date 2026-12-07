@@ -1,5 +1,5 @@
 import { deepStrictEqual, strictEqual, ok, rejects } from 'node:assert';
-import { constants, readFileSync, realpathSync } from 'node:fs';
+import { constants, Dirent, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
@@ -43,15 +43,21 @@ Deno.test('fsp: symlink metadata and target resolution', async () => {
     });
 });
 
-Deno.test('fsp: readdir with withFileTypes returns Dirent objects', async () => {
+Deno.test('fs: sync and promise readdir preserve names and entry types', async () => {
     await withTempDir('fsp-readdir', async (root) => {
         await fsp.writeFile(join(root, 'f1'), '1');
         await fsp.writeFile(join(root, 'f2'), '2');
         await fsp.mkdir(join(root, 'd'));
-        const ents = await fsp.readdir(root, { withFileTypes: true });
-        deepStrictEqual(ents.map((entry) => entry.name).sort(), ['d', 'f1', 'f2']);
-        ok(ents.find((e) => e.name === 'd')?.isDirectory());
-        ok(ents.find((e) => e.name === 'f1')?.isFile());
+        deepStrictEqual(readdirSync(root).sort(), ['d', 'f1', 'f2']);
+        for (const entries of [
+            readdirSync(root, { withFileTypes: true }),
+            await fsp.readdir(root, { withFileTypes: true }),
+        ]) {
+            deepStrictEqual(entries.map((entry) => entry.name).sort(), ['d', 'f1', 'f2']);
+            for (const entry of entries) ok(entry instanceof Dirent);
+            ok(entries.find((entry) => entry.name === 'd')?.isDirectory());
+            ok(entries.find((entry) => entry.name === 'f1')?.isFile());
+        }
     });
 });
 
