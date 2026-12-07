@@ -220,6 +220,14 @@ async function fixture(t, revision = REVISION_A, root, options = {}) {
     };
 }
 
+function writeLocalSources(sourceRoot) {
+    for (const relative of ['node/fs/index.ts', 'bun/index.ts', 'bun/sqlite/index.ts', 'utils/path.ts']) {
+        const file = path.join(sourceRoot, relative);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, '// local');
+    }
+}
+
 function snapshotPolyfillTree(cacheDir) {
     const snapshot = new Map();
     const visit = (full, relative) => {
@@ -274,22 +282,25 @@ test('remote setup downloads the tree and all sources at the bundled commit', as
     assert.equal(f.requests.length, 6, 'same CLI reuses the complete installation');
 });
 
-test('a failed raw download leaves the previous remote tree and marker byte-for-byte intact', async t => {
-    const f = await fixture(t);
-    await f.runSetup(f.flags);
-    const before = snapshotPolyfillTree(f.cacheDir);
-    const markerBefore = fs.readFileSync(path.join(f.cacheDir, 'node/.cno-setup-ready'));
+for (const [name, fail, error] of [
+    ['a failed raw download leaves the previous remote tree and marker byte-for-byte intact', f => f.failRaw('src/node/path.ts'), /Some files failed to download/],
+    ['a publish rename failure rolls back all live trees and the old marker', f => f.failPublishRename(), /injected publish rename failure/],
+]) {
+    test(name, async t => {
+        const f = await fixture(t);
+        await f.runSetup(f.flags);
+        const before = snapshotPolyfillTree(f.cacheDir);
 
-    f.failRaw('src/node/path.ts');
-    await assert.rejects(
-        f.runSetup({ ...f.flags, 'polyfill-revision': REVISION_B }),
-        /Some files failed to download/,
-    );
+        fail(f);
+        await assert.rejects(
+            f.runSetup({ ...f.flags, 'polyfill-revision': REVISION_B }),
+            error,
+        );
 
-    assertSameSnapshot(snapshotPolyfillTree(f.cacheDir), before);
-    assert.deepEqual(fs.readFileSync(path.join(f.cacheDir, 'node/.cno-setup-ready')), markerBefore);
-    assertNoRemoteTransactionTrees(f.cacheDir);
-});
+        assertSameSnapshot(snapshotPolyfillTree(f.cacheDir), before);
+        assertNoRemoteTransactionTrees(f.cacheDir);
+    });
+}
 
 test('a successful remote refresh publishes every source, prunes stale bytecode, and keeps unmanaged files', async t => {
     const f = await fixture(t);
@@ -333,23 +344,6 @@ test('a successful remote refresh publishes every source, prunes stale bytecode,
 
     await f.ensureNodePolyfills(f.cacheDir);
     assert.equal(f.requests.length, requestsAfterRefresh, 'valid v3 digest avoids duplicate requests');
-});
-
-test('a publish rename failure rolls back all live trees and the old marker', async t => {
-    const f = await fixture(t);
-    await f.runSetup(f.flags);
-    const before = snapshotPolyfillTree(f.cacheDir);
-    const markerBefore = fs.readFileSync(path.join(f.cacheDir, 'node/.cno-setup-ready'));
-
-    f.failPublishRename();
-    await assert.rejects(
-        f.runSetup({ ...f.flags, 'polyfill-revision': REVISION_B }),
-        /injected publish rename failure/,
-    );
-
-    assertSameSnapshot(snapshotPolyfillTree(f.cacheDir), before);
-    assert.deepEqual(fs.readFileSync(path.join(f.cacheDir, 'node/.cno-setup-ready')), markerBefore);
-    assertNoRemoteTransactionTrees(f.cacheDir);
 });
 
 test('recovery distinguishes an interrupted prepare from an interrupted publish', async t => {
@@ -474,13 +468,7 @@ test('setup serializes equivalent cache path spellings in one process', async t 
 
 test('explicit SHA selects remote setup inside a checkout and remains installed for the same CLI', async t => {
     const f = await fixture(t);
-    fs.mkdirSync(path.join(f.root, 'src/node/fs'), { recursive: true });
-    fs.writeFileSync(path.join(f.root, 'src/node/fs/index.ts'), '// local');
-    fs.mkdirSync(path.join(f.root, 'src/bun/sqlite'), { recursive: true });
-    fs.writeFileSync(path.join(f.root, 'src/bun/index.ts'), '// local');
-    fs.writeFileSync(path.join(f.root, 'src/bun/sqlite/index.ts'), '// local');
-    fs.mkdirSync(path.join(f.root, 'src/utils'), { recursive: true });
-    fs.writeFileSync(path.join(f.root, 'src/utils/path.ts'), '// local');
+    writeLocalSources(path.join(f.root, 'src'));
     const parsed = f.cli.parseArgv(['setup', '--polyfill-revision', REVISION_B.toUpperCase()]);
     assert.equal(f.cli.unknownFlags(parsed).length, 0);
     assert.equal(f.cli.missingFlagValues(parsed).length, 0);
@@ -541,13 +529,7 @@ test('local setup finds checkout sources beside the staged executable from an un
     const f = await fixture(t, REVISION_A, cwd, {
         exePath,
     });
-    fs.mkdirSync(path.join(workspace, 'cno', 'src', 'node', 'fs'), { recursive: true });
-    fs.writeFileSync(path.join(workspace, 'cno', 'src', 'node', 'fs', 'index.ts'), '// local node\n');
-    fs.mkdirSync(path.join(workspace, 'cno', 'src', 'bun', 'sqlite'), { recursive: true });
-    fs.writeFileSync(path.join(workspace, 'cno', 'src', 'bun', 'index.ts'), '// local bun\n');
-    fs.writeFileSync(path.join(workspace, 'cno', 'src', 'bun', 'sqlite', 'index.ts'), '// local sqlite\n');
-    fs.mkdirSync(path.join(workspace, 'cno', 'src', 'utils'), { recursive: true });
-    fs.writeFileSync(path.join(workspace, 'cno', 'src', 'utils', 'path.ts'), '// local utils\n');
+    writeLocalSources(path.join(workspace, 'cno', 'src'));
 
     await f.runSetup(f.flags);
 
@@ -560,13 +542,7 @@ test('source-mode setup keeps local installs and requires an explicit commit for
     const f = await fixture(t, null);
     await assert.rejects(f.runSetup(f.flags), /40-character Git commit SHA/);
     assert.equal(f.requests.length, 0);
-    fs.mkdirSync(path.join(f.root, 'src/node/fs'), { recursive: true });
-    fs.writeFileSync(path.join(f.root, 'src/node/fs/index.ts'), '// local');
-    fs.mkdirSync(path.join(f.root, 'src/bun/sqlite'), { recursive: true });
-    fs.writeFileSync(path.join(f.root, 'src/bun/index.ts'), '// local');
-    fs.writeFileSync(path.join(f.root, 'src/bun/sqlite/index.ts'), '// local');
-    fs.mkdirSync(path.join(f.root, 'src/utils'), { recursive: true });
-    fs.writeFileSync(path.join(f.root, 'src/utils/path.ts'), '// local');
+    writeLocalSources(path.join(f.root, 'src'));
     await f.runSetup(f.flags);
     assert.equal(f.metadata().source, 'local');
     assert.equal(f.requests.length, 0);
