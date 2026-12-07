@@ -54,11 +54,23 @@ Deno.test('fs streams: null path without an fd fails synchronously', () => {
 });
 
 Deno.test('fs streams: fd values are validated synchronously', () => {
+    const invalidFds: Array<[number, string]> = [
+        [-1, '-1'],
+        [1.5, '1.5'],
+        [NaN, 'NaN'],
+        [2147483648, '2_147_483_648'],
+        [-2147483648, '-2_147_483_648'],
+        [Infinity, 'Infinity'],
+    ];
     for (const create of [createReadStream, createWriteStream]) {
-        for (const fd of [-1, 1.5, NaN, 2147483648]) {
+        for (const [fd, received] of invalidFds) {
             throws(
                 () => create(null as never, { fd }),
-                { code: 'ERR_OUT_OF_RANGE' },
+                {
+                    code: 'ERR_OUT_OF_RANGE',
+                    message: 'The value of "fd" is out of range. It must be >= 0 && <= 2147483647. '
+                        + `Received ${received}`,
+                },
             );
         }
     }

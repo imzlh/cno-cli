@@ -242,24 +242,26 @@ Deno.test({ name: 'deno: KV atomic U64 mutations wrap and reject non-U64 types',
 }));
 
 Deno.test({ name: 'deno: KV key ordering follows Deno key type ordering', timeout: 10000 }, () => withKv('key-ordering', async (kv) => {
-    const committed = await kv.atomic()
+    const bigints = [-65536n, -256n, -1n, 0n, 1n, 255n, 256n, 65536n];
+    const operation = kv.atomic()
         .set([new Uint8Array(1)], 0)
         .set(['a'], 0)
-        .set([1n], 0)
         .set([3.14], 0)
         .set([false], 0)
-        .set([true], 0)
-        .commit();
+        .set([true], 0);
+    for (const value of [...bigints].reverse()) operation.set([value], value);
+    const committed = await operation.commit();
     ok(committed.ok);
 
     deepStrictEqual((await collect(kv.list({ prefix: [] }))).map((entry) => entry.key), [
         [new Uint8Array(1)],
         ['a'],
-        [1n],
+        ...bigints.map(value => [value]),
         [3.14],
         [false],
         [true],
     ]);
+    for (const value of bigints) strictEqual((await kv.get([value])).value, value);
 }));
 
 Deno.test({ name: 'deno: KV list selectors batch limits cursors and reverse iteration', timeout: 10000 }, () => withKv('list-boundaries', async (kv) => {
