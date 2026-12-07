@@ -2,22 +2,8 @@ import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { createServer, request } from 'node:http';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { listenPort as listen, close } from '../_helpers/network';
 import { withTempDir } from '../_helpers/temp';
-
-function listen(server: ReturnType<typeof createServer>): Promise<number> {
-    return new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', () => {
-            const address = server.address();
-            if (!address || typeof address === 'string') reject(new Error('server did not expose a port'));
-            else resolve(address.port);
-        });
-    });
-}
-
-function close(server: ReturnType<typeof createServer>): Promise<void> {
-    return new Promise((resolve) => server.close(() => resolve()));
-}
 
 async function withHttpServer(fn: (baseUrl: string) => Promise<void>): Promise<void> {
     const server = createServer((req, res) => {

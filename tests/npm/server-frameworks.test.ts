@@ -1,5 +1,6 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { request } from 'node:http';
+import { listenPort as listen, close } from '../_helpers/network';
 
 function requestBody(url: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ status: number; headers: Record<string, string | string[]>; body: string }> {
     return new Promise((resolve, reject) => {
@@ -26,21 +27,6 @@ function requestBody(url: string, options: { method?: string; headers?: Record<s
         if (options.body !== undefined) req.end(options.body);
         else req.end();
     });
-}
-
-function listen(server: { listen: (...args: any[]) => any; address: () => any; once: (event: string, listener: (...args: any[]) => void) => any }): Promise<number> {
-    return new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', () => {
-            const address = server.address();
-            if (!address || typeof address === 'string') reject(new Error('server did not expose a port'));
-            else resolve(address.port);
-        });
-    });
-}
-
-function close(server: { close: (callback: () => void) => void }): Promise<void> {
-    return new Promise((resolve) => server.close(() => resolve()));
 }
 
 Deno.test({ name: 'express: routes JSON requests through node:http server', timeout: 60000 }, async () => {

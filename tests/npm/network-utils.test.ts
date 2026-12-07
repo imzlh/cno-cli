@@ -2,6 +2,7 @@ import { ok, strictEqual } from 'node:assert';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import * as net from 'node:net';
+import { listenPort as listen, close } from '../_helpers/network';
 
 const ssl = import.meta.use('ssl');
 
@@ -13,21 +14,6 @@ Deno.test({ name: 'tough-cookie: stores and matches scoped cookies', timeout: 30
     strictEqual(cookie, 'sid=abc');
     strictEqual(await jar.getCookieString('https://example.test/other'), '');
 });
-
-function listen(server: http.Server | https.Server | net.Server): Promise<number> {
-    return new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', () => {
-            const address = server.address();
-            if (!address || typeof address === 'string') reject(new Error('server did not expose a port'));
-            else resolve(address.port);
-        });
-    });
-}
-
-function close(server: http.Server | https.Server | net.Server): Promise<void> {
-    return new Promise((resolve) => server.close(() => resolve()));
-}
 
 function readHttp(url: string, options: http.RequestOptions | https.RequestOptions = {}): Promise<string> {
     return new Promise((resolve, reject) => {

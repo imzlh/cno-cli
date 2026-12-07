@@ -7,6 +7,17 @@ export function listen(server: Server, port = 0, host = '127.0.0.1'): Promise<vo
     });
 }
 
+export function listenPort(server: Server): Promise<number> {
+    return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+            const address = server.address();
+            if (!address || typeof address === 'string') reject(new Error('server did not expose a port'));
+            else resolve(address.port);
+        });
+    });
+}
+
 export function close(server: Server): Promise<void> {
     return new Promise((resolve) => server.close(() => resolve()));
 }
