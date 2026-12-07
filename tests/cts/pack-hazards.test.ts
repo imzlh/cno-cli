@@ -11,7 +11,7 @@ import {
     encodePack,
     type PackManifest,
 } from '../../cts/src/pack/format.ts';
-import { bytesEqual, hasExpectedContent, safeExtractBaseName } from '../../cts/src/pack/integrity.ts';
+import { hasExpectedContent, safeExtractBaseName } from '../../cts/src/pack/integrity.ts';
 import { attributeViewId } from '../../cts/src/pack/identity.ts';
 import { sizeBucketForModule, summarizePackSizes } from '../../src/loader/pack-size.ts';
 import { stripSourceMappingURL } from '../../src/loader/pack-sourcemap.ts';
@@ -109,8 +109,6 @@ Deno.test('pack integrity: full-byte compare rejects same-length tamper', () => 
         ok(!hasExpectedContent(path, bad));
         writeFileSync(path, bad);
         ok(!hasExpectedContent(path, good));
-        ok(bytesEqual(good, good));
-        ok(!bytesEqual(good, bad));
         strictEqual(safeExtractBaseName('pack:/../../etc/passwd', 3), '3-passwd');
         strictEqual(safeExtractBaseName('pack:/mod.ts?query', 0), '0-mod.ts');
     } finally {

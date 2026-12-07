@@ -64,17 +64,3 @@ Deno.test('deno upstream: child process ppid matches parent pid', async () => {
     strictEqual(child.success, true);
     strictEqual(Number(decodeUtf8(child.stdout).trim()), Deno.pid);
 });
-
-Deno.test('deno upstream: timer web compatibility edge cases', async () => {
-    for (const thisArg of [null, undefined, globalThis]) {
-        await new Promise<void>((resolve) => {
-            setTimeout.call(thisArg, () => resolve(), 1);
-        });
-    }
-
-    // Node and Deno accept arbitrary timer receivers, as fake-timer libraries require.
-    for (const thisArg of [0, '', true, false, {}, [], 'foo', () => {}, Object.prototype]) {
-        const handle = setTimeout.call(thisArg, () => {}, 1);
-        clearTimeout(handle);
-    }
-});

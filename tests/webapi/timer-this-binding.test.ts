@@ -5,7 +5,7 @@ const globalTimers = globalThis as unknown as Pick<typeof timers,
     'setTimeout' | 'setInterval' | 'setImmediate' | 'clearTimeout' | 'clearInterval' | 'clearImmediate'>;
 
 // Timer entry points accept arbitrary receivers, including fake-timer tables.
-const receivers: unknown[] = [null, undefined, globalThis, {}, timers, 42, 0, '', true, false, [], 'foo', () => {}];
+const receivers: unknown[] = [null, undefined, globalThis, {}, timers, 42, 0, '', true, false, [], 'foo', () => {}, Object.prototype];
 
 for (const [name, facade] of [['global', globalTimers], ['node:timers', timers]] as const) {
     Deno.test(`timers this-binding: ${name} exports accept every receiver`, () => {
@@ -43,7 +43,7 @@ Deno.test('timers this-binding: global Immediate callback receives its handle', 
 
 Deno.test('timers this-binding: timers fire through explicit and method receivers', async () => {
     const table = { setTimeout: globalTimers.setTimeout };
-    for (const receiver of [null, globalThis, table]) {
+    for (const receiver of [null, undefined, globalThis, table]) {
         let handle: ReturnType<typeof globalTimers.setTimeout> | undefined;
         let deadline: ReturnType<typeof globalTimers.setTimeout> | undefined;
         try {

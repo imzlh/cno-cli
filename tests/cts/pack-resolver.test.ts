@@ -9,6 +9,7 @@ import { PayloadKind } from '../../cts/src/model/module.ts';
 import { PackHandler } from '../../cts/src/resolve/protocols/pack.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
 import { createLoaderApplication } from '../../src/loader/application.ts';
+import { concatBytes } from '../_helpers/bytes.ts';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 
 function source(): PackModuleEntry {
@@ -122,12 +123,7 @@ Deno.test('pack resolver: repeated static imports retain their edge occurrence',
             ranges.set(id, { offset, length: source.byteLength });
             offset += source.byteLength;
         }
-        const blob = new Uint8Array(offset);
-        offset = 0;
-        for (const source of sources) {
-            blob.set(source, offset);
-            offset += source.byteLength;
-        }
+        const blob = concatBytes(sources);
         const profile = application.resolver.profileForRequest({ operation: 0 });
         const manifest: PackManifest = {
             entry,
@@ -153,7 +149,6 @@ Deno.test('pack resolver: repeated static imports retain their edge occurrence',
 
         const namespace = await application.runtime.evaluateEntry(entry, join(root, '<entry>'));
         strictEqual(namespace.result, 'shared:shared');
-        strictEqual(occurrences.length, 2);
         strictEqual(occurrences.sort().join(','), '0,1');
     } finally {
         PackHandler.prototype.resolveEdge = originalResolveEdge;
@@ -189,12 +184,7 @@ Deno.test('pack resolver: erased TS imports keep later pack-edge occurrences', a
             };
             offset += bytes.byteLength;
         });
-        const blob = new Uint8Array(offset);
-        offset = 0;
-        for (const bytes of sourceBytes) {
-            blob.set(bytes, offset);
-            offset += bytes.byteLength;
-        }
+        const blob = concatBytes(sourceBytes);
         const profile = application.resolver.profileForRequest({ operation: 0 });
         const manifest: PackManifest = {
             entry,

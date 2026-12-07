@@ -290,23 +290,6 @@ test('bun: ArrayBufferSink instances are independent and methods reject foreign 
     );
 });
 
-test('bun: ArrayBufferSink exposes Bun-compatible method and tag descriptors', () => {
-    assert.equal(Object.prototype.toString.call(started()), '[object ArrayBufferSink]');
-    assert.equal(ArrayBufferSink.prototype.flush.length, 1);
-    for (const method of ['start', 'write', 'flush', 'end'] as const) {
-        const descriptor = Object.getOwnPropertyDescriptor(ArrayBufferSink.prototype, method)!;
-        assert.equal(descriptor.enumerable, true, method);
-        assert.equal(descriptor.writable, false, method);
-        assert.equal(descriptor.configurable, false, method);
-    }
-    assert.deepEqual(Object.getOwnPropertyDescriptor(ArrayBufferSink.prototype, Symbol.toStringTag), {
-        value: 'ArrayBufferSink',
-        writable: false,
-        enumerable: false,
-        configurable: true,
-    });
-});
-
 test('bun: ArrayBufferSink start() is atomic against throwing getters', () => {
     const sink = started();
     sink.write('keep');

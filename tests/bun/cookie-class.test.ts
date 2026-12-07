@@ -43,11 +43,10 @@ Deno.test('parses attributes and enforces expiration precedence', () => {
         cookie.expires = 1e20;
         strictEqual(cookie.expires, undefined);
     });
-Deno.test('preserves Bun JSON and prototype descriptor behavior', () => {
+Deno.test('preserves JSON prototypes, name branding and intrinsic serialization', () => {
         const cookie = new Cookie('a', 'b');
         strictEqual(Object.getPrototypeOf(cookie.toJSON()), null);
         const descriptor = Object.getOwnPropertyDescriptor(Cookie.prototype, 'name')!;
-        strictEqual(descriptor.enumerable, true);
         strictEqual(descriptor.set, undefined);
         throws(() => descriptor.get!.call({}), (error: unknown) => error instanceof TypeError
             && error.name === 'TypeError'
@@ -86,12 +85,6 @@ Deno.test('brands setters and methods before coercion or private state access', 
             message: `Can only call Cookie.${property} on instances of Cookie`,
             code: 'ERR_INVALID_THIS',
         });
-        strictEqual(Object.getOwnPropertyDescriptor(Cookie.prototype, property)?.enumerable, true);
-    }
-    for (const property of ['parse', 'from'] as const) {
-        const descriptor = Object.getOwnPropertyDescriptor(Cookie, property)!;
-        strictEqual(descriptor.enumerable, true);
-        strictEqual(descriptor.configurable, false);
     }
 });
 

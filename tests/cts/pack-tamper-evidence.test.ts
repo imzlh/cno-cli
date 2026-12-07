@@ -12,6 +12,7 @@ import {
     type PackContainer,
     type PackManifest,
 } from '../../cts/src/pack/format.ts';
+import { concatBytes } from '../_helpers/bytes.ts';
 
 const crypto = import.meta.use('crypto');
 const encoder = new TextEncoder();
@@ -34,12 +35,7 @@ function fixture() {
         ranges.push({ offset: length, length: chunk.byteLength });
         length += chunk.byteLength;
     }
-    const blob = new Uint8Array(length);
-    let offset = 0;
-    for (const chunk of chunks) {
-        blob.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
+    const blob = concatBytes(chunks);
 
     const sourceA = ranges[0]!;
     const sourceB = ranges[1]!;
