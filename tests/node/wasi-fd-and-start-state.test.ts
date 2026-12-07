@@ -29,10 +29,9 @@ import { WASI } from 'node:wasi';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { uleb, sleb, str, vec, section, funcType as ftype, body } from '../_helpers/wasm.ts';
+import { uleb, sleb, str, vec, section, moduleBytes, funcType as ftype, body } from '../_helpers/wasm.ts';
 
 const I32 = 0x7f, I64 = 0x7e;
-const MAGIC = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 const W = 'wasi_snapshot_preview1';
 
 /*
@@ -73,7 +72,7 @@ function buildProbe(entry: string): Uint8Array {
         code.push(0x10, ...uleb(target));
         return body([], code);
     };
-    const parts = [
+    return moduleBytes(
         section(1, vec(sigs)),
         section(2, vec(imports)),
         section(3, vec([[0], [1], [2], [3], [4], [5]])),  // 6 local funcs, types in order
@@ -91,8 +90,7 @@ function buildProbe(entry: string): Uint8Array {
             fwd(9, 0), fwd(4, 1), fwd(1, 2), fwd(2, 3), fwd(5, 4),
             body([], []),                                  // entry: no-op
         ])),
-    ];
-    return Uint8Array.from([...MAGIC, ...parts.flat()]);
+    );
 }
 
 /* Rights must be a realistic subset: node validates the requested rights
@@ -239,7 +237,7 @@ Deno.test('wasi: fd_write on fd 1 honours options.stdout', () => {
     const fd = fs.openSync(outPath, 'w');
     /* Module that writes "MARK\n" to fd 1 and returns. */
     const msg = [...new TextEncoder().encode('MARK\n')];
-    const parts = [
+    const mod = moduleBytes(
         section(1, vec([ftype([I32, I32, I32, I32], [I32]), ftype([], [])])),
         section(2, vec([[...str(W), ...str('fd_write'), 0x00, 0]])),
         section(3, vec([[1]])),
@@ -253,8 +251,7 @@ Deno.test('wasi: fd_write on fd 1 honours options.stdout', () => {
             [0x00, 0x41, ...sleb(0x10), 0x0b, ...uleb(8), 0x20, 0, 0, 0, msg.length, 0, 0, 0],
             [0x00, 0x41, ...sleb(0x20), 0x0b, ...uleb(msg.length), ...msg],
         ])),
-    ];
-    const mod = Uint8Array.from([...MAGIC, ...parts.flat()]);
+    );
     try {
         const w = new WASI({ version: 'preview1', returnOnExit: true, stdout: fd, preopens: { '/jail': sb.jail } });
         const inst = new WebAssembly.Instance(new WebAssembly.Module(mod), w.getImportObject());
@@ -270,15 +267,14 @@ Deno.test('wasi: fd_write on fd 1 honours options.stdout', () => {
 // ============================================================================
 
 function quietModule(entry: string): Uint8Array {
-    const parts = [
+    return moduleBytes(
         section(1, vec([ftype([I32], []), ftype([], [])])),
         section(2, vec([[...str(W), ...str('proc_exit'), 0x00, 0]])),
         section(3, vec([[1]])),
         section(5, vec([[0x00, 1]])),
         section(7, vec([[...str(entry), 0x00, 1], [...str('memory'), 0x02, 0]])),
         section(10, vec([body([], [])])),
-    ];
-    return Uint8Array.from([...MAGIC, ...parts.flat()]);
+    );
 }
 
 Deno.test('wasi: start() twice on one instance is refused', () => {
@@ -325,15 +321,14 @@ Deno.test('wasi: start() requires an exported memory', () => {
 
 Deno.test('wasi: returnOnExit surfaces the guest exit code', () => {
     /* Module that calls proc_exit(7). */
-    const parts = [
+    const mod = moduleBytes(
         section(1, vec([ftype([I32], []), ftype([], [])])),
         section(2, vec([[...str(W), ...str('proc_exit'), 0x00, 0]])),
         section(3, vec([[1]])),
         section(5, vec([[0x00, 1]])),
         section(7, vec([[...str('_start'), 0x00, 1], [...str('memory'), 0x02, 0]])),
         section(10, vec([body([], [0x41, ...sleb(7), 0x10, ...uleb(0)])])),
-    ];
-    const mod = Uint8Array.from([...MAGIC, ...parts.flat()]);
+    );
     const w = new WASI({ version: 'preview1', returnOnExit: true });
     const inst = new WebAssembly.Instance(new WebAssembly.Module(mod), w.getImportObject());
     strictEqual(w.start(inst), 7);

@@ -82,10 +82,9 @@ import { strictEqual, ok } from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { uleb, str, vec, section, funcType as ftype, body } from '../_helpers/wasm.ts';
+import { uleb, str, vec, section, moduleBytes, funcType as ftype, body } from '../_helpers/wasm.ts';
 
 const I32 = 0x7f, I64 = 0x7e;
-const MAGIC = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 const W = 'wasi_snapshot_preview1';
 
 /* Probe module: re-exports path_open / fd_read / fd_close / path_unlink_file /
@@ -113,7 +112,7 @@ function buildProbe(): Uint8Array {
         code.push(0x10, ...uleb(target));
         return body([], code);
     };
-    const parts = [
+    return moduleBytes(
         section(1, vec(sigs)),
         section(2, vec(imports)),
         section(3, vec([[0], [1], [2], [3], [3], [5]])),
@@ -130,8 +129,7 @@ function buildProbe(): Uint8Array {
         section(10, vec([
             fwd(9, 0), fwd(4, 1), fwd(1, 2), fwd(3, 3), fwd(3, 4), body([], []),
         ])),
-    ];
-    return Uint8Array.from([...MAGIC, ...parts.flat()]);
+    );
 }
 
 const RIGHTS = 2n | 64n | 8192n | 0x4000n | 0x20n | 0x8n | 0x40000n | 0x1000000n

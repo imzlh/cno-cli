@@ -25,7 +25,7 @@ import { WASI } from 'node:wasi';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { uleb, str, vec, section, funcType as ftype, body } from '../_helpers/wasm.ts';
+import { uleb, str, vec, section, moduleBytes, funcType as ftype, body } from '../_helpers/wasm.ts';
 
 /* A drive letter is a Windows notion, but the guest-side check must refuse it
  * wherever the host runs: the vector is the input shape, not the host OS. */
@@ -38,7 +38,6 @@ function driveAbsolutePath(hostPath: string, separator: '/' | '\\'): string {
 }
 
 const I32 = 0x7f, I64 = 0x7e;
-const MAGIC = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 const W = 'wasi_snapshot_preview1';
 
 interface Probe {
@@ -69,7 +68,7 @@ function buildProbe(): Uint8Array {
         code.push(0x10, ...uleb(target));
         return body([], code);
     };
-    const parts = [
+    return moduleBytes(
         section(1, vec(sigs)),
         section(2, vec(imports)),
         section(3, vec([[0], [1], [2], [3], [4]])),
@@ -83,8 +82,7 @@ function buildProbe(): Uint8Array {
             [...str('memory'), 0x02, 0],
         ])),
         section(10, vec([fwd(9, 0), fwd(4, 1), fwd(1, 2), fwd(5, 3), body([], [])])),
-    ];
-    return Uint8Array.from([...MAGIC, ...parts.flat()]);
+    );
 }
 
 const RIGHTS = 2n | 64n | 8192n | 0x4000n | 0x20n | 0x8n | 0x40000n | 0x1000000n;

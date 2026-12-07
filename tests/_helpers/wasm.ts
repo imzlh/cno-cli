@@ -51,6 +51,10 @@ export function section(id: number, payload: number[]): number[] {
     return [id, ...uleb(payload.length), ...payload];
 }
 
+export function moduleBytes(...sections: number[][]): Uint8Array<ArrayBuffer> {
+    return Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...sections.flat()]);
+}
+
 export function funcType(params: number[], results: number[]): number[] {
     return [0x60, ...vec(params.map(type => [type])), ...vec(results.map(type => [type]))];
 }

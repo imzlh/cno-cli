@@ -1,9 +1,8 @@
 // Assert error classes and behavior without depending on engine-specific messages or stack formatting.
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
-import { uleb, sleb, str, vec, section, funcType as ftype, body } from '../_helpers/wasm.ts';
+import { uleb, sleb, str, vec, section, moduleBytes, funcType as ftype, body } from '../_helpers/wasm.ts';
 
 const I32 = 0x7f;
-const MAGIC = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 
 /*
  * Module with: memory(1), a funcref table(1,max 2) holding one function,
@@ -15,7 +14,7 @@ const MAGIC = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
  *   call_slot(i)    -> call_indirect slot i  (traps on null / oob)
  */
 function buildTrapModule(): Uint8Array {
-    const parts = [
+    return moduleBytes(
         section(1, vec([
             ftype([], [I32]),            // 0: () -> i32
             ftype([], []),               // 1: () -> ()
@@ -42,13 +41,12 @@ function buildTrapModule(): Uint8Array {
             body([], [0x20, 0, 0x28, 0x02, 0x00]),                           // load
             body([], [0x20, 0, 0x11, ...uleb(0), ...uleb(0)]),                // call_indirect type0 table0
         ])),
-    ];
-    return Uint8Array.from([...MAGIC, ...parts.flat()]);
+    );
 }
 
 /* Module with two custom sections named "meta" and one named "other". */
 function buildCustomSectionModule(): Uint8Array {
-    const parts = [
+    return moduleBytes(
         section(1, vec([ftype([], [])])),
         section(3, vec([[0]])),
         section(7, vec([[...str('nop'), 0x00, 0]])),
@@ -56,8 +54,7 @@ function buildCustomSectionModule(): Uint8Array {
         section(0, [...str('meta'), 1, 2, 3, 4]),
         section(0, [...str('meta'), 5, 6]),
         section(0, [...str('other'), 0xff]),
-    ];
-    return Uint8Array.from([...MAGIC, ...parts.flat()]);
+    );
 }
 
 const trapModule = buildTrapModule();
@@ -199,14 +196,13 @@ for (const descriptor of [{ initial: 1 }, { initial: 1, maximum: 4 }]) {
 
 Deno.test('wasm: memory.grow from inside wasm detaches the JS-visible buffer', () => {
     /* Module that grows its own memory by one page. */
-    const parts = [
+    const mod = moduleBytes(
         section(1, vec([ftype([], [I32])])),
         section(3, vec([[0]])),
         section(5, vec([[0x01, 1, 4]])),
         section(7, vec([[...str('grow'), 0x00, 0], [...str('memory'), 0x02, 0]])),
         section(10, vec([body([], [0x41, ...sleb(1), 0x40, 0x00])])),
-    ];
-    const mod = Uint8Array.from([...MAGIC, ...parts.flat()]);
+    );
     const x = new WebAssembly.Instance(new WebAssembly.Module(mod)).exports as unknown as
         { grow: () => number; memory: WebAssembly.Memory };
     const before = x.memory.buffer;

@@ -14,7 +14,7 @@ import { WASI } from 'node:wasi';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { ulebBigInt as uleb, sleb, str, vec, section, funcType as ftype, body } from '../_helpers/wasm.ts';
+import { ulebBigInt as uleb, sleb, str, vec, section, moduleBytes, funcType as ftype, body } from '../_helpers/wasm.ts';
 
 const I32 = 0x7f, I64 = 0x7e;
 
@@ -25,7 +25,7 @@ const I32 = 0x7f, I64 = 0x7e;
  */
 function buildProbe(targetPath: string, dirfd = 3): Uint8Array {
     const pb = [...new TextEncoder().encode(targetPath)];
-    const parts = [
+    return moduleBytes(
         section(1, vec([
             ftype([I32, I32, I32, I32, I32, I64, I64, I32, I32], [I32]),  // path_open
             ftype([I32, I32, I32, I32], [I32]),                           // fd_read
@@ -54,8 +54,7 @@ function buildProbe(targetPath: string, dirfd = 3): Uint8Array {
             0x36, 0x02, 0x00,
         ])])),
         section(11, vec([[0x00, 0x41, ...sleb(1024), 0x0b, ...uleb(pb.length), ...pb]])),
-    ];
-    return Uint8Array.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, ...parts.flat()]);
+    );
 }
 
 interface Probe { openErrno: number; fd: number; nread: number; content: string }
