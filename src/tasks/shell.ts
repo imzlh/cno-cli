@@ -156,45 +156,24 @@ export function resolveWinBinEntry(cmdPath: string): string | null {
         const content = engine.decodeString(fs.readFile(cmdPath));
         const dir = dirname(cmdPath);   // dirname already normalizes backslashes internally
 
-        const tryAbs = (abs: string): string | null => {
-            if (fs.exists(abs)) {
-                if (JS_EXT.test(abs)) return abs;
-                const shimEntry = resolveUnixBinEntry(abs);
-                if (shimEntry) return shimEntry;
-            }
-            for (const ext of ['.js', '.mjs', '.cjs']) {
-                const withExt = abs + ext;
-                if (fs.exists(withExt)) return withExt;
-            }
-            return null;
-        };
-
-        const tryRel = (raw: string): string | null => {
-            let rel = toPosixPath(raw);
-            // Strip leading sep after %dp0% (%~dp0 already has trailing slash).
-            rel = rel.replace(/^[/\\]+/, '');
-            const abs = normalizePath(joinPaths(dir, rel));
-            return tryAbs(abs);
-        };
-
         // Match %dp0% / %~dp0 relative JS targets in npm/pnpm/yarn wrappers.
         const dp0Re = /%(?:dp0%|~dp0)([/\\]?[^"'\s%\r\n]+?\.(?:m|c)?jsx?)/ig;
-        let m: RegExpExecArray | null;
-        while ((m = dp0Re.exec(content)) !== null) {
-            const rel = m[1];
-            if (!rel) continue;
-            const abs = tryRel(rel);
-            if (abs) return abs;
-        }
-
         // Some wrappers assign a basedir/progdir variable first and use that
         // variable later.  Accept the common variable names as a second pass.
         const varRe = /%(?:_?basedir|_?progdir)%([/\\][^"'\s%\r\n]+?\.(?:m|c)?jsx?)/ig;
-        while ((m = varRe.exec(content)) !== null) {
-            const rel = m[1];
-            if (!rel) continue;
-            const abs = tryRel(rel);
-            if (abs) return abs;
+        for (const pattern of [dp0Re, varRe]) {
+            let match: RegExpExecArray | null;
+            while ((match = pattern.exec(content)) !== null) {
+                const raw = match[1];
+                if (!raw) continue;
+                const rel = toPosixPath(raw).replace(/^[/\\]+/, '');
+                const abs = normalizePath(joinPaths(dir, rel));
+                if (fs.exists(abs)) return abs;
+                for (const ext of ['.js', '.mjs', '.cjs']) {
+                    const withExt = abs + ext;
+                    if (fs.exists(withExt)) return withExt;
+                }
+            }
         }
 
         return null;
