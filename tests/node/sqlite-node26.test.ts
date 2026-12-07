@@ -1,9 +1,9 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { DatabaseSync } from 'node:sqlite';
+import { withDatabase } from '../_helpers/sqlite';
 
 Deno.test('sqlite: prepare options configure each statement', () => {
-    const db = new DatabaseSync(':memory:');
-    try {
+    withDatabase(new DatabaseSync(':memory:'), db => {
         const statement = db.prepare(
             'SELECT 9007199254740993 AS value, :name AS name',
             {
@@ -19,19 +19,16 @@ Deno.test('sqlite: prepare options configure each statement', () => {
             allowBareNamedParameters: false,
         });
         throws(() => strictNames.get({ name: 'cno' }), ReferenceError);
-    } finally {
-        db.close();
-    }
+    });
 });
 
 Deno.test('sqlite: prepare options inherit database defaults and can override them', () => {
-    const db = new DatabaseSync(':memory:', {
+    withDatabase(new DatabaseSync(':memory:', {
         readBigInts: true,
         returnArrays: true,
         allowBareNamedParameters: false,
         allowUnknownNamedParameters: true,
-    });
-    try {
+    }), db => {
         deepStrictEqual(
             db.prepare('SELECT 9007199254740993 AS value, :name AS name')
                 .get({ ':name': 'inherited', ':ignored': 1 }),
@@ -57,9 +54,7 @@ Deno.test('sqlite: prepare options inherit database defaults and can override th
             db.prepare('SELECT 1 AS value', { allowUnknownNamedParameters: true }).get({ ignored: 1 }),
             [1n],
         );
-    } finally {
-        db.close();
-    }
+    });
 });
 
 Deno.test('sqlite: database and prepare boolean options are validated', () => {
@@ -77,8 +72,7 @@ Deno.test('sqlite: database and prepare boolean options are validated', () => {
             },
         );
 
-        const db = new DatabaseSync(':memory:');
-        try {
+        withDatabase(new DatabaseSync(':memory:'), db => {
             throws(
                 () => db.prepare('SELECT 1', { [name]: 1 } as never),
                 (error: Error & { code?: string }) => {
@@ -86,8 +80,6 @@ Deno.test('sqlite: database and prepare boolean options are validated', () => {
                     return true;
                 },
             );
-        } finally {
-            db.close();
-        }
+        });
     }
 });

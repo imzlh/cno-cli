@@ -1,14 +1,7 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
+import { withDatabase } from '../_helpers/sqlite';
 
 const { DatabaseSync, Session, backup } = require('node:sqlite');
-
-function withDatabase<T extends { close(): void }>(db: T, run: (db: T) => void): void {
-    try {
-        run(db);
-    } finally {
-        db.close();
-    }
-}
 
 // ============================================================================
 // sqlite (not sqlite3) — newer node:sqlite experimental API
