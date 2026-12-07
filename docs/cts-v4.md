@@ -195,6 +195,11 @@ specifier, conditions, attributes, policy version and target. Writable cache
 workflows regenerate unsupported schemas; read-only execution does not rewrite
 them, and frozen resolution fails when required state is absent.
 
+A self-contained data URL owns its decoded bytes and regenerable cache location.
+Lock hits preserve the selected data identity and request edges while the data
+provider materializes that identity in the current cache. Other locked source
+locations remain authoritative.
+
 JSPACK v5 stores canonical pack identities, payload/language, source ranges and
 digests, typed edges and optional fingerprinted artifacts. CTS validates versions,
 manifest integrity, ranges and digests, and exposes lazy views over one mapped

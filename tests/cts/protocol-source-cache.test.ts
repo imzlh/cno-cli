@@ -47,14 +47,55 @@ Deno.test('cts data protocol: writes decoded text, base64 and typed cache entrie
         strictEqual(readFileSync(jsonInfo.localPath, 'utf8'), '{"ok":true}');
         handler.clearCache();
         strictEqual(handler.localPath(textSpec), textInfo.localPath);
+
+        for (const [specifier, expected, fileKind, extension] of [
+            ['data: APPLICATION/JSON ; charset=UTF-8 ; BASE64 ,eyJvayI6dHJ1ZX0%3D#ignored',
+                engine.encodeString('{"ok":true}'), 'json', '.json'],
+            ['data:application/octet-stream; BASE64,%2B%2F8%3D#ignored',
+                new Uint8Array([251, 255]), 'binary', '.bin'],
+            ['data:application/octet-stream,%FF%00%80%2B%25%ZZ?tail#ignored',
+                new Uint8Array([255, 0, 128, 43, 37, 37, 90, 90, 63, 116, 97, 105, 108]), 'binary', '.bin'],
+            ['data:text/javascript,export%20default%20%22a%23b?c%22#ignored',
+                engine.encodeString('export default "a#b?c"'), 'source', '.js'],
+            ['data:;charset=UTF-8,%E4%B8%AD%F0%9F%98%80',
+                engine.encodeString('中😀'), 'source', '.txt'],
+        ] as const) {
+            const info = runSync(handler.resolve(specifier, '/entry.ts'));
+            strictEqual(info.specPath, specifier);
+            strictEqual(info.fileKind, fileKind);
+            ok(info.localPath.endsWith(extension));
+            deepStrictEqual(new Uint8Array(readFileSync(info.localPath)), expected);
+        }
     });
 });
 
 Deno.test('cts data protocol: invalid data URLs fail before writing cache files', async () => {
     await withTempDir('cts-data-invalid', (root) => {
         const handler = new DataHandler(createConfig({ cacheDir: joinPaths(root, 'cache') }));
-        throws(() => runSync(handler.resolve('data:text/plain,hello%ZZ', '/entry.ts')), /URL decode failed/);
+        throws(() => runSync(handler.resolve('data:text/plain#fragment,body', '/entry.ts')), /Invalid data URL/);
         throws(() => handler.localPath('data:text/plain'), /Invalid data URL/);
+    });
+});
+
+Deno.test('cts data protocol: source identities stay distinct across legacy cache hash collisions', async () => {
+    await withTempDir('cts-data-cache-identity', (root) => {
+        const config = createConfig({ cacheDir: joinPaths(root, 'cache') });
+        const first = 'data:text/javascript,export%20const%20value%20%3D%20%221sbdpwq%22%3B';
+        const second = 'data:text/javascript,export%20const%20value%20%3D%20%221vsdyz5%22%3B';
+        const legacy = joinPaths(config.cacheDir, 'data', 'd7679c30.js');
+        mkdirSync(joinPaths(config.cacheDir, 'data'), { recursive: true });
+        writeFileSync(legacy, 'export const value = "legacy";');
+        let firstPath = '';
+        for (const specifiers of [[first, second], [second, first]]) {
+            const handler = new DataHandler(config);
+            for (const specifier of specifiers) {
+                const info = runSync(handler.resolve(specifier, '/entry.ts'));
+                strictEqual(readFileSync(info.localPath, 'utf8'), decodeURIComponent(specifier.slice(specifier.indexOf(',') + 1)));
+                if (specifier === first) firstPath = info.localPath;
+                else ok(info.localPath !== firstPath);
+            }
+        }
+        strictEqual(readFileSync(legacy, 'utf8'), 'export const value = "legacy";');
     });
 });
 

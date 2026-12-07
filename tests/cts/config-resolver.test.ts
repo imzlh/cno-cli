@@ -1036,11 +1036,11 @@ Deno.test('cts resolver: trusts remote lock entries without revalidation', () =>
     try {
         const cacheDir = joinPaths(root, 'cache');
         const oldCacheDir = joinPaths(root, 'old-cache');
-        const stale = joinPaths(oldCacheDir, 'data', 'stale.js');
+        const stale = joinPaths(oldCacheDir, 'http', 'stale.js');
         mkdirSync(dirname(stale), { recursive: true });
         writeFileSync(stale, 'export default 0;\n');
         const lock = new LockStore(root, false);
-        const spec = 'data:text/javascript,export%20default%201';
+        const spec = 'https://example.test/locked.js';
         lock.setModule({
             specPath: spec,
             localPath: stale,

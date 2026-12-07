@@ -10,14 +10,27 @@ Deno.test({ name: 'cts runtime: data URL modules run through static and dynamic 
         const entry = join(root, 'main.ts');
         await Deno.writeTextFile(entry, `
             import * as stat from ${JSON.stringify(dataUrl)};
+            import literal from "data:text/javascript,export%20default%2041#static";
+            import json from "data:APPLICATION/JSON,%7B%22value%22%3A43%7D#static" with { type: "json" };
+            import bytes from "data:application/octet-stream,%FF%00%80#static" with { type: "bytes" };
             const dyn = await import(${JSON.stringify(dataUrl)});
+            const first = await import("data:text/javascript,export%20const%20value%20%3D%20%221sbdpwq%22%3B");
+            const second = await import("data:text/javascript,export%20const%20value%20%3D%20%221vsdyz5%22%3B");
+            const fragment = await import("data:text/javascript,export%20default%20%22a%23b?c%22#dynamic");
+            const base64 = await import("data:TEXT/JAVASCRIPT; BASE64,ZXhwb3J0IGRlZmF1bHQgNDI%3D#dynamic");
+            if (literal !== 41 || json.value !== 43) throw new Error("data fragment entered source");
+            if (JSON.stringify([...bytes]) !== "[255,0,128]") throw new Error("data bytes were changed");
+            if (fragment.default !== "a#b?c" || base64.default !== 42) throw new Error("data decoding failed");
+            if (first.value !== "1sbdpwq" || second.value !== "1vsdyz5") throw new Error("data sources collided");
             console.log(stat.a, stat.A.C);
             console.log(dyn.a, dyn.A.B);
         `);
 
-        const result = await runCno(['run', entry], root);
-        strictEqual(result.code, 0, result.stderr);
-        strictEqual(result.stdout.trim(), 'a 2\na 1');
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const result = await runCno(['run', '--no-lock', '--cache-dir', join(root, 'cache'), entry], root);
+            strictEqual(result.code, 0, result.stderr);
+            strictEqual(result.stdout.trim(), 'a 2\na 1');
+        }
     });
 });
 

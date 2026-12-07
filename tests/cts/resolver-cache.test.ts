@@ -1,5 +1,5 @@
-import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { deepStrictEqual, match, rejects, strictEqual, throws } from 'node:assert';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createConfig } from '../../cts/src/config.ts';
 import { ErrorKind } from '../../cts/src/errors.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
@@ -89,7 +89,7 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
         try {
             const parent = joinPaths(root, 'entry.ts');
             const locked: ModuleInfo = {
-                specPath: 'data:text/javascript,export%20default%201',
+                specPath: 'https://example.test/locked.js',
                 localPath: joinPaths(root, 'missing.cjs'),
                 fileKind: 'source',
             };
@@ -132,7 +132,7 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
             await rejects(async () => resolver[method](locked.specPath, parent, jsonRequest), {
                 code: 'ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE',
             });
-            await rejects(async () => resolver[method]('data:text/javascript,missing', parent, request), {
+            await rejects(async () => resolver[method]('https://example.test/missing.js', parent, request), {
                 kind: ErrorKind.LockFrozen,
             });
         } finally {
@@ -141,6 +141,74 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
         }
     });
 }
+
+Deno.test('cts data lock targets restore source locations without rewriting pins', async () => {
+    for (const method of ['resolve', 'resolveAsync'] as const) {
+        const root = makePosixTempDir(`resolver-data-lock-${method}`);
+        const cacheDir = joinPaths(root, 'cache');
+        const parent = canonicalizePath(joinPaths(root, 'entry.ts'));
+        const alias = 'locked-payload';
+        const target = 'data:APPLICATION/JSON,%7B%22value%22%3A%22%F0%9F%98%80%23%22%7D#ignored%FF';
+        const source = '{"value":"😀#"}';
+        const legacyPath = joinPaths(cacheDir, 'data', '12345678.bin');
+        const locked: ModuleInfo = { specPath: target, localPath: legacyPath, fileKind: 'binary' };
+        const textRequest = { operation: ModuleOperation.StaticImport, occurrence: 0, type: 'text' };
+        const textView = moduleViewRef(target, 'text');
+        let config = createConfig({
+            cacheDir, cachedOnly: true, ignoreScripts: true, importMap: { [alias]: target },
+        });
+        let resolver = new ModuleResolver(config, root);
+        try {
+            const seeded = await resolver[method](alias, parent);
+            mkdirSync(joinPaths(cacheDir, 'data'), { recursive: true });
+            writeFileSync(legacyPath, 'wrong legacy payload');
+            resolver.lockStore.setModule(locked);
+            resolver.lockStore.setResolvedImportEdge({
+                parentSpecPath: parent,
+                specifier: alias,
+                operation: textRequest.operation,
+                occurrence: textRequest.occurrence,
+                ...resolver.profileForRequest(textRequest),
+                childSpecPath: textView,
+            });
+            resolver.flushLock();
+            resolver.close();
+            rmSync(seeded.localPath);
+
+            config = createConfig({
+                cacheDir, cachedOnly: true, ignoreScripts: true,
+                importMap: { [alias]: 'https://example.test/replacement.json' },
+            });
+            resolver = new ModuleResolver(config, root);
+            const restored = resolver.getInfo(target);
+            match(restored.localPath, /\/data\/[a-f0-9]{64}\.json$/);
+            deepStrictEqual(restored, { ...locked, localPath: restored.localPath, fileKind: 'json' });
+            strictEqual(readFileSync(restored.localPath, 'utf8'), source);
+            deepStrictEqual(await resolver[method](target, parent), restored);
+            deepStrictEqual(await resolver[method](alias, parent), restored);
+
+            config.frozen = true;
+            const text = await resolver[method](alias, parent, textRequest);
+            deepStrictEqual(text, { ...restored, fileKind: 'text', moduleId: textView });
+            strictEqual(readFileSync(text.localPath, 'utf8'), source);
+            deepStrictEqual(resolver.lockStore.getModule(target), locked);
+            strictEqual(readFileSync(legacyPath, 'utf8'), 'wrong legacy payload');
+            resolver.flushLock();
+            resolver.close();
+
+            rmSync(restored.localPath);
+            resolver = new ModuleResolver(config, root, true);
+            const textFirst = await resolver[method](alias, parent, textRequest);
+            deepStrictEqual(textFirst, text);
+            deepStrictEqual(resolver.getInfo(target), restored);
+            strictEqual(readFileSync(textFirst.localPath, 'utf8'), source);
+            deepStrictEqual(resolver.lockStore.getModule(target), locked);
+        } finally {
+            resolver.close();
+            rmSync(root, { recursive: true, force: true });
+        }
+    }
+});
 
 Deno.test('cts resolver: lifecycle-created files can be resolved after miss caches clear', async () => {
     const root = makePosixTempDir('resolver-generated-file-retry');
