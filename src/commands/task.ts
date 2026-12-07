@@ -1,7 +1,6 @@
-import { loadTasks, runTaskChild, taskShellArgv, taskShellEnv } from '../tasks';
+import { loadTasks, TaskRunner } from '../tasks';
 import { LockStore } from '../../cts/src/lock';
 import { dirname, isAbsolute, joinPaths, normalizePath, toPosixPath } from '../../cts/src/utils/path';
-import { isWindows } from '../../cts/src/utils/platform';
 import { CliCommandError, CliExit } from '../command-error';
 import { C } from '../help';
 
@@ -49,7 +48,7 @@ export async function runTask(
     kernelArgs: string[] = [],
 ): Promise<void> {
     const lookup = taskLookup(flags);
-    const { invocationCwd, runCwd, startDir } = lookup;
+    const { invocationCwd, cacheDir, runCwd, startDir } = lookup;
     const evalFlag = flags['eval'];
 
     // specs/task/eval: `cno task --eval <shell-cmd>` runs ad-hoc shell.
@@ -70,20 +69,10 @@ export async function runTask(
     try {
         const result = loadTaskConfig(lookup, lockStore, kernelArgs);
         if (evalFlag !== undefined) {
-            if (result) {
-                const code = await result.runner.runEval(evalFlag, args);
-                if (code !== 0) throw new CliExit(code);
-                return;
-            }
-            // No tasks config: still run ad-hoc shell (Deno allows task --eval without named tasks).
-            const argv = isWindows ? ['cmd.exe', '/c', evalFlag] : taskShellArgv(evalFlag, kernelArgs);
-            const cwd = runCwd ?? startDir;
-            console.log(`Task  ${evalFlag}`);
-            const code = await runTaskChild(
-                argv,
-                { ...os.environ(), ...taskShellEnv({ INIT_CWD: invocationCwd }, cwd) },
-                cwd,
-            );
+            const runner = result?.runner ?? new TaskRunner({}, runCwd ?? startDir, lockStore, {
+                forwardedArgs: kernelArgs, cacheDir, initCwd: invocationCwd,
+            });
+            const code = await runner.runEval(evalFlag, args);
             if (code !== 0) throw new CliExit(code);
             return;
         }

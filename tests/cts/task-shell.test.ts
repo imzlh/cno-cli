@@ -1546,6 +1546,8 @@ Deno.test({
     async fn() {
         const root = makePosixTempDir('task-eval');
         try {
+            writeFileSync(join(root, 'args.cjs'), 'console.log("EVAL_ARGS:" + JSON.stringify(Deno.args));\n');
+            const args = ['one two', '', '$HOME', '--inspect', 'a"b'];
             for (const configured of [false, true]) {
                 if (configured) writeFileSync(join(root, 'deno.json'), JSON.stringify({ tasks: {} }));
                 const okEval = await runCnoTask(['task', '--eval', 'echo hello-eval'], root);
@@ -1554,6 +1556,12 @@ Deno.test({
 
                 const failed = await runCnoTask(['task', '--eval', 'exit 7'], root);
                 strictEqual(failed.code, 7, failed.stderr + failed.stdout);
+
+                const forwarded = await runCnoTask(['--no-lock', 'task', '--eval', 'node args.cjs', ...args], root);
+                strictEqual(forwarded.code, 0, forwarded.stderr + forwarded.stdout);
+                const payload = forwarded.stdout.split(/\r?\n/).find(line => line.startsWith('EVAL_ARGS:'));
+                ok(payload, forwarded.stdout);
+                deepStrictEqual(JSON.parse(payload.slice('EVAL_ARGS:'.length)), args);
             }
 
             const noArg = await runCnoTask(['task', '--eval'], root);
