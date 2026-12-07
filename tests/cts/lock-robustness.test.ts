@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 import { LockStore } from '../../cts/src/lock.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
+import { log } from '../../cts/src/utils/log.ts';
 
 const DB = 'cts.lock';
 
@@ -151,8 +152,8 @@ Deno.test('cts lock corruption: conflicting schema is recovered', () => {
     }
 });
 
-Deno.test('cts lock: read-only store discards writes and never creates a file', () => {
-    const root = makePosixTempDir('lock-readonly');
+Deno.test('cts lock: read-only store discards writes and preserves unsupported locks', () => {
+    const root = makePosixTempDir("lock-readonly-中文 space'$`");
     try {
         strictEqual(LockStore.existsAt(root), false);
         const store = new LockStore(root, true);
@@ -166,6 +167,58 @@ Deno.test('cts lock: read-only store discards writes and never creates a file', 
             'read-only store retained a discarded write');
         store.close();
         strictEqual(existsSync(join(root, DB)), false, 'read-only store wrote a lock file');
+
+        const seed = new LockStore(root, false);
+        populate(seed, root);
+        seed.close();
+        const bytes = readFileSync(join(root, DB));
+        const expectedVersion = bytes.readUInt32BE(60);
+        bytes.writeUInt32BE(0, 60);
+        writeFileSync(join(root, DB), bytes);
+
+        const warnings: string[] = [];
+        const warn = log.warn;
+        const unsupported = new LockStore(root, true);
+        log.warn = (category, message) => {
+            warnings.push(`[${category}] ${typeof message === 'function' ? message() : message}`);
+        };
+        try {
+            strictEqual(unsupported.getModule('npm:alpha@1.0.0/index.js'), undefined);
+            unsupported.flush();
+        } finally {
+            unsupported.close();
+            log.warn = warn;
+        }
+        strictEqual(warnings.length, 1);
+        ok(warnings[0]!.includes(`found 0, expected ${expectedVersion}`));
+        ok(warnings[0]!.includes(`--lock-dir pointing to ${JSON.stringify(root)}`));
+        ok(warnings[0]!.includes('pass the project entry explicitly'));
+        strictEqual(Buffer.compare(readFileSync(join(root, DB)), bytes), 0);
+        strictEqual(existsSync(join(root, DB + '.bak')), false);
+
+        const rebuilt = new LockStore(root, false);
+        try {
+            rebuilt.load();
+            populate(rebuilt, root);
+            rebuilt.flush();
+        } finally {
+            rebuilt.close();
+        }
+        strictEqual(readFileSync(join(root, DB)).readUInt32BE(60), expectedVersion);
+        strictEqual(Buffer.compare(readFileSync(join(root, DB + '.bak')), bytes), 0);
+        warnings.length = 0;
+        const reopened = new LockStore(root, true);
+        log.warn = (category, message) => {
+            warnings.push(`[${category}] ${typeof message === 'function' ? message() : message}`);
+        };
+        try {
+            strictEqual(reopened.getModule('npm:alpha@1.0.0/index.js')?.localPath,
+                joinPaths(root, 'cache', 'alpha', 'index.js'));
+        } finally {
+            reopened.close();
+            log.warn = warn;
+        }
+        strictEqual(warnings.length, 0);
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

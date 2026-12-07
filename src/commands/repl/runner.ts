@@ -7,6 +7,7 @@ import type { ReplOutputHandle } from './file-stdio';
 import { LineEditor } from './line-editor';
 import type { KeyCommand, LineEditorHost } from './line-editor';
 import { readEnv } from '../../env';
+import { joinPaths } from '../../../cts/src/utils/path';
 
 const os = import.meta.use('os');
 const streams = import.meta.use('streams');
@@ -20,6 +21,11 @@ const error = import.meta.use('error');
 Reflect.set(globalThis, 'console', console);
 
 // ==================== REPL Core ====================
+
+enum EvaluationKind {
+    Expression,
+    Module,
+}
 
 export interface CnoReplOptions {
     /** Transform user input (e.g. TS → JS) before evaluation. Identity if absent. */
@@ -392,7 +398,7 @@ export class CnoRepl implements LineEditorHost {
                 const specifier = /^(?:[a-z][a-z\d+.-]*:|[\\/]|\.\.?[\\/])/i.test(file)
                     ? file
                     : `./${file}`;
-                await import(specifier);
+                await this.#evaluate(specifier, EvaluationKind.Module);
                 return;
             case 'x': this.#config.hexMode = true; return;
             case 'd': this.#config.hexMode = false; return;
@@ -455,13 +461,17 @@ export class CnoRepl implements LineEditorHost {
         }
     }
 
-    async #evaluate(expr: string): Promise<void> {
+    async #evaluate(expr: string, kind = EvaluationKind.Expression): Promise<void> {
         let evaluation: CModuleEngine.Evaluation | undefined;
         try {
+            this.#sigintHandle?.ref();
             this.#evaluating = true;
-            const code = this.#transform(expr);
+            const expression = kind === EvaluationKind.Expression;
+            const code = expression ? this.#transform(expr) : `await import(${JSON.stringify(expr)});`;
+            const filename = expression ? '<eval>' : joinPaths(os.cwd, '<repl>');
             this.#evaluation = evaluation = engine.createEvaluation();
-            const result = (await evaluation.run<unknown>(code, '<eval>')).value;
+            const result = (await evaluation.run<unknown>(code, filename)).value;
+            if (!expression) return;
 
             // ANSI color belongs only on a terminal.
             this.#printColor(COLOR.brightWhite);
@@ -489,6 +499,7 @@ export class CnoRepl implements LineEditorHost {
         } finally {
             this.#evaluation = undefined;
             this.#evaluating = false;
+            this.#sigintHandle?.unref();
             engine.gc.run();
         }
     }

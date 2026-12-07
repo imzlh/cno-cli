@@ -229,7 +229,7 @@ async function replFixture(t, { startRead, stopRead, evaluationFactory, now = ()
         streams: { TTY, TTY_MODE_RAW_VT: 2, TTY_MODE_NORMAL: 0 },
         signals: {
             signals: { SIGINT: 2 },
-            signal(_number, callback) { signal = callback; return { close() {} }; },
+            signal(_number, callback) { signal = callback; return { close() {}, ref() {}, unref() {} }; },
         },
         console: { log() {}, warn() {}, error() {} },
         engine: {
@@ -361,7 +361,7 @@ for (const mode of ['file', 'tty']) {
                 exit(code) { throw new Error(`unexpected exit: ${code}`); },
             },
             streams: { TTY, TTY_MODE_RAW_VT: 2, TTY_MODE_NORMAL: 0 },
-            signals: { signals: { SIGINT: 2 }, signal() { return { close() {} }; } },
+            signals: { signals: { SIGINT: 2 }, signal() { return { close() {}, ref() {}, unref() {} }; } },
             console: { log() {}, warn() {}, error() {} },
             engine: {
                 encodeString: value => new TextEncoder().encode(value),
