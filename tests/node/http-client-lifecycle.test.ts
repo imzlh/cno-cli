@@ -314,30 +314,6 @@ Deno.test({ name: 'http client: an unescaped path throws ERR_UNESCAPED_CHARACTER
     );
 });
 
-Deno.test({ name: 'http client: header validation errors and coercion match Node', timeout: 10000 }, () => {
-    const req = http.request({ host: '127.0.0.1', port: 1, path: '/x' });
-    req.on('error', () => {});
-    const invalidValue = (error: unknown): boolean => error instanceof TypeError
-        && 'code' in error
-        && error.code === 'ERR_HTTP_INVALID_HEADER_VALUE';
-
-    throws(() => req.setHeader('X-Ok', 'bad\nvalue'), { code: 'ERR_INVALID_CHAR' });
-    throws(() => req.setHeader('X:Y', 'v'), { code: 'ERR_INVALID_HTTP_TOKEN' });
-    throws(() => Reflect.apply(req.setHeader, req, ['X-Undefined', undefined]), invalidValue);
-    throws(() => Reflect.apply(req.appendHeader, req, ['X-Undefined', undefined]), invalidValue);
-    throws(() => Reflect.apply(http.validateHeaderValue, http, ['X-Undefined', undefined]), invalidValue);
-    throws(() => Reflect.apply(req.setHeader, req, ['X:Y', undefined]), { code: 'ERR_INVALID_HTTP_TOKEN' });
-
-    for (const value of [null, 1, [undefined, null, 1]]) {
-        Reflect.apply(http.validateHeaderValue, http, ['X-Coercion', value]);
-        Reflect.apply(req.setHeader, req, ['X-Coercion', value]);
-        strictEqual(req.getHeader('X-Coercion'), value);
-    }
-    ok(!req.getRawHeaderNames().includes('X-Ok'));
-    ok(!req.getRawHeaderNames().includes('X-Undefined'));
-    req.destroy();
-});
-
 Deno.test({ name: 'http: header validation preserves response, coercion, and mutation semantics', timeout: 10000 }, () => {
     const req = http.request({ host: '127.0.0.1', port: 1, path: '/x' });
     req.on('error', () => {});
@@ -348,6 +324,16 @@ Deno.test({ name: 'http: header validation preserves response, coercion, and mut
         && error.code === 'ERR_HTTP_INVALID_HEADER_VALUE';
     const untaggedTypeError = (error: unknown): boolean => error instanceof TypeError && !('code' in error);
 
+    throws(() => req.setHeader('X-Ok', 'bad\nvalue'), { code: 'ERR_INVALID_CHAR' });
+    throws(() => req.setHeader('X:Y', 'v'), { code: 'ERR_INVALID_HTTP_TOKEN' });
+    throws(() => Reflect.apply(req.appendHeader, req, ['X-Undefined', undefined]), invalidValue);
+    throws(() => Reflect.apply(req.setHeader, req, ['X:Y', undefined]), { code: 'ERR_INVALID_HTTP_TOKEN' });
+
+    for (const value of [null, 1, [undefined, null, 1]]) {
+        Reflect.apply(http.validateHeaderValue, http, ['X-Coercion', value]);
+        Reflect.apply(req.setHeader, req, ['X-Coercion', value]);
+        strictEqual(req.getHeader('X-Coercion'), value);
+    }
     for (const message of outgoing) {
         throws(() => Reflect.apply(message.setHeader, message, ['X-Undefined', undefined]), invalidValue);
         for (const [header, value] of [['X-Null', null], ['X-Number', 12]] as const) {
@@ -372,6 +358,8 @@ Deno.test({ name: 'http: header validation preserves response, coercion, and mut
         strictEqual(message.getHeader('X-Original'), 'before');
         strictEqual(message.hasHeader('X-New-Failure'), false);
     }
+    ok(!req.getRawHeaderNames().includes('X-Ok'));
+    ok(!req.getRawHeaderNames().includes('X-Undefined'));
 
     let conversions = 0;
     const coercible = {

@@ -855,11 +855,17 @@ Deno.test({ name: 'net: double resume() on a connected socket is idempotent', ti
 
 // --- net: server + client echo over TCP ------------------------------------
 
-Deno.test({ name: 'net: TCP echo round-trip', timeout: 10000 }, async () => {
+Deno.test({ name: 'net: TCP echo round-trip reports local port after connect', timeout: 10000 }, async () => {
     const server = net.createServer((socket) => socket.pipe(socket));
     await withTcpServer(server, async (port) => {
+        let localPort = 0;
         const echoed = await new Promise<string>((resolve, reject) => {
             const sock = net.connect(port, '127.0.0.1');
+            sock.once('connect', () => {
+                const address = sock.address();
+                if (address && typeof address === 'object' && 'port' in address) localPort = address.port;
+                else reject(new Error('no address'));
+            });
             let buf = '';
             sock.on('data', (d) => {
                 buf += d.toString();
@@ -870,6 +876,7 @@ Deno.test({ name: 'net: TCP echo round-trip', timeout: 10000 }, async () => {
             sock.write('hello-tcp');
         });
         strictEqual(echoed, 'hello-tcp');
+        ok(localPort > 0);
     });
 });
 
@@ -891,23 +898,6 @@ Deno.test({ name: 'net: socket timeout fires on inactivity', timeout: 10000 }, a
             setTimeout(() => reject(new Error('timeout did not fire')), 3000);
         });
         ok(timedOut, 'timeout event should fire');
-    });
-});
-
-// --- net: socket.address() returns bound info ------------------------------
-
-Deno.test({ name: 'net: socket.address() reports local port after connect', timeout: 10000 }, async () => {
-    const server = net.createServer((socket) => socket.end());
-    await withTcpServer(server, async (port) => {
-        const localPort = await new Promise<number>((resolve, reject) => {
-            const sock = net.connect(port, '127.0.0.1', () => {
-                const a = sock.address();
-                if (a && typeof a === 'object' && 'port' in a) resolve(a.port);
-                else reject(new Error('no address'));
-            });
-            sock.on('error', reject);
-        });
-        ok(localPort > 0);
     });
 });
 
