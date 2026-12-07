@@ -17,6 +17,15 @@ const engine = import.meta.use('engine');
 const asyncfs = import.meta.use('asyncfs');
 const nativeError = import.meta.use('error');
 
+async function withTempFile(prefix: string, run: (file: string) => Promise<void>): Promise<void> {
+    const file = Deno.makeTempFileSync({ prefix });
+    try {
+        await run(file);
+    } finally {
+        Deno.removeSync(file);
+    }
+}
+
 function assertClosedDescriptor(fd: number): void {
     throws(() => fs.fstatSync(fd), { code: 'EBADF' });
 }
@@ -55,81 +64,76 @@ Deno.test('fs streams: invalid path values fail synchronously', () => {
     }
 });
 
-Deno.test('fs streams: signals validate before I/O and abort closes owned resources', async () => {
-    const file = Deno.makeTempFileSync({ prefix: 'cno-stream-abort-owner-' });
-    try {
-        for (const [create, fromHandle] of [
-            [createReadStream, createReadStreamFromHandle],
-            [createWriteStream, createWriteStreamFromHandle],
-        ] as const) {
+Deno.test('fs streams: signals validate before I/O and abort closes owned resources', () => withTempFile('cno-stream-abort-owner-', async (file) => {
+    for (const [create, fromHandle] of [
+        [createReadStream, createReadStreamFromHandle],
+        [createWriteStream, createWriteStreamFromHandle],
+    ] as const) {
+        fs.writeFileSync(file, 'original');
+        for (const signal of [null, false, 0, '', {}, []]) {
+            throws(() => create(file, { signal: signal as AbortSignal }), { code: 'ERR_INVALID_ARG_TYPE' });
+        }
+        throws(() => create(file, { signal: { aborted: false } as AbortSignal }), TypeError);
+        const listenerError = new Error('listener registration failed');
+        throws(() => create(file, { signal: {
+            aborted: false,
+            addEventListener() { throw listenerError; },
+        } as unknown as AbortSignal }), error => error === listenerError);
+        await delay(20);
+        strictEqual(fs.readFileSync(file, 'utf8'), 'original');
+        for (const source of ['path', 'duck', 'fd', 'handle'] as const) {
             fs.writeFileSync(file, 'original');
-            for (const signal of [null, false, 0, '', {}, []]) {
-                throws(() => create(file, { signal: signal as AbortSignal }), { code: 'ERR_INVALID_ARG_TYPE' });
-            }
-            throws(() => create(file, { signal: { aborted: false } as AbortSignal }), TypeError);
-            const listenerError = new Error('listener registration failed');
-            throws(() => create(file, { signal: {
-                aborted: false,
-                addEventListener() { throw listenerError; },
-            } as unknown as AbortSignal }), error => error === listenerError);
-            await delay(20);
-            strictEqual(fs.readFileSync(file, 'utf8'), 'original');
-            for (const source of ['path', 'duck', 'fd', 'handle'] as const) {
-                fs.writeFileSync(file, 'original');
-                const pathBacked = source === 'path' || source === 'duck';
-                const handle = source === 'handle' ? await fs.promises.open(file, 'r+') : undefined;
-                let fd = source === 'fd' ? fs.openSync(file, 'r+') : handle?.fd;
-                const controller = new AbortController();
-                const reason = new Error('stream cancelled');
-                if (pathBacked) controller.abort(reason);
-                const signal = source === 'duck' ? { aborted: true, reason } as AbortSignal : controller.signal;
-                const options = { autoClose: false, signal };
-                const stream = source === 'handle' ? fromHandle(handle!, options)
-                    : create(pathBacked ? file : null as never, { ...options, fd });
-                const events: string[] = [];
-                let failure: NodeJS.ErrnoException | undefined;
-                let bytesRead = 0;
-                stream.on('open', (openedFd: number) => { fd = openedFd; });
-                stream.on('error', (error: NodeJS.ErrnoException) => { failure = error; events.push('error'); });
-                stream.on('end', () => events.push('end'));
-                stream.on('finish', () => events.push('finish'));
-                const closed = new Promise<void>(resolve => stream.once('close', () => {
-                    events.push('close');
-                    resolve();
-                }));
-                try {
-                    if (!pathBacked) controller.abort(reason);
-                    strictEqual(stream.destroyed, true);
-                    deepStrictEqual(events, []);
-                    if (stream instanceof ReadStream) {
-                        stream.on('data', (chunk: Uint8Array) => { bytesRead += chunk.length; });
-                        stream.resume();
-                    } else stream.end('CHANGED');
-                    await closed;
-                    strictEqual(failure?.name, 'AbortError');
-                    strictEqual(failure?.code, 'ABORT_ERR');
-                    strictEqual(failure?.cause, reason);
-                    deepStrictEqual(events, ['error', 'close']);
-                    strictEqual(bytesRead, 0);
-                    strictEqual(fs.readFileSync(file, 'utf8'), 'original');
-                    if (pathBacked) strictEqual(fd, undefined);
-                    else {
-                        strictEqual(typeof fd, 'number');
-                        assertClosedDescriptor(fd!);
-                    }
-                    strictEqual(stream.fd, null);
-                    if (handle) strictEqual(handle.fd, -1);
-                } finally {
-                    stream.destroy();
-                    await closed;
-                    await handle?.close();
+            const pathBacked = source === 'path' || source === 'duck';
+            const handle = source === 'handle' ? await fs.promises.open(file, 'r+') : undefined;
+            let fd = source === 'fd' ? fs.openSync(file, 'r+') : handle?.fd;
+            const controller = new AbortController();
+            const reason = new Error('stream cancelled');
+            if (pathBacked) controller.abort(reason);
+            const signal = source === 'duck' ? { aborted: true, reason } as AbortSignal : controller.signal;
+            const options = { autoClose: false, signal };
+            const stream = source === 'handle' ? fromHandle(handle!, options)
+                : create(pathBacked ? file : null as never, { ...options, fd });
+            const events: string[] = [];
+            let failure: NodeJS.ErrnoException | undefined;
+            let bytesRead = 0;
+            stream.on('open', (openedFd: number) => { fd = openedFd; });
+            stream.on('error', (error: NodeJS.ErrnoException) => { failure = error; events.push('error'); });
+            stream.on('end', () => events.push('end'));
+            stream.on('finish', () => events.push('finish'));
+            const closed = new Promise<void>(resolve => stream.once('close', () => {
+                events.push('close');
+                resolve();
+            }));
+            try {
+                if (!pathBacked) controller.abort(reason);
+                strictEqual(stream.destroyed, true);
+                deepStrictEqual(events, []);
+                if (stream instanceof ReadStream) {
+                    stream.on('data', (chunk: Uint8Array) => { bytesRead += chunk.length; });
+                    stream.resume();
+                } else stream.end('CHANGED');
+                await closed;
+                strictEqual(failure?.name, 'AbortError');
+                strictEqual(failure?.code, 'ABORT_ERR');
+                strictEqual(failure?.cause, reason);
+                deepStrictEqual(events, ['error', 'close']);
+                strictEqual(bytesRead, 0);
+                strictEqual(fs.readFileSync(file, 'utf8'), 'original');
+                if (pathBacked) strictEqual(fd, undefined);
+                else {
+                    strictEqual(typeof fd, 'number');
+                    assertClosedDescriptor(fd!);
                 }
+                strictEqual(stream.fd, null);
+                if (handle) strictEqual(handle.fd, -1);
+            } finally {
+                stream.destroy();
+                await closed;
+                await handle?.close();
             }
         }
-    } finally {
-        Deno.removeSync(file);
     }
-});
+}));
 
 Deno.test('fs streams: autoClose false closes the fd on explicit destroy during open or I/O', async () => {
     const file = Deno.makeTempFileSync({ prefix: 'cno-stream-destroy-fd-' });
@@ -171,127 +175,112 @@ Deno.test('fs streams: autoClose false closes the fd on explicit destroy during 
     }
 });
 
-Deno.test('fs streams: promise init reentry waits for open before completing destroy', async () => {
-    const file = Deno.makeTempFileSync({ prefix: 'cno-stream-open-reentry-' });
-    try {
-        for (const Constructor of [ReadStream, WriteStream]) {
-            for (const promiseIndex of [1, 2]) {
-                for (const path of [file, `${file}-missing`]) {
-                    const stream = Object.create(Constructor.prototype) as ReadStream | WriteStream;
-                    let promises = 0;
-                    let reentered = false;
-                    const hook = createHook({
-                        init(_id, type) {
-                            if (type !== 'PROMISE' || ++promises !== promiseIndex) return;
-                            hook.disable();
-                            reentered = true;
-                            stream.destroy();
-                        },
-                    });
-                    hook.enable();
-                    try {
-                        Constructor.call(stream, path, { autoClose: false, flags: 'r+' });
-                    } finally {
+Deno.test('fs streams: promise init reentry waits for open before completing destroy', () => withTempFile('cno-stream-open-reentry-', async (file) => {
+    for (const Constructor of [ReadStream, WriteStream]) {
+        for (const promiseIndex of [1, 2]) {
+            for (const path of [file, `${file}-missing`]) {
+                const stream = Object.create(Constructor.prototype) as ReadStream | WriteStream;
+                let promises = 0;
+                let reentered = false;
+                const hook = createHook({
+                    init(_id, type) {
+                        if (type !== 'PROMISE' || ++promises !== promiseIndex) return;
                         hook.disable();
-                    }
-                    const events: string[] = [];
-                    let fd: number | undefined;
-                    stream.on('open', (openedFd: number) => {
-                        fd = openedFd;
-                        events.push('open');
-                    });
-                    stream.on('ready', () => events.push('ready'));
-                    stream.on('error', error => events.push(`error:${(error as NodeJS.ErrnoException).code}`));
-                    const closed = new Promise<void>(resolve => stream.once('close', () => {
-                        events.push('close');
-                        resolve();
-                    }));
-                    try {
-                        strictEqual(reentered, true);
-                        strictEqual(stream.destroyed, true);
-                        strictEqual(stream.closed, false);
-                        strictEqual(stream.fd, null);
-                        await closed;
-                        strictEqual(stream.closed, true);
-                        strictEqual(stream.fd, null);
-                        if (path === file) {
-                            deepStrictEqual(events, ['open', 'ready', 'close']);
-                            strictEqual(typeof fd, 'number');
-                            assertClosedDescriptor(fd!);
-                        } else {
-                            deepStrictEqual(events, ['error:ENOENT', 'close']);
-                        }
-                    } finally {
+                        reentered = true;
                         stream.destroy();
-                        await closed;
+                    },
+                });
+                hook.enable();
+                try {
+                    Constructor.call(stream, path, { autoClose: false, flags: 'r+' });
+                } finally {
+                    hook.disable();
+                }
+                const events: string[] = [];
+                let fd: number | undefined;
+                stream.on('open', (openedFd: number) => {
+                    fd = openedFd;
+                    events.push('open');
+                });
+                stream.on('ready', () => events.push('ready'));
+                stream.on('error', error => events.push(`error:${(error as NodeJS.ErrnoException).code}`));
+                const closed = new Promise<void>(resolve => stream.once('close', () => {
+                    events.push('close');
+                    resolve();
+                }));
+                try {
+                    strictEqual(reentered, true);
+                    strictEqual(stream.destroyed, true);
+                    strictEqual(stream.closed, false);
+                    strictEqual(stream.fd, null);
+                    await closed;
+                    strictEqual(stream.closed, true);
+                    strictEqual(stream.fd, null);
+                    if (path === file) {
+                        deepStrictEqual(events, ['open', 'ready', 'close']);
+                        strictEqual(typeof fd, 'number');
+                        assertClosedDescriptor(fd!);
+                    } else {
+                        deepStrictEqual(events, ['error:ENOENT', 'close']);
                     }
+                } finally {
+                    stream.destroy();
+                    await closed;
                 }
             }
         }
-    } finally {
-        Deno.removeSync(file);
     }
-});
+}));
 
-Deno.test('fs streams: explicit destroy closes caller-supplied descriptors and preserves error ordering', async () => {
-    const file = Deno.makeTempFileSync({ prefix: 'cno-stream-destroy-owned-fd-' });
-    try {
-        for (const create of [createReadStream, createWriteStream]) {
-            const fd = fs.openSync(file, 'r+');
-            const stream = create(null as never, { fd, autoClose: false });
-            const events: string[] = [];
-            const failure = new Error('explicit destroy');
-            stream.on('error', error => {
-                strictEqual(error, failure);
-                events.push('error');
-            });
-            const closed = new Promise<void>(resolve => stream.once('close', () => {
-                events.push('close');
-                resolve();
-            }));
-            stream.destroy(failure);
+Deno.test('fs streams: explicit destroy closes caller-supplied descriptors and preserves error ordering', () => withTempFile('cno-stream-destroy-owned-fd-', async (file) => {
+    for (const create of [createReadStream, createWriteStream]) {
+        const fd = fs.openSync(file, 'r+');
+        const stream = create(null as never, { fd, autoClose: false });
+        const events: string[] = [];
+        const failure = new Error('explicit destroy');
+        stream.on('error', error => {
+            strictEqual(error, failure);
+            events.push('error');
+        });
+        const closed = new Promise<void>(resolve => stream.once('close', () => {
+            events.push('close');
+            resolve();
+        }));
+        stream.destroy(failure);
+        stream.destroy();
+        await closed;
+        deepStrictEqual(events, ['error', 'close']);
+        assertClosedDescriptor(fd);
+        strictEqual(stream.fd, null);
+        const replacement = fs.openSync(file, 'r');
+        try {
             stream.destroy();
-            await closed;
-            deepStrictEqual(events, ['error', 'close']);
-            assertClosedDescriptor(fd);
-            strictEqual(stream.fd, null);
-            const replacement = fs.openSync(file, 'r');
-            try {
-                stream.destroy();
-                engine.gc.run();
-                strictEqual(fs.fstatSync(replacement).isFile(), true);
-            } finally {
-                fs.closeSync(replacement);
-            }
+            engine.gc.run();
+            strictEqual(fs.fstatSync(replacement).isFile(), true);
+        } finally {
+            fs.closeSync(replacement);
         }
-    } finally {
-        Deno.removeSync(file);
     }
-});
+}));
 
-Deno.test('fs streams: supplied numeric fds do not emit open or ready', async () => {
-    const file = Deno.makeTempFileSync({ prefix: 'cno-stream-preopened-fd-' });
-    try {
-        for (const create of [createReadStream, createWriteStream]) {
-            const fd = fs.openSync(file, 'r+');
-            const events: string[] = [];
-            const stream = create(null as never, { fd, autoClose: false });
-            stream.on('open', () => events.push('open'));
-            stream.on('ready', () => events.push('ready'));
-            stream.on('close', () => events.push('close'));
-            await new Promise<void>(resolve => setTimeout(resolve, 0));
-            deepStrictEqual(events, []);
-            strictEqual(fs.fstatSync(fd).isFile(), true);
-            const closed = once(stream, 'close');
-            stream.destroy();
-            await closed;
-            deepStrictEqual(events, ['close']);
-            assertClosedDescriptor(fd);
-        }
-    } finally {
-        Deno.removeSync(file);
+Deno.test('fs streams: supplied numeric fds do not emit open or ready', () => withTempFile('cno-stream-preopened-fd-', async (file) => {
+    for (const create of [createReadStream, createWriteStream]) {
+        const fd = fs.openSync(file, 'r+');
+        const events: string[] = [];
+        const stream = create(null as never, { fd, autoClose: false });
+        stream.on('open', () => events.push('open'));
+        stream.on('ready', () => events.push('ready'));
+        stream.on('close', () => events.push('close'));
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        deepStrictEqual(events, []);
+        strictEqual(fs.fstatSync(fd).isFile(), true);
+        const closed = once(stream, 'close');
+        stream.destroy();
+        await closed;
+        deepStrictEqual(events, ['close']);
+        assertClosedDescriptor(fd);
     }
-});
+}));
 
 Deno.test('fs streams: FileHandle close runs once and resolves before the close event', async () => {
     const file = Deno.makeTempFileSync({ prefix: 'cno-stream-owned-handle-' });
@@ -360,84 +349,79 @@ Deno.test('fs streams: FileHandle close runs once and resolves before the close 
     }
 });
 
-Deno.test('fs streams: close callbacks settle with FileHandle close results independently of emitClose', async () => {
-    const file = Deno.makeTempFileSync({ prefix: 'cno-stream-close-result-' });
-    try {
-        for (const create of [createReadStreamFromHandle, createWriteStreamFromHandle]) {
-            for (const emitClose of [true, false]) {
-                for (const rejects of [false, true]) {
-                    const handle = await fs.promises.open(file, 'r+');
-                    const fd = handle.fd;
-                    const failure = Object.assign(new Error('FileHandle close failed'), { code: 'EIO' });
-                    const events: string[] = [];
-                    let closeCalls = 0;
-                    let releaseClose!: () => void;
-                    let markClosing!: () => void;
-                    const canClose = new Promise<void>(resolve => { releaseClose = resolve; });
-                    const closing = new Promise<void>(resolve => { markClosing = resolve; });
-                    const stream = create({
-                        get fd() { return handle.fd; },
-                        async close() {
-                            closeCalls++;
-                            events.push('closing');
-                            markClosing();
-                            await canClose;
-                            if (!rejects) await handle.close();
-                            events.push('settled');
-                            if (rejects) throw failure;
-                        },
-                    }, { autoClose: false, emitClose });
-                    stream.on('error', error => {
-                        strictEqual(error, failure);
-                        events.push('error');
+Deno.test('fs streams: close callbacks settle with FileHandle close results independently of emitClose', () => withTempFile('cno-stream-close-result-', async (file) => {
+    for (const create of [createReadStreamFromHandle, createWriteStreamFromHandle]) {
+        for (const emitClose of [true, false]) {
+            for (const rejects of [false, true]) {
+                const handle = await fs.promises.open(file, 'r+');
+                const fd = handle.fd;
+                const failure = Object.assign(new Error('FileHandle close failed'), { code: 'EIO' });
+                const events: string[] = [];
+                let closeCalls = 0;
+                let releaseClose!: () => void;
+                let markClosing!: () => void;
+                const canClose = new Promise<void>(resolve => { releaseClose = resolve; });
+                const closing = new Promise<void>(resolve => { markClosing = resolve; });
+                const stream = create({
+                    get fd() { return handle.fd; },
+                    async close() {
+                        closeCalls++;
+                        events.push('closing');
+                        markClosing();
+                        await canClose;
+                        if (!rejects) await handle.close();
+                        events.push('settled');
+                        if (rejects) throw failure;
+                    },
+                }, { autoClose: false, emitClose });
+                stream.on('error', error => {
+                    strictEqual(error, failure);
+                    events.push('error');
+                });
+                stream.on('close', () => events.push('close'));
+                const callbacks = Promise.all([1, 2].map(index => new Promise<Error | null | undefined>(resolve => {
+                    stream.close(error => {
+                        events.push(`callback:${index}`);
+                        resolve(error);
                     });
-                    stream.on('close', () => events.push('close'));
-                    const callbacks = Promise.all([1, 2].map(index => new Promise<Error | null | undefined>(resolve => {
-                        stream.close(error => {
-                            events.push(`callback:${index}`);
-                            resolve(error);
-                        });
-                    })));
-                    try {
-                        await closing;
-                        strictEqual(closeCalls, 1);
-                        strictEqual(stream.closed, false);
-                        strictEqual(stream.fd, null);
-                        strictEqual(fs.fstatSync(fd).isFile(), true);
-                        deepStrictEqual(events, ['closing']);
-                        releaseClose();
-                        const expectedCode = rejects
-                            ? 'EIO'
-                            : stream instanceof ReadStream ? 'ERR_STREAM_PREMATURE_CLOSE' : null;
-                        const callbackResults = await callbacks;
-                        deepStrictEqual(
-                            callbackResults.map(error => error ? (error as NodeJS.ErrnoException).code : null),
-                            [expectedCode, expectedCode],
-                        );
-                        if (rejects) strictEqual(callbackResults[0], failure);
-                        strictEqual(stream.closed, true);
-                        deepStrictEqual(events, rejects
-                            ? ['closing', 'settled', 'error', 'callback:1', 'callback:2', ...(emitClose ? ['close'] : [])]
-                            : ['closing', 'settled', ...(emitClose ? ['close'] : []), 'callback:1', 'callback:2']);
-                        const secondResult = await new Promise<Error | null | undefined>(resolve => stream.close(resolve));
-                        strictEqual(secondResult ? (secondResult as NodeJS.ErrnoException).code : null, expectedCode);
-                        if (rejects) strictEqual(secondResult, failure);
-                        strictEqual(closeCalls, 1);
-                        strictEqual(stream.listenerCount('error'), 1);
-                        if (!rejects) assertClosedDescriptor(fd);
-                    } finally {
-                        releaseClose();
-                        stream.destroy();
-                        await callbacks;
-                        await handle.close();
-                    }
+                })));
+                try {
+                    await closing;
+                    strictEqual(closeCalls, 1);
+                    strictEqual(stream.closed, false);
+                    strictEqual(stream.fd, null);
+                    strictEqual(fs.fstatSync(fd).isFile(), true);
+                    deepStrictEqual(events, ['closing']);
+                    releaseClose();
+                    const expectedCode = rejects
+                        ? 'EIO'
+                        : stream instanceof ReadStream ? 'ERR_STREAM_PREMATURE_CLOSE' : null;
+                    const callbackResults = await callbacks;
+                    deepStrictEqual(
+                        callbackResults.map(error => error ? (error as NodeJS.ErrnoException).code : null),
+                        [expectedCode, expectedCode],
+                    );
+                    if (rejects) strictEqual(callbackResults[0], failure);
+                    strictEqual(stream.closed, true);
+                    deepStrictEqual(events, rejects
+                        ? ['closing', 'settled', 'error', 'callback:1', 'callback:2', ...(emitClose ? ['close'] : [])]
+                        : ['closing', 'settled', ...(emitClose ? ['close'] : []), 'callback:1', 'callback:2']);
+                    const secondResult = await new Promise<Error | null | undefined>(resolve => stream.close(resolve));
+                    strictEqual(secondResult ? (secondResult as NodeJS.ErrnoException).code : null, expectedCode);
+                    if (rejects) strictEqual(secondResult, failure);
+                    strictEqual(closeCalls, 1);
+                    strictEqual(stream.listenerCount('error'), 1);
+                    if (!rejects) assertClosedDescriptor(fd);
+                } finally {
+                    releaseClose();
+                    stream.destroy();
+                    await callbacks;
+                    await handle.close();
                 }
             }
         }
-    } finally {
-        Deno.removeSync(file);
     }
-});
+}));
 
 for (const boundary of ['end', 'finish', 'empty finish'] as const) {
     Deno.test(`fs streams: autoClose false transfers fd ownership at ${boundary}`, async () => {
@@ -509,28 +493,23 @@ Deno.test('asyncfs: detach refuses pending I/O and invalidates the file handle',
     }
 });
 
-Deno.test('fs streams: explicit close releases the fd even with autoClose false', async () => {
-    const file = Deno.makeTempFileSync({ prefix: 'cno-stream-explicit-close-' });
-    try {
-        for (const create of [createReadStream, createWriteStream]) {
-            const stream = create(file, { autoClose: false });
-            await new Promise<void>((resolve, reject) => {
-                stream.once('error', reject);
-                stream.once('open', () => resolve());
-            });
-            const fd = stream.fd!;
-            await new Promise<void>((resolve, reject) => {
-                stream.once('error', reject);
-                stream.close(() => resolve());
-            });
-            assertClosedDescriptor(fd);
-            strictEqual(stream.fd, null);
-            strictEqual(stream.autoClose, false);
-        }
-    } finally {
-        Deno.removeSync(file);
+Deno.test('fs streams: explicit close releases the fd even with autoClose false', () => withTempFile('cno-stream-explicit-close-', async (file) => {
+    for (const create of [createReadStream, createWriteStream]) {
+        const stream = create(file, { autoClose: false });
+        await new Promise<void>((resolve, reject) => {
+            stream.once('error', reject);
+            stream.once('open', () => resolve());
+        });
+        const fd = stream.fd!;
+        await new Promise<void>((resolve, reject) => {
+            stream.once('error', reject);
+            stream.close(() => resolve());
+        });
+        assertClosedDescriptor(fd);
+        strictEqual(stream.fd, null);
+        strictEqual(stream.autoClose, false);
     }
-});
+}));
 
 for (const [create, terminalEvent] of [[createReadStream, 'end'], [createWriteStream, 'finish']] as const) {
     Deno.test(`fs streams: explicit close after ${terminalEvent} releases the detached fd`, async () => {
@@ -750,43 +729,38 @@ Deno.test('fs streams: autoClose assignments share the stream autoDestroy state'
     }
 });
 
-Deno.test('fs streams: autoClose false errors retain the fd until explicit destroy', async () => {
-    const file = Deno.makeTempFileSync({ prefix: 'cno-stream-error-owner-' });
-    try {
-        for (const create of [createReadStream, createWriteStream]) {
-            const stream = create(`${file}-missing`, { flags: 'r+', autoClose: false });
-            const events: string[] = [];
-            stream.on('close', () => events.push('close'));
-            const errored = once(stream, 'error');
-            if (stream instanceof ReadStream) stream.resume();
-            else stream.end('X');
-            const [error] = await errored;
-            strictEqual((error as NodeJS.ErrnoException).code, 'ENOENT');
-            strictEqual(stream.destroyed, false);
-            strictEqual(stream.closed, false);
-            deepStrictEqual(events, []);
-            const closed = new Promise<void>(resolve => stream.once('close', resolve));
-            stream.destroy();
-            await closed;
-            strictEqual(stream.fd, null);
-            deepStrictEqual(events, ['close']);
-        }
-        const fd = fs.openSync(file, 'r');
-        const stream = createWriteStream(null as never, { fd, autoClose: false });
+Deno.test('fs streams: autoClose false errors retain the fd until explicit destroy', () => withTempFile('cno-stream-error-owner-', async (file) => {
+    for (const create of [createReadStream, createWriteStream]) {
+        const stream = create(`${file}-missing`, { flags: 'r+', autoClose: false });
         const events: string[] = [];
         stream.on('close', () => events.push('close'));
         const errored = once(stream, 'error');
-        stream.end('X');
+        if (stream instanceof ReadStream) stream.resume();
+        else stream.end('X');
         const [error] = await errored;
-        strictEqual((error as NodeJS.ErrnoException).code, 'EBADF');
+        strictEqual((error as NodeJS.ErrnoException).code, 'ENOENT');
         strictEqual(stream.destroyed, false);
-        strictEqual(fs.fstatSync(fd).isFile(), true);
+        strictEqual(stream.closed, false);
         deepStrictEqual(events, []);
-        const closed = once(stream, 'close');
+        const closed = new Promise<void>(resolve => stream.once('close', resolve));
         stream.destroy();
         await closed;
-        assertClosedDescriptor(fd);
-    } finally {
-        Deno.removeSync(file);
+        strictEqual(stream.fd, null);
+        deepStrictEqual(events, ['close']);
     }
-});
+    const fd = fs.openSync(file, 'r');
+    const stream = createWriteStream(null as never, { fd, autoClose: false });
+    const events: string[] = [];
+    stream.on('close', () => events.push('close'));
+    const errored = once(stream, 'error');
+    stream.end('X');
+    const [error] = await errored;
+    strictEqual((error as NodeJS.ErrnoException).code, 'EBADF');
+    strictEqual(stream.destroyed, false);
+    strictEqual(fs.fstatSync(fd).isFile(), true);
+    deepStrictEqual(events, []);
+    const closed = once(stream, 'close');
+    stream.destroy();
+    await closed;
+    assertClosedDescriptor(fd);
+}));
