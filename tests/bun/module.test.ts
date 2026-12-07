@@ -36,49 +36,18 @@ Deno.test({ name: 'bun module: static, dynamic, and CJS views share API identity
             console.log('BUN_IDENTITY:' + JSON.stringify({
                 global: Bun === globalThis.Bun,
                 staticDefaultAbsent: !Object.hasOwn(staticNamespace, 'default'),
-                staticNamed: argv === Bun.argv && env === Bun.env && main === Bun.main && sleep === Bun.sleep
-                    && file === Bun.file && write === Bun.write && serve === Bun.serve
-                    && spawn === Bun.spawn && spawnSync === Bun.spawnSync
-                    && gzipSync === Bun.gzipSync && gunzipSync === Bun.gunzipSync
-                    && deflateSync === Bun.deflateSync && inflateSync === Bun.inflateSync
-                    && CryptoHasher === Bun.CryptoHasher && Glob === Bun.Glob && hash === Bun.hash
-                    && SHA1 === Bun.SHA1 && MD5 === Bun.MD5 && MD4 === Bun.MD4
-                    && SHA224 === Bun.SHA224 && SHA256 === Bun.SHA256 && SHA384 === Bun.SHA384
-                    && SHA512 === Bun.SHA512 && SHA512_256 === Bun.SHA512_256 && sha === Bun.sha
-                    && semver === Bun.semver && randomUUIDv7 === Bun.randomUUIDv7
-                    && escapeHTML === Bun.escapeHTML && pathToFileURL === Bun.pathToFileURL
-                    && fileURLToPath === Bun.fileURLToPath && concatArrayBuffers === Bun.concatArrayBuffers
-                    && readableStreamToArrayBuffer === Bun.readableStreamToArrayBuffer
-                    && readableStreamToBytes === Bun.readableStreamToBytes
-                    && readableStreamToText === Bun.readableStreamToText
-                    && readableStreamToJSON === Bun.readableStreamToJSON
-                    && sleepSync === Bun.sleepSync
-                    && ArrayBufferSink === Bun.ArrayBufferSink
-                    && Cookie === Bun.Cookie
-                    && CookieMap === Bun.CookieMap
-                    && readableStreamToArray === Bun.readableStreamToArray
-                    && readableStreamToBlob === Bun.readableStreamToBlob
-                    && readableStreamToFormData === Bun.readableStreamToFormData
-                    && deepEquals === Bun.deepEquals
-                    && deepMatch === Bun.deepMatch
-                    && JSONC === Bun.JSONC
-                    && JSON5 === Bun.JSON5
-                    && JSONL === Bun.JSONL
-                    && TOML === Bun.TOML
-                    && color === Bun.color
-                    && stripANSI === Bun.stripANSI
-                    && sliceAnsi === Bun.sliceAnsi
-                    && stringWidth === Bun.stringWidth
-                    && wrapAnsi === Bun.wrapAnsi
-                    && which === Bun.which
-                    && nanoseconds === Bun.nanoseconds
-                    && peek === Bun.peek
-                    && allocUnsafe === Bun.allocUnsafe
-                    && indexOfLine === Bun.indexOfLine
-                    && inspect === Bun.inspect
-                    && randomUUIDv5 === Bun.randomUUIDv5
-                    && resolve === Bun.resolve
-                    && resolveSync === Bun.resolveSync,
+                staticNamed: Object.entries({
+                    argv, env, main, sleep, file, write, serve, spawn, spawnSync,
+                    gzipSync, gunzipSync, deflateSync, inflateSync, CryptoHasher, Glob, hash,
+                    SHA1, MD5, MD4, SHA224, SHA256, SHA384, SHA512, SHA512_256, sha,
+                    semver, randomUUIDv7, escapeHTML, pathToFileURL, fileURLToPath, concatArrayBuffers,
+                    readableStreamToArrayBuffer, readableStreamToBytes, readableStreamToText, readableStreamToJSON,
+                    sleepSync, ArrayBufferSink, Cookie, CookieMap,
+                    readableStreamToArray, readableStreamToBlob, readableStreamToFormData,
+                    deepEquals, deepMatch, JSONC, JSON5, JSONL, TOML,
+                    color, stripANSI, sliceAnsi, stringWidth, wrapAnsi,
+                    which, nanoseconds, peek, allocUnsafe, indexOfLine, inspect, randomUUIDv5, resolve, resolveSync,
+                }).every(([key, value]) => value === Bun[key]),
                 inspectCustom: Bun.inspect.custom === Symbol.for('nodejs.util.inspect.custom')
                     && inspect.custom === Bun.inspect.custom
                     && inspect.table === Bun.inspect.table,
