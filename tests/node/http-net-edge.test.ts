@@ -1,6 +1,7 @@
 import { strictEqual, ok, throws } from 'node:assert';
 import * as http from 'node:http';
 import * as net from 'node:net';
+import type { Duplex } from 'node:stream';
 import { promiseHooks } from 'node:v8';
 import { close as tcpClose, listen, withServer as withTcpServer } from '../_helpers/network.ts';
 
@@ -41,6 +42,55 @@ function httpGet(url: string): Promise<{ status: number; body: string; headers: 
                 resolve({ status: res.statusCode ?? 0, body, headers });
             });
         }).once('error', reject);
+    });
+}
+
+function requestTunnel(
+    options: http.RequestOptions,
+    event: 'upgrade' | 'connect',
+    inspect: { header?: string; information?: boolean },
+): Promise<{ status: number; header: http.IncomingHttpHeaders[string]; head: string; echo: string; infoCount: number }> {
+    return new Promise((resolve, reject) => {
+        let connected = false;
+        let status = 0;
+        let header: http.IncomingHttpHeaders[string];
+        let headText = '';
+        let echo = '';
+        let infoCount = 0;
+        const timeoutId = setTimeout(() => {
+            reject(new Error(connected
+                ? `${event === 'upgrade' ? 'upgraded' : 'connected'} socket timed out`
+                : `${event} response timed out`));
+        }, 3000);
+        const req = http.request(options);
+        if (inspect.information) req.on('information', () => {
+            infoCount++;
+        });
+        req.on('response', () => {
+            clearTimeout(timeoutId);
+            reject(new Error(`${event === 'upgrade' ? '101 upgrade' : 'CONNECT response'} must not emit response`));
+        });
+        req.on(event, (res: http.IncomingMessage, socket: Duplex, head: Buffer) => {
+            connected = true;
+            status = res.statusCode ?? 0;
+            if (inspect.header) header = res.headers[inspect.header];
+            ok(Buffer.isBuffer(head), `${event} head must be a Buffer`);
+            headText = Buffer.from(head).toString();
+            socket.on('data', (chunk: Uint8Array) => {
+                echo += Buffer.from(chunk).toString();
+            });
+            socket.on('close', () => {
+                clearTimeout(timeoutId);
+                resolve({ status, header, head: headText, echo, infoCount });
+            });
+            socket.on('error', reject);
+            socket.write('ping');
+        });
+        req.on('error', (err) => {
+            clearTimeout(timeoutId);
+            reject(err);
+        });
+        req.end();
     });
 }
 
@@ -481,53 +531,18 @@ Deno.test({ name: 'http: client emits upgrade for 101 response with head', timeo
         });
     });
     await withTcpServer(server, async (port) => {
-        const result = await new Promise<{ status: number; upgradeHeader: unknown; head: string; echo: string }>((resolve, reject) => {
-            let upgraded = false;
-            let status = 0;
-            let upgradeHeader: unknown;
-            let headText = '';
-            let echo = '';
-            const timeoutId = setTimeout(() => {
-                reject(new Error(upgraded ? 'upgraded socket timed out' : 'upgrade response timed out'));
-            }, 3000);
-            const req = http.request({
-                host: '127.0.0.1',
-                port,
-                path: '/',
-                headers: {
-                    Connection: 'Upgrade',
-                    Upgrade: 'websocket',
-                },
-            });
-            req.on('response', () => {
-                clearTimeout(timeoutId);
-                reject(new Error('101 upgrade must not emit response'));
-            });
-            req.on('upgrade', (res, socket, head) => {
-                upgraded = true;
-                status = res.statusCode ?? 0;
-                upgradeHeader = res.headers.upgrade;
-                ok(Buffer.isBuffer(head), 'upgrade head must be a Buffer');
-                headText = Buffer.from(head).toString();
-                socket.on('data', (chunk: Uint8Array) => {
-                    echo += Buffer.from(chunk).toString();
-                });
-                socket.on('close', () => {
-                    clearTimeout(timeoutId);
-                    resolve({ status, upgradeHeader, head: headText, echo });
-                });
-                socket.on('error', reject);
-                socket.write('ping');
-            });
-            req.on('error', (err) => {
-                clearTimeout(timeoutId);
-                reject(err);
-            });
-            req.end();
-        });
+        const result = await requestTunnel({
+            host: '127.0.0.1',
+            port,
+            path: '/',
+            headers: {
+                Connection: 'Upgrade',
+                Upgrade: 'websocket',
+            },
+        }, 'upgrade', { header: 'upgrade' });
 
         strictEqual(result.status, 101);
-        strictEqual(result.upgradeHeader, 'websocket');
+        strictEqual(result.header, 'websocket');
         strictEqual(result.head, 'HELLO');
         strictEqual(result.echo, 'echo:ping');
     });
@@ -551,50 +566,15 @@ Deno.test({ name: 'http: client emits connect for CONNECT response with head', t
         });
     });
     await withTcpServer(server, async (port) => {
-        const result = await new Promise<{ status: number; proxyAgent: unknown; head: string; echo: string }>((resolve, reject) => {
-            let connected = false;
-            let status = 0;
-            let proxyAgent: unknown;
-            let headText = '';
-            let echo = '';
-            const timeoutId = setTimeout(() => {
-                reject(new Error(connected ? 'connected socket timed out' : 'connect response timed out'));
-            }, 3000);
-            const req = http.request({
-                host: '127.0.0.1',
-                port,
-                method: 'CONNECT',
-                path: 'example.com:443',
-            });
-            req.on('response', () => {
-                clearTimeout(timeoutId);
-                reject(new Error('CONNECT response must not emit response'));
-            });
-            req.on('connect', (res, socket, head) => {
-                connected = true;
-                status = res.statusCode ?? 0;
-                proxyAgent = res.headers['proxy-agent'];
-                ok(Buffer.isBuffer(head), 'connect head must be a Buffer');
-                headText = Buffer.from(head).toString();
-                socket.on('data', (chunk: Uint8Array) => {
-                    echo += Buffer.from(chunk).toString();
-                });
-                socket.on('close', () => {
-                    clearTimeout(timeoutId);
-                    resolve({ status, proxyAgent, head: headText, echo });
-                });
-                socket.on('error', reject);
-                socket.write('ping');
-            });
-            req.on('error', (err) => {
-                clearTimeout(timeoutId);
-                reject(err);
-            });
-            req.end();
-        });
+        const result = await requestTunnel({
+            host: '127.0.0.1',
+            port,
+            method: 'CONNECT',
+            path: 'example.com:443',
+        }, 'connect', { header: 'proxy-agent' });
 
         strictEqual(result.status, 200);
-        strictEqual(result.proxyAgent, 'cno');
+        strictEqual(result.header, 'cno');
         strictEqual(result.head, 'TUNNEL');
         strictEqual(result.echo, 'echo:ping');
     });
@@ -613,49 +593,12 @@ Deno.test({ name: 'http: client CONNECT treats first 1xx response as tunnel head
         });
     });
     await withTcpServer(server, async (port) => {
-        const result = await new Promise<{ status: number; head: string; echo: string; infoCount: number }>((resolve, reject) => {
-            let connected = false;
-            let status = 0;
-            let headText = '';
-            let echo = '';
-            let infoCount = 0;
-            const timeoutId = setTimeout(() => {
-                reject(new Error(connected ? 'connected socket timed out' : 'connect response timed out'));
-            }, 3000);
-            const req = http.request({
-                host: '127.0.0.1',
-                port,
-                method: 'CONNECT',
-                path: 'example.com:443',
-            });
-            req.on('information', () => {
-                infoCount++;
-            });
-            req.on('response', () => {
-                clearTimeout(timeoutId);
-                reject(new Error('CONNECT response must not emit response'));
-            });
-            req.on('connect', (res, socket, head) => {
-                connected = true;
-                status = res.statusCode ?? 0;
-                ok(Buffer.isBuffer(head), 'connect head must be a Buffer');
-                headText = Buffer.from(head).toString();
-                socket.on('data', (chunk: Uint8Array) => {
-                    echo += Buffer.from(chunk).toString();
-                });
-                socket.on('close', () => {
-                    clearTimeout(timeoutId);
-                    resolve({ status, head: headText, echo, infoCount });
-                });
-                socket.on('error', reject);
-                socket.write('ping');
-            });
-            req.on('error', (err) => {
-                clearTimeout(timeoutId);
-                reject(err);
-            });
-            req.end();
-        });
+        const result = await requestTunnel({
+            host: '127.0.0.1',
+            port,
+            method: 'CONNECT',
+            path: 'example.com:443',
+        }, 'connect', { information: true });
 
         strictEqual(result.status, 100);
         strictEqual(result.infoCount, 0);
