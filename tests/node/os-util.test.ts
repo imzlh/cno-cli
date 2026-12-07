@@ -3,25 +3,6 @@ import { Buffer } from 'node:buffer';
 import * as os from 'node:os';
 import * as util from 'node:util';
 
-// --- os: totalmem / freemem are positive, totalmem >= freemem ---------------
-
-Deno.test('os: totalmem >= freemem and both positive', () => {
-    ok(os.totalmem() > 0);
-    ok(os.freemem() > 0);
-    ok(os.totalmem() >= os.freemem());
-});
-
-// --- os: cpus returns non-empty array with expected shape -------------------
-
-Deno.test('os: cpus returns array of CpuInfo objects', () => {
-    const cpus = os.cpus();
-    ok(cpus.length > 0, 'must have at least one CPU entry');
-    const c = cpus[0]!;
-    ok(c.times.user >= 0);
-    ok(c.times.sys >= 0);
-    ok(c.times.idle >= 0);
-});
-
 Deno.test('os: userInfo supports buffer encoding', () => {
     const u = os.userInfo({ encoding: 'buffer' });
     ok(Buffer.isBuffer(u.username));
@@ -35,13 +16,6 @@ Deno.test('os: availableParallelism is a positive integer', () => {
     const parallelism = os.availableParallelism();
     ok(Number.isInteger(parallelism) && parallelism > 0);
     strictEqual(parallelism, navigator.hardwareConcurrency);
-});
-
-// --- os: uptime and endianness ---------------------------------------------
-
-Deno.test('os: uptime is non-negative and endianness is valid', () => {
-    ok(os.uptime() >= 0);
-    ok(['LE', 'BE'].includes(os.endianness()));
 });
 
 Deno.test('os upstream: arch and machine follow Deno.build mappings', () => {

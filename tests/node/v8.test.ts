@@ -59,18 +59,21 @@ Deno.test('v8: Serializer releaseBuffer can be called repeatedly', () => {
     ok(serializer.releaseBuffer().byteLength > 0);
 });
 
-Deno.test('v8: Serializer and Deserializer raw numeric methods round-trip', () => {
+Deno.test('v8: raw methods round-trip numbers and validate byte lengths', () => {
     const serializer = new v8.Serializer();
     serializer.writeUint32(0x78563412);
     serializer.writeUint64(0x11223344, 0x55667788);
     serializer.writeDouble(1.5);
-    serializer.writeRawBytes(Buffer.from([1, 2, 3]));
+    serializer.writeRawBytes(Buffer.from([1, 2, 3, 4]));
 
     const deserializer = new v8.Deserializer(serializer.releaseBuffer());
     strictEqual(deserializer.readUint32(), 0x78563412);
     deepStrictEqual(deserializer.readUint64(), [0x11223344, 0x55667788]);
     strictEqual(deserializer.readDouble(), 1.5);
+    throws(() => deserializer.readRawBytes(-1), Error);
+    throws(() => deserializer.readRawBytes(Infinity), Error);
     deepStrictEqual([...deserializer.readRawBytes(3)], [1, 2, 3]);
+    deepStrictEqual([...deserializer.readRawBytes(undefined as unknown as number)], [4]);
 });
 
 Deno.test('v8: Serializer and Deserializer reject non-view raw buffers', () => {
@@ -80,16 +83,6 @@ Deno.test('v8: Serializer and Deserializer reject non-view raw buffers', () => {
         throws(() => new v8.Deserializer(invalid), TypeError);
         throws(() => serializer.writeRawBytes(invalid), TypeError);
     }
-});
-
-Deno.test('v8: Deserializer.readRawBytes validates length and reads remaining bytes', () => {
-    const serializer = new v8.Serializer();
-    serializer.writeRawBytes(Buffer.from([1, 2, 3]));
-
-    const deserializer = new v8.Deserializer(serializer.releaseBuffer());
-    throws(() => deserializer.readRawBytes(-1), Error);
-    throws(() => deserializer.readRawBytes(Infinity), Error);
-    deepStrictEqual([...deserializer.readRawBytes(undefined as unknown as number)], [1, 2, 3]);
 });
 
 Deno.test('v8: invalid serialized data throws while reading header', () => {
