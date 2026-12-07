@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { setTimeout } from 'node:timers';
+import { clearTimeout, setTimeout } from 'node:timers';
 
 const HOST = '127.0.0.1';
 // Use the running binary, including its native Windows extension.
@@ -11,6 +11,24 @@ export const CDP_START_BUDGET_MS = 30_000;
 
 export function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function sendCdpCommand<Result = unknown>(wsUrl: string, command: Record<string, unknown>) {
+    const ws = new WebSocket(wsUrl);
+    return new Promise<{ result?: Result; error?: { code: number } }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`no reply to ${String(command.method)} within 15000ms`)), 15_000);
+        ws.addEventListener('open', () => ws.send(JSON.stringify(command)));
+        ws.addEventListener('message', (event) => {
+            const reply = JSON.parse(typeof event.data === 'string' ? event.data : '');
+            if (reply.id !== command.id) return;
+            clearTimeout(timer);
+            resolve(reply);
+        });
+        ws.addEventListener('error', () => {
+            clearTimeout(timer);
+            reject(new Error(`WebSocket to ${wsUrl} failed`));
+        });
+    }).finally(() => { try { ws.close(); } catch {} });
 }
 
 export type CdpProcess = ReturnType<typeof startCdpProcess>;

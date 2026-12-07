@@ -1,9 +1,8 @@
 import { ok, strictEqual } from 'node:assert';
 import { fileURLToPath } from 'node:url';
-import { CDP_START_BUDGET_MS, type CdpProcess, sleep, startCdpProcess } from '../_helpers/cdp-process.ts';
+import { CDP_START_BUDGET_MS, type CdpProcess, sendCdpCommand, sleep, startCdpProcess } from '../_helpers/cdp-process';
 
 const PORT = 9239;
-const WS_BUDGET_MS = 15_000;
 const TEST_TIMEOUT_MS = 60_000;
 
 const TARGET = fileURLToPath(new URL('./targets/cdp-discovery.target.ts', import.meta.url));
@@ -41,24 +40,8 @@ discoveryTest('cdp: WebSocket attach accepts a Runtime.evaluate round-trip', asy
     const wsUrl = version?.webSocketDebuggerUrl;
     ok(wsUrl, 'must discover a ws URL');
 
-    const result = await new Promise<any>((resolve, reject) => {
-        const ws = new WebSocket(wsUrl);
-        const timer = setTimeout(() => { ws.close(); reject(new Error(`no Runtime.evaluate reply within ${WS_BUDGET_MS}ms`)); }, WS_BUDGET_MS);
-        ws.addEventListener('open', () => {
-            ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: '1 + 2' } }));
-        });
-        ws.addEventListener('message', (ev) => {
-            const msg = JSON.parse(typeof ev.data === 'string' ? ev.data : '');
-            if (msg.id === 1) {
-                clearTimeout(timer);
-                ws.close();
-                resolve(msg.result);
-            }
-        });
-        ws.addEventListener('error', () => {
-            clearTimeout(timer);
-            reject(new Error(`WebSocket to ${wsUrl} failed`));
-        });
+    const { result } = await sendCdpCommand<{ result?: { value?: unknown } }>(wsUrl, {
+        id: 1, method: 'Runtime.evaluate', params: { expression: '1 + 2' },
     });
     ok(result && result.result, 'evaluate must return a result');
     strictEqual(result.result.value, 3, '1 + 2 must evaluate to 3');

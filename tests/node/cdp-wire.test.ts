@@ -27,10 +27,6 @@ import { createConnectionDeps } from '../_helpers/cdp-connection';
 
 const HOST = '127.0.0.1';
 
-function randomPort(): number {
-    return 40000 + Math.floor(Math.random() * 20000);
-}
-
 // ---------------------------------------------------------------- WS framing
 
 /** RFC 6455 client frame. Client->server payloads MUST be masked. */
@@ -113,39 +109,26 @@ interface Harness {
  * domains), but protocol handlers are real so there is a command with a known reply.
  */
 async function withHarness(fn: (h: Harness) => Promise<void>): Promise<void> {
-    let lastError: unknown = null;
-    for (let attempt = 0; attempt < 5; attempt++) {
-        const port = randomPort();
-        const dispatcher = new CDPDispatcher();
-        const channel = new CdpChannel();
-        const h: Harness = { port, handle: null as unknown as ServerHandle, connections: 0, detached: [] };
-        registerProtocolHandlers(dispatcher, {
-            call: () => ({}),
-        } as unknown as WorkerEndpoint);
-
-        const deps = createConnectionDeps(channel, dispatcher, h.detached);
-
-        let handle: ServerHandle;
-        try {
-            handle = await startServer({
-                port,
-                host: HOST,
-                entryUrl: 'file:///test/entry.ts',
-                onConnect: (ws) => { h.connections++; handleDevToolsConnection(ws, deps); },
-            });
-        } catch (e) {
-            lastError = e;
-            continue;
-        }
-        h.handle = handle;
-        try {
-            await fn(h);
-            return;
-        } finally {
-            try { handle.close(); } catch { /* already down */ }
-        }
+    const dispatcher = new CDPDispatcher();
+    const channel = new CdpChannel();
+    const h: Harness = { port: 0, handle: null as unknown as ServerHandle, connections: 0, detached: [] };
+    registerProtocolHandlers(dispatcher, {
+        call: () => ({}),
+    } as unknown as WorkerEndpoint);
+    const deps = createConnectionDeps(channel, dispatcher, h.detached);
+    const handle = await startServer({
+        port: 0,
+        host: HOST,
+        entryUrl: 'file:///test/entry.ts',
+        onConnect: (ws) => { h.connections++; handleDevToolsConnection(ws, deps); },
+    });
+    h.handle = handle;
+    h.port = Number(new URL(handle.wsUrl).port);
+    try {
+        await fn(h);
+    } finally {
+        try { handle.close(); } catch { /* already down */ }
     }
-    throw new Error(`could not bind an inspector endpoint: ${lastError}`);
 }
 
 /** A live CDP socket: raw TCP, upgraded, with frames decoded as they arrive. */
