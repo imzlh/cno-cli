@@ -6,12 +6,14 @@ const punycode = require('node:punycode');
 // punycode — RFC 3492 Bootstring encoding
 // ============================================================================
 
-Deno.test('punycode: encode and decode preserve payloads and the ASCII delimiter', () => {
+Deno.test('punycode: encode and decode preserve payloads, astral points and the ASCII delimiter', () => {
     for (const [input, encoded] of [['hello', 'hello-'], ['中文', 'fiq228c'], ['', '']]) {
         strictEqual(punycode.encode(input), encoded);
         strictEqual(punycode.decode(encoded), input);
     }
     strictEqual(punycode.decode('FIQ228C'), '中文');
+    const input = 'hello 😀 world';
+    strictEqual(punycode.decode(punycode.encode(input)), input);
 });
 
 Deno.test('punycode: ucs2 preserves astral characters and unpaired surrogates', () => {
@@ -19,11 +21,6 @@ Deno.test('punycode: ucs2 preserves astral characters and unpaired surrogates', 
     deepStrictEqual(punycode.ucs2.decode('a\ud83d'), [0x61, 0xD83D]);
     const input = 'hello 𝕳 world';
     strictEqual(punycode.ucs2.encode(punycode.ucs2.decode(input)), input);
-});
-
-Deno.test('punycode: encode/decode round-trip astral code points', () => {
-    const input = 'hello 😀 world';
-    strictEqual(punycode.decode(punycode.encode(input)), input);
 });
 
 Deno.test('punycode: toASCII preserves local parts and normalizes domain labels', () => {
