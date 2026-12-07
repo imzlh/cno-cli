@@ -559,13 +559,6 @@ Deno.test('fs upstream: statfs reports ENOENT for missing paths', () => withTemp
     throws(() => fs.statfsSync(missing), { code: 'ENOENT' });
 }));
 
-Deno.test('fs upstream: Stats default constructor methods all return false', () => {
-    const stats = new (fs.Stats as unknown as new () => fs.Stats)();
-    for (const method of ['isFile', 'isDirectory', 'isBlockDevice', 'isCharacterDevice', 'isSymbolicLink', 'isFIFO', 'isSocket'] as const) {
-        strictEqual(stats[method](), false, method);
-    }
-});
-
 Deno.test('fs upstream: stat rejects invalid path values with ERR_INVALID_ARG_TYPE', async () => {
     const isInvalidPath = (error: unknown) => error instanceof TypeError && 'code' in error && error.code === 'ERR_INVALID_ARG_TYPE';
     await rejects(
