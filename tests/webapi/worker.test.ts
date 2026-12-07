@@ -1210,10 +1210,16 @@ for (const transferOnly of [false, true]) {
     Deno.test({ name: `Worker: self.postMessage ${name}`, timeout: 10000 }, async () => {
         const file = writeWorker(`
             const channel = new MessageChannel();
+            let repeatError;
             channel.port1.onmessage = (event) => {
-                channel.port1.postMessage({ echo: event.data });
+                channel.port1.postMessage({ echo: event.data, repeatError });
             };
             self.postMessage(${transferOnly ? "{ tag: 'transfer-only' }" : '{ port: channel.port2 }'}, [channel.port2]);
+            try {
+                self.postMessage({ tag: 'second' }, [channel.port2]);
+            } catch (error) {
+                repeatError = error.name;
+            }
         `);
         const worker = new Worker(file);
         let transferred: MessagePort | null = null;
@@ -1233,9 +1239,11 @@ for (const transferOnly of [false, true]) {
             }
             transferred = message.ports[0];
 
-            const reply = nextPortMessage<{ echo: string }>(transferred);
+            const reply = nextPortMessage<{ echo: string; repeatError: string }>(transferred);
             transferred.postMessage('from-main');
-            strictEqual((await reply).echo, 'from-main');
+            const result = await reply;
+            strictEqual(result.echo, 'from-main');
+            strictEqual(result.repeatError, 'DataCloneError');
         } finally {
             worker.terminate();
             transferred?.close();
@@ -1243,40 +1251,6 @@ for (const transferOnly of [false, true]) {
         }
     });
 }
-
-Deno.test({ name: 'Worker: transferred MessagePort cannot be posted again from worker', timeout: 10000 }, async () => {
-    const file = writeWorker(`
-        const channel = new MessageChannel();
-        self.postMessage({ tag: 'first' }, [channel.port2]);
-        try {
-            self.postMessage({ tag: 'second' }, [channel.port2]);
-            self.postMessage({ threw: false });
-        } catch (error) {
-            self.postMessage({ threw: true, name: error.name });
-        }
-    `);
-    const worker = new Worker(file);
-    const transferred: MessagePort[] = [];
-    try {
-        const messages: any[] = await new Promise((resolve, reject) => {
-            const out: any[] = [];
-            worker.onmessage = (event) => {
-                out.push(event);
-                if (event.ports.length) transferred.push(event.ports[0]);
-                if (out.length === 2) resolve(out);
-            };
-            worker.onerror = reject;
-        });
-        strictEqual(messages[0].data.tag, 'first');
-        strictEqual(messages[0].ports.length, 1);
-        strictEqual(messages[1].data.threw, true);
-        strictEqual(messages[1].data.name, 'DataCloneError');
-    } finally {
-        worker.terminate();
-        for (const port of transferred) port.close();
-        unlinkSync(file);
-    }
-});
 
 Deno.test({ name: 'Worker: self.postMessage exposes multiple transferred ports in order', timeout: 10000 }, async () => {
     const file = writeWorker(`
