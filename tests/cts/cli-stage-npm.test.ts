@@ -288,7 +288,7 @@ Deno.test({ name: 'cli stage: exec resolves bins from CTS cache, not local node_
     });
 });
 
-Deno.test({ name: 'cli stage: npm configuration follows the project independently of cwd and lock directory', timeout: 45000 }, async () => {
+Deno.test({ name: 'cli stage: npm configuration expands project values independently of cwd and lock directory', timeout: 45000 }, async () => {
     await withTempDir('cli-exec-project-cache', async (root) => {
         const scope = `@cno-exec-cache-${Deno.pid}-${Date.now().toString(36)}`;
         const packageName = `${scope}/tool`;
@@ -352,6 +352,10 @@ Deno.test({ name: 'cli stage: npm configuration follows the project independentl
         await withServer(server, async (port) => {
             const env = {
                 NPM_CONFIG_REGISTRY: `http://127.0.0.1:${port}/fallback`,
+                CNO_TEST_NPM_REGISTRY: `http://127.0.0.1:${port}/project`,
+                CNO_TEST_NPM_AUTH_HOST: `127.0.0.1:${port}`,
+                CNO_TEST_NPM_HOST_AUTH: hostToken,
+                CNO_TEST_NPM_PROJECT_AUTH: projectToken,
                 CTS_REQUEST_TIMEOUT: '2000',
                 NODE_OPTIONS: '',
                 HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '',
@@ -363,12 +367,14 @@ Deno.test({ name: 'cli stage: npm configuration follows the project independentl
             }));
             for (const mode of ['flag', 'environment']) {
                 const auth = [
-                    `//127.0.0.1:${port}/:_authToken=${hostToken}`,
-                    `//127.0.0.1:${port}/project/:_authToken=${projectToken}`,
+                    '//${CNO_TEST_NPM_AUTH_HOST}/:_authToken="${CNO_TEST_NPM_HOST_AUTH}"',
+                    "//${CNO_TEST_NPM_AUTH_HOST}/project/:_authToken='${CNO_TEST_NPM_PROJECT_AUTH}'",
                 ];
                 if (mode === 'environment') auth.reverse();
                 await Deno.writeTextFile(join(root, '.npmrc'), [
-                    `${scope}:registry=http://127.0.0.1:${port}/project`,
+                    `${scope}:registry=${env.NPM_CONFIG_REGISTRY}`,
+                    `${scope}:registry=\${CNO_TEST_NPM_REGISTRY} # project mirror`,
+                    ...auth.map(line => `${line.slice(0, line.indexOf('='))}=stale`),
                     ...auth,
                     '',
                 ].join('\n'));
