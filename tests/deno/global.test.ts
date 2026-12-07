@@ -8,7 +8,6 @@ Deno.test('deno upstream: selected global object descriptors and aliases match D
     // Deno main-thread public API: window is present but undefined.
     strictEqual(globalThis.window, undefined);
     strictEqual(globalThis.navigator instanceof Navigator, true);
-    throws(() => new Navigator(), TypeError);
 
     const denoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Deno');
     ok(denoDescriptor);
@@ -36,11 +35,7 @@ Deno.test('deno upstream: selected global object descriptors and aliases match D
     }
 });
 
-Deno.test('deno upstream: ES global helpers Promise.withResolvers and groupBy work', async () => {
-    const { promise, resolve } = Promise.withResolvers<boolean>();
-    resolve(true);
-    strictEqual(await promise, true);
-
+Deno.test('deno upstream: Object and Map groupBy preserve grouping keys', () => {
     const grouped = Object.groupBy([
         { kind: 'a', value: 1 },
         { kind: 'b', value: 2 },

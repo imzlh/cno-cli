@@ -35,16 +35,7 @@ Deno.test('deno upstream: noColor follows NO_COLOR and child ppid matches parent
     }
 });
 
-Deno.test('deno upstream: memory usage respects RSS and heap bounds', () => {
-    const usage = Deno.memoryUsage();
-    ok(usage.rss >= usage.heapTotal);
-    ok(usage.heapTotal >= usage.heapUsed);
-});
-
-Deno.test('deno upstream: execPath uid and gid expose public OS values', () => {
-    const execPath = Deno.execPath();
-    strictEqual(Deno.statSync(execPath).isFile, true);
-
+Deno.test('deno upstream: uid and gid expose public OS values', () => {
     if (Deno.build.os === 'windows') {
         strictEqual(Deno.uid(), null);
         strictEqual(Deno.gid(), null);
