@@ -207,6 +207,7 @@ Deno.test({ name: 'cli stage upstream: spawned package entry keeps npm parent re
 Deno.test({ name: 'cli stage upstream npm: run resolves package bin entrypoints', timeout: 20000 }, async () => {
     await withTempDir('cli-npm-run-bin', async (root) => {
         const cacheDir = join(root, 'cache');
+        const argvSource = 'for (const arg of process.argv.slice(2)) console.log(arg);';
         await writeCachedNpmPackage(cacheDir, '@denotest/bin', '1.0.0', {
             bin: {
                 'cli-esm': './cli.mjs',
@@ -214,23 +215,15 @@ Deno.test({ name: 'cli stage upstream npm: run resolves package bin entrypoints'
                 'cli-cjs': './cli-cjs.js',
             },
         }, {
-            'cli-cjs.js': [
-                'for (const arg of process.argv.slice(2)) console.log(arg);',
-            ].join('\n'),
-            'cli.mjs': [
-                'for (const arg of process.argv.slice(2)) console.log(arg);',
-            ].join('\n'),
-            'cli-no-ext': [
-                'for (const arg of process.argv.slice(2)) console.log(arg);',
-            ].join('\n'),
+            'cli-cjs.js': argvSource,
+            'cli.mjs': argvSource,
+            'cli-no-ext': argvSource,
         });
         await writeCachedNpmPackage(cacheDir, '@denotest/special-chars-in-bin-name', '1.0.0', {
             type: 'module',
             bin: { '\\foo"': './main.mjs' },
         }, {
-            'main.mjs': [
-                'for (const arg of process.argv.slice(2)) console.log(arg);',
-            ].join('\n'),
+            'main.mjs': argvSource,
         });
         await writeCachedNpmPackage(cacheDir, '@denotest/single-bin', '1.0.0', {
             bin: './main.mjs',
@@ -238,9 +231,7 @@ Deno.test({ name: 'cli stage upstream npm: run resolves package bin entrypoints'
             'main.mjs': 'console.log("single", process.argv.slice(2).join(","));\n',
         });
         await writeCachedNpmPackage(cacheDir, '@denotest/direct-file', '0.6.0', {}, {
-            'cli-cjs.js': [
-                'for (const arg of process.argv.slice(2)) console.log(arg);',
-            ].join('\n'),
+            'cli-cjs.js': argvSource,
         });
         await writeCachedNpmPackage(cacheDir, '@denotest/esm-basic', '1.0.0', {
             type: 'module',
