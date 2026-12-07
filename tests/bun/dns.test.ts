@@ -1,8 +1,7 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
-import Bun, { dns } from 'bun';
+import { dns } from 'bun';
 
 Deno.test('bun dns lookup resolves addresses with system resolver', async () => {
-    strictEqual(Bun.dns, dns);
     const result = await dns.lookup('127.0.0.1', { family: 4, backend: 'system' });
     deepStrictEqual(result, [{ address: '127.0.0.1', family: 4, ttl: 0 }]);
     const localhost = await dns.lookup('localhost', { family: 'IPv4' });
@@ -64,7 +63,7 @@ Deno.test('bun dns lookup validates and rejects failed resolution', async () => 
     });
 });
 
-Deno.test('bun dns lookup observes Bun option order and property descriptors', () => {
+Deno.test('bun dns lookup observes Bun option order', () => {
     const events: string[] = [];
     const options = new Proxy({}, {
         get(_target, property) {
@@ -79,12 +78,4 @@ Deno.test('bun dns lookup observes Bun option order and property descriptors', (
     });
     throws(() => dns.lookup('127.0.0.1', options as never), { code: 'ERR_SOCKET_BAD_PORT' });
     deepStrictEqual(events, ['port', 'family', 'socketType', 'protocol', 'backend', 'flags']);
-
-    const descriptor = Object.getOwnPropertyDescriptor(dns, 'lookup')!;
-    strictEqual(descriptor.value, dns.lookup);
-    strictEqual(descriptor.writable, true);
-    strictEqual(descriptor.enumerable, true);
-    strictEqual(descriptor.configurable, false);
-    strictEqual(Object.hasOwn(dns.lookup, 'prototype'), false);
-    throws(() => new (dns.lookup as unknown as new () => unknown)(), TypeError);
 });

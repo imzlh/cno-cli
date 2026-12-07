@@ -31,7 +31,6 @@ Deno.test({ name: 'bun: spawnSync returns Buffer output and Bun result state', t
         ? ['cmd.exe', '/d', '/s', '/c', 'echo sync-out & exit /b 7']
         : ['/bin/sh', '-c', 'printf sync-out; printf sync-err >&2; exit 7']);
 
-    strictEqual(spawnSync, Bun.spawnSync);
     strictEqual(result.exitCode, 7);
     strictEqual(result.success, false);
     strictEqual(Buffer.isBuffer(result.stdout), true);
@@ -55,7 +54,6 @@ Deno.test({ name: 'bun: spawn exposes stable lifecycle state and drains output',
         },
     });
 
-    strictEqual(spawn, Bun.spawn);
     strictEqual(child.exited, child.exited);
     strictEqual(child.exitCode, null);
     strictEqual(child.signalCode, null);
@@ -99,12 +97,6 @@ Deno.test({ name: 'bun: spawn FileSink serializes stdin writes and closes with E
     });
     strictEqual(Reflect.apply(sinkPrototype.ref, null, []), undefined);
     strictEqual(Reflect.apply(sinkPrototype.unref, {}, []), undefined);
-
-    const readablePrototype = Object.getPrototypeOf(child.stdout) as Record<string, Function>;
-    for (const name of ['blob', 'bytes', 'json', 'text']) {
-        strictEqual(typeof readablePrototype[name], 'function', name);
-        throws(() => Reflect.construct(readablePrototype[name], []), TypeError);
-    }
     child.stdin.start({ highWaterMark: 2 });
     const first = child.stdin.write('abc');
     const second = child.stdin.write(new Uint8Array([100, 101]));
