@@ -63,7 +63,8 @@ Deno.test('async_hooks upstream: AsyncResource.bind preserves async context and 
     const { AsyncResource } = async_hooks;
     const als = new async_hooks.AsyncLocalStorage<string>();
     als.run('ctx', () => {
-        const resource = new AsyncResource('bound-resource');
+        const resource = new AsyncResource('bound-resource', { triggerAsyncId: 1, requireManualDestroy: true });
+        strictEqual(resource.triggerAsyncId(), 1);
         const bound = resource.bind(function(this: { label: string }, value: string) {
             return `${als.getStore()}:${this.label}:${value}`;
         });
@@ -207,15 +208,6 @@ Deno.test('async_hooks upstream: synchronous throw in exit restores the store', 
     });
 });
 
-// --- AsyncResource option forms -------------------------------------------
-
-Deno.test('async_hooks upstream: AsyncResource accepts an options object', () => {
-    const withObject = new async_hooks.AsyncResource('T', { triggerAsyncId: 1, requireManualDestroy: true });
-    strictEqual(withObject.triggerAsyncId(), 1);
-    const withNumber = new async_hooks.AsyncResource('T2', 7);
-    strictEqual(withNumber.triggerAsyncId(), 7);
-});
-
 Deno.test('async_hooks upstream: AsyncResource requires a string type', () => {
     throws(() => new (async_hooks.AsyncResource as unknown as new () => unknown)(), { code: 'ERR_INVALID_ARG_TYPE' });
 });
@@ -225,7 +217,8 @@ Deno.test('async_hooks upstream: AsyncResource requires a string type', () => {
 Deno.test('async_hooks upstream: runInAsyncScope exposes its resource and store', () => {
     const als = new async_hooks.AsyncLocalStorage<string>();
     als.run('ctx', () => {
-        const resource = new async_hooks.AsyncResource('Probe');
+        const resource = new async_hooks.AsyncResource('Probe', 7);
+        strictEqual(resource.triggerAsyncId(), 7);
         const inner = resource.runInAsyncScope(() => {
             strictEqual(als.getStore(), 'ctx');
             return async_hooks.executionAsyncResource();

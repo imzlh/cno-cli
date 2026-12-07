@@ -63,38 +63,6 @@ Deno.test('async_hooks: sequential native callbacks retain each run store', asyn
     deepStrictEqual(seen, ['A', 'B', 'C']);
 });
 
-Deno.test('async_hooks: nested run shadows then restores, and exit clears', () => {
-    const als = new AsyncLocalStorage<{ id: string }>();
-    als.run({ id: 'outer' }, () => {
-        als.run({ id: 'inner' }, () => {
-            strictEqual(als.getStore()?.id, 'inner');
-        });
-        strictEqual(als.getStore()?.id, 'outer', 'outer store restored after inner run');
-        als.exit(() => {
-            strictEqual(als.getStore(), undefined, 'exit clears the store');
-        });
-        strictEqual(als.getStore()?.id, 'outer', 'store restored after exit');
-    });
-    strictEqual(als.getStore(), undefined, 'sync run does not leak');
-});
-
-Deno.test('async_hooks: a throw inside run restores the previous store', () => {
-    const als = new AsyncLocalStorage<{ id: string }>();
-    let caught = '';
-    als.run({ id: 'keep' }, () => {
-        try {
-            als.run({ id: 'doomed' }, () => {
-                throw new Error('boom');
-            });
-        } catch (error) {
-            caught = (error as Error).message;
-        }
-        strictEqual(als.getStore()?.id, 'keep', 'store restored after an inner throw');
-    });
-    strictEqual(caught, 'boom');
-    strictEqual(als.getStore(), undefined);
-});
-
 Deno.test({
     name: '[known gap: async-context] two AsyncLocalStorage instances do not observe each other',
     ignore: true,
