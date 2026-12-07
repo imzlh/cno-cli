@@ -1,7 +1,7 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { concatBytes as concatenate } from '../_helpers/bytes';
-import { within } from '../_helpers/within.ts';
+import { withTimeout } from '../_helpers/timeout';
 
 // Byte integrity and terminal-state behavior for tee() and body cloning.
 
@@ -87,7 +87,7 @@ Deno.test('tee: underlying cancel runs only after BOTH branches cancel', async (
             }, { highWaterMark: 0 });
             const readers = source.tee().map(branch => branch.getReader());
             const reads = pendingRead ? readers.map(reader => reader.read()) : [];
-            if (pendingRead) await within(pulling.promise, label);
+            if (pendingRead) await withTimeout(pulling.promise, 1000, label);
             const settled = [false, false];
             const first = readers[0]!.cancel('reasonA');
             void first.then(() => { settled[0] = true; }, () => { settled[0] = true; });
@@ -100,7 +100,7 @@ Deno.test('tee: underlying cancel runs only after BOTH branches cancel', async (
             const result = Promise.all([first, second].map(promise => outcome === 'fulfilled'
                 ? promise
                 : rejects(promise, error => Object.is(error, reason))));
-            const completedReads = await within(Promise.all(reads), label);
+            const completedReads = await withTimeout(Promise.all(reads), 1000, label);
             for (const read of completedReads) strictEqual(read.done, true);
             await new Promise(resolve => setTimeout(resolve, 0));
             deepStrictEqual(settled, [false, false], 'in-flight reads must not settle cancellation');
@@ -108,9 +108,9 @@ Deno.test('tee: underlying cancel runs only after BOTH branches cancel', async (
 
             if (outcome === 'fulfilled') underlying.resolve();
             else underlying.reject(reason);
-            await within(result, label);
+            await withTimeout(result, 1000, label);
             deepStrictEqual(settled, [true, true], 'both cancellations adopt the underlying result');
-            await within(Promise.all(readers.map(reader => reader.closed)), label);
+            await withTimeout(Promise.all(readers.map(reader => reader.closed)), 1000, label);
         }
     }
 });
@@ -145,27 +145,27 @@ Deno.test('tee: source error reaches both branches', async () => {
                 let reads: Array<Promise<ReadableStreamReadResult<Uint8Array>>>;
                 if (mode === 'pending') {
                     reads = readers.map(reader => reader.read());
-                    await within(pulling.promise, label);
+                    await withTimeout(pulling.promise, 1000, label);
                 } else {
                     reads = [];
                     if (mode === 'buffered') {
                         const first = readers[0]!.read();
-                        await within(pulling.promise, label);
+                        await withTimeout(pulling.promise, 1000, label);
                         controller.enqueue(new Uint8Array([42]));
-                        strictEqual((await within(first, label)).value![0], 42);
+                        strictEqual((await withTimeout(first, 1000, label)).value![0], 42);
                     }
                 }
                 controller.error(reason);
                 if (mode !== 'pending') {
-                    await within(Promise.all(closed), label);
+                    await withTimeout(Promise.all(closed), 1000, label);
                     reads = readers.map(reader => reader.read());
                 }
-                await within(Promise.all([
+                await withTimeout(Promise.all([
                     ...closed,
                     ...reads.map(read => rejects(read, error => Object.is(error, reason))),
-                ]), label);
-                await within(Promise.all(readers.map(reader =>
-                    rejects(reader.read(), error => Object.is(error, reason)))), label);
+                ]), 1000, label);
+                await withTimeout(Promise.all(readers.map(reader =>
+                    rejects(reader.read(), error => Object.is(error, reason)))), 1000, label);
             }
         }
     }
@@ -185,13 +185,13 @@ Deno.test('tee: source error reaches both branches', async () => {
             const reader = active.getReader();
             const closed = rejects(reader.closed, error => Object.is(error, reason));
             const read = pendingRead ? reader.read() : null;
-            if (pendingRead) await within(pulling.promise, 'cancelled branch source error');
+            if (pendingRead) await withTimeout(pulling.promise, 1000, 'cancelled branch source error');
             controller.error(reason);
-            await within(Promise.all([
+            await withTimeout(Promise.all([
                 cancellation,
                 closed,
                 rejects(read ?? reader.read(), error => Object.is(error, reason)),
-            ]), 'cancelled branch source error');
+            ]), 1000, 'cancelled branch source error');
             strictEqual(cancelCalls, 0, 'source errors must fulfill a single branch cancellation');
         }
     }
@@ -211,13 +211,13 @@ Deno.test('tee: source error reaches both branches', async () => {
             const reads = readers.map(reader => reader.read());
             const closed = readers.map(reader => rejects(reader.closed, error => error === reason));
             start.resolve();
-            await within(Promise.all(reads.map(async read => {
+            await withTimeout(Promise.all(reads.map(async read => {
                 if (enqueue) deepStrictEqual(await read, { value: 'chunk', done: false });
                 else await rejects(read, error => error === reason);
-            })), 'synchronous source pull error');
-            await within(Promise.all(closed), 'synchronous source pull closed');
-            await within(Promise.all(readers.map(reader =>
-                rejects(reader.read(), error => error === reason))), 'synchronous source pull after error');
+            })), 1000, 'synchronous source pull error');
+            await withTimeout(Promise.all(closed), 1000, 'synchronous source pull closed');
+            await withTimeout(Promise.all(readers.map(reader =>
+                rejects(reader.read(), error => error === reason))), 1000, 'synchronous source pull after error');
         }
     }
 
@@ -231,12 +231,12 @@ Deno.test('tee: source error reaches both branches', async () => {
     const readers = source.tee().map(branch => branch.getReader());
     const reads = readers.map(reader => reader.read());
     const closed = readers.map(reader => rejects(reader.closed, error => error === reason));
-    await within(pulling.promise, 'source read must be pending');
+    await withTimeout(pulling.promise, 1000, 'source read must be pending');
     controller.enqueue('chunk');
     controller.error(reason);
-    const delivered = await within(Promise.all(reads), 'already delivered source chunk');
+    const delivered = await withTimeout(Promise.all(reads), 1000, 'already delivered source chunk');
     for (const chunk of delivered) deepStrictEqual(chunk, { value: 'chunk', done: false });
-    await within(Promise.all(closed), 'source errors after delivering a chunk');
+    await withTimeout(Promise.all(closed), 1000, 'source errors after delivering a chunk');
 });
 
 // --- Response.clone() / Request.clone(): both halves must be readable -------

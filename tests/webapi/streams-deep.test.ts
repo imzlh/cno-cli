@@ -1,5 +1,5 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
-import { within } from '../_helpers/within.ts';
+import { withTimeout } from '../_helpers/timeout';
 
 const from = (ReadableStream as typeof ReadableStream & {
     from<T>(iterable: Iterable<T> | AsyncIterable<T>): ReadableStream<T>;
@@ -64,7 +64,7 @@ Deno.test('ReadableStream upstream: releaseLock rejects pending read', async () 
         ok(result instanceof Promise, 'released and invalid readers return rejected promises');
         checks.push(rejects(result, TypeError));
     }
-    await within(Promise.all(checks), 'reader rejection');
+    await withTimeout(Promise.all(checks), 1000, 'reader rejection');
     const next = rs.getReader();
     await next.cancel();
 });
@@ -158,7 +158,7 @@ Deno.test('TransformStream: readable backpressure preserves demand and capacity'
                     values.push(item.value!);
                 }
             })();
-            await within(Promise.all([production, consumption]), label);
+            await withTimeout(Promise.all([production, consumption]), 1000, label);
             strictEqual(written, 4);
             deepStrictEqual(values, mode === 'filter' ? [2, 4, 9] : [1, 2, 3, 4, 9], label);
         }
@@ -170,23 +170,23 @@ Deno.test('TransformStream: readable backpressure preserves demand and capacity'
         const writer = stream.writable.getWriter();
         const reader = stream.readable.getReader();
         for (let chunk = 0; chunk < highWaterMark; chunk++) {
-            await within(writer.write(chunk), label);
+            await withTimeout(writer.write(chunk), 1000, label);
         }
         for (let consumed = 0; consumed < 2; consumed++) {
             let settled = false;
             const write = writer.write(highWaterMark + consumed).then(() => { settled = true; });
             await new Promise(resolve => setTimeout(resolve, 0));
             strictEqual(settled, false, `${label}: filling capacity restores backpressure`);
-            deepStrictEqual(await within(reader.read(), label), { value: consumed, done: false });
-            await within(write, label);
+            deepStrictEqual(await withTimeout(reader.read(), 1000, label), { value: consumed, done: false });
+            await withTimeout(write, 1000, label);
             strictEqual(settled, true);
         }
         const close = writer.close();
         for (let chunk = 2; chunk < highWaterMark + 2; chunk++) {
-            deepStrictEqual(await within(reader.read(), label), { value: chunk, done: false });
+            deepStrictEqual(await withTimeout(reader.read(), 1000, label), { value: chunk, done: false });
         }
-        strictEqual((await within(reader.read(), label)).done, true);
-        await within(close, label);
+        strictEqual((await withTimeout(reader.read(), 1000, label)).done, true);
+        await withTimeout(close, 1000, label);
     }
 });
 
