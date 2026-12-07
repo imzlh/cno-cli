@@ -14,13 +14,13 @@ import {
 	setWebSocketHook,
 	type FetchDataInfo,
 	type FetchFinishedInfo,
+	type FetchHook,
 	type FetchRequestInfo,
 	type FetchResponseInfo,
 	type NetworkCallFrame as HookNetworkCallFrame,
 	type InterceptResult,
 	type ServeDataInfo,
-	type ServeFinishedInfo,
-	type ServeRequestInfo,
+	type ServeHook,
 	type ServeResponseInfo,
 } from '../../../cno/src/utils/network-hooks'
 import { getMemoryFile } from '../../../cts/src/utils/memfs'
@@ -41,6 +41,7 @@ import {
 	type NetworkDone,
 	type NetworkRequest,
 	type NetworkResponse,
+	type NetworkSource,
 	type NetWSClosed,
 	type NetWSCreated,
 	type NetWSFrame,
@@ -206,92 +207,53 @@ export class Hooks {
 	}
 
 	// ── network ─────────────────────────────────────────────────────
+	private networkHook(source: NetworkSource): FetchHook & ServeHook {
+		const event = source === 'fetch' ? WorkerEvent.NetFetch : WorkerEvent.NetServe
+		return {
+			onRequest: (i: FetchRequestInfo) =>
+				this.safeEmit(event, {
+					ev: NetworkEventKind.Req,
+					requestId: i.requestId,
+					timestamp: i.timestamp,
+					url: i.url,
+					method: i.method,
+					headers: i.headers,
+					postData: i.postData ?? undefined,
+					callFrames: this.normalizeNetworkCallFrames(i.callFrames),
+					...(source === 'fetch' ? { source, resourceType: i.resourceType } : { source }),
+				} satisfies NetworkRequest),
+			onResponse: (i: FetchResponseInfo & ServeResponseInfo) =>
+				this.safeEmit(event, {
+					ev: NetworkEventKind.Res,
+					requestId: i.requestId,
+					timestamp: i.timestamp,
+					url: i.url,
+					status: i.status,
+					...(source === 'fetch'
+						? { source, headers: i.headers, requestHeaders: i.requestHeaders, connection: i.connection }
+						: { source, statusText: i.statusText, headers: i.headers }),
+				} satisfies NetworkResponse),
+			onData: (i: FetchDataInfo) => this.handleBodyData(source, i),
+			onFinished: (i: FetchFinishedInfo) =>
+				this.finishBody({
+					ev: NetworkEventKind.Done,
+					requestId: i.requestId,
+					timestamp: i.timestamp,
+					success: i.success,
+					errorText: i.errorText,
+					...(source === 'fetch' ? { source, connection: i.connection } : { source }),
+				} satisfies NetworkDone),
+		}
+	}
+
 	private installNetwork(): void {
 		import.meta.use('evbus').set('cno.inspector', 'networkHooks', {
 			getFetchHook,
 			getServeHook,
 			captureCallFrames: captureUserNetworkCallFrames,
 		})
-		setFetchHook({
-			onRequest: (i: FetchRequestInfo) =>
-				this.safeEmit(WorkerEvent.NetFetch, {
-					ev: NetworkEventKind.Req,
-					source: 'fetch',
-					requestId: i.requestId,
-					timestamp: i.timestamp,
-					url: i.url,
-					method: i.method,
-					headers: i.headers,
-					postData: i.postData ?? undefined,
-					callFrames: this.normalizeNetworkCallFrames(i.callFrames),
-					resourceType: i.resourceType,
-				} satisfies NetworkRequest),
-			onResponse: (i: FetchResponseInfo) =>
-				this.safeEmit(WorkerEvent.NetFetch, {
-					ev: NetworkEventKind.Res,
-					source: 'fetch',
-					requestId: i.requestId,
-					timestamp: i.timestamp,
-					url: i.url,
-					status: i.status,
-					headers: i.headers,
-					requestHeaders: i.requestHeaders,
-					connection: i.connection,
-				} satisfies NetworkResponse),
-			onData: (i: FetchDataInfo) => {
-				// Buffer on the main thread; flushed with the Done event.
-				this.handleBodyData('fetch', i)
-			},
-			onFinished: (i: FetchFinishedInfo) =>
-				this.finishBody({
-					ev: NetworkEventKind.Done,
-					source: 'fetch',
-					requestId: i.requestId,
-					timestamp: i.timestamp,
-					success: i.success,
-					errorText: i.errorText,
-					connection: i.connection,
-				} satisfies NetworkDone),
-		})
-
-		setServeHook({
-			onRequest: (i: ServeRequestInfo) =>
-				this.safeEmit(WorkerEvent.NetServe, {
-					ev: NetworkEventKind.Req,
-					source: 'serve',
-					requestId: i.requestId,
-					timestamp: i.timestamp,
-					url: i.url,
-					method: i.method,
-					headers: i.headers,
-					postData: i.postData ?? undefined,
-					callFrames: this.normalizeNetworkCallFrames(i.callFrames),
-				} satisfies NetworkRequest),
-			onResponse: (i: ServeResponseInfo) =>
-				this.safeEmit(WorkerEvent.NetServe, {
-					ev: NetworkEventKind.Res,
-					source: 'serve',
-					requestId: i.requestId,
-					timestamp: i.timestamp,
-					url: i.url,
-					status: i.status,
-					statusText: i.statusText,
-					headers: i.headers,
-				} satisfies NetworkResponse),
-			onData: (i: ServeDataInfo) => {
-				// Buffer body chunks on the main thread — flushed with Done event.
-				this.handleBodyData('serve', i)
-			},
-			onFinished: (i: ServeFinishedInfo) =>
-				this.finishBody({
-					ev: NetworkEventKind.Done,
-					source: 'serve',
-					requestId: i.requestId,
-					timestamp: i.timestamp,
-					success: i.success,
-					errorText: i.errorText,
-				} satisfies NetworkDone),
-		})
+		setFetchHook(this.networkHook('fetch'))
+		setServeHook(this.networkHook('serve'))
 
 		setWebSocketHook({
 			onCreated: (i) =>
