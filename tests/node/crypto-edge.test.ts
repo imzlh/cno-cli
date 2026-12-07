@@ -198,16 +198,6 @@ Deno.test('crypto upstream: GCM streams preserve AAD and auth tag options', asyn
     );
 });
 
-Deno.test('crypto upstream: RSA publicEncrypt/privateDecrypt round-trips KeyObjects', () => {
-    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-    const plaintext = Buffer.from('rsa-public-encrypt');
-
-    const encrypted = crypto.publicEncrypt(publicKey, plaintext);
-    ok(Buffer.isBuffer(encrypted));
-    const decrypted = crypto.privateDecrypt(privateKey, encrypted);
-    deepStrictEqual(decrypted, plaintext);
-});
-
 Deno.test('crypto upstream: cipher and decipher validate algorithm key and iv', () => {
     for (const create of [crypto.createCipheriv, crypto.createDecipheriv]) {
         throws(() => create('missing-cipher', new Uint8Array(16), new Uint8Array(16)), /Unknown cipher/);
@@ -219,7 +209,7 @@ Deno.test('crypto upstream: cipher and decipher validate algorithm key and iv', 
     }
 });
 
-Deno.test('crypto: streaming EC signatures support binary and hex output and reject tampering', () => {
+Deno.test('crypto: EC signatures support binary, hex and PEM keys and reject tampering and wrong keys', () => {
     const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const data = Buffer.from('signed-message');
     const signature = crypto.createSign('SHA256').update(data).sign(privateKey);
@@ -230,15 +220,20 @@ Deno.test('crypto: streaming EC signatures support binary and hex output and rej
     ok(typeof signatureHex === 'string');
     ok(signatureHex.length > 0 && signatureHex.length % 2 === 0);
     ok(crypto.createVerify('sha256').update('chunk-a chunk-b').verify(publicKey, signatureHex, 'hex'));
-});
 
-Deno.test('crypto: verify rejects signature from a different EC keypair', () => {
-    const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const { publicKey: otherPublicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const data = Buffer.from('mismatched-keypair');
-    const signature = crypto.sign('sha256', data, privateKey);
-    ok(!crypto.verify('sha256', data, otherPublicKey, signature));
-    ok(crypto.verify('sha256', data, publicKey, signature));
+    const mismatchedData = Buffer.from('mismatched-keypair');
+    const oneShotSignature = crypto.sign('sha256', mismatchedData, privateKey);
+    ok(!crypto.verify('sha256', mismatchedData, otherPublicKey, oneShotSignature));
+    ok(crypto.verify('sha256', mismatchedData, publicKey, oneShotSignature));
+
+    const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+    const publicPem = publicKey.export({ type: 'spki', format: 'pem' });
+    const derivedPublicKey = crypto.createPublicKey(privatePem);
+    const pemData = Buffer.from('derived-public-key');
+    const pemSignature = crypto.sign('sha256', pemData, privatePem);
+    ok(crypto.verify('sha256', pemData, publicPem, pemSignature));
+    ok(crypto.verify('sha256', pemData, derivedPublicKey, pemSignature));
 });
 
 Deno.test('crypto upstream: secret KeyObjects support empty keys, raw/JWK export and HMAC', () => {
@@ -404,17 +399,6 @@ Deno.test('crypto upstream: generateKeyPair callback returns usable keys with pu
     ok(crypto.verify('sha256', payload, publicKey, crypto.sign('sha256', payload, privateKey)));
 });
 
-Deno.test('crypto: PEM signatures verify with exported and derived public keys', () => {
-    const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' });
-    const publicPem = publicKey.export({ type: 'spki', format: 'pem' });
-    const derivedPublicKey = crypto.createPublicKey(privatePem);
-    const data = Buffer.from('derived-public-key');
-    const signature = crypto.sign('sha256', data, privatePem);
-    ok(crypto.verify('sha256', data, publicPem, signature));
-    ok(crypto.verify('sha256', data, derivedPublicKey, signature));
-});
-
 for (const [namedCurve, hash, size, prefix, leadingByte, limit] of [
     ['P-256', 'sha256', 32, 'p1363-leading-04', 0x04, 4000],
     ['P-256', 'sha256', 32, 'p1363-short-half:P-256', 0x00, 6000],
@@ -443,15 +427,15 @@ for (const [namedCurve, hash, size, prefix, leadingByte, limit] of [
     });
 }
 
-Deno.test('crypto: ieee-p1363 verify rejects malformed and zero-extended signatures', () => {
+Deno.test('crypto: ieee-p1363 verifies EC key formats and rejects malformed and zero-extended signatures', () => {
     // Coordinate size comes from the curve; stripping injected zeros must not validate an oversized signature.
     for (const { namedCurve, hash, size } of ecdsaCurves) {
         const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve });
-        const data = Buffer.from(`p1363-malformed:${namedCurve}`);
-        const good = crypto.sign(hash, data, { key: privateKey, dsaEncoding: 'ieee-p1363' });
+        const malformedData = Buffer.from(`p1363-malformed:${namedCurve}`);
+        const good = crypto.sign(hash, malformedData, { key: privateKey, dsaEncoding: 'ieee-p1363' });
 
         ok(
-            crypto.verify(hash, data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, good),
+            crypto.verify(hash, malformedData, { key: publicKey, dsaEncoding: 'ieee-p1363' }, good),
             `${namedCurve}: the unmodified signature must verify`,
         );
 
@@ -462,7 +446,7 @@ Deno.test('crypto: ieee-p1363 verify rejects malformed and zero-extended signatu
             ['truncated by two', Buffer.from(good.subarray(0, size * 2 - 2))],
             ['single half', Buffer.from(good.subarray(0, size))],
             ['two bytes', Buffer.from([1, 1])],
-            ['DER signature presented as p1363', crypto.sign(hash, data, privateKey)],
+            ['DER signature presented as p1363', crypto.sign(hash, malformedData, privateKey)],
         ];
         const r = good.subarray(0, size);
         const s = good.subarray(size);
@@ -472,17 +456,11 @@ Deno.test('crypto: ieee-p1363 verify rejects malformed and zero-extended signatu
         }
         for (const [label, signature] of malformed) {
             strictEqual(
-                crypto.verify(hash, data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, signature),
+                crypto.verify(hash, malformedData, { key: publicKey, dsaEncoding: 'ieee-p1363' }, signature),
                 false,
                 `${namedCurve}/${label}: must return false, not throw or accept`,
             );
         }
-    }
-});
-
-Deno.test('crypto: ieee-p1363 works with PEM and DER EC keys, not only raw ones', () => {
-    for (const { namedCurve, hash, size } of ecdsaCurves) {
-        const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve });
         const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
         const pubPem = publicKey.export({ type: 'spki', format: 'pem' }) as string;
         const privDer = privateKey.export({ type: 'pkcs8', format: 'der' }) as Buffer;
@@ -908,8 +886,14 @@ Deno.test('crypto upstream: hkdf sync and async preserve input bytes and enforce
     );
 });
 
-Deno.test('crypto: streaming and one-shot signatures refuse unsupported RSA-PSS padding', () => {
+Deno.test('crypto: RSA KeyObjects encrypt, decrypt and sign but refuse unsupported RSA-PSS padding', () => {
     const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const plaintext = Buffer.from('rsa-public-encrypt');
+    const encrypted = crypto.publicEncrypt(publicKey, plaintext);
+    ok(Buffer.isBuffer(encrypted));
+    const decrypted = crypto.privateDecrypt(privateKey, encrypted);
+    deepStrictEqual(decrypted, plaintext);
+
     const data = Buffer.from('the-message-to-sign');
     const pkcs1Sig = crypto.createSign('sha256').update(data).sign(privateKey);
 
