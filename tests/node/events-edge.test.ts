@@ -387,10 +387,12 @@ Deno.test('events upstream: listener validation uses ERR_INVALID_ARG_TYPE', () =
     const emitter = new EventEmitter();
     const methods = ['on', 'addListener', 'once', 'prependListener', 'prependOnceListener'] as const;
     for (const method of methods) {
-        throws(() => (emitter[method] as (name: string, listener: unknown) => unknown)('t', 5), {
+        const validate = (value: unknown) => Reflect.apply(emitter[method], emitter, ['t', value]);
+        throws(() => validate(5), {
             code: 'ERR_INVALID_ARG_TYPE',
             message: 'The "listener" argument must be of type function. Received type number (5)',
         }, method);
+        assertInvalidArgInspection(method, validate);
     }
 
     throws(() => emitter.on('t', null as unknown as () => void), {
@@ -401,18 +403,8 @@ Deno.test('events upstream: listener validation uses ERR_INVALID_ARG_TYPE', () =
         message: 'The "listener" argument must be of type function. Received an instance of Object',
     });
 
-    const validators: Array<[string, (value: unknown) => unknown]> = methods.map((method) => [
-        method,
-        (value) => (emitter[method] as (name: string, listener: unknown) => unknown)('t', value),
-    ]);
-    validators.push(
-        ['highWaterMark', (value) => on(emitter, 't', { highWaterMark: value as number })],
-        ['lowWaterMark', (value) => on(emitter, 't', { lowWaterMark: value as number })],
-    );
-
-    for (const [name, validate] of validators) {
-        assertInvalidArgInspection(name, validate);
-    }
+    assertInvalidArgInspection('highWaterMark', value => Reflect.apply(on, undefined, [emitter, 't', { highWaterMark: value }]));
+    assertInvalidArgInspection('lowWaterMark', value => Reflect.apply(on, undefined, [emitter, 't', { lowWaterMark: value }]));
 });
 
 // --- events.on({ close }) and the _events representation -------------------

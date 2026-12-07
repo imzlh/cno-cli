@@ -21,14 +21,14 @@ function mustFail(label: string, fn: () => unknown): assert.AssertionError {
     throw new Error(`FAILS-TO-FAIL: ${label} returned silently on a failing input`);
 }
 
-async function mustFailAsync(label: string, fn: () => Promise<unknown>): Promise<void> {
+async function mustFailAsync(label: string, fn: () => Promise<unknown>): Promise<assert.AssertionError> {
     try {
         await fn();
     } catch (error) {
         if (!(error instanceof assert.AssertionError)) {
             throw new Error(`${label}: expected AssertionError, got ${(error as Error)?.name}`);
         }
-        return;
+        return error;
     }
     throw new Error(`FAILS-TO-FAIL: ${label} resolved on a failing input`);
 }
@@ -531,4 +531,53 @@ Deno.test({ name: 'assert: bad arguments raise TypeErrors, not AssertionErrors',
 
     // A non-string `string` argument to match() stays an AssertionError.
     mustFail('match with a non-string', () => assert.match(123 as unknown as string, /1/));
+});
+
+Deno.test({ name: 'assert: throws() reports Node\'s missing-exception message', timeout: 10000 }, () => {
+    const cases: [() => void, string][] = [
+        [() => assert.throws(() => {}), 'Missing expected exception.'],
+        [() => assert.throws(() => {}, TypeError), 'Missing expected exception (TypeError).'],
+        [() => assert.throws(() => {}, /x/), 'Missing expected exception.'],
+        [() => assert.throws(() => {}, 'strmsg'), 'Missing expected exception: strmsg'],
+        [() => assert.throws(() => {}, TypeError, 'custom msg'), 'Missing expected exception (TypeError): custom msg'],
+    ];
+    for (const [check, message] of cases) {
+        const error = mustFail(message, check);
+        strictEqual(error.message, message);
+        strictEqual(error.generatedMessage, false);
+        strictEqual(error.operator, 'throws');
+    }
+});
+
+Deno.test({ name: 'assert: doesNotThrow() appends the actual message on a second line', timeout: 10000 }, () => {
+    const bare = mustFail('doesNotThrow message', () => assert.doesNotThrow(() => { throw new TypeError('boom'); }));
+    strictEqual(bare.message, 'Got unwanted exception.\nActual message: "boom"');
+    strictEqual(bare.generatedMessage, false);
+    strictEqual(bare.operator, 'doesNotThrow');
+
+    strictEqual(
+        mustFail('doesNotThrow custom message', () => assert.doesNotThrow(() => { throw new TypeError('boom'); }, TypeError, 'custom')).message,
+        'Got unwanted exception: custom\nActual message: "boom"'
+    );
+});
+
+Deno.test({ name: 'assert: rejects() mirrors throws() with "rejection"', timeout: 10000 }, async () => {
+    const bare = await mustFailAsync('rejects message', () => assert.rejects(async () => {}));
+    strictEqual(bare.message, 'Missing expected rejection.');
+    strictEqual(bare.generatedMessage, false);
+    strictEqual(bare.operator, 'rejects');
+
+    strictEqual((await mustFailAsync('rejects TypeError message', () => assert.rejects(async () => {}, TypeError))).message,
+        'Missing expected rejection (TypeError).');
+
+    strictEqual((await mustFailAsync('rejects custom message', () => assert.rejects(async () => {}, TypeError, 'custom'))).message,
+        'Missing expected rejection (TypeError): custom');
+});
+
+Deno.test({ name: 'assert: doesNotReject() mirrors doesNotThrow()', timeout: 10000 }, async () => {
+    const bare = await mustFailAsync('doesNotReject message', () =>
+        assert.doesNotReject(async () => { throw new TypeError('boom'); }));
+    strictEqual(bare.message, 'Got unwanted rejection.\nActual message: "boom"');
+    strictEqual(bare.generatedMessage, false);
+    strictEqual(bare.operator, 'doesNotReject');
 });

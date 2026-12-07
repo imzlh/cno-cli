@@ -215,21 +215,11 @@ Deno.test('buffer: Buffer.write writes at offset', () => {
     strictEqual(b.toString('latin1'), '\x00abc\x00');
 });
 
-// --- Buffer: copy -----------------------------------------------------------
-
-Deno.test('buffer: Buffer.copy copies bytes', () => {
-    const src = Buffer.from('abcd');
-    const dst = Buffer.alloc(4);
-    src.copy(dst, 0, 1, 3); // copy 'bc'
-    strictEqual(dst[0], 0x62); // 'b'
-    strictEqual(dst[1], 0x63); // 'c'
-});
-
 Deno.test('buffer upstream: Buffer.copy respects target offsets and truncates safely', () => {
-    const source = Buffer.from([1, 2, 3]);
+    const source = Buffer.from([1, 2, 3, 4]);
     const target = Buffer.alloc(8);
-    source.copy(target, 5);
-    deepStrictEqual([...target], [0, 0, 0, 0, 0, 1, 2, 3]);
+    strictEqual(source.copy(target, 5, 1, 3), 2);
+    deepStrictEqual([...target], [0, 0, 0, 0, 0, 2, 3, 0]);
 
     const shortTarget = Buffer.alloc(8);
     strictEqual(source.copy(shortTarget, 6), 2);
@@ -246,12 +236,16 @@ Deno.test('buffer: reverse mutates in place', () => {
     strictEqual(b.toString('hex'), '0504030201');
 });
 
-Deno.test('buffer: slice supports negative indexes and shares memory', () => {
-    const b = Buffer.from('abcd');
-    const sub = b.slice(-3, -1);
-    strictEqual(sub.toString(), 'bc');
-    sub[0] = 0x5a;
-    strictEqual(b.toString(), 'aZcd');
+Deno.test('buffer: slice and subarray support positive/negative indexes and share memory', () => {
+    for (const slice of [Buffer.prototype.slice, Buffer.prototype.subarray]) {
+        for (const [start, end] of [[1, 3], [-3, -1]]) {
+            const b = Buffer.from('abcd');
+            const sub = slice.call(b, start, end);
+            strictEqual(sub.toString(), 'bc');
+            sub[0] = 0x5a;
+            strictEqual(b.toString(), 'aZcd');
+        }
+    }
 });
 
 Deno.test('buffer upstream: Buffer.toJSON exposes type and byte data', () => {

@@ -363,12 +363,7 @@ Deno.test('crypto upstream: pbkdf2 supports official digest vectors and typed-ar
 
 Deno.test('crypto: scryptSync derives expected length', () => {
     const k = crypto.scryptSync('password', 'salt', 32);
-    deepStrictEqual(k, Buffer.from([
-        116, 87, 49, 175, 68, 132, 243, 35,
-        150, 137, 105, 237, 162, 137, 174, 238,
-        0, 91, 89, 3, 172, 86, 30, 100,
-        165, 172, 161, 33, 121, 123, 247, 115,
-    ]));
+    deepStrictEqual(k, Buffer.from('745731af4484f323968969eda289aeee005b5903ac561e64a5aca121797bf773', 'hex'));
 });
 
 Deno.test('crypto: scryptSync accepts cost/blockSize/parallelization aliases', () => {
@@ -376,12 +371,8 @@ Deno.test('crypto: scryptSync accepts cost/blockSize/parallelization aliases', (
     const byAlias = crypto.scryptSync('password', 'salt', 32, { cost: 1024, blockSize: 8, parallelization: 1 });
     strictEqual(byAlias.toString('hex'), byPrimary.toString('hex'));
 
-    deepStrictEqual(crypto.scryptSync('password', 'salt', 32, { N: 512 }), Buffer.from([
-        57, 134, 165, 72, 236, 9, 166, 182,
-        42, 46, 138, 230, 251, 154, 25, 15,
-        214, 209, 57, 208, 31, 163, 203, 87,
-        251, 42, 144, 179, 98, 92, 193, 71,
-    ]));
+    deepStrictEqual(crypto.scryptSync('password', 'salt', 32, { N: 512 }),
+        Buffer.from('3986a548ec09a6b62a2e8ae6fb9a190fd6d139d01fa3cb57fb2a90b3625cc147', 'hex'));
 });
 
 Deno.test('crypto: scrypt callback matches scryptSync output', async () => {
@@ -409,13 +400,9 @@ Deno.test('crypto upstream: hash and HMAC encodings match Node fixtures', () => 
         '2d93cbc1be167bcb1637a4a23cbff01a7878f0c50ee833954ea5221bb1b8c628',
     );
     const sha1Buffer = crypto.createHash('sha1').update('abc').update('def').digest();
-    ok(Buffer.isBuffer(sha1Buffer));
     deepStrictEqual(
         sha1Buffer,
-        Buffer.from([
-            0x1f, 0x8a, 0xc1, 0x0f, 0x23, 0xc5, 0xb5, 0xbc, 0x11, 0x67,
-            0xbd, 0xa8, 0x4b, 0x83, 0x3e, 0x5c, 0x05, 0x7a, 0x77, 0xd2,
-        ]),
+        Buffer.from('1f8ac10f23c5b5bc1167bda84b833e5c057a77d2', 'hex'),
     );
     strictEqual(crypto.createHash('sha1').update('abc').update('def').digest('base64url'), 'H4rBDyPFtbwRZ72oS4M-XAV6d9I');
     const hmacBuffer = crypto.createHmac('sha1', 'secret').update('hello').digest();

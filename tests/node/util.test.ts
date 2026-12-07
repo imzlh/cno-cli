@@ -3,7 +3,6 @@ import {
     MIMEParams,
     MIMEType,
     aborted,
-    deprecate,
     callbackify,
     format,
     formatWithOptions,
@@ -134,6 +133,7 @@ Deno.test('util: promisify resolves rejects and honors custom implementation', a
 });
 
 Deno.test('util: callbackify forwards fulfillment rejection and falsy rejection', async () => {
+    throws(() => Reflect.apply(callbackify, undefined, [undefined]), TypeError);
     const okFn = callbackify(async (value: number) => value * 2);
     let sync = true;
     const result = await new Promise<[boolean, Error | null, number]>((resolve) => {
@@ -156,16 +156,6 @@ Deno.test('util: callbackify forwards fulfillment rejection and falsy rejection'
         strictEqual(falsyError.code, 'ERR_FALSY_VALUE_REJECTION');
         strictEqual(falsyError.reason, reason);
     }
-});
-
-Deno.test('util upstream: deprecate returns callable wrapper and callbackify validates input', () => {
-    let called = false;
-    const wrapped = deprecate(() => {
-        called = true;
-    }, 'deprecated test function');
-    wrapped();
-    strictEqual(called, true);
-    throws(() => callbackify(undefined as unknown as () => Promise<unknown>), TypeError);
 });
 
 Deno.test('util: parseArgs handles strings booleans defaults negation and tokens', () => {

@@ -191,17 +191,6 @@ Deno.test('buffer: lone surrogates in a JS string encode as U+FFFD', () => {
     strictEqual(Buffer.from('\u{1f600}', 'utf8').toString('hex'), 'f09f9880');
 });
 
-Deno.test('buffer: slice and subarray alias the same memory', () => {
-    const b = Buffer.from([1, 2, 3, 4]);
-    const s = b.slice(1, 3);
-    s[0] = 0xaa;
-    strictEqual(b[1], 0xaa, 'slice must alias, not copy');
-    const t = b.subarray(2, 3);
-    deepStrictEqual([...t], [3]);
-    t[0] = 0xbb;
-    strictEqual(b[2], 0xbb, 'subarray must alias, not copy');
-});
-
 Deno.test('buffer: small allocations do not alias each other', () => {
     const bufs: Buffer[] = [];
     for (let i = 0; i < 200; i++) {

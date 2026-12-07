@@ -241,13 +241,13 @@ test('util.deprecate: noDeprecation suppresses synchronously without spending th
         const fn = util.deprecate(() => 1, 'LATER');
 
         (process as { noDeprecation?: unknown }).noDeprecation = true;
-        fn();
+        assert.strictEqual(fn(), 1);
         assert.strictEqual(calls.length, 0, 'noDeprecation did not suppress');
 
         (process as { noDeprecation?: unknown }).noDeprecation = false;
-        fn();
+        assert.strictEqual(fn(), 1);
         assert.strictEqual(calls.length, 1, 'once-flag was spent by the suppressed call');
-        fn();
+        assert.strictEqual(fn(), 1);
         assert.strictEqual(calls.length, 1, 'warned more than once');
     } finally {
         (process as { emitWarning: unknown }).emitWarning = originalEmit;
