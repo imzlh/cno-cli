@@ -22,7 +22,7 @@
  * failure mode worth catching here is a crash rather than a throw, which an
  * in-process assertion would turn into a lost run instead of a measurement.
  */
-import { strictEqual, ok, throws } from 'node:assert';
+import { strictEqual, throws } from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,17 +34,20 @@ import { Buffer } from 'node:buffer';
 /** 2 GiB - 1. Structural: QuickJS stores a buffer length in an `int`. */
 const INT32_MAX = 2147483647;
 
-/** Run `body` in a child cno so a 2 GiB commit cannot take the suite with it. */
-function runChild(name: string, body: string): { status: number | null; stdout: string; stderr: string } {
+function assertChildOutput(name: string, expression: string, expected: string): void {
     const dir = mkdtempSync(join(tmpdir(), 'cno-kmaxlen-'));
     const file = join(dir, `${name}.mjs`);
     try {
-        writeFileSync(file, body, 'utf8');
-        const r = spawnSync(process.execPath, ['run', file], {
+        writeFileSync(file, [
+            "import { Buffer, kMaxLength, kStringMaxLength } from 'node:buffer';",
+            `console.log(${expression});`,
+        ].join('\n'), 'utf8');
+        const result = spawnSync(process.execPath, ['run', file], {
             encoding: 'utf8',
             timeout: 120_000,
         });
-        return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') };
+        strictEqual(result.status, 0, `${name}: child failed; stderr=${String(result.stderr).slice(0, 300)}`);
+        strictEqual(String(result.stdout).trim(), expected, `${name}: allocated length`);
     } finally {
         try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
     }
@@ -56,39 +59,13 @@ Deno.test('buffer: kMaxLength is the real ceiling, not an aspiration', () => {
 });
 
 Deno.test('buffer: Buffer.alloc(kMaxLength) must not throw', () => {
-    // The whole point of the constant. Child process: commits 2 GiB.
-    const r = runChild('at-ceiling', [
-        "import { Buffer, kMaxLength } from 'node:buffer';",
-        'try {',
-        '    const b = Buffer.alloc(kMaxLength);',
-        "    console.log(b.length === kMaxLength ? 'ALLOCATED' : 'WRONG_LENGTH:' + b.length);",
-        '} catch (e) {',
-        "    console.log('THREW:' + e.name + ':' + e.code + ':' + e.message);",
-        '}',
-    ].join('\n'));
-    strictEqual(r.status, 0, `child must exit cleanly, got ${r.status}; stderr=${r.stderr.slice(0, 300)}`);
-    ok(
-        r.stdout.includes('ALLOCATED'),
-        `Buffer.alloc(kMaxLength) must succeed, so the standard guard is sound. stdout=${r.stdout.trim()}`,
-    );
+    assertChildOutput('at-ceiling', 'Buffer.alloc(kMaxLength).length', String(INT32_MAX));
 });
 
 Deno.test('buffer: allocUnsafe and ArrayBuffer share the same honoured ceiling', () => {
-    const r = runChild('ceiling-all', [
-        "import { Buffer, kMaxLength } from 'node:buffer';",
-        'const out = [];',
-        'for (const [name, fn] of [',
-        "    ['allocUnsafe', () => Buffer.allocUnsafe(kMaxLength)],",
-        "    ['arraybuffer', () => new ArrayBuffer(kMaxLength)],",
-        ']) {',
-        "    try { const v = fn(); out.push(name + ':' + (v.byteLength ?? v.length)); }",
-        "    catch (e) { out.push(name + ':THREW:' + e.message); }",
-        '}',
-        "console.log(out.join(' '));",
-    ].join('\n'));
-    strictEqual(r.status, 0, `child must exit cleanly, got ${r.status}; stderr=${r.stderr.slice(0, 300)}`);
-    ok(r.stdout.includes(`allocUnsafe:${INT32_MAX}`), `allocUnsafe(kMaxLength) must succeed: ${r.stdout.trim()}`);
-    ok(r.stdout.includes(`arraybuffer:${INT32_MAX}`), `new ArrayBuffer(kMaxLength) must succeed: ${r.stdout.trim()}`);
+    assertChildOutput('ceiling-all',
+        '[Buffer.allocUnsafe(kMaxLength).byteLength, new ArrayBuffer(kMaxLength).byteLength].join(" ")',
+        `${INT32_MAX} ${INT32_MAX}`);
 });
 
 Deno.test('buffer: one byte past kMaxLength throws a node-shaped RangeError', () => {
@@ -123,15 +100,5 @@ Deno.test('buffer: MAX_STRING_LENGTH is honoured (advertised limit is reachable)
     strictEqual(buffer.constants.MAX_STRING_LENGTH, buffer.kStringMaxLength);
     strictEqual(buffer.kStringMaxLength, 0x1FFFFFE8);
 
-    const r = runChild('string-limit', [
-        "import { kStringMaxLength } from 'node:buffer';",
-        'try {',
-        "    const s = 'a'.repeat(kStringMaxLength);",
-        "    console.log(s.length === kStringMaxLength ? 'STRING_OK' : 'WRONG:' + s.length);",
-        '} catch (e) {',
-        "    console.log('THREW:' + e.message);",
-        '}',
-    ].join('\n'));
-    strictEqual(r.status, 0, `child must exit cleanly, got ${r.status}; stderr=${r.stderr.slice(0, 300)}`);
-    ok(r.stdout.includes('STRING_OK'), `a string of kStringMaxLength must be constructible: ${r.stdout.trim()}`);
+    assertChildOutput('string-limit', "'a'.repeat(kStringMaxLength).length", String(buffer.kStringMaxLength));
 });
