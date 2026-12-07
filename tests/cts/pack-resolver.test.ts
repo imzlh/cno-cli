@@ -68,7 +68,10 @@ Deno.test('pack resolver: manifest edges precede import maps and external protoc
                 [entry]: edges,
             },
         };
-        resolver.registerPackHandler(new PackHandler(manifest, attr => resolver.profileForRequest(attr)));
+        const handler = new PackHandler(manifest, attr => resolver.profileForRequest(attr));
+        resolver.registerPackHandler(handler);
+        resolver.registerPackHandler(handler);
+        throws(() => resolver.registerPackHandler(new PackHandler(manifest)), /already has a pack container/);
 
         strictEqual(resolver.resolve('inside', entry, { occurrence: 0 }).specPath, bare);
         strictEqual((await resolver.resolveAsync('inside', entry, { occurrence: 0 })).specPath, bare);
