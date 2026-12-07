@@ -64,6 +64,26 @@ export function body(locals: number[][], code: number[]): number[] {
     return [...uleb(payload.length), ...payload];
 }
 
+export function tableStartWasm(moduleName: string, trap = false): Uint8Array<ArrayBuffer> {
+    return moduleBytes(
+        section(1, vec([funcType([], []), funcType([], [0x7f])])),
+        section(2, vec([
+            [...str(moduleName), ...str('bump'), 0, 0],
+            [...str(moduleName), ...str('table'), 1, 0x70, 1, 1, 3],
+        ])),
+        section(3, vec([uleb(0), uleb(1)])),
+        section(7, vec([
+            [...str('table'), 1, 0],
+            [...str('size'), 0, 2],
+        ])),
+        section(8, uleb(1)),
+        section(10, vec([
+            body([], [0x10, 0, ...(trap ? [0] : [])]),
+            body([], [0xfc, 0x10, 0]),
+        ])),
+    );
+}
+
 export const ADD_WASM = new Uint8Array([
     0x00, 0x61, 0x73, 0x6d,
     0x01, 0x00, 0x00, 0x00,

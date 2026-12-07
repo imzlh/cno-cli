@@ -1,5 +1,5 @@
-import { rejects, strictEqual, ok, throws } from 'node:assert';
-import { ADD_WASM, uleb, str as utf8, vec as vector, section, moduleBytes, funcType, body } from '../_helpers/wasm.ts';
+import { deepStrictEqual, rejects, strictEqual, ok, throws } from 'node:assert';
+import { ADD_WASM, uleb, str as utf8, vec as vector, section, moduleBytes, funcType, body, tableStartWasm } from '../_helpers/wasm.ts';
 
 // ============================================================================
 // WebAssembly — Module/Instance/Memory/Table
@@ -354,6 +354,38 @@ Deno.test('WebAssembly: one Module can instantiate with independent function imp
     strictEqual(firstRun(), 11);
     strictEqual(secondRun(), 22);
     strictEqual(firstRun(), 11, 'the second instance must not replace the first import binding');
+});
+
+Deno.test('WebAssembly: start callbacks share imported tables and preserve changes after failure', () => {
+    const reusable = new WebAssembly.Module(tableStartWasm('env'));
+    for (const outcome of ['success', 'throw', 'trap'] as const) {
+        const table = new WebAssembly.Table({ element: 'anyfunc', initial: 1, maximum: 3 });
+        const marker = new Error('start callback');
+        const observed: number[] = [];
+        const reuse = () => new WebAssembly.Instance(reusable, { env: { table, bump() {} } });
+        const instantiate = () => new WebAssembly.Instance(
+            outcome === 'trap' ? new WebAssembly.Module(tableStartWasm('env', true)) : reusable,
+            { env: { table, bump() {
+                observed.push(table.length, table.grow(1), table.length);
+                observed.push((reuse().exports.size as () => number)());
+                if (outcome === 'throw') throw marker;
+            } } },
+        );
+        if (outcome === 'success') {
+            const instance = instantiate();
+            strictEqual(instance.exports.table, table);
+            strictEqual((instance.exports.size as () => number)(), 2);
+        } else {
+            throws(instantiate, error => outcome === 'throw'
+                ? error === marker
+                : error instanceof WebAssembly.RuntimeError);
+        }
+        deepStrictEqual(observed, [1, 1, 2, 2], outcome);
+        strictEqual(table.length, 2, outcome);
+        strictEqual(table.grow(1), 2, outcome);
+        strictEqual((reuse().exports.size as () => number)(), 3, outcome);
+        strictEqual(table.get(0), null);
+    }
 });
 
 Deno.test('WebAssembly: imported externs retain identity and live state across instances', () => {

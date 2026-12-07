@@ -1,7 +1,8 @@
-import { ok, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { join } from 'node:path';
 import { createLoaderApplication } from '../../src/loader/application.ts';
 import { withTempDir } from '../_helpers/temp.ts';
+import { tableStartWasm } from '../_helpers/wasm.ts';
 
 const WASM_GLUE_IMPORT = Uint8Array.from([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60, 0x00, 0x01, 0x7f, 0x60,
@@ -52,4 +53,36 @@ Deno.test('cts wasm: async dependencies reject synchronous require and remain im
             application.cleanup();
         }
     });
+});
+
+Deno.test('cts wasm: start callbacks share provider tables and retain mutations after traps', async () => {
+    for (const outcome of ['success', 'trap']) {
+        await withTempDir(`wasm-start-table-${outcome}`, async root => {
+            Deno.writeFileSync(join(root, 'mod.wasm'), tableStartWasm('./provider.js', outcome === 'trap'));
+            Deno.writeTextFileSync(join(root, 'provider.js'), `
+                export const table = new WebAssembly.Table({ element: 'anyfunc', initial: 1, maximum: 3 });
+                export const observed = [];
+                export function bump() { observed.push(table.grow(1), table.length); }
+            `);
+            const application = createLoaderApplication({
+                cacheDir: join(root, 'cache'), disableLock: true, enableCache: false, enableOxc: false, silent: true,
+            }, root);
+            try {
+                const parent = join(root, 'entry.js');
+                const provider = await application.runtime.import('./provider.js', parent);
+                if (outcome === 'success') {
+                    const instance = application.runtime.require('./mod.wasm', parent) as Record<string, unknown>;
+                    strictEqual(instance.table, provider.table);
+                    strictEqual((instance.size as () => number)(), 2);
+                } else {
+                    throws(() => application.runtime.require('./mod.wasm', parent), { name: 'RuntimeError' });
+                }
+                deepStrictEqual(provider.observed, [1, 2]);
+                strictEqual((provider.table as WebAssembly.Table).length, 2);
+                strictEqual((provider.table as WebAssembly.Table).grow(1), 2);
+            } finally {
+                application.cleanup();
+            }
+        });
+    }
 });
