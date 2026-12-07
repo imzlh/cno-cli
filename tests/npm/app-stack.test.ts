@@ -2,6 +2,7 @@ import { ok, strictEqual } from 'node:assert';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
+import { withTempDir } from '../_helpers/temp';
 
 function makeTempDir(name: string): string {
     return Deno.makeTempDirSync({ prefix: `cno-${name}-` });
@@ -52,37 +53,32 @@ function getFreePort(): Promise<number> {
     });
 }
 
-Deno.test({ name: 'vite: builds a disk app through rolldown/native resolver path', timeout: 150000 }, async () => {
-    const root = makeTempDir('vite-app');
-    try {
-        mkdirSync(join(root, 'src'), { recursive: true });
-        writeFileSync(join(root, 'index.html'), '<div id="app"></div><script type="module" src="/src/main.js"></script>\n');
-        writeFileSync(join(root, 'src', 'dep.js'), 'export const value = 20 + 2;\n');
-        writeFileSync(join(root, 'src', 'main.js'), 'import { value } from "./dep.js"; document.querySelector("#app").textContent = String(value);\n');
-        writeFileSync(join(root, 'vite.config.mjs'), `
+Deno.test({ name: 'vite: builds a disk app through rolldown/native resolver path', timeout: 150000 }, () => withTempDir('vite-app', async (root) => {
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, 'index.html'), '<div id="app"></div><script type="module" src="/src/main.js"></script>\n');
+    writeFileSync(join(root, 'src', 'dep.js'), 'export const value = 20 + 2;\n');
+    writeFileSync(join(root, 'src', 'main.js'), 'import { value } from "./dep.js"; document.querySelector("#app").textContent = String(value);\n');
+    writeFileSync(join(root, 'vite.config.mjs'), `
             const dependency = import.meta.resolve('./src/dep.js');
             if (!dependency.endsWith('/src/dep.js')) throw new Error('unexpected config resolution: ' + dependency);
             export default { build: { assetsDir: 'hooked-assets' } };
         `);
 
-        const vite = await import('npm:vite');
-        await vite.build({
-            root,
-            logLevel: 'silent',
-            build: {
-                outDir: 'dist',
-                emptyOutDir: true,
-                minify: false,
-            },
-        });
+    const vite = await import('npm:vite');
+    await vite.build({
+        root,
+        logLevel: 'silent',
+        build: {
+            outDir: 'dist',
+            emptyOutDir: true,
+            minify: false,
+        },
+    });
 
-        ok(existsSync(join(root, 'dist', 'index.html')), 'vite should emit index.html');
-        const js = readFirstJsFile(join(root, 'dist', 'hooked-assets'));
-        ok(js.includes('20 + 2') || js.includes('22'), `vite output should include bundled dependency value: ${js}`);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    ok(existsSync(join(root, 'dist', 'index.html')), 'vite should emit index.html');
+    const js = readFirstJsFile(join(root, 'dist', 'hooked-assets'));
+    ok(js.includes('20 + 2') || js.includes('22'), `vite output should include bundled dependency value: ${js}`);
+}));
 
 Deno.test({ name: 'vite: dev server serves transformed TypeScript from disk', timeout: 90000 }, async () => {
     const root = makeTempDir('vite-dev');
@@ -120,46 +116,41 @@ Deno.test({ name: 'vite: dev server serves transformed TypeScript from disk', ti
     }
 });
 
-Deno.test({ name: 'webpack: compiles a disk ESM entry with default CJS exports shape', timeout: 90000 }, async () => {
-    const root = makeTempDir('webpack-app');
-    try {
-        mkdirSync(join(root, 'src'), { recursive: true });
-        mkdirSync(join(root, 'dist'), { recursive: true });
-        writeFileSync(join(root, 'src', 'dep.js'), 'export const value = 21;\n');
-        writeFileSync(join(root, 'src', 'entry.js'), 'import { value } from "./dep.js"; console.log(value * 2);\n');
+Deno.test({ name: 'webpack: compiles a disk ESM entry with default CJS exports shape', timeout: 90000 }, () => withTempDir('webpack-app', async (root) => {
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'dist'), { recursive: true });
+    writeFileSync(join(root, 'src', 'dep.js'), 'export const value = 21;\n');
+    writeFileSync(join(root, 'src', 'entry.js'), 'import { value } from "./dep.js"; console.log(value * 2);\n');
 
-        const webpackMod = await import('npm:webpack');
-        const webpack = webpackMod.default ?? webpackMod;
-        await new Promise<void>((resolve, reject) => {
-            webpack({
-                mode: 'development',
-                context: root,
-                entry: './src/entry.js',
-                output: {
-                    path: join(root, 'dist'),
-                    filename: 'bundle.js',
-                },
-                target: 'node',
-                optimization: { minimize: false },
-            }, (error: Error | null | undefined, stats: any) => {
-                if (error) {
-                    reject(error);
-                    return;
-                }
-                if (stats?.hasErrors?.()) {
-                    reject(new Error(stats.toString({ all: false, errors: true })));
-                    return;
-                }
-                resolve();
-            });
+    const webpackMod = await import('npm:webpack');
+    const webpack = webpackMod.default ?? webpackMod;
+    await new Promise<void>((resolve, reject) => {
+        webpack({
+            mode: 'development',
+            context: root,
+            entry: './src/entry.js',
+            output: {
+                path: join(root, 'dist'),
+                filename: 'bundle.js',
+            },
+            target: 'node',
+            optimization: { minimize: false },
+        }, (error: Error | null | undefined, stats: any) => {
+            if (error) {
+                reject(error);
+                return;
+            }
+            if (stats?.hasErrors?.()) {
+                reject(new Error(stats.toString({ all: false, errors: true })));
+                return;
+            }
+            resolve();
         });
+    });
 
-        const output = readFileSync(join(root, 'dist', 'bundle.js'), 'utf8');
-        ok(output.includes('value = 21'), `webpack bundle should include dependency module: ${output}`);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    const output = readFileSync(join(root, 'dist', 'bundle.js'), 'utf8');
+    ok(output.includes('value = 21'), `webpack bundle should include dependency module: ${output}`);
+}));
 
 Deno.test({ name: '@babel/core: parses, transforms and generates modern syntax', timeout: 30000 }, async () => {
     const babel = await import('npm:@babel/core');

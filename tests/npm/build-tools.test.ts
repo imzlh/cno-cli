@@ -1,6 +1,7 @@
 import { ok } from 'node:assert';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { withTempDir } from '../_helpers/temp';
 
 function makeTempDir(name: string): string {
     return Deno.makeTempDirSync({ prefix: `cno-${name}-` });
@@ -33,29 +34,24 @@ Deno.test({ name: 'rollup: bundles virtual ESM modules', timeout: 30000 }, async
     }
 });
 
-Deno.test({ name: 'rollup: reads entry graph from disk and writes bundle output', timeout: 30000 }, async () => {
-    const root = makeTempDir('rollup-disk');
-    try {
-        const srcDir = join(root, 'src');
-        const outFile = join(root, 'dist', 'bundle.cjs');
-        mkdirSync(srcDir, { recursive: true });
-        mkdirSync(join(root, 'dist'), { recursive: true });
-        writeFileSync(join(srcDir, 'dep.js'), 'export const answer = 40 + 2;\n');
-        writeFileSync(join(srcDir, 'entry.js'), 'import { answer } from "./dep.js"; export default answer;\n');
+Deno.test({ name: 'rollup: reads entry graph from disk and writes bundle output', timeout: 30000 }, () => withTempDir('rollup-disk', async (root) => {
+    const srcDir = join(root, 'src');
+    const outFile = join(root, 'dist', 'bundle.cjs');
+    mkdirSync(srcDir, { recursive: true });
+    mkdirSync(join(root, 'dist'), { recursive: true });
+    writeFileSync(join(srcDir, 'dep.js'), 'export const answer = 40 + 2;\n');
+    writeFileSync(join(srcDir, 'entry.js'), 'import { answer } from "./dep.js"; export default answer;\n');
 
-        const { rollup } = await import('npm:rollup');
-        const bundle = await rollup({ input: join(srcDir, 'entry.js') });
-        try {
-            await bundle.write({ file: outFile, format: 'cjs', exports: 'auto' });
-        } finally {
-            await bundle.close();
-        }
-        const output = readFileSync(outFile, 'utf8');
-        ok(output.includes('40 + 2'), `bundle should include dependency code: ${output}`);
+    const { rollup } = await import('npm:rollup');
+    const bundle = await rollup({ input: join(srcDir, 'entry.js') });
+    try {
+        await bundle.write({ file: outFile, format: 'cjs', exports: 'auto' });
     } finally {
-        rmSync(root, { recursive: true, force: true });
+        await bundle.close();
     }
-});
+    const output = readFileSync(outFile, 'utf8');
+    ok(output.includes('40 + 2'), `bundle should include dependency code: ${output}`);
+}));
 
 Deno.test({ name: 'postcss: processes a plugin pipeline', timeout: 30000 }, async () => {
     const mod = await import('npm:postcss');

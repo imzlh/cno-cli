@@ -1,54 +1,41 @@
 import { ok, strictEqual } from 'node:assert';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { withTempDir } from '../_helpers/temp';
 
-function makeTempDir(name: string): string {
-    return Deno.makeTempDirSync({ prefix: `cno-${name}-` });
-}
+Deno.test({ name: 'less: renders nested rules with disk imports from filename', timeout: 60000 }, () => withTempDir('less-import', async (root) => {
+    const entry = join(root, 'entry.less');
+    writeFileSync(join(root, 'vars.less'), '@color: #123456;\n');
+    writeFileSync(entry, '@import "./vars.less"; .a { .b { color: @color; } }\n');
 
-Deno.test({ name: 'less: renders nested rules with disk imports from filename', timeout: 60000 }, async () => {
-    const root = makeTempDir('less-import');
-    try {
-        const entry = join(root, 'entry.less');
-        writeFileSync(join(root, 'vars.less'), '@color: #123456;\n');
-        writeFileSync(entry, '@import "./vars.less"; .a { .b { color: @color; } }\n');
+    const mod = await import('npm:less');
+    const less = mod.default ?? mod;
+    const result = await less.render('@import "./vars.less"; .a { .b { color: @color; } }', {
+        filename: entry,
+        compress: true,
+    });
+    strictEqual(result.css.trim(), '.a .b{color:#123456}');
+}));
 
-        const mod = await import('npm:less');
-        const less = mod.default ?? mod;
-        const result = await less.render('@import "./vars.less"; .a { .b { color: @color; } }', {
+Deno.test({ name: 'stylus: renders nested rules with disk imports through paths option', timeout: 30000 }, () => withTempDir('stylus-import', async (root) => {
+    const entry = join(root, 'entry.styl');
+    writeFileSync(join(root, 'vars.styl'), 'color = #123456\n');
+    writeFileSync(entry, '@import "vars"\n.a\n  .b\n    color color\n');
+
+    const mod = await import('npm:stylus');
+    const stylus = mod.default ?? mod;
+    const css = await new Promise<string>((resolve, reject) => {
+        stylus.render('@import "vars"\n.a\n  .b\n    color color\n', {
             filename: entry,
-            compress: true,
+            paths: [root],
+        }, (error: Error | null, output: string) => {
+            if (error) reject(error);
+            else resolve(output);
         });
-        strictEqual(result.css.trim(), '.a .b{color:#123456}');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
-
-Deno.test({ name: 'stylus: renders nested rules with disk imports through paths option', timeout: 30000 }, async () => {
-    const root = makeTempDir('stylus-import');
-    try {
-        const entry = join(root, 'entry.styl');
-        writeFileSync(join(root, 'vars.styl'), 'color = #123456\n');
-        writeFileSync(entry, '@import "vars"\n.a\n  .b\n    color color\n');
-
-        const mod = await import('npm:stylus');
-        const stylus = mod.default ?? mod;
-        const css = await new Promise<string>((resolve, reject) => {
-            stylus.render('@import "vars"\n.a\n  .b\n    color color\n', {
-                filename: entry,
-                paths: [root],
-            }, (error: Error | null, output: string) => {
-                if (error) reject(error);
-                else resolve(output);
-            });
-        });
-        ok(css.includes('.a .b'));
-        ok(css.includes('color: #123456'));
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    });
+    ok(css.includes('.a .b'));
+    ok(css.includes('color: #123456'));
+}));
 
 Deno.test({ name: 'sass: compiles SCSS with variables', timeout: 30000 }, async () => {
     const sass = await import('npm:sass');
@@ -56,20 +43,15 @@ Deno.test({ name: 'sass: compiles SCSS with variables', timeout: 30000 }, async 
     strictEqual(result.css.trim(), '.a{color:red}');
 });
 
-Deno.test({ name: 'sass: compiles disk entry with @use dependency', timeout: 30000 }, async () => {
-    const root = makeTempDir('sass-import');
-    try {
-        const entry = join(root, 'entry.scss');
-        writeFileSync(join(root, '_vars.scss'), '$color: #123456;\n');
-        writeFileSync(entry, '@use "vars"; .a { color: vars.$color; }\n');
+Deno.test({ name: 'sass: compiles disk entry with @use dependency', timeout: 30000 }, () => withTempDir('sass-import', async (root) => {
+    const entry = join(root, 'entry.scss');
+    writeFileSync(join(root, '_vars.scss'), '$color: #123456;\n');
+    writeFileSync(entry, '@use "vars"; .a { color: vars.$color; }\n');
 
-        const sass = await import('npm:sass');
-        const result = sass.compile(entry, { style: 'compressed', loadPaths: [root] });
-        strictEqual(result.css.trim(), '.a{color:#123456}');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    const sass = await import('npm:sass');
+    const result = sass.compile(entry, { style: 'compressed', loadPaths: [root] });
+    strictEqual(result.css.trim(), '.a{color:#123456}');
+}));
 
 Deno.test({ name: 'terser: minifies modern JavaScript', timeout: 30000 }, async () => {
     const terser = await import('npm:terser');

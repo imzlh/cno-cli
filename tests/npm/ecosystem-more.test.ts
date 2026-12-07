@@ -2,13 +2,7 @@ import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { createServer, request } from 'node:http';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-
-function tempDir(name: string): string {
-    const dir = join(tmpdir(), `cno-${name}-${Math.random().toString(16).slice(2)}`);
-    mkdirSync(dir, { recursive: true });
-    return dir;
-}
+import { withTempDir } from '../_helpers/temp';
 
 function listen(server: ReturnType<typeof createServer>): Promise<number> {
     return new Promise((resolve, reject) => {
@@ -150,9 +144,8 @@ Deno.test({ name: 'form-data and busboy: stream multipart upload through node:ht
     }
 });
 
-Deno.test({ name: 'tar: creates gzip archive and extracts files from disk', timeout: 60000 }, async () => {
+Deno.test({ name: 'tar: creates gzip archive and extracts files from disk', timeout: 60000 }, () => withTempDir('tar', async (root) => {
     const tar = await import('npm:tar');
-    const root = tempDir('tar');
     const input = join(root, 'input');
     const output = join(root, 'output');
     const archive = join(root, 'bundle.tgz');
@@ -160,16 +153,12 @@ Deno.test({ name: 'tar: creates gzip archive and extracts files from disk', time
     writeFileSync(join(input, 'nested', 'a.txt'), 'alpha');
     writeFileSync(join(input, 'b.txt'), 'bravo');
 
-    try {
-        await tar.c({ gzip: true, file: archive, cwd: input }, ['.']);
-        mkdirSync(output);
-        await tar.x({ file: archive, cwd: output });
-        strictEqual(readFileSync(join(output, 'nested', 'a.txt'), 'utf8'), 'alpha');
-        strictEqual(readFileSync(join(output, 'b.txt'), 'utf8'), 'bravo');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    await tar.c({ gzip: true, file: archive, cwd: input }, ['.']);
+    mkdirSync(output);
+    await tar.x({ file: archive, cwd: output });
+    strictEqual(readFileSync(join(output, 'nested', 'a.txt'), 'utf8'), 'alpha');
+    strictEqual(readFileSync(join(output, 'b.txt'), 'utf8'), 'bravo');
+}));
 
 Deno.test({ name: 'execa: runs a child process with stdin and captures stdout', timeout: 60000 }, async () => {
     const mod = await import('npm:execa');
@@ -181,10 +170,9 @@ Deno.test({ name: 'execa: runs a child process with stdin and captures stdout', 
     strictEqual(result.stdout, 'child:payload');
 });
 
-Deno.test({ name: 'chokidar: observes add change and unlink events', timeout: 60000 }, async () => {
+Deno.test({ name: 'chokidar: observes add change and unlink events', timeout: 60000 }, () => withTempDir('chokidar', async (root) => {
     const mod = await import('npm:chokidar');
     const chokidar = mod.default ?? mod;
-    const root = tempDir('chokidar');
     const target = join(root, 'watched.txt');
     const events: string[] = [];
 
@@ -228,6 +216,5 @@ Deno.test({ name: 'chokidar: observes add change and unlink events', timeout: 60
         deepStrictEqual(['add', 'change', 'unlink'].every(event => events.includes(event)), true);
     } finally {
         await watcher.close();
-        rmSync(root, { recursive: true, force: true });
     }
-});
+}));
