@@ -281,24 +281,8 @@ Deno.test('stream.web: writableFromWeb preserves lifecycle ownership and destroy
     }
 });
 
-Deno.test('stream.web: writableToWeb forwards Web writes into Node Writable', async () => {
-    const chunks: string[] = [];
-    const nodeWritable = new Writable({
-        write(chunk, _encoding, callback) {
-            chunks.push(decodeUtf8(chunk));
-            callback();
-        },
-    });
-
-    const writer = streamWeb.writableToWeb(nodeWritable).getWriter();
-    await writer.write(new Uint8Array([0x41]));
-    await writer.write(Buffer.from('b'));
-    await writer.close();
-
-    deepStrictEqual(chunks, ['A', 'b']);
-});
-
-Deno.test('stream upstream: Writable.toWeb waits for delayed Node write callbacks', async () => {
+Deno.test('stream.web: writableToWeb forwards byte inputs and drains delayed Node writes', async () => {
+    strictEqual(Writable.toWeb, streamWeb.writableToWeb);
     const chunks: string[] = [];
     const nodeWritable = new Writable({
         write(chunk, _encoding, callback) {
@@ -310,11 +294,16 @@ Deno.test('stream upstream: Writable.toWeb waits for delayed Node write callback
     });
 
     const webWritable = Writable.toWeb(nodeWritable);
+    const writer = webWritable.getWriter();
+    await writer.write(new Uint8Array([0x41]));
+    await writer.write(Buffer.from('b'));
+    writer.releaseLock();
+
     await ReadableStream.from(['line1', 'line2', 'line3'])
         .pipeThrough(new TextEncoderStream())
         .pipeTo(webWritable);
 
-    deepStrictEqual(chunks, ['line1', 'line2', 'line3']);
+    deepStrictEqual(chunks, ['A', 'b', 'line1', 'line2', 'line3']);
 });
 
 Deno.test('stream.web: duplexFromWeb bridges a TransformStream', async () => {
