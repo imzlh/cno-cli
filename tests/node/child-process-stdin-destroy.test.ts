@@ -15,7 +15,7 @@
  * FAILURE rather than a stalled test run.
  */
 import { strictEqual, ok, deepStrictEqual } from 'node:assert';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { finished } from 'node:stream/promises';
 import { Writable } from 'node:stream';
 import { Buffer } from 'node:buffer';
@@ -80,6 +80,7 @@ Deno.test({ name: 'child_process: all three stdio finished() promises settle tog
 // false and pending writes are discarded rather than flushed.
 Deno.test({ name: 'child_process: stdin is destroyed before exit, and its close follows the child close', timeout: 30000 }, async () => {
     const child = spawn(process.execPath, ['-e', "console.log('z')"], { stdio: ['pipe', 'pipe', 'pipe'] });
+    strictEqual(child.stdio[0], child.stdin);
     child.stdout!.resume();
 
     const events: string[] = [];
@@ -106,22 +107,12 @@ Deno.test({ name: 'child_process: stdin is destroyed before exit, and its close 
     // A destroy(), NOT an end(): node leaves writableEnded false.
     strictEqual(atExit!.writableEnded, false, 'stdin was end()ed instead of destroy()ed');
     strictEqual(child.stdin!.writableEnded, false);
+    strictEqual((child.stdio[0] as Writable).destroyed, true);
     // Node's order. stdin's 'close' is tick-deferred by destroy(), while the
     // child's 'close' is emitted synchronously in the same turn as 'exit'.
     deepStrictEqual(events, ['child_exit', 'child_close', 'stdin_close']);
     // A clean destroy must not invent an error on stdin.
     strictEqual(child.stdin!.errored, null);
-});
-
-// Node keeps `stdio[0]` and `stdin` the same object, so destroying one is
-// observable through the other (measured: true).
-Deno.test({ name: 'child_process: stdio[0] is the same object as stdin', timeout: 30000 }, async () => {
-    const child = spawn(process.execPath, ['-e', '0'], { stdio: ['pipe', 'pipe', 'pipe'] });
-    strictEqual(child.stdio[0], child.stdin);
-    child.stdout!.resume();
-    await waitClose(child);
-    await sleep(200);
-    strictEqual((child.stdio[0] as Writable).destroyed, true);
 });
 
 // ── stdout/stderr must NOT be dragged into it ───────────────────────────────
@@ -156,14 +147,6 @@ for (const mode of ['inherit', 'ignore'] as const) {
         strictEqual(code, 0);
     });
 }
-
-// spawnSync has no streams at all — nothing on the destroy path may touch it.
-Deno.test({ name: 'child_process: spawnSync is unaffected and exposes no stdin stream', timeout: 30000 }, () => {
-    const result = spawnSync(process.execPath, ['-e', "console.log('s')"], { encoding: 'utf8' });
-    strictEqual(result.status, 0);
-    strictEqual(String(result.stdout).trim(), 's');
-    strictEqual('stdin' in (result as unknown as Record<string, unknown>), false);
-});
 
 // ── signal death and detached take the same path ────────────────────────────
 

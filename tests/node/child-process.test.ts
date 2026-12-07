@@ -246,6 +246,7 @@ Deno.test({ name: 'child_process: spawnSync returns status and stdout', timeout:
     strictEqual(r.status, 3);
     strictEqual(decodeUtf8(r.stdout), 'sync-out');
     strictEqual(r.signal, null);
+    strictEqual('stdin' in r, false);
 });
 
 Deno.test({ name: 'child_process: child.kill sends signal and resolves exit', timeout: 10000 }, async () => {
