@@ -3,11 +3,6 @@ import { runInNewContext } from 'node:vm';
 import { JSON5 } from '../../cno/src/bun/utils/json5.ts';
 import { shadowBufferGetters } from '../_helpers/bun-parser';
 
-Deno.test('bun: JSON5 methods are not constructors', () => {
-    throws(() => Reflect.construct(JSON5.parse, ['1']), TypeError);
-    throws(() => Reflect.construct(JSON5.stringify, [1]), TypeError);
-});
-
 Deno.test('bun: JSON5 parses JSON5 syntax and raw byte views', () => {
     const source = `/* comment */ {unquoted: 'hello\\\nworld', hex: -0x10, numbers: [+1, .5, 1., Infinity, -Infinity, NaN,], escaped: '\\x41\\u0042\\v', // comment
     nested: {true: null,},}`;

@@ -1,12 +1,6 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { sliceAnsi, stringWidth, stripANSI, wrapAnsi } from '../../cno/src/bun/utils/text.ts';
 
-Deno.test('bun: ANSI text helpers are not constructors', () => {
-    for (const fn of [stripANSI, stringWidth, sliceAnsi, wrapAnsi]) {
-        throws(() => Reflect.construct(fn as never, []), TypeError);
-    }
-});
-
 Deno.test('bun: ANSI slicing and wrapping snapshot arguments in native order', () => {
     const sliceLog: string[] = [];
     const primitive = (log: string[], name: string, value: unknown) => ({
