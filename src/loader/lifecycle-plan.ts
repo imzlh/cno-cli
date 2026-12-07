@@ -61,27 +61,11 @@ function hasShellOnlySyntax(bin: string, args: string[]): boolean {
 
 /** `$` / backticks need real shell expansion — do not invent with regex. */
 function needsShellExpansion(args: string[]): boolean {
-    for (const a of args) {
-        for (let i = 0; i < a.length; i++) {
-            const c = a.charCodeAt(i);
-            if (c === 36 /* $ */ || c === 96 /* ` */) return true;
-        }
-    }
-    return false;
+    return args.some(arg => /[$`]/.test(arg));
 }
 
-/** POSIX-ish env name: [A-Za-z_][A-Za-z0-9_]* via char walk. */
 function isEnvName(name: string): boolean {
-    if (!name.length) return false;
-    const c0 = name.charCodeAt(0);
-    const ok0 = (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 === 95;
-    if (!ok0) return false;
-    for (let i = 1; i < name.length; i++) {
-        const c = name.charCodeAt(i);
-        if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95) continue;
-        return false;
-    }
-    return true;
+    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
 }
 
 function defaultIsDirectory(path: string): boolean {
