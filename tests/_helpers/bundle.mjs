@@ -6,7 +6,7 @@ const repository = fileURLToPath(new URL('../..', import.meta.url));
 export function bundleTest(entryPoint, options = {}) {
     return build({
         absWorkingDir: repository,
-        entryPoints: [entryPoint],
+        entryPoints: entryPoint === undefined ? [] : [entryPoint],
         bundle: true,
         format: 'esm',
         platform: 'node',

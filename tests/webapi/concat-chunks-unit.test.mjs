@@ -6,10 +6,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { build } from 'esbuild';
+import { bundleTest } from '../_helpers/bundle.mjs';
 
-const bundled = await build({
-    absWorkingDir: fileURLToPath(new URL('../..', import.meta.url)),
+const bundled = await bundleTest(undefined, {
     stdin: {
         contents: `
             export { concatChunks, arrayBufferBackedBytes, toOwnedBytes } from './cno/src/utils/bytes';
@@ -17,12 +16,8 @@ const bundled = await build({
         resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
         loader: 'ts',
     },
-    bundle: true,
     format: 'cjs',
-    platform: 'node',
-    target: 'es2024',
     define: { 'import.meta.use': '__test_use__' },
-    write: false,
 });
 
 // The bundled source binds `import.meta.use` to __test_use__; provide a tiny
