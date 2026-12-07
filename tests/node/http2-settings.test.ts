@@ -53,7 +53,7 @@ Deno.test('http2: getUnpackedSettings rejects non-multiple-of-6 length', () => {
     });
 });
 
-Deno.test('http2: getDefaultSettings exposes Node-like defaults', () => {
+Deno.test('http2: getDefaultSettings returns independent Node-like defaults', () => {
     const d = http2.getDefaultSettings();
     strictEqual(d.headerTableSize, 4096);
     strictEqual(d.enablePush, true);
@@ -62,6 +62,11 @@ Deno.test('http2: getDefaultSettings exposes Node-like defaults', () => {
     strictEqual(d.maxConcurrentStreams, 4294967295);
     strictEqual(d.maxHeaderListSize, 65535);
     strictEqual(d.enableConnectProtocol, false);
+    strictEqual(Object.getPrototypeOf(d), null);
+    const other = http2.getDefaultSettings();
+    strictEqual(d === other, false);
+    (d as Record<string, number>)['headerTableSize'] = 999;
+    strictEqual(http2.getDefaultSettings().headerTableSize, 4096);
 });
 
 // Real Node tags these; libraries branch on the code, not the message.

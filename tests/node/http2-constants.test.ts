@@ -35,16 +35,6 @@ Deno.test('http2 upstream: each constant is non-writable and non-configurable', 
     strictEqual(http2.constants.NGHTTP2_NO_ERROR, 0);
 });
 
-Deno.test('http2 upstream: getDefaultSettings returns a null-prototype object', () => {
-    const d = http2.getDefaultSettings();
-    strictEqual(Object.getPrototypeOf(d), null);
-    // Distinct object each call, so mutations cannot leak into the defaults.
-    const other = http2.getDefaultSettings();
-    strictEqual(d === other, false);
-    (d as Record<string, number>)['headerTableSize'] = 999;
-    strictEqual(http2.getDefaultSettings().headerTableSize, 4096);
-});
-
 Deno.test('http2 upstream: getPackedSettings treats a missing argument as {}', () => {
     strictEqual(http2.getPackedSettings().length, 0);
     strictEqual(http2.getPackedSettings(undefined).length, 0);

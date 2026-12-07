@@ -20,8 +20,11 @@ function attach(session: Http2Session, events: string[]) {
     return { native, configured };
 }
 
-Deno.test('http2: SETTINGS acknowledgements consume callbacks in frame order', () => {
-    const session = new Http2Session(0);
+Deno.test('http2: initial settings and repeated acknowledgements preserve frame order', () => {
+    const session = new Http2Session(0, { initialWindowSize: 131072 });
+    strictEqual(session.localSettings.initialWindowSize, 131072);
+    strictEqual(session.localSettings.headerTableSize, getDefaultSettings().headerTableSize);
+    strictEqual(session.localSettings.maxHeaderListSize, getDefaultSettings().maxHeaderListSize);
     const events: string[] = [];
     session.settings({ maxConcurrentStreams: 1 }, () => events.push('first'));
     session.settings({ maxConcurrentStreams: 2 });
@@ -43,14 +46,14 @@ Deno.test('http2: SETTINGS acknowledgements consume callbacks in frame order', (
     native.onsettings(true);
     deepStrictEqual(events.slice(-3), ['native:true', 'third', 'local']);
     strictEqual(session.pendingSettingsAck, false);
-    session.destroy();
-});
-
-Deno.test('http2: local settings are available before transport attachment', () => {
-    const session = new Http2Session(0, { initialWindowSize: 131072 });
-    strictEqual(session.localSettings.initialWindowSize, 131072);
-    strictEqual(session.localSettings.headerTableSize, getDefaultSettings().headerTableSize);
-    strictEqual(session.localSettings.maxHeaderListSize, getDefaultSettings().maxHeaderListSize);
+    events.length = 0;
+    for (let index = 0; index < 20; index++) {
+        session.settings({ maxConcurrentStreams: index + 1 }, () => events.push('callback'));
+        strictEqual(native.onsettings, handler);
+        native.onsettings(true);
+        strictEqual(session.pendingSettingsAck, false);
+    }
+    deepStrictEqual(events, Array.from({ length: 20 }, () => ['native:true', 'callback', 'local']).flat());
     session.destroy();
 });
 
@@ -170,23 +173,6 @@ for (const terminal of ['close', 'destroy'] as const) {
         }
     });
 }
-
-Deno.test('http2: repeated settings calls keep one ACK handler and one event per ACK', () => {
-    const session = new Http2Session(0);
-    const events: string[] = [];
-    const { native } = attach(session, events);
-    native.onsettings(true);
-    const handler = native.onsettings;
-    events.length = 0;
-    for (let index = 0; index < 20; index++) {
-        session.settings({ maxConcurrentStreams: index + 1 }, () => events.push('callback'));
-        strictEqual(native.onsettings, handler);
-        native.onsettings(true);
-        strictEqual(session.pendingSettingsAck, false);
-    }
-    deepStrictEqual(events, Array.from({ length: 20 }, () => ['native:true', 'callback', 'local']).flat());
-    session.destroy();
-});
 
 Deno.test('http2: empty and ignored settings still submit frames before later callbacks', () => {
     const session = new Http2Session(0);
