@@ -363,38 +363,24 @@ Deno.test({ name: 'deno: KV atomic operation is thenable and commits once', time
     throws(() => op.commit(), /already committed/);
 }));
 
-Deno.test({ name: 'deno: KV atomic commit notifies watch streams', timeout: 10000 }, () => withKv('atomic-watch', async (kv) => {
-    const reader = kv.watch<[string][]>([['atomic-watch']] as any).getReader();
+Deno.test({ name: 'deno: KV watch yields initial state and atomic and direct changes', timeout: 10000 }, () => withKv('watch', async (kv) => {
+    await kv.set(['watch', 'a'], 'initial');
+    const reader = kv.watch<[string, string]>([['watch', 'a'], ['watch', 'b']]).getReader();
     try {
         const initial = await reader.read();
         strictEqual(initial.done, false);
-        strictEqual(initial.value?.[0]?.value, null);
+        deepStrictEqual(initial.value?.map(entry => entry.value), ['initial', null]);
 
-        const committed = await kv.atomic().set(['atomic-watch'], 'changed').commit();
+        const committed = await kv.atomic().set(['watch', 'b'], 'later').commit();
         ok(committed.ok);
-
         const changed = await withTimeout(reader.read());
         strictEqual(changed.done, false);
-        strictEqual(changed.value?.[0]?.value, 'changed');
-    } finally {
-        await reader.cancel();
-    }
-}));
+        deepStrictEqual(changed.value?.map(entry => entry.value), ['initial', 'later']);
 
-Deno.test({ name: 'deno: KV watch yields initial state and later changes', timeout: 10000 }, () => withKv('watch', async (kv) => {
-    await kv.set(['watch', 'a'], 'initial');
-    const reader = kv.watch<[string, string][]>([['watch', 'a'], ['watch', 'b']] as any).getReader();
-    try {
-        const initial = await reader.read();
-        strictEqual(initial.done, false);
-        strictEqual(initial.value?.[0]?.value, 'initial');
-        strictEqual(initial.value?.[1]?.value, null);
-
-        await kv.set(['watch', 'b'], 'later');
-        const changed = await reader.read();
-        strictEqual(changed.done, false);
-        strictEqual(changed.value?.[0]?.value, 'initial');
-        strictEqual(changed.value?.[1]?.value, 'later');
+        await kv.set(['watch', 'a'], 'updated');
+        const updated = await withTimeout(reader.read());
+        strictEqual(updated.done, false);
+        deepStrictEqual(updated.value?.map(entry => entry.value), ['updated', 'later']);
     } finally {
         await reader.cancel();
     }
