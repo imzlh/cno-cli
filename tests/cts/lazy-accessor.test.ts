@@ -1,15 +1,6 @@
 import { ok, strictEqual, throws } from 'node:assert';
 import { defineLazy, lazyPrototype, whenLazy } from '../../cno/src/utils/lazy-accessor.ts';
 
-function deferredValues(): {
-    promise: Promise<ReadonlyMap<string, unknown>>;
-    resolve: (values: ReadonlyMap<string, unknown>) => void;
-} {
-    let resolve!: (values: ReadonlyMap<string, unknown>) => void;
-    const promise = new Promise<ReadonlyMap<string, unknown>>(done => { resolve = done; });
-    return { promise, resolve };
-}
-
 Deno.test('lazy accessors: registering a constructor does not redefine its class prototype', async () => {
     const target: Record<string, unknown> = {};
     class Command {}
@@ -34,7 +25,7 @@ Deno.test('lazy accessors: fire-and-forget registration starts the shared load',
 
 Deno.test('lazy accessors: saved constructors and subclasses adopt methods when loading finishes', async () => {
     const target: Record<string, unknown> = {};
-    const values = deferredValues();
+    const values = Promise.withResolvers<ReadonlyMap<string, unknown>>();
     const loading = defineLazy(target, [{ name: 'Command', kind: 'ctor' }], () => values.promise);
     class Command {
         static ready = true;
@@ -66,7 +57,7 @@ Deno.test('lazy accessors: saved constructors and subclasses adopt methods when 
 
 Deno.test('lazy accessors: module assignments do not prevent saved constructors from adopting', async () => {
     const target: Record<string, unknown> = {};
-    const values = deferredValues();
+    const values = Promise.withResolvers<ReadonlyMap<string, unknown>>();
     const loading = defineLazy(target, [{ name: 'Socket', kind: 'ctor' }], () => values.promise);
     class Socket {
         static OPEN = 1;
@@ -82,8 +73,8 @@ Deno.test('lazy accessors: module assignments do not prevent saved constructors 
 
 Deno.test('lazy accessors: separate loads on one owner retain earlier constructors and functions', async () => {
     const target: Record<string, unknown> = {};
-    const first = deferredValues();
-    const second = deferredValues();
+    const first = Promise.withResolvers<ReadonlyMap<string, unknown>>();
+    const second = Promise.withResolvers<ReadonlyMap<string, unknown>>();
     class Command { output(): string { return 'first'; } }
     class Socket { send(): string { return 'second'; } }
     const loadingFirst = defineLazy(target, [
@@ -105,7 +96,7 @@ Deno.test('lazy accessors: separate loads on one owner retain earlier constructo
 Deno.test('lazy accessors: shared prototypes adopt their own class with one loader call', async () => {
     const name = 'LazyAccessorSharedFixture';
     const target: Record<string, unknown> = {};
-    const values = deferredValues();
+    const values = Promise.withResolvers<ReadonlyMap<string, unknown>>();
     let loads = 0;
     const loading = defineLazy(target, [{ name, kind: 'prototype' }], () => {
         loads++;
@@ -129,7 +120,7 @@ Deno.test('lazy accessors: shared prototypes adopt their own class with one load
 
 Deno.test('lazy accessors: known prototypes support saved subclasses', async () => {
     const target: Record<string, unknown> = {};
-    const values = deferredValues();
+    const values = Promise.withResolvers<ReadonlyMap<string, unknown>>();
     class Server { listen(): string { return 'listening'; } }
     const loading = defineLazy(target, [{ name: 'Server', kind: 'prototype', finalPrototype: Server.prototype }], () => values.promise);
     const SavedServer = target.Server as typeof Server;

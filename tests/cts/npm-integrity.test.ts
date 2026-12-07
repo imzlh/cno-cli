@@ -107,34 +107,29 @@ function install(
     return { archiveCount: stats.archiveCount, entry: info.localPath };
 }
 
-Deno.test('cts npm registry: rejects mismatched integrity before tar extraction', () => {
-    const root = makePosixTempDir('npm-integrity-mismatch');
-    try {
-        const wrong = engine.encodeString('different bytes');
-        const integrity = `sha512-${crypto.base64Encode(crypto.sha512(wrong))}`;
-        const correctShasum = crypto.hexEncode(crypto.sha1(TARBALL_BODY));
-        const stats = { archiveCount: 0 };
-        throws(() => install(root, { integrity, shasum: correctShasum }, stats),
-            /Integrity check failed for npm:integrity-fixture@1\.0\.0/);
-        strictEqual(stats.archiveCount, 0);
-        ok(!existsSync(join(root, 'cache', 'npm', `${PACKAGE_NAME}@${VERSION}`, 'package.json')));
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
-
-Deno.test('cts npm registry: rejects downloads without integrity metadata', () => {
-    const root = makePosixTempDir('npm-integrity-missing');
-    try {
-        const stats = { archiveCount: 0 };
-        throws(() => install(root, {}, stats),
-            /Integrity check failed for npm:integrity-fixture@1\.0\.0/);
-        strictEqual(stats.archiveCount, 0);
-        ok(!existsSync(join(root, 'cache', 'npm', `${PACKAGE_NAME}@${VERSION}`, 'package.json')));
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+for (const testCase of [
+    {
+        label: 'mismatched integrity',
+        dist: {
+            integrity: `sha512-${crypto.base64Encode(crypto.sha512(engine.encodeString('different bytes')))}`,
+            shasum: crypto.hexEncode(crypto.sha1(TARBALL_BODY)),
+        },
+    },
+    { label: 'missing integrity metadata', dist: {} },
+]) {
+    Deno.test(`cts npm registry: rejects ${testCase.label} before tar extraction`, () => {
+        const root = makePosixTempDir('npm-integrity-rejected');
+        try {
+            const stats = { archiveCount: 0 };
+            throws(() => install(root, testCase.dist, stats),
+                /Integrity check failed for npm:integrity-fixture@1\.0\.0/);
+            strictEqual(stats.archiveCount, 0);
+            ok(!existsSync(join(root, 'cache', 'npm', `${PACKAGE_NAME}@${VERSION}`, 'package.json')));
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+}
 
 Deno.test('cts npm registry: accepts SRI and legacy shasum metadata', () => {
     const cases = [

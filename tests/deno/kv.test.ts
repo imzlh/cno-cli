@@ -65,7 +65,7 @@ Deno.test({ name: 'deno: KV openKv handles absolute paths and creates missing pa
     });
 }));
 
-Deno.test({ name: 'deno: KV set/get/delete round-trip updates versionstamps', timeout: 10000 }, () => withKv('basic', async (kv) => {
+Deno.test({ name: 'deno: KV set/get/delete updates versionstamps and getMany preserves order', timeout: 10000 }, () => withKv('basic', async (kv) => {
     const first = await kv.set(['a'], 'alpha');
     const entry = await kv.get(['a']);
     strictEqual(entry.value, 'alpha');
@@ -74,14 +74,11 @@ Deno.test({ name: 'deno: KV set/get/delete round-trip updates versionstamps', ti
     const second = await kv.set(['a'], 'updated');
     ok(first.versionstamp !== second.versionstamp, 'versionstamp must change on update');
     strictEqual((await kv.get(['a'])).value, 'updated');
-
     await kv.delete(['a']);
     const gone = await kv.get(['a']);
     strictEqual(gone.value, null);
     strictEqual(gone.versionstamp, null);
-}));
 
-Deno.test({ name: 'deno: KV getMany returns entries in order, null for missing', timeout: 10000 }, () => withKv('many', async (kv) => {
     await kv.set(['m', 'x'], 1);
     await kv.set(['m', 'y'], 2);
     const entries = await kv.getMany([['m', 'x'], ['m', 'y'], ['m', 'z']]);

@@ -43,9 +43,10 @@ Deno.test('cts task config: discovery merges in order and keeps task provenance'
     });
 });
 
-Deno.test('cts task config: an empty task object stops discovery but cannot be explicitly selected', async () => {
+Deno.test('cts task config: discovery and explicit selection distinguish empty objects from primitive fields', async () => {
     await withTaskLock('task-config', (root, lock) => {
-        writeFileSync(joinPaths(root, 'deno.json'), JSON.stringify({ tasks: { parent: 'true' } }));
+        const parentPath = joinPaths(root, 'deno.json');
+        writeFileSync(parentPath, JSON.stringify({ tasks: { parent: 'true' } }));
         for (const [file, field] of [['package.json', 'scripts'], ['deno.json', 'tasks']]) {
             const nested = joinPaths(root, field);
             mkdirSync(nested);
@@ -56,18 +57,7 @@ Deno.test('cts task config: an empty task object stops discovery but cannot be e
             strictEqual(loaded.configPath, configPath);
             deepStrictEqual(loaded.runner.matchNames('*'), []);
             strictEqual(loadTasks(nested, lock, { configPath }), null);
-        }
-    });
-});
 
-Deno.test('cts task config: discovery ignores primitive fields while explicit selection retains coercion', async () => {
-    await withTaskLock('task-config', (root, lock) => {
-        const parentPath = joinPaths(root, 'deno.json');
-        writeFileSync(parentPath, JSON.stringify({ tasks: { parent: 'true' } }));
-        for (const [file, field] of [['package.json', 'scripts'], ['deno.json', 'tasks']]) {
-            const nested = joinPaths(root, field);
-            mkdirSync(nested);
-            const configPath = joinPaths(nested, file);
             writeFileSync(configPath, JSON.stringify({ [field]: 'ab' }));
             const discovered = loadTasks(nested, lock);
             ok(discovered);

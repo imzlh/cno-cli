@@ -121,25 +121,21 @@ Deno.test('deno upstream: Deno.errors constructors preserve errno-style codes', 
 
 // --- 8. Deno.cwd / Deno.chdir round-trip -----------------------------------
 
-Deno.test('deno: Deno.chdir + Deno.cwd round-trip', () => {
-    const original = Deno.cwd();
-    Deno.chdir('/');
-    // Windows resolves '/' to the current drive root (e.g. 'd:\'), matching upstream Deno.
-    if (Deno.build.os === 'windows') ok(/^[A-Za-z]:\\$/.test(Deno.cwd()), Deno.cwd());
-    else strictEqual(Deno.cwd(), '/');
-    Deno.chdir(original);
-    strictEqual(Deno.cwd(), original);
-});
-
-Deno.test('deno: Deno.chdir accepts file URL paths', async () => {
+Deno.test('deno: chdir accepts root and file URL paths and rejects invalid destinations', async () => {
     const original = Deno.cwd();
     await withTempDir('deno-chdir', async (root) => {
         const spaced = join(root, 'space dir');
         Deno.mkdirSync(spaced);
         try {
+            Deno.chdir('/');
+            // Windows resolves '/' to the current drive root.
+            if (Deno.build.os === 'windows') ok(/^[A-Za-z]:\\$/.test(Deno.cwd()), Deno.cwd());
+            else strictEqual(Deno.cwd(), '/');
             Deno.chdir(new URL(`file://${spaced}`));
             strictEqual(Deno.cwd(), spaced);
             throws(() => Deno.chdir(new URL('https://example.com/not-file')), TypeError);
+            throws(() => Deno.chdir(join(root, 'missing')), Deno.errors.NotFound);
+            strictEqual(Deno.cwd(), spaced);
         } finally {
             Deno.chdir(original);
         }
@@ -160,11 +156,6 @@ Deno.test({
     } finally {
         Deno.chdir(original);
     }
-});
-
-Deno.test('deno upstream: chdir rejects missing directories', () => {
-    const missing = `${Deno.makeTempDirSync({ prefix: 'cno-chdir-missing-' })}-missing`;
-    throws(() => Deno.chdir(missing), Deno.errors.NotFound);
 });
 
 Deno.test({ name: 'deno upstream: mainModule and execPath are observable in file subprocesses', timeout: 10000 }, async () => {
