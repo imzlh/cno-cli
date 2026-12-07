@@ -283,38 +283,8 @@ Deno.test({ name: 'bun.net: stop(true) terminates active connections', timeout: 
     strictEqual(client.readyState, -1);
 });
 
-Deno.test({ name: 'bun.net: reload replaces handlers for later connections', timeout: 10000 }, async () => {
-    const replies: string[] = [];
-    const listener = listen({
-        hostname: '127.0.0.1',
-        port: 0,
-        socket: { data(socket) { socket.write('old'); } },
-    });
-    listener.reload({ socket: { data(socket) { socket.write('new'); } } });
-    let closed = false;
-    try {
-        await connect({
-            hostname: '127.0.0.1',
-            port: listener.port,
-            socket: {
-                open(sock) { sock.write('go'); },
-                data(_socket, chunk) {
-                    replies.push(decode(chunk));
-                    _socket.end();
-                },
-                close() {
-                    closed = true;
-                },
-            },
-        });
-        await until(() => closed, 'client close after reload');
-        deepStrictEqual(replies, ['new']);
-    } finally {
-        listener.stop();
-    }
-});
-
-Deno.test({ name: 'bun.net: Socket and Listener expose branded prototype surfaces', timeout: 10000 }, async () => {
+Deno.test({ name: 'bun.net: branded Socket and Listener reload handlers and reject closed writes', timeout: 10000 }, async () => {
+    let oldCalls = 0;
     let serverWriteAfterClose: number | undefined;
     let serverClosed = false;
     let clientClosed = false;
@@ -322,56 +292,64 @@ Deno.test({ name: 'bun.net: Socket and Listener expose branded prototype surface
         hostname: '127.0.0.1',
         port: 0,
         data: { side: 'listener' },
-        socket: {
-            data(socket) {
-                listener.stop();
-                strictEqual(socket.listener, listener);
-                strictEqual(socket.write('pong'), 4);
-                strictEqual(socket.end(), 0);
-            },
-            close(socket) {
-                serverWriteAfterClose = socket.write('after close');
-                serverClosed = true;
-            },
-        },
+        socket: { data(socket) { oldCalls++; socket.write('old'); } },
     });
 
-    strictEqual(Object.prototype.toString.call(listener), '[object Listener]');
-    throws(() => Reflect.apply(listener.stop, {}, []), TypeError);
-    throws(() => Reflect.apply(listener.reload, {}, [{ socket: { data() {} } }]), TypeError);
-
-    const received: string[] = [];
-    const client = await connect({
-        hostname: '127.0.0.1',
-        port: listener.port,
-        socket: {
-            open(socket) {
-                strictEqual(Object.prototype.toString.call(socket), '[object TCPSocket]');
-                strictEqual(socket.listener, undefined);
-                throws(() => Reflect.apply(socket.write, {}, ['x']), TypeError);
-                throws(() => Reflect.apply(socket.flush, {}, []), TypeError);
-                socket.reload({
-                    socket: {
-                        data(_socket, chunk) {
-                            received.push(decode(chunk));
-                        },
-                        close() {
-                            clientClosed = true;
-                        },
-                    },
-                });
-                socket.write('ping');
+    try {
+        strictEqual(Object.prototype.toString.call(listener), '[object Listener]');
+        throws(() => Reflect.apply(listener.stop, {}, []), TypeError);
+        throws(() => Reflect.apply(listener.reload, {}, [{ socket: { data() {} } }]), TypeError);
+        listener.reload({
+            socket: {
+                data(socket) {
+                    listener.stop();
+                    strictEqual(socket.listener, listener);
+                    strictEqual(socket.write('pong'), 4);
+                    strictEqual(socket.end(), 0);
+                },
+                close(socket) {
+                    serverWriteAfterClose = socket.write('after close');
+                    serverClosed = true;
+                },
             },
-            data() {
-                throw new Error('socket.reload did not replace the client data handler');
-            },
-        },
-    });
+        });
 
-    await until(() => serverClosed && clientClosed, 'shape connection close');
-    deepStrictEqual(received, ['pong']);
-    strictEqual(serverWriteAfterClose, -1);
-    strictEqual(client.write('after close'), -1);
+        const received: string[] = [];
+        const client = await connect({
+            hostname: '127.0.0.1',
+            port: listener.port,
+            socket: {
+                open(socket) {
+                    strictEqual(Object.prototype.toString.call(socket), '[object TCPSocket]');
+                    strictEqual(socket.listener, undefined);
+                    throws(() => Reflect.apply(socket.write, {}, ['x']), TypeError);
+                    throws(() => Reflect.apply(socket.flush, {}, []), TypeError);
+                    socket.reload({
+                        socket: {
+                            data(_socket, chunk) {
+                                received.push(decode(chunk));
+                            },
+                            close() {
+                                clientClosed = true;
+                            },
+                        },
+                    });
+                    socket.write('ping');
+                },
+                data() {
+                    throw new Error('socket.reload did not replace the client data handler');
+                },
+            },
+        });
+
+        await until(() => serverClosed && clientClosed, 'reloaded connection close');
+        strictEqual(oldCalls, 0);
+        deepStrictEqual(received, ['pong']);
+        strictEqual(serverWriteAfterClose, -1);
+        strictEqual(client.write('after close'), -1);
+    } finally {
+        listener.stop();
+    }
 });
 
 Deno.test({ name: 'bun.net: argument and option validation' }, async () => {

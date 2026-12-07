@@ -17,6 +17,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
+import { withTimeout } from '../_helpers/timeout';
 import type { ConfigOptions } from '../../cts/src/api/index.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
 import { createLoaderApplication } from '../../src/loader/application.ts';
@@ -256,20 +257,12 @@ Deno.test('npm cycle: mutual deps finish without hang', async () => {
         seedPkg(cacheDir, 'cycle-b', '1.0.0', { 'cycle-a': '1.0.0' });
         writeFileSync(join(projectDir, 'main.ts'), `import 'npm:cycle-a@1.0.0';\n`);
 
-        let timedOut = false;
-        const wall = new Promise<never>((_, reject) => {
-            setTimeout(() => {
-                timedOut = true;
-                reject(new Error('cycle precache wall-clock timeout (8s)'));
-            }, 8000);
-        });
         const t0 = performance.now();
-        const result = await Promise.race([
+        const result = await withTimeout(
             precacheProject(rtOpts(cacheDir, projectDir), projectDir),
-            wall,
-        ]);
+            8000,
+        );
         const elapsed = performance.now() - t0;
-        ok(!timedOut, 'must not hang on A↔B cycle');
         ok(result.errors.length === 0, `errors: ${JSON.stringify(result.errors)}`);
         ok(elapsed < 8000, `cycle precache took ${elapsed.toFixed(1)}ms`);
         // At least one direction of the link graph should exist after prepare.
