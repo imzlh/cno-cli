@@ -14,6 +14,7 @@ import {
     resolveExports,
     resolveImports,
     resolveMain,
+    resolvePackagePath,
     resolveSubpath,
     readPkg,
     readPkgFresh,
@@ -144,6 +145,12 @@ Deno.test('cts pkg: malformed package.json is not treated as a missing manifest'
         throws(() => readPkg(dir), hasInvalidConfigCode);
         throws(() => readPkgFresh(dir), hasInvalidConfigCode);
         throws(() => createCtx(dir), hasInvalidConfigCode);
+
+        write(root, 'package.json', JSON.stringify({ main: './broken' }));
+        write(root, 'broken/index.js');
+        const ctx = createCtx(root, { operation: ModuleOperation.Require })!;
+        throws(() => resolveMain(ctx), hasInvalidConfigCode);
+        throws(() => resolveSubpath(ctx, './broken'), hasInvalidConfigCode);
 
         const notDirectory = write(root, 'not-a-directory', 'file');
         strictEqual(readPkg(notDirectory), null);
@@ -358,9 +365,22 @@ Deno.test('cts pkg: resolveImports handles direct and wildcard package imports',
 Deno.test('cts pkg: import subpaths are exact while require probes extensions and indexes', () => {
     const root = makePosixTempDir('pkg-main');
     try {
-        write(root, 'module-entry.js');
-        write(root, 'main-entry.cjs');
-        write(root, 'sub/index.js');
+        for (const file of [
+            'module-entry.js', 'main-entry.cjs', 'sub/index.js', 'sub/index.ts',
+            'directory/chosen.js', 'directory/chosen.ts', 'directory/index.js', 'directory/wrong.js',
+            'priority.js', 'priority/index.js', 'ordered.js', 'ordered.ts',
+            'nonrecursive/inner/index.js', 'nonrecursive/inner/wrong.js', 'nonrecursive/index.js',
+        ]) write(root, file);
+        write(root, 'directory/package.json', JSON.stringify({
+            main: './chosen', module: './wrong.js', exports: './wrong.js',
+        }));
+        write(root, 'priority/package.json', JSON.stringify({ main: './index.js' }));
+        write(root, 'nonrecursive/package.json', JSON.stringify({ main: './inner' }));
+        write(root, 'nonrecursive/inner/package.json', JSON.stringify({ main: './wrong.js' }));
+        for (const [name, main] of Object.entries({ dot: '.', missing: './absent', nonstring: 42, absent: undefined })) {
+            write(root, `fallback-${name}/package.json`, JSON.stringify({ main }));
+            write(root, `fallback-${name}/index.js`);
+        }
         write(root, 'extensionless', 'module.exports = 1;\n');
         const untypedDir = joinPaths(root, 'untyped');
         write(root, 'untyped/extensionless', 'export const value = 1;\n');
@@ -381,6 +401,22 @@ Deno.test('cts pkg: import subpaths are exact while require probes extensions an
         strictEqual(resolveSubpath(requireCtx, './sub')?.path, joinPaths(root, 'sub/index.js'));
         strictEqual(resolveSubpath(importCtx, './module-entry'), null);
         strictEqual(resolveSubpath(requireCtx, './module-entry')?.path, joinPaths(root, 'module-entry.js'));
+        for (const [subpath, expected] of Object.entries({
+            directory: 'directory/chosen.js',
+            priority: 'priority.js',
+            nonrecursive: 'nonrecursive/inner/index.js',
+            'fallback-dot': 'fallback-dot/index.js',
+            'fallback-missing': 'fallback-missing/index.js',
+            'fallback-nonstring': 'fallback-nonstring/index.js',
+            'fallback-absent': 'fallback-absent/index.js',
+        })) {
+            strictEqual(resolveSubpath(requireCtx, `./${subpath}`)?.path, joinPaths(root, expected), subpath);
+        }
+        for (const [subpath, target] of Object.entries({ ordered: 'ordered', sub: 'sub/index', directory: 'directory/chosen' })) {
+            for (const exts of [['.ts', '.js'], ['.js', '.ts']]) {
+                strictEqual(resolvePackagePath(joinPaths(root, subpath), exts), joinPaths(root, target + exts[0]));
+            }
+        }
         for (const ctx of [importCtx, requireCtx]) {
             strictEqual(resolveSubpath(ctx, './extensionless')?.path, joinPaths(root, 'extensionless'));
             strictEqual(resolveSubpath(ctx, './extensionless')?.fileKind, 'source');

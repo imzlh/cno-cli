@@ -572,6 +572,11 @@ Deno.test({ name: 'cli stage upstream npm: CJS packages can require deps subpath
         await writeCachedNpmPackage(cacheDir, '@denotest/dep', '1.0.0', {}, {
             'index.js': 'exports.root = "dep-root";\n',
             'sub/path.js': 'exports.sub = require("..").root + ":sub";\n',
+            'directory/package.json': JSON.stringify({ main: './chosen.cjs', module: './wrong.js', exports: './wrong.js' }),
+            'directory/chosen.cjs': 'module.exports = "directory-main";\n',
+            'directory/index.js': 'module.exports = "wrong-index";\n',
+            'directory/wrong.js': 'module.exports = "wrong-policy";\n',
+            'directory/sub/entry.js': 'module.exports = require("..");\n',
         });
         await writeCachedNpmPackage(cacheDir, '@denotest/cjs-with-deps', '1.0.0', {
             dependencies: { '@denotest/dep': '1.0.0' },
@@ -579,6 +584,7 @@ Deno.test({ name: 'cli stage upstream npm: CJS packages can require deps subpath
             'index.js': [
                 'exports.depRoot = require("@denotest/dep").root;',
                 'exports.depSub = require("@denotest/dep/sub/path").sub;',
+                'exports.directoryMain = require("@denotest/dep/directory/sub/entry");',
             ].join('\n'),
         });
         await writeCachedNpmPackage(cacheDir, '@denotest/cjs-require-esm', '1.0.0', {}, {
@@ -594,6 +600,7 @@ Deno.test({ name: 'cli stage upstream npm: CJS packages can require deps subpath
             import * as requireEsm from "npm:@denotest/cjs-require-esm@1.0.0";
             console.log(withDeps.depRoot);
             console.log(withDeps.depSub);
+            console.log(withDeps.directoryMain);
             console.log(requireEsm.Test.Test.value);
             console.log(requireEsm.default.Test.Test.value);
             console.log(requireEsm.default.Test === requireEsm.Test, Object.hasOwn(requireEsm, "module.exports"));
@@ -605,6 +612,7 @@ Deno.test({ name: 'cli stage upstream npm: CJS packages can require deps subpath
         deepStrictEqual(result.stdout.trim().split(/\r?\n/), [
             'dep-root',
             'dep-root:sub',
+            'directory-main',
             '42',
             '42',
             'true false',
