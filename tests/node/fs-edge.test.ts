@@ -180,6 +180,18 @@ Deno.test('fs: numeric open flags preserve append read-write and exclusive seman
     throws(() => fs.openSync(exclusivePath, O_APPEND | O_CREAT | O_WRONLY | O_EXCL), { code: 'EEXIST' });
     await rejects(openFile(exclusivePath, O_APPEND | O_CREAT | O_RDWR | O_EXCL), { code: 'EEXIST' });
     await rejects(fsp.open(exclusivePath, O_TRUNC | O_CREAT | O_RDWR | O_EXCL), { code: 'EEXIST' });
+
+    const syncPath = join(root, 'sync.txt');
+    fs.writeFileSync(syncPath, 'preserve');
+    const syncFd = fs.openSync(syncPath, fs.constants.O_RDONLY | fs.constants.O_CREAT);
+    fs.closeSync(syncFd);
+    strictEqual(fs.readFileSync(syncPath, 'utf8'), 'preserve');
+
+    const promisePath = join(root, 'promise.txt');
+    await fsp.writeFile(promisePath, 'preserve');
+    const handle = await fsp.open(promisePath, fs.constants.O_RDONLY | fs.constants.O_CREAT);
+    await handle.close();
+    strictEqual(await fsp.readFile(promisePath, 'utf8'), 'preserve');
 }));
 
 Deno.test('fs: URL and Buffer path-like values work across sync and promises', () => withTempDir('fs-pathlike', async (root) => {
@@ -595,14 +607,11 @@ Deno.test('fs upstream: rename errors include source path and destination', () =
     );
 }));
 
-Deno.test('fs upstream: statSync maps missing jsr-style path to ENOENT', () => {
+Deno.test('fs upstream: missing paths preserve stat and lstat sync behavior', () => {
     throws(
         () => fs.statSync('jsr:@std/assert'),
         { code: 'ENOENT' },
     );
-});
-
-Deno.test('fs upstream: lstatSync throwIfNoEntry false returns undefined', () => {
     strictEqual(fs.lstatSync('definitely-missing-cno-path', { throwIfNoEntry: false }), undefined);
 });
 
@@ -674,20 +683,6 @@ Deno.test('fs upstream: rm force only ignores missing paths and rejects director
     });
 
     fs.rmSync(join(root, 'missing'), { force: true });
-}));
-
-Deno.test('fs upstream: numeric O_CREAT without O_TRUNC preserves existing data', () => withTempDir('fs-numeric-create', async (root) => {
-    const syncPath = join(root, 'sync.txt');
-    fs.writeFileSync(syncPath, 'preserve');
-    const syncFd = fs.openSync(syncPath, fs.constants.O_RDONLY | fs.constants.O_CREAT);
-    fs.closeSync(syncFd);
-    strictEqual(fs.readFileSync(syncPath, 'utf8'), 'preserve');
-
-    const promisePath = join(root, 'promise.txt');
-    await fsp.writeFile(promisePath, 'preserve');
-    const handle = await fsp.open(promisePath, fs.constants.O_RDONLY | fs.constants.O_CREAT);
-    await handle.close();
-    strictEqual(await fsp.readFile(promisePath, 'utf8'), 'preserve');
 }));
 
 Deno.test('fs upstream: readv and writev support sync and callback forms', () => withTempDir('fs-vector-io', async (root) => {
