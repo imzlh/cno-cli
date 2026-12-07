@@ -3,12 +3,9 @@
  */
 import { strictEqual, ok, deepStrictEqual } from 'node:assert';
 import { join } from 'node:path';
+import { runCnoWithInput } from '../_helpers/cli-stage-run';
 import { withTempDir } from '../_helpers/temp.ts';
-import {
-    HistoryStore,
-    HISTORY_DB_NAME,
-    HISTORY_LIMIT,
-} from '../../src/commands/repl/history.ts';
+import { HistoryStore, HISTORY_DB_NAME } from '../../src/commands/repl/history.ts';
 import { JSColorizer } from '../../src/commands/repl/colorizer.ts';
 import { CompletionEngine } from '../../src/commands/repl/completion.ts';
 
@@ -21,19 +18,8 @@ function stripAnsi(value: string): string {
 }
 
 async function runRepl(input: string, cwd?: string, env?: Record<string, string>): Promise<string> {
-    const child = new Deno.Command(Deno.execPath().replace(/ \(deleted\)$/, ''), {
-        args: ['repl'],
-        cwd,
-        stdin: 'piped',
-        stdout: 'piped',
-        stderr: 'piped',
-        env: { CTS_SILENT: 'true', ...env },
-    }).spawn();
-    const writer = child.stdin.getWriter();
-    await writer.write(new TextEncoder().encode(input));
-    await writer.close();
-    const output = await child.output();
-    return stripAnsi(`${new TextDecoder().decode(output.stdout)}\n${new TextDecoder().decode(output.stderr)}`);
+    const output = await runCnoWithInput(['repl'], input, cwd, env);
+    return stripAnsi(`${output.stdout}\n${output.stderr}`);
 }
 
 function readDbLines(path: string): string[] {
@@ -48,35 +34,8 @@ function readDbLines(path: string): string[] {
     }
 }
 
-Deno.test('HistoryStore: append writes a row immediately without close', async () => {
-    await withTempDir('hist-store-immediate', (root) => {
-        const path = join(root, HISTORY_DB_NAME);
-        const store = new HistoryStore({ path, limit: 100 });
-        ok(store.append('first line'));
-        // Re-open a second connection while the first store is still open.
-        const lines = readDbLines(path);
-        deepStrictEqual(lines, ['first line']);
-        store.close();
-    });
-});
-
-Deno.test('HistoryStore: load on open recalls prior session lines', async () => {
-    await withTempDir('hist-store-reload', (root) => {
-        const path = join(root, HISTORY_DB_NAME);
-        {
-            const a = new HistoryStore({ path });
-            a.append('alpha');
-            a.append('beta');
-            a.close();
-        }
-        const b = new HistoryStore({ path });
-        deepStrictEqual(b.lines(), ['alpha', 'beta']);
-        b.close();
-    });
-});
-
-Deno.test('HistoryStore: consecutive duplicates are skipped', async () => {
-    await withTempDir('hist-store-dedup', (root) => {
+Deno.test('HistoryStore: deduplicated appends persist immediately and reload after close', async () => {
+    await withTempDir('hist-store-persist', (root) => {
         const path = join(root, HISTORY_DB_NAME);
         const store = new HistoryStore({ path });
         ok(store.append('x'));
@@ -85,6 +44,10 @@ Deno.test('HistoryStore: consecutive duplicates are skipped', async () => {
         deepStrictEqual(store.lines(), ['x', 'y']);
         deepStrictEqual(readDbLines(path), ['x', 'y']);
         store.close();
+        store.close();
+        const reopened = new HistoryStore({ path });
+        deepStrictEqual(reopened.lines(), ['x', 'y']);
+        reopened.close();
     });
 });
 
@@ -125,12 +88,8 @@ Deno.test('HistoryStore: limit prunes memory and DB', async () => {
         store.append('3');
         store.append('4');
         deepStrictEqual(store.lines(), ['2', '3', '4']);
-        // After prune, DB should not retain more than limit newest.
-        const dbLines = readDbLines(path);
-        ok(dbLines.length <= 3, `expected ≤3 rows, got ${dbLines.length}: ${dbLines.join(',')}`);
-        ok(dbLines.includes('4'));
+        deepStrictEqual(readDbLines(path), ['2', '3', '4']);
         store.close();
-        strictEqual(HISTORY_LIMIT, 1000);
     });
 });
 

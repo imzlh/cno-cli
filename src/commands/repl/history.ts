@@ -31,7 +31,6 @@ export class HistoryStore {
     #path: string | null;
     #db: CModuleSQLite3.Sqlite3Handle | null = null;
     #insert: CModuleSQLite3.Sqlite3Stmt | null = null;
-    #closed = false;
 
     constructor(opts: HistoryStoreOptions = {}) {
         this.#path = opts.path ?? null;
@@ -177,8 +176,6 @@ export class HistoryStore {
     }
 
     close(): void {
-        if (this.#closed) return;
-        this.#closed = true;
         this.#closeDbQuietly();
     }
 
