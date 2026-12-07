@@ -90,14 +90,14 @@ function get(port: number, path = '/'): Promise<{ status: number; body: string }
 
 // --- 1-2. http.client request and response lifecycle ----------------------
 
-Deno.test('dc builtins: http.client channels carry the request and response', async () => {
+Deno.test('dc builtins: http.client channels carry the request, response and underlying socket', async () => {
     await withHttpServer((_req, res) => {
         res.statusCode = 201;
         res.setHeader('x-probe', 'yes');
         res.end('payload');
     }, async (port) => {
         const seen = await capture(
-            ['http.client.request.created', 'http.client.request.start', 'http.client.response.finish'],
+            ['http.client.request.created', 'http.client.request.start', 'http.client.response.finish', 'net.client.socket'],
             async () => {
                 const { status, body } = await get(port);
                 strictEqual(status, 201);
@@ -116,6 +116,8 @@ Deno.test('dc builtins: http.client channels carry the request and response', as
         strictEqual(typeof request.getHeader, 'function');
         strictEqual(request.method, 'GET');
         strictEqual(request.path, '/');
+        ok(only(seen, 'net.client.socket').length >= 1, 'http request must publish net.client.socket');
+        deepStrictEqual(firstOf(seen, 'net.client.socket').keys, ['socket']);
         strictEqual(
             (start.message as { request: unknown }).request,
             request,
@@ -142,16 +144,21 @@ Deno.test('dc builtins: http.client channels carry the request and response', as
 
 // --- 3. http.client.request.error -----------------------------------------
 
-Deno.test('dc builtins: http.client.request.error carries the failure before the request error event', async () => {
+Deno.test('dc builtins: request.error preserves listener counts and publishes before the request error event', async () => {
     // Port 1 on loopback refuses; no server involved.
+    const baselineReq = http.get({ host: '127.0.0.1', port: 1, path: '/' });
+    const baseline = baselineReq.listenerCount('error');
+    await new Promise<void>((resolve) => baselineReq.on('error', () => resolve()));
     let publishedAtError: number | undefined;
     const seen = await capture(['http.client.request.error'], async (seen) => {
         await new Promise<void>((resolve) => {
             const req = http.get({ host: '127.0.0.1', port: 1, path: '/' });
+            const instrumented = req.listenerCount('error');
             req.on('error', () => {
                 publishedAtError ??= seen.length;
                 resolve();
             });
+            strictEqual(instrumented, baseline, 'subscribing must not change the request error-listener count');
         });
         // Let any duplicate emit land before we assert on the payload.
         await new Promise((resolve) => setTimeout(resolve, 50));
@@ -165,37 +172,6 @@ Deno.test('dc builtins: http.client.request.error carries the failure before the
     strictEqual(request.method, 'GET');
     ok(error instanceof Error, 'error must be an Error instance');
     strictEqual((error as Error & { code?: string }).code, 'ECONNREFUSED');
-});
-
-// --- 5. adding a subscriber must not swallow an unhandled 'error' ---------
-
-Deno.test('dc builtins: subscribing to request.error adds no error listener', async () => {
-    // Regression guard: instrumenting by *adding an error listener* would make
-    // an otherwise-unhandled 'error' silently disappear, because EventEmitter
-    // only throws when the listener count is zero. So the listener count must be
-    // identical whether or not the channel has a subscriber — the absolute count
-    // is an implementation detail, the delta is the contract.
-    const baselineReq = http.get({ host: '127.0.0.1', port: 1, path: '/' });
-    const baseline = baselineReq.listenerCount('error');
-    baselineReq.on('error', () => {});
-
-    const handler = (): void => {};
-    dc.subscribe('http.client.request.error', handler);
-    let instrumented: number;
-    try {
-        const req = http.get({ host: '127.0.0.1', port: 1, path: '/' });
-        instrumented = req.listenerCount('error');
-        req.on('error', () => {});
-    } finally {
-        dc.unsubscribe('http.client.request.error', handler);
-    }
-
-    strictEqual(
-        instrumented,
-        baseline,
-        'subscribing must not change the request error-listener count',
-    );
-    await new Promise((resolve) => setTimeout(resolve, 200));
 });
 
 // --- 6/8. http.server response.created / request.start / response.finish ---
@@ -325,20 +301,6 @@ Deno.test('dc builtins: net socket payloads preserve connect and accept publicat
     // Node's onconnection() emits 'connection' first, then publishes.
     strictEqual(connectionOrder[0], 'connection', "'connection' must be emitted before the publish");
     strictEqual(connectionOrder[1], 'channel');
-});
-
-// --- 13. an http request also publishes net.client.socket -------------
-
-Deno.test('dc builtins: an http request publishes net.client.socket', async () => {
-    // In Node the http Agent dials through net.createConnection, so an APM
-    // subscriber sees the underlying socket for HTTP traffic too.
-    await withHttpServer((_req, res) => res.end('n'), async (port) => {
-        const seen = await capture(['net.client.socket'], async () => {
-            await get(port);
-        });
-        ok(only(seen, 'net.client.socket').length >= 1, 'http request must publish net.client.socket');
-        deepStrictEqual(firstOf(seen, 'net.client.socket').keys, ['socket']);
-    });
 });
 
 // --- 14. nothing publishes when nothing is subscribed -----------------
