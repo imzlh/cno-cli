@@ -31,9 +31,10 @@ for (const backend of ['oxc', 'sucrase', 'failing-oxc'] as const) {
             } else if (backend === 'failing-oxc') {
                 transformer.setOxc(new OxcTranspiler({
                     version: 'source-map-fallback-test',
+                    maxSourceKind: 4,
                     transpile(code, options) {
                         nativeCalls++;
-                        strictEqual(options?.kind, extension === 'tsx' ? 'tsx' : 'ts');
+                        strictEqual(options?.kind, extension === 'cts' ? 'cts' : extension === 'tsx' ? 'tsx' : 'ts');
                         ok(code.includes('type Removed'));
                         throw new Error('native transform failed');
                     },
@@ -102,9 +103,10 @@ Deno.test('cts decorators: native diagnostics retain source positions without re
             let nativeCalled = false;
             transformer.setOxc(new OxcTranspiler({
                 version: 'diagnostic-source-test',
+                maxSourceKind: 4,
                 transpile(code, options) {
                     nativeCalled = true;
-                    strictEqual(options?.kind, extension === 'tsx' ? 'tsx' : 'ts');
+                    strictEqual(options?.kind, extension === 'cts' ? 'cts' : extension === 'tsx' ? 'tsx' : 'ts');
                     strictEqual(code, source);
                     const prefix = code.slice(0, code.indexOf('@decorate'));
                     const lines = prefix.split('\n');
