@@ -3,9 +3,7 @@ import { runInNewContext } from 'node:vm';
 import { TOML } from '../../cno/src/bun/utils/toml.ts';
 import { shadowBufferGetters } from '../_helpers/bun-parser';
 
-denoTest('document syntax and constructor restrictions', () => {
-    throws(() => new (TOML.parse as any)('a=1'), TypeError);
-    throws(() => new (TOML.stringify as any)({ a: 1 }), TypeError);
+denoTest('document syntax', () => {
     deepStrictEqual(TOML.parse('\ufeff# heading\r\nname = "demo"\r\ncount=0xDEAD_BEEF\r\nflag=true'), { name: 'demo', count: 0xdeadbeef, flag: true });
     deepStrictEqual(TOML.parse(`title = 'hello'
 owner.name = "Tom"

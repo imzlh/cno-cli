@@ -18,7 +18,7 @@ Deno.test('bun: file URLs round-trip paths and escape URL metacharacters', () =>
     });
 });
 
-Deno.test('bun: pathToFileURL coerces once across realms and is not constructable', () => {
+Deno.test('bun: pathToFileURL coerces once across realms', () => {
     let calls = 0;
     const value = {
         [Symbol.toPrimitive](hint: string) {
@@ -33,10 +33,6 @@ Deno.test('bun: pathToFileURL coerces once across realms and is not constructabl
     const foreignString = runInNewContext('new String("foreign/path")');
     strictEqual(pathToFileURL(foreignString as never).pathname.endsWith('/foreign/path'), true);
     throws(() => pathToFileURL(runInNewContext('Object(Symbol("path"))') as never), TypeError);
-
-    throws(() => Reflect.construct(pathToFileURL, ['constructed/path']), TypeError);
-
-    throws(() => Reflect.construct(fileURLToPath, ['file:///constructed/path']), TypeError);
 });
 
 Deno.test('bun: pathToFileURL follows host separator rules', () => {

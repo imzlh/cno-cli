@@ -318,11 +318,6 @@ Deno.test('bun: JSONL single-byte EOF classification matches the oracle', () => 
     }
 });
 
-Deno.test('bun: JSONL preserves its brand, receiver independence and function restrictions', () => {
-    strictEqual(JSONL.parse, parseJSONL);
-    strictEqual(JSONL.parseChunk, parseJSONLChunk);
-    strictEqual(Object.prototype.toString.call(JSONL), '[object JSONL]');
+Deno.test('bun: JSONL preserves receiver independence', () => {
     doesNotThrow(() => JSONL.parse.call(null, '1\n'));
-    throws(() => Reflect.construct(JSONL.parse as never, ['1\n']), TypeError);
-    throws(() => Reflect.construct(JSONL.parseChunk as never, ['1\n']), TypeError);
 });

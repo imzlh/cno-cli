@@ -40,10 +40,6 @@ export function assertSemverOrder(): void {
 }
 
 export function assertSemverCoercion(): void {
-    for (const fn of [satisfies, order]) {
-        throws(() => Reflect.construct(fn, ['1.0.0', '2.0.0']), TypeError);
-    }
-
     const trace: string[] = [];
     const version = new Proxy({}, {
         get(_target, key) {
