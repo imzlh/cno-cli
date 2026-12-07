@@ -84,45 +84,7 @@ Deno.test('ReadableStream: fromAsyncIterable via start', async () => {
     strictEqual(out.join(''), 'ab');
 });
 
-// --- 7. WritableStream: getWriter locks -----------------------------------
-
-Deno.test('WritableStream: getWriter locks; second writer throws', async () => {
-    const ws = new WritableStream();
-    const w = ws.getWriter();
-    ok(ws.locked);
-    throws(() => ws.getWriter(), TypeError);
-    w.releaseLock();
-    ok(!ws.locked);
-});
-
-// --- 8. WritableStream: write + close round-trip ---------------------------
-
-Deno.test('WritableStream: write then close', async () => {
-    const chunks: string[] = [];
-    const ws = new WritableStream<string>({
-        write(c) { chunks.push(c); },
-    });
-    const w = ws.getWriter();
-    await w.write('x');
-    await w.write('y');
-    await w.close();
-    strictEqual(chunks.join(''), 'xy');
-});
-
-Deno.test('WritableStream upstream: abort forwards reason to underlying sink', async () => {
-    let abortReason: unknown;
-    const ws = new WritableStream({
-        abort(reason) {
-            abortReason = reason;
-        },
-    });
-    const writer = ws.getWriter();
-    await writer.abort('sink-abort-reason');
-    strictEqual(abortReason, 'sink-abort-reason');
-    await rejects(writer.write('after-abort'), 'sink-abort-reason');
-});
-
-Deno.test('WritableStream upstream: stream abort respects writer lock ownership', async () => {
+Deno.test('WritableStream upstream: abort respects writer ownership and forwards its reason', async () => {
     let abortReason: unknown;
     const stream = new WritableStream({
         abort(reason) {
@@ -135,16 +97,19 @@ Deno.test('WritableStream upstream: stream abort respects writer lock ownership'
     strictEqual(abortReason, undefined);
     await writer.abort('writer-owner');
     strictEqual(abortReason, 'writer-owner');
+    await rejects(writer.write('after-abort'), 'writer-owner');
 });
 
-Deno.test('WritableStream upstream: released writer promises reject', async () => {
+Deno.test('WritableStream upstream: writers lock the stream and reject their promises after release', async () => {
     const stream = new WritableStream();
     const writer = stream.getWriter();
+    ok(stream.locked);
+    throws(() => stream.getWriter(), TypeError);
     writer.releaseLock();
+    strictEqual(stream.locked, false);
 
     await rejects(writer.ready, TypeError);
     await rejects(writer.closed, TypeError);
-    strictEqual(stream.locked, false);
     await stream.abort('cleanup');
 });
 

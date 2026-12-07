@@ -839,10 +839,16 @@ Deno.test('WritableStream: close after abort is rejected and the sink is not clo
     strictEqual(state.closed, false, 'the sink must not be closed after an abort');
 });
 
-Deno.test('WritableStream: write and second close after close are rejected', async () => {
-    const ws = new WritableStream({});
+Deno.test('WritableStream: writes reach the sink before close and later operations reject', async () => {
+    const chunks: string[] = [];
+    const ws = new WritableStream<string>({
+        write(chunk) { chunks.push(chunk); },
+    });
     const writer = ws.getWriter();
+    await writer.write('x');
+    await writer.write('y');
     await withTimeout(writer.close(), 3000, 'close');
+    strictEqual(chunks.join(''), 'xy');
     await rejects(() => withTimeout(writer.write('x'), 3000, 'write after close'), TypeError);
     await rejects(() => withTimeout(writer.close(), 3000, 'second close'), TypeError);
 });
