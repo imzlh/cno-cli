@@ -272,17 +272,6 @@ for (const { name, params } of [
     });
 }
 
-Deno.test('network: getResponseBody after the body was evicted is an error, not empty', async () => {
-    const { net, dispatcher } = await enabledDomain();
-    fetchReq(net, 'gone');
-    fetchRes(net, 'gone');
-    fetchDone(net, 'gone', true);
-    await dispatcher.dispatch('Network.disable', {});     // releases cached bodies
-    await dispatcher.dispatch('Network.enable', {});
-    await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId: 'gone' }),
-        CdpErrorCode.InvalidParams, 'released body');
-});
-
 Deno.test('network: cached bodies round-trip and support string and regex searches', async () => {
     const { net, dispatcher } = await enabledDomain();
     const body = 'first line\nNEEDLE is present in this body\nthird line\nneedle again lowercase\n';
@@ -483,20 +472,22 @@ Deno.test('network: detach resets enable so session 2 does not inherit it', asyn
     strictEqual(events.length, 0, 'a fresh session must not inherit Network.enable');
 });
 
-Deno.test('network: session 1 response bodies are not readable by session 2', async () => {
-    const { net, dispatcher } = await enabledDomain();
-    fetchReq(net, 'secret');
-    fetchRes(net, 'secret');
-    fetchDone(net, 'secret', true, 4, undefined, [new TextEncoder().encode('session-1 payload')]);
-    // Session 1 can read it.
-    deepStrictEqual(await dispatcher.dispatch('Network.getResponseBody', { requestId: 'secret' }),
-        { body: 'session-1 payload', base64Encoded: false });
+for (const reset of ['Network.disable', 'client detach'] as const) {
+    Deno.test(`network: ${reset} makes completed response bodies unreadable`, async () => {
+        const { net, dispatcher } = await enabledDomain();
+        fetchReq(net, 'secret');
+        fetchRes(net, 'secret');
+        fetchDone(net, 'secret', true, 4, undefined, [new TextEncoder().encode('session-1 payload')]);
+        deepStrictEqual(await dispatcher.dispatch('Network.getResponseBody', { requestId: 'secret' }),
+            { body: 'session-1 payload', base64Encoded: false });
 
-    net.setConnected(false);              // detach
-    await dispatcher.dispatch('Network.enable', {});   // session 2 enables
-    await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId: 'secret' }),
-        CdpErrorCode.InvalidParams, 'cross-session body read');
-});
+        if (reset === 'Network.disable') await dispatcher.dispatch(reset, {});
+        else net.setConnected(false);
+        await dispatcher.dispatch('Network.enable', {});
+        await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId: 'secret' }),
+            CdpErrorCode.InvalidParams, 'cross-session body read');
+    });
+}
 
 Deno.test('network: cookies set in session 1 do not leak into session 2', async () => {
     const { net, dispatcher } = await enabledDomain();

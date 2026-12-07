@@ -9,7 +9,7 @@
  * emitted while nobody is attached.
  */
 
-import { ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { ConsoleDomain } from '../../src/inspector/domains/console';
 import { FetchDomain } from '../../src/inspector/domains/fetch';
 import { CDPDispatcher } from '../../src/inspector/worker/dispatcher';
@@ -158,36 +158,6 @@ Deno.test('fetch: Fetch.enable with no patterns intercepts everything', async ()
     strictEqual(settled.length, 0, 'an omitted pattern list must still intercept');
 });
 
-Deno.test('fetch: urlPattern wildcards span slashes, per CDP', async () => {
-    const { dispatcher, settled, domain } = newFetchDomain();
-
-    // CDP Fetch.RequestPattern defines '*' as "zero or more of ANY character" and
-    // '?' as "exactly one" — there is no path-segment concept, unlike a filesystem
-    // glob. Compiling '*' to '[^/]*' made every pattern fail on any URL containing
-    // a slash, which is every real URL.
-    await dispatcher.dispatch('Fetch.enable', { patterns: [{ urlPattern: '*example*' }] });
-    domain.onInterceptRequest(intercept('hit', 'https://a.example/deep/path?q=1'));
-    strictEqual(settled.length, 0, 'a wildcard must span slashes and hold the request');
-
-    // A non-matching pattern must still pass the request straight through.
-    domain.onInterceptRequest(intercept('miss', 'https://other.test/deep/path'));
-    strictEqual(settled.length, 1, 'a non-matching request must not be held');
-    strictEqual(settled[0]?.requestId, 'miss');
-    strictEqual(settled[0]?.result, null);
-});
-
-Deno.test('fetch: an explicit "*" pattern intercepts every URL', async () => {
-    const { dispatcher, settled, domain } = newFetchDomain();
-
-    // '*' is the CDP default and what DevTools sends for "intercept everything";
-    // '**' is accepted as a synonym so previously-written patterns keep working.
-    await dispatcher.dispatch('Fetch.enable', { patterns: [{ urlPattern: '*' }, { urlPattern: '**' }] });
-    for (const url of ['http://a.test/x/y', 'https://b.test/', 'https://c.test/a?q=1&r=2']) {
-        domain.onInterceptRequest(intercept(url, url));
-    }
-    strictEqual(settled.length, 0, "'*' must intercept every URL");
-});
-
 Deno.test('fetch: a wildcard-heavy urlPattern cannot hang the worker', async () => {
     const { dispatcher, settled, domain } = newFetchDomain();
 
@@ -222,37 +192,48 @@ Deno.test('fetch: glob semantics are exact, per CDP', async () => {
     // Pin CDP's semantics precisely so the ReDoS fix cannot quietly change matching:
     // '*' is zero-or-more of any char, '?' is exactly one, everything else literal
     // (including regex metacharacters).
-    const cases: Array<{ pattern: string; url: string; match: boolean }> = [
-        { pattern: '*', url: 'http://a.test/x', match: true },
-        { pattern: '**', url: 'http://a.test/x', match: true },
-        { pattern: 'http://a.test/x', url: 'http://a.test/x', match: true },
-        { pattern: 'http://a.test/x', url: 'http://a.test/xy', match: false },
-        { pattern: '*example*', url: 'https://a.example/deep/path?q=1', match: true },
-        { pattern: '*example*', url: 'https://other.test/p', match: false },
-        { pattern: 'http://a.test/?', url: 'http://a.test/x', match: true },
-        { pattern: 'http://a.test/?', url: 'http://a.test/xy', match: false },
-        { pattern: 'http://a.test/??', url: 'http://a.test/xy', match: true },
+    const cases: Array<{ patterns: string[]; url: string; match: boolean }> = [
+        { patterns: ['*'], url: 'http://a.test/x', match: true },
+        { patterns: ['**'], url: 'http://a.test/x', match: true },
+        { patterns: ['*'], url: 'http://a.test/x/y', match: true },
+        { patterns: ['*'], url: 'https://b.test/', match: true },
+        { patterns: ['*'], url: 'https://c.test/a?q=1&r=2', match: true },
+        { patterns: ['**'], url: 'http://a.test/x/y', match: true },
+        { patterns: ['**'], url: 'https://b.test/', match: true },
+        { patterns: ['**'], url: 'https://c.test/a?q=1&r=2', match: true },
+        { patterns: ['*', '**'], url: 'https://c.test/deep/path?q=1&r=2', match: true },
+        { patterns: ['*missing*', '*example*'], url: 'https://a.example/deep/path?q=1', match: true },
+        { patterns: ['*example*', '*missing*'], url: 'https://a.example/deep/path?q=1', match: true },
+        { patterns: ['*missing*', '*example*'], url: 'https://other.test/deep/path', match: false },
+        { patterns: ['http://a.test/x'], url: 'http://a.test/x', match: true },
+        { patterns: ['http://a.test/x'], url: 'http://a.test/xy', match: false },
+        { patterns: ['*example*'], url: 'https://a.example/deep/path?q=1', match: true },
+        { patterns: ['*example*'], url: 'https://other.test/p', match: false },
+        { patterns: ['*example*'], url: 'https://other.test/deep/path', match: false },
+        { patterns: ['http://a.test/?'], url: 'http://a.test/x', match: true },
+        { patterns: ['http://a.test/?'], url: 'http://a.test/xy', match: false },
+        { patterns: ['http://a.test/??'], url: 'http://a.test/xy', match: true },
         // A '.' in the pattern is a literal dot, not "any char".
-        { pattern: 'http://a.test/f.js', url: 'http://a.test/fxjs', match: false },
+        { patterns: ['http://a.test/f.js'], url: 'http://a.test/fxjs', match: false },
         // Regex metacharacters must stay literal.
-        { pattern: 'http://a.test/a+b', url: 'http://a.test/a+b', match: true },
-        { pattern: 'http://a.test/a(b)', url: 'http://a.test/a(b)', match: true },
-        { pattern: '*/api/*', url: 'http://a.test/v1/api/users', match: true },
-        { pattern: '*.css', url: 'http://a.test/site.css', match: true },
-        { pattern: '*.css', url: 'http://a.test/site.css?v=2', match: false },
+        { patterns: ['http://a.test/a+b'], url: 'http://a.test/a+b', match: true },
+        { patterns: ['http://a.test/a(b)'], url: 'http://a.test/a(b)', match: true },
+        { patterns: ['*/api/*'], url: 'http://a.test/v1/api/users', match: true },
+        { patterns: ['*.css'], url: 'http://a.test/site.css', match: true },
+        { patterns: ['*.css'], url: 'http://a.test/site.css?v=2', match: false },
         // A trailing '*' must accept the empty remainder.
-        { pattern: 'http://a.test/x*', url: 'http://a.test/x', match: true },
+        { patterns: ['http://a.test/x*'], url: 'http://a.test/x', match: true },
         // Overlap guard: one '*' must not let the head and tail share characters.
-        { pattern: 'aaa*aaa', url: 'aaaaa', match: false },
-        { pattern: 'aaa*aaa', url: 'aaaaaa', match: true },
+        { patterns: ['aaa*aaa'], url: 'aaaaa', match: false },
+        { patterns: ['aaa*aaa'], url: 'aaaaaa', match: true },
     ];
 
     for (const [i, c] of cases.entries()) {
         settled.length = 0;
-        await dispatcher.dispatch('Fetch.enable', { patterns: [{ urlPattern: c.pattern }] });
+        await dispatcher.dispatch('Fetch.enable', { patterns: c.patterns.map(urlPattern => ({ urlPattern })) });
         domain.onInterceptRequest(intercept(`c${i}`, c.url));
-        const held = settled.length === 0;
-        strictEqual(held, c.match, `pattern ${JSON.stringify(c.pattern)} vs ${JSON.stringify(c.url)}`);
+        deepStrictEqual(settled, c.match ? [] : [{ requestId: `c${i}`, result: null }],
+            `patterns ${JSON.stringify(c.patterns)} vs ${JSON.stringify(c.url)}`);
         await dispatcher.dispatch('Fetch.disable', {});
     }
 });

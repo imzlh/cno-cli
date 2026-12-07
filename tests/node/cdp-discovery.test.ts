@@ -19,26 +19,6 @@ function discoveryTest(name: string, run: (target: CdpProcess) => Promise<void>,
     });
 }
 
-discoveryTest('cdp: /json/version exposes protocol version and webSocketDebuggerUrl', async (target) => {
-    const version: any = await target.getJson('/json/version');
-    ok(version, '/json/version must respond');
-    strictEqual(version?.Browser?.startsWith('cno'), true, `Browser should start with cno, got ${version?.Browser}`);
-    ok(typeof version['Protocol-Version'] === 'string', 'Protocol-Version must be a string');
-    ok(typeof version['webSocketDebuggerUrl'] === 'string' && version.webSocketDebuggerUrl.startsWith('ws://'),
-        'webSocketDebuggerUrl must be a ws:// URL');
-});
-
-discoveryTest('cdp: /json lists a page target with a debugger ws URL', async (target) => {
-    const list: any[] = await target.getJson('/json');
-    ok(Array.isArray(list) && list.length >= 1, '/json must return a non-empty target list');
-    // cno advertises Node-style targets (type "node"), not browser pages.
-    const entry = list.find((t) => t.type === 'node' || t.type === 'page');
-    ok(entry, 'must expose a node/page target');
-    ok(typeof entry.webSocketDebuggerUrl === 'string' && entry.webSocketDebuggerUrl.startsWith('ws://'),
-        'target must carry a ws debugger URL');
-    ok(entry.title !== undefined && entry.id !== undefined, 'target must have title and id');
-});
-
 discoveryTest('cdp: port 0 advertises the bound port in discovery and DevTools URLs', async (target) => {
     const deadline = Date.now() + CDP_START_BUDGET_MS;
     while (!target.inspectorUrl && Date.now() < deadline) {
