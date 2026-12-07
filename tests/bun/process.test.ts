@@ -3,6 +3,7 @@ import Bun, { spawn, spawnSync } from 'bun';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { withTempDir } from '../_helpers/temp.ts';
+import { withTimeout } from '../_helpers/timeout';
 import type { BunProcessResourceUsage } from '../../cno/src/bun/process/types.ts';
 
 const isWindows = Deno.build.os === 'windows';
@@ -424,14 +425,11 @@ Deno.test({ name: 'bun: spawn maxBuffer kills a child that exceeds the stdout li
 });
 
 Deno.test({ name: 'bun: FileSink.end treats its argument as metadata and always delivers EOF', ignore: isWindows, timeout: 10000 }, async () => {
-    const withTimeout = <T>(promise: Promise<T>, fallback: T) =>
-        Promise.race([promise, new Promise<T>((resolve) => setTimeout(() => resolve(fallback), 2000))]);
-
     for (const [text, metadata] of [['ok', 'not-an-error' as never], ['err', new Error('boom')]] as const) {
         const child = spawn(['/bin/cat'], { stdin: 'pipe', stdout: 'pipe' });
         strictEqual(await child.stdin.write(text), text.length);
         strictEqual(await child.stdin.end(metadata), text.length);
-        strictEqual(await withTimeout(child.stdout.text(), 'HANG'), text);
+        strictEqual(await withTimeout(child.stdout.text(), 2000, 'FileSink EOF'), text);
         strictEqual(child.stdin.write('late'), true);
         strictEqual(await child.exited, 0);
     }
