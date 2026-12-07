@@ -6,7 +6,7 @@ Deno.test('FormData: append, set, iteration and delete preserve entry order', ()
     fd.append('a', '1');
     fd.append('between', '2');
     fd.append('a', '2');
-    fd.append('after', '3');
+    fd.set('after', '3');
     strictEqual(fd.get('a'), '1');
     deepStrictEqual(fd.getAll('a'), ['1', '2']);
     deepStrictEqual([...fd.entries()], [['before', '0'], ['a', '1'], ['between', '2'], ['a', '2'], ['after', '3']]);
@@ -79,17 +79,6 @@ Deno.test('Blob composition honors subclass byte storage', async () => {
     const composed = new Blob([new LazyBlob([])]);
     strictEqual(composed.size, 4);
     strictEqual(await composed.text(), 'lazy');
-});
-
-Deno.test('Blob upstream: slice supports negative indexes and rejects invalid content type', async () => {
-    const blob = new Blob(['Deno', 'Foo'], { type: 'text/plain' });
-    const sliced = blob.slice(-5, -2, 'Text/HTML');
-    strictEqual(sliced.size, 3);
-    strictEqual(sliced.type, 'text/html');
-    strictEqual(await sliced.text(), 'noF');
-
-    const invalidType = blob.slice(0, 1, 'text/plain\nbad');
-    strictEqual(invalidType.type, '');
 });
 
 Deno.test('File upstream: constructor coerces file bits and names like Blob', async () => {

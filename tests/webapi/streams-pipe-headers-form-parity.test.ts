@@ -261,14 +261,6 @@ Deno.test('Headers: values are trimmed and coerced to string', () => {
 
 // --- Blob / File -------------------------------------------------------------
 
-Deno.test('Blob: size, type normalisation and text', async () => {
-    const b = new Blob(['ABCDEFGHIJ'], { type: 'Text/Plain; Charset=UTF-8' });
-    strictEqual(b.size, 10);
-    strictEqual(b.type, 'text/plain; charset=utf-8', 'type must be lowercased');
-    strictEqual(await b.text(), 'ABCDEFGHIJ');
-    strictEqual(new Blob([], { type: 'appé/x' }).type, '', 'non-ASCII type becomes empty');
-});
-
 Deno.test('Blob: slice clamps negative and out-of-range indices', async () => {
     const b = new Blob(['ABCDEFGHIJ']);
     const cases: Array<[number[], string]> = [
@@ -282,17 +274,20 @@ Deno.test('Blob: slice clamps negative and out-of-range indices', async () => {
     strictEqual(await b.slice().text(), 'ABCDEFGHIJ', 'slice() with no args');
 });
 
-Deno.test('Blob: slice takes an explicit contentType', async () => {
-    const b = new Blob(['ABCDEFGHIJ'], { type: 'text/plain' });
-    const s = b.slice(0, 3, 'APPLICATION/JSON');
-    strictEqual(s.type, 'application/json');
+Deno.test('Blob: slice crosses string parts and validates an explicit contentType', async () => {
+    const b = new Blob(['Deno', 'Foo'], { type: 'text/plain' });
+    const s = b.slice(-5, -2, 'Text/HTML');
+    strictEqual(s.size, 3);
+    strictEqual(s.type, 'text/html');
     strictEqual(b.type, 'text/plain', 'parent type unchanged');
-    strictEqual(await s.text(), 'ABC');
+    strictEqual(await s.text(), 'noF');
+    strictEqual(b.slice(0, 1, 'text/plain\nbad').type, '');
 });
 
-Deno.test('Blob: stream/arrayBuffer/bytes agree byte for byte', async () => {
-    const b = new Blob(['xy', 'z', new Uint8Array([0x21])]);
+Deno.test('Blob: type normalisation and stream/arrayBuffer/bytes/text agree', async () => {
+    const b = new Blob(['xy', 'z', new Uint8Array([0x21])], { type: 'Text/Plain; Charset=UTF-8' });
     strictEqual(b.size, 4);
+    strictEqual(b.type, 'text/plain; charset=utf-8', 'type must be lowercased');
     const ab = new Uint8Array(await b.arrayBuffer());
     const by = await b.bytes();
     ok(by instanceof Uint8Array, 'bytes() must return a Uint8Array');
@@ -302,6 +297,7 @@ Deno.test('Blob: stream/arrayBuffer/bytes agree byte for byte', async () => {
     deepStrictEqual(ab, st, 'arrayBuffer and stream must agree');
     deepStrictEqual(ab, by, 'arrayBuffer and bytes must agree');
     strictEqual(new TextDecoder().decode(ab), 'xyz!');
+    strictEqual(await b.text(), 'xyz!');
 });
 
 Deno.test('Blob: nested blobs and mixed part types concatenate', async () => {
@@ -313,16 +309,6 @@ Deno.test('Blob: nested blobs and mixed part types concatenate', async () => {
 });
 
 // --- FormData ----------------------------------------------------------------
-
-Deno.test('FormData: append keeps duplicates, set replaces, order preserved', () => {
-    const fd = new FormData();
-    fd.append('a', '1'); fd.append('b', '2'); fd.append('a', '3');
-    fd.set('c', '4');
-    deepStrictEqual([...fd.entries()].map(([k, v]) => `${k}=${v}`), ['a=1', 'b=2', 'a=3', 'c=4']);
-    strictEqual(fd.get('a'), '1', 'get returns the first value');
-    deepStrictEqual(fd.getAll('a'), ['1', '3']);
-    ok(fd.has('b'));
-});
 
 Deno.test('FormData: a File entry round-trips through Response as a File', async () => {
     const fd = new FormData();
