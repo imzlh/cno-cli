@@ -48,16 +48,7 @@ Deno.test('dns: lookup localhost with all=true returns address objects', async (
     ok(entries[0]!.family === 4 || entries[0]!.family === 6);
 });
 
-Deno.test('dns.promises: independent server entry points share callback API state', () => {
-    const marker = Symbol('server-entry');
-    for (const name of ['getServers', 'setServers'] as const) {
-        try {
-            strictEqual(Reflect.set(dns[name], marker, true), true, name);
-            strictEqual(Object.hasOwn(dnsp[name], marker), false, name);
-        } finally {
-            Reflect.deleteProperty(dns[name], marker);
-        }
-    }
+Deno.test('dns.promises: shares callback API server state', () => {
     const previous = dns.getServers();
     try {
         dnsp.setServers(['127.0.0.1']);

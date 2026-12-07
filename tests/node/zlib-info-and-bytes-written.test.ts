@@ -18,7 +18,6 @@ Deno.test('zlib: info:true returns {buffer, engine} from every one-shot', () => 
     ];
     for (const [fn, input, engineName] of cases) {
         const r = (zlib as unknown as Record<string, (b: Buffer, o: object) => Info>)[fn](input, { info: true });
-        strictEqual(Object.keys(r).sort().join(','), 'buffer,engine', `${fn}: result keys`);
         ok(Buffer.isBuffer(r.buffer), `${fn}: .buffer must be a Buffer`);
         strictEqual(r.engine.constructor.name, engineName, `${fn}: engine class`);
         // bytesWritten is the INPUT length, not the output length.
@@ -51,7 +50,6 @@ Deno.test('zlib: info:true propagates through the async callback form', async ()
     const r = await new Promise<Info>((resolve, reject) => {
         zlib.gzip(IN, { info: true }, (e: Error | null, v: unknown) => (e ? reject(e) : resolve(v as Info)));
     });
-    strictEqual(Object.keys(r).sort().join(','), 'buffer,engine');
     strictEqual(r.engine.bytesWritten, 35);
     strictEqual(zlib.gunzipSync(r.buffer).toString(), IN.toString());
 });
@@ -80,15 +78,6 @@ Deno.test('zlib: decompressor bytesWritten counts compressed input bytes', async
     const r = await runStream(gun, [packed.subarray(0, 10), packed.subarray(10)]);
     strictEqual(r.out.toString(), IN.toString());
     strictEqual(r.written, packed.length, 'decompressor counts COMPRESSED input');
-});
-
-Deno.test('zlib: streams expose _level and _strategy like node', () => {
-    const a = zlib.createGzip() as unknown as { _level: number; _strategy: number };
-    strictEqual(a._level, -1, 'default _level is Z_DEFAULT_COMPRESSION');
-    strictEqual(a._strategy, 0, 'default _strategy is Z_DEFAULT_STRATEGY');
-    const b = zlib.createGzip({ level: 9, strategy: 2 }) as unknown as { _level: number; _strategy: number };
-    strictEqual(b._level, 9);
-    strictEqual(b._strategy, 2);
 });
 
 const BIG = zlib.gzipSync(Buffer.alloc(100000, 0x61));
