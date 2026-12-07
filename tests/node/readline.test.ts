@@ -119,22 +119,16 @@ Deno.test('readline: clear helpers write ANSI control sequences', async () => {
     strictEqual(out, '\x1b[2K\x1b[0J\x1b[4G\x1b[2D\x1b[1B');
 });
 
-Deno.test('readline upstream: promises interface is async iterable over input lines', async () => {
-    const input = Readable.from(['import rl from "node:readline/promises";\n', 'for await (const line of rl) {}\n']);
-    const rl = readlinePromises.createInterface({ input });
-    const lines: string[] = [];
-    for await (const line of rl) {
-        lines.push(line);
+Deno.test('readline upstream: callback and promises interfaces iterate exact input lines', async () => {
+    for (const createInterface of [readline.createInterface, readlinePromises.createInterface]) {
+        for (const { chunks, expected } of [
+            { chunks: ['\n    l1\n', '    l2\n    l3\n'], expected: ['', '    l1', '    l2', '    l3'] },
+            { chunks: ['\n    l1\n', '    l2\n    l3\nlast'], expected: ['', '    l1', '    l2', '    l3', 'last'] },
+        ]) {
+            const rl = createInterface({ input: Readable.from(chunks) });
+            const lines: string[] = [];
+            for await (const line of rl) lines.push(line);
+            deepStrictEqual(lines, expected);
+        }
     }
-
-    strictEqual(lines.join('\n'), 'import rl from "node:readline/promises";\nfor await (const line of rl) {}');
-});
-
-Deno.test('readline upstream: callback interface is async iterable over input lines', async () => {
-    const input = Readable.from(['\n    l1\n    l2\n    l3\n']);
-    const rl = readline.createInterface({ input });
-    const lines: string[] = [];
-    for await (const line of rl) lines.push(line.trim());
-
-    strictEqual(lines.filter(Boolean).join(','), 'l1,l2,l3');
 });

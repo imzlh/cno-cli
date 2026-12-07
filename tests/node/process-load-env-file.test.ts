@@ -25,7 +25,7 @@ function restoreEnv(previous: Map<string, string | undefined>): void {
     }
 }
 
-Deno.test('process upstream: loadEnvFile follows Node dotenv precedence and parsing', () => {
+Deno.test('process upstream: loadEnvFile parses string and Uint8Array paths with Node dotenv precedence', () => {
     const root = makePosixTempDir('process-load-env');
     const file = `${root}/values.env`;
     const previous = new Map(names.map((name) => [name, process.env[name]]));
@@ -60,6 +60,11 @@ Deno.test('process upstream: loadEnvFile follows Node dotenv precedence and pars
             'unquoted',
             'second',
         ]);
+        const bytesFile = `${root}/bytes.env`;
+        writeFileSync(bytesFile, 'CNO_LOAD_ENV_GOOD=from-bytes\n');
+        delete process.env.CNO_LOAD_ENV_GOOD;
+        Reflect.apply(loadEnvFile, process, [Buffer.from(bytesFile)]);
+        strictEqual(process.env.CNO_LOAD_ENV_GOOD, 'from-bytes');
         strictEqual(loadEnvFile, process.loadEnvFile);
         strictEqual(process.loadEnvFile, globalThis.process.loadEnvFile);
     } finally {
@@ -92,23 +97,6 @@ Deno.test('process upstream: loadEnvFile validates paths and preserves ENOENT de
                 Reflect.get(error, 'code') === 'ERR_INVALID_URL_SCHEME',
         );
     } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
-
-Deno.test('process upstream: loadEnvFile accepts Uint8Array paths', () => {
-    const root = makePosixTempDir('process-load-env-bytes');
-    const file = `${root}/bytes.env`;
-    const name = 'CNO_LOAD_ENV_BYTES_PATH';
-    const previous = process.env[name];
-    writeFileSync(file, `${name}=yes\n`);
-    try {
-        delete process.env[name];
-        Reflect.apply(loadEnvFile, process, [Buffer.from(file)]);
-        strictEqual(process.env[name], 'yes');
-    } finally {
-        if (previous === undefined) delete process.env[name];
-        else process.env[name] = previous;
         rmSync(root, { recursive: true, force: true });
     }
 });

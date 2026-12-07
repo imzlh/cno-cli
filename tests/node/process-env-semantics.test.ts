@@ -115,6 +115,7 @@ Deno.test('process.env: values are coerced with ToString', () => {
         ['CnoBool', true, 'true'],
         ['CnoNull', null, 'null'],
         ['CnoTP', { [Symbol.toPrimitive]: () => 'viaToPrimitive' }, 'viaToPrimitive'],
+        ['CnoUni', 'café-日本', 'café-日本'],
     ] as const) {
         process.env[key] = value as unknown as string;
         strictEqual(process.env[key], expected);
@@ -155,12 +156,6 @@ Deno.test('process.env: an empty-string value round-trips and enumerates', () =>
     strictEqual('CnoEmpty' in process.env, true);
     ok(Object.keys(process.env).includes('CnoEmpty'));
     delete process.env.CnoEmpty;
-});
-
-Deno.test('process.env: a non-ASCII value round-trips', () => {
-    process.env.CnoUni = 'café-日本';
-    strictEqual(process.env.CnoUni, 'café-日本');
-    delete process.env.CnoUni;
 });
 
 // --- unusable names fail silently, the way Node fails ----------------------
