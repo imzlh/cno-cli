@@ -1,5 +1,5 @@
 import { basename, dirname, joinPaths, normalizePath, pathRoot, toPosixPath, readText, stripJsonc, safeParse, errMsg, matchLatestVersion, latestVersion, compareVersions, log, findLocalBin, WIN_BIN_EXTS, isWindows, hashString, isValidNpmPackageName, isOpaqueNpmDependencyRange } from '../../cts/src/utils';
-import { nodeCommandArgv, parseShellCommand, requiresShellEvaluation, resolveWinBinEntry, resolveUnixBinEntry } from './shell';
+import { nodeCommandArgv, scanShellCommand, resolveWinBinEntry, resolveUnixBinEntry, type CommandSegment } from './shell';
 import { expandArgv, expandRedirectTarget, parseTaskScript, type TaskCommand, type TaskPipeline } from './task-shell';
 import { LockStore } from '../../cts/src/lock';
 import { getBinMap, getLookupBinMap, readPkgFresh, resolvePackageBinPath } from '../../cts/src/resolve/pkg';
@@ -488,7 +488,7 @@ function stripDenoRunFlags(tokens: string[]): string[] {
     return out;
 }
 
-function hasShellOnlySyntax(segments: ReturnType<typeof parseShellCommand>): boolean {
+function hasShellOnlySyntax(segments: CommandSegment[]): boolean {
     for (let i = 0; i < segments.length; i++) {
         const seg = segments[i];
         if (!seg) continue;
@@ -817,9 +817,9 @@ async function execCommand(
         const internal = parseTaskScript(fullScript);
         if (internal) return executeInternalTaskShell(internal, env, cwd, resolver, forwardedArgs);
     }
-    const segments = parseShellCommand(cmd);
+    const { segments, needsShell } = scanShellCommand(cmd);
     if (!segments.length) return 0;
-    if (requiresShellEvaluation(cmd) || hasShellOnlySyntax(segments)) {
+    if (needsShell || hasShellOnlySyntax(segments)) {
         return rawExec(taskShellArgv(fullScript, forwardedArgs), taskShellEnv(env, cwd), cwd);
     }
 

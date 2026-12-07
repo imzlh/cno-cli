@@ -19,11 +19,13 @@ export function nodeCommandArgv(args: string[], exePath: string, forwardedArgs: 
 }
 
 /** Split command by operators; respects quotes. op is between segments. */
-export function parseShellCommand(input: string): CommandSegment[] {
+export function scanShellCommand(input: string): { segments: CommandSegment[]; needsShell: boolean } {
     const segments: CommandSegment[] = [];
     let parts: string[] = [];
     let current = '';
     let tokenStarted = false;
+    let wordStart = true;
+    let needsShell = false;
     let i = 0;
 
     const flush = (op?: ShellOperator) => {
@@ -44,6 +46,7 @@ export function parseShellCommand(input: string): CommandSegment[] {
         if (ch === '"' || ch === "'") {
             const quote = ch;
             tokenStarted = true;
+            wordStart = false;
             i++;
             while (i < input.length && input[i] !== quote) {
                 if (quote === '"' && input[i] === '\\' && i + 1 < input.length) {
@@ -58,6 +61,7 @@ export function parseShellCommand(input: string): CommandSegment[] {
                         i++;
                     }
                 } else {
+                    if (quote === '"' && (input[i] === '$' || input[i] === '`')) needsShell = true;
                     current += input.charAt(i);
                     i++;
                 }
@@ -68,21 +72,29 @@ export function parseShellCommand(input: string): CommandSegment[] {
 
         if (ch === '\\' && i + 1 < input.length) {
             tokenStarted = true;
+            wordStart = false;
             current += input.charAt(i + 1);
             i += 2;
             continue;
         }
 
+        if (ch === '$' || ch === '`' || ch === '<' || ch === '>' ||
+            ch === '*' || ch === '?' || ch === '[' || ch === '\n' || ch === '\r' ||
+            ch === '(' || ch === ')' || ch === '{' || ch === '}' ||
+            ((ch === '~' || ch === '#') && wordStart)) needsShell = true;
+
         // Two-char operators first (only outside quotes)
         const two = input.slice(i, i + 2);
         if (two === '&&' || two === '||') {
             flush(two);
+            wordStart = true;
             i += 2;
             continue;
         }
 
         if (ch === ';' || ch === '|' || ch === '&') {
             flush(ch);
+            wordStart = true;
             i++;
             continue;
         }
@@ -93,69 +105,22 @@ export function parseShellCommand(input: string): CommandSegment[] {
                 current = '';
                 tokenStarted = false;
             }
+            wordStart = true;
             i++;
             continue;
         }
 
         tokenStarted = true;
+        wordStart = false;
         current += ch;
         i++;
     }
     flush();
-    return segments;
+    return { segments, needsShell };
 }
 
-export function requiresShellEvaluation(input: string): boolean {
-    let quote: 'single' | 'double' | null = null;
-    let wordStart = true;
-
-    for (let i = 0; i < input.length; i++) {
-        const ch = input.charAt(i);
-        if (quote === 'single') {
-            if (ch === "'") quote = null;
-            continue;
-        }
-        if (quote === 'double') {
-            if (ch === '\\' && i + 1 < input.length) {
-                i++;
-                continue;
-            }
-            if (ch === '"') {
-                quote = null;
-                continue;
-            }
-            if (ch === '$' || ch === '`') return true;
-            continue;
-        }
-
-        if (ch === '\\' && i + 1 < input.length) {
-            i++;
-            wordStart = false;
-            continue;
-        }
-        if (ch === "'") {
-            quote = 'single';
-            wordStart = false;
-            continue;
-        }
-        if (ch === '"') {
-            quote = 'double';
-            wordStart = false;
-            continue;
-        }
-        if (ch === '$' || ch === '`' || ch === '<' || ch === '>' ||
-            ch === '*' || ch === '?' || ch === '[' || ch === '\n' || ch === '\r' ||
-            ch === '(' || ch === ')' || ch === '{' || ch === '}') {
-            return true;
-        }
-        if ((ch === '~' || ch === '#') && wordStart) return true;
-        if (/\s/.test(ch) || ch === ';' || ch === '|' || ch === '&') {
-            wordStart = true;
-        } else {
-            wordStart = false;
-        }
-    }
-    return false;
+export function parseShellCommand(input: string): CommandSegment[] {
+    return scanShellCommand(input).segments;
 }
 
 // Bin-wrapper script parsing — extract the real JS entry so we can run it
