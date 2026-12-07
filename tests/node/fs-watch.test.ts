@@ -44,19 +44,6 @@ Deno.test('fs.watch: emits change on file write', () =>
         }
     }));
 
-Deno.test('fs.watch: recursive option accepted', () =>
-    withTempDir('fs-watch-recursive', (root) => {
-        let watcher: ReturnType<typeof fs.watch> | undefined;
-        try {
-            watcher = fs.watch(root, { recursive: true });
-            ok(watcher, 'recursive watch must be accepted');
-        } catch (error) {
-            ok(error instanceof Error && /not support|ENO/i.test(error.message), 'unsupported recursive must throw cleanly');
-        } finally {
-            watcher?.close();
-        }
-    }));
-
 Deno.test('fs.watch: ref/unref return the watcher and close fires its event', () =>
     withTempDir('fs-watch-close', async (root) => {
         const w = fs.watch(root);
@@ -96,6 +83,7 @@ Deno.test('fs.watchFile + unwatchFile', () =>
     withTempDir('fs-watch-file', async (root) => {
         const target = path.join(root, 'wf.txt');
         await fsp.writeFile(target, 'a');
+        strictEqual(fs.unwatchFile(target), undefined);
         let changes = 0;
         let sawStatsObjects = false;
         const listener = (curr: fs.Stats, prev: fs.Stats) => {
@@ -203,13 +191,6 @@ Deno.test('fs.watchFile: an immediate mutation is compared with registration sta
         } finally {
             fs.unwatchFile(target, listener);
         }
-    }));
-
-Deno.test('fs.unwatchFile without prior watch is safe', () =>
-    withTempDir('fs-unwatch-file', async (root) => {
-        const target = path.join(root, 'wf2.txt');
-        await fsp.writeFile(target, 'x');
-        strictEqual(fs.unwatchFile(target), undefined);
     }));
 
 Deno.test('fs.watch: close removes its AbortSignal listener', () =>

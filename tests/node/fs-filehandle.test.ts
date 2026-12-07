@@ -63,38 +63,29 @@ async function withOpenFile<T>(
     });
 }
 
-// FileHandle: tricky cases are (1) open/read/write/close lifecycle,
-// (2) read with position + offset, (3) write at position, (4) truncate,
-// (5) close is idempotent, (6) operations after close throw.
-
-Deno.test('fs.promises.FileHandle: open + read + close lifecycle', () => withOpenFile('a.txt', 'hello-world', 'r', async (fh) => {
+Deno.test('fs.promises.FileHandle: positioned reads preserve the destination prefix and report EOF', () => withOpenFile('a.txt', 'hello-world', 'r', async (fh) => {
     const buf = Buffer.alloc(5);
     const { bytesRead } = await fh.read(buf, 0, 5, 0);
     strictEqual(bytesRead, 5);
     strictEqual(decodeUtf8(buf), 'hello');
-}));
-
-Deno.test('fs.promises.FileHandle: read with offset does not overwrite prefix', () => withOpenFile('b.txt', 'abcdefgh', 'r', async (fh) => {
-    const buf = Buffer.from('XXXXXXXX');
-    await fh.read(buf, 1, 4, 2); // read 'cdef' into buf[1..4]
-    strictEqual(buf[0], 'X'.charCodeAt(0), 'prefix must be untouched');
-    strictEqual(decodeUtf8(buf.slice(1, 5)), 'cdef');
-}));
-
-Deno.test('fs.promises.FileHandle: read at EOF reports zero bytes', () => withOpenFile('read-eof.txt', 'abc', 'r', async (fh) => {
-    const result = await fh.read(Buffer.alloc(4), 0, 4, 3);
+    const offset = Buffer.from('XXXXXXXX');
+    await fh.read(offset, 1, 4, 2);
+    strictEqual(offset[0], 'X'.charCodeAt(0), 'prefix must be untouched');
+    strictEqual(decodeUtf8(offset.slice(1, 5)), 'llo-');
+    const result = await fh.read(Buffer.alloc(4), 0, 4, 11);
     strictEqual(result.bytesRead, 0);
 }));
 
-Deno.test('fs.promises.FileHandle: write at position', () => withFile('c.txt', 'aaaaaa', async (path) => {
+Deno.test('fs.promises.FileHandle: positioned writes flush before an idempotent close', () => withFile('c.txt', 'aaaaaa', async (path) => {
     const fh = await open(path, 'r+');
     try {
         await fh.write(Buffer.from('ZZ'), 0, 2, 2); // overwrite positions 2-3
+        strictEqual(await fh.sync(), undefined);
+        strictEqual(await fh.datasync(), undefined);
         await fh.close();
         strictEqual(await readFile(path, 'utf8'), 'aaZZaa');
     } finally {
-        // already closed; ensure no throw on double close
-        await fh.close().catch(() => {});
+        await fh.close();
     }
 }));
 
@@ -109,7 +100,7 @@ Deno.test('fs.promises.FileHandle: truncate shortens the file', () => withFile('
     }
 }));
 
-Deno.test('fs.promises.FileHandle: stat returns file size', () => withOpenFile('e.txt', '12345', 'r', async (fh) => {
+Deno.test('fs.promises.FileHandle: fd metadata and encoded readFile share the handle', () => withOpenFile('e.txt', '12345', 'r', async (fh) => {
     const st = await fh.stat();
     strictEqual(st.size, 5);
     ok(st.isFile());
@@ -118,11 +109,8 @@ Deno.test('fs.promises.FileHandle: stat returns file size', () => withOpenFile('
     strictEqual(bigintStats.size, 5n);
     strictEqual(typeof bigintStats.mtimeMs, 'bigint');
     ok(bigintStats.isFile());
-}));
-
-Deno.test('fs.promises.FileHandle: fd is numeric and readFile supports encoding', () => withOpenFile('fd-readfile.txt', 'abcdef', 'r', async (fh) => {
     ok(typeof fh.fd === 'number' && fh.fd > 0);
-    strictEqual(await fh.readFile('utf8'), 'abcdef');
+    strictEqual(await fh.readFile('utf8'), '12345');
 }));
 
 Deno.test('fs.promises.FileHandle: readFile starts at the current offset without zero padding', () => withOpenFile('fd-readfile-offset.txt', 'abcdef', 'r', async (fh) => {
@@ -155,17 +143,6 @@ Deno.test('fs.promises.FileHandle: readv fills ArrayBufferView buffers and repor
     strictEqual(result.buffers, buffers);
     strictEqual(decodeUtf8(first), 'bc');
     strictEqual(decodeUtf8(secondBytes), 'def');
-}));
-
-Deno.test('fs.promises.FileHandle: sync and datasync are callable', () => withOpenFile('sync.txt', 'abc', 'r+', async (fh) => {
-    strictEqual(await fh.sync(), undefined);
-    strictEqual(await fh.datasync(), undefined);
-}));
-
-Deno.test('fs.promises.FileHandle: close is idempotent', () => withFile('f.txt', 'x', async (path) => {
-    const fh = await open(path, 'r');
-    await fh.close();
-    await fh.close();
 }));
 
 Deno.test('fs.promises.FileHandle: close drains accepted direct and compound I/O', async () => {

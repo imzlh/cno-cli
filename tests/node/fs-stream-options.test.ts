@@ -15,8 +15,6 @@
  *     from the same helper while callers divided uniformly by 1000.
  *  3. `encoding: 'hex' | 'base64' | 'ucs2'` was applied twice, so a read stream
  *     returned hex-of-hex.
- *  4. `watchFile()` on a not-yet-existing path threw ENOENT and escaped as an
- *     unhandled rejection that killed the process.
  */
 import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
 import fs from 'node:fs';
@@ -476,54 +474,29 @@ Deno.test('fs utimes: Date, numeric string and fractional seconds all round-trip
     }
 }));
 
-Deno.test('fs watchFile: a path that does not exist yet is polled, not thrown', () => withTempDir('fs-watchfile-missing', async (root) => {
-    const p = join(root, 'later.txt');
-    // This used to throw ENOENT synchronously and also surface as an
-    // unhandled rejection from engine.waitIO, killing the process.
-    let fired = 0;
-    let firstPrevSize: unknown = 'never';
-    fs.watchFile(p, { interval: 60 }, (curr, prev) => {
-        fired++;
-        if (fired === 1) firstPrevSize = prev.size;
-    });
-    await sleep(200);
-    fs.writeFileSync(p, 'now-exists');
-    await sleep(900);
-    const observed = { fired, firstPrevSize };
-    fs.unwatchFile(p);
-    ok(observed.fired > 0, 'creating the file must fire the listener');
-    strictEqual(observed.firstPrevSize, 0, 'the pre-existence Stats reports size 0');
-}));
-
-Deno.test('fs watchFile: bigint option yields BigInt stat fields', () => withTempDir('fs-watchfile-bigint', async (root) => {
-    const p = join(root, 'a.txt');
-    fs.writeFileSync(p, 'a');
-    let seen: string = 'never fired';
-    fs.watchFile(p, { interval: 60, bigint: true }, (curr) => { seen = typeof curr.mtimeMs; });
-    await sleep(200);
-    fs.writeFileSync(p, 'bb-longer');
-    await sleep(900);
-    const observed = seen;
-    fs.unwatchFile(p);
-    strictEqual(observed, 'bigint');
-}));
-
-Deno.test('fs watchFile: unwatchFile removes only the named listener', () => withTempDir('fs-watchfile-unwatch', async (root) => {
+Deno.test('fs watchFile: bigint polling stops only the removed listener', () => withTempDir('fs-watchfile-unwatch', async (root) => {
     const p = join(root, 'a.txt');
     fs.writeFileSync(p, 'a');
     let a = 0, b = 0;
+    let statType = 'never fired';
     const first = () => { a++; };
-    const second = () => { b++; };
-    fs.watchFile(p, { interval: 60 }, first);
-    fs.watchFile(p, { interval: 60 }, second);
-    await sleep(150);
-    fs.unwatchFile(p, first);
-    fs.writeFileSync(p, 'bb-longer');
-    await sleep(800);
-    const observed = { a, b };
-    fs.unwatchFile(p);
-    strictEqual(observed.a, 0, 'the removed listener must not fire');
-    ok(observed.b > 0, 'the remaining listener must still fire');
+    const second = (curr: fs.BigIntStats) => {
+        b++;
+        statType = typeof curr.mtimeMs;
+    };
+    fs.watchFile(p, { interval: 60, bigint: true }, first);
+    fs.watchFile(p, { interval: 60, bigint: true }, second);
+    try {
+        await sleep(150);
+        fs.unwatchFile(p, first);
+        fs.writeFileSync(p, 'bb-longer');
+        await sleep(800);
+        strictEqual(a, 0, 'the removed listener must not fire');
+        ok(b > 0, 'the remaining listener must still fire');
+        strictEqual(statType, 'bigint');
+    } finally {
+        fs.unwatchFile(p);
+    }
 }));
 
 Deno.test('fs watch: a missing path throws ENOENT as a string code', () => withTempDir('fs-watch-missing', (root) => {

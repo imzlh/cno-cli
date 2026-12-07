@@ -2,6 +2,7 @@ import { ok, strictEqual } from 'node:assert';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { collectOutput } from '../_helpers/node-stream.ts';
 
 // fs.ReadStream / fs.WriteStream must be callable WITHOUT `new`.
 //
@@ -34,20 +35,11 @@ function tempFile(name: string, contents: string): string {
     return file;
 }
 
-function readAll(stream: fs.ReadStream): Promise<string> {
-    return new Promise((resolve, reject) => {
-        const chunks: Buffer[] = [];
-        stream.on('data', (chunk) => chunks.push(Buffer.from(chunk as Uint8Array)));
-        stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-        stream.on('error', reject);
-    });
-}
-
 Deno.test('fs.ReadStream is callable without new', async () => {
     const file = tempFile('bare.txt', 'bare-call-contents');
     const stream = (fs.ReadStream as unknown as (p: string) => fs.ReadStream)(file);
     ok(stream instanceof fs.ReadStream, 'a bare call still yields a ReadStream');
-    strictEqual(await readAll(stream), 'bare-call-contents');
+    strictEqual((await collectOutput(stream)).toString('utf8'), 'bare-call-contents');
 });
 
 Deno.test('fs.WriteStream is callable without new', async () => {
@@ -73,7 +65,7 @@ Deno.test('ReadStream.apply initializes a caller-supplied object in place', asyn
     strictEqual(target.path, file, 'the caller-supplied object was initialized');
     // The load-bearing part: reading must work THROUGH the caller's object. If
     // the init ran against a copy, target.handle stays null and this hangs.
-    strictEqual(await readAll(target), 'applied-contents');
+    strictEqual((await collectOutput(target)).toString('utf8'), 'applied-contents');
 });
 
 Deno.test('the graceful-fs ES5 subclass pattern reads a file end to end', async () => {
@@ -92,11 +84,11 @@ Deno.test('the graceful-fs ES5 subclass pattern reads a file end to end', async 
 
     const viaNew = new (LegacyReadStream as unknown as new (p: string) => fs.ReadStream)(file);
     ok(viaNew instanceof fs.ReadStream, 'an ES5 subclass instance is still a ReadStream');
-    strictEqual(await readAll(viaNew), 'graceful-fs-contents');
+    strictEqual((await collectOutput(viaNew)).toString('utf8'), 'graceful-fs-contents');
 
     // graceful-fs also relies on the no-new branch returning a usable stream.
     const viaCall = (LegacyReadStream as unknown as (p: string) => fs.ReadStream)(file);
-    strictEqual(await readAll(viaCall), 'graceful-fs-contents');
+    strictEqual((await collectOutput(viaCall)).toString('utf8'), 'graceful-fs-contents');
 });
 
 Deno.test('WriteStream.apply initializes a caller-supplied object in place', async () => {
@@ -118,5 +110,5 @@ Deno.test('options still apply on the no-new path', async () => {
     // facade silently drops arguments the class path respects.
     const file = tempFile('sliced.txt', 'ABCDEFGHIJ');
     const stream = (fs.ReadStream as unknown as (p: string, o: object) => fs.ReadStream)(file, { start: 2, end: 5 });
-    strictEqual(await readAll(stream), 'CDEF');
+    strictEqual((await collectOutput(stream)).toString('utf8'), 'CDEF');
 });

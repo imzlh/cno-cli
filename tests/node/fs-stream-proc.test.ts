@@ -50,16 +50,21 @@ Deno.test({ name: 'fs: readdir returns entries and Dirent names', timeout: 10000
 
 // --- stream: pipeline + transform -----------------------------------------
 
-Deno.test({ name: 'stream: pipeline pipes and resolves', timeout: 10000 }, async () => {
+Deno.test({ name: 'stream: pipeline transforms chunks through PassThrough and resolves', timeout: 10000 }, async () => {
     const src = stream.Readable.from(['abc', 'def']);
+    const upper = new stream.Transform({
+        transform(chunk: Buffer, _enc, cb) {
+            cb(null, Buffer.from(chunk.toString().toUpperCase()));
+        },
+    });
     let out = '';
     const dst = stream.Writable({
         write(chunk: Buffer, _enc, cb) { out += decodeUtf8(chunk); cb(); },
     });
     await new Promise<void>((resolve, reject) => {
-        stream.pipeline(src, dst, (err) => (err ? reject(err) : resolve()));
+        stream.pipeline(src, upper, new stream.PassThrough(), dst, (err) => (err ? reject(err) : resolve()));
     });
-    strictEqual(out, 'abcdef');
+    strictEqual(out, 'ABCDEF');
 });
 
 Deno.test({ name: 'stream: pipeline rejects when source errors', timeout: 10000 }, async () => {
@@ -70,35 +75,6 @@ Deno.test({ name: 'stream: pipeline rejects when source errors', timeout: 10000 
     await rejects(new Promise<void>((resolve, reject) => {
         stream.pipeline(src, dst, (err) => (err ? reject(err) : resolve()));
     }), { message: /boom/ });
-});
-
-Deno.test({ name: 'stream: Transform mutates chunks', timeout: 10000 }, async () => {
-    const upper = new stream.Transform({
-        transform(chunk: Buffer, _enc, cb) {
-            cb(null, Buffer.from(chunk.toString().toUpperCase()));
-        },
-    });
-    const chunks: Buffer[] = [];
-    await new Promise<void>((resolve, reject) => {
-        upper.on('data', (c: Buffer) => chunks.push(c));
-        upper.on('end', () => resolve());
-        upper.on('error', reject);
-        upper.write('hello');
-        upper.end();
-    });
-    strictEqual(Buffer.concat(chunks).toString(), 'HELLO');
-});
-
-Deno.test({ name: 'stream: PassThrough preserves data', timeout: 10000 }, async () => {
-    const pt = new stream.PassThrough();
-    const chunks: Buffer[] = [];
-    pt.on('data', (c: Buffer) => chunks.push(c));
-    const done = new Promise<void>((resolve) => pt.on('end', () => resolve()));
-    pt.write('x');
-    pt.write('y');
-    pt.end();
-    await done;
-    strictEqual(Buffer.concat(chunks).toString(), 'xy');
 });
 
 // --- events: EventEmitter edge cases --------------------------------------
