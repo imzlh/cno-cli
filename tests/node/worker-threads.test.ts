@@ -978,8 +978,7 @@ Deno.test({
     `;
     const rounds = 16;
     const size = 16 * 1024 * 1024;
-    const worker = new Worker(src, { eval: true });
-    try {
+    await withEvalWorker(src, async (worker) => {
         let buffer = new ArrayBuffer(size);
         new Uint8Array(buffer)[size - 1] = 211;
         const started = performance.now();
@@ -991,9 +990,7 @@ Deno.test({
         strictEqual(new Uint8Array(buffer)[size - 1], 211);
         const movedMiB = (rounds * size * 2) / (1024 * 1024);
         console.log(`worker transfer diagnostic: ${movedMiB} MiB in ${elapsedMs.toFixed(1)} ms (${(movedMiB * 1000 / elapsedMs).toFixed(1)} MiB/s)`);
-    } finally {
-        await worker.terminate();
-    }
+    });
 });
 
 Deno.test({ name: 'worker_threads: workerData duplicate transferList throws before detach', timeout: 10000 }, () => {
