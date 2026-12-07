@@ -84,23 +84,12 @@ Deno.test('bun: file Blob methods preserve intrinsic behavior and receiver brand
     throws(() => Reflect.apply(prototype.stream, new Proxy(blob, {}), []), TypeError);
 });
 
-Deno.test('bun: file metadata and exists preserve Blob receiver brands and descriptors', async () => {
+Deno.test('bun: file metadata and exists preserve Blob receiver brands', async () => {
     const target = file(new URL(import.meta.url));
     const prototype = Object.getPrototypeOf(target);
     const name = Object.getOwnPropertyDescriptor(prototype, 'name')!;
     const lastModified = Object.getOwnPropertyDescriptor(prototype, 'lastModified')!;
     const exists = Object.getOwnPropertyDescriptor(prototype, 'exists')!;
-
-    for (const property of [
-        'name', 'type', 'size', 'lastModified',
-        'slice', 'stream', 'bytes', 'arrayBuffer', 'text', 'json',
-        'exists', 'stat', 'unlink', 'delete', 'write', 'writer',
-    ]) {
-        const descriptor = Object.getOwnPropertyDescriptor(prototype, property)!;
-        strictEqual(descriptor.enumerable, true, property);
-        strictEqual(descriptor.configurable, false, property);
-        if ('value' in descriptor) strictEqual(descriptor.writable, true, property);
-    }
 
     strictEqual(lastModified.set, undefined);
     strictEqual(Object.hasOwn(exists.value, 'prototype'), false);

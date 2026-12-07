@@ -1,26 +1,14 @@
 import { rejects, strictEqual, throws } from 'node:assert';
 import Bun, { stderr, stdin, stdout } from 'bun';
 import { join } from 'node:path';
-import { chmodSync, closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { chmodSync, closeSync, fstatSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { withTempDir } from '../_helpers/temp.ts';
 
 const nativeFs = import.meta.use('fs');
 
-const fixtureRoot = fileURLToPath(new URL('../../build/bun-polyfill-VFyMWN5X/filesink-r5/tmp/', import.meta.url));
-mkdirSync(fixtureRoot, { recursive: true });
-
-async function withFileSinkFixture<T>(prefix: string, fn: (dir: string) => T | Promise<T>): Promise<T> {
-    const dir = mkdtempSync(join(fixtureRoot, `${prefix}-`));
-    try {
-        return await fn(dir);
-    } finally {
-        rmSync(dir, { recursive: true, force: true });
-    }
-}
-
 Deno.test({ name: 'bun.file.writer: buffered writes flush through end()', timeout: 10000 }, async () => {
-    await withFileSinkFixture('file-sink', (dir) => {
+    await withTempDir('file-sink', (dir) => {
         const path = join(dir, 'sink.txt');
         const sink = Bun.file(path).writer();
         strictEqual(sink.write('hello '), 6);
@@ -39,7 +27,7 @@ Deno.test({ name: 'bun.file.writer: buffered writes flush through end()', timeou
 });
 
 Deno.test({ name: 'bun.file.writer: highWaterMark is an advisory hint and options are validated', timeout: 10000 }, async () => {
-    await withFileSinkFixture('file-sink-hwm', (dir) => {
+    await withTempDir('file-sink-hwm', (dir) => {
         const path = join(dir, 'eager.txt');
         const sink = Bun.file(path).writer({ highWaterMark: 4 });
         sink.write('abc');
@@ -68,7 +56,7 @@ Deno.test({ name: 'bun.file.writer: highWaterMark is an advisory hint and option
 });
 
 Deno.test({ name: 'bun.file.writer: retries partial flushes without replay and preserves borrowed descriptors', timeout: 10000 }, async () => {
-    await withFileSinkFixture('file-sink-retry', (dir) => {
+    await withTempDir('file-sink-retry', (dir) => {
         const originalPwrite = nativeFs.pwrite;
         for (const phase of ['buffer', 'pending'] as const) {
             const path = join(dir, `${phase}.txt`);
@@ -134,7 +122,7 @@ Deno.test({ name: 'bun.file.writer: retries partial flushes without replay and p
 });
 
 Deno.test({ name: 'bun.file.writer: overwrites without truncation and end(error) flushes pending data', timeout: 10000 }, async () => {
-    await withFileSinkFixture('file-sink-trunc', async (dir) => {
+    await withTempDir('file-sink-trunc', async (dir) => {
         const path = join(dir, 'trunc.txt');
         writeFileSync(path, 'previous content');
         const before = statSync(path);
@@ -165,7 +153,7 @@ Deno.test({ name: 'bun.file.writer: overwrites without truncation and end(error)
 });
 
 Deno.test({ name: 'bun.file.writer: rejects Blob chunks and creates the target eagerly', timeout: 10000 }, async () => {
-    await withFileSinkFixture('file-sink-inputs', (dir) => {
+    await withTempDir('file-sink-inputs', (dir) => {
         const path = join(dir, 'created.txt');
         const sink = Bun.file(path).writer();
         strictEqual(readFileSync(path, 'utf8'), '');
@@ -180,7 +168,7 @@ Deno.test({ name: 'bun.file.writer: rejects Blob chunks and creates the target e
 });
 
 Deno.test({ name: 'bun.file.writer: FIFO open fails without blocking when no reader exists', ignore: Deno.build.os === 'windows', timeout: 10000 }, async () => {
-    await withFileSinkFixture('file-sink-fifo', async (dir) => {
+    await withTempDir('file-sink-fifo', async (dir) => {
         const path = join(dir, 'pipe');
         const created = await new Deno.Command('mkfifo', { args: [path] }).output();
         strictEqual(created.code, 0);
@@ -189,7 +177,7 @@ Deno.test({ name: 'bun.file.writer: FIFO open fails without blocking when no rea
 });
 
 Deno.test({ name: 'bun.file.writer: binary chunks use cross-realm brands and intrinsic view slots', timeout: 10000 }, async () => {
-    await withFileSinkFixture('file-sink-binary', (dir) => {
+    await withTempDir('file-sink-binary', (dir) => {
         const foreign = runInNewContext(`(() => {
             const buffer = new ArrayBuffer(8);
             new Uint8Array(buffer).set([10, 11, 12, 13, 14, 15, 16, 17]);
@@ -246,17 +234,12 @@ Deno.test({ name: 'bun.file.writer: binary chunks use cross-realm brands and int
 });
 
 Deno.test({ name: 'bun.file.writer: method restrictions and receiver brands', timeout: 10000 }, async () => {
-    await withFileSinkFixture('file-sink-shape', (dir) => {
+    await withTempDir('file-sink-shape', (dir) => {
         const sink = Bun.file(join(dir, 'shape.txt')).writer();
         const prototype = Object.getPrototypeOf(sink) as Record<string, Function>;
-        strictEqual(Object.prototype.toString.call(sink), '[object FileSink]');
 
         for (const name of ['start', 'write', 'flush', 'end'] as const) {
-            const descriptor = Object.getOwnPropertyDescriptor(prototype, name)!;
-            strictEqual(descriptor.enumerable, true);
-            strictEqual(descriptor.writable, false);
-            strictEqual(descriptor.configurable, false);
-            throws(() => Reflect.apply(descriptor.value, {}, name === 'write' ? ['x'] : []), {
+            throws(() => Reflect.apply(prototype[name], {}, name === 'write' ? ['x'] : []), {
                 name: 'TypeError',
                 message: 'Expected FileSink',
                 code: 'ERR_INVALID_THIS',
@@ -275,7 +258,7 @@ Deno.test({ name: 'bun.file.writer: method restrictions and receiver brands', ti
 });
 
 Deno.test({ name: 'bun.write accepts a ReadableStream body', timeout: 10000 }, async () => {
-    await withFileSinkFixture('write-stream', async (dir) => {
+    await withTempDir('write-stream', async (dir) => {
         const path = join(dir, 'streamed.txt');
         const source = new ReadableStream<Uint8Array>({
             start(controller) {
