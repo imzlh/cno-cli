@@ -55,6 +55,82 @@ Deno.test('fs streams: invalid path values fail synchronously', () => {
     }
 });
 
+Deno.test('fs streams: signals validate before I/O and abort closes owned resources', async () => {
+    const file = Deno.makeTempFileSync({ prefix: 'cno-stream-abort-owner-' });
+    try {
+        for (const [create, fromHandle] of [
+            [createReadStream, createReadStreamFromHandle],
+            [createWriteStream, createWriteStreamFromHandle],
+        ] as const) {
+            fs.writeFileSync(file, 'original');
+            for (const signal of [null, false, 0, '', {}, []]) {
+                throws(() => create(file, { signal: signal as AbortSignal }), { code: 'ERR_INVALID_ARG_TYPE' });
+            }
+            throws(() => create(file, { signal: { aborted: false } as AbortSignal }), TypeError);
+            const listenerError = new Error('listener registration failed');
+            throws(() => create(file, { signal: {
+                aborted: false,
+                addEventListener() { throw listenerError; },
+            } as unknown as AbortSignal }), error => error === listenerError);
+            await delay(20);
+            strictEqual(fs.readFileSync(file, 'utf8'), 'original');
+            for (const source of ['path', 'duck', 'fd', 'handle'] as const) {
+                fs.writeFileSync(file, 'original');
+                const pathBacked = source === 'path' || source === 'duck';
+                const handle = source === 'handle' ? await fs.promises.open(file, 'r+') : undefined;
+                let fd = source === 'fd' ? fs.openSync(file, 'r+') : handle?.fd;
+                const controller = new AbortController();
+                const reason = new Error('stream cancelled');
+                if (pathBacked) controller.abort(reason);
+                const signal = source === 'duck' ? { aborted: true, reason } as AbortSignal : controller.signal;
+                const options = { autoClose: false, signal };
+                const stream = source === 'handle' ? fromHandle(handle!, options)
+                    : create(pathBacked ? file : null as never, { ...options, fd });
+                const events: string[] = [];
+                let failure: NodeJS.ErrnoException | undefined;
+                let bytesRead = 0;
+                stream.on('open', (openedFd: number) => { fd = openedFd; });
+                stream.on('error', (error: NodeJS.ErrnoException) => { failure = error; events.push('error'); });
+                stream.on('end', () => events.push('end'));
+                stream.on('finish', () => events.push('finish'));
+                const closed = new Promise<void>(resolve => stream.once('close', () => {
+                    events.push('close');
+                    resolve();
+                }));
+                try {
+                    if (!pathBacked) controller.abort(reason);
+                    strictEqual(stream.destroyed, true);
+                    deepStrictEqual(events, []);
+                    if (stream instanceof ReadStream) {
+                        stream.on('data', (chunk: Uint8Array) => { bytesRead += chunk.length; });
+                        stream.resume();
+                    } else stream.end('CHANGED');
+                    await closed;
+                    strictEqual(failure?.name, 'AbortError');
+                    strictEqual(failure?.code, 'ABORT_ERR');
+                    strictEqual(failure?.cause, reason);
+                    deepStrictEqual(events, ['error', 'close']);
+                    strictEqual(bytesRead, 0);
+                    strictEqual(fs.readFileSync(file, 'utf8'), 'original');
+                    if (pathBacked) strictEqual(fd, undefined);
+                    else {
+                        strictEqual(typeof fd, 'number');
+                        assertClosedDescriptor(fd!);
+                    }
+                    strictEqual(stream.fd, null);
+                    if (handle) strictEqual(handle.fd, -1);
+                } finally {
+                    stream.destroy();
+                    await closed;
+                    await handle?.close();
+                }
+            }
+        }
+    } finally {
+        Deno.removeSync(file);
+    }
+});
+
 Deno.test('fs streams: autoClose false closes the fd on explicit destroy during open or I/O', async () => {
     const file = Deno.makeTempFileSync({ prefix: 'cno-stream-destroy-fd-' });
     fs.writeFileSync(file, 'descriptor-backed');
