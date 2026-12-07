@@ -543,19 +543,6 @@ Deno.test('deno fs upstream: truncate path and FsFile clamp negative lengths to 
     });
 }));
 
-Deno.test('deno fs upstream: realPath follows symlinks and accepts file URLs', () => withTempDir('deno-upstream-fs', async (root) => {
-    const target = join(root, 'target');
-    const link = join(root, 'symln');
-    Deno.mkdirSync(target);
-    Deno.symlinkSync(target, link, { type: 'dir' });
-
-    strictEqual(Deno.realPathSync(new URL(`file://${link}`)), target);
-    strictEqual(await Deno.realPath(link), target);
-
-    throws(() => Deno.realPathSync(join(root, 'missing')), Deno.errors.NotFound);
-    await rejects(() => Deno.realPath(join(root, 'missing')), Deno.errors.NotFound);
-}));
-
 Deno.test('deno fs upstream: hard links share content and report exists or missing errors', () => withTempDir('deno-upstream-fs', async (root) => {
     const oldName = join(root, 'oldname');
     const newName = join(root, 'newname');
@@ -579,7 +566,7 @@ Deno.test('deno fs upstream: hard links share content and report exists or missi
     await rejects(() => Deno.link(join(root, 'missing'), join(root, 'missing-new')), Deno.errors.NotFound);
 }));
 
-Deno.test('deno fs upstream: symlink and readLink support string and URL paths', () => withTempDir('deno-upstream-fs', async (root) => {
+Deno.test('deno fs upstream: symlink readLink and realPath support string and URL paths', () => withTempDir('deno-upstream-fs', async (root) => {
     const target = join(root, 'target');
     const regularFile = join(root, 'regular-file');
     const syncLink = join(root, 'sync-link');
@@ -592,9 +579,13 @@ Deno.test('deno fs upstream: symlink and readLink support string and URL paths',
     strictEqual(Deno.lstatSync(syncLink).isSymlink, true);
     strictEqual(Deno.statSync(syncLink).isDirectory, true);
     strictEqual(Deno.readLinkSync(new URL(`file://${syncLink}`)), target);
+    strictEqual(Deno.realPathSync(new URL(`file://${syncLink}`)), target);
+    strictEqual(await Deno.realPath(syncLink), target);
 
     throws(() => Deno.readLinkSync(regularFile), Deno.errors.InvalidData);
     throws(() => Deno.readLinkSync(join(root, 'missing-link')), Deno.errors.NotFound);
+    throws(() => Deno.realPathSync(join(root, 'missing-link')), Deno.errors.NotFound);
+    await rejects(() => Deno.realPath(join(root, 'missing-link')), Deno.errors.NotFound);
     Deno.symlinkSync('missing-target', brokenLink);
     strictEqual(Deno.readLinkSync(brokenLink), 'missing-target');
 

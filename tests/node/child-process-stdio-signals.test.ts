@@ -18,6 +18,17 @@ const isWindows = Deno.build.os === 'windows';
 /** Child that writes the 256 byte values 0x00..0xff to stdout. */
 const BYTES256 = 'const b=Buffer.alloc(256);for(let i=0;i<256;i++)b[i]=i;require("fs").writeSync(1,b);';
 
+function readByteFixture(encoding: BufferEncoding): Promise<string | Buffer> {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`callback never fired for encoding '${encoding}'`)), 15000);
+        execFile(process.execPath, ['-e', BYTES256], { encoding }, (error, stdout) => {
+            clearTimeout(timer);
+            if (error) reject(error);
+            else resolve(stdout);
+        });
+    });
+}
+
 function scriptIn(dir: string, name: string, body: string): string {
     const p = join(dir, name);
     fs.writeFileSync(p, body + '\n');
@@ -32,34 +43,20 @@ function scriptIn(dir: string, name: string, body: string): string {
 // hang, not an error. Measured: no callback after 6s for each of these.
 for (const encoding of ['binary', 'hex', 'base64', 'base64url'] as const) {
     Deno.test({ name: `child_process: execFile encoding '${encoding}' invokes its callback`, timeout: 20000 }, async () => {
-        const result = await new Promise<{ type: string; len: number }>((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error(`callback never fired for encoding '${encoding}'`)), 15000);
-            execFile(process.execPath, ['-e', BYTES256], { encoding }, (err, stdout) => {
-                clearTimeout(timer);
-                if (err) { reject(err); return; }
-                resolve({ type: typeof stdout, len: (stdout as string).length });
-            });
-        });
-        strictEqual(result.type, 'string');
+        const stdout = await readByteFixture(encoding);
+        strictEqual(typeof stdout, 'string');
         // Measured lengths on Node v24.18 for 256 input bytes.
         const expected: Record<string, number> = { binary: 256, hex: 512, base64: 344, base64url: 342 };
-        strictEqual(result.len, expected[encoding]);
+        strictEqual(stdout.length, expected[encoding]);
     });
 }
 
 Deno.test({ name: 'child_process: execFile with an unknown encoding yields a Buffer, not a hang', timeout: 20000 }, async () => {
     // Node does not throw for an encoding Buffer cannot use here — it falls
     // back to the raw Buffer (measured on v24.18).
-    const stdout = await new Promise<unknown>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('callback never fired for unknown encoding')), 15000);
-        execFile(process.execPath, ['-e', BYTES256], { encoding: 'bogus-enc' as BufferEncoding }, (err, out) => {
-            clearTimeout(timer);
-            if (err) { reject(err); return; }
-            resolve(out);
-        });
-    });
+    const stdout = await readByteFixture('bogus-enc' as BufferEncoding);
     ok(Buffer.isBuffer(stdout), `expected a Buffer, got ${typeof stdout}`);
-    strictEqual((stdout as Buffer).length, 256);
+    strictEqual(stdout.length, 256);
 });
 
 Deno.test({ name: "child_process: encoding 'ascii' masks high bytes to 0x7f, not U+FFFD", timeout: 20000 }, () => {

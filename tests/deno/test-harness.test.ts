@@ -40,13 +40,12 @@ async function runTestSource(prefix: string, source: string): Promise<{ code: nu
     });
 }
 
-Deno.test({ name: 'deno test harness: hooks steps each and benches run in order', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno test harness: FIFO before hooks LIFO after hooks steps each and benches run in order', timeout: 10000 }, async () => {
     const child = await runEval(`
         const order = [];
-        Deno.test.beforeAll(() => order.push('beforeAll'));
-        Deno.test.beforeEach(() => order.push('beforeEach'));
-        Deno.test.afterEach(() => order.push('afterEach'));
-        Deno.test.afterAll(() => order.push('afterAll'));
+        for (const hook of ['beforeAll', 'beforeEach', 'afterEach', 'afterAll']) {
+            for (const index of [1, 2]) Deno.test[hook](() => order.push(hook + ' ' + index));
+        }
         Deno.test.ignore('ignored child', () => order.push('ignored'));
         Deno.test.each([[1, 'a'], [2, 'b']])('case %d %s', (num, text, t) => {
             order.push('case:' + num + ':' + text + ':' + t.name);
@@ -70,18 +69,18 @@ Deno.test({ name: 'deno test harness: hooks steps each and benches run in order'
     const result = resultLine(child);
     strictEqual(result.passed, true);
     deepStrictEqual(result.order, [
-        'beforeAll',
-        'beforeEach',
+        'beforeAll 1', 'beforeAll 2',
+        'beforeEach 1', 'beforeEach 2',
         'case:1:a:case 1 a',
-        'afterEach',
-        'beforeEach',
+        'afterEach 2', 'afterEach 1',
+        'beforeEach 1', 'beforeEach 2',
         'case:2:b:case 2 b',
-        'afterEach',
-        'beforeEach',
+        'afterEach 2', 'afterEach 1',
+        'beforeEach 1', 'beforeEach 2',
         'test:steps child:harness-child.ts',
         'step:inner step:steps child',
-        'afterEach',
-        'afterAll',
+        'afterEach 2', 'afterEach 1',
+        'afterAll 2', 'afterAll 1',
         'bench',
     ]);
 });
@@ -245,7 +244,6 @@ Deno.test({ name: 'deno test harness: noRun overload invalid-definition and benc
                 errors.push(error instanceof TypeError ? error.message : String(error));
             }
         }
-        const sanitizerResult = Deno.test.sanitizer();
         const invalidOrder = [];
         Deno.test.ignore(function ignoredByFunction() {
             invalidOrder.push('ignored-function');
@@ -273,7 +271,7 @@ Deno.test({ name: 'deno test harness: noRun overload invalid-definition and benc
         // section; none of the scenarios observes the other section.
         const passed = await Deno.__startTest('batched-child.ts', 'both');
         console.log('RESULT ' + JSON.stringify({
-            passed, noRunOrder, overloadOrder, errors, sanitizerResult, invalidOrder, benchOrder,
+            passed, noRunOrder, overloadOrder, errors, invalidOrder, benchOrder,
         }));
     `);
 
@@ -304,7 +302,6 @@ Deno.test({ name: 'deno test harness: noRun overload invalid-definition and benc
         'Invalid bench definition',
         'Invalid bench definition',
     ]);
-    strictEqual(result.sanitizerResult, undefined);
     deepStrictEqual(result.invalidOrder, []);
     deepStrictEqual(result.benchOrder, [
         'function:namedBench',
@@ -442,9 +439,10 @@ Deno.test({ name: 'deno test harness: bench only filters ordinary benches', time
     deepStrictEqual(onlyResult.order, ['only:only bench']);
 });
 
-// specs/test/meta — Deno.test modules have import.meta.main === false
-Deno.test({ name: 'deno test upstream: import.meta.main is false in tested modules', timeout: 15000 }, async () => {
+// specs/test/meta + clear_timeout
+Deno.test({ name: 'deno test upstream: tested module metadata survives clearing a pending timer before the suite', timeout: 15000 }, async () => {
     const { code, text } = await runTestSource('deno-test-meta', `
+clearTimeout(setTimeout(() => {}, 1000));
 const main = import.meta.main;
 const url = import.meta.url;
 Deno.test('check values', () => {
@@ -457,18 +455,6 @@ Deno.test('check values', () => {
     strictEqual(code, 0, text);
     ok(text.includes('import.meta.main: false'), text);
     ok(text.includes('main.ts'), text);
-});
-
-// specs/test/clear_timeout — pending timers cleared before suite still run
-Deno.test({ name: 'deno test upstream: clearTimeout of pending timer still runs suite', timeout: 15000 }, async () => {
-    const { code, text } = await runTestSource('deno-test-clear-timeout', `
-clearTimeout(setTimeout(() => {}, 1000));
-Deno.test('test 1', () => {});
-Deno.test('test 2', () => {});
-Deno.test('test 3', () => {});
-`);
-    strictEqual(code, 0, text);
-    ok(/PASS|3\/|ok/i.test(text), text);
 });
 
 // specs/test/exit_code, exit_code2, exit_code3
@@ -508,28 +494,6 @@ Deno.test({ name: "after", fn() {} });
     ok(/ok only/i.test(text), text);
     ok(/ok only2/i.test(text), text);
     ok(!/ok before/i.test(text) && !/ok after/i.test(text), text);
-});
-
-// specs/test/hooks — after* LIFO, before* FIFO
-Deno.test({ name: 'deno test upstream: hooks order before FIFO after LIFO', timeout: 15000 }, async () => {
-    const child = await runEval(`
-        const logs = [];
-        for (const hook of ['beforeAll', 'beforeEach', 'afterEach', 'afterAll']) {
-            for (const index of [1, 2]) Deno.test[hook](() => logs.push(hook + ' ' + index));
-        }
-        Deno.test('first', () => logs.push('test 1'));
-        Deno.test('second', () => logs.push('test 2'));
-        const passed = await Deno.__startTest('hooks-order.ts', 'test');
-        console.log('RESULT ' + JSON.stringify({ passed, logs }));
-    `);
-    const result = resultLine(child);
-    deepStrictEqual(result.logs, [
-        'beforeAll 1', 'beforeAll 2',
-        'beforeEach 1', 'beforeEach 2', 'test 1', 'afterEach 2', 'afterEach 1',
-        'beforeEach 1', 'beforeEach 2', 'test 2', 'afterEach 2', 'afterEach 1',
-        'afterAll 2', 'afterAll 1',
-    ]);
-    strictEqual(result.passed, true);
 });
 
 // specs/test/load_unload

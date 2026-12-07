@@ -802,44 +802,33 @@ for (const [name, source, message] of [
 }
 
 Deno.test({ name: 'Worker: preventDefault on rejection error suppresses core stderr', timeout: 15000 }, async () => {
-    const dir = Deno.makeTempDirSync({ prefix: 'cno-web-worker-error-' });
-    const workerFile = `${dir}/reject-worker.ts`;
-    const mainFile = `${dir}/main.ts`;
-    writeFileSync(workerFile, `
+    const workerFile = writeWorker(`
         setTimeout(() => {
             Promise.reject(new Error('quiet worker rejection'));
         }, 0);
     `);
-    writeFileSync(mainFile, `
-        const worker = new Worker(${JSON.stringify(workerFile)}, { type: 'module' });
-        await new Promise((resolve, reject) => {
-            const timeout = setTimeout(() => reject(new Error('worker error timeout')), 5000);
-            worker.onmessage = () => reject(new Error('unexpected worker message'));
-            worker.onerror = (event) => {
-                event.preventDefault();
-                clearTimeout(timeout);
-                resolve(undefined);
-            };
-        });
-        worker.terminate();
-        console.log('worker-error-handled');
-    `);
-
     try {
-        const output = await new Deno.Command(Deno.execPath(), {
-            args: ['run', '--no-lock', mainFile],
-            stdout: 'piped',
-            stderr: 'piped',
-            env: { CTS_SILENT: 'true' },
-        }).output();
-        const stdout = decodeUtf8(output.stdout);
-        const stderr = decodeUtf8(output.stderr);
-        strictEqual(output.code, 0, stderr);
+        const { code, stdout, stderr, timedOut } = await runWorkerProcess(`
+            const worker = new Worker(${JSON.stringify(workerFile)}, { type: 'module' });
+            await new Promise((resolve, reject) => {
+                const timeout = setTimeout(() => reject(new Error('worker error timeout')), 5000);
+                worker.onmessage = () => reject(new Error('unexpected worker message'));
+                worker.onerror = (event) => {
+                    event.preventDefault();
+                    clearTimeout(timeout);
+                    resolve(undefined);
+                };
+            });
+            worker.terminate();
+            console.log('worker-error-handled');
+        `);
+        strictEqual(timedOut, false, stderr);
+        strictEqual(code, 0, stderr);
         ok(stdout.includes('worker-error-handled'), stdout);
         strictEqual(stderr.includes('[CORE] PROMISE_REJECTION'), false, stderr);
         strictEqual(stderr.includes('quiet worker rejection'), false, stderr);
     } finally {
-        Deno.removeSync(dir, { recursive: true });
+        unlinkSync(workerFile);
     }
 });
 

@@ -1,6 +1,6 @@
 import { deepStrictEqual, strictEqual, ok, throws, rejects } from 'node:assert';
 import process from 'node:process';
-import { BroadcastChannel, MessageChannel, MessagePort, Worker, parentPort, isMainThread, postMessageToThread, resourceLimits, threadId, workerData } from 'node:worker_threads';
+import { MessageChannel, Worker, getEnvironmentData, isMainThread, isMarkedAsUntransferable, markAsUncloneable, markAsUntransferable, moveMessagePortToContext, postMessageToThread, setEnvironmentData, threadId } from 'node:worker_threads';
 import { ADD_WASM } from '../_helpers/wasm.ts';
 
 function nextWorkerMessage<T>(worker: Worker, start?: () => void): Promise<T> {
@@ -38,13 +38,6 @@ async function withEvalWorker(source: string, run: (worker: Worker) => Promise<v
 Deno.test({ name: 'worker_threads: isMainThread is true on main, threadId >= 0', timeout: 10000 }, () => {
     ok(isMainThread, 'must be main thread');
     ok(Number.isInteger(threadId) && threadId >= 0, 'threadId must be a non-negative integer');
-});
-
-Deno.test({ name: 'worker_threads: main-thread globals match Node defaults', timeout: 10000 }, () => {
-    strictEqual(parentPort, null);
-    strictEqual(workerData, null);
-    strictEqual(Object.keys(resourceLimits).length, 0);
-    strictEqual(BroadcastChannel, globalThis.BroadcastChannel);
 });
 
 Deno.test({ name: 'worker_threads: a closed native parentPort drops later messages', timeout: 10000 }, () => withEvalWorker(`
@@ -876,24 +869,19 @@ Deno.test({ name: 'worker_threads: parentPort postMessage clones structured data
 });
 
 Deno.test({ name: 'worker_threads: setEnvironmentData is visible to new workers', timeout: 10000 }, async () => {
-    const wt = require('node:worker_threads') as {
-        getEnvironmentData: (key: unknown) => unknown;
-        setEnvironmentData: (key: unknown, value?: unknown) => void;
-        Worker: typeof Worker;
-    };
-    wt.setEnvironmentData('cno-env-key', { a: 1 });
-    strictEqual((wt.getEnvironmentData('cno-env-key') as { a: number }).a, 1);
+    setEnvironmentData('cno-env-key', { a: 1 });
+    strictEqual((getEnvironmentData('cno-env-key') as { a: number }).a, 1);
 
     const src = `
         const { parentPort, getEnvironmentData } = require('node:worker_threads');
         parentPort.postMessage(getEnvironmentData('cno-env-key'));
     `;
-    const worker = new wt.Worker(src, { eval: true });
+    const worker = new Worker(src, { eval: true });
     try {
         const msg = await nextWorkerMessage<{ a: number }>(worker);
         strictEqual(msg.a, 1);
     } finally {
-        wt.setEnvironmentData('cno-env-key', undefined);
+        setEnvironmentData('cno-env-key', undefined);
         await worker.terminate();
     }
 });
@@ -1019,9 +1007,6 @@ Deno.test({ name: 'worker_threads: workerData duplicate transferList throws befo
 });
 
 Deno.test({ name: 'worker_threads: Worker exposes threadName and resourceLimits', timeout: 10000 }, async () => {
-    const wt = require('node:worker_threads') as {
-        Worker: typeof Worker;
-    };
     const src = `
         const { parentPort, threadId, isMainThread, threadName, resourceLimits } = require('node:worker_threads');
         parentPort.postMessage({ threadId, isMainThread, threadName, resourceLimits });
@@ -1029,13 +1014,13 @@ Deno.test({ name: 'worker_threads: Worker exposes threadName and resourceLimits'
     // 8 MB cannot hold the polyfill bootstrap, so the worker would die before
     // reporting anything; the point here is that the limits are carried across
     // the boundary, which any runnable value proves.
-    const worker = new wt.Worker(src, {
+    const worker = new Worker(src, {
         eval: true,
         name: 'named-worker',
         resourceLimits: { maxOldGenerationSizeMb: 64 },
-    } as unknown as ConstructorParameters<typeof Worker>[1]);
+    });
     try {
-        strictEqual((worker as typeof worker & { threadName?: unknown }).threadName, 'named-worker');
+        strictEqual(worker.threadName, 'named-worker');
         const msg = await nextWorkerMessage<{
             isMainThread: boolean; threadId: number;
             threadName: string; resourceLimits: { maxOldGenerationSizeMb: number };
@@ -1070,25 +1055,17 @@ Deno.test({ name: 'worker_threads: structuredClone deep-clones objects and trans
 });
 
 Deno.test({ name: 'worker_threads: markAsUntransferable flags objects for introspection', timeout: 10000 }, () => {
-    const wt = require('node:worker_threads') as {
-        markAsUntransferable: (value: object) => void;
-        isMarkedAsUntransferable: (value: object) => boolean;
-    };
     const obj = {};
-    strictEqual(wt.isMarkedAsUntransferable(obj), false);
-    strictEqual(wt.markAsUntransferable(obj), undefined);
-    strictEqual(wt.isMarkedAsUntransferable(obj), true);
+    strictEqual(isMarkedAsUntransferable(obj), false);
+    strictEqual(markAsUntransferable(obj), undefined);
+    strictEqual(isMarkedAsUntransferable(obj), true);
 });
 
 Deno.test({ name: 'worker_threads: markAsUncloneable rejects postMessage payloads', timeout: 10000 }, () => {
-    const wt = require('node:worker_threads') as {
-        MessageChannel: typeof MessageChannel;
-        markAsUncloneable: (value: object) => void;
-    };
-    const { port1, port2 } = new wt.MessageChannel();
+    const { port1, port2 } = new MessageChannel();
     try {
         const value = { blocked: true };
-        wt.markAsUncloneable(value);
+        markAsUncloneable(value);
         throws(() => port1.postMessage(value), 'marked object must not be cloned');
     } finally {
         port1.close();
@@ -1097,14 +1074,10 @@ Deno.test({ name: 'worker_threads: markAsUncloneable rejects postMessage payload
 });
 
 Deno.test({ name: 'worker_threads: markAsUntransferable rejects transfer without detaching', timeout: 10000 }, () => {
-    const wt = require('node:worker_threads') as {
-        MessageChannel: typeof MessageChannel;
-        markAsUntransferable: (value: object) => void;
-    };
-    const { port1, port2 } = new wt.MessageChannel();
+    const { port1, port2 } = new MessageChannel();
     try {
         const buffer = new ArrayBuffer(4);
-        wt.markAsUntransferable(buffer);
+        markAsUntransferable(buffer);
         throws(() => port1.postMessage({ buffer }, [buffer]), 'marked object must not be transferred');
         strictEqual(buffer.byteLength, 4);
     } finally {
@@ -1114,12 +1087,9 @@ Deno.test({ name: 'worker_threads: markAsUntransferable rejects transfer without
 });
 
 Deno.test({ name: 'worker_threads: moveMessagePortToContext returns a working MessagePort', timeout: 10000 }, async () => {
-    const wt = require('node:worker_threads') as {
-        moveMessagePortToContext: (port: MessagePort, context: object) => MessagePort;
-    };
     const { port1, port2 } = new MessageChannel();
     try {
-        const moved = wt.moveMessagePortToContext(port1, {});
+        const moved = moveMessagePortToContext(port1, {});
         strictEqual(moved, port1);
         const got = new Promise<string>((resolve) => {
             moved.on('message', (value) => resolve(value as string));

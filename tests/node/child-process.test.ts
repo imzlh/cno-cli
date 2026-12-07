@@ -17,6 +17,15 @@ function tinyChild(shCode: string, jsCode: string): { cmd: string; args: string[
     return { cmd: '/bin/sh', args: ['-c', shCode] };
 }
 
+function readChildStdout(child: ReturnType<typeof spawn>): Promise<string> {
+    return new Promise((resolve, reject) => {
+        let output = '';
+        child.stdout?.on('data', (chunk) => { output += decodeUtf8(chunk); });
+        child.on('error', reject);
+        child.on('close', () => resolve(output));
+    });
+}
+
 function withForkScript(
     prefix: string,
     source: string,
@@ -272,17 +281,11 @@ Deno.test({ name: 'child_process: spawn passes string env overrides and coerces 
         TEST_CHILD_BOOLEAN: false,
         TEST_CHILD_UNDEFINED: undefined,
     } as unknown as NodeJS.ProcessEnv;
-    const out = await new Promise<string>((resolve, reject) => {
-        const child = spawn(
-            process.execPath,
-            ['-e', 'process.stdout.write(`${process.env.TEST_CHILD_VALUE}:${process.env.TEST_CHILD_NUMBER}:${process.env.TEST_CHILD_BOOLEAN}:${"TEST_CHILD_UNDEFINED" in process.env}`)'],
-            { env, stdio: ['ignore', 'pipe', 'ignore'] },
-        );
-        let stdout = '';
-        child.stdout?.on('data', (chunk) => (stdout += decodeUtf8(chunk)));
-        child.on('error', reject);
-        child.on('close', () => resolve(stdout));
-    });
+    const out = await readChildStdout(spawn(
+        process.execPath,
+        ['-e', 'process.stdout.write(`${process.env.TEST_CHILD_VALUE}:${process.env.TEST_CHILD_NUMBER}:${process.env.TEST_CHILD_BOOLEAN}:${"TEST_CHILD_UNDEFINED" in process.env}`)'],
+        { env, stdio: ['ignore', 'pipe', 'ignore'] },
+    ));
     strictEqual(out, 'ok:42:false:false');
 });
 
@@ -446,22 +449,12 @@ Deno.test({
     timeout: 10000,
 }, async () => {
     const echo = spawn('echo', ['foo'], { shell: true });
-    const echoOut = await new Promise<string>((resolve, reject) => {
-        let output = '';
-        echo.stdout?.on('data', (chunk) => { output += decodeUtf8(chunk); });
-        echo.on('error', reject);
-        echo.on('close', () => resolve(output));
-    });
+    const echoOut = await readChildStdout(echo);
     strictEqual(echo.spawnargs.at(-1)?.replace(/"/g, ''), 'echo foo');
     strictEqual(echoOut.trim(), 'foo');
 
     const piped = spawn('echo bar | cat', { shell: true });
-    const pipedOut = await new Promise<string>((resolve, reject) => {
-        let output = '';
-        piped.stdout?.on('data', (chunk) => { output += decodeUtf8(chunk); });
-        piped.on('error', reject);
-        piped.on('close', () => resolve(output));
-    });
+    const pipedOut = await readChildStdout(piped);
     strictEqual(pipedOut.trim(), 'bar');
 });
 
@@ -802,27 +795,19 @@ Deno.test({ name: 'child_process: execFileSync/execSync error carries the spawnS
     }, 'missing command must throw');
 });
 
-Deno.test({ name: 'child_process upstream: kill can be called repeatedly without throwing', timeout: 10000 }, async () => {
-    await withTempDir('child-process-kill-repeat', async (dir) => {
-        const script = join(dir, 'loop.js');
-        fs.writeFileSync(script, 'setInterval(() => {}, 1000);\n');
-        const child = fork(script, [], {
-            silent: true,
-            env: { ...process.env, CTS_DISABLE_CACHE: 'true' },
+Deno.test({ name: 'child_process upstream: kill can be called repeatedly without throwing', timeout: 10000 }, () => withForkScript('child-process-kill-repeat', 'setInterval(() => {}, 1000);\n', async (child) => {
+    try {
+        const closed = new Promise<void>((resolve, reject) => {
+            child.on('error', reject);
+            child.on('close', () => resolve());
         });
-        try {
-            const closed = new Promise<void>((resolve, reject) => {
-                child.on('error', reject);
-                child.on('close', () => resolve());
-            });
-            strictEqual(child.kill(), true);
-            strictEqual(child.kill(), false);
-            await closed;
-        } finally {
-            try { child.kill('SIGKILL'); } catch {}
-        }
-    });
-});
+        strictEqual(child.kill(), true);
+        strictEqual(child.kill(), false);
+        await closed;
+    } finally {
+        try { child.kill('SIGKILL'); } catch {}
+    }
+}));
 
 Deno.test({ name: 'child_process upstream: fork buffers child messages until listener is attached', timeout: 10000 }, () => withForkScript('child-process-ipc-buffer', `
             process.send('hello');
