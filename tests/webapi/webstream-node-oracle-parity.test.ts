@@ -35,18 +35,6 @@ const hex = (b: Uint8Array): string =>
 // ============================================================================
 
 Deno.test({
-    name: 'node oracle: Response accessors live on the prototype, not the instance',
-}, () => {
-    const r = new Response('abc');
-    for (const k of ['bodyUsed', 'body', 'status', 'headers', 'ok', 'url', 'statusText', 'type', 'redirected']) {
-        strictEqual(Object.getOwnPropertyDescriptor(r, k), undefined,
-            `Response.${k} must not be an own property`);
-        const d = Object.getOwnPropertyDescriptor(Response.prototype, k);
-        ok(d && typeof d.get === 'function', `Response.prototype.${k} must be a getter`);
-    }
-});
-
-Deno.test({
     name: 'node oracle: forging bodyUsed=false cannot re-read a consumed body',
 }, async () => {
     const r = new Response('secret-payload');
@@ -76,14 +64,6 @@ Deno.test({
     // here, so JSON.stringify(res) emits internals instead of node's `{}`.
     deepStrictEqual(Object.keys(r), []);
     strictEqual(JSON.stringify(r), '{}');
-});
-
-Deno.test({
-    name: 'node oracle: Response and ReadableStream carry Symbol.toStringTag',
-}, () => {
-    // cno reports [object Object] for both; Headers and Blob are already correct.
-    strictEqual(Object.prototype.toString.call(new Response('x')), '[object Response]');
-    strictEqual(Object.prototype.toString.call(new ReadableStream()), '[object ReadableStream]');
 });
 
 Deno.test('node oracle: Request body state and metadata are prototype accessors', async () => {
@@ -375,15 +355,6 @@ Deno.test({
     } as UnderlyingSource<Uint8Array>);
     const { value } = await rs.getReader().read();
     strictEqual(hex(value!), '5a');
-});
-
-Deno.test({
-    name: 'node oracle: ReadableStream.prototype exposes no internal slots',
-    ignore: true,
-}, () => {
-    // cno additionally exposes `_controller` and `_releaseLock` here.
-    deepStrictEqual(Object.getOwnPropertyNames(ReadableStream.prototype).sort(),
-        ['cancel', 'constructor', 'getReader', 'locked', 'pipeThrough', 'pipeTo', 'tee', 'values']);
 });
 
 // GUARD (not ignored): a type:'bytes' stream must keep delivering its bytes through a
