@@ -15,105 +15,81 @@ function tree(root: string, files: Record<string, string>): void {
     }
 }
 
+function withResolveTree(prefix: string, files: Record<string, string>, test: (root: string) => void): void {
+    const root = makePosixTempDir(prefix);
+    try {
+        tree(root, files);
+        clearResolveCache();
+        test(root);
+    } finally {
+        clearResolveCache();
+        rmSync(root, { recursive: true, force: true });
+    }
+}
+
 // Node's LOAD_AS_FILE completes before LOAD_AS_DIRECTORY. Verified against
 // `node -e "require.resolve('./x')"` on the same fixture shape: Node picks
 // x.js, not x/index.js.
 Deno.test('cts resolveFile: a real file beats a same-named directory index', () => {
-    const root = makePosixTempDir('resolve-file-order');
-    try {
-        tree(root, {
-            'x.js': 'module.exports = "FILE";\n',
-            'x/index.js': 'module.exports = "DIR";\n',
-        });
-        clearResolveCache();
+    withResolveTree('resolve-file-order', {
+        'x.js': 'module.exports = "FILE";\n',
+        'x/index.js': 'module.exports = "DIR";\n',
+    }, root => {
         strictEqual(resolveFile(toPosixPath(join(root, 'x'))), toPosixPath(join(root, 'x.js')));
-    } finally {
-        clearResolveCache();
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts resolveFile: extension order is honored among files', () => {
-    const root = makePosixTempDir('resolve-file-extorder');
-    try {
-        // EXTS order is ['.ts', '.tsx', '.js', ...] — .ts must win over .js.
-        tree(root, { 'y.ts': 'export const v = 1;\n', 'y.js': 'module.exports = 1;\n' });
-        clearResolveCache();
+    // EXTS order is ['.ts', '.tsx', '.js', ...] — .ts must win over .js.
+    withResolveTree('resolve-file-extorder', {
+        'y.ts': 'export const v = 1;\n',
+        'y.js': 'module.exports = 1;\n',
+    }, root => {
         strictEqual(resolveFile(toPosixPath(join(root, 'y'))), toPosixPath(join(root, 'y.ts')));
-    } finally {
-        clearResolveCache();
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts resolveFile: custom extension caches are isolated from default order', () => {
-    const root = makePosixTempDir('resolve-file-cache-exts');
-    const base = toPosixPath(join(root, 'entry'));
-    try {
-        tree(root, { 'entry.ts': 'export const value = 1;\n', 'entry.js': 'module.exports = 1;\n' });
-
-        clearResolveCache();
+    withResolveTree('resolve-file-cache-exts', {
+        'entry.ts': 'export const value = 1;\n',
+        'entry.js': 'module.exports = 1;\n',
+    }, root => {
+        const base = toPosixPath(join(root, 'entry'));
         strictEqual(resolveFile(base), `${base}.ts`);
         strictEqual(resolveFile(base, ['.js']), `${base}.js`);
 
         clearResolveCache();
         strictEqual(resolveFile(base, ['.js']), `${base}.js`);
         strictEqual(resolveFile(base), `${base}.ts`);
-    } finally {
-        clearResolveCache();
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts resolveFile: custom extension misses do not poison default resolution', () => {
-    const root = makePosixTempDir('resolve-file-cache-negative-exts');
-    const base = toPosixPath(join(root, 'entry'));
-    try {
-        tree(root, { 'entry.ts': 'export const value = 1;\n' });
-        clearResolveCache();
+    withResolveTree('resolve-file-cache-negative-exts', { 'entry.ts': 'export const value = 1;\n' }, root => {
+        const base = toPosixPath(join(root, 'entry'));
         throws(() => resolveFile(base, ['.js']), /Cannot resolve/);
         strictEqual(resolveFile(base), `${base}.ts`);
-    } finally {
-        clearResolveCache();
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts resolveFile: directory index still resolves when no file matches', () => {
-    const root = makePosixTempDir('resolve-file-dironly');
-    try {
-        tree(root, { 'z/index.js': 'module.exports = "DIR";\n' });
-        clearResolveCache();
+    withResolveTree('resolve-file-dironly', { 'z/index.js': 'module.exports = "DIR";\n' }, root => {
         strictEqual(resolveFile(toPosixPath(join(root, 'z'))), toPosixPath(join(root, 'z/index.js')));
-    } finally {
-        clearResolveCache();
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 // `foo.js` as a DIRECTORY name with an index inside (es5-ext and friends ship
 // dirs whose names carry extensions). The extension loop must still find it.
 Deno.test('cts resolveFile: extension-named directory index resolves', () => {
-    const root = makePosixTempDir('resolve-file-extdir');
-    try {
-        tree(root, { 'w.js/index.js': 'module.exports = "EXTDIR";\n' });
-        clearResolveCache();
+    withResolveTree('resolve-file-extdir', { 'w.js/index.js': 'module.exports = "EXTDIR";\n' }, root => {
         strictEqual(resolveFile(toPosixPath(join(root, 'w'))), toPosixPath(join(root, 'w.js/index.js')));
-    } finally {
-        clearResolveCache();
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts resolveFile: unresolvable base still throws', () => {
-    const root = makePosixTempDir('resolve-file-miss');
-    try {
-        clearResolveCache();
+    withResolveTree('resolve-file-miss', {}, root => {
         throws(() => resolveFile(toPosixPath(join(root, 'nope'))), /Cannot resolve/);
-    } finally {
-        clearResolveCache();
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts resolver: local ESM paths reject encoded separators and dot traversal', () => {

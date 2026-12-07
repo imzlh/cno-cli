@@ -117,8 +117,6 @@ Deno.test('cts: decorator transforms pass their source language directly to OXC'
     }
 });
 
-// --- 21. resolveExports: "exports" "." maps to declared file ---------------
-
 // cts is POSIX-internally: resolver entry points strip a file-URL's leading
 // slash-drive ("/D:/x" -> "D:/x") before createCtx/readPkg ever see a dir.
 // `new URL(...).pathname` yields that unnormalized "/D:/..." form, which is not
@@ -126,41 +124,23 @@ Deno.test('cts: decorator transforms pass their source language directly to OXC'
 // must be converted here rather than handed to the resolver raw.
 const fixtureDir = join(import.meta.dirname!, 'fixtures', 'cts-pkg-exports').replaceAll('\\', '/');
 
-Deno.test('cts: resolveExports maps "." to package exports', () => {
-    const dir = fixtureDir;
-    clearPkgCache();
-    const ctx = createCtx(dir);
-    ok(ctx, 'createCtx must return a context for a dir with package.json');
-    const r = resolveExports(ctx!, '.');
-    ok(r, 'resolveExports(".") must resolve');
-    ok(r!.path.endsWith('entry.js'), `expected entry.js, got ${r!.path}`);
-});
-
-// --- 22. resolveExports: subpath "./utils" resolves under exports -----------
-
-Deno.test('cts: resolveExports maps "./utils" to subpath target', () => {
-    const dir = fixtureDir;
-    clearPkgCache();
-    const ctx = createCtx(dir);
-    ok(ctx, 'createCtx must return a context for a dir with package.json');
-    const r = resolveExports(ctx!, './utils');
-    ok(r, 'resolveExports("./utils") must resolve');
-    ok(r!.path.endsWith('utils.js'), `expected utils.js, got ${r!.path}`);
-});
-
-// --- 23. resolveExports: unknown subpath returns null ---------------------
-
-Deno.test('cts: resolveExports returns null for an unmapped subpath', () => {
-    const dir = fixtureDir;
-    clearPkgCache();
-    const ctx = createCtx(dir);
-    // Guard before the assertion below: a null ctx would make `resolveExports`
-    // throw, and asserting `=== null` on a non-existent package would pass for
-    // the wrong reason.
-    ok(ctx, 'createCtx must return a context for a dir with package.json');
-    const r = resolveExports(ctx!, './nope');
-    strictEqual(r, null, 'unmapped subpath must resolve to null');
-});
+for (const [name, subpath, target] of [
+    ['cts: resolveExports maps "." to package exports', '.', 'entry.js'],
+    ['cts: resolveExports maps "./utils" to subpath target', './utils', 'utils.js'],
+    ['cts: resolveExports returns null for an unmapped subpath', './nope', null],
+] as const) {
+    Deno.test(name, () => {
+        clearPkgCache();
+        const ctx = createCtx(fixtureDir);
+        ok(ctx, 'createCtx must return a context for a dir with package.json');
+        const result = resolveExports(ctx, subpath);
+        if (target === null) strictEqual(result, null, 'unmapped subpath must resolve to null');
+        else {
+            ok(result, `resolveExports("${subpath}") must resolve`);
+            ok(result.path.endsWith(target), `expected ${target}, got ${result.path}`);
+        }
+    });
+}
 
 // --- 24. normalizeBinField: string and object forms ------------------------
 

@@ -74,25 +74,17 @@ Deno.test('pack v5 layout: typed graph and disjoint payloads round-trip', () => 
 });
 
 Deno.test('pack v5 layout: artifact aliasing and overlapping ranges are rejected', () => {
-    const duplicateArtifact = twoModulePack();
-    duplicateArtifact.manifest.modules['pack:/a.ts']!.artifact!.offset = 30;
-    throws(() => decodePack(rawPack(
-        completePackManifest(duplicateArtifact.manifest, blobSourceFromBytes(duplicateArtifact.blob)),
-        duplicateArtifact.blob,
-    )), /same compiler artifact range/);
-
-    const artifactAliasesSource = twoModulePack();
-    artifactAliasesSource.manifest.modules['pack:/a.ts']!.artifact!.offset = 10;
-    throws(() => decodePack(rawPack(
-        completePackManifest(artifactAliasesSource.manifest, blobSourceFromBytes(artifactAliasesSource.blob)),
-        artifactAliasesSource.blob,
-    )), /points its compiler artifact at embedded source bytes/);
-
-    const overlap = twoModulePack();
-    overlap.manifest.modules['pack:/b.ts']!.artifact!.offset = 25;
-    throws(() => decodePack(rawPack(
-        completePackManifest(overlap.manifest, blobSourceFromBytes(overlap.blob)), overlap.blob,
-    )), /overlaps/);
+    for (const [moduleId, offset, expected] of [
+        ['pack:/a.ts', 30, /same compiler artifact range/],
+        ['pack:/a.ts', 10, /points its compiler artifact at embedded source bytes/],
+        ['pack:/b.ts', 25, /overlaps/],
+    ] as const) {
+        const { manifest, blob } = twoModulePack();
+        manifest.modules[moduleId]!.artifact!.offset = offset;
+        throws(() => decodePack(rawPack(
+            completePackManifest(manifest, blobSourceFromBytes(blob)), blob,
+        )), expected);
+    }
 });
 
 Deno.test('pack v5 layout: every module needs a valid source range', () => {
