@@ -1,5 +1,5 @@
 import { ok, strictEqual, throws } from 'node:assert';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 import { LockStore } from '../../cts/src/lock.ts';
@@ -150,6 +150,40 @@ Deno.test('cts lock corruption: conflicting schema is recovered', () => {
         ok(got, 'entry unreadable after recovery from schema-corrupt lock');
     } finally {
         rmSync(root, { recursive: true, force: true });
+    }
+});
+
+Deno.test('cts lock: failed backups preserve original locks and existing backup directories', () => {
+    for (const corrupt of [false, true]) {
+        const root = makePosixTempDir(`lock-backup-fail-${corrupt ? 'corrupt' : 'old-schema'}`);
+        const store = new LockStore(root, false);
+        try {
+            const path = joinPaths(root, DB);
+            const backup = path + '.bak';
+            const marker = join(backup, 'preserve.txt');
+            const seed = new LockStore(root, false);
+            populate(seed, root);
+            seed.close();
+            const bytes = readFileSync(path);
+            const original = corrupt ? bytes.subarray(0, 600) : bytes;
+            if (!corrupt) original.writeUInt32BE(0, 60);
+            writeFileSync(path, original);
+            mkdirSync(backup);
+            writeFileSync(marker, 'preserve the existing backup\n');
+
+            store.load();
+            strictEqual(Buffer.compare(readFileSync(path), original), 0);
+            strictEqual(readFileSync(marker, 'utf8'), 'preserve the existing backup\n');
+            const isBackupFailure = (error: Error): boolean =>
+                error.message.startsWith(`Cannot back up lock at ${path} to ${backup}:`);
+            throws(() => store.flush(), isBackupFailure);
+            throws(() => store.close(), isBackupFailure);
+            strictEqual(Buffer.compare(readFileSync(path), original), 0);
+            strictEqual(readFileSync(marker, 'utf8'), 'preserve the existing backup\n');
+        } finally {
+            store.closeFast();
+            rmSync(root, { recursive: true, force: true });
+        }
     }
 });
 
