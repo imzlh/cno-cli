@@ -359,7 +359,7 @@ export class NetworkDomain extends Domain {
 					remotePort: conn?.remotePort ?? 0,
 					protocol: data.source === 'fetch' ? protocolFromVersion(conn?.httpVersion) : 'http/1.1',
 					securityState: data.source === 'fetch' ? this.securityState(url, t?.sslVerifyResult) : url.startsWith('https:') ? 'secure' : 'neutral',
-					timing: this.normalizeTiming(data.source === 'fetch' ? this.buildTiming(start, conn) : this.buildServeTiming(start, timestamp)),
+					timing: data.source === 'fetch' ? this.buildTiming(start, conn) : this.buildServeTiming(start, timestamp),
 				})
 				break
 			}
@@ -756,6 +756,24 @@ export class NetworkDomain extends Domain {
 		const dataInMs = debugMs(t.dataInStart)
 		if (dataInMs >= 0) out.receiveContentStart = dataInMs
 
+		if (out.connectEnd >= 0 && out.connectEnd < out.connectStart) out.connectEnd = out.connectStart
+		if (out.sendEnd >= 0) {
+			if (out.sendStart < 0) out.sendStart = out.sslEnd >= 0 ? out.sslEnd : out.connectEnd >= 0 ? out.connectEnd : 0
+			if (out.sendEnd < out.sendStart) out.sendEnd = out.sendStart
+		}
+		if (out.receiveHeadersStart >= 0 && out.receiveHeadersStart < out.sendEnd) {
+			out.receiveHeadersStart = out.sendEnd
+		}
+		if (out.receiveHeadersStart >= 0 && out.receiveHeadersEnd < out.receiveHeadersStart) {
+			out.receiveHeadersEnd = out.receiveHeadersStart
+		}
+		if (out.receiveHeadersEnd >= 0 && out.receiveContentStart < out.receiveHeadersEnd) {
+			out.receiveContentStart = out.receiveHeadersEnd
+		}
+		if (out.receiveContentStart >= 0 && out.receiveContentEnd < out.receiveContentStart) {
+			out.receiveContentEnd = out.receiveContentStart
+		}
+
 		return out
 	}
 
@@ -769,42 +787,8 @@ export class NetworkDomain extends Domain {
 			receiveHeadersStart: headersMs,
 			receiveHeadersEnd: headersMs,
 			receiveContentStart: headersMs,
+			receiveContentEnd: headersMs >= 0 ? headersMs : -1,
 		}
-	}
-
-	private normalizeTiming(timing: Record<string, number>): Record<string, number> {
-		const out = { ...timing }
-
-		if (out.dnsEnd >= 0 && out.dnsStart < 0) out.dnsStart = 0
-		if (out.connectEnd >= 0) {
-			if (out.connectStart < 0) out.connectStart = out.dnsEnd >= 0 ? out.dnsEnd : 0
-			if (out.connectEnd < out.connectStart) out.connectEnd = out.connectStart
-		}
-		if (out.sslEnd >= 0) {
-			if (out.sslStart < 0) out.sslStart = out.connectEnd >= 0 ? out.connectEnd : out.connectStart >= 0 ? out.connectStart : 0
-			if (out.sslEnd < out.sslStart) out.sslEnd = out.sslStart
-		}
-		if (out.sendEnd >= 0) {
-			if (out.sendStart < 0) out.sendStart = out.sslEnd >= 0 ? out.sslEnd : out.connectEnd >= 0 ? out.connectEnd : 0
-			if (out.sendEnd < out.sendStart) out.sendEnd = out.sendStart
-		}
-		if (out.receiveHeadersStart >= 0 && out.sendEnd >= 0 && out.receiveHeadersStart < out.sendEnd) {
-			out.receiveHeadersStart = out.sendEnd
-		}
-		if (out.receiveHeadersEnd < 0 && out.receiveHeadersStart >= 0) out.receiveHeadersEnd = out.receiveHeadersStart
-		if (out.receiveHeadersEnd >= 0 && out.receiveHeadersStart >= 0 && out.receiveHeadersEnd < out.receiveHeadersStart) {
-			out.receiveHeadersEnd = out.receiveHeadersStart
-		}
-		if (out.receiveContentStart < 0 && out.receiveHeadersEnd >= 0) out.receiveContentStart = out.receiveHeadersEnd
-		if (out.receiveContentStart >= 0 && out.receiveHeadersEnd >= 0 && out.receiveContentStart < out.receiveHeadersEnd) {
-			out.receiveContentStart = out.receiveHeadersEnd
-		}
-		if (out.receiveContentEnd < 0 && out.receiveContentStart >= 0) out.receiveContentEnd = out.receiveContentStart
-		if (out.receiveContentEnd >= 0 && out.receiveContentStart >= 0 && out.receiveContentEnd < out.receiveContentStart) {
-			out.receiveContentEnd = out.receiveContentStart
-		}
-
-		return out
 	}
 
 	private buildInitiator(callFrames?: ConsoleCallFrame[], emptyType = 'script'): Record<string, unknown> {
