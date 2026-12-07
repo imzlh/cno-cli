@@ -25,6 +25,10 @@ test('inspect: numericSeparator keeps the sign of negative fractions', () => {
     assert.strictEqual(util.inspect(-0.0001, { numericSeparator: true }), '-0.000_1');
     assert.strictEqual(util.inspect(-0.123456789, { numericSeparator: true }), '-0.123_456_789');
     assert.strictEqual(util.inspect(1234567, { numericSeparator: true }), '1_234_567');
+    assert.strictEqual(util.inspect(-1234567, { numericSeparator: true }), '-1_234_567');
+    assert.strictEqual(util.inspect(1234567n, { numericSeparator: true }), '1_234_567n');
+    assert.strictEqual(util.inspect(-1234567n, { numericSeparator: true }), '-1_234_567n');
+    assert.strictEqual(util.inspect(1e21, { numericSeparator: true }), '1e+21');
 });
 
 test('inspect: long single-line strings are never wrapped', () => {

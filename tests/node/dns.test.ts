@@ -129,6 +129,9 @@ Deno.test('dns: validates servers and supports ipv6first result order', () => {
         throws(() => dns.setServers('127.0.0.1' as unknown as string[]), TypeError);
         throws(() => dns.setServers([1 as unknown as string]), TypeError);
         throws(() => dns.setServers(['bad host']), TypeError);
+        for (const address of ['01.2.3.4', '256.0.0.1']) {
+            throws(() => dns.setServers([address]), { code: 'ERR_INVALID_IP_ADDRESS' });
+        }
         throws(() => dns.setServers(['127.0.0.1:abc']), TypeError);
         dns.setServers(['127.0.0.1:53', '[::1]:53']);
         strictEqual(dns.getServers().join(','), '127.0.0.1,::1');
@@ -223,7 +226,33 @@ Deno.test('dns.reverse on 127.0.0.1 returns hostnames', async () => {
     ok(Array.isArray(r));
 });
 
-Deno.test('dns: lookup validates boolean and hint options', async () => {
+Deno.test('dns: lookup validates hostname, callback and options before resolving', async () => {
+    for (const hostname of [undefined, null, false, 0, -0, NaN, 0n, '']) {
+        for (const all of [false, true]) {
+            let synchronous = true;
+            const result = new Promise<unknown[]>(resolve => {
+                Reflect.apply(dns.lookup, dns, [hostname, { family: 6, all }, (...args: unknown[]) => {
+                    strictEqual(synchronous, false);
+                    resolve(args);
+                }]);
+                synchronous = false;
+            });
+            deepStrictEqual(await result, all ? [null, []] : [null, null, 6]);
+            deepStrictEqual(await Reflect.apply(dnsp.lookup, dnsp, [hostname, { family: 6, all }]),
+                all ? [] : { address: null, family: 6 });
+        }
+    }
+    for (const { hostname, code, message } of [
+        { hostname: 1, code: 'ERR_INVALID_ARG_TYPE', message: 'The "hostname" argument must be of type string. Received type number (1)' },
+        { hostname: 'bad\0host', code: 'ERR_INVALID_ARG_VALUE', message: 'The "hostname" argument must be a string without null bytes' },
+    ]) {
+        const expected = { name: 'TypeError', code, message };
+        throws(() => Reflect.apply(dns.lookup, dns, [hostname, { family: 5 }, undefined]), expected);
+        throws(() => Reflect.apply(dnsp.lookup, dnsp, [hostname, { family: 5 }]), expected);
+    }
+    throws(() => Reflect.apply(dns.lookup, dns, [null, { family: 5 }, undefined]), {
+        message: 'The "callback" argument must be of type function. Received undefined',
+    });
     throws(() => dns.lookup('localhost', { all: 1 as unknown as boolean }, () => {}), TypeError);
     throws(() => dns.lookup('localhost', { verbatim: 'yes' as unknown as boolean }, () => {}), TypeError);
     throws(() => dns.lookup('localhost', { order: 'bad' as 'verbatim' }, () => {}), TypeError);

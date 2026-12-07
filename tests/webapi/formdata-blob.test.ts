@@ -8,12 +8,16 @@ import { strictEqual, ok, deepStrictEqual, throws } from 'node:assert';
 
 Deno.test('FormData: append keeps duplicates and set replaces them', () => {
     const fd = new FormData();
+    fd.append('before', '0');
     fd.append('a', '1');
+    fd.append('between', '2');
     fd.append('a', '2');
+    fd.append('after', '3');
     strictEqual(fd.get('a'), '1');
     deepStrictEqual(fd.getAll('a'), ['1', '2']);
     fd.set('a', 'only');
     deepStrictEqual(fd.getAll('a'), ['only']);
+    deepStrictEqual([...fd], [['before', '0'], ['a', 'only'], ['between', '2'], ['after', '3']]);
 });
 
 // --- 3. FormData delete ---------------------------------------------------

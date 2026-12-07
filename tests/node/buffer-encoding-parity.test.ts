@@ -125,7 +125,14 @@ Deno.test('buffer: BigInt writers validate the offset before the value type', ()
         code: 'ERR_INVALID_ARG_TYPE',
     });
     // A real BigInt out of range is still a range error.
-    throws(() => b.writeBigUInt64LE(18446744073709551616n, 0), { code: 'ERR_OUT_OF_RANGE' });
+    throws(() => b.writeBigUInt64LE(18446744073709551616n, 0), {
+        code: 'ERR_OUT_OF_RANGE',
+        message: 'The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received 18_446_744_073_709_551_616n',
+    });
+    throws(() => b.writeBigUInt64LE(-4294967297n, 0), {
+        code: 'ERR_OUT_OF_RANGE',
+        message: 'The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received -4_294_967_297n',
+    });
     // The valid case still works.
     strictEqual(b.writeBigUInt64LE(1n, 0), 8);
     strictEqual(b.readBigUInt64LE(0), 1n);

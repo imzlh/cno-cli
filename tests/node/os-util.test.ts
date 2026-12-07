@@ -84,7 +84,12 @@ Deno.test('os upstream: homedir remains a string when HOME is unset', () => {
 
 Deno.test('os: getPriority validates pid range before native call', () => {
     throws(() => os.getPriority(3.15), RangeError);
-    throws(() => os.getPriority(9999999999), RangeError);
+    for (const pid of [9999999999, -9999999999]) {
+        throws(() => os.getPriority(pid), {
+            code: 'ERR_OUT_OF_RANGE',
+            message: `The value of "pid" is out of range. It must be >= -2147483648 && <= 2147483647. Received ${pid < 0 ? '-' : ''}9_999_999_999`,
+        });
+    }
 });
 
 Deno.test('os: setPriority validates pid and priority ranges before native call', () => {
