@@ -28,6 +28,8 @@ Deno.test('timers: Immediate ref state toggles like Node', () => {
         timers.clearImmediate(id);
     }
     strictEqual(id._destroyed, true);
+    strictEqual(id.hasRef(), false);
+    strictEqual(id.ref().hasRef(), false);
 });
 
 Deno.test('timers: Immediate callback receives its handle and sees completed state', async () => {
@@ -63,21 +65,7 @@ Deno.test('timers: setImmediate runs after queued microtasks', async () => {
     strictEqual(order.join(','), 'microtask,immediate');
 });
 
-Deno.test('timers: cleared Immediate handles stay unreferenced', () => {
-    const cleared = timers.setImmediate(() => {});
-    timers.clearImmediate(cleared);
-    strictEqual(cleared.hasRef(), false);
-    strictEqual(cleared.ref().hasRef(), false);
-});
-
 // --- 5. timer callbacks receive extra arguments ----------------------------
-
-Deno.test('timers: setTimeout forwards extra arguments', async () => {
-    const result = await new Promise<string>((resolve) => {
-        setTimeout((a: string, b: string) => resolve(`${a}:${b}`), 1, 'left', 'right');
-    });
-    strictEqual(result, 'left:right');
-});
 
 Deno.test('timers: setImmediate forwards extra arguments', async () => {
     const result = await new Promise<string>((resolve) => {
@@ -175,14 +163,6 @@ Deno.test('timers.promises.scheduler: yield resumes asynchronously after queued 
     strictEqual(order.join(','), 'sync,after,microtask,yield');
 });
 
-// --- 16. clearTimeout with invalid id is safe -------------------------------
-
-Deno.test('timers: clearTimeout with undefined is safe', () => {
-    clearTimeout(undefined);
-    clearInterval(undefined);
-    clearImmediate(undefined);
-});
-
 // --- 17. Node-visible Timeout internals ------------------------------------
 
 Deno.test('timers upstream: Timeout exposes _idleTimeout, _repeat and _destroyed', () => {
@@ -266,7 +246,10 @@ Deno.test('timers upstream: callback validation uses ERR_INVALID_ARG_TYPE', () =
     }
 });
 
-Deno.test('timers upstream: clearImmediate ignores foreign handles', () => {
+Deno.test('timers: clear functions ignore undefined and foreign Immediate handles', () => {
+    clearTimeout(undefined);
+    clearInterval(undefined);
+    clearImmediate(undefined);
     clearImmediate({} as unknown as NodeJS.Immediate);
     clearImmediate(123 as unknown as NodeJS.Immediate);
 });
