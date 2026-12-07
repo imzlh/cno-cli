@@ -54,12 +54,10 @@ export function buildCacheConfig(
 
 export interface CollectSpecifiersOptions {
     denoImports?: boolean;
-    packageDependencies?: boolean;
 }
 
 export function collectSpecifiers(dir: string, opts: CollectSpecifiersOptions = {}): Set<string> {
     const includeDenoImports = opts.denoImports !== false;
-    const includePackageDependencies = opts.packageDependencies !== false;
     const specs = new Set<string>();
 
     if (includeDenoImports) {
@@ -75,16 +73,14 @@ export function collectSpecifiers(dir: string, opts: CollectSpecifiersOptions = 
         }
     }
 
-    if (includePackageDependencies) {
-        const pkg = readJsonObject(joinPaths(dir, 'package.json'));
-        for (const field of ['dependencies', 'devDependencies', 'optionalDependencies'] as const) {
-            const deps = pkg?.[field];
-            if (!isRecord(deps)) continue;
-            for (const [name, version] of Object.entries(deps)) {
-                if (typeof version !== 'string') continue;
-                const specifier = dependencySpecifier(name, version);
-                if (specifier) specs.add(specifier);
-            }
+    const pkg = readJsonObject(joinPaths(dir, 'package.json'));
+    for (const field of ['dependencies', 'devDependencies', 'optionalDependencies'] as const) {
+        const deps = pkg?.[field];
+        if (!isRecord(deps)) continue;
+        for (const [name, version] of Object.entries(deps)) {
+            if (typeof version !== 'string') continue;
+            const specifier = dependencySpecifier(name, version);
+            if (specifier) specs.add(specifier);
         }
     }
 
