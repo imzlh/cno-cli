@@ -1,6 +1,7 @@
 import { strictEqual, ok } from 'node:assert';
 import type { Server as NetServer } from 'node:net';
 import { isLoopbackPermissionError } from '../_helpers/network.ts';
+import { withTimeout } from '../_helpers/timeout';
 import { createWebSocketFromConnection, WebSocket as SourceWebSocket, type ServerWebSocketConnection } from '../../cno/src/webapi/websocket.ts';
 
 // ============================================================================
@@ -188,14 +189,6 @@ for (const opcode of [1, 2] as const) {
         rejected.send(payload(opcode, MAX_SEND_BYTES - 11));
         await withTimeout(new Promise<void>((resolve) => { rejected.onclose = () => resolve(); }), 5000, 'over-limit close');
         strictEqual(rejectedWrites.length, 0);
-    });
-}
-
-/** Bounded: never let a framing bug hang the suite. */
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error(`timeout: ${label}`)), ms);
-        p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
     });
 }
 

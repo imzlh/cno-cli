@@ -1,5 +1,6 @@
 import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
 import { concatBytes } from '../_helpers/bytes';
+import { withTimeout } from '../_helpers/timeout';
 
 // ============================================================================
 // Web Streams — queuing-strategy validation, source `type` enum, BYOB rejection,
@@ -10,23 +11,6 @@ import { concatBytes } from '../_helpers/bytes';
 // where the two disagreed (see `size`/`highWaterMark` error ordering) the test
 // deliberately asserts only what both agree on.
 // ============================================================================
-
-// A hang is the failure mode these streams defects actually produce, and an awaited
-// promise that never settles reads as a pass to a test runner. Everything that could
-// wedge goes through this.
-const withTimeout = async <T>(p: Promise<T>, ms = 4000, label = 'operation'): Promise<T> => {
-    let timer!: ReturnType<typeof setTimeout>;
-    try {
-        return await Promise.race([
-            p,
-            new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error(`TIMEOUT: ${label} never settled within ${ms}ms`)), ms);
-            }),
-        ]);
-    } finally {
-        clearTimeout(timer);
-    }
-};
 
 const collect = async (rs: ReadableStream<Uint8Array>): Promise<Uint8Array> => {
     const parts: Uint8Array[] = [];
@@ -321,7 +305,7 @@ Deno.test('Streams: startup and erroring preserve lifecycle gates and first reas
             const reader = stream.readable.getReader();
             const writer = stream.writable.getWriter();
             if (enqueue) {
-                deepStrictEqual(await withTimeout(reader.read()), { value: 'seed', done: false });
+                deepStrictEqual(await withTimeout(reader.read(), 4000, 'operation'), { value: 'seed', done: false });
             }
             const reading = observe(reader.read());
             const pending = observe(operation === 'write' ? writer.write('chunk') : writer.close());
@@ -331,13 +315,13 @@ Deno.test('Streams: startup and erroring preserve lifecycle gates and first reas
             strictEqual(pending.state.settled, false, `${operation}: start gates operation`);
             strictEqual(reading.state.settled, false, `${operation}: no premature output`);
             gate.resolve();
-            await withTimeout(Promise.all([pending.done, reading.done]));
+            await withTimeout(Promise.all([pending.done, reading.done]), 4000, 'operation');
             strictEqual(pending.state.fulfilled, true);
             deepStrictEqual(calls, [operation === 'write' ? 'transform' : 'flush']);
             deepStrictEqual(reading.state.value, operation === 'write'
                 ? { value: 'chunk', done: false } : { value: undefined, done: true });
-            if (operation === 'write') await withTimeout(writer.close());
-            await withTimeout(closed.done);
+            if (operation === 'write') await withTimeout(writer.close(), 4000, 'operation');
+            await withTimeout(closed.done, 4000, 'operation');
             strictEqual(closed.state.fulfilled, true);
         }
     }
@@ -396,7 +380,7 @@ Deno.test('Streams: startup and erroring preserve lifecycle gates and first reas
                     if (mode !== 'reject') await expectRejected(ready, expected, `${kind}/${mode}: ready reason`);
                     if (pending) {
                         if (mode === 'abort') {
-                            await withTimeout(pending.done);
+                            await withTimeout(pending.done, 4000, 'operation');
                             if (kind === 'transform' && rejectStart) {
                                 await expectRejected(pending, second, 'transform abort observes readable startup error');
                             } else strictEqual(pending.state.fulfilled, true);
@@ -405,7 +389,7 @@ Deno.test('Streams: startup and erroring preserve lifecycle gates and first reas
                     deepStrictEqual(calls, kind === 'writable' && mode === 'abort' ? [reason] : []);
                     if (reading) {
                         if (mode === 'terminate') {
-                            await withTimeout(reading.done);
+                            await withTimeout(reading.done, 4000, 'operation');
                             deepStrictEqual(reading.state.value, { value: undefined, done: true });
                         } else {
                             const readableReason = mode === 'abort' && rejectStart ? second : expected;
@@ -435,7 +419,7 @@ Deno.test('Streams: startup and erroring preserve lifecycle gates and first reas
                 const writer = stream.getWriter();
                 const closed = observe(writer.closed);
                 const pending = observe(operation === 'write' ? writer.write(1) : writer.close());
-                await withTimeout(entered.promise);
+                await withTimeout(entered.promise, 4000, 'operation');
                 if (action.startsWith('error')) controller.error(first);
                 const abort = action.endsWith('abort')
                     ? observe(writer.abort(action === 'abort' ? first : second)) : null;
@@ -446,14 +430,14 @@ Deno.test('Streams: startup and erroring preserve lifecycle gates and first reas
                 await expectRejected(ready, first, `${operation}/${action}: ready is replaced after error`);
                 if (rejectOperation) gate.reject(second);
                 else gate.resolve();
-                await withTimeout(pending.done);
+                await withTimeout(pending.done, 4000, 'operation');
                 if (rejectOperation) await expectRejected(pending, second, `${operation}: sink rejection`);
                 else strictEqual(pending.state.fulfilled, true, `${operation}: in-flight success`);
                 if (operation === 'close' && !rejectOperation) {
-                    await withTimeout(closed.done);
+                    await withTimeout(closed.done, 4000, 'operation');
                     strictEqual(closed.state.fulfilled, true, 'successful in-flight close wins');
                     if (abort) {
-                        await withTimeout(abort.done);
+                        await withTimeout(abort.done, 4000, 'operation');
                         strictEqual(abort.state.fulfilled, true);
                     }
                 } else {
@@ -464,7 +448,7 @@ Deno.test('Streams: startup and erroring preserve lifecycle gates and first reas
                         } else if (action === 'error-abort') {
                             await expectRejected(abort, first, 'abort preserves prior error');
                         } else {
-                            await withTimeout(abort.done);
+                            await withTimeout(abort.done, 4000, 'operation');
                             strictEqual(abort.state.fulfilled, true);
                         }
                     }
@@ -496,9 +480,9 @@ Deno.test('Streams: startup and erroring preserve lifecycle gates and first reas
         deepStrictEqual(calls, [first]);
         strictEqual(closed.state.settled, false, 'closed waits for sink abort');
         strictEqual(abort.state.settled, false, 'abort waits for sink abort');
-        await withTimeout(writer.abort(second));
+        await withTimeout(writer.abort(second), 4000, 'operation');
         writer.releaseLock();
-        await withTimeout(closed.done);
+        await withTimeout(closed.done, 4000, 'operation');
         strictEqual(closed.state.reason instanceof TypeError, true, 'release rejects old closed promise');
         const reacquired = stream.getWriter();
         await expectRejected(observe(reacquired.closed), first, 'reacquired writer observes terminal error');
@@ -506,10 +490,10 @@ Deno.test('Streams: startup and erroring preserve lifecycle gates and first reas
         else abortGate.resolve();
         if (rejectAbort) await expectRejected(abort, second, 'sink abort rejection');
         else {
-            await withTimeout(abort.done);
+            await withTimeout(abort.done, 4000, 'operation');
             strictEqual(abort.state.fulfilled, true);
         }
-        await withTimeout(reacquired.abort(second));
+        await withTimeout(reacquired.abort(second), 4000, 'operation');
         deepStrictEqual(calls, [first], 'terminal abort does not call sink again');
     }
 

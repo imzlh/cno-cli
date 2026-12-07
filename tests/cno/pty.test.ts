@@ -1,4 +1,5 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
+import { withTimeout } from '../_helpers/timeout';
 
 const process = import.meta.use('process');
 const engine = import.meta.use('engine');
@@ -20,20 +21,6 @@ function closeStream(stream: CModuleStreams.Pipe): void {
     try {
         stream.close();
     } catch {}
-}
-
-async function withTimeout<T>(promise: Promise<T>, ms = 10000): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        return await Promise.race([
-            promise,
-            new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
-            }),
-        ]);
-    } finally {
-        if (timer !== undefined) clearTimeout(timer);
-    }
 }
 
 Deno.test({
@@ -205,7 +192,7 @@ Deno.test({
         const syncStatus = child.waitSync();
         strictEqual(syncStatus.exit_status, 7);
         strictEqual(syncStatus.term_signal, null);
-        const asyncStatus = await withTimeout(pending);
+        const asyncStatus = await withTimeout(pending, 10000);
         strictEqual(asyncStatus.exit_status, 7);
         strictEqual(asyncStatus.term_signal, null);
         const cached = await child.wait();
@@ -228,7 +215,7 @@ Deno.test({
             const ptySyncStatus = ptyChild.waitSync();
             strictEqual(ptySyncStatus.exit_status, 6);
             strictEqual(ptySyncStatus.term_signal, null);
-            const ptyAsyncStatus = await withTimeout(ptyPending);
+            const ptyAsyncStatus = await withTimeout(ptyPending, 10000);
             strictEqual(ptyAsyncStatus.exit_status, 6);
             strictEqual(ptyAsyncStatus.term_signal, null);
         } finally {
@@ -249,7 +236,7 @@ Deno.test({
         const normalWait = child.wait();
         child = undefined;
         engine.gc.run();
-        const normalStatus = await withTimeout(normalWait);
+        const normalStatus = await withTimeout(normalWait, 10000);
         strictEqual(normalStatus.exit_status, 5);
 
         let ptyChild: CModuleProcess.ChildProcess<true> | undefined = spawnOutputPty();
@@ -257,7 +244,7 @@ Deno.test({
         const ptyWait = ptyChild.wait();
         ptyChild = undefined;
         engine.gc.run();
-        const ptyStatus = await withTimeout(ptyWait);
+        const ptyStatus = await withTimeout(ptyWait, 10000);
         strictEqual(ptyStatus.exit_status, 0);
         closeStream(stream);
     },
@@ -281,7 +268,7 @@ Deno.test({
         });
         const wait = pty.wait();
         strictEqual(pty.wait(), wait);
-        const status = await withTimeout(wait);
+        const status = await withTimeout(wait, 10000);
         strictEqual(pty.wait(), wait);
         await tick;
         strictEqual(ticked, true);
@@ -318,7 +305,7 @@ Deno.test({
                 reader.releaseLock();
             }
         })();
-        const [status, total] = await withTimeout(Promise.all([pty.wait(), readAll]));
+        const [status, total] = await withTimeout(Promise.all([pty.wait(), readAll]), 10000);
         strictEqual(status.exitStatus, 0);
         strictEqual(status.termSignal, null);
         ok(total >= 32 * 65536, `expected at least 2 MiB, got ${total}`);
@@ -385,7 +372,7 @@ Deno.test({
                     ...expected,
                 ],
             });
-            const status = await withTimeout(pty.wait());
+            const status = await withTimeout(pty.wait(), 10000);
             strictEqual(status.exitStatus, 0);
             strictEqual(status.termSignal, null);
             deepStrictEqual(JSON.parse(Deno.readTextFileSync(report)), expected);
@@ -420,7 +407,7 @@ Deno.test({
             const initial = pty.getwinsize();
             strictEqual(initial.cols, 120);
             strictEqual(initial.rows, 40);
-            const status = await withTimeout(pty.wait());
+            const status = await withTimeout(pty.wait(), 10000);
             strictEqual(status.exitStatus, 0);
             const text = Deno.readTextFileSync(report);
             const columns = /Columns:\s*(\d+)/.exec(text);
@@ -461,7 +448,7 @@ Deno.test({
             );
         } finally {
             pty.kill('SIGKILL');
-            await withTimeout(pty.wait()).catch(() => {});
+            await withTimeout(pty.wait(), 10000).catch(() => {});
         }
     },
 });
@@ -497,7 +484,7 @@ Deno.test({
             text.includes('EOF_MARKER_A'),
             `child output missing before EOF: ${JSON.stringify(text)}`,
         );
-        const status = await withTimeout(pty.wait());
+        const status = await withTimeout(pty.wait(), 10000);
         strictEqual(status.exitStatus, 0);
         strictEqual(status.termSignal, null);
     },
@@ -655,7 +642,7 @@ Deno.test({
             { cols: pty.getwinsize().cols, rows: pty.getwinsize().rows },
             { cols: 80, rows: 24 },
         );
-        const status = await withTimeout(pty.wait());
+        const status = await withTimeout(pty.wait(), 10000);
         strictEqual(status.exitStatus, 0);
 
         // Drain to EOF so the child is fully reaped and the pipe is done.
