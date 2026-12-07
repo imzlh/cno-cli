@@ -1,5 +1,5 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
-import { commandOptionTokensFor, missingFlagValues, optionValues, parseArgv, parseNodeOptions, splitNodeOptions, tokenizeOptions, unknownFlags, unknownKernelFlags, unknownCommandFlags } from '../../src/cli.ts';
+import { commandOptionTokensFor, flagsFromOptions, missingFlagValues, optionValues, parseArgv, parseNodeOptions, splitNodeOptions, tokenizeOptions, unknownFlags, unknownKernelFlags, unknownCommandFlags } from '../../src/cli';
 import { parseTestChildArgs } from '../../src/commands/test.ts';
 import {
     basename,
@@ -58,7 +58,7 @@ Deno.test('cli: implicit run keeps pre-entry runtime flags separate', () => {
     const cli = parseArgv(['--reload', 'script.ts', '--script-flag']);
     strictEqual(cli.cmd, null);
     strictEqual(cli.flags.reload, undefined);
-    strictEqual(cli.kernelFlags.reload, true);
+    strictEqual(flagsFromOptions(cli.kernelOptions).reload, true);
     deepStrictEqual(cli.positional, ['script.ts', '--script-flag']);
     strictEqual(cli.rawArgs.action, 'run');
     deepStrictEqual(cli.rawArgs.internalArgs, ['--reload']);
@@ -69,12 +69,12 @@ Deno.test('cli: implicit run keeps pre-entry runtime flags separate', () => {
 
 Deno.test('cli: inspect optional value consumes only port-like tokens', () => {
     const withPort = parseArgv(['--inspect', '9333', 'run', 'main.ts']);
-    strictEqual(withPort.kernelFlags.inspect, '9333');
+    strictEqual(flagsFromOptions(withPort.kernelOptions).inspect, '9333');
     deepStrictEqual(withPort.rawArgs.internalArgs, ['--inspect', '9333']);
     strictEqual(withPort.rawArgs.entry, 'main.ts');
 
     const withFile = parseArgv(['--inspect', 'main.ts']);
-    strictEqual(withFile.kernelFlags.inspect, true);
+    strictEqual(flagsFromOptions(withFile.kernelOptions).inspect, true);
     strictEqual(withFile.cmd, null);
     deepStrictEqual(withFile.rawArgs.internalArgs, ['--inspect']);
     deepStrictEqual(withFile.rawArgs.actionArgs, []);
@@ -134,7 +134,7 @@ Deno.test('cli: kernel options in the command region are retained but inactive',
     deepStrictEqual(cli.commandArgs, ['--inspect=9333', '--require', './preload.cjs']);
     deepStrictEqual(cli.scriptArgs, ['--inspect=script']);
     deepStrictEqual(cli.flags, {});
-    deepStrictEqual(cli.kernelFlags, {});
+    deepStrictEqual(cli.kernelOptions, []);
     deepStrictEqual(unknownFlags(cli), []);
 });
 
@@ -270,7 +270,8 @@ Deno.test('cli: repeated Node conditions are preserved and -C requires a value',
         'run',
         'main.ts',
     ]);
-    strictEqual(cli.kernelFlags.conditions, 'development,custom,worker,browser');
+    strictEqual(flagsFromOptions(cli.kernelOptions).conditions, 'development,custom,worker,browser');
+    deepStrictEqual(optionValues(cli.kernelOptions, ['conditions']), ['development', 'custom', 'worker', 'browser']);
     deepStrictEqual(cli.flags, {});
     deepStrictEqual(missingFlagValues(cli), []);
 
@@ -373,7 +374,7 @@ Deno.test('cli: option terminator stops cno flag parsing before entry', () => {
 
     const implicit = parseArgv(['--reload', '--', '--dash-entry.ts', 'arg']);
     strictEqual(implicit.cmd, null);
-    strictEqual(implicit.kernelFlags.reload, true);
+    strictEqual(flagsFromOptions(implicit.kernelOptions).reload, true);
     deepStrictEqual(implicit.positional, ['--dash-entry.ts', 'arg']);
     deepStrictEqual(implicit.rawArgs.internalArgs, ['--reload']);
     deepStrictEqual(implicit.rawArgs.actionArgs, []);
@@ -413,7 +414,7 @@ Deno.test('cli: test child separates runner flags from script args without losin
         reload: true,
         'fail-fast': true,
     });
-    deepStrictEqual(invocation.cli.kernelFlags, { conditions: 'development,custom' });
+    deepStrictEqual(flagsFromOptions(invocation.cli.kernelOptions), { conditions: 'development,custom' });
     deepStrictEqual(invocation.cli.kernelArgs, kernelArgs);
     deepStrictEqual(invocation.cli.commandArgs, commandArgs);
     deepStrictEqual(invocation.scriptArgs, scriptArgs);
@@ -433,7 +434,7 @@ Deno.test('cli: test child preserves command-prefix runtime flags', () => {
         kernelArgs: parent.kernelArgs,
         commandArgs: parent.commandArgs,
     }));
-    deepStrictEqual(invocation.cli.kernelFlags, {
+    deepStrictEqual(flagsFromOptions(invocation.cli.kernelOptions), {
         conditions: 'development',
         inspect: '127.0.0.1:0',
     });
@@ -486,7 +487,7 @@ Deno.test('cli: prefix runtime options are independent of the subcommand', () =>
     deepStrictEqual(before.rawArgs.internalArgs, [
         '--memory-limit=20m', '--no-http', '--conditions=development',
     ]);
-    deepStrictEqual(before.prefixArgs, [
+    deepStrictEqual(before.kernelArgs, [
         '--memory-limit=20m', '--no-http', '--conditions=development',
     ]);
 
@@ -497,7 +498,7 @@ Deno.test('cli: prefix runtime options are independent of the subcommand', () =>
     strictEqual(commandScoped.cmd, 'exec');
     deepStrictEqual(unknownFlags(commandScoped), []);
     deepStrictEqual(commandScoped.flags, {});
-    deepStrictEqual(commandScoped.kernelFlags, {});
+    deepStrictEqual(commandScoped.kernelOptions, []);
     deepStrictEqual(commandScoped.positional, ['tool', '--version']);
 });
 
@@ -520,7 +521,7 @@ Deno.test('cli: prefix runtime options are accepted for every subcommand', () =>
             ...args,
         ]);
         deepStrictEqual(unknownFlags(cli), [], args[0]);
-        deepStrictEqual(cli.prefixFlags, ['memory-limit', 'max-stack-size', 'no-http'], args[0]);
+        deepStrictEqual(cli.kernelOptions.map(option => option.name), ['memory-limit', 'max-stack-size', 'no-http'], args[0]);
     }
 });
 
@@ -623,13 +624,13 @@ Deno.test('cli: all runtime commands share the same Inspector ownership', () => 
             const cli = parseArgv([inspect + '=9333', command, inspect + '=9444', 'entry.ts']);
             deepStrictEqual(cli.kernelArgs, [inspect + '=9333'], command);
             deepStrictEqual(cli.commandArgs, [inspect + '=9444'], command);
-            strictEqual(cli.kernelFlags[inspect.slice(2)], '9333', command);
+            strictEqual(flagsFromOptions(cli.kernelOptions)[inspect.slice(2)], '9333', command);
             strictEqual(cli.flags[inspect.slice(2)], undefined, command);
             deepStrictEqual(unknownFlags(cli), [], command);
         }
     }
     const ipv6 = parseArgv(['--inspect', '[::1]:9333', 'run', 'main.ts']);
-    strictEqual(ipv6.kernelFlags.inspect, '[::1]:9333');
+    strictEqual(flagsFromOptions(ipv6.kernelOptions).inspect, '[::1]:9333');
     strictEqual(ipv6.rawArgs.entry, 'main.ts');
 });
 
@@ -639,7 +640,7 @@ Deno.test('cli: regions preserve independent values and option occurrences', () 
         'run', '--cache-dir', 'command-cache', '--require=ignored.cjs', 'main.ts',
         '--inspect', '--require', 'script-value', '--',
     ]);
-    strictEqual(cli.kernelFlags['cache-dir'], 'kernel-cache');
+    strictEqual(flagsFromOptions(cli.kernelOptions)['cache-dir'], 'kernel-cache');
     strictEqual(cli.flags['cache-dir'], 'command-cache');
     deepStrictEqual(cli.kernelOptions.filter(option => option.name === 'require').map(option => option.value), ['./first.cjs', './second.cjs']);
     deepStrictEqual(cli.scriptArgs, ['--inspect', '--require', 'script-value', '--']);
@@ -655,7 +656,7 @@ Deno.test('cli: missing values are validated before a later occurrence can hide 
     const split = parseArgv(['--cache-dir', 'run', '--cache-dir=command-cache', 'main.ts']);
     // A bare word is a value, including a command name. The parser never guesses
     // that a value is really a command and silently changes ownership.
-    strictEqual(split.kernelFlags['cache-dir'], 'command-cache');
+    strictEqual(flagsFromOptions(split.kernelOptions)['cache-dir'], 'command-cache');
     strictEqual(split.cmd, null);
 });
 
@@ -667,7 +668,7 @@ Deno.test('cli: unknown flag diagnostics preserve their owning region', () => {
     strictEqual(cli.flags.__proto__, 'value');
     const invalidShort = parseArgv(['-inspect', 'run', 'entry.ts']);
     deepStrictEqual(unknownKernelFlags(invalidShort), ['-inspect']);
-    strictEqual(invalidShort.kernelFlags.inspect, undefined);
+    strictEqual(flagsFromOptions(invalidShort.kernelOptions).inspect, undefined);
 });
 
 Deno.test('cli: eval and aliases stop option parsing after source', () => {

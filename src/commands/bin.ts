@@ -2,7 +2,7 @@
 
 import { BinResolver } from '../tasks';
 import { uname } from '../../cts/src/utils/platform';
-import { commandOptionTokensFor, type ParsedCli } from '../cli';
+import { commandOptionTokensFor, flagsFromOptions, type ParsedCli } from '../cli';
 import { ensureNodePolyfills } from './setup';
 
 const os = import.meta.use('os');
@@ -10,7 +10,7 @@ const console = import.meta.use('console');
 const process = import.meta.use('process');
 const asyncfs = import.meta.use('asyncfs');
 
-type BinaryInvocation = Pick<ParsedCli, 'kernelArgs' | 'kernelFlags' | 'flags' | 'commandOptions'>;
+type BinaryInvocation = Pick<ParsedCli, 'kernelArgs' | 'kernelOptions' | 'flags' | 'commandOptions'>;
 
 async function chmodExecutableQuietly(path: string): Promise<void> {
     try {
@@ -26,9 +26,9 @@ export async function spawnBinary(
     env: Record<string, string>,
     cwd: string,
     cacheDir?: string,
-    invocation: BinaryInvocation = { kernelArgs: [], kernelFlags: {}, flags: {}, commandOptions: [] },
+    invocation: BinaryInvocation = { kernelArgs: [], kernelOptions: [], flags: {}, commandOptions: [] },
 ): Promise<number> {
-    const flags = { ...invocation.kernelFlags, ...invocation.flags };
+    const flags = { ...flagsFromOptions(invocation.kernelOptions), ...invocation.flags };
     const requestedCacheDir = cacheDir ?? (typeof flags['cache-dir'] === 'string' ? flags['cache-dir'] : undefined);
     // --lock-dir controls lock persistence only; the executable resolves from cwd.
     const lockDir = typeof flags['lock-dir'] === 'string' ? flags['lock-dir'] : cwd;

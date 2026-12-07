@@ -26,11 +26,8 @@ export interface ParsedCli {
     positional: string[];
     /** Command configuration only. Kernel-only options never enter this map. */
     flags: Flags;
-    kernelFlags: Flags;
     kernelOptions: ParsedOption[];
     commandOptions: ParsedOption[];
-    readonly prefixFlags: string[];
-    readonly prefixArgs: string[];
     rawArgs: NormalizedArgs;
     readonly kernelArgs: string[];
     readonly commandArgs: string[];
@@ -308,10 +305,7 @@ export function parseArgv(argv: string[]): ParsedCli {
         cmd,
         positional,
         flags: flagsFromOptions([...commandOptions.filter(option => registry.get(option.name)?.consumer !== 'kernel'), ...synthetic]),
-        kernelFlags: flagsFromOptions(kernelOptions),
         kernelOptions, commandOptions, rawArgs,
-        get prefixFlags() { return [...new Set(this.kernelOptions.map(option => option.name))]; },
-        get prefixArgs() { return this.rawArgs.kernelArgs; },
         get kernelArgs() { return this.rawArgs.kernelArgs; },
         get commandArgs() { return this.rawArgs.commandArgs; },
         get scriptArgs() { return this.rawArgs.scriptArgs; },

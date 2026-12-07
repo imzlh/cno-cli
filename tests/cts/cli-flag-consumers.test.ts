@@ -2,7 +2,7 @@
 // consumer. See applyMaxOldSpaceSize / flagsToConfig for the measurements.
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { join } from 'node:path';
-import { missingFlagValues, parseArgv, unknownFlags } from '../../src/cli.ts';
+import { flagsFromOptions, missingFlagValues, parseArgv, unknownFlags } from '../../src/cli';
 import { buildCacheConfig } from '../../src/commands/cache-utils.ts';
 import { applyMaxOldSpaceSize, decodeWorkerRuntimeConfig, flagsToConfig, publishWorkerRuntimeConfig, WORKER_RUNTIME_CONFIG_KEYS } from '../../src/config.ts';
 import { effectiveRuntimeFlags, prepareKernel } from '../../src/kernel.ts';
@@ -95,8 +95,8 @@ Deno.test('kernel config: explicit false disables Inspector and runtime switches
     const cli = parseArgv(['--inspect=false', '--no-http=true', 'run', '--no-http=false', 'main.ts']);
     const kernel = await prepareKernel(cli, { inheritNodeOptions: false });
     strictEqual(kernel.inspect, null);
-    strictEqual(cli.kernelFlags.inspect, false);
-    strictEqual(cli.kernelFlags['no-http'], true);
+    strictEqual(flagsFromOptions(cli.kernelOptions).inspect, false);
+    strictEqual(flagsFromOptions(cli.kernelOptions)['no-http'], true);
     strictEqual(cli.flags['no-http'], false);
     strictEqual(flagsToConfig(effectiveRuntimeFlags(kernel, cli.flags)).enableHttp, true);
 });
@@ -331,18 +331,18 @@ Deno.test('cache config: resolution and resource flags are preserved', () => {
 
 Deno.test('cli: --loader belongs to the kernel option region', () => {
     const cli = parseArgv(['--loader=./hook.mjs', 'main.ts']);
-    strictEqual(cli.kernelFlags.loader, './hook.mjs');
+    strictEqual(flagsFromOptions(cli.kernelOptions).loader, './hook.mjs');
     strictEqual(cli.flags.loader, undefined);
     deepStrictEqual(cli.rawArgs.internalArgs, ['--loader=./hook.mjs']);
     strictEqual(cli.rawArgs.entry, 'main.ts');
 
     const spaced = parseArgv(['--loader', './hook.mjs', 'main.ts']);
-    strictEqual(spaced.kernelFlags.loader, './hook.mjs');
+    strictEqual(flagsFromOptions(spaced.kernelOptions).loader, './hook.mjs');
 });
 
 Deno.test('cli: --cwd requires a value and belongs to run/task command regions', () => {
     const cli = parseArgv(['--cwd=/tmp', 'main.ts']);
-    strictEqual(cli.kernelFlags.cwd, '/tmp');
+    strictEqual(flagsFromOptions(cli.kernelOptions).cwd, '/tmp');
     deepStrictEqual(unknownFlags(cli), ['--cwd']);
 
     const spaced = parseArgv(['task', '--cwd', '/tmp', 'build']);
@@ -360,11 +360,11 @@ Deno.test('cli: --cwd requires a value and belongs to run/task command regions',
 
 Deno.test('cli: max-old-space-size accepts both = and space forms', () => {
     const eq = parseArgv(['--max-old-space-size=64', 'main.ts']);
-    strictEqual(eq.kernelFlags['max-old-space-size'], '64');
+    strictEqual(flagsFromOptions(eq.kernelOptions)['max-old-space-size'], '64');
     ok(eq.rawArgs.internalArgs.includes('--max-old-space-size=64'));
 
     const spaced = parseArgv(['--max-old-space-size', '64', 'main.ts']);
-    strictEqual(spaced.kernelFlags['max-old-space-size'], '64');
+    strictEqual(flagsFromOptions(spaced.kernelOptions)['max-old-space-size'], '64');
     strictEqual(spaced.rawArgs.entry, 'main.ts');
 });
 
