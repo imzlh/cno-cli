@@ -126,7 +126,7 @@ Deno.test('module hooks: skipped chains require an explicit short circuit', () =
     }
 });
 
-Deno.test('module hooks: returning an earlier nextResolve result preserves its location', async () => {
+Deno.test('module hooks: adapter preserves resolution identity and forwarded source language', async () => {
     await withTempDir('module-hook-location', async root => {
         const directory = root.replaceAll('\\', '/');
         const parent = joinPaths(directory, 'entry.js');
@@ -138,6 +138,10 @@ Deno.test('module hooks: returning an earlier nextResolve result preserves its l
         const virtualUrl = toFileUrl(virtual);
         const lockedUrl = toFileUrl(joinPaths(directory, 'locked.js'));
         const scopedUrl = `${virtualUrl}?mode=one#scope`;
+        const typed = joinPaths(directory, 'typed.js');
+        const typedUrl = toFileUrl(typed);
+        const json = joinPaths(directory, 'data.json');
+        const jsonUrl = toFileUrl(json);
         const source = `
             import * as self from ${JSON.stringify(firstUrl)};
             export { self };
@@ -147,6 +151,8 @@ Deno.test('module hooks: returning an earlier nextResolve result preserves its l
         Deno.writeTextFileSync(parent, 'export {};');
         Deno.writeTextFileSync(first, source);
         Deno.writeTextFileSync(second, 'export const value = "second";');
+        Deno.writeTextFileSync(typed, 'export const value: number = 42; export const url = import.meta.url;');
+        Deno.writeTextFileSync(json, '{"value":42}');
         const resolver = new ModuleResolver(createConfig({
             cacheDir: joinPaths(directory, '.cache'), disableLock: true, silent: true,
             importMap: { [firstUrl]: toFileUrl(second) },
@@ -165,6 +171,12 @@ Deno.test('module hooks: returning an earlier nextResolve result preserves its l
                 }
                 if (specifier === 'alias' || specifier === firstUrl) return { url: rawUrl, shortCircuit: true };
                 if (specifier === 'text') return { ...nextResolve('./first.js', context), format: 'text' };
+                if (specifier === 'typed-resolve') {
+                    return { ...nextResolve(`${typedUrl}?resolved`, context), format: 'module-typescript' };
+                }
+                if (specifier === 'typed-null') {
+                    return { ...nextResolve(`${typedUrl}?default`, context), format: 'commonjs-typescript' };
+                }
                 if (specifier === './second.js') secondParents.push(context.parentURL);
                 return nextResolve(specifier, context);
             },
@@ -173,6 +185,22 @@ Deno.test('module hooks: returning an earlier nextResolve result preserves its l
                 if (url.startsWith(virtualUrl)) {
                     strictEqual(context.importAttributes?.purpose, 'final-target');
                     return { source: 'export const value = "virtual";', shortCircuit: true };
+                }
+                if (url.startsWith(typedUrl)) {
+                    if (url.endsWith('?module-typescript') || url.endsWith('?commonjs-typescript')) {
+                        const format = url.slice(url.indexOf('?') + 1);
+                        const result = nextLoad(url, { ...context, format });
+                        strictEqual(result.format, format);
+                        return result;
+                    }
+                    if (url.endsWith('?resolved') || url.endsWith('?default')) {
+                        strictEqual(context.format, 'module-typescript');
+                        const result = nextLoad(url, url.endsWith('?default') ? { ...context, format: null } : context);
+                        strictEqual(result.format, 'module-typescript');
+                        return result;
+                    }
+                    if (url.endsWith('?invalid-payload')) return nextLoad(url, { ...context, format: 'json' });
+                    if (url.endsWith('?redirect-payload')) return nextLoad(jsonUrl, context);
                 }
                 return nextLoad(url, context);
             },
@@ -215,6 +243,23 @@ Deno.test('module hooks: returning an earlier nextResolve result preserves its l
 
             resolver.lockStore.setModule({ specPath: lockedUrl, localPath: first, fileKind: 'source' });
             strictEqual(loader.resolveFinalTarget(lockedUrl, parent, options).localPath, first);
+
+            for (const format of ['module-typescript', 'commonjs-typescript']) {
+                const location = runtime.resolve(`${typedUrl}?${format}`, parent);
+                const namespace = await runtime.evaluate(location);
+                strictEqual(namespace.value, 42);
+                strictEqual(namespace.url, `${typedUrl}?${format}`);
+                strictEqual(runtime.requireLocation(location), namespace);
+            }
+            for (const specifier of ['typed-resolve', 'typed-null']) {
+                const location = runtime.resolve(specifier, parent);
+                strictEqual(location.lang, 'ts');
+                strictEqual((await runtime.evaluate(location)).value, 42);
+            }
+            for (const suffix of ['invalid-payload', 'redirect-payload']) {
+                const invalidPayload = loader.resolve(`${typedUrl}?${suffix}`, parent);
+                throws(() => loader.loadSync(invalidPayload), /cannot change the resolved payload kind/);
+            }
         } finally {
             controller.deregister();
             runtime.dispose();
