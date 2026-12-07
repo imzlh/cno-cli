@@ -5,20 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { h2Available } from '@cnojs/http/h2-native';
 import type { ServeHook, ServeResponseInfo } from '../../cno/src/utils/network-hooks';
 import type { InspectorBridge } from '../../src/inspector/bridge';
-
-async function deadline<T>(promise: Promise<T>, message: string, timeout = 2000): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        return await Promise.race([
-            promise,
-            new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error(message)), timeout);
-            }),
-        ]);
-    } finally {
-        if (timer !== undefined) clearTimeout(timer);
-    }
-}
+import { withTimeout } from '../_helpers/timeout';
 
 function address(server: Deno.HttpServer): string {
     const addr = server.addr;
@@ -31,7 +18,7 @@ async function readUntil(connection: Deno.Conn, marker: string): Promise<string>
     const buffer = new Uint8Array(1024);
     let received = '';
     while (!received.includes(marker)) {
-        const size = await deadline(connection.read(buffer), `response never reached ${marker}`);
+        const size = await withTimeout(connection.read(buffer), 2000, `response never reached ${marker}`);
         if (size === null) throw new Error(`connection closed before ${marker}: ${received}`);
         received += decoder.decode(buffer.subarray(0, size));
     }
@@ -43,7 +30,7 @@ Deno.test('Deno.serve: an already aborted signal releases the listener', async (
     controller.abort();
     const server = Deno.serve({ hostname: '127.0.0.1', port: 0, signal: controller.signal }, () => new Response('unused'));
     try {
-        await deadline(server.finished, 'already aborted server kept listening');
+        await withTimeout(server.finished, 2000, 'already aborted server kept listening');
         strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
     } finally {
         await server.shutdown();
@@ -71,7 +58,7 @@ Deno.test('Deno.serve: remoteAddr identifies the accepted client rather than the
     const connection = await Deno.connect({ hostname: addr.hostname, port: addr.port });
     try {
         await connection.write(new TextEncoder().encode('GET / HTTP/1.1\r\nHost: localhost\r\n\r\n'));
-        const remote = await deadline(peer.promise, 'accepted request did not expose its peer');
+        const remote = await withTimeout(peer.promise, 2000, 'accepted request did not expose its peer');
         strictEqual(remote.transport, 'tcp');
         if (remote.transport !== 'tcp') throw new Error('expected TCP peer');
         strictEqual(remote.hostname, connection.localAddr.hostname);
@@ -98,7 +85,7 @@ for (const refAgain of [false, true]) {
         `;
         const child = new Deno.Command(Deno.execPath(), { args: ['eval', source], stdout: 'piped', stderr: 'piped' }).spawn();
         try {
-            const output = await deadline(child.output(), 'listener ownership child did not exit');
+            const output = await withTimeout(child.output(), 2000, 'listener ownership child did not exit');
             strictEqual(output.code, 0, new TextDecoder().decode(output.stderr));
             strictEqual(new TextDecoder().decode(output.stdout), refAgain ? 'ready\ntimer\n' : 'ready\n');
         } finally {
@@ -144,10 +131,10 @@ Deno.test('Deno.serve: producer cancellation cannot stall failed response comple
     const response = fetch(address(server)).then(result => result.arrayBuffer());
     void response.catch(() => {});
     try {
-        await deadline(cancelled.promise, 'response producer was not cancelled');
-        ok(await deadline(completed.promise, 'completion waited for producer cancellation') instanceof Deno.errors.Interrupted);
+        await withTimeout(cancelled.promise, 2000, 'response producer was not cancelled');
+        ok(await withTimeout(completed.promise, 2000, 'completion waited for producer cancellation') instanceof Deno.errors.Interrupted);
         strictEqual(body.locked, false);
-        await deadline(server.shutdown(), 'shutdown waited for producer cancellation');
+        await withTimeout(server.shutdown(), 2000, 'shutdown waited for producer cancellation');
         await rejects(() => response);
     } finally {
         cleanup.resolve();
@@ -163,7 +150,7 @@ Deno.test('Deno.serve: HEAD completes while the unused producer is still cancell
     });
     const server = Deno.serve({ hostname: '127.0.0.1', port: 0 }, () => new Response(body));
     try {
-        const response = await deadline(fetch(address(server), { method: 'HEAD' }), 'HEAD waited for producer cleanup');
+        const response = await withTimeout(fetch(address(server), { method: 'HEAD' }), 2000, 'HEAD waited for producer cleanup');
         strictEqual(response.status, 200);
         strictEqual(await response.text(), '');
         strictEqual(cancelled, true);
@@ -186,7 +173,7 @@ Deno.test('Deno.serve: a throwing onError terminates its response and leaves the
         throw new Error('handler failed');
     });
     try {
-        await deadline(rejects(() => fetch(address(server))), 'failed response stayed open');
+        await withTimeout(rejects(() => fetch(address(server))), 2000, 'failed response stayed open');
         ok(await completed.promise instanceof Deno.errors.Interrupted);
         strictEqual(errors.length, 1);
         strictEqual(await (await fetch(`${address(server)}/healthy`)).text(), 'healthy');
@@ -219,17 +206,17 @@ Deno.test(`Deno.serve: cancelling a partial ${framing} body preserves its respon
         const head = framing === 'content-length' ? 'Content-Length: 10' : 'Transfer-Encoding: chunked';
         const partial = framing === 'content-length' ? 'partial' : '7\r\npartial\r\n';
         await connection.write(encoder.encode(`POST /upload HTTP/1.1\r\nHost: localhost\r\n${head}\r\n\r\n${partial}`));
-        await deadline(cancelled.promise, 'body cancellation hung');
+        await withTimeout(cancelled.promise, 2000, 'body cancellation hung');
         const response = await readUntil(connection, 'accepted');
         ok(response.includes('HTTP/1.1 200 '), response);
-        strictEqual(await deadline(completed.promise, 'cancelled request never completed'), undefined);
+        strictEqual(await withTimeout(completed.promise, 2000, 'cancelled request never completed'), undefined);
         const tail = framing === 'content-length' ? 'end' : '3\r\nend\r\n0\r\n\r\n';
         await connection.write(encoder.encode(`${tail}GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`));
         const nextResponse = await readUntil(connection, 'healthy');
         ok(nextResponse.includes('HTTP/1.1 200 '), nextResponse);
     } finally {
         connection.close();
-        await deadline(server.shutdown(), 'cancelled upload blocked shutdown');
+        await withTimeout(server.shutdown(), 2000, 'cancelled upload blocked shutdown');
     }
 });
 }
@@ -251,8 +238,8 @@ Deno.test('Deno.serve: a response can finish when a retained H1 body is cancelle
         await connection.write(encoder.encode(
             'POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\npartial',
         ));
-        const reader = await deadline(readerReady.promise, 'request body reader was not retained');
-        await deadline(handlerReturned.promise, 'handler did not return');
+        const reader = await withTimeout(readerReady.promise, 2000, 'request body reader was not retained');
+        await withTimeout(handlerReturned.promise, 2000, 'handler did not return');
         await reader.cancel('stop upload after handler return');
         const response = await readUntil(connection, 'accepted');
         ok(response.includes('HTTP/1.1 200 '), response);
@@ -264,7 +251,7 @@ Deno.test('Deno.serve: a response can finish when a retained H1 body is cancelle
         ok(nextResponse.includes('HTTP/1.1 200 '), nextResponse);
     } finally {
         connection.close();
-        await deadline(server.shutdown(), 'retained-body cancellation blocked shutdown');
+        await withTimeout(server.shutdown(), 2000, 'retained-body cancellation blocked shutdown');
     }
 });
 
@@ -298,16 +285,16 @@ Deno.test('Deno.serve: retained bodies stay with their own keep-alive requests',
             + 'POST /cancel HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\ndrop'
             + 'POST /current HTTP/1.1\r\nHost: localhost\r\nContent-Length: 8\r\n\r\nnew-',
         ));
-        await deadline(currentStarted.promise, 'connection did not advance to the third request');
+        await withTimeout(currentStarted.promise, 2000, 'connection did not advance to the third request');
         await previous.get('/cancel')!.body!.cancel();
-        strictEqual(await deadline(previous.get('/read')!.text(), 'old body waited for new upload'), 'old');
+        strictEqual(await withTimeout(previous.get('/read')!.text(), 2000, 'old body waited for new upload'), 'old');
         await connection.write(encoder.encode('body'));
         readCurrent.resolve();
-        strictEqual(await deadline(currentBody.promise, 'old cancellation interrupted new upload'), 'new-body');
+        strictEqual(await withTimeout(currentBody.promise, 2000, 'old cancellation interrupted new upload'), 'new-body');
     } finally {
         readCurrent.resolve();
         connection.close();
-        await deadline(server.shutdown(), 'keep-alive connection did not release');
+        await withTimeout(server.shutdown(), 2000, 'keep-alive connection did not release');
     }
 });
 
@@ -330,7 +317,7 @@ Deno.test('Deno.serve: a rejected upgrade response fails the returned WebSocket'
             'GET /upgrade HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
             + 'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
         ));
-        await deadline(closed.promise, 'failed upgrade stayed CONNECTING');
+        await withTimeout(closed.promise, 2000, 'failed upgrade stayed CONNECTING');
         strictEqual(socket!.readyState, WebSocket.CLOSED);
         strictEqual(errors, 1);
     } finally {
@@ -351,7 +338,7 @@ Deno.test('Deno.serve: response observers report normal and upgrade headers exac
             stdout: 'piped', stderr: 'piped',
         }).spawn();
         try {
-            const output = await deadline(child.output(), 'response observer child did not exit', 10000);
+            const output = await withTimeout(child.output(), 10000, 'response observer child did not exit');
             strictEqual(output.code, 0, new TextDecoder().decode(output.stderr));
             ok(new TextDecoder().decode(output.stdout).includes('ok Deno.serve: response observers'));
         } finally {
@@ -383,7 +370,7 @@ Deno.test('Deno.serve: response observers report normal and upgrade headers exac
                 status: 201, statusText: 'Created', headers: { 'x-observed': 'normal' },
             });
         });
-        const normal = await deadline(fetch(`${address(server)}/normal`), 'normal response did not arrive');
+        const normal = await withTimeout(fetch(`${address(server)}/normal`), 2000, 'normal response did not arrive');
         strictEqual(normal.status, 201);
         strictEqual(await normal.text(), 'observed');
         const addr = server.addr as Deno.NetAddr;
@@ -399,7 +386,7 @@ Deno.test('Deno.serve: response observers report normal and upgrade headers exac
             const colon = line.indexOf(':');
             if (colon > 0) upgradeHeaders.set(line.slice(0, colon), line.slice(colon + 1).trim());
         }
-        await deadline(Promise.all(completed), 'response completion did not finish');
+        await withTimeout(Promise.all(completed), 2000, 'response completion did not finish');
         strictEqual(completed.length, 2);
         strictEqual(responses.length, 2, 'each response must be observed once');
         const normalEvent = responses.find(info => new URL(info.url).pathname === '/normal');
@@ -455,10 +442,10 @@ Deno.test({
     const addr = server.addr as Deno.NetAddr;
     const session = http2.connect(`https://${addr.hostname}:${addr.port}`, { rejectUnauthorized: false });
     try {
-        await deadline(new Promise<void>((resolve, reject) => {
+        await withTimeout(new Promise<void>((resolve, reject) => {
             session.once('connect', resolve);
             session.once('error', reject);
-        }), 'H2 session did not connect');
+        }), 2000, 'H2 session did not connect');
         const upload = session.request({ ':method': 'POST', ':path': '/upload' });
         const uploadChunks: Buffer[] = [];
         upload.on('data', chunk => uploadChunks.push(chunk));
@@ -468,10 +455,10 @@ Deno.test({
         });
         void uploadDone.catch(() => {});
         upload.write('partial');
-        await deadline(cancelled.promise, 'H2 cancellation did not run');
-        await deadline(uploadDone, 'cancelling H2 input discarded its response');
+        await withTimeout(cancelled.promise, 2000, 'H2 cancellation did not run');
+        await withTimeout(uploadDone, 2000, 'cancelling H2 input discarded its response');
         strictEqual(Buffer.concat(uploadChunks).toString(), payload);
-        strictEqual(await deadline(completed.promise, 'H2 response completion stayed pending'), undefined);
+        strictEqual(await withTimeout(completed.promise, 2000, 'H2 response completion stayed pending'), undefined);
         const request = session.request({ ':path': '/healthy' });
         const chunks: Buffer[] = [];
         request.on('data', chunk => chunks.push(chunk));
@@ -480,7 +467,7 @@ Deno.test({
             request.once('error', reject);
         });
         request.end();
-        await deadline(done, 'another H2 stream stopped after body cancellation');
+        await withTimeout(done, 2000, 'another H2 stream stopped after body cancellation');
         strictEqual(Buffer.concat(chunks).toString(), 'healthy');
     } finally {
         session.destroy();
