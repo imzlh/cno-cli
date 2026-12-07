@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { withServer } from '../_helpers/network.ts';
 import { writeCachedNpmMeta, writeCachedNpmPackage } from '../_helpers/npm-fixture.ts';
@@ -408,6 +409,12 @@ Deno.test({ name: 'cli stage: npm configuration expands project values independe
             await Deno.writeTextFile(join(nested, '.npmrc'), decoyConfig);
             await Deno.writeTextFile(join(caller, '.npmrc'), decoyConfig);
             const entry = join(nested, 'main.ts');
+            const standalone = join(root, 'standalone.ts');
+            await Deno.writeTextFile(standalone, `
+                const os = import.meta.use('os');
+                os.args.splice(1, os.args.length - 1, ...Deno.args);
+                await import(${JSON.stringify(new URL('../../cts/main.ts', import.meta.url).href)});
+            `);
             await Deno.writeTextFile(entry, `
                 Deno.chdir(${JSON.stringify(caller)});
                 const specifier = ${JSON.stringify(`npm:${packageName}@1.0.0`)};
@@ -436,8 +443,22 @@ Deno.test({ name: 'cli stage: npm configuration expands project values independe
                 strictEqual(executed.stdout.trim(), 'LOADED:PROJECT');
                 ok(existsSync(join(runCacheDir, 'npm', `${packageName}@1.0.0`, 'index.js')));
             }
-            strictEqual(requests.filter(path => path === metadataPath).length, 6);
-            strictEqual(requests.filter(path => path === tarballPath).length, 6);
+            for (const context of [
+                { name: 'nested', cwd: nested, entry: 'main.ts' },
+                { name: 'external', cwd: caller, entry },
+                { name: 'url', cwd: caller, entry: pathToFileURL(entry).href },
+            ]) {
+                const cacheDir = join(root, `standalone-cache-${context.name}`);
+                const executed = await runCno([
+                    'run', '--no-lock', standalone, 'run', '--no-lock',
+                    `--lock-dir=${join(root, 'lock-external')}`, context.entry,
+                ], context.cwd, { ...env, CTS_CACHE_DIR: cacheDir });
+                strictEqual(executed.code, 0, executed.stdout + executed.stderr);
+                strictEqual(executed.stdout.trim(), 'LOADED:PROJECT');
+                ok(existsSync(join(cacheDir, 'npm', `${packageName}@1.0.0`, 'index.js')));
+            }
+            strictEqual(requests.filter(path => path === metadataPath).length, 9);
+            strictEqual(requests.filter(path => path === tarballPath).length, 9);
             strictEqual(requests.some(path => path.startsWith('/fallback/')), false);
             strictEqual(requests.some(path => path.includes('unrelated-project-dependency')), false);
         });

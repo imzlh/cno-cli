@@ -1,6 +1,6 @@
 import { createModuleRequire, installModuleLoader } from '../../cno/src/node/_internal/module-loader';
 import { createModuleLoaderHost } from '../../cno/src/node/_internal/module-loader-host';
-import { createConfig } from '../../cts/src/config';
+import { createConfig, findProjectRoot } from '../../cts/src/config';
 import { formatError } from '../../cts/src/errors';
 import { LoaderExtensions } from '../../cts/src/extensions/registry';
 import { ImportScanner } from '../../cts/src/import-scanner';
@@ -19,13 +19,12 @@ import { V4Runtime } from '../../cts/src/runtime/v4';
 import { Transformer } from '../../cts/src/source/transform';
 import { createCompilerCache } from '../../cts/src/source/compiler-options';
 import { ModuleOperation, type ConfigOptions, type RuntimeConfig } from '../../cts/src/types';
-import { dirname, isAbsolute, joinPaths, normalizePath, resolvePath, toFileUrl, toPosixPath } from '../../cts/src/utils/path';
+import { dirname, isAbsolute, normalizePath, toFileUrl } from '../../cts/src/utils/path';
 import { log } from '../../cts/src/utils/log';
 import { CHANNEL_REQUEST_EXIT_CODE, RUNTIME_CHANNEL_NAMESPACE } from '../channels';
 
 const engine = import.meta.use('engine');
 const evbus = import.meta.use('evbus');
-const fs = import.meta.use('fs');
 const os = import.meta.use('os');
 const worker = import.meta.use('worker');
 
@@ -40,18 +39,6 @@ export interface LoaderApplication {
 
 export interface LoaderApplicationOptions {
     readonly execution?: boolean;
-}
-
-function findProjectRoot(start: string): string | undefined {
-    let directory = resolvePath(toPosixPath(start));
-    for (;;) {
-        for (const name of ['deno.json', 'deno.jsonc', 'package.json']) {
-            if (fs.exists(joinPaths(directory, name))) return directory;
-        }
-        const parent = dirname(directory);
-        if (parent === directory) return undefined;
-        directory = parent;
-    }
 }
 
 function lockTarget(config: RuntimeConfig, entryDir: string): { directory: string; readOnly: boolean } {
