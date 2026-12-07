@@ -23,8 +23,6 @@ Deno.test({ name: 'node-pty: runs shell when native addon exists or reports miss
         return;
     }
 
-    ok(typeof api.spawn === 'function', 'node-pty should export spawn');
-
     const shell = Deno.build.os === 'windows' ? 'cmd.exe' : 'sh';
     const args = Deno.build.os === 'windows'
         ? ['/d', '/s', '/c', 'echo cno-node-pty']

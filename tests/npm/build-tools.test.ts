@@ -1,11 +1,7 @@
 import { ok } from 'node:assert';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp';
-
-function makeTempDir(name: string): string {
-    return Deno.makeTempDirSync({ prefix: `cno-${name}-` });
-}
 
 Deno.test({ name: 'rollup: bundles virtual ESM modules', timeout: 30000 }, async () => {
     const { rollup } = await import('npm:rollup');
@@ -76,29 +72,24 @@ Deno.test({ name: 'esbuild: transforms TypeScript through platform binary packag
     await esbuild.stop?.();
 });
 
-Deno.test({ name: 'esbuild: bundles disk entry through platform binary package', timeout: 30000 }, async () => {
-    const root = makeTempDir('esbuild-disk');
-    try {
-        const srcDir = join(root, 'src');
-        const outFile = join(root, 'out', 'bundle.js');
-        mkdirSync(srcDir, { recursive: true });
-        mkdirSync(join(root, 'out'), { recursive: true });
-        writeFileSync(join(srcDir, 'dep.ts'), 'export const value: number = 7;\n');
-        writeFileSync(join(srcDir, 'entry.ts'), 'import { value } from "./dep"; console.log(value * 6);\n');
+Deno.test({ name: 'esbuild: bundles disk entry through platform binary package', timeout: 30000 }, () => withTempDir('esbuild-disk', async (root) => {
+    const srcDir = join(root, 'src');
+    const outFile = join(root, 'out', 'bundle.js');
+    mkdirSync(srcDir, { recursive: true });
+    mkdirSync(join(root, 'out'), { recursive: true });
+    writeFileSync(join(srcDir, 'dep.ts'), 'export const value: number = 7;\n');
+    writeFileSync(join(srcDir, 'entry.ts'), 'import { value } from "./dep"; console.log(value * 6);\n');
 
-        const esbuild = await import('npm:esbuild');
-        await esbuild.build({
-            entryPoints: [join(srcDir, 'entry.ts')],
-            bundle: true,
-            outfile: outFile,
-            platform: 'node',
-            format: 'cjs',
-            logLevel: 'silent',
-        });
-        const output = readFileSync(outFile, 'utf8');
-        ok(output.includes('value * 6'), `bundle should include entry expression: ${output}`);
-        await esbuild.stop?.();
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    const esbuild = await import('npm:esbuild');
+    await esbuild.build({
+        entryPoints: [join(srcDir, 'entry.ts')],
+        bundle: true,
+        outfile: outFile,
+        platform: 'node',
+        format: 'cjs',
+        logLevel: 'silent',
+    });
+    const output = readFileSync(outFile, 'utf8');
+    ok(output.includes('value * 6'), `bundle should include entry expression: ${output}`);
+    await esbuild.stop?.();
+}));

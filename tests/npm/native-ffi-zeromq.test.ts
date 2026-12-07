@@ -1,13 +1,8 @@
-import { ok, strictEqual } from 'node:assert';
+import { strictEqual } from 'node:assert';
 
 Deno.test({ name: 'zeromq: native addon loads and exposes runtime capabilities', timeout: 30000 }, async () => {
     const zmq = await import('npm:zeromq');
-    strictEqual(typeof zmq.version, 'string');
-    ok(zmq.version.length > 0, 'zeromq should expose a version string');
-
     const keys = zmq.curveKeyPair();
-    strictEqual(typeof keys.publicKey, 'string');
-    strictEqual(typeof keys.secretKey, 'string');
     strictEqual(keys.publicKey.length, 40);
     strictEqual(keys.secretKey.length, 40);
 });

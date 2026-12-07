@@ -1,12 +1,8 @@
 import { ok, strictEqual } from 'node:assert';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp';
-
-function makeTempDir(name: string): string {
-    return Deno.makeTempDirSync({ prefix: `cno-${name}-` });
-}
 
 function readFirstJsFile(dir: string): string {
     const entries = readdirSync(dir, { withFileTypes: true });
@@ -80,8 +76,7 @@ Deno.test({ name: 'vite: builds a disk app through rolldown/native resolver path
     ok(js.includes('20 + 2') || js.includes('22'), `vite output should include bundled dependency value: ${js}`);
 }));
 
-Deno.test({ name: 'vite: dev server serves transformed TypeScript from disk', timeout: 90000 }, async () => {
-    const root = makeTempDir('vite-dev');
+Deno.test({ name: 'vite: dev server serves transformed TypeScript from disk', timeout: 90000 }, () => withTempDir('vite-dev', async (root) => {
     const port = await getFreePort();
     let server: any;
     try {
@@ -112,9 +107,8 @@ Deno.test({ name: 'vite: dev server serves transformed TypeScript from disk', ti
         ok(transformed.body.includes('const value = 42'), `vite should transform TypeScript: ${transformed.body}`);
     } finally {
         if (server) await server.close();
-        rmSync(root, { recursive: true, force: true });
     }
-});
+}));
 
 Deno.test({ name: 'webpack: compiles a disk ESM entry with default CJS exports shape', timeout: 90000 }, () => withTempDir('webpack-app', async (root) => {
     mkdirSync(join(root, 'src'), { recursive: true });

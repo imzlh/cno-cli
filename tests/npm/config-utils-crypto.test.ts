@@ -3,16 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-Deno.test({ name: 'cheerio: loads server DOM parser dependencies', timeout: 30000 }, async () => {
-    const cheerio = await import('npm:cheerio');
-    const $ = cheerio.load('<ul><li data-id="a">one</li><li data-id="b">two</li></ul>');
-    strictEqual($('li').length, 2);
-    strictEqual($('li[data-id="b"]').text(), 'two');
-});
-
 Deno.test({ name: 'cheerio: mutates nested DOM and serializes attributes', timeout: 30000 }, async () => {
     const cheerio = await import('npm:cheerio');
-    const $ = cheerio.load('<main><article><h1>Title</h1><p class="body">hello</p></article></main>');
+    const $ = cheerio.load('<ul><li data-id="a">one</li><li data-id="b">two</li></ul>'
+        + '<main><article><h1>Title</h1><p class="body">hello</p></article></main>');
+    strictEqual($('li').length, 2);
+    strictEqual($('li[data-id="b"]').text(), 'two');
 
     $('article').attr('data-state', 'ready');
     $('p.body').append(' <strong>world</strong>');
@@ -108,7 +104,6 @@ Deno.test({ name: 'bcryptjs: hashes and compares passwords in pure JS', timeout:
 Deno.test({ name: 'bcrypt: loads native addon and compares passwords', timeout: 30000 }, async () => {
     const mod = await import('npm:bcrypt');
     const bcrypt = mod.default ?? mod;
-    ok(typeof bcrypt.hash === 'function', 'bcrypt should expose hash');
     const hash = await bcrypt.hash('secret', 4);
     strictEqual(await bcrypt.compare('secret', hash), true);
 });
