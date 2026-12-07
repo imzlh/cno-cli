@@ -15,19 +15,16 @@ Deno.test('zlib: inflateSync info reports consumed bytes before trailing data', 
     strictEqual(result.engine.bytesWritten, compressed.byteLength);
 });
 
-Deno.test('zlib: empty buffer round-trips', () => {
-    const gz = zlib.gzipSync(new Uint8Array(0));
-    const back = zlib.gunzipSync(gz);
-    strictEqual(back.length, 0);
-});
-
-Deno.test('zlib: large buffer round-trips', () => {
-    const big = new Uint8Array(1_000_000);
-    for (let i = 0; i < big.length; i++) big[i] = i & 0xff;
-    const gz = zlib.gzipSync(big);
-    ok(gz.length < big.length, 'compressed should be smaller than random-ish data');
-    const back = zlib.gunzipSync(gz);
-    ok(back.equals(big));
+Deno.test('zlib: empty and large buffers round-trip', () => {
+    for (const size of [0, 1_000_000]) {
+        const input = new Uint8Array(size);
+        for (let index = 0; index < input.length; index++) input[index] = index & 0xff;
+        const compressed = zlib.gzipSync(input);
+        if (size > 0) ok(compressed.length < input.length, 'compressed should be smaller than random-ish data');
+        const output = zlib.gunzipSync(compressed);
+        strictEqual(output.length, size);
+        ok(output.equals(input));
+    }
 });
 
 function brotliNativeAvailable(): boolean {
@@ -156,10 +153,6 @@ Deno.test('zlib: streaming gunzip pipeline finishes split gzip payload', async (
     strictEqual(Buffer.concat(chunks).toString('utf8'), 'streamed-ok');
 });
 
-Deno.test('zlib: callback APIs require a callback', () => {
-    throws(() => (zlib.gzip as any)(Buffer.from('x')), TypeError);
-});
-
 Deno.test('zlib upstream: BrotliDecompress accepts a split compressed frame', async () => {
     if (!brotliNativeAvailable()) return;
     const compressed = zlib.brotliCompressSync('split-brotli-payload');
@@ -201,7 +194,8 @@ Deno.test('zlib upstream: flush, reset, params, and close are functional', async
     }
 });
 
-Deno.test('zlib upstream: callback validates options synchronously and fires asynchronously', async () => {
+Deno.test('zlib upstream: callback is required, validates options synchronously and fires asynchronously', async () => {
+    throws(() => Reflect.apply(zlib.gzip, undefined, [Buffer.from('x')]), TypeError);
     throws(() => zlib.gzip('x', { level: 100 }, () => {}), RangeError);
     let synchronous = true;
     await new Promise<void>((resolve, reject) => {

@@ -21,15 +21,11 @@ const codecs = [
 ];
 
 for (const codec of codecs) {
-    Deno.test(`zlib: ${codec.name} decodes bytewise and split-header writes`, async () => {
+    Deno.test(`zlib: ${codec.name} decodes split input and validates completion with finishFlush`, async () => {
         const packed = codec.pack(payload);
         const chunks = Array.from(packed, (byte) => Buffer.from([byte]));
         deepStrictEqual(await decode(codec.create(), chunks), payload);
         deepStrictEqual(await decode(codec.create(), [packed.subarray(0, 1), packed.subarray(1, 3)], packed.subarray(3)), payload);
-    });
-
-    Deno.test(`zlib: ${codec.name} validates completion and honors finishFlush`, async () => {
-        const packed = codec.pack(payload);
         const partial = packed.subarray(0, packed.length - 1);
         await rejects(decode(codec.create(), [partial]), { code: 'Z_BUF_ERROR' });
         const allowed = await decode(codec.create({ finishFlush: zlib.constants.Z_SYNC_FLUSH }), [partial]);

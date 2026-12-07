@@ -24,19 +24,14 @@ Deno.test('zlib: info:true returns {buffer, engine} from every one-shot', () => 
         strictEqual(r.engine.bytesWritten, input.length, `${fn}: engine.bytesWritten`);
         // Node releases the native handle on the returned engine.
         strictEqual(r.engine._handle, null, `${fn}: engine._handle must be null`);
+        if (fn === 'gzipSync') {
+            ok(r.buffer.length > 0 && r.buffer.length < IN.length, `compressed ${r.buffer.length}`);
+            const decoded = zlib.gunzipSync(r.buffer, { info: true }) as unknown as Info;
+            strictEqual(decoded.buffer.length, IN.length);
+            strictEqual(decoded.buffer.toString(), IN.toString());
+            strictEqual(decoded.engine.bytesWritten, r.buffer.length);
+        }
     }
-});
-
-Deno.test('zlib: info:true round-trips and reports the real byte counts', () => {
-    const c = zlib.gzipSync(IN, { info: true }) as unknown as Info;
-    // The compressed payload must be shorter than the input and must decode back.
-    ok(c.buffer.length > 0 && c.buffer.length < IN.length, `compressed ${c.buffer.length}`);
-    strictEqual(c.engine.bytesWritten, IN.length);
-    const d = zlib.gunzipSync(c.buffer, { info: true }) as unknown as Info;
-    strictEqual(d.buffer.length, IN.length);
-    strictEqual(d.buffer.toString(), IN.toString());
-    // The decompressor was fed the compressed bytes.
-    strictEqual(d.engine.bytesWritten, c.buffer.length);
 });
 
 Deno.test('zlib: info absent or false still returns a bare Buffer', () => {
