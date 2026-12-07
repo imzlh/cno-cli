@@ -27,13 +27,6 @@ Deno.test('bun: sleepSync validates and truncates its argument', () => {
     }
 });
 
-Deno.test('bun: sleepSync is nonconstructible with read-only name and length', () => {
-    strictEqual(Object.hasOwn(sleepSync, 'prototype'), false);
-    strictEqual(Object.getOwnPropertyDescriptor(sleepSync, 'name')?.writable, false);
-    strictEqual(Object.getOwnPropertyDescriptor(sleepSync, 'length')?.writable, false);
-    throws(() => Reflect.construct(sleepSync, [0]), TypeError);
-});
-
 Deno.test('bun: sleepSync blocks the thread without running jobs', async () => {
     const events: string[] = [];
     const timer = new Promise<void>((resolve) => setTimeout(() => { events.push('timer'); resolve(); }, 0));

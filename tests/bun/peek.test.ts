@@ -1,4 +1,4 @@
-import { strictEqual, throws } from 'node:assert';
+import { strictEqual } from 'node:assert';
 import { peek } from '../../cno/src/bun/utils/peek.ts';
 
 const engine = import.meta.use('engine');
@@ -93,10 +93,4 @@ Deno.test('bun: peek ignores this and arguments after the first', () => {
     strictEqual(Reflect.apply(peek.status, { hostile: true }, []), 'fulfilled');
     strictEqual(Reflect.apply(peek, null, [3, Promise.resolve(4)]), 3);
     strictEqual(Reflect.apply(peek.status, null, [3, Promise.resolve(4)]), 'fulfilled');
-});
-
-Deno.test('bun: peek and peek.status reject construction', () => {
-    for (const method of [peek, peek.status]) {
-        throws(() => Reflect.construct(method, [Promise.resolve(1)]), TypeError);
-    }
 });

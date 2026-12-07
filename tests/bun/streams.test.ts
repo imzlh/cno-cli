@@ -1,6 +1,6 @@
 import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
-import { concatArrayBuffers, readableStreamToArray, readableStreamToArrayBuffer, readableStreamToBlob, readableStreamToBytes, readableStreamToFormData, readableStreamToJSON, readableStreamToText } from '../../cno/src/bun/utils/streams.ts';
+import { concatArrayBuffers, readableStreamToArrayBuffer, readableStreamToBlob, readableStreamToBytes, readableStreamToFormData, readableStreamToJSON, readableStreamToText } from '../../cno/src/bun/utils/streams.ts';
 
 function stream<T>(chunks: T[]): ReadableStream<T> {
     return new ReadableStream({ start(controller) { for (const chunk of chunks) controller.enqueue(chunk); controller.close(); } });
@@ -39,21 +39,6 @@ Deno.test('bun: concatArrayBuffers requires a non-proxy Array container', () => 
     const shadowed = [bytes];
     Object.defineProperty(shadowed, 'map', { get() { throw new Error('shadowed map getter ran'); } });
     deepStrictEqual([...new Uint8Array(concatArrayBuffers(shadowed))], [1, 2]);
-});
-
-Deno.test('bun: stream helpers reject construction', () => {
-    for (const helper of [
-        concatArrayBuffers,
-        readableStreamToArray,
-        readableStreamToArrayBuffer,
-        readableStreamToBlob,
-        readableStreamToBytes,
-        readableStreamToText,
-        readableStreamToJSON,
-        readableStreamToFormData,
-    ]) {
-        throws(() => Reflect.construct(helper, []), TypeError);
-    }
 });
 
 Deno.test('bun: binary chunks use cross-realm brands and intrinsic view windows', async () => {

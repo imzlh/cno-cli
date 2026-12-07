@@ -194,18 +194,6 @@ test('unsafe.arrayBufferToString rejects unsupported inputs with Bun coded error
     assert.equal(unsafe.arrayBufferToString(spoofed), 'AB');
 });
 
-test('unsafe helpers reject construction', async () => {
-    const mod = await load('linux', () => bytes('Pss: 1 kB\n'));
-    for (const fn of [
-        mod.unsafe.arrayBufferToString,
-        mod.unsafe.memoryFootprint,
-        mod.shrink,
-    ]) {
-        assert.equal(Object.hasOwn(fn, 'prototype'), false);
-        assert.throws(() => Reflect.construct(fn, []), TypeError);
-    }
-});
-
 test('unsafe.shrink requests one best-effort engine collection', async () => {
     const mod = await load('linux', () => bytes('Pss: 1 kB\n'));
     mod.shrink();

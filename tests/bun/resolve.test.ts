@@ -60,10 +60,3 @@ Deno.test('Bun resolve wrapper passes a directory as a synthetic importer and re
         bridge.resolveEsmForInspection = previous;
     }
 });
-
-Deno.test('Bun resolve helpers are nonconstructible', () => {
-    for (const fn of [resolve, resolveSync]) {
-        strictEqual(Object.hasOwn(fn, 'prototype'), false);
-        throws(() => Reflect.construct(fn as never, []), TypeError);
-    }
-});

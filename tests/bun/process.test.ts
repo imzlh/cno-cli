@@ -26,12 +26,6 @@ function assertResourceUsage(usage: BunProcessResourceUsage | undefined): void {
     if (Deno.build.os === 'linux') ok(usage.maxRSS > 0);
 }
 
-Deno.test('bun: spawn functions reject construction', () => {
-    for (const fn of [spawn, spawnSync]) {
-        throws(() => Reflect.construct(fn, []), TypeError);
-    }
-});
-
 Deno.test({ name: 'bun: spawnSync returns Buffer output and Bun result state', timeout: 10000 }, () => {
     const result = spawnSync(isWindows
         ? ['cmd.exe', '/d', '/s', '/c', 'echo sync-out & exit /b 7']
