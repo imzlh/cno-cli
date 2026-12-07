@@ -3,6 +3,7 @@ import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { makePosixTempDir } from '../../_helpers/temp.ts';
+import { LockStore } from '../../../cts/src/lock.ts';
 import { PayloadKind } from '../../../cts/src/model/module.ts';
 import { ModuleOperation } from '../../../cts/src/types.ts';
 import {
@@ -332,6 +333,52 @@ Deno.test({ name: 'pack command: help and quiet mode are useful and side-effect 
         ], projectDir);
         strictEqual(remoteEntry.code, 0, remoteEntry.output);
         strictEqual(existsSync(join(projectDir, 'data-module.jspack')), true);
+
+        const lockDir = join(projectDir, 'locks');
+        const lockPath = join(lockDir, 'cts.lock');
+        const lockedEntry = join(projectDir, 'locked.ts');
+        writeFileSync(lockedEntry, `console.log('LOCKED_SOURCE');\n`);
+        const lock = new LockStore(lockDir, false);
+        try {
+            lock.setModule({
+                specPath: pathToFileURL(join(projectDir, 'entry.ts')).href,
+                localPath: lockedEntry.replaceAll('\\', '/'),
+                fileKind: 'source',
+            });
+        } finally {
+            lock.close();
+        }
+        const original = readFileSync(lockPath);
+        const sourceFromPack = (path: string): string => {
+            const decoded = decodePack(new Uint8Array(readFileSync(join(projectDir, path))));
+            const entry = decoded.manifest.modules[decoded.manifest.entry]!;
+            return decoder.decode(readSourceBlob(decoded, entry, decoded.manifest.entry));
+        };
+        const authoritative = await runCno([
+            'pack', 'entry.ts', '-q', '--no-oxc', `--lock-dir=${lockDir}`, '-o', 'locked.jspack',
+        ], projectDir);
+        strictEqual(authoritative.code, 0, authoritative.output);
+        strictEqual(sourceFromPack('locked.jspack').includes('LOCKED_SOURCE'), true);
+
+        const unlocked = await runCno([
+            'pack', 'entry.ts', '-q', '--no-oxc', '--no-lock', `--lock-dir=${lockDir}`, '-o', 'unlocked.jspack',
+        ], projectDir);
+        strictEqual(unlocked.code, 0, unlocked.output);
+        strictEqual(unlocked.output, '');
+        strictEqual(sourceFromPack('unlocked.jspack').includes('quiet pack'), true);
+        deepStrictEqual(readFileSync(lockPath), original);
+
+        const legacy = Buffer.from(original);
+        legacy.writeUInt32BE(0, 60);
+        writeFileSync(lockPath, legacy);
+        const legacyIgnored = await runCno([
+            '--no-lock', 'pack', 'entry.ts', '-q', '--no-oxc', `--lock-dir=${lockDir}`, '-o', 'legacy-ignored.jspack',
+        ], projectDir);
+        strictEqual(legacyIgnored.code, 0, legacyIgnored.output);
+        strictEqual(legacyIgnored.output, '');
+        strictEqual(sourceFromPack('legacy-ignored.jspack').includes('quiet pack'), true);
+        deepStrictEqual(readFileSync(lockPath), legacy);
+        strictEqual(existsSync(lockPath + '.bak'), false);
     } finally {
         Deno.removeSync(projectDir, { recursive: true });
     }

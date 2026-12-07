@@ -1,5 +1,6 @@
 import { loadConfigFile } from '../../cts/src/config';
 import type { PackManifest } from '../../cts/src/pack/format';
+import type { ConfigOptions } from '../../cts/src/types';
 import { summarizePackSizes } from '../loader/pack-size';
 import { writePack } from '../loader/pack-writer';
 import { basename, cwd, extname, fileUrlToPath, isAbsolute, resolvePath, schemeId } from '../../cts/src/utils/path';
@@ -8,7 +9,8 @@ import { C } from '../help';
 import { createLoaderApplication } from '../loader/application';
 import { entryAndDir, sourceExtension } from '../utils';
 import { CliExit } from '../command-error';
-import { buildCacheConfig, findProjectConfigDir } from './cache-utils';
+import { flagsToConfig } from '../config';
+import { findProjectConfigDir } from './cache-utils';
 import { effectiveRuntimeFlags, type KernelContext } from '../kernel';
 
 const console = import.meta.use('console');
@@ -68,11 +70,19 @@ export async function runPack(
     const { entry, dir: entryDir } = entryAndDir(file);
     const projectDir = findProjectConfigDir(entryDir) ?? entryDir;
     const fileCfg = loadConfigFile(projectDir);
-    const cfg = buildCacheConfig(fileCfg, flags, kernel?.config);
     // Precache may populate the shared cache, but lock persistence and
     // lifecycle scripts belong to `cno cache` alone.
-    cfg.persistLock = false;
-    cfg.ignoreScripts = true;
+    const cfg: Partial<ConfigOptions> = {
+        ...fileCfg,
+        ...kernel?.config,
+        ...flagsToConfig(flags),
+        persistLock: false,
+        ignoreScripts: true,
+    };
+    const npmMode = flags['npm-mode'];
+    if (npmMode === 'normal' || npmMode === 'soft' || npmMode === 'hard') {
+        cfg.nodeModulesMode = npmMode;
+    }
 
     const outPath = typeof flags['out'] === 'string' ? flags['out'] : defaultOutPath(entry, outputDir);
     const localEntry = schemeId(entry) === 'file' ? fileUrlToPath(entry) : entry;
