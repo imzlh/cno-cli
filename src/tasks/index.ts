@@ -850,7 +850,21 @@ async function execCommand(
 
         const resolved = resolver.resolve(seg.bin, cwd);
         if (resolved) {
-            return execBinary(resolved, allArgs, env, cwd, forwardedArgs);
+            // Nested tools (npm-run-all → vue-tsc) resolve via PATH; keep .bin first.
+            const pathEnv = taskShellEnv(env, cwd);
+            log.debug('task', () => `exec bin: entry=${resolved.entry} binPath=${resolved.binPath} fallback=${resolved.fallback} reason=${resolved.reason ?? ''}`);
+            if (resolved.fallback) {
+                if (isWindows || resolved.binPath.toLowerCase().endsWith('.cmd') || resolved.binPath.toLowerCase().endsWith('.bat')) {
+                    return rawExec(['cmd', '/c', resolved.binPath, ...allArgs], pathEnv, cwd);
+                }
+                try {
+                    fs.chmod(resolved.binPath, 0o755);
+                } catch {
+                    // Fallback execution will surface real permission errors.
+                }
+                return rawExec([resolved.binPath, ...allArgs], pathEnv, cwd);
+            }
+            return rawExec([os.exePath, `--lock-dir=${cwd}`, ...forwardedArgs, 'run', resolved.entry, ...allArgs], pathEnv, cwd);
         }
 
         return rawExec(taskShellArgv(fallbackScript, forwardedArgs), taskShellEnv(env, cwd), cwd);
@@ -882,40 +896,6 @@ async function execCommand(
         prevCode = await executeSegment(seg, trailingArgs, fallbackScript);
     }
     return prevCode;
-}
-
-function chmodExecutableQuietly(path: string): void {
-    try {
-        fs.chmod(path, 0o755);
-    } catch {
-        // Fallback execution will surface real permission errors.
-    }
-}
-
-async function execBinary(
-    resolved: ResolvedBin,
-    args: string[],
-    env: Record<string, string>,
-    cwd: string,
-    forwardedArgs: string[] = [],
-): Promise<number> {
-    // Nested tools (npm-run-all → vue-tsc) resolve via PATH; keep .bin first.
-    const pathEnv = taskShellEnv(env, cwd);
-
-    log.debug('task', () => `exec bin: entry=${resolved.entry} binPath=${resolved.binPath} fallback=${resolved.fallback} reason=${resolved.reason ?? ''}`);
-
-    if (resolved.fallback) {
-        // Couldn't parse the wrapper script — fall back to cmd.exe / sh
-        if (isWindows || resolved.binPath.toLowerCase().endsWith('.cmd') || resolved.binPath.toLowerCase().endsWith('.bat')) {
-            return rawExec(['cmd', '/c', resolved.binPath, ...args], pathEnv, cwd);
-        }
-        // Unix fallback: make executable
-        chmodExecutableQuietly(resolved.binPath);
-        return rawExec([resolved.binPath, ...args], pathEnv, cwd);
-    }
-
-    // Run the JS entry through the same CLI path as user files.
-    return rawExec([os.exePath, `--lock-dir=${cwd}`, ...forwardedArgs, 'run', resolved.entry, ...args], pathEnv, cwd);
 }
 
 async function rawExec(argv: string[], env: Record<string, string>, cwd: string): Promise<number> {

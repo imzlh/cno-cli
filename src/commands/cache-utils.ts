@@ -64,9 +64,7 @@ export function collectSpecifiers(dir: string, opts: CollectSpecifiersOptions = 
 
     if (includeDenoImports) {
         for (const name of ['deno.json', 'deno.jsonc']) {
-            const p = joinPaths(dir, name);
-            if (!fs.exists(p)) continue;
-            const dc = readJsonObject(p);
+            const dc = readJsonObject(joinPaths(dir, name));
             if (isRecord(dc?.imports)) {
                 for (const [, value] of Object.entries(dc.imports)) {
                     if (typeof value !== 'string') continue;
@@ -78,19 +76,14 @@ export function collectSpecifiers(dir: string, opts: CollectSpecifiersOptions = 
     }
 
     if (includePackageDependencies) {
-        const pkgP = joinPaths(dir, 'package.json');
-        if (fs.exists(pkgP)) {
-            const pkg = readJsonObject(pkgP);
-            if (pkg) {
-                for (const field of ['dependencies', 'devDependencies', 'optionalDependencies'] as const) {
-                    const deps = pkg[field];
-                    if (!isRecord(deps)) continue;
-                    for (const [name, version] of Object.entries(deps)) {
-                        if (typeof version !== 'string') continue;
-                        const specifier = dependencySpecifier(name, version);
-                        if (specifier) specs.add(specifier);
-                    }
-                }
+        const pkg = readJsonObject(joinPaths(dir, 'package.json'));
+        for (const field of ['dependencies', 'devDependencies', 'optionalDependencies'] as const) {
+            const deps = pkg?.[field];
+            if (!isRecord(deps)) continue;
+            for (const [name, version] of Object.entries(deps)) {
+                if (typeof version !== 'string') continue;
+                const specifier = dependencySpecifier(name, version);
+                if (specifier) specs.add(specifier);
             }
         }
     }

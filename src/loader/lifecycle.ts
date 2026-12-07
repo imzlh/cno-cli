@@ -19,6 +19,7 @@ const asyncfs = import.meta.use('asyncfs');
 const engine = import.meta.use('engine');
 const process = import.meta.use('process');
 const console = import.meta.use('console');
+const algorithm = import.meta.use('algorithm');
 const { signals } = import.meta.use('signals');
 import.meta.use('streams');
 
@@ -95,12 +96,7 @@ async function drainPipe(pipe: CModuleProcess.Pipe | null, capture = false): Pro
         pipe.close();
     }
     if (total === 0) return '';
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.length;
-    }
+    const bytes = algorithm.bytesConcat(chunks);
     return engine.decodeString(bytes).replace(/\s+$/, '');
 }
 

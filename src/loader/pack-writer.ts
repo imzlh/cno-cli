@@ -14,11 +14,6 @@ const fs = import.meta.use('fs');
 const engine = import.meta.use('engine');
 const crypto = import.meta.use('crypto');
 
-interface BlobChunk {
-    bytes: Uint8Array;
-    offset: number;
-}
-
 interface BlobRange { offset: number; length: number }
 interface SourceSnapshot {
     bytes: Uint8Array;
@@ -41,7 +36,6 @@ function payloadKind(fileKind: FileKind): PayloadKind {
 }
 
 class BlobBuilder implements PackBlobSource {
-    private readonly chunks: BlobChunk[] = [];
     /** offset -> chunk bytes, for serving digest reads without materializing the
      *  whole blob. Zero-length chunks are excluded: they address no bytes, so
      *  several can share an offset and none needs a lookup. */
@@ -52,7 +46,6 @@ class BlobBuilder implements PackBlobSource {
         const offset = this.cursor;
         const next = offset + bytes.byteLength;
         if (!Number.isSafeInteger(next)) throw new Error('pack blob is too large');
-        this.chunks.push({ bytes, offset });
         if (bytes.byteLength > 0) this.byOffset.set(offset, bytes);
         this.cursor = next;
         return { offset, length: bytes.byteLength };
@@ -75,10 +68,10 @@ class BlobBuilder implements PackBlobSource {
 
     writeTo(fd: number): void {
         let offset = 0;
-        for (const chunk of this.chunks) {
-            if (chunk.offset !== offset) throw new Error('pack blob chunks are not contiguous');
-            writeAll(fd, chunk.bytes);
-            offset += chunk.bytes.byteLength;
+        for (const [chunkOffset, bytes] of this.byOffset) {
+            if (chunkOffset !== offset) throw new Error('pack blob chunks are not contiguous');
+            writeAll(fd, bytes);
+            offset += bytes.byteLength;
         }
         if (offset !== this.cursor) throw new Error('pack blob size changed while writing');
     }

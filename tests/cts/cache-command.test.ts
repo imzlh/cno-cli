@@ -105,6 +105,11 @@ Deno.test('cache command: invalid npm-mode flag does not clobber file config', (
 Deno.test('cache command: collectSpecifiers merges deno imports and package dependency groups', () => {
     const root = makePosixTempDir('cache-specs');
     try {
+        deepStrictEqual([...collectSpecifiers(root)], []);
+        for (const name of ['deno.json', 'deno.jsonc', 'package.json']) {
+            writeFileSync(join(root, name), '{invalid');
+        }
+        deepStrictEqual([...collectSpecifiers(root)], []);
         writeFileSync(join(root, 'deno.jsonc'), `{
             // comments are accepted
             "imports": {
