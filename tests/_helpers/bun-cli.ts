@@ -5,7 +5,7 @@
 
 import { ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
-import { decodeUtf8 } from './bytes.ts';
+import { runCno as runCli } from './cli-run';
 
 export interface CommandResult {
     code: number;
@@ -38,19 +38,7 @@ export async function runCno(
     cacheDir: string,
     env: Record<string, string> = {},
 ): Promise<CommandResult> {
-    const executable = Deno.execPath().replace(/ \(deleted\)$/, '');
-    const output = await new Deno.Command(executable, {
-        args,
-        cwd,
-        env: commandEnv(cacheDir, env),
-        stdout: 'piped',
-        stderr: 'piped',
-    }).output();
-    return {
-        code: output.code,
-        stdout: decodeUtf8(output.stdout),
-        stderr: decodeUtf8(output.stderr),
-    };
+    return runCli(args, cwd, commandEnv(cacheDir, env));
 }
 
 export function outputOf(result: CommandResult): string {
