@@ -13,11 +13,13 @@ async function waitFor(condition: () => boolean, message: string): Promise<void>
 Deno.test({ name: 'bun.serve lifecycle: tracks concurrent handlers and response bodies through graceful stop', timeout: 5000 }, async () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
+    const releaseBody = Promise.withResolvers<void>();
     const requests = new Map<string, Request>();
     let body!: ReadableStreamDefaultController<Uint8Array>;
     const server = serve({
         hostname: '127.0.0.1', port: 0,
         async fetch(request) {
+            await Promise.resolve();
             const path = new URL(request.url).pathname;
             requests.set(path, request);
             if (path === '/held') {
@@ -26,7 +28,16 @@ Deno.test({ name: 'bun.serve lifecycle: tracks concurrent handlers and response 
                 return new Response('released');
             }
             return new Response(new ReadableStream({
-                start(controller) { body = controller; controller.enqueue(encodeUtf8('stream')); },
+                async pull(controller) {
+                    if (!body) {
+                        body = controller;
+                        controller.enqueue(encodeUtf8('first-'));
+                        controller.enqueue(encodeUtf8('second'));
+                    } else {
+                        await releaseBody.promise;
+                        controller.close();
+                    }
+                },
             }));
         },
     });
@@ -52,30 +63,32 @@ Deno.test({ name: 'bun.serve lifecycle: tracks concurrent handlers and response 
         strictEqual(server.requestIP(heldRequest)?.address, '127.0.0.1');
 
         const streaming = await fetch(new URL('/stream', server.url));
-        const reader = streaming.body!.getReader();
-        strictEqual(decodeUtf8((await reader.read()).value!), 'stream');
+        strictEqual(streaming.status, 200);
+        const text = streaming.text();
+        let stopped = false;
+        const stop = server.stop().then(() => { stopped = true; });
+        await Promise.resolve();
         strictEqual(server.pendingRequests, 2);
+        strictEqual(stopped, false);
+
         release.resolve();
         strictEqual(await (await held).text(), 'released');
         await waitFor(() => server.pendingRequests === 1, 'finished handler remained pending');
         strictEqual(server.requestIP(heldRequest), null);
         strictEqual(observer.requestIP(heldRequest), null);
         ok(server.requestIP(requests.get('/stream')!));
-
-        let stopped = false;
-        const stop = server.stop().then(() => { stopped = true; });
-        await Promise.resolve();
         strictEqual(stopped, false);
-        strictEqual(server.pendingRequests, 1);
-        body.close();
-        strictEqual((await reader.read()).done, true);
+        releaseBody.resolve();
+        strictEqual(await text, 'first-second');
         await stop;
+        strictEqual(stopped, true);
         strictEqual(server.pendingRequests, 0);
         strictEqual(server.requestIP(requests.get('/stream')!), null);
         strictEqual(server.ref(), server);
         strictEqual(server.unref(), server);
     } finally {
         release.resolve();
+        releaseBody.resolve();
         try { body?.close(); } catch {}
         await server.stop();
         await observer.stop();

@@ -63,37 +63,6 @@ Deno.test({ name: 'bun: serve exposes localhost while binding its IPv4 loopback'
     }
 });
 
-Deno.test({ name: 'bun: serve supports async handlers and streaming responses', timeout: 5000 }, async () => {
-    const server = serve({
-        hostname: '127.0.0.1',
-        port: 0,
-        async fetch() {
-            await Promise.resolve();
-            const encoder = new TextEncoder();
-            let sent = false;
-            return new Response(new ReadableStream({
-                pull(controller) {
-                    if (sent) {
-                        controller.close();
-                        return;
-                    }
-                    sent = true;
-                    controller.enqueue(encoder.encode('first-'));
-                    controller.enqueue(encoder.encode('second'));
-                },
-            }));
-        },
-    });
-
-    try {
-        const response = await fetch(server.url);
-        strictEqual(response.status, 200);
-        strictEqual(await response.text(), 'first-second');
-    } finally {
-        await server.stop();
-    }
-});
-
 Deno.test('bun: serve rejects unsupported transport and development options', () => {
     const fetch = () => new Response('unused');
     for (const option of ['development', 'reload']) {
