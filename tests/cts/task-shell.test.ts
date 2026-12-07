@@ -96,6 +96,8 @@ Deno.test('cts shell: parser preserves quoted operators and segment operators', 
     for (const [script, needsShell] of [
         ['if true; then echo yes; fi', true], ['! false', true],
         ["true && 'if'", false], ['"if"', false], [String.raw`\if`, false],
+        ['i\\\nf', true], ['\\\nif', true],
+        ['"i"\\\nf', false], ['\\\n# comment', true], ['\\\n~home', true],
         ['echo if', false], ['echo x &&', true], ['&& echo x', true],
         ['echo x && && echo y', true], ["echo 'unterminated", true],
         ['echo x |', true], ['echo x\\', true],
@@ -119,6 +121,16 @@ Deno.test('cts shell: parser preserves empty args and POSIX quote escapes', () =
         bin: 'deno',
         args: ['run', 'args.ts', '', '', String.raw`a\b`, String.raw`c\d`, 'escaped space', 'trailing '],
     }]);
+    for (const [script, args] of [
+        ['node probe.mjs first\\\nsecond', ['probe.mjs', 'firstsecond']],
+        ['node probe.mjs \\\n second', ['probe.mjs', 'second']],
+        ['node probe.mjs \\\n', ['probe.mjs']],
+        ['node probe.mjs "first\\\nsecond"', ['probe.mjs', 'firstsecond']],
+    ] as const) {
+        deepStrictEqual(scanShellCommand(script), {
+            segments: [{ bin: 'node', args: [...args] }], needsShell: false,
+        }, script);
+    }
 });
 
 Deno.test('cts lifecycle: plans node fallback scripts without shelling the whole command', () => {
@@ -682,6 +694,9 @@ Deno.test({
             writeFileSync(join(root, 'a.txt'), '');
             writeFileSync(join(root, 'b.txt'), '');
             mkdirSync(join(root, 'nested'));
+            const backslashDir = join(root, String.raw`data\set`);
+            mkdirSync(backslashDir);
+            mkdirSync(join(root, 'data', 'set'), { recursive: true });
             const sessionProbe = `
                 console.log(JSON.stringify({
                     tag: Deno.args[0], cwd: Deno.cwd(), execPath: Deno.execPath(),
@@ -706,6 +721,7 @@ Deno.test({
                     unsupported: 'set -e ; false ; node session-probe.cjs unexpected',
                     extraArgs: 'cd',
                     quotedReserved: "true && 'if'",
+                    backslashCwd: String.raw`cd 'data\set' && /bin/pwd`,
                 },
             }));
 
@@ -731,6 +747,10 @@ Deno.test({
             strictEqual(cwdEvent.tag, 'cwd');
             strictEqual(normalizePath(cwdEvent.cwd), joinPaths(root, 'nested'));
             strictEqual(cwdEvent.execPath.replace(/ \(deleted\)$/, ''), Deno.execPath().replace(/ \(deleted\)$/, ''));
+
+            const backslashCwd = await runCnoTask(['--no-lock', 'task', '-q', 'backslashCwd'], root, { CDPATH: '' });
+            strictEqual(backslashCwd.code, 0, backslashCwd.stderr);
+            strictEqual(backslashCwd.stdout.trim(), backslashDir);
 
             const failedCd = await runCnoTask(['--no-lock', 'task', '-q', 'failedCd'], root);
             ok(failedCd.code !== 0, failedCd.stderr);

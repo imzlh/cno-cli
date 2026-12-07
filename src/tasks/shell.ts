@@ -88,10 +88,15 @@ export function scanShellCommand(input: string): { segments: CommandSegment[]; n
         }
 
         if (ch === '\\' && i + 1 < input.length) {
+            const next = input.charAt(i + 1);
+            if (next === '\n') {
+                i += 2;
+                continue;
+            }
             tokenStarted = true;
             tokenProtected = true;
             wordStart = false;
-            current += input.charAt(i + 1);
+            current += next;
             i += 2;
             continue;
         }

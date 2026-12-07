@@ -1,4 +1,5 @@
-import { isAbsolute, joinPaths, normalizePath, toPosixPath } from '../../cts/src/utils/path';
+import { resolvePath } from '../../cno/src/utils/path';
+import { toPosixPath } from '../../cts/src/utils/path';
 import { isWindows } from '../../cts/src/utils/platform';
 
 const fs = import.meta.use('fs');
@@ -80,8 +81,8 @@ export function applyShellBuiltin(
         if (args.length > 1) return 1;
         const target = args[0] ?? session.env.HOME ?? (isWindows ? session.env.USERPROFILE : undefined);
         if (!target) return 1;
-        const path = toPosixPath(target);
-        const next = normalizePath(isAbsolute(path) ? path : joinPaths(session.cwd, path));
+        const path = resolvePath(target, session.cwd);
+        const next = isWindows ? toPosixPath(path) : path;
         if (!(opts?.isDirectory ?? defaultIsDirectory)(next)) return 1;
         session.env.OLDPWD = session.cwd;
         session.env.PWD = session.cwd = next;
