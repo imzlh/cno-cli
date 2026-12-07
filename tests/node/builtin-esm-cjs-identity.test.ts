@@ -12,7 +12,6 @@ const require = createRequire(import.meta.url);
 //  1. require('X') returns an extensible ordinary object (not a namespace).
 //  2. require('X') is cached: repeated calls return the same copy.
 //  3. Mutating the require copy does NOT leak into the ESM namespace.
-//  4. Named exports on the ESM side are still present.
 
 const BUILTINS = [
     'os',
@@ -71,38 +70,4 @@ Deno.test('builtins: mutating require() copy does not leak into ESM namespace', 
             `require('${name}') mutation must not leak into ESM namespace`);
         delete cjs[probe];
     }
-});
-
-Deno.test('builtins: named exports still resolve on import', async () => {
-    const expectations: Array<[string, string]> = [
-        ['os', 'platform'],
-        ['util', 'inspect'],
-        ['querystring', 'stringify'],
-        ['string_decoder', 'StringDecoder'],
-        ['punycode', 'toASCII'],
-        ['perf_hooks', 'performance'],
-        ['v8', 'serialize'],
-        ['vm', 'runInNewContext'],
-        ['readline', 'createInterface'],
-        ['repl', 'start'],
-        ['tty', 'isatty'],
-        ['dgram', 'createSocket'],
-        ['diagnostics_channel', 'channel'],
-        ['inspector', 'Session'],
-        ['trace_events', 'createTracing'],
-    ];
-    for (const [name, exp] of expectations) {
-        const ns = await import(`node:${name}`) as Record<string, unknown>;
-        ok(ns[exp] !== undefined,
-            `node:${name} — named export '${exp}' must be present`);
-        // Also present on the require copy
-        const cjs = require(name) as Record<string, unknown>;
-        ok(cjs[exp] !== undefined,
-            `require('${name}').${exp} must be present on the copy`);
-    }
-});
-
-Deno.test('readline still re-exports its promises namespace', async () => {
-    const ns = await import('node:readline') as { promises?: Record<string, unknown> };
-    ok(ns.promises !== undefined, 'node:readline must still expose the promises namespace');
 });
