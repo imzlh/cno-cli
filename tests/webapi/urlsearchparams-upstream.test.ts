@@ -98,8 +98,8 @@ Deno.test('webapi upstream: URLSearchParams operations use internal slots not ov
     }
 
     const seen: string[] = [];
-    new EmptyEntriesSearchParams({ foo: 'bar' }).forEach((value, key) => seen.push(`${key}=${value}`));
-    deepStrictEqual(seen, ['foo=bar']);
+    new EmptyEntriesSearchParams({ foo: 'bar', baz: 'qux' }).forEach((value, key) => seen.push(`${key}=${value}`));
+    deepStrictEqual(seen, ['foo=bar', 'baz=qux']);
 });
 
 Deno.test('webapi upstream: URLSearchParams iterators are live and sort is stable', () => {
@@ -142,22 +142,26 @@ Deno.test('webapi upstream: URLSearchParams keys values and entry pairs follow l
 });
 
 Deno.test('webapi upstream: URL searchParams object stays bound after search and href setters', () => {
-    const url = new URL('http://example.test/path?a=1');
+    const url = new URL('http://example.test/path?a=1&q=a+b+c');
     const params = url.searchParams;
     strictEqual(params.get('a'), '1');
+    strictEqual(params.get('q'), 'a b c');
 
     url.search = '?b=2&b=3';
     strictEqual(url.searchParams, params);
     strictEqual(params.get('a'), null);
     deepStrictEqual(params.getAll('b'), ['2', '3']);
-    params.append('c', '4');
-    strictEqual(url.search, '?b=2&b=3&c=4');
+    params.append('b', '4');
+    strictEqual(params.get('b'), '2');
+    deepStrictEqual(params.getAll('b'), ['2', '3', '4']);
+    strictEqual(url.search, '?b=2&b=3&b=4');
 
     url.href = 'http://example.test/next?d=5';
     strictEqual(url.searchParams, params);
     deepStrictEqual([...params], [['d', '5']]);
-    params.set('e', '6');
-    strictEqual(url.href, 'http://example.test/next?d=5&e=6');
+    params.set('e', 'hello world & friends=you');
+    strictEqual(params.get('e'), 'hello world & friends=you');
+    strictEqual(url.href, 'http://example.test/next?d=5&e=hello+world+%26+friends%3Dyou');
 
     url.search = '';
     strictEqual(url.searchParams, params);

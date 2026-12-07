@@ -88,6 +88,8 @@ Deno.test('URL: invalid host setters leave host and port unchanged', () => {
 
     url.host = 'new.test/path';
     strictEqual(url.href, 'http://new.test:8080/');
+    strictEqual(url.hostname, 'new.test');
+    strictEqual(url.port, '8080');
     url.host = 'next.test?query';
     strictEqual(url.href, 'http://next.test:8080/');
     url.host = 'last.test:123x';
@@ -123,31 +125,6 @@ Deno.test('URL: file URL origin is null', () => {
     strictEqual(u.origin, 'null');
 });
 
-// --- 6. URLSearchParams: + decodes to space --------------------------------
-
-Deno.test('URL: + in query decodes to space', () => {
-    const u = new URL('http://x/?q=a+b');
-    strictEqual(u.searchParams.get('q'), 'a b');
-});
-
-// --- 6. URLSearchParams: percent-encoding round-trip -----------------------
-
-Deno.test('URL: percent-encoding round-trips reserved chars', () => {
-    const u = new URL('http://x/');
-    u.searchParams.set('k', 'hello world & friends=you');
-    ok(u.search.includes(encodeURIComponent('hello world & friends=you').replace(/%20/g, '+')));
-    strictEqual(u.searchParams.get('k'), 'hello world & friends=you');
-});
-
-// --- 8. set pathname -------------------------------------------------------
-
-Deno.test('URL: setting pathname updates pathname', () => {
-    const u = new URL('http://x/old/path');
-    u.pathname = '/new/path';
-    strictEqual(u.pathname, '/new/path');
-    strictEqual(u.href, 'http://x/new/path');
-});
-
 // --- 9. set hash with/without leading # -----------------------------------
 
 Deno.test('URL: setting hash normalizes leading #', () => {
@@ -156,16 +133,6 @@ Deno.test('URL: setting hash normalizes leading #', () => {
     strictEqual(u.hash, '#frag');
     u.hash = '#other';
     strictEqual(u.hash, '#other');
-});
-
-// --- 10. URLSearchParams: duplicate keys via append -----------------------
-
-Deno.test('URL: append creates duplicate keys, getAll returns all', () => {
-    const u = new URL('http://x/');
-    u.searchParams.append('k', '1');
-    u.searchParams.append('k', '2');
-    strictEqual(u.searchParams.get('k'), '1');
-    deepStrictEqual(u.searchParams.getAll('k'), ['1', '2']);
 });
 
 // --- 12. URLSearchParams: has with value ----------------------------------
@@ -195,16 +162,6 @@ Deno.test('URL: searchParams.size reflects entry count', () => {
     strictEqual(sp.size, 1);
 });
 
-// --- 15. URLSearchParams: forEach -----------------------------------------
-
-Deno.test('URL: searchParams forEach visits entries', () => {
-    const sp = new URLSearchParams('a=1&b=2');
-    const entries: string[] = [];
-    sp.forEach((v, k) => entries.push(`${k}=${v}`));
-    entries.sort();
-    deepStrictEqual(entries, ['a=1', 'b=2']);
-});
-
 // --- 17. URLSearchParams: constructor from another URLSearchParams ---------
 
 Deno.test('URL: URLSearchParams from another instance clones', () => {
@@ -231,16 +188,6 @@ Deno.test('URL.parse returns null on invalid, URL on valid', () => {
     strictEqual(URL.parse('not a url'), null);
 });
 
-// --- 23. URL: setting host updates hostname + port -----------------------
-
-Deno.test('URL: setting host updates hostname', () => {
-    const u = new URL('http://x.com/');
-    u.host = 'y.com:9090';
-    strictEqual(u.hostname, 'y.com');
-    strictEqual(u.port, '9090');
-    strictEqual(u.host, 'y.com:9090');
-});
-
 Deno.test('URL: non-special host setter splits at the first port delimiter', () => {
     const url = new URL('foo://old.test:8080/a');
 
@@ -254,24 +201,6 @@ Deno.test('URL: non-special host setter splits at the first port delimiter', () 
 
     url.host = 'multiple-colons.test:12:34';
     strictEqual(url.href, 'foo://multiple-colons.test:12/a');
-});
-
-// --- 24. URL: setting hostname alone does not drop port -------------------
-
-Deno.test('URL: setting hostname alone retains port', () => {
-    const u = new URL('http://x.com:8080/');
-    u.hostname = 'y.com';
-    strictEqual(u.hostname, 'y.com');
-    strictEqual(u.port, '8080');
-});
-
-// --- 25. URL: setting port alone ------------------------------------------
-
-Deno.test('URL: setting port alone', () => {
-    const u = new URL('http://x.com/');
-    u.port = '9999';
-    strictEqual(u.port, '9999');
-    strictEqual(u.host, 'x.com:9999');
 });
 
 Deno.test('URL upstream: invalid and default ports follow WHATWG semantics', () => {
@@ -303,6 +232,7 @@ Deno.test('URL upstream: invalid and default ports follow WHATWG semantics', () 
     strictEqual(https.port, '');
     https.port = '3500';
     strictEqual(https.port, '3500');
+    strictEqual(https.host, 'baz.qat:3500');
     https.port = '443';
     strictEqual(https.port, '');
     https.protocol = 'http';
@@ -329,7 +259,7 @@ Deno.test('URL: toJSON returns href', () => {
 
 // --- 28. URL: href setter re-parses --------------------------------------
 
-Deno.test('URL: href setter re-parses entire URL', () => {
+Deno.test('URL: href setter reparses components and pathname retains query and fragment', () => {
     const u = new URL('http://x.com/a');
     u.href = 'https://y.com:8443/b?c=3#d';
     strictEqual(u.protocol, 'https:');
@@ -337,6 +267,9 @@ Deno.test('URL: href setter re-parses entire URL', () => {
     strictEqual(u.pathname, '/b');
     strictEqual(u.search, '?c=3');
     strictEqual(u.hash, '#d');
+    u.pathname = '/new/path';
+    strictEqual(u.pathname, '/new/path');
+    strictEqual(u.href, 'https://y.com:8443/new/path?c=3#d');
 });
 
 Deno.test('URL: href setter stringifies non-string inputs', () => {

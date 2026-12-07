@@ -215,17 +215,6 @@ Deno.test('timers upstream: queueMicrotask ignores global Date overrides', async
     }
 });
 
-// --- 7. structuredClone deep clones ---------------------------------------
-
-Deno.test('structuredClone: deep clones nested object', () => {
-    const o = { a: { b: [1, 2, 3] } };
-    const c = structuredClone(o);
-    o.a.b.push(4);
-    strictEqual(c.a.b.length, 3);
-    ok(c !== o);
-    ok(c.a !== o.a);
-});
-
 Deno.test('structuredClone: preserves repeated built-in object identity', () => {
     const date = new Date(123);
     const regexp = /identity/gi;
@@ -583,9 +572,12 @@ Deno.test('structuredClone: preserves circular references', () => {
     value.self = value;
     value.list = [value];
     const cloned = structuredClone(value);
+    notStrictEqual(cloned, value);
     strictEqual(cloned.name, 'root');
     strictEqual(cloned.self, cloned);
     strictEqual(cloned.list![0], cloned);
+    cloned.list!.push('clone-only');
+    strictEqual(value.list.length, 1);
 });
 
 Deno.test('structuredClone: clones Error standard fields only', () => {
@@ -686,11 +678,9 @@ Deno.test('structuredClone: invalid transfer list entry throws before detach', (
 
 // --- 11. atob/btoa round-trip ---------------------------------------------
 
-Deno.test('atob/btoa: known vectors and binary-string round-trip', () => {
+Deno.test('atob/btoa: known vectors cover every padding length', () => {
     for (const [binary, encoded] of [['f', 'Zg=='], ['fo', 'Zm8='], ['foo', 'Zm9v']] as const) {
         strictEqual(btoa(binary), encoded);
         strictEqual(atob(encoded), binary);
     }
-    const bin = 'Hello, world! 123';
-    strictEqual(atob(btoa(bin)), bin);
 });
