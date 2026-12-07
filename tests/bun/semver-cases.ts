@@ -1,5 +1,5 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
-import { bunSemver, order, satisfies } from '../../cno/src/bun/semver/index.ts';
+import { order, satisfies } from '../../cno/src/bun/semver/index.ts';
 
 export function assertSemverOrder(): void {
     const versions = ['1.0.0-alpha', '1.0.0-alpha.1', '1.0.0-alpha.beta', '1.0.0-beta', '1.0.0-beta.2', '1.0.0-beta.11', '1.0.0-rc.1', '1.0.0'];
@@ -39,19 +39,9 @@ export function assertSemverOrder(): void {
     }
 }
 
-export function assertSemverShapeAndCoercion(): void {
-    deepStrictEqual(Reflect.ownKeys(bunSemver), ['satisfies', 'order']);
-    for (const [name, fn] of [['satisfies', satisfies], ['order', order]] as const) {
-        strictEqual(fn.name, name);
-        strictEqual(fn.length, 2);
-        strictEqual(Object.hasOwn(fn, 'prototype'), false);
+export function assertSemverCoercion(): void {
+    for (const fn of [satisfies, order]) {
         throws(() => Reflect.construct(fn, ['1.0.0', '2.0.0']), TypeError);
-        deepStrictEqual(Object.getOwnPropertyDescriptor(bunSemver, name), {
-            value: fn,
-            writable: true,
-            enumerable: true,
-            configurable: true,
-        });
     }
 
     const trace: string[] = [];

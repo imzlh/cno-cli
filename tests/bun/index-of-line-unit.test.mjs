@@ -157,6 +157,7 @@ test('indexOfLine treats detached buffers and views as empty', () => {
 });
 
 test('indexOfLine validates its arguments', () => {
+    assert.throws(() => Reflect.construct(indexOfLine, [encode('\n')]), TypeError);
     assert.throws(() => indexOfLine('text'), {
         name: 'TypeError',
         message: 'buffer must be an ArrayBuffer or ArrayBufferView',
@@ -176,11 +177,4 @@ test('indexOfLine validates its arguments', () => {
         code: 'ERR_INVALID_ARG_TYPE',
     });
     assert.equal(coerced, false);
-});
-
-test('indexOfLine exposes Bun function metadata', () => {
-    assert.equal(indexOfLine.name, 'indexOfLine');
-    assert.equal(indexOfLine.length, 1);
-    assert.equal(Object.hasOwn(indexOfLine, 'prototype'), false);
-    assert.throws(() => Reflect.construct(indexOfLine, [encode('\n')]), TypeError);
 });

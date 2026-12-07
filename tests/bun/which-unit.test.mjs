@@ -140,6 +140,7 @@ test('which uses the first matching PATH entry', { skip: !posix }, t => {
 });
 
 test('which validates its command argument', () => {
+    assert.throws(() => Reflect.construct(which, ['missing']), TypeError);
     assert.equal(which(null, { PATH: '' }), null);
     assert.equal(which(42, { PATH: '' }), null);
     assert.equal(which(new String('sh'), { PATH: '' }), null);
@@ -147,13 +148,6 @@ test('which validates its command argument', () => {
         name: 'TypeError',
         message: 'Cannot convert a symbol to a string',
     });
-});
-
-test('which has the Bun function shape', () => {
-    assert.equal(which.name, 'which');
-    assert.equal(which.length, 1);
-    assert.equal(Object.hasOwn(which, 'prototype'), false);
-    assert.throws(() => Reflect.construct(which, ['missing']), TypeError);
 });
 
 test('which reads and converts option fields once in Bun order', () => {

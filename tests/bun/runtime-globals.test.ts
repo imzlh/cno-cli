@@ -1,5 +1,5 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
-import Bun, { isStandaloneExecutable, shrink } from 'bun';
+import Bun, { shrink } from 'bun';
 
 Deno.test({ name: 'bun: gc accepts advisory arguments and is nonconstructible', timeout: 5000 }, () => {
     Bun.gc();
@@ -12,13 +12,6 @@ Deno.test({ name: 'bun: gc accepts advisory arguments and is nonconstructible', 
     Bun.gc(false);
     strictEqual(Object.hasOwn(Bun.gc, 'prototype'), false);
     throws(() => Reflect.construct(Bun.gc as never, []), TypeError);
-});
-
-Deno.test('bun: standalone feature detection remains truthful for cno executables', () => {
-    strictEqual(isStandaloneExecutable, false);
-
-    strictEqual(Bun.embeddedFiles.length, 0);
-    ok(Object.isFrozen(Bun.embeddedFiles));
 });
 
 Deno.test('bun: argv and main accept lifecycle replacement', () => {

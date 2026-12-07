@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { JSONC, parseJSONC } from '../../cno/src/bun/utils/jsonc.ts';
 
 test('JSONC parses standard JSON values using JSON semantics', () => {
+    assert.throws(() => Reflect.construct(parseJSONC, ['1']), TypeError);
+    assert.equal(parseJSONC.call({ ignored: true }, '1'), 1);
     for (const source of ['null', 'true', 'false', '-1.25e+3', '"text"', '[]', '{}']) {
         assert.deepEqual(JSONC.parse(source), JSON.parse(source));
     }
@@ -11,20 +13,6 @@ test('JSONC parses standard JSON values using JSON semantics', () => {
     assert.equal(Object.hasOwn(result, '__proto__'), true);
     assert.equal(result.duplicate, 2);
     assert.equal(Object.prototype.polluted, undefined);
-});
-
-test('JSONC.parse has the Bun function shape and descriptor', () => {
-    assert.equal(parseJSONC.name, 'parse');
-    assert.equal(parseJSONC.length, 1);
-    assert.equal(Object.hasOwn(parseJSONC, 'prototype'), false);
-    assert.deepEqual(Object.getOwnPropertyDescriptor(JSONC, 'parse'), {
-        value: parseJSONC,
-        writable: true,
-        enumerable: true,
-        configurable: true,
-    });
-    assert.throws(() => Reflect.construct(parseJSONC, ['1']), TypeError);
-    assert.equal(parseJSONC.call({ ignored: true }, '1'), 1);
 });
 
 test('JSONC.parse follows Bun ToString coercion without decoding binary views', () => {

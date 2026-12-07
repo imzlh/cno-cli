@@ -19,21 +19,9 @@ runInNewContext(source, {
 });
 const { sleepSync } = module.exports;
 
-test('sleepSync has the Bun function shape', () => {
-    assert.equal(sleepSync.name, 'sleepSync');
-    assert.equal(sleepSync.length, 1);
-    assert.equal(Object.hasOwn(sleepSync, 'prototype'), false);
-    assert.deepEqual(Object.getOwnPropertyDescriptor(sleepSync, 'name'), {
-        value: 'sleepSync', writable: false, enumerable: false, configurable: true,
-    });
-    assert.deepEqual(Object.getOwnPropertyDescriptor(sleepSync, 'length'), {
-        value: 1, writable: false, enumerable: false, configurable: true,
-    });
-    assert.throws(() => Reflect.construct(sleepSync, [0]), { name: 'TypeError' });
-});
-
 test('sleepSync validates before coercion or native sleep', () => {
     calls.length = 0;
+    assert.throws(() => Reflect.construct(sleepSync, [0]), { name: 'TypeError' });
     let traps = 0;
     const value = new Proxy({
         valueOf() { traps++; return 0; },

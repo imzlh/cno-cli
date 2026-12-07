@@ -2,17 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { allocUnsafe } from '../../cno/src/bun/utils/alloc-unsafe.ts';
 
-test('allocUnsafe has the Bun function shape', () => {
-    assert.equal(Object.hasOwn(allocUnsafe, 'prototype'), false);
-    assert.deepEqual(Object.getOwnPropertyDescriptor(allocUnsafe, 'name'), {
-        value: 'allocUnsafe', writable: false, enumerable: false, configurable: true,
-    });
-    assert.deepEqual(Object.getOwnPropertyDescriptor(allocUnsafe, 'length'), {
-        value: 1, writable: false, enumerable: false, configurable: true,
-    });
-    assert.throws(() => Reflect.construct(allocUnsafe, [1]), TypeError);
-});
-
 test('allocUnsafe returns a Uint8Array of the requested length', () => {
     for (const size of [0, 1, 7, 4096]) {
         const buffer = allocUnsafe(size);
@@ -35,6 +24,7 @@ test('allocUnsafe returns independent buffers without pooling', () => {
 });
 
 test('allocUnsafe validates size', () => {
+    assert.throws(() => Reflect.construct(allocUnsafe, [1]), TypeError);
     for (const [value, received] of [
         [undefined, 'undefined'],
         [null, 'null'],

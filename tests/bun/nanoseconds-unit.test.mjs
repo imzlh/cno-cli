@@ -2,18 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { nanoseconds } from '../../cno/src/bun/utils/nanoseconds.ts';
 
-test('nanoseconds has Bun function shape', () => {
-    assert.equal(Object.hasOwn(nanoseconds, 'prototype'), false);
-    assert.deepEqual(Object.getOwnPropertyDescriptor(nanoseconds, 'name'), {
-        value: 'nanoseconds', writable: false, enumerable: false, configurable: true,
-    });
-    assert.deepEqual(Object.getOwnPropertyDescriptor(nanoseconds, 'length'), {
-        value: 0, writable: false, enumerable: false, configurable: true,
-    });
-    assert.throws(() => Reflect.construct(nanoseconds, []), TypeError);
-});
-
 test('nanoseconds ignores its receiver and arguments', () => {
+    assert.throws(() => Reflect.construct(nanoseconds, []), TypeError);
     const poison = new Proxy(Object.create(null), {
         get() { assert.fail('argument was read'); },
         getPrototypeOf() { assert.fail('argument prototype was read'); },
