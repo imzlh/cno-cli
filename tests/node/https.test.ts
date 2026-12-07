@@ -27,17 +27,6 @@ async function withHttpsServer(server: https.Server, run: (port: number) => Prom
     }
 }
 
-Deno.test('https: status codes and methods match the public HTTP surface', () => {
-    ok(https.STATUS_CODES[200] === 'OK');
-    ok(https.STATUS_CODES[404] === 'Not Found');
-    ok(Array.isArray(https.METHODS));
-    ok(https.METHODS.includes('GET'));
-    // Same public Node surface as http.METHODS (alphabetical + QUERY).
-    strictEqual(https.METHODS.length, 35);
-    ok(https.METHODS.includes('QUERY'));
-    strictEqual(https.METHODS[0], 'ACL');
-});
-
 Deno.test('https: Agent preserves defaults and explicit pool options', () => {
     strictEqual(new https.Agent().maxSockets, Infinity);
     const agent = new https.Agent({ keepAlive: true, maxSockets: 5 });

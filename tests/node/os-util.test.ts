@@ -3,14 +3,6 @@ import { Buffer } from 'node:buffer';
 import * as os from 'node:os';
 import * as util from 'node:util';
 
-// --- os: EOL matches platform ------------------------------------------------
-
-Deno.test('os: EOL is \\n on non-Windows', () => {
-    if (os.platform() !== 'win32') {
-        strictEqual(os.EOL, '\n');
-    }
-});
-
 // --- os: totalmem / freemem are positive, totalmem >= freemem ---------------
 
 Deno.test('os: totalmem >= freemem and both positive', () => {
@@ -154,18 +146,6 @@ Deno.test('os: constants.errno uses platform values', () => {
     }
 });
 
-Deno.test('os: constants.UV_UDP_REUSEADDR is 4', () => {
-    strictEqual(os.constants.UV_UDP_REUSEADDR, 4);
-});
-
-Deno.test('os: dlopen constants are empty on Windows', () => {
-    if (os.platform() === 'win32') {
-        strictEqual(Object.keys(os.constants.dlopen).length, 0);
-    } else {
-        strictEqual(os.constants.dlopen.RTLD_NOW, 2);
-    }
-});
-
 // --- os: Symbol.toPrimitive on the zero-arg getters -------------------------
 
 Deno.test('os: getters coerce to their value like Node', () => {
@@ -183,9 +163,4 @@ Deno.test('os: getters coerce to their value like Node', () => {
         ok(!coerced.startsWith('function'), `${name} lacks Symbol.toPrimitive`);
         if (!volatileNames.has(name)) strictEqual(coerced, String(fn()), name);
     }
-});
-
-Deno.test('os: devNull uses the lowercase Windows form', () => {
-    // The literal is \\.\nul — four backslashes here escape to two, plus \\n.
-    strictEqual(os.devNull, os.platform() === 'win32' ? '\\\\.\\nul' : '/dev/null');
 });

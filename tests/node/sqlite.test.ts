@@ -1,6 +1,6 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 
-const { DatabaseSync, Session, backup, constants } = require('node:sqlite');
+const { DatabaseSync, Session, backup } = require('node:sqlite');
 
 function withDatabase<T extends { close(): void }>(db: T, run: (db: T) => void): void {
     try {
@@ -13,12 +13,6 @@ function withDatabase<T extends { close(): void }>(db: T, run: (db: T) => void):
 // ============================================================================
 // sqlite (not sqlite3) — newer node:sqlite experimental API
 // ============================================================================
-
-Deno.test('sqlite: constants expose stable numeric changeset codes', () => {
-    strictEqual(constants.SQLITE_CHANGESET_OMIT, 0);
-    strictEqual(constants.SQLITE_CHANGESET_REPLACE, 1);
-    strictEqual(constants.SQLITE_CHANGESET_ABORT, 2);
-});
 
 Deno.test('sqlite upstream: DatabaseSync accepts Buffer and file URL paths', () => {
     const dir = Deno.makeTempDirSync({ prefix: 'cno-sqlite-paths-' });

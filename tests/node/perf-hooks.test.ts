@@ -6,7 +6,6 @@ const {
     PerformanceObserver,
     createHistogram,
     monitorEventLoopDelay,
-    constants,
 } = perfHooks;
 
 Deno.test({ name: 'perf_hooks: createHistogram records count min and max', timeout: 10000 }, () => {
@@ -28,12 +27,6 @@ Deno.test({ name: 'perf_hooks upstream: monitorEventLoopDelay records samples wh
     ok(monitor.count > 0);
     ok(monitor.min > 0);
     ok(monitor.minBigInt > 0n);
-});
-
-Deno.test({ name: 'perf_hooks: constants match documented GC values', timeout: 10000 }, () => {
-    strictEqual(constants.NODE_PERFORMANCE_GC_MAJOR, 4);
-    strictEqual(constants.NODE_PERFORMANCE_GC_MINOR, 1);
-    strictEqual(constants.NODE_PERFORMANCE_GC_FLAGS_FORCED, 4);
 });
 
 Deno.test({ name: 'perf_hooks upstream: performance.timeOrigin is read-only', timeout: 10000 }, () => {

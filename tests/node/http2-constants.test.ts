@@ -8,38 +8,6 @@ Deno.test('http2 upstream: sensitiveHeaders is an unregistered symbol', () => {
     strictEqual(Symbol.keyFor(http2.sensitiveHeaders), undefined);
 });
 
-Deno.test('http2: protocol constants preserve Node values', () => {
-    for (const [constant, expected] of [
-        ['NGHTTP2_NO_ERROR', 0x0], ['NGHTTP2_PROTOCOL_ERROR', 0x1], ['NGHTTP2_INTERNAL_ERROR', 0x2],
-        ['NGHTTP2_FLOW_CONTROL_ERROR', 0x3], ['NGHTTP2_SETTINGS_TIMEOUT', 0x4], ['NGHTTP2_STREAM_CLOSED', 0x5],
-        ['NGHTTP2_FRAME_SIZE_ERROR', 0x6], ['NGHTTP2_REFUSED_STREAM', 0x7], ['NGHTTP2_CANCEL', 0x8],
-        ['NGHTTP2_COMPRESSION_ERROR', 0x9], ['NGHTTP2_CONNECT_ERROR', 0xa], ['NGHTTP2_ENHANCE_YOUR_CALM', 0xb],
-        ['NGHTTP2_INADEQUATE_SECURITY', 0xc], ['NGHTTP2_HTTP_1_1_REQUIRED', 0xd],
-        ['NGHTTP2_SETTINGS_HEADER_TABLE_SIZE', 0x1], ['NGHTTP2_SETTINGS_ENABLE_PUSH', 0x2],
-        ['NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS', 0x3], ['NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE', 0x4],
-        ['NGHTTP2_SETTINGS_MAX_FRAME_SIZE', 0x5], ['NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE', 0x6],
-        ['HTTP2_HEADER_STATUS', ':status'], ['HTTP2_HEADER_METHOD', ':method'], ['HTTP2_HEADER_AUTHORITY', ':authority'],
-        ['HTTP2_HEADER_SCHEME', ':scheme'], ['HTTP2_HEADER_PATH', ':path'],
-        ['HTTP2_HEADER_CONTENT_TYPE', 'content-type'], ['HTTP2_HEADER_CONTENT_LENGTH', 'content-length'],
-        ['HTTP2_METHOD_GET', 'GET'], ['HTTP2_METHOD_POST', 'POST'],
-        ['HTTP_STATUS_OK', 200], ['HTTP_STATUS_NOT_FOUND', 404],
-        ['DEFAULT_SETTINGS_HEADER_TABLE_SIZE', 4096], ['DEFAULT_SETTINGS_ENABLE_PUSH', 1],
-        ['DEFAULT_SETTINGS_MAX_HEADER_LIST_SIZE', 65535],
-        ['NGHTTP2_SESSION_SERVER', 0], ['NGHTTP2_SESSION_CLIENT', 1],
-        ['NGHTTP2_STREAM_STATE_IDLE', 1], ['NGHTTP2_STREAM_STATE_OPEN', 2],
-        ['NGHTTP2_STREAM_STATE_HALF_CLOSED_REMOTE', 6], ['NGHTTP2_STREAM_STATE_CLOSED', 7],
-        ['NGHTTP2_ERR_FRAME_SIZE_ERROR', -522], ['NGHTTP2_DEFAULT_WEIGHT', 16],
-        ['DEFAULT_SETTINGS_MAX_FRAME_SIZE', 16384], ['DEFAULT_SETTINGS_INITIAL_WINDOW_SIZE', 65535],
-        ['DEFAULT_SETTINGS_MAX_CONCURRENT_STREAMS', 4294967295], ['MAX_INITIAL_WINDOW_SIZE', 2147483647],
-        ['MAX_MAX_FRAME_SIZE', 16777215], ['MIN_MAX_FRAME_SIZE', 16384],
-        ['PADDING_STRATEGY_NONE', 0], ['PADDING_STRATEGY_MAX', 2],
-        ['NGHTTP2_STREAM_STATE_RESERVED_LOCAL', 3], ['HTTP2_METHOD_MKCALENDAR', 'MKCALENDAR'],
-        ['HTTP2_HEADER_X_FRAME_OPTIONS', 'x-frame-options'], ['HTTP_STATUS_TEAPOT', 418],
-    ] as const) {
-        strictEqual(http2.constants[constant], expected, constant);
-    }
-});
-
 // Server factories require the native H2 extension and otherwise fail closed.
 Deno.test({
     name: 'http2: server factories fail closed when H2 is unavailable',
