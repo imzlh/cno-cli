@@ -92,7 +92,7 @@ Deno.test('net: keepAlive via connect options does not reject the connection', a
 // `socket.pending === false`, and localFamily silently drops out of any
 // address-family branch.
 
-Deno.test('net: socket exposes localFamily on both the client and server side', async () => {
+Deno.test('net: connected sockets expose address families and clear pending', async () => {
     const alive = keepLoopAlive();
     const server = net.createServer();
     const accepted: net.Socket[] = [];
@@ -100,8 +100,10 @@ Deno.test('net: socket exposes localFamily on both the client and server side', 
     try {
         await listen(server);
         const port = (server.address() as net.AddressInfo).port;
+        strictEqual(new net.Socket().pending, true);
         const client = net.connect(port, '127.0.0.1');
         await connected(client);
+        strictEqual(client.pending, false);
         await new Promise<void>((resolve) => {
             const t = setInterval(() => {
                 if (accepted.length > 0) { clearInterval(t); resolve(); }
@@ -114,32 +116,6 @@ Deno.test('net: socket exposes localFamily on both the client and server side', 
         strictEqual(accepted[0]!.remoteFamily, 'IPv4');
         // localFamily must agree with what address() reports.
         strictEqual(client.localFamily, (client.address() as net.AddressInfo).family);
-
-        client.destroy();
-        await close(server);
-    } finally {
-        alive.done();
-    }
-});
-
-Deno.test('net: socket.pending is a boolean, true before connect and false after', async () => {
-    const alive = keepLoopAlive();
-    const server = net.createServer();
-    try {
-        await listen(server);
-        const port = (server.address() as net.AddressInfo).port;
-
-        // A socket with no handle at all is pending.
-        const fresh = new net.Socket();
-        strictEqual(typeof fresh.pending, 'boolean', 'pending must be a boolean, not undefined');
-        strictEqual(fresh.pending, true);
-
-        const client = net.connect(port, '127.0.0.1');
-        await connected(client);
-        // Strict false, not merely falsy — `undefined` was the original bug and
-        // would satisfy a truthiness assertion.
-        strictEqual(client.pending, false);
-        strictEqual(typeof client.pending, 'boolean');
 
         client.destroy();
         await close(server);

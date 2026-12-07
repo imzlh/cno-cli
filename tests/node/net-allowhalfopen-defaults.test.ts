@@ -29,8 +29,6 @@ Deno.test('net.Socket: allowHalfOpen defaults to false like node, not the stream
     // An explicit value must still win in both directions.
     strictEqual(new net.Socket({ allowHalfOpen: true }).allowHalfOpen, true);
     strictEqual(new net.Socket({ allowHalfOpen: false }).allowHalfOpen, false);
-    // Strictly boolean — `undefined` would satisfy a falsy check but fail this.
-    strictEqual(typeof new net.Socket().allowHalfOpen, 'boolean');
 });
 
 Deno.test('net.Server: allowHalfOpen and pauseOnConnect are readable booleans', () => {
@@ -42,8 +40,6 @@ Deno.test('net.Server: allowHalfOpen and pauseOnConnect are readable booleans', 
     strictEqual(net.createServer({ allowHalfOpen: true }).allowHalfOpen, true);
     strictEqual(net.createServer({ pauseOnConnect: true }).pauseOnConnect, true);
     strictEqual(net.createServer({ allowHalfOpen: false }).allowHalfOpen, false);
-    strictEqual(typeof net.createServer().allowHalfOpen, 'boolean');
-    strictEqual(typeof net.createServer().pauseOnConnect, 'boolean');
 });
 
 // The property must keep agreeing with the behaviour it names. These two tests

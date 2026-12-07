@@ -38,31 +38,20 @@ function hasUdp4(): Promise<boolean> {
     return udp4Probe;
 }
 
-Deno.test('dgram: address() returns family and port', async () => {
-    if (!await hasUdp4()) return;
-    const s = dgram.createSocket('udp4');
-    try {
-        await bindSocket(s);
-        const a = s.address();
-        strictEqual(a.family, 'IPv4');
-        ok(typeof a.port === 'number' && a.port > 0);
-    } finally {
-        await closeSocket(s);
-    }
-});
-
-Deno.test('dgram: send/receive round-trip', async () => {
+Deno.test('dgram: binds an IPv4 address and receives a datagram', async () => {
     if (!await hasUdp4()) return;
     const sender = dgram.createSocket('udp4');
     const receiver = dgram.createSocket('udp4');
     try {
         await bindSocket(receiver);
-        const recvPort = receiver.address().port;
+        const address = receiver.address();
+        strictEqual(address.family, 'IPv4');
+        ok(typeof address.port === 'number' && address.port > 0);
 
         const msg = await new Promise<string>((resolve, reject) => {
             receiver.on('message', (buf) => resolve(buf.toString()));
             receiver.on('error', reject);
-            sender.send('hello-dgram', recvPort, '127.0.0.1', (err) => {
+            sender.send('hello-dgram', address.port, '127.0.0.1', (err) => {
                 if (err) reject(err);
             });
             setTimeout(() => reject(new Error('timeout')), 3000);
@@ -71,13 +60,6 @@ Deno.test('dgram: send/receive round-trip', async () => {
     } finally {
         await Promise.all([closeSocket(sender), closeSocket(receiver)]);
     }
-});
-
-Deno.test('dgram: ref/unref return the socket itself', () => {
-    const s = dgram.createSocket('udp4');
-    strictEqual(s.ref(), s);
-    strictEqual(s.unref(), s);
-    s.close();
 });
 
 Deno.test('dgram upstream: reuseAddr allows multiple sockets to bind the same UDP port', async () => {
@@ -118,8 +100,10 @@ Deno.test('dgram upstream: reuseAddr allows multiple sockets to bind the same UD
     }
 });
 
-Deno.test('dgram: close fires close event', async () => {
+Deno.test('dgram: ref/unref return the socket and close emits its event', async () => {
     const s = dgram.createSocket('udp4');
+    strictEqual(s.ref(), s);
+    strictEqual(s.unref(), s);
     let closed = false;
     s.on('close', () => { closed = true; });
     s.close();

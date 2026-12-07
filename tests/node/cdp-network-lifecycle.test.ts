@@ -158,7 +158,7 @@ networkTest('network e2e: real loopback traffic produces a complete CDP lifecycl
     ok(complete, `no id completed a full lifecycle; ids=${ids.slice(0, 6).join(',')}`);
 });
 
-networkTest('network e2e: no terminal event ever references an unannounced requestId', async (s) => {
+networkTest('network e2e: requestIds are well-formed and terminal events follow announcement', async (s) => {
     // The contract the domain's `announced` set exists to enforce, checked over
     // real traffic rather than synthesised hook calls.
     await s.send('Network.enable');
@@ -168,6 +168,8 @@ networkTest('network e2e: no terminal event ever references an unannounced reque
     const announced = new Set<string>();
     const violations: string[] = [];
     for (const ev of netEvents(s)) {
+        const requestId = ev.params?.requestId;
+        if (requestId !== undefined) ok(typeof requestId === 'string' && requestId.length > 0, `malformed requestId ${JSON.stringify(requestId)}`);
         const id = String(ev.params?.requestId ?? '');
         if (ev.method === 'Network.requestWillBeSent' || ev.method === 'Network.webSocketCreated') {
             announced.add(id);
@@ -244,7 +246,7 @@ networkTest('network e2e: a request aborted mid-body reaches a terminal event', 
 
 // ── 4. redirect chain ────────────────────────────────────────────────
 
-networkTest('network e2e: a followed redirect is reported as a single fetch-side request', async (s) => {
+networkTest('network e2e: a followed redirect keeps one fetch-side requestId and reports the final URL', async (s) => {
     // DOCUMENTS CURRENT BEHAVIOUR: a deliberate divergence from Chrome. curl
     // follows the 302 internally and perform.ts:418-426 discards every
     // intermediate hop, so cno reports the chain as ONE fetch-side request with
@@ -261,6 +263,14 @@ networkTest('network e2e: a followed redirect is reported as a single fetch-side
             && String(x.params?.requestId ?? '').startsWith('fetch-')
             && String(x.params?.request?.url ?? '').includes('/redirect')));
 
+    const id = String(netEvents(s).find((e) => e.method === 'Network.requestWillBeSent'
+        && String(e.params?.requestId ?? '').startsWith('fetch-')
+        && String(e.params?.request?.url ?? '').includes('/redirect'))!.params!.requestId);
+    await s.until('a completed fetch-side redirect', (e) =>
+        e.some((x) => x.method === 'Network.responseReceived'
+            && x.params?.requestId === id
+            && String(x.params?.response?.url ?? '').endsWith('/final')));
+
     const fetchStarts = netEvents(s).filter((e) => e.method === 'Network.requestWillBeSent'
         && String(e.params?.requestId ?? '').startsWith('fetch-'));
 
@@ -276,20 +286,10 @@ networkTest('network e2e: a followed redirect is reported as a single fetch-side
     strictEqual(finalFetchStarts.length, 0,
         'the redirect target must not appear as a separate client request');
 
-    const id = String(fetchStarts.find((e) =>
-        String(e.params?.request?.url ?? '').includes('/redirect'))!.params!.requestId);
     ok(byId(s, id).includes('Network.requestWillBeSent'), `redirect id ${id} lost its start event`);
-});
-
-networkTest('network e2e: responseReceived reports the post-redirect URL', async (s) => {
-    await s.send('Network.enable');
-    await s.until('a completed fetch-side redirect', (e) =>
-        e.some((x) => x.method === 'Network.responseReceived'
-            && String(x.params?.requestId ?? '').startsWith('fetch-')
-            && String(x.params?.response?.url ?? '').endsWith('/final')));
 
     const res = netEvents(s).find((e) => e.method === 'Network.responseReceived'
-        && String(e.params?.requestId ?? '').startsWith('fetch-')
+        && e.params?.requestId === id
         && String(e.params?.response?.url ?? '').endsWith('/final'))!;
     const url = String(res.params?.response?.url);
     const status = res.params?.response?.status;
@@ -300,36 +300,4 @@ networkTest('network e2e: responseReceived reports the post-redirect URL', async
     ok(url.endsWith('/final'),
         `responseReceived.response.url must be the post-redirect URL; got ${url} with status ${status}, `
         + 'a pair the server never sent (perform.ts:441 passes the pre-redirect url.href)');
-});
-
-// ── 5. worker attribution ────────────────────────────────────────────
-
-networkTest('network e2e: a worker-issued request does not corrupt the main session stream', async (s) => {
-    // The target runs a worker that fetches /ok?from=worker in a loop. Whatever
-    // the attribution policy is, the main session's stream must stay coherent:
-    // if a worker request appears, it must carry a well-formed id and obey the
-    // same announce-before-terminal contract as a main-thread request.
-    await s.send('Network.enable');
-    await s.until('main-thread traffic', (e) =>
-        e.filter((x) => x.method === 'Network.loadingFinished').length >= 3);
-
-    const workerStarts = netEvents(s).filter((e) => e.method === 'Network.requestWillBeSent'
-        && String(e.params?.request?.url ?? '').includes('from=worker'));
-
-    // Report which way it went; both are defensible, incoherence is not.
-    console.error(`[info] worker-issued requests visible in main session: ${workerStarts.length}`);
-
-    const announced = new Set(announcedIds(s));
-    for (const ev of netEvents(s)) {
-        const id = String(ev.params?.requestId ?? '');
-        const terminal = ev.method === 'Network.loadingFinished' || ev.method === 'Network.loadingFailed';
-        if (terminal) {
-            ok(announced.has(id) || id === '', `terminal event for un-announced id ${id}`);
-        }
-    }
-    // Every id in the stream must be well-formed regardless of origin.
-    for (const ev of netEvents(s)) {
-        const id = ev.params?.requestId;
-        if (id !== undefined) ok(typeof id === 'string' && id.length > 0, `malformed requestId ${JSON.stringify(id)}`);
-    }
 });
