@@ -70,40 +70,24 @@ Deno.test({ name: 'net: refused connection emits ECONNREFUSED before close', tim
     deepStrictEqual(result.events, ['error', 'close']);
 });
 
-// --- 3. bytesWritten accumulates across writes -----------------------------
+// --- 3. bytesWritten accumulates and write callback precedes end -----------
 
-Deno.test({ name: 'net: bytesWritten accumulates across writes', timeout: 10000 }, async () => {
+Deno.test({ name: 'net: bytesWritten accumulates and write callback precedes end', timeout: 10000 }, async () => {
     const server = net.createServer((s) => s.resume());
     await withServer(server, async (port) => {
-        const written = await new Promise<number>((resolve, reject) => {
+        const result = await new Promise<{ written: number; fired: boolean }>((resolve, reject) => {
             const sock = net.connect(port, '127.0.0.1', () => {
-                sock.write('aaaa');
+                let fired = false;
+                sock.write('aaaa', () => { fired = true; });
                 sock.write('bbbb');
                 sock.write('cccc');
-                sock.end(() => resolve(sock.bytesWritten));
+                sock.end(() => resolve({ written: sock.bytesWritten, fired }));
             });
             sock.on('error', reject);
             setTimeout(() => reject(new Error('timeout')), 3000);
         });
-        strictEqual(written, 12, `expected 12 bytesWritten, got ${written}`);
-    });
-});
-
-// --- 4. write callback fires after flush ------------------------------------
-
-Deno.test({ name: 'net: write(data, callback) callback fires', timeout: 10000 }, async () => {
-    const server = net.createServer((s) => s.resume());
-    await withServer(server, async (port) => {
-        const fired = await new Promise<boolean>((resolve, reject) => {
-            const sock = net.connect(port, '127.0.0.1', () => {
-                let okcb = false;
-                sock.write('x', () => { okcb = true; });
-                sock.end(() => resolve(okcb));
-            });
-            sock.on('error', reject);
-            setTimeout(() => reject(new Error('timeout')), 3000);
-        });
-        ok(fired, 'write callback must fire');
+        strictEqual(result.written, 12, `expected 12 bytesWritten, got ${result.written}`);
+        ok(result.fired, 'write callback must fire');
     });
 });
 

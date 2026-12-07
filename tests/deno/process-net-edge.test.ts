@@ -1,4 +1,5 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
+import { withTempDir } from '../_helpers/temp';
 import { withTimeout } from '../_helpers/timeout.ts';
 
 function isSandboxSocketError(error: unknown): boolean {
@@ -12,14 +13,6 @@ function listenLoopback(): Deno.Listener | undefined {
     } catch (error) {
         if (isSandboxSocketError(error)) return undefined;
         throw error;
-    }
-}
-
-function removeTree(path: string): void {
-    try {
-        Deno.removeSync(path, { recursive: true });
-    } catch {
-        // Cleanup is best-effort because some platforms remove socket files on close.
     }
 }
 
@@ -355,11 +348,10 @@ Deno.test({ name: 'deno net: tcp closeWrite half-closes writes while reads conti
 });
 
 Deno.test({
-    name: 'deno net: unix listener accepts a connection and reports socket addresses',
+    name: 'deno net: unix listener exchanges bytes reports addresses and rejects occupied paths',
     ignore: Deno.build.os === 'windows',
     timeout: 10000,
-}, async () => {
-    const dir = Deno.makeTempDirSync();
+}, () => withTempDir('unix', async (dir) => {
     const socketPath = `${dir}/cno.sock`;
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
@@ -369,6 +361,7 @@ Deno.test({
 
     try {
         listener = Deno.listen({ transport: 'unix', path: socketPath });
+        throws(() => Deno.listen({ transport: 'unix', path: socketPath }), Deno.errors.AddrInUse);
         strictEqual(listener.addr.transport, 'unix');
         strictEqual(listener.addr.path, socketPath);
 
@@ -397,28 +390,8 @@ Deno.test({
         try { serverConn?.close(); } catch {}
         try { client?.close(); } catch {}
         try { listener?.close(); } catch {}
-        removeTree(dir);
     }
-});
-
-Deno.test({
-    name: 'deno net: unix listener reports address in use for the same socket path',
-    ignore: Deno.build.os === 'windows',
-}, () => {
-    const dir = Deno.makeTempDirSync();
-    const socketPath = `${dir}/cno.sock`;
-    let listener: Deno.UnixListener | undefined;
-    try {
-        listener = Deno.listen({ transport: 'unix', path: socketPath });
-        throws(() => Deno.listen({ transport: 'unix', path: socketPath }), Deno.errors.AddrInUse);
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
-    } finally {
-        try { listener?.close(); } catch {}
-        removeTree(dir);
-    }
-});
+}));
 
 Deno.test({ name: 'deno net: udp listenDatagram sends receives and iterates messages', timeout: 10000 }, async () => {
     let alice: Deno.DatagramConn | undefined;

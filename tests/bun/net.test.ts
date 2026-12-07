@@ -13,56 +13,67 @@ async function until(condition: () => boolean, label: string, budgetMs = 3000): 
 
 const decode = (chunk: unknown): string => Buffer.from(chunk as Uint8Array).toString();
 
-Deno.test({ name: 'bun.net: echo between Bun.listen and Bun.connect', timeout: 10000 }, async () => {
-    let opened = 0;
-    const listener = listen({
-        hostname: '127.0.0.1',
-        port: 0,
-        socket: {
-            open() {
-                opened++;
-            },
-            data(socket, chunk) {
-                socket.write(chunk);
-            },
-        },
-    });
-    ok(listener.port > 0);
-    strictEqual(listener.hostname, '127.0.0.1');
-
-    let closed = false;
-    const received: string[] = [];
-    try {
-        const socket = await connect({
+Deno.test({ name: 'bun.net: echo preserves socket state and binaryType chunk shapes', timeout: 10000 }, async () => {
+    for (const binaryType of ['arraybuffer', 'buffer', 'uint8array', undefined] as const) {
+        let opened = 0;
+        const listener = listen({
             hostname: '127.0.0.1',
-            port: listener.port,
-            data: { tag: 'client' },
+            port: 0,
             socket: {
-                binaryType: 'uint8array',
-                open(sock) {
-                    strictEqual(sock.data.tag, 'client');
-                    strictEqual(sock.remoteAddress, '127.0.0.1');
-                    strictEqual(sock.remotePort, listener.port);
-                    strictEqual(sock.readyState, 1);
-                    sock.write('ping');
+                open() {
+                    opened++;
                 },
-                data(_socket, chunk) {
-                    received.push(decode(chunk));
-                    if (received.length === 1) _socket.end();
-                },
-                close(sock) {
-                    strictEqual(sock.readyState, -1);
-                    closed = true;
+                data(socket, chunk) {
+                    socket.write(chunk);
                 },
             },
         });
-        await until(() => closed, 'client close');
-        deepStrictEqual(received, ['ping']);
-        ok(opened >= 1);
-        strictEqual(socket.readyState, -1);
-        strictEqual(socket.write('after close'), -1);
-    } finally {
-        listener.stop();
+        ok(listener.port > 0);
+        strictEqual(listener.hostname, '127.0.0.1');
+
+        let shape: string | undefined;
+        let closed = false;
+        const received: string[] = [];
+        try {
+            const socket = await connect({
+                hostname: '127.0.0.1',
+                port: listener.port,
+                data: { tag: 'client' },
+                socket: {
+                    binaryType,
+                    open(sock) {
+                        strictEqual(sock.data.tag, 'client');
+                        strictEqual(sock.remoteAddress, '127.0.0.1');
+                        strictEqual(sock.remotePort, listener.port);
+                        strictEqual(sock.readyState, 1);
+                        sock.write('ping');
+                    },
+                    data(_socket, chunk: unknown) {
+                        shape = chunk instanceof ArrayBuffer
+                            ? 'arraybuffer'
+                            : Buffer.isBuffer(chunk)
+                            ? 'buffer'
+                            : chunk instanceof Uint8Array
+                            ? 'uint8array'
+                            : 'other';
+                        received.push(decode(chunk));
+                        if (received.length === 1) _socket.end();
+                    },
+                    close(sock) {
+                        strictEqual(sock.readyState, -1);
+                        closed = true;
+                    },
+                },
+            });
+            await until(() => closed, `close for ${String(binaryType)}`);
+            strictEqual(shape, binaryType ?? 'buffer');
+            deepStrictEqual(received, ['ping']);
+            ok(opened >= 1);
+            strictEqual(socket.readyState, -1);
+            strictEqual(socket.write('after close'), -1);
+        } finally {
+            listener.stop();
+        }
     }
 });
 
@@ -130,47 +141,6 @@ Deno.test({ name: 'bun.net: Socket writes use intrinsic view brands and windows'
         deepStrictEqual(received, [11, 12, 13, 14, 21, 22]);
     } finally {
         listener.stop(true);
-    }
-});
-
-Deno.test({ name: 'bun.net: binaryType controls data chunk shapes', timeout: 10000 }, async () => {
-    for (const binaryType of ['arraybuffer', 'buffer', 'uint8array', undefined] as const) {
-        const listener = listen({
-            hostname: '127.0.0.1',
-            port: 0,
-            socket: { data(socket, chunk) { socket.write('x'); } },
-        });
-        let shape: string | undefined;
-        let closed = false;
-        try {
-            await connect({
-                hostname: '127.0.0.1',
-                port: listener.port,
-                socket: {
-                    binaryType,
-                    open(sock) {
-                        sock.write('i');
-                    },
-                    data(_socket, chunk) {
-                        shape = chunk instanceof ArrayBuffer
-                            ? 'arraybuffer'
-                            : Buffer.isBuffer(chunk)
-                            ? 'buffer'
-                            : chunk instanceof Uint8Array
-                            ? 'uint8array'
-                            : 'other';
-                        _socket.end();
-                    },
-                    close() {
-                        closed = true;
-                    },
-                },
-            });
-            await until(() => closed, `close for ${String(binaryType)}`);
-            strictEqual(shape, binaryType ?? 'buffer');
-        } finally {
-            listener.stop();
-        }
     }
 });
 
@@ -367,7 +337,7 @@ Deno.test({ name: 'bun.net: argument and option validation' }, async () => {
     await rejects(() => connect(null as never), TypeError);
     throws(() => listen(null as never), TypeError);
 
-    for (const operation of [listen, connect]) {
+    for (const operation of [listen<undefined>, connect<undefined>]) {
         for (const mode of ['valid', 'binary-throws', 'half-throws', 'both-invalid']) {
             const reads: string[] = [];
             const getterError = new Error('socket option getter failed');
