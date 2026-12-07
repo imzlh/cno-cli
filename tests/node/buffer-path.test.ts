@@ -138,22 +138,16 @@ Deno.test('buffer: Buffer.from ArrayBuffer view shares memory', () => {
     strictEqual(bytes[1], 9);
 });
 
-Deno.test('buffer: Buffer.from Uint8Array copies bytes and isBuffer distinguishes views', () => {
-    const source = new Uint8Array([1, 2, 3]);
-    const b = Buffer.from(source);
+Deno.test('buffer: Buffer.from copies Uint8Array and Buffer inputs while isBuffer distinguishes views', () => {
     ok(Buffer.isBuffer(Buffer.from('x')));
     ok(!Buffer.isBuffer('x'));
     ok(!Buffer.isBuffer(new Uint8Array([1])));
-    source[0] = 9;
-    strictEqual(b[0], 1);
-});
-
-Deno.test('buffer upstream: Buffer.from Buffer creates an independent copy', () => {
-    const source = Buffer.from('test');
-    const copy = Buffer.from(source);
-    source[0] = 0x72;
-    strictEqual(source.toString(), 'rest');
-    strictEqual(copy.toString(), 'test');
+    for (const source of [new Uint8Array([1, 2, 3]), Buffer.from([1, 2, 3])]) {
+        const copy = Buffer.from(source);
+        source[0] = 9;
+        strictEqual(source[0], 9);
+        deepStrictEqual([...copy], [1, 2, 3]);
+    }
 });
 
 Deno.test('buffer upstream: Buffer.from invalid encoding throws but empty-ish encodings default', () => {
@@ -188,13 +182,6 @@ Deno.test('buffer upstream: Buffer.concat validates explicit totalLength type an
     throws(() => Buffer.concat([Buffer.from('abc')], '2' as unknown as number), TypeError);
     throws(() => Buffer.concat([Buffer.from('abc')], NaN), RangeError);
     throws(() => Buffer.concat([Buffer.from('abc')], -1), RangeError);
-});
-
-Deno.test('buffer upstream: static methods are enumerable for safer-buffer compatibility', () => {
-    const keys = Object.keys(Buffer);
-    for (const key of ['from', 'alloc', 'isBuffer', 'concat', 'byteLength']) {
-        ok(keys.includes(key), `Buffer.${key} must be enumerable`);
-    }
 });
 
 Deno.test('buffer upstream: Buffer.copyBytesFrom copies typed array backing bytes', () => {

@@ -55,8 +55,11 @@ function sendRawHttpSegments(port: number, segments: string[]): Promise<string> 
 
 // --- 1. rawHeaders preserves original casing and order -----------------------
 
-Deno.test({ name: 'http: rawHeaders preserves original casing and order', timeout: 10000 }, async () => {
+Deno.test({ name: 'http: incoming headers preserve casing, order, distinct values and version', timeout: 10000 }, async () => {
     const server = http.createServer((req, res) => {
+        ok(req.httpVersion === '1.0' || req.httpVersion === '1.1');
+        strictEqual(req.httpVersionMajor, 1);
+        ok(req.httpVersionMinor === 0 || req.httpVersionMinor === 1);
         ok(Array.isArray(req.rawHeaders));
         const customIdx = req.rawHeaders.indexOf('X-Custom-Header');
         const secondIdx = req.rawHeaders.indexOf('x-second-header');
@@ -65,6 +68,13 @@ Deno.test({ name: 'http: rawHeaders preserves original casing and order', timeou
         ok(customIdx < secondIdx, 'rawHeaders must preserve original header order');
         strictEqual(req.rawHeaders[customIdx + 1], 'value');
         strictEqual(req.rawHeaders[secondIdx + 1], 'two');
+        const distinct = req.headersDistinct;
+        ok(distinct, 'headersDistinct must exist');
+        const multi = distinct['x-multi'];
+        ok(Array.isArray(multi), `x-multi must be an array, got ${JSON.stringify(multi)}`);
+        strictEqual(multi.length, 2);
+        strictEqual(multi[0], 'one');
+        strictEqual(multi[1], 'two');
         res.end('ok');
     });
     await withServer(server, async (port) => {
@@ -73,6 +83,8 @@ Deno.test({ name: 'http: rawHeaders preserves original casing and order', timeou
             'Host: 127.0.0.1',
             'X-Custom-Header: value',
             'x-second-header: two',
+            'X-Multi: one',
+            'X-Multi: two',
             'Connection: close',
             '',
             '',
@@ -96,20 +108,6 @@ Deno.test({ name: 'http: server accumulates header field and value across TCP ch
             'beta\r\nConnection: clo',
             'se\r\n\r\n',
         ]);
-    });
-});
-
-// --- 2. httpVersionMajor / httpVersionMinor split correctly ------------------
-
-Deno.test({ name: 'http: httpVersionMajor and httpVersionMinor reflect request version', timeout: 10000 }, async () => {
-    const server = http.createServer((req, res) => {
-        ok(req.httpVersion === '1.0' || req.httpVersion === '1.1');
-        strictEqual(req.httpVersionMajor, 1);
-        ok(req.httpVersionMinor === 0 || req.httpVersionMinor === 1);
-        res.end('ok');
-    });
-    await withServer(server, async (port) => {
-        await requestAndDrain(`http://127.0.0.1:${port}/`);
     });
 });
 
@@ -152,45 +150,6 @@ Deno.test({ name: 'http: keep-alive response adapters remove socket close listen
         }
         ok(Math.max(...counts) - Math.min(...counts) <= 1,
             `socket close listener count grew across keep-alive requests: ${counts.join(',')}`);
-    });
-});
-
-// --- 3. duplicate request headers collected into headersDistinct array ------
-
-Deno.test({ name: 'http: duplicate request headers collected into headersDistinct', timeout: 10000 }, async () => {
-    const server = http.createServer((req, res) => {
-        const distinct = (req as typeof req & { headersDistinct?: Record<string, string | string[]> }).headersDistinct;
-        ok(distinct, 'headersDistinct must exist');
-        const multi = distinct['x-multi'];
-        ok(Array.isArray(multi), `x-multi must be an array, got ${JSON.stringify(multi)}`);
-        strictEqual(multi.length, 2);
-        strictEqual(multi[0], 'one');
-        strictEqual(multi[1], 'two');
-        res.end('ok');
-    });
-    await withServer(server, async (port) => {
-        await sendRawHttpRequest(port, [
-            'GET / HTTP/1.1',
-            'Host: 127.0.0.1',
-            'X-Multi: one',
-            'X-Multi: two',
-            'Connection: close',
-            '',
-            '',
-        ]);
-    });
-});
-
-// --- 4. req.method and req.url reflect the request line ----------------------
-
-Deno.test({ name: 'http: req.method and req.url reflect request line', timeout: 10000 }, async () => {
-    const server = http.createServer((req, res) => {
-        strictEqual(req.method, 'POST');
-        strictEqual(req.url, '/path?q=1');
-        res.end('ok');
-    });
-    await withServer(server, async (port) => {
-        await requestAndDrain(`http://127.0.0.1:${port}/path?q=1`, { method: 'POST' });
     });
 });
 
@@ -353,8 +312,10 @@ Deno.test({ name: 'http: req.complete is true after body ends', timeout: 10000 }
 
 // --- 7. POST body is readable via data/end events ----------------------------
 
-Deno.test({ name: 'http: POST body is readable via data/end events', timeout: 10000 }, async () => {
+Deno.test({ name: 'http: POST preserves method, URL and body via data/end events', timeout: 10000 }, async () => {
     const server = http.createServer((req, res) => {
+        strictEqual(req.method, 'POST');
+        strictEqual(req.url, '/path?q=1');
         let body = '';
         req.setEncoding('utf8');
         req.on('data', (c) => (body += c));
@@ -364,7 +325,7 @@ Deno.test({ name: 'http: POST body is readable via data/end events', timeout: 10
         });
     });
     await withServer(server, async (port) => {
-        await requestAndDrain(`http://127.0.0.1:${port}/`, { method: 'POST' }, 'request-body');
+        await requestAndDrain(`http://127.0.0.1:${port}/path?q=1`, { method: 'POST' }, 'request-body');
     });
 });
 

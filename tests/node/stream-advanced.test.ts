@@ -1,5 +1,6 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 import { Readable, Writable, Duplex, Transform, PassThrough, pipeline, compose, getDefaultHighWaterMark, setDefaultHighWaterMark, isDisturbed, isReadable } from 'node:stream';
+import { collectOutput } from '../_helpers/node-stream';
 
 // --- 1. isDisturbed reflects consumption state --------------------------------
 
@@ -22,23 +23,19 @@ Deno.test('stream: isReadable true while open, false after null push', async () 
 
 // --- 3. compose chains two transforms --------------------------------------
 
-Deno.test('stream: compose chains two transforms', async () => {
+Deno.test('stream: compose chains transforms and preserves their trailing flush output', async () => {
     const upper = new Transform({
         transform(chunk: Buffer, _e, cb) { cb(null, Buffer.from(chunk.toString().toUpperCase())); },
     });
     const bang = new Transform({
         transform(chunk: Buffer, _e, cb) { cb(null, Buffer.from(chunk.toString() + '!')); },
+        flush(callback) { callback(null, '?'); },
     });
-    const c = compose(upper, bang);
-    const chunks: Buffer[] = [];
-    await new Promise<void>((resolve, reject) => {
-        c.on('data', (d: Buffer) => chunks.push(d));
-        c.on('end', () => resolve());
-        c.on('error', reject);
-        c.write('hi');
-        c.end();
-    });
-    strictEqual(Buffer.concat(chunks).toString(), 'HI!');
+    const combined = compose(upper, bang);
+    const output = collectOutput(combined, upper, bang);
+    combined.write('hi');
+    combined.end();
+    strictEqual((await output).toString(), 'HI!?');
 });
 
 Deno.test('stream: compose requires at least two streams', () => {
@@ -120,29 +117,6 @@ Deno.test('stream: setDefaultHighWaterMark affects newly constructed streams', (
         setDefaultHighWaterMark(false, previousByte);
         setDefaultHighWaterMark(true, previousObject);
     }
-});
-
-// --- 10. Transform flush can emit a final chunk ----------------------------
-
-Deno.test('stream: Transform flush can append a trailing chunk', async () => {
-    const t = new Transform({
-        transform(chunk: Buffer, _encoding, cb) {
-            cb(null, chunk.toString().toUpperCase());
-        },
-        flush(cb) {
-            cb(null, '!');
-        },
-    });
-
-    const out: string[] = [];
-    await new Promise<void>((resolve, reject) => {
-        t.on('data', chunk => out.push(chunk.toString()));
-        t.on('end', resolve);
-        t.on('error', reject);
-        t.end('hi');
-    });
-
-    strictEqual(out.join(''), 'HI!');
 });
 
 // --- 11. Readable.from async iterable surfaces iterator errors -------------
