@@ -95,21 +95,15 @@ export class WorkerEndpoint {
 		if (this.channelClosed) throw this.channelClosed;
 		const record = isRecord(params) ? params : null;
 		switch (method) {
-			case 'addBreakpoint': {
-				const url = record && typeof record.url === 'string' ? record.url : null;
-				const line = record && typeof record.line === 'number' ? record.line : null;
-				const col = record && typeof record.col === 'number' ? record.col : -1;
-				if (url === null || line === null) break;
-				log.debug('debug', () => `channel.control: addBreakpoint ${url}:${line}`);
-				this.dc.addBreakpoint(url, line, col);
-				break;
-			}
+			case 'addBreakpoint':
 			case 'removeBreakpoint': {
 				const url = record && typeof record.url === 'string' ? record.url : null;
 				const line = record && typeof record.line === 'number' ? record.line : null;
+				const col = method === 'addBreakpoint' && record && typeof record.col === 'number' ? record.col : -1;
 				if (url === null || line === null) break;
-				log.debug('debug', () => `channel.control: removeBreakpoint ${url}:${line}`);
-				this.dc.removeBreakpoint(url, line);
+				log.debug('debug', () => `channel.control: ${method} ${url}:${line}`);
+				if (method === 'addBreakpoint') this.dc.addBreakpoint(url, line, col);
+				else this.dc.removeBreakpoint(url, line);
 				break;
 			}
 			case 'setBreakpointsActive':
@@ -130,32 +124,30 @@ export class WorkerEndpoint {
 	}
 
 	private drainChannel(): void {
-		while (!this.channelClosed) {
-			const message = this.dc.recv();
-			if (!message) break;
-			if (message.kind === ChannelRecv.Reply) {
-				const pending = this.channelPending.get(message.id);
-				if (!pending) continue;
-				this.channelPending.delete(message.id);
-				const payload = isRecord(message.payload) ? message.payload : {};
-				const error = payload.error;
-				if (typeof error === 'string' && error.length > 0) pending.reject(new Error(error));
-				else pending.resolve(payload.result);
-			} else if (message.kind === ChannelRecv.Event && isWorkerEvent(message.type)) {
-				try { this.onEvent?.(message.type, message.payload); } catch {}
+		try {
+			while (!this.channelClosed) {
+				const message = this.dc.recv();
+				if (!message) break;
+				if (message.kind === ChannelRecv.Reply) {
+					const pending = this.channelPending.get(message.id);
+					if (!pending) continue;
+					this.channelPending.delete(message.id);
+					const payload = isRecord(message.payload) ? message.payload : {};
+					const error = payload.error;
+					if (typeof error === 'string' && error.length > 0) pending.reject(new Error(error));
+					else pending.resolve(payload.result);
+				} else if (message.kind === ChannelRecv.Event && isWorkerEvent(message.type)) {
+					try { this.onEvent?.(message.type, message.payload); } catch {}
+				}
 			}
-		}
-	}
-
-	private drainChannelQuietly(): void {
-		try { this.drainChannel(); } catch { this.disposeChannel(); }
+		} catch { this.disposeChannel(); }
 	}
 
 	private pollChannel = (): void => {
 		if (this.channelClosed) return;
 		try { this.dc.waitRecv(this.paused ? 1 : 20); }
 		catch { this.disposeChannel(); return; }
-		this.drainChannelQuietly();
+		this.drainChannel();
 		if (!this.channelClosed) this.channelPollTimer = timers.setTimeout(this.pollChannel, 0);
 	};
 
@@ -204,7 +196,7 @@ export class WorkerEndpoint {
 		if (this.channelClosed) return;
 		log.debug('debug', () => `channel.setActive: ${v} pending=${this.channelPending.size}`);
 		if (!v) {
-			this.drainChannelQuietly();
+			this.drainChannel();
 			this.failChannelPending(new Error('Execution resumed'));
 		}
 	}

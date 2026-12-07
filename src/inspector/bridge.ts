@@ -33,18 +33,6 @@ export interface InstalledInspectorBridge extends InspectorBridge {
 }
 
 export function installInspectorBridge(options: InspectorBridgeInstallOptions): InstalledInspectorBridge {
-	const bridge = createInspectorBridge(options)
-	evbus.set(INSPECTOR_NAMESPACE, INSPECTOR_BRIDGE_KEY, bridge)
-	return bridge
-}
-
-export function uninstallInspectorBridge(bridge: InspectorBridge): void {
-	if (evbus.get(INSPECTOR_NAMESPACE, INSPECTOR_BRIDGE_KEY) === bridge) {
-		evbus.delete(INSPECTOR_NAMESPACE, INSPECTOR_BRIDGE_KEY)
-	}
-}
-
-function createInspectorBridge(options: InspectorBridgeInstallOptions): InstalledInspectorBridge {
 	let opening: Promise<Inspector> | null = null
 	let closing: Promise<void> | null = null
 	let disposed = false
@@ -133,5 +121,12 @@ function createInspectorBridge(options: InspectorBridgeInstallOptions): Installe
 			return current() != null
 		},
 	}
+	evbus.set(INSPECTOR_NAMESPACE, INSPECTOR_BRIDGE_KEY, bridge)
 	return bridge
+}
+
+export function uninstallInspectorBridge(bridge: InspectorBridge): void {
+	if (evbus.get(INSPECTOR_NAMESPACE, INSPECTOR_BRIDGE_KEY) === bridge) {
+		evbus.delete(INSPECTOR_NAMESPACE, INSPECTOR_BRIDGE_KEY)
+	}
 }
