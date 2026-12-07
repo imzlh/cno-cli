@@ -316,16 +316,27 @@ export class NetworkDomain extends Domain {
 				const timestamp = data.timestamp
 				const meta = this.reqMeta.get(data.requestId)
 				const start = meta?.startTime ?? timestamp
+				const resourceType = data.source === 'fetch'
+					? meta?.resourceType ?? 'Fetch'
+					: this.classifyServeResourceType(data.url, meta?.requestHeaders ?? {}, data.headers)
+				if (meta) {
+					meta.responseHeaders = data.headers
+					if (data.source === 'serve') meta.resourceType = resourceType
+				}
+				// HTTP completion must not close WebSocket upgrades.
+				if (data.source === 'serve' && resourceType === 'WebSocket') {
+					this.wsUpgradeRequests.add(data.requestId)
+				}
+				const conn = data.source === 'fetch' ? data.connection : undefined
+				const t = conn?.timing
+				const url = data.source === 'fetch' ? data.url ?? meta?.url ?? '' : data.url
+				const requestHeaders = data.source === 'fetch'
+					? data.requestHeaders ?? meta?.requestHeaders ?? {}
+					: meta?.requestHeaders ?? {}
+				const responseHeadersText = t?.responseHeadersText ?? this.buildHeadersText(data.headers, data.status, conn?.httpVersion)
+				const requestHeadersText = t?.requestHeadersText ?? this.buildRequestHeadersText(meta?.method ?? 'GET', url, requestHeaders, conn?.httpVersion)
+				const actualRequestHeaders = data.source === 'fetch' ? this.headersTextToRecord(requestHeadersText, requestHeaders) : requestHeaders
 				if (data.source === 'fetch') {
-					const resourceType = meta?.resourceType ?? 'Fetch'
-					if (meta) meta.responseHeaders = data.headers
-					const conn = data.connection
-					const t = conn?.timing
-					const url = data.url ?? meta?.url ?? ''
-					const requestHeaders = data.requestHeaders ?? meta?.requestHeaders ?? {}
-					const responseHeadersText = t?.responseHeadersText ?? this.buildHeadersText(data.headers, data.status, conn?.httpVersion)
-					const requestHeadersText = t?.requestHeadersText ?? this.buildRequestHeadersText(meta?.method ?? 'GET', url, requestHeaders, conn?.httpVersion)
-					const actualRequestHeaders = this.headersTextToRecord(requestHeadersText, requestHeaders)
 					this.event('Network.requestWillBeSentExtraInfo', {
 						requestId: data.requestId,
 						associatedCookies: [],
@@ -333,53 +344,23 @@ export class NetworkDomain extends Domain {
 						connectTiming: { requestTime: start },
 						siteHasCookieInOtherPartition: false,
 					})
-					this.emitNetworkResponse(data, resourceType, {
-						url,
-						statusText: statusText(data.status),
-						headersText: responseHeadersText,
-						requestHeaders: actualRequestHeaders,
-						requestHeadersText,
-						mimeType: t?.contentType ?? this.headerValue(data.headers, 'content-type') ?? '',
-						connectionReused: (t?.numConnects ?? 1) === 0,
-						connectionId: conn ? this.connectionId(conn) : 0,
-						remoteIPAddress: conn?.remoteIPAddress ?? '',
-						remotePort: conn?.remotePort ?? 0,
-						protocol: protocolFromVersion(conn?.httpVersion),
-						securityState: this.securityState(url, t?.sslVerifyResult),
-						timing: this.normalizeTiming(this.buildTiming(start, conn)),
-					})
-					break
 				}
-				const resourceType = this.classifyServeResourceType(data.url, meta?.requestHeaders ?? {}, data.headers)
-				if (meta) {
-					meta.responseHeaders = data.headers
-					meta.resourceType = resourceType
-				}
-				// HTTP completion must not close WebSocket upgrades.
-				if (resourceType === 'WebSocket') {
-					this.wsUpgradeRequests.add(data.requestId)
-				}
-				const requestHeaders = meta?.requestHeaders ?? {}
-				const responseHeadersText = this.buildHeadersText(data.headers, data.status)
-				const requestHeadersText = this.buildRequestHeadersText(meta?.method ?? 'GET', data.url, requestHeaders)
-				const isWsUpgrade = this.wsUpgradeRequests.has(data.requestId)
-				if (!isWsUpgrade && this.announced.has(data.requestId)) {
-					this.emitNetworkResponse(data, resourceType, {
-						url: data.url,
-						statusText: data.statusText ?? statusText(data.status),
-						headersText: responseHeadersText,
-						requestHeaders,
-						requestHeadersText,
-						mimeType: this.headerValue(data.headers, 'content-type') ?? '',
-						connectionReused: false,
-						connectionId: 0,
-						remoteIPAddress: '',
-						remotePort: 0,
-						protocol: 'http/1.1',
-						securityState: data.url.startsWith('https:') ? 'secure' : 'neutral',
-						timing: this.normalizeTiming(this.buildServeTiming(start, timestamp)),
-					})
-				}
+				if (data.source === 'serve' && (this.wsUpgradeRequests.has(data.requestId) || !this.announced.has(data.requestId))) break
+				this.emitNetworkResponse(data, resourceType, {
+					url,
+					statusText: data.source === 'serve' ? data.statusText ?? statusText(data.status) : statusText(data.status),
+					headersText: responseHeadersText,
+					requestHeaders: actualRequestHeaders,
+					requestHeadersText,
+					mimeType: t?.contentType ?? this.headerValue(data.headers, 'content-type') ?? '',
+					connectionReused: (t?.numConnects ?? 1) === 0,
+					connectionId: conn ? this.connectionId(conn) : 0,
+					remoteIPAddress: conn?.remoteIPAddress ?? '',
+					remotePort: conn?.remotePort ?? 0,
+					protocol: data.source === 'fetch' ? protocolFromVersion(conn?.httpVersion) : 'http/1.1',
+					securityState: data.source === 'fetch' ? this.securityState(url, t?.sslVerifyResult) : url.startsWith('https:') ? 'secure' : 'neutral',
+					timing: this.normalizeTiming(data.source === 'fetch' ? this.buildTiming(start, conn) : this.buildServeTiming(start, timestamp)),
+				})
 				break
 			}
 			case NetworkEventKind.Data: {
