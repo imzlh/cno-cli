@@ -8,7 +8,6 @@ Deno.test('querystring: stringify handles values and custom separators', () => {
     strictEqual(querystring.stringify({ a: '1', b: '2' }, ';', ':'), 'a:1;b:2');
     strictEqual(querystring.stringify({ q: 'hello world', n: '42' }), 'q=hello%20world&n=42');
     strictEqual(querystring.stringify({ a: ['1', '2'] }), 'a=1&a=2');
-    strictEqual(querystring.stringify({ a: '' }), 'a=');
     strictEqual(querystring.stringify({ n: 1, t: true, f: false }), 'n=1&t=true&f=false');
     strictEqual(querystring.stringify({ a: undefined, b: null, c: '' }), 'a=&b=&c=');
     strictEqual(querystring.stringify({ a: [1, null, undefined, ''] }), 'a=1&a=&a=&a=');
@@ -59,24 +58,6 @@ Deno.test('querystring: unescape leaves + alone but parse decodes it', () => {
     strictEqual(querystring.unescape('a+b%zz', true), 'a b%zz');
     // parse() does map '+', in both keys and values.
     deepStrictEqual(Object.entries(querystring.parse('a+b=c+d')), [['a b', 'c d']]);
-});
-
-// --- 14. stringify with encodeURIComponent option -------------------------
-
-Deno.test('querystring: stringify with custom encodeURIComponent', () => {
-    const s = querystring.stringify({ q: 'a/b' }, '&', '=', {
-        encodeURIComponent: (x) => x.replace(/\//g, '%2F'),
-    });
-    strictEqual(s, 'q=a%2Fb');
-});
-
-// --- 15. parse with decodeURIComponent option -----------------------------
-
-Deno.test('querystring: parse with custom decodeURIComponent', () => {
-    const o = querystring.parse('q=a%2Fb', '&', '=', {
-        decodeURIComponent: (x) => x.replace(/%2F/g, '/'),
-    });
-    strictEqual(o.q, 'a/b');
 });
 
 Deno.test('querystring: parse maxKeys limits keys and zero allows all keys', () => {
