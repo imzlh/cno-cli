@@ -590,7 +590,7 @@ Deno.test('fs metadata: stat field types and bigint stats', () => withTempDir('f
     ok(big.mtime instanceof Date, 'bigint stats still expose Dates');
 }));
 
-Deno.test('fs metadata: cp/cpSync honour recursive filters and preserve timestamps', () => withTempDir('fs-cp', async (root) => {
+Deno.test('fs metadata: cp/cpSync honour directory conflicts, recursive filters and timestamps', () => withTempDir('fs-cp', async (root) => {
     const src = join(root, 'src');
     fs.mkdirSync(join(src, 'd1', 'd2'), { recursive: true });
     fs.writeFileSync(join(src, 'f.txt'), 'F');
@@ -620,6 +620,28 @@ Deno.test('fs metadata: cp/cpSync honour recursive filters and preserve timestam
     deepStrictEqual(listing(join(root, 'async')), ['d1', 'd1/d2', 'd1/d2/h.log', 'd1/g.txt', 'f.txt']);
     await fsp.cp(src, join(root, 'asyncFiltered'), { recursive: true, filter: async (s) => !s.endsWith('g.txt') });
     deepStrictEqual(listing(join(root, 'asyncFiltered')), ['d1', 'd1/d2', 'd1/d2/h.log', 'f.txt']);
+
+    const existing = join(root, 'existing');
+    fs.mkdirSync(existing);
+    fs.writeFileSync(join(existing, 'keep.txt'), 'KEEP');
+    const conflictOptions = { recursive: true, force: false, errorOnExist: true };
+    for (const copy of [
+        () => fs.cpSync(src, existing, conflictOptions),
+        () => fsp.cp(src, existing, conflictOptions),
+        () => new Promise<void>((resolve, reject) => {
+            fs.cp(src, existing, conflictOptions, error => error ? reject(error) : resolve());
+        }),
+    ]) {
+        await rejects(async () => copy(), { code: 'ERR_FS_CP_EEXIST' });
+        deepStrictEqual(listing(existing), ['keep.txt']);
+    }
+    fs.writeFileSync(join(existing, 'f.txt'), 'UNCHANGED');
+    fs.cpSync(src, existing, { recursive: true, force: false, errorOnExist: false });
+    strictEqual(fs.readFileSync(join(existing, 'f.txt'), 'utf8'), 'UNCHANGED');
+    strictEqual(fs.readFileSync(join(existing, 'd1', 'g.txt'), 'utf8'), 'G');
+    fs.cpSync(src, existing, { ...conflictOptions, force: true });
+    strictEqual(fs.readFileSync(join(existing, 'f.txt'), 'utf8'), 'F');
+    strictEqual(fs.readFileSync(join(existing, 'keep.txt'), 'utf8'), 'KEEP');
 
     // cpSync must carry timestamps across when asked; this rode on the
     // seconds-as-milliseconds bug and produced a 1970 mtime.
