@@ -32,20 +32,13 @@
  */
 import { strictEqual, ok } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
-import * as fs from 'node:fs';
+import { scriptIn } from '../_helpers/child-script';
 import { withTempDir } from '../_helpers/temp.ts';
 
 /** A name that cannot resolve on PATH, and is not path-like. */
 const MISSING_BARE = 'definitely-not-a-real-binary-xyz';
 /** Path-like missing command: the JS-pre-flighted route, kept as a comparison. */
 const MISSING_PATHLIKE = 'D:/definitely/not/a/real/path/nope-missing.exe';
-
-function scriptIn(dir: string, name: string, body: string): string {
-    const p = join(dir, name);
-    fs.writeFileSync(p, body + '\n');
-    return p;
-}
 
 /** Run `script` in a child cno/node and report how it terminated. */
 function runChild(script: string): { status: number | null; signal: string | null; out: string; err: string } {

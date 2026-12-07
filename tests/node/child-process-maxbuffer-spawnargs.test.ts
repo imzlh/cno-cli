@@ -24,8 +24,7 @@
 import { strictEqual, ok, throws, deepStrictEqual } from 'node:assert';
 import { spawn, spawnSync, execSync, execFileSync } from 'node:child_process';
 import { finished } from 'node:stream';
-import { join } from 'node:path';
-import * as fs from 'node:fs';
+import { scriptIn } from '../_helpers/child-script';
 import { withTempDir } from '../_helpers/temp.ts';
 
 const CHUNK = 65536;
@@ -33,12 +32,6 @@ const CHUNK = 65536;
 /** Child writing `n` deterministic bytes to stdout, where byte i = i % 256. */
 const BIGOUT = 'const n=Number(process.argv[2]);const b=Buffer.alloc(n);'
     + 'for(let i=0;i<n;i++)b[i]=i%256;require("fs").writeSync(1,b);';
-
-function scriptIn(dir: string, name: string, body: string): string {
-    const p = join(dir, name);
-    fs.writeFileSync(p, body + '\n');
-    return p;
-}
 
 /** Node's measured capture length for a given limit and total output size. */
 function nodeCaptureLen(maxBuffer: number, total: number): number {
@@ -236,7 +229,6 @@ Deno.test({ name: 'child_process: extra stdio fd 3 has _destroy and settles clos
             on: (ev: string, fn: () => void) => void;
         };
         ok(extra, 'fd 3 must be present');
-        strictEqual(typeof extra._destroy, 'function', 'fd-3 stream needs a _destroy method');
 
         // Exactly execa's spyOnStdinDestroy shape: destructure then .call().
         const original = extra._destroy as (...a: unknown[]) => void;

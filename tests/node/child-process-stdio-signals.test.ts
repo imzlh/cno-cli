@@ -11,6 +11,7 @@ import { spawn, spawnSync, execFile, fork } from 'node:child_process';
 import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
 import * as fs from 'node:fs';
+import { scriptIn } from '../_helpers/child-script';
 import { withTempDir } from '../_helpers/temp.ts';
 
 const isWindows = Deno.build.os === 'windows';
@@ -27,12 +28,6 @@ function readByteFixture(encoding: BufferEncoding): Promise<string | Buffer> {
             else resolve(stdout);
         });
     });
-}
-
-function scriptIn(dir: string, name: string, body: string): string {
-    const p = join(dir, name);
-    fs.writeFileSync(p, body + '\n');
-    return p;
 }
 
 // ── encoding ────────────────────────────────────────────────────────────────
