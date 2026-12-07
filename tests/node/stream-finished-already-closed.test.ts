@@ -52,7 +52,7 @@ const mkR = () => new Readable({ read() {} });
 
 // ── must REJECT ───────────────────────────────────────────────────────────────
 
-Deno.test('finished: already-destroyed streams reject ERR_STREAM_PREMATURE_CLOSE', async () => {
+Deno.test('finished: already-destroyed streams honor options and callback completion', async () => {
     const factories = {
         writable: mkW,
         readable: mkR,
@@ -63,6 +63,14 @@ Deno.test('finished: already-destroyed streams reject ERR_STREAM_PREMATURE_CLOSE
         stream.destroy();
         await tick();
         assertRejects(await settle(finished(stream)), 'ERR_STREAM_PREMATURE_CLOSE', `destroyed ${name}`);
+        if (name === 'writable') {
+            assertRejects(await settle(finished(stream, { error: false })), 'ERR_STREAM_PREMATURE_CLOSE', '{error:false} destroyed');
+            const outcome = await settle(new Promise<void>((resolve, reject) => {
+                finishedCb(stream, (err) => (err ? reject(err) : resolve()));
+            }));
+            assertRejects(outcome, 'ERR_STREAM_PREMATURE_CLOSE', 'callback form');
+            assertResolves(await settle(finished(stream, { writable: false })), '{writable:false}');
+        }
     }
 });
 
@@ -83,29 +91,6 @@ Deno.test('finished: emitClose:false still settles once closed', async () => {
     assertRejects(await settle(finished(w)), 'ERR_STREAM_PREMATURE_CLOSE', 'emitClose:false');
 });
 
-Deno.test('finished: { error: false } still rejects premature-close when already closed', async () => {
-    // Matches node: `error:false` suppresses the 'error' *listener*, it does not
-    // turn a premature close into a resolve.
-    const w = mkW();
-    w.destroy();
-    await tick();
-    assertRejects(
-        await settle(finished(w, { error: false })),
-        'ERR_STREAM_PREMATURE_CLOSE',
-        '{error:false} destroyed',
-    );
-});
-
-Deno.test('finished: callback form settles on an already-closed stream', async () => {
-    const w = mkW();
-    w.destroy();
-    await tick();
-    const outcome = await settle(new Promise<void>((resolve, reject) => {
-        finishedCb(w, (err) => (err ? reject(err) : resolve()));
-    }));
-    assertRejects(outcome, 'ERR_STREAM_PREMATURE_CLOSE', 'callback form');
-});
-
 // ── must RESOLVE (getting these backwards turns a hang into a wrong answer) ────
 
 Deno.test('finished: cleanly ended writable resolves', async () => {
@@ -114,21 +99,6 @@ Deno.test('finished: cleanly ended writable resolves', async () => {
     await new Promise<void>((r) => w.on('close', () => r()));
     await tick();
     assertResolves(await settle(finished(w)), 'cleanly ended writable');
-});
-
-Deno.test('finished: readable consumed to EOF resolves', async () => {
-    const r = Readable.from(['a', 'b']);
-    for await (const _chunk of r) { /* drain */ }
-    await tick();
-    assertResolves(await settle(finished(r)), 'EOF readable');
-});
-
-Deno.test('finished: destroyed writable with { writable: false } resolves', async () => {
-    // Opting out of the only side the stream has leaves nothing to wait for.
-    const w = mkW();
-    w.destroy();
-    await tick();
-    assertResolves(await settle(finished(w, { writable: false })), '{writable:false}');
 });
 
 // ── must NOT settle: an open stream still has to wait ─────────────────────────
@@ -162,13 +132,14 @@ Deno.test('pipeline: already-destroyed source rejects ERR_STREAM_PREMATURE_CLOSE
     assertRejects(await settle(pipeline(src, mkW())), 'ERR_STREAM_PREMATURE_CLOSE', 'destroyed src');
 });
 
-Deno.test('pipeline: source already consumed to EOF resolves', async () => {
+Deno.test('finished and pipeline: source already consumed to EOF resolves', async () => {
     // A cleanly EOF-consumed source is not an error: node ends the destination,
     // so the pipeline completes. pipe() has to end a destination whose source
     // already emitted 'end' before the pipe existed.
-    const src = Readable.from(['a']);
+    const src = Readable.from(['a', 'b']);
     for await (const _chunk of src) { /* drain */ }
     await tick();
+    assertResolves(await settle(finished(src)), 'EOF readable');
     assertResolves(await settle(pipeline(src, mkW())), 'EOF-consumed source');
 });
 
