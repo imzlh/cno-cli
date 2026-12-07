@@ -102,10 +102,35 @@ Deno.test('module: require.resolve searches the supplied filesystem directories'
         }));
         Deno.writeTextFileSync(path.join(pkgDir, 'main.mjs'), 'export default 1;');
 
-        const req = module.createRequire(path.join(root, 'caller', 'entry.cjs'));
+        const caller = path.join(root, 'caller');
+        const nestedSearch = path.join(searchDir, 'nested');
+        Deno.mkdirSync(caller);
+        Deno.mkdirSync(nestedSearch);
+        for (const directory of [root, caller, searchDir]) {
+            Deno.writeTextFileSync(path.join(directory, 'relative.cjs'), 'module.exports = true;');
+        }
+        const req = module.createRequire(path.join(caller, 'entry.cjs'));
         const expected = path.join(pkgDir, 'main.mjs');
         strictEqual(req.resolve('@denotest/esm-basic', { paths: [searchDir] }), expected);
         throws(() => req.resolve('@denotest/esm-basic', { paths: [] }), { code: 'MODULE_NOT_FOUND' });
+
+        const relative = path.join(searchDir, 'relative.cjs');
+        strictEqual(req.resolve('./relative.cjs'), path.join(caller, 'relative.cjs'));
+        for (const [specifier, directory] of [['./relative.cjs', searchDir], ['../relative.cjs', nestedSearch]]) {
+            strictEqual(req.resolve(specifier, { paths: [directory] }), relative);
+            strictEqual(req.resolve(specifier, { paths: [path.join(root, 'missing', 'nested'), directory] }), relative);
+            throws(() => req.resolve(specifier, { paths: [] }), { code: 'MODULE_NOT_FOUND' });
+        }
+        strictEqual(req.resolve(relative, { paths: [] }), relative);
+        strictEqual(req.resolve('node:fs', { paths: [] }), 'node:fs');
+
+        const broken = path.join(searchDir, 'broken');
+        const fallback = path.join(root, 'fallback');
+        Deno.mkdirSync(broken);
+        Deno.mkdirSync(path.join(fallback, 'broken'), { recursive: true });
+        Deno.writeTextFileSync(path.join(broken, 'package.json'), '{');
+        Deno.writeTextFileSync(path.join(fallback, 'broken', 'index.js'), 'module.exports = true;');
+        throws(() => req.resolve('./broken', { paths: [searchDir, fallback] }), { code: 'ERR_INVALID_PACKAGE_CONFIG' });
     });
 });
 
