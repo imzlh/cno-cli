@@ -2,6 +2,7 @@ import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { createHook } from 'node:async_hooks';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
     createReadStream,
@@ -19,32 +20,6 @@ const nativeError = import.meta.use('error');
 function assertClosedDescriptor(fd: number): void {
     throws(() => fs.fstatSync(fd), { code: 'EBADF' });
 }
-
-Deno.test('fs streams: null path is valid only when an fd supplies the source', async () => {
-    const file = Deno.makeTempFileSync({ prefix: 'cno-stream-fd-' });
-    fs.writeFileSync(file, 'descriptor-backed');
-    const fd = fs.openSync(file, 'r');
-    const stream = createReadStreamFromHandle(
-        { fd, close: async () => { fs.closeSync(fd); } },
-        { autoClose: false },
-    );
-
-    try {
-        strictEqual(stream.path, undefined);
-        const contents = await new Promise<string>((resolve, reject) => {
-            let value = '';
-            stream.on('data', (chunk: Uint8Array) => { value += Buffer.from(chunk).toString(); });
-            stream.on('end', () => resolve(value));
-            stream.on('error', reject);
-        });
-        strictEqual(contents, 'descriptor-backed');
-    } finally {
-        const closed = once(stream, 'close');
-        stream.destroy();
-        await closed;
-        Deno.removeSync(file);
-    }
-});
 
 Deno.test('fs streams: fd values are validated synchronously', () => {
     const invalidFds: Array<[number, string]> = [
@@ -270,10 +245,15 @@ Deno.test('fs streams: FileHandle close runs once and resolves before the close 
                 stream.on('close', () => events.push('close'));
                 const closed = once(stream, 'close');
                 try {
+                    strictEqual(stream.path, undefined);
                     const completed = once(stream, terminalEvent);
-                    if (stream instanceof ReadStream) stream.resume();
-                    else stream.end('X');
+                    let contents = '';
+                    if (stream instanceof ReadStream) {
+                        stream.on('data', (chunk: Uint8Array) => { contents += Buffer.from(chunk).toString(); });
+                        stream.resume();
+                    } else stream.end('X');
                     await completed;
+                    if (stream instanceof ReadStream) strictEqual(contents, 'handle-backed');
                     if (!autoClose) {
                         strictEqual(handle.fd, fd);
                         strictEqual(stream.destroyed, false);
@@ -404,6 +384,7 @@ for (const boundary of ['end', 'finish', 'empty finish'] as const) {
             if (stream instanceof ReadStream) stream.resume();
             else stream.end(boundary === 'empty finish' ? undefined : 'written');
             await completed;
+            if (boundary === 'end') await delay(700);
             strictEqual(stream.destroyed, false);
             deepStrictEqual(events, []);
             fd = stream.fd ?? undefined;

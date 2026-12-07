@@ -156,26 +156,6 @@ Deno.test('fs streams: chunk sizes follow highWaterMark and a zero-length file e
     ok(r.events.includes('end'), `zero-length file must still emit 'end', saw ${r.events.join('>')}`);
 }));
 
-Deno.test('fs streams: autoClose:false leaves the fd open and skips close', () => withTempDir('fs-stream-autoclose', async (root) => {
-    const file = writeAlphaFile(root);
-    // Node ties 'close' emission to autoClose: with autoClose:false the
-    // stream ends but never closes, and the fd survives.
-    const stream = fs.createReadStream(file, { autoClose: false });
-    const events: string[] = [];
-    stream.on('data', () => {});
-    stream.on('end', () => events.push('end'));
-    stream.on('close', () => events.push('close'));
-    await sleep(700);
-    const fd = stream.fd as number;
-    let fdOpen = false;
-    try { fs.fstatSync(fd); fdOpen = true; } catch { fdOpen = false; }
-    // capture before any cleanup can perturb it
-    const observed = { events: events.join('>'), fdOpen };
-    try { fs.closeSync(fd); } catch { /* already gone */ }
-    strictEqual(observed.events, 'end', 'autoClose:false must not emit close');
-    strictEqual(observed.fdOpen, true, 'autoClose:false must leave the fd open');
-}));
-
 Deno.test('fs streams: an externally supplied fd honours autoClose', () => withTempDir('fs-stream-fd', async (root) => {
     const file = writeAlphaFile(root);
     // autoClose:false -> the caller's fd stays usable for a second stream.
@@ -338,37 +318,13 @@ Deno.test('fs streams: pipe() is byte-exact including a sliced source', () => wi
     }
 }));
 
-Deno.test('fs utimes: numeric seconds survive FileHandle and raw fd close', () => withTempDir('fs-utimes-units', async (root) => {
-    // 1614834367s == 2021-03-04T05:06:07Z. Every path below used to stamp
-    // 1970-01-19 because seconds were written as milliseconds.
-    const seconds = 1614834367;
-    const wantMs = seconds * 1000;
-    const target = (name: string) => {
-        const p = join(root, name);
-        fs.writeFileSync(p, 'x');
-        return p;
-    };
-
-    const fhPath = target('fh.txt');
-    const handle = await fsp.open(fhPath, 'r+');
-    await handle.utimes(seconds, seconds);
-    await handle.close();
-    strictEqual(fs.statSync(fhPath).mtimeMs, wantMs, 'FileHandle.utimes');
-
-    const futPath = target('fut.txt');
-    const fd = fs.openSync(futPath, 'r+');
-    fs.futimesSync(fd, seconds, seconds);
-    fs.closeSync(fd);
-    strictEqual(fs.statSync(futPath).mtimeMs, wantMs, 'futimesSync');
-
-}));
-
 Deno.test('fs utimes: Date, numeric string and fractional seconds all round-trip', () => withTempDir('fs-utimes-forms', async (root) => {
     const p = join(root, 'a.txt');
     fs.writeFileSync(p, 'x');
+    const seconds = 1614834367;
 
     const scalarTimes: Array<[string | number, number]> = [
-        [1614834367, 1614834367000],
+        [seconds, seconds * 1000],
         ['1614834367', 1614834367000],
         ['123456789.0', 123456789000],
         ['1e3', 1000000],
@@ -449,9 +405,15 @@ Deno.test('fs utimes: Date, numeric string and fractional seconds all round-trip
                 ok(Math.abs(now.mtimeMs - Date.now()) < 60000, `${name} ${value} mtime means now`);
             }
         }
+        await handle.utimes(seconds, seconds);
     } finally {
         await handle.close();
     }
+    strictEqual(fs.statSync(p).mtimeMs, seconds * 1000, 'FileHandle.utimes survives close');
+    const fd = fs.openSync(p, 'r+');
+    fs.futimesSync(fd, seconds + 1, seconds + 1);
+    fs.closeSync(fd);
+    strictEqual(fs.statSync(p).mtimeMs, (seconds + 1) * 1000, 'futimesSync survives close');
     await rejects(() => handle.utimes(Number.MAX_VALUE, 'NaN'), { code: 'EBADF' });
 
     fs.utimesSync(p, 1614834367.25, 1614834367.75);
