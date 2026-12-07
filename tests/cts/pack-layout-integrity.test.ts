@@ -71,6 +71,19 @@ Deno.test('pack v5 layout: typed graph and disjoint payloads round-trip', () => 
     strictEqual(decoded.manifest.modules['pack:/b.ts']!.artifact!.offset, 30);
     strictEqual(decoded.manifest.edges['pack:/a.ts']![0]!.target, 'pack:/b.ts');
     strictEqual(decoded.manifest.edges['pack:/a.ts']![0]!.operation, ModuleOperation.StaticImport);
+
+    const targetEdge = manifest.edges[manifest.entry]![0]!;
+    for (const target of ['node:fs', 'node:fs/promises', 'node:sqlite', 'node:test', 'node:ffi']) {
+        targetEdge.target = target;
+        strictEqual(decodePack(encodePack(manifest, blob)).manifest.edges[manifest.entry]![0]!.target, target);
+    }
+    for (const target of ['node:../../outside', 'node:_internal/pack-probe', 'node:not-a-builtin']) {
+        targetEdge.target = target;
+        throws(() => encodePack(manifest, blob), /edge target is not packed/);
+        throws(() => decodePack(rawPack(
+            completePackManifest(manifest, blobSourceFromBytes(blob)), blob,
+        )), /edge target is not packed/);
+    }
 });
 
 Deno.test('pack v5 layout: artifact aliasing and overlapping ranges are rejected', () => {

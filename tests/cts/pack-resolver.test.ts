@@ -35,7 +35,13 @@ Deno.test('pack resolver: manifest edges precede import maps and external protoc
     const root = makePosixTempDir('pack-resolver-authority');
     try {
         const cacheDir = join(root, 'cache');
-        mkdirSync(cacheDir, { recursive: true });
+        for (const directory of ['_internal', 'fs', 'sqlite']) {
+            mkdirSync(join(cacheDir, 'node', directory), { recursive: true });
+        }
+        writeFileSync(join(root, 'outside.ts'), 'export const marker = "outside";\n');
+        writeFileSync(join(cacheDir, 'node', '_internal', 'pack-probe.ts'), 'export const marker = "internal";\n');
+        writeFileSync(join(cacheDir, 'node', 'fs', 'promises.ts'), 'export { marker } from "../_internal/pack-probe";\n');
+        writeFileSync(join(cacheDir, 'node', 'sqlite', 'index.ts'), 'export class Database {}\n');
 
         const entry = 'pack:/entry.ts';
         const bare = 'pack:npm/inside@1.0.0/index.js';
@@ -54,6 +60,10 @@ Deno.test('pack resolver: manifest edges precede import maps and external protoc
             edge(1, 'npm:direct@1.0.0/index.js', direct, profile),
             edge(2, './same.ts', first, profile),
             edge(3, './same.ts', second, profile),
+            edge(4, './escape', 'node:../../outside', profile),
+            edge(5, './private', 'node:_internal/pack-probe', profile),
+            edge(6, './promises', 'node:fs/promises', profile),
+            edge(7, './sqlite', 'node:sqlite', profile),
         ];
         const manifest: PackManifest = {
             entry,
@@ -92,6 +102,16 @@ Deno.test('pack resolver: manifest edges precede import maps and external protoc
             () => resolver.resolveAsync('npm:not-packed@1.0.0/index.js', entry, { occurrence: 2 }),
             (e: unknown) => e instanceof Error && e.kind === ErrorKind.ModuleNotFound,
         );
+        for (const specifier of ['./escape', './private']) {
+            throws(() => resolver.resolve(specifier, entry),
+                (error: unknown) => error instanceof Error && error.kind === ErrorKind.ModuleNotFound);
+            await rejects(() => resolver.resolveAsync(specifier, entry),
+                (error: unknown) => error instanceof Error && error.kind === ErrorKind.ModuleNotFound);
+        }
+        strictEqual(resolver.resolve('./promises', entry).specPath, 'node:fs/promises');
+        strictEqual((await resolver.resolveAsync('./sqlite', entry)).specPath, 'node:sqlite');
+        strictEqual(resolver.resolve('../_internal/pack-probe', 'node:fs/promises').localPath,
+            join(cacheDir, 'node', '_internal', 'pack-probe.ts'));
         resolver.lockStore.close();
     } finally {
         Deno.removeSync(root, { recursive: true });
