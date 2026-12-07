@@ -101,9 +101,11 @@ Deno.test({ name: 'cli stage: run and implicit run pass script arguments after e
             }));
         `);
 
-        const explicit = await runCno(['run', '--no-lock', script, '--user-flag', 'value'], root);
+        const scriptArgs = ['--arg1', 'val1', '--arg2=val2', '--', 'arg3', 'arg4'];
+        const explicit = await runCno(['run', '--no-lock', script, ...scriptArgs], root);
         strictEqual(explicit.code, 0, explicit.stderr);
-        ok(explicit.stdout.includes('"args":["--user-flag","value"]'), explicit.stdout);
+        ok(explicit.stdout.startsWith('RUN:'), explicit.stdout);
+        deepStrictEqual(JSON.parse(explicit.stdout.slice('RUN:'.length)).args, scriptArgs);
 
         await Deno.writeTextFile(join(root, 'deno.json'), JSON.stringify({}));
         const withValueFlag = await runCno(['run', '--config', 'deno.json', script, 'after'], root);
@@ -348,43 +350,34 @@ Deno.test({ name: 'cli stage: run supports local query hash imports and BOM sour
     });
 });
 
-Deno.test({ name: 'cli stage: run exposes import.meta entry metadata', timeout: 10000 }, async () => {
+Deno.test({ name: 'cli stage: run exposes entry metadata and Deno.mainModule to dependencies', timeout: 10000 }, async () => {
     await withTempDir('cli-run-import-meta', async (root) => {
-        await Deno.writeTextFile(join(root, 'dep.ts'), 'export const value = 1;\n');
+        await Deno.writeTextFile(join(root, 'dep.ts'), `
+            if (import.meta.main) throw new Error("dependency must not be main");
+            console.log("other", Deno.mainModule.endsWith("/main.ts"));
+        `);
         const main = join(root, 'main.ts');
         await Deno.writeTextFile(main, `
+            import "./dep.ts";
             if (!import.meta.main) throw new Error("entry must be main");
             console.log("META:" + JSON.stringify({
                 url: import.meta.url.startsWith("file://"),
                 filename: import.meta.filename.replace(/\\\\/g, "/").endsWith("/main.ts"),
                 dirname: import.meta.dirname.endsWith(${JSON.stringify(root)}),
                 resolve: import.meta.resolve("./dep.ts").endsWith("/dep.ts"),
+                main: Deno.mainModule.endsWith("/main.ts"),
             }));
         `);
 
         const result = await runCno(['run', main], root);
         strictEqual(result.code, 0, result.stderr);
-        ok(result.stdout.includes('"url":true'), result.stdout);
-        ok(result.stdout.includes('"filename":true'), result.stdout);
-        ok(result.stdout.includes('"dirname":true'), result.stdout);
-        ok(result.stdout.includes('"resolve":true'), result.stdout);
-    });
-});
-
-Deno.test({ name: 'cli stage: run exposes Deno.mainModule to dependencies', timeout: 10000 }, async () => {
-    await withTempDir('cli-run-main-module', async (root) => {
-        await Deno.writeTextFile(join(root, 'other.ts'), `
-            console.log("other", Deno.mainModule.endsWith("/main.ts"));
-        `);
-        const main = join(root, 'main.ts');
-        await Deno.writeTextFile(main, `
-            import "./other.ts";
-            console.log("main", Deno.mainModule.endsWith("/main.ts"));
-        `);
-
-        const result = await runCno(['run', main], root);
-        strictEqual(result.code, 0, result.stderr);
-        deepStrictEqual(result.stdout.trim().split(/\r?\n/), ['other true', 'main true']);
+        const lines = result.stdout.trim().split(/\r?\n/);
+        strictEqual(lines.length, 2, result.stdout);
+        strictEqual(lines[0], 'other true', result.stdout);
+        ok(lines[1]!.startsWith('META:'), result.stdout);
+        deepStrictEqual(JSON.parse(lines[1]!.slice('META:'.length)), {
+            url: true, filename: true, dirname: true, resolve: true, main: true,
+        });
     });
 });
 
@@ -1158,14 +1151,6 @@ Deno.test({ name: 'cli stage: run handles duplicate dynamic imports and async ca
 
 Deno.test({ name: 'cli stage: run resolves runtime-written dynamic imports and requires', timeout: 30000 }, async () => {
     await withTempDir('cli-run-dynamic-written', async (root) => {
-        const argsMain = join(root, 'args.ts');
-        await Deno.writeTextFile(argsMain, `
-            for (const arg of Deno.args) console.log(arg);
-        `);
-        const args = await runCno(['run', argsMain, '--arg1', 'val1', '--arg2=val2', '--', 'arg3', 'arg4'], root);
-        strictEqual(args.code, 0, args.stderr);
-        deepStrictEqual(args.stdout.trim().split(/\r?\n/), ['--arg1', 'val1', '--arg2=val2', '--', 'arg3', 'arg4']);
-
         for (const [mode, flags] of [
             ['plain', []],
             ['precache', ['--precache']],

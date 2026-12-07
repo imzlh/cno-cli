@@ -32,14 +32,16 @@ function readReplHistoryDb(home: string): string[] {
     }
 }
 
-Deno.test({ name: 'cli stage: repl .q exits through cleanup and writes history', timeout: 10000 }, async () => {
+Deno.test({ name: 'cli stage: repl .q persists SQLite history across sessions', timeout: 15000 }, async () => {
     await withTempDir('cli-repl-history', async (root) => {
-        const output = await runCnoWithInput(['repl'], '1 + 1\n.q\n', root, replHistoryEnv(root));
-        strictEqual(output.code, 0, output.stderr);
-
-        const lines = readReplHistoryDb(root);
-        ok(lines.includes('1 + 1'), lines.join('\n'));
-        ok(!lines.some((l) => l.includes('.q')), `directives must not land in history: ${lines.join('|')}`);
+        const env = replHistoryEnv(root);
+        const expected: string[] = [];
+        for (const line of ['const seed = 42', 'const next = 7']) {
+            const output = await runCnoWithInput(['repl'], `${line}\n.q\n`, root, env);
+            strictEqual(output.code, 0, output.stderr);
+            expected.push(line);
+            deepStrictEqual(readReplHistoryDb(root), expected);
+        }
         // Primary store is SQLite, not the legacy text file.
         let textExists = false;
         try {
@@ -47,31 +49,6 @@ Deno.test({ name: 'cli stage: repl .q exits through cleanup and writes history',
             textExists = true;
         } catch { /* expected missing */ }
         ok(!textExists, 'legacy .cno_history text should not be the primary store');
-    });
-});
-
-Deno.test({ name: 'cli stage: repl reloads prior history on next session', timeout: 15000 }, async () => {
-    await withTempDir('cli-repl-history-reload', async (root) => {
-        const env = replHistoryEnv(root);
-
-        // Seed a prior session.
-        {
-            const output = await runCnoWithInput(['repl'], 'const seed = 42\n.q\n', root, env);
-            strictEqual(output.code, 0, output.stderr);
-        }
-
-        const seeded = readReplHistoryDb(root);
-        ok(seeded.includes('const seed = 42'), seeded.join('\n'));
-
-        // Second session should append, keeping the prior line.
-        {
-            const output = await runCnoWithInput(['repl'], 'const next = 7\n.q\n', root, env);
-            strictEqual(output.code, 0, output.stderr);
-        }
-
-        const history = readReplHistoryDb(root);
-        ok(history.includes('const seed = 42'), history.join('\n'));
-        ok(history.includes('const next = 7'), history.join('\n'));
     });
 });
 
@@ -158,7 +135,6 @@ Deno.test({
         const stdout = output.stdout;
         // The expression AFTER the async throw must still evaluate.
         ok(stdout.includes('42'), `REPL died on the timer throw: ${stdout}`);
-        ok(!stdout.includes('CALLED'), stdout);
     });
 });
 

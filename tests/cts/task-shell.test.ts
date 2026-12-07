@@ -225,32 +225,15 @@ Deno.test('cts lifecycle: applyShellBuiltin mutates session cwd and env', () => 
 });
 
 Deno.test('cts lifecycle: keeps single non-node and shell-only syntax on shell fallback', () => {
-    const single = planLifecycleScript('prebuild-install --runtime napi', {
-        exePath: '/bin/cno',
-        shell: 'sh',
-        shellArg: '-c',
-    });
-    deepStrictEqual(single, [
-        { argv: ['sh', '-c', 'prebuild-install --runtime napi'] },
-    ]);
-
-    const redirected = planLifecycleScript('node build.js > out.txt', {
-        exePath: '/bin/cno',
-        shell: 'sh',
-        shellArg: '-c',
-    });
-    deepStrictEqual(redirected, [
-        { argv: ['sh', '-c', 'node build.js > out.txt'] },
-    ]);
-
-    const piped = planLifecycleScript('node build.js | tee out.txt', {
-        exePath: '/bin/cno',
-        shell: 'sh',
-        shellArg: '-c',
-    });
-    deepStrictEqual(piped, [
-        { argv: ['sh', '-c', 'node build.js | tee out.txt'] },
-    ]);
+    for (const script of [
+        'prebuild-install --runtime napi',
+        'node build.js > out.txt',
+        'node build.js | tee out.txt',
+    ]) {
+        deepStrictEqual(planLifecycleScript(script, {
+            exePath: '/bin/cno', shell: 'sh', shellArg: '-c',
+        }), [{ argv: ['sh', '-c', script] }], script);
+    }
 });
 
 Deno.test('cts lifecycle: resolves fallback bins without touching shell or path commands', () => {
@@ -384,21 +367,13 @@ Deno.test('cts lifecycle: runLifecyclePlan carries cwd/env and short-circuits fa
     }
 });
 
-Deno.test('cts shell: unix bin resolver accepts direct node shebang scripts', () => {
-    const root = makePosixTempDir('unix-direct-bin');
+Deno.test('cts shell: bin resolvers distinguish direct scripts, native binaries and npm wrappers', () => {
+    const root = makePosixTempDir('bin-entry-resolution');
     try {
         const script = joinPaths(root, 'cli.js');
         writeFileSync(script, '#!/usr/bin/env node\nconsole.log("ok");\n');
         strictEqual(resolveUnixBinEntry(script), script);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
 
-// Native bins (opencode ELF ~180MB) must not be fully read when resolving.
-Deno.test('cts shell: unix bin resolver skips ELF binaries without full read', () => {
-    const root = makePosixTempDir('unix-elf-bin');
-    try {
         const elf = joinPaths(root, 'opencode.exe');
         // Minimal ELF magic + padding (not a real executable).
         const buf = new Uint8Array(4096);
@@ -407,43 +382,22 @@ Deno.test('cts shell: unix bin resolver skips ELF binaries without full read', (
         const t0 = Date.now();
         strictEqual(resolveUnixBinEntry(elf), null);
         ok(Date.now() - t0 < 500, 'must not fully read native binary');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
 
-Deno.test('cts shell: unix bin resolver extracts basedir-relative JS entry', () => {
-    const root = makePosixTempDir('unix-wrapper-bin');
-    try {
-        const shim = joinPaths(root, 'node_modules', '.bin', 'vite');
-        const entry = joinPaths(root, 'node_modules', 'vite', 'bin', 'vite.js');
-        mkdirSync(join(root, 'node_modules', '.bin'), { recursive: true });
-        mkdirSync(join(root, 'node_modules', 'vite', 'bin'), { recursive: true });
-        writeFileSync(entry, 'console.log("vite");\n');
-        writeFileSync(shim, [
-            '#!/bin/sh',
-            'basedir=$(dirname "$(echo "$0" | sed -e \'s,\\\\,/,g\')")',
-            'exec "$basedir/../vite/bin/vite.js" "$@"',
-            '',
-        ].join('\n'));
-
-        strictEqual(resolveUnixBinEntry(shim), normalizePath(entry));
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
-
-Deno.test('cts shell: windows bin resolver extracts dp0-relative JS entry', () => {
-    const root = makePosixTempDir('win-wrapper-bin');
-    try {
-        const shim = joinPaths(root, 'node_modules', '.bin', 'tool.cmd');
+        const unixShim = joinPaths(root, 'node_modules', '.bin', 'tool');
+        const winShim = joinPaths(root, 'node_modules', '.bin', 'tool.cmd');
         const entry = joinPaths(root, 'node_modules', 'tool', 'bin', 'tool.js');
         mkdirSync(join(root, 'node_modules', '.bin'), { recursive: true });
         mkdirSync(join(root, 'node_modules', 'tool', 'bin'), { recursive: true });
         writeFileSync(entry, 'console.log("tool");\n');
-        writeFileSync(shim, '@ECHO off\r\n"%dp0%\\..\\tool\\bin\\tool.js" %*\r\n');
-
-        strictEqual(resolveWinBinEntry(shim), normalizePath(entry));
+        writeFileSync(unixShim, [
+            '#!/bin/sh',
+            'basedir=$(dirname "$(echo "$0" | sed -e \'s,\\\\,/,g\')")',
+            'exec "$basedir/../tool/bin/tool.js" "$@"',
+            '',
+        ].join('\n'));
+        writeFileSync(winShim, '@ECHO off\r\n"%dp0%\\..\\tool\\bin\\tool.js" %*\r\n');
+        strictEqual(resolveUnixBinEntry(unixShim), normalizePath(entry));
+        strictEqual(resolveWinBinEntry(winShim), normalizePath(entry));
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -846,15 +800,10 @@ Deno.test({
             const previous = Deno.env.get('INIT_CWD');
             try {
                 Deno.env.set('INIT_CWD', 'EXISTING_INIT');
-                await withTaskLock('task-init-cwd-existing', async (inherited, inheritedLock) => {
-                    writeFileSync(join(inherited, 'deno.json'), JSON.stringify({
-                        tasks: { init: 'printf "$INIT_CWD" > init.txt' },
-                    }));
-                    const inheritedTasks = loadTasks(inherited, inheritedLock);
-                    ok(inheritedTasks);
-                    strictEqual(await inheritedTasks.runner.run('init'), 0);
-                    strictEqual(readFileSync(join(inherited, 'init.txt'), 'utf8'), 'EXISTING_INIT');
-                });
+                const inheritedTasks = loadTasks(subdir, lock);
+                ok(inheritedTasks);
+                strictEqual(await inheritedTasks.runner.run('init'), 0);
+                strictEqual(readFileSync(join(root, 'init.txt'), 'utf8'), 'EXISTING_INIT');
             } finally {
                 if (previous === undefined) Deno.env.delete('INIT_CWD');
                 else Deno.env.set('INIT_CWD', previous);
