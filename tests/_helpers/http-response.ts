@@ -1,19 +1,9 @@
-import type { Server } from 'node:http';
 import * as net from 'node:net';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { concatBytes } from './bytes';
 
-export function listen(server: Server): Promise<number> {
-    return new Promise((resolve, reject) => {
-        server.listen(0, '127.0.0.1', () => {
-            const addr = server.address();
-            if (!addr || typeof addr === 'string') reject(new Error('no port'));
-            else resolve(addr.port);
-        });
-        server.once('error', reject);
-    });
-}
-export const close = (s: Server): Promise<void> => new Promise((r) => s.close(() => r()));
+export { listen } from './http-connection';
+export { close } from './network';
 
 /** Send raw request bytes, collect the whole reply until the peer closes. */
 export function rawExchange(port: number, request: string, timeoutMs = 10000): Promise<Uint8Array> {
