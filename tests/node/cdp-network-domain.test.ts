@@ -1,15 +1,5 @@
 /**
- * Network domain audit tests.
- *
- * `src/inspector/**` is compiled into cno.exe, but importing a domain by
- * relative path loads the TypeScript from disk, so these exercise the working
- * tree with no rebuild. NetworkDomain is driven directly through its hook entry
- * points (onNetworkEvent / onWSEvent) and its CDP commands through
- * a real CDPDispatcher.
- *
- * Node's inspector DOES implement the Network domain, so ordering/terminal-event
- * expectations here follow CDP as Node/Chrome implement it; each test says when
- * it is reasoning from the spec rather than from a measured Node run.
+ * Drive NetworkDomain through onNetworkEvent/onWSEvent and a real CDPDispatcher.
  */
 
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
@@ -197,29 +187,24 @@ Deno.test('network: a failed request still reaches a terminal loadingFailed', as
     });
 });
 
-Deno.test('network: a request in flight when enable arrives is not reported at all', async () => {
+Deno.test('network: an unannounced request emits nothing and leaves no readable body', async () => {
     // Regression: Res/Data/Done were emitted for a requestId that never got a
     // requestWillBeSent, handing DevTools terminal events for an unknown request.
     // REASONED from the CDP ordering contract (Chrome/Node never report a request
     // that started before the domain was enabled).
-    const { net, dispatcher, events } = newDomain();
-    fetchReq(net, 'early');            // before enable -> dropped, correctly
-    await dispatcher.dispatch('Network.enable', {});
-    fetchRes(net, 'early');
-    fetchData(net, 'early', 8);
-    fetchDone(net, 'early', true);
-
-    deepStrictEqual(forId(events, 'early'), [], 'no event may reference a request that was never announced');
-});
-
-Deno.test('network: an unannounced request still releases its requestId-keyed state', async () => {
-    const { net, dispatcher } = newDomain();
-    fetchReq(net, 'orphan');
-    await dispatcher.dispatch('Network.enable', {});
-    fetchDone(net, 'orphan', true);
-    // Its body must not be readable afterwards.
-    await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId: 'orphan' }),
-        CdpErrorCode.InvalidParams, 'released orphan body');
+    for (const withResponse of [false, true]) {
+        const { net, dispatcher, events } = newDomain();
+        fetchReq(net, 'early');
+        await dispatcher.dispatch('Network.enable', {});
+        if (withResponse) {
+            fetchRes(net, 'early');
+            fetchData(net, 'early', 8);
+        }
+        fetchDone(net, 'early', true);
+        deepStrictEqual(forId(events, 'early'), [], 'no event may reference a request that was never announced');
+        await expectError(() => dispatcher.dispatch('Network.getResponseBody', { requestId: 'early' }),
+            CdpErrorCode.InvalidParams, 'released orphan body');
+    }
 });
 
 Deno.test('network: dropped-body metadata preserves the unavailable threshold', async () => {
@@ -606,7 +591,7 @@ Deno.test('network: a long-running request is not evicted while still active', a
         CdpErrorCode.InvalidParams, 'live bytes are not retained twice');
 });
 
-Deno.test('network: a stream survives the request-path cleanup ticks the fix added', async () => {
+Deno.test('network: a stream survives request-start cleanup ticks', async () => {
     const { net, dispatcher, events } = await enabledDomain();
     fetchReq(net, 'stream', 0);
     fetchRes(net, 'stream', 1);

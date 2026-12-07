@@ -1,14 +1,6 @@
 /**
- * In-process tests for `src/inspector/domains/debugger.ts`.
- *
- * DebuggerDomain is imported by relative path, so these exercise the working-tree
- * TypeScript with no rebuild. That matters: debugger.ts carries the largest
- * behavioural diff of the changed inspector files and had ZERO direct coverage —
- * the only two existing Debugger tests spawn `cno.exe` and assert param
- * validation, so every behaviour below was unverified.
- *
- * The oracle for each expectation is real node v24.18.0 driven over its own
- * `--inspect` socket; the measured value is quoted at each assertion.
+ * In-process DebuggerDomain tests using relative TypeScript imports.
+ * Measured expectations use Node v24.18.0 over its `--inspect` socket.
  */
 
 import { ok, rejects, strictEqual } from 'node:assert';
@@ -24,8 +16,6 @@ interface Harness {
     events: Emitted[];
     /** Every rpc.call made, in order, as `method` strings. */
     calls: string[];
-    /** Every rpc.notify made, in order. */
-    notifies: string[];
     /** Every rpc.beginResume, counted. */
     resumes: number;
     /** Every rpc.setPaused argument, in order — the transport-mode flips. */
@@ -44,12 +34,10 @@ function newDomain(opts: { failCalls?: Set<string> } = {}): Harness {
     const dispatcher = new CDPDispatcher();
     const events: Emitted[] = [];
     const calls: string[] = [];
-    const notifies: string[] = [];
     const harness = {
         dispatcher,
         events,
         calls,
-        notifies,
         resumes: 0,
         pausedFlips: [] as boolean[],
     };
@@ -59,7 +47,7 @@ function newDomain(opts: { failCalls?: Set<string> } = {}): Harness {
             if (opts.failCalls?.has(method)) return Promise.reject(new Error(`rpc ${method} failed`));
             return Promise.resolve({});
         },
-        notify: (method: string) => { notifies.push(method); },
+        notify: () => {},
         setPaused: (v: boolean) => { harness.pausedFlips.push(v); },
         beginResume: () => { harness.resumes++; },
         signalInterrupt: () => {},
@@ -247,26 +235,10 @@ Deno.test('debugger: an unconnected pause resumes instead of stranding the main 
 });
 
 /**
- * `Debugger.setVariableValue` is paused-only in CDP, exactly like its sibling
- * `Debugger.evaluateOnCallFrame` (which also guards, see the test above). Without a
- * guard the RPC reaches `native.setVariable` at `FrameOffset.PausedSetVariable`,
- * an offset only valid while `serviceWhilePaused` is blocked, and
- * `PauseController.normalizeScope` cannot correct the scope number because
- * `scopeChainLengths` is empty until a pause happens — so `scopeNumber:2` lands on
- * the real global scope of a RUNNING program.
- *
- * MEASURED, node v24.18.0, this command while running:
- *   {"error":{"code":-32000,"message":"Invalid call frame id"}}
- * MEASURED, cno BEFORE the guard, over a real WebSocket (never paused, no breakpoint):
- *   setVariableValue{scopeNumber:2,variableName:"SENTINEL"} -> {"result":{}} and a
- *   following Runtime.evaluate showed globalThis.SENTINEL had actually changed.
- *   Clobbering `setTimeout` the same way wedged the runtime: the next
- *   Runtime.evaluate never answered (8s), while a control run that skipped only
- *   that one write answered normally and kept ticking.
- *
- * This test was authored EXPECTED-RED and documented that defect; the guard in
- * debugger.ts now satisfies it. The three assertions below are unchanged from the
- * red version — do not weaken them.
+ * `FrameOffset.PausedSetVariable` is valid only in `serviceWhilePaused`.
+ * Without a paused scope chain, `normalizeScope` can map scopeNumber:2 to the
+ * real global scope. Node v24.18.0 rejects this command while running with
+ * -32000, "Invalid call frame id".
  */
 Deno.test('debugger: setVariableValue while running is a protocol error', async () => {
     const h = newDomain();
@@ -292,40 +264,23 @@ Deno.test('debugger: setVariableValue while running is a protocol error', async 
 });
 
 /**
- * A pause that arrives while the socket is attached but `Debugger.enable` has not
- * been sent must NOT be held forever.
- *
- * `connected` and `enabled` are independent: `setConnected(true)` fires on socket
- * attach (worker/connection.ts), `enabled` only on `Debugger.enable`. Two ways to
- * land in `connected && !enabled` with a pause in hand:
- *   1. the --inspect-brk startup race — main/inspector.ts awaits waitForConnection()
- *      (the SOCKET), then arms a breakpoint on entry line 1, so the pause can beat
- *      the frontend's Debugger.enable;
- *   2. a session that never enables Debugger (a console-only frontend) hitting a
- *      `debugger` statement, or a breakpoint/exception breakpoint a PREVIOUS session
- *      left armed — detach clears `enabled` but only Debugger.disable disarms
- *      native breakpoints.
- *
- * MEASURED before the bounded hold, over two sequential real sockets: the debuggee
- * froze indefinitely (tick count pinned at 15 across three round trips) while
- * Runtime.evaluate kept answering over the pause channel, so nothing in the protocol
- * traffic revealed the program had stopped, and no Debugger.paused was ever emitted
- * for anyone to resume from.
+ * Socket attachment and `Debugger.enable` are independent. Hold an early pause
+ * through the --inspect-brk enable race, but bound the hold for frontends that
+ * never enable Debugger. Detach clears `enabled`; only Debugger.disable disarms
+ * native breakpoints, so a later session can still encounter a pause.
  */
 Deno.test('debugger: a pause held with Debugger not enabled resumes itself', async () => {
     const h = newDomain();
     h.domain.setConnected(true);          // socket attached; no Debugger.enable
     h.domain.onPaused({ reason: 'other', hitFilename: '/a.ts', hitLine: 1, callFrames: [] } as Parameters<DebuggerDomain['onPaused']>[0]);
 
-    // Case 1 above is why this is a HELD pause and not an immediate resume: an
-    // unconditional resume here would make --inspect-brk a coin flip.
+    // Holding the startup pause lets a frontend enable Debugger after attaching.
     strictEqual(h.pausedFlips.at(-1), true, 'the pause must be held, not resumed on arrival');
     strictEqual(h.resumes, 0, 'no resume while the frontend still might be coming');
 
     await new Promise((r) => setTimeout(r, GRACE_MS + 400));
 
-    // Case 2 is why the hold is BOUNDED. Without this the main thread stays parked in
-    // serviceWhilePaused() with no Debugger.paused ever emitted.
+    // A frontend that never enables Debugger must not strand serviceWhilePaused().
     strictEqual(h.resumes, 1, 'the held pause must release itself once no debugger arrives');
     strictEqual(h.pausedFlips.at(-1), false, 'rpc.setPaused must be returned to false');
     strictEqual(
