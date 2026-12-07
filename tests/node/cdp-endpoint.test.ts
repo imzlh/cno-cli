@@ -250,37 +250,6 @@ endpointTest('cross-origin ws upgrade is refused even with the token', async ({ 
     strictEqual(res.status, 403);
 });
 
-endpointTest('an unauthenticated local process can reach code execution', async (ep) => {
-    // This test exists to PIN the auth posture, not to assert it is good.
-    //
-    // It walks the entire chain a local process with no credentials can walk:
-    //   1. GET /json  (no token, no Origin, nothing) -> 200 with the ws URL
-    //   2. read the token straight out of webSocketDebuggerUrl
-    //   3. replay it on the ws upgrade -> 101, i.e. a live CDP session
-    // A CDP session is arbitrary code execution in the process, and `--allow-*`
-    // is bookkeeping only, so there is no second layer behind this.
-    //
-    // The token therefore authenticates NOTHING against a local process; it only
-    // forces one extra HTTP request. This matches real node, which has no token
-    // at all (MEASURED: node v24.18 /json/list with no credentials -> 200), so
-    // this is a deliberate parity choice, not an oversight. The real boundary is
-    // the loopback bind plus the Host and Origin checks, which stop a *remote* or
-    // *browser-driven* attacker but by design not a local one.
-    const discovery = await get(ep.port, '/json');
-    strictEqual(discovery.status, 200, 'discovery is reachable with no credentials');
-    const entry = (JSON.parse(discovery.body) as Array<Record<string, string>>)[0];
-    if (!entry) throw new Error('discovery listed no target');
-
-    const stolen = new URL(entry.webSocketDebuggerUrl!);
-    const token = stolen.searchParams.get('token');
-    if (token === null || token.length === 0) throw new Error('expected a token to steal');
-
-    const res = await raw(ep.port, upgradeLines(ep.port, `${stolen.pathname}${stolen.search}`));
-    strictEqual(res.status, 101, 'a token read from open discovery is accepted on the upgrade');
-    ok(res.head.includes('sec-websocket-accept'), 'a 101 must carry Sec-WebSocket-Accept');
-    strictEqual(ep.connections, 1, 'and it reaches the CDP wiring, i.e. code execution');
-});
-
 endpointTest('/json/version carries a usable ws URL', async (ep) => {
     // /json/version is the endpoint whose token gate was unsatisfiable: it is how
     // a client learns the ws URL, so requiring the token to read it meant nothing
@@ -299,15 +268,19 @@ endpointTest('/json/version carries a usable ws URL', async (ep) => {
 });
 
 for (const path of ['/json', '/json/list']) {
-    endpointTest(`${path} frontend URL carries a usable ws token`, async (ep) => {
+    endpointTest(`${path} advertises usable direct and frontend ws URLs`, async (ep) => {
         const discovery = await get(ep.port, path);
         strictEqual(discovery.status, 200, `${path} must be reachable without a token`);
         const entry = (JSON.parse(discovery.body) as Array<Record<string, string>>)[0];
         if (!entry) throw new Error('discovery listed no target');
-        const advertised = new URL(ep.handle.wsUrl);
+        strictEqual(entry.webSocketDebuggerUrl, ep.handle.wsUrl);
+        const advertised = new URL(entry.webSocketDebuggerUrl!);
         const token = advertised.searchParams.get('token');
         if (token === null || token.length === 0) throw new Error('webSocketDebuggerUrl must carry a token');
-        strictEqual(entry.webSocketDebuggerUrl, ep.handle.wsUrl);
+        const direct = await raw(ep.port, upgradeLines(ep.port, `${advertised.pathname}${advertised.search}`));
+        strictEqual(direct.status, 101, 'a token read from open discovery is accepted on the upgrade');
+        ok(direct.head.includes('sec-websocket-accept'), 'a 101 must carry Sec-WebSocket-Accept');
+        strictEqual(ep.connections, 1, 'the direct URL must reach the CDP wiring');
         const frontend = entry.devtoolsFrontendUrl;
         if (!frontend) throw new Error('devtoolsFrontendUrl must be present');
         ok(frontend.includes(token), `devtoolsFrontendUrl must contain the token, got ${frontend}`);
@@ -319,7 +292,8 @@ for (const path of ['/json', '/json/list']) {
         strictEqual(dialed.searchParams.get('token'), token);
         const res = await raw(ep.port, upgradeLines(ep.port, `${dialed.pathname}${dialed.search}`));
         strictEqual(res.status, 101, 'the ws param from devtoolsFrontendUrl must upgrade');
-        strictEqual(ep.connections, 1, 'a DevTools frontend can actually attach');
+        ok(res.head.includes('sec-websocket-accept'), 'a 101 must carry Sec-WebSocket-Accept');
+        strictEqual(ep.connections, 2, 'a DevTools frontend can actually attach');
     });
 }
 
