@@ -17,14 +17,16 @@ function resolveFlagPath(value: string | boolean | undefined, base: string): str
 function taskLookup(flags: Record<string, string | boolean>): {
     invocationCwd: string;
     requestedConfigPath: string | undefined;
+    cacheDir: string | undefined;
     runCwd: string | undefined;
     startDir: string;
 } {
     const invocationCwd = os.cwd;
     const requestedConfigPath = resolveFlagPath(flags.config, invocationCwd);
+    const cacheDir = resolveFlagPath(flags['cache-dir'], invocationCwd);
     const runCwd = resolveFlagPath(flags.cwd, invocationCwd);
     const startDir = requestedConfigPath ? dirname(requestedConfigPath) : (runCwd ?? invocationCwd);
-    return { invocationCwd, requestedConfigPath, runCwd, startDir };
+    return { invocationCwd, requestedConfigPath, cacheDir, runCwd, startDir };
 }
 
 function loadTaskConfig(
@@ -35,6 +37,7 @@ function loadTaskConfig(
     return loadTasks(lookup.startDir, lockStore, {
         forwardedArgs: kernelArgs.slice(),
         configPath: lookup.requestedConfigPath,
+        cacheDir: lookup.cacheDir,
         runCwd: lookup.runCwd,
         initCwd: lookup.invocationCwd,
     });

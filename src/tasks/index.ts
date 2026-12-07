@@ -48,6 +48,7 @@ interface TaskConfigFile {
 interface LoadTasksOptions {
     forwardedArgs?: string[];
     configPath?: string;
+    cacheDir?: string;
     runCwd?: string;
     initCwd?: string;
 }
@@ -1007,12 +1008,13 @@ export class TaskRunner {
     private readonly done = new Set<string>();
     private readonly running = new Set<string>();  // cycle detection
 
-    constructor(tasks: Record<string, TaskDef>, cwd: string, lockStore: LockStore, options?: { forwardedArgs?: string[]; taskSources?: Record<string, TaskSource>; initCwd?: string; packageMetadata?: TaskPackageMetadata }) {
+    constructor(tasks: Record<string, TaskDef>, cwd: string, lockStore: LockStore, options?: { forwardedArgs?: string[]; cacheDir?: string; taskSources?: Record<string, TaskSource>; initCwd?: string; packageMetadata?: TaskPackageMetadata }) {
         this.tasks = tasks;
         this.cwd   = cwd;
         this.initCwd = options?.initCwd ?? cwd;
-        this.resolver = new BinResolver(lockStore);
-        this.forwardedArgs = options?.forwardedArgs ?? [];
+        this.resolver = new BinResolver(lockStore, { cacheDir: options?.cacheDir });
+        this.forwardedArgs = options?.forwardedArgs?.slice() ?? [];
+        if (options?.cacheDir) this.forwardedArgs.push(`--cache-dir=${options.cacheDir}`);
         this.taskSources = options?.taskSources ?? {};
         this.packageMetadata = options?.packageMetadata;
     }

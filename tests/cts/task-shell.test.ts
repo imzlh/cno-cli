@@ -18,6 +18,7 @@ import { cwd, joinPaths, normalizePath } from '../../cts/src/utils/path.ts';
 import { entryAndDir } from '../../src/utils.ts';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { runCno as runCnoTask } from '../_helpers/cli-stage-run';
+import { writeCachedNpmPackage } from '../_helpers/npm-fixture';
 
 Deno.test('cts task shell parser: preserves ordered words, operators, and expansion', () => {
     const pipelines = parseTaskScript('echo "$VALUE" $MORE > "$OUTPUT" | cat && echo done');
@@ -555,6 +556,33 @@ Deno.test({
             strictEqual(events[0].foo, undefined);
             strictEqual(events[1].foo, undefined);
             strictEqual(await loaded.runner.run('serveHelp'), 0);
+
+            const cacheDir = joinPaths(root, 'tool-cache');
+            const nested = joinPaths(root, 'nested');
+            const toolName = `cno-task-cache-tool-${Deno.pid}`;
+            mkdirSync(nested);
+            mkdirSync(join(cacheDir, 'node', 'path'), { recursive: true });
+            writeFileSync(join(cacheDir, 'node', 'path', 'index.ts'), 'export const taskCacheMarker = "selected-cache";\n');
+            await writeCachedNpmPackage(cacheDir, toolName, '1.0.0', {
+                bin: { [toolName]: './cli.js' },
+            }, {
+                'cli.js': 'import { taskCacheMarker } from "node:path"; console.log(taskCacheMarker);\n',
+            });
+            writeFileSync(join(root, 'package.json'), JSON.stringify({
+                devDependencies: { [toolName]: '1.0.0' },
+            }));
+            writeFileSync(join(root, 'deno.json'), JSON.stringify({ tasks: { cacheTool: toolName } }));
+            for (const args of [
+                ['--cached-only', '--cache-dir=../tool-cache', 'task', 'cacheTool'],
+                ['--cached-only', '--cache-dir=../wrong-cache', 'run', '--cache-dir=../tool-cache', 'cacheTool'],
+            ]) {
+                const result = await runCnoTask(args, nested, {
+                    CTS_CACHE_DIR: joinPaths(root, 'env-cache'),
+                    NODE_OPTIONS: '',
+                });
+                strictEqual(result.code, 0, result.stderr);
+                strictEqual(result.stdout.trim(), 'selected-cache');
+            }
         });
     },
 });
