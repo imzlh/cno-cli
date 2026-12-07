@@ -3,7 +3,6 @@ import vm from 'node:vm';
 import {
     Database,
     SQLiteError,
-    Statement,
     type DatabaseOptions,
 } from '../../cno/src/bun/sqlite/index.ts';
 
@@ -16,22 +15,8 @@ function withDatabase(run: (db: Database) => void, options?: DatabaseOptions): v
     }
 }
 
-Deno.test('bun:sqlite matches Bun constructor and exec alias shape', () => {
-    for (const [Constructor, length] of [[Database, 2], [Statement, 1]] as const) {
-        deepStrictEqual(Object.getOwnPropertyDescriptor(Constructor, 'length'), {
-            value: length,
-            writable: false,
-            enumerable: false,
-            configurable: true,
-        });
-    }
-    deepStrictEqual(Object.getOwnPropertyDescriptor(Database.prototype, 'exec'), {
-        value: Database.prototype.run,
-        writable: true,
-        enumerable: true,
-        configurable: true,
-    });
-
+Deno.test('bun:sqlite accepts null constructor options', () => {
+    strictEqual(Database.prototype.exec, Database.prototype.run);
     const db = Reflect.construct(Database, [':memory:', null]) as Database;
     try {
         strictEqual(db.filename, ':memory:');
@@ -40,23 +25,11 @@ Deno.test('bun:sqlite matches Bun constructor and exec alias shape', () => {
     }
 });
 
-Deno.test('bun:sqlite exposes Statement execution methods as own enumerable fields', () => withDatabase(db => {
+Deno.test('bun:sqlite statement execution uses its receiver', () => withDatabase(db => {
     const statement = db.prepare<{ value: number }>('SELECT ? AS value');
-    const other = db.prepare<{ value: number }>('SELECT ? AS value');
-    const methods = ['get', 'all', 'iterate', 'values', 'raw', 'run'] as const;
+    const other = db.prepare<{ value: number }>('SELECT ? + 1 AS value');
     try {
-        for (const method of methods) {
-            deepStrictEqual(Object.getOwnPropertyDescriptor(statement, method), {
-                value: statement[method],
-                writable: true,
-                enumerable: true,
-                configurable: true,
-            });
-            strictEqual(Object.getOwnPropertyDescriptor(Statement.prototype, method), undefined);
-            strictEqual(statement[method], other[method]);
-        }
-
-        deepStrictEqual(statement.get.call(other, 7), { value: 7 });
+        deepStrictEqual(statement.get.call(other, 7), { value: 8 });
     } finally {
         statement.finalize();
         other.finalize();

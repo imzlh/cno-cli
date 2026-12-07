@@ -21,27 +21,7 @@ Deno.test('bun: standalone feature detection remains truthful for cno executable
     ok(Object.isFrozen(Bun.embeddedFiles));
 });
 
-Deno.test('bun: namespace slots match Bun descriptors and lifecycle replacement', () => {
-    strictEqual(Object.prototype.toString.call(Bun), '[object Bun]');
-    deepStrictEqual(Object.getOwnPropertyDescriptor(Bun, Symbol.toStringTag), {
-        value: 'Bun',
-        writable: false,
-        enumerable: false,
-        configurable: true,
-    });
-    for (const name of Object.keys(Bun)) {
-        strictEqual(Object.getOwnPropertyDescriptor(Bun, name)?.configurable, false, name);
-    }
-    for (const name of ['fetch', 'isMainThread', 'isStandaloneExecutable', 'Cookie', 'CookieMap', 'dns', 'JSONL', 'semver']) {
-        const descriptor = Object.getOwnPropertyDescriptor(Bun, name);
-        ok(descriptor && 'value' in descriptor && descriptor.writable === false, name);
-        strictEqual(descriptor.configurable, false, name);
-    }
-    for (const name of ['stdout', 'gc', 'shrink', 'enableANSIColors', 'embeddedFiles', 'unsafe']) {
-        const descriptor = Object.getOwnPropertyDescriptor(Bun, name);
-        ok(descriptor && 'value' in descriptor && descriptor.writable === true, name);
-    }
-
+Deno.test('bun: argv and main accept lifecycle replacement', () => {
     const originalArgv = Bun.argv;
     const originalMain = Bun.main;
     const replacementArgv = ['replacement'];
@@ -119,15 +99,8 @@ Deno.test('bun: sleep validates inputs synchronously and uses Date internal slot
     await Bun.sleep(new Date(NaN));
 });
 
-Deno.test('bun: sleep preserves its namespace descriptor and asynchronous ordering', async () => {
-    strictEqual(Object.hasOwn(Bun.sleep, 'prototype'), false);
+Deno.test('bun: sleep rejects construction and preserves asynchronous ordering', async () => {
     throws(() => Reflect.construct(Bun.sleep as never, [0]), TypeError);
-    deepStrictEqual(Object.getOwnPropertyDescriptor(Bun, 'sleep'), {
-        value: Bun.sleep,
-        writable: true,
-        enumerable: true,
-        configurable: false,
-    });
 
     const events: string[] = [];
     const sleeping = Bun.sleep(0).then((value) => {

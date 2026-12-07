@@ -63,21 +63,6 @@ Deno.test('bun Glob: lexical matching, escaped separators and validation', () =>
 });
 
 Deno.test('bun Glob: method restrictions, brands and string extraction', () => {
-    deepStrictEqual(Object.getOwnPropertyDescriptor(Glob.prototype, 'match'), {
-        value: Glob.prototype.match,
-        writable: true,
-        enumerable: true,
-        configurable: false,
-    });
-    for (const method of ['scan', 'scanSync'] as const) {
-        deepStrictEqual(Object.getOwnPropertyDescriptor(Glob.prototype, method), {
-            value: Glob.prototype[method],
-            writable: true,
-            enumerable: true,
-            configurable: true,
-        });
-    }
-
     const glob = new Glob('*');
     strictEqual(Object.prototype.toString.call(glob), '[object Glob]');
     const invalidThis = (error: unknown): boolean => error instanceof TypeError

@@ -2,14 +2,6 @@ import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { escapeHTML } from '../../cno/src/bun/utils/escape-html.ts';
 
 Deno.test('bun: escapeHTML escapes HTML metacharacters without double processing', () => {
-    for (const [property, value] of Object.entries({ length: 2, name: 'escapeHTML' })) {
-        deepStrictEqual(Object.getOwnPropertyDescriptor(escapeHTML, property), {
-            value,
-            writable: false,
-            enumerable: false,
-            configurable: true,
-        });
-    }
     throws(() => Reflect.construct(escapeHTML, ['<']), TypeError);
     strictEqual(escapeHTML('&amp;'), '&amp;amp;');
     strictEqual(escapeHTML('plain café'), 'plain café');

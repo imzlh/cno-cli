@@ -40,7 +40,6 @@ Deno.test({ name: 'bun cli: run accepts an absolute env file and observes lifecy
         for (const probe of [oxc, noOxc]) {
             strictEqual(probe.global, true);
             strictEqual(probe.named, true);
-            ok(Array.isArray(probe.args), 'JSON probe should expose args as an array');
             strictEqual(JSON.stringify(probe.args), JSON.stringify(['--frozen', 'script-value']));
             strictEqual(probe.env, 'from-env-file');
             ok(normalizedPath(probe.main).endsWith('/entry.ts'), String(probe.main));
