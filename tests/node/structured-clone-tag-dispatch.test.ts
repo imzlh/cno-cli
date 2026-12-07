@@ -14,23 +14,27 @@ const ENTRIES: ReadonlyArray<readonly [string, CloneFn]> = [
 
 const tagOf = (v: unknown): string => Object.prototype.toString.call(v);
 
+function testEachClone(label: string, body: (name: string, clone: CloneFn) => void): void {
+    Deno.test(label, () => {
+        for (const [name, clone] of ENTRIES) body(name, clone);
+    });
+}
+
 // --- 1. @@toStringTag spoof --------------------------------------------------
 
-Deno.test('structuredClone: @@toStringTag spoof does not fabricate a Map', () => {
-    for (const [name, clone] of ENTRIES) {
-        const spoof = { [Symbol.toStringTag]: 'Map', real: 1 };
-        const out = clone(spoof) as Record<string, unknown> & { get?: unknown };
-        strictEqual(out instanceof Map, false, `${name}: must not become a real Map`);
-        strictEqual(typeof out.get, 'undefined', `${name}: must not gain Map.get`);
-        strictEqual(out.real, 1, `${name}: own data must survive`);
-        // Symbol keys, including the spoofed tag, are not cloned.
-        strictEqual(tagOf(out), '[object Object]', `${name}: the spoofed tag must not be copied`);
-        strictEqual(
-            Object.getOwnPropertySymbols(out).length,
-            0,
-            `${name}: no symbol keys may survive the clone`,
-        );
-    }
+testEachClone('structuredClone: @@toStringTag spoof does not fabricate a Map', (name, clone) => {
+    const spoof = { [Symbol.toStringTag]: 'Map', real: 1 };
+    const out = clone(spoof) as Record<string, unknown> & { get?: unknown };
+    strictEqual(out instanceof Map, false, `${name}: must not become a real Map`);
+    strictEqual(typeof out.get, 'undefined', `${name}: must not gain Map.get`);
+    strictEqual(out.real, 1, `${name}: own data must survive`);
+    // Symbol keys, including the spoofed tag, are not cloned.
+    strictEqual(tagOf(out), '[object Object]', `${name}: the spoofed tag must not be copied`);
+    strictEqual(
+        Object.getOwnPropertySymbols(out).length,
+        0,
+        `${name}: no symbol keys may survive the clone`,
+    );
 });
 
 Deno.test('structuredClone: @@toStringTag spoof does not fabricate a boxed Number or a view', () => {
@@ -46,229 +50,199 @@ Deno.test('structuredClone: @@toStringTag spoof does not fabricate a boxed Numbe
     }
 });
 
-Deno.test('structuredClone: a REAL Map tagged as Object is still cloned as a Map', () => {
-    for (const [name, clone] of ENTRIES) {
-        const map = new Map<string, string>([['k', 'v']]);
-        Object.defineProperty(map, Symbol.toStringTag, { value: 'Object', configurable: true });
-        const out = clone(map);
-        ok(out instanceof Map, `${name}: must remain a real Map`);
-        strictEqual(out.size, 1, `${name}: entries must survive`);
-        strictEqual(out.get('k'), 'v', `${name}: the entry must be intact`);
-    }
+testEachClone('structuredClone: a REAL Map tagged as Object is still cloned as a Map', (name, clone) => {
+    const map = new Map<string, string>([['k', 'v']]);
+    Object.defineProperty(map, Symbol.toStringTag, { value: 'Object', configurable: true });
+    const out = clone(map);
+    ok(out instanceof Map, `${name}: must remain a real Map`);
+    strictEqual(out.size, 1, `${name}: entries must survive`);
+    strictEqual(out.get('k'), 'v', `${name}: the entry must be intact`);
 });
 
-Deno.test('structuredClone: a REAL Date tagged as Object keeps its time value', () => {
-    for (const [name, clone] of ENTRIES) {
-        const date = new Date(5000);
-        Object.defineProperty(date, Symbol.toStringTag, { value: 'Object', configurable: true });
-        const out = clone(date);
-        ok(out instanceof Date, `${name}: must remain a real Date`);
-        strictEqual(out.getTime(), 5000, `${name}: the time value must survive`);
-    }
+testEachClone('structuredClone: a REAL Date tagged as Object keeps its time value', (name, clone) => {
+    const date = new Date(5000);
+    Object.defineProperty(date, Symbol.toStringTag, { value: 'Object', configurable: true });
+    const out = clone(date);
+    ok(out instanceof Date, `${name}: must remain a real Date`);
+    strictEqual(out.getTime(), 5000, `${name}: the time value must survive`);
 });
 
-Deno.test('structuredClone: a @@toStringTag getter is never invoked, and never rethrown', () => {
+testEachClone('structuredClone: a @@toStringTag getter is never invoked, and never rethrown', (name, clone) => {
     // Brand checks must not read @@toStringTag, even when its getter throws.
-    for (const [name, clone] of ENTRIES) {
-        let hits = 0;
-        const counted: Record<string, unknown> = { real: 5 };
-        Object.defineProperty(counted, Symbol.toStringTag, {
-            get() { hits++; return 'Map'; },
-            configurable: true,
-        });
-        const out = clone(counted) as Record<string, unknown>;
-        strictEqual(hits, 0, `${name}: the @@toStringTag getter must not be invoked (node: 0)`);
-        strictEqual(out.real, 5, `${name}: own data must survive`);
+    let hits = 0;
+    const counted: Record<string, unknown> = { real: 5 };
+    Object.defineProperty(counted, Symbol.toStringTag, {
+        get() { hits++; return 'Map'; },
+        configurable: true,
+    });
+    const out = clone(counted) as Record<string, unknown>;
+    strictEqual(hits, 0, `${name}: the @@toStringTag getter must not be invoked (node: 0)`);
+    strictEqual(out.real, 5, `${name}: own data must survive`);
 
-        const boom: Record<string, unknown> = { real: 6 };
-        Object.defineProperty(boom, Symbol.toStringTag, {
-            get() { throw new Error('tag getter must never run'); },
-            configurable: true,
-        });
-        const survived = clone(boom) as Record<string, unknown>;
-        strictEqual(survived.real, 6, `${name}: a throwing tag getter must not surface (node: no throw)`);
-    }
+    const boom: Record<string, unknown> = { real: 6 };
+    Object.defineProperty(boom, Symbol.toStringTag, {
+        get() { throw new Error('tag getter must never run'); },
+        configurable: true,
+    });
+    const survived = clone(boom) as Record<string, unknown>;
+    strictEqual(survived.real, 6, `${name}: a throwing tag getter must not surface (node: no throw)`);
 });
 
 // --- 2. boxed primitives -----------------------------------------------------
 
-Deno.test('structuredClone: boxed primitives keep their type and value', () => {
-    for (const [name, clone] of ENTRIES) {
-        const num = clone(new Number(42));
-        strictEqual(tagOf(num), '[object Number]', `${name}: boxed Number tag`);
-        strictEqual(num.valueOf(), 42, `${name}: boxed Number value`);
-        strictEqual(typeof num, 'object', `${name}: must NOT be unboxed to a primitive`);
+testEachClone('structuredClone: boxed primitives keep their type and value', (name, clone) => {
+    const num = clone(new Number(42));
+    strictEqual(tagOf(num), '[object Number]', `${name}: boxed Number tag`);
+    strictEqual(num.valueOf(), 42, `${name}: boxed Number value`);
+    strictEqual(typeof num, 'object', `${name}: must NOT be unboxed to a primitive`);
 
-        const str = clone(new String('hi'));
-        strictEqual(typeof str, 'object', `${name}: String must remain boxed`);
-        strictEqual(tagOf(str), '[object String]', `${name}: boxed String tag`);
-        strictEqual(str.valueOf(), 'hi', `${name}: boxed String value`);
-        strictEqual(str.length, 2, `${name}: boxed String length`);
+    const str = clone(new String('hi'));
+    strictEqual(typeof str, 'object', `${name}: String must remain boxed`);
+    strictEqual(tagOf(str), '[object String]', `${name}: boxed String tag`);
+    strictEqual(str.valueOf(), 'hi', `${name}: boxed String value`);
+    strictEqual(str.length, 2, `${name}: boxed String length`);
 
-        const bool = clone(new Boolean(true));
-        strictEqual(typeof bool, 'object', `${name}: Boolean must remain boxed`);
-        strictEqual(tagOf(bool), '[object Boolean]', `${name}: boxed Boolean tag`);
-        strictEqual(bool.valueOf(), true, `${name}: boxed Boolean value`);
+    const bool = clone(new Boolean(true));
+    strictEqual(typeof bool, 'object', `${name}: Boolean must remain boxed`);
+    strictEqual(tagOf(bool), '[object Boolean]', `${name}: boxed Boolean tag`);
+    strictEqual(bool.valueOf(), true, `${name}: boxed Boolean value`);
 
-        const big = clone(Object(7n));
-        strictEqual(tagOf(big), '[object BigInt]', `${name}: boxed BigInt tag`);
-        strictEqual(big.valueOf(), 7n, `${name}: boxed BigInt value`);
-    }
+    const big = clone(Object(7n));
+    strictEqual(tagOf(big), '[object BigInt]', `${name}: boxed BigInt tag`);
+    strictEqual(big.valueOf(), 7n, `${name}: boxed BigInt value`);
 });
 
-Deno.test('structuredClone: a boxed Number reprototyped to Object.prototype is still boxed', () => {
+testEachClone('structuredClone: a boxed Number reprototyped to Object.prototype is still boxed', (name, clone) => {
     // Only [[NumberData]] identifies the value after prototype surgery.
-    for (const [name, clone] of ENTRIES) {
-        const boxed = new Number(11);
-        Object.setPrototypeOf(boxed, Object.prototype);
-        const out = clone(boxed);
-        strictEqual(tagOf(out), '[object Number]', `${name}: must still be recognised as boxed`);
-        strictEqual(Number.prototype.valueOf.call(out), 11, `${name}: value must survive`);
-    }
+    const boxed = new Number(11);
+    Object.setPrototypeOf(boxed, Object.prototype);
+    const out = clone(boxed);
+    strictEqual(tagOf(out), '[object Number]', `${name}: must still be recognised as boxed`);
+    strictEqual(Number.prototype.valueOf.call(out), 11, `${name}: value must survive`);
 });
 
 // --- 3. Map with object keys -------------------------------------------------
 
-Deno.test('structuredClone: Map with object keys clones keys and values deeply', () => {
-    for (const [name, clone] of ENTRIES) {
-        const key = { id: 1 };
-        const source = new Map<unknown, unknown>([[key, { v: 2 }], ['s', 3]]);
-        const out = clone(source);
+testEachClone('structuredClone: Map with object keys clones keys and values deeply', (name, clone) => {
+    const key = { id: 1 };
+    const source = new Map<unknown, unknown>([[key, { v: 2 }], ['s', 3]]);
+    const out = clone(source);
 
-        ok(out instanceof Map, `${name}: must be a Map`);
-        strictEqual(out.size, 2, `${name}: size`);
-        strictEqual(out.get('s'), 3, `${name}: string key`);
+    ok(out instanceof Map, `${name}: must be a Map`);
+    strictEqual(out.size, 2, `${name}: size`);
+    strictEqual(out.get('s'), 3, `${name}: string key`);
 
-        const clonedKey = [...out.keys()].find((k) => typeof k === 'object') as { id: number };
-        ok(clonedKey, `${name}: the object key must be present`);
-        ok(clonedKey !== key, `${name}: the object key must be a CLONE, not the original`);
-        strictEqual(clonedKey.id, 1, `${name}: key contents`);
-        deepStrictEqual(out.get(clonedKey), { v: 2 }, `${name}: the value must be keyed by the clone`);
-    }
+    const clonedKey = [...out.keys()].find((k) => typeof k === 'object') as { id: number };
+    ok(clonedKey, `${name}: the object key must be present`);
+    ok(clonedKey !== key, `${name}: the object key must be a CLONE, not the original`);
+    strictEqual(clonedKey.id, 1, `${name}: key contents`);
+    deepStrictEqual(out.get(clonedKey), { v: 2 }, `${name}: the value must be keyed by the clone`);
 });
 
-Deno.test('structuredClone: Map/Set preserve identity of a shared member', () => {
-    for (const [name, clone] of ENTRIES) {
-        const shared = { s: 1 };
-        const out = clone({ m: new Map([['a', shared]]), s: new Set([shared]), direct: shared });
-        const viaMap = (out.m as Map<string, unknown>).get('a');
-        const viaSet = [...(out.s as Set<unknown>)][0];
-        strictEqual(viaMap, viaSet, `${name}: Map and Set members must be the same clone`);
-        strictEqual(viaMap, out.direct, `${name}: and the same as the direct reference`);
-        ok(viaMap !== shared, `${name}: but detached from the input`);
-    }
+testEachClone('structuredClone: Map/Set preserve identity of a shared member', (name, clone) => {
+    const shared = { s: 1 };
+    const out = clone({ m: new Map([['a', shared]]), s: new Set([shared]), direct: shared });
+    const viaMap = (out.m as Map<string, unknown>).get('a');
+    const viaSet = [...(out.s as Set<unknown>)][0];
+    strictEqual(viaMap, viaSet, `${name}: Map and Set members must be the same clone`);
+    strictEqual(viaMap, out.direct, `${name}: and the same as the direct reference`);
+    ok(viaMap !== shared, `${name}: but detached from the input`);
 });
 
-Deno.test('structuredClone: a self-referential Map survives', () => {
-    for (const [name, clone] of ENTRIES) {
-        const map = new Map<string, unknown>();
-        map.set('self', map);
-        const out = clone(map);
-        ok(out instanceof Map, `${name}: must be a Map`);
-        strictEqual(out.get('self'), out, `${name}: the cycle must point at the clone`);
-    }
+testEachClone('structuredClone: a self-referential Map survives', (name, clone) => {
+    const map = new Map<string, unknown>();
+    map.set('self', map);
+    const out = clone(map);
+    ok(out instanceof Map, `${name}: must be a Map`);
+    strictEqual(out.get('self'), out, `${name}: the cycle must point at the clone`);
 });
 
 // --- 4. non-zero byteOffset views -------------------------------------------
 
-Deno.test('structuredClone: TypedArray with a non-zero byteOffset keeps its window', () => {
-    for (const [name, clone] of ENTRIES) {
-        const buffer = new ArrayBuffer(16);
-        const view = new Uint16Array(buffer, 4, 3);
-        view[0] = 7;
-        view[2] = 9;
-        const out = clone(view);
+testEachClone('structuredClone: TypedArray with a non-zero byteOffset keeps its window', (name, clone) => {
+    const buffer = new ArrayBuffer(16);
+    const view = new Uint16Array(buffer, 4, 3);
+    view[0] = 7;
+    view[2] = 9;
+    const out = clone(view);
 
-        strictEqual(tagOf(out), '[object Uint16Array]', `${name}: constructor must be preserved`);
-        strictEqual(out.byteOffset, 4, `${name}: byteOffset`);
-        strictEqual(out.length, 3, `${name}: element length`);
-        strictEqual(out.byteLength, 6, `${name}: byteLength`);
-        strictEqual(out.buffer.byteLength, 16, `${name}: the whole backing buffer is cloned`);
-        strictEqual(out[0], 7, `${name}: the window must address the right bytes`);
-        strictEqual(out[2], 9, `${name}: and the last element too`);
-    }
+    strictEqual(tagOf(out), '[object Uint16Array]', `${name}: constructor must be preserved`);
+    strictEqual(out.byteOffset, 4, `${name}: byteOffset`);
+    strictEqual(out.length, 3, `${name}: element length`);
+    strictEqual(out.byteLength, 6, `${name}: byteLength`);
+    strictEqual(out.buffer.byteLength, 16, `${name}: the whole backing buffer is cloned`);
+    strictEqual(out[0], 7, `${name}: the window must address the right bytes`);
+    strictEqual(out[2], 9, `${name}: and the last element too`);
 });
 
-Deno.test('structuredClone: DataView with a non-zero byteOffset keeps its window', () => {
-    for (const [name, clone] of ENTRIES) {
-        const dv = new DataView(new ArrayBuffer(16), 4, 8);
-        dv.setFloat64(0, 1.5);
-        const out = clone(dv);
-        strictEqual(tagOf(out), '[object DataView]', `${name}: must remain a DataView`);
-        strictEqual(out.byteOffset, 4, `${name}: byteOffset`);
-        strictEqual(out.byteLength, 8, `${name}: byteLength`);
-        strictEqual(out.getFloat64(0), 1.5, `${name}: contents`);
-        strictEqual(out.buffer.byteLength, 16, `${name}: backing buffer size`);
-    }
+testEachClone('structuredClone: DataView with a non-zero byteOffset keeps its window', (name, clone) => {
+    const dv = new DataView(new ArrayBuffer(16), 4, 8);
+    dv.setFloat64(0, 1.5);
+    const out = clone(dv);
+    strictEqual(tagOf(out), '[object DataView]', `${name}: must remain a DataView`);
+    strictEqual(out.byteOffset, 4, `${name}: byteOffset`);
+    strictEqual(out.byteLength, 8, `${name}: byteLength`);
+    strictEqual(out.getFloat64(0), 1.5, `${name}: contents`);
+    strictEqual(out.buffer.byteLength, 16, `${name}: backing buffer size`);
 });
 
-Deno.test('structuredClone: two views over one buffer still share one buffer', () => {
-    for (const [name, clone] of ENTRIES) {
-        const buffer = new ArrayBuffer(8);
-        const out = clone({ x: new Uint8Array(buffer, 0, 4), y: new Uint8Array(buffer, 4, 4) });
-        strictEqual(out.x.buffer, out.y.buffer, `${name}: the buffer must be cloned ONCE`);
-        strictEqual(out.x.buffer.byteLength, 8, `${name}: and kept whole`);
-    }
+testEachClone('structuredClone: two views over one buffer still share one buffer', (name, clone) => {
+    const buffer = new ArrayBuffer(8);
+    const out = clone({ x: new Uint8Array(buffer, 0, 4), y: new Uint8Array(buffer, 4, 4) });
+    strictEqual(out.x.buffer, out.y.buffer, `${name}: the buffer must be cloned ONCE`);
+    strictEqual(out.x.buffer.byteLength, 8, `${name}: and kept whole`);
 });
 
-Deno.test('structuredClone: a view reprototyped to Object.prototype is still a view', () => {
+testEachClone('structuredClone: a view reprototyped to Object.prototype is still a view', (name, clone) => {
     // Removing the prototype tag leaves the view's internal slots intact.
-    for (const [name, clone] of ENTRIES) {
-        const view = new Uint8Array([1, 2]);
-        Object.setPrototypeOf(view, Object.prototype);
-        const out = clone(view);
-        strictEqual(tagOf(out), '[object Uint8Array]', `${name}: must still clone as a view`);
-        strictEqual(out.length, 2, `${name}: length`);
-        strictEqual(out[0], 1, `${name}: contents`);
-    }
+    const view = new Uint8Array([1, 2]);
+    Object.setPrototypeOf(view, Object.prototype);
+    const out = clone(view);
+    strictEqual(tagOf(out), '[object Uint8Array]', `${name}: must still clone as a view`);
+    strictEqual(out.length, 2, `${name}: length`);
+    strictEqual(out[0], 1, `${name}: contents`);
 });
 
 // --- 5. throwing valueOf ----------------------------------------------------
 
-Deno.test('structuredClone: a non-enumerable valueOf is never invoked', () => {
-    for (const [name, clone] of ENTRIES) {
-        for (const throwing of [true, false]) {
-            let hits = 0;
-            const real = throwing ? 10 : 11;
-            const value = { real };
-            Object.defineProperty(value, 'valueOf', {
-                value() {
-                    hits++;
-                    if (throwing) throw new Error('valueOf must not be called');
-                    return 77;
-                },
-                enumerable: false,
-                configurable: true,
-            });
-            const out = clone(value);
-            strictEqual(hits, 0, `${name}: valueOf must not be invoked (node: 0 invocations)`);
-            strictEqual(out.real, real, `${name}: own data survives`);
-            deepStrictEqual(Object.keys(out), ['real'], `${name}: non-enumerable valueOf is not copied`);
-            strictEqual(tagOf(out), '[object Object]', `${name}: stays an ordinary object`);
-        }
+testEachClone('structuredClone: a non-enumerable valueOf is never invoked', (name, clone) => {
+    for (const throwing of [true, false]) {
+        let hits = 0;
+        const real = throwing ? 10 : 11;
+        const value = { real };
+        Object.defineProperty(value, 'valueOf', {
+            value() {
+                hits++;
+                if (throwing) throw new Error('valueOf must not be called');
+                return 77;
+            },
+            enumerable: false,
+            configurable: true,
+        });
+        const out = clone(value);
+        strictEqual(hits, 0, `${name}: valueOf must not be invoked (node: 0 invocations)`);
+        strictEqual(out.real, real, `${name}: own data survives`);
+        deepStrictEqual(Object.keys(out), ['real'], `${name}: non-enumerable valueOf is not copied`);
+        strictEqual(tagOf(out), '[object Object]', `${name}: stays an ordinary object`);
     }
 });
 
-Deno.test('structuredClone: a prototype-side throwing valueOf does not break the clone', () => {
-    for (const [name, clone] of ENTRIES) {
-        const proto = { valueOf() { throw new Error('proto valueOf must not be called'); } };
-        const value = Object.create(proto) as Record<string, unknown>;
-        value.real = 12;
-        const out = clone(value) as Record<string, unknown>;
-        strictEqual(out.real, 12, `${name}: the clone must succeed`);
-        deepStrictEqual(Object.keys(out), ['real'], `${name}: only own enumerable keys are copied`);
-    }
+testEachClone('structuredClone: a prototype-side throwing valueOf does not break the clone', (name, clone) => {
+    const proto = { valueOf() { throw new Error('proto valueOf must not be called'); } };
+    const value = Object.create(proto) as Record<string, unknown>;
+    value.real = 12;
+    const out = clone(value) as Record<string, unknown>;
+    strictEqual(out.real, 12, `${name}: the clone must succeed`);
+    deepStrictEqual(Object.keys(out), ['real'], `${name}: only own enumerable keys are copied`);
 });
 
-Deno.test('structuredClone: an own ENUMERABLE valueOf still throws, because it is a function', () => {
+testEachClone('structuredClone: an own ENUMERABLE valueOf still throws, because it is a function', (name, clone) => {
     // Ignoring valueOf for dispatch must not make enumerable functions cloneable.
-    for (const [name, clone] of ENTRIES) {
-        throws(
-            () => clone({ real: 9, valueOf: () => 123 }),
-            { name: 'DataCloneError', code: 25 },
-            `${name}: an own enumerable function property must still throw`,
-        );
-    }
+    throws(
+        () => clone({ real: 9, valueOf: () => 123 }),
+        { name: 'DataCloneError', code: 25 },
+        `${name}: an own enumerable function property must still throw`,
+    );
 });
 
 // --- 6. the fast path must not swallow the uncloneable ----------------------
@@ -394,135 +368,129 @@ Deno.test('structuredClone: cross-realm values clone by internal slot, not by in
 
 // --- 8. the ordinary-object fast path itself --------------------------------
 
-Deno.test('structuredClone: the ordinary-object fast path preserves clone semantics', () => {
-    for (const [name, clone] of ENTRIES) {
-        // getters are INVOKED and materialised as data properties
-        let calls = 0;
-        const withGetter = clone({ get g() { calls++; return 5; } }) as Record<string, unknown>;
-        strictEqual(calls, 1, `${name}: the getter must be invoked exactly once`);
-        strictEqual(withGetter.g, 5, `${name}: the value must be materialised`);
-        const descriptor = Object.getOwnPropertyDescriptor(withGetter, 'g');
-        ok(descriptor && !descriptor.get, `${name}: the accessor must NOT be copied as an accessor`);
-        strictEqual(descriptor!.writable, true, `${name}: and must be a writable data property`);
+testEachClone('structuredClone: the ordinary-object fast path preserves clone semantics', (name, clone) => {
+    // getters are INVOKED and materialised as data properties
+    let calls = 0;
+    const withGetter = clone({ get g() { calls++; return 5; } }) as Record<string, unknown>;
+    strictEqual(calls, 1, `${name}: the getter must be invoked exactly once`);
+    strictEqual(withGetter.g, 5, `${name}: the value must be materialised`);
+    const descriptor = Object.getOwnPropertyDescriptor(withGetter, 'g');
+    ok(descriptor && !descriptor.get, `${name}: the accessor must NOT be copied as an accessor`);
+    strictEqual(descriptor!.writable, true, `${name}: and must be a writable data property`);
 
-        const savedReflectGet = Reflect.get;
-        const replacements: Array<typeof Reflect.get> = [
-            () => 99,
-            () => { throw new Error('Reflect.get must not read cloned properties'); },
-        ];
-        for (const replacement of replacements) {
-            const reads: string[] = [];
-            const source = {
-                get first() {
-                    reads.push('first');
-                    Reflect.get = replacement;
-                    return 1;
-                },
-                get second() {
-                    reads.push('second');
-                    return this === source ? 2 : 3;
-                },
-            };
-            let afterGetters: typeof source;
-            try {
-                afterGetters = clone(source);
-            } finally {
-                Reflect.get = savedReflectGet;
-            }
-            deepStrictEqual(reads, ['first', 'second'], `${name}: getters run in key order`);
-            deepStrictEqual(afterGetters, { first: 1, second: 2 }, `${name}: getters retain their receiver`);
+    const savedReflectGet = Reflect.get;
+    const replacements: Array<typeof Reflect.get> = [
+        () => 99,
+        () => { throw new Error('Reflect.get must not read cloned properties'); },
+    ];
+    for (const replacement of replacements) {
+        const reads: string[] = [];
+        const source = {
+            get first() {
+                reads.push('first');
+                Reflect.get = replacement;
+                return 1;
+            },
+            get second() {
+                reads.push('second');
+                return this === source ? 2 : 3;
+            },
+        };
+        let afterGetters: typeof source;
+        try {
+            afterGetters = clone(source);
+        } finally {
+            Reflect.get = savedReflectGet;
         }
-
-        // non-enumerable properties are skipped
-        const hidden: Record<string, unknown> = {};
-        Object.defineProperty(hidden, 'hidden', { value: 1, enumerable: false });
-        hidden.shown = 2;
-        const afterHidden = clone(hidden) as Record<string, unknown>;
-        deepStrictEqual(Object.keys(afterHidden), ['shown'], `${name}: only enumerable keys`);
-        strictEqual('hidden' in afterHidden, false, `${name}: the hidden key must be absent`);
-
-        // symbol keys are skipped
-        const symbolKeyed = clone({ [Symbol('k')]: 1, n: 2 }) as Record<string, unknown>;
-        deepStrictEqual(Object.keys(symbolKeyed), ['n'], `${name}: string keys only`);
-        strictEqual(Object.getOwnPropertySymbols(symbolKeyed).length, 0, `${name}: no symbol keys`);
-
-        // Source prototypes are not serialized, including a null prototype.
-        const nullProto = Object.create(null) as Record<string, unknown>;
-        nullProto.a = 1;
-        const afterNull = clone(nullProto) as Record<string, unknown>;
-        strictEqual(
-            Object.getPrototypeOf(afterNull),
-            Object.prototype,
-            `${name}: a null-prototype source clones to an ordinary object, as in node`,
-        );
-        strictEqual(afterNull.a, 1, `${name}: contents preserved`);
-
-        // cycles and shared references
-        const shared = { s: 1 };
-        const graph = clone({ a: shared, b: shared }) as Record<string, unknown>;
-        strictEqual(graph.a, graph.b, `${name}: a shared reference must stay ONE object`);
-        ok(graph.a !== shared, `${name}: and be detached from the input`);
-
-        const cyclic: Record<string, unknown> = { n: 1 };
-        cyclic.self = cyclic;
-        const afterCycle = clone(cyclic) as Record<string, unknown>;
-        strictEqual(afterCycle.self, afterCycle, `${name}: the cycle must close on the clone`);
-
-        // arrays keep holes, extra props and array-ness
-        const sparse: number[] & { extra?: string } = [1];
-        sparse[3] = 4;
-        sparse.extra = 'e';
-        const afterSparse = clone(sparse) as number[] & { extra?: string };
-        ok(Array.isArray(afterSparse), `${name}: must remain an Array`);
-        strictEqual(afterSparse.length, 4, `${name}: length preserved`);
-        strictEqual(1 in afterSparse, false, `${name}: holes preserved`);
-        strictEqual(afterSparse.extra, 'e', `${name}: extra properties preserved`);
-
-        // an own __proto__ key must not pollute
-        const polluting = JSON.parse('{"__proto__": {"polluted": true}}');
-        const afterProto = clone(polluting) as Record<string, unknown>;
-        ok(
-            Object.prototype.hasOwnProperty.call(afterProto, '__proto__'),
-            `${name}: __proto__ must stay an OWN property`,
-        );
-        strictEqual(
-            (Object.prototype as Record<string, unknown>).polluted,
-            undefined,
-            `${name}: Object.prototype must not be polluted`,
-        );
-        strictEqual(Object.getPrototypeOf(afterProto), Object.prototype, `${name}: prototype intact`);
+        deepStrictEqual(reads, ['first', 'second'], `${name}: getters run in key order`);
+        deepStrictEqual(afterGetters, { first: 1, second: 2 }, `${name}: getters retain their receiver`);
     }
+
+    // non-enumerable properties are skipped
+    const hidden: Record<string, unknown> = {};
+    Object.defineProperty(hidden, 'hidden', { value: 1, enumerable: false });
+    hidden.shown = 2;
+    const afterHidden = clone(hidden) as Record<string, unknown>;
+    deepStrictEqual(Object.keys(afterHidden), ['shown'], `${name}: only enumerable keys`);
+    strictEqual('hidden' in afterHidden, false, `${name}: the hidden key must be absent`);
+
+    // symbol keys are skipped
+    const symbolKeyed = clone({ [Symbol('k')]: 1, n: 2 }) as Record<string, unknown>;
+    deepStrictEqual(Object.keys(symbolKeyed), ['n'], `${name}: string keys only`);
+    strictEqual(Object.getOwnPropertySymbols(symbolKeyed).length, 0, `${name}: no symbol keys`);
+
+    // Source prototypes are not serialized, including a null prototype.
+    const nullProto = Object.create(null) as Record<string, unknown>;
+    nullProto.a = 1;
+    const afterNull = clone(nullProto) as Record<string, unknown>;
+    strictEqual(
+        Object.getPrototypeOf(afterNull),
+        Object.prototype,
+        `${name}: a null-prototype source clones to an ordinary object, as in node`,
+    );
+    strictEqual(afterNull.a, 1, `${name}: contents preserved`);
+
+    // cycles and shared references
+    const shared = { s: 1 };
+    const graph = clone({ a: shared, b: shared }) as Record<string, unknown>;
+    strictEqual(graph.a, graph.b, `${name}: a shared reference must stay ONE object`);
+    ok(graph.a !== shared, `${name}: and be detached from the input`);
+
+    const cyclic: Record<string, unknown> = { n: 1 };
+    cyclic.self = cyclic;
+    const afterCycle = clone(cyclic) as Record<string, unknown>;
+    strictEqual(afterCycle.self, afterCycle, `${name}: the cycle must close on the clone`);
+
+    // arrays keep holes, extra props and array-ness
+    const sparse: number[] & { extra?: string } = [1];
+    sparse[3] = 4;
+    sparse.extra = 'e';
+    const afterSparse = clone(sparse) as number[] & { extra?: string };
+    ok(Array.isArray(afterSparse), `${name}: must remain an Array`);
+    strictEqual(afterSparse.length, 4, `${name}: length preserved`);
+    strictEqual(1 in afterSparse, false, `${name}: holes preserved`);
+    strictEqual(afterSparse.extra, 'e', `${name}: extra properties preserved`);
+
+    // an own __proto__ key must not pollute
+    const polluting = JSON.parse('{"__proto__": {"polluted": true}}');
+    const afterProto = clone(polluting) as Record<string, unknown>;
+    ok(
+        Object.prototype.hasOwnProperty.call(afterProto, '__proto__'),
+        `${name}: __proto__ must stay an OWN property`,
+    );
+    strictEqual(
+        (Object.prototype as Record<string, unknown>).polluted,
+        undefined,
+        `${name}: Object.prototype must not be polluted`,
+    );
+    strictEqual(Object.getPrototypeOf(afterProto), Object.prototype, `${name}: prototype intact`);
 });
 
-Deno.test('structuredClone: Errors keep name, message, cause and stack', () => {
-    for (const [name, clone] of ENTRIES) {
-        const withCause = clone(new Error('outer', { cause: { deep: 1 } }));
-        strictEqual(withCause.name, 'Error', `${name}: name`);
-        strictEqual(withCause.message, 'outer', `${name}: message`);
-        deepStrictEqual(withCause.cause, { deep: 1 }, `${name}: cause is cloned`);
-        strictEqual(
-            Object.keys(withCause).includes('cause'),
-            false,
-            `${name}: cause must be non-enumerable, as in node`,
-        );
+testEachClone('structuredClone: Errors keep name, message, cause and stack', (name, clone) => {
+    const withCause = clone(new Error('outer', { cause: { deep: 1 } }));
+    strictEqual(withCause.name, 'Error', `${name}: name`);
+    strictEqual(withCause.message, 'outer', `${name}: message`);
+    deepStrictEqual(withCause.cause, { deep: 1 }, `${name}: cause is cloned`);
+    strictEqual(
+        Object.keys(withCause).includes('cause'),
+        false,
+        `${name}: cause must be non-enumerable, as in node`,
+    );
 
-        const typed = clone(new TypeError('boom'));
-        strictEqual(typed.name, 'TypeError', `${name}: subclass name preserved`);
-        strictEqual(typed.message, 'boom', `${name}: subclass message preserved`);
-        ok(typed instanceof Error, `${name}: must be a real Error`);
-        strictEqual(typeof typed.stack, 'string', `${name}: stack must be a string`);
-    }
+    const typed = clone(new TypeError('boom'));
+    strictEqual(typed.name, 'TypeError', `${name}: subclass name preserved`);
+    strictEqual(typed.message, 'boom', `${name}: subclass message preserved`);
+    ok(typed instanceof Error, `${name}: must be a real Error`);
+    strictEqual(typeof typed.stack, 'string', `${name}: stack must be a string`);
 });
 
-Deno.test('structuredClone: RegExp keeps source and flags, and resets lastIndex', () => {
-    for (const [name, clone] of ENTRIES) {
-        const re = /ab(c)/gimsuy;
-        re.lastIndex = 2;
-        const out = clone(re);
-        strictEqual(out.source, 'ab(c)', `${name}: source`);
-        strictEqual(out.flags, 'gimsuy', `${name}: flags`);
-        strictEqual(out.lastIndex, 0, `${name}: lastIndex resets, as in node`);
-    }
+testEachClone('structuredClone: RegExp keeps source and flags, and resets lastIndex', (name, clone) => {
+    const re = /ab(c)/gimsuy;
+    re.lastIndex = 2;
+    const out = clone(re);
+    strictEqual(out.source, 'ab(c)', `${name}: source`);
+    strictEqual(out.flags, 'gimsuy', `${name}: flags`);
+    strictEqual(out.lastIndex, 0, `${name}: lastIndex resets, as in node`);
 });
 
 // --- 10. the tag must not be trusted beyond its slot-derived meaning ---------
@@ -580,49 +548,45 @@ Deno.test('structuredClone: Promise and WeakMap still throw with their prototype
     }
 });
 
-Deno.test('structuredClone: Map and TypedArray survive with their prototype tags deleted', () => {
-    for (const [name, clone] of ENTRIES) {
-        withoutToStringTag(Map.prototype, () => {
-            const map = new Map([['k', 'v']]);
-            strictEqual(tagOf(map), '[object Object]', `${name}: precondition, Map tag deleted`);
-            const out = clone(map);
-            ok(out instanceof Map, `${name}: must still clone as a Map`);
-            strictEqual(out.get('k'), 'v', `${name}: entries must survive`);
-        });
-        // Typed arrays share one tag, on %TypedArray%.prototype.
-        withoutToStringTag(Object.getPrototypeOf(Uint8Array.prototype) as object, () => {
-            const view = new Uint8Array([1, 2]);
-            strictEqual(tagOf(view), '[object Object]', `${name}: precondition, TypedArray tag deleted`);
-            const out = clone(view);
-            strictEqual(out.length, 2, `${name}: length must survive`);
-            strictEqual(out[0], 1, `${name}: contents must survive`);
-        });
-    }
+testEachClone('structuredClone: Map and TypedArray survive with their prototype tags deleted', (name, clone) => {
+    withoutToStringTag(Map.prototype, () => {
+        const map = new Map([['k', 'v']]);
+        strictEqual(tagOf(map), '[object Object]', `${name}: precondition, Map tag deleted`);
+        const out = clone(map);
+        ok(out instanceof Map, `${name}: must still clone as a Map`);
+        strictEqual(out.get('k'), 'v', `${name}: entries must survive`);
+    });
+    // Typed arrays share one tag, on %TypedArray%.prototype.
+    withoutToStringTag(Object.getPrototypeOf(Uint8Array.prototype) as object, () => {
+        const view = new Uint8Array([1, 2]);
+        strictEqual(tagOf(view), '[object Object]', `${name}: precondition, TypedArray tag deleted`);
+        const out = clone(view);
+        strictEqual(out.length, 2, `${name}: length must survive`);
+        strictEqual(out[0], 1, `${name}: contents must survive`);
+    });
 });
 
-Deno.test('structuredClone: boxed BigInt and Symbol survive their prototype tags being deleted', () => {
+testEachClone('structuredClone: boxed BigInt and Symbol survive their prototype tags being deleted', (name, clone) => {
     // Tags can change after import; load-time integrity checks are insufficient.
-    for (const [name, clone] of ENTRIES) {
-        withoutToStringTag(BigInt.prototype, () => {
-            const boxed = Object(7n);
-            strictEqual(tagOf(boxed), '[object Object]', `${name}: precondition, BigInt tag deleted`);
-            const out = clone(boxed);
-            strictEqual(
-                BigInt.prototype.valueOf.call(out),
-                7n,
-                `${name}: the BigInt value must survive`,
-            );
-        });
-        withoutToStringTag(Symbol.prototype, () => {
-            const boxed = Object(Symbol('x'));
-            strictEqual(tagOf(boxed), '[object Object]', `${name}: precondition, Symbol tag deleted`);
-            throws(
-                () => clone(boxed),
-                { name: 'DataCloneError' },
-                `${name}: a Symbol object must still throw`,
-            );
-        });
-    }
+    withoutToStringTag(BigInt.prototype, () => {
+        const boxed = Object(7n);
+        strictEqual(tagOf(boxed), '[object Object]', `${name}: precondition, BigInt tag deleted`);
+        const out = clone(boxed);
+        strictEqual(
+            BigInt.prototype.valueOf.call(out),
+            7n,
+            `${name}: the BigInt value must survive`,
+        );
+    });
+    withoutToStringTag(Symbol.prototype, () => {
+        const boxed = Object(Symbol('x'));
+        strictEqual(tagOf(boxed), '[object Object]', `${name}: precondition, Symbol tag deleted`);
+        throws(
+            () => clone(boxed),
+            { name: 'DataCloneError' },
+            `${name}: a Symbol object must still throw`,
+        );
+    });
 });
 
 Deno.test('structuredClone: cloning 2000 plain objects preserves data and identity', () => {
