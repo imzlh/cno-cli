@@ -71,20 +71,25 @@ Deno.test('module: runtime builtins are advertised and resolve without lookup pa
     strictEqual(req('bun:sqlite'), sqlite);
 });
 
-Deno.test('module: createRequire from filenames and file URLs loads and resolves local CJS', () => {
+Deno.test('module: createRequire from filenames, directory paths and file URLs loads and resolves local CJS', () => {
     return withTempDir('node-module', (root) => {
         const dep = path.join(root, 'dep.cjs');
         Deno.writeTextFileSync(dep, 'exports.answer = 42; exports.dirname = __dirname;');
 
         const filename = path.join(root, 'entry.cjs');
         const fileUrl = pathToFileURL(filename);
-        for (const source of [filename, fileUrl.href, fileUrl]) {
+        const directory = root + path.sep;
+        const directoryUrl = pathToFileURL(directory);
+        const sources = [filename, fileUrl.href, fileUrl, directory, directoryUrl.href, directoryUrl];
+        if (path.sep === '\\') sources.push(directory.replace(/\\/g, '/'));
+        for (const source of sources) {
             const req = module.createRequire(source);
             const loaded = req('./dep.cjs');
 
             strictEqual(loaded.answer, 42);
             strictEqual(loaded.dirname, root);
             strictEqual(req.resolve('./dep.cjs'), dep);
+            deepStrictEqual(req.resolve.paths('./dep.cjs'), [root]);
         }
     });
 });
