@@ -12,6 +12,12 @@ const ecdsaCurves = [
     { namedCurve: 'P-521', hash: 'sha512', size: 66 },
 ] as const;
 
+async function transformChunks(stream: crypto.Cipheriv | crypto.Decipheriv, chunks: Buffer[]): Promise<Buffer> {
+    const output = collectOutput(stream);
+    const [, transformed] = await Promise.all([pipelineAsync(Readable.from(chunks), stream), output]);
+    return transformed;
+}
+
 Deno.test('crypto: AES-256-CBC encrypt then decrypt round-trips', () => {
     const key = crypto.randomBytes(32);
     const iv = crypto.randomBytes(16);
@@ -154,23 +160,18 @@ Deno.test('crypto upstream: CBC cipher and decipher work as Transform streams', 
     const key = Buffer.alloc(16);
     const iv = Buffer.alloc(16);
     const cipher = crypto.createCipheriv('aes-128-cbc', key, iv, { highWaterMark: 321 });
-    const encryptedChunks: Buffer[] = [];
-    cipher.on('data', chunk => encryptedChunks.push(Buffer.from(chunk)));
 
     strictEqual(cipher.readableHighWaterMark, 321);
     strictEqual(cipher.writableHighWaterMark, 321);
-    await pipelineAsync(Readable.from([Buffer.from('stream-'), Buffer.from('cbc')]), cipher);
+    const encrypted = await transformChunks(cipher, [Buffer.from('stream-'), Buffer.from('cbc')]);
 
     throws(() => cipher.update('late'), /unsupported state/);
     throws(() => cipher.final(), error =>
         error instanceof Error && (error as Error & { code?: string }).code === 'ERR_CRYPTO_INVALID_STATE');
 
-    const encrypted = Buffer.concat(encryptedChunks);
     const decipher = crypto.createDecipheriv('aes-128-cbc', key, iv, { highWaterMark: 654 });
-    const decryptedChunks: Buffer[] = [];
-    decipher.on('data', chunk => decryptedChunks.push(Buffer.from(chunk)));
-    await pipelineAsync(Readable.from([encrypted.subarray(0, 5), encrypted.subarray(5)]), decipher);
-    strictEqual(Buffer.concat(decryptedChunks).toString(), 'stream-cbc');
+    const decrypted = await transformChunks(decipher, [encrypted.subarray(0, 5), encrypted.subarray(5)]);
+    strictEqual(decrypted.toString(), 'stream-cbc');
 });
 
 Deno.test('crypto upstream: GCM streams preserve AAD and auth tag options', async () => {
@@ -181,28 +182,22 @@ Deno.test('crypto upstream: GCM streams preserve AAD and auth tag options', asyn
         authTagLength: 12,
         highWaterMark: 987,
     });
-    const encryptedChunks: Buffer[] = [];
-    cipher.on('data', chunk => encryptedChunks.push(Buffer.from(chunk)));
-
     strictEqual(cipher.readableHighWaterMark, 987);
     strictEqual(cipher.writableHighWaterMark, 987);
     throws(() => cipher.getAuthTag(), /Invalid state/);
     cipher.setAAD(aad);
-    await pipelineAsync(Readable.from([Buffer.from('stream-'), Buffer.from('gcm')]), cipher);
+    const encrypted = await transformChunks(cipher, [Buffer.from('stream-'), Buffer.from('gcm')]);
 
     const tag = cipher.getAuthTag();
     strictEqual(tag.byteLength, 12);
-    const encrypted = Buffer.concat(encryptedChunks);
     const decipher = crypto.createDecipheriv('aes-128-gcm', key, iv, {
         authTagLength: 12,
         highWaterMark: 789,
     });
-    const decryptedChunks: Buffer[] = [];
     decipher.setAAD(aad);
     decipher.setAuthTag(tag);
-    decipher.on('data', chunk => decryptedChunks.push(Buffer.from(chunk)));
-    await pipelineAsync(Readable.from([encrypted.subarray(0, 3), encrypted.subarray(3)]), decipher);
-    strictEqual(Buffer.concat(decryptedChunks).toString(), 'stream-gcm');
+    const decrypted = await transformChunks(decipher, [encrypted.subarray(0, 3), encrypted.subarray(3)]);
+    strictEqual(decrypted.toString(), 'stream-gcm');
     throws(
         () => crypto.createCipheriv('aes-128-gcm', key, iv, { authTagLength: 7 }),
         /Invalid authentication tag length/,
@@ -242,20 +237,17 @@ Deno.test('crypto upstream: cipher and decipher validate algorithm key and iv', 
     );
 });
 
-Deno.test('crypto: SHA256 streaming signatures verify original data but reject tampering', () => {
+Deno.test('crypto: streaming EC signatures support binary and hex output and reject tampering', () => {
     const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const data = Buffer.from('signed-message');
+    const signature = crypto.createSign('SHA256').update(data).sign(privateKey);
+    ok(crypto.createVerify('SHA256').update(data).verify(publicKey, signature), 'valid signature must verify');
+    ok(!crypto.createVerify('SHA256').update(Buffer.from('tampered')).verify(publicKey, signature), 'tampered data must not verify');
 
-    const signer = crypto.createSign('SHA256');
-    signer.update(data);
-    const signature = signer.sign(privateKey);
-
-    const verifier = crypto.createVerify('SHA256');
-    verifier.update(data);
-    ok(verifier.verify(publicKey, signature), 'valid signature must verify');
-    const tamperedVerifier = crypto.createVerify('SHA256');
-    tamperedVerifier.update(Buffer.from('tampered'));
-    ok(!tamperedVerifier.verify(publicKey, signature), 'tampered data must not verify');
+    const signatureHex = crypto.createSign('sha256').update('chunk-a ').update('chunk-b').sign(privateKey, 'hex');
+    ok(typeof signatureHex === 'string');
+    ok(signatureHex.length > 0 && signatureHex.length % 2 === 0);
+    ok(crypto.createVerify('sha256').update('chunk-a chunk-b').verify(publicKey, signatureHex, 'hex'));
 });
 
 Deno.test('crypto: verify rejects signature from a different EC keypair', () => {
@@ -321,20 +313,6 @@ Deno.test('crypto: KeyObjects snapshot caller-owned key bytes', () => {
     strictEqual(crypto.verify('sha256', payload, publicKey, signature), true);
     strictEqual(crypto.verify('sha256', payload, importedPublicKey, crypto.sign('sha256', payload, privateKey)), true);
     deepStrictEqual(importedPrivateKey.asymmetricKeyDetails, { namedCurve: 'prime256v1' });
-});
-
-Deno.test('crypto: createSign/createVerify support hex signature encoding', () => {
-    const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const signer = crypto.createSign('sha256');
-    signer.update('chunk-a ');
-    signer.update('chunk-b');
-    const signatureHex = signer.sign(privateKey, 'hex');
-    ok(typeof signatureHex === 'string');
-    ok(signatureHex.length > 0 && signatureHex.length % 2 === 0);
-
-    const verifier = crypto.createVerify('sha256');
-    verifier.update('chunk-a chunk-b');
-    ok(verifier.verify(publicKey, signatureHex, 'hex'));
 });
 
 Deno.test('crypto upstream: pbkdf2 supports official digest vectors and typed-array bytes', async () => {
@@ -495,23 +473,12 @@ for (const [namedCurve, hash, size, prefix, leadingByte, limit] of [
 }
 
 Deno.test('crypto: ieee-p1363 verify rejects a zero-extended signature', () => {
-    // p1363ToDer used to infer the coordinate size as signature.length / 2, taking
-    // it from the SIGNATURE instead of from the key. Zero-extending a valid
-    // signature to any even length therefore still verified: normalizeDerInteger
-    // stripped the injected zeros and rebuilt byte-identical DER.
-    //
-    // Measured TRUE in cno and FALSE in Node v24.18.0 on 12 of 12 crafted cases.
-    // That is unbounded signature malleability -- one valid signature yields
-    // arbitrarily many distinct accepted byte strings, which breaks any caller
-    // using signature bytes as a dedup or replay key. The length must be checked
-    // against the key's curve.
+    // Coordinate size comes from the curve; stripping injected zeros must not validate an oversized signature.
     for (const { namedCurve, hash, size } of ecdsaCurves) {
         const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve });
         const data = Buffer.from(`p1363-extend:${namedCurve}`);
         const signature = crypto.sign(hash, data, { key: privateKey, dsaEncoding: 'ieee-p1363' });
 
-        // Positive control: the honest signature must still verify, otherwise a
-        // blanket rejection would make every assertion below pass for free.
         ok(
             crypto.verify(hash, data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, signature),
             `${namedCurve}: the unmodified signature must verify`,
@@ -530,16 +497,10 @@ Deno.test('crypto: ieee-p1363 verify rejects a zero-extended signature', () => {
 });
 
 Deno.test('crypto: ieee-p1363 verify returns false for a malformed signature instead of throwing', () => {
-    // Node returns false for a malformed signature; it does not throw. The
-    // signature comes from the remote peer, so throwing converts a failed
-    // verification into an uncaught exception in the caller's request handler.
-    // Measured: cno threw `Error: Invalid IEEE-P1363 ECDSA signature` on 9 of 9
-    // odd-length / empty / DER-shaped inputs where Node v24.18.0 returned false.
     const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const data = Buffer.from('p1363-malformed');
     const good = crypto.sign('sha256', data, { key: privateKey, dsaEncoding: 'ieee-p1363' });
 
-    // Positive control first.
     ok(
         crypto.verify('sha256', data, { key: publicKey, dsaEncoding: 'ieee-p1363' }, good),
         'the unmodified signature must verify',
@@ -566,10 +527,6 @@ Deno.test('crypto: ieee-p1363 verify returns false for a malformed signature ins
 });
 
 Deno.test('crypto: ieee-p1363 works with PEM and DER EC keys, not only raw ones', () => {
-    // The coordinate size used to come from the raw key byte length, so a PEM or
-    // DER EC key matched no case and sign() threw `TypeError: Unable to determine
-    // EC key size for ieee-p1363 signature` -- measured on all three curves, where
-    // Node v24.18.0 signs normally. The size now comes from the key's curve OID.
     for (const { namedCurve, hash, size } of ecdsaCurves) {
         const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve });
         const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
@@ -609,11 +566,6 @@ Deno.test('crypto: ieee-p1363 works with PEM and DER EC keys, not only raw ones'
 });
 
 Deno.test('crypto: dsaEncoding is ignored for RSA keys', () => {
-    // dsaEncoding describes an ECDSA signature encoding, so Node ignores it for
-    // non-EC keys. cno honoured it for every key type and pushed RSA signatures
-    // through the EC converter: sign() threw `Unable to determine EC key size`,
-    // and verify() returned false for a perfectly valid RSA signature. Measured on
-    // 4 of 4 cases against Node v24.18.0.
     const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 1024 });
     const data = Buffer.from('rsa-ignores-dsaencoding');
 
@@ -734,16 +686,13 @@ Deno.test('crypto: randomFillSync fills typed arrays, ArrayBuffers and DataViews
     throws(() => crypto.randomFillSync(Buffer.alloc(10), 1, 10), RangeError);
 });
 
-Deno.test('crypto upstream: randomFill callback fills only the requested range', async () => {
+Deno.test('crypto upstream: randomFill callback preserves range and defaults and runs asynchronously', async () => {
     const bytes = Buffer.alloc(10);
     const filled = await promisify<Buffer, number, number, Buffer>(crypto.randomFill)(bytes, 5, 5);
 
     strictEqual(filled, bytes);
     deepStrictEqual([...bytes.subarray(0, 5)], [0, 0, 0, 0, 0]);
     ok(bytes.subarray(5).some((byte) => byte !== 0));
-});
-
-Deno.test('crypto upstream: randomFill callback is asynchronous', async () => {
     const buffer = Buffer.alloc(4);
     let synchronous = true;
     const [error, wasSynchronous] = await new Promise<[Error | null, boolean]>((resolve) => {
@@ -799,16 +748,13 @@ Deno.test('crypto: one-shot hash and cipher metadata expose supported algorithms
     strictEqual(crypto.getCipherInfo('missing-cipher'), undefined);
 });
 
-Deno.test('crypto upstream: SHAKE Hash.copy branches the buffered digest state', () => {
+Deno.test('crypto upstream: SHAKE Hash.copy, outputLength and digest stream options match Node', () => {
     const shake = crypto.createHash('shake-128').update('shared');
     strictEqual(shake.copy().update('a').digest('hex'), crypto.createHash('shake-128').update('shareda').digest('hex'));
-});
-
-Deno.test('crypto upstream: SHAKE outputLength and digest stream options match Node', () => {
-    const shake = crypto.createHash('shake128', { outputLength: 7, highWaterMark: 1234 });
-    strictEqual(shake.readableHighWaterMark, 1234);
-    strictEqual(shake.writableHighWaterMark, 1234);
-    strictEqual(shake.update('abc').digest().length, 7);
+    const sized = crypto.createHash('shake128', { outputLength: 7, highWaterMark: 1234 });
+    strictEqual(sized.readableHighWaterMark, 1234);
+    strictEqual(sized.writableHighWaterMark, 1234);
+    strictEqual(sized.update('abc').digest().length, 7);
     strictEqual(
         crypto.createHash('shake256', { outputLength: 96 }).update('abc').digest('hex').length,
         192,
@@ -1016,15 +962,6 @@ Deno.test('crypto upstream: hkdf sync and async preserve input bytes and enforce
     );
 });
 
-// --- RSA padding fidelity in the streaming sign/verify API ------------------
-//
-// The native sign/verify entry points always use PKCS#1 v1.5. The one-shot
-// crypto.sign()/crypto.verify() already refused a PSS request rather than
-// silently downgrading it, but createSign()/createVerify() read only `key` from
-// the options object and dropped `padding`. Measured against Node v24.18.0: a
-// PKCS#1 v1.5 signature was accepted as valid PSS (true where Node returns
-// false) — a signature-scheme confusion.
-
 Deno.test('crypto: streaming and one-shot signatures refuse unsupported RSA-PSS padding', () => {
     const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
     const data = Buffer.from('the-message-to-sign');
@@ -1037,8 +974,7 @@ Deno.test('crypto: streaming and one-shot signatures refuse unsupported RSA-PSS 
         true,
     );
 
-    // The defect: this returned true. PSS is unsupported by this build, so the
-    // only acceptable outcomes are a throw or false — never "valid".
+    // Unsupported PSS may throw or return false, but must never validate a PKCS#1 signature.
     let accepted: boolean | null = null;
     try {
         accepted = crypto.createVerify('sha256').update(data)
