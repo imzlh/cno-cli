@@ -1,5 +1,5 @@
 import { deepStrictEqual, strictEqual, ok, rejects } from 'node:assert';
-import { realpathSync } from 'node:fs';
+import { constants, readFileSync, realpathSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
@@ -67,13 +67,16 @@ Deno.test('fsp: recursive mkdir and rm manage trees and force ignores missing pa
     });
 });
 
-Deno.test('fsp: copyFile and rename preserve file contents', async () => {
+Deno.test('fsp: default and exclusive copies and rename preserve file contents', async () => {
     await withTempDir('fsp-copy', async (root) => {
         const src = join(root, 'copy-src.txt');
         const dst = join(root, 'copy-dst.txt');
         await fsp.writeFile(src, 'copy-content');
         await fsp.copyFile(src, dst);
         strictEqual(await fsp.readFile(dst, 'utf8'), 'copy-content');
+        const fresh = join(root, 'fresh.txt');
+        await fsp.copyFile(src, fresh, constants.COPYFILE_EXCL);
+        strictEqual(readFileSync(fresh, 'utf8'), 'copy-content');
         const renamed = join(root, 'renamed.txt');
         await fsp.rename(dst, renamed);
         await rejects(() => fsp.stat(dst), 'old path must not exist after rename');

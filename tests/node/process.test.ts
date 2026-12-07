@@ -307,7 +307,7 @@ Deno.test('process upstream: process.exitCode controls normal subprocess exit', 
 
 // --- 17. process.stdin/stdout/stderr are nullable streams -----------------
 
-Deno.test('process upstream: stdio exposes fd and writable tty size fields', () => {
+Deno.test('process upstream: stdio exposes fd, writable tty fields and non-TTY size defaults', () => {
     strictEqual(process.stdin.fd, 0);
     strictEqual(process.stdout.fd, 1);
     strictEqual(process.stderr.fd, 2);
@@ -315,6 +315,7 @@ Deno.test('process upstream: stdio exposes fd and writable tty size fields', () 
     const originalStdinTTY = process.stdin.isTTY;
     const originalStdoutTTY = process.stdout.isTTY;
     const originalColumns = process.stdout.columns;
+    const originalRows = process.stdout.rows;
     try {
         process.stdin.isTTY = !originalStdinTTY;
         strictEqual(process.stdin.isTTY, !originalStdinTTY);
@@ -322,21 +323,10 @@ Deno.test('process upstream: stdio exposes fd and writable tty size fields', () 
         strictEqual(process.stdout.isTTY, !originalStdoutTTY);
         process.stdout.columns = 80;
         strictEqual(process.stdout.columns, 80);
-    } finally {
-        process.stdin.isTTY = originalStdinTTY;
-        process.stdout.isTTY = originalStdoutTTY;
-        process.stdout.columns = originalColumns;
-    }
-});
 
-// A redirected stdout/stderr is not a TTY. Node's tty.WriteStream still exposes
-// `columns`/`rows` as numbers there, and reports 0 when the size is unknown, so
-// arithmetic like `columns > 0` never sees undefined/NaN.
-Deno.test('process: write stream columns/rows are numbers, 0 when not a TTY', () => {
-    const originalTTY = process.stdout.isTTY;
-    const originalColumns = process.stdout.columns;
-    const originalRows = process.stdout.rows;
-    try {
+        // A redirected stdout/stderr is not a TTY. Node's tty.WriteStream still exposes
+        // `columns`/`rows` as numbers there, and reports 0 when the size is unknown, so
+        // arithmetic like `columns > 0` never sees undefined/NaN.
         process.stdout.isTTY = false;
         process.stdout.columns = undefined;
         process.stdout.rows = undefined;
@@ -344,7 +334,8 @@ Deno.test('process: write stream columns/rows are numbers, 0 when not a TTY', ()
         strictEqual(process.stdout.rows, 0);
         strictEqual(process.stdout.getWindowSize().length, 2);
     } finally {
-        process.stdout.isTTY = originalTTY;
+        process.stdin.isTTY = originalStdinTTY;
+        process.stdout.isTTY = originalStdoutTTY;
         process.stdout.columns = originalColumns;
         process.stdout.rows = originalRows;
     }
@@ -608,8 +599,7 @@ Deno.test('process: report.getReport includes the supplied error', () => {
     ok(String(withErr.javascriptStack.message).includes('report-boom'));
 });
 
-Deno.test('process: report.writeReport writes JSON and returns path', () => {
-    const dir = Deno.makeTempDirSync({ prefix: 'cno-process-report-' });
+Deno.test('process: report.writeReport writes JSON and returns path', () => withTempDir('process-report', (dir) => {
     const prevDir = process.report.directory;
     const prevFile = process.report.filename;
     try {
@@ -628,16 +618,8 @@ Deno.test('process: report.writeReport writes JSON and returns path', () => {
     } finally {
         process.report.directory = prevDir;
         process.report.filename = prevFile;
-        try {
-            for (const name of Deno.readDirSync(dir)) {
-                Deno.removeSync(`${dir}/${name.name}`);
-            }
-            Deno.removeSync(dir);
-        } catch {
-            // best-effort cleanup
-        }
     }
-});
+}));
 
 Deno.test('process upstream: binding("uv") exposes errno lookup maps', () => {
     const uv = (process as unknown as {

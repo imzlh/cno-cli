@@ -635,14 +635,6 @@ Deno.test('fs upstream: FileHandle.read respects explicit position', () => withT
     }
 }));
 
-Deno.test('fs upstream: copyFile COPYFILE_EXCL creates a fresh destination', () => withTempDir('fs-copyfile-excl', async (root) => {
-    const src = join(root, 'src.txt');
-    fs.writeFileSync(src, 'new');
-    const fresh = join(root, 'fresh.txt');
-    await fsp.copyFile(src, fresh, fs.constants.COPYFILE_EXCL);
-    strictEqual(fs.readFileSync(fresh, 'utf8'), 'new');
-}));
-
 Deno.test({
     name: 'fs upstream: Windows sync stat preserves sub-second timestamps',
     ignore: Deno.build.os !== 'windows',
