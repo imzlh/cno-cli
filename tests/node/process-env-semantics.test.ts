@@ -140,27 +140,38 @@ Deno.test('process.env: a symbol value throws rather than becoming "Symbol(x)"',
 });
 
 Deno.test('process.env: a symbol key throws and is not parked on the target', () => {
-    const key = Symbol('cno-key');
-    throws(
-        () => { (process.env as Record<symbol, string>)[key] = 'v'; },
-        (e: unknown) => e instanceof TypeError && /Cannot convert a Symbol value to a string/.test((e as Error).message),
-    );
-    strictEqual(Object.getOwnPropertySymbols(process.env).length, 0);
-    // and enumeration is still intact
-    ok(Object.keys(process.env).length > 0);
+    for (const key of [Symbol('cno-key'), Symbol.for('cno-process-env-symbol')]) {
+        throws(
+            () => { (process.env as Record<symbol, string>)[key] = 'v'; },
+            (e: unknown) => e instanceof TypeError && /Cannot convert a Symbol value to a string/.test((e as Error).message),
+        );
+        strictEqual(Reflect.has(process.env, key), false);
+        strictEqual(Object.getOwnPropertySymbols(process.env).length, 0);
+        // and enumeration is still intact
+        ok(Object.keys(process.env).length > 0);
+        strictEqual(Reflect.deleteProperty(process.env, key), true);
+    }
 });
 
 Deno.test('process.env: an empty-string value round-trips and enumerates', () => {
     process.env.CnoEmpty = '';
-    strictEqual(process.env.CnoEmpty, '');
-    strictEqual('CnoEmpty' in process.env, true);
-    ok(Object.keys(process.env).includes('CnoEmpty'));
-    delete process.env.CnoEmpty;
+    try {
+        strictEqual(process.env.CnoEmpty, '');
+        strictEqual('CnoEmpty' in process.env, true);
+        ok(Object.keys(process.env).includes('CnoEmpty'));
+        ok(Object.hasOwn(process.env, 'CnoEmpty'));
+    } finally {
+        delete process.env.CnoEmpty;
+    }
 });
 
 // --- unusable names fail silently, the way Node fails ----------------------
 
 Deno.test('process.env: unusable keys are silent no-ops', () => {
+    for (const key of ['', '\0', '=c:']) {
+        strictEqual(process.env[key], undefined);
+        strictEqual(key in process.env, false);
+    }
     for (const [key, value] of [['CnoA=B', 'z'], ['', 'ek']] as const) {
         process.env[key] = value;
         strictEqual(process.env[key], undefined);
@@ -176,6 +187,8 @@ Deno.test('process.env: deleting a missing variable returns true', () => {
 
 Deno.test('process.env: an existing variable reports a full writable descriptor', () => {
     process.env.CnoDesc = 'dv';
+    strictEqual(process.env.CnoDesc, 'dv');
+    ok('CnoDesc' in process.env);
     const d = Object.getOwnPropertyDescriptor(process.env, 'CnoDesc');
     ok(d, 'descriptor missing');
     strictEqual(d.value, 'dv');
@@ -183,6 +196,8 @@ Deno.test('process.env: an existing variable reports a full writable descriptor'
     strictEqual(d.enumerable, true);
     strictEqual(d.configurable, true);
     delete process.env.CnoDesc;
+    strictEqual(process.env.CnoDesc, undefined);
+    ok(!('CnoDesc' in process.env));
 });
 
 Deno.test('process.env: a missing variable has no descriptor', () => {

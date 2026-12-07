@@ -28,52 +28,6 @@ Deno.test('process upstream: chdir failure is a Node-style ENOENT error', () => 
     );
 });
 
-// --- 5. process.env: get/set/delete ---------------------------------------
-
-Deno.test('process: env get/set/delete', () => {
-    const key = 'CNO_PROCESS_ENV_KEY';
-    process.env[key] = 'v1';
-    strictEqual(process.env[key], 'v1');
-    ok(key in process.env);
-    delete process.env[key];
-    strictEqual(process.env[key], undefined);
-    ok(!(key in process.env));
-});
-
-Deno.test('process upstream: env preserves empty strings and tolerates invalid and symbol keys', () => {
-    const emptyKey = 'TEST_ENV_VAR_EMPTY_STRING';
-    process.env[emptyKey] = '';
-    try {
-        strictEqual(process.env[emptyKey], '');
-        ok(Object.keys(process.env).includes(emptyKey));
-        ok(emptyKey in process.env);
-        ok(Object.hasOwn(process.env, emptyKey));
-    } finally {
-        delete process.env[emptyKey];
-    }
-
-    strictEqual(process.env[''], undefined);
-    strictEqual(process.env['\0'], undefined);
-    strictEqual(process.env['=c:'], undefined);
-    strictEqual('' in process.env, false);
-    strictEqual('\0' in process.env, false);
-    strictEqual('=c:' in process.env, false);
-
-    // Real Node v24.18.0/win32 THROWS here: the env setter applies ToString to
-    // the key, and ToString of a symbol is a TypeError. Verified differentially
-    // (D:/tmp/ag-sym.cjs) — it does NOT store the value under the symbol.
-    const symbol = Symbol.for('cno-process-env-symbol');
-    throws(
-        () => { (process.env as Record<symbol, string>)[symbol] = 'symbol-value'; },
-        (e: unknown) => e instanceof TypeError
-            && /Cannot convert a Symbol value to a string/.test((e as Error).message),
-    );
-    strictEqual(Reflect.has(process.env, symbol), false);
-    strictEqual(Object.getOwnPropertySymbols(process.env).length, 0);
-    // deleting a symbol key is a no-op that reports success, as in Node
-    strictEqual(delete (process.env as Record<symbol, string>)[symbol], true);
-});
-
 Deno.test('process upstream: constrainedMemory does not report physical RAM as a limit', () => {
     const constrained = process.constrainedMemory();
     ok(typeof constrained === 'number' && constrained >= 0);
