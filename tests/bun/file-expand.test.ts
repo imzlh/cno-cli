@@ -37,13 +37,15 @@ Deno.test('bun: file write replaces the backing path and accepts Bun inputs', as
         strictEqual(await target.text(), 'response');
         strictEqual(await target.write(new Request('http://example.test', { method: 'POST', body: 'request' })), 7);
         strictEqual(await target.text(), 'request');
-        const stream = new ReadableStream({ start(controller) {
-            controller.enqueue('hi');
+        const stream = (text: string) => new ReadableStream<string | Uint8Array>({ start(controller) {
+            controller.enqueue(text);
             controller.enqueue(new Uint8Array([33]));
             controller.close();
         } });
-        strictEqual(await target.write(stream), 3);
+        strictEqual(await target.write(stream('hi')), 3);
         strictEqual(await target.text(), 'hi!');
+        strictEqual(await write(path, stream('top')), 4);
+        strictEqual(await target.text(), 'top!');
         strictEqual(await target.write('x', { highWaterMark: 1 }), 1);
         deepStrictEqual(Array.from(await target.bytes()), [120]);
         strictEqual(await target.write('y', { unsupported: true } as never), 1);

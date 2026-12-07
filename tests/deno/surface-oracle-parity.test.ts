@@ -16,31 +16,6 @@ import { withTempDir } from '../_helpers/temp.ts';
 // unresolved cases ignored, but run a case as soon as its implementation lands.
 // ---------------------------------------------------------------------------
 
-// REGRESSION GUARD (was a defect, fixed 2026-08-10): seekPosition() in
-// cno/src/deno/03_fopen.ts used to clamp with Math.max(0, ...) on all three whence
-// branches, so a negative target silently became position 0 and a following write
-// corrupted the head of the file ("ABCDEFGHIJ" -> "ZZCDEFGHIJ"). It now throws, matching
-// deno, which raises os error 131 and leaves the file untouched. The companion assertion
-// in tests/deno/fs-file.test.ts had snapshotted the corrupted bytes and has been
-// converted to a rejects(); do not re-snapshot this runtime's output there.
-Deno.test('deno oracle: negative seek rejects instead of clamping to zero', async () => {
-    await withTempDir('deno-oracle-seek', async (dir) => {
-        const file = join(dir, 'seek.txt');
-        await Deno.writeTextFile(file, 'ABCDEFGHIJ');
-        const fh = await Deno.open(file, { read: true, write: true });
-        try {
-            await rejects(() => fh.seek(-10, Deno.SeekMode.Start));
-            await rejects(() => fh.seek(-1, Deno.SeekMode.Start));
-            await rejects(() => fh.seek(-100, Deno.SeekMode.End));
-            throws(() => fh.seekSync(-3, Deno.SeekMode.Start));
-        } finally {
-            fh.close();
-        }
-        // The rejected seeks must not have moved the pointer or touched the bytes.
-        strictEqual(await Deno.readTextFile(file), 'ABCDEFGHIJ');
-    });
-});
-
 // REGRESSION GUARD (was a defect, fixed 2026-08-10): a failed async spawn used to leave
 // the uv_process_t linked into the loop handle queue while the fail path in
 // circu.js/src/mod_process.c freed the containing struct, so the process segfaulted at

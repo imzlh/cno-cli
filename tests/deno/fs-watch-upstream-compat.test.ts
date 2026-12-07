@@ -39,20 +39,6 @@ async function eventsThrough(watcher: Deno.FsWatcher, name: string): Promise<Den
     return seen;
 }
 
-Deno.test({ name: 'deno fs upstream: watchFs yields file events', timeout: 10000 }, async () => {
-    await withTempDir('deno-watchfs', async (root) => {
-        await withWatcher(Deno.watchFs(root), async (watcher) => {
-            const file = join(root, 'created.txt');
-            Deno.writeTextFileSync(file, 'created');
-
-            const event = await nextEvent(watcher);
-            ok(['any', 'rename', 'modify', 'create', 'remove', 'other'].includes(event.kind));
-            ok(event.paths.some(path => basename(path) === 'created.txt'));
-            ok(event.paths.every(path => typeof path === 'string' && path.length > 0));
-        });
-    });
-});
-
 Deno.test({ name: 'deno fs upstream: watchFs ignore filters contained paths', timeout: 10000 }, async () => {
     await withTempDir('deno-watchfs', async (root) => {
         const ignored = join(root, 'ignored');
@@ -121,7 +107,9 @@ Deno.test({ name: 'deno fs upstream: watchFs is recursive by default', timeout: 
             Deno.writeTextFileSync(join(nested, 'deep.txt'), 'deep');
 
             const event = await nextEvent(watcher);
+            ok(['any', 'rename', 'modify', 'create', 'remove', 'other'].includes(event.kind));
             ok(event.paths.some(path => basename(path) === 'deep.txt'));
+            ok(event.paths.every(path => typeof path === 'string' && path.length > 0));
         });
     });
 });

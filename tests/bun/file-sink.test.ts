@@ -257,21 +257,6 @@ Deno.test({ name: 'bun.file.writer: method restrictions and receiver brands', ti
     });
 });
 
-Deno.test({ name: 'bun.write accepts a ReadableStream body', timeout: 10000 }, async () => {
-    await withTempDir('write-stream', async (dir) => {
-        const path = join(dir, 'streamed.txt');
-        const source = new ReadableStream<Uint8Array>({
-            start(controller) {
-                for (const chunk of ['st', 'rea', 'm']) controller.enqueue(new TextEncoder().encode(chunk));
-                controller.close();
-            },
-        });
-        const written = await Bun.write(path, source);
-        strictEqual(written, 6);
-        strictEqual(readFileSync(path, 'utf8'), 'stream');
-    });
-});
-
 Deno.test({ name: 'bun.stdio.writer: incremental writes over the fixed descriptor', timeout: 5000 }, async () => {
     const sink = stdout.writer({ highWaterMark: 4 });
     strictEqual(sink.write('sink'), 4);

@@ -344,6 +344,7 @@ Deno.test('deno FsFile: seek follows Deno offsets from start current and end', a
 
         await withFile(Deno.openSync(file, { read: true, write: true }), (syncFile) => {
             strictEqual(syncFile.seekSync(2, Deno.SeekMode.Start), 2);
+            throws(() => syncFile.seekSync(-3, Deno.SeekMode.Start));
             strictEqual(syncFile.writeSync(Buffer.from('Z')), 1);
             strictEqual(Deno.readTextFileSync(file), 'abZdef');
 
@@ -363,6 +364,8 @@ Deno.test('deno FsFile: seek follows Deno offsets from start current and end', a
             strictEqual(await asyncFile.read(last), 1);
             strictEqual(decodeUtf8(last), 'Z');
 
+            await rejects(() => asyncFile.seek(-1, Deno.SeekMode.Start));
+            await rejects(() => asyncFile.seek(-100, Deno.SeekMode.End));
             await rejects(() => asyncFile.seek(-20, Deno.SeekMode.Current));
             strictEqual(await asyncFile.write(Buffer.from('Q')), 1);
             strictEqual(await Deno.readTextFile(file), 'abZdef' + '\u0000\u0000\u0000\u0000' + 'ZQ');
