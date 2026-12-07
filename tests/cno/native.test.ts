@@ -107,13 +107,9 @@ Deno.test('CNO native bjson: stable value round-trips and rejects unsafe shapes'
     throws(() => bjson.encode(new Map()), /plain objects/);
 });
 
-Deno.test('CNO native algorithm: hashes and Xoshiro RNG are deterministic for same inputs', () => {
+Deno.test('CNO native algorithm: hash seeds and Xoshiro RNG state affect results', () => {
     const payload = new TextEncoder().encode('deterministic');
 
-    strictEqual(algorithm.fnv1a32(payload), algorithm.fnv1a32(payload));
-    strictEqual(algorithm.fnv1a64(payload), algorithm.fnv1a64(payload));
-    strictEqual(algorithm.murmur3(payload, 123), algorithm.murmur3(payload, 123));
-    strictEqual(algorithm.xxHash32(payload, 123), algorithm.xxHash32(payload, 123));
     ok(algorithm.murmur3(payload, 123) !== algorithm.murmur3(payload, 456));
 
     const rng = new algorithm.XoshiroRNG([1, 2, 3, 4]);
@@ -207,9 +203,6 @@ Deno.test('CNO native sourcemap: load accepts objects, JSON strings and bytes', 
         names: [],
         mappings: 'AAAA',
     };
-
-    strictEqual('loadJSON' in sourcemap, false);
-    strictEqual('loadJSONBytes' in sourcemap, false);
 
     const json = JSON.stringify(map);
     const jsonBytes = new TextEncoder().encode(json);

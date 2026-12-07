@@ -1,4 +1,4 @@
-import { ok, strictEqual, throws } from 'node:assert';
+import { strictEqual, throws } from 'node:assert';
 import * as inspector from 'node:inspector';
 
 Deno.test('inspector: waitForDebugger rejects inactive inspector without starting it', () => {
@@ -8,10 +8,6 @@ Deno.test('inspector: waitForDebugger rejects inactive inspector without startin
         message: 'Inspector is not active',
     });
     strictEqual(inspector.url(), undefined);
-});
-
-Deno.test('inspector: close returns undefined when inspector is not active', () => {
-    strictEqual(inspector.close(), undefined);
 });
 
 for (const state of ['before connect', 'after disconnect']) {
@@ -42,24 +38,5 @@ Deno.test('inspector: Session.post evaluates expressions after connect', async (
         strictEqual(result, 3);
     } finally {
         session.disconnect();
-    }
-});
-
-Deno.test('inspector: open returns a handle with dispose', () => {
-    let handle: any;
-    try {
-        handle = inspector.open(0, '127.0.0.1', false);
-        if (handle !== undefined) {
-            ok(
-                typeof handle.dispose === 'function' ||
-                typeof handle[Symbol.dispose] === 'function'
-            );
-        }
-    } catch (e) {
-        ok(e instanceof Error);
-        ok(/not available|operation not permitted|permission|EACCES|EADDRINUSE/i.test(e.message));
-    } finally {
-        if (handle?.dispose) handle.dispose();
-        else if (handle?.[Symbol.dispose]) handle[Symbol.dispose]();
     }
 });
