@@ -160,19 +160,6 @@ Deno.test('serializer: ids are never reused after release', () => {
     }
 });
 
-Deno.test('serializer: releasing by group leaves no resolvable handles behind', () => {
-    const serializer = new Serializer();
-    const ids = [serializer.add({ a: 1 }, 'g'), serializer.add({ b: 2 }, 'g'), serializer.add({ c: 3 }, 'g')];
-    const other = serializer.add({ d: 4 }, 'other');
-    serializer.releaseGroup('g');
-    for (const id of ids) {
-        strictEqual(serializer.has(id), false, `${id} must be gone`);
-        strictEqual(serializer.resolve(id), undefined, `${id} must not resolve`);
-        strictEqual(serializer.groupOf(id), undefined, `${id} must have no group`);
-    }
-    strictEqual((serializer.resolve(other) as { d: number }).d, 4, 'unrelated groups survive');
-});
-
 Deno.test('serializer: getProperties on a released id is empty, not an error', () => {
     const serializer = new Serializer();
     const id = serializer.add({ a: 1, b: 2 }, 'grp');

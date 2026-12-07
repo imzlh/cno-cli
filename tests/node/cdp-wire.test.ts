@@ -19,15 +19,11 @@
 import { ok, strictEqual } from 'node:assert';
 import { connect, type Socket } from 'node:net';
 import { startServer, type ServerHandle } from '../../src/inspector/worker/server';
-import { CdpChannel, handleDevToolsConnection, type ConnectionDeps } from '../../src/inspector/worker/connection';
+import { CdpChannel, handleDevToolsConnection } from '../../src/inspector/worker/connection';
 import { CDPDispatcher } from '../../src/inspector/worker/dispatcher';
 import { registerProtocolHandlers } from '../../src/inspector/domains/protocol';
-import type { ConsoleDomain } from '../../src/inspector/domains/console';
-import type { DebuggerDomain } from '../../src/inspector/domains/debugger';
-import type { FetchDomain } from '../../src/inspector/domains/fetch';
-import type { NetworkDomain } from '../../src/inspector/domains/network';
-import type { RuntimeDomain } from '../../src/inspector/domains/runtime';
 import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
+import { createConnectionDeps } from '../_helpers/cdp-connection';
 
 const HOST = '127.0.0.1';
 
@@ -127,19 +123,7 @@ async function withHarness(fn: (h: Harness) => Promise<void>): Promise<void> {
             call: () => ({}),
         } as unknown as WorkerEndpoint);
 
-        const stub = (name: string) => ({
-            setConnected: (connected: boolean) => { if (!connected) h.detached.push(name); },
-        });
-        const deps: ConnectionDeps = {
-            channel,
-            dispatcher,
-            rpc: { call: () => ({}), notify: () => {}, isPaused: () => false } as unknown as WorkerEndpoint,
-            debuggerDomain: stub('debugger') as unknown as DebuggerDomain,
-            runtimeDomain: stub('runtime') as unknown as RuntimeDomain,
-            consoleDomain: stub('console') as unknown as ConsoleDomain,
-            fetchDomain: stub('fetch') as unknown as FetchDomain,
-            networkDomain: stub('network') as unknown as NetworkDomain,
-        };
+        const deps = createConnectionDeps(channel, dispatcher, h.detached);
 
         let handle: ServerHandle;
         try {

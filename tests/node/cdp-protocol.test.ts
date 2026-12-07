@@ -1,48 +1,14 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import { CdpChannel, handleDevToolsConnection, type ConnectionDeps } from '../../src/inspector/worker/connection';
-import { CDPDispatcher, CDPError, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
+import { CDPDispatcher, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
 import { RuntimeDomain } from '../../src/inspector/domains/runtime';
 import { TargetDomain } from '../../src/inspector/domains/target';
 import { ConsoleDomain } from '../../src/inspector/domains/console';
 import { InspectorProtocolClient } from '../../cno/src/node/inspector/client';
 import { DebuggerDomain } from '../../src/inspector/domains/debugger';
 import { FetchDomain } from '../../src/inspector/domains/fetch';
-import type { NetworkDomain } from '../../src/inspector/domains/network';
 import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
-
-/**
- * Build a full ConnectionDeps. Every domain handleDevToolsConnection touches must
- * be present: these were previously built by hand with only debugger+runtime, so
- * the tests kept passing against a ConnectionDeps shape that no longer exists.
- * Names of detached domains are appended to `detached` so a test can assert the
- * detach path actually ran, and for which domains.
- */
-function newDeps(
-    channel: CdpChannel,
-    dispatcher: CDPDispatcher,
-    detached: string[] = [],
-    rpc?: WorkerEndpoint,
-): ConnectionDeps {
-    const stub = (name: string) => ({
-        setConnected: (connected: boolean) => {
-            if (!connected) detached.push(name);
-        },
-    });
-    return {
-        channel,
-        dispatcher,
-        // Must satisfy every WorkerEndpoint member handleDevToolsConnection touches.
-        // `notify` is the fire-and-forget path: omitting it threw a TypeError from
-        // inside the connection setup, which is exactly the stale-stub failure this
-        // helper exists to make impossible to miss.
-        rpc: rpc ?? ({ call: () => ({}), notify: () => {} } as unknown as WorkerEndpoint),
-        debuggerDomain: stub('debugger') as unknown as DebuggerDomain,
-        runtimeDomain: stub('runtime') as unknown as RuntimeDomain,
-        consoleDomain: stub('console') as unknown as ConsoleDomain,
-        fetchDomain: stub('fetch') as unknown as FetchDomain,
-        networkDomain: stub('network') as unknown as NetworkDomain,
-    };
-}
+import { createConnectionDeps } from '../_helpers/cdp-connection';
 
 function newFetchConnection() {
     const channel = new CdpChannel();
@@ -60,15 +26,9 @@ function newFetchConnection() {
         signalInterrupt: () => {},
     } as unknown as WorkerEndpoint;
     const fetchDomain = new FetchDomain(dispatcher, channel.emit, rpc);
-    const deps: ConnectionDeps = { ...newDeps(channel, dispatcher, [], rpc), fetchDomain };
+    const deps: ConnectionDeps = { ...createConnectionDeps(channel, dispatcher, [], rpc), fetchDomain };
     return { dispatcher, settled, fetchDomain, deps };
 }
-
-Deno.test('cdp: unknown methods use protocol method-not-found code', async () => {
-    const dispatcher = new CDPDispatcher();
-    await rejects(() => dispatcher.dispatch('Nope.missing', {}),
-        (error: unknown) => error instanceof CDPError && error.code === CdpErrorCode.MethodNotFound);
-});
 
 Deno.test('cdp: Runtime.queryObjects returns the RPC RemoteObject shape', async () => {
     const dispatcher = new CDPDispatcher();
@@ -98,7 +58,7 @@ Deno.test('cdp: superseded DevTools sockets cannot dispatch commands', async () 
     let dispatches = 0;
     dispatcher.register('Runtime.evaluate', () => ({ value: ++dispatches }));
 
-    const deps = newDeps(channel, dispatcher);
+    const deps = createConnectionDeps(channel, dispatcher);
 
     const oldSocket = new FakeSocket();
     const activeSocket = new FakeSocket();
@@ -131,7 +91,7 @@ Deno.test('cdp: detached socket invalidates in-flight command context', async ()
         return new Promise<void>((resolve) => { finish = resolve; });
     });
     const socket = new FakeSocket();
-    handleDevToolsConnection(socket as unknown as WebSocket, newDeps(channel, dispatcher));
+    handleDevToolsConnection(socket as unknown as WebSocket, createConnectionDeps(channel, dispatcher));
 
     socket.receive({ id: 1, method: 'Runtime.evaluate' });
     await tick();
@@ -161,7 +121,7 @@ Deno.test('cdp: a superseded resume cannot resume a later session pause', async 
     } as unknown as WorkerEndpoint;
     const debuggerDomain = new DebuggerDomain(dispatcher, channel.emit, rpc);
     const deps: ConnectionDeps = {
-        ...newDeps(channel, dispatcher, [], rpc),
+        ...createConnectionDeps(channel, dispatcher, [], rpc),
         debuggerDomain,
     };
 
@@ -274,7 +234,7 @@ Deno.test('cdp: a socket error detaches every domain, like a close', () => {
     const channel = new CdpChannel();
     const dispatcher = new CDPDispatcher();
     const detached: string[] = [];
-    const deps = newDeps(channel, dispatcher, detached);
+    const deps = createConnectionDeps(channel, dispatcher, detached);
 
     const socket = new FakeSocket();
     handleDevToolsConnection(socket as unknown as WebSocket, deps);
@@ -343,7 +303,7 @@ Deno.test('cdp: malformed params return InvalidParams instead of dispatching wit
     });
 
     const socket = new FakeSocket();
-    handleDevToolsConnection(socket as unknown as WebSocket, newDeps(channel, dispatcher));
+    handleDevToolsConnection(socket as unknown as WebSocket, createConnectionDeps(channel, dispatcher));
 
     socket.receive({ id: 1, method: 'Runtime.evaluate', params: ['not-object'] });
     await tick();

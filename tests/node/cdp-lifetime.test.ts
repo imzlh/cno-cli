@@ -29,13 +29,17 @@ Deno.test('serializer: releaseGroup clears both the entries and the group', () =
     const serializer = new Serializer();
     const a = serializer.add({ a: 1 }, 'backtrace');
     const b = serializer.add({ b: 2 }, 'backtrace');
-    const keep = serializer.add({ c: 3 }, 'console');
+    const retained = { c: 3 };
+    const keep = serializer.add(retained, 'console');
 
     serializer.releaseGroup('backtrace');
-    strictEqual(serializer.resolve(a), undefined);
-    strictEqual(serializer.resolve(b), undefined);
+    for (const id of [a, b]) {
+        strictEqual(serializer.has(id), false, `${id} must be gone`);
+        strictEqual(serializer.resolve(id), undefined, `${id} must not resolve`);
+        strictEqual(serializer.groupOf(id), undefined, `${id} must have no group`);
+    }
     // Releasing one group must not touch another.
-    ok(serializer.resolve(keep) !== undefined, 'an unrelated group must survive');
+    strictEqual(serializer.resolve(keep), retained, 'an unrelated group must survive');
     deepStrictEqual(serializer.memoryUsage(), { objectCount: 1, objectGroupCount: 1 });
 
     // Releasing an unknown group is a no-op, not a throw: DevTools sends stale ids.
