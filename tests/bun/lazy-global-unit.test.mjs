@@ -11,19 +11,40 @@ const result = await bundleTest('cno/src/bun/_internal/inject.ts', {
 });
 const source = result.outputFiles[0].text;
 
-// The injector owns the lazy `Bun` global outright: it resolves
-// `bun:index` through the ambient CJS require (CTS-backed in the embedded
-// runtime), swaps the accessor for a sealed data descriptor on success,
-// and keeps the accessor retryable when the load fails.
-function realm(requireImpl) {
-    const context = { require: requireImpl };
+// Publish Bun only after CTS reports its canonical module as loaded.
+function realm(requireImpl, { loaded = () => true, context = {} } = {}) {
+    const bridge = {
+        getModule(id) {
+            assert.equal(id, 'bun');
+            return { loaded: loaded() };
+        },
+    };
+    const evbus = {
+        get(namespace, key) {
+            assert.equal(namespace, 'cts.internal');
+            assert.equal(key, 'bridge');
+            return bridge;
+        },
+        set() { assert.fail('The injector must not publish a CTS bridge'); },
+    };
+    context.require = Object.assign(requireImpl, {
+        resolve(id) {
+            assert.equal(id, 'bun:index');
+            return 'bun';
+        },
+    });
+    context.__test_use__ = name => {
+        assert.equal(name, 'evbus');
+        return evbus;
+    };
     runInNewContext(source, context);
     return context;
 }
 
-test('bootstrap dependency graph contains only the injector', () => {
+test('bootstrap dependency graph contains only the injector and CTS bridge', () => {
     assert.deepEqual(Object.keys(result.metafile.inputs).sort(), [
         'cno/src/bun/_internal/inject.ts',
+        'cno/src/node/_internal/cts-bridge.ts',
     ]);
 });
 
@@ -62,11 +83,16 @@ test('recursive access during initialization surfaces the reentry guard', () => 
 test('load failures stay retryable and never cache a partial Bun value', () => {
     const failure = new Error('builtin unavailable');
     let impl = () => { throw failure; };
-    const context = realm(id => impl(id));
+    let loaded = false;
+    const context = realm(id => impl(id), { loaded: () => loaded });
     assert.throws(() => context.Bun, error => error === failure);
+    assert.equal(typeof Object.getOwnPropertyDescriptor(context, 'Bun').get, 'function');
+    impl = () => ({ partial: true });
+    assert.throws(() => context.Bun, { code: 'ERR_BUN_GLOBAL_INITIALIZING' });
     assert.equal(typeof Object.getOwnPropertyDescriptor(context, 'Bun').get, 'function');
     const bun = {};
     impl = () => bun;
+    loaded = true;
     assert.equal(context.Bun, bun);
     assert.equal(context.Bun, bun);
 });
@@ -84,15 +110,15 @@ test('each realm resolves bun:index independently through its own require', () =
 test('the injector takes over an existing configurable Bun and rejects frozen ones', () => {
     const getter = () => { throw new Error('stale getter'); };
     // A configurable preexisting descriptor is replaced by the accessor.
-    const takeover = { require: () => ({}) };
+    const takeover = {};
     Object.defineProperty(takeover, 'Bun', { get: getter, configurable: true });
-    runInNewContext(source, takeover);
+    realm(() => ({}), { context: takeover });
     assert.notEqual(Object.getOwnPropertyDescriptor(takeover, 'Bun').get, getter);
     // A non-configurable preexisting descriptor makes the takeover throw at
     // bootstrap instead of silently leaving a half-installed injector.
-    const frozen = { require: () => ({}) };
+    const frozen = {};
     Object.defineProperty(frozen, 'Bun', { get: getter, configurable: false });
     // The TypeError comes from the vm realm, so match by shape not prototype.
-    assert.throws(() => runInNewContext(source, frozen), { name: 'TypeError', message: /Cannot redefine property: Bun/ });
+    assert.throws(() => realm(() => ({}), { context: frozen }), { name: 'TypeError', message: /Cannot redefine property: Bun/ });
     assert.equal(Object.getOwnPropertyDescriptor(frozen, 'Bun').get, getter);
 });
