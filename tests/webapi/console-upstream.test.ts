@@ -61,6 +61,22 @@ Deno.test('webapi console upstream: Deno.inspect includes Error causes once', ()
         'TypeError: Type incorrect\nCaused by SyntaxError: Improper syntax',
     );
 
+    const nested = new Error('outer', {
+        cause: new TypeError('middle', { cause: new RangeError('inner') }),
+    });
+    strictEqual(
+        Deno.inspect(nested, { colors: false, depth: Infinity }),
+        'Error: outer\nCaused by TypeError: middle\nCaused by RangeError: inner',
+    );
+
+    const blankStack = new Error('self');
+    blankStack.stack = '';
+    Object.defineProperty(blankStack, 'cause', { enumerable: true, value: blankStack });
+    strictEqual(
+        Deno.inspect(blankStack, { colors: false, depth: Infinity }),
+        'Error: self\nCaused by [Circular]',
+    );
+
     const nonErrorCause = new Error('Object cause', { cause: { code: 100500 } });
     strictEqual(
         Deno.inspect(nonErrorCause, { colors: false }),

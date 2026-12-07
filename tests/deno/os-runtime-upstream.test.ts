@@ -24,14 +24,14 @@ Deno.test('deno upstream: selected ESNext collection and typed-array helpers are
     deepStrictEqual(Array.from(sorted), [-22.5, 1, 2, 11.25]);
 });
 
-Deno.test('deno upstream: noColor follows NO_COLOR only when non-empty', async () => {
-    for (const [NO_COLOR, expected] of [['', 'false\n'], ['1', 'true\n']] as const) {
+Deno.test('deno upstream: noColor follows NO_COLOR and child ppid matches parent pid', async () => {
+    for (const [NO_COLOR, expectedNoColor] of [['', false], ['1', true]] as const) {
         const output = await new Deno.Command(Deno.execPath(), {
-            args: ['eval', 'console.log(Deno.noColor)'],
+            args: ['eval', 'console.log(JSON.stringify({ noColor: Deno.noColor, ppid: Deno.ppid }))'],
             env: { NO_COLOR },
         }).output();
         strictEqual(output.success, true);
-        strictEqual(decodeUtf8(output.stdout), expected);
+        strictEqual(decodeUtf8(output.stdout), `${JSON.stringify({ noColor: expectedNoColor, ppid: Deno.pid })}\n`);
     }
 });
 
@@ -54,13 +54,4 @@ Deno.test('deno upstream: execPath uid and gid expose public OS values', () => {
         ok(Number.isInteger(uid) && uid >= 0);
         ok(Number.isInteger(gid) && gid >= 0);
     }
-});
-
-Deno.test('deno upstream: child process ppid matches parent pid', async () => {
-    const child = await new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'console.log(Deno.ppid)'],
-        env: { NO_COLOR: '1' },
-    }).output();
-    strictEqual(child.success, true);
-    strictEqual(Number(decodeUtf8(child.stdout).trim()), Deno.pid);
 });

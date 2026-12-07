@@ -41,6 +41,19 @@ Deno.test('inspect fixtures use different realm intrinsics', () => {
     strictEqual(sandbox.call('new Set()') instanceof Set, false);
 });
 
+Deno.test('Deno.inspect formats cross-realm Error causes through the native formatter', () => {
+    const foreign = sandbox.call(`(() => {
+        const error = new TypeError('foreign');
+        error.stack = '';
+        Object.defineProperty(error, 'cause', { enumerable: true, value: error });
+        return error;
+    })()`);
+    strictEqual(
+        Deno.inspect(foreign, { colors: false, depth: Infinity }),
+        'TypeError: foreign { [cause]: [Circular] }',
+    );
+});
+
 for (const { name, inspect } of inspectors) {
     for (const realm of realms) {
         Deno.test(`${name}: ${realm.name} brands and Error cause`, () => {
