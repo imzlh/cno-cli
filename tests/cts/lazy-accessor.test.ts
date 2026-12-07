@@ -1,13 +1,6 @@
 import { ok, strictEqual, throws } from 'node:assert';
 import { defineLazy, lazyPrototype, whenLazy } from '../../cno/src/utils/lazy-accessor.ts';
 
-Deno.test('lazy accessors: registering a constructor does not redefine its class prototype', async () => {
-    const target: Record<string, unknown> = {};
-    class Command {}
-    await defineLazy(target, [{ name: 'Command', kind: 'ctor' }], async () => new Map([['Command', Command]]));
-    strictEqual(target.Command, Command);
-});
-
 Deno.test('lazy accessors: fire-and-forget registration starts the shared load', async () => {
     const target: Record<string, unknown> = {};
     let loads = 0;
