@@ -1,4 +1,5 @@
 import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
+import { concatBytes } from '../_helpers/bytes.ts';
 
 // ============================================================================
 // Parity regression tests for pipeTo options, stream locking, async iteration,
@@ -224,14 +225,6 @@ Deno.test('Headers: lookups are case-insensitive', () => {
     ok(h.has('x-CUSTOM'));
 });
 
-Deno.test('Headers: iteration is lowercased and sorted by name', () => {
-    const h = new Headers();
-    h.append('zebra', '1'); h.append('Alpha', '2'); h.append('middle', '3'); h.append('BETA', '4');
-    deepStrictEqual([...h.keys()], ['alpha', 'beta', 'middle', 'zebra']);
-    deepStrictEqual([...h.entries()].map(([k, v]) => `${k}=${v}`),
-        ['alpha=2', 'beta=4', 'middle=3', 'zebra=1']);
-});
-
 Deno.test('Headers: append combines, set replaces', () => {
     const h = new Headers();
     h.append('x-m', 'a'); h.append('x-m', 'b'); h.append('x-m', 'c');
@@ -239,14 +232,6 @@ Deno.test('Headers: append combines, set replaces', () => {
     h.set('x-m', 'z');
     strictEqual(h.get('x-m'), 'z', 'set must replace every value');
     strictEqual([...h.entries()].filter(([k]) => k === 'x-m').length, 1);
-});
-
-Deno.test('Headers: set-cookie is not combined and getSetCookie lists it', () => {
-    const h = new Headers();
-    h.append('set-cookie', 'a=1'); h.append('set-cookie', 'b=2'); h.append('x-o', 'v');
-    deepStrictEqual(h.getSetCookie(), ['a=1', 'b=2'], 'getSetCookie must keep cookies separate');
-    deepStrictEqual([...h.entries()].map(([k, v]) => `${k}=${v}`),
-        ['set-cookie=a=1', 'set-cookie=b=2', 'x-o=v']);
 });
 
 Deno.test('Headers: delete is case-insensitive', () => {
@@ -313,9 +298,7 @@ Deno.test('Blob: stream/arrayBuffer/bytes agree byte for byte', async () => {
     ok(by instanceof Uint8Array, 'bytes() must return a Uint8Array');
     const parts: Uint8Array[] = [];
     for await (const ch of b.stream()) parts.push(ch);
-    let total = 0; for (const p of parts) total += p.byteLength;
-    const st = new Uint8Array(total);
-    let off = 0; for (const p of parts) { st.set(p, off); off += p.byteLength; }
+    const st = concatBytes(parts);
     deepStrictEqual(ab, st, 'arrayBuffer and stream must agree');
     deepStrictEqual(ab, by, 'arrayBuffer and bytes must agree');
     strictEqual(new TextDecoder().decode(ab), 'xyz!');

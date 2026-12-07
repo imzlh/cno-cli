@@ -51,21 +51,6 @@ Deno.test('tee: both branches byte-identical to the source', async () => {
     strictEqual(rb.hash, baseline.hash, 'branch B hash must equal the source');
 });
 
-Deno.test('tee: unequal consumption rates preserve both branches', async () => {
-    const [a, b] = makeSource(6, 512).tee();
-    const ra = a.getReader();
-    const first = await ra.read();
-    ok(!first.done, 'expected a first chunk from A');
-    // Drain B completely while A is deliberately behind.
-    const rb = await drain(b);
-    const parts: Uint8Array[] = [first.value!];
-    for (;;) { const x = await ra.read(); if (x.done) break; parts.push(x.value!); }
-    const all = concatenate(parts);
-    strictEqual(all.byteLength, 3072, 'branch A total after catching up');
-    strictEqual(rb.total, 3072, 'branch B total');
-    strictEqual(sha(all), rb.hash, 'both branches must hash equal');
-});
-
 Deno.test('tee: 1 MiB lopsided consumption drops no bytes', async () => {
     const [a, b] = makeSource(64, 16384).tee();
     const ra = a.getReader(), rb = b.getReader();
@@ -271,14 +256,7 @@ Deno.test('Response.clone: 300 KiB binary is byte-exact in both halves', async (
 });
 
 Deno.test('Response.clone: stream-backed body, both halves byte-exact', async () => {
-    let i = 0;
-    const src = new ReadableStream<Uint8Array>({
-        pull(ctl) {
-            if (i >= 20) { ctl.close(); return; }
-            const u = new Uint8Array(1024); u.fill(48 + (i % 10)); ctl.enqueue(u); i++;
-        },
-    });
-    const r = new Response(src);
+    const r = new Response(makeSource(20, 1024));
     const c = r.clone();
     const a = new Uint8Array(await r.arrayBuffer());
     const b = new Uint8Array(await c.arrayBuffer());

@@ -28,16 +28,19 @@ Deno.test('webapi fetch upstream: Headers iteration callbacks and Set-Cookie edg
     ]);
     ok(entries.every(([, , parent]) => parent === headers));
     deepStrictEqual([...headers], entries.map(([key, value]) => [key, value]));
+    deepStrictEqual([...headers.keys()], ['content-type', 'name1', 'name2']);
 
     const cookies = new Headers([
         ['Set-Cookie', 'foo=bar'],
         ['set-Cookie', 'bar=baz'],
+        ['x-o', 'v'],
     ]);
     cookies.append('Set-cookie', 'baz=qat');
     deepStrictEqual([...cookies], [
         ['set-cookie', 'foo=bar'],
         ['set-cookie', 'bar=baz'],
         ['set-cookie', 'baz=qat'],
+        ['x-o', 'v'],
     ]);
     strictEqual(cookies.get('SET-COOKIE'), 'foo=bar, bar=baz, baz=qat');
     deepStrictEqual(cookies.getSetCookie(), ['foo=bar', 'bar=baz', 'baz=qat']);
@@ -420,12 +423,6 @@ Deno.test('webapi fetch upstream: Response init validation and clone semantics',
     }
     strictEqual(new Response('', null as unknown as ResponseInit).status, 200);
     strictEqual(new Response('', { status: undefined }).status, 200);
-
-    const original = new Response('clone-body', { headers: { 'x-test': 'yes' } });
-    const clone = original.clone();
-    strictEqual(await original.text(), 'clone-body');
-    strictEqual(await clone.text(), 'clone-body');
-    strictEqual(clone.headers.get('x-test'), 'yes');
 
     const switchingProtocols = Deno.upgradeWebSocket(new Request('http://localhost/ws', {
         headers: {

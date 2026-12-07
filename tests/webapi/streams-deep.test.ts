@@ -69,23 +69,6 @@ Deno.test('ReadableStream upstream: releaseLock rejects pending read', async () 
     await next.cancel();
 });
 
-// --- 5. ReadableStream: pull is called lazily -----------------------------
-
-Deno.test('ReadableStream: pull is invoked on read', async () => {
-    let pulls = 0;
-    const rs = new ReadableStream({
-        pull(c) {
-            pulls++;
-            c.enqueue('x');
-            c.close();
-        },
-    });
-    const r = rs.getReader();
-    await r.read();
-    ok(pulls >= 1, 'pull must be called at least once');
-    r.releaseLock();
-});
-
 // --- 6. ReadableStream: from async iterable -------------------------------
 
 Deno.test('ReadableStream: fromAsyncIterable via start', async () => {
