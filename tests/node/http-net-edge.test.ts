@@ -2,7 +2,7 @@ import { strictEqual, ok, throws } from 'node:assert';
 import * as http from 'node:http';
 import * as net from 'node:net';
 import { promiseHooks } from 'node:v8';
-import { close as tcpClose, listen } from '../_helpers/network.ts';
+import { close as tcpClose, listen, withServer as withTcpServer } from '../_helpers/network.ts';
 
 // --- helpers ---------------------------------------------------------------
 
@@ -16,15 +16,6 @@ function serverPort(server: net.Server): number {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('no port');
     return address.port;
-}
-
-async function withTcpServer(server: net.Server, run: (port: number) => Promise<void>): Promise<void> {
-    await listen(server);
-    try {
-        await run(serverPort(server));
-    } finally {
-        await tcpClose(server);
-    }
 }
 
 async function withHttpServer(server: http.Server, run: (port: number) => Promise<void>): Promise<void> {

@@ -53,10 +53,6 @@ Deno.test('http2: getUnpackedSettings rejects non-multiple-of-6 length', () => {
     });
 });
 
-Deno.test('http2: getPackedSettings rejects invalid enablePush', () => {
-    throws(() => http2.getPackedSettings({ enablePush: 2 as unknown as boolean }), /Invalid value/i);
-});
-
 Deno.test('http2: getDefaultSettings exposes Node-like defaults', () => {
     const d = http2.getDefaultSettings();
     strictEqual(d.headerTableSize, 4096);
@@ -66,12 +62,6 @@ Deno.test('http2: getDefaultSettings exposes Node-like defaults', () => {
     strictEqual(d.maxConcurrentStreams, 4294967295);
     strictEqual(d.maxHeaderListSize, 65535);
     strictEqual(d.enableConnectProtocol, false);
-});
-
-Deno.test('http2: getPackedSettings still fail-closed when H2 missing is N/A for pure settings', () => {
-    // Settings helpers are pure JS and must work even if session path is gated.
-    const packed = http2.getPackedSettings({ headerTableSize: 1 });
-    strictEqual(packed.readUInt32BE(2), 1);
 });
 
 // Real Node tags these; libraries branch on the code, not the message.

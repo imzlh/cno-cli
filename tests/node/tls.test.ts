@@ -537,13 +537,23 @@ Deno.test({ name: 'tls: a server without requestCert still serves an anonymous c
     } finally { server.close(); }
 });
 
-Deno.test({ name: 'tls: getPeerCertificate uses Node field names', timeout: 15000 }, async () => {
+Deno.test({ name: 'tls: negotiated connection exposes its peer certificate, protocol and cipher', timeout: 15000 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
     const { server, port } = await listenTls({ cert, key });
     try {
-        const peer = await new Promise<tls.PeerCertificate>((resolve, reject) => {
+        const { peer, protocol, alpn, cipher } = await new Promise<{
+            peer: tls.PeerCertificate;
+            protocol: string | null;
+            alpn: unknown;
+            cipher: string | undefined;
+        }>((resolve, reject) => {
             const socket = tls.connect({ port, host: '127.0.0.1', ca: cert, servername: 'localhost' }, () => {
-                const value = socket.getPeerCertificate();
+                const value = {
+                    peer: socket.getPeerCertificate(),
+                    protocol: socket.getProtocol(),
+                    alpn: socket.alpnProtocol,
+                    cipher: socket.getCipher()?.name,
+                };
                 socket.destroy();
                 resolve(value);
             });
@@ -558,6 +568,10 @@ Deno.test({ name: 'tls: getPeerCertificate uses Node field names', timeout: 1500
         ok(peer.fingerprint!.length === 59, 'SHA-1 fingerprints are 20 colon-separated bytes');
         ok(typeof peer.fingerprint256 === 'string');
         ok(peer.raw!.length > 0, 'raw must carry the DER encoding');
+        ok(/^TLSv1\.[23]$/.test(String(protocol)), `unexpected protocol ${protocol}`);
+        ok(cipher, 'the negotiated cipher must have a name');
+        // Node reports false, not null, when no ALPN was negotiated.
+        strictEqual(alpn, false);
     } finally { server.close(); }
 });
 
@@ -584,26 +598,6 @@ Deno.test('tls: getPeerCertificate decodes RFC2253 UTF-8 byte escapes', () => {
     strictEqual(peer.subject?.CN, 'm\u00FCnchen.local');
     strictEqual(peer.subject?.O, 'Acme+Labs');
     strictEqual(peer.issuer?.CN, 'Issuer\u00FC');
-});
-
-Deno.test({ name: 'tls: getProtocol reports the negotiated version and alpnProtocol is false when unnegotiated', timeout: 15000 }, async () => {
-    const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
-    const { server, port } = await listenTls({ cert, key });
-    try {
-        const info = await new Promise<{ protocol: string | null; alpn: unknown; cipher: string | undefined }>((resolve, reject) => {
-            const socket = tls.connect({ port, host: '127.0.0.1', ca: cert, servername: 'localhost' }, () => {
-                const value = { protocol: socket.getProtocol(), alpn: socket.alpnProtocol, cipher: socket.getCipher()?.name };
-                socket.destroy();
-                resolve(value);
-            });
-            socket.on('error', reject);
-            setTimeout(() => reject(new Error('timeout')), 5000);
-        });
-        ok(/^TLSv1\.[23]$/.test(String(info.protocol)), `unexpected protocol ${info.protocol}`);
-        ok(info.cipher, 'the negotiated cipher must have a name');
-        // Node reports false, not null, when no ALPN was negotiated.
-        strictEqual(info.alpn, false);
-    } finally { server.close(); }
 });
 
 Deno.test({ name: 'tls: checkServerIdentity matches IP SANs against an IP peer, not the CN', timeout: 10000 }, () => {

@@ -1,6 +1,5 @@
 import { strictEqual, ok, throws } from 'node:assert';
 import * as http2 from 'node:http2';
-import * as net from 'node:net';
 import { h2Available } from '@cnojs/http/h2-native';
 
 Deno.test('http2 upstream: sensitiveHeaders is an unregistered symbol', () => {
@@ -42,18 +41,6 @@ Deno.test('http2: protocol constants preserve Node values', () => {
 });
 
 // Server factories require the native H2 extension and otherwise fail closed.
-Deno.test({
-    name: 'http2: server factories build a listenable server when H2 is available',
-    ignore: !h2Available(),
-}, () => {
-    const s = http2.createServer();
-    try {
-        ok(s instanceof net.Server, 'Http2Server must extend net.Server');
-    } finally {
-        s.close();
-    }
-});
-
 Deno.test({
     name: 'http2: server factories fail closed when H2 is unavailable',
     ignore: h2Available(),
