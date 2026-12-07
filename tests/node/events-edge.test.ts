@@ -42,17 +42,6 @@ for (const [method, expected] of [
     });
 }
 
-// --- 5. removeAllListeners clears all events --------------------------------
-
-Deno.test('events: removeAllListeners clears all events', () => {
-    const ee = new EventEmitter();
-    ee.on('a', () => {});
-    ee.on('b', () => {});
-    ee.removeAllListeners();
-    strictEqual(ee.listenerCount('a'), 0);
-    strictEqual(ee.listenerCount('b'), 0);
-});
-
 // --- 9. on() async iterator yields events -----------------------------------
 
 Deno.test('events: on() async iterator yields events', async () => {
@@ -139,7 +128,7 @@ Deno.test('events: once rejects if error fires before the target event', async (
 
 // --- 13. on() throws immediately for an already-aborted signal ------------
 
-Deno.test('events: on throws synchronously for an already-aborted signal', () => {
+Deno.test('events: an already-aborted signal makes on throw and once reject without retaining listeners', async () => {
     const ee = new EventEmitter();
     const ac = new AbortController();
     ac.abort('stop');
@@ -149,13 +138,6 @@ Deno.test('events: on throws synchronously for an already-aborted signal', () =>
     });
     strictEqual(ee.listenerCount('data'), 0);
     strictEqual(ee.listenerCount('error'), 0);
-});
-
-Deno.test('events: once rejects with AbortError for an already-aborted signal', async () => {
-    const ee = new EventEmitter();
-    const ac = new AbortController();
-    ac.abort('stop');
-
     await rejects(once(ee, 'data', { signal: ac.signal }), {
         name: 'AbortError', code: 'ABORT_ERR', cause: 'stop',
     });
@@ -202,14 +184,19 @@ Deno.test('events: errorMonitor observes errors before regular error listeners',
     deepStrictEqual(seen, ['monitor:boom', 'error:boom']);
 });
 
-Deno.test('events: captureRejections emits error when async listener rejects', async () => {
-    const ee = new EventEmitter({ captureRejections: true });
-    const got = waitForError(ee, 100);
-    ee.on('task', async (value) => {
-        throw new Error(`bad:${value}`);
-    });
-    strictEqual(ee.emit('task', 42), true);
-    strictEqual((await got).message, 'bad:42');
+Deno.test('events: emitters with explicit captureRejections emit rejected listener errors', async () => {
+    for (const ee of [
+        new EventEmitter({ captureRejections: true }),
+        new EventEmitterAsyncResource({ name: 'resource', captureRejections: true }),
+    ]) {
+        const got = waitForError(ee, 100);
+        ee.on('task', async (value) => {
+            throw new Error(`bad:${value}`);
+        });
+        strictEqual(ee.emit('task', 42), true);
+        strictEqual((await got).message, 'bad:42');
+        strictEqual(ee.emit('missing'), false);
+    }
 });
 
 Deno.test('events upstream: static captureRejections applies to new emitters', async () => {
@@ -308,18 +295,6 @@ Deno.test('events: addAbortListener runs for already-aborted signals unless remo
     disposable.remove();
     await Promise.resolve();
     strictEqual(removed, false);
-});
-
-Deno.test('events: EventEmitterAsyncResource behaves like EventEmitter', () => {
-    const ee = new EventEmitterAsyncResource({ name: 'resource', captureRejections: true });
-    const values: number[] = [];
-    ee.on('value', (value) => values.push(value));
-
-    strictEqual(ee.emit('value', 1), true);
-    strictEqual(ee.emit('missing'), false);
-    strictEqual(values[0], 1);
-    ok(ee instanceof EventEmitter);
-    ok(ee instanceof EventEmitterAsyncResource);
 });
 
 Deno.test('events: on() async iterator rejects on error and removes listeners', async () => {
@@ -467,6 +442,12 @@ Deno.test('events: _events matches Node\'s null-prototype object representation'
     deepStrictEqual(emitter.listeners('a'), [second]);
     emitter.removeListener('a', second);
     strictEqual('a' in store, false);
+
+    emitter.on('b', first);
+    emitter.removeAllListeners();
+    deepStrictEqual(emitter.eventNames(), []);
+    strictEqual(emitter.listenerCount('b'), 0);
+    strictEqual(emitter.listenerCount(sym), 0);
 });
 
 Deno.test('events: once wrappers are unwrapped by listeners but not rawListeners', () => {

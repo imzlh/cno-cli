@@ -46,33 +46,27 @@ function fakeBus() {
     return { bus, calls, unsubscribe, unsubscribeCalls: () => unsubscribeCalls };
 }
 
-Deno.test('webapi runtime events: subscribes directly at priority 100', () => {
+Deno.test('webapi runtime events: subscribes at priority 100 forwards shared context and unsubscribes', () => {
     const fixture = fakeBus();
-    const off = installWebApiEventReceiver(() => undefined, fixture.bus);
+    const context = { handled: false, dispatched: false, rejectionEmitted: false };
+    const seen: unknown[] = [];
+    const off = installWebApiEventReceiver((name, data, ctx) => {
+        seen.push(name, data, ctx);
+        ctx.handled = true;
+        return false;
+    }, fixture.bus);
 
     strictEqual(fixture.calls.length, 1);
     strictEqual(fixture.calls[0]?.namespace, fixture.bus.RUNTIME_NAMESPACE);
     strictEqual(fixture.calls[0]?.event, fixture.bus.RUNTIME_EVENT);
     strictEqual(fixture.calls[0]?.priority, PRIORITY_WEBAPI);
     strictEqual(off, fixture.unsubscribe);
-    off();
-    strictEqual(fixture.unsubscribeCalls(), 1);
-});
-
-Deno.test('webapi runtime events: forwards the native frame and shared context', () => {
-    const fixture = fakeBus();
-    const context = { handled: false, dispatched: false, rejectionEmitted: false };
-    const seen: unknown[] = [];
-    installWebApiEventReceiver((name, data, ctx) => {
-        seen.push(name, data, ctx);
-        ctx.handled = true;
-        return false;
-    }, fixture.bus);
-
     const result = fixture.calls[0]?.listener({ name: 7, data: 'payload', context });
     strictEqual(result, false);
     deepStrictEqual(seen, [7, 'payload', context]);
     strictEqual(context.handled, true);
+    off();
+    strictEqual(fixture.unsubscribeCalls(), 1);
 });
 
 Deno.test('webapi lifecycle: shared realm state suppresses duplicate load', () => {

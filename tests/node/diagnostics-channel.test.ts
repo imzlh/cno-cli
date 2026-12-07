@@ -1,33 +1,40 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import * as dc from 'node:diagnostics_channel';
 
-Deno.test('diagnostics_channel: publish notifies subscribers in subscription order', () => {
-    const ch = dc.channel('publish.ch');
-    const seen: Array<[string, unknown, string | symbol]> = [];
-    const a = (message: unknown, name: string | symbol) => seen.push(['a', message, name]);
-    const b = (message: unknown, name: string | symbol) => seen.push(['b', message, name]);
+for (const name of ['publish.ch', Symbol('symbol.ch')]) {
+    Deno.test(`diagnostics_channel: ${String(name)} preserves subscription order and removal`, () => {
+        const ch = dc.channel(name);
+        const seen: Array<[string, unknown, string | symbol]> = [];
+        const a = (message: unknown, name: string | symbol) => seen.push(['a', message, name]);
+        const b = (message: unknown, name: string | symbol) => seen.push(['b', message, name]);
 
-    strictEqual(ch.name, 'publish.ch');
-    strictEqual(dc.channel('publish.ch'), ch, 'channel must be a singleton per name');
-    strictEqual(ch.hasSubscribers, false);
-    strictEqual(dc.hasSubscribers('unknown.publish.ch'), false);
-    strictEqual(ch.subscribe(a), undefined);
-    strictEqual(ch.subscribe(b), undefined);
-    strictEqual(ch.hasSubscribers, true);
-    strictEqual(ch.publish({ ok: true }), undefined);
+        strictEqual(ch.name, name);
+        strictEqual(dc.channel(name), ch, 'channel must be a singleton per name');
+        strictEqual(ch.hasSubscribers, false);
+        strictEqual(dc.hasSubscribers('unknown.publish.ch'), false);
+        strictEqual(ch.subscribe(a), undefined);
+        strictEqual(ch.subscribe(b), undefined);
+        strictEqual(ch.hasSubscribers, true);
+        strictEqual(ch.publish({ ok: true }), undefined);
 
-    strictEqual(ch.unsubscribe(a), true);
-    strictEqual(ch.hasSubscribers, true);
-    strictEqual(ch.unsubscribe(b), true);
-    strictEqual(ch.hasSubscribers, false);
-    strictEqual(dc.hasSubscribers('publish.ch'), false);
-    strictEqual(ch.unsubscribe(() => {}), false);
+        strictEqual(ch.unsubscribe(a), true);
+        strictEqual(ch.hasSubscribers, true);
+        ch.subscribe(b);
+        strictEqual(ch.unsubscribe(b), true);
+        strictEqual(ch.hasSubscribers, true);
+        ch.publish({ ok: true });
+        strictEqual(ch.unsubscribe(b), true);
+        strictEqual(ch.hasSubscribers, false);
+        strictEqual(dc.hasSubscribers(name), false);
+        strictEqual(ch.unsubscribe(() => {}), false);
 
-    deepStrictEqual(seen, [
-        ['a', { ok: true }, 'publish.ch'],
-        ['b', { ok: true }, 'publish.ch'],
-    ]);
-});
+        deepStrictEqual(seen, [
+            ['a', { ok: true }, name],
+            ['b', { ok: true }, name],
+            ['b', { ok: true }, name],
+        ]);
+    });
+}
 
 Deno.test('diagnostics_channel: top-level subscribe/unsubscribe uses named channel', () => {
     const seen: Array<string | symbol> = [];
@@ -43,20 +50,6 @@ Deno.test('diagnostics_channel: top-level subscribe/unsubscribe uses named chann
     strictEqual(dc.unsubscribe('missing-unsub.ch', () => {}), false);
 });
 
-Deno.test('diagnostics_channel: symbol channel names are preserved', () => {
-    const name = Symbol('symbol.ch');
-    const ch = dc.channel(name);
-    const seen: Array<string | symbol> = [];
-    const fn = (_message: unknown, channelName: string | symbol) => seen.push(channelName);
-
-    strictEqual(dc.channel(name), ch);
-    strictEqual(ch.name, name);
-    ch.subscribe(fn);
-    ch.publish('payload');
-    strictEqual(ch.unsubscribe(fn), true);
-    deepStrictEqual(seen, [name]);
-});
-
 Deno.test('diagnostics_channel: invalid channel names are rejected where Node rejects them', () => {
     const invalid = 123 as unknown as string;
     strictEqual(dc.hasSubscribers(invalid), false);
@@ -67,21 +60,6 @@ Deno.test('diagnostics_channel: invalid channel names are rejected where Node re
 
 Deno.test('diagnostics_channel: subscribe requires a function', () => {
     throws(() => dc.channel('bad-subscription.ch').subscribe(123 as unknown as () => void), TypeError);
-});
-
-Deno.test('diagnostics_channel: duplicate subscriber is removed one subscription at a time', () => {
-    const ch = dc.channel('dup.ch');
-    const seen: string[] = [];
-    const fn = () => seen.push('fn');
-    ch.subscribe(fn);
-    ch.subscribe(fn);
-
-    strictEqual(ch.unsubscribe(fn), true);
-    ok(ch.hasSubscribers);
-    ch.publish('payload');
-    strictEqual(ch.unsubscribe(fn), true);
-    ok(!ch.hasSubscribers);
-    deepStrictEqual(seen, ['fn']);
 });
 
 Deno.test('diagnostics_channel: tracingChannel traceSync publishes result context', () => {
