@@ -56,36 +56,20 @@ Deno.test('buffer: ordinary base64/hex leniency is unchanged by the narrowing', 
 // low byte in the buffer AND reported it as written. utf8 already had
 // utf8PrefixLength for exactly this reason.
 
-Deno.test('buffer: utf16le write rounds down to a whole code unit', () => {
-    const b = Buffer.alloc(12, 0x55);
-    strictEqual(b.write('ab', 0, 3, 'utf16le'), 2, 'must not report the half unit');
-    strictEqual(b.toString('hex'), '610055555555555555555555');
-
-    const c = Buffer.alloc(12, 0x55);
-    strictEqual(c.write('abcd', 0, 7, 'utf16le'), 6);
-    strictEqual(c.toString('hex'), '610062006300555555555555');
-
-    // ucs2 / utf-16le are the same encoding and must agree.
-    const d = Buffer.alloc(8, 0x55);
-    strictEqual(d.write('abc', 0, 5, 'ucs2'), 4);
-    strictEqual(d.toString('hex'), '6100620055555555');
-});
-
-Deno.test('buffer: utf16le write with odd remaining space writes nothing', () => {
-    // Reachable with no explicit length: the clamp is the remaining space, which
-    // is odd whenever the buffer (or the offset) makes it so.
-    const one = Buffer.alloc(1, 0x55);
-    strictEqual(one.write('a', 'utf16le'), 0);
-    strictEqual(one[0], 0x55, 'buffer must be untouched');
-
-    const b = Buffer.alloc(3, 0x55);
-    strictEqual(b.write('ab', 0, 'utf16le'), 2);
-    strictEqual(b.toString('hex'), '610055');
-
-    // Odd offset leaves odd space.
-    const c = Buffer.alloc(2, 0x55);
-    strictEqual(c.write('a', 1, 'utf16le'), 0);
-    strictEqual(c.toString('hex'), '5555');
+Deno.test('buffer: utf16le writes preserve whole code units across lengths, capacities and offsets', () => {
+    const cases: Array<[number, (buffer: Buffer) => number, number, string]> = [
+        [12, buffer => buffer.write('ab', 0, 3, 'utf16le'), 2, '610055555555555555555555'],
+        [12, buffer => buffer.write('abcd', 0, 7, 'utf16le'), 6, '610062006300555555555555'],
+        [8, buffer => buffer.write('abc', 0, 5, 'ucs2'), 4, '6100620055555555'],
+        [1, buffer => buffer.write('a', 'utf16le'), 0, '55'],
+        [3, buffer => buffer.write('ab', 0, 'utf16le'), 2, '610055'],
+        [2, buffer => buffer.write('a', 1, 'utf16le'), 0, '5555'],
+    ];
+    for (const [capacity, write, written, hex] of cases) {
+        const buffer = Buffer.alloc(capacity, 0x55);
+        strictEqual(write(buffer), written);
+        strictEqual(buffer.toString('hex'), hex);
+    }
 });
 
 Deno.test('buffer: utf8/hex/base64 write clamping is unaffected', () => {
