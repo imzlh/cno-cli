@@ -6,6 +6,8 @@ import { LockStore } from '../../cts/src/lock.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
 import { log } from '../../cts/src/utils/log.ts';
 
+const sqlite3 = import.meta.use('sqlite3');
+
 const DB = 'cts.lock';
 
 /** Write a fixed set of entries so two runs differ only by wall-clock time. */
@@ -219,6 +221,57 @@ Deno.test('cts lock: read-only store discards writes and preserves unsupported l
             log.warn = warn;
         }
         strictEqual(warnings.length, 0);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+Deno.test({ name: 'cts lock: a busy healthy database is never recovered as an invalid lock', timeout: 15000 }, () => {
+    const root = makePosixTempDir('lock-busy-recovery');
+    try {
+        const path = join(root, DB);
+        const module = {
+            specPath: 'npm:busy@1.0.0/index.js',
+            localPath: joinPaths(root, 'cache', 'busy', 'index.js'),
+            fileKind: 'source' as const,
+        };
+        const seed = new LockStore(root, false);
+        seed.setModule(module);
+        seed.close();
+        const bytes = readFileSync(path);
+        const blocker = sqlite3.open(path, sqlite3.O_READWRITE);
+        const warn = log.warn;
+        const warnings: string[] = [];
+        try {
+            blocker.exec('BEGIN EXCLUSIVE');
+            log.warn = (category, message) => {
+                warnings.push(`[${category}] ${typeof message === 'function' ? message() : message}`);
+            };
+            for (const readOnly of [true, false]) {
+                warnings.length = 0;
+                const store = new LockStore(root, readOnly);
+                try {
+                    store.load();
+                } finally {
+                    store.closeFast();
+                }
+                ok(warnings.length > 0, 'busy database was silently accepted');
+                ok(warnings.every(warning => !warning.includes('unsupported lock schema')),
+                    'busy database was misclassified as an unsupported schema');
+                strictEqual(existsSync(path + '.bak'), false, 'healthy database was backed up');
+                strictEqual(Buffer.compare(readFileSync(path), bytes), 0, 'healthy database was replaced');
+            }
+        } finally {
+            log.warn = warn;
+            if (blocker.inTransaction()) blocker.exec('ROLLBACK');
+            blocker.close();
+        }
+        const reopened = new LockStore(root, true);
+        try {
+            strictEqual(reopened.getModule(module.specPath)?.localPath, module.localPath);
+        } finally {
+            reopened.close();
+        }
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
