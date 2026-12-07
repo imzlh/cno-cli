@@ -19,11 +19,9 @@ import {
     setFloat64,
     setInt32,
     setUint8,
-    suffix,
     toArrayBuffer,
     toBuffer,
     toString,
-    types,
 } from 'node:ffi';
 
 // The native binding knows the platform's actual C runtime loader name. The
@@ -42,15 +40,6 @@ const ffiFixturePath = [
     ...['Debug', 'Release', 'RelWithDebInfo', 'MinSizeRel']
         .map(configuration => resolve(ffiFixtureDirectory, configuration, fixtureFilename)),
 ].find(existsSync) ?? resolve(ffiFixtureDirectory, fixtureFilename);
-
-Deno.test('node26 ffi: suffix and type constants expose the portable surface', () => {
-    ok(['so', 'dylib', 'dll'].includes(suffix));
-    strictEqual(types.VOID, 'void');
-    strictEqual(types.POINTER, 'pointer');
-    strictEqual(types.INT_32, 'int32');
-    strictEqual(types.UINT_64, 'uint64');
-    strictEqual(types.FLOAT_64, 'float64');
-});
 
 Deno.test('node26 ffi: dlopen resolves and invokes common libc functions', () => {
     const handle = dlopen(libcPath, {

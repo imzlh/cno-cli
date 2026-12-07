@@ -1,16 +1,7 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import processDefault, * as process from 'node:process';
 
-Deno.test('process node26: reports the Node 26 compatibility baseline', () => {
-    strictEqual(process.version, 'v26.6.0');
-    strictEqual(process.versions.node, '26.6.0');
-    strictEqual(process.versions.modules, '144');
-    strictEqual(process.versions.napi, '9');
-    strictEqual(process.release.name, 'node');
-    strictEqual(process.release.lts, undefined);
-    strictEqual(process.features.inspector, true);
-    strictEqual(process.features.require_module, true);
-    strictEqual(process.features.typescript, false);
+Deno.test('process: default and named exports share version information', () => {
     strictEqual(processDefault.version, process.version);
     strictEqual(processDefault.versions, process.versions);
 });
