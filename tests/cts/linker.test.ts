@@ -44,8 +44,8 @@ function seedPkg(
     return dir;
 }
 
-function edge(parentSpecPath: string, name: string, childSpecPath: string, childLocalPath: string): Edge {
-    return { parentSpecPath, name, childSpecPath, childLocalPath };
+function edge(parentSpecPath: string, name: string, childSpecPath: string): Edge {
+    return { parentSpecPath, name, childSpecPath };
 }
 
 Deno.test('cts linker: invalid package names, bins, and stale manifests cannot escape project roots', async () => {
@@ -54,7 +54,7 @@ Deno.test('cts linker: invalid package names, bins, and stale manifests cannot e
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         const victimDir = joinPaths(root, 'victim');
-        const alphaDir = seedPkg(cacheDir, 'alpha', '1.0.0', { 'index.js': 'export {}\n' }, {
+        seedPkg(cacheDir, 'alpha', '1.0.0', { 'index.js': 'export {}\n' }, {
             bin: { '../../victim': './index.js', tool: '../outside.js' },
         });
         mkdirSync(victimDir, { recursive: true });
@@ -63,7 +63,7 @@ Deno.test('cts linker: invalid package names, bins, and stale manifests cannot e
         writeFileSync(join(projectDir, 'node_modules', '.cts-node-modules.json'), JSON.stringify(['../../victim']));
 
         await materializeNodeModules([
-            edge(`${projectDir}/<entry>`, '../../victim', 'npm:alpha@1.0.0/index.js', joinPaths(alphaDir, 'index.js')),
+            edge(`${projectDir}/<entry>`, '../../victim', 'npm:alpha@1.0.0/index.js'),
         ], 'soft', cacheDir, projectDir);
 
         strictEqual(readFileSync(join(victimDir, 'keep.txt'), 'utf8'), 'keep\n');
@@ -89,7 +89,7 @@ Deno.test('cts linker: soft mode only links project roots (store untouched)', as
 
         const progress: Array<[number, number]> = [];
         await materializeNodeModules([
-            edge(`${projectDir}/<cache>`, 'alpha', 'npm:alpha@1.0.0/index.js', joinPaths(alphaDir, 'index.js')),
+            edge(`${projectDir}/<cache>`, 'alpha', 'npm:alpha@1.0.0/index.js'),
         ], 'soft', cacheDir, projectDir, (done, total) => {
             progress.push([done, total]);
         });
@@ -126,7 +126,7 @@ Deno.test('cts linker: soft peer resolution uses install-owned store links', asy
         mkdirSync(join(projectDir), { recursive: true });
 
         await materializeNodeModules([
-            edge(`${projectDir}/<entry>`, 'host', 'npm:host@1.0.0/index.js', joinPaths(hostDir, 'index.js')),
+            edge(`${projectDir}/<entry>`, 'host', 'npm:host@1.0.0/index.js'),
         ], 'soft', cacheDir, projectDir);
 
         const realHost = realpathSync(join(projectDir, 'node_modules', 'host'));
@@ -159,7 +159,7 @@ Deno.test('cts linker: hard mode uses virtual store; store read-only', async () 
 
         const progress: Array<[number, number]> = [];
         await materializeNodeModules([
-            edge(`${projectDir}/<entry>`, 'alpha', 'npm:alpha@1.0.0/index.js', joinPaths(alphaDir, 'index.js')),
+            edge(`${projectDir}/<entry>`, 'alpha', 'npm:alpha@1.0.0/index.js'),
         ], 'hard', cacheDir, projectDir, (done, total) => {
             progress.push([done, total]);
         });
@@ -216,7 +216,6 @@ Deno.test('cts linker: npm aliases resolve through their install slot', async ()
                 `${projectDir}/<entry>`,
                 'host-package',
                 'npm:host-package@1.0.0/index.js',
-                joinPaths(hostDir, 'index.js'),
             )];
 
             await materializeNodeModules(edges, mode, cacheDir, projectDir);
@@ -240,7 +239,7 @@ Deno.test('cts linker: hard diamond shares one body (unique packages, soft edges
     try {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
-        const aDir = seedPkg(cacheDir, 'a', '1.0.0', { 'index.js': 'export {}\n' }, {
+        seedPkg(cacheDir, 'a', '1.0.0', { 'index.js': 'export {}\n' }, {
             dependencies: { b: '1.0.0', c: '1.0.0' },
         });
         seedPkg(cacheDir, 'b', '1.0.0', { 'index.js': 'export {}\n' }, { dependencies: { d: '1.0.0' } });
@@ -250,7 +249,7 @@ Deno.test('cts linker: hard diamond shares one body (unique packages, soft edges
 
         const progress: Array<[number, number]> = [];
         await materializeNodeModules([
-            edge(`${projectDir}/<entry>`, 'a', 'npm:a@1.0.0/index.js', joinPaths(aDir, 'index.js')),
+            edge(`${projectDir}/<entry>`, 'a', 'npm:a@1.0.0/index.js'),
         ], 'hard', cacheDir, projectDir, (done, total) => {
             progress.push([done, total]);
         });
@@ -282,7 +281,7 @@ Deno.test('cts linker: hard mode cycle soft-links within virtual store', async (
     try {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
-        const aDir = seedPkg(cacheDir, 'pkg-a', '1.0.0', { 'index.js': 'export const a = 1;\n' }, {
+        seedPkg(cacheDir, 'pkg-a', '1.0.0', { 'index.js': 'export const a = 1;\n' }, {
             dependencies: { 'pkg-b': '1.0.0' },
         });
         const bDir = seedPkg(cacheDir, 'pkg-b', '1.0.0', { 'index.js': 'export const b = 1;\n' }, {
@@ -291,7 +290,7 @@ Deno.test('cts linker: hard mode cycle soft-links within virtual store', async (
         mkdirSync(join(projectDir), { recursive: true });
 
         await materializeNodeModules([
-            edge(`${projectDir}/<entry>`, 'pkg-a', 'npm:pkg-a@1.0.0/index.js', joinPaths(aDir, 'index.js')),
+            edge(`${projectDir}/<entry>`, 'pkg-a', 'npm:pkg-a@1.0.0/index.js'),
         ], 'hard', cacheDir, projectDir);
 
         const virtA = join(projectDir, 'node_modules', '.cts', 'pkg-a@1.0.0', 'node_modules', 'pkg-a');
@@ -316,7 +315,7 @@ Deno.test('cts linker: soft mode fails closed when store package is missing', as
         mkdirSync(join(projectDir), { recursive: true });
         await rejects(
             () => materializeNodeModules([
-                edge(`${projectDir}/<cache>`, 'ghost', 'npm:ghost@1.0.0/index.js', joinPaths(cacheDir, 'npm', 'ghost@1.0.0', 'index.js')),
+                edge(`${projectDir}/<cache>`, 'ghost', 'npm:ghost@1.0.0/index.js'),
             ], 'soft', cacheDir, projectDir),
             (e: unknown) => {
                 ok(e instanceof Error);
@@ -343,7 +342,7 @@ Deno.test('cts linker: fails closed when required package.json dep is missing fr
         mkdirSync(join(projectDir), { recursive: true });
         await rejects(
             () => materializeNodeModules([
-                edge(`${projectDir}/<cache>`, 'alpha', 'npm:alpha@1.0.0/index.js', joinPaths(alphaDir, 'index.js')),
+                edge(`${projectDir}/<cache>`, 'alpha', 'npm:alpha@1.0.0/index.js'),
             ], 'soft', cacheDir, projectDir),
             (e: unknown) => {
                 ok(e instanceof Error);
@@ -376,7 +375,7 @@ Deno.test('cts linker: multi-version store keeps install-linked older dep (no re
         mkdirSync(join(projectDir), { recursive: true });
 
         await materializeNodeModules([
-            edge(`${projectDir}/<entry>`, 'host', 'npm:host@1.0.0/index.js', joinPaths(hostDir, 'index.js')),
+            edge(`${projectDir}/<entry>`, 'host', 'npm:host@1.0.0/index.js'),
         ], 'soft', cacheDir, projectDir);
 
         const linked = join(hostDir, 'node_modules', 'dep');
@@ -393,7 +392,6 @@ Deno.test('cts linker: hard materialization includes only declared dependencies'
     const root = makePosixTempDir('linker-bound');
     try {
         const cacheDir = joinPaths(root, 'cache');
-        const storeRoot = joinPaths(cacheDir, 'npm');
         const projectDir = joinPaths(root, 'project');
         // Wide store of siblings that must NOT all link into each other.
         for (let i = 0; i < 20; i++) {
@@ -403,7 +401,7 @@ Deno.test('cts linker: hard materialization includes only declared dependencies'
             dependencies: { sib0: '1.0.0', sib1: '1.0.0' },
         });
         const edges: Edge[] = [
-            edge(`${projectDir}/<entry>`, 'rootpkg', 'npm:rootpkg@1.0.0/index.js', joinPaths(storeRoot, 'rootpkg@1.0.0', 'index.js')),
+            edge(`${projectDir}/<entry>`, 'rootpkg', 'npm:rootpkg@1.0.0/index.js'),
         ];
         await materializeNodeModules(edges, 'hard', cacheDir, projectDir);
         const virtualRoot = join(projectDir, 'node_modules', '.cts');
@@ -425,7 +423,7 @@ Deno.test('cts linker: materialization observes manifests changed after resolver
         const hostDir = seedPkg(cacheDir, 'host', '1.0.0');
         seedPkg(cacheDir, 'dep', '1.0.0');
         const edges: Edge[] = [
-            edge(`${projectDir}/<entry>`, 'host', 'npm:host@1.0.0/index.js', joinPaths(hostDir, 'index.js')),
+            edge(`${projectDir}/<entry>`, 'host', 'npm:host@1.0.0/index.js'),
         ];
 
         // Resolver metadata is deliberately long-lived; install graph reads are not.
@@ -455,7 +453,7 @@ Deno.test('cts linker: hard incremental skips unchanged body; refreshes on store
         mkdirSync(join(projectDir), { recursive: true });
 
         const edges = [
-            edge(`${projectDir}/<entry>`, 'alpha', 'npm:alpha@1.0.0/index.js', joinPaths(alphaDir, 'index.js')),
+            edge(`${projectDir}/<entry>`, 'alpha', 'npm:alpha@1.0.0/index.js'),
         ];
         await materializeNodeModules(edges, 'hard', cacheDir, projectDir);
 
@@ -518,7 +516,7 @@ Deno.test('cts linker: hard progress total includes soft-link work (not bodies-o
     try {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
-        const alphaDir = seedPkg(cacheDir, 'alpha', '1.0.0', { 'index.js': 'export {}\n' }, {
+        seedPkg(cacheDir, 'alpha', '1.0.0', { 'index.js': 'export {}\n' }, {
             dependencies: { beta: '1.0.0' },
         });
         seedPkg(cacheDir, 'beta', '1.0.0', { 'index.js': 'export {}\n' });
@@ -526,7 +524,7 @@ Deno.test('cts linker: hard progress total includes soft-link work (not bodies-o
 
         const progress: Array<[number, number]> = [];
         await materializeNodeModules([
-            edge(`${projectDir}/<entry>`, 'alpha', 'npm:alpha@1.0.0/index.js', joinPaths(alphaDir, 'index.js')),
+            edge(`${projectDir}/<entry>`, 'alpha', 'npm:alpha@1.0.0/index.js'),
         ], 'hard', cacheDir, projectDir, (done, total) => {
             progress.push([done, total]);
         });

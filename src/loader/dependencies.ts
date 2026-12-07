@@ -8,8 +8,6 @@ import { isCompileTimeOnlyImport, isScannablePath, isWasmPath } from '../../cts/
 import { isBunSpecifier } from '../../cts/src/resolve/bun-specifier';
 import { err, ErrorKind } from '../../cts/src/errors';
 
-const os = import.meta.use('os');
-
 // Batch size / wall budget before flush+yield (UI needs macrotasks to paint).
 const SCAN_BATCH_ITEMS = 32;
 const SCAN_BATCH_MS = 16;
@@ -89,22 +87,8 @@ export class DepScanner {
         this.importScanner = new ImportScanner(cfg.enableOxc !== false ? oxc : null);
     }
 
-    async scan(entrySpecPath: string, entryLocalPath: string): Promise<ScanResult> {
-        this.init();
-        // Seed with the entry file — resolveAsync will handle local file resolution
-        return this.queueLoopInternal([entrySpecPath], `${os.cwd}/<entry>`);
-    }
-
-    /** BFS from an explicit specifier set (no entry file). */
+    /** Concurrent BFS from an explicit specifier set, without batch barriers. */
     async scanFromSpecifiers(specifiers: string[], parentDir: string): Promise<ScanResult> {
-        this.init();
-        if (!specifiers.length) {
-            return { visited: 0, errors: [], modules: [], edges: [], resolutions: [], scannedParents: [], scannedRequests: [] };
-        }
-        return this.queueLoopInternal(specifiers, `${parentDir}/<cache>`);
-    }
-
-    private init(): void {
         this.seen.clear();
         this.errs.length = 0;
         this.found.length = 0;
@@ -112,13 +96,10 @@ export class DepScanner {
         this.resolutions.length = 0;
         this.scannedParents.clear();
         this.scannedRequests.clear();
-    }
-
-    /** Concurrent BFS: pull/resolve/enqueue without batch barriers. */
-    private async queueLoopInternal(
-        specifiers: string[],
-        parent: string,
-    ): Promise<ScanResult> {
+        if (!specifiers.length) {
+            return { visited: 0, errors: [], modules: [], edges: [], resolutions: [], scannedParents: [], scannedRequests: [] };
+        }
+        const parent = `${parentDir}/<cache>`;
         // Queue holds requests to resolve, retaining source occurrence metadata.
         const queue: Array<ScanQueueItem | undefined> = [];
         let queueHead = 0;
@@ -140,10 +121,6 @@ export class DepScanner {
         for (const specifier of specifiers) {
             enqueue({ specifier, operation: ModuleOperation.StaticImport }, parent, occurrence++);
             this.scannedParents.add(parent);
-        }
-
-        if (pending === 0) {
-            return { visited: 0, errors: [], modules: [], edges: [], resolutions: [], scannedParents: [], scannedRequests: [] };
         }
 
         // Local scanning is synchronous; a small pool overlaps remote resolution.
@@ -226,7 +203,6 @@ export class DepScanner {
                             parentSpecPath: item.parent,
                             name,
                             childSpecPath: info.specPath,
-                            childLocalPath: info.localPath,
                         });
                     }
                 }

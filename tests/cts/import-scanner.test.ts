@@ -125,7 +125,7 @@ Deno.test('DepScanner: full graph reports malformed source instead of caching an
         resolver = new ModuleResolver(cfg, root, true);
         const result = await new DepScanner(
             resolver, cfg, null, null, { fullGraph: true },
-        ).scan(main, main);
+        ).scanFromSpecifiers([main], root);
         strictEqual(result.errors.length, 1);
         ok((result.errors[0]?.error.length ?? 0) > 0);
     } finally {
@@ -153,7 +153,7 @@ Deno.test('DepScanner: warm cache reuses imports while pack-style scans bypass t
         writeFileSync(other, `export const other = 1;\n`);
 
         const firstResolver = new ModuleResolver(config(), root, false);
-        const first = await new DepScanner(firstResolver, config()).scan(main, main);
+        const first = await new DepScanner(firstResolver, config()).scanFromSpecifiers([main], root);
         strictEqual(first.visited, 2);
         for (const item of first.scannedRequests) {
             firstResolver.lockStore.setImportRequests(item.parentSpecPath, item.requests);
@@ -169,7 +169,7 @@ Deno.test('DepScanner: warm cache reuses imports while pack-style scans bypass t
             null,
             null,
             { fullGraph: true },
-        ).scan(main, main);
+        ).scanFromSpecifiers([main], root);
         ok(packLike.modules.some(module => module.localPath === other),
             `pack-style fullGraph scan must include the current './other.ts'; got [${packLike.modules.map(m => m.localPath).join(', ')}]`);
         ok(!packLike.modules.some(module => module.localPath === dep),
@@ -180,7 +180,7 @@ Deno.test('DepScanner: warm cache reuses imports while pack-style scans bypass t
         Deno.removeSync(dep);
         const warmConfig = createConfig({ ...config(), persistLock: false });
         const warmResolver = new ModuleResolver(warmConfig, root, true);
-        const warm = await new DepScanner(warmResolver, warmConfig).scan(main, main);
+        const warm = await new DepScanner(warmResolver, warmConfig).scanFromSpecifiers([main], root);
         strictEqual(warm.errors.length, 0);
         ok(warm.modules.some(module => module.localPath === dep),
             `warm scan must reuse the cached import edge and re-report dep.ts after both files were deleted from disk; got [${warm.modules.map(m => m.localPath).join(', ')}]`);
@@ -208,7 +208,7 @@ Deno.test('DepScanner: warm import caches retain invalid runtime builtin edges',
         writeFileSync(main, `import ${JSON.stringify(invalid)};\n`);
 
         const firstResolver = new ModuleResolver(config(), root, false);
-        const first = await new DepScanner(firstResolver, config()).scan(main, main);
+        const first = await new DepScanner(firstResolver, config()).scanFromSpecifiers([main], root);
         strictEqual(first.errors.length, 1);
         const [scanned] = first.scannedRequests;
         ok(scanned);
@@ -219,7 +219,7 @@ Deno.test('DepScanner: warm import caches retain invalid runtime builtin edges',
 
         const warmConfig = createConfig({ ...config(), persistLock: false });
         const warmResolver = new ModuleResolver(warmConfig, root, true);
-        const warm = await new DepScanner(warmResolver, warmConfig).scan(main, main);
+        const warm = await new DepScanner(warmResolver, warmConfig).scanFromSpecifiers([main], root);
         strictEqual(warm.errors.length, 1,
             'a warm import cache must retry an invalid runtime builtin');
         strictEqual(warm.errors[0]?.spec, invalid);

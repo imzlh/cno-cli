@@ -23,7 +23,6 @@ export interface ScanEdge {
     parentSpecPath: string;
     name: string;
     childSpecPath: string;
-    childLocalPath: string;
 }
 
 /**

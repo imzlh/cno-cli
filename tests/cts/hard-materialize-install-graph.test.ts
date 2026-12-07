@@ -40,8 +40,8 @@ function seedPkg(
     return dir;
 }
 
-function edge(parentSpecPath: string, name: string, childSpecPath: string, childLocalPath: string) {
-    return { parentSpecPath, name, childSpecPath, childLocalPath };
+function edge(parentSpecPath: string, name: string, childSpecPath: string) {
+    return { parentSpecPath, name, childSpecPath };
 }
 
 /**
@@ -159,7 +159,7 @@ Deno.test('hard materialize: required dep absent and unobtainable still fails cl
         const projectDir = joinPaths(root, 'project');
         mkdirSync(join(projectDir), { recursive: true });
 
-        const hostDir = seedPkg(cacheDir, 'hollow-host', '1.0.0', { 'ghost-dep': '1.0.0' });
+        seedPkg(cacheDir, 'hollow-host', '1.0.0', { 'ghost-dep': '1.0.0' });
 
         app = createLoaderApplication({
             cacheDir,
@@ -181,7 +181,7 @@ Deno.test('hard materialize: required dep absent and unobtainable still fails cl
 
         await rejects(
             () => materializeNodeModules([
-                edge(`${projectDir}/<entry>`, 'hollow-host', 'npm:hollow-host@1.0.0/index.js', joinPaths(hostDir, 'index.js')),
+                edge(`${projectDir}/<entry>`, 'hollow-host', 'npm:hollow-host@1.0.0/index.js'),
             ], 'hard', cacheDir, projectDir),
             (e: unknown) => {
                 ok(e instanceof Error);
