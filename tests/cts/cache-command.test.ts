@@ -1,7 +1,7 @@
 import { deepStrictEqual, strictEqual } from 'node:assert';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { makePosixTempDir } from '../_helpers/temp.ts';
+import { withPosixTempDir } from '../_helpers/temp.ts';
 import { writeCachedNpmPackage } from '../_helpers/npm-fixture.ts';
 import { buildCacheConfig, collectSpecifiers } from '../../src/commands/cache-utils.ts';
 import type { ConfigOptions } from '../../cts/src/types.ts';
@@ -109,9 +109,8 @@ Deno.test('cache command: invalid npm-mode flag does not clobber file config', (
     strictEqual(cfg.persistLock, true);
 });
 
-Deno.test('cache command: collectSpecifiers merges deno imports and package dependency groups', () => {
-    const root = makePosixTempDir('cache-specs');
-    try {
+Deno.test('cache command: collectSpecifiers merges deno imports and package dependency groups', () =>
+    withPosixTempDir('cache-specs', root => {
         deepStrictEqual([...collectSpecifiers(root)], []);
         for (const name of ['deno.json', 'deno.jsonc', 'package.json']) {
             writeFileSync(join(root, name), '{invalid');
@@ -159,14 +158,10 @@ Deno.test('cache command: collectSpecifiers merges deno imports and package depe
             'npm:real-package@^5.0.0',
             'npm:xlsx@https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz',
         ]);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    }));
 
-Deno.test('cache command: entry-mode specifier collection can exclude deno import-map aliases', () => {
-    const root = makePosixTempDir('cache-entry-specs');
-    try {
+Deno.test('cache command: entry-mode specifier collection can exclude deno import-map aliases', () =>
+    withPosixTempDir('cache-entry-specs', root => {
         writeFileSync(join(root, 'deno.json'), JSON.stringify({
             imports: {
                 '@std/assert': 'jsr:@std/assert@1',
@@ -181,21 +176,17 @@ Deno.test('cache command: entry-mode specifier collection can exclude deno impor
         deepStrictEqual([...collectSpecifiers(root, { denoImports: false })], [
             'npm:tsx@^4.0.0',
         ]);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    }));
 
-Deno.test('cache command: subdirectories rebuild older locks and preserve newer or unused locks', async () => {
-    const root = makePosixTempDir('cache-nested-legacy-lock');
-    const project = join(root, 'project');
-    const nested = join(project, 'src');
-    const cacheDir = join(root, 'cache');
-    const lockPath = join(project, 'cts.lock');
-    const backupPath = lockPath + '.bak';
-    const dependency = joinPaths(project, 'dependency.ts');
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
-    try {
+Deno.test('cache command: subdirectories rebuild older locks and preserve newer or unused locks', async () =>
+    withPosixTempDir('cache-nested-legacy-lock', async root => {
+        const project = join(root, 'project');
+        const nested = join(project, 'src');
+        const cacheDir = join(root, 'cache');
+        const lockPath = join(project, 'cts.lock');
+        const backupPath = lockPath + '.bak';
+        const dependency = joinPaths(project, 'dependency.ts');
+        const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
         mkdirSync(nested, { recursive: true });
         prepareLocalSetupSource(nested);
         writeFileSync(join(project, 'deno.json'), JSON.stringify({ imports: { dependency: './dependency.ts' } }));
@@ -249,19 +240,15 @@ Deno.test('cache command: subdirectories rebuild older locks and preserve newer 
         strictEqual(empty.text.includes('No imports'), true, empty.text);
         strictEqual(Buffer.compare(readFileSync(lockPath), original), 0);
         strictEqual(Buffer.compare(readFileSync(backupPath), original), 0);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    }));
 
-Deno.test('cache command: absolute entry discovers its project config and runs frozen outside the invocation cwd', async () => {
-    const root = makePosixTempDir('cache-absolute-entry-config');
-    const caller = join(root, 'caller');
-    const project = join(root, 'project');
-    const cacheDir = join(root, 'cache');
-    const entry = join(project, 'src', 'main.ts');
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
-    try {
+Deno.test('cache command: absolute entry discovers its project config and runs frozen outside the invocation cwd', async () =>
+    withPosixTempDir('cache-absolute-entry-config', async root => {
+        const caller = join(root, 'caller');
+        const project = join(root, 'project');
+        const cacheDir = join(root, 'cache');
+        const entry = join(project, 'src', 'main.ts');
+        const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
         mkdirSync(caller, { recursive: true });
         mkdirSync(join(project, 'src'), { recursive: true });
         writeFileSync(join(caller, 'deno.json'), JSON.stringify({
@@ -343,19 +330,15 @@ Deno.test('cache command: absolute entry discovers its project config and runs f
         strictEqual(missingEdge.code, 1, decoder.decode(missingEdge.stdout) + decoder.decode(missingEdge.stderr));
         strictEqual(decoder.decode(missingEdge.stderr).includes('Resolved edge not in lock'), true,
             decoder.decode(missingEdge.stderr));
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    }));
 
-Deno.test('cache command: rejects local entries from different project config roots', async () => {
-    const root = makePosixTempDir('cache-cross-project-entries');
-    const caller = join(root, 'caller');
-    const firstProject = join(root, 'first-project');
-    const secondProject = join(root, 'second-project');
-    const cacheDir = join(root, 'cache');
-    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
-    try {
+Deno.test('cache command: rejects local entries from different project config roots', async () =>
+    withPosixTempDir('cache-cross-project-entries', async root => {
+        const caller = join(root, 'caller');
+        const firstProject = join(root, 'first-project');
+        const secondProject = join(root, 'second-project');
+        const cacheDir = join(root, 'cache');
+        const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
         mkdirSync(caller, { recursive: true });
         mkdirSync(firstProject, { recursive: true });
         mkdirSync(secondProject, { recursive: true });
@@ -396,14 +379,10 @@ Deno.test('cache command: rejects local entries from different project config ro
                 strictEqual(existsSync(cacheDir), false, 'must reject mixed contexts before installing polyfills');
             }
         }
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    }));
 
-Deno.test({ name: 'cache command: remote entry targets do not seed project package dependencies', timeout: 30000 }, async () => {
-    const root = makePosixTempDir('cache-remote-entry-only');
-    try {
+Deno.test({ name: 'cache command: remote entry targets do not seed project package dependencies', timeout: 30000 }, () =>
+    withPosixTempDir('cache-remote-entry-only', async root => {
         const cacheDir = joinPaths(root, 'cache');
         await seedCachedPackage(cacheDir, 'remote-entry-fixture', '1.0.0');
         await seedCachedPackage(cacheDir, 'project-only-fixture', '1.0.0');
@@ -423,14 +402,10 @@ Deno.test({ name: 'cache command: remote entry targets do not seed project packa
         } finally {
             lock.close();
         }
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    }));
 
-Deno.test({ name: 'cache command: executes lifecycle scripts for cached npm packages', timeout: 30000 }, async () => {
-    const root = makePosixTempDir('cache-lifecycle-run');
-    try {
+Deno.test({ name: 'cache command: executes lifecycle scripts for cached npm packages', timeout: 30000 }, () =>
+    withPosixTempDir('cache-lifecycle-run', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const pkgDir = joinPaths(cacheDir, 'npm', 'native-fixture@1.0.0');
         const nestedDir = joinPaths(pkgDir, 'nested');
@@ -498,14 +473,10 @@ Deno.test({ name: 'cache command: executes lifecycle scripts for cached npm pack
                 parent: lifecycle === 'install' ? null : 'parent',
             });
         }
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    }));
 
-Deno.test({ name: 'cache command: retries missing native build outputs after lifecycle scripts', timeout: 30000 }, async () => {
-    const root = makePosixTempDir('cache-lifecycle-native-output');
-    try {
+Deno.test({ name: 'cache command: retries missing native build outputs after lifecycle scripts', timeout: 30000 }, () =>
+    withPosixTempDir('cache-lifecycle-native-output', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const pkgDir = joinPaths(cacheDir, 'npm', 'native-output-fixture@1.0.0');
         const buildDir = joinPaths(pkgDir, 'build', 'Release');
@@ -528,14 +499,10 @@ Deno.test({ name: 'cache command: retries missing native build outputs after lif
 
         strictEqual(result.code, 0, result.output);
         strictEqual(existsSync(addon), true);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    }));
 
-Deno.test({ name: 'cache command: fails when a lifecycle script exits non-zero', timeout: 30000 }, async () => {
-    const root = makePosixTempDir('cache-lifecycle-fail');
-    try {
+Deno.test({ name: 'cache command: fails when a lifecycle script exits non-zero', timeout: 30000 }, () =>
+    withPosixTempDir('cache-lifecycle-fail', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const pkgDir = joinPaths(cacheDir, 'npm', 'native-failure@1.0.0');
         mkdirSync(pkgDir, { recursive: true });
@@ -556,14 +523,10 @@ Deno.test({ name: 'cache command: fails when a lifecycle script exits non-zero',
 
         strictEqual(result.code, 1, result.output);
         strictEqual(/install native-failure@1\.0\.0 exited with code 7/.test(result.output), true, result.output);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    }));
 
-Deno.test({ name: 'cache command: runs remaining lifecycle scripts after a failure', timeout: 30000 }, async () => {
-    const root = makePosixTempDir('cache-lifecycle-multi-fail');
-    try {
+Deno.test({ name: 'cache command: runs remaining lifecycle scripts after a failure', timeout: 30000 }, () =>
+    withPosixTempDir('cache-lifecycle-multi-fail', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const okDir = joinPaths(cacheDir, 'npm', 'ok-pkg@1.0.0');
         const okMarker = joinPaths(okDir, 'lifecycle-ok.txt');
@@ -599,18 +562,14 @@ Deno.test({ name: 'cache command: runs remaining lifecycle scripts after a failu
         // Successful scripts still run even when earlier packages fail.
         strictEqual(existsSync(okMarker), true, result.output);
         strictEqual(readFileSync(okMarker, 'utf8'), 'ran');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    }));
 
 // Host PATH without node must still run `node install.js` via cno rewrite / PATH shim.
 Deno.test({
     name: 'cache command: lifecycle node scripts work without host node on PATH',
     timeout: 30000,
     async fn() {
-        const root = makePosixTempDir('cache-lifecycle-no-host-node');
-        try {
+        return withPosixTempDir('cache-lifecycle-no-host-node', async root => {
             const cacheDir = joinPaths(root, 'cache');
             const pkgDir = joinPaths(cacheDir, 'npm', 'needs-node@1.0.0');
             const marker = joinPaths(pkgDir, 'ran.txt');
@@ -669,9 +628,7 @@ Deno.test({
             strictEqual(output.code, 0, text);
             strictEqual(existsSync(marker), true, text);
             strictEqual(readFileSync(marker, 'utf8'), 'ok');
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
@@ -680,8 +637,7 @@ Deno.test({
     name: 'cache command: missing lifecycle binary reports diagnostic',
     timeout: 30000,
     async fn() {
-        const root = makePosixTempDir('cache-lifecycle-missing-bin');
-        try {
+        return withPosixTempDir('cache-lifecycle-missing-bin', async root => {
             const cacheDir = joinPaths(root, 'cache');
             const pkgDir = joinPaths(cacheDir, 'npm', 'missing-bin@1.0.0');
             mkdirSync(pkgDir, { recursive: true });
@@ -715,15 +671,12 @@ Deno.test({
                 true,
                 result.output,
             );
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
-Deno.test({ name: 'cache command: rejects an unwritable lock destination without reporting success', timeout: 30000 }, async () => {
-    const root = makePosixTempDir('cache-lock-open-fail');
-    try {
+Deno.test({ name: 'cache command: rejects an unwritable lock destination without reporting success', timeout: 30000 }, () =>
+    withPosixTempDir('cache-lock-open-fail', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const entry = join(root, 'valid.json');
         const lockDir = joinPaths(root, 'not-a-directory');
@@ -747,14 +700,10 @@ Deno.test({ name: 'cache command: rejects an unwritable lock destination without
         strictEqual(failedScan.output.includes('Dependency scan failed with 1 error(s)'), true, failedScan.output);
         strictEqual(failedScan.output.includes('modules cached'), false, failedScan.output);
         strictEqual(readFileSync(lockDir, 'utf8'), original);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    }));
 
-Deno.test({ name: 'cache command: scans every provided entry file', timeout: 30000 }, async () => {
-    const root = makePosixTempDir('cache-multi-entry');
-    try {
+Deno.test({ name: 'cache command: scans every provided entry file', timeout: 30000 }, () =>
+    withPosixTempDir('cache-multi-entry', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const first = join(root, 'first.ts');
         const second = join(root, 'nested', 'second.ts');
@@ -767,14 +716,10 @@ Deno.test({ name: 'cache command: scans every provided entry file', timeout: 300
         strictEqual(result.code, 1, result.output);
         strictEqual(/Dependency scan failed with 1 error\(s\)/.test(result.output), true, result.output);
         strictEqual(result.output.includes('missing-from-second.ts'), true, result.output);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    }));
 
-Deno.test({ name: 'cache command: releases owned stores on success and every failure path', timeout: 30000 }, async () => {
-    const root = makePosixTempDir('cache-command-cleanup');
-    try {
+Deno.test({ name: 'cache command: releases owned stores on success and every failure path', timeout: 30000 }, () =>
+    withPosixTempDir('cache-command-cleanup', async root => {
         prepareLocalSetupSource(root);
         writeFileSync(join(root, 'valid.json'), '{"value":1}\n');
         const harness = join(root, 'cleanup.ts');
@@ -823,7 +768,4 @@ Deno.test({ name: 'cache command: releases owned stores on success and every fai
         const text = decoder.decode(output.stdout) + decoder.decode(output.stderr);
         strictEqual(output.code, 0, text);
         strictEqual(text.includes('CACHE_CLEANUP_OK'), true, text);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    }));

@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 export function makeTempDir(prefix: string): string {
@@ -6,6 +7,18 @@ export function makeTempDir(prefix: string): string {
 
 export function makePosixTempDir(prefix: string): string {
     return makeTempDir(prefix).replaceAll('\\', '/');
+}
+
+export async function withPosixTempDir<T>(
+    prefix: string,
+    fn: (dir: string) => T | Promise<T>,
+): Promise<T> {
+    const dir = makePosixTempDir(prefix);
+    try {
+        return await fn(dir);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
 }
 
 export async function withTempDir<T>(prefix: string, fn: (dir: string) => T | Promise<T>): Promise<T> {
