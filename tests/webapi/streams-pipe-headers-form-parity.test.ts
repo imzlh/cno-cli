@@ -67,20 +67,6 @@ Deno.test('pipeTo: preventAbort suppresses the destination abort', async () => {
     ok(!log.some((x) => x.startsWith('abort')), 'abort must be suppressed');
 });
 
-Deno.test('pipeTo: destination write failures cancel the source unless prevented', async () => {
-    for (const preventCancel of [false, true]) {
-        const cancels: unknown[] = [];
-        const reason = new Error(preventCancel ? 'sinkerr2' : 'sinkerr');
-        const rs = new ReadableStream<Uint8Array>({
-            pull(ctl) { ctl.enqueue(new Uint8Array([1])); },
-            cancel(value) { cancels.push(value); },
-        });
-        const ws = new WritableStream<Uint8Array>({ write() { throw reason; } });
-        await rejects(() => rs.pipeTo(ws, preventCancel ? { preventCancel } : undefined), error => error === reason);
-        deepStrictEqual(cancels, preventCancel ? [] : [reason]);
-    }
-});
-
 Deno.test('pipeTo: an AbortSignal rejects with AbortError and aborts the sink', async () => {
     const ac = new AbortController();
     const { ws, log } = recorder();

@@ -712,12 +712,13 @@ Deno.test('pipeTo: source errors abort the destination unless preventAbort is se
 Deno.test('pipeTo: destination errors cancel the source unless preventCancel is set', async () => {
     for (const preventCancel of [false, true]) {
         const reason = new Error('dest-bad');
-        let cancelled: unknown;
-        const rs = new ReadableStream({ start(c) { c.enqueue(1); }, cancel(value) { cancelled = value; } });
+        const cancelled: unknown[] = [];
+        const rs = new ReadableStream({ start(c) { c.enqueue(1); }, cancel(value) { cancelled.push(value); } });
         const ws = new WritableStream({ write() { throw reason; } });
         await rejects(() => withTimeout(rs.pipeTo(ws, preventCancel ? { preventCancel } : undefined), 4000, 'pipeTo destination error'),
             error => error === reason);
-        strictEqual(cancelled, preventCancel ? undefined : reason);
+        strictEqual(cancelled.length, preventCancel ? 0 : 1);
+        if (!preventCancel) strictEqual(cancelled[0], reason);
     }
 });
 

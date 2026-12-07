@@ -29,6 +29,7 @@ Deno.test('AbortSignal/AbortController: default abort reason', () => {
 
 Deno.test('AbortController: abort fires listeners once and preserves first reason', () => {
     const controller = new AbortController();
+    strictEqual(controller.signal.aborted, false);
     const events: Event[] = [];
     let onabort = 0;
     controller.signal.onabort = () => { onabort++; };

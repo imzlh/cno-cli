@@ -1,4 +1,4 @@
-import { strictEqual, ok, rejects } from 'node:assert';
+import { strictEqual, rejects } from 'node:assert';
 import { createReadStream } from 'node:fs';
 import { createServer, RequestListener } from 'node:http';
 import { AddressInfo } from 'node:net';
@@ -47,7 +47,7 @@ for (const method of ['GET', 'HEAD']) {
 }
 
 // fetch: 204/241/304 responses must not expose a usable body (null).
-Deno.test({ name: 'fetch: 204 response body is null and text() is empty', timeout: 10000 }, async () => {
+Deno.test({ name: 'fetch: 204 response has no body, rejects json and reads as empty text', timeout: 10000 }, async () => {
     await withFetchServer((_req, res) => {
         res.statusCode = 204;
         res.end();
@@ -55,15 +55,8 @@ Deno.test({ name: 'fetch: 204 response body is null and text() is empty', timeou
         const res = await fetch(`http://127.0.0.1:${port}/`);
         strictEqual(res.status, 204);
         strictEqual(res.body, null);
-        strictEqual(await res.text(), '');
-    });
-});
-
-// fetch: json() on 204 rejects (empty body cannot be parsed).
-Deno.test({ name: 'fetch: json() on 204 rejects', timeout: 10000 }, async () => {
-    await withFetchServer((_req, res) => { res.statusCode = 204; res.end(); }, async (port) => {
-        const res = await fetch(`http://127.0.0.1:${port}/`);
         await rejects(() => res.json(), 'json() on empty 204 must reject');
+        strictEqual(await res.text(), '');
     });
 });
 
@@ -150,17 +143,4 @@ Deno.test({ name: 'fetch: redirect error ignores 3xx without Location', timeout:
         strictEqual(response.status, 302);
         strictEqual(await response.text(), 'not a redirect');
     });
-});
-
-// --- AbortController/AbortSignal ------------------------------------------
-
-Deno.test({ name: 'AbortSignal: abort() fires event and sets aborted', timeout: 10000 }, () => {
-    const ac = new AbortController();
-    ok(!ac.signal.aborted);
-    let fired = false;
-    ac.signal.addEventListener('abort', () => { fired = true; });
-    ac.abort('reason');
-    ok(ac.signal.aborted);
-    ok(fired);
-    strictEqual((ac.signal as AbortSignal & { reason?: unknown }).reason, 'reason');
 });
