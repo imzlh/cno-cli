@@ -15,30 +15,17 @@ function streamOf(...parts: string[]): ReadableStream<Uint8Array> {
     });
 }
 
-Deno.test({ name: 'Response.clone: reading the clone leaves the original readable', timeout: 10000 }, async () => {
-    const r = new Response('PAYLOAD');
-    const c = r.clone();
-    strictEqual(await c.text(), 'PAYLOAD');
-    // The regression: this was TRUE, and the next line threw "Already read".
-    strictEqual(r.bodyUsed, false);
-    strictEqual(await r.text(), 'PAYLOAD');
-});
-
-Deno.test({ name: 'Response.clone: service-worker cache pattern serves the original', timeout: 10000 }, async () => {
-    const res = new Response('CACHED-VALUE', { headers: { 'x-h': '1' } });
-    const forCache = res.clone();
-    const stored = await forCache.arrayBuffer();
-    strictEqual(stored.byteLength, 12);
-    // `return res` after caching the clone.
-    strictEqual(await res.text(), 'CACHED-VALUE');
-});
-
-Deno.test({ name: 'Response.clone: two clones and the original are all independently readable', timeout: 10000 }, async () => {
-    const r = new Response('PAYLOAD');
+Deno.test({ name: 'Response.clone: metadata survives and each body remains independently readable', timeout: 10000 }, async () => {
+    const r = new Response('PAYLOAD', { status: 201, statusText: 'Made', headers: { 'x-h': 'v' } });
     const c1 = r.clone();
     const c2 = r.clone();
-    strictEqual(await c1.text(), 'PAYLOAD');
+    strictEqual(c1.status, 201);
+    strictEqual(c1.statusText, 'Made');
+    strictEqual(c1.headers.get('x-h'), 'v');
+    strictEqual(new TextDecoder().decode(await c1.arrayBuffer()), 'PAYLOAD');
+    strictEqual(r.bodyUsed, false);
     strictEqual(await c2.text(), 'PAYLOAD');
+    strictEqual(r.bodyUsed, false);
     strictEqual(await r.text(), 'PAYLOAD');
 });
 
@@ -47,16 +34,6 @@ Deno.test({ name: 'Response.clone: a clone can itself be cloned', timeout: 10000
     const c = r.clone();
     const cc = c.clone();
     strictEqual(await cc.text(), 'PAYLOAD');
-    strictEqual(await c.text(), 'PAYLOAD');
-    strictEqual(await r.text(), 'PAYLOAD');
-});
-
-Deno.test({ name: 'Response.clone: headers and status survive the clone', timeout: 10000 }, async () => {
-    const r = new Response('PAYLOAD', { status: 201, statusText: 'Made', headers: { 'x-h': 'v' } });
-    const c = r.clone();
-    strictEqual(c.status, 201);
-    strictEqual(c.statusText, 'Made');
-    strictEqual(c.headers.get('x-h'), 'v');
     strictEqual(await c.text(), 'PAYLOAD');
     strictEqual(await r.text(), 'PAYLOAD');
 });
