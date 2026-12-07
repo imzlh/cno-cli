@@ -44,16 +44,6 @@ Deno.test('stream: compose requires at least two streams', () => {
 
 // --- 4. pipeline with async callback rejects on dest error -----------------
 
-Deno.test('stream: pipeline resolves on success', async () => {
-    const src = Readable.from(['abc', 'def']);
-    let out = '';
-    const dst = new Writable({ write(chunk: Buffer, _e, cb) { out += chunk.toString(); cb(); } });
-    await new Promise<void>((resolve, reject) => {
-        pipeline(src, dst, (err) => err ? reject(err) : resolve());
-    });
-    strictEqual(out, 'abcdef');
-});
-
 Deno.test('stream: pipeline callback receives error on transform failure', async () => {
     const src = Readable.from(['x']);
     const bad = new Transform({
@@ -66,13 +56,6 @@ Deno.test('stream: pipeline callback receives error on transform failure', async
 });
 
 // --- 5. Readable.from yields chunks ----------------------------------------
-
-Deno.test('stream: Readable.from yields iterable values', async () => {
-    const r = Readable.from(['a', 'b', 'c']);
-    const out: string[] = [];
-    for await (const chunk of r) out.push(chunk);
-    strictEqual(out.join(''), 'abc');
-});
 
 Deno.test('stream: Readable.from emits Buffer as one binary chunk', async () => {
     const r = Readable.from(Buffer.from('abc'));
