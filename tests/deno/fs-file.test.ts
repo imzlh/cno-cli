@@ -2,6 +2,7 @@ import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
+import { withFile } from '../_helpers/deno-file';
 import { withTempDir, withTempPath } from '../_helpers/temp.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
 
@@ -16,14 +17,6 @@ function fileWithHandle(handle: object, tty?: object): Record<string, unknown> {
     Reflect.set(file, '$handle', handle);
     Reflect.set(file, '$tty', tty);
     return file;
-}
-
-async function withFile<T>(file: Deno.FsFile, run: (file: Deno.FsFile) => T | Promise<T>): Promise<T> {
-    try {
-        return await run(file);
-    } finally {
-        file.close();
-    }
 }
 
 Deno.test('deno FsFile upstream: default read survives invalid seek and open accepts URL create paths', async () => {

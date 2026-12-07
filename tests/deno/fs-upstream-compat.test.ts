@@ -3,15 +3,8 @@ import { deepStrictEqual, ok, strictEqual, throws, rejects } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import { basename, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
+import { withFile } from '../_helpers/deno-file';
 import { withTempDir } from '../_helpers/temp.ts';
-
-async function withFile<T>(file: Deno.FsFile, run: (file: Deno.FsFile) => T | Promise<T>): Promise<T> {
-    try {
-        return await run(file);
-    } finally {
-        file.close();
-    }
-}
 
 async function rejectsQueuedAbort(operation: (signal: AbortSignal) => Promise<unknown>, reason: unknown): Promise<void> {
     const controller = new AbortController();
