@@ -580,6 +580,21 @@ try { ${operation}('./' + name + '.ts'); } catch {}
         strictEqual(overwrite.output.includes('must not overwrite'), true, overwrite.output);
         strictEqual(new TextDecoder().decode(readFileSync(entry)).includes('missing.cjs'), true);
 
+        const protectedEntry = join(projectDir, 'source #1.jspack');
+        const protectedSource = 'export const value = 1;\n';
+        writeFileSync(protectedEntry, protectedSource);
+        const fileEntry = pathToFileURL(protectedEntry).href + '?identity=source#entry';
+        for (const target of [protectedEntry, fileEntry]) {
+            const overwrite = await runCno(['pack', target, '--ext=js', '-o', protectedEntry, '--no-oxc'], projectDir);
+            strictEqual(overwrite.code !== 0, true, overwrite.output);
+            strictEqual(overwrite.output.includes('must not overwrite'), true, overwrite.output);
+            strictEqual(decoder.decode(readFileSync(protectedEntry)), protectedSource);
+        }
+        const filePacked = await runCno(['pack', fileEntry, '--ext=js', '-o', 'source-copy.jspack', '--no-oxc'], projectDir);
+        strictEqual(filePacked.code, 0, filePacked.output);
+        strictEqual(existsSync(join(projectDir, 'source-copy.jspack')), true);
+        strictEqual(decoder.decode(readFileSync(protectedEntry)), protectedSource);
+
         const wrongExtension = await runCno(['pack', 'entry.cjs', '-o', 'entry.bin'], projectDir);
         strictEqual(wrongExtension.code !== 0, true, wrongExtension.output);
         strictEqual(wrongExtension.output.includes('must end with .jspack'), true, wrongExtension.output);

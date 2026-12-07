@@ -2,7 +2,7 @@ import { loadConfigFile } from '../../cts/src/config';
 import type { PackManifest } from '../../cts/src/pack/format';
 import { summarizePackSizes } from '../loader/pack-size';
 import { writePack } from '../loader/pack-writer';
-import { basename, cwd, extname, isAbsolute, resolvePath, schemeId } from '../../cts/src/utils/path';
+import { basename, cwd, extname, fileUrlToPath, isAbsolute, resolvePath, schemeId } from '../../cts/src/utils/path';
 import { fmtBytes } from '../../cts/src/utils/misc';
 import { C } from '../help';
 import { createLoaderApplication } from '../loader/application';
@@ -75,8 +75,9 @@ export async function runPack(
     cfg.ignoreScripts = true;
 
     const outPath = typeof flags['out'] === 'string' ? flags['out'] : defaultOutPath(entry, outputDir);
-    const remoteEntry = !isAbsolute(entry) && /^[a-z][a-z0-9+.-]*:/i.test(entry);
-    if (!remoteEntry && resolvePath(outPath) === resolvePath(entry)) {
+    const localEntry = schemeId(entry) === 'file' ? fileUrlToPath(entry) : entry;
+    const remoteEntry = !isAbsolute(localEntry) && /^[a-z][a-z0-9+.-]*:/i.test(localEntry);
+    if (!remoteEntry && resolvePath(outPath) === resolvePath(localEntry)) {
         console.error(`${C.warn('⚠')} Pack failed: output path must not overwrite the entry source`);
         throw new CliExit(1);
     }
