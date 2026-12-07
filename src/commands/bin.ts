@@ -1,7 +1,6 @@
 // bin.ts — `cno exec <binary>` entry point
 
 import { BinResolver } from '../tasks';
-import { LockStore } from '../../cts/src/lock';
 import { uname } from '../../cts/src/utils/platform';
 import { commandOptionTokensFor, type ParsedCli } from '../cli';
 import { ensureNodePolyfills } from './setup';
@@ -33,9 +32,10 @@ export async function spawnBinary(
     const requestedCacheDir = cacheDir ?? (typeof flags['cache-dir'] === 'string' ? flags['cache-dir'] : undefined);
     // --lock-dir controls lock persistence only; the executable resolves from cwd.
     const lockDir = typeof flags['lock-dir'] === 'string' ? flags['lock-dir'] : cwd;
-    let resolved = withBinResolver(cwd, requestedCacheDir, resolver => resolver.resolve(binName, cwd, { global: true }));
+    const resolver = new BinResolver(undefined, { cacheDir: requestedCacheDir });
+    let resolved = resolver.resolve(binName, cwd, { global: true });
     if (!resolved) {
-        const packageSpec = withBinResolver(cwd, requestedCacheDir, resolver => resolver.npmPackageSpecifier(binName));
+        const packageSpec = resolver.npmPackageSpecifier(binName);
         if (!packageSpec) {
             console.error(`Command '${binName}' could not be resolved.`);
             return 1;
@@ -54,9 +54,9 @@ export async function spawnBinary(
         const cacheCode = await rawExec(cacheArgs, cacheEnv, cwd);
         if (cacheCode !== 0) return cacheCode;
 
-        resolved = withBinResolver(cwd, requestedCacheDir, resolver => resolver.resolve(binName, cwd, { global: true }));
+        resolved = resolver.resolve(binName, cwd, { global: true });
         if (!resolved) {
-            console.error(withBinResolver(cwd, requestedCacheDir, resolver => resolver.explain(binName)) ?? `Command '${binName}' could not be resolved.`);
+            console.error(resolver.explain(binName) ?? `Command '${binName}' could not be resolved.`);
             return 1;
         }
     }
@@ -78,15 +78,6 @@ export async function spawnBinary(
     // Defaults first so an explicit option wins; options must precede the entry.
     runArgs.push(`--lock-dir=${lockDir}`, ...commandOptionTokensFor(invocation, 'run'), resolved.entry, ...args);
     return rawExec(runArgs, mergedEnv, cwd);
-}
-
-function withBinResolver<T>(cwd: string, cacheDir: string | undefined, fn: (resolver: BinResolver) => T): T {
-    const lockStore = new LockStore(cwd, true);
-    try {
-        return fn(new BinResolver(lockStore, { cacheDir }));
-    } finally {
-        lockStore.close();
-    }
 }
 
 async function rawExec(argv: string[], env: Record<string, string>, cwd: string): Promise<number> {

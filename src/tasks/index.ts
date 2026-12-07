@@ -70,7 +70,7 @@ export interface ResolvedBin {
 export class BinResolver {
     private readonly cacheDir?: string;
 
-    constructor(private lockStore: LockStore, opts: { cacheDir?: string } = {}) {
+    constructor(private lockStore?: LockStore, opts: { cacheDir?: string } = {}) {
         this.cacheDir = opts.cacheDir;
     }
 
@@ -89,7 +89,7 @@ export class BinResolver {
         if (local) return this.resolveEntry(local);
 
         // 2. Lock bin index
-        const lockPath = this.lockStore.getBin(name);
+        const lockPath = this.lockStore?.getBin(name);
         if (lockPath) return this.resolveEntry(lockPath.path);
 
         // 3. Cache fallback from direct project deps/devDeps when node_modules is absent.
