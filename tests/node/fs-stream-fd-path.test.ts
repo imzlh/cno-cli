@@ -46,13 +46,6 @@ Deno.test('fs streams: null path is valid only when an fd supplies the source', 
     }
 });
 
-Deno.test('fs streams: null path without an fd fails synchronously', () => {
-    throws(
-        () => createReadStream(null as never),
-        { code: 'ERR_INVALID_ARG_TYPE' },
-    );
-});
-
 Deno.test('fs streams: fd values are validated synchronously', () => {
     const invalidFds: Array<[number, string]> = [
         [-1, '-1'],
@@ -78,10 +71,12 @@ Deno.test('fs streams: fd values are validated synchronously', () => {
 
 Deno.test('fs streams: invalid path values fail synchronously', () => {
     for (const create of [createReadStream, createWriteStream]) {
-        throws(
-            () => create({} as never),
-            { code: 'ERR_INVALID_ARG_TYPE' },
-        );
+        for (const path of [null, {}]) {
+            throws(
+                () => create(path as never),
+                { code: 'ERR_INVALID_ARG_TYPE' },
+            );
+        }
     }
 });
 
@@ -358,7 +353,6 @@ Deno.test('fs streams: close callbacks settle with FileHandle close results inde
                         const expectedCode = rejects
                             ? 'EIO'
                             : stream instanceof ReadStream ? 'ERR_STREAM_PREMATURE_CLOSE' : null;
-                        const result = rejects ? failure : null;
                         const callbackResults = await callbacks;
                         deepStrictEqual(
                             callbackResults.map(error => error ? (error as NodeJS.ErrnoException).code : null),

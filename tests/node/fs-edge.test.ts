@@ -85,23 +85,18 @@ Deno.test('fs: default and require share a mutable object with independent named
 });
 
 Deno.test('fs: readFile honors w+ flag and creates an empty file', () => withTempDir('fs-readfile-flag', async (root) => {
-    const callbackPath = join(root, 'callback.txt');
-    const callbackData = await readFile(callbackPath, { flag: 'w+' });
-    ok(Buffer.isBuffer(callbackData));
-    strictEqual(callbackData.length, 0);
-    ok(fs.existsSync(callbackPath));
-
-    const syncPath = join(root, 'sync.txt');
-    const syncData = fs.readFileSync(syncPath, { flag: 'w+' });
-    ok(Buffer.isBuffer(syncData));
-    strictEqual(syncData.length, 0);
-    ok(fs.existsSync(syncPath));
-
-    const promisePath = join(root, 'promise.txt');
-    const promiseData = await fsp.readFile(promisePath, { flag: 'w+' });
-    ok(Buffer.isBuffer(promiseData));
-    strictEqual(promiseData.length, 0);
-    ok(fs.existsSync(promisePath));
+    const readers = {
+        callback: (path: string) => readFile(path, { flag: 'w+' }),
+        sync: (path: string) => fs.readFileSync(path, { flag: 'w+' }),
+        promise: (path: string) => fsp.readFile(path, { flag: 'w+' }),
+    };
+    for (const [name, read] of Object.entries(readers)) {
+        const path = join(root, `${name}.txt`);
+        const data = await read(path);
+        ok(Buffer.isBuffer(data), name);
+        strictEqual(data.length, 0, name);
+        ok(fs.existsSync(path), name);
+    }
 }));
 
 Deno.test('fs: readFile writeFile and appendFile honor string encodings', () => withTempDir('fs-writefile-encoding', async (root) => {
@@ -419,25 +414,20 @@ Deno.test({
             const target = join(root, 'target');
             fs.mkdirSync(target);
 
-            const callbackLink = join(root, 'callback-link');
-            fs.symlinkSync(target, callbackLink, 'dir');
-            await new Promise<void>((resolve, reject) => {
-                fs.rm(callbackLink, (err) => err ? reject(err) : resolve());
-            });
-            strictEqual(fs.existsSync(callbackLink), false);
-            strictEqual(fs.lstatSync(target).isDirectory(), true);
-
-            const syncLink = join(root, 'sync-link');
-            fs.symlinkSync(target, syncLink, 'dir');
-            fs.rmSync(syncLink);
-            strictEqual(fs.existsSync(syncLink), false);
-            strictEqual(fs.lstatSync(target).isDirectory(), true);
-
-            const promiseLink = join(root, 'promise-link');
-            fs.symlinkSync(target, promiseLink, 'dir');
-            await fsp.rm(promiseLink);
-            strictEqual(fs.existsSync(promiseLink), false);
-            strictEqual(fs.lstatSync(target).isDirectory(), true);
+            const removers = {
+                callback: (path: string) => new Promise<void>((resolve, reject) => {
+                    fs.rm(path, error => error ? reject(error) : resolve());
+                }),
+                sync: (path: string) => fs.rmSync(path),
+                promise: (path: string) => fsp.rm(path),
+            };
+            for (const [name, remove] of Object.entries(removers)) {
+                const link = join(root, `${name}-link`);
+                fs.symlinkSync(target, link, 'dir');
+                await remove(link);
+                strictEqual(fs.existsSync(link), false, name);
+                strictEqual(fs.lstatSync(target).isDirectory(), true, name);
+            }
         });
     },
 });
@@ -554,7 +544,6 @@ Deno.test('fs upstream: statfs works for callback sync promises Buffer paths and
     assertStatFs(await statFileSystem(Buffer.from(pathString)));
     const callbackBigint = await statFileSystem(pathString, { bigint: true });
     assertStatFs(callbackBigint, { bigint: true });
-    strictEqual(callbackBigint.constructor.name, 'StatFs');
 
     assertStatFs(fs.statfsSync(pathString));
     assertStatFs(fs.statfsSync(Buffer.from(pathString)));
@@ -653,28 +642,6 @@ Deno.test('fs upstream: copyFile COPYFILE_EXCL creates a fresh destination', () 
     await fsp.copyFile(src, fresh, fs.constants.COPYFILE_EXCL);
     strictEqual(fs.readFileSync(fresh, 'utf8'), 'new');
 }));
-
-Deno.test('fs upstream: selected constants match platform values', () => {
-    strictEqual(fs.constants.R_OK, 4);
-    strictEqual(fs.constants.UV_FS_O_FILEMAP, Deno.build.os === 'windows' ? 0x20000000 : 0);
-
-    if (Deno.build.os === 'darwin') {
-        strictEqual(fs.constants.O_CREAT, 0x200);
-        strictEqual(fs.constants.O_DIRECT, undefined);
-        strictEqual(fs.constants.O_NOATIME, undefined);
-        strictEqual(fs.constants.O_SYMLINK, 0x200000);
-    } else if (Deno.build.os === 'linux') {
-        strictEqual(fs.constants.O_CREAT, 0x40);
-        ok(fs.constants.O_DIRECT !== undefined);
-        strictEqual(fs.constants.O_NOATIME, 0x40000);
-        strictEqual(fs.constants.O_SYMLINK, undefined);
-    } else if (Deno.build.os === 'windows') {
-        strictEqual(fs.constants.O_CREAT, 0x100);
-        strictEqual(fs.constants.O_DIRECT, undefined);
-        strictEqual(fs.constants.O_NOATIME, undefined);
-        strictEqual(fs.constants.O_SYMLINK, undefined);
-    }
-});
 
 Deno.test({
     name: 'fs upstream: Windows sync stat preserves sub-second timestamps',

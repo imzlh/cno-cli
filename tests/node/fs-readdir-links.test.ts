@@ -172,39 +172,33 @@ Deno.test({
 });
 
 Deno.test({
-    name: 'fs links: recursive readdirSync descends into junctions and directory symlinks but not file symlinks',
+    name: 'fs links: recursive sync and callback readdir follow directory links but not file symlinks',
     ignore: !isWindows,
     async fn() {
         await withTempDir('fs-links-sync-rec', async (root) => {
             const { walk, have } = build(root);
             ok(have.jnc);
 
-            deepStrictEqual(sorted(fs.readdirSync(walk, { recursive: true })), followExpected(have));
+            const expected = followExpected(have);
+            for (const entries of [
+                fs.readdirSync(walk, { recursive: true }),
+                await readdirCb(walk, { recursive: true }),
+            ]) {
+                deepStrictEqual(sorted(entries), expected);
+            }
 
             // withFileTypes uses the same gate here — names are leaf basenames and
             // parentPath is the real container, so rebuild the relative path.
-            const dirents = fs.readdirSync(walk, { withFileTypes: true, recursive: true });
-            deepStrictEqual(dirents.map((d) => relOf(walk, d)).sort(), followExpected(have));
+            for (const dirents of [
+                fs.readdirSync(walk, { withFileTypes: true, recursive: true }),
+                await readdirCb(walk, { withFileTypes: true, recursive: true }) as fs.Dirent[],
+            ]) {
+                deepStrictEqual(dirents.map((d) => relOf(walk, d)).sort(), expected);
+            }
 
             // The junction's own subtree really is reachable through the link path.
             const viaLink = fs.readdirSync(join(walk, 'jnc'), { recursive: true });
             deepStrictEqual(sorted(viaLink), ['deep', 'deep/file3.txt', 'file2.txt']);
-        });
-    },
-});
-
-Deno.test({
-    name: 'fs links: recursive callback readdir matches recursive readdirSync for both gates',
-    ignore: !isWindows,
-    async fn() {
-        await withTempDir('fs-links-cb-rec', async (root) => {
-            const { walk, have } = build(root);
-            ok(have.jnc);
-
-            deepStrictEqual(sorted(await readdirCb(walk, { recursive: true })), followExpected(have));
-
-            const dirents = await readdirCb(walk, { withFileTypes: true, recursive: true }) as fs.Dirent[];
-            deepStrictEqual(dirents.map((d) => relOf(walk, d)).sort(), followExpected(have));
         });
     },
 });
