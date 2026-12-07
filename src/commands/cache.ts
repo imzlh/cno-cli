@@ -25,6 +25,7 @@ function localEntryDirectory(entry: string): string | null {
  * project's config when one invocation names entries from multiple projects.
  */
 function cacheProjectDir(entries: readonly string[], invocationDir: string): string {
+    if (entries.length === 0) return findProjectConfigDir(invocationDir) ?? invocationDir;
     const localDirs = entries
         .map(localEntryDirectory)
         .filter((dir): dir is string => dir !== null);
@@ -58,6 +59,15 @@ export async function runCache(
     const projectDir = cacheProjectDir(parsedEntries, invocationDir);
     const fileCfg = loadConfigFile(projectDir);
     const cfg = buildCacheConfig(fileCfg, flags, kernel?.config);
+    const entries = parsedEntries.slice();
+    // Local entries seed package deps (incl. dev tools) for import-map aliases.
+    if (files.length === 0 || parsedEntries.some(entry => !hasUrlScheme(entry) || /^file:/i.test(entry))) {
+        entries.push(...collectSpecifiers(projectDir, { denoImports: files.length === 0 }));
+    }
+    if (entries.length === 0) {
+        console.error(`${C.warn('⚠')} No imports in deno.json or dependencies in package.json`);
+        throw new CliExit(1);
+    }
     // npm lifecycle scripts (`node postinstall.mjs`) resolve node: against cacheDir/node
     await ensureNodePolyfills(typeof cfg.cacheDir === 'string' ? cfg.cacheDir : undefined);
     const app = createLoaderApplication(cfg, projectDir, { execution: false });
@@ -71,15 +81,6 @@ export async function runCache(
                 console.error(`  ${(e instanceof Error ? e.message : String(e))}`);
                 throw new CliExit(1);
             }
-        }
-        const entries = parsedEntries.slice();
-        // Local entries seed package deps (incl. dev tools) for import-map aliases.
-        if (files.length === 0 || parsedEntries.some(entry => !hasUrlScheme(entry) || /^file:/i.test(entry))) {
-            entries.push(...collectSpecifiers(projectDir, { denoImports: files.length === 0 }));
-        }
-        if (entries.length === 0) {
-            console.error(`${C.warn('⚠')} No imports in deno.json or dependencies in package.json`);
-            throw new CliExit(1);
         }
         await new CacheWorkflow(app).scan(entries, projectDir);
         console.log(`${C.green('✔')} ${app.resolver.lockSize} modules cached`);

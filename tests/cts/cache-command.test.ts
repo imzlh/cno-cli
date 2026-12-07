@@ -179,6 +179,63 @@ Deno.test('cache command: entry-mode specifier collection can exclude deno impor
     }
 });
 
+Deno.test('cache command: subdirectories rebuild the project lock and empty projects preserve it', async () => {
+    const root = makePosixTempDir('cache-nested-legacy-lock');
+    const project = join(root, 'project');
+    const nested = join(project, 'src');
+    const cacheDir = join(root, 'cache');
+    const lockPath = join(project, 'cts.lock');
+    const backupPath = lockPath + '.bak';
+    const dependency = joinPaths(project, 'dependency.ts');
+    const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
+    try {
+        mkdirSync(nested, { recursive: true });
+        prepareLocalSetupSource(nested);
+        writeFileSync(join(project, 'deno.json'), JSON.stringify({ imports: { dependency: './dependency.ts' } }));
+        writeFileSync(dependency, 'export const value = 1;\n');
+        const seed = new LockStore(project, false);
+        seed.setModule({ specPath: 'npm:legacy@1.0.0/index.js', localPath: dependency, fileKind: 'source' });
+        seed.close();
+        const original = readFileSync(lockPath);
+        original.writeUInt32BE(0, 60);
+        writeFileSync(lockPath, original);
+
+        const cache = async () => {
+            const output = await new Deno.Command(execPath, {
+                args: ['cache', '--silent', '--no-oxc', '--ignore-scripts', `--cache-dir=${cacheDir}`],
+                cwd: nested,
+                stdout: 'piped',
+                stderr: 'piped',
+            }).output();
+            return { code: output.code, text: decoder.decode(output.stdout) + decoder.decode(output.stderr) };
+        };
+        const rebuilt = await cache();
+        strictEqual(rebuilt.code, 0, rebuilt.text);
+        strictEqual(Buffer.compare(readFileSync(backupPath), original), 0);
+        strictEqual(existsSync(join(nested, 'cts.lock')), false);
+        const lock = new LockStore(project, true);
+        try {
+            strictEqual(lock.findModuleSpecsByPrefix('file:').some(spec => lock.getModule(spec)?.localPath === dependency), true);
+        } finally {
+            lock.close();
+        }
+        const reopened = await cache();
+        strictEqual(reopened.code, 0, reopened.text);
+        strictEqual(reopened.text.includes('unsupported lock schema'), false, reopened.text);
+        strictEqual(Buffer.compare(readFileSync(backupPath), original), 0);
+
+        writeFileSync(join(project, 'deno.json'), '{}\n');
+        writeFileSync(lockPath, original);
+        const empty = await cache();
+        strictEqual(empty.code, 1, empty.text);
+        strictEqual(empty.text.includes('No imports'), true, empty.text);
+        strictEqual(Buffer.compare(readFileSync(lockPath), original), 0);
+        strictEqual(Buffer.compare(readFileSync(backupPath), original), 0);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
 Deno.test('cache command: absolute entry discovers its project config and runs frozen outside the invocation cwd', async () => {
     const root = makePosixTempDir('cache-absolute-entry-config');
     const caller = join(root, 'caller');
