@@ -105,19 +105,20 @@ Deno.test('inspector client: stale socket close cannot reject requests on a reco
     });
 });
 
-Deno.test('inspector client: an active connection failure preserves its error and permits retry', async () => {
+Deno.test('inspector client: preserves connection failures and protocol error codes after retry', async () => {
     await withTransport(async (client, mock) => {
         const failure = new Error('attach failed');
         mock.open = () => Promise.reject(failure);
         await rejects(client.post('Runtime.enable'), error => error === failure);
         mock.open = () => Promise.resolve('ws://127.0.0.1:9229');
-        const response = client.post('Runtime.enable');
+        const response = client.post('Nope.missing');
         await tick();
         const socket = mock.sockets[0]!;
         socket.open();
         await tick();
         const request = JSON.parse(socket.sent[0]!);
-        socket.onmessage?.({ data: JSON.stringify({ id: request.id, result: { connected: true } }) });
-        strictEqual((await response).connected, true);
+        socket.onmessage?.({ data: JSON.stringify({ id: request.id, error: { code: -32601, message: 'Unknown CDP method: Nope.missing' } }) });
+        await rejects(response,
+            (error: unknown) => error instanceof Error && Reflect.get(error, 'code') === -32601);
     });
 });

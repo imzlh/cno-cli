@@ -1,10 +1,9 @@
-import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { CdpChannel, handleDevToolsConnection, type ConnectionDeps } from '../../src/inspector/worker/connection';
 import { CDPDispatcher, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
 import { RuntimeDomain } from '../../src/inspector/domains/runtime';
 import { TargetDomain } from '../../src/inspector/domains/target';
 import { ConsoleDomain } from '../../src/inspector/domains/console';
-import { InspectorProtocolClient } from '../../cno/src/node/inspector/client';
 import { DebuggerDomain } from '../../src/inspector/domains/debugger';
 import { FetchDomain } from '../../src/inspector/domains/fetch';
 import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
@@ -351,12 +350,6 @@ Deno.test('cdp: Target domain reports the same target type as discovery', async 
     };
     // discovery listEntry.type is "node" (Node-shaped inspector surface)
     strictEqual(targets.targetInfos[0]?.type, 'node');
-});
-
-Deno.test('cdp: node inspector client preserves protocol error codes', async () => {
-    const client = new InspectorProtocolClient();
-    await rejects(() => client.post('Nope.missing'),
-        (error: unknown) => error instanceof Error && Reflect.get(error, 'code') === -32601);
 });
 
 Deno.test('cdp: Console.enable does not replay already emitted live messages', async () => {
