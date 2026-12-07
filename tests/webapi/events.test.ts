@@ -16,16 +16,6 @@ Deno.test('Event and CustomEvent: types flags and detail', () => {
     strictEqual(custom.detail.status, 'ok');
 });
 
-// --- 5. Event preventDefault only works when cancelable --------------------
-
-Deno.test('Event: preventDefault only when cancelable', () => {
-    for (const cancelable of [true, false]) {
-        const event = new Event('x', { cancelable });
-        event.preventDefault();
-        strictEqual(event.defaultPrevented, cancelable);
-    }
-});
-
 Deno.test('ErrorEvent upstream: defaults and init fields', () => {
     const defaultEvent = new ErrorEvent('error');
     strictEqual(defaultEvent.type, 'error');
@@ -74,24 +64,6 @@ Deno.test('EventTarget: dispatch snapshots listeners in registration order', () 
     deepStrictEqual(order, [1, 2, 3, 1, 2, 3, 4]);
 });
 
-Deno.test('EventTarget upstream: dispatch sets target and currentTarget', () => {
-    const target = new EventTarget();
-    const event = new Event('targeted');
-    strictEqual(event.eventPhase, Event.NONE);
-    strictEqual(event.target, null);
-    strictEqual(event.currentTarget, null);
-
-    target.addEventListener('targeted', (dispatched) => {
-        strictEqual(dispatched, event);
-        strictEqual(dispatched.target, target);
-        strictEqual(dispatched.currentTarget, target);
-    });
-
-    strictEqual(target.dispatchEvent(event), true);
-    strictEqual(event.target, target);
-    strictEqual(event.currentTarget, null);
-});
-
 Deno.test('EventTarget upstream: object listeners and capture matching removal', () => {
     const target = new EventTarget();
     const event = new Event('object-listener');
@@ -99,6 +71,7 @@ Deno.test('EventTarget upstream: object listeners and capture matching removal',
     const listener = {
         handleEvent(dispatched: Event) {
             strictEqual(dispatched, event);
+            strictEqual(dispatched.target, target);
             callCount++;
         },
     };

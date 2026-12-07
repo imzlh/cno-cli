@@ -15,11 +15,7 @@ function newHooks(): Hooks {
 
 Deno.test('inspector cleanup: a throwing console restore cannot retain network hooks', () => {
     const hooks = newHooks();
-    const originalConsole = Object.getOwnPropertyDescriptor(globalThis.console, 'log')!;
-    const originals = new Map<PropertyKey, PropertyDescriptor>();
-    for (const key of Reflect.ownKeys(globalThis.console)) {
-        originals.set(key, Object.getOwnPropertyDescriptor(globalThis.console, key)!);
-    }
+    const originals = Object.getOwnPropertyDescriptors(globalThis.console);
     hooks.installAll();
     try {
         for (const [source, hook] of [['fetch', getFetchHook()], ['serve', getServeHook()]] as const) {
@@ -35,7 +31,7 @@ Deno.test('inspector cleanup: a throwing console restore cannot retain network h
         strictEqual(retained.liveServeStreamCount, 1);
         Object.defineProperty(globalThis.console, 'log', {
             configurable: true,
-            get: () => originalConsole.value,
+            get: () => originals.log.value,
             set: () => { throw new Error('console restoration failed'); },
         });
         throws(() => hooks.teardown(), AggregateError, 'cleanup failures must remain observable');
@@ -47,9 +43,9 @@ Deno.test('inspector cleanup: a throwing console restore cannot retain network h
         for (const count of Object.values(hooks.memoryUsage())) strictEqual(count, 0);
     } finally {
         for (const key of Reflect.ownKeys(globalThis.console)) {
-            if (!originals.has(key)) Reflect.deleteProperty(globalThis.console, key);
+            if (!Object.hasOwn(originals, key)) Reflect.deleteProperty(globalThis.console, key);
         }
-        for (const [key, descriptor] of originals) Object.defineProperty(globalThis.console, key, descriptor);
+        Object.defineProperties(globalThis.console, originals);
         hooks.teardown();
     }
 });

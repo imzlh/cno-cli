@@ -44,32 +44,6 @@ Deno.test('webapi upstream: EventTarget removeEventListener matches listener and
     strictEqual(count, 4);
 });
 
-Deno.test('webapi upstream: EventTarget object listeners target persistence and listener snapshot', () => {
-    const target = new EventTarget();
-    const event = new Event('foo');
-    let count = 0;
-    const seenTargets: Array<EventTarget | null> = [];
-    const listener = {
-        handleEvent(e: Event) {
-            seenTargets.push(e.target);
-            count++;
-            target.addEventListener('foo', () => { count++; });
-        },
-    };
-
-    strictEqual(Object.prototype.toString.call(target), '[object EventTarget]');
-    target.addEventListener('foo', listener);
-    target.dispatchEvent(event);
-    strictEqual(count, 1);
-    strictEqual(event.target, target);
-    strictEqual(event.currentTarget, null);
-    deepStrictEqual(seenTargets, [target]);
-
-    target.removeEventListener('foo', listener);
-    target.dispatchEvent(new Event('foo'));
-    strictEqual(count, 2);
-});
-
 Deno.test('webapi upstream: EventTarget subclass object-prototype event names and duplicate listeners', () => {
     class NicerEventTarget extends EventTarget {}
 
@@ -91,20 +65,29 @@ Deno.test('webapi upstream: EventTarget subclass object-prototype event names an
 Deno.test('webapi upstream: EventTarget dispatch tracks phase target and cancelation result', () => {
     const target = new EventTarget();
     const cancelable = new Event('phase', { cancelable: true });
-    const seen: Array<[EventTarget | null, EventTarget | null, number]> = [];
+    strictEqual(cancelable.eventPhase, Event.NONE);
+    strictEqual(cancelable.target, null);
+    strictEqual(cancelable.currentTarget, null);
+    const seen: Array<[Event, EventTarget | null, EventTarget | null, number]> = [];
 
     target.addEventListener('phase', (event) => {
-        seen.push([event.target, event.currentTarget, event.eventPhase]);
+        strictEqual(event.target, target);
+        strictEqual(event.currentTarget, target);
+        seen.push([event, event.target, event.currentTarget, event.eventPhase]);
         event.preventDefault();
     });
 
     strictEqual(target.dispatchEvent(cancelable), false);
-    deepStrictEqual(seen, [[target, target, Event.AT_TARGET]]);
+    deepStrictEqual(seen, [[cancelable, target, target, Event.AT_TARGET]]);
+    strictEqual(seen[0][0], cancelable);
+    strictEqual(cancelable.defaultPrevented, true);
     strictEqual(cancelable.target, target);
     strictEqual(cancelable.currentTarget, null);
     strictEqual(cancelable.eventPhase, Event.NONE);
 
-    strictEqual(target.dispatchEvent(new Event('phase')), true);
+    const nonCancelable = new Event('phase');
+    strictEqual(target.dispatchEvent(nonCancelable), true);
+    strictEqual(nonCancelable.defaultPrevented, false);
 });
 
 Deno.test('webapi upstream: EventTarget stopPropagation keeps same-target listeners but stopImmediatePropagation stops them', () => {
