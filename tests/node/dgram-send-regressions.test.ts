@@ -1,5 +1,6 @@
 import { strictEqual, throws } from 'node:assert';
 import { createSocket, type Socket } from 'node:dgram';
+import { withTimeout } from '../_helpers/timeout';
 
 async function bind(socket: Socket, address: string): Promise<void> {
     await new Promise<void>((resolve, reject) => {
@@ -9,26 +10,16 @@ async function bind(socket: Socket, address: string): Promise<void> {
 }
 
 async function exchange(receiver: Socket, send: (callback: (error: Error | null, bytes: number) => void) => void): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        const message = new Promise<string>((resolve, reject) => {
-            receiver.once('message', data => resolve(data.toString()));
-            receiver.once('error', reject);
-        });
-        const sent = new Promise<number>((resolve, reject) => {
-            send((error, bytes) => error ? reject(error) : resolve(bytes));
-        });
-        const result = await Promise.race([
-            Promise.all([message, sent]),
-            new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error('send callback or datagram did not arrive')), 3000);
-            }),
-        ]);
-        strictEqual(result[0], 'xy');
-        strictEqual(result[1], 2);
-    } finally {
-        clearTimeout(timer);
-    }
+    const message = new Promise<string>((resolve, reject) => {
+        receiver.once('message', data => resolve(data.toString()));
+        receiver.once('error', reject);
+    });
+    const sent = new Promise<number>((resolve, reject) => {
+        send((error, bytes) => error ? reject(error) : resolve(bytes));
+    });
+    const result = await withTimeout(Promise.all([message, sent]), 3000, 'send callback or datagram did not arrive');
+    strictEqual(result[0], 'xy');
+    strictEqual(result[1], 2);
 }
 
 Deno.test('dgram: connected offset/length sends invoke their callback', async () => {
