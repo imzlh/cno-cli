@@ -89,6 +89,35 @@ Deno.test('fs.promises.FileHandle: positioned writes flush before an idempotent 
     }
 }));
 
+Deno.test('fs.promises.FileHandle: compound writes honor encoding and signals at the current offset', async () => {
+    for (const method of ['writeFile', 'appendFile'] as const) {
+        await withFile(`${method}-options.txt`, 'abcdef', async path => {
+            const handle = await open(path, 'r+');
+            try {
+                await handle.read(Buffer.alloc(2), 0, 2, null);
+                const reason = new Error('cancel compound write');
+                const signal = AbortSignal.abort(reason);
+                for (const data of ['', 'CHANGED']) {
+                    await rejects(handle[method](data, { signal }), error => {
+                        ok(error instanceof Error);
+                        strictEqual(error.name, 'AbortError');
+                        strictEqual((error as NodeJS.ErrnoException).code, 'ABORT_ERR');
+                        strictEqual(error.cause, reason);
+                        return true;
+                    });
+                }
+                await rejects(handle[method]('ignored', { signal: null as unknown as AbortSignal }), { code: 'ERR_INVALID_ARG_TYPE' });
+                strictEqual(await readFile(path, 'utf8'), 'abcdef');
+                await handle[method]('3132', 'hex');
+                await handle[method]('3334', { encoding: 'hex' });
+                strictEqual(await readFile(path, 'utf8'), 'ab1234');
+            } finally {
+                await handle.close();
+            }
+        });
+    }
+});
+
 Deno.test('fs.promises.FileHandle: truncate shortens the file', () => withFile('d.txt', '1234567890', async (path) => {
     const fh = await open(path, 'r+');
     try {
@@ -232,32 +261,48 @@ Deno.test('fs.promises.FileHandle: close shares the drain then invalidates befor
 
 Deno.test('fs.promises.FileHandle: short-write loops retain their reference through every native write', async () => {
     for (const method of ['writeFile', 'appendFile', 'writev'] as const) {
-        const gate = Promise.withResolvers<number>();
-        const chunks: string[] = [];
-        let closeCalls = 0;
-        const handle = createFileHandle(42, nativeFileHandle({
-            write(buffer) {
-                chunks.push(decodeUtf8(buffer.subarray(0, 1)));
-                return chunks.length === 1 ? gate.promise : Promise.resolve(1);
-            },
-            async close() { closeCalls++; },
-        }));
-        const writing = method === 'writev'
-            ? handle.writev([Buffer.from('ab'), Buffer.from('cd')])
-            : handle[method]('abcd');
-        const closing = handle.close();
-        strictEqual(closeCalls, 0);
-        gate.resolve(1);
-        await writing;
-        await closing;
-        strictEqual(chunks.join(''), 'abcd');
-        strictEqual(closeCalls, 1);
-        strictEqual(handle.fd, -1);
+        for (const abort of method === 'writev' ? [false] : [false, true]) {
+            const gate = Promise.withResolvers<number>();
+            const chunks: string[] = [];
+            const controller = new AbortController();
+            const reason = new Error('cancel short write');
+            let closeCalls = 0;
+            const handle = createFileHandle(42, nativeFileHandle({
+                write(buffer) {
+                    chunks.push(decodeUtf8(buffer.subarray(0, 1)));
+                    return chunks.length === 1 ? gate.promise : Promise.resolve(1);
+                },
+                async close() { closeCalls++; },
+            }));
+            const writing = method === 'writev'
+                ? handle.writev([Buffer.from('ab'), Buffer.from('cd')])
+                : handle[method]('abcd', { signal: controller.signal });
+            const result = abort ? rejects(writing, { name: 'AbortError', code: 'ABORT_ERR', cause: reason }) : writing;
+            const closing = handle.close();
+            try {
+                strictEqual(closeCalls, 0);
+                if (abort) {
+                    controller.abort(reason);
+                    await Promise.resolve();
+                    strictEqual(closeCalls, 0);
+                    strictEqual(handle.fd, 42);
+                }
+                gate.resolve(1);
+                await result;
+                await closing;
+                strictEqual(chunks.join(''), abort ? 'a' : 'abcd');
+                strictEqual(closeCalls, 1);
+                strictEqual(handle.fd, -1);
+            } finally {
+                gate.resolve(1);
+                await closing;
+            }
+        }
     }
 });
 
 Deno.test('fs.promises.FileHandle: operation references cover promise hooks and observable conversions', async () => {
-    for (const reentry of ['init', 'settled', 'read-options', 'stat-options'] as const) {
+    for (const reentry of ['init', 'settled', 'read-options', 'write-options', 'write-encoding', 'stat-options'] as const) {
         const nativeWrite = Promise.withResolvers<number>();
         let closeCalls = 0;
         const handle = createFileHandle(42, nativeFileHandle({
@@ -265,7 +310,7 @@ Deno.test('fs.promises.FileHandle: operation references cover promise hooks and 
             async close() { closeCalls++; },
         }));
         const previous = engine.promiseHook();
-        const conversionFailure = new Error('read options failed');
+        const conversionFailure = new Error('options conversion failed');
         let closing: Promise<void> | undefined;
         let reentered = false;
         let fdDuringClose: number | undefined;
@@ -298,6 +343,12 @@ Deno.test('fs.promises.FileHandle: operation references cover promise hooks and 
             } else if (reentry === 'read-options') {
                 const reading = handle.read({ get buffer(): ArrayBufferView { startClose(); throw conversionFailure; } });
                 await rejects(reading, error => error === conversionFailure);
+            } else if (reentry === 'write-options') {
+                const writing = handle.writeFile('a', { get signal(): AbortSignal { startClose(); throw conversionFailure; } });
+                await rejects(writing, error => error === conversionFailure);
+            } else if (reentry === 'write-encoding') {
+                const encoding = { toString() { startClose(); throw conversionFailure; } } as unknown as BufferEncoding;
+                await rejects(handle.appendFile('a', { encoding }), error => error === conversionFailure);
             } else {
                 const stat = await handle.stat({ get bigint() { startClose(); return true; } });
                 strictEqual(stat.size, 3n);
