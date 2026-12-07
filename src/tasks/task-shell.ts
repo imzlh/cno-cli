@@ -55,6 +55,7 @@ function lex(script: string): TaskToken[] | null {
     let quoted = false;
     let started = false;
     let lit = '';
+    let quote: "'" | '"' | null = null;
 
     const pushLit = () => {
         if (lit) {
@@ -78,56 +79,45 @@ function lex(script: string): TaskToken[] | null {
     while (i < script.length) {
         const ch = script.charAt(i);
 
-        // Single quotes: everything literal until the closing quote.
-        if (ch === "'") {
-            started = true;
-            quoted = true;
+        if (quote !== null) {
+            if (ch === quote) { quote = null; i++; continue; }
+            if (quote === "'") { lit += ch; i++; continue; }
+            // Double quotes: $VAR expands; \" \\ \$ escape; other backslashes literal.
+            if (ch === '\\') {
+                const next = script.charAt(i + 1);
+                if (next === '\n' || next === '\r' && script.charAt(i + 2) === '\n') {
+                    i += next === '\n' ? 2 : 3;
+                    continue;
+                }
+                if (next === '"' || next === '\\' || next === '$' || next === '`') {
+                    lit += next;
+                    i += 2;
+                    continue;
+                }
+                lit += '\\';
+                i++;
+                continue;
+            }
+            if (ch === '`') return null;
+            if (ch === '$') {
+                const read = readVar(script, i);
+                if (read === null) return null;      // $( … ) — unsupported
+                if (read === undefined) { lit += '$'; i++; continue; }  // literal $
+                pushLit();
+                parts.push({ kind: 'var', name: read.name, quoted: true });
+                i = read.next;
+                continue;
+            }
+            lit += ch;
             i++;
-            const close = script.indexOf("'", i);
-            if (close === -1) return null; // unterminated
-            lit += script.slice(i, close);
-            i = close + 1;
             continue;
         }
 
-        // Double quotes: $VAR expands; \" \\ \$ escape; other backslashes literal.
-        if (ch === '"') {
+        if (ch === "'" || ch === '"') {
             started = true;
             quoted = true;
+            quote = ch;
             i++;
-            let closed = false;
-            while (i < script.length) {
-                const c = script.charAt(i);
-                if (c === '"') { closed = true; i++; break; }
-                if (c === '\\') {
-                    const next = script.charAt(i + 1);
-                    if (next === '\n' || next === '\r' && script.charAt(i + 2) === '\n') {
-                        i += next === '\n' ? 2 : 3;
-                        continue;
-                    }
-                    if (next === '"' || next === '\\' || next === '$' || next === '`') {
-                        lit += next;
-                        i += 2;
-                        continue;
-                    }
-                    lit += '\\';
-                    i++;
-                    continue;
-                }
-                if (c === '`') return null;
-                if (c === '$') {
-                    const read = readVar(script, i);
-                    if (read === null) return null;      // $( … ) — unsupported
-                    if (read === undefined) { lit += '$'; i++; continue; }  // literal $
-                    pushLit();
-                    parts.push({ kind: 'var', name: read.name, quoted: true });
-                    i = read.next;
-                    continue;
-                }
-                lit += c;
-                i++;
-            }
-            if (!closed) return null; // unterminated
             continue;
         }
 
@@ -192,6 +182,7 @@ function lex(script: string): TaskToken[] | null {
         lit += ch;
         i++;
     }
+    if (quote !== null) return null;
     endWord();
     return tokens;
 }
