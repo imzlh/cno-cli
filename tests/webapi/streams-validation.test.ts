@@ -131,16 +131,13 @@ Deno.test('ReadableStream: source type accepts bytes or absence and rejects unkn
 
 // --- 7. getReader mode enum ----------------------------------------------
 
-Deno.test('ReadableStream: byob reader request is a TypeError', () => {
+Deno.test('ReadableStream: invalid reader modes and locked tee or pipe operations fail', async () => {
     const rs = new ReadableStream({ start(c) { c.close(); } });
-    // Unimplemented (no byte-stream controller), but it must fail as the spec's
-    // TypeError rather than a bare Error, so feature detection can branch on it.
     throws(() => rs.getReader({ mode: 'byob' }), TypeError);
-});
-
-Deno.test('ReadableStream: invalid getReader mode is a TypeError', () => {
-    throws(() => new ReadableStream({ start(c) { c.close(); } }).getReader({ mode: 'nonsense' as never }),
-        TypeError);
+    throws(() => rs.getReader({ mode: 'nonsense' as never }), TypeError);
+    rs.getReader({});
+    throws(() => rs.tee(), TypeError);
+    await rejects(() => withTimeout(rs.pipeTo(new WritableStream({})), 4000, 'locked pipeTo'), TypeError);
 });
 
 // --- 8. DecompressionStream must report bad input, not hang --------------
@@ -700,12 +697,6 @@ Deno.test('ReadableStream.tee: source cancel runs only once both branches cancel
     strictEqual(reason, 'ra,rb', 'source cancel receives both branch reasons');
 });
 
-Deno.test('ReadableStream.tee: tee on a locked stream throws', () => {
-    const rs = new ReadableStream({ start(c) { c.close(); } });
-    rs.getReader({});
-    throws(() => rs.tee(), TypeError);
-});
-
 Deno.test('pipeTo: source errors abort the destination unless preventAbort is set', async () => {
     for (const preventAbort of [false, true]) {
         const reason = new Error('src-bad');
@@ -764,12 +755,6 @@ for (const preventClose of [false, true]) {
         ok(!rs.locked && !ws.locked, 'both ends must unlock when the pipe finishes');
     });
 }
-
-Deno.test('pipeTo: piping a locked source rejects', async () => {
-    const rs = new ReadableStream({ start(c) { c.close(); } });
-    rs.getReader();
-    await rejects(() => withTimeout(rs.pipeTo(new WritableStream({})), 4000, 'locked pipeTo'), TypeError);
-});
 
 Deno.test('TransformStream: errors preserve both ends and prevent transforms after error', async () => {
     for (const reason of [undefined, null, false, { marker: 'transform-error' }]) {

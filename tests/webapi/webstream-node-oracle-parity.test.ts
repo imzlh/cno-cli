@@ -15,11 +15,8 @@
 // The un-ignored tests interleaved below guard the behaviour that must NOT regress
 // while those defects are being fixed.
 import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
-import { createHash } from 'node:crypto';
 import http from 'node:http';
 
-const sha = (b: Uint8Array | string): string =>
-    createHash('sha256').update(b as never).digest('hex').slice(0, 16);
 const hex = (b: Uint8Array): string =>
     Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 
@@ -268,7 +265,7 @@ Deno.test({
 // ============================================================================
 
 Deno.test({
-    name: 'node oracle: redirect:manual leaves redirected=false',
+    name: 'node oracle: redirect manual, follow and error modes preserve their behavior',
     timeout: 30000,
 }, async () => {
     const server = http.createServer((req: { url?: string; headers: Record<string, string | string[] | undefined>; on: (e: string, f: (...a: never[]) => void) => void }, res: { writeHead: (s: number, h?: Record<string, string>) => void; end: (b?: string) => void }) => {
@@ -284,22 +281,6 @@ Deno.test({
         strictEqual(r.headers.get('location'), '/text');
         strictEqual(r.redirected, false, 'no redirect was followed, so redirected must be false');
         strictEqual(r.type, 'basic');
-    } finally {
-        clearInterval(keepalive);
-        server.close();
-    }
-});
-
-// GUARD (not ignored): redirect:follow and redirect:error must keep working.
-Deno.test({ name: 'guard: redirect follow and error modes still behave', timeout: 30000 }, async () => {
-    const server = http.createServer((req: { url?: string; headers: Record<string, string | string[] | undefined>; on: (e: string, f: (...a: never[]) => void) => void }, res: { writeHead: (s: number, h?: Record<string, string>) => void; end: (b?: string) => void }) => {
-        if (req.url === '/redirect') { res.writeHead(302, { location: '/text' }); res.end(); }
-        else { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('plain-text-body'); }
-    });
-    const keepalive = setInterval(() => { }, 50);
-    try {
-        await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-        const port = (server.address() as { port: number }).port;
         const followed = await fetch(`http://127.0.0.1:${port}/redirect`);
         strictEqual(followed.status, 200);
         strictEqual(followed.redirected, true, 'a followed redirect must set redirected');
@@ -443,32 +424,21 @@ Deno.test('guard: a type:bytes stream still reads through a default reader', asy
 // ============================================================================
 
 Deno.test({
-    name: 'node oracle: a quote in a FormData field name survives a round-trip',
+    name: 'node oracle: quotes in FormData field names and filenames survive a round-trip',
     ignore: true,
 }, async () => {
     const fd = new FormData();
     fd.append('has"quote', 'v1');
+    fd.append('f', new Blob(['x']), 'na"me.txt');
     const r = new Response(fd);
     const ct = r.headers.get('content-type')!;
     const raw = new TextDecoder().decode(await r.arrayBuffer());
     ok(raw.includes('name="has%22quote"'),
         `the quote must be percent-encoded on the wire, got: ${JSON.stringify(raw.slice(0, 120))}`);
-    const back = await new Response(raw, { headers: { 'content-type': ct } }).formData();
-    strictEqual(back.get('has"quote'), 'v1', 'the field name must round-trip intact');
-});
-
-Deno.test({
-    name: 'node oracle: a quote in a FormData filename survives a round-trip',
-    ignore: true,
-}, async () => {
-    const fd = new FormData();
-    fd.append('f', new Blob(['x']), 'na"me.txt');
-    const r = new Response(fd);
-    const ct = r.headers.get('content-type')!;
-    const raw = new TextDecoder().decode(await r.arrayBuffer());
     ok(raw.includes('filename="na%22me.txt"'),
         `the filename quote must be percent-encoded, got: ${JSON.stringify(raw.slice(0, 160))}`);
     const back = await new Response(raw, { headers: { 'content-type': ct } }).formData();
+    strictEqual(back.get('has"quote'), 'v1', 'the field name must round-trip intact');
     strictEqual((back.get('f') as File).name, 'na"me.txt');
 });
 
@@ -510,28 +480,23 @@ Deno.test('guard: multipart wire format stays byte-identical to node', async () 
         + '--<B>--\r\n');
 });
 
-Deno.test('guard: CRLF and unicode in FormData VALUES still round-trip', async () => {
+Deno.test('guard: FormData preserves CRLF, unicode and binary payloads in a round-trip', async () => {
     // Values are already correct in both runtimes; only names/filenames are affected.
+    const bin = new Uint8Array(1024);
+    for (let i = 0; i < bin.length; i++) bin[i] = (i * 7 + 13) & 0xff;
+    const expected = bin.slice();
     const fd = new FormData();
     fd.append('nl', 'line1\r\nline2');
     fd.append('uni', 'café-日本');
     fd.append('semi;colon', 'a;b');
+    fd.append('blob', new Blob([bin], { type: 'application/octet-stream' }), 'b.bin');
     const back = await new Response(fd).formData();
     strictEqual(back.get('nl'), 'line1\r\nline2');
     strictEqual(back.get('uni'), 'café-日本');
     strictEqual(back.get('semi;colon'), 'a;b');
-});
-
-Deno.test('guard: a 1 KiB binary FormData payload stays byte-exact', async () => {
-    const bin = new Uint8Array(1024);
-    for (let i = 0; i < bin.length; i++) bin[i] = (i * 7 + 13) & 0xff;
-    const expect = sha(bin);
-    const fd = new FormData();
-    fd.append('blob', new Blob([bin], { type: 'application/octet-stream' }), 'b.bin');
-    const back = await new Response(fd).formData();
     const file = back.get('blob') as File;
     const got = new Uint8Array(await file.arrayBuffer());
     strictEqual(got.byteLength, 1024);
-    strictEqual(sha(got), expect, 'the binary payload must survive multipart byte for byte');
+    deepStrictEqual(got, expected, 'the binary payload must survive multipart byte for byte');
     strictEqual(file.name, 'b.bin');
 });
