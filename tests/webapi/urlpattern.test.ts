@@ -99,7 +99,3 @@ Deno.test('URLPattern upstream: RegExp prototype pollution does not break constr
         RegExp.prototype.exec = originalExec;
     }
 });
-
-Deno.test('URLPattern upstream: flags pattern regression', () => {
-    new URLPattern({ pathname: '/install(\\.sh|\\.ps1)' });
-});

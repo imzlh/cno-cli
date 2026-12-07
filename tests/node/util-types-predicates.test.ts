@@ -14,14 +14,11 @@ Deno.test('util.types: isBigIntObject exists and distinguishes boxed BigInt', ()
     strictEqual(types.isBigIntObject(null), false);
 });
 
-Deno.test('util.types: isFloat16Array exists', () => {
+Deno.test('util.types: isFloat16Array distinguishes typed array kinds', () => {
     strictEqual(types.isFloat16Array(new Float32Array(1)), false);
     strictEqual(types.isFloat16Array(new Float64Array(1)), false);
     strictEqual(types.isFloat16Array({}), false);
-    // Only assert the positive case where the engine actually has Float16Array.
-    const F16 = (globalThis as Record<string, unknown>).Float16Array as
-        (new (n: number) => object) | undefined;
-    if (typeof F16 === 'function') strictEqual(types.isFloat16Array(new F16(1)), true);
+    strictEqual(types.isFloat16Array(new Float16Array(1)), true);
 });
 
 Deno.test('util.types: no predicate throws on a revoked proxy', () => {

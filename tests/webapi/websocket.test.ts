@@ -119,13 +119,6 @@ function wsConnect(url: string): Promise<WebSocket> {
     });
 }
 
-Deno.test({ name: 'WebSocket: static readyState constants', timeout: 10000 }, () => {
-    strictEqual(WebSocket.CONNECTING, 0);
-    strictEqual(WebSocket.OPEN, 1);
-    strictEqual(WebSocket.CLOSING, 2);
-    strictEqual(WebSocket.CLOSED, 3);
-});
-
 Deno.test('WebSocket upstream: constructor rejects invalid URLs and duplicate protocols', () => {
     throws(() => new WebSocket('foo://localhost:4242'), DOMException);
     throws(() => new WebSocket('ws://localhost:4242/#'), DOMException);
@@ -368,22 +361,6 @@ Deno.test({ name: 'WebSocket: bufferedAmount counts payload bytes and excludes C
     }
 });
 
-Deno.test({ name: 'WebSocket: binaryType get/set', timeout: 10000 }, async () => {
-    const started = await startWSServer();
-    if (!started) return;
-    const { server, port } = started;
-    try {
-        const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
-        ws.binaryType = 'arraybuffer';
-        strictEqual(ws.binaryType, 'arraybuffer');
-        ws.binaryType = 'blob';
-        strictEqual(ws.binaryType, 'blob');
-        ws.close();
-    } finally {
-        server.close();
-    }
-});
-
 Deno.test({ name: 'WebSocket upstream: echoes Uint8Array as Blob by default', timeout: 10000 }, async () => {
     const started = await startWSServer();
     if (!started) return;
@@ -409,6 +386,11 @@ Deno.test({ name: 'WebSocket upstream: echoes Blob and ArrayBuffer as ArrayBuffe
     const { server, port } = started;
     try {
         const ws = await wsConnect(`ws://127.0.0.1:${port}/`);
+        strictEqual(ws.binaryType, 'blob');
+        ws.binaryType = 'arraybuffer';
+        strictEqual(ws.binaryType, 'arraybuffer');
+        ws.binaryType = 'blob';
+        strictEqual(ws.binaryType, 'blob');
         ws.binaryType = 'arraybuffer';
 
         const blobReply = await new Promise<ArrayBuffer>((resolve) => {

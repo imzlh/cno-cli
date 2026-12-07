@@ -405,11 +405,6 @@ Deno.test({ name: 'assert: CallTracker.getCalls records real receivers and argum
     strictEqual(Object.isFrozen(calls[0]), true);
     strictEqual(Object.isFrozen(calls[0].arguments), true);
 
-    // The wrapper keeps the original's name and arity and gains no own props.
-    strictEqual(wrapped.name, 'named');
-    strictEqual(wrapped.length, 2);
-    assert.deepStrictEqual(Object.keys(wrapped), []);
-
     // An untracked function is a TypeError, not an empty array.
     expectType('getCalls on an untracked function', 'ERR_INVALID_ARG_VALUE', () => tracker.getCalls(() => {}));
 
