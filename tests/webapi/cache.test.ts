@@ -26,8 +26,6 @@ import { deepStrictEqual, rejects, strictEqual, ok, throws } from 'node:assert';
 // byte-identical Node message, so these tests were converted from relative to
 // absolute keys. They previously asserted pre-fix behaviour, where `this.url`
 // was assigned the raw input unparsed.
-const BASE = 'https://cache-test.example';
-
 async function withCache(name: string, run: (cache: Cache) => Promise<void>): Promise<void> {
     const cache = await caches.open(name);
     try {
@@ -37,39 +35,11 @@ async function withCache(name: string, run: (cache: Cache) => Promise<void>): Pr
     }
 }
 
-Deno.test('Cache: put overwrites previous entry', async () => {
-    const c = await caches.open('test-cache-4');
-    await c.put(`${BASE}/x`, new Response('v1'));
-    await c.put(`${BASE}/x`, new Response('v2'));
-    const r = await c.match(`${BASE}/x`);
-    strictEqual(await r!.text(), 'v2');
-});
-
-Deno.test('Cache: delete removes entry', async () => {
-    const c = await caches.open('test-cache-5');
-    await c.put(`${BASE}/d`, new Response('data'));
-    ok(await c.delete(`${BASE}/d`), 'delete must return true');
-    strictEqual(await c.match(`${BASE}/d`), undefined);
-    ok(!(await c.delete(`${BASE}/d`)), 'delete on missing returns false');
-});
-
 Deno.test('caches: has/delete manage cache names', async () => {
     await caches.open('my-cache');
     ok(await caches.has('my-cache'));
     ok(await caches.delete('my-cache'));
     ok(!(await caches.has('my-cache')));
-});
-
-Deno.test('caches.match: global match across caches', async () => {
-    const c = await caches.open('test-cache-9');
-    await c.put(`${BASE}/global`, new Response('global-body'));
-    // Oracle: Deno 2.9.3 returns the stored Response with its body intact
-    // (`deno eval` on this same sequence prints "Response body=gb"), so a
-    // global match MUST hit. The previous `r === undefined || r instanceof
-    // Response` accepted a total miss and could never fail.
-    const r = await caches.match(`${BASE}/global`);
-    ok(r instanceof Response, 'caches.match must find a response put into an open cache');
-    strictEqual(await r.text(), 'global-body');
 });
 
 // Pins the contract the tests above were converted for. A server-side runtime
@@ -95,16 +65,26 @@ Deno.test('Cache upstream: Cache is an illegal constructor', () => {
     throws(() => new (Cache as unknown as { new(name: string): Cache })('x'), TypeError);
 });
 
-Deno.test('Cache upstream: string URL and Request keys round-trip independently', async () => {
+Deno.test('Cache upstream: string URL and Request keys round-trip overwrite and delete independently', async () => {
     const cacheName = `test-cache-upstream-keys-${Deno.pid}-${Date.now()}`;
+    const stringUrl = `https://example.com/${cacheName}/string`;
     await withCache(cacheName, async (c) => {
-        strictEqual(await c.match('https://example.com/string'), undefined);
-        await c.put('https://example.com/string', new Response('string-key'));
-        const response = await c.match('https://example.com/string');
+        strictEqual(await c.match(stringUrl), undefined);
+        await c.put(stringUrl, new Response('string-key'));
+        const response = await c.match(stringUrl);
         ok(response instanceof Response);
         strictEqual(response.status, 200);
         strictEqual(await response.text(), 'string-key');
-        ok(await c.delete('https://example.com/string'));
+
+        const globalMatch = await caches.match(stringUrl);
+        ok(globalMatch instanceof Response, 'caches.match must find a stored response');
+        strictEqual(await globalMatch.text(), 'string-key');
+
+        await c.put(stringUrl, new Response('replacement'));
+        strictEqual(await (await c.match(stringUrl))?.text(), 'replacement');
+        ok(await c.delete(stringUrl));
+        strictEqual(await c.match(stringUrl), undefined);
+        strictEqual(await c.delete(stringUrl), false);
 
         await c.put(new URL('https://example.com/url'), new Response('url-key'));
         strictEqual(await (await c.match('https://example.com/url'))?.text(), 'url-key');
@@ -345,6 +325,7 @@ Deno.test('CacheStorage upstream: match respects cacheName and query options', a
         await first.put('https://example.com/shared?first', new Response('first'));
         await second.put('https://example.com/shared?second', new Response('second'));
 
+        strictEqual(await (await caches.match('https://example.com/shared?second'))?.text(), 'second');
         strictEqual(
             await (await caches.match('https://example.com/shared?miss', {
                 cacheName: secondName,

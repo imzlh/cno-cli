@@ -64,40 +64,26 @@ Deno.test('MessageChannel: start flushes queued messages', async () => {
     port2.close();
 });
 
-// --- 7. postMessage with transfer list ------------------------------------
-
-Deno.test('MessageChannel: postMessage with transfer list', async () => {
-    const { port1, port2 } = new MessageChannel();
-    const ab = new Uint8Array([1, 2, 3]).buffer;
-    const got = await new Promise<any>((resolve) => {
-        port2.onmessage = (ev) => resolve(ev.data);
-        port1.postMessage({ buf: ab }, [ab]);
+for (const options of [false, true]) {
+    Deno.test(`MessageChannel: ArrayBuffer transfer accepts ${options ? 'options object' : 'transfer list'}`, async () => {
+        const { port1, port2 } = new MessageChannel();
+        const ab = new Uint8Array([1, 2, 3]).buffer;
+        try {
+            const got = new Promise<{ buf: ArrayBuffer }>((resolve) => {
+                port2.onmessage = (ev) => resolve(ev.data);
+            });
+            if (options) port1.postMessage({ buf: ab }, { transfer: [ab] });
+            else port1.postMessage({ buf: ab }, [ab]);
+            const data = await got;
+            ok(data.buf instanceof ArrayBuffer);
+            deepStrictEqual(new Uint8Array(data.buf), new Uint8Array([1, 2, 3]));
+            strictEqual(ab.byteLength, 0);
+        } finally {
+            port1.close();
+            port2.close();
+        }
     });
-    ok(got.buf instanceof ArrayBuffer);
-    strictEqual(new Uint8Array(got.buf)[2], 3);
-    strictEqual(ab.byteLength, 0);
-    port1.close();
-    port2.close();
-});
-
-Deno.test('MessageChannel: postMessage accepts transfer options object', async () => {
-    const { port1, port2 } = new MessageChannel();
-    const ab = new ArrayBuffer(4);
-    new Uint8Array(ab).set([9, 8, 7, 6]);
-    try {
-        const got = new Promise<any>((resolve) => {
-            port2.onmessage = (ev) => resolve(ev.data);
-        });
-        port1.postMessage({ buf: ab }, { transfer: [ab] });
-        const data = await got;
-        ok(data.buf instanceof ArrayBuffer);
-        strictEqual(new Uint8Array(data.buf)[1], 8);
-        strictEqual(ab.byteLength, 0);
-    } finally {
-        port1.close();
-        port2.close();
-    }
-});
+}
 
 Deno.test('MessageChannel: transfer-only ArrayBuffer detaches without payload reference', async () => {
     const { port1, port2 } = new MessageChannel();

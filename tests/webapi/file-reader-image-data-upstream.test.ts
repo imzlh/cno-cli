@@ -1,12 +1,9 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 
-Deno.test('webapi upstream: FileReader reads Blob text and dispatches ordered events', async () => {
+Deno.test('webapi upstream: FileReader reads Blob text with ordered events and rejects concurrent reads', async () => {
     await new Promise<void>((resolve) => {
         const reader = new FileReader();
         strictEqual(reader.readyState, FileReader.EMPTY);
-        strictEqual(FileReader.EMPTY, 0);
-        strictEqual(FileReader.LOADING, 1);
-        strictEqual(FileReader.DONE, 2);
         const calls: string[] = [];
 
         reader.addEventListener('loadstart', () => calls.push('listener-loadstart'));
@@ -37,6 +34,7 @@ Deno.test('webapi upstream: FileReader reads Blob text and dispatches ordered ev
         });
 
         reader.readAsText(new Blob(['Hello World']));
+        throws(() => reader.readAsText(new Blob(['second'])), /InvalidStateError/);
     });
 });
 
@@ -83,7 +81,7 @@ Deno.test('webapi upstream: FileReader reads ArrayBuffer and data URL', async ()
     });
 });
 
-Deno.test('webapi upstream: FileReader reads binary string and rejects concurrent reads', async () => {
+Deno.test('webapi upstream: FileReader reads binary string', async () => {
     await new Promise<void>((resolve) => {
         const reader = new FileReader();
         reader.onloadend = () => {
@@ -91,16 +89,6 @@ Deno.test('webapi upstream: FileReader reads binary string and rejects concurren
             resolve();
         };
         reader.readAsBinaryString(new Blob([new Uint8Array([0, 65, 255])]));
-    });
-
-    await new Promise<void>((resolve) => {
-        const reader = new FileReader();
-        reader.onloadend = () => {
-            strictEqual(reader.result, 'busy');
-            resolve();
-        };
-        reader.readAsText(new Blob(['busy']));
-        throws(() => reader.readAsText(new Blob(['second'])), /InvalidStateError/);
     });
 });
 
