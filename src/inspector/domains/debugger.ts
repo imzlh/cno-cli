@@ -275,28 +275,16 @@ export class DebuggerDomain extends Domain {
 		const owner: ResumeOwner = { step, cleanup: detachCleanup, session }
 		const existing = this.pendingResume
 		if (existing?.epoch === this.pauseEpoch) {
-			if (this.canReplaceResumeOwner(existing.owner, owner)) existing.owner = owner
+			const current = existing.owner
+			if (current.cleanup || (current.session !== undefined && !current.session.isCurrent())) existing.owner = owner
 			return existing.promise
 		}
 
-		let resolveJob!: (value: Record<string, never>) => void
-		let rejectJob!: (error: unknown) => void
-		const promise = new Promise<Record<string, never>>((resolve, reject) => {
-			resolveJob = resolve
-			rejectJob = reject
-		})
+		const { promise, resolve, reject } = Promise.withResolvers<Record<string, never>>()
 		const job: ResumeJob = { epoch: this.pauseEpoch, owner, promise }
 		this.pendingResume = job
-		void this.releaseBacktraceQuietly().then(() => this.finishResume(job)).then(resolveJob, rejectJob)
+		void this.releaseBacktraceQuietly().then(() => this.finishResume(job)).then(resolve, reject)
 		return promise
-	}
-
-	private canReplaceResumeOwner(current: ResumeOwner, incoming: ResumeOwner): boolean {
-		if (incoming.cleanup) {
-			return current.cleanup || (current.session !== undefined && !current.session.isCurrent())
-		}
-		if (current.cleanup) return true
-		return current.session !== undefined && !current.session.isCurrent()
 	}
 
 	private finishResume(job: ResumeJob): Record<string, never> {

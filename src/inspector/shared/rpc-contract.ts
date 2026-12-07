@@ -117,11 +117,6 @@ export const RPC_TRANSPORT: Record<RpcMethod, RpcTransport> = {
 	setExceptionBreakpoint: 'control',
 }
 
-/** Transport class for a method. */
-export function transportOf(method: RpcMethod): RpcTransport {
-	return RPC_TRANSPORT[method]
-}
-
 /** True when a string is one of the shared RPC method names. */
 export function isRpcMethod(method: string): method is RpcMethod {
 	return Object.prototype.hasOwnProperty.call(RPC_TRANSPORT, method)

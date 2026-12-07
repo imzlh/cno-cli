@@ -5,7 +5,7 @@ import { Hooks } from '../../src/inspector/main/hooks';
 import { PauseController } from '../../src/inspector/main/pause-controller';
 import { Serializer } from '../../src/inspector/main/remote-object';
 import { createRpcHandlers } from '../../src/inspector/main/rpc-handlers';
-import { transportOf } from '../../src/inspector/shared/rpc-contract';
+import { RPC_TRANSPORT } from '../../src/inspector/shared/rpc-contract';
 import type { MainEndpoint, RpcHandlerTable } from '../../src/inspector/transport/main-endpoint';
 import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
 import { CDPDispatcher, CDPError, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
@@ -41,8 +41,8 @@ Deno.test('cdp memory: counters and collection route to the inspected runtime', 
     strictEqual(await dispatcher.dispatch('CNO.getMemoryUsage', {}), sample);
     deepStrictEqual(await dispatcher.dispatch('HeapProfiler.collectGarbage', {}), {});
     deepStrictEqual(calls, ['getMemoryUsage', 'collectGarbage']);
-    strictEqual(transportOf('getMemoryUsage'), 'inspect');
-    strictEqual(transportOf('collectGarbage'), 'inspect');
+    strictEqual(RPC_TRANSPORT.getMemoryUsage, 'inspect');
+    strictEqual(RPC_TRANSPORT.collectGarbage, 'inspect');
 });
 
 Deno.test('cdp memory: unsupported heap snapshots and tracking return an explicit error', async () => {

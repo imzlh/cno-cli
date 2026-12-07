@@ -5,7 +5,7 @@ import { log } from '../../../cts/src/utils/log';
 import { errMsg } from '../../../cts/src/utils/misc';
 import { isRecord } from '../shared/cdp';
 import { ChannelRecv, DebugState, ExceptionBreakMode, type DebugChannelWorker, type StepCode } from '../shared/native';
-import { transportOf, type RpcMethod, type RpcParams } from '../shared/rpc-contract';
+import { RPC_TRANSPORT, type RpcMethod, type RpcParams } from '../shared/rpc-contract';
 import { PipeKind, isWorkerEvent, type WorkerEvent } from '../shared/wire';
 
 const timers = import.meta.use('timers');
@@ -174,7 +174,7 @@ export class WorkerEndpoint {
 
 	/** Invoke a main-thread handler (inspect) or apply a control op. */
 	call<M extends RpcMethod>(method: M, params: RpcParams[M]): Promise<unknown> {
-		const transport = transportOf(method)
+		const transport = RPC_TRANSPORT[method]
 		if (transport === 'control') {
 			try {
 				this.applyControl(method, params)

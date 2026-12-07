@@ -56,7 +56,7 @@ export class PauseController {
 			return 0
 		}
 
-		const firstUserFrame = this.firstUserFrameIndex(callFrames)
+		const firstUserFrame = callFrames.findIndex(frame => !!frame && isUserFile(frame.url || frame.location.scriptId))
 		if (firstUserFrame < 0) {
 			log.debug('debug', () => `onBreak: skipped internal pause reason=${reason}`)
 			this.continueSteppingIfNeeded(reason)
@@ -184,15 +184,6 @@ export class PauseController {
 			callFrame.this = this.serializer.serialize(thisVal, BACKTRACE_GROUP)
 		}
 		return callFrame
-	}
-
-	private firstUserFrameIndex(callFrames: CallFrame[]): number {
-		for (let i = 0; i < callFrames.length; i++) {
-			const frame = callFrames[i]
-			if (!frame) continue
-			if (isUserFile(frame.url || frame.location.scriptId)) return i
-		}
-		return -1
 	}
 
 	private continueSteppingIfNeeded(reason: number): void {
