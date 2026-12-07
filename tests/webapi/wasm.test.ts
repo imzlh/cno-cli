@@ -1,5 +1,5 @@
 import { deepStrictEqual, rejects, strictEqual, ok, throws } from 'node:assert';
-import { ADD_WASM, uleb, str as utf8, vec as vector, section, moduleBytes, funcType, body, tableStartWasm } from '../_helpers/wasm.ts';
+import { ADD_WASM, uleb, str as utf8, vec as vector, section, moduleBytes, funcType, body, tableStartWasm, tableImportWasm } from '../_helpers/wasm.ts';
 
 // ============================================================================
 // WebAssembly — Module/Instance/Memory/Table
@@ -80,35 +80,6 @@ const FUNCTION_REEXPORT_WASM = new Uint8Array([
     2, 7, 1, 1, 109, 1, 102, 0, 0,
     7, 9, 2, 1, 97, 0, 0, 1, 98, 0, 0,
 ]);
-
-function sharedFuncrefTableProbe(): Uint8Array {
-    const I32 = 0x7f;
-    const FUNCREF = 0x70;
-    const types = [funcType([], [I32]), funcType([I32], [I32])];
-    const imports = [
-        [...utf8('env'), ...utf8('a'), 1, FUNCREF, 1, 2, 4],
-        [...utf8('env'), ...utf8('b'), 1, FUNCREF, 1, 2, 4],
-    ];
-    const exports = [
-        wasmExport('a', 1, 0), wasmExport('b', 1, 1),
-        wasmExport('sizeA', 0, 0), wasmExport('sizeB', 0, 1),
-        wasmExport('growA', 0, 2),
-    ];
-    const code = [
-        body([], [0xfc, 0x10, 0]),
-        body([], [0xfc, 0x10, 1]),
-        body([], [0xd0, FUNCREF, 0x20, 0, 0xfc, 0x0f, 0]),
-    ];
-    return moduleBytes(
-        section(1, vector(types)),
-        section(2, vector(imports)),
-        section(3, vector([uleb(0), uleb(0), uleb(1)])),
-        section(7, vector(exports)),
-        section(10, vector(code)),
-    );
-}
-
-const SHARED_FUNCREF_TABLE_WASM = sharedFuncrefTableProbe();
 
 function providerFuncrefTableProbe(): Uint8Array {
     const I32 = 0x7f;
@@ -449,27 +420,49 @@ Deno.test('WebAssembly: imported externs retain identity and live state across i
     strictEqual(second.getT(3), secondValue);
 });
 
-Deno.test('WebAssembly: one standalone funcref Table shares backing across import slots', () => {
-    const table = new WebAssembly.Table({ element: 'anyfunc', initial: 2, maximum: 4 });
-    const exports = new WebAssembly.Instance(
-        new WebAssembly.Module(SHARED_FUNCREF_TABLE_WASM),
-        { env: { a: table, b: table } },
-    ).exports as unknown as {
-        a: WebAssembly.Table;
-        b: WebAssembly.Table;
-        sizeA(): number;
-        sizeB(): number;
-        growA(delta: number): number;
-    };
-
-    strictEqual(exports.a, table);
-    strictEqual(exports.b, table);
-    strictEqual(exports.sizeA(), 2);
-    strictEqual(exports.sizeB(), 2);
-    strictEqual(exports.growA(1), 2);
-    strictEqual(exports.sizeA(), 3);
-    strictEqual(exports.sizeB(), 3);
-    strictEqual(table.length, 3);
+Deno.test('WebAssembly: Table import limits preserve growth and shared backing', () => {
+    for (const [element, valueType] of [['anyfunc', 0x70], ['externref', 0x6f]] as const) {
+        const unbounded = new WebAssembly.Module(tableImportWasm('env', valueType));
+        const bounded = new WebAssembly.Module(tableImportWasm('env', valueType, 4));
+        for (const maximum of [undefined, 4, 2048]) {
+            for (const local of [false, true]) {
+                const table = local
+                    ? new WebAssembly.Instance(new WebAssembly.Module(moduleBytes(
+                        section(4, vector([[valueType, ...(maximum === undefined ? [0, 1] : [1, 1, ...uleb(maximum)])]])),
+                        section(7, vector([wasmExport('table', 1, 0)])),
+                    ))).exports.table as WebAssembly.Table
+                    : new WebAssembly.Table({ element, initial: 1, maximum });
+                if (maximum !== 4) {
+                    throws(() => new WebAssembly.Instance(bounded, { env: { table } }), WebAssembly.LinkError);
+                }
+                const exports = new WebAssembly.Instance(unbounded, { env: { table } }).exports as unknown as {
+                    table: WebAssembly.Table; alias: WebAssembly.Table;
+                    size(): number; aliasSize(): number; grow(delta: number): number;
+                    clear(): void;
+                };
+                strictEqual(exports.table, table);
+                strictEqual(exports.alias, table);
+                strictEqual(exports.grow(1), 1);
+                strictEqual(table.length, 2);
+                strictEqual(exports.size(), 2);
+                strictEqual(exports.aliasSize(), 2);
+                exports.clear();
+                strictEqual(table.get(0), null);
+                strictEqual(table.get(1), null);
+                strictEqual(table.grow(1), 2);
+                const again = new WebAssembly.Instance(unbounded, { env: { table } });
+                strictEqual(again.exports.table, table);
+                if (maximum === 4) {
+                    strictEqual(new WebAssembly.Instance(bounded, { env: { table } }).exports.table, table);
+                    strictEqual(table.grow(1), 3);
+                    strictEqual(exports.grow(1), -1);
+                    throws(() => table.grow(1), RangeError);
+                } else {
+                    throws(() => new WebAssembly.Instance(bounded, { env: { table } }), WebAssembly.LinkError);
+                }
+            }
+        }
+    }
 });
 
 Deno.test('WebAssembly: provider-backed funcref Table calls the provider function', () => {
@@ -651,8 +644,8 @@ Deno.test('WebAssembly: non-null standalone funcref imports fail instead of losi
 
     throws(
         () => new WebAssembly.Instance(
-            new WebAssembly.Module(SHARED_FUNCREF_TABLE_WASM),
-            { env: { a: table, b: table } },
+            new WebAssembly.Module(tableImportWasm('env', 0x70, 4)),
+            { env: { table } },
         ),
         WebAssembly.LinkError,
     );

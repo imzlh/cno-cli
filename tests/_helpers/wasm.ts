@@ -84,6 +84,30 @@ export function tableStartWasm(moduleName: string, trap = false): Uint8Array<Arr
     );
 }
 
+export function tableImportWasm(moduleName: string, element: number, maximum?: number): Uint8Array<ArrayBuffer> {
+    const limits = maximum === undefined ? [0, 1] : [1, 1, ...uleb(maximum)];
+    const tableImport = [...str(moduleName), ...str('table'), 1, element, ...limits];
+    return moduleBytes(
+        section(1, vec([funcType([], [0x7f]), funcType([0x7f], [0x7f]), funcType([], [])])),
+        section(2, vec([tableImport, tableImport])),
+        section(3, vec([uleb(0), uleb(0), uleb(1), uleb(2)])),
+        section(7, vec([
+            [...str('table'), 1, 0], [...str('alias'), 1, 1],
+            [...str('size'), 0, 0], [...str('aliasSize'), 0, 1], [...str('grow'), 0, 2],
+            [...str('clear'), 0, 3],
+        ])),
+        section(10, vec([
+            body([], [0xfc, 0x10, 0]), body([], [0xfc, 0x10, 1]),
+            body([], [0xd0, element, 0x20, 0, 0xfc, 0x0f, 0]),
+            body([], [
+                0x41, 0, 0x41, 0, 0x41, 2, 0xfc, 0x0e, 1, 0,
+                0x41, 0, 0xd0, element, 0x26, 0,
+                0x41, 0, 0xd0, element, 0x41, 2, 0xfc, 0x11, 0,
+            ]),
+        ])),
+    );
+}
+
 export const ADD_WASM = new Uint8Array([
     0x00, 0x61, 0x73, 0x6d,
     0x01, 0x00, 0x00, 0x00,

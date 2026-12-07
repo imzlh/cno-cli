@@ -1,5 +1,5 @@
 import { deepStrictEqual, strictEqual } from 'node:assert';
-import { ADD_WASM } from '../_helpers/wasm.ts';
+import { ADD_WASM, moduleBytes, section, str, uleb, vec } from '../_helpers/wasm.ts';
 
 const wasm = import.meta.use('wasm');
 
@@ -54,7 +54,7 @@ Deno.test('CNO native wasm: collecting an Instance detaches retained memory buff
     strictEqual(buffer.byteLength, 0);
 });
 
-Deno.test('CNO native wasm: descriptors expose stable kind-relative externIndex', () => {
+Deno.test('CNO native wasm: descriptors expose stable extern indices and declared Table limits', () => {
     const module = wasm.load(FUNCTION_ALIAS_WASM);
     const exports = module.exports();
     strictEqual(exports.length, 2);
@@ -64,6 +64,20 @@ Deno.test('CNO native wasm: descriptors expose stable kind-relative externIndex'
 
     const instance = module.instantiate();
     strictEqual(instance.callByIndex(exports[0].externIndex), 41);
+
+    for (const maximum of [undefined, 0, 2048]) {
+        const tableModule = wasm.load(moduleBytes(
+            section(4, vec([[0x70, ...(maximum === undefined ? [0, 0] : [1, 0, ...uleb(maximum)])]])),
+            section(7, vec([[...str('table'), 1, 0]])),
+        ));
+        const descriptor = tableModule.exports()[0];
+        strictEqual(descriptor.kind, 'table');
+        if (descriptor.kind !== 'table') throw new Error('expected Table descriptor');
+        strictEqual(descriptor.maximum, maximum);
+        const tables = tableModule.instantiate();
+        strictEqual(tables.tableInfoAt(0).maximum, maximum);
+        strictEqual(tables.tableInfo('table').maximum, maximum);
+    }
 });
 
 Deno.test('CNO native wasm: function callbacks are configured per Instance', () => {

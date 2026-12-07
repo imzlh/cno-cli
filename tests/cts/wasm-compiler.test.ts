@@ -2,7 +2,7 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { join } from 'node:path';
 import { createLoaderApplication } from '../../src/loader/application.ts';
 import { withTempDir } from '../_helpers/temp.ts';
-import { tableStartWasm } from '../_helpers/wasm.ts';
+import { moduleBytes, section, str, tableImportWasm, tableStartWasm, uleb, vec } from '../_helpers/wasm.ts';
 
 const WASM_GLUE_IMPORT = Uint8Array.from([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60, 0x00, 0x01, 0x7f, 0x60,
@@ -80,6 +80,54 @@ Deno.test('cts wasm: start callbacks share provider tables and retain mutations 
                 deepStrictEqual(provider.observed, [1, 2]);
                 strictEqual((provider.table as WebAssembly.Table).length, 2);
                 strictEqual((provider.table as WebAssembly.Table).grow(1), 2);
+            } finally {
+                application.cleanup();
+            }
+        });
+    }
+});
+
+Deno.test('cts wasm: Table limits survive source adapters and native reimports', async () => {
+    for (const maximum of [undefined, 4, 2048]) {
+        await withTempDir('wasm-table-limits', async root => {
+            Deno.writeFileSync(join(root, 'local.wasm'), moduleBytes(
+                section(4, vec([[0x70, ...(maximum === undefined ? [0, 1] : [1, 1, ...uleb(maximum)])]])),
+                section(7, vec([[...str('table'), 1, 0]])),
+            ));
+            Deno.writeTextFileSync(join(root, 'provider.js'), `
+                export { table } from './local.wasm';
+                export const standalone = new WebAssembly.Table({ element: 'anyfunc', initial: 1, maximum: ${maximum} });
+            `);
+            Deno.writeFileSync(join(root, 'first.wasm'), tableImportWasm('./provider.js', 0x70));
+            Deno.writeFileSync(join(root, 'again.wasm'), tableImportWasm('./first.wasm', 0x70));
+            Deno.writeTextFileSync(join(root, 'standalone.js'), "export { standalone as table } from './provider.js';");
+            Deno.writeFileSync(join(root, 'standalone.wasm'), tableImportWasm('./standalone.js', 0x70));
+            const application = createLoaderApplication({
+                cacheDir: join(root, 'cache'), disableLock: true, enableCache: false, enableOxc: false, silent: true,
+            }, root);
+            try {
+                const parent = join(root, 'entry.js');
+                const provider = await application.runtime.import('./provider.js', parent);
+                const local = provider.table as WebAssembly.Table & { type: { maximum?: number } };
+                strictEqual(local.type.maximum, maximum);
+                const imported = application.runtime.require('./first.wasm', parent) as { table: WebAssembly.Table; alias: WebAssembly.Table };
+                strictEqual(imported.table, local);
+                strictEqual(imported.alias, local);
+                const again = application.runtime.require('./again.wasm', parent) as { table: WebAssembly.Table; alias: WebAssembly.Table };
+                strictEqual(again.table, local);
+                strictEqual(again.alias, local);
+                const standalone = application.runtime.require('./standalone.wasm', parent) as { table: WebAssembly.Table };
+                strictEqual(standalone.table, provider.standalone);
+                strictEqual(standalone.table.grow(1), 1);
+                strictEqual(local.grow(1), 1);
+                const bounded = new WebAssembly.Module(tableImportWasm('env', 0x70, 4));
+                for (const table of [local, standalone.table]) {
+                    if (maximum === 4) {
+                        strictEqual(new WebAssembly.Instance(bounded, { env: { table } }).exports.table, table);
+                    } else {
+                        throws(() => new WebAssembly.Instance(bounded, { env: { table } }), WebAssembly.LinkError);
+                    }
+                }
             } finally {
                 application.cleanup();
             }
