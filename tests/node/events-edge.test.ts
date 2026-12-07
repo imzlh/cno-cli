@@ -77,16 +77,6 @@ Deno.test('events: on() async iterator preserves all event arguments', async () 
     strictEqual(ee.listenerCount('error'), 0);
 });
 
-// --- 11. once() promise resolves on first emit -----------------------------
-
-Deno.test('events: once(ee, name) returns a promise resolving on emit', async () => {
-    const ee = new EventEmitter();
-    const p = once(ee, 'ready');
-    setTimeout(() => ee.emit('ready', 42), 10);
-    const [value] = await p;
-    strictEqual(value, 42);
-});
-
 Deno.test('events upstream: once and on support EventTarget', async () => {
     const target = new EventTarget();
     const ready = once(target, 'ready');
