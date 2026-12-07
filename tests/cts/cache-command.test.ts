@@ -32,7 +32,7 @@ function seedCachedPackage(cacheDir: string, name: string, version: string, main
     return writeCachedNpmPackage(cacheDir, name, version, { main }, { [main]: 'module.exports = 1;\n' });
 }
 
-async function runCacheCommand(root: string, cacheDir: string, entries: string[] = []): Promise<{ code: number; output: string }> {
+async function runCacheCommand(root: string, cacheDir: string, entries: string[] = [], lockDir = root): Promise<{ code: number; output: string }> {
     prepareLocalSetupSource(root);
     const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
     const output = await new Deno.Command(execPath, {
@@ -41,7 +41,7 @@ async function runCacheCommand(root: string, cacheDir: string, entries: string[]
             '--silent',
             '--no-oxc',
             `--cache-dir=${cacheDir}`,
-            `--lock-dir=${root}`,
+            `--lock-dir=${lockDir}`,
             ...entries,
         ],
         cwd: root,
@@ -580,6 +580,37 @@ Deno.test({ name: 'cache command: fails when dependency scanning reports errors'
 
         strictEqual(result.code, 1, result.output);
         strictEqual(/Dependency scan failed with 1 error\(s\)/.test(result.output), true, result.output);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+Deno.test({ name: 'cache command: rejects an unwritable lock destination without reporting success', timeout: 30000 }, async () => {
+    const root = makePosixTempDir('cache-lock-open-fail');
+    try {
+        const cacheDir = joinPaths(root, 'cache');
+        const entry = join(root, 'valid.json');
+        const lockDir = joinPaths(root, 'not-a-directory');
+        const original = 'preserve the blocking file\n';
+        writeFileSync(entry, '{"value":42}\n');
+        writeFileSync(lockDir, original);
+
+        const result = await runCacheCommand(root, cacheDir, [entry], lockDir);
+
+        strictEqual(result.code, 1, result.output);
+        strictEqual(result.output.includes(joinPaths(lockDir, 'cts.lock')), true, result.output);
+        strictEqual(/unable to open|open failed|failed to open|cannot open/i.test(result.output), true, result.output);
+        strictEqual(result.output.includes('modules cached'), false, result.output);
+        strictEqual(readFileSync(lockDir, 'utf8'), original);
+        strictEqual(existsSync(join(lockDir, 'cts.lock')), false);
+
+        const missingEntry = join(root, 'main.ts');
+        writeFileSync(missingEntry, "import './missing.ts';\n");
+        const failedScan = await runCacheCommand(root, cacheDir, [missingEntry], lockDir);
+        strictEqual(failedScan.code, 1, failedScan.output);
+        strictEqual(failedScan.output.includes('Dependency scan failed with 1 error(s)'), true, failedScan.output);
+        strictEqual(failedScan.output.includes('modules cached'), false, failedScan.output);
+        strictEqual(readFileSync(lockDir, 'utf8'), original);
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

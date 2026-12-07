@@ -1,9 +1,10 @@
-import { ok, strictEqual } from 'node:assert';
+import { ok, strictEqual, throws } from 'node:assert';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 import { LockStore } from '../../cts/src/lock.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
+import { isWindows } from '../../cts/src/utils/platform.ts';
 import { log } from '../../cts/src/utils/log.ts';
 
 const sqlite3 = import.meta.use('sqlite3');
@@ -15,13 +16,11 @@ function populate(store: LockStore, root: string): void {
     store.setModule({
         specPath: 'npm:alpha@1.0.0/index.js',
         localPath: joinPaths(root, 'cache', 'alpha', 'index.js'),
-        format: 'cjs',
         fileKind: 'source',
     });
     store.setModule({
         specPath: 'npm:beta@2.3.4/lib/b.mjs',
         localPath: joinPaths(root, 'cache', 'beta', 'lib', 'b.mjs'),
-        format: 'esm',
         fileKind: 'source',
     });
     store.setSource('alpha', '/project/main.ts', 'npm:alpha@1.0.0/index.js');
@@ -85,7 +84,7 @@ Deno.test('cts lock corruption: non-SQLite bytes are recovered, not fatal', () =
         const got = store.getModule('npm:alpha@1.0.0/index.js');
         store.close();
         ok(got, 'entry unreadable after recovery from garbage lock');
-        strictEqual(got?.format, 'cjs');
+        strictEqual(got?.fileKind, 'source');
         ok(existsSync(join(root, DB + '.bak')), 'corrupt lock was not backed up to .bak');
         // Reopen cold to prove it landed on disk.
         const store2 = new LockStore(root, true);
@@ -115,7 +114,7 @@ Deno.test('cts lock corruption: truncated SQLite header is recovered', () => {
         const got = store.getModule('npm:beta@2.3.4/lib/b.mjs');
         store.close();
         ok(got, 'entry unreadable after recovery from truncated lock');
-        strictEqual(got?.format, 'esm');
+        strictEqual(got?.fileKind, 'source');
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -277,31 +276,98 @@ Deno.test({ name: 'cts lock: a busy healthy database is never recovered as an in
     }
 });
 
-Deno.test('cts lock: deleting the lock mid-run does not throw and re-persists', () => {
+Deno.test('cts lock: deleting an open lock reports persistence failure and closes cleanly', () => {
     const root = makePosixTempDir('lock-unlink-midrun');
+    const store = new LockStore(root, false);
     try {
-        const store = new LockStore(root, false);
+        const path = join(root, DB);
         populate(store, root);
         store.flush();
-        ok(existsSync(join(root, DB)));
+        ok(existsSync(path));
 
-        // Simulate an external `rm cts.lock` while the store is open.
         try {
-            rmSync(join(root, DB), { force: true });
-        } catch { /* Windows may hold a lock on the open handle. */ }
+            rmSync(path);
+        } catch (error) {
+            if (!isWindows) throw error;
+            return;
+        }
 
-        // Further writes must not crash the process.
-        store.setModule({
+        const module = {
             specPath: 'npm:gamma@3.0.0/g.js',
             localPath: joinPaths(root, 'cache', 'gamma', 'g.js'),
-            format: 'cjs',
-            fileKind: 'source',
-        });
-        store.flush();
-        const got = store.getModule('npm:gamma@3.0.0/g.js');
-        store.close();
-        ok(got, 'write after mid-run unlink was lost');
+            fileKind: 'source' as const,
+        };
+        store.setModule(module);
+        const pending = store.dirtyCount;
+        throws(() => store.flush(), { errno: 1032 });
+        strictEqual(store.dirtyCount, pending);
+        ok(pending > 0);
+        throws(() => store.close(), { errno: 1032 });
+        strictEqual(store.dirtyCount, 0);
+        strictEqual(existsSync(path), false);
+        const cold = new LockStore(root, true);
+        try {
+            strictEqual(cold.getModule(module.specPath), undefined);
+        } finally {
+            cold.close();
+        }
+        strictEqual(existsSync(path), false);
     } finally {
+        store.closeFast();
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+Deno.test('cts lock: failed transactions retain pending writes for a complete retry', () => {
+    const root = makePosixTempDir('lock-transaction-retry');
+    const store = new LockStore(root, false);
+    let database: CModuleSQLite3.Sqlite3Handle | undefined;
+    try {
+        const path = join(root, DB);
+        populate(store, root);
+        store.flush();
+        database = sqlite3.open(path, sqlite3.O_READWRITE);
+        database.exec("CREATE TRIGGER reject_retry_module BEFORE INSERT ON modules " +
+            "WHEN NEW.spec = 'npm:retry@1.0.0/index.js' " +
+            "BEGIN SELECT RAISE(ABORT, 'blocked lock write'); END");
+        const module = {
+            specPath: 'npm:retry@1.0.0/index.js',
+            localPath: joinPaths(root, 'cache', 'retry', 'index.js'),
+            fileKind: 'source' as const,
+        };
+        store.removeBinsForPackage('alpha@1.0.0');
+        store.setModule(module);
+        store.setSource('retry', '/project/main.ts', module.specPath);
+        const pending = store.dirtyCount;
+        throws(() => store.flush(), /blocked lock write/);
+        strictEqual(store.dirtyCount, pending);
+        ok(pending > 0);
+        const rolledBack = new LockStore(root, true);
+        try {
+            strictEqual(rolledBack.getModule(module.specPath), undefined);
+            strictEqual(rolledBack.getSource('retry', '/project/main.ts'), undefined);
+            strictEqual(rolledBack.getBin('alpha-cli')?.pkg, 'alpha@1.0.0');
+        } finally {
+            rolledBack.close();
+        }
+        strictEqual(existsSync(path + '.bak'), false);
+        database.exec('DROP TRIGGER reject_retry_module');
+        store.flush();
+        strictEqual(store.dirtyCount, 0);
+        store.close();
+        const cold = new LockStore(root, true);
+        try {
+            strictEqual(cold.getModule(module.specPath)?.localPath, module.localPath);
+            strictEqual(cold.getModule(module.specPath)?.fileKind, module.fileKind);
+            strictEqual(cold.getSource('retry', '/project/main.ts'), module.specPath);
+            strictEqual(cold.getBin('alpha-cli'), undefined);
+            ok(cold.getModule('npm:alpha@1.0.0/index.js'));
+        } finally {
+            cold.close();
+        }
+    } finally {
+        store.closeFast();
+        database?.close();
         rmSync(root, { recursive: true, force: true });
     }
 });
@@ -319,7 +385,6 @@ Deno.test('cts lock: second writer on the same file waits rather than corrupting
         b.setModule({
             specPath: 'npm:delta@4.0.0/d.js',
             localPath: joinPaths(root, 'cache', 'delta', 'd.js'),
-            format: 'esm',
             fileKind: 'source',
         });
         b.flush();
@@ -327,7 +392,6 @@ Deno.test('cts lock: second writer on the same file waits rather than corrupting
         a.setModule({
             specPath: 'npm:eps@5.0.0/e.js',
             localPath: joinPaths(root, 'cache', 'eps', 'e.js'),
-            format: 'cjs',
             fileKind: 'source',
         });
         a.flush();
