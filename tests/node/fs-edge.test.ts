@@ -183,14 +183,14 @@ Deno.test('fs: numeric open flags preserve append read-write and exclusive seman
 
     const syncPath = join(root, 'sync.txt');
     fs.writeFileSync(syncPath, 'preserve');
-    const syncFd = fs.openSync(syncPath, fs.constants.O_RDONLY | fs.constants.O_CREAT);
-    fs.closeSync(syncFd);
+    const preserveFd = fs.openSync(syncPath, fs.constants.O_RDONLY | fs.constants.O_CREAT);
+    fs.closeSync(preserveFd);
     strictEqual(fs.readFileSync(syncPath, 'utf8'), 'preserve');
 
     const promisePath = join(root, 'promise.txt');
     await fsp.writeFile(promisePath, 'preserve');
-    const handle = await fsp.open(promisePath, fs.constants.O_RDONLY | fs.constants.O_CREAT);
-    await handle.close();
+    const preserveHandle = await fsp.open(promisePath, fs.constants.O_RDONLY | fs.constants.O_CREAT);
+    await preserveHandle.close();
     strictEqual(await fsp.readFile(promisePath, 'utf8'), 'preserve');
 }));
 
