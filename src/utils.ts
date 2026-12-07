@@ -1,4 +1,4 @@
-import { dirname, cwd, hasSchemeId, resolvePath, toFileUrl } from '../cts/src/utils';
+import { dirname, cwd, fileUrlToPath, hasSchemeId, resolvePath, schemeId, toFileUrl } from '../cts/src/utils';
 
 /** URL schemes exclude Windows drive letters and absolute filesystem paths. */
 export function hasUrlScheme(entry: string): boolean {
@@ -18,5 +18,5 @@ export function sourceExtension(value: string | boolean | undefined): string | u
 export function entryAndDir(raw: string): { entry: string; dir: string } {
     const hasProto = hasUrlScheme(raw);
     const entry = hasProto ? raw : resolvePath(raw);
-    return { entry, dir: hasProto ? cwd() : dirname(entry) };
+    return { entry, dir: schemeId(entry) === 'file' ? dirname(fileUrlToPath(entry)) : hasProto ? cwd() : dirname(entry) };
 }

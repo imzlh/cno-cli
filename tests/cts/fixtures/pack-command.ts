@@ -533,10 +533,12 @@ Deno.test({ name: 'pack command: preserves source kind and edges for extensionle
 
 Deno.test({ name: 'pack command: loads configuration from a nested entry project', timeout: 60000 }, async () => {
     const outerDir = makePosixTempDir('pack-config-outer');
-    const projectDir = join(outerDir, 'project');
+    const projectDir = join(outerDir, 'project space');
     const runDir = makePosixTempDir('pack-config-run');
     try {
         mkdirSync(projectDir, { recursive: true });
+        writeFileSync(join(outerDir, 'deno.json'), JSON.stringify({ imports: { 'configured-dep': './wrong-dep.ts' } }));
+        writeFileSync(join(outerDir, 'wrong-dep.ts'), `export const configured = 'CALLER_CONFIG';\n`);
         writeFileSync(join(projectDir, 'deno.json'), JSON.stringify({ imports: { 'configured-dep': './dep.ts' } }));
         writeFileSync(join(projectDir, 'dep.ts'), `export const configured = 'CONFIG_OK';\n`);
         writeFileSync(join(outerDir, 'shared.ts'), `export const shared = 'OUTSIDE_ROOT_OK';\n`);
@@ -546,15 +548,19 @@ import { shared } from '../shared.ts';
 console.log(configured, shared);
 `.trimStart());
 
-        const packed = await runCno(['pack', 'project/entry.ts', '-o', 'configured.jspack', '--no-oxc'], outerDir);
-        strictEqual(packed.code, 0, packed.output);
-        const decoded = decodePack(new Uint8Array(readFileSync(join(outerDir, 'configured.jspack'))));
-        strictEqual(JSON.stringify(decoded.manifest).includes(outerDir), false, 'manifest leaked the pack-time absolute path');
-        Deno.copyFileSync(join(outerDir, 'configured.jspack'), join(runDir, 'configured.jspack'));
-        const result = await runCno([join(runDir, 'configured.jspack')], runDir);
-        strictEqual(result.code, 0, result.output);
-        strictEqual(result.output.includes('CONFIG_OK'), true, result.output);
-        strictEqual(result.output.includes('OUTSIDE_ROOT_OK'), true, result.output);
+        const entryUrl = pathToFileURL(join(projectDir, 'entry.ts')).href;
+        for (const target of ['project space/entry.ts', entryUrl, `${entryUrl}?view=1#entry`]) {
+            const packed = await runCno(['pack', target, '-o', 'configured.jspack', '--no-oxc'], outerDir);
+            strictEqual(packed.code, 0, packed.output);
+            const decoded = decodePack(new Uint8Array(readFileSync(join(outerDir, 'configured.jspack'))));
+            strictEqual(JSON.stringify(decoded.manifest).includes(outerDir), false, 'manifest leaked the pack-time absolute path');
+            Deno.copyFileSync(join(outerDir, 'configured.jspack'), join(runDir, 'configured.jspack'));
+            const result = await runCno([join(runDir, 'configured.jspack')], runDir);
+            strictEqual(result.code, 0, result.output);
+            strictEqual(result.output.includes('CONFIG_OK'), true, result.output);
+            strictEqual(result.output.includes('OUTSIDE_ROOT_OK'), true, result.output);
+            strictEqual(result.output.includes('CALLER_CONFIG'), false, result.output);
+        }
     } finally {
         Deno.removeSync(outerDir, { recursive: true });
         Deno.removeSync(runDir, { recursive: true });

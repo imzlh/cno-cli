@@ -138,12 +138,16 @@ Deno.test({ name: 'cli stage: run --cwd resolves files, config, preloads and arg
         strictEqual(setup.code, 0, setup.stderr);
 
         const app = join(root, 'app');
-        const source = join(app, 'src');
+        const source = join(app, 'src space');
         await Deno.mkdir(source, { recursive: true });
         await Deno.writeTextFile(join(root, '.env'), 'CNO_RUN_CWD_ENV=invocation\n');
         await Deno.writeTextFile(join(app, '.env'), 'CNO_RUN_CWD_ENV=wrong-directory\n');
         await Deno.writeTextFile(join(app, 'data.txt'), 'execution-directory');
         await Deno.writeTextFile(join(app, 'preload.ts'), 'Deno.env.set("CNO_RUN_PRELOAD_CWD", Deno.cwd());');
+        await Deno.writeTextFile(join(app, 'deno.json'), JSON.stringify({
+            imports: { 'cwd-dependency': './wrong-dep.ts' },
+        }));
+        await Deno.writeTextFile(join(app, 'wrong-dep.ts'), 'export default "invocation-config";');
         await Deno.writeTextFile(join(source, 'deno.json'), JSON.stringify({
             imports: { 'cwd-dependency': './dep.ts' },
         }));
@@ -162,7 +166,11 @@ Deno.test({ name: 'cli stage: run --cwd resolves files, config, preloads and arg
             })), 0);
         `);
         await Deno.writeTextFile(join(source, 'relative.ts'), 'export const value = "relative-import";');
-        for (const [runDir, target] of [['app', 'src/main.ts'], [app, entry]]) {
+        const entryUrl = pathToFileURL(entry).href;
+        for (const [runDir, target] of [
+            ['app', 'src space/main.ts'], [app, entry],
+            [app, entryUrl], [app, `${entryUrl}?view=1#entry`],
+        ]) {
             const result = await runCno([
                 'run', '--no-lock', '--no-oxc', '--cache-dir', cacheDir,
                 '--env-file=.env', '--preload=./preload.ts', '--cwd', runDir, target,
@@ -174,10 +182,11 @@ Deno.test({ name: 'cli stage: run --cwd resolves files, config, preloads and arg
             strictEqual(output.cwd.replaceAll('\\', '/'), normalizedApp);
             strictEqual(output.nodeCwd.replaceAll('\\', '/'), normalizedApp);
             strictEqual(output.preload.replaceAll('\\', '/'), normalizedApp);
-            strictEqual(output.argv[0].replaceAll('\\', '/'), entry.replaceAll('\\', '/'));
+            const isFileUrl = target.startsWith('file:');
+            strictEqual(output.argv[0].replaceAll('\\', '/'), isFileUrl ? target : entry.replaceAll('\\', '/'));
             deepStrictEqual(output.args, ['--cwd', 'script-argument']);
             deepStrictEqual(output.argv.slice(1), output.args);
-            strictEqual(output.main, pathToFileURL(entry).href);
+            strictEqual(output.main, isFileUrl ? target : entryUrl);
             strictEqual(output.dependency, 'entry-config');
             strictEqual(output.value, 'relative-import');
             strictEqual(output.required, 'relative-require');
