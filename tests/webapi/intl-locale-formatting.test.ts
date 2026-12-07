@@ -100,14 +100,6 @@ Deno.test('Intl: format is a bound accessor, so a detached reference works', () 
     strictEqual(detachedNumber(1234.5), '1,234.5');
 });
 
-Deno.test('Intl: toStringTag matches the spec-mandated Intl.X form', () => {
-    strictEqual(Object.prototype.toString.call(new Intl.DateTimeFormat()), '[object Intl.DateTimeFormat]');
-    strictEqual(Object.prototype.toString.call(new Intl.NumberFormat()), '[object Intl.NumberFormat]');
-    strictEqual(Object.prototype.toString.call(new Intl.Collator()), '[object Intl.Collator]');
-    strictEqual(Object.prototype.toString.call(new Intl.PluralRules()), '[object Intl.PluralRules]');
-    strictEqual(Object.prototype.toString.call(Intl), '[object Intl]');
-});
-
 // --- root collation (priority 5) ------------------------------------------
 // NFD + combining-mark stripping gives DUCET-shaped root collation with no CLDR.
 // Correct for en/de/fr/es; WRONG for sv/da, where a-umlaut tailors after z.

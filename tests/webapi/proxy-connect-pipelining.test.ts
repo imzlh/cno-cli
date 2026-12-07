@@ -27,8 +27,18 @@ const CONNECT_HEAD = 'HTTP/1.1 200 Connection Established\r\n\r\n';
 
 interface ListeningServer { server: Server; port: number; }
 
-async function listen(handler: (socket: Socket) => void): Promise<ListeningServer | null> {
-    const server = createServer(handler);
+async function listenProxy(answer: (socket: Socket, request: string) => void): Promise<ListeningServer | null> {
+    const server = createServer(socket => {
+        let request = '';
+        const onData = (chunk: Buffer) => {
+            request += chunk.toString('latin1');
+            if (!request.includes('\r\n\r\n')) return;
+            socket.removeListener('data', onData);
+            answer(socket, request);
+        };
+        socket.on('data', onData);
+        socket.on('error', () => socket.destroy());
+    });
     try {
         await new Promise<void>((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
     } catch (error) {
@@ -51,17 +61,9 @@ function payloadOf(size: number): Buffer {
  * write, so head and payload land in the same TCP segment and the same read.
  */
 async function startPipeliningProxy(size: number): Promise<ListeningServer | null> {
-    return listen(socket => {
-        let request = '';
-        const onData = (chunk: Buffer) => {
-            request += chunk.toString('latin1');
-            if (!request.includes('\r\n\r\n')) return;
-            socket.removeListener('data', onData);
-            if (!/^CONNECT /.test(request)) { socket.destroy(); return; }
-            socket.write(Buffer.concat([Buffer.from(CONNECT_HEAD, 'latin1'), payloadOf(size)]));
-        };
-        socket.on('data', onData);
-        socket.on('error', () => socket.destroy());
+    return listenProxy((socket, request) => {
+        if (!/^CONNECT /.test(request)) { socket.destroy(); return; }
+        socket.write(Buffer.concat([Buffer.from(CONNECT_HEAD, 'latin1'), payloadOf(size)]));
     });
 }
 
@@ -161,17 +163,9 @@ Deno.test({ name: 'CONNECT pushback: pipelined bytes reach the onReadable path f
 Deno.test({ name: 'CONNECT pushback: a response pipelined behind the 200 is fully readable', timeout: 15000 }, async () => {
     const body = 'tunnelled-payload';
     const response = `HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`;
-    const proxy = await listen(socket => {
-        let request = '';
-        const onData = (chunk: Buffer) => {
-            request += chunk.toString('latin1');
-            if (!request.includes('\r\n\r\n')) return;
-            socket.removeListener('data', onData);
-            // Head + tunnelled response in ONE write.
-            socket.write(Buffer.from(CONNECT_HEAD + response, 'latin1'));
-        };
-        socket.on('data', onData);
-        socket.on('error', () => socket.destroy());
+    const proxy = await listenProxy(socket => {
+        // Head + tunnelled response in ONE write.
+        socket.write(Buffer.from(CONNECT_HEAD + response, 'latin1'));
     });
     if (!proxy) return;
     const socket = await connectAndRequest(proxy.port);
@@ -191,18 +185,10 @@ Deno.test({ name: 'CONNECT pushback: a response pipelined behind the 200 is full
 /** A head split across reads must still be assembled, and the split must not shift. */
 Deno.test({ name: 'CONNECT pushback: head split across writes still splits correctly', timeout: 15000 }, async () => {
     const size = 32;
-    const proxy = await listen(socket => {
-        let request = '';
-        const onData = (chunk: Buffer) => {
-            request += chunk.toString('latin1');
-            if (!request.includes('\r\n\r\n')) return;
-            socket.removeListener('data', onData);
-            // Terminator straddles two writes: '...\r\n' then '\r\n' + payload.
-            socket.write(Buffer.from('HTTP/1.1 200 Connection Established\r\n', 'latin1'));
-            setTimeout(() => socket.write(Buffer.concat([Buffer.from('\r\n', 'latin1'), payloadOf(size)])), 20);
-        };
-        socket.on('data', onData);
-        socket.on('error', () => socket.destroy());
+    const proxy = await listenProxy(socket => {
+        // Terminator straddles two writes: '...\r\n' then '\r\n' + payload.
+        socket.write(Buffer.from('HTTP/1.1 200 Connection Established\r\n', 'latin1'));
+        setTimeout(() => socket.write(Buffer.concat([Buffer.from('\r\n', 'latin1'), payloadOf(size)])), 20);
     });
     if (!proxy) return;
     const socket = await connectAndRequest(proxy.port);
@@ -222,16 +208,8 @@ Deno.test({ name: 'CONNECT pushback: head split across writes still splits corre
 /** A payload containing `\r\n\r\n` must not move the split. */
 Deno.test({ name: 'CONNECT pushback: a second CRLFCRLF in the payload does not move the split', timeout: 15000 }, async () => {
     const payload = Buffer.from('POST / HTTP/1.1\r\nX: 1\r\n\r\nbody-after-second-terminator', 'latin1');
-    const proxy = await listen(socket => {
-        let request = '';
-        const onData = (chunk: Buffer) => {
-            request += chunk.toString('latin1');
-            if (!request.includes('\r\n\r\n')) return;
-            socket.removeListener('data', onData);
-            socket.write(Buffer.concat([Buffer.from(CONNECT_HEAD, 'latin1'), payload]));
-        };
-        socket.on('data', onData);
-        socket.on('error', () => socket.destroy());
+    const proxy = await listenProxy(socket => {
+        socket.write(Buffer.concat([Buffer.from(CONNECT_HEAD, 'latin1'), payload]));
     });
     if (!proxy) return;
     const socket = await connectAndRequest(proxy.port);

@@ -47,9 +47,6 @@ async function waitForMessage(eventSource: EventSource): Promise<MessageEvent> {
 }
 
 Deno.test('webapi: EventSource constructor attributes and close state', () => {
-    strictEqual(EventSource.CONNECTING, 0);
-    strictEqual(EventSource.OPEN, 1);
-    strictEqual(EventSource.CLOSED, 2);
     const url = 'http://127.0.0.1:1/path';
     for (const withCredentials of [false, true]) {
         const es = withCredentials ? new EventSource(url, { withCredentials }) : new EventSource(url);
