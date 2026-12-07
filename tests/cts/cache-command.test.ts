@@ -721,22 +721,6 @@ Deno.test({
     },
 });
 
-Deno.test({ name: 'cache command: fails when dependency scanning reports errors', timeout: 30000 }, async () => {
-    const root = makePosixTempDir('cache-scan-fail');
-    try {
-        const cacheDir = joinPaths(root, 'cache');
-        const entry = join(root, 'entry.ts');
-        writeFileSync(entry, `import './missing.ts';\n`);
-
-        const result = await runCacheCommand(root, cacheDir, [entry]);
-
-        strictEqual(result.code, 1, result.output);
-        strictEqual(/Dependency scan failed with 1 error\(s\)/.test(result.output), true, result.output);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
-
 Deno.test({ name: 'cache command: rejects an unwritable lock destination without reporting success', timeout: 30000 }, async () => {
     const root = makePosixTempDir('cache-lock-open-fail');
     try {
@@ -781,6 +765,7 @@ Deno.test({ name: 'cache command: scans every provided entry file', timeout: 300
         const result = await runCacheCommand(root, cacheDir, [first, second]);
 
         strictEqual(result.code, 1, result.output);
+        strictEqual(/Dependency scan failed with 1 error\(s\)/.test(result.output), true, result.output);
         strictEqual(result.output.includes('missing-from-second.ts'), true, result.output);
     } finally {
         rmSync(root, { recursive: true, force: true });
