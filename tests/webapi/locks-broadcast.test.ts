@@ -303,39 +303,20 @@ Deno.test({ name: 'BroadcastChannel upstream: a worker message listener survives
     }
 });
 
-Deno.test({ name: 'BroadcastChannel upstream: worker close detaches its channels', timeout: 10000 }, async () => {
+Deno.test({ name: 'Worker upstream: worker close detaches broadcast channels and transferred port endpoints', timeout: 10000 }, async () => {
     const name = `cno-test-broadcast-worker-close-${Deno.pid}-${Date.now()}`;
     const file = writeBroadcastWorker(`
         const channel = new BroadcastChannel(${JSON.stringify(name)});
+        const { port1 } = new MessageChannel();
         let closeEvents = 0;
         channel.addEventListener('close', () => { closeEvents++; });
         self.onmessage = () => {
             try { self.close(); } catch { /* close exits the worker after unwinding */ }
             self.postMessage({ closed: channel.closed, closeEvents });
         };
-        self.postMessage('ready');
-    `);
-    const worker = new Worker(file, { type: 'module', name: 'broadcast-worker-close' });
-    try {
-        strictEqual((await nextWorkerEvent(worker)).data, 'ready');
-        worker.postMessage('close');
-        deepStrictEqual((await nextWorkerEvent(worker)).data, { closed: true, closeEvents: 1 });
-    } finally {
-        worker.terminate();
-        unlinkSync(file);
-    }
-});
-
-Deno.test({ name: 'Worker upstream: worker close releases transferred port endpoints', timeout: 10000 }, async () => {
-    const file = writeBroadcastWorker(`
-        const { port1 } = new MessageChannel();
-        self.onmessage = () => {
-            try { self.close(); } catch { /* close exits the worker after unwinding */ }
-            self.postMessage('closed');
-        };
         self.postMessage('ready', [port1]);
     `);
-    const worker = new Worker(file, { type: 'module', name: 'worker-close-transferred-port' });
+    const worker = new Worker(file, { type: 'module', name: 'broadcast-worker-close' });
     let transferredPort: MessagePort | undefined;
     try {
         const ready = await nextWorkerEvent(worker);
@@ -344,7 +325,7 @@ Deno.test({ name: 'Worker upstream: worker close releases transferred port endpo
         ok(transferredPort);
 
         worker.postMessage('close');
-        strictEqual((await nextWorkerEvent(worker)).data, 'closed');
+        deepStrictEqual((await nextWorkerEvent(worker)).data, { closed: true, closeEvents: 1 });
         throws(() => transferredPort!.postMessage('after-close'), { name: 'InvalidStateError' });
     } finally {
         worker.terminate();
