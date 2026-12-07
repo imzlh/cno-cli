@@ -192,8 +192,9 @@ The resolution lock uses schema 6. Its module rows retain canonical specifier,
 readable path and payload kind. Ordered requests and resolved edges are separate
 from source/artifact content: edges retain parent, occurrence, operation,
 specifier, conditions, attributes, policy version and target. Writable cache
-workflows regenerate unsupported schemas; read-only execution does not rewrite
-them, and frozen resolution fails when required state is absent.
+workflows back up and regenerate older unsupported schemas. Newer schemas require
+a newer cno and are never downgraded or replaced. Read-only execution does not
+rewrite locks, and frozen resolution fails when required state is absent.
 
 A self-contained data URL owns its decoded bytes and regenerable cache location.
 Lock hits preserve the selected data identity and request edges while the data

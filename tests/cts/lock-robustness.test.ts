@@ -259,6 +259,66 @@ Deno.test('cts lock: read-only store discards writes and preserves unsupported l
     }
 });
 
+Deno.test('cts lock: newer schemas preserve the database, WAL and existing backup', () => {
+    const root = makePosixTempDir('lock-newer-schema');
+    const path = join(root, DB);
+    const backupPath = path + '.bak';
+    const seed = new LockStore(root, false);
+    let database: CModuleSQLite3.Sqlite3Handle | undefined;
+    try {
+        populate(seed, root);
+        seed.close();
+        const expectedVersion = readFileSync(path).readUInt32BE(60);
+        const version = expectedVersion + 1;
+        database = sqlite3.open(path, sqlite3.O_READWRITE);
+        database.exec('PRAGMA journal_mode = WAL');
+        database.exec(`PRAGMA user_version = ${version}`);
+        writeFileSync(backupPath, 'preserve the previous lock backup\n');
+        const original = readFileSync(path);
+        const wal = readFileSync(path + '-wal');
+        const backup = readFileSync(backupPath);
+        const isNewerSchema = (error: Error): boolean =>
+            error.message.includes(`found ${version}, expected ${expectedVersion}`) &&
+            error.message.includes('use a newer cno') &&
+            !error.message.includes('run cno cache');
+
+        for (const readOnly of [true, false]) {
+            const store = new LockStore(root, readOnly);
+            const warn = log.warn;
+            const warnings: string[] = [];
+            log.warn = (category, message) => {
+                warnings.push(`[${category}] ${typeof message === 'function' ? message() : message}`);
+            };
+            try {
+                strictEqual(store.getModule('npm:alpha@1.0.0/index.js'), undefined);
+                strictEqual(store.getModule('npm:beta@2.3.4/lib/b.mjs'), undefined);
+                strictEqual(warnings.length, 1);
+                ok(isNewerSchema(new Error(warnings[0])));
+                if (readOnly) {
+                    store.flush();
+                    store.close();
+                } else {
+                    populate(store, root);
+                    throws(() => store.flush(), isNewerSchema);
+                    ok(store.dirtyCount > 0);
+                    throws(() => store.close(), isNewerSchema);
+                    strictEqual(store.dirtyCount, 0);
+                }
+                strictEqual(Buffer.compare(readFileSync(path), original), 0);
+                strictEqual(Buffer.compare(readFileSync(path + '-wal'), wal), 0);
+                strictEqual(Buffer.compare(readFileSync(backupPath), backup), 0);
+            } finally {
+                log.warn = warn;
+                store.closeFast();
+            }
+        }
+    } finally {
+        seed.closeFast();
+        database?.close();
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
 Deno.test({ name: 'cts lock: a busy healthy database is never recovered as an invalid lock', timeout: 15000 }, () => {
     const root = makePosixTempDir('lock-busy-recovery');
     try {

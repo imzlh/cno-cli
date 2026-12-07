@@ -186,7 +186,7 @@ Deno.test('cache command: entry-mode specifier collection can exclude deno impor
     }
 });
 
-Deno.test('cache command: subdirectories rebuild the project lock and empty projects preserve it', async () => {
+Deno.test('cache command: subdirectories rebuild older locks and preserve newer or unused locks', async () => {
     const root = makePosixTempDir('cache-nested-legacy-lock');
     const project = join(root, 'project');
     const nested = join(project, 'src');
@@ -229,6 +229,17 @@ Deno.test('cache command: subdirectories rebuild the project lock and empty proj
         const reopened = await cache();
         strictEqual(reopened.code, 0, reopened.text);
         strictEqual(reopened.text.includes('unsupported lock schema'), false, reopened.text);
+        strictEqual(Buffer.compare(readFileSync(backupPath), original), 0);
+
+        const future = readFileSync(lockPath);
+        const expectedVersion = future.readUInt32BE(60);
+        future.writeUInt32BE(expectedVersion + 1, 60);
+        writeFileSync(lockPath, future);
+        const newer = await cache();
+        strictEqual(newer.code, 1, newer.text);
+        strictEqual(newer.text.includes(`found ${expectedVersion + 1}, expected ${expectedVersion}`), true, newer.text);
+        strictEqual(newer.text.includes('use a newer cno'), true, newer.text);
+        strictEqual(Buffer.compare(readFileSync(lockPath), future), 0);
         strictEqual(Buffer.compare(readFileSync(backupPath), original), 0);
 
         writeFileSync(join(project, 'deno.json'), '{}\n');
