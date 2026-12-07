@@ -488,22 +488,74 @@ Deno.test('fs FileHandle: createReadStream / createWriteStream own the handle', 
 
 Deno.test('fs FileHandle: readableWebStream and readLines', () => withTempDir('fs-fh-web', async (root) => {
     const file = writeAlphaFile(root);
-    const handle = await fsp.open(file, 'r');
-    const web = handle.readableWebStream();
-    const reader = web.getReader();
-    let acc = Buffer.alloc(0);
-    for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        ok(value instanceof Uint8Array, 'web stream chunks are Uint8Array');
-        acc = Buffer.concat([acc, Buffer.from(value)]);
+    const invalid = await fsp.open(file, 'r');
+    try {
+        throws(() => invalid.readableWebStream([] as unknown as { autoClose?: boolean }), { code: 'ERR_INVALID_ARG_TYPE' });
+        throws(() => invalid.readableWebStream(), { code: 'ERR_INVALID_STATE' });
+    } finally {
+        await invalid.close();
     }
-    strictEqual(acc.toString(), ALPHA);
-    // Node leaves the handle usable after a web stream drain, and refuses a
-    // second readableWebStream() with ERR_INVALID_STATE.
-    ok((await handle.stat()).size === 26, 'handle stays usable');
-    throws(() => handle.readableWebStream(), (e: unknown) => (e as NodeJS.ErrnoException).code === 'ERR_INVALID_STATE');
-    await handle.close();
+    for (const autoClose of [undefined, false, true]) {
+        for (const exit of ['eof', 'cancel', 'pending-cancel']) {
+            const handle = await fsp.open(file, 'r');
+            try {
+                await handle.read(Buffer.alloc(2), 0, 2, null);
+                const readStarted = Promise.withResolvers<void>();
+                if (exit === 'pending-cancel') {
+                    const originalRead = handle.read;
+                    handle.read = ((...args: Parameters<typeof originalRead>) => {
+                        const reading = Reflect.apply(originalRead, handle, args);
+                        readStarted.resolve();
+                        return reading;
+                    }) as typeof originalRead;
+                }
+                const web = handle.readableWebStream(autoClose === undefined ? undefined : { autoClose });
+                const reader = web.getReader();
+                if (exit === 'eof') {
+                    const chunks: Buffer[] = [];
+                    for (;;) {
+                        const { done, value } = await reader.read();
+                        if (done) break;
+                        ok(value instanceof Uint8Array, 'web stream chunks are Uint8Array');
+                        chunks.push(Buffer.from(value));
+                    }
+                    strictEqual(Buffer.concat(chunks).toString(), ALPHA.slice(2));
+                } else if (exit === 'pending-cancel') {
+                    const reading = reader.read();
+                    await readStarted.promise;
+                    const cancelling = reader.cancel();
+                    ok(handle.fd >= 0, 'a pending native read keeps the handle open');
+                    strictEqual((await reading).done, true);
+                    await cancelling;
+                } else {
+                    await reader.cancel();
+                }
+                if (autoClose) {
+                    await rejects(handle.stat(), { code: 'EBADF' });
+                    strictEqual(handle.fd, -1);
+                } else {
+                    strictEqual((await handle.stat()).size, ALPHA.length);
+                    if (exit === 'cancel') strictEqual(await handle.readFile('utf8'), ALPHA.slice(2));
+                }
+                throws(() => handle.readableWebStream(), { code: 'ERR_INVALID_STATE' });
+            } finally {
+                await handle.close();
+            }
+        }
+    }
+
+    for (const autoClose of [false, true]) {
+        const handle = await fsp.open(file, 'r');
+        try {
+            const failure = new Error('web stream read failed');
+            handle.read = async () => { throw failure; };
+            const reader = handle.readableWebStream({ autoClose }).getReader();
+            await rejects(reader.read(), error => error === failure);
+            strictEqual((await handle.stat()).size, ALPHA.length);
+        } finally {
+            await handle.close();
+        }
+    }
 
     for (const { name, content, expected } of [
         { name: 'lines.txt', content: 'a\nb\r\nc\n', expected: ['a', 'b', 'c'] },
