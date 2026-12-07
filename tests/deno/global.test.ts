@@ -61,19 +61,34 @@ Deno.test('deno upstream: ES global helpers Promise.withResolvers and groupBy wo
 
 // --- 2. Deno.env: get/set/has/delete/toObject ------------------------------
 
-Deno.test('deno: Deno.env.toObject is a snapshot and empty values stay present', () => {
+Deno.test('deno: Deno.env preserves empty snapshots and follows host key casing', () => {
     const key = 'CNO_ENV_SNAPSHOT_EMPTY';
-    Deno.env.delete(key);
-    Deno.env.set(key, '');
-    const snapshot = Deno.env.toObject();
-    Deno.env.set(key, 'later');
+    const previous = new Map([key, key.toLowerCase()].map((name) => [name, Deno.env.get(name)]));
     try {
+        for (const name of previous.keys()) Deno.env.delete(name);
+        Deno.env.set(key, '');
+        const snapshot = Deno.env.toObject();
         strictEqual(Object.getPrototypeOf(snapshot), null);
         strictEqual(snapshot[key], '');
+        ok(Object.keys(snapshot).includes(key));
         strictEqual(Deno.env.has(key), true);
+        strictEqual(Deno.env.get(key), '');
+        Deno.env.set(key, 'later');
         strictEqual(Deno.env.get(key), 'later');
-    } finally {
+        strictEqual(Deno.env.has(key), true);
+        strictEqual(Deno.env.toObject()[key], 'later');
+        strictEqual(Deno.env.get(key.toLowerCase()), Deno.build.os === 'windows' ? 'later' : undefined);
+        strictEqual(snapshot[key], '');
         Deno.env.delete(key);
+        strictEqual(Deno.env.get(key), undefined);
+        strictEqual(Deno.env.has(key), false);
+        strictEqual(snapshot[key], '');
+        strictEqual(Deno.env.get('CNO_ORACLE_ENV_ABSENT'), undefined);
+    } finally {
+        for (const [name, value] of previous) {
+            if (value === undefined) Deno.env.delete(name);
+            else Deno.env.set(name, value);
+        }
     }
 });
 

@@ -295,24 +295,9 @@ Deno.test({ name: 'http: server emits connect event on CONNECT request', timeout
     });
 });
 
-// --- 6. req.complete is true after body stream ends --------------------------
-
-Deno.test({ name: 'http: req.complete is true after body ends', timeout: 10000 }, async () => {
-    const server = http.createServer((req, res) => {
-        req.on('end', () => {
-            ok(req.complete, 'req.complete must be true after body ends');
-            res.end('ok');
-        });
-        req.resume();
-    });
-    await withServer(server, async (port) => {
-        await requestAndDrain(`http://127.0.0.1:${port}/`, { method: 'POST' }, 'body');
-    });
-});
-
 // --- 7. POST body is readable via data/end events ----------------------------
 
-Deno.test({ name: 'http: POST preserves method, URL and body via data/end events', timeout: 10000 }, async () => {
+Deno.test({ name: 'http: POST preserves method, URL and complete body via data/end events', timeout: 10000 }, async () => {
     const server = http.createServer((req, res) => {
         strictEqual(req.method, 'POST');
         strictEqual(req.url, '/path?q=1');
@@ -320,6 +305,7 @@ Deno.test({ name: 'http: POST preserves method, URL and body via data/end events
         req.setEncoding('utf8');
         req.on('data', (c) => (body += c));
         req.on('end', () => {
+            ok(req.complete, 'req.complete must be true after body ends');
             strictEqual(body, 'request-body');
             res.end('ok');
         });

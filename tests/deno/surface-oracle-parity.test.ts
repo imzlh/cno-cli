@@ -34,28 +34,6 @@ Deno.test({ name: 'deno oracle: CommandOutput success always agrees with code', 
     ok(success.stderr instanceof Uint8Array);
 });
 
-Deno.test({ name: 'deno oracle: env mutation round-trips and respects host key casing', timeout: 20000 }, () => {
-    const key = 'CNO_ORACLE_ENV_PROBE';
-    Deno.env.set(key, 'value-1');
-    try {
-        strictEqual(Deno.env.get(key), 'value-1');
-        strictEqual(Deno.env.has(key), true);
-        strictEqual(Deno.env.toObject()[key], 'value-1');
-        // Windows environment lookups are case-insensitive; POSIX ones are not,
-        // and deno follows the host in both cases.
-        if (Deno.build.os === 'windows') {
-            strictEqual(Deno.env.get(key.toLowerCase()), 'value-1');
-        } else {
-            strictEqual(Deno.env.get(key.toLowerCase()), undefined);
-        }
-    } finally {
-        Deno.env.delete(key);
-    }
-    strictEqual(Deno.env.get(key), undefined);
-    strictEqual(Deno.env.has(key), false);
-    strictEqual(Deno.env.get('CNO_ORACLE_ENV_ABSENT'), undefined);
-});
-
 // ---------------------------------------------------------------------------
 // Open defects. Each block holds the deno 2.9.3 expectation. Keep genuinely
 // unresolved cases ignored, but run a case as soon as its implementation lands.
