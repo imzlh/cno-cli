@@ -1,5 +1,5 @@
 import { deepStrictEqual, notDeepStrictEqual, strictEqual, throws } from 'node:assert';
-import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { makePosixTempDir } from '../../_helpers/temp.ts';
@@ -636,6 +636,7 @@ try { ${operation}('./' + name + '.ts'); } catch {}
         const protectedEntry = join(projectDir, 'source #1.jspack');
         const protectedSource = 'export const value = 1;\n';
         writeFileSync(protectedEntry, protectedSource);
+        const protectedBytes = readFileSync(protectedEntry);
         const fileEntry = pathToFileURL(protectedEntry).href + '?identity=source#entry';
         for (const target of [protectedEntry, fileEntry]) {
             const overwrite = await runCno(['pack', target, '--ext=js', '-o', protectedEntry, '--no-oxc'], projectDir);
@@ -647,6 +648,23 @@ try { ${operation}('./' + name + '.ts'); } catch {}
         strictEqual(filePacked.code, 0, filePacked.output);
         strictEqual(existsSync(join(projectDir, 'source-copy.jspack')), true);
         strictEqual(decoder.decode(readFileSync(protectedEntry)), protectedSource);
+
+        const linkedEntry = join(projectDir, 'linked #1.ts');
+        let linked = false;
+        try {
+            symlinkSync(protectedEntry, linkedEntry, 'file');
+            linked = true;
+        } catch (error) {
+            if (Deno.build.os !== 'windows') throw error;
+        }
+        if (linked) {
+            for (const target of [linkedEntry, pathToFileURL(linkedEntry).href + '?identity=linked#entry']) {
+                const overwrite = await runCno(['pack', target, '--ext=js', '-o', protectedEntry, '--no-oxc'], projectDir);
+                strictEqual(overwrite.code !== 0, true, overwrite.output);
+                strictEqual(overwrite.output.includes('must not overwrite'), true, overwrite.output);
+                deepStrictEqual(readFileSync(protectedEntry), protectedBytes);
+            }
+        }
 
         const wrongExtension = await runCno(['pack', 'entry.cjs', '-o', 'entry.bin'], projectDir);
         strictEqual(wrongExtension.code !== 0, true, wrongExtension.output);

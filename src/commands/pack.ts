@@ -87,7 +87,13 @@ export async function runPack(
     const outPath = typeof flags['out'] === 'string' ? flags['out'] : defaultOutPath(entry, outputDir);
     const localEntry = schemeId(entry) === 'file' ? fileUrlToPath(entry) : entry;
     const remoteEntry = !isAbsolute(localEntry) && /^[a-z][a-z0-9+.-]*:/i.test(localEntry);
-    if (!remoteEntry && resolvePath(outPath) === resolvePath(localEntry)) {
+    let overwritesEntry = !remoteEntry && resolvePath(outPath) === resolvePath(localEntry);
+    if (!remoteEntry && !overwritesEntry) {
+        try {
+            overwritesEntry = fs.realpath(outPath) === fs.realpath(localEntry);
+        } catch { /* A new output has no real path yet. */ }
+    }
+    if (overwritesEntry) {
         console.error(`${C.warn('⚠')} Pack failed: output path must not overwrite the entry source`);
         throw new CliExit(1);
     }
