@@ -20,15 +20,15 @@ function expand(value: string, vars: Record<string, string>): string {
     );
 }
 
-function closingDoubleQuote(value: string, start = 0): number {
+function closingQuote(value: string, quote: string, start = 0): number {
     let escaped = false;
     for (let i = start; i < value.length; i++) {
         const char = value[i]!;
         if (escaped) {
             escaped = false;
-        } else if (char === '\\') {
+        } else if (quote === '"' && char === '\\') {
             escaped = true;
-        } else if (char === '"') {
+        } else if (char === quote) {
             return i;
         }
     }
@@ -55,9 +55,10 @@ function parseEnvFile(
         }
 
         let value = match[2] ?? '';
-        if (value.startsWith('"')) {
+        const quote = value[0];
+        if (quote === '"' || quote === "'") {
             value = value.slice(1);
-            let end = closingDoubleQuote(value);
+            let end = closingQuote(value, quote);
             while (end === -1) {
                 const next = lines[++i];
                 if (next === undefined) {
@@ -66,18 +67,20 @@ function parseEnvFile(
                 }
                 const start = value.length + 1;
                 value += `\n${next}`;
-                end = closingDoubleQuote(value, start);
+                end = closingQuote(value, quote, start);
             }
             const rest = value.slice(end + 1).trim();
             if (rest !== '' && !rest.startsWith('#')) {
                 warn?.(`Failed to parse env file "${path}" at line ${i + 1}`);
                 return null;
             }
-            value = value.slice(0, end)
-                .replace(/\\n/g, '\n')
-                .replace(/\\r/g, '\r')
-                .replace(/\\"/g, '"')
-                .replace(/\\\\/g, '\\');
+            value = value.slice(0, end);
+            if (quote === '"') {
+                value = value.replace(/\\n/g, '\n')
+                    .replace(/\\r/g, '\r')
+                    .replace(/\\"/g, '"')
+                    .replace(/\\\\/g, '\\');
+            }
         } else {
             const comment = value.search(/\s#/);
             if (comment !== -1) value = value.slice(0, comment);
@@ -88,7 +91,7 @@ function parseEnvFile(
             }
         }
 
-        vars[match[1]!] = expand(value, vars);
+        vars[match[1]!] = quote === "'" ? value : expand(value, vars);
     }
     return vars;
 }

@@ -587,11 +587,19 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
             'Second Line"',
             'ESCAPED_NEWLINE="First Line\\nSecond Line"',
             'ESCAPED_QUOTE="First \\"Quoted\\" Line"',
+            "SINGLE_LITERAL='${FOO}\\n # \"Quoted\" \\path' # trailing comment",
+            "SINGLE_MULTILINE='First Line",
+            "Second ${FOO} # Line'",
+            "SINGLE_BACKSLASH='tail\\'",
+            "SINGLE_EMPTY=''# trailing comment",
+            'SINGLE_COPY=${SINGLE_LITERAL}',
             '',
         ].join('\n'));
         await Deno.writeTextFile(join(root, 'env_one'), 'ANOTHER_FOO=OVERRIDEN_BY_ENV_ONE\n');
         await Deno.writeTextFile(join(root, 'env_two'), 'FOO=OVERRIDEN_BY_ENV_TWO\n');
         await Deno.writeTextFile(join(root, 'bad_env'), 'FOO=valid\nANOTHER_FOO=c:\\path\n');
+        await Deno.writeTextFile(join(root, 'bad_single'), "FOO=valid\nSINGLE_LITERAL='unterminated\n");
+        await Deno.writeTextFile(join(root, 'bad_single_tail'), "FOO=valid\nSINGLE_LITERAL='closed' trailing\n");
 
         const main = join(root, 'env_file.ts');
         await Deno.writeTextFile(main, `
@@ -600,7 +608,21 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
             console.log(Deno.env.get("MULTILINE"));
             console.log(Deno.env.get("ESCAPED_NEWLINE"));
             console.log(Deno.env.get("ESCAPED_QUOTE"));
+            console.log(JSON.stringify({
+                literal: Deno.env.get("SINGLE_LITERAL"),
+                multiline: Deno.env.get("SINGLE_MULTILINE"),
+                backslash: Deno.env.get("SINGLE_BACKSLASH"),
+                empty: Deno.env.get("SINGLE_EMPTY"),
+                copy: Deno.env.get("SINGLE_COPY"),
+            }));
         `);
+        const singleQuoted = JSON.stringify({
+            literal: '${FOO}\\n # "Quoted" \\path',
+            multiline: 'First Line\nSecond ${FOO} # Line',
+            backslash: 'tail\\',
+            empty: '',
+            copy: '${FOO}\\n # "Quoted" \\path',
+        });
 
         const basic = await runCno(['run', '--env=./env', main], root);
         strictEqual(basic.code, 0, basic.stderr);
@@ -612,6 +634,7 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
             'First Line',
             'Second Line',
             'First "Quoted" Line',
+            singleQuoted,
         ]);
 
         const multiple = await runCno(['run', '--env=./env', '--env=./env_one', '--env-file=./env_two', main], root);
@@ -624,17 +647,20 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
             'First Line',
             'Second Line',
             'First "Quoted" Line',
+            singleQuoted,
         ]);
 
         const missing = await runCno(['run', '--env=./missing_env', main], root);
         strictEqual(missing.code, 0, missing.stderr);
         ok(missing.stderr.includes('Warning Failed to load env file'), missing.stderr);
-        deepStrictEqual(missing.stdout.trim().split(/\r?\n/), ['undefined', 'undefined', 'undefined', 'undefined', 'undefined']);
+        deepStrictEqual(missing.stdout.trim().split(/\r?\n/), ['undefined', 'undefined', 'undefined', 'undefined', 'undefined', '{}']);
 
-        const bad = await runCno(['run', '--env=./bad_env', main], root);
-        strictEqual(bad.code, 0, bad.stderr);
-        ok(bad.stderr.includes('Warning Failed to parse env file'), bad.stderr);
-        deepStrictEqual(bad.stdout.trim().split(/\r?\n/), ['undefined', 'undefined', 'undefined', 'undefined', 'undefined']);
+        for (const filename of ['bad_env', 'bad_single', 'bad_single_tail']) {
+            const bad = await runCno(['run', `--env=./${filename}`, main], root);
+            strictEqual(bad.code, 0, bad.stderr);
+            ok(bad.stderr.includes('Warning Failed to parse env file'), bad.stderr);
+            deepStrictEqual(bad.stdout.trim().split(/\r?\n/), ['undefined', 'undefined', 'undefined', 'undefined', 'undefined', '{}']);
+        }
     });
 });
 
