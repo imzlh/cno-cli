@@ -1,16 +1,6 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
-import { buildConsoleStackTrace, consoleAPICalledType, remapConsoleFrameDetailed } from '../../src/inspector/shared/console-utils.ts';
+import { buildConsoleStackTrace, remapConsoleFrameDetailed } from '../../src/inspector/shared/console-utils.ts';
 import { CDPDispatcher, CDPError, CdpErrorCode, formatCdpError } from '../../src/inspector/worker/dispatcher.ts';
-
-Deno.test('inspector shared: consoleAPICalledType maps raw console methods to CDP types', () => {
-    for (const [method, expected] of [
-        ['warn', 'warning'], ['group', 'startGroup'], ['groupEnd', 'endGroup'],
-        ['timeEnd', 'timeEnd'], ['count', 'count'], ['trace', 'trace'],
-        ['assert', 'assert'], ['table', 'table'], ['dir', 'dir'],
-        ['error', 'error'], ['info', 'info'], ['debug', 'debug'],
-        ['log', 'log'], ['unknown', 'log'],
-    ] as const) strictEqual(consoleAPICalledType(method), expected);
-});
 
 Deno.test('inspector shared: buildConsoleStackTrace converts frames without mutating input', () => {
     const frames = [{

@@ -14,24 +14,7 @@ class FakePipe {
 
 const delay = () => new Promise<void>((resolve) => setTimeout(resolve, 20));
 
-Deno.test('inspector pipe close rejects pending and future calls and detaches listeners', async () => {
-    const pipe = new FakePipe();
-    const client = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, {
-        waitRecv: () => {}, recv: () => null, stop: () => {}, send: () => true,
-    } as unknown as CModuleDebug.DebugChannelWorker);
-    const pending = rejects(client.call('evaluate', {}), /pipe closed/);
-
-    pipe.onclose!();
-    await pending;
-    await rejects(client.call('evaluate', {}), /pipe closed/);
-    strictEqual(pipe.sent, 1);
-    strictEqual(pipe.onmessage, undefined);
-    strictEqual(pipe.onmessageerror, undefined);
-    strictEqual(pipe.onclose, undefined);
-    client.dispose();
-});
-
-Deno.test('inspector endpoint closes both transports when the pipe closes', async () => {
+Deno.test('inspector endpoint pipe close rejects both transports and detaches listeners', async () => {
     const pipe = new FakePipe();
     const channel = { send: () => true, stop() {} } as unknown as CModuleDebug.DebugChannelWorker;
     const endpoint = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, channel);
@@ -43,6 +26,12 @@ Deno.test('inspector endpoint closes both transports when the pipe closes', asyn
         await Promise.all([running, paused]);
         await rejects(endpoint.call('setBreakpointsActive', { active: true }), /pipe closed/);
         await rejects(endpoint.call('evaluate', { expression: '3' }), /pipe closed/);
+        endpoint.setPaused(false);
+        await rejects(endpoint.call('evaluate', { expression: '4' }), /pipe closed/);
+        strictEqual(pipe.sent, 1);
+        strictEqual(pipe.onmessage, undefined);
+        strictEqual(pipe.onmessageerror, undefined);
+        strictEqual(pipe.onclose, undefined);
     } finally {
         endpoint.dispose();
     }
