@@ -1,6 +1,7 @@
 import { deepStrictEqual, doesNotThrow, strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
 import { JSONL, parseJSONL, parseJSONLChunk } from '../../cno/src/bun/utils/jsonl.ts';
+import { shadowBufferGetters } from '../_helpers/bun-parser';
 
 const enc = (text: string) => new TextEncoder().encode(text);
 
@@ -38,12 +39,7 @@ Deno.test('bun: JSONL uses typed-array brands across realms and ignores shadowed
     strictEqual(parseJSONLChunk(foreign.buffer).error instanceof SyntaxError, true);
 
     const bytes = enc('[4]\n');
-    for (const key of ['buffer', 'byteOffset', 'byteLength']) {
-        Object.defineProperty(bytes, key, {
-            configurable: true,
-            get() { throw new Error(`shadowed ${key} getter ran`); },
-        });
-    }
+    shadowBufferGetters(bytes);
     deepStrictEqual(JSONL.parse(bytes), [[4]]);
 });
 

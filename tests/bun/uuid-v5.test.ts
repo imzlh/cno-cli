@@ -1,25 +1,26 @@
 import { strictEqual, deepStrictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
 import { randomUUIDv5 } from '../../cno/src/bun/uuid/v5.ts';
+import { shadowBufferGetters } from '../_helpers/bun-parser';
 
 const namespace = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+const namespaceBytes = Uint8Array.from([0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0, 0xc0, 0x4f, 0xd4, 0x30, 0xc8]);
 const expected = '21f7f8de-8051-5b89-8680-0195ef798b6a';
 
 Deno.test('bun: UUIDv5 RFC vector, inputs and encodings', () => {
     strictEqual(randomUUIDv5('www.widgets.com', namespace), expected);
     strictEqual(randomUUIDv5('www.widgets.com', namespace.toUpperCase(), 'hex'), expected);
-    const ns = Uint8Array.from([0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0, 0xc0, 0x4f, 0xd4, 0x30, 0xc8]);
-    const padded = new Uint8Array(20); padded.set(ns, 2);
+    const padded = new Uint8Array(20); padded.set(namespaceBytes, 2);
     const name = new TextEncoder().encode('www.widgets.com');
     strictEqual(randomUUIDv5(name.buffer, new DataView(padded.buffer, 2, 16)), expected);
-    strictEqual(randomUUIDv5(name, ns.buffer), expected);
-    const output = randomUUIDv5(name, ns, 'buffer');
+    strictEqual(randomUUIDv5(name, namespaceBytes.buffer), expected);
+    const output = randomUUIDv5(name, namespaceBytes, 'buffer');
     strictEqual(output.byteOffset, 0);
     strictEqual(output.buffer.byteLength, 16);
-    strictEqual(randomUUIDv5(name, ns, 'base64'), 'Iff43oBRW4mGgAGV73mLag==');
-    strictEqual(randomUUIDv5(name, ns, 'base64url'), 'Iff43oBRW4mGgAGV73mLag');
-    deepStrictEqual([...output], [...ns.map((_, i) => parseInt(expected.replace(/-/g, '').slice(i * 2, i * 2 + 2), 16))]);
-    strictEqual(randomUUIDv5(name, ns, 'ascii'), output.toString('ascii'));
+    strictEqual(randomUUIDv5(name, namespaceBytes, 'base64'), 'Iff43oBRW4mGgAGV73mLag==');
+    strictEqual(randomUUIDv5(name, namespaceBytes, 'base64url'), 'Iff43oBRW4mGgAGV73mLag');
+    deepStrictEqual([...output], [...namespaceBytes.map((_, i) => parseInt(expected.replace(/-/g, '').slice(i * 2, i * 2 + 2), 16))]);
+    strictEqual(randomUUIDv5(name, namespaceBytes, 'ascii'), output.toString('ascii'));
     strictEqual(randomUUIDv5('x', namespace, 'ucs2'), '\ub105\u016a\uc646\udd56\u6ebd\udfc6\ua1b4\u7a42');
     strictEqual(randomUUIDv5('x', namespace, 'ucs-2'), randomUUIDv5('x', namespace, 'ucs2'));
     strictEqual(randomUUIDv5('x', namespace, 'utf16le'), randomUUIDv5('x', namespace, 'ucs2'));
@@ -47,38 +48,32 @@ Deno.test('bun: UUIDv5 preserves view windows and accepts cross-realm binary val
     const paddedName = new Uint8Array(19);
     paddedName.set(new TextEncoder().encode('www.widgets.com'), 2);
     const paddedNamespace = new Uint8Array(20);
-    paddedNamespace.set(Uint8Array.from(namespace.replaceAll('-', '').match(/../g)!, value => parseInt(value, 16)), 2);
+    paddedNamespace.set(namespaceBytes, 2);
     strictEqual(randomUUIDv5(new DataView(paddedName.buffer, 2, 15), new DataView(paddedNamespace.buffer, 2, 16)), expected);
 });
 
 Deno.test('bun: UUIDv5 reads binary brands and windows from internal slots', () => {
-    const ns = Uint8Array.from(namespace.replaceAll('-', '').match(/../g)!, value => parseInt(value, 16));
     const name = new TextEncoder().encode('www.widgets.com');
-    const shadow = <T extends ArrayBuffer | ArrayBufferView>(value: T): T => {
-        for (const key of ['buffer', 'byteOffset', 'byteLength']) {
-            Object.defineProperty(value, key, { configurable: true, get() { throw new Error(`read ${key}`); } });
-        }
-        return value;
-    };
-
-    strictEqual(randomUUIDv5(shadow(name.slice()), ns), expected);
-    strictEqual(randomUUIDv5(shadow(new DataView(name.slice().buffer)), ns), expected);
-    strictEqual(randomUUIDv5(name, shadow(ns.slice())), expected);
-    strictEqual(randomUUIDv5(name, shadow(new DataView(ns.slice().buffer))), expected);
-    strictEqual(randomUUIDv5(shadow(name.slice().buffer), ns), expected);
-    strictEqual(randomUUIDv5(name, shadow(ns.slice().buffer)), expected);
+    for (const value of [name.slice(), new DataView(name.slice().buffer), name.slice().buffer]) {
+        shadowBufferGetters(value);
+        strictEqual(randomUUIDv5(value, namespaceBytes), expected);
+    }
+    for (const value of [namespaceBytes.slice(), new DataView(namespaceBytes.slice().buffer), namespaceBytes.slice().buffer]) {
+        shadowBufferGetters(value);
+        strictEqual(randomUUIDv5(name, value), expected);
+    }
 
     const call = randomUUIDv5 as (...args: any[]) => any;
-    throws(() => call(new Proxy(name, {}), ns), { code: 'ERR_INVALID_ARG_TYPE' });
-    throws(() => call(new Proxy(name.buffer, {}), ns), { code: 'ERR_INVALID_ARG_TYPE' });
-    throws(() => call(name, new Proxy(ns, {})), { code: 'ERR_INVALID_ARG_TYPE' });
-    throws(() => call(name, new Proxy(ns.buffer, {})), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => call(new Proxy(name, {}), namespaceBytes), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => call(new Proxy(name.buffer, {}), namespaceBytes), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => call(name, new Proxy(namespaceBytes, {})), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => call(name, new Proxy(namespaceBytes.buffer, {})), { code: 'ERR_INVALID_ARG_TYPE' });
 
     const isView = ArrayBuffer.isView;
     try {
         ArrayBuffer.isView = (() => { throw new Error('ArrayBuffer.isView called'); }) as typeof ArrayBuffer.isView;
-        strictEqual(randomUUIDv5(name, ns), expected);
-        throws(() => call({}, ns), { code: 'ERR_INVALID_ARG_TYPE' });
+        strictEqual(randomUUIDv5(name, namespaceBytes), expected);
+        throws(() => call({}, namespaceBytes), { code: 'ERR_INVALID_ARG_TYPE' });
         throws(() => call(name, {}), { code: 'ERR_INVALID_ARG_TYPE' });
     } finally {
         ArrayBuffer.isView = isView;
@@ -86,8 +81,7 @@ Deno.test('bun: UUIDv5 reads binary brands and windows from internal slots', () 
 });
 
 Deno.test('bun: UUIDv5 treats detached and out-of-bounds views as empty windows', () => {
-    const ns = Uint8Array.from(namespace.replaceAll('-', '').match(/../g)!, value => parseInt(value, 16));
-    const emptyName = randomUUIDv5('', ns);
+    const emptyName = randomUUIDv5('', namespaceBytes);
     const call = randomUUIDv5 as (...args: any[]) => any;
     const detached = (kind: 'buffer' | 'typed' | 'view') => {
         const buffer = new ArrayBuffer(16);
@@ -97,7 +91,7 @@ Deno.test('bun: UUIDv5 treats detached and out-of-bounds views as empty windows'
     };
 
     for (const kind of ['buffer', 'typed', 'view'] as const) {
-        strictEqual(call(detached(kind), ns), emptyName);
+        strictEqual(call(detached(kind), namespaceBytes), emptyName);
         throws(() => call('', detached(kind)), { code: 'ERR_INVALID_ARG_VALUE', message: 'Namespace must be exactly 16 bytes' });
     }
 
@@ -109,7 +103,7 @@ Deno.test('bun: UUIDv5 treats detached and out-of-bounds views as empty windows'
         return value;
     };
     for (const kind of ['typed', 'view'] as const) {
-        strictEqual(call(outOfBounds(kind), ns), emptyName);
+        strictEqual(call(outOfBounds(kind), namespaceBytes), emptyName);
         throws(() => call('', outOfBounds(kind)), { code: 'ERR_INVALID_ARG_VALUE', message: 'Namespace must be exactly 16 bytes' });
     }
 });
@@ -160,7 +154,6 @@ Deno.test('bun: UUIDv5 validates types, encodings and namespace in Bun order', (
         }
     }
     if (typeof ArrayBuffer.prototype.resize !== 'function') return;
-    const namespaceBytes = Uint8Array.from(namespace.replaceAll('-', '').match(/../g)!, value => parseInt(value, 16));
     for (const createNamespace of [
         (buffer: ArrayBuffer) => buffer,
         (buffer: ArrayBuffer) => new Uint8Array(buffer),
