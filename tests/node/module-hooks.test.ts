@@ -30,26 +30,6 @@ Deno.test('module hooks: require-in-the-middle style _load patch can rewrite exp
     });
 });
 
-Deno.test('module hooks: patched Module._resolveFilename observes require.resolve', () => {
-    return withTempDir('module-hooks-resolve', (root) => {
-        Deno.writeTextFileSync(path.join(root, 'dep.js'), 'module.exports = 1;');
-        const req = module.createRequire(path.join(root, 'entry.cjs'));
-
-        const orig = Module._resolveFilename;
-        let calls = 0;
-        try {
-            Module._resolveFilename = function (request: string, parent: unknown, isMain: boolean, options: unknown) {
-                calls++;
-                return orig.call(this, request, parent, isMain, options);
-            };
-            req.resolve('./dep.js');
-        } finally {
-            Module._resolveFilename = orig;
-        }
-        strictEqual(calls, 1);
-    });
-});
-
 Deno.test('module hooks: require.extensions is one shared table', () => {
     const a = module.createRequire(path.join(Deno.cwd(), 'a.cjs')) as unknown as { extensions: unknown; cache: unknown };
     const b = module.createRequire(path.join(Deno.cwd(), 'b.cjs')) as unknown as { extensions: unknown; cache: unknown };
@@ -108,8 +88,13 @@ Deno.test('module hooks: registerHooks transforms source without replacing exten
         throws(() => { table['.js'] = () => {}; }, { code: 'ERR_NOT_SUPPORTED' });
         strictEqual(table['.js'], originalJs);
 
+        let resolveCalls = 0;
         let loadCalls = 0;
         const controller = module.registerHooks({
+            resolve(specifier: string, context: unknown, next: (specifier: string, context?: unknown) => unknown) {
+                resolveCalls++;
+                return next(specifier, context);
+            },
             load(url: string, context: unknown, next: (url: string, context?: unknown) => {
                 source: string | Uint8Array | ArrayBuffer;
             }) {
@@ -122,37 +107,10 @@ Deno.test('module hooks: registerHooks transforms source without replacing exten
         } as never);
         try {
             const loaded = req('./dep.js') as { base: boolean; transformed: boolean };
+            ok(resolveCalls > 0, 'resolve hook must fire');
             strictEqual(loadCalls, 1);
             strictEqual(loaded.base, true);
             strictEqual(loaded.transformed, true);
-        } finally {
-            controller.deregister();
-        }
-    });
-});
-
-Deno.test('module hooks: registerHooks resolve and load hooks fire', () => {
-    return withTempDir('module-hooks-register', (root) => {
-        Deno.writeTextFileSync(path.join(root, 'dep.js'), 'module.exports = { real: true };');
-        const req = module.createRequire(path.join(root, 'entry.cjs'));
-
-        let resolveFired = 0;
-        let loadFired = 0;
-        const controller = module.registerHooks({
-            resolve(spec: string, ctx: unknown, next: (s: string, c?: unknown) => unknown) {
-                resolveFired++;
-                return next(spec, ctx);
-            },
-            load(url: string, ctx: unknown, next: (u: string, c?: unknown) => unknown) {
-                loadFired++;
-                return next(url, ctx);
-            },
-        } as never);
-        try {
-            const loaded = req('./dep.js') as { real: boolean };
-            strictEqual(loaded.real, true);
-            ok(resolveFired > 0, 'resolve hook must fire');
-            ok(loadFired > 0, 'load hook must fire');
         } finally {
             controller.deregister();
         }
@@ -444,6 +402,7 @@ Deno.test('module hooks: in-body extension table replacement stays shared and fa
 Deno.test('module hooks: patched Module._resolveFilename fires for require(), not just require.resolve()', () => {
     return withTempDir('module-hooks-resolve-load', (root) => {
         Deno.writeTextFileSync(path.join(root, 'dep.js'), 'module.exports = { base: true };');
+        Deno.writeTextFileSync(path.join(root, 'resolve.js'), 'module.exports = 1;');
         const req = module.createRequire(path.join(root, 'entry.cjs'));
 
         const orig = Module._resolveFilename;
@@ -460,6 +419,10 @@ Deno.test('module hooks: patched Module._resolveFilename fires for require(), no
             strictEqual(loaded.base, true, 'module must still load');
             strictEqual(calls, 1, 'require() must consult Module._resolveFilename');
             ok(seen.endsWith('dep.js'), `resolver must see the target, got ${seen}`);
+
+            calls = 0;
+            strictEqual(req.resolve('./resolve.js'), path.join(root, 'resolve.js'));
+            strictEqual(calls, 1, 'require.resolve() must consult Module._resolveFilename');
 
             Module._resolveFilename = function (request: string, parent: unknown, isMain: boolean, options: unknown) {
                 return request === './alias.js'

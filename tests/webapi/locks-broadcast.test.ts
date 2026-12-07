@@ -435,7 +435,7 @@ Deno.test('navigator.locks: exclusive requests run one at a time in order', asyn
     deepStrictEqual(order, ['first-start', 'first-end', 'second']);
 });
 
-Deno.test('navigator.locks: shared requests can run concurrently', async () => {
+Deno.test('navigator.locks: shared requests run concurrently with and without ifAvailable', async () => {
     const seen: string[] = [];
     const firstStarted = Promise.withResolvers<void>();
     const firstRelease = Promise.withResolvers<void>();
@@ -458,13 +458,22 @@ Deno.test('navigator.locks: shared requests can run concurrently', async () => {
 
     await secondStarted.promise;
     deepStrictEqual(seen, ['first-start', 'second']);
+    const available = await navigator.locks.request('cno-test-lock-shared', {
+        mode: 'shared',
+        ifAvailable: true,
+    }, (lock) => {
+        seen.push('available');
+        return lock?.mode;
+    });
+    strictEqual(available, 'shared');
+    deepStrictEqual(seen, ['first-start', 'second', 'available']);
     firstRelease.resolve();
     await first;
     await second;
-    deepStrictEqual(seen, ['first-start', 'second', 'first-end']);
+    deepStrictEqual(seen, ['first-start', 'second', 'available', 'first-end']);
 });
 
-Deno.test('navigator.locks: query reports held and pending locks', async () => {
+Deno.test('navigator.locks: query distinguishes held, queued and unavailable requests', async () => {
     const holderStarted = Promise.withResolvers<void>();
     const heldRelease = Promise.withResolvers<void>();
     const held = navigator.locks.request('cno-test-lock-query', async () => {
@@ -472,6 +481,16 @@ Deno.test('navigator.locks: query reports held and pending locks', async () => {
         await heldRelease.promise;
     });
     await holderStarted.promise;
+
+    const seen: Array<Lock | null> = [];
+    const result = await navigator.locks.request('cno-test-lock-query', { ifAvailable: true }, (lock) => {
+        seen.push(lock);
+        return 'not-held';
+    });
+    strictEqual(result, 'not-held');
+    deepStrictEqual(seen, [null]);
+    const beforeQueued = await navigator.locks.query();
+    ok(!beforeQueued.pending.some((entry) => entry.name === 'cno-test-lock-query'));
 
     const pending = navigator.locks.request('cno-test-lock-query', () => 'pending');
 
@@ -484,50 +503,6 @@ Deno.test('navigator.locks: query reports held and pending locks', async () => {
     heldRelease.resolve();
     await held;
     strictEqual(await pending, 'pending');
-});
-
-Deno.test('navigator.locks upstream: ifAvailable resolves null instead of queueing', async () => {
-    const holderStarted = Promise.withResolvers<void>();
-    const heldRelease = Promise.withResolvers<void>();
-    const held = navigator.locks.request('cno-test-lock-if-available', async () => {
-        holderStarted.resolve();
-        await heldRelease.promise;
-    });
-    await holderStarted.promise;
-
-    const seen: Array<Lock | null> = [];
-    const result = await navigator.locks.request('cno-test-lock-if-available', { ifAvailable: true }, (lock) => {
-        seen.push(lock);
-        return 'not-held';
-    });
-    strictEqual(result, 'not-held');
-    deepStrictEqual(seen, [null]);
-
-    const state = await navigator.locks.query();
-    ok(!state.pending.some((entry) => entry.name === 'cno-test-lock-if-available'));
-
-    heldRelease.resolve();
-    await held;
-});
-
-Deno.test('navigator.locks upstream: ifAvailable grants compatible shared lock immediately', async () => {
-    const firstStarted = Promise.withResolvers<void>();
-    const firstRelease = Promise.withResolvers<void>();
-    const first = navigator.locks.request('cno-test-lock-if-available-shared', { mode: 'shared' }, async (lock) => {
-        strictEqual(lock?.mode, 'shared');
-        firstStarted.resolve();
-        await firstRelease.promise;
-    });
-    await firstStarted.promise;
-
-    const second = await navigator.locks.request('cno-test-lock-if-available-shared', {
-        mode: 'shared',
-        ifAvailable: true,
-    }, (lock) => lock?.mode);
-    strictEqual(second, 'shared');
-
-    firstRelease.resolve();
-    await first;
 });
 
 Deno.test('navigator.locks upstream: invalid modes and conflicting options reject', async () => {

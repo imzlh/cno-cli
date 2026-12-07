@@ -253,20 +253,15 @@ Deno.test('dc builtins: http.server channels preserve request order and paired p
 
 // --- 9-12. net.client.socket / net.server.socket -------------------------
 //
-// These share ONE net.Server for a reason: cno currently segfaults when a
+// Use ONE net.Server: cno currently segfaults when a
 // net.Server accepts a connection after any earlier net.Server was closed
 // (minimal repro in the audit notes; `net.createServer` + listen + close, then
 // listen + dial a second one → 0xC0000005). That fault is unrelated to
 // diagnostics_channel — it reproduces with no subscriber and no dc import — but
 // creating a server per test would trip it and take the worker down before these
-// assertions could run. One long-lived server keeps the channel coverage honest
-// without depending on the broken path.
-let sharedServer: net.Server | null = null;
-let sharedPort = 0;
-const connectionOrder: string[] = [];
-
-async function sharedNetServer(): Promise<number> {
-    if (sharedServer) return sharedPort;
+// assertions could run.
+Deno.test('dc builtins: net socket payloads preserve connect and accept publication order', async () => {
+    const connectionOrder: string[] = [];
     const server = net.createServer((socket) => {
         connectionOrder.push('connection');
         // A half-close race on loopback surfaces as ECONNRESET from the pending
@@ -277,85 +272,56 @@ async function sharedNetServer(): Promise<number> {
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
     const address = server.address();
-    sharedPort = typeof address === 'object' && address ? address.port : 0;
+    const port = typeof address === 'object' && address ? address.port : 0;
     // Avoid the close/reopen host failure above; process teardown owns this
     // unref'd server, which cannot keep the test worker alive.
     server.unref();
-    sharedServer = server;
-    return sharedPort;
-}
-
-/** Dials the shared server and resolves once the socket is fully closed. */
-function dialShared(port: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-        const socket = net.connect(port, '127.0.0.1', () => { socket.end(); });
-        socket.on('close', () => resolve());
-        socket.on('error', (err: Error & { code?: string }) => {
-            // The server half-closes immediately; a reset here is benign.
-            if (err.code === 'ECONNRESET') return;
-            reject(err);
-        });
-    });
-}
-
-Deno.test('dc builtins: net.client.socket fires once with {socket} on connect', async () => {
-    const port = await sharedNetServer();
-    const seen = await capture(['net.client.socket'], async () => {
-        await dialShared(port);
-    });
-
-    const published = firstOf(seen, 'net.client.socket');
-    deepStrictEqual(published.keys, ['socket']);
-    const socket = (published.message as { socket: net.Socket }).socket;
-    strictEqual(typeof socket.write, 'function');
-    strictEqual(typeof socket.destroy, 'function');
-    // Exactly once per connect() call — no double publish from re-entry.
-    strictEqual(only(seen, 'net.client.socket').length, 1);
-});
-
-Deno.test('dc builtins: net.client.socket publishes before connect completes', async () => {
-    const port = await sharedNetServer();
+    const names = ['net.client.socket', 'net.server.socket'];
+    const seen: Captured[] = [];
     let connectingAtPublish: boolean | undefined;
-    const handler = (message: unknown): void => {
-        // Node publishes at the top of connect(), before any dial work.
-        connectingAtPublish = (message as { socket: net.Socket }).socket.connecting;
+    const handler = (message: unknown, name: string | symbol): void => {
+        seen.push({
+            name: String(name),
+            keys: message && typeof message === 'object' ? Object.keys(message).sort() : [],
+            message,
+        });
+        if (name === 'net.client.socket') {
+            connectingAtPublish = (message as { socket: net.Socket }).socket.connecting;
+        } else {
+            connectionOrder.push('channel');
+        }
     };
-    dc.subscribe('net.client.socket', handler);
+    for (const name of names) dc.subscribe(name, handler);
     try {
-        await dialShared(port);
+        await new Promise<void>((resolve, reject) => {
+            const socket = net.connect(port, '127.0.0.1', () => { socket.end(); });
+            socket.on('close', () => resolve());
+            socket.on('error', (err: Error & { code?: string }) => {
+                // The server half-closes immediately; a reset here is benign.
+                if (err.code === 'ECONNRESET') return;
+                reject(err);
+            });
+        });
+        await new Promise((resolve) => setTimeout(resolve, 50));
     } finally {
-        dc.unsubscribe('net.client.socket', handler);
+        for (const name of names) dc.unsubscribe(name, handler);
     }
     strictEqual(connectingAtPublish, false, 'must publish before connect() starts dialling');
-});
 
-Deno.test('dc builtins: net.server.socket fires with {socket} for an accepted socket', async () => {
-    const port = await sharedNetServer();
-    const seen = await capture(['net.server.socket'], async () => {
-        await dialShared(port);
-        await new Promise((resolve) => setTimeout(resolve, 50));
-    });
+    const client = firstOf(seen, 'net.client.socket');
+    deepStrictEqual(client.keys, ['socket']);
+    const clientSocket = (client.message as { socket: net.Socket }).socket;
+    strictEqual(typeof clientSocket.write, 'function');
+    strictEqual(typeof clientSocket.destroy, 'function');
+    strictEqual(only(seen, 'net.client.socket').length, 1);
 
-    const published = firstOf(seen, 'net.server.socket');
-    deepStrictEqual(published.keys, ['socket']);
-    const socket = (published.message as { socket: net.Socket }).socket;
+    const accepted = firstOf(seen, 'net.server.socket');
+    deepStrictEqual(accepted.keys, ['socket']);
+    const socket = (accepted.message as { socket: net.Socket }).socket;
     // An accepted socket knows its peer; that is what distinguishes it from the
     // client-side publish.
     ok(socket.remoteAddress, 'accepted socket must expose remoteAddress');
     strictEqual(only(seen, 'net.server.socket').length, 1);
-});
-
-Deno.test('dc builtins: net.server.socket publishes after emit(connection)', async () => {
-    const port = await sharedNetServer();
-    connectionOrder.length = 0;
-    const handler = (): void => { connectionOrder.push('channel'); };
-    dc.subscribe('net.server.socket', handler);
-    try {
-        await dialShared(port);
-        await new Promise((resolve) => setTimeout(resolve, 50));
-    } finally {
-        dc.unsubscribe('net.server.socket', handler);
-    }
     // Node's onconnection() emits 'connection' first, then publishes.
     strictEqual(connectionOrder[0], 'connection', "'connection' must be emitted before the publish");
     strictEqual(connectionOrder[1], 'channel');
