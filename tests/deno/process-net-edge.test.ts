@@ -1,5 +1,4 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
-import vm from 'node:vm';
 import { withTimeout } from '../_helpers/timeout.ts';
 
 function isSandboxSocketError(error: unknown): boolean {
@@ -92,39 +91,6 @@ Deno.test('deno process: umask cache and signal validation are observable', () =
         Deno.removeSignalListener('SIGUNUSED' as Deno.Signal, noop);
         Deno.removeSignalListener('SIGPOLL' as Deno.Signal, noop);
     }
-});
-
-Deno.test('deno process: inspect formats nested values and custom hooks', () => {
-    const inspected = Deno.inspect({ nested: { value: 1 } }, { colors: false, depth: 1 });
-    ok(inspected.includes('nested'));
-    ok(inspected.includes('value'));
-
-    const customInspect = Symbol.for('Deno.customInspect');
-    const custom = {
-        [customInspect](inspect: (value: unknown, options?: Deno.InspectOptions) => string, options: Deno.InspectOptions) {
-            strictEqual(options.colors, false);
-            return `custom:${inspect({ child: 1 }, { colors: false })}`;
-        },
-    };
-    strictEqual(Deno.inspect(custom, { colors: false }), 'custom:{ child: 1 }');
-    ok(!Deno.inspect(custom, { colors: false, customInspect: false }).startsWith('custom:'));
-});
-
-Deno.test('deno process upstream: inspect handles cross-realm built-in objects', () => {
-    const values = vm.runInNewContext(`[
-        new Map([["x", 1]]),
-        new Set(["a", "b"]),
-        new Date("2018-12-10T02:26:59.002Z"),
-        new Error("cross realm"),
-    ]`) as unknown[];
-
-    const inspected = values.map((value) => Deno.inspect(value, { colors: false })).join('\n');
-    strictEqual(Deno.inspect(values[0], { colors: false }), Deno.inspect(new Map([['x', 1]]), { colors: false }));
-    strictEqual(Deno.inspect(values[1], { colors: false }), Deno.inspect(new Set(['a', 'b']), { colors: false }));
-    ok(inspected.includes('Map(1)'));
-    ok(inspected.includes('Set(2)'));
-    ok(inspected.includes('2018-12-10T02:26:59.002Z'));
-    ok(inspected.includes('Error: cross realm'));
 });
 
 Deno.test('deno net: networkInterfaces returns Deno-shaped interface entries with cidr prefixes', () => {

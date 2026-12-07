@@ -339,14 +339,17 @@ Deno.test({ name: 'deno command upstream: invalid cwd rejects before native spaw
 
 Deno.test({ name: 'deno command upstream: URL command and cwd paths are accepted', timeout: 10000 }, async () => {
     await withTempDir('command-url-cwd', async (root) => {
-        const output = await new Deno.Command(new URL(`file://${Deno.execPath()}`), {
-            args: ['eval', 'console.log(Deno.cwd()); console.log(Deno.env.get("CNO_URL_CWD"))'],
-            cwd: new URL(`file://${root}/`),
-            env: { CNO_URL_CWD: 'visible' },
-        }).output();
-        strictEqual(output.success, true);
-        strictEqual(decodeUtf8(output.stderr), '');
-        deepStrictEqual(decodeUtf8(output.stdout).trim().split(/\r?\n/), [root, 'visible']);
+        for (const method of ['output', 'outputSync'] as const) {
+            const command = new Deno.Command(new URL(`file://${Deno.execPath()}`), {
+                args: ['eval', 'console.log(Deno.cwd()); console.log(Deno.env.get("CNO_URL_CWD"))'],
+                cwd: new URL(`file://${root}/`),
+                env: { CNO_URL_CWD: 'visible' },
+            });
+            const output = method === 'output' ? await command.output() : command.outputSync();
+            strictEqual(output.success, true);
+            strictEqual(decodeUtf8(output.stderr), '');
+            deepStrictEqual(decodeUtf8(output.stdout).trim().split(/\r?\n/), [root, 'visible']);
+        }
     });
 });
 

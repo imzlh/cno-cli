@@ -1,28 +1,15 @@
 import { ok, strictEqual } from 'node:assert';
 import { createServer } from 'node:http';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 const encode = (value: string) => new TextEncoder().encode(value);
-
-async function withTimeout<T>(promise: Promise<T>): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        return await Promise.race([
-            promise,
-            new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error('stream cancellation timeout')), 2000);
-            }),
-        ]);
-    } finally {
-        clearTimeout(timer);
-    }
-}
 
 async function readUntil(conn: Deno.TcpConn, marker: string): Promise<void> {
     const buffer = new Uint8Array(4096);
     const decoder = new TextDecoder();
     let received = '';
     while (!received.includes(marker)) {
-        const size = await withTimeout(conn.read(buffer));
+        const size = await withTimeout(conn.read(buffer), 2000);
         if (size === null) throw new Error(`connection closed before ${marker}`);
         received += decoder.decode(buffer.subarray(0, size));
     }
@@ -54,7 +41,7 @@ for (const mode of ['idle stream', 'late response', 'HEAD'] as const) {
         try {
             const method = mode === 'HEAD' ? 'HEAD' : 'GET';
             await conn.write(encode(`${method} / HTTP/1.1\r\nHost: local\r\n\r\n`));
-            await withTimeout(started.promise);
+            await withTimeout(started.promise, 2000);
             if (mode === 'late response') {
                 conn.close();
                 // Ensure the H1 close observer has run before the handler returns.
@@ -66,7 +53,7 @@ for (const mode of ['idle stream', 'late response', 'HEAD'] as const) {
             } else {
                 await readUntil(conn, '\r\n\r\n');
             }
-            const reason = await withTimeout(canceled.promise);
+            const reason = await withTimeout(canceled.promise, 2000);
             strictEqual(cancelCount, 1, 'discarded response bodies must be canceled exactly once');
             strictEqual(onErrorCount, 0, 'peer disconnect must not invoke onError');
             if (mode !== 'HEAD') ok(reason instanceof Error);
@@ -74,7 +61,7 @@ for (const mode of ['idle stream', 'late response', 'HEAD'] as const) {
             release.resolve();
             try { conn.close(); } catch { /* already closed */ }
             try { sourceController?.close(); } catch { /* already canceled */ }
-            await withTimeout(server.shutdown());
+            await withTimeout(server.shutdown(), 2000);
         }
     });
 }
@@ -106,17 +93,17 @@ for (const phase of ['before headers', 'idle body'] as const) {
         const conn = await Deno.connect({ hostname: '127.0.0.1', port: server.addr.port });
         try {
             await conn.write(encode('GET / HTTP/1.1\r\nHost: local\r\n\r\n'));
-            await withTimeout(upstreamStarted.promise);
+            await withTimeout(upstreamStarted.promise, 2000);
             if (phase === 'idle body') await readUntil(conn, 'data: ready');
             conn.close();
-            await withTimeout(upstreamClosed.promise);
+            await withTimeout(upstreamClosed.promise, 2000);
             strictEqual(requestSignal?.aborted, true, 'the incoming Request signal must observe peer disconnect');
             strictEqual(onErrorCount, 0, 'peer disconnect must not invoke onError');
         } finally {
             try { conn.close(); } catch { /* already closed */ }
             upstream.closeAllConnections();
             await new Promise<void>(resolve => upstream.close(() => resolve()));
-            await withTimeout(server.shutdown());
+            await withTimeout(server.shutdown(), 2000);
         }
     });
 }

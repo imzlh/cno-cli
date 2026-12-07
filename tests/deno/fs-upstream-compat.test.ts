@@ -287,6 +287,10 @@ Deno.test('deno fs upstream: remove handles files directories URL paths and recu
     Deno.removeSync(fileUrl);
     throws(() => Deno.statSync(file), Deno.errors.NotFound);
 
+    await Deno.writeTextFile(file, 'x');
+    await Deno.remove(file);
+    await rejects(() => Deno.stat(file), Deno.errors.NotFound);
+
     const dir = join(root, 'empty-dir');
     await Deno.mkdir(dir);
     await Deno.remove(dir);
@@ -333,6 +337,10 @@ Deno.test('deno fs upstream: rename supports string and URL paths', () => withTe
     Deno.renameSync(new URL(`file://${oldFile}`), new URL(`file://${newFile}`));
     strictEqual(Deno.readTextFileSync(newFile), 'file');
     throws(() => Deno.lstatSync(oldFile), Deno.errors.NotFound);
+
+    await Deno.rename(newFile, oldFile);
+    strictEqual(await Deno.readTextFile(oldFile), 'file');
+    await rejects(() => Deno.lstat(newFile), Deno.errors.NotFound);
 
     const oldDir = join(root, 'old-dir');
     const newDir = join(root, 'new-dir');
@@ -522,7 +530,7 @@ Deno.test('deno fs upstream: truncate path and FsFile clamp negative lengths to 
     const asyncFile = join(root, 'truncate-async.txt');
     await Deno.writeFile(asyncFile, Buffer.from('12345'));
     await Deno.truncate(asyncFile, 3);
-    strictEqual((await Deno.readFile(asyncFile)).byteLength, 3);
+    deepStrictEqual([...await Deno.readFile(asyncFile)], [49, 50, 51]);
     await Deno.truncate(asyncFile, -1);
     strictEqual((await Deno.readFile(asyncFile)).byteLength, 0);
 
