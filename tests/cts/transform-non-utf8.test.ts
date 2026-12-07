@@ -1,19 +1,13 @@
 import { strictEqual, ok } from 'node:assert';
+import { join } from 'node:path';
 import { Transformer, firstInvalidUtf8 } from '../../cts/src/source/transform.ts';
 import { tryLoadOxc } from '../../cts/src/oxc.ts';
+import { withTempDir } from '../_helpers/temp.ts';
 
-// Non-UTF-8 source must FAIL LOUDLY, never fall back to Sucrase.
-//
-// The native oxc transpiler rejects non-UTF-8 input (std::str::from_utf8 in
-// ext-oxc/src/lib.rs), and OxcTranspiler collapses that failure into `null`,
-// which is indistinguishable from "oxc declined". Historically the byte path
-// then fell through to Sucrase, which could silently ERASE `namespace` bodies.
-// A stray cp1252 byte anywhere in a .ts file could therefore delete its
-// namespaces while the process exited 0 with incorrect output.
-//
-// Regression guard: the transformer must throw a located TransformError.
+// TS bytes reject malformed UTF-8 before any lossy fallback can erase syntax.
 
 const engine = import.meta.use('engine');
+const smap = import.meta.use('sourcemap');
 
 function bytes(parts: Array<string | number>): Uint8Array {
     const out: number[] = [];
@@ -31,16 +25,40 @@ function newTransformer(): Transformer {
     return t;
 }
 
+function transformers(): Array<[string, Transformer]> {
+    return [
+        ['native-or-fallback', newTransformer()],
+        ['sucrase', new Transformer({ sourceMaps: false })],
+    ];
+}
+
+function byteView(input: Uint8Array): Uint8Array {
+    const backing = new Uint8Array(input.byteLength + 2);
+    backing.fill(0xff);
+    backing.set(input, 1);
+    return backing.subarray(1, 1 + input.byteLength);
+}
+
 function expectThrows(input: Uint8Array, label: string): Error {
-    const t = newTransformer();
-    let caught: Error | null = null;
-    try {
-        t.transformBytes(input, 'bad.ts', 'ts', 'bad.ts');
-    } catch (e) {
-        caught = e as Error;
+    let firstError: Error | undefined;
+    for (const [backend, transformer] of transformers()) {
+        for (const shebang of ['', '#!/usr/bin/env cno\n']) {
+            for (const lang of ['ts', 'tsx', 'cts']) {
+                const source = byteView(new Uint8Array([...engine.encodeString(shebang), ...input]));
+                let caught: unknown;
+                try {
+                    const captured = transformer.transformCaptureBytes(source, `bad.${lang}`, lang);
+                    if (captured === null) transformer.transformBytes(source, `bad.${lang}`, lang);
+                } catch (error) {
+                    caught = error;
+                }
+                ok(caught instanceof Error, `${backend} ${label}: malformed ${lang} must throw`);
+                ok(/UTF-8/i.test(caught.message), caught.message);
+                firstError ??= caught;
+            }
+        }
     }
-    ok(caught, `${label}: non-UTF-8 source must throw, not fall back to Sucrase`);
-    return caught as Error;
+    return firstError!;
 }
 
 Deno.test('cts: non-UTF-8 byte in a comment throws instead of erasing namespaces', () => {
@@ -77,20 +95,13 @@ Deno.test('cts: malformed UTF-8 sequences are all rejected', () => {
 });
 
 Deno.test('cts: valid UTF-8 string and byte-view inputs transform consistently', () => {
-    const backends: Array<[string, Transformer]> = [
-        ['native-or-fallback', newTransformer()],
-        ['sucrase', new Transformer({ sourceMaps: false })],
-    ];
-    for (const [backend, t] of backends) {
+    for (const [backend, t] of transformers()) {
         for (const source of [
             'const value: string = "ascii";\nconsole.log(value);\n',
             'const value: string = "café 中文 \u{1f600}";\nconsole.log(value);\n',
         ]) {
             const encoded = engine.encodeString(source);
-            const backing = new Uint8Array(encoded.byteLength + 2);
-            backing.fill(0xff);
-            backing.set(encoded, 1);
-            const view = backing.subarray(1, 1 + encoded.byteLength);
+            const view = byteView(encoded);
             const expected = t.transform(source, 'ok.ts', 'ts', 'ok.ts');
             const output = t.transformBytes(view, 'ok.ts', 'ts', 'ok.ts');
             const text = typeof output === 'string' ? output : engine.decodeString(output);
@@ -100,13 +111,55 @@ Deno.test('cts: valid UTF-8 string and byte-view inputs transform consistently',
     }
 });
 
+Deno.test('cts: malformed JavaScript bytes use the string transform across syntax and backends', () => {
+    for (const [backend, transformer] of transformers()) {
+        for (const [filename, source] of [
+            ['plain.js', 'const value = "REPLACE";'],
+            ['module.mjs', 'export default "REPLACE";'],
+            ['common.cjs', 'module.exports = "REPLACE";'],
+            ['view.jsx', 'const value = <span>{"REPLACE"}</span>;'],
+            ['decorated.js', 'function dec(value) { return value; }\n@dec class Value { value = "REPLACE"; }'],
+        ] as const) {
+            for (const shebang of ['', '#!/usr/bin/env cno\n']) {
+                const marker = source.indexOf('REPLACE');
+                const input = byteView(bytes([shebang + source.slice(0, marker), 0xff, 0xfe, 0xfd, source.slice(marker + 7)]));
+                strictEqual(transformer.transformCaptureBytes(input, filename), null, `${backend}: ${filename}`);
+                const output = transformer.transformBytes(input, filename);
+                const expected = transformer.transform(shebang + source.replace('REPLACE', '\ufffd\ufffd\ufffd'), filename);
+                strictEqual(output, expected, `${backend}: ${filename} must match decoded string input`);
+            }
+        }
+        const valid = byteView(engine.encodeString('export default "café";'));
+        strictEqual(transformer.transformCaptureBytes(valid, 'valid.js')?.code, valid);
+        strictEqual(transformer.transformBytes(valid, 'valid.js'), valid);
+    }
+});
+
+Deno.test('cts: lossy JavaScript capture fallback retains file-backed source maps', async () => {
+    await withTempDir('transform-lossy-map', async root => {
+        const filename = join(root, 'lossy.js');
+        const sourceMap = JSON.stringify({ version: 3, sources: ['original.js'], names: [], mappings: 'AAAA' });
+        await Deno.writeTextFile(filename + '.map', sourceMap);
+        const transformer = new Transformer({ sourceMaps: true, inlineSourceMaps: true });
+        try {
+            for (const shebang of ['', '#!/usr/bin/env cno\n']) {
+                const input = bytes([shebang + 'export default "', 0xff, '";\n//# sourceMappingURL=lossy.js.map\n']);
+                strictEqual(transformer.transformCaptureBytes(input, filename), null);
+                const output = transformer.transformBytes(input, filename);
+                ok(typeof output === 'string' && output.includes('\ufffd'));
+                strictEqual(transformer.takeSourceMap(filename), sourceMap);
+                ok(smap.has(filename));
+                smap.remove(filename);
+            }
+        } finally {
+            smap.remove(filename);
+        }
+    });
+});
+
 // --- validator unit tests -------------------------------------------------
 //
-// The tests above drive transformBytes(), which only reaches the validator
-// when oxc DECLINES. Since oxc accepts all valid UTF-8, those tests cannot
-// observe a false positive in the validator itself — a bug that flagged valid
-// multi-byte UTF-8 would turn a working Sucrase fallback into a spurious hard
-// error, invisibly. Exercise firstInvalidUtf8 directly to cover that.
+// Valid OXC input bypasses the fallback validator, so check valid forms here.
 
 Deno.test('cts: firstInvalidUtf8 accepts every valid UTF-8 form', () => {
     const valid: Array<[string, number[]]> = [

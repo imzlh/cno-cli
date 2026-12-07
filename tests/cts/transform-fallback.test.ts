@@ -1,5 +1,6 @@
 import { deepStrictEqual, strictEqual, throws, ok } from 'node:assert';
 import { Transformer } from '../../cts/src/source/transform.ts';
+import { ImportScanner } from '../../cts/src/import-scanner.ts';
 import { OxcSourceFeature, OxcTranspiler, type OxcModule } from '../../cts/src/oxc.ts';
 import { ModuleOperation } from '../../cts/src/types.ts';
 
@@ -80,7 +81,9 @@ const pending = import('./dynamic.js');`;
     );
     ok(shebang);
     strictEqual(shebang.code, `\n${source}`);
-    deepStrictEqual(shebang.requests?.map(request => (
+    strictEqual(shebang.requests, undefined);
+    const scanned = new ImportScanner(null).scanRequests(String(shebang.code), 'annotations.js', 'js', true);
+    deepStrictEqual(scanned.map(request => (
         String(shebang.code).slice(request.specifierStart, request.specifierEnd)
     )), ["'./static.js'", "'./type-binding.js'", "'./required.js'", "'./dynamic.js'"]);
 });
