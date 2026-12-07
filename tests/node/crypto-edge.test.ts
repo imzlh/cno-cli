@@ -307,21 +307,16 @@ Deno.test('crypto upstream: pbkdf2 supports official digest vectors and typed-ar
     );
 });
 
-Deno.test('crypto: scryptSync derives expected length', () => {
+Deno.test('crypto: scrypt sync and callback derivations preserve vectors and aliases', async () => {
     const k = crypto.scryptSync('password', 'salt', 32);
     deepStrictEqual(k, Buffer.from('745731af4484f323968969eda289aeee005b5903ac561e64a5aca121797bf773', 'hex'));
-});
 
-Deno.test('crypto: scryptSync accepts cost/blockSize/parallelization aliases', () => {
     const byPrimary = crypto.scryptSync('password', 'salt', 32, { N: 1024, r: 8, p: 1 });
     const byAlias = crypto.scryptSync('password', 'salt', 32, { cost: 1024, blockSize: 8, parallelization: 1 });
     strictEqual(byAlias.toString('hex'), byPrimary.toString('hex'));
 
     deepStrictEqual(crypto.scryptSync('password', 'salt', 32, { N: 512 }),
         Buffer.from('3986a548ec09a6b62a2e8ae6fb9a190fd6d139d01fa3cb57fb2a90b3625cc147', 'hex'));
-});
-
-Deno.test('crypto: scrypt callback matches scryptSync output', async () => {
     const expected = crypto.scryptSync('password', 'salt', 16, { N: 1024, r: 8, p: 1 }).toString('hex');
     const derived = await promisify<crypto.BinaryLike, crypto.BinaryLike, number, crypto.ScryptOptions, Buffer>(crypto.scrypt)(
         'password', 'salt', 16, { cost: 1024, blockSize: 8, parallelization: 1 },
@@ -587,9 +582,7 @@ Deno.test('crypto upstream: randomBytes async pseudoRandomBytes and randomInt ba
     ok(ranged >= 40 && ranged < 120);
     throws(() => crypto.randomInt(45, 34), RangeError);
     throws(() => crypto.randomInt(undefined as unknown as number), TypeError);
-});
 
-Deno.test('crypto upstream: randomInt callback overloads return values in range', async () => {
     const maxOnly = await promisify<number, number>(crypto.randomInt)(3);
     ok(maxOnly >= 0 && maxOnly < 3);
 
@@ -597,7 +590,7 @@ Deno.test('crypto upstream: randomInt callback overloads return values in range'
     ok(ranged >= 3 && ranged < 5);
 });
 
-Deno.test('crypto: randomFillSync fills typed arrays, ArrayBuffers and DataViews in range', () => {
+Deno.test('crypto: randomFillSync and randomFill validate ranges and fill views', async () => {
     const bytes = Buffer.alloc(16);
     strictEqual(crypto.randomFillSync(bytes, 4, 8), bytes);
     deepStrictEqual([...bytes.subarray(0, 4)], [0, 0, 0, 0]);
@@ -616,9 +609,7 @@ Deno.test('crypto: randomFillSync fills typed arrays, ArrayBuffers and DataViews
     ok(backing.subarray(2, 8).some((byte) => byte !== 0));
 
     throws(() => crypto.randomFillSync(Buffer.alloc(10), 1, 10), RangeError);
-});
 
-Deno.test('crypto upstream: randomFill callback preserves range and defaults and runs asynchronously', async () => {
     const bytes = Buffer.alloc(10);
     const filled = await promisify<Buffer, number, number, Buffer>(crypto.randomFill)(bytes, 5, 5);
 
@@ -633,9 +624,7 @@ Deno.test('crypto upstream: randomFill callback preserves range and defaults and
     });
     strictEqual(error, null);
     strictEqual(wasSynchronous, false);
-});
 
-Deno.test('crypto upstream: randomFill rejects negative fractional size', () => {
     throws(() => crypto.randomFillSync(Buffer.alloc(4), 0, -0.5), RangeError);
     throws(() => crypto.randomFill(Buffer.alloc(4), 0, -0.5, () => {}), RangeError);
 });
