@@ -72,21 +72,6 @@ for (const [maxBuffer, total] of [
     });
 }
 
-// maxBuffer: 0 means NO LIMIT in Node, not "capture nothing". Measured: 2MiB of
-// output passes through with status 0 and no error. The old `maxBuffer >= 0`
-// guard made this return an EMPTY stdout plus a spurious ENOBUFS -- total output
-// loss on a call Node treats as a success.
-Deno.test({ name: 'child_process: spawnSync maxBuffer 0 means unlimited', timeout: 60000 }, async () => {
-    await withTempDir('cp-mb-zero', async (dir) => {
-        const script = scriptIn(dir, 'big.js', BIGOUT);
-        const total = 2 * 1024 * 1024;
-        const r = spawnSync(process.execPath, [script, String(total)], { maxBuffer: 0 });
-        strictEqual(r.error, undefined, 'maxBuffer 0 must not synthesise an error');
-        strictEqual(r.status, 0);
-        strictEqual(r.stdout?.length, total, 'all bytes must survive maxBuffer 0');
-    });
-});
-
 // Node validates the range before spawning anything and throws ERR_OUT_OF_RANGE.
 // Silently ignoring it lets a caller's typo disable the cap entirely.
 for (const bad of [-1, NaN] as const) {

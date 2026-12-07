@@ -200,26 +200,6 @@ Deno.test('process upstream: kill validates pid and signal shapes', () => {
     strictEqual(processDefault.kill, globalThis.process.kill);
 });
 
-// --- 14. process.nextTick defers ------------------------------------------
-
-Deno.test('process: nextTick defers after current work', async () => {
-    let order = '';
-    order += 'a';
-    process.nextTick(() => { order += 'b'; });
-    order += 'c';
-    await new Promise((r) => setTimeout(r, 10));
-    strictEqual(order, 'acb');
-});
-
-Deno.test('process: nextTick runs before Promise jobs queued in the same turn', async () => {
-    const order: string[] = [];
-    process.nextTick(() => order.push('tick1'));
-    Promise.resolve().then(() => order.push('promise'));
-    process.nextTick(() => order.push('tick2'));
-    await new Promise((r) => setTimeout(r, 10));
-    strictEqual(order.join(','), 'tick1,tick2,promise');
-});
-
 Deno.test('process upstream: uncaughtException catches errors thrown from nextTick', async () => {
     const error = new Error('thrown from next tick');
     const caught = await new Promise<unknown>((resolve, reject) => {

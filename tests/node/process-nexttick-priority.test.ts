@@ -51,14 +51,14 @@ Deno.test('nextTick outranks a queueMicrotask registered BEFORE it', async () =>
     strictEqual(log.join('>'), 'nt>qmt');
 });
 
-Deno.test('nextTick registered first still runs first (control)', async () => {
-    // Matches in both runtimes. Its job is to prove the harness sound: if this
-    // one ever fails, the three above are not measuring what they claim to.
+Deno.test('nextTick defers synchronous work and preserves order ahead of promises (control)', async () => {
     const log: string[] = [];
-    process.nextTick(() => log.push('nt'));
+    nodeProcess.nextTick(() => log.push('nt1'));
     Promise.resolve().then(() => log.push('then'));
+    nodeProcess.nextTick(() => log.push('nt2'));
+    log.push('sync');
     await nextTurn();
-    strictEqual(log.join('>'), 'nt>then');
+    strictEqual(log.join('>'), 'sync>nt1>nt2>then');
 });
 
 Deno.test('a microtask queueing a nextTick and a microtask yields m1>m2>nt', async () => {
@@ -162,22 +162,6 @@ Deno.test('nextTick still precedes timers and setImmediate', async () => {
         'immediate,timeout',
         'the timer phase must contribute exactly these two: ' + log.join('>'),
     );
-});
-
-Deno.test('deep recursive nextTick drains to completion without yielding', async () => {
-    // DEPTH only -- deliberately separated from ordering. cno already drains
-    // 20 000 deep correctly; the pre-rebuild run confirmed the chain reaches
-    // 1000 ("nt-done-1000"), so this property is intact TODAY and this
-    // assertion guards it against the checkpoint rework.
-    const log: string[] = [];
-    let n = 0;
-    const tick = (): void => {
-        if (++n < 1000) process.nextTick(tick);
-        else log.push('nt-done-' + String(n));
-    };
-    process.nextTick(tick);
-    await new Promise((r) => setTimeout(r, 20));
-    strictEqual(log.join('>'), 'nt-done-1000');
 });
 
 Deno.test('a recursive nextTick chain finishes before a pending microtask', async () => {

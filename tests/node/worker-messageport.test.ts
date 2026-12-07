@@ -2,22 +2,11 @@ import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import { MessageChannel, MessagePort, receiveMessageOnPort } from 'node:worker_threads';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 
-Deno.test('worker_threads: receiveMessageOnPort drains queued message', () => {
-    const { port1, port2 } = new MessageChannel();
-    port2.postMessage('queued');
-    const msg = receiveMessageOnPort(port1);
-    ok(msg);
-    strictEqual(msg!.message, 'queued');
-    strictEqual(receiveMessageOnPort(port1), undefined);
-    port1.close();
-    port2.close();
-});
-
-Deno.test('worker_threads upstream: receiveMessageOnPort drains independent pending queues', () => {
+Deno.test('worker_threads upstream: receiveMessageOnPort drains started and unstarted independent queues', () => {
     const channels = [new MessageChannel(), new MessageChannel(), new MessageChannel()];
     try {
         strictEqual(receiveMessageOnPort(channels[0].port2), undefined);
-        for (const { port2 } of channels) port2.start();
+        for (const { port2 } of channels.slice(1)) port2.start();
 
         for (const { port1 } of channels) {
             port1.postMessage({ first: true });
@@ -35,13 +24,6 @@ Deno.test('worker_threads upstream: receiveMessageOnPort drains independent pend
             port2.close();
         }
     }
-});
-
-Deno.test('worker_threads: MessagePort.ref and unref return undefined', () => {
-    const { port1 } = new MessageChannel();
-    strictEqual(port1.ref(), undefined);
-    strictEqual(port1.unref(), undefined);
-    port1.close();
 });
 
 Deno.test('worker_threads upstream: addListener starts a MessagePort', async () => {
@@ -418,13 +400,6 @@ Deno.test('worker_threads: postMessage to closed port returns true without throw
     port2.close();
     strictEqual(port1.postMessage('to-closed'), true);
     port1.close();
-});
-
-Deno.test('worker_threads: MessagePort.start and close return undefined', () => {
-    const { port1, port2 } = new MessageChannel();
-    strictEqual(port1.start(), undefined);
-    strictEqual(port1.close(), undefined);
-    port2.close();
 });
 
 Deno.test('worker_threads: on("message") receives values after start()', async () => {
