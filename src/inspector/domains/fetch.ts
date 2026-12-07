@@ -26,56 +26,36 @@ interface Pattern {
  * any character (spanning '/'), '?' exactly one, the rest literal.
  */
 export function compileUrlPattern(pattern: string): (url: string) => boolean {
-	// Cap pattern length so a pathological pattern cannot blow up the segment scan.
 	if (pattern.length > 256) throw new TypeError('pattern too long')
-	// '**' is accepted as a synonym for '*' so previously-written patterns keep working.
 	const segments = pattern.replace(/\*+/g, '*').split('*')
-
-	// No wildcard at all: an exact match, modulo '?'.
-	if (segments.length === 1) {
-		const only = segments[0]!
-		return (url) => url.length === only.length && matchAt(url, only, 0)
-	}
-
-	const first = segments[0]!
-	const last = segments[segments.length - 1]!
-	const middle = segments.slice(1, -1).filter((s) => s.length > 0)
-	const minLength = segments.reduce((n, s) => n + s.length, 0)
-
+	const exact = segments.length === 1
+	const minLength = exact ? 0 : segments.reduce((total, segment) => total + segment.length, 0)
+	if (segments.length === 2 && segments[0] === '' && segments[1] === '') return () => true
 	return (url) => {
-		if (url.length < minLength) return false
-		if (!matchAt(url, first, 0)) return false
-		let pos = first.length
-		for (const seg of middle) {
-			const found = indexOfSegment(url, seg, pos)
-			if (found === -1) return false
-			pos = found + seg.length
+		if (exact ? url.length !== segments[0]!.length : url.length < minLength) return false
+		let position = 0
+		for (let index = 0; index < segments.length; index++) {
+			const segment = segments[index]!
+			const last = index === segments.length - 1
+			if (last) {
+				const tailStart = url.length - segment.length
+				if (tailStart < position) return false
+				position = tailStart
+			}
+			const limit = index === 0 || last ? position : url.length - segment.length
+			for (; position <= limit; position++) {
+				let offset = 0
+				for (; offset < segment.length; offset++) {
+					const token = segment[offset]
+					if (token !== '?' && url[position + offset] !== token) break
+				}
+				if (offset === segment.length) break
+			}
+			if (position > limit) return false
+			position += segment.length
 		}
-		const tailStart = url.length - last.length
-		// The tail must not overlap what the head and middles already consumed.
-		if (tailStart < pos) return false
-		return matchAt(url, last, tailStart)
+		return true
 	}
-}
-
-/** Does `segment` match `text` at `offset`, treating '?' as exactly one char? */
-function matchAt(text: string, segment: string, offset: number): boolean {
-	if (offset + segment.length > text.length) return false
-	for (let i = 0; i < segment.length; i++) {
-		const p = segment[i]
-		if (p === '?') continue
-		if (text[offset + i] !== p) return false
-	}
-	return true
-}
-
-/** First index at or after `from` where `segment` matches, or -1. */
-function indexOfSegment(text: string, segment: string, from: number): number {
-	const limit = text.length - segment.length
-	for (let i = from; i <= limit; i++) {
-		if (matchAt(text, segment, i)) return i
-	}
-	return -1
 }
 
 export class FetchDomain extends Domain {

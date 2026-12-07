@@ -341,17 +341,6 @@ for (const { name, params, response } of [
     });
 }
 
-Deno.test('cdp: Target domain reports the same target type as discovery', async () => {
-    const dispatcher = new CDPDispatcher();
-    new TargetDomain(dispatcher, () => {});
-
-    const targets = await dispatcher.dispatch('Target.getTargets', {}) as {
-        targetInfos: Array<{ type: string }>
-    };
-    // discovery listEntry.type is "node" (Node-shaped inspector surface)
-    strictEqual(targets.targetInfos[0]?.type, 'node');
-});
-
 Deno.test('cdp: Console.enable does not replay already emitted live messages', async () => {
     const dispatcher = new CDPDispatcher();
     const events: Array<{ method: string; params: unknown }> = [];

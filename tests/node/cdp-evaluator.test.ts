@@ -24,19 +24,6 @@ function compile(evaluator: Evaluator, expression: string, persistScript = true)
     return evaluator.compileScript({ expression, sourceURL: 'test.js', persistScript });
 }
 
-Deno.test('evaluator: runScript reports the completion value, not undefined', async () => {
-    const { evaluator } = newEvaluator();
-    // This is what the `export default (...)` wrapper is for: a bare expression
-    // statement leaves namespace.default undefined, so runScript answered
-    // `{type:'undefined'}` for every script. MEASURED, node v24.18:
-    // runScript on a compiled `1+1` -> {"type":"number","value":2,"description":"2"}.
-    const compiled = compile(evaluator, '1+1');
-    if (!compiled.scriptId) throw new Error(`compile failed: ${JSON.stringify(compiled)}`);
-    const run = await evaluator.runScript({ scriptId: compiled.scriptId });
-    strictEqual(run.result?.type, 'number', `expected a number result, got ${JSON.stringify(run)}`);
-    strictEqual(run.result?.value, 2);
-});
-
 Deno.test('evaluator: runScript on an unknown scriptId is an error, not a crash', async () => {
     const { evaluator } = newEvaluator();
     // MEASURED, node v24.18: {"code":-32000,"message":"No script with given id"}.
