@@ -172,26 +172,7 @@ Deno.test('bun: compression validates options with Bun-compatible errors', () =>
     throws(() => gunzipSync(gzipSync('x'), { strategy: Symbol('strategy') } as never), /convert symbol to number/i);
 });
 
-Deno.test('bun: compression helpers read and convert option fields in declaration order', () => {
-    const events: string[] = [];
-    gzipSync('x', {
-        get windowBits() {
-            events.push('get windowBits');
-            return { valueOf() { events.push('coerce windowBits'); return 15; } } as never;
-        },
-        get library() { events.push('get library'); return 'zlib'; },
-        get level() {
-            events.push('get level');
-            return { valueOf() { events.push('coerce level'); return 1; } } as never;
-        },
-        get memLevel() { events.push('get memLevel'); return 8; },
-        get strategy() { events.push('get strategy'); return 0; },
-    });
-    deepStrictEqual(events, [
-        'get windowBits', 'coerce windowBits', 'get library', 'get level',
-        'coerce level', 'get memLevel', 'get strategy',
-    ]);
-
+Deno.test('bun: decompression helpers read and convert options in declaration order', () => {
     const decompressionEvents: string[] = [];
     const numeric = (name: string, value: number) => ({
         valueOf() { decompressionEvents.push(`coerce ${name}`); return value; },

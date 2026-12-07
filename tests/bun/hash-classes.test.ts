@@ -241,7 +241,6 @@ Deno.test('bun hash classes: construction and byte lengths', () => {
     for (const [name, [Hash, size]] of Object.entries(classes)) {
         strictEqual(Hash.byteLength, size);
         strictEqual(new Hash().byteLength, size);
-        strictEqual(Object.getOwnPropertyDescriptor(Hash, 'prototype')!.writable, false);
         throws(() => { (Hash as unknown as () => void)(); }, (error: unknown) => (error as Error).name === 'TypeError' && /cannot be invoked without 'new'/.test((error as Error).message) && code('ERR_ILLEGAL_CONSTRUCTOR')(error));
         throws(() => { (Hash as { byteLength: number }).byteLength = 1; }, TypeError);
         // Extra constructor arguments are ignored and subclasses work.

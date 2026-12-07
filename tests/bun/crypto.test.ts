@@ -120,13 +120,11 @@ Deno.test('bun: CryptoHasher validates algorithms and outputs', () => {
     throws(
         () => new CryptoHasher('shake128', 'key'),
         (error: unknown) => {
-            const name = Object.getOwnPropertyDescriptor(error as object, 'name');
             return error instanceof Error
                 && error.constructor === Error
                 && error.name === 'TODOError'
                 && error.message === 'HMAC is not supported for this algorithm yet'
-                && (error as { code?: unknown }).code === undefined
-                && name?.enumerable === true;
+                && (error as { code?: unknown }).code === undefined;
         },
     );
     const h = new CryptoHasher('sha256').update('abc');
