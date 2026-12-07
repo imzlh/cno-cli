@@ -469,25 +469,37 @@ Deno.test('fs streams: explicit close releases the fd even with autoClose false'
     }
 });
 
-Deno.test('fs streams: explicit close after EOF releases the detached read fd', async () => {
-    const file = Deno.makeTempFileSync({ prefix: 'cno-stream-close-after-eof-' });
-    let fd: number | undefined;
-    try {
-        const stream = createReadStream(file, { autoClose: false });
-        const ended = once(stream, 'end');
-        stream.resume();
-        await ended;
-        fd = stream.fd!;
-        strictEqual(fs.fstatSync(fd).isFile(), true);
-        await new Promise<void>((resolve, reject) => stream.close(error => error ? reject(error) : resolve()));
-        assertClosedDescriptor(fd);
-        fd = undefined;
-        strictEqual(stream.fd, null);
-    } finally {
-        if (fd !== undefined) fs.closeSync(fd);
-        Deno.removeSync(file);
-    }
-});
+for (const [create, terminalEvent] of [[createReadStream, 'end'], [createWriteStream, 'finish']] as const) {
+    Deno.test(`fs streams: explicit close after ${terminalEvent} releases the detached fd`, async () => {
+        const file = Deno.makeTempFileSync({ prefix: 'cno-stream-close-after-completion-' });
+        let fd: number | undefined;
+        try {
+            const stream = create(file, { autoClose: false });
+            if (stream instanceof ReadStream) {
+                const ended = once(stream, 'end');
+                stream.resume();
+                await ended;
+                fd = stream.fd!;
+            } else {
+                await once(stream, 'open');
+                fd = stream.fd!;
+                await new Promise<void>((resolve, reject) => {
+                    stream.once('error', reject);
+                    stream.end(resolve);
+                });
+            }
+            strictEqual(fs.fstatSync(fd).isFile(), true);
+            await new Promise<void>((resolve, reject) => stream.close(error => error ? reject(error) : resolve()));
+            assertClosedDescriptor(fd);
+            fd = undefined;
+            strictEqual(stream.fd, null);
+            strictEqual(stream.autoClose, false);
+        } finally {
+            if (fd !== undefined) fs.closeSync(fd);
+            Deno.removeSync(file);
+        }
+    });
+}
 
 Deno.test('fs streams: write stream snapshots its file URL before deferred open', async () => {
     const dir = Deno.makeTempDirSync({ prefix: 'cno-stream-url-' });
@@ -534,36 +546,6 @@ Deno.test('fs streams: write stream snapshots its file URL before deferred open'
         strictEqual(bufferContents, 'buffer-read');
     } finally {
         Deno.removeSync(dir, { recursive: true });
-    }
-});
-
-Deno.test('fs streams: close after finish releases a detached write fd', async () => {
-    const file = Deno.makeTempFileSync({ prefix: 'cno-stream-close-after-finish-' });
-    const stream = createWriteStream(file, { autoClose: false });
-    let fd: number | undefined;
-    let fdClosed = false;
-    try {
-        await new Promise<void>((resolve, reject) => {
-            stream.once('error', reject);
-            stream.once('open', () => resolve());
-        });
-        fd = stream.fd!;
-        await new Promise<void>((resolve, reject) => {
-            stream.once('error', reject);
-            stream.end(resolve);
-        });
-        strictEqual(fs.fstatSync(fd).isFile(), true);
-        await new Promise<void>((resolve, reject) => {
-            stream.once('error', reject);
-            stream.close(error => error ? reject(error) : resolve());
-        });
-        fdClosed = true;
-        assertClosedDescriptor(fd);
-        strictEqual(stream.fd, null);
-        strictEqual(stream.autoClose, false);
-    } finally {
-        if (fd !== undefined && !fdClosed) fs.closeSync(fd);
-        Deno.removeSync(file);
     }
 });
 

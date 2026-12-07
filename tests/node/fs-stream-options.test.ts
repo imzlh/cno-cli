@@ -38,7 +38,7 @@ function writeAlphaFile(root: string): string {
 function drainLate(
     stream: fs.ReadStream,
     attach: 'sync' | 'micro' | 'immediate' | number,
-): Promise<{ events: string[]; bytes: number; data: Buffer }> {
+): Promise<{ events: string[]; data: Buffer }> {
     return new Promise((resolve) => {
         const events: string[] = [];
         const chunks: Buffer[] = [];
@@ -46,7 +46,7 @@ function drainLate(
         const done = () => {
             if (settled) return;
             settled = true;
-            resolve({ events, bytes: chunks.reduce((n, c) => n + c.length, 0), data: Buffer.concat(chunks) });
+            resolve({ events, data: Buffer.concat(chunks) });
         };
         const hook = () => {
             stream.on('data', (c) => chunks.push(Buffer.from(c as Uint8Array)));
@@ -68,7 +68,6 @@ Deno.test('fs streams: a deferred consumer still receives every byte', () => wit
     // hang shows up as bytes=0 with a TIMEOUT event and no 'end'.
     for (const attach of ['sync', 'micro', 'immediate', 0, 1, 25] as const) {
         const r = await drainLate(fs.createReadStream(file), attach);
-        strictEqual(r.bytes, 26, `attach=${String(attach)} delivered ${r.bytes} bytes`);
         strictEqual(r.data.toString(), ALPHA, `attach=${String(attach)} content`);
         ok(r.events.includes('end'), `attach=${String(attach)} must emit 'end', saw ${r.events.join('>')}`);
         ok(r.events.includes('close'), `attach=${String(attach)} must emit 'close', saw ${r.events.join('>')}`);
@@ -82,27 +81,26 @@ Deno.test('fs streams: deferred consumer on a file larger than one highWaterMark
     for (let i = 0; i < payload.length; i++) payload[i] = (i * 31) & 0xff;
     fs.writeFileSync(file, payload);
     const r = await drainLate(fs.createReadStream(file), 0);
-    strictEqual(r.bytes, payload.length);
     ok(r.data.equals(payload), 'bytes must be identical');
     ok(r.events.includes('end'));
 }));
 
 Deno.test('fs streams: start/end are inclusive and clamp at EOF', () => withTempDir('fs-stream-range', async (root) => {
     const file = writeAlphaFile(root);
-    const cases: Array<[fs.ReadStreamOptions, string, number]> = [
-        [{ start: 0, end: 4 }, 'abcde', 5],
-        [{ start: 2, end: 2 }, 'c', 1],
-        [{ end: 0 }, 'a', 1],
-        [{ start: 24 }, 'yz', 2],
-        [{ start: 100 }, '', 0],
-        [{ start: 26 }, '', 0],
-        [{ start: 20, end: 999 }, 'uvwxyz', 6],
+    const cases: Array<[fs.ReadStreamOptions, string]> = [
+        [{ start: 0, end: 4 }, 'abcde'],
+        [{ start: 2, end: 2 }, 'c'],
+        [{ end: 0 }, 'a'],
+        [{ start: 24 }, 'yz'],
+        [{ start: 100 }, ''],
+        [{ start: 26 }, ''],
+        [{ start: 20, end: 999 }, 'uvwxyz'],
     ];
-    for (const [opts, expected, expectedRead] of cases) {
+    for (const [opts, expected] of cases) {
         const stream = fs.createReadStream(file, opts);
         const r = await drainLate(stream, 0);
         strictEqual(r.data.toString(), expected, `opts=${JSON.stringify(opts)}`);
-        strictEqual(stream.bytesRead, expectedRead, `bytesRead for ${JSON.stringify(opts)}`);
+        strictEqual(stream.bytesRead, expected.length, `bytesRead for ${JSON.stringify(opts)}`);
     }
 }));
 
@@ -156,7 +154,7 @@ Deno.test('fs streams: chunk sizes follow highWaterMark and a zero-length file e
     const empty = join(root, 'zero.txt');
     fs.writeFileSync(empty, '');
     const r = await drainLate(fs.createReadStream(empty), 0);
-    strictEqual(r.bytes, 0);
+    strictEqual(r.data.length, 0);
     ok(r.events.includes('end'), `zero-length file must still emit 'end', saw ${r.events.join('>')}`);
 }));
 

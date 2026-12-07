@@ -4,9 +4,9 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withTempDir } from '../_helpers/temp.ts';
 
-Deno.test('module hooks: patched Module._load observes createRequire loads', () => {
-    return withTempDir('module-hooks-load', (root) => {
-        Deno.writeTextFileSync(path.join(root, 'dep.js'), 'module.exports = { v: 1 };');
+Deno.test('module hooks: require-in-the-middle style _load patch can rewrite exports', () => {
+    return withTempDir('module-hooks-ritm', (root) => {
+        Deno.writeTextFileSync(path.join(root, 'dep.js'), 'module.exports = { original: true };');
         const req = module.createRequire(path.join(root, 'entry.cjs'));
 
         const orig = Module._load;
@@ -14,25 +14,6 @@ Deno.test('module hooks: patched Module._load observes createRequire loads', () 
         try {
             Module._load = function (request: string, parent: unknown, isMain: boolean) {
                 calls++;
-                return orig.call(this, request, parent, isMain);
-            };
-            const loaded = req('./dep.js') as { v: number };
-            strictEqual(loaded.v, 1);
-        } finally {
-            Module._load = orig;
-        }
-        strictEqual(calls, 1);
-    });
-});
-
-Deno.test('module hooks: require-in-the-middle style _load patch can rewrite exports', () => {
-    return withTempDir('module-hooks-ritm', (root) => {
-        Deno.writeTextFileSync(path.join(root, 'dep.js'), 'module.exports = { original: true };');
-        const req = module.createRequire(path.join(root, 'entry.cjs'));
-
-        const orig = Module._load;
-        try {
-            Module._load = function (request: string, parent: unknown, isMain: boolean) {
                 const exports = orig.call(this, request, parent, isMain);
                 if (String(request).includes('dep') && exports && typeof exports === 'object') {
                     return { ...(exports as object), instrumented: true };
@@ -45,6 +26,7 @@ Deno.test('module hooks: require-in-the-middle style _load patch can rewrite exp
         } finally {
             Module._load = orig;
         }
+        strictEqual(calls, 1);
     });
 });
 
