@@ -293,6 +293,9 @@ Deno.test({ name: 'cli stage: exec installs in the project cache with its npm co
         const scope = `@cno-exec-cache-${Deno.pid}-${Date.now().toString(36)}`;
         const packageName = `${scope}/tool`;
         const metadataPath = `/project/${packageName}`;
+        const tarballPath = '/project-archive/package.tgz';
+        const hostToken = 'host-fixture-token';
+        const projectToken = 'project-fixture-token';
         const files = {
             'package.json': JSON.stringify({ name: packageName, version: '1.0.0', bin: './cli.js' }),
             'cli.js': 'console.log("EXEC:" + JSON.stringify({ cwd: process.cwd(), cache: process.env.CTS_CACHE_DIR }));\n',
@@ -319,6 +322,12 @@ Deno.test({ name: 'cli stage: exec installs in the project cache with its npm co
             const requestPath = decodeURIComponent(req.url ?? '');
             requests.push(requestPath);
             res.setHeader('Connection', 'close');
+            const expectedToken = requestPath === metadataPath ? projectToken : hostToken;
+            if (req.headers.authorization !== `Bearer ${expectedToken}`) {
+                res.writeHead(401);
+                res.end();
+                return;
+            }
             if (requestPath === metadataPath) {
                 const address = server.address();
                 if (!address || typeof address === 'string') throw new Error('registry has no TCP address');
@@ -327,12 +336,12 @@ Deno.test({ name: 'cli stage: exec installs in the project cache with its npm co
                     versions: {
                         '1.0.0': {
                             version: '1.0.0',
-                            dist: { tarball: `http://127.0.0.1:${address.port}/package.tgz`, shasum },
+                            dist: { tarball: `http://127.0.0.1:${address.port}${tarballPath}`, shasum },
                         },
                     },
                     'dist-tags': { latest: '1.0.0' },
                 }));
-            } else if (requestPath === '/package.tgz') {
+            } else if (requestPath === tarballPath) {
                 res.end(tarball);
             } else {
                 res.writeHead(404);
@@ -340,11 +349,20 @@ Deno.test({ name: 'cli stage: exec installs in the project cache with its npm co
             }
         });
         await withServer(server, async (port) => {
-            await Deno.writeTextFile(join(root, '.npmrc'), `${scope}:registry=http://127.0.0.1:${port}/project\n`);
             await Deno.writeTextFile(join(root, 'package.json'), JSON.stringify({
                 dependencies: { 'unrelated-project-dependency': '1.0.0' },
             }));
             for (const mode of ['flag', 'environment']) {
+                const auth = [
+                    `//127.0.0.1:${port}/:_authToken=${hostToken}`,
+                    `//127.0.0.1:${port}/project/:_authToken=${projectToken}`,
+                ];
+                if (mode === 'environment') auth.reverse();
+                await Deno.writeTextFile(join(root, '.npmrc'), [
+                    `${scope}:registry=http://127.0.0.1:${port}/project`,
+                    ...auth,
+                    '',
+                ].join('\n'));
                 const cacheDir = `cache-${mode}`;
                 const lockDir = `lock-${mode}`;
                 const args = [`--lock-dir=${lockDir}`, 'exec'];
@@ -368,7 +386,7 @@ Deno.test({ name: 'cli stage: exec installs in the project cache with its npm co
                 ok(!existsSync(join(root, cacheDir, 'npm', 'unrelated-project-dependency@1.0.0')));
             }
             strictEqual(requests.filter(path => path === metadataPath).length, 2);
-            strictEqual(requests.filter(path => path === '/package.tgz').length, 2);
+            strictEqual(requests.filter(path => path === tarballPath).length, 2);
             strictEqual(requests.some(path => path.startsWith('/fallback/')), false);
             strictEqual(requests.some(path => path.includes('unrelated-project-dependency')), false);
         });
