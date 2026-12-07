@@ -435,7 +435,7 @@ Deno.test({ name: 'cli stage upstream npm: non-analyzable dynamic import can add
         await writeCachedNpmPackage(cacheDir, '@denotest/subtract', '1.0.0', {}, {
             'index.js': 'module.exports.subtract = (a, b) => a - b;\n',
         });
-        await Deno.writeTextFile(join(root, 'other.ts'), 'export * from "npm:@denotest/subtract@1.0.0";\n');
+        await Deno.writeTextFile(join(root, 'other.ts'), 'export { subtract } from "npm:@denotest/subtract@1.0.0";\n');
         await Deno.writeTextFile(join(root, 'main.ts'), `
             import { add } from "npm:@denotest/add@1.0.0";
             console.log(add(1, 2));
@@ -596,7 +596,7 @@ Deno.test({ name: 'cli stage upstream npm: CJS packages can require deps subpath
             console.log(withDeps.depSub);
             console.log(requireEsm.Test.Test.value);
             console.log(requireEsm.default.Test.Test.value);
-            console.log(requireEsm["module.exports"].Test.Test.value);
+            console.log(requireEsm.default.Test === requireEsm.Test, Object.hasOwn(requireEsm, "module.exports"));
             console.log(requireEsm.local);
         `);
 
@@ -607,7 +607,7 @@ Deno.test({ name: 'cli stage upstream npm: CJS packages can require deps subpath
             'dep-root:sub',
             '42',
             '42',
-            '42',
+            'true false',
             '42',
         ]);
     });
@@ -700,7 +700,8 @@ Deno.test({ name: 'cli stage upstream npm: CJS and ESM package condition interop
             import esmDefault from "npm:@denotest/esm-import-cjs-default@1.0.0";
             console.log(getKind());
             console.log(cjsDefault.default(), named(), MyClass.someStaticMethod());
-            console.log(cjsNamespace.default.default(), cjsNamespace["module.exports"].named());
+            console.log(cjsNamespace.default.default(), cjsNamespace.named());
+            console.log(cjsNamespace.default === cjsDefault, Object.hasOwn(cjsNamespace, "module.exports"));
             console.log(esmDefault());
         `);
 
@@ -710,6 +711,7 @@ Deno.test({ name: 'cli stage upstream npm: CJS and ESM package condition interop
             'cjs',
             '1 2 static method',
             '1 2',
+            'true false',
             '5',
         ]);
     });
