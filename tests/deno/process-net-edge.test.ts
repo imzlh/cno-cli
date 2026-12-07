@@ -148,49 +148,6 @@ Deno.test('deno net: validation failures happen before opening sockets', async (
     );
 });
 
-Deno.test({ name: 'deno net: tcp listen port 0 reports selected port and accepts a connection', timeout: 10000 }, async () => {
-    const listener = listenLoopback();
-    if (listener === undefined) return;
-    const addr = listener.addr as Deno.NetAddr;
-    strictEqual(addr.transport, 'tcp');
-    strictEqual(addr.hostname, '127.0.0.1');
-    ok(addr.port > 0);
-
-    const encoder = new TextEncoder();
-    const decoder = new TextDecoder();
-    let client: Deno.Conn;
-    try {
-        client = await Deno.connect({ hostname: addr.hostname, port: addr.port });
-    } catch (error) {
-        listener.close();
-        if (isSandboxSocketError(error)) return;
-        throw error;
-    }
-
-    const server = (async () => {
-        const conn = await listener.accept();
-        try {
-            const request = new Uint8Array(4);
-            strictEqual(await conn.read(request), 4);
-            strictEqual(decoder.decode(request), 'ping');
-            strictEqual(await conn.write(encoder.encode('pong')), 4);
-        } finally {
-            conn.close();
-        }
-    })();
-    try {
-        strictEqual(client.remoteAddr.port, addr.port);
-        strictEqual(await client.write(encoder.encode('ping')), 4);
-        const response = new Uint8Array(4);
-        strictEqual(await client.read(response), 4);
-        strictEqual(decoder.decode(response), 'pong');
-    } finally {
-        client.close();
-        listener.close();
-    }
-    await server;
-});
-
 Deno.test({ name: 'deno net: listener async iterator and Conn streams exchange bytes', timeout: 10000 }, async () => {
     const listener = listenLoopback();
     if (listener === undefined) return;
@@ -308,44 +265,54 @@ Deno.test({ name: 'deno net: explicit undefined hostname binds wildcard address'
     }
 });
 
-Deno.test({ name: 'deno net: tcp closeWrite half-closes writes while reads continue', timeout: 10000 }, async () => {
+for (const halfClose of [false, true]) {
+Deno.test({ name: `deno net: tcp ${halfClose ? 'closeWrite half-closes writes while reads continue' : 'listen port 0 reports selected port and accepts a connection'}`, timeout: 10000 }, async () => {
     const listener = listenLoopback();
     if (listener === undefined) return;
     const addr = listener.addr as Deno.NetAddr;
+    strictEqual(addr.transport, 'tcp');
+    strictEqual(addr.hostname, '127.0.0.1');
+    ok(addr.port > 0);
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
 
-    let client: Deno.Conn;
+    let client: Deno.Conn | undefined;
     try {
-        const accepted = listener.accept();
+        const accepted = halfClose ? listener.accept() : undefined;
         client = await Deno.connect({ hostname: addr.hostname, port: addr.port });
-        const serverConn = await accepted;
+        const serverConn = accepted ? await accepted : undefined;
         const server = (async () => {
+            const conn = serverConn ?? await listener.accept();
             try {
                 const request = new Uint8Array(4);
-                strictEqual(await serverConn.read(request), 4);
+                strictEqual(await conn.read(request), 4);
                 strictEqual(decoder.decode(request), 'ping');
-                strictEqual(await withTimeout(serverConn.read(new Uint8Array(1))), null);
-                strictEqual(await serverConn.write(encoder.encode('pong')), 4);
+                if (halfClose) strictEqual(await withTimeout(conn.read(new Uint8Array(1))), null);
+                strictEqual(await conn.write(encoder.encode('pong')), 4);
             } finally {
-                serverConn.close();
+                conn.close();
             }
         })();
 
+        strictEqual(client.remoteAddr.port, addr.port);
         strictEqual(await client.write(encoder.encode('ping')), 4);
-        await client.closeWrite();
+        if (halfClose) await client.closeWrite();
         const response = new Uint8Array(4);
-        strictEqual(await withTimeout(client.read(response)), 4);
+        const read = client.read(response);
+        strictEqual(await (halfClose ? withTimeout(read) : read), 4);
         strictEqual(decoder.decode(response), 'pong');
         await server;
     } catch (error) {
-        if (isSandboxSocketError(error)) return;
+        if ((halfClose || !client) && isSandboxSocketError(error)) return;
         throw error;
     } finally {
-        try { client!.close(); } catch {}
+        if (halfClose) {
+            try { client?.close(); } catch {}
+        } else client?.close();
         listener.close();
     }
 });
+}
 
 Deno.test({
     name: 'deno net: unix listener exchanges bytes reports addresses and rejects occupied paths',
