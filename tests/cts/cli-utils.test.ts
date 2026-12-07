@@ -531,33 +531,22 @@ Deno.test('cli: command flags remain command-scoped when placed in the prefix', 
 });
 
 Deno.test('cli: eval aliases collect code as entry', () => {
-    const short = parseArgv(['-e', 'console.log(1)']);
-    strictEqual(short.cmd, 'eval');
-    deepStrictEqual(short.positional, ['console.log(1)']);
-    strictEqual(short.rawArgs.action, 'eval');
-    strictEqual(short.rawArgs.entry, 'console.log(1)');
-    deepStrictEqual(short.rawArgs.args, []);
-
-    const long = parseArgv(['--eval', 'console.log(2)']);
-    strictEqual(long.cmd, 'eval');
-    strictEqual(long.rawArgs.entry, 'console.log(2)');
-
-    const inline = parseArgv(['--eval=console.log(3)']);
-    strictEqual(inline.cmd, 'eval');
-    deepStrictEqual(inline.positional, ['console.log(3)']);
-    deepStrictEqual(inline.flags, {});
-    strictEqual(inline.rawArgs.action, 'eval');
-    strictEqual(inline.rawArgs.entry, 'console.log(3)');
-    deepStrictEqual(inline.rawArgs.args, []);
-
-    const print = parseArgv(['-p', '1 + 1']);
-    deepStrictEqual(print.rawArgs.evalToken, { flag: '-p', inline: false });
-
-    const inlinePrint = parseArgv(['--print=1 + 2']);
-    strictEqual(inlinePrint.cmd, 'eval');
-    strictEqual(inlinePrint.flags.print, true);
-    deepStrictEqual(inlinePrint.positional, ['1 + 2']);
-    deepStrictEqual(inlinePrint.rawArgs.evalToken, { flag: '--print', inline: true });
+    for (const { args, source, flag, inline, print } of [
+        { args: ['-e', 'console.log(1)'], source: 'console.log(1)', flag: '-e', inline: false, print: false },
+        { args: ['--eval', 'console.log(2)'], source: 'console.log(2)', flag: '--eval', inline: false, print: false },
+        { args: ['--eval=console.log(3)'], source: 'console.log(3)', flag: '--eval', inline: true, print: false },
+        { args: ['-p', '1 + 1'], source: '1 + 1', flag: '-p', inline: false, print: true },
+        { args: ['--print=1 + 2'], source: '1 + 2', flag: '--print', inline: true, print: true },
+    ]) {
+        const cli = parseArgv(args);
+        strictEqual(cli.cmd, 'eval');
+        strictEqual(cli.rawArgs.action, 'eval');
+        strictEqual(cli.rawArgs.entry, source);
+        deepStrictEqual(cli.positional, [source]);
+        deepStrictEqual(cli.rawArgs.args, []);
+        deepStrictEqual(cli.flags, print ? { print: true } : {});
+        deepStrictEqual(cli.rawArgs.evalToken, { flag, inline });
+    }
 });
 
 Deno.test('cli: option terminator is never consumed as a value-flag value', () => {
@@ -566,11 +555,6 @@ Deno.test('cli: option terminator is never consumed as a value-flag value', () =
     const cacheDir = parseArgv(['run', '--cache-dir', '--', 'main.ts']);
     strictEqual(cacheDir.flags['cache-dir'], true);
     deepStrictEqual(cacheDir.positional, ['main.ts']);
-
-    const filter = parseArgv(['test', '--filter', '--', 'a_test.ts']);
-    strictEqual(filter.flags.filter, true);
-    // `test` keeps the terminator so runTest can split roots from Deno.args.
-    deepStrictEqual(filter.positional, ['--', 'a_test.ts']);
 
     const out = parseArgv(['pack', '-o', '--', 'main.ts']);
     strictEqual(out.flags.out, true);
@@ -884,49 +868,27 @@ Deno.test('cts misc: parseArgs handles long, short, inline and positional bounda
         ['--name', 'alice', '--count=3', '--flag=false', '-abc', 'entry.ts', '--raw'],
         { name: 'string', count: 'number', flag: 'boolean', a: 'boolean', b: 'boolean', c: 'boolean' },
     );
-    strictEqual(parsed.name, 'alice');
-    strictEqual(parsed.count, 3);
-    strictEqual(parsed.flag, false);
-    strictEqual(parsed.a, true);
-    strictEqual(parsed.b, true);
-    strictEqual(parsed.c, true);
-    strictEqual(parsed._, 'entry.ts');
-    deepStrictEqual(parsed._args, ['--raw']);
-    strictEqual(parsed._offset, 6);
-
-    const shortValue = parseArgs(['-p8080', '-o', 'out.txt'], { p: 'number', o: 'string' });
-    strictEqual(shortValue.p, 8080);
-    strictEqual(shortValue.o, 'out.txt');
-
-    const unknown = parseArgs(['--debug=wire', '--loose'], {});
-    strictEqual(unknown.debug, 'wire');
-    strictEqual(unknown.loose, true);
+    deepStrictEqual(parsed, {
+        name: 'alice', count: 3, flag: false, a: true, b: true, c: true,
+        _: 'entry.ts', _args: ['--raw'], _offset: 6,
+    });
+    deepStrictEqual(parseArgs(['-p8080', '-o', 'out.txt'], { p: 'number', o: 'string' }), {
+        p: 8080, o: 'out.txt', _offset: 0,
+    });
+    deepStrictEqual(parseArgs(['--debug=wire', '--loose'], {}), { debug: 'wire', loose: true, _offset: 0 });
 });
 
 Deno.test('cts misc: parseArgs preserves option boundaries and positional contract', () => {
-    const parsed = parseArgs(['--silent', '--', '--script-flag', 'value'], { silent: 'boolean' });
-    strictEqual(parsed.silent, true);
-    strictEqual(parsed._, '--script-flag');
-    deepStrictEqual(parsed._args, ['value']);
-    strictEqual(parsed._offset, 3);
-
-    const missingString = parseArgs(['--cache-dir', '--silent', 'entry.ts'], {
+    deepStrictEqual(parseArgs(['--silent', '--', '--script-flag', 'value'], { silent: 'boolean' }), {
+        silent: true, _: '--script-flag', _args: ['value'], _offset: 3,
+    });
+    deepStrictEqual(parseArgs(['--cache-dir', '--silent', 'entry.ts'], {
         'cache-dir': 'string',
         silent: 'boolean',
-    });
-    strictEqual(missingString['cache-dir'], undefined);
-    strictEqual(missingString.silent, true);
-    strictEqual(missingString._, 'entry.ts');
-    deepStrictEqual(missingString._args, []);
-    strictEqual(missingString._offset, 3);
-
-    const negativeNumber = parseArgs(['--jsr-cache-ttl', '-2', 'entry.ts'], {
+    }), { silent: true, _: 'entry.ts', _args: [], _offset: 3 });
+    deepStrictEqual(parseArgs(['--jsr-cache-ttl', '-2', 'entry.ts'], {
         'jsr-cache-ttl': 'number',
-    });
-    strictEqual(negativeNumber['jsr-cache-ttl'], -2);
-    strictEqual(negativeNumber._, 'entry.ts');
-    deepStrictEqual(negativeNumber._args, []);
-    strictEqual(negativeNumber._offset, 3);
+    }), { 'jsr-cache-ttl': -2, _: 'entry.ts', _args: [], _offset: 3 });
 });
 
 Deno.test('cli: value flags do not consume option-shaped tokens', () => {

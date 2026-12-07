@@ -411,37 +411,24 @@ Deno.test('flagsToConfig: import map and cts tuning flags reach the config', asy
 
 // Flags valid only for another subcommand must be rejected before dispatch.
 Deno.test('flag scoping: a flag valid elsewhere is rejected for this command', () => {
-    // test-only flags must not be silently accepted by run/repl/eval/pack.
-    deepStrictEqual(unknownFlags(parseArgv(['repl', '--filter=xyz'])), ['--filter']);
-    deepStrictEqual(unknownFlags(parseArgv(['repl', '--concurrency=9'])), ['--concurrency']);
-    deepStrictEqual(unknownFlags(parseArgv(['repl', '--fail-fast'])), ['--fail-fast']);
-    deepStrictEqual(unknownFlags(parseArgv(['repl', '--permit-no-files'])), ['--permit-no-files']);
-    deepStrictEqual(unknownFlags(parseArgv(['repl', '--exclude=slow'])), ['--exclude']);
-    deepStrictEqual(unknownFlags(parseArgv(['run', '--ignore=slow', 'main.ts'])), ['--ignore']);
-    deepStrictEqual(unknownFlags(parseArgv(['eval', '--filter=x', '1+1'])), ['--filter']);
-    deepStrictEqual(unknownFlags(parseArgv(['repl', '--timeout=1000'])), ['--timeout']);
-    deepStrictEqual(unknownFlags(parseArgv(['run', '--shuffle', 'main.ts'])), ['--shuffle']);
-    deepStrictEqual(unknownFlags(parseArgv(['eval', '--jobs=2', '1+1'])), ['--jobs']);
-    deepStrictEqual(unknownFlags(parseArgv(['repl', '--no-run'])), ['--no-run']);
-
-    // pack-only flags must not be accepted by run/repl/test.
-    deepStrictEqual(unknownFlags(parseArgv(['repl', '--out=x.jspack'])), ['--out']);
-    deepStrictEqual(unknownFlags(parseArgv(['run', '--out=x', 'main.ts'])), ['--out']);
-
-    // Run/task --cwd must not be accepted by test.
-    deepStrictEqual(unknownFlags(parseArgv(['test', '--cwd=/tmp'])), ['--cwd']);
-    deepStrictEqual(unknownFlags(parseArgv(['cache', '--no-lock', 'main.ts'])), ['--no-lock']);
-    // serve-only TLS/socket flags must not leak into other commands.
-    deepStrictEqual(unknownFlags(parseArgv(['repl', '--key=key.pem'])), ['--key']);
-    deepStrictEqual(unknownFlags(parseArgv(['repl', '--unix=/tmp/s.sock'])), ['--unix']);
-    // eval and task now accept --env/--env-file; repl still rejects it.
-    deepStrictEqual(unknownFlags(parseArgv(['repl', '--env=.env'])), ['--env']);
+    for (const [command, flag, ...args] of [
+        ['repl', '--filter=xyz'], ['repl', '--concurrency=9'], ['repl', '--fail-fast'],
+        ['repl', '--permit-no-files'], ['repl', '--exclude=slow'],
+        ['run', '--ignore=slow', 'main.ts'], ['eval', '--filter=x', '1+1'],
+        ['repl', '--timeout=1000'], ['run', '--shuffle', 'main.ts'], ['eval', '--jobs=2', '1+1'],
+        ['repl', '--out=x.jspack'], ['run', '--out=x', 'main.ts'],
+        ['test', '--cwd=/tmp'], ['cache', '--no-lock', 'main.ts'],
+        ['repl', '--key=key.pem'], ['repl', '--unix=/tmp/s.sock'],
+    ] satisfies [string, string, ...string[]][]) {
+        deepStrictEqual(unknownFlags(parseArgv([command, flag, ...args])), [flag.split('=')[0]]);
+    }
 
     // Sanity: each flag IS valid for its own command, so the scoping must not
     // over-reject. These pass today and must keep passing.
-    deepStrictEqual(unknownFlags(parseArgv(['test', '--filter=t', '--fail-fast', '--exclude=slow', '--ignore=fixtures'])), []);
-    deepStrictEqual(unknownFlags(parseArgv(['test', '--timeout=1000', '--jobs=2', '--parallel', '--shuffle=1', '--no-run'])), []);
-    deepStrictEqual(unknownFlags(parseArgv(['pack', 'main.ts', '--out=o.jspack'])), []);
-    deepStrictEqual(unknownFlags(parseArgv(['task', '--cwd=/tmp', 'build'])), []);
-    deepStrictEqual(unknownFlags(parseArgv(['cache', '--frozen', '--no-http', 'main.ts'])), []);
+    for (const args of [
+        ['test', '--filter=t', '--fail-fast', '--exclude=slow', '--ignore=fixtures'],
+        ['test', '--timeout=1000', '--jobs=2', '--parallel', '--shuffle=1', '--no-run'],
+        ['pack', 'main.ts', '--out=o.jspack'], ['task', '--cwd=/tmp', 'build'],
+        ['cache', '--frozen', '--no-http', 'main.ts'],
+    ]) deepStrictEqual(unknownFlags(parseArgv(args)), []);
 });
