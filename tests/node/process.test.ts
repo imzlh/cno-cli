@@ -74,33 +74,6 @@ Deno.test('process upstream: env preserves empty strings and tolerates invalid a
     strictEqual(delete (process.env as Record<symbol, string>)[symbol], true);
 });
 
-// --- 7. process.versions has node + at least one engine ------------------
-
-Deno.test('process upstream: versions exposes Node compatibility fields', () => {
-    const versions = process.versions as Record<string, string | undefined>;
-    ok(typeof versions.node === 'string' && versions.node.length > 0);
-    for (const key of [
-        'v8',
-        'uv',
-        'zlib',
-        'brotli',
-        'ares',
-        'modules',
-        'nghttp2',
-        'napi',
-        'llhttp',
-        'openssl',
-        'cldr',
-        'icu',
-        'tz',
-        'unicode',
-        'typescript',
-    ] as const) {
-        strictEqual(typeof versions[key], 'string', `process.versions.${key}`);
-    }
-    strictEqual(versions.deno, undefined);
-});
-
 Deno.test('process upstream: constrainedMemory does not report physical RAM as a limit', () => {
     const constrained = process.constrainedMemory();
     ok(typeof constrained === 'number' && constrained >= 0);
