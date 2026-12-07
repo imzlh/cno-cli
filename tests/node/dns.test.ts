@@ -2,16 +2,16 @@ import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import * as dns from 'node:dns';
 import * as dnsp from 'node:dns/promises';
 
-// --- 1. lookup localhost returns loopback ------------------------------------
-
-Deno.test('dns: lookup localhost returns loopback', async () => {
-    const r = await new Promise<{ address: string; family: number }>((resolve, reject) => {
+Deno.test('dns: callback and promise lookup resolve localhost to loopback', async () => {
+    const callbackResult = await new Promise<{ address: string; family: number }>((resolve, reject) => {
         dns.lookup('localhost', (err, address, family) => {
             if (err) reject(err); else resolve({ address, family });
         });
     });
-    ok(r.address === '127.0.0.1' || r.address === '::1', `expected loopback, got ${r.address}`);
-    ok(r.family === 4 || r.family === 6);
+    for (const result of [callbackResult, await dnsp.lookup('localhost')]) {
+        ok(result.address === '127.0.0.1' || result.address === '::1', `expected loopback, got ${result.address}`);
+        ok(result.family === 4 || result.family === 6);
+    }
 });
 
 // --- 2. lookupSync returns address ------------------------------------------
@@ -23,14 +23,6 @@ Deno.test('dns: lookupSync resolves localhost with default and all options', () 
     ok(Array.isArray(entries) && entries.length > 0);
     ok(entries[0]!.family === 4 || entries[0]!.family === 6);
     strictEqual(entries[0]!.address, entries[0]!.family === 4 ? '127.0.0.1' : '::1');
-});
-
-// --- 3. promises.lookup -----------------------------------------------------
-
-Deno.test('dns.promises.lookup returns address+family', async () => {
-    const r = await dnsp.lookup('localhost');
-    ok(typeof r.address === 'string' && r.address.length > 0);
-    ok(r.family === 4 || r.family === 6);
 });
 
 // --- 4. lookup localhost with all=true returns address objects --------------
