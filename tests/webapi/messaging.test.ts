@@ -142,6 +142,8 @@ for (const [name, options, payload, detachedMessage] of [
         try {
             const got = new Promise<string>((resolve) => {
                 main.port2.onmessage = (ev) => {
+                    strictEqual(ev.ports.length, 1);
+                    strictEqual(ev.data.port, ev.ports[0]);
                     moved = ev.data.port;
                     ok(moved instanceof MessagePort);
                     moved.onmessage = (message) => resolve(message.data);
@@ -152,6 +154,7 @@ for (const [name, options, payload, detachedMessage] of [
             else main.port1.postMessage({ port: extra.port1 }, [extra.port1]);
             strictEqual(await got, payload);
             throws(() => extra.port1.postMessage('after-transfer'), detachedMessage);
+            throws(() => main.port1.postMessage({ port: extra.port1 }, [extra.port1]), 'already transferred source port must not be transferable again');
         } finally {
             main.port1.close();
             main.port2.close();
@@ -160,30 +163,6 @@ for (const [name, options, payload, detachedMessage] of [
         }
     });
 }
-
-Deno.test('MessageChannel: transferred MessagePort payload matches event ports entry', async () => {
-    const main = new MessageChannel();
-    const extra = new MessageChannel();
-    let moved: MessagePort | null = null;
-    try {
-        const got = new Promise<void>((resolve) => {
-            main.port2.onmessage = (event) => {
-                strictEqual(event.ports.length, 1);
-                strictEqual(event.data.port, event.ports[0]);
-                ok(event.ports[0] instanceof MessagePort);
-                moved = event.ports[0];
-                resolve();
-            };
-        });
-        main.port1.postMessage({ port: extra.port1 }, [extra.port1]);
-        await got;
-    } finally {
-        main.port1.close();
-        main.port2.close();
-        extra.port2.close();
-        moved?.close();
-    }
-});
 
 Deno.test('MessageChannel: transfer list MessagePort appears in event.ports without payload reference', async () => {
     const main = new MessageChannel();
@@ -296,29 +275,6 @@ Deno.test('MessageChannel: duplicate MessagePort transfer throws before detach',
         main.port2.close();
         extra.port1.close();
         extra.port2.close();
-    }
-});
-
-Deno.test('MessageChannel: transferred MessagePort cannot be transferred again', async () => {
-    const main = new MessageChannel();
-    const extra = new MessageChannel();
-    let moved: MessagePort | null = null;
-    try {
-        const got = new Promise<void>((resolve) => {
-            main.port2.onmessage = (event) => {
-                moved = event.data.port;
-                resolve();
-            };
-        });
-        main.port1.postMessage({ port: extra.port1 }, [extra.port1]);
-        await got;
-
-        throws(() => main.port1.postMessage({ port: extra.port1 }, [extra.port1]), 'already transferred source port must not be transferable again');
-    } finally {
-        main.port1.close();
-        main.port2.close();
-        extra.port2.close();
-        moved?.close();
     }
 });
 
