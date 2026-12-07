@@ -241,8 +241,17 @@ file(GLOB_RECURSE _CLI_SRCS CONFIGURE_DEPENDS
 list(FILTER _CLI_SRCS EXCLUDE REGEX "/cno/src/bun/")
 list(APPEND _CLI_SRCS
     "${CMAKE_CURRENT_SOURCE_DIR}/cno/src/bun/_internal/inject.ts")
+set(_POLYFILL_REVISION_FILE "${CMAKE_CURRENT_BINARY_DIR}/cno-polyfill-revision.txt")
+add_custom_target(cno-polyfill-revision
+    COMMAND "${CMAKE_COMMAND}"
+        "-DCNO_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cno"
+        "-DREVISION_FILE=${_POLYFILL_REVISION_FILE}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/polyfill_revision.cmake"
+    BYPRODUCTS "${_POLYFILL_REVISION_FILE}"
+    VERBATIM)
 set(_CLI_BUNDLE_DEPS
     ${_CLI_SRCS}
+    cno-polyfill-revision "${_POLYFILL_REVISION_FILE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/scripts/bundle.mjs"
     "${CMAKE_CURRENT_SOURCE_DIR}/cts/scripts/compiler-revision.mjs"
     "${CMAKE_CURRENT_SOURCE_DIR}/package.json"
