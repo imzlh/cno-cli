@@ -4,8 +4,8 @@ import {
     resolveLifecycleCommandArgv,
     runLifecyclePlan,
     type LifecycleCommand,
-    type LifecycleSession,
 } from './lifecycle-plan';
+import type { ShellSession } from '../tasks/shell-session';
 import type { RuntimeConfig } from '../../cts/src/types';
 import { errMsg } from '../../cts/src/utils/misc';
 import { dirname, joinPaths, pathRoot, toPosixPath } from '../../cts/src/utils/path';
@@ -48,7 +48,7 @@ async function createNodeShim(): Promise<string | null> {
     }
 }
 
-function newSession(cwd: string, cacheDir: string): LifecycleSession {
+function newSession(cwd: string, cacheDir: string): ShellSession {
     const env: Record<string, string> = Object.assign(Object.create(null), os.environ());
     for (const key of Object.keys(env)) {
         if (key.toLowerCase() === 'cts_cache_dir') delete env[key];
@@ -57,7 +57,7 @@ function newSession(cwd: string, cacheDir: string): LifecycleSession {
     return { cwd: toPosixPath(cwd), env };
 }
 
-function commandEnv(session: LifecycleSession, shimDir: string | null): Record<string, string> {
+function commandEnv(session: ShellSession, shimDir: string | null): Record<string, string> {
     // The session is complete: re-merging the process environment would undo unset.
     const env: Record<string, string> = Object.assign(Object.create(null), session.env);
     const key = isWindows ? Object.keys(env).find((name) => name.toLowerCase() === 'path') ?? 'Path' : 'PATH';
@@ -109,7 +109,7 @@ function commandDiagnostic(argv: string[], code: number, stderr: string): string
 async function spawnCommand(
     resolver: ModuleResolver,
     command: LifecycleCommand,
-    session: LifecycleSession,
+    session: ShellSession,
     shimDir: string | null,
 ): Promise<{ code: number; diag?: string }> {
     const argv = resolveLifecycleCommandArgv(command.argv, (name) => resolver.resolveBin(name, session.cwd));
@@ -165,12 +165,12 @@ export async function runInstallScripts(
             }
             let failure: string | undefined;
             try {
+                const session = newSession(dir, config.cacheDir);
                 const plan = planLifecycleScript(script, {
                     exePath: os.exePath,
                     shell: isWindows ? 'cmd.exe' : 'sh',
                     shellArg: isWindows ? '/c' : '-c',
-                });
-                const session = newSession(dir, config.cacheDir);
+                }, session.env);
                 let lastDiag: string | undefined;
                 const code = await runLifecyclePlan(plan, async (command, currentSession) => {
                     const result = await spawnCommand(resolver, command, currentSession, shimDir);

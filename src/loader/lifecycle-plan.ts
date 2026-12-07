@@ -1,7 +1,8 @@
-import { nodeCommandArgv, parseShellCommand } from '../tasks/shell';
-import { isAbsolute, joinPaths, normalizePath, toPosixPath } from '../../cts/src/utils/path';
-
-const fs = import.meta.use('fs');
+import { nodeCommandArgv, scanShellCommand } from '../tasks/shell';
+import {
+    applyShellBuiltin, isShellBuiltinName, shellBuiltinNeedsShell,
+    type BuiltinApplyOptions, type ShellSession,
+} from '../tasks/shell-session';
 
 export interface LifecyclePlanOptions {
     exePath: string;
@@ -14,24 +15,7 @@ export interface LifecycleCommand {
     op?: '&&' | '||' | ';';
 }
 
-/** Mutable state for one lifecycle script run (cwd + env carry across segments). */
-export interface LifecycleSession {
-    cwd: string;
-    env: Record<string, string>;
-}
-
-export type LifecycleSpawn = (command: LifecycleCommand, session: LifecycleSession) => Promise<number>;
-
-/** Builtins interpreted by applyShellBuiltin (never bare-spawned). */
-const INTERPRETED_BUILTINS = new Set(['exit', 'true', 'false', ':', 'cd', 'export', 'unset']);
-
-/** Names that force shell when we cannot interpret them (e.g. shift needs positionals). */
-const SHELL_ONLY_BUILTINS = new Set(['shift']);
-
-export interface BuiltinApplyOptions {
-    /** Directory existence check; default uses fs.stat. */
-    isDirectory?: (path: string) => boolean;
-}
+export type LifecycleSpawn = (command: LifecycleCommand, session: ShellSession) => Promise<number>;
 
 function toLifecycleOperator(op: string | undefined): LifecycleCommand['op'] | undefined {
     switch (op) {
@@ -52,121 +36,13 @@ function shellPlan(script: string, opts: LifecyclePlanOptions): LifecycleCommand
     return [{ argv: [opts.shell, opts.shellArg, script] }];
 }
 
-function hasShellOnlySyntax(bin: string, args: string[]): boolean {
-    const tokens = [bin, ...args];
-    return bin.includes('=') || tokens.some((token) =>
-        token.includes('<') || token.includes('>') || token.startsWith('$'),
-    );
-}
-
-/** `$` / backticks need real shell expansion — do not invent with regex. */
-function needsShellExpansion(args: string[]): boolean {
-    return args.some(arg => /[$`]/.test(arg));
-}
-
-function isEnvName(name: string): boolean {
-    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
-}
-
-function defaultIsDirectory(path: string): boolean {
-    try {
-        return fs.stat(path).isDirectory;
-    } catch {
-        return false;
-    }
-}
-
-function resolveCdTarget(cwd: string, target: string): string {
-    const t = toPosixPath(target);
-    if (isAbsolute(t)) return normalizePath(t);
-    return normalizePath(joinPaths(toPosixPath(cwd), t));
-}
-
-/**
- * Interpret a shell builtin from argv tokens; mutates session for cd/export/unset.
- * Returns exit code, or null if argv is not an interpreted builtin (caller should spawn).
- */
-export function applyShellBuiltin(
-    argv: string[],
-    session: LifecycleSession,
-    opts?: BuiltinApplyOptions,
-): number | null {
-    const bin = argv[0];
-    if (!bin || isPathLikeCommand(bin)) return null;
-    const name = bin.toLowerCase();
-    if (!INTERPRETED_BUILTINS.has(name)) return null;
-
-    if (name === 'true' || name === ':') return 0;
-    if (name === 'false') return 1;
-
-    if (name === 'exit') {
-        const raw = argv[1];
-        if (raw === undefined || raw === '') return 0;
-        const n = Number.parseInt(raw, 10);
-        return Number.isFinite(n) ? (n & 0xff) : 1;
-    }
-
-    if (name === 'cd') {
-        // cd with no args → $HOME if set, else fail closed
-        const destArg = argv[1];
-        if (argv.length > 2) return 1; // cd a b — not supported
-        let dest: string;
-        if (destArg === undefined || destArg === '') {
-            const home = session.env['HOME'] ?? session.env['USERPROFILE'];
-            if (!home) return 1;
-            dest = home;
-        } else {
-            dest = destArg;
-        }
-        if (needsShellExpansion([dest])) return 1;
-        const next = resolveCdTarget(session.cwd, dest);
-        const isDir = opts?.isDirectory ?? defaultIsDirectory;
-        if (!isDir(next)) return 1;
-        session.cwd = next;
-        return 0;
-    }
-
-    if (name === 'export') {
-        // export alone succeeds; walk tokens NAME=value or NAME
-        for (let i = 1; i < argv.length; i++) {
-            const token = argv[i]!;
-            if (needsShellExpansion([token])) return 1;
-            const eq = token.indexOf('=');
-            if (eq === -1) {
-                if (!isEnvName(token)) return 1;
-                // export NAME with no value: mark-only; leave existing value
-                continue;
-            }
-            const key = token.slice(0, eq);
-            const val = token.slice(eq + 1);
-            if (!isEnvName(key)) return 1;
-            session.env[key] = val;
-        }
-        return 0;
-    }
-
-    if (name === 'unset') {
-        if (argv.length < 2) return 0;
-        for (let i = 1; i < argv.length; i++) {
-            const key = argv[i]!;
-            if (!isEnvName(key)) return 1;
-            delete session.env[key];
-        }
-        return 0;
-    }
-
-    return null;
-}
-
-export function isShellBuiltinName(bin: string): boolean {
-    if (!bin || isPathLikeCommand(bin)) return false;
-    const n = bin.toLowerCase();
-    return INTERPRETED_BUILTINS.has(n) || SHELL_ONLY_BUILTINS.has(n);
-}
-
-export function planLifecycleScript(script: string, opts: LifecyclePlanOptions): LifecycleCommand[] {
-    const segments = parseShellCommand(script);
+export function planLifecycleScript(script: string, opts: LifecyclePlanOptions, env?: Record<string, string>): LifecycleCommand[] {
+    const { segments, needsShell } = scanShellCommand(script);
+    if (needsShell) return shellPlan(script, opts);
     if (!segments.length) return [];
+    if (segments.some(seg => !seg.bin || seg.bin.includes('=') || shellBuiltinNeedsShell([seg.bin, ...seg.args], env))) {
+        return shellPlan(script, opts);
+    }
 
     if (segments.length === 1) {
         const seg = segments[0];
@@ -175,10 +51,10 @@ export function planLifecycleScript(script: string, opts: LifecyclePlanOptions):
         const op = toLifecycleOperator(rawOp);
         if (rawOp && !op) return shellPlan(script, opts);
         if (op && op !== ';') return shellPlan(script, opts);
-        if (INTERPRETED_BUILTINS.has(seg.bin.toLowerCase()) && !hasShellOnlySyntax(seg.bin, seg.args) && !needsShellExpansion(seg.args)) {
+        if (isShellBuiltinName(seg.bin)) {
             return [{ argv: [seg.bin, ...seg.args], op }];
         }
-        if (seg.bin === 'node' && !hasShellOnlySyntax(seg.bin, seg.args)) {
+        if (seg.bin === 'node') {
             const argv = nodeCommandArgv(seg.args, opts.exePath);
             return [{ argv, op }];
         }
@@ -189,7 +65,6 @@ export function planLifecycleScript(script: string, opts: LifecyclePlanOptions):
     for (let i = 0; i < segments.length; i++) {
         const seg = segments[i];
         if (!seg) return shellPlan(script, opts);
-        if (!seg.bin || hasShellOnlySyntax(seg.bin, seg.args)) return shellPlan(script, opts);
         const rawOp = seg.op;
         const op = toLifecycleOperator(rawOp);
         if (rawOp && !op) return shellPlan(script, opts);
@@ -197,11 +72,6 @@ export function planLifecycleScript(script: string, opts: LifecyclePlanOptions):
         if (i === segments.length - 1 && op && op !== ';') return shellPlan(script, opts);
 
         if (isShellBuiltinName(seg.bin)) {
-            const n = seg.bin.toLowerCase();
-            // shift etc. need a real shell; expansion in args too
-            if (SHELL_ONLY_BUILTINS.has(n) || needsShellExpansion(seg.args)) {
-                return shellPlan(script, opts);
-            }
             if (op) commands.push({ argv: [seg.bin, ...seg.args], op });
             else commands.push({ argv: [seg.bin, ...seg.args] });
             continue;
@@ -226,10 +96,10 @@ export function resolveLifecycleCommandArgv(argv: string[], resolveBin: (name: s
 export async function runLifecyclePlan(
     commands: LifecycleCommand[],
     spawn: LifecycleSpawn,
-    session?: LifecycleSession,
+    session?: ShellSession,
     applyOpts?: BuiltinApplyOptions,
 ): Promise<number> {
-    const sess: LifecycleSession = session ?? { cwd: '.', env: Object.create(null) as Record<string, string> };
+    const sess: ShellSession = session ?? { cwd: '.', env: Object.create(null) as Record<string, string> };
     let code = 0;
     for (let i = 0; i < commands.length; i++) {
         const command = commands[i];
@@ -245,7 +115,8 @@ export async function runLifecyclePlan(
 
         const applied = applyShellBuiltin(command.argv, sess, applyOpts);
         code = applied !== null ? applied : await spawn(command, sess);
-        if (applied !== null && command.argv[0]?.toLowerCase() === 'exit') return code;
+        sess.status = code;
+        if (sess.exitCode !== undefined) return sess.exitCode;
     }
     return code;
 }

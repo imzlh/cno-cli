@@ -11,6 +11,11 @@ export interface CommandSegment {
 
 export type ShellOperator = '&&' | '||' | ';' | '|' | '&';
 
+const SHELL_RESERVED_WORDS = new Set([
+    '!', 'case', 'do', 'done', 'elif', 'else', 'esac', 'fi', 'for', 'if', 'in',
+    'then', 'until', 'while',
+]);
+
 /** Keep Node runtime options before cno's command boundary. */
 export function nodeCommandArgv(args: string[], exePath: string, forwardedArgs: string[] = []): string[] {
     const first = args[0];
@@ -24,20 +29,30 @@ export function scanShellCommand(input: string): { segments: CommandSegment[]; n
     let parts: string[] = [];
     let current = '';
     let tokenStarted = false;
+    let tokenProtected = false;
     let wordStart = true;
     let needsShell = false;
     let i = 0;
 
+    const endWord = () => {
+        if (tokenStarted) {
+            if (!parts.length && !tokenProtected && SHELL_RESERVED_WORDS.has(current)) needsShell = true;
+            parts.push(current);
+        }
+        current = '';
+        tokenStarted = false;
+        tokenProtected = false;
+    };
     const flush = (op?: ShellOperator) => {
-        if (tokenStarted) parts.push(current);
+        endWord();
         if (parts.length) {
             const seg: CommandSegment = { bin: parts[0] || '', args: parts.slice(1) };
             if (op !== undefined) seg.op = op;
             segments.push(seg);
+        } else if (op !== undefined) {
+            needsShell = true;
         }
         parts = [];
-        current = '';
-        tokenStarted = false;
     };
 
     while (i < input.length) {
@@ -46,6 +61,7 @@ export function scanShellCommand(input: string): { segments: CommandSegment[]; n
         if (ch === '"' || ch === "'") {
             const quote = ch;
             tokenStarted = true;
+            tokenProtected = true;
             wordStart = false;
             i++;
             while (i < input.length && input[i] !== quote) {
@@ -67,16 +83,19 @@ export function scanShellCommand(input: string): { segments: CommandSegment[]; n
                 }
             }
             if (i < input.length) i++;
+            else needsShell = true;
             continue;
         }
 
         if (ch === '\\' && i + 1 < input.length) {
             tokenStarted = true;
+            tokenProtected = true;
             wordStart = false;
             current += input.charAt(i + 1);
             i += 2;
             continue;
         }
+        if (ch === '\\') needsShell = true;
 
         if (ch === '$' || ch === '`' || ch === '<' || ch === '>' ||
             ch === '*' || ch === '?' || ch === '[' || ch === '\n' || ch === '\r' ||
@@ -100,11 +119,7 @@ export function scanShellCommand(input: string): { segments: CommandSegment[]; n
         }
 
         if (/\s/.test(ch)) {
-            if (tokenStarted) {
-                parts.push(current);
-                current = '';
-                tokenStarted = false;
-            }
+            endWord();
             wordStart = true;
             i++;
             continue;
@@ -116,6 +131,8 @@ export function scanShellCommand(input: string): { segments: CommandSegment[]; n
         i++;
     }
     flush();
+    const lastOp = segments[segments.length - 1]?.op;
+    if (lastOp === '&&' || lastOp === '||' || lastOp === '|') needsShell = true;
     return { segments, needsShell };
 }
 

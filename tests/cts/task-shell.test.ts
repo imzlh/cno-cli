@@ -3,14 +3,13 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 import { withTaskLock } from '../_helpers/task';
-import { parseShellCommand, resolveUnixBinEntry, resolveWinBinEntry } from '../../src/tasks/shell.ts';
+import { parseShellCommand, resolveUnixBinEntry, resolveWinBinEntry, scanShellCommand } from '../../src/tasks/shell.ts';
+import { applyShellBuiltin, type ShellSession as LifecycleSession } from '../../src/tasks/shell-session.ts';
 import {
-    applyShellBuiltin,
     planLifecycleScript,
     resolveLifecycleCommandArgv,
     runLifecyclePlan,
     type LifecycleCommand,
-    type LifecycleSession,
 } from '../../src/loader/lifecycle-plan.ts';
 import { loadTasks, runTaskChild, taskShellArgv } from '../../src/tasks/index.ts';
 import { expandArgv, expandRedirectTarget, parseTaskScript } from '../../src/tasks/task-shell.ts';
@@ -94,6 +93,15 @@ Deno.test('cts shell: parser preserves quoted operators and segment operators', 
         { bin: 'echo', args: ['done'], op: ';' },
         { bin: 'node', args: ['script.js'] },
     ]);
+    for (const [script, needsShell] of [
+        ['if true; then echo yes; fi', true], ['! false', true],
+        ["true && 'if'", false], ['"if"', false], [String.raw`\if`, false],
+        ['echo if', false], ['echo x &&', true], ['&& echo x', true],
+        ['echo x && && echo y', true], ["echo 'unterminated", true],
+        ['echo x |', true], ['echo x\\', true],
+    ] as const) {
+        strictEqual(scanShellCommand(script).needsShell, needsShell, script);
+    }
 });
 
 Deno.test('cts shell: parser handles escapes, pipes and background separators', () => {
@@ -571,17 +579,36 @@ Deno.test({
             writeFileSync(join(root, 'package.json'), JSON.stringify({
                 devDependencies: { [toolName]: '1.0.0' },
             }));
-            writeFileSync(join(root, 'deno.json'), JSON.stringify({ tasks: { cacheTool: toolName } }));
+            writeFileSync(join(nested, 'cache-probe.mjs'), `
+                import { taskCacheMarker } from 'node:path';
+                console.log(JSON.stringify({
+                    marker: taskCacheMarker, tag: Deno.args[0],
+                    cwd: Deno.cwd(), execPath: Deno.execPath(),
+                }));
+            `);
+            writeFileSync(join(root, 'deno.json'), JSON.stringify({ tasks: {
+                cacheTool: toolName,
+                cacheSession: `cd nested && ${toolName} && node cache-probe.mjs node && deno run cache-probe.mjs deno`,
+            } }));
+            const taskName = Deno.build.os === 'windows' ? 'cacheTool' : 'cacheSession';
             for (const args of [
-                ['--cached-only', '--cache-dir=../tool-cache', 'task', 'cacheTool'],
-                ['--cached-only', '--cache-dir=../wrong-cache', 'run', '--cache-dir=../tool-cache', 'cacheTool'],
+                ['--no-lock', '--cached-only', '--cache-dir=../tool-cache', 'task', taskName],
+                ['--no-lock', '--cached-only', '--cache-dir=../wrong-cache', 'run', '--cache-dir=../tool-cache', taskName],
             ]) {
                 const result = await runCnoTask(args, nested, {
                     CTS_CACHE_DIR: joinPaths(root, 'env-cache'),
                     NODE_OPTIONS: '',
                 });
                 strictEqual(result.code, 0, result.stderr);
-                strictEqual(result.stdout.trim(), 'selected-cache');
+                const [marker, ...sessionLines] = result.stdout.trim().split(/\r?\n/);
+                strictEqual(marker, 'selected-cache');
+                const sessionEvents = sessionLines.map(line => JSON.parse(line));
+                deepStrictEqual(sessionEvents.map(event => event.tag), Deno.build.os === 'windows' ? [] : ['node', 'deno']);
+                for (const event of sessionEvents) {
+                    strictEqual(event.marker, 'selected-cache');
+                    strictEqual(normalizePath(event.cwd), nested);
+                    strictEqual(event.execPath.replace(/ \(deleted\)$/, ''), execPath);
+                }
             }
         });
     },
@@ -647,19 +674,38 @@ Deno.test({
 });
 
 Deno.test({
-    name: 'cts task: shell quoting globs and mixed boolean lists match Deno',
+    name: 'cts task: shell quoting globs boolean lists and session state match Deno',
     ignore: Deno.build.os === 'windows',
     async fn() {
         const root = makePosixTempDir('task-shell-semantics');
         try {
             writeFileSync(join(root, 'a.txt'), '');
             writeFileSync(join(root, 'b.txt'), '');
+            mkdirSync(join(root, 'nested'));
+            const sessionProbe = `
+                console.log(JSON.stringify({
+                    tag: Deno.args[0], cwd: Deno.cwd(), execPath: Deno.execPath(),
+                    value: Deno.env.get('CNO_TASK_EXPORTED') ?? null,
+                    inherited: Deno.env.get('CNO_TASK_INHERITED') ?? null,
+                }));
+            `;
+            writeFileSync(join(root, 'session-probe.cjs'), sessionProbe);
+            writeFileSync(join(root, 'nested', 'session-probe.cjs'), sessionProbe);
             writeFileSync(join(root, 'deno.json'), JSON.stringify({
                 tasks: {
                     quotes: 'printf "<%s>\\n" "$FOO" \'$FOO\'',
                     glob: 'printf "<%s>\\n" *.txt',
                     fallback: 'false && echo BAD || echo GOOD',
                     sequence: 'false && echo BAD ; echo GOOD',
+                    cwd: 'cd nested && node session-probe.cjs cwd',
+                    failedCd: 'cd missing && node session-probe.cjs unexpected',
+                    state: 'export CNO_TASK_EXPORTED=updated && node session-probe.cjs exported && unset CNO_TASK_INHERITED && node session-probe.cjs unset',
+                    literal: "export CNO_TASK_EXPORTED='$VALUE`literal' && node session-probe.cjs literal",
+                    exit: 'exit 7 ; node session-probe.cjs unexpected',
+                    bareExit: 'false && true ; exit ; node session-probe.cjs unexpected',
+                    unsupported: 'set -e ; false ; node session-probe.cjs unexpected',
+                    extraArgs: 'cd',
+                    quotedReserved: "true && 'if'",
                 },
             }));
 
@@ -678,6 +724,47 @@ Deno.test({
             const sequence = await runCnoTask(['task', '-q', 'sequence'], root);
             strictEqual(sequence.code, 0, sequence.stderr);
             strictEqual(sequence.stdout, 'GOOD\n');
+
+            const changedCwd = await runCnoTask(['--no-lock', 'task', '-q', 'cwd'], root);
+            strictEqual(changedCwd.code, 0, changedCwd.stderr);
+            const cwdEvent = JSON.parse(changedCwd.stdout);
+            strictEqual(cwdEvent.tag, 'cwd');
+            strictEqual(normalizePath(cwdEvent.cwd), joinPaths(root, 'nested'));
+            strictEqual(cwdEvent.execPath.replace(/ \(deleted\)$/, ''), Deno.execPath().replace(/ \(deleted\)$/, ''));
+
+            const failedCd = await runCnoTask(['--no-lock', 'task', '-q', 'failedCd'], root);
+            ok(failedCd.code !== 0, failedCd.stderr);
+            strictEqual(failedCd.stdout, '');
+
+            const state = await runCnoTask(['--no-lock', 'task', '-q', 'state'], root, {
+                CNO_TASK_EXPORTED: 'original', CNO_TASK_INHERITED: 'parent',
+            });
+            strictEqual(state.code, 0, state.stderr);
+            deepStrictEqual(state.stdout.trim().split(/\r?\n/).map(line => {
+                const event = JSON.parse(line);
+                return { tag: event.tag, value: event.value, inherited: event.inherited };
+            }), [
+                { tag: 'exported', value: 'updated', inherited: 'parent' },
+                { tag: 'unset', value: 'updated', inherited: null },
+            ]);
+
+            const literal = await runCnoTask(['--no-lock', 'task', '-q', 'literal'], root, { VALUE: 'expanded' });
+            strictEqual(literal.code, 0, literal.stderr);
+            strictEqual(JSON.parse(literal.stdout).value, '$VALUE`literal');
+
+            for (const [name, code] of [['exit', 7], ['bareExit', 1], ['unsupported', 1]] as const) {
+                const exited = await runCnoTask(['--no-lock', 'task', '-q', name], root);
+                strictEqual(exited.code, code, exited.stderr);
+                strictEqual(exited.stdout, '');
+            }
+            const extraArgs = await runCnoTask(['--no-lock', 'task', '-q', 'extraArgs', '-P'], root, {
+                HOME: root, CDPATH: '',
+            });
+            strictEqual(extraArgs.code, 0, extraArgs.stderr);
+
+            const quotedReserved = await runCnoTask(['--no-lock', 'task', '-q', 'quotedReserved'], root);
+            strictEqual(quotedReserved.code, 127, quotedReserved.stderr);
+            strictEqual(quotedReserved.stdout, '');
         } finally {
             rmSync(root, { recursive: true, force: true });
         }
@@ -702,6 +789,8 @@ Deno.test({
                     redirect: 'echo one > out.txt ; echo two >> out.txt',
                     redirectedPipe: 'echo hidden > redirected.txt | node stdin.cjs',
                     pipe: 'echo value | node stdin.cjs',
+                    pipeExit: 'echo value | exit 7 ; echo AFTER',
+                    exit: 'exit 7 ; echo BAD',
                     scopedEnv: 'ONCE=one node env.cjs ; node env.cjs',
                     state: 'cd nested ; export KEEP=yes ; node ../env.cjs ; pwd',
                     multiline: [
@@ -741,6 +830,14 @@ Deno.test({
             const pipe = await runCnoTask(['task', '-q', 'pipe'], root);
             strictEqual(pipe.code, 0, pipe.stderr);
             strictEqual(pipe.stdout, 'got:value\n');
+
+            const pipeExit = await runCnoTask(['task', '-q', 'pipeExit'], root);
+            strictEqual(pipeExit.code, 0, pipeExit.stderr);
+            strictEqual(pipeExit.stdout, 'AFTER\n');
+
+            const exit = await runCnoTask(['task', '-q', 'exit'], root);
+            strictEqual(exit.code, 7, exit.stderr);
+            strictEqual(exit.stdout, '');
 
             const scopedEnv = await runCnoTask(['task', '-q', 'scopedEnv'], root);
             strictEqual(scopedEnv.code, 0, scopedEnv.stderr);

@@ -1,6 +1,7 @@
 import { basename, dirname, joinPaths, normalizePath, pathRoot, toPosixPath, readText, stripJsonc, safeParse, errMsg, matchLatestVersion, latestVersion, compareVersions, log, findLocalBin, WIN_BIN_EXTS, isWindows, hashString, isValidNpmPackageName, isOpaqueNpmDependencyRange } from '../../cts/src/utils';
 import { nodeCommandArgv, scanShellCommand, resolveWinBinEntry, resolveUnixBinEntry, type CommandSegment } from './shell';
 import { expandArgv, expandRedirectTarget, parseTaskScript, type TaskCommand, type TaskPipeline } from './task-shell';
+import { applyShellBuiltin, shellBuiltinNeedsShell, type ShellSession } from './shell-session';
 import { LockStore } from '../../cts/src/lock';
 import { getBinMap, getLookupBinMap, readPkgFresh, resolvePackageBinPath } from '../../cts/src/resolve/pkg';
 import { readEnv } from '../../cts/src/utils/env';
@@ -489,23 +490,21 @@ function stripDenoRunFlags(tokens: string[]): string[] {
     return out;
 }
 
-function hasShellOnlySyntax(segments: CommandSegment[]): boolean {
+function hasShellOnlySyntax(segments: CommandSegment[], env: Record<string, string>): boolean {
     for (let i = 0; i < segments.length; i++) {
         const seg = segments[i];
         if (!seg) continue;
         if (seg.op && seg.op !== '&&' && seg.op !== '||' && seg.op !== ';') return true;
         if (i === segments.length - 1 && seg.op && seg.op !== ';') return true;
 
-        const tokens = [seg.bin, ...seg.args];
-        if (seg.bin.includes('=')) return true;
-        if (tokens.some((token) => token.includes('<') || token.includes('>'))) return true;
+        if (!seg.bin || seg.bin.includes('=') || shellBuiltinNeedsShell([seg.bin, ...seg.args], env)) return true;
     }
     return false;
 }
 
-function quoteShellArg(arg: string): string {
+function quoteShellArg(arg: string, force = false): string {
     if (!arg) return isWindows ? '""' : "''";
-    if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(arg)) return arg;
+    if (!force && /^[A-Za-z0-9_./:@%+=,-]+$/.test(arg)) return arg;
     if (isWindows) return `"${arg.replace(/(["^%])/g, '^$1')}"`;
     return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
@@ -561,11 +560,6 @@ export function taskShellArgv(script: string, forwardedArgs: string[] = []): str
     return ['sh', '-c', `trap ':' ${trapSignals}\nnode() { ${invoke} "$@"; }\ndeno() { ${invoke} "$@"; }\n${script}`];
 }
 
-interface InternalTaskSession {
-    cwd: string;
-    env: Record<string, string>;
-}
-
 interface InternalCommandResult {
     code: number;
     stdout?: Uint8Array;
@@ -578,7 +572,7 @@ function taskRedirectPath(cwd: string, target: string): string {
     return joinPaths(cwd, target);
 }
 
-function openTaskRedirect(command: TaskCommand, session: InternalTaskSession): number | undefined | null {
+function openTaskRedirect(command: TaskCommand, session: ShellSession): number | undefined | null {
     if (!command.redirect) return undefined;
     const target = expandRedirectTarget(command.redirect, session.env);
     if (target === null) return null;
@@ -603,7 +597,7 @@ function splitTaskAssignments(argv: string[]): { assignments: Record<string, str
 function resolveInternalTaskArgv(
     argv: string[],
     resolver: BinResolver,
-    session: InternalTaskSession,
+    session: ShellSession,
     forwardedArgs: string[],
 ): string[] {
     const bin = argv[0] ?? '';
@@ -642,44 +636,16 @@ async function readTaskPipe(pipe: CModuleProcess.Pipe): Promise<Uint8Array> {
 
 function runInternalTaskBuiltin(
     argv: string[],
-    session: InternalTaskSession,
+    session: ShellSession,
 ): { code: number; output: Uint8Array } | null {
+    const code = applyShellBuiltin(argv, session);
+    if (code !== null) return { code, output: new Uint8Array(0) };
     const bin = argv[0];
-    if (bin === 'true') return { code: 0, output: new Uint8Array(0) };
-    if (bin === 'false') return { code: 1, output: new Uint8Array(0) };
-    if (bin === 'exit') {
-        const code = argv[1] === undefined ? 0 : Number(argv[1]);
-        return { code: Number.isInteger(code) ? code & 0xff : 2, output: new Uint8Array(0) };
-    }
     if (bin === 'pwd') return { code: 0, output: engine.encodeString(session.cwd + '\n') };
     if (bin === 'echo') {
         const noNewline = argv[1] === '-n';
         const start = noNewline ? 2 : 1;
         return { code: 0, output: engine.encodeString(argv.slice(start).join(' ') + (noNewline ? '' : '\n')) };
-    }
-    if (bin === 'cd') {
-        const target = argv[1] ?? readEnv('USERPROFILE') ?? readEnv('HOMEPATH') ?? session.cwd;
-        const next = taskRedirectPath(session.cwd, target);
-        try {
-            if (!fs.stat(next).isDirectory) return { code: 1, output: new Uint8Array(0) };
-            session.cwd = next;
-            session.env.PWD = next;
-            return { code: 0, output: new Uint8Array(0) };
-        } catch {
-            return { code: 1, output: new Uint8Array(0) };
-        }
-    }
-    if (bin === 'export') {
-        for (const assignment of argv.slice(1)) {
-            const match = /^([A-Za-z_][A-Za-z0-9_]*)(?:=(.*))?$/.exec(assignment);
-            if (!match) return { code: 1, output: new Uint8Array(0) };
-            session.env[match[1] ?? ''] = match[2] ?? session.env[match[1] ?? ''] ?? '';
-        }
-        return { code: 0, output: new Uint8Array(0) };
-    }
-    if (bin === 'unset') {
-        for (const name of argv.slice(1)) delete session.env[name];
-        return { code: 0, output: new Uint8Array(0) };
     }
     return null;
 }
@@ -688,7 +654,7 @@ async function executeInternalTaskCommand(
     command: TaskCommand,
     input: Uint8Array | undefined,
     capture: boolean,
-    session: InternalTaskSession,
+    session: ShellSession,
     resolver: BinResolver,
     forwardedArgs: string[],
 ): Promise<InternalCommandResult> {
@@ -744,7 +710,7 @@ async function executeInternalTaskCommand(
 
 async function executeInternalTaskPipeline(
     pipeline: TaskPipeline,
-    session: InternalTaskSession,
+    session: ShellSession,
     resolver: BinResolver,
     forwardedArgs: string[],
 ): Promise<number> {
@@ -755,7 +721,11 @@ async function executeInternalTaskPipeline(
         const result = await executeInternalTaskCommand(
             pipeline.commands[i]!, input, capture, session, resolver, forwardedArgs,
         );
-        code = result.code;
+        session.status = code = result.code;
+        if (session.exitCode !== undefined) {
+            if (pipeline.commands.length === 1) return session.exitCode;
+            delete session.exitCode;
+        }
         input = result.stdout;
     }
     return code;
@@ -768,7 +738,7 @@ async function executeInternalTaskShell(
     resolver: BinResolver,
     forwardedArgs: string[],
 ): Promise<number> {
-    const session: InternalTaskSession = {
+    const session: ShellSession = {
         cwd,
         env: { ...os.environ(), ...taskShellEnv(envOverrides, cwd), PWD: cwd },
     };
@@ -779,6 +749,7 @@ async function executeInternalTaskShell(
             || (previousOp === '&&' && code === 0)
             || (previousOp === '||' && code !== 0);
         if (shouldRun) code = await executeInternalTaskPipeline(pipeline, session, resolver, forwardedArgs);
+        if (session.exitCode !== undefined) return session.exitCode;
         previousOp = pipeline.op;
     }
     return code;
@@ -819,17 +790,21 @@ async function execCommand(
         if (internal) return executeInternalTaskShell(internal, env, cwd, resolver, forwardedArgs);
     }
     const { segments, needsShell } = scanShellCommand(cmd);
-    if (!segments.length) return 0;
-    if (needsShell || hasShellOnlySyntax(segments)) {
-        return rawExec(taskShellArgv(fullScript, forwardedArgs), taskShellEnv(env, cwd), cwd);
+    const session: ShellSession = { cwd, env: { ...os.environ(), ...taskShellEnv(env, cwd) } };
+    const last = segments[segments.length - 1];
+    if (last) last.args.push(...extraArgs);
+    if (needsShell || hasShellOnlySyntax(segments, session.env)) {
+        return rawExec(taskShellArgv(fullScript, forwardedArgs), session.env, session.cwd);
     }
+    if (!segments.length) return 0;
 
     const executeSegment = async (
         seg: (typeof segments)[number],
-        trailingArgs: string[],
         fallbackScript: string,
     ): Promise<number> => {
-        const allArgs = [...seg.args, ...trailingArgs];
+        const allArgs = seg.args;
+        const applied = applyShellBuiltin([seg.bin, ...allArgs], session);
+        if (applied !== null) return applied;
         if (seg.bin === 'deno') {
             const command = seg.args[0];
             if (command === 'run' || command === 'task') {
@@ -838,44 +813,41 @@ async function execCommand(
                     console.error('[task] `deno run` with no entry file');
                     return 1;
                 }
-                const mergedEnv = { ...os.environ(), ...taskShellEnv(env, cwd), PWD: cwd };
-                return runTaskChild([os.exePath, ...forwardedArgs, command, ...args, ...trailingArgs], mergedEnv, cwd);
+                return rawExec([os.exePath, ...forwardedArgs, command, ...args], session.env, session.cwd);
             }
-            return rawExec([os.exePath, ...forwardedArgs, ...allArgs], taskShellEnv(env, cwd), cwd);
+            return rawExec([os.exePath, ...forwardedArgs, ...allArgs], session.env, session.cwd);
         }
 
         if (seg.bin === 'node') {
             const argv = nodeCommandArgv(allArgs, os.exePath, forwardedArgs);
-            return rawExec(argv, taskShellEnv(env, cwd), cwd);
+            return rawExec(argv, session.env, session.cwd);
         }
 
-        const resolved = resolver.resolve(seg.bin, cwd);
+        const resolved = resolver.resolve(seg.bin, session.cwd);
         if (resolved) {
-            // Nested tools (npm-run-all → vue-tsc) resolve via PATH; keep .bin first.
-            const pathEnv = taskShellEnv(env, cwd);
             log.debug('task', () => `exec bin: entry=${resolved.entry} binPath=${resolved.binPath} fallback=${resolved.fallback} reason=${resolved.reason ?? ''}`);
             if (resolved.fallback) {
                 if (isWindows || resolved.binPath.toLowerCase().endsWith('.cmd') || resolved.binPath.toLowerCase().endsWith('.bat')) {
-                    return rawExec(['cmd', '/c', resolved.binPath, ...allArgs], pathEnv, cwd);
+                    return rawExec(['cmd', '/c', resolved.binPath, ...allArgs], session.env, session.cwd);
                 }
                 try {
                     fs.chmod(resolved.binPath, 0o755);
                 } catch {
                     // Fallback execution will surface real permission errors.
                 }
-                return rawExec([resolved.binPath, ...allArgs], pathEnv, cwd);
+                return rawExec([resolved.binPath, ...allArgs], session.env, session.cwd);
             }
-            return rawExec([os.exePath, `--lock-dir=${cwd}`, ...forwardedArgs, 'run', resolved.entry, ...allArgs], pathEnv, cwd);
+            return rawExec([os.exePath, `--lock-dir=${session.cwd}`, ...forwardedArgs, 'run', resolved.entry, ...allArgs], session.env, session.cwd);
         }
 
-        return rawExec(taskShellArgv(fallbackScript, forwardedArgs), taskShellEnv(env, cwd), cwd);
+        return rawExec(taskShellArgv(fallbackScript, forwardedArgs), session.env, session.cwd);
     };
 
     if (segments.length === 1) {
         const seg = segments[0];
         if (!seg?.bin) return 0;
         // Preserve the original quoting/expansion when the whole script falls back.
-        return executeSegment(seg, extraArgs, fullScript);
+        return executeSegment(seg, fullScript);
     }
 
     // Pipeline: && / || / ; on previous segment (unsupported ops already rejected).
@@ -890,19 +862,16 @@ async function execCommand(
                 (previousOp === '||' && prevCode !== 0);
             if (!shouldRun) continue;
         }
-        const isLast = i === segments.length - 1;
-        const trailingArgs = isLast ? extraArgs : [];
-        const args = [...seg.args, ...trailingArgs];
-        const fallbackScript = shellCommand(quoteShellArg(seg.bin), args);
-        prevCode = await executeSegment(seg, trailingArgs, fallbackScript);
+        const fallbackScript = shellCommand(quoteShellArg(seg.bin, true), seg.args);
+        session.status = prevCode = await executeSegment(seg, fallbackScript);
+        if (session.exitCode !== undefined) return session.exitCode;
     }
     return prevCode;
 }
 
 async function rawExec(argv: string[], env: Record<string, string>, cwd: string): Promise<number> {
     try {
-        const mergedEnv = { ...os.environ(), ...env, PWD: cwd };
-        return await runTaskChild(argv, mergedEnv, cwd);
+        return await runTaskChild(argv, env, cwd);
     } catch (e) {
         console.error(`[task] Failed to spawn: ${argv.join(' ')}\n  ${errMsg(e)}`);
         return 1;
