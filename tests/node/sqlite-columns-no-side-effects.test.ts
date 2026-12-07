@@ -48,15 +48,21 @@ Deno.test('sqlite: columns() on INSERT, DELETE, UPDATE and WITH DELETE does not 
 });
 
 // The gate must not cost the SELECT path its metadata.
-Deno.test('sqlite: columns() still reports names for a SELECT', () => {
+Deno.test('sqlite: columns() reports SELECT names without consuming rows', () => {
     const db = new DatabaseSync(':memory:');
     try {
         db.exec('CREATE TABLE t (a INTEGER, b TEXT)');
-        db.exec("INSERT INTO t VALUES (1, 'x')");
+        db.exec("INSERT INTO t VALUES (1, 'x'), (2, 'y'), (3, 'z')");
+        const stmt = db.prepare('SELECT a, b AS bee FROM t ORDER BY a');
         deepStrictEqual(
-            db.prepare('SELECT a, b AS bee FROM t').columns().map((c: { name: string }) => c.name),
+            stmt.columns().map((c: { name: string }) => c.name),
             ['a', 'bee'],
         );
+        deepStrictEqual(stmt.all(), [
+            Object.assign(Object.create(null), { a: 1, bee: 'x' }),
+            Object.assign(Object.create(null), { a: 2, bee: 'y' }),
+            Object.assign(Object.create(null), { a: 3, bee: 'z' }),
+        ]);
         // a leading comment must not hide the SELECT from the gate
         deepStrictEqual(
             db.prepare('-- leading comment\nSELECT a FROM t').columns().map((c: { name: string }) => c.name),
@@ -84,21 +90,6 @@ Deno.test('sqlite: columns() reports empty-query metadata without invoking a UDF
         const stmt = db.prepare('SELECT side_effect() AS answer WHERE 0');
         deepStrictEqual(stmt.columns().map((c: { name: string }) => c.name), ['answer']);
         strictEqual(calls, 0, 'columns() must not step the statement or call its UDF');
-    } finally {
-        db.close();
-    }
-});
-
-// columns() must not consume the cursor either: Node leaves the statement
-// fully re-runnable, and this held in cno before the fix too. Keep it pinned.
-Deno.test('sqlite: columns() leaves a SELECT fully re-runnable', () => {
-    const db = new DatabaseSync(':memory:');
-    try {
-        db.exec('CREATE TABLE t (v)');
-        db.exec('INSERT INTO t VALUES (1), (2), (3)');
-        const stmt = db.prepare('SELECT v FROM t');
-        stmt.columns();
-        strictEqual(stmt.all().length, 3);
     } finally {
         db.close();
     }

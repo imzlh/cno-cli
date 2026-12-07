@@ -642,6 +642,7 @@ Deno.test('sqlite: an int64 past 2**53 is never returned silently wrong', () => 
     const wide = db.prepare('SELECT v FROM big');
     wide.setReadBigInts(true);
     strictEqual((wide.get() as { v: bigint }).v, 9007199254740993n);
+    throws(() => db.prepare('SELECT v FROM big').get(), outOfRange);
 
     // Safe integers stay exact on both paths.
     db.exec('CREATE TABLE ok (v INTEGER)');
