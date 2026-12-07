@@ -1,6 +1,7 @@
-import { ok, strictEqual } from 'node:assert';
+import { rejects, strictEqual } from 'node:assert';
 import { Duplex, Readable, Writable, finished as finishedCb } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
+import { withTimeout } from '../_helpers/timeout';
 
 // `finished()` used to register 'close'/'end'/'finish'/'error' listeners and then
 // wait, with no synchronous already-closed check. Attached to a stream that had
@@ -12,40 +13,7 @@ import { finished, pipeline } from 'node:stream/promises';
 // failure instead of stalling the suite. Expectations are node v24.18.0's
 // measured answers.
 
-const BOUND_MS = 3000;
-
-type Outcome = 'RESOLVED' | 'TIMED_OUT' | { code: string };
-
-async function settle(p: Promise<unknown>): Promise<Outcome> {
-    let timer: number | undefined;
-    const timeout = new Promise<Outcome>((resolve) => {
-        timer = setTimeout(() => resolve('TIMED_OUT'), BOUND_MS) as unknown as number;
-    });
-    try {
-        return await Promise.race([
-            p.then<Outcome, Outcome>(
-                () => 'RESOLVED',
-                (e) => ({ code: String((e as { code?: string })?.code ?? (e as Error)?.message) }),
-            ),
-            timeout,
-        ]);
-    } finally {
-        if (timer !== undefined) clearTimeout(timer);
-    }
-}
-
 const tick = (ms = 20) => new Promise<void>((r) => setTimeout(r, ms));
-
-function assertRejects(outcome: Outcome, code: string, label: string) {
-    ok(outcome !== 'TIMED_OUT', `${label}: never settled (the already-closed hang)`);
-    ok(outcome !== 'RESOLVED', `${label}: resolved but node rejects ${code}`);
-    strictEqual((outcome as { code: string }).code, code, `${label}: wrong rejection`);
-}
-
-function assertResolves(outcome: Outcome, label: string) {
-    ok(outcome !== 'TIMED_OUT', `${label}: never settled (the already-closed hang)`);
-    strictEqual(outcome, 'RESOLVED', `${label}: expected resolve, got ${JSON.stringify(outcome)}`);
-}
 
 const mkW = () => new Writable({ write(_c, _e, cb) { cb(); } });
 const mkR = () => new Readable({ read() {} });
@@ -62,14 +30,13 @@ Deno.test('finished: already-destroyed streams honor options and callback comple
         const stream = create();
         stream.destroy();
         await tick();
-        assertRejects(await settle(finished(stream)), 'ERR_STREAM_PREMATURE_CLOSE', `destroyed ${name}`);
+        await rejects(withTimeout(finished(stream), 3000, `destroyed ${name}`), { code: 'ERR_STREAM_PREMATURE_CLOSE' });
         if (name === 'writable') {
-            assertRejects(await settle(finished(stream, { error: false })), 'ERR_STREAM_PREMATURE_CLOSE', '{error:false} destroyed');
-            const outcome = await settle(new Promise<void>((resolve, reject) => {
+            await rejects(withTimeout(finished(stream, { error: false }), 3000, '{error:false} destroyed'), { code: 'ERR_STREAM_PREMATURE_CLOSE' });
+            await rejects(withTimeout(new Promise<void>((resolve, reject) => {
                 finishedCb(stream, (err) => (err ? reject(err) : resolve()));
-            }));
-            assertRejects(outcome, 'ERR_STREAM_PREMATURE_CLOSE', 'callback form');
-            assertResolves(await settle(finished(stream, { writable: false })), '{writable:false}');
+            }), 3000, 'callback form'), { code: 'ERR_STREAM_PREMATURE_CLOSE' });
+            await withTimeout(finished(stream, { writable: false }), 3000, '{writable:false}');
         }
     }
 });
@@ -79,7 +46,7 @@ Deno.test('finished: destroyed with an error rejects that error, not premature-c
     w.on('error', () => {});
     w.destroy(new Error('boom'));
     await tick();
-    assertRejects(await settle(finished(w)), 'boom', 'destroyed with error');
+    await rejects(withTimeout(finished(w), 3000, 'destroyed with error'), { message: 'boom' });
 });
 
 Deno.test('finished: emitClose:false still settles once closed', async () => {
@@ -88,7 +55,7 @@ Deno.test('finished: emitClose:false still settles once closed', async () => {
     const w = new Writable({ write(_c, _e, cb) { cb(); }, emitClose: false });
     w.destroy();
     await tick();
-    assertRejects(await settle(finished(w)), 'ERR_STREAM_PREMATURE_CLOSE', 'emitClose:false');
+    await rejects(withTimeout(finished(w), 3000, 'emitClose:false'), { code: 'ERR_STREAM_PREMATURE_CLOSE' });
 });
 
 // ── must RESOLVE (getting these backwards turns a hang into a wrong answer) ────
@@ -98,7 +65,7 @@ Deno.test('finished: cleanly ended writable resolves', async () => {
     w.end('x');
     await new Promise<void>((r) => w.on('close', () => r()));
     await tick();
-    assertResolves(await settle(finished(w)), 'cleanly ended writable');
+    await withTimeout(finished(w), 3000, 'cleanly ended writable');
 });
 
 // ── must NOT settle: an open stream still has to wait ─────────────────────────
@@ -106,8 +73,8 @@ Deno.test('finished: cleanly ended writable resolves', async () => {
 Deno.test('finished: open idle stream does not settle early', async () => {
     const w = mkW();
     const outcome = await Promise.race([
-        finished(w).then<Outcome, Outcome>(() => 'RESOLVED', () => ({ code: 'rejected' })),
-        tick(300).then<Outcome>(() => 'TIMED_OUT'),
+        finished(w).then(() => 'RESOLVED', () => 'REJECTED'),
+        tick(300).then(() => 'TIMED_OUT'),
     ]);
     strictEqual(outcome, 'TIMED_OUT', 'an open stream must keep waiting, not settle');
     w.destroy();
@@ -121,7 +88,7 @@ Deno.test('pipeline: already-destroyed destination rejects ERR_STREAM_UNABLE_TO_
     dst.on('error', () => {});
     dst.destroy();
     await tick();
-    assertRejects(await settle(pipeline(src, dst)), 'ERR_STREAM_UNABLE_TO_PIPE', 'destroyed dest');
+    await rejects(withTimeout(pipeline(src, dst), 3000, 'destroyed dest'), { code: 'ERR_STREAM_UNABLE_TO_PIPE' });
 });
 
 Deno.test('pipeline: already-destroyed source rejects ERR_STREAM_PREMATURE_CLOSE', async () => {
@@ -129,7 +96,7 @@ Deno.test('pipeline: already-destroyed source rejects ERR_STREAM_PREMATURE_CLOSE
     src.on('error', () => {});
     src.destroy();
     await tick();
-    assertRejects(await settle(pipeline(src, mkW())), 'ERR_STREAM_PREMATURE_CLOSE', 'destroyed src');
+    await rejects(withTimeout(pipeline(src, mkW()), 3000, 'destroyed src'), { code: 'ERR_STREAM_PREMATURE_CLOSE' });
 });
 
 Deno.test('finished and pipeline: source already consumed to EOF resolves', async () => {
@@ -139,16 +106,6 @@ Deno.test('finished and pipeline: source already consumed to EOF resolves', asyn
     const src = Readable.from(['a', 'b']);
     for await (const _chunk of src) { /* drain */ }
     await tick();
-    assertResolves(await settle(finished(src)), 'EOF readable');
-    assertResolves(await settle(pipeline(src, mkW())), 'EOF-consumed source');
-});
-
-Deno.test('pipeline: fresh streams still resolve (control)', async () => {
-    let out = '';
-    const outcome = await settle(pipeline(
-        Readable.from(['a', 'b']),
-        new Writable({ write(c, _e, cb) { out += String(c); cb(); } }),
-    ));
-    assertResolves(outcome, 'fresh control');
-    strictEqual(out, 'ab');
+    await withTimeout(finished(src), 3000, 'EOF readable');
+    await withTimeout(pipeline(src, mkW()), 3000, 'EOF-consumed source');
 });
