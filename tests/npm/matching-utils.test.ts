@@ -2,26 +2,7 @@ import { deepStrictEqual, strictEqual } from 'node:assert';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
 
-Deno.test({ name: 'glob and fast-glob: match files from disk', timeout: 30000 }, async () => {
-    const globMod = await import('npm:glob');
-    const fastGlobMod = await import('npm:fast-glob');
-    const fastGlob = fastGlobMod.default ?? fastGlobMod;
-
-    await withTempDir('npm-glob', async (dir) => {
-        Deno.mkdirSync(join(dir, 'src', 'nested'), { recursive: true });
-        Deno.writeTextFileSync(join(dir, 'src', 'a.ts'), 'export const a = 1;');
-        Deno.writeTextFileSync(join(dir, 'src', 'nested', 'b.ts'), 'export const b = 1;');
-        Deno.writeTextFileSync(join(dir, 'src', 'ignore.js'), 'module.exports = 1;');
-
-        const globbed = await globMod.glob('src/**/*.ts', { cwd: dir, posix: true });
-        const fastGlobbed = await fastGlob('src/**/*.ts', { cwd: dir });
-
-        deepStrictEqual(globbed.sort(), ['src/a.ts', 'src/nested/b.ts']);
-        deepStrictEqual(fastGlobbed.sort(), ['src/a.ts', 'src/nested/b.ts']);
-    });
-});
-
-Deno.test({ name: 'glob and fast-glob: honor cwd ignore and dotfile options', timeout: 30000 }, async () => {
+Deno.test({ name: 'glob and fast-glob: match disk files and honor cwd ignore and dotfile options', timeout: 30000 }, async () => {
     const globMod = await import('npm:glob');
     const fastGlobMod = await import('npm:fast-glob');
     const fastGlob = fastGlobMod.default ?? fastGlobMod;
@@ -31,6 +12,12 @@ Deno.test({ name: 'glob and fast-glob: honor cwd ignore and dotfile options', ti
         Deno.writeTextFileSync(join(dir, 'src', 'keep.ts'), 'export const keep = true;');
         Deno.writeTextFileSync(join(dir, 'src', '.hidden.ts'), 'export const hidden = true;');
         Deno.writeTextFileSync(join(dir, 'src', 'nested', 'skip.test.ts'), 'export const skip = true;');
+        Deno.writeTextFileSync(join(dir, 'src', 'ignore.js'), 'module.exports = 1;');
+
+        const defaults = await globMod.glob('src/**/*.ts', { cwd: dir, posix: true });
+        const fastDefaults = await fastGlob('src/**/*.ts', { cwd: dir });
+        deepStrictEqual(defaults.sort(), ['src/keep.ts', 'src/nested/skip.test.ts']);
+        deepStrictEqual(fastDefaults.sort(), ['src/keep.ts', 'src/nested/skip.test.ts']);
 
         const globbed = await globMod.glob('src/**/*.ts', {
             cwd: dir,

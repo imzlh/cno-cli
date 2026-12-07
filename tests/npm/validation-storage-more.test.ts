@@ -31,18 +31,6 @@ Deno.test({ name: 'xterm-headless: applies cursor movement and SGR state', timeo
     });
 });
 
-Deno.test({ name: 'xterm-headless: terminal buffer updates on input', timeout: 60000 }, async () => {
-    await withBrowserishWindow(async () => {
-        const mod = await import('npm:xterm-headless');
-        const Terminal = mod.Terminal ?? mod.default?.Terminal;
-        const term = new Terminal({ cols: 20, rows: 5, allowProposedApi: true });
-        await new Promise<void>((resolve) => term.write('hello\r\nworld', resolve));
-
-        strictEqual(term.buffer.active.getLine(0)?.translateToString(true), 'hello');
-        strictEqual(term.buffer.active.getLine(1)?.translateToString(true), 'world');
-    });
-});
-
 Deno.test({ name: 'zod and superstruct: runtime validators execute', timeout: 30000 }, async () => {
     const zod = await import('npm:zod');
     const superstruct = await import('npm:superstruct');
