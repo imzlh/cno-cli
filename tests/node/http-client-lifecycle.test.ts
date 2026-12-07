@@ -4,6 +4,7 @@ import * as http from 'node:http';
 import * as https from 'node:https';
 import * as net from 'node:net';
 import { close as tcpClose } from '../_helpers/network.ts';
+import { withTimeout } from '../_helpers/timeout';
 
 const ssl = import.meta.use('ssl');
 
@@ -66,20 +67,6 @@ function collect(
     });
 }
 
-async function within<T>(operation: Promise<T>): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        return await Promise.race([
-            operation,
-            new Promise<never>((_resolve, reject) => {
-                timer = setTimeout(() => reject(new Error('HTTP lifecycle operation timed out')), 4000);
-            }),
-        ]);
-    } finally {
-        if (timer !== undefined) clearTimeout(timer);
-    }
-}
-
 type PooledGet = (
     path: string,
     callback: (response: http.IncomingMessage) => void,
@@ -116,7 +103,7 @@ async function withPooledServer(
         }
         agent.destroy();
         server.closeAllConnections();
-        await within(tcpClose(server));
+        await withTimeout(tcpClose(server), 4000, 'HTTP lifecycle operation');
     }
 }
 
@@ -526,7 +513,7 @@ Deno.test({ name: 'http client: cancelling an incomplete response releases the p
                         reject(error);
                     });
                 });
-                const { response, socket, responseClosed, socketClosed } = await within(active);
+                const { response, socket, responseClosed, socketClosed } = await withTimeout(active, 4000, 'HTTP lifecycle operation');
                 const queued = new Promise<string>((resolve, reject) => {
                     const next = get('/queued', (res) => {
                         let body = '';
@@ -544,7 +531,7 @@ Deno.test({ name: 'http client: cancelling an incomplete response releases the p
                 else if (cancellation === 'signal') controller.abort();
                 else if (cancellation === 'abort') request.abort();
                 else request.destroy(cancellation === 'error' ? suppliedError : undefined);
-                const [, , , body] = await within(Promise.all([responseClosed, socketClosed, requestClosed, queued]));
+                const [, , , body] = await withTimeout(Promise.all([responseClosed, socketClosed, requestClosed, queued]), 4000, 'HTTP lifecycle operation');
                 strictEqual(body, 'QUEUED', label);
                 strictEqual(socket.destroyed, true, label);
                 strictEqual(response.destroyed, true, label);
@@ -616,8 +603,8 @@ Deno.test({ name: 'http client: completed owners cannot destroy a reused pooled 
                 firstRequest.on('close', () => { requestCloses++; });
             });
             const requestClosed = new Promise<void>((resolve) => firstRequest.once('close', resolve));
-            const { response, socket, closed, body } = await within(first);
-            await within(Promise.all([closed, requestClosed]));
+            const { response, socket, closed, body } = await withTimeout(first, 4000, 'HTTP lifecycle operation');
+            await withTimeout(Promise.all([closed, requestClosed]), 4000, 'HTTP lifecycle operation');
             strictEqual(body, 'FIRST', label);
             let nextRequest!: http.ClientRequest;
             let nextSocket: net.Socket | undefined;
@@ -636,7 +623,7 @@ Deno.test({ name: 'http client: completed owners cannot destroy a reused pooled 
                 nextRequest.on('error', reject);
             });
             void next.catch(() => {});
-            await within(nextStarted);
+            await withTimeout(nextStarted, 4000, 'HTTP lifecycle operation');
             strictEqual(nextRequest.reusedSocket, true, label);
             strictEqual(nextSocket, socket, label);
             response.destroy();
@@ -644,7 +631,7 @@ Deno.test({ name: 'http client: completed owners cannot destroy a reused pooled 
             controller.abort();
             strictEqual(socket.destroyed, false, label);
             finishNext();
-            strictEqual(await within(next), 'NEXTDONE', label);
+            strictEqual(await withTimeout(next, 4000, 'HTTP lifecycle operation'), 'NEXTDONE', label);
             strictEqual(socket.destroyed, false, label);
             strictEqual(response.complete, true, label);
             strictEqual(response.aborted, false, label);
@@ -719,7 +706,7 @@ Deno.test({ name: 'http client: Agent forwards TCP options and separates socketP
     const port = await tcpListen(server);
     const agent = new http.Agent();
     let pipeDir: string | undefined;
-    const get = (options: http.ClientRequestArgs & Pick<net.TcpSocketConnectOpts, 'autoSelectFamily'>) => within(new Promise<string>((resolve, reject) => {
+    const get = (options: http.ClientRequestArgs & Pick<net.TcpSocketConnectOpts, 'autoSelectFamily'>) => withTimeout(new Promise<string>((resolve, reject) => {
         const req = http.get(options, (res) => {
             let body = '';
             res.setEncoding('utf8');
@@ -729,7 +716,7 @@ Deno.test({ name: 'http client: Agent forwards TCP options and separates socketP
         });
         requests.push(req);
         req.on('error', reject);
-    }));
+    }), 4000, 'HTTP lifecycle operation');
     try {
         for (const [family, all, localAddress] of [[4, false, '127.0.0.2'], [0, false, undefined], [0, true, undefined]] as const) {
             let lookups = 0;
@@ -753,13 +740,13 @@ Deno.test({ name: 'http client: Agent forwards TCP options and separates socketP
             strictEqual(lookups, 1);
         }
         strictEqual(peers[0], '127.0.0.2');
-        await within(tcpClose(server));
+        await withTimeout(tcpClose(server), 4000, 'HTTP lifecycle operation');
         if (Deno.build.os !== 'windows') pipeDir = await Deno.makeTempDir({ prefix: 'cno-http-agent-' });
         const socketPath = pipeDir ? `${pipeDir}/agent.sock` : `\\\\.\\pipe\\cno-http-agent-${Deno.pid}-${Date.now()}`;
-        await within(new Promise<void>((resolve, reject) => {
+        await withTimeout(new Promise<void>((resolve, reject) => {
             server.once('error', reject);
             server.listen(socketPath, resolve);
-        }));
+        }), 4000, 'HTTP lifecycle operation');
         strictEqual(await get({
             socketPath, host: 'ignored.invalid', port: 1, path: '/pipe?ok=1', agent,
             lookup() { throw new Error('socketPath must bypass DNS'); },
@@ -773,7 +760,7 @@ Deno.test({ name: 'http client: Agent forwards TCP options and separates socketP
         agent.destroy();
         for (const socket of accepted) socket.destroy();
         try {
-            await within(tcpClose(server));
+            await withTimeout(tcpClose(server), 4000, 'HTTP lifecycle operation');
         } finally {
             if (pipeDir) Deno.removeSync(pipeDir, { recursive: true });
         }
@@ -810,16 +797,16 @@ Deno.test({ name: 'http client: Agent.destroy preserves queued requests and rema
         requests.push(active);
         active.on('error', (error: NodeJS.ErrnoException) => { activeError = error.code; });
         const activeClosed = new Promise<void>((resolve) => active.once('close', resolve));
-        await within(activeStarted);
+        await withTimeout(activeStarted, 4000, 'HTTP lifecycle operation');
         const queued = get('/queued');
         void queued.catch(() => {});
         strictEqual(agent.requests[name]?.length, 1);
         agent.destroy();
         strictEqual(agent.requests[name]?.length, 1);
-        const [, body] = await within(Promise.all([activeClosed, queued]));
+        const [, body] = await withTimeout(Promise.all([activeClosed, queued]), 4000, 'HTTP lifecycle operation');
         strictEqual(activeError, 'ECONNRESET');
         strictEqual(body, '/queued');
-        strictEqual(await within(get('/reused')), '/reused');
+        strictEqual(await withTimeout(get('/reused'), 4000, 'HTTP lifecycle operation'), '/reused');
         deepStrictEqual(paths, ['/hold', '/queued', '/reused']);
     } finally {
         for (const request of requests) {
@@ -827,7 +814,7 @@ Deno.test({ name: 'http client: Agent.destroy preserves queued requests and rema
         }
         agent.destroy();
         server.closeAllConnections();
-        await within(tcpClose(server));
+        await withTimeout(tcpClose(server), 4000, 'HTTP lifecycle operation');
     }
 });
 
@@ -889,22 +876,22 @@ Deno.test({ name: 'http client: Agent owns connecting sockets and rejects late f
             req.on('socket', () => { assignments++; });
             const closed = new Promise<void>((resolve) => req.once('close', resolve));
             try {
-                await within(factoryReady);
+                await withTimeout(factoryReady, 4000, 'HTTP lifecycle operation');
                 if (factory === 'return') {
                     strictEqual(agent.totalSocketCount, 1);
                     strictEqual(Object.values(agent.sockets).flat().length, 1);
                     agent.destroy();
                     releaseLookup?.();
-                    await within(closed);
+                    await withTimeout(closed, 4000, 'HTTP lifecycle operation');
                     deepStrictEqual(errors, ['ECONNRESET']);
                     strictEqual(acceptedCount, 0);
                 } else {
                     req.destroy();
-                    await within(closed);
+                    await withTimeout(closed, 4000, 'HTTP lifecycle operation');
                     const socket = makeSocket(false);
                     const socketClosed = new Promise<void>((resolve) => socket.once('close', resolve));
                     deliver(null, socket);
-                    await within(socketClosed);
+                    await withTimeout(socketClosed, 4000, 'HTTP lifecycle operation');
                     strictEqual(assignments, 0);
                 }
                 strictEqual(agent.totalSocketCount, 0);
@@ -919,7 +906,7 @@ Deno.test({ name: 'http client: Agent owns connecting sockets and rejects late f
         }
     } finally {
         for (const socket of accepted) socket.destroy();
-        await within(tcpClose(server));
+        await withTimeout(tcpClose(server), 4000, 'HTTP lifecycle operation');
     }
 });
 
@@ -953,7 +940,7 @@ Deno.test({ name: 'http client: Agent registration preserves ownership during li
     };
     try {
         start('/first');
-        await within(bothStarted);
+        await withTimeout(bothStarted, 4000, 'HTTP lifecycle operation');
         deepStrictEqual(paths.sort(), ['/first', '/second']);
         strictEqual(agent.totalSocketCount, 2);
         strictEqual(Object.values(agent.requests).flat().length, 0);
@@ -961,7 +948,7 @@ Deno.test({ name: 'http client: Agent registration preserves ownership during li
         for (const req of requests) req.destroy();
         agent.destroy();
         server.closeAllConnections();
-        await within(tcpClose(server));
+        await withTimeout(tcpClose(server), 4000, 'HTTP lifecycle operation');
     }
 
     await withSilentPeer(async (tlsPort) => {
@@ -986,7 +973,7 @@ Deno.test({ name: 'http client: Agent registration preserves ownership during li
         }));
         try {
             req.end();
-            await within(closed);
+            await withTimeout(closed, 4000, 'HTTP lifecycle operation');
             strictEqual(interrupted, true);
             deepStrictEqual(events, ['error:ECONNRESET', 'close']);
             strictEqual(tlsAgent.totalSocketCount, 0);
