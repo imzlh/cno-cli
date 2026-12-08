@@ -23,8 +23,8 @@ export function close(server: Server): Promise<void> {
 }
 
 export async function withServer(server: Server, run: (port: number) => Promise<void>): Promise<void> {
-    await listen(server);
     try {
+        await listen(server);
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
         await run(addr.port);

@@ -1,6 +1,6 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { request } from 'node:http';
-import { listenPort as listen, close } from '../_helpers/network';
+import { withServer } from '../_helpers/network';
 
 function requestBody(url: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ status: number; headers: Record<string, string | string[]>; body: string }> {
     return new Promise((resolve, reject) => {
@@ -45,8 +45,7 @@ Deno.test({ name: 'express: routes JSON requests through node:http server', time
     });
 
     const server = createServer(app);
-    try {
-        const port = await listen(server);
+    await withServer(server, async (port) => {
         const get = await requestBody(`http://127.0.0.1:${port}/hello/runtime?q=node`);
         strictEqual(get.status, 200);
         strictEqual(get.headers['x-powered-by'], 'cno-compat');
@@ -61,9 +60,7 @@ Deno.test({ name: 'express: routes JSON requests through node:http server', time
         const echoed = JSON.parse(post.body);
         deepStrictEqual(echoed.body, { ok: true });
         ok(String(echoed.contentType).includes('application/json'));
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'koa: middleware reads request stream and sets response headers', timeout: 60000 }, async () => {
@@ -87,8 +84,7 @@ Deno.test({ name: 'koa: middleware reads request stream and sets response header
     });
 
     const server = createServer(app.callback());
-    try {
-        const port = await listen(server);
+    await withServer(server, async (port) => {
         const res = await requestBody(`http://127.0.0.1:${port}/sum`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
@@ -97,9 +93,7 @@ Deno.test({ name: 'koa: middleware reads request stream and sets response header
         strictEqual(res.status, 200);
         strictEqual(res.headers['x-middleware'], 'koa');
         deepStrictEqual(JSON.parse(res.body), { total: 10 });
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'fastify: listens on loopback and serializes JSON replies', timeout: 60000 }, async () => {
