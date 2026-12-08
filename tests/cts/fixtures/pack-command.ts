@@ -560,15 +560,29 @@ import { shared } from '../shared.ts';
 console.log(configured, shared);
 `.trimStart());
 
-        const entryUrl = pathToFileURL(join(projectDir, 'entry.ts')).href;
-        for (const target of ['project space/entry.ts', entryUrl, `${entryUrl}?view=1#entry`]) {
+        const entryPath = join(projectDir, 'entry.ts');
+        const entryUrl = pathToFileURL(entryPath).href;
+        const targets = ['project space/entry.ts', entryUrl, `${entryUrl}?view=1#entry`];
+        const linkedEntry = join(outerDir, 'linked #entry.ts');
+        try {
+            symlinkSync(entryPath, linkedEntry, 'file');
+            targets.push(linkedEntry, `${pathToFileURL(linkedEntry).href}?view=1#entry`);
+        } catch (error) {
+            if (Deno.build.os !== 'windows') throw error;
+        }
+        for (const target of targets) {
+            const direct = await runCno(['run', '--no-oxc', target], outerDir);
+            strictEqual(direct.code, 0, direct.output);
+            strictEqual(direct.output.trim(), 'CONFIG_OK OUTSIDE_ROOT_OK');
             const packed = await runCno(['pack', target, '-o', 'configured.jspack', '--no-oxc'], outerDir);
             strictEqual(packed.code, 0, packed.output);
             const decoded = decodePack(new Uint8Array(readFileSync(join(outerDir, 'configured.jspack'))));
+            strictEqual(decoded.manifest.entry.endsWith('?view=1#entry'), target.endsWith('?view=1#entry'));
             strictEqual(JSON.stringify(decoded.manifest).includes(outerDir), false, 'manifest leaked the pack-time absolute path');
             Deno.copyFileSync(join(outerDir, 'configured.jspack'), join(runDir, 'configured.jspack'));
             const result = await runCno([join(runDir, 'configured.jspack')], runDir);
             strictEqual(result.code, 0, result.output);
+            strictEqual(result.output.trim(), direct.output.trim());
             strictEqual(result.output.includes('CONFIG_OK'), true, result.output);
             strictEqual(result.output.includes('OUTSIDE_ROOT_OK'), true, result.output);
             strictEqual(result.output.includes('CALLER_CONFIG'), false, result.output);

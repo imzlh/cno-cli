@@ -7,7 +7,7 @@ import { basename, cwd, extname, fileUrlToPath, isAbsolute, resolvePath, schemeI
 import { fmtBytes } from '../../cts/src/utils/misc';
 import { C } from '../help';
 import { createLoaderApplication } from '../loader/application';
-import { entryAndDir, sourceExtension } from '../utils';
+import { canonicalEntryAndDir, sourceExtension } from '../utils';
 import { CliExit } from '../command-error';
 import { flagsToConfig } from '../config';
 import { findProjectConfigDir } from './cache-utils';
@@ -67,7 +67,7 @@ export async function runPack(
     }
 
     const outputDir = cwd();
-    const { entry, dir: entryDir } = entryAndDir(file);
+    const { entry, dir: entryDir } = canonicalEntryAndDir(file);
     const projectDir = findProjectConfigDir(entryDir) ?? entryDir;
     const fileCfg = loadConfigFile(projectDir);
     // Precache may populate the shared cache, but lock persistence and
