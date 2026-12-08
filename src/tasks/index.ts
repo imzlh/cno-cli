@@ -842,13 +842,6 @@ async function execCommand(
         return rawExec(taskShellArgv(fallbackScript, forwardedArgs), session.env, session.cwd);
     };
 
-    if (segments.length === 1) {
-        const seg = segments[0];
-        if (!seg?.bin) return 0;
-        // Preserve the original quoting/expansion when the whole script falls back.
-        return executeSegment(seg, fullScript);
-    }
-
     // Pipeline: && / || / ; on previous segment (unsupported ops already rejected).
     let prevCode = 0;
     for (let i = 0; i < segments.length; i++) {
@@ -861,7 +854,9 @@ async function execCommand(
                 (previousOp === '||' && prevCode !== 0);
             if (!shouldRun) continue;
         }
-        const fallbackScript = shellCommand(quoteShellArg(seg.bin, true), seg.args);
+        const fallbackScript = segments.length === 1
+            ? fullScript
+            : shellCommand(quoteShellArg(seg.bin, true), seg.args);
         session.status = prevCode = await executeSegment(seg, fallbackScript);
         if (session.exitCode !== undefined) return session.exitCode;
     }
