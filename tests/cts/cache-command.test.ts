@@ -38,6 +38,7 @@ async function runCacheCommand(
     entries: string[] = [],
     lockDir = root,
     env: Record<string, string> = {},
+    flags: string[] = [],
 ): Promise<{ code: number; output: string }> {
     prepareLocalSetupSource(root);
     const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
@@ -48,6 +49,7 @@ async function runCacheCommand(
             '--no-oxc',
             `--cache-dir=${cacheDir}`,
             `--lock-dir=${lockDir}`,
+            ...flags,
             ...entries,
         ],
         cwd: root,
@@ -408,13 +410,19 @@ Deno.test({ name: 'cache command: executes lifecycle scripts for cached npm pack
     withPosixTempDir('cache-lifecycle-run', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const pkgDir = joinPaths(cacheDir, 'npm', 'native-fixture@1.0.0');
+        const moduleDir = joinPaths(pkgDir, 'lib');
         const nestedDir = joinPaths(pkgDir, 'nested');
         const scripts = {
             install: 'cd nested && export SESSION_VALUE=install && unset PARENT_ONLY && node ../capture.js',
             postinstall: 'node capture.js',
         };
         mkdirSync(nestedDir, { recursive: true });
-        writeFileSync(join(pkgDir, 'index.js'), 'module.exports = 1;\n');
+        mkdirSync(moduleDir, { recursive: true });
+        writeFileSync(join(moduleDir, 'index.js'), `import text from './value.js' with { type: 'text' };\nmodule.exports = text;\n`);
+        writeFileSync(join(moduleDir, 'value.js'), 'export const value = 1;\n');
+        writeFileSync(join(moduleDir, 'package.json'), JSON.stringify({
+            scripts: { install: `node -e "import.meta.use('os').exit(91)"` },
+        }));
         writeFileSync(join(pkgDir, 'capture.js'), `
             const os = import.meta.use('os');
             const env = os.environ();
@@ -432,25 +440,18 @@ Deno.test({ name: 'cache command: executes lifecycle scripts for cached npm pack
             import.meta.use('fs').writeFile(output,
                 import.meta.use('engine').encodeString(JSON.stringify(record)));
         `);
-        writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
+        const manifest = {
             name: 'native-fixture',
             version: '1.0.0',
-            main: 'index.js',
+            main: 'lib/index.js',
+            exports: './lib/index.js?copy#view',
             scripts,
-        }));
+        };
+        writeFileSync(join(pkgDir, 'package.json'), JSON.stringify(manifest));
         writeFileSync(join(root, 'package.json'), JSON.stringify({
             dependencies: { 'native-fixture': '1.0.0' },
         }));
-        const lock = new LockStore(root, false);
-        lock.setModule({
-            specPath: 'npm:native-fixture@1.0.0',
-            localPath: joinPaths(pkgDir, 'index.js'),
-            fileKind: 'source',
-        });
-        lock.flush();
-        lock.close();
-
-        const result = await runCacheCommand(root, cacheDir, [], root, {
+        const env = {
             npm_lifecycle_event: 'parent-build',
             npm_lifecycle_script: 'parent-command',
             npm_package_name: 'parent-project',
@@ -458,21 +459,53 @@ Deno.test({ name: 'cache command: executes lifecycle scripts for cached npm pack
             npm_package_json: joinPaths(root, 'package.json'),
             SESSION_VALUE: 'parent',
             PARENT_ONLY: 'parent',
-        });
+        };
+        const assertCaptures = () => {
+            for (const lifecycle of ['install', 'postinstall'] as const) {
+                deepStrictEqual(JSON.parse(readFileSync(join(pkgDir, lifecycle + '.json'), 'utf8')), {
+                    event: lifecycle,
+                    script: scripts[lifecycle],
+                    name: 'native-fixture',
+                    version: '1.0.0',
+                    packageJson: joinPaths(pkgDir, 'package.json'),
+                    cwd: lifecycle === 'install' ? nestedDir : pkgDir,
+                    session: lifecycle === 'install' ? 'install' : 'parent',
+                    parent: lifecycle === 'install' ? null : 'parent',
+                });
+            }
+        };
+        const seeded = await runCacheCommand(root, cacheDir, [], root, env, ['--ignore-scripts']);
+        strictEqual(seeded.code, 0, seeded.output);
+        for (const lifecycle of ['install', 'postinstall']) {
+            strictEqual(existsSync(join(pkgDir, lifecycle + '.json')), false);
+        }
+        const warmed = await runCacheCommand(root, cacheDir, [], root, env);
+        strictEqual(warmed.code, 0, warmed.output);
+        assertCaptures();
+        for (const lifecycle of ['install', 'postinstall']) {
+            rmSync(join(pkgDir, lifecycle + '.json'));
+        }
+
+        const nextCacheDir = joinPaths(root, 'next-cache');
+        const nextPackageDir = joinPaths(nextCacheDir, 'npm', 'native-fixture@1.0.0');
+        mkdirSync(nextPackageDir, { recursive: true });
+        const changed = {
+            ...manifest,
+            exports: './missing-after-lock.js',
+            scripts: { install: `node -e "import.meta.use('os').exit(92)"` },
+        };
+        writeFileSync(join(nextPackageDir, 'package.json'), JSON.stringify(changed));
+        writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ ...manifest, exports: changed.exports }));
+
+        const ignored = await runCacheCommand(root, nextCacheDir, [], root, env, ['--frozen', '--ignore-scripts', '--cached-only']);
+        strictEqual(ignored.code, 0, ignored.output);
+        for (const lifecycle of ['install', 'postinstall']) {
+            strictEqual(existsSync(join(pkgDir, lifecycle + '.json')), false);
+        }
+        const result = await runCacheCommand(root, nextCacheDir, [], root, env, ['--frozen', '--cached-only']);
 
         strictEqual(result.code, 0, result.output);
-        for (const lifecycle of ['install', 'postinstall'] as const) {
-            deepStrictEqual(JSON.parse(readFileSync(join(pkgDir, lifecycle + '.json'), 'utf8')), {
-                event: lifecycle,
-                script: scripts[lifecycle],
-                name: 'native-fixture',
-                version: '1.0.0',
-                packageJson: joinPaths(pkgDir, 'package.json'),
-                cwd: lifecycle === 'install' ? nestedDir : pkgDir,
-                session: lifecycle === 'install' ? 'install' : 'parent',
-                parent: lifecycle === 'install' ? null : 'parent',
-            });
-        }
+        assertCaptures();
     }));
 
 Deno.test({ name: 'cache command: retries missing build outputs after lifecycle scripts', timeout: 30000 }, () =>

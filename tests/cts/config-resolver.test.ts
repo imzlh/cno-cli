@@ -1025,6 +1025,45 @@ Deno.test('cts npm: cached packages still queue lifecycle scripts during cache',
             ['install', 'node scripts/prebuild.js || node-gyp rebuild'],
             ['postinstall', 'node postinstall.js'],
         ]);
+
+        const moduleDir = joinPaths(pkgDir, 'lib');
+        const modulePath = joinPaths(moduleDir, 'nested.js');
+        mkdirSync(moduleDir, { recursive: true });
+        writeFileSync(join(moduleDir, 'package.json'), JSON.stringify({
+            name: 'nested-other', version: '9.0.0', scripts: { install: 'wrong package' },
+        }));
+        const lockedConfig = {
+            cacheDir: joinPaths(root, 'next-cache'),
+            persistLock: true,
+            ignoreScripts: false,
+            frozen: true,
+            silent: true,
+            requestTimeout: 1000,
+        } as any;
+        const lifecycleScripts = [
+            { name: 'native-fixture', version: '1.0.0', dir: pkgDir, lifecycle: 'install', script: 'node scripts/prebuild.js || node-gyp rebuild' },
+            { name: 'native-fixture', version: '1.0.0', dir: pkgDir, lifecycle: 'postinstall', script: 'node postinstall.js' },
+        ];
+        const rootHandler = new NpmHandler(lockedConfig);
+        rootHandler.captureLockedLifecycle({
+            specPath: 'npm:native-fixture@1.0.0?copy#view',
+            localPath: joinPaths(pkgDir, 'package.json'), fileKind: 'json',
+        });
+        deepStrictEqual(rootHandler.drainLifecycleScripts(), lifecycleScripts);
+
+        const lockedHandler = new NpmHandler(lockedConfig);
+        const locked = {
+            specPath: 'npm:native-fixture@1.0.0', localPath: modulePath, fileKind: 'source' as const,
+        };
+        lockedHandler.captureLockedLifecycle(locked);
+        lockedHandler.captureLockedLifecycle({ ...locked, specPath: locked.specPath + '/lib/nested.js?copy#view' });
+        lockedHandler.captureLockedLifecycle({
+            ...locked, specPath: locked.specPath + '/lib/nested.js',
+            fileKind: 'text', moduleId: moduleViewRef(locked.specPath + '/lib/nested.js', 'text'),
+        });
+        deepStrictEqual(lockedHandler.drainLifecycleScripts(), lifecycleScripts);
+        lockedHandler.captureLockedLifecycle(locked);
+        deepStrictEqual(lockedHandler.drainLifecycleScripts(), []);
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
