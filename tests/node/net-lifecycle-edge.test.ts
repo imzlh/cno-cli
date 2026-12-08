@@ -4,17 +4,7 @@
  */
 import { strictEqual, ok } from 'node:assert';
 import * as net from 'node:net';
-
-function listen(server: net.Server, host = '127.0.0.1'): Promise<number> {
-    return new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, host, () => resolve((server.address() as net.AddressInfo).port));
-    });
-}
-
-function closeServer(server: net.Server): Promise<void> {
-    return new Promise((resolve) => server.close(() => resolve()));
-}
+import { close as closeServer, listenPort as listen } from '../_helpers/network';
 
 const delay = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 

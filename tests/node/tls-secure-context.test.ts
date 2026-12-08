@@ -26,6 +26,7 @@
 import { strictEqual, ok } from 'node:assert';
 import * as tls from 'node:tls';
 import * as https from 'node:https';
+import { listenPort as listen } from '../_helpers/network';
 
 const ssl = import.meta.use('ssl');
 
@@ -45,17 +46,6 @@ async function closeServer(server: { close: (cb?: () => void) => unknown }): Pro
         try { server.close(() => resolve()); } catch { resolve(); }
     });
     clearTimeout(keepalive);
-}
-
-function listen(server: { listen: (p: number, h: string, cb: () => void) => unknown; address: () => unknown; once: (e: string, cb: (err: Error) => void) => unknown }): Promise<number> {
-    return new Promise<number>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', () => {
-            const addr = server.address();
-            if (!addr || typeof addr === 'string') return reject(new Error('no port'));
-            resolve((addr as { port: number }).port);
-        });
-    });
 }
 
 type Outcome = { connected: boolean; authorized?: boolean; code?: string; protocol?: string | null };
@@ -92,7 +82,7 @@ Deno.test({ name: 'tls: secureContext supplies the CA (with positive control)', 
     const { cert, key } = certPair();
     const server = tls.createServer({ cert, key }, (socket) => { socket.end('ok'); });
     server.on('tlsClientError', () => { /* expected for the refusal case */ });
-    const port = await listen(server as never);
+    const port = await listen(server);
 
     try {
         // POSITIVE CONTROL: ca passed the ordinary way must connect. If this
@@ -136,7 +126,7 @@ Deno.test({ name: 'tls: minVersion in a secureContext is not silently ignored', 
     // Server speaks TLSv1.2 at most.
     const server = tls.createServer({ cert, key, maxVersion: 'TLSv1.2' }, (socket) => { socket.end('ok'); });
     server.on('tlsClientError', () => { /* expected: the client refuses the version */ });
-    const port = await listen(server as never);
+    const port = await listen(server);
 
     try {
         // POSITIVE CONTROL: without a pin the handshake succeeds at TLSv1.2, so
@@ -170,7 +160,7 @@ Deno.test({ name: 'tls: maxVersion in a secureContext bounds the protocol', time
     const { cert, key } = certPair();
     const server = tls.createServer({ cert, key, minVersion: 'TLSv1.2', maxVersion: 'TLSv1.3' }, (socket) => { socket.end('ok'); });
     server.on('tlsClientError', () => {});
-    const port = await listen(server as never);
+    const port = await listen(server);
 
     try {
         // Unpinned: the pair picks TLSv1.3.
@@ -197,7 +187,7 @@ Deno.test({ name: 'tls: maxVersion in a secureContext bounds the protocol', time
 Deno.test({ name: 'https: an undefined per-request option does not erase the agent value', timeout: 30000 }, async () => {
     const { cert, key } = certPair();
     const server = https.createServer({ cert, key }, (_req, res) => { res.writeHead(200); res.end('agent-ok'); });
-    const port = await listen(server as never);
+    const port = await listen(server);
 
     const request = (opts: Record<string, unknown>): Promise<{ status?: number; body?: string; code?: string }> =>
         new Promise((resolve) => {
