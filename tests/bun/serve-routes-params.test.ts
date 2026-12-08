@@ -4,11 +4,15 @@ import { withTempDir } from '../_helpers/temp.ts';
 import { join } from 'node:path';
 
 Deno.test({ name: 'bun: parameter and wildcard routes match real HTTP requests', timeout: 15000 }, async () => {
+    const paramsSeen: object[] = [];
     const server = serve({
         hostname: '127.0.0.1',
         port: 0,
         routes: {
-            '/users/:id': request => new Response(`user:${request.params.id}`),
+            '/users/:id': request => {
+                paramsSeen.push(request.params);
+                return new Response(`user:${request.params.id}`);
+            },
             '/posts/:postId/comments/:commentId': request =>
                 new Response(`${request.params.postId}:${request.params.commentId}`),
             '/files/*': request => new Response(`wildcard:${new URL(request.url).pathname}`),
@@ -25,6 +29,7 @@ Deno.test({ name: 'bun: parameter and wildcard routes match real HTTP requests',
         strictEqual(await textAt('/users/42'), 'user:42');
         strictEqual(await textAt('/users/a%20b'), 'user:a b');
         strictEqual(await textAt('/users/%E9%9B%AA'), 'user:雪');
+        strictEqual(await textAt('/users/%zz'), 'user:%zz');
         strictEqual(await textAt('/posts/7/comments/9'), '7:9');
         strictEqual(await textAt('/files/'), 'wildcard:/files/');
         strictEqual(await textAt('/files/deep/asset.bin'), 'wildcard:/files/deep/asset.bin');
@@ -50,6 +55,9 @@ Deno.test({ name: 'bun: parameter and wildcard routes match real HTTP requests',
             fetch(new URL('/users/2', server.url)),
         ]);
         deepStrictEqual(await Promise.all(concurrent.map(response => response.text())), ['user:1', 'user:2']);
+        const concurrentParams = paramsSeen.slice(-2);
+        strictEqual(Object.getPrototypeOf(concurrentParams[0]), Object.prototype);
+        strictEqual(concurrentParams[0] === concurrentParams[1], false);
     } finally {
         await server.stop();
     }

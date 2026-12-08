@@ -60,55 +60,6 @@ test('serve routes: exact paths, query exclusion, receivers, and routes-only 404
     assert.equal(mock.shutdowns, 1);
 });
 
-test('serve routes: method maps, HEAD selection, and fetch fallthrough', async t => {
-    const mock = host(t, 43111);
-    const methods = Object.fromEntries(['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'].map(method => [
-        method, async request => new Response(null, { headers: { selected: `${method}:${request.method}` } }),
-    ]));
-    const server = serve({
-        routes: {
-            '/methods': methods,
-            '/head': { GET: () => new Response('get'), HEAD: () => new Response(null, { status: 202 }) },
-            '/get': { GET: () => new Response('get') },
-            '/disabled': false,
-        },
-        fetch(request, current) {
-            assert.equal(this, server);
-            assert.equal(current, server);
-            return new Response('fallback', { status: 418 });
-        },
-    });
-    for (const method of Object.keys(methods)) {
-        assert.equal((await mock.request('/methods', method)).headers.get('selected'), `${method}:${method}`);
-    }
-    assert.equal((await mock.request('/methods', 'HEAD')).headers.get('selected'), 'GET:HEAD');
-    assert.equal((await mock.request('/head', 'HEAD')).status, 202);
-    for (const [path, method] of [['/methods', 'PROPFIND'], ['/get', 'POST'], ['/disabled', 'GET'], ['/missing', 'GET']]) {
-        assert.equal((await mock.request(path, method)).status, 418);
-    }
-});
-
-test('serve routes: registration snapshots tables and reload replaces them', async t => {
-    const mock = host(t, 43111);
-    const methods = { GET: () => new Response('original') };
-    const routes = { '/original': methods };
-    const server = serve({ routes });
-    methods.GET = () => new Response('mutated');
-    routes['/added'] = () => new Response('added');
-    delete routes['/original'];
-    assert.equal(await (await mock.request('/original')).text(), 'original');
-    assert.equal((await mock.request('/added')).status, 404);
-    assert.equal(server.reload({}), server);
-    server.reload({ routes: undefined });
-    assert.equal(await (await mock.request('/original')).text(), 'original');
-    server.reload({ routes: { '/next': () => new Response('next') } });
-    assert.equal((await mock.request('/original')).status, 404);
-    assert.equal(await (await mock.request('/next')).text(), 'next');
-    server.reload({ routes: {} });
-    assert.equal((await mock.request('/next')).status, 404);
-    assert.equal(mock.bindings.length, 1);
-});
-
 test('serve routes: static bodies and headers are reusable snapshots', async t => {
     const mock = host(t, 43111);
     const source = new Response('cached body', { status: 201, statusText: 'Created', headers: { marker: 'original' } });

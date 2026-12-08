@@ -54,8 +54,9 @@ Deno.test({ name: 'bun: method routes dispatch HTTP bodies and support explicit 
                     return new Response(`post:${await request.text()}`, { status: 202 });
                 },
                 PUT: new Response('put-body', { status: 203 }),
+                PATCH: () => new Response('patch-body', { status: 207 }),
                 DELETE: () => new Response(null, { status: 204 }),
-                OPTIONS: () => new Response(null, { headers: { allow: 'GET, HEAD, POST, PUT, DELETE, OPTIONS' } }),
+                OPTIONS: () => new Response(null, { headers: { allow: 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS' } }),
             },
             '/head': {
                 GET: () => new Response('unused', { headers: { 'x-handler': 'get' } }),
@@ -87,12 +88,15 @@ Deno.test({ name: 'bun: method routes dispatch HTTP bodies and support explicit 
         response = await fetch(url, { method: 'DELETE' });
         strictEqual(response.status, 204);
         strictEqual(await response.text(), '');
-        response = await fetch(url, { method: 'OPTIONS' });
-        strictEqual(response.headers.get('allow'), 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
-        await response.text();
         response = await fetch(url, { method: 'PATCH' });
+        strictEqual(response.status, 207);
+        strictEqual(await response.text(), 'patch-body');
+        response = await fetch(url, { method: 'OPTIONS' });
+        strictEqual(response.headers.get('allow'), 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
+        await response.text();
+        response = await fetch(url, { method: 'PROPFIND' });
         strictEqual(response.status, 409);
-        strictEqual(await response.text(), 'fallback:PATCH');
+        strictEqual(await response.text(), 'fallback:PROPFIND');
         response = await fetch(new URL('/head', server.url), { method: 'HEAD' });
         strictEqual(response.status, 204);
         strictEqual(response.headers.get('x-handler'), 'head');
@@ -105,6 +109,8 @@ Deno.test({ name: 'bun: method routes dispatch HTTP bodies and support explicit 
 Deno.test({ name: 'bun: route handlers retain server context, streaming and error handling', timeout: 15000 }, async () => {
     let routeThis: unknown;
     let routeServer: unknown;
+    let fetchThis: unknown;
+    let fetchServer: unknown;
     let errorThis: unknown;
     const errors: string[] = [];
     const server = serve({
@@ -125,7 +131,9 @@ Deno.test({ name: 'bun: route handlers retain server context, streaming and erro
             '/async-error': async () => { throw new Error('async-route'); },
             '/disabled': false,
         },
-        fetch(request) {
+        fetch(request, currentServer) {
+            fetchThis = this;
+            fetchServer = currentServer;
             return new Response(`fallback:${new URL(request.url).pathname}`, { status: 410 });
         },
         error(error) {
@@ -151,6 +159,8 @@ Deno.test({ name: 'bun: route handlers retain server context, streaming and erro
             strictEqual(response.status, 410);
             strictEqual(await response.text(), `fallback:${path}`);
         }
+        strictEqual(fetchThis, server);
+        strictEqual(fetchServer, server);
         strictEqual(await (await fetch(new URL('/stream', server.url))).text(), 'route-stream');
     } finally {
         await server.stop();
@@ -158,17 +168,26 @@ Deno.test({ name: 'bun: route handlers retain server context, streaming and erro
 });
 
 Deno.test({ name: 'bun: route reload replaces tables atomically without changing the listener', timeout: 15000 }, async () => {
+    const initialMethodRoute = { GET: () => new Response('old-method') };
+    const initialRoutes = {
+        '/route': new Response('old-route'),
+        '/gone': () => new Response('old-gone'),
+        '/methods': initialMethodRoute,
+        '/error': () => { throw new Error('old-error'); },
+    };
     const server = serve({
         hostname: '127.0.0.1',
         port: 0,
-        routes: {
-            '/route': new Response('old-route'),
-            '/gone': () => new Response('old-gone'),
-            '/error': () => { throw new Error('old-error'); },
-        },
+        routes: initialRoutes,
         fetch: () => new Response('old-fallback'),
         error: () => new Response('old-error-handler', { status: 418 }),
     });
+    Object.assign(initialRoutes, {
+        '/route': new Response('mutated-route'),
+        '/added': () => new Response('mutated-added'),
+    });
+    initialMethodRoute.GET = () => new Response('mutated-method');
+    Reflect.deleteProperty(initialRoutes, '/gone');
     const port = server.port;
     const url = server.url.href;
     const reload = (options: unknown) => server.reload(options as Parameters<typeof server.reload>[0]);
@@ -183,6 +202,9 @@ Deno.test({ name: 'bun: route reload replaces tables atomically without changing
             error: () => new Response('wrong-error-handler'),
         }), TypeError);
         strictEqual(await textAt('/route'), 'old-route');
+        strictEqual(await textAt('/gone'), 'old-gone');
+        strictEqual(await textAt('/methods'), 'old-method');
+        strictEqual(await textAt('/added'), 'old-fallback');
         strictEqual(await textAt('/missing'), 'old-fallback');
         strictEqual(await textAt('/error'), 'old-error-handler');
 
