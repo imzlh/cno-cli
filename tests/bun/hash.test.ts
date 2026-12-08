@@ -1,6 +1,7 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
 import hash from '../../cno/src/bun/hash/index.ts';
+import { shadowBufferGetters } from '../_helpers/bun-parser';
 
 const hashNames = [
     'hash', 'wyhash', 'adler32', 'crc32', 'cityHash32', 'cityHash64',
@@ -188,34 +189,21 @@ Deno.test('bun: hash ignores shadowed view metadata and treats detached inputs a
     const expected = fn(new Uint8Array([12, 23, 34]));
     const buffer = new Uint8Array([90, 12, 23, 34, 91]).buffer;
     for (const view of [new Uint8Array(buffer, 1, 3), new DataView(buffer, 1, 3)]) {
-        for (const key of ['buffer', 'byteOffset', 'byteLength']) {
-            Object.defineProperty(view, key, {
-                configurable: true,
-                get() { throw new Error(`shadowed ${key} getter ran`); },
-            });
-        }
+        shadowBufferGetters(view);
         strictEqual(fn(view), expected);
     }
 
     for (const raw of [new ArrayBuffer(3), new SharedArrayBuffer(3)]) {
         new Uint8Array(raw).set([12, 23, 34]);
-        Object.defineProperty(raw, 'byteLength', {
-            configurable: true,
-            get() { throw new Error('shadowed byteLength getter ran'); },
-        });
+        shadowBufferGetters(raw, ['byteLength']);
         strictEqual(fn(raw), expected);
     }
 
     const detachedBuffer = new ArrayBuffer(4);
-    const detachedTyped = new Uint8Array(detachedBuffer);
-    const dataBuffer = new ArrayBuffer(4);
-    const detachedData = new DataView(dataBuffer);
+    const detachedInputs = [detachedBuffer, new Uint8Array(detachedBuffer), new DataView(detachedBuffer)];
     structuredClone(detachedBuffer, { transfer: [detachedBuffer] });
-    structuredClone(dataBuffer, { transfer: [dataBuffer] });
     const empty = fn(new Uint8Array());
-    strictEqual(fn(detachedBuffer), empty);
-    strictEqual(fn(detachedTyped), empty);
-    strictEqual(fn(detachedData), empty);
+    for (const input of detachedInputs) strictEqual(fn(input), empty);
 });
 
 Deno.test('bun: hash coerces input before ignoring non-numeric seeds', () => {
