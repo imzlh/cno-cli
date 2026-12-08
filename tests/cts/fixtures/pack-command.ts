@@ -442,33 +442,45 @@ Deno.test({ name: 'pack command: extensionless entries match run language defaul
         strictEqual(jsResult.code, 0, jsResult.output);
         strictEqual(jsResult.output.includes('EXTENSIONLESS_JS'), true, jsResult.output);
 
-        writeFileSync(join(projectDir, 'language.ts'), `
+        writeFileSync(join(projectDir, 'language.cts'), `
+import './language.cts?copy';
 import { type Imported } from './effects.js';
 export { type Forwarded } from './forwarded.js';
 import type { Missing } from './missing-type.js';
 export type { Hidden } from './missing-export-type.js';
 console.log('CTS_DONE');
+//# sourceMappingURL=language.cts.map
 `.trimStart());
         writeFileSync(join(projectDir, 'effects.js'), `console.log('CTS_IMPORT');\n`);
         writeFileSync(join(projectDir, 'forwarded.js'), `console.log('CTS_EXPORT');\n`);
         for (const backend of ['oxc', 'sucrase']) {
             const flags = backend === 'sucrase' ? ['--no-oxc'] : [];
-            const packed = await runCno(['pack', 'language.ts', '--ext=cts', '-o', `${backend}.jspack`, ...flags], projectDir);
+            const packed = await runCno(['pack', 'language.cts', '--ext=ts', '-o', `${backend}.jspack`, ...flags], projectDir);
             strictEqual(packed.code, 0, packed.output);
             const container = decodePack(new Uint8Array(readFileSync(join(projectDir, `${backend}.jspack`))));
-            strictEqual(container.manifest.modules[container.manifest.entry]!.lang, 'cts');
+            const entryModule = container.manifest.modules[container.manifest.entry]!;
+            strictEqual(entryModule.lang, 'ts');
             deepStrictEqual(container.manifest.edges[container.manifest.entry]!.map(edge => edge.specifier), [
-                './effects.js', './forwarded.js',
+                './language.cts?copy',
             ]);
+            const copyId = container.manifest.edges[container.manifest.entry]![0]!.target;
+            const copyModule = container.manifest.modules[copyId]!;
+            strictEqual(copyModule.lang, 'cts');
+            deepStrictEqual(container.manifest.edges[copyId]!.map(edge => edge.specifier), [
+                './language.cts?copy', './effects.js', './forwarded.js',
+            ]);
+            for (const module of [entryModule, copyModule]) {
+                strictEqual(decoder.decode(readSourceBlob(container, module)).includes('sourceMappingURL'), false);
+            }
             Deno.copyFileSync(join(projectDir, `${backend}.jspack`), join(runDir, `${backend}.jspack`));
         }
-        for (const filename of ['language.ts', 'effects.js', 'forwarded.js']) Deno.removeSync(join(projectDir, filename));
+        for (const filename of ['language.cts', 'effects.js', 'forwarded.js']) Deno.removeSync(join(projectDir, filename));
         for (const backend of ['oxc', 'sucrase']) {
             const flags = backend === 'sucrase' ? ['--no-oxc'] : [];
             const result = await runCno(['run', ...flags, join(runDir, `${backend}.jspack`)], runDir);
             strictEqual(result.code, 0, result.output);
             deepStrictEqual(result.output.trim().split(/\r?\n/).filter(line => line.startsWith('CTS_')), [
-                'CTS_IMPORT', 'CTS_EXPORT', 'CTS_DONE',
+                'CTS_IMPORT', 'CTS_EXPORT', 'CTS_DONE', 'CTS_DONE',
             ]);
         }
     } finally {

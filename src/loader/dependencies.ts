@@ -50,7 +50,7 @@ export interface DepScannerOptions {
     /** Caller-provided kind for modules with explicit language metadata. */
     fileKindOverrides?: ReadonlyMap<string, FileKind>;
     /** Scan caller-owned source snapshots instead of reading the file again. */
-    readSource?: (localPath: string, fileKind?: FileKind) => { bytes: Uint8Array; lang?: string };
+    readSource?: (specPath: string, localPath: string, fileKind?: FileKind) => { bytes: Uint8Array; lang?: string };
 }
 
 /** Parents worth recording node_modules edges for: real npm packages, and the
@@ -339,7 +339,7 @@ export class DepScanner {
                 return cached;
             }
         }
-        const source = this.options.readSource?.(localPath, fileKind);
+        const source = this.options.readSource?.(specPath, localPath, fileKind);
         const imports = source
             ? this.importScanner.scanRequestsBytes(source.bytes, localPath, source.lang, strict)
             : this.importScanner.scanRequestsFileResult(localPath, undefined, strict);

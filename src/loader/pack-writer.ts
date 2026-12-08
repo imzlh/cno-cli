@@ -22,7 +22,7 @@ interface SourceSnapshot {
 
 interface FileSnapshot {
     raw: SourceSnapshot;
-    source?: SourceSnapshot;
+    sources: Map<string, SourceSnapshot>;
     /** Digest of the ON-DISK bytes, for the pack-time change check. */
     onDiskDigest: string;
 }
@@ -192,21 +192,29 @@ export async function writePack(
             const cached = fileSnapshots.get(localPath);
             if (cached) return cached;
             const onDisk = new Uint8Array(fs.readFile(localPath));
-            const snapshot = { raw: { bytes: onDisk }, onDiskDigest: contentDigest(onDisk) };
+            const snapshot = {
+                raw: { bytes: onDisk },
+                sources: new Map<string, SourceSnapshot>(),
+                onDiskDigest: contentDigest(onDisk),
+            };
             fileSnapshots.set(localPath, snapshot);
             return snapshot;
         };
-        const captureSource = (localPath: string): SourceSnapshot => {
+        const sourceLanguage = (specPath: string, localPath: string): string | undefined =>
+            (specPath === entryInfo.specPath ? options.entryLang : undefined)
+                ?? context.resolver.getInfo(specPath).lang
+                ?? (extname(localPath).slice(1) || undefined);
+        const captureSource = (localPath: string, lang: string | undefined): SourceSnapshot => {
             const file = captureFile(localPath);
-            if (file.source) return file.source;
-            const lang = (localPath === entryInfo.localPath ? options.entryLang : undefined)
-                ?? extname(localPath).slice(1);
-            const stripped = stripSourceMappingURLBytes(file.raw.bytes, lang, localPath);
+            const cached = file.sources.get(lang ?? '');
+            if (cached) return cached;
+            const stripped = stripSourceMappingURLBytes(file.raw.bytes, lang ?? '', localPath);
             if (stripped.removed > 0) {
                 log.debug('pack', () => `stripped ${stripped.removed} sourceMappingURL annotation(s) from ${localPath}`);
             }
-            file.source = stripped.removed > 0 ? { bytes: stripped.bytes } : file.raw;
-            return file.source;
+            const snapshot = stripped.removed > 0 ? { bytes: stripped.bytes } : file.raw;
+            file.sources.set(lang ?? '', snapshot);
+            return snapshot;
         };
         const blobRange = (snapshot: SourceSnapshot): BlobRange => {
             snapshot.range ??= blob.push(snapshot.bytes);
@@ -214,10 +222,10 @@ export async function writePack(
         };
         // Scan the exact bytes embedded in the pack. This keeps typed edge
         // occurrences aligned with sanitized source snapshots.
-        const readSource = (localPath: string, resolvedKind?: FileKind): { bytes: Uint8Array; lang?: string } => {
-            const lang = localPath === entryInfo.localPath ? options.entryLang : undefined;
-            const fileKind = lang !== undefined ? 'source' : resolvedKind ?? guessFileKind(localPath);
-            const snapshot = fileKind === 'source' ? captureSource(localPath) : captureFile(localPath).raw;
+        const readSource = (specPath: string, localPath: string, resolvedKind?: FileKind): { bytes: Uint8Array; lang?: string } => {
+            const fileKind = resolvedKind ?? guessFileKind(localPath);
+            const lang = fileKind === 'source' ? sourceLanguage(specPath, localPath) : undefined;
+            const snapshot = fileKind === 'source' ? captureSource(localPath, lang) : captureFile(localPath).raw;
             return { bytes: snapshot.bytes, lang };
         };
         const scanner = new DepScanner(context.resolver, context.config, prog, oxc, {
@@ -291,12 +299,8 @@ export async function writePack(
             const fileKind = m.specPath === entryInfo.specPath && options.entryLang
                 ? 'source'
                 : m.fileKind ?? guessFileKind(m.localPath);
-            const snapshot = fileKind === 'source' ? captureSource(m.localPath) : captureFile(m.localPath).raw;
-            const lang = fileKind === 'source'
-                ? (m.specPath === entryInfo.specPath ? options.entryLang : undefined)
-                    ?? context.resolver.getInfo(m.specPath).lang
-                    ?? (extname(m.localPath).slice(1) || undefined)
-                : undefined;
+            const lang = fileKind === 'source' ? sourceLanguage(m.specPath, m.localPath) : undefined;
+            const snapshot = fileKind === 'source' ? captureSource(m.localPath, lang) : captureFile(m.localPath).raw;
             modules[id] = {
                 payloadKind: payloadKind(fileKind),
                 source: blobRange(snapshot),
