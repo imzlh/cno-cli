@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, notStrictEqual, strictEqual, throws } from 'node:assert';
 import {
     hasModuleLoadHooks,
     hasModuleResolveHooks,
@@ -10,7 +10,7 @@ import { createConfig } from '../../cts/src/config.ts';
 import { ResolverSourceLoader } from '../../cts/src/load/adapter.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
 import { V4Runtime } from '../../cts/src/runtime/v4.ts';
-import { ModuleOperation } from '../../cts/src/types.ts';
+import { ModuleOperation, moduleViewRef } from '../../cts/src/types.ts';
 import { joinPaths, toFileUrl } from '../../cts/src/utils/path.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
@@ -140,6 +140,8 @@ Deno.test('module hooks: adapter preserves resolution identity and forwarded sou
         const scopedUrl = `${virtualUrl}?mode=one#scope`;
         const typed = joinPaths(directory, 'typed.js');
         const typedUrl = toFileUrl(typed);
+        const payload = joinPaths(directory, 'payload.js');
+        const payloadUrl = `${toFileUrl(payload)}?view=1#payload`;
         const json = joinPaths(directory, 'data.json');
         const jsonUrl = toFileUrl(json);
         const source = `
@@ -152,6 +154,7 @@ Deno.test('module hooks: adapter preserves resolution identity and forwarded sou
         Deno.writeTextFileSync(first, source);
         Deno.writeTextFileSync(second, 'export const value = "second";');
         Deno.writeTextFileSync(typed, 'export const value: number = 42; export const url = import.meta.url;');
+        Deno.writeTextFileSync(payload, 'export const value = "original";');
         Deno.writeTextFileSync(json, '{"value":42}');
         const resolver = new ModuleResolver(createConfig({
             cacheDir: joinPaths(directory, '.cache'), disableLock: true, silent: true,
@@ -184,6 +187,12 @@ Deno.test('module hooks: adapter preserves resolution identity and forwarded sou
             },
             load(url, context, nextLoad) {
                 loadUrls.push(url);
+                if (url === payloadUrl) {
+                    const source = context.format === 'text' ? 'HOOKED_TEXT'
+                        : context.format === 'bytes' ? 'HOOKED_BYTES'
+                        : 'export const value = "hooked"; export const url = import.meta.url;';
+                    return { ...nextLoad(url, context), source };
+                }
                 if (url.startsWith('hook-context:')) {
                     requestContexts.push({
                         url, conditions: [...(context.conditions ?? [])], attributes: { ...context.importAttributes },
@@ -244,6 +253,24 @@ Deno.test('module hooks: adapter preserves resolution identity and forwarded sou
             strictEqual((await runtime.evaluate(text)).default, source);
             strictEqual(loadUrls.length > 0, true);
             strictEqual(loadUrls.every(url => url === firstUrl), true);
+
+            loadUrls.length = 0;
+            const payloadNamespace = await runtime.evaluate(runtime.resolve(payloadUrl, parent));
+            strictEqual(payloadNamespace.value, 'hooked');
+            strictEqual(payloadNamespace.url, payloadUrl);
+            for (const type of ['text', 'bytes']) {
+                const view = runtime.resolve(payloadUrl, parent, { attributes: { type } });
+                strictEqual(view.specPath, moduleViewRef(payloadUrl, type === 'text' ? 'text' : 'binary'));
+                strictEqual(view.url, payloadUrl);
+                strictEqual(resolver.getInfo(view.specPath).specPath, payloadUrl);
+                const viewNamespace = await runtime.evaluate(view);
+                notStrictEqual(viewNamespace, payloadNamespace);
+                strictEqual(type === 'text' ? viewNamespace.default
+                    : new TextDecoder().decode(viewNamespace.default as Uint8Array), `HOOKED_${type.toUpperCase()}`);
+                strictEqual(runtime.requireLocation(view), viewNamespace);
+            }
+            strictEqual(await runtime.import(payloadUrl, parent), payloadNamespace);
+            deepStrictEqual(loadUrls, [payloadUrl, payloadUrl, payloadUrl]);
 
             strictEqual(loader.resolveFinalTarget(rawUrl, parent, options).specPath, firstUrl);
             strictEqual(loader.resolveFinalTarget(virtual, parent, options).specPath, virtualUrl);
