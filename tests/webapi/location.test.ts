@@ -1,7 +1,7 @@
 import { strictEqual, ok } from 'node:assert';
 import { join } from 'node:path';
+import { runCno } from '../_helpers/cli-run';
 import { withTempDir } from '../_helpers/temp.ts';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
 
 // ============================================================================
 // Web API — Location (specs/run/_070_location, _071_location_unset)
@@ -22,13 +22,9 @@ try { location.hostname = 'bar'; console.log('set-ok'); } catch (e) {
   console.log('set-err=' + (e instanceof Error ? e.name : e));
 }
 `);
-    const output = await new Deno.Command(Deno.execPath(), {
-        args: ['run', '--location=https://foo/bar?baz#bat', file],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).output();
-    const text = decodeUtf8(output.stdout) + decodeUtf8(output.stderr);
-    strictEqual(output.code, 0, text);
+    const { code, stdout, stderr } = await runCno(['run', '--location=https://foo/bar?baz#bat', file]);
+    const text = stdout + stderr;
+    strictEqual(code, 0, text);
     ok(text.includes('href=https://foo/bar?baz#bat'), text);
     ok(text.includes('hostname=foo'), text);
     ok(text.includes('pathname=/bar'), text);
@@ -44,29 +40,21 @@ Deno.test({ name: 'webapi: without --location location stays undefined', timeout
 console.log('typeof=' + typeof location);
 console.log('value=' + String(location));
 `);
-    const output = await new Deno.Command(Deno.execPath(), {
-        args: ['run', file],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).output();
-    const text = decodeUtf8(output.stdout) + decodeUtf8(output.stderr);
-    strictEqual(output.code, 0, text);
+    const { code, stdout, stderr } = await runCno(['run', file]);
+    const text = stdout + stderr;
+    strictEqual(code, 0, text);
     ok(text.includes('typeof=undefined'), text);
 }));
 
 Deno.test({ name: 'webapi: cno eval --location installs Location (same as run)', timeout: 15000 }, async () => {
     // Polyfill loads before CLI flags; eval must call the published applyLocation, not only setenv.
-    const output = await new Deno.Command(Deno.execPath(), {
-        args: [
-            'eval',
-            '--location=https://foo/bar?baz#bat',
-            'console.log("href=" + location.href); console.log("hostname=" + location.hostname);',
-        ],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).output();
-    const text = decodeUtf8(output.stdout) + decodeUtf8(output.stderr);
-    strictEqual(output.code, 0, text);
+    const { code, stdout, stderr } = await runCno([
+        'eval',
+        '--location=https://foo/bar?baz#bat',
+        'console.log("href=" + location.href); console.log("hostname=" + location.hostname);',
+    ]);
+    const text = stdout + stderr;
+    strictEqual(code, 0, text);
     ok(text.includes('href=https://foo/bar?baz#bat'), text);
     ok(text.includes('hostname=foo'), text);
 });
