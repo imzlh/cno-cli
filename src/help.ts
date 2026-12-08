@@ -1,4 +1,4 @@
-import { version } from './version';
+import { compilerRevision, version } from './version';
 
 const os = import.meta.use('os');
 const console = import.meta.use('console');
@@ -19,7 +19,7 @@ const C = {
 export { C, isTTY };
 
 export function showVersion(): void {
-    console.log(`cno ${version}`);
+    console.log(`cno ${version}${compilerRevision ? ` (CTS ${compilerRevision.slice(0, 12)})` : ''}`);
 }
 
 export function showHelp(): void {

@@ -9,6 +9,7 @@ Deno.test({ name: 'cli stage: version and help commands exit successfully', time
     const version = await runCno(['--version']);
     strictEqual(version.code, 0, version.stderr);
     ok(/^cno\s+\d+\.\d+\.\d+/.test(version.stdout.trim()));
+    ok(/\(CTS [0-9a-f]{12}\)$/.test(version.stdout.trim()), version.stdout);
 
     const help = await runCno(['--help']);
     strictEqual(help.code, 0, help.stderr);

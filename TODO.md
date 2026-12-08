@@ -1,5 +1,35 @@
 # TODO
 
+## Handoff Update (2026-12-09, Loader Build Fingerprint)
+
+The CLI version output now includes a short CTS compiler fingerprint when the
+runtime bundle provides one. This distinguishes builds that share the same CLI
+package version but embed different CTS/Sucrase compiler sources. The full
+fingerprint continues to key persistent compiler artifacts; the CLI exposes
+only its first 12 hexadecimal characters for diagnostics.
+
+The repeated `unsupported lock schema ...; regenerate it with cno cache`
+warning was reproduced with the stale `build/stage/cno-ts-trim-batch105`
+binary from the `nop` directory. The current staged binary reports the CTS
+fingerprint and reads the existing `nop/cts.lock` (schema 6) without that
+warning. `nop`'s normal Deno entry and its remote worker do not use that lock;
+the actual user invocation remains unidentified. Keep strict schema checking:
+schema 5 to 6 changed canonical module identity and is not safely readable as
+schema 6. Do not delete or regenerate a valid lock merely to hide the warning;
+identify and replace the actual stale executable first.
+
+### Validation And Remaining Checks
+
+- The focused staged version/help test passed 1/1, and root `pnpm run
+  type-check` passed. `git diff --check` passed for the version change.
+- The staged binary reports `cno 1.1.0 (CTS 7d672ce104ab)`. The former batch105
+  binary reports only `cno 1.1.0` and reproduces the short schema warning.
+- The test runner also warns that the checkout-root `cts.lock` has schema 0;
+  this is separate from the valid schema-6 `nop/cts.lock`. No lock files were
+  regenerated, no full suite was run, and no changes were pushed.
+- If the warning is still observed, collect the exact command, `type -a cno`,
+  resolved executable path, and `cno --version` output from that same shell.
+
 ## Handoff Update (2026-12-05, Node Bridge And Authoritative Targets)
 
 The Node bridge now separates sandbox-safe loader mechanics from host-only
