@@ -33,7 +33,7 @@ async function compile(revision) {
                         '../../cno/src/main': [],
                         '../../cno/src/webapi/fetch': ['fetchAsync'],
                         '../../cno/src/utils/fs-path': ['ensureDirectorySync'],
-                        '../../cno/src/utils/path': ['normalize', 'resolvePath', 'pathParents', 'dirname', 'join'],
+                        '../../cno/src/utils/path': ['normalize', 'resolvePath', 'pathParents', 'dirname', 'join', 'toPosixPath'],
                         '../../cts/src/utils/log': ['log'],
                         '../../cts/src/utils/misc': ['isRecord'],
                         '../env': ['readEnv'],
@@ -157,6 +157,7 @@ async function fixture(t, revision = REVISION_A, root, options = {}) {
     const host = {
         ...path,
         resolvePath: (value, cwd) => path.resolve(cwd, value),
+        toPosixPath: value => value.replaceAll('\\', '/'),
         *pathParents(value) {
             if (options.darwinVarAlias) yield '/var';
             const parsed = path.parse(value);

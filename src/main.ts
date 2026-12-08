@@ -170,10 +170,6 @@ function requestExitCode(code: number): void {
     syncExitCode();
 }
 
-function installRequestExitCodeHandler(handler: (code: number) => void): void {
-    publishChannel(CHANNEL_REQUEST_EXIT_CODE, handler);
-}
-
 installEventReceiver('cli-lifecycle', (name) => {
     if (name === EV.BEFORE_EXIT) syncExitCode();
     if (name === EV.EXIT) runProcessCleanup();
@@ -454,10 +450,10 @@ async function mainEntry(): Promise<void> {
         const invocation = parseTestChildArgs(os.args.slice(2), testInvocation);
         // A test worker reports every rejection (see below), so its exit code
         // comes only from the suite result.
-        installRequestExitCodeHandler(() => {});
+        publishChannel(CHANNEL_REQUEST_EXIT_CODE, () => {});
         return runTestChild(os.args[1], invocation.cli, invocation.scriptArgs);
     }
-    installRequestExitCodeHandler(requestExitCode);
+    publishChannel(CHANNEL_REQUEST_EXIT_CODE, requestExitCode);
     await dispatch();
     syncExitCode();
 }

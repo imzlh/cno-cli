@@ -1,5 +1,5 @@
 import { ensureDirectorySync } from '../../cno/src/utils/fs-path';
-import { normalize, resolvePath, pathParents, dirname, join } from '../../cno/src/utils/path';
+import { normalize, resolvePath, pathParents, dirname, join, toPosixPath } from '../../cno/src/utils/path';
 import { log } from '../../cts/src/utils/log';
 import { readEnv } from '../env';
 import { isRecord } from '../../cts/src/utils/misc';
@@ -318,22 +318,18 @@ function copyTreeIfChanged(srcBase: string, dstBase: string, files: string[]): {
     return { copied, skip };
 }
 
-function managedPathKey(path: string): string {
-    return path.replaceAll('\\', '/');
-}
-
 function pruneStaleManagedFiles(
     dstBase: string,
     sourceFiles: readonly string[],
     isManagedSource: (path: string) => boolean,
 ): number {
-    const expected = new Set(sourceFiles.map(managedPathKey));
+    const expected = new Set(sourceFiles.map(toPosixPath));
     let count = 0;
     const visit = (dir: string, prefix = ''): void => {
         for (const name of fs.readdir(dir)) {
             const full = join(dir, name);
             const rel = prefix ? join(prefix, name) : name;
-            const key = managedPathKey(rel);
+            const key = toPosixPath(rel);
             const source = key.replace(/\.jsc(?:\.mt)?$/, '');
             try {
                 const st = fs.lstat(full);

@@ -41,11 +41,11 @@ async function script(source) {
 const channelNames = ['evbus', 'RUNTIME_CHANNEL_NAMESPACE', 'CHANNEL_REQUEST_EXIT_CODE', 'publishChannel'];
 const cliSource = await declarations('../../src/channels.ts', channelNames) + '\n' + await declarations('../../src/main.ts', [
     'requestedExitCode', 'currentProcessExitCode', 'syncExitCode', 'requestExitCode',
-    'installRequestExitCodeHandler', 'TEST_CHILD_ENV_NAME', 'mainEntry',
+    'TEST_CHILD_ENV_NAME', 'mainEntry',
 ]);
 assert.ok(cliSource.includes("await import('./commands/test')"));
 const cliScript = await script(cliSource.replace("await import('./commands/test')", 'await __test_import__()') + `
-    globalThis.cli = { mainEntry, installRequestExitCodeHandler, requestExitCode, syncExitCode };
+    globalThis.cli = { mainEntry, syncExitCode };
 `);
 const runtimeScript = await script(await declarations('../../src/channels.ts', [
     'evbus', 'RUNTIME_CHANNEL_NAMESPACE', 'CHANNEL_REQUEST_EXIT_CODE',
@@ -111,12 +111,12 @@ test('CLI exit requests cross realms through evbus', async () => {
     assert.deepEqual(calls.exitCodes, [1], 'the first failure request sets the status once');
 });
 
-test('explicit process exit codes, including zero, retain precedence', () => {
+test('explicit process exit codes, including zero, retain precedence', async () => {
     for (const code of [7, 0]) {
         const bus = createBus();
         const { context, calls } = cliRealm(bus);
+        await context.cli.mainEntry();
         context.process.exitCode = code;
-        context.cli.installRequestExitCodeHandler(context.cli.requestExitCode);
         runtimeRealm(null, bus).requestFailureExitCode();
         assert.deepEqual(calls.exitCodes, [code]);
         context.process.exitCode = 5;
