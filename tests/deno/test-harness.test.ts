@@ -1,5 +1,5 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
-import { join } from 'node:path';
+import { scriptIn } from '../_helpers/child-script';
 import { runCno } from '../_helpers/cli-run';
 import { withTempDir } from '../_helpers/temp.ts';
 
@@ -17,8 +17,7 @@ async function runTestFiles(...files: string[]): Promise<{ code: number; text: s
 
 async function runTestSource(prefix: string, source: string): Promise<{ code: number; text: string }> {
     return withTempDir(prefix, async (root) => {
-        const file = join(root, 'main.ts');
-        await Deno.writeTextFile(file, source);
+        const file = scriptIn(root, 'main.ts', source);
         return runTestFiles(file);
     });
 }
@@ -456,8 +455,7 @@ Deno.test("Deno.exitCode", () => { Deno.exitCode = 42; });
 Deno.test("success", () => {});
 `, [/fail Deno\.exitCode|exit code set to 42/i, /ok success/i]],
         ] as const) {
-            const file = join(root, name);
-            await Deno.writeTextFile(file, source);
+            const file = scriptIn(root, name, source);
             const { code, text } = await runTestFiles(file);
             strictEqual(code, 1, text);
             for (const pattern of patterns) ok(pattern.test(text), text);
@@ -520,8 +518,7 @@ Deno.test("bar", () => {});
 // specs/test/finally_timeout, ignore, interval
 Deno.test({ name: 'deno test upstream: finally clearTimeout ignore and empty interval file', timeout: 20000 }, async () => {
     await withTempDir('deno-test-misc', async (root) => {
-        const finallyFile = join(root, 'finally.ts');
-        await Deno.writeTextFile(finallyFile, `
+        const finallyFile = scriptIn(root, 'finally.ts', `
 Deno.test("error", function () {
   const timer = setTimeout(() => null, 10000);
   try { throw new Error("fail"); } finally { clearTimeout(timer); }
@@ -533,15 +530,13 @@ Deno.test("success", function () {});
         ok(/fail error|Error: fail/i.test(t1), t1);
         ok(/ok success/i.test(t1), t1);
 
-        const ignoreFile = join(root, 'ignore.ts');
-        await Deno.writeTextFile(ignoreFile, `
+        const ignoreFile = scriptIn(root, 'ignore.ts', `
 for (let i = 0; i < 3; i++) {
   Deno.test({ name: "test " + i, ignore: true, fn() { throw new Error("unreachable"); } });
 }
 Deno.test.ignore({ name: "test ignore", fn() { throw new Error("unreachable"); } });
 `);
-        const intervalFile = join(root, 'interval.ts');
-        await Deno.writeTextFile(intervalFile, `setInterval(function () {}, 0);`);
+        const intervalFile = scriptIn(root, 'interval.ts', `setInterval(function () {}, 0);`);
         // Both files pass: one boot runs each as its own child suite, and the
         // failing finally.ts case above must stay on its own (exit code 1).
         const { code: code2, text: t2 } = await runTestFiles(ignoreFile, intervalFile);
