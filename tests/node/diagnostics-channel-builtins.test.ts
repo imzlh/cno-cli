@@ -17,6 +17,7 @@ import * as dc from 'node:diagnostics_channel';
 import http from 'node:http';
 import * as https from 'node:https';
 import net from 'node:net';
+import { withServer } from '../_helpers/network';
 
 const ssl = import.meta.use('ssl');
 
@@ -60,22 +61,6 @@ function firstOf(seen: Captured[], name: string): Captured {
     return found;
 }
 
-/** Listens on loopback, runs `fn(port)`, always closes. */
-async function withHttpServer(
-    handler: (req: http.IncomingMessage, res: http.ServerResponse) => void,
-    fn: (port: number) => Promise<void>,
-): Promise<void> {
-    const server = http.createServer(handler);
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
-    const address = server.address();
-    const port = typeof address === 'object' && address ? address.port : 0;
-    try {
-        await fn(port);
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-}
-
 function get(port: number, path = '/'): Promise<{ status: number; body: string }> {
     return new Promise((resolve, reject) => {
         const req = http.get({ host: '127.0.0.1', port, path }, (res) => {
@@ -91,11 +76,11 @@ function get(port: number, path = '/'): Promise<{ status: number; body: string }
 // --- 1-2. http.client request and response lifecycle ----------------------
 
 Deno.test('dc builtins: http.client channels carry the request, response and underlying socket', async () => {
-    await withHttpServer((_req, res) => {
+    await withServer(http.createServer((_req, res) => {
         res.statusCode = 201;
         res.setHeader('x-probe', 'yes');
         res.end('payload');
-    }, async (port) => {
+    }), async (port) => {
         const seen = await capture(
             ['http.client.request.created', 'http.client.request.start', 'http.client.response.finish', 'net.client.socket'],
             async () => {
@@ -179,10 +164,10 @@ Deno.test('dc builtins: request.error preserves listener counts and publishes be
 Deno.test('dc builtins: http.server channels preserve request order and paired payloads', async () => {
     let seen: Captured[] = [];
     let publishedAtHandler: number | undefined;
-    await withHttpServer((_req, res) => {
+    await withServer(http.createServer((_req, res) => {
         publishedAtHandler = only(seen, 'http.server.request.start').length;
         res.end('served');
-    }, async (port) => {
+    }), async (port) => {
         seen = await capture(
             ['http.server.response.created', 'http.server.request.start', 'http.server.response.finish'],
             async (captured) => {
@@ -315,7 +300,7 @@ Deno.test('dc builtins: no publish reaches a channel after unsubscribe', async (
     ];
     const handler = (): void => { afterUnsubscribe++; };
 
-    await withHttpServer((_req, res) => res.end('u'), async (port) => {
+    await withServer(http.createServer((_req, res) => res.end('u')), async (port) => {
         // Subscribe, then unsubscribe before doing any work at all.
         for (const name of names) dc.subscribe(name, handler);
         for (const name of names) strictEqual(dc.unsubscribe(name, handler), true);
