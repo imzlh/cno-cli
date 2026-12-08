@@ -25,7 +25,7 @@ interface Pattern {
  * NOT a regex: '*' as '.*' backtracks catastrophically. '*' is zero or more of
  * any character (spanning '/'), '?' exactly one, the rest literal.
  */
-export function compileUrlPattern(pattern: string): (url: string) => boolean {
+function compileUrlPattern(pattern: string): (url: string) => boolean {
 	if (pattern.length > 256) throw new TypeError('pattern too long')
 	const segments = pattern.replace(/\*+/g, '*').split('*')
 	const exact = segments.length === 1
