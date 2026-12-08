@@ -695,6 +695,34 @@ try { ${operation}('./' + name + '.ts'); } catch {}
             }
         }
 
+        for (const { directory, importName, outputName } of [
+            { directory: 'dependency-output', importName: 'payload.jspack', outputName: 'payload.jspack' },
+            { directory: 'linked-dependency', importName: 'linked.jspack', outputName: 'payload.jspack' },
+            { directory: 'linked-output', importName: 'payload.jspack', outputName: 'linked.jspack' },
+        ]) {
+            const dependencyDir = join(projectDir, directory);
+            mkdirSync(dependencyDir);
+            const payloadPath = join(dependencyDir, 'payload.jspack');
+            writeFileSync(payloadPath, 'DEPENDENCY MUST SURVIVE\n');
+            const originalBytes = readFileSync(payloadPath);
+            if (importName !== 'payload.jspack' || outputName !== 'payload.jspack') {
+                try {
+                    symlinkSync(payloadPath, join(dependencyDir, 'linked.jspack'), 'file');
+                } catch (error) {
+                    if (Deno.build.os !== 'windows') throw error;
+                    continue;
+                }
+            }
+            writeFileSync(join(dependencyDir, 'entry.ts'),
+                `import text from './${importName}' with { type: 'text' };\nconsole.log(text);\n`);
+            const overwriteDependency = await runCno(['pack', 'entry.ts', '-o', outputName, '--no-oxc'], dependencyDir);
+            strictEqual(overwriteDependency.code !== 0, true, overwriteDependency.output);
+            strictEqual(overwriteDependency.output.includes('must not overwrite'), true, overwriteDependency.output);
+            for (const name of new Set(['payload.jspack', importName, outputName])) {
+                deepStrictEqual(readFileSync(join(dependencyDir, name)), originalBytes, name);
+            }
+        }
+
         const wrongExtension = await runCno(['pack', 'entry.cjs', '-o', 'entry.bin'], projectDir);
         strictEqual(wrongExtension.code !== 0, true, wrongExtension.output);
         strictEqual(wrongExtension.output.includes('must end with .jspack'), true, wrongExtension.output);

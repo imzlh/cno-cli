@@ -3,7 +3,7 @@ import { PayloadKind } from '../../cts/src/model/module';
 import { DepScanner, type ScanResult } from './dependencies';
 import { guessFileKind } from '../../cts/src/resolve/protocols/base';
 import { isBunSpecifier } from '../../cts/src/resolve/bun-specifier';
-import { relativePath, dirname, basename, extname, canonicalizePath, ensureDir, PrecacheProgress, log, schemeId } from '../../cts/src/utils';
+import { relativePath, dirname, basename, extname, canonicalizePath, ensureDir, isMissingFileError, PrecacheProgress, log, schemeId } from '../../cts/src/utils';
 import { err, ErrorKind } from '../../cts/src/errors';
 import { encodePackHeader, completePackManifest, type PackBlobSource, type PackManifest, type PackModuleEntry } from '../../cts/src/pack/format';
 import { writeAll, writeAtomicallyStreamed } from '../../cts/src/pack/integrity';
@@ -308,7 +308,16 @@ export async function writePack(
             };
         }
 
+        let outputRealPath: string | undefined;
+        try {
+            outputRealPath = fs.realpath(outPath);
+        } catch (error) {
+            if (!isMissingFileError(error)) throw error;
+        }
         for (const [localPath, snapshot] of fileSnapshots) {
+            if (outputRealPath !== undefined && relativePath(outputRealPath, fs.realpath(localPath)) === '') {
+                throw err(ErrorKind.Generic, `pack: output path must not overwrite a source file: ${localPath}`);
+            }
             const current = new Uint8Array(fs.readFile(localPath));
             if (contentDigest(current) !== snapshot.onDiskDigest) {
                 throw err(ErrorKind.Generic, `pack: source changed while packing: ${localPath}`);
