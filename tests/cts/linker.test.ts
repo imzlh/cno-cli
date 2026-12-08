@@ -7,12 +7,11 @@ import {
     readdirSync,
     readlinkSync,
     realpathSync,
-    rmSync,
     symlinkSync,
     writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { makePosixTempDir } from '../_helpers/temp.ts';
+import { withPosixTempDir } from '../_helpers/temp.ts';
 import { materializeNodeModules } from '../../src/loader/linker.ts';
 import { readPkg } from '../../cts/src/resolve/pkg.ts';
 import type { ScanResult } from '../../src/loader/dependencies.ts';
@@ -49,8 +48,7 @@ function edge(parentSpecPath: string, name: string, childSpecPath: string): Edge
 }
 
 Deno.test('cts linker: invalid package names, bins, and stale manifests cannot escape project roots', async () => {
-    const root = makePosixTempDir('linker-containment');
-    try {
+    await withPosixTempDir('linker-containment', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         const victimDir = joinPaths(root, 'victim');
@@ -68,14 +66,11 @@ Deno.test('cts linker: invalid package names, bins, and stale manifests cannot e
 
         strictEqual(readFileSync(join(victimDir, 'keep.txt'), 'utf8'), 'keep\n');
         ok(!existsSync(join(projectDir, 'node_modules', '.bin', 'tool')));
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts linker: soft mode only links project roots (store untouched)', async () => {
-    const root = makePosixTempDir('linker-soft');
-    try {
+    await withPosixTempDir('linker-soft', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         const alphaDir = seedPkg(cacheDir, 'alpha', '1.0.0', { 'index.js': 'export const alpha = 1;\n' }, {
@@ -107,14 +102,11 @@ Deno.test('cts linker: soft mode only links project roots (store untouched)', as
         // Soft: only project roots counted.
         deepStrictEqual(progress[0], [0, 1]);
         deepStrictEqual(progress[progress.length - 1], [1, 1]);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts linker: soft peer resolution uses install-owned store links', async () => {
-    const root = makePosixTempDir('linker-peer');
-    try {
+    await withPosixTempDir('linker-peer', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         const hostDir = seedPkg(cacheDir, 'host', '1.0.0', { 'index.js': 'export {}\n' }, {
@@ -134,14 +126,11 @@ Deno.test('cts linker: soft peer resolution uses install-owned store links', asy
         ok(lstatSync(peerLink).isSymbolicLink(), 'peer remains install soft link under store');
         strictEqual(rl(peerLink), toPosixPath(peerDir));
         ok(!existsSync(join(projectDir, 'node_modules', 'peer-lib')), 'peer is not a project root');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts linker: hard mode uses virtual store; store read-only', async () => {
-    const root = makePosixTempDir('linker-hard');
-    try {
+    await withPosixTempDir('linker-hard', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         const alphaDir = seedPkg(cacheDir, 'alpha', '1.0.0', { 'index.js': 'export const alpha = 1;\n' }, {
@@ -193,15 +182,12 @@ Deno.test('cts linker: hard mode uses virtual store; store read-only', async () 
         deepStrictEqual(progress[0], [0, 4]);
         for (const [done, total] of progress) ok(done <= total, `linked ${done}/${total}`);
         deepStrictEqual(progress[progress.length - 1], [4, 4]);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts linker: npm aliases resolve through their install slot', async () => {
     for (const mode of ['soft', 'hard'] as const) {
-        const root = makePosixTempDir(`linker-npm-alias-${mode}`);
-        try {
+        await withPosixTempDir(`linker-npm-alias-${mode}`, async root => {
             const cacheDir = joinPaths(root, 'cache');
             const projectDir = joinPaths(root, 'project');
             const realDir = seedPkg(cacheDir, 'real-package', '1.2.3', { 'index.js': 'export {}\n' });
@@ -227,16 +213,13 @@ Deno.test('cts linker: npm aliases resolve through their install slot', async ()
                 strictEqual(rl(aliasLink), toPosixPath(join(projectDir, 'node_modules', '.cts',
                     'real-package@1.2.3', 'node_modules', 'real-package')));
             }
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     }
 });
 
 Deno.test('cts linker: hard diamond shares one body (unique packages, soft edges)', async () => {
     // Diamond: a→b, a→c, b→d, c→d. Unique pkgs=4; d body hardlinked once.
-    const root = makePosixTempDir('linker-hard-diamond');
-    try {
+    await withPosixTempDir('linker-hard-diamond', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         seedPkg(cacheDir, 'a', '1.0.0', { 'index.js': 'export {}\n' }, {
@@ -271,14 +254,11 @@ Deno.test('cts linker: hard diamond shares one body (unique packages, soft edges
         deepStrictEqual(progress[0], [0, 9]);
         for (const [done, total] of progress) ok(done <= total, `linked ${done}/${total}`);
         deepStrictEqual(progress[progress.length - 1], [9, 9]);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts linker: hard mode cycle soft-links within virtual store', async () => {
-    const root = makePosixTempDir('linker-hard-cycle');
-    try {
+    await withPosixTempDir('linker-hard-cycle', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         seedPkg(cacheDir, 'pkg-a', '1.0.0', { 'index.js': 'export const a = 1;\n' }, {
@@ -302,14 +282,11 @@ Deno.test('cts linker: hard mode cycle soft-links within virtual store', async (
         strictEqual(rl(cycleA), toPosixPath(virtA));
         // Store never received hard materialize writes for the cycle.
         ok(!existsSync(join(bDir, 'node_modules', 'pkg-a')) || lstatSync(join(bDir, 'node_modules', 'pkg-a')).isSymbolicLink());
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts linker: soft mode fails closed when store package is missing', async () => {
-    const root = makePosixTempDir('linker-fail-closed');
-    try {
+    await withPosixTempDir('linker-fail-closed', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         mkdirSync(join(projectDir), { recursive: true });
@@ -326,14 +303,11 @@ Deno.test('cts linker: soft mode fails closed when store package is missing', as
         );
         ok(!existsSync(join(projectDir, 'node_modules', 'ghost')));
         ok(!existsSync(join(projectDir, 'node_modules', '.cts-node-modules.json')));
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts linker: fails closed when required package.json dep is missing from store', async () => {
-    const root = makePosixTempDir('linker-missing-dep');
-    try {
+    await withPosixTempDir('linker-missing-dep', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         const alphaDir = seedPkg(cacheDir, 'alpha', '1.0.0', {}, {
@@ -353,14 +327,11 @@ Deno.test('cts linker: fails closed when required package.json dep is missing fr
         );
         // Materialize must not invent store-side links for the missing dep.
         ok(!existsSync(join(alphaDir, 'node_modules', 'not-in-store')));
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts linker: multi-version store keeps install-linked older dep (no retarget)', async () => {
-    const root = makePosixTempDir('linker-multiver');
-    try {
+    await withPosixTempDir('linker-multiver', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         // Store has both 1.0.0 and 1.9.0; install already linked the older one.
@@ -383,14 +354,11 @@ Deno.test('cts linker: multi-version store keeps install-linked older dep (no re
         strictEqual(rl(linked), toPosixPath(depOld), 'must not retarget install link to dep@1.9.0');
         ok(rl(linked) !== toPosixPath(depNew));
 
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts linker: hard materialization includes only declared dependencies', async () => {
-    const root = makePosixTempDir('linker-bound');
-    try {
+    await withPosixTempDir('linker-bound', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         // Wide store of siblings that must NOT all link into each other.
@@ -410,14 +378,11 @@ Deno.test('cts linker: hard materialization includes only declared dependencies'
         for (const name of ['sib0', 'sib1']) {
             deepStrictEqual(readdirSync(join(virtualRoot, `${name}@1.0.0`, 'node_modules')), [name]);
         }
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts linker: materialization observes manifests changed after resolver caching', async () => {
-    const root = makePosixTempDir('linker-fresh-manifest');
-    try {
+    await withPosixTempDir('linker-fresh-manifest', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         const hostDir = seedPkg(cacheDir, 'host', '1.0.0');
@@ -436,14 +401,11 @@ Deno.test('cts linker: materialization observes manifests changed after resolver
 
         await materializeNodeModules(edges, 'hard', cacheDir, projectDir);
         ok(existsSync(join(projectDir, 'node_modules', '.cts', 'host@1.0.0', 'node_modules', 'dep', 'package.json')));
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts linker: hard incremental skips unchanged body; refreshes on store change; prunes removed', async () => {
-    const root = makePosixTempDir('linker-hard-incr');
-    try {
+    await withPosixTempDir('linker-hard-incr', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         const alphaDir = seedPkg(cacheDir, 'alpha', '1.0.0', { 'index.js': 'export const alpha = 1;\n' }, {
@@ -505,20 +467,15 @@ Deno.test('cts linker: hard incremental skips unchanged body; refreshes on store
         ok(existsSync(join(bodyAlpha, 'package.json')));
         ok(!existsSync(bodyBeta), 'removed dep must prune virtual package beta');
         ok(!existsSync(join(projectDir, 'node_modules', '.cts', 'beta@2.0.0')));
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts linker: empty soft edges do not create a project manifest', async () => {
-    const root = makePosixTempDir('linker-empty-edges');
-    try {
+    await withPosixTempDir('linker-empty-edges', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         mkdirSync(join(projectDir), { recursive: true });
         await materializeNodeModules([], 'soft', cacheDir, projectDir);
         ok(!existsSync(join(projectDir, 'node_modules', '.cts-node-modules.json')));
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
