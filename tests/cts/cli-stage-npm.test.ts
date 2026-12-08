@@ -277,6 +277,32 @@ Deno.test({ name: 'cli stage: exec resolves bins from CTS cache, not local node_
         const result = await runCno(['exec', `--cache-dir=${cacheDir}`, 'tool'], root);
         strictEqual(result.code, 0, result.stderr);
         strictEqual(result.stdout.trim(), 'cache');
+
+        await writeCachedNpmPackage(cacheDir, 'extensionless-tool', '1.0.0', {
+            bin: { 'extensionless-tool': './cli' },
+        }, {
+            cli: '#!/usr/bin/env node\nimport { unused } from "./effect.js";\nconsole.log("args:" + JSON.stringify(process.argv.slice(2)));\n',
+            'effect.js': 'console.log("side-effect");\nexport const unused = 1;\n',
+        });
+        await Deno.writeTextFile(join(root, 'package.json'), JSON.stringify({
+            dependencies: { 'extensionless-tool': '1.0.0' },
+            scripts: { extensionless: 'extensionless-tool' },
+        }));
+        const flags = [`--cache-dir=${cacheDir}`, '--no-lock', '--no-http'];
+        const args = ['hello world', '--literal'];
+        for (const command of [
+            ['run', 'npm:extensionless-tool@1.0.0'],
+            ['exec', 'extensionless-tool'],
+            ['exec', 'npm:extensionless-tool@1.0.0'],
+            ['task', 'extensionless'],
+        ]) {
+            const output = await runCno([...flags, ...command, ...args], root);
+            strictEqual(output.code, 0, `${command.join(' ')}\n${output.stderr}`);
+            deepStrictEqual(output.stdout.trim().split(/\r?\n/), ['side-effect', `args:${JSON.stringify(args)}`], command.join(' '));
+        }
+        const explicitTypeScript = await runCno([...flags, '--ext=ts', 'exec', 'extensionless-tool', ...args], root);
+        strictEqual(explicitTypeScript.code, 0, explicitTypeScript.stderr);
+        strictEqual(explicitTypeScript.stdout.trim(), `args:${JSON.stringify(args)}`);
     });
 });
 

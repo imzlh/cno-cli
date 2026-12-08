@@ -1,4 +1,4 @@
-import { basename, dirname, joinPaths, normalizePath, pathRoot, toPosixPath, readText, stripJsonc, safeParse, errMsg, matchLatestVersion, latestVersion, compareVersions, log, findLocalBin, WIN_BIN_EXTS, isWindows, hashString, isValidNpmPackageName, isOpaqueNpmDependencyRange, npmDepTarget } from '../../cts/src/utils';
+import { basename, dirname, extname, joinPaths, normalizePath, pathRoot, toPosixPath, readText, stripJsonc, safeParse, errMsg, matchLatestVersion, latestVersion, compareVersions, log, findLocalBin, WIN_BIN_EXTS, isWindows, hashString, isValidNpmPackageName, isOpaqueNpmDependencyRange, npmDepTarget } from '../../cts/src/utils';
 import { nodeCommandArgv, scanShellCommand, resolveWinBinEntry, resolveUnixBinEntry, taskBinPaths, type CommandSegment } from './shell';
 import { expandArgv, expandRedirectTarget, parseTaskScript, type TaskCommand, type TaskPipeline } from './task-shell';
 import { applyShellBuiltin, shellBuiltinNeedsShell, type ShellSession } from './shell-session';
@@ -65,6 +65,16 @@ export interface ResolvedBin {
     fallback: boolean;
     /** Short explanation useful for debugging resolver decisions */
     reason?: string;
+}
+
+export function binRunArgv(
+    entry: string,
+    args: string[],
+    forwardedArgs: string[] = [],
+    runOptions: string[] = [],
+): string[] {
+    const defaults = extname(entry) === '' ? ['--ext=js'] : [];
+    return [os.exePath, ...defaults, ...forwardedArgs, 'run', ...runOptions, entry, ...args];
 }
 
 export class BinResolver {
@@ -609,9 +619,7 @@ function resolveInternalTaskArgv(
             ? [readEnv('ComSpec') ?? readEnv('COMSPEC') ?? 'cmd.exe', '/d', '/s', '/c', resolved.binPath, ...args]
             : [resolved.binPath, ...args];
     }
-    // Keep the resolver's default lock directory before invocation options so
-    // an explicit prefix `--lock-dir` retains normal last-one-wins behavior.
-    return [os.exePath, `--lock-dir=${session.cwd}`, ...forwardedArgs, 'run', resolved.entry, ...args];
+    return binRunArgv(resolved.entry, args, [`--lock-dir=${session.cwd}`, ...forwardedArgs]);
 }
 
 async function readTaskPipe(pipe: CModuleProcess.Pipe): Promise<Uint8Array> {
@@ -828,7 +836,7 @@ async function execCommand(
                 }
                 return rawExec([resolved.binPath, ...allArgs], session.env, session.cwd);
             }
-            return rawExec([os.exePath, `--lock-dir=${session.cwd}`, ...forwardedArgs, 'run', resolved.entry, ...allArgs], session.env, session.cwd);
+            return rawExec(binRunArgv(resolved.entry, allArgs, [`--lock-dir=${session.cwd}`, ...forwardedArgs]), session.env, session.cwd);
         }
 
         return rawExec(taskShellArgv(fallbackScript, forwardedArgs), session.env, session.cwd);

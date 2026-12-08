@@ -1,6 +1,6 @@
 // bin.ts — `cno exec <binary>` entry point
 
-import { BinResolver } from '../tasks';
+import { BinResolver, binRunArgv } from '../tasks';
 import { uname } from '../../cts/src/utils/platform';
 import { commandOptionTokensFor, flagsFromOptions, type ParsedCli } from '../cli';
 import { ensureNodePolyfills } from './setup';
@@ -73,11 +73,9 @@ export async function spawnBinary(
         return rawExec([resolved.binPath, ...args], mergedEnv, cwd);
     }
 
-    const runArgs = [os.exePath, ...invocation.kernelArgs, 'run'];
-    if (childCacheDir) runArgs.push(`--cache-dir=${childCacheDir}`);
-    // Defaults first so an explicit option wins; options must precede the entry.
-    runArgs.push(`--lock-dir=${lockDir}`, ...commandOptionTokensFor(invocation, 'run'), resolved.entry, ...args);
-    return rawExec(runArgs, mergedEnv, cwd);
+    const runOptions = childCacheDir ? [`--cache-dir=${childCacheDir}`] : [];
+    runOptions.push(`--lock-dir=${lockDir}`, ...commandOptionTokensFor(invocation, 'run'));
+    return rawExec(binRunArgv(resolved.entry, args, invocation.kernelArgs, runOptions), mergedEnv, cwd);
 }
 
 async function rawExec(argv: string[], env: Record<string, string>, cwd: string): Promise<number> {
