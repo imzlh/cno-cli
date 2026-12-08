@@ -64,6 +64,11 @@ Strict module semantics apply uniformly: top-level return is invalid, top-level
 this has no receiver, and undeclared assignment is an error. CTS does not restore
 sloppy execution or CJS wrapper arguments through an alternate evaluator.
 
+TypeScript type-only declarations and exports are erased without creating
+runtime namespace properties. Value imports or forwards of erased types follow
+the ordinary open-export rules; reading an unpublished cell throws a
+ReferenceError instead of synthesizing an undefined value.
+
 Numeric `PayloadKind` selects JavaScript `0`, JSON `1`, WASM `2`, text `3` or
 bytes `4`. Payload adapters produce modules through the same graph. Numeric
 `ModuleOperation` selects static import `0`, dynamic import `1` or require `2`.
