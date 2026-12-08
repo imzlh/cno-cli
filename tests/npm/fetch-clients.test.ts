@@ -1,5 +1,6 @@
 import { ok, strictEqual } from 'node:assert';
 import { createServer } from 'node:http';
+import { withServer } from '../_helpers/network.ts';
 
 async function withJsonServer(fn: (url: string) => Promise<void>): Promise<void> {
     const server = createServer((req, res) => {
@@ -7,18 +8,7 @@ async function withJsonServer(fn: (url: string) => Promise<void>): Promise<void>
         res.end(JSON.stringify({ method: req.method, path: req.url, ok: true }));
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', resolve);
-    });
-
-    try {
-        const address = server.address();
-        ok(address && typeof address === 'object', 'server.address() should be an address object');
-        await fn(`http://127.0.0.1:${address.port}/probe`);
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    await withServer(server, (port) => fn(`http://127.0.0.1:${port}/probe`));
 }
 
 async function assertFetch(fetchFn: (url: string) => Promise<any>, url: string): Promise<void> {
@@ -58,18 +48,7 @@ async function withBehaviorServer(fn: (baseUrl: string) => Promise<void>): Promi
         res.end('missing');
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', resolve);
-    });
-
-    try {
-        const address = server.address();
-        ok(address && typeof address === 'object', 'server.address() should be an address object');
-        await fn(`http://127.0.0.1:${address.port}`);
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    await withServer(server, (port) => fn(`http://127.0.0.1:${port}`));
 }
 
 Deno.test({ name: 'undici@5: fetches JSON from a local http server', timeout: 30000 }, async () => {
