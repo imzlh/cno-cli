@@ -2,7 +2,7 @@ import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { createServer, request } from 'node:http';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { listenPort as listen, close } from '../_helpers/network';
+import { withServer } from '../_helpers/network';
 import { withTempDir } from '../_helpers/temp';
 
 async function withHttpServer(fn: (baseUrl: string) => Promise<void>): Promise<void> {
@@ -34,12 +34,7 @@ async function withHttpServer(fn: (baseUrl: string) => Promise<void>): Promise<v
         res.end('missing');
     });
 
-    try {
-        const port = await listen(server);
-        await fn(`http://127.0.0.1:${port}`);
-    } finally {
-        await close(server);
-    }
+    await withServer(server, (port) => fn(`http://127.0.0.1:${port}`));
 }
 
 Deno.test({ name: 'axios and got: follow redirects and send JSON bodies', timeout: 60000 }, async () => {
@@ -98,8 +93,7 @@ Deno.test({ name: 'form-data and busboy: stream multipart upload through node:ht
         req.pipe(bb);
     });
 
-    try {
-        const port = await listen(server);
+    await withServer(server, async (port) => {
         const form = new FormData();
         form.append('kind', 'compat');
         form.append('asset', Buffer.from('multipart-body'), { filename: 'asset.txt' });
@@ -125,9 +119,7 @@ Deno.test({ name: 'form-data and busboy: stream multipart upload through node:ht
 
         strictEqual(result.fields.kind, 'compat');
         strictEqual(result.files.asset, 'asset.txt:multipart-body');
-    } finally {
-        await close(server);
-    }
+    });
 });
 
 Deno.test({ name: 'tar: creates gzip archive and extracts files from disk', timeout: 60000 }, () => withTempDir('tar', async (root) => {
