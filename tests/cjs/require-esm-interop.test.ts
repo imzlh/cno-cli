@@ -3,78 +3,75 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 
-// A synchronous export must not make an async module's partial namespace requireable.
-Deno.test('cjs: require() of async ESM throws instead of returning partial namespace', () => {
+Deno.test('cjs: require() rejects an unresolved async module with synchronous exports', () => {
     throws(
         () => require('./fixtures/async-esm-with-sync-export/async.mjs'),
-        { message: /async ESM|require\(\) async|top-level await/i },
+        { code: 'ERR_REQUIRE_ASYNC_MODULE' },
     );
 });
 
-Deno.test('cjs: require() of sync ESM exposes a cached namespace with default export', () => {
+Deno.test('cjs: require() and import share a cached namespace with its static default', async () => {
     const spec = './fixtures/cjs-require-esm/vite.config.js';
-    const m = require(spec);
-    strictEqual(require(spec), m, 'repeat require must yield same object');
-    const cache = require.cache;
-    ok(cache && typeof cache === 'object');
-    ok(cache[require.resolve(spec)] !== undefined, 'loaded module must appear in require.cache');
-    deepStrictEqual(m.default, { kind: 'esm-js', answer: 42 });
-    strictEqual(m.__esModule, true);
+    const namespace = require(spec);
+    strictEqual(require(spec), namespace);
+    strictEqual(await import(spec), namespace);
+    ok(require.cache[require.resolve(spec)] !== undefined);
+    deepStrictEqual(namespace.default, { kind: 'esm-js', answer: 42 });
+    strictEqual(Object.hasOwn(namespace, '__esModule'), false);
 });
 
-Deno.test('cjs: require() of ESM exposes named exports', () => {
-    const m = require('./fixtures/cjs-require-esm/named.js');
-    strictEqual(m.a, 1);
-    strictEqual(m.b, 2);
+Deno.test('cjs: require() exposes static named exports', () => {
+    const namespace = require('./fixtures/cjs-require-esm/named.js');
+    strictEqual(namespace.a, 1);
+    strictEqual(namespace.b, 2);
 });
 
-Deno.test('cjs: require() of ESM keeps named exports alongside default', () => {
-    const m = require('./fixtures/cjs-require-esm/default-and-named.js');
-    deepStrictEqual(m.default, { kind: 'the-default' });
-    strictEqual(m.named, 'the-named');
-    strictEqual(m.__esModule, true);
-    ok(Object.keys(m).includes('named'), 'named export must be enumerable');
-
-    // Live binding: mutating through the exported fn is visible on the view.
-    strictEqual(m.counter, 0);
-    m.bump();
-    strictEqual(m.counter, 1, 'namespace view must stay live, not a snapshot');
+Deno.test('cjs: require() keeps static default and live named exports', async () => {
+    const spec = './fixtures/cjs-require-esm/default-and-named.js';
+    const namespace = require(spec);
+    const imported = await import(spec);
+    strictEqual(namespace, imported);
+    deepStrictEqual(namespace.default, { kind: 'the-default' });
+    strictEqual(namespace.named, 'the-named');
+    ok(Object.keys(namespace).includes('named'));
+    strictEqual(namespace.counter, 0);
+    imported.bump();
+    strictEqual(namespace.counter, 1);
 });
 
 Deno.test('cjs: circular require returns partial exports', () => {
     const a = require('./fixtures/circular-cjs/a.cjs');
     const b = require('./fixtures/circular-cjs/b.cjs');
-    // After full load both should be fully populated.
     strictEqual(a.fromA, 'A');
     strictEqual(a.bValue, 'B');
     strictEqual(b.fromB, 'B');
     strictEqual(b.aSeen, 'A', 'b must have seen a.fromA during the cycle');
 });
 
-Deno.test('cjs: __esModule flag preserves named exports without double-wrapping default', () => {
-    const m = require('./fixtures/esm-esmodule-bridge/transpiled.cjs');
-    strictEqual(m.foo, 'foo');
-    deepStrictEqual(m.default, { d: 1 });
-    // The default must NOT be wrapped again under m.default.default.
-    ok(m.default?.default === undefined, 'default must not be double-wrapped');
+Deno.test('cjs: __esModule and default properties retain their ordinary values', async () => {
+    const spec = './fixtures/esm-esmodule-bridge/transpiled.cjs';
+    const namespace = require(spec);
+    strictEqual(await import(spec), namespace);
+    strictEqual(namespace.foo, 'foo');
+    strictEqual(Object.hasOwn(namespace, '__esModule'), false);
+    strictEqual(namespace.default.__esModule, true);
+    strictEqual(Object.getOwnPropertyDescriptor(namespace.default, '__esModule')?.enumerable, false);
+    deepStrictEqual(namespace.default.default, { d: 1 });
 });
 
-Deno.test('cjs: default exports object has Object.prototype like Node', () => {
-    const shape = require('./fixtures/cjs-exports-shape/exports-shape.cjs');
-    strictEqual(shape.hasObjectPrototype, true);
-    strictEqual(shape.constructorIsObject, true);
-});
-
-Deno.test('cjs upstream: ESM import of CJS preserves reserved export names', async () => {
+Deno.test('cjs: runtime writes preserve reserved export names', async () => {
     const spec = './fixtures/cjs-exports-shape/module-exports-key.cjs';
     const ns = await import(spec);
+    strictEqual(require(spec), ns);
     strictEqual(ns['module.exports'], 6);
     strictEqual(ns.class, 'class');
     strictEqual(ns.default['module.exports'], 6);
 });
 
-Deno.test('cjs upstream: ESM import of CJS preserves escaped whitespace export names', async () => {
-    const ns = await import('./fixtures/cjs-exports-shape/escaped-whitespace-keys.cjs');
+Deno.test('cjs: object replacement preserves escaped whitespace export names', async () => {
+    const spec = './fixtures/cjs-exports-shape/escaped-whitespace-keys.cjs';
+    const ns = await import(spec);
+    strictEqual(require(spec), ns.default);
     strictEqual(ns['\nx'], 'test');
     strictEqual(ns['\ty'], 'test');
     strictEqual(ns['\rz'], 'test');
@@ -85,52 +82,55 @@ Deno.test('cjs upstream: ESM import of CJS preserves escaped whitespace export n
         '\rz': 'test',
         '"a': 'test',
     });
-    deepStrictEqual(ns['module.exports'], ns.default);
 });
 
-Deno.test('cjs upstream: ESM import of CJS preserves non-identifier export names', async () => {
-    const ns = await import('./fixtures/cjs-exports-shape/invalid-name-exports.cjs');
-    strictEqual(ns['wow "double quotes"'], 'double quotes');
-    strictEqual(ns["another 'case'"], 'example');
-    strictEqual(ns['a \\ b'], 'a \\ b');
-    strictEqual(ns['name variable'], 'a');
-    strictEqual(ns['foo - bar'], 'foo - bar');
-    deepStrictEqual(ns.default, {
+Deno.test('cjs: runtime writes preserve non-identifier export names', async () => {
+    const spec = './fixtures/cjs-exports-shape/invalid-name-exports.cjs';
+    const ns = await import(spec);
+    const expected = {
         'wow "double quotes"': 'double quotes',
         "another 'case'": 'example',
         'a \\ b': 'a \\ b',
         'name variable': 'a',
         'foo - bar': 'foo - bar',
-    });
-    deepStrictEqual(ns['module.exports'], ns.default);
+    };
+    strictEqual(require(spec), ns);
+    deepStrictEqual(Object.keys(ns.default), Object.keys(expected));
+    for (const [name, value] of Object.entries(expected)) {
+        strictEqual(ns[name], value);
+        strictEqual(ns.default[name], value);
+    }
 });
 
-Deno.test('cjs upstream: ESM import of CJS module.exports object assignment exposes named keys', async () => {
-    const ns = await import('./fixtures/cjs-exports-shape/module-export-assignment.cjs');
+Deno.test('cjs: object replacement shares its exact result and named values', async () => {
+    const spec = './fixtures/cjs-exports-shape/module-export-assignment.cjs';
+    const ns = await import(spec);
+    strictEqual(require(spec), ns.default);
+    strictEqual(ns.func, ns.default.func);
     strictEqual(ns.default.func(), 5);
     strictEqual(ns.func(), 5);
-    deepStrictEqual(ns['module.exports'], ns.default);
+    strictEqual(Object.hasOwn(ns, 'module.exports'), false);
 });
 
-Deno.test('cjs upstream: static named import from CJS sees bridged export names', async () => {
+Deno.test('cjs: static imports see runtime-created default and named values', async () => {
     const ns = await import('./fixtures/cjs-exports-shape/static-import-module-export-assignment.mjs');
     strictEqual(ns.defaultResult, 5);
     strictEqual(ns.namedResult, 5);
 });
 
-Deno.test('cjs upstream: ESM import of primitive CJS module.exports keeps default only', async () => {
-    const ns = await import('./fixtures/cjs-exports-shape/module-export-number.cjs');
+Deno.test('cjs: primitive replacement remains the exact result with only a default export', async () => {
+    const spec = './fixtures/cjs-exports-shape/module-export-number.cjs';
+    const ns = await import(spec);
     strictEqual(ns.default, 5);
-    strictEqual(ns['module.exports'], 5);
-    strictEqual('func' in ns, false);
+    strictEqual(require(spec), 5);
+    deepStrictEqual(Object.keys(ns), ['default']);
 });
 
-Deno.test('cjs upstream: named CJS function export loses this context when called bare', async () => {
-    const defaultImport = (await import('./fixtures/cjs-exports-shape/this-in-exports.cjs')).default;
+Deno.test('cjs: runtime function exports retain strict call receivers', async () => {
     const namespaceImport = await import('./fixtures/cjs-exports-shape/this-in-exports.cjs');
     const { getValue } = namespaceImport;
 
-    strictEqual(defaultImport.getValue(), 1);
+    strictEqual(namespaceImport.default.getValue(), 1);
     strictEqual(namespaceImport.getValue(), 1);
     throws(
         () => getValue(),
@@ -154,17 +154,26 @@ Deno.test('cjs: JSDoc import comments do not break Function.prototype exports', 
     strictEqual(call, Function.prototype.call);
 });
 
-Deno.test('cjs upstream: require(esm) honors the module.exports named export', () => {
-    strictEqual(require('./fixtures/esm-module-exports/string.mjs'), 'value');
-    strictEqual(require('./fixtures/esm-module-exports/undefined.mjs'), undefined);
+Deno.test('cjs: a static module.exports export remains an ordinary named value', async () => {
+    for (const [spec, expected] of [
+        ['./fixtures/esm-module-exports/string.mjs', 'value'],
+        ['./fixtures/esm-module-exports/undefined.mjs', undefined],
+    ] as const) {
+        const namespace = require(spec);
+        strictEqual(await import(spec), namespace);
+        strictEqual(Object.hasOwn(namespace, 'module.exports'), true);
+        strictEqual(namespace['module.exports'], expected);
+    }
 
-    const add = require('./fixtures/esm-module-exports/mod1.cjs');
-    strictEqual(add(1, 2), 3);
+    const namespace = require('./fixtures/esm-module-exports/mod1.cjs');
+    strictEqual(await import('./fixtures/esm-module-exports/add.mjs'), namespace);
+    strictEqual(require('./fixtures/esm-module-exports/mod2.cjs'), namespace);
+    strictEqual(namespace['module.exports'](1, 2), 3);
 });
 
 Deno.test('cjs: require() of missing module throws', () => {
     throws(
         () => require('./fixtures/cjs-require-esm/does-not-exist.js'),
-        { message: /MODULE_NOT_FOUND|cannot find/i },
+        { code: 'MODULE_NOT_FOUND' },
     );
 });

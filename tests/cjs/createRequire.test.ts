@@ -1,19 +1,24 @@
-import { ok } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { createRequire } from 'node:module';
+import { dirname } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-// ============================================================================
-// CJS ↔ ESM interop — require of ESM, import of CJS, createRequire
-// cno runtime does NOT define __dirname in ESM scope — verify that first.
-// ============================================================================
-
-Deno.test('cjs: __dirname is undefined in ESM scope', () => {
-    // cno runs test files as ESM, so __dirname is not injected.
-    // This is a deliberate difference from Node.js — document it.
-    ok(typeof __dirname === 'undefined');
+Deno.test('cjs: URL, filename and lexical require share module identity', async () => {
+    strictEqual(pathToFileURL(__filename).href, import.meta.url);
+    strictEqual(__dirname, dirname(__filename));
+    const fromUrl = createRequire(import.meta.url);
+    const fromFilename = createRequire(__filename);
+    const spec = './fixtures/cjs-require-esm/vite.config.js';
+    const namespace = await import(spec);
+    strictEqual(require(spec), namespace);
+    strictEqual(fromUrl(spec), namespace);
+    strictEqual(fromFilename(spec), namespace);
+    strictEqual(fromUrl.resolve(spec), require.resolve(spec));
+    strictEqual(fromFilename.resolve(spec), require.resolve(spec));
+    strictEqual(fromUrl('node:assert').ok, ok);
 });
 
-Deno.test('cjs: createRequire(import.meta.url) loads builtins through require', () => {
-    const { createRequire } = require('node:module');
-    const req = createRequire(import.meta.url);
-    const assert = req('node:assert');
-    assert.strictEqual(assert.ok, ok);
+Deno.test('cjs: source declarations shadow lexical module hosts', async () => {
+    const namespace = await import('./fixtures/lexical-host-shadowing.mjs');
+    deepStrictEqual(namespace.values, ['local:value', 'local-module', 'local-exports', 'local-file', 'local-dir']);
 });
