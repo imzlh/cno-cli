@@ -1,11 +1,11 @@
 import { ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
 import { runCno } from '../_helpers/npm-cli';
+import { withTempDir } from '../_helpers/temp.ts';
 
 Deno.test({ name: 'uvu bin: runs a directory test suite', timeout: 60000 }, async () => {
     await import('npm:uvu');
-    const dir = await Deno.makeTempDir({ prefix: 'cno-uvu-' });
-    try {
+    await withTempDir('uvu', async (dir) => {
         const testDir = join(dir, 'test');
         await Deno.mkdir(testDir);
         await Deno.writeTextFile(join(testDir, 'basic.mjs'), [
@@ -18,15 +18,12 @@ Deno.test({ name: 'uvu bin: runs a directory test suite', timeout: 60000 }, asyn
         const result = await runCno(['exec', 'uvu', '--', 'test'], { cwd: dir, cacheFlag: true });
         strictEqual(result.code, 0, result.stderr);
         ok(result.stdout.includes('Passed:    1'), result.stdout);
-    } finally {
-        await Deno.remove(dir, { recursive: true });
-    }
+    });
 });
 
 Deno.test({ name: 'tape bin: runs a CommonJS test file', timeout: 60000 }, async () => {
     await import('npm:tape');
-    const dir = await Deno.makeTempDir({ prefix: 'cno-tape-' });
-    try {
+    await withTempDir('tape', async (dir) => {
         await Deno.writeTextFile(join(dir, 'test.cjs'), [
             'const test = require("tape");',
             'test("adds", (t) => { t.equal(1 + 1, 2); t.end(); });',
@@ -35,15 +32,12 @@ Deno.test({ name: 'tape bin: runs a CommonJS test file', timeout: 60000 }, async
         const result = await runCno(['exec', 'tape', '--', 'test.cjs'], { cwd: dir, cacheFlag: true });
         strictEqual(result.code, 0, result.stderr);
         ok(result.stdout.includes('ok 1 should be strictly equal') || result.stdout.includes('# pass  1'), result.stdout);
-    } finally {
-        await Deno.remove(dir, { recursive: true });
-    }
+    });
 });
 
 Deno.test({ name: 'mocha bin: runs a CommonJS test file', timeout: 60000 }, async () => {
     await import('npm:mocha');
-    const dir = await Deno.makeTempDir({ prefix: 'cno-mocha-' });
-    try {
+    await withTempDir('mocha', async (dir) => {
         await Deno.writeTextFile(join(dir, 'test.cjs'), [
             'const assert = require("node:assert");',
             'describe("adds", function () {',
@@ -54,7 +48,5 @@ Deno.test({ name: 'mocha bin: runs a CommonJS test file', timeout: 60000 }, asyn
         const result = await runCno(['exec', 'mocha', '--', 'test.cjs'], { cwd: dir, cacheFlag: true });
         strictEqual(result.code, 0, result.stderr);
         ok(result.stdout.includes('1 passing'), result.stdout);
-    } finally {
-        await Deno.remove(dir, { recursive: true });
-    }
+    });
 });
