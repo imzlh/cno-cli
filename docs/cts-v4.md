@@ -124,9 +124,11 @@ means it returns the exact replacement. Static imports always observe namespace
 cells. Replacing the result slot does not erase or rewrite static exports.
 
 Enumerable writes through the initial exports proxy publish runtime names;
-module.exports replacement publishes its enumerable names and exact default
-result while preserving static-name precedence. Later mutation of an arbitrary
-replacement object does not turn that object into the initial publication proxy.
+object and function replacements publish their enumerable own names and exact
+default result while preserving static-name precedence. Primitive replacements
+remain the exact default/result value and do not synthesize names by boxing the
+primitive. Later mutation of an arbitrary replacement object does not turn that
+object into the initial publication proxy.
 
 The native namespace keeps stable identity and shared export cells. Runtime
 names are visible on their source namespace and through direct named imports or
