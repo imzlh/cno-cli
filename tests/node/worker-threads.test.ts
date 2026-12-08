@@ -534,20 +534,17 @@ Deno.test({ name: 'worker_threads: transfer preserves shared view backing across
     });
 });
 
-Deno.test({ name: 'worker_threads: Worker postMessage duplicate transfer throws before detach', timeout: 10000 }, async () => {
-    const src = `
+Deno.test({ name: 'worker_threads: Worker postMessage duplicate transfer throws before detach', timeout: 10000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
         parentPort.on('message', () => {});
-    `;
-    await withEvalWorker(src, async (worker) => {
-        const buffer = new ArrayBuffer(4);
-        throws(
-            () => worker.postMessage({ buffer }, [buffer, buffer]),
-            'duplicate transfer list entries must throw',
-        );
-        strictEqual(buffer.byteLength, 4);
-    });
-});
+    `, async (worker) => {
+    const buffer = new ArrayBuffer(4);
+    throws(
+        () => worker.postMessage({ buffer }, [buffer, buffer]),
+        'duplicate transfer list entries must throw',
+    );
+    strictEqual(buffer.byteLength, 4);
+}));
 
 for (const serializationFailure of [false, true]) {
     const name = serializationFailure
@@ -729,29 +726,25 @@ for (const source of ['Worker postMessage', 'workerData'] as const) {
     });
 }
 
-Deno.test({ name: 'worker_threads: parentPort postMessage transfer detaches worker ArrayBuffer', timeout: 10000 }, async () => {
-    const src = `
+Deno.test({ name: 'worker_threads: parentPort postMessage transfer detaches worker ArrayBuffer', timeout: 10000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
         const buffer = new ArrayBuffer(8);
         const view = new Uint8Array(buffer, 2, 3);
         view.set([21, 22, 23]);
         parentPort.postMessage({ view }, [buffer]);
         parentPort.postMessage({ afterDetach: buffer.byteLength });
-    `;
-    await withEvalWorker(src, async (worker) => {
-        const messages = await nextWorkerMessages<{ view?: Uint8Array; afterDetach?: number }>(worker, 2);
-        const received = messages[0].view;
-        ok(received instanceof Uint8Array);
-        strictEqual(received.byteOffset, 2);
-        strictEqual(received.length, 3);
-        strictEqual(received[1], 22);
-        strictEqual(received.buffer.byteLength, 8);
-        strictEqual(messages[1].afterDetach, 0);
-    });
-});
+    `, async (worker) => {
+    const messages = await nextWorkerMessages<{ view?: Uint8Array; afterDetach?: number }>(worker, 2);
+    const received = messages[0].view;
+    ok(received instanceof Uint8Array);
+    strictEqual(received.byteOffset, 2);
+    strictEqual(received.length, 3);
+    strictEqual(received[1], 22);
+    strictEqual(received.buffer.byteLength, 8);
+    strictEqual(messages[1].afterDetach, 0);
+}));
 
-Deno.test({ name: 'worker_threads: parentPort transfer failure is atomic inside the worker', timeout: 10000 }, async () => {
-    const src = `
+Deno.test({ name: 'worker_threads: parentPort transfer failure is atomic inside the worker', timeout: 10000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
         const buffer = new ArrayBuffer(8);
         new Uint8Array(buffer)[4] = 61;
@@ -766,33 +759,27 @@ Deno.test({ name: 'worker_threads: parentPort transfer failure is atomic inside 
             byteLength: buffer.byteLength,
             preserved: new Uint8Array(buffer)[4],
         });
-    `;
-    await withEvalWorker(src, async (worker) => {
-        const result = await nextWorkerMessage<{ errorName: string; byteLength: number; preserved: number }>(worker);
-        strictEqual(result.errorName, 'DataCloneError');
-        strictEqual(result.byteLength, 8);
-        strictEqual(result.preserved, 61);
-    });
-});
+    `, async (worker) => {
+    const result = await nextWorkerMessage<{ errorName: string; byteLength: number; preserved: number }>(worker);
+    strictEqual(result.errorName, 'DataCloneError');
+    strictEqual(result.byteLength, 8);
+    strictEqual(result.preserved, 61);
+}));
 
-Deno.test({ name: 'worker_threads: parentPort postMessage transfer-only ArrayBuffer detaches without payload reference', timeout: 10000 }, async () => {
-    const src = `
+Deno.test({ name: 'worker_threads: parentPort postMessage transfer-only ArrayBuffer detaches without payload reference', timeout: 10000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
         const buffer = new ArrayBuffer(4);
         new Uint8Array(buffer).set([1, 2, 3, 4]);
         parentPort.postMessage({ tag: 'buffer-only' }, [buffer]);
         parentPort.postMessage({ afterDetach: buffer.byteLength });
-    `;
-    await withEvalWorker(src, async (worker) => {
-        const messages = await nextWorkerMessages<{ tag?: string; buffer?: ArrayBuffer; afterDetach?: number }>(worker, 2);
-        strictEqual(messages[0].tag, 'buffer-only');
-        strictEqual('buffer' in messages[0], false);
-        strictEqual(messages[1].afterDetach, 0);
-    });
-});
+    `, async (worker) => {
+    const messages = await nextWorkerMessages<{ tag?: string; buffer?: ArrayBuffer; afterDetach?: number }>(worker, 2);
+    strictEqual(messages[0].tag, 'buffer-only');
+    strictEqual('buffer' in messages[0], false);
+    strictEqual(messages[1].afterDetach, 0);
+}));
 
-Deno.test({ name: 'worker_threads: parentPort postMessage preserves shared backing buffer without transfer', timeout: 10000 }, async () => {
-    const src = `
+Deno.test({ name: 'worker_threads: parentPort postMessage preserves shared backing buffer without transfer', timeout: 10000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
         const buffer = new ArrayBuffer(8);
         const a = new Uint8Array(buffer, 0, 4);
@@ -800,20 +787,17 @@ Deno.test({ name: 'worker_threads: parentPort postMessage preserves shared backi
         a.set([1, 2, 3, 4]);
         b.set([5, 6], 2);
         parentPort.postMessage({ a, b });
-    `;
-    await withEvalWorker(src, async (worker) => {
-        const received = await nextWorkerMessage<{ a: Uint8Array; b: Uint8Array }>(worker);
-        ok(received.a instanceof Uint8Array);
-        ok(received.b instanceof Uint8Array);
-        strictEqual(received.a.buffer, received.b.buffer);
-        strictEqual(received.a.byteOffset, 0);
-        strictEqual(received.b.byteOffset, 2);
-        strictEqual(received.b[3], 6);
-    });
-});
+    `, async (worker) => {
+    const received = await nextWorkerMessage<{ a: Uint8Array; b: Uint8Array }>(worker);
+    ok(received.a instanceof Uint8Array);
+    ok(received.b instanceof Uint8Array);
+    strictEqual(received.a.buffer, received.b.buffer);
+    strictEqual(received.a.byteOffset, 0);
+    strictEqual(received.b.byteOffset, 2);
+    strictEqual(received.b[3], 6);
+}));
 
-Deno.test({ name: 'worker_threads: parentPort postMessage clones structured data types', timeout: 10000 }, async () => {
-    const src = `
+Deno.test({ name: 'worker_threads: parentPort postMessage clones structured data types', timeout: 10000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
         class Box {
             constructor() { this.value = 74; }
@@ -840,33 +824,31 @@ Deno.test({ name: 'worker_threads: parentPort postMessage clones structured data
             map: new Map([[ref, 'value']]),
             set: new Set([ref]),
         });
-    `;
-    await withEvalWorker(src, async (worker) => {
-        const data = await nextWorkerMessage<{
-            date: Date; regex: RegExp; error: RangeError & { cause: { reason: string } };
-            instance: { value: number }; circular: { self: object }; ref: { id: number };
-            map: Map<object, string>; set: Set<object>;
-        }>(worker);
-        ok(data.date instanceof Date);
-        strictEqual(data.date.getTime(), 654321);
-        ok(data.regex instanceof RegExp);
-        strictEqual(data.regex.source, 'from-parent-port');
-        strictEqual(data.regex.flags, 'gi');
-        strictEqual(data.regex.lastIndex, 0);
-        ok(data.error instanceof RangeError);
-        strictEqual(data.error.name, 'RangeError');
-        strictEqual(data.error.message, 'bad worker payload');
-        strictEqual('code' in data.error, false);
-        strictEqual(data.error.cause.reason, 'worker-nested');
-        strictEqual(Object.getPrototypeOf(data.instance), Object.prototype);
-        strictEqual(data.instance.value, 74);
-        strictEqual(Object.getOwnPropertySymbols(data.instance).length, 0);
-        strictEqual(data.circular.self, data.circular);
-        const [mapKey] = data.map.keys();
-        strictEqual(mapKey, data.ref);
-        ok(data.set.has(data.ref));
-    });
-});
+    `, async (worker) => {
+    const data = await nextWorkerMessage<{
+        date: Date; regex: RegExp; error: RangeError & { cause: { reason: string } };
+        instance: { value: number }; circular: { self: object }; ref: { id: number };
+        map: Map<object, string>; set: Set<object>;
+    }>(worker);
+    ok(data.date instanceof Date);
+    strictEqual(data.date.getTime(), 654321);
+    ok(data.regex instanceof RegExp);
+    strictEqual(data.regex.source, 'from-parent-port');
+    strictEqual(data.regex.flags, 'gi');
+    strictEqual(data.regex.lastIndex, 0);
+    ok(data.error instanceof RangeError);
+    strictEqual(data.error.name, 'RangeError');
+    strictEqual(data.error.message, 'bad worker payload');
+    strictEqual('code' in data.error, false);
+    strictEqual(data.error.cause.reason, 'worker-nested');
+    strictEqual(Object.getPrototypeOf(data.instance), Object.prototype);
+    strictEqual(data.instance.value, 74);
+    strictEqual(Object.getOwnPropertySymbols(data.instance).length, 0);
+    strictEqual(data.circular.self, data.circular);
+    const [mapKey] = data.map.keys();
+    strictEqual(mapKey, data.ref);
+    ok(data.set.has(data.ref));
+}));
 
 Deno.test({ name: 'worker_threads: setEnvironmentData is visible to new workers', timeout: 10000 }, async () => {
     setEnvironmentData('cno-env-key', { a: 1 });
@@ -1099,8 +1081,7 @@ Deno.test({ name: 'worker_threads: moveMessagePortToContext returns a working Me
     }
 });
 
-Deno.test({ name: 'worker_threads: process.exit in worker is not catchable', timeout: 10000 }, async () => {
-    const src = `
+Deno.test({ name: 'worker_threads: process.exit in worker is not catchable', timeout: 10000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
         try {
             process.exit(0);
@@ -1108,15 +1089,10 @@ Deno.test({ name: 'worker_threads: process.exit in worker is not catchable', tim
             parentPort.postMessage({ caught: String(e && e.message || e) });
         }
         parentPort.postMessage({ afterExit: true });
-    `;
-    const worker = new Worker(src, { eval: true });
-    try {
-        const message = await Promise.race([
-            nextWorkerMessage(worker),
-            new Promise((resolve) => setTimeout(() => resolve(undefined), 150)),
-        ]);
-        strictEqual(message, undefined);
-    } finally {
-        await worker.terminate();
-    }
-});
+    `, async (worker) => {
+    const message = await Promise.race([
+        nextWorkerMessage(worker),
+        new Promise((resolve) => setTimeout(() => resolve(undefined), 150)),
+    ]);
+    strictEqual(message, undefined);
+}));
