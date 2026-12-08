@@ -12,47 +12,6 @@ function fakeBunFile(body, { exists = true, contentType = 'text/plain' } = {}) {
     };
 }
 
-test('serve params: captures one segment per ":name" and decodes it', async t => {
-    const mock = host(t, 43113);
-    const seen = [];
-    const server = serve({
-        routes: {
-            '/users/:id': request => {
-                seen.push(request.params);
-                return new Response(request.params.id);
-            },
-            '/posts/:postId/comments/:commentId': request =>
-                new Response(`${request.params.postId}|${request.params.commentId}`),
-            '/files/*': request => new Response(`wildcard:${new URL(request.url).pathname}`),
-        },
-    });
-    assert.equal(await (await mock.request('/users/42')).text(), '42');
-    assert.equal(await (await mock.request('/users/a%20b')).text(), 'a b');
-    assert.equal(await (await mock.request('/users/%E9%9B%AA')).text(), '雪');
-    // Malformed escapes stay raw instead of failing the match.
-    assert.equal(await (await mock.request('/users/%zz')).text(), '%zz');
-    assert.equal(await (await mock.request('/posts/7/comments/9')).text(), '7|9');
-    // One parameter never swallows more than its own segment.
-    for (const path of ['/users', '/users/', '/users/a/b', '/users//x', '/posts/7/comments']) {
-        assert.equal((await mock.request(path)).status, 404, path);
-    }
-    assert.equal(await (await mock.request('/files/')).text(), 'wildcard:/files/');
-    assert.equal(await (await mock.request('/files/a/b/c.txt')).text(), 'wildcard:/files/a/b/c.txt');
-    // '/files/*' matches under the prefix, not the bare prefix or siblings.
-    for (const path of ['/files', '/filesx', '/filesless/a']) {
-        assert.equal((await mock.request(path)).status, 404, path);
-    }
-    assert.equal(await (await mock.request('/files')).status, 404);
-    await server.stop();
-
-    assert.ok(seen.length >= 4);
-    for (const params of seen) {
-        assert.equal(Object.getPrototypeOf(params), Object.prototype, 'params stays a plain object');
-    }
-    // Every request gets its own params object.
-    assert.notEqual(seen[0], seen[1]);
-});
-
 test('serve params: request.params is a read-only non-enumerable own property', async t => {
     const mock = host(t, 43113);
     const observed = [];

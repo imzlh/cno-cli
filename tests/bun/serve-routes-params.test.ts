@@ -41,8 +41,12 @@ Deno.test({ name: 'bun: parameter and wildcard routes match real HTTP requests',
             fetch(new URL('/users', server.url)),
             fetch(new URL('/users/', server.url)),
             fetch(new URL('/users/a/b', server.url)),
+            fetch(new URL('/users//x', server.url)),
+            fetch(new URL('/posts/7/comments', server.url)),
             fetch(new URL('/files', server.url)),
+            fetch(new URL('/filesx', server.url)),
             fetch(new URL('/filesx/a', server.url)),
+            fetch(new URL('/filesless/a', server.url)),
             fetch(new URL('/legacy', server.url)),
         ]);
         for (const [index, response] of responses.entries()) {
@@ -56,7 +60,7 @@ Deno.test({ name: 'bun: parameter and wildcard routes match real HTTP requests',
         ]);
         deepStrictEqual(await Promise.all(concurrent.map(response => response.text())), ['user:1', 'user:2']);
         const concurrentParams = paramsSeen.slice(-2);
-        strictEqual(Object.getPrototypeOf(concurrentParams[0]), Object.prototype);
+        for (const params of paramsSeen) strictEqual(Object.getPrototypeOf(params), Object.prototype);
         strictEqual(concurrentParams[0] === concurrentParams[1], false);
     } finally {
         await server.stop();
