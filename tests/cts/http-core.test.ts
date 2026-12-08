@@ -422,11 +422,18 @@ Deno.test('http h1: a null request body ends at the head', async () => {
     ok(!dec(concat(writes)).includes('transfer-encoding: chunked\r\n'));
 });
 
-Deno.test('http h1: HEAD skips representation bytes and preserves the next response', async () => {
-    for (const method of ['HEAD', 'head']) {
+Deno.test('http h1: bodyless responses skip decoding and preserve the next response', async () => {
+    const cases = [
+        { method: 'HEAD', status: 200, framing: ['content-length', '42'], tail: '' },
+        { method: 'head', status: 200, framing: ['content-length', '42'], tail: '' },
+        { method: 'GET', status: 204, framing: ['content-length', '0'], tail: '' },
+        { method: 'GET', status: 304, framing: ['content-length', '42'], tail: '' },
+        { method: 'GET', status: 205, framing: ['transfer-encoding', 'chunked'], tail: '0\r\n\r\n' },
+    ] as const;
+    for (const { method, status, framing, tail } of cases) {
         const { socket, connection, writes } = await fakeH1Client(
             'HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n'
-            + 'HTTP/1.1 200 OK\r\nContent-Length: 42\r\nContent-Encoding: gzip\r\n\r\n'
+            + `HTTP/1.1 ${status} Example\r\n${framing[0]}: ${framing[1]}\r\nContent-Encoding: gzip\r\n\r\n${tail}`
             + 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok',
         );
         let closed = false;
@@ -439,8 +446,8 @@ Deno.test('http h1: HEAD skips representation bytes and preserves the next respo
             });
             const response = await stream.readMessage();
             if ('method' in response) throw new Error('expected an HTTP response');
-            strictEqual(response.status, 200);
-            deepStrictEqual(response.headers, [['content-length', '42'], ['content-encoding', 'gzip']]);
+            strictEqual(response.status, status);
+            deepStrictEqual(response.headers, [framing, ['content-encoding', 'gzip']]);
             strictEqual(response.body?.byteLength, 0);
 
             const next = await h1.client.request(connection, {
@@ -449,9 +456,9 @@ Deno.test('http h1: HEAD skips representation bytes and preserves the next respo
             });
             strictEqual(next.status, 200);
             strictEqual(dec(next.body!), 'ok');
-            strictEqual(closed, false, 'HEAD must preserve its keep-alive connection');
+            strictEqual(closed, false, 'a bodyless response must preserve its keep-alive connection');
             strictEqual(writes.length, 2);
-            ok(dec(writes[0]!).startsWith('HEAD /metadata HTTP/1.1\r\n'));
+            ok(dec(writes[0]!).startsWith(`${method.toUpperCase()} /metadata HTTP/1.1\r\n`));
             ok(dec(writes[1]!).startsWith('GET /next HTTP/1.1\r\n'));
         } finally {
             connection.close();
