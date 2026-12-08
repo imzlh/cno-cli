@@ -135,14 +135,16 @@ Deno.test('pack resolver: repeated static imports retain their edge occurrence',
         return originalResolveEdge.call(this, spec, parent, attributes);
     };
     try {
-        const shared = 'pack:/shared.ts';
+        const first = 'pack:/first.ts';
+        const second = 'pack:/second.ts';
         const sources = [
-            `import { value as first } from './same.ts';\nimport { value as second } from './same.ts';\nexport const result = first + ':' + second;\n`,
-            `export const value = 'shared';\n`,
+            `import { Shape } from './unused.ts';\ntype Alias = Shape;\nimport { value as first } from './same.ts';\nimport { value as second } from './same.ts';\nexport const result = first + ':' + second;\n`,
+            `export const value = 'first';\n`,
+            `export const value = 'second';\n`,
         ].map(source => new TextEncoder().encode(source));
         const ranges = new Map<string, { offset: number; length: number }>();
         let offset = 0;
-        for (const [id, source] of [[entry, sources[0]!], [shared, sources[1]!]] as const) {
+        for (const [id, source] of [[entry, sources[0]!], [first, sources[1]!], [second, sources[2]!]] as const) {
             ranges.set(id, { offset, length: source.byteLength });
             offset += source.byteLength;
         }
@@ -150,19 +152,20 @@ Deno.test('pack resolver: repeated static imports retain their edge occurrence',
         const profile = application.resolver.profileForRequest({ operation: 0 });
         const manifest: PackManifest = {
             entry,
-            modules: Object.fromEntries([entry, shared].map(id => [id, {
+            modules: Object.fromEntries([entry, first, second].map(id => [id, {
                 payloadKind: PayloadKind.JavaScript,
+                lang: 'ts' as const,
                 source: ranges.get(id)!,
             }])),
             edges: {
-                [entry]: [0, 1].map(occurrence => ({
-                    occurrence,
+                [entry]: [first, second].map((target, occurrence) => ({
+                    occurrence: occurrence + 1,
                     operation: 0,
                     specifier: './same.ts',
                     attributes: Object.freeze({}),
                     conditions: profile.conditions,
                     policyVersion: profile.policyVersion,
-                    target: shared,
+                    target,
                 })),
             },
         };
@@ -171,8 +174,8 @@ Deno.test('pack resolver: repeated static imports retain their edge occurrence',
         loadPack(packPath, application.resolver);
 
         const namespace = await application.runtime.evaluateEntry(entry, join(root, '<entry>'));
-        strictEqual(namespace.result, 'shared:shared');
-        strictEqual(occurrences.sort().join(','), '0,1');
+        strictEqual(namespace.result, 'first:second');
+        strictEqual(occurrences.sort().join(','), '1,2');
     } finally {
         PackHandler.prototype.resolveEdge = originalResolveEdge;
         application.cleanup();
