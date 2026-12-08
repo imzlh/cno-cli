@@ -44,6 +44,13 @@ function nextPortMessage<T = unknown>(port: MessagePort): Promise<T> {
     });
 }
 
+function closeMessageChannels(channels: MessageChannel[], transferred: MessageChannel[]): void {
+    for (const channel of channels) {
+        if (!transferred.includes(channel)) channel.port1.close();
+        channel.port2.close();
+    }
+}
+
 async function waitForQueuedMessages(worker: Worker): Promise<void> {
     const channel = new MessageChannel();
     const ready = Promise.withResolvers<void>();
@@ -1050,33 +1057,38 @@ Deno.test({ name: 'Worker: self.postMessage clones structured data types', timeo
 
 for (const useOptions of [false, true]) {
     Deno.test({ name: `Worker: transferred MessagePort relays messages (${useOptions ? 'options' : 'array'})`, timeout: 10000 }, async () => {
-        const file = writeWorker(`
+        const channels: MessageChannel[] = [];
+        const transferredChannels: MessageChannel[] = [];
+        try {
+            await withWorkerFile(`
             self.onmessage = (event) => {
                 const port = event.data.port;
                 port.onmessage = (message) => {
                     port.postMessage({ echo: message.data });
                 };
             };
-        `);
-        const worker = new Worker(file);
-        const channel = new MessageChannel();
-        try {
-            if (useOptions) worker.postMessage({ port: channel.port1 }, { transfer: [channel.port1] });
-            else worker.postMessage({ port: channel.port1 }, [channel.port1]);
-            const reply = nextPortMessage<{ echo: string }>(channel.port2);
-            const message = useOptions ? 'ping-options' : 'ping';
-            channel.port2.postMessage(message);
-            strictEqual((await reply).echo, message);
+            `, async (worker) => {
+                const currentChannel = new MessageChannel();
+                channels.push(currentChannel);
+                if (useOptions) worker.postMessage({ port: currentChannel.port1 }, { transfer: [currentChannel.port1] });
+                else worker.postMessage({ port: currentChannel.port1 }, [currentChannel.port1]);
+                transferredChannels.push(currentChannel);
+                const reply = nextPortMessage<{ echo: string }>(currentChannel.port2);
+                const message = useOptions ? 'ping-options' : 'ping';
+                currentChannel.port2.postMessage(message);
+                strictEqual((await reply).echo, message);
+            });
         } finally {
-            worker.terminate();
-            channel.port2.close();
-            unlinkSync(file);
+            closeMessageChannels(channels, transferredChannels);
         }
     });
 }
 
 Deno.test({ name: 'Worker: postMessage exposes transfer-only MessagePort in event.ports', timeout: 10000 }, async () => {
-    const file = writeWorker(`
+    const channels: MessageChannel[] = [];
+    const transferredChannels: MessageChannel[] = [];
+    try {
+        await withWorkerFile(`
         self.onmessage = (event) => {
             const port = event.ports[0];
             port.onmessage = (message) => {
@@ -1088,33 +1100,35 @@ Deno.test({ name: 'Worker: postMessage exposes transfer-only MessagePort in even
                 hasPayloadPort: 'port' in event.data,
             });
         };
-    `);
-    const worker = new Worker(file);
-    const channel = new MessageChannel();
-    try {
-        const ready = nextWorkerMessage<{ tag: string; portCount: number; hasPayloadPort: boolean }>(worker);
-        worker.postMessage({ tag: 'transfer-only' }, [channel.port1]);
-        throws(() => channel.port1.postMessage('after-transfer'),
-            'source port must be detached even when only listed in transfer');
-        const status = await ready;
-        strictEqual(status.tag, 'transfer-only');
-        strictEqual(status.portCount, 1);
-        strictEqual(status.hasPayloadPort, false);
-        throws(() => worker.postMessage({ tag: 'second' }, [channel.port1]),
-            'already transferred source port must not be transferable again');
+        `, async (worker) => {
+            const currentChannel = new MessageChannel();
+            channels.push(currentChannel);
+            const ready = nextWorkerMessage<{ tag: string; portCount: number; hasPayloadPort: boolean }>(worker);
+            worker.postMessage({ tag: 'transfer-only' }, [currentChannel.port1]);
+            transferredChannels.push(currentChannel);
+            throws(() => currentChannel.port1.postMessage('after-transfer'),
+                'source port must be detached even when only listed in transfer');
+            const status = await ready;
+            strictEqual(status.tag, 'transfer-only');
+            strictEqual(status.portCount, 1);
+            strictEqual(status.hasPayloadPort, false);
+            throws(() => worker.postMessage({ tag: 'second' }, [currentChannel.port1]),
+                'already transferred source port must not be transferable again');
 
-        const reply = nextPortMessage<{ echo: string }>(channel.port2);
-        channel.port2.postMessage('ping-transfer-only');
-        strictEqual((await reply).echo, 'ping-transfer-only');
+            const reply = nextPortMessage<{ echo: string }>(currentChannel.port2);
+            currentChannel.port2.postMessage('ping-transfer-only');
+            strictEqual((await reply).echo, 'ping-transfer-only');
+        });
     } finally {
-        worker.terminate();
-        channel.port2.close();
-        unlinkSync(file);
+        closeMessageChannels(channels, transferredChannels);
     }
 });
 
 Deno.test({ name: 'Worker: postMessage exposes multiple transferred ports in order', timeout: 10000 }, async () => {
-    const file = writeWorker(`
+    const channels: MessageChannel[] = [];
+    const transferredChannels: MessageChannel[] = [];
+    try {
+        await withWorkerFile(`
         self.onmessage = (event) => {
             const first = event.ports[0];
             const second = event.ports[1];
@@ -1130,29 +1144,31 @@ Deno.test({ name: 'Worker: postMessage exposes multiple transferred ports in ord
                 secondMatches: event.data.second === second,
             });
         };
-    `);
-    const worker = new Worker(file);
-    const first = new MessageChannel();
-    const second = new MessageChannel();
-    try {
-        const ready = nextWorkerMessage<{ length: number; firstMatches: boolean; secondMatches: boolean }>(worker);
-        worker.postMessage({ first: first.port1, second: second.port1 }, [first.port1, second.port1]);
-        const status = await ready;
-        strictEqual(status.length, 2);
-        ok(status.firstMatches);
-        ok(status.secondMatches);
+        `, async (worker) => {
+            const firstChannel = new MessageChannel();
+            channels.push(firstChannel);
+            const secondChannel = new MessageChannel();
+            channels.push(secondChannel);
+            const ready = nextWorkerMessage<{ length: number; firstMatches: boolean; secondMatches: boolean }>(worker);
+            worker.postMessage(
+                { first: firstChannel.port1, second: secondChannel.port1 },
+                [firstChannel.port1, secondChannel.port1],
+            );
+            transferredChannels.push(firstChannel, secondChannel);
+            const status = await ready;
+            strictEqual(status.length, 2);
+            ok(status.firstMatches);
+            ok(status.secondMatches);
 
-        const firstReply = nextPortMessage<{ from: string }>(first.port2);
-        const secondReply = nextPortMessage<{ from: string }>(second.port2);
-        first.port2.postMessage('one');
-        second.port2.postMessage('two');
-        strictEqual((await firstReply).from, 'first');
-        strictEqual((await secondReply).from, 'second');
+            const firstReply = nextPortMessage<{ from: string }>(firstChannel.port2);
+            const secondReply = nextPortMessage<{ from: string }>(secondChannel.port2);
+            firstChannel.port2.postMessage('one');
+            secondChannel.port2.postMessage('two');
+            strictEqual((await firstReply).from, 'first');
+            strictEqual((await secondReply).from, 'second');
+        });
     } finally {
-        worker.terminate();
-        first.port2.close();
-        second.port2.close();
-        unlinkSync(file);
+        closeMessageChannels(channels, transferredChannels);
     }
 });
 
@@ -1208,7 +1224,9 @@ for (const transferOnly of [false, true]) {
         ? 'exposes transfer-only MessagePort in event.ports'
         : 'transfers MessagePort to main';
     Deno.test({ name: `Worker: self.postMessage ${name}`, timeout: 10000 }, async () => {
-        const file = writeWorker(`
+        const transferred: MessagePort[] = [];
+        try {
+            await withWorkerFile(`
             const channel = new MessageChannel();
             let repeatError;
             channel.port1.onmessage = (event) => {
@@ -1220,40 +1238,39 @@ for (const transferOnly of [false, true]) {
             } catch (error) {
                 repeatError = error.name;
             }
-        `);
-        const worker = new Worker(file);
-        let transferred: MessagePort | null = null;
-        try {
-            const message = await new Promise<MessageEvent>((resolve, reject) => {
-                worker.onmessage = (event) => resolve(event);
-                worker.onerror = reject;
-            });
-            ok(message.ports[0] instanceof MessagePort);
-            if (transferOnly) {
-                strictEqual(message.data.tag, 'transfer-only');
-                strictEqual('port' in message.data, false);
-                strictEqual(message.ports.length, 1);
-            } else {
-                ok(message.data.port instanceof MessagePort);
-                strictEqual(message.data.port, message.ports[0]);
-            }
-            transferred = message.ports[0];
+            `, async (worker) => {
+                const message = await new Promise<MessageEvent>((resolve, reject) => {
+                    worker.onmessage = (event) => resolve(event);
+                    worker.onerror = reject;
+                });
+                ok(message.ports[0] instanceof MessagePort);
+                if (transferOnly) {
+                    strictEqual(message.data.tag, 'transfer-only');
+                    strictEqual('port' in message.data, false);
+                    strictEqual(message.ports.length, 1);
+                } else {
+                    ok(message.data.port instanceof MessagePort);
+                    strictEqual(message.data.port, message.ports[0]);
+                }
+                const transferredPort = message.ports[0];
+                transferred.push(transferredPort);
 
-            const reply = nextPortMessage<{ echo: string; repeatError: string }>(transferred);
-            transferred.postMessage('from-main');
-            const result = await reply;
-            strictEqual(result.echo, 'from-main');
-            strictEqual(result.repeatError, 'DataCloneError');
+                const reply = nextPortMessage<{ echo: string; repeatError: string }>(transferredPort);
+                transferredPort.postMessage('from-main');
+                const result = await reply;
+                strictEqual(result.echo, 'from-main');
+                strictEqual(result.repeatError, 'DataCloneError');
+            });
         } finally {
-            worker.terminate();
-            transferred?.close();
-            unlinkSync(file);
+            for (const port of transferred) port.close();
         }
     });
 }
 
 Deno.test({ name: 'Worker: self.postMessage exposes multiple transferred ports in order', timeout: 10000 }, async () => {
-    const file = writeWorker(`
+    const transferred: MessagePort[] = [];
+    try {
+        await withWorkerFile(`
         const first = new MessageChannel();
         const second = new MessageChannel();
         first.port1.onmessage = (event) => {
@@ -1263,37 +1280,36 @@ Deno.test({ name: 'Worker: self.postMessage exposes multiple transferred ports i
             second.port1.postMessage({ from: 'second', value: event.data });
         };
         self.postMessage({ first: first.port2, second: second.port2 }, [first.port2, second.port2]);
-    `);
-    const worker = new Worker(file);
-    const transferred: MessagePort[] = [];
-    try {
-        await new Promise<void>((resolve, reject) => {
-            worker.onmessage = (event) => {
-                ok(event.data.first instanceof MessagePort);
-                ok(event.data.second instanceof MessagePort);
-                strictEqual(event.ports.length, 2);
-                strictEqual(event.data.first, event.ports[0]);
-                strictEqual(event.data.second, event.ports[1]);
-                transferred.push(event.ports[0], event.ports[1]);
-                resolve();
-            };
-            worker.onerror = reject;
+        `, async (worker) => {
+            await new Promise<void>((resolve, reject) => {
+                worker.onmessage = (event) => {
+                    ok(event.data.first instanceof MessagePort);
+                    ok(event.data.second instanceof MessagePort);
+                    strictEqual(event.ports.length, 2);
+                    strictEqual(event.data.first, event.ports[0]);
+                    strictEqual(event.data.second, event.ports[1]);
+                    transferred.push(event.ports[0], event.ports[1]);
+                    resolve();
+                };
+                worker.onerror = reject;
+            });
+            const firstReply = nextPortMessage<{ from: string }>(transferred[0]);
+            const secondReply = nextPortMessage<{ from: string }>(transferred[1]);
+            transferred[0].postMessage('one');
+            transferred[1].postMessage('two');
+            strictEqual((await firstReply).from, 'first');
+            strictEqual((await secondReply).from, 'second');
         });
-        const firstReply = nextPortMessage<{ from: string }>(transferred[0]);
-        const secondReply = nextPortMessage<{ from: string }>(transferred[1]);
-        transferred[0].postMessage('one');
-        transferred[1].postMessage('two');
-        strictEqual((await firstReply).from, 'first');
-        strictEqual((await secondReply).from, 'second');
     } finally {
-        worker.terminate();
         for (const port of transferred) port.close();
-        unlinkSync(file);
     }
 });
 
 Deno.test({ name: 'Worker: transferred MessagePort relays ArrayBuffer transfers', timeout: 10000 }, async () => {
-    const file = writeWorker(`
+    const channels: MessageChannel[] = [];
+    const transferredChannels: MessageChannel[] = [];
+    try {
+        await withWorkerFile(`
         self.onmessage = (event) => {
             const port = event.data.port;
             port.onmessage = (message) => {
@@ -1307,30 +1323,29 @@ Deno.test({ name: 'Worker: transferred MessagePort relays ArrayBuffer transfers'
                 });
             };
         };
-    `);
-    const worker = new Worker(file);
-    const channel = new MessageChannel();
-    try {
-        worker.postMessage({ port: channel.port1 }, [channel.port1]);
-        const buffer = new ArrayBuffer(8);
-        const view = new Uint8Array(buffer, 2, 3);
-        view.set([41, 42, 43]);
-        const reply = nextPortMessage<{
-            isUint8Array: boolean; byteOffset: number; length: number;
-            second: number; bufferLength: number;
-        }>(channel.port2);
-        channel.port2.postMessage({ view }, [buffer]);
-        const data = await reply;
-        ok(data.isUint8Array);
-        strictEqual(data.byteOffset, 2);
-        strictEqual(data.length, 3);
-        strictEqual(data.second, 42);
-        strictEqual(data.bufferLength, 8);
-        strictEqual(buffer.byteLength, 0);
+        `, async (worker) => {
+            const currentChannel = new MessageChannel();
+            channels.push(currentChannel);
+            worker.postMessage({ port: currentChannel.port1 }, [currentChannel.port1]);
+            transferredChannels.push(currentChannel);
+            const buffer = new ArrayBuffer(8);
+            const view = new Uint8Array(buffer, 2, 3);
+            view.set([41, 42, 43]);
+            const reply = nextPortMessage<{
+                isUint8Array: boolean; byteOffset: number; length: number;
+                second: number; bufferLength: number;
+            }>(currentChannel.port2);
+            currentChannel.port2.postMessage({ view }, [buffer]);
+            const data = await reply;
+            ok(data.isUint8Array);
+            strictEqual(data.byteOffset, 2);
+            strictEqual(data.length, 3);
+            strictEqual(data.second, 42);
+            strictEqual(data.bufferLength, 8);
+            strictEqual(buffer.byteLength, 0);
+        });
     } finally {
-        worker.terminate();
-        channel.port2.close();
-        unlinkSync(file);
+        closeMessageChannels(channels, transferredChannels);
     }
 });
 
@@ -1339,26 +1354,35 @@ for (const duplicate of [false, true]) {
         ? 'Worker: duplicate MessagePort transfer throws before closing'
         : 'Worker: MessagePort without transfer list is rejected before closing';
     Deno.test({ name, timeout: 10000 }, async () => {
-        const file = writeWorker(`self.onmessage = () => {};`);
-        const worker = new Worker(file);
-        const channel = new MessageChannel();
+        const channels: MessageChannel[] = [];
+        const transferredChannels: MessageChannel[] = [];
         try {
-            if (duplicate) {
-                throws(() => worker.postMessage({ port: channel.port1 }, [channel.port1, channel.port1]),
-                    'duplicate transferred MessagePort must throw');
-            } else {
-                throws(() => worker.postMessage({ port: channel.port1 }),
-                    'MessagePort must be listed in the transfer list');
-            }
+            await withWorkerFile(`self.onmessage = () => {};`, async (worker) => {
+                const currentChannel = new MessageChannel();
+                channels.push(currentChannel);
+                if (duplicate) {
+                    throws(() => {
+                        worker.postMessage(
+                            { port: currentChannel.port1 },
+                            [currentChannel.port1, currentChannel.port1],
+                        );
+                        transferredChannels.push(currentChannel);
+                    },
+                        'duplicate transferred MessagePort must throw');
+                } else {
+                    throws(() => {
+                        worker.postMessage({ port: currentChannel.port1 });
+                        transferredChannels.push(currentChannel);
+                    },
+                        'MessagePort must be listed in the transfer list');
+                }
 
-            const got = nextPortMessage<string>(channel.port2);
-            channel.port1.postMessage('still-open');
-            strictEqual(await got, 'still-open');
+                const got = nextPortMessage<string>(currentChannel.port2);
+                currentChannel.port1.postMessage('still-open');
+                strictEqual(await got, 'still-open');
+            });
         } finally {
-            worker.terminate();
-            channel.port1.close();
-            channel.port2.close();
-            unlinkSync(file);
+            closeMessageChannels(channels, transferredChannels);
         }
     });
 }
