@@ -110,7 +110,7 @@ export type NetworkRequest = {
 	postData?: Uint8Array
 	callFrames?: ConsoleCallFrame[]
 } & (
-	| { source: 'fetch'; status?: number; resourceType?: 'Fetch' | 'XHR' }
+	| { source: 'fetch'; resourceType?: 'Fetch' | 'XHR' }
 	| { source: 'serve' }
 )
 
