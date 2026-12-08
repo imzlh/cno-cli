@@ -140,15 +140,12 @@ Deno.test('pack v5 integrity: source, artifact, and manifest tampering fail', ()
     const fx = fixture();
     const raw = parseRaw(fx.bytes);
     const entry = raw.manifest.modules['pack:/a.ts']!;
-    const editedBlob = Uint8Array.from(fx.bytes);
-    const artifactOffset = HEADER_LEN + raw.manifestLength + entry.artifact!.offset;
-    editedBlob[artifactOffset] = editedBlob[artifactOffset]! ^ 1;
-    throws(() => loadAll(editedBlob), /artifact digest mismatch/);
-
-    const editedSource = Uint8Array.from(fx.bytes);
-    const sourceOffset = HEADER_LEN + raw.manifestLength + entry.source.offset;
-    editedSource[sourceOffset] = editedSource[sourceOffset]! ^ 1;
-    throws(() => loadAll(editedSource), /source digest mismatch/);
+    for (const kind of ['artifact', 'source'] as const) {
+        const edited = Uint8Array.from(fx.bytes);
+        const offset = HEADER_LEN + raw.manifestLength + entry[kind]!.offset;
+        edited[offset] = edited[offset]! ^ 1;
+        throws(() => loadAll(edited), new RegExp(`${kind} digest mismatch`));
+    }
 
     const changedManifest = { ...raw.manifest, entry: 'pack:/b.ts' };
     throws(() => loadAll(rawWrite(changedManifest, raw.blob, { staleDigest: raw.headerDigest })),
