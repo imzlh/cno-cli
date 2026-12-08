@@ -1,17 +1,10 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
+import { runCno as runCli } from '../_helpers/cli-run.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
 async function runCno(root: string, args: string[], env: Record<string, string> = {}) {
-    const output = await new Deno.Command(Deno.execPath(), {
-        args, cwd: root, stdout: 'piped', stderr: 'piped',
-        env: { NODE_OPTIONS: '', CTS_SILENT: 'true', ...env },
-    }).output();
-    return {
-        code: output.code,
-        stdout: new TextDecoder().decode(output.stdout),
-        stderr: new TextDecoder().decode(output.stderr),
-    };
+    return runCli(args, root, { NODE_OPTIONS: '', ...env });
 }
 
 function probe(output: Awaited<ReturnType<typeof runCno>>) {
