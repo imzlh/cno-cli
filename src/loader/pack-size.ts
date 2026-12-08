@@ -69,10 +69,6 @@ export function sizeBucketForModule(id: string): string {
     return `${scheme}:${headEnd < 0 ? head : head.slice(0, headEnd)}`;
 }
 
-function rangeKey(offset: number, length: number): string {
-    return `${offset}\0${length}`;
-}
-
 /** Unique blob bytes per bucket (shared ranges counted once, first owner). */
 export function summarizePackSizes(manifest: PackManifest): PackSizeSummary {
     const seen = new Set<string>();
@@ -82,17 +78,12 @@ export function summarizePackSizes(manifest: PackManifest): PackSizeSummary {
         const bucket = sizeBucketForModule(id);
         let add = 0;
 
-        const main = rangeKey(entry.source.offset, entry.source.length);
-        if (!seen.has(main)) {
-            seen.add(main);
-            add += entry.source.length;
-        }
-        if (entry.artifact) {
-            const src = rangeKey(entry.artifact.offset, entry.artifact.length);
-            if (!seen.has(src)) {
-                seen.add(src);
-                add += entry.artifact.length;
-            }
+        for (const range of [entry.source, entry.artifact]) {
+            if (!range) continue;
+            const key = `${range.offset}\0${range.length}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            add += range.length;
         }
         if (add === 0) continue;
         groups.set(bucket, (groups.get(bucket) ?? 0) + add);
