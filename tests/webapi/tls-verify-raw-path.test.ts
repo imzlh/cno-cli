@@ -18,6 +18,9 @@ import type { Socket } from 'node:net';
 import { connectDirectTcp, getRawTlsOptions } from '../../cno/src/utils/http.ts';
 import { connectViaProxy, type ProxyConfig } from '../../cno/src/utils/proxy.ts';
 import { createServer, type Server as NetServer } from 'node:net';
+import { runCno } from '../_helpers/cli-run';
+import { close as closeServer } from '../_helpers/network';
+import { withTempDir } from '../_helpers/temp';
 
 const ssl = import.meta.use('ssl');
 
@@ -34,10 +37,6 @@ async function listenTls(commonName: string): Promise<Listening | null> {
         server.listen(0, '127.0.0.1', () => resolve((server.address() as { port: number }).port));
     });
     return port === null ? null : { server, port, cert };
-}
-
-function closeServer(server: Server | NetServer): Promise<void> {
-    return new Promise(resolve => server.close(() => resolve()));
 }
 
 /**
@@ -151,9 +150,10 @@ Deno.test({ name: 'raw TLS: direct https honours the rejectUnauthorized opt-out'
 Deno.test({ name: 'CLI certificate opt-out survives entry completion and timer work', timeout: 15000 }, async () => {
     const target = await listenTls('127.0.0.1');
     ok(target, 'TLS fixture must listen on loopback');
-    const tempDir = await Deno.makeTempDir({ prefix: 'cno-tls-lifetime-' });
-    const script = `${tempDir}/tls-child.mjs`;
-    await Deno.writeTextFile(script, `
+    try {
+        await withTempDir('tls-lifetime', async (tempDir) => {
+            const script = `${tempDir}/tls-child.mjs`;
+            await Deno.writeTextFile(script, `
         async function request(label) {
             try {
                 const response = await fetch('https://127.0.0.1:${target.port}/', {
@@ -167,23 +167,17 @@ Deno.test({ name: 'CLI certificate opt-out survives entry completion and timer w
         await request('entry');
         setTimeout(() => request('timer'), 25);
     `);
-    try {
-        for (const flags of [[], ['--skip-cert-verify']]) {
-            const output = await new Deno.Command(Deno.execPath(), {
-                args: [...flags, 'run', script],
-                env: {
+            for (const flags of [[], ['--skip-cert-verify']]) {
+                const { code, stdout, stderr } = await runCno([...flags, 'run', script], undefined, {
                     NODE_OPTIONS: '', HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '*',
                     http_proxy: '', https_proxy: '', all_proxy: '', no_proxy: '*',
-                },
-                stdout: 'piped', stderr: 'piped',
-            }).output();
-            const stdout = new TextDecoder().decode(output.stdout);
-            strictEqual(output.code, 0, stdout + new TextDecoder().decode(output.stderr));
-            const result = flags.length ? 'ok' : 'rejected';
-            deepStrictEqual(stdout.trim().split(/\r?\n/), [`TLS:entry:${result}`, `TLS:timer:${result}`]);
-        }
+                });
+                strictEqual(code, 0, stdout + stderr);
+                const result = flags.length ? 'ok' : 'rejected';
+                deepStrictEqual(stdout.trim().split(/\r?\n/), [`TLS:entry:${result}`, `TLS:timer:${result}`]);
+            }
+        });
     } finally {
-        await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
         await closeServer(target.server);
     }
 });

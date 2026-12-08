@@ -17,6 +17,7 @@ import { ok, strictEqual } from 'node:assert';
 import { createServer as createTlsServer, type Server } from 'node:tls';
 import type { Socket } from 'node:net';
 import { TcpSocket } from '@cnojs/http/socket';
+import { close as closeServer } from '../_helpers/network';
 
 const ssl = import.meta.use('ssl');
 const streams = import.meta.use('streams');
@@ -35,10 +36,6 @@ async function listenTls(commonName: string): Promise<Listening & { cert: string
         server.listen(0, '127.0.0.1', () => resolve((server.address() as { port: number }).port));
     });
     return port === null ? null : { server, port, cert };
-}
-
-function closeServer(server: Server): Promise<void> {
-    return new Promise(resolve => server.close(() => resolve()));
 }
 
 /**

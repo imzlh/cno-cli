@@ -7,6 +7,8 @@ import { deepStrictEqual, strictEqual, ok } from 'node:assert';
 import { createServer, type Server, type Socket } from 'node:net';
 import { getCurlInitHook as getCnoCurlInitHook, getRawConnectionHook, setRawConnectionHook } from '../../cno/src/utils/network-hooks.ts';
 import { getCurlInitHook as getCtsCurlInitHook } from '../../cts/src/utils/curl.ts';
+import { runCno } from '../_helpers/cli-run';
+import { withTempDir } from '../_helpers/temp';
 
 const curl = import.meta.use('curl');
 
@@ -268,31 +270,25 @@ Deno.test({ name: 'WebSocket reaches the env-named proxy', timeout: 20000 }, asy
  */
 Deno.test({ name: 'fetch reaches the env-named proxy (spawned binary)', timeout: 60000 }, async () => {
     const sink = await startSink();
-    const tempDir = await Deno.makeTempDir({ prefix: 'cno-envproxy-' });
-    const script = `${tempDir}/fetch-child.mjs`;
-    await Deno.writeTextFile(script, [
-        `try {`,
-        `  const r = await fetch('http://example.invalid/x', { signal: AbortSignal.timeout(8000) });`,
-        `  console.log('status=' + r.status);`,
-        `  await r.text().catch(() => undefined);`,
-        `} catch (e) { console.log('err=' + e.name); }`,
-        `console.log('REACHED END');`,
-    ].join('\n'));
     try {
-        const command = new Deno.Command(Deno.execPath(), {
-            args: ['--system-proxy', 'run', script],
-            env: childProxyEnv({ http: `http://127.0.0.1:${sink.port}` }),
-            stdout: 'piped',
-            stderr: 'piped',
+        await withTempDir('envproxy', async (tempDir) => {
+            const script = `${tempDir}/fetch-child.mjs`;
+            await Deno.writeTextFile(script, [
+                `try {`,
+                `  const r = await fetch('http://example.invalid/x', { signal: AbortSignal.timeout(8000) });`,
+                `  console.log('status=' + r.status);`,
+                `  await r.text().catch(() => undefined);`,
+                `} catch (e) { console.log('err=' + e.name); }`,
+                `console.log('REACHED END');`,
+            ].join('\n'));
+            const { stdout } = await runCno(['--system-proxy', 'run', script], undefined,
+                childProxyEnv({ http: `http://127.0.0.1:${sink.port}` }));
+            ok(stdout.includes('REACHED END'), `child did not finish: ${stdout}`);
+            strictEqual(sink.arrivals, 1, `fetch must go through the proxy; child said: ${stdout.trim()}`);
+            ok(sink.lines[0]?.startsWith('GET http://example.invalid/x'),
+                `absolute-form request expected, got ${JSON.stringify(sink.lines[0])}`);
         });
-        const output = await command.output();
-        const stdout = new TextDecoder().decode(output.stdout);
-        ok(stdout.includes('REACHED END'), `child did not finish: ${stdout}`);
-        strictEqual(sink.arrivals, 1, `fetch must go through the proxy; child said: ${stdout.trim()}`);
-        ok(sink.lines[0]?.startsWith('GET http://example.invalid/x'),
-            `absolute-form request expected, got ${JSON.stringify(sink.lines[0])}`);
     } finally {
-        await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
         await closeSink(sink);
     }
 });
@@ -300,8 +296,6 @@ Deno.test({ name: 'fetch reaches the env-named proxy (spawned binary)', timeout:
 Deno.test({ name: 'CLI proxy settings survive entry completion and timer work', timeout: 15000 }, async () => {
     const proxy = await startSink();
     const origin = await startSink();
-    const tempDir = await Deno.makeTempDir({ prefix: 'cno-proxy-lifetime-' });
-    const script = `${tempDir}/proxy-child.mjs`;
     const url = `http://127.0.0.1:${origin.port}`;
     const code = `
         function request(label) {
@@ -321,25 +315,23 @@ Deno.test({ name: 'CLI proxy settings survive entry completion and timer work', 
             console.error(error); process.exitCode = 1;
         }), 25);
     `;
-    await Deno.writeTextFile(script, code);
     try {
-        for (const command of [['run', script], ['eval', code]]) {
-            const output = await new Deno.Command(Deno.execPath(), {
-                args: ['--system-proxy', ...command],
-                env: { ...childProxyEnv({ http: `http://127.0.0.1:${proxy.port}` }), NODE_OPTIONS: '' },
-                stdout: 'piped', stderr: 'piped',
-            }).output();
-            const stdout = new TextDecoder().decode(output.stdout);
-            strictEqual(output.code, 0, stdout + new TextDecoder().decode(output.stderr));
-            deepStrictEqual(stdout.trim().split(/\r?\n/), ['PROXY:entry', 'PROXY:timer']);
-        }
-        strictEqual(origin.arrivals, 0, 'neither entry nor deferred requests may bypass the configured proxy');
-        deepStrictEqual(proxy.lines, [
-            `GET ${url}/entry HTTP/1.1`, `GET ${url}/timer HTTP/1.1`,
-            `GET ${url}/entry HTTP/1.1`, `GET ${url}/timer HTTP/1.1`,
-        ]);
+        await withTempDir('proxy-lifetime', async (tempDir) => {
+            const script = `${tempDir}/proxy-child.mjs`;
+            await Deno.writeTextFile(script, code);
+            for (const command of [['run', script], ['eval', code]]) {
+                const { code: exitCode, stdout, stderr } = await runCno(['--system-proxy', ...command], undefined,
+                    { ...childProxyEnv({ http: `http://127.0.0.1:${proxy.port}` }), NODE_OPTIONS: '' });
+                strictEqual(exitCode, 0, stdout + stderr);
+                deepStrictEqual(stdout.trim().split(/\r?\n/), ['PROXY:entry', 'PROXY:timer']);
+            }
+            strictEqual(origin.arrivals, 0, 'neither entry nor deferred requests may bypass the configured proxy');
+            deepStrictEqual(proxy.lines, [
+                `GET ${url}/entry HTTP/1.1`, `GET ${url}/timer HTTP/1.1`,
+                `GET ${url}/entry HTTP/1.1`, `GET ${url}/timer HTTP/1.1`,
+            ]);
+        });
     } finally {
-        await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
         await Promise.all([closeSink(proxy), closeSink(origin)]);
     }
 });
@@ -347,35 +339,28 @@ Deno.test({ name: 'CLI proxy settings survive entry completion and timer work', 
 Deno.test({ name: 'fetch system proxy selects HTTP_PROXY and HTTPS_PROXY independently', timeout: 60000 }, async () => {
     const httpProxy = await startSink();
     const httpsProxy = await startSink();
-    const tempDir = await Deno.makeTempDir({ prefix: 'cno-proxy-schemes-' });
-    const script = `${tempDir}/fetch-child.mjs`;
-    await Deno.writeTextFile(script, [
-        `for (const url of ['http://example.invalid/http', 'https://example.invalid/https']) {`,
-        `  try { await fetch(url, { signal: AbortSignal.timeout(8000) }); } catch {}`,
-        `}`,
-        `console.log('REACHED END');`,
-    ].join('\n'));
     try {
-        const command = new Deno.Command(Deno.execPath(), {
-            args: ['--system-proxy', 'run', script],
-            env: childProxyEnv({
+        await withTempDir('proxy-schemes', async (tempDir) => {
+            const script = `${tempDir}/fetch-child.mjs`;
+            await Deno.writeTextFile(script, [
+                `for (const url of ['http://example.invalid/http', 'https://example.invalid/https']) {`,
+                `  try { await fetch(url, { signal: AbortSignal.timeout(8000) }); } catch {}`,
+                `}`,
+                `console.log('REACHED END');`,
+            ].join('\n'));
+            const { stdout } = await runCno(['--system-proxy', 'run', script], undefined, childProxyEnv({
                 http: `http://127.0.0.1:${httpProxy.port}`,
                 https: `http://127.0.0.1:${httpsProxy.port}`,
-            }),
-            stdout: 'piped',
-            stderr: 'piped',
+            }));
+            ok(stdout.includes('REACHED END'), `child did not finish: ${stdout}`);
+            strictEqual(httpProxy.arrivals, 1, 'HTTP fetch must reach HTTP_PROXY');
+            strictEqual(httpsProxy.arrivals, 1, 'HTTPS fetch must reach HTTPS_PROXY');
+            ok(httpProxy.lines[0]?.startsWith('GET http://example.invalid/http'),
+                `HTTP proxy must receive an absolute-form request, got ${JSON.stringify(httpProxy.lines[0])}`);
+            ok(httpsProxy.lines[0]?.startsWith('CONNECT example.invalid:443'),
+                `HTTPS proxy must receive CONNECT, got ${JSON.stringify(httpsProxy.lines[0])}`);
         });
-        const output = await command.output();
-        const stdout = new TextDecoder().decode(output.stdout);
-        ok(stdout.includes('REACHED END'), `child did not finish: ${stdout}`);
-        strictEqual(httpProxy.arrivals, 1, 'HTTP fetch must reach HTTP_PROXY');
-        strictEqual(httpsProxy.arrivals, 1, 'HTTPS fetch must reach HTTPS_PROXY');
-        ok(httpProxy.lines[0]?.startsWith('GET http://example.invalid/http'),
-            `HTTP proxy must receive an absolute-form request, got ${JSON.stringify(httpProxy.lines[0])}`);
-        ok(httpsProxy.lines[0]?.startsWith('CONNECT example.invalid:443'),
-            `HTTPS proxy must receive CONNECT, got ${JSON.stringify(httpsProxy.lines[0])}`);
     } finally {
-        await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
         await Promise.all([closeSink(httpProxy), closeSink(httpsProxy)]);
     }
 });
