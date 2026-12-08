@@ -97,12 +97,7 @@ function localSpecifierSuffix(m: ScanModule): string {
     return suffix.startsWith('?') || suffix.startsWith('#') ? suffix : '';
 }
 
-interface ScanModule {
-    specPath: string;
-    baseSpecPath?: string;
-    localPath: string;
-    fileKind?: FileKind;
-}
+type ScanModule = ScanResult['modules'][number];
 
 interface ClassifiedModule {
     m: ScanModule;
