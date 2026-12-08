@@ -1,4 +1,4 @@
-import { ok, rejects, strictEqual } from 'node:assert';
+import { ok, rejects, strictEqual, throws } from 'node:assert';
 import { createConfig } from '../../cts/src/config.ts';
 import { codeForKind, err, ErrorKind, isResolutionMiss } from '../../cts/src/errors.ts';
 import { StepType } from '../../cts/src/flow.ts';
@@ -6,10 +6,11 @@ import { sourceLocationUrl } from '../../cts/src/load/location.ts';
 import { HttpHandler } from '../../cts/src/resolve/protocols/http.ts';
 import { registerModuleHooks } from '../../cts/src/module-hooks.ts';
 import { createStandaloneLoader } from '../../cts/src/runtime/standalone.ts';
+import { ModuleOperation } from '../../cts/src/types.ts';
 import { toFileUrl } from '../../cts/src/utils/path.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
-Deno.test('cts import: real hook errors preserve missing URLs, specific codes and failure kinds', async () => {
+Deno.test('cts import and require: missing errors preserve operation, specific codes and failure kinds', async () => {
     await withTempDir('import-error-codes', async root => {
         const directory = root.replaceAll('\\', '/');
         const parent = `${directory}/entry.js`;
@@ -28,9 +29,11 @@ Deno.test('cts import: real hook errors preserve missing URLs, specific codes an
         });
         try {
             const namespace = await loader.runtime.evaluateSourceEntry(
-                'export function probe(specifier) { return import(specifier); }', parent,
+                `export function probe(specifier) { return import(specifier); }
+                 export function requireProbe(specifier) { return require(specifier); }`, parent,
             );
             const probe = namespace.probe as (specifier: string) => Promise<unknown>;
+            const requireProbe = namespace.requireProbe as (specifier: string) => unknown;
             const missingUrl = toFileUrl(`${directory}/missing.js`);
             const suffix = '?redirect=./nested/../value#./part/../tail';
             for (const [specifier, expectedUrl] of [
@@ -51,6 +54,31 @@ Deno.test('cts import: real hook errors preserve missing URLs, specific codes an
                     return true;
                 });
             }
+            for (let attempt = 0; attempt < 2; attempt++) {
+                throws(() => requireProbe('./missing.js'), error => {
+                    ok(error instanceof Error);
+                    strictEqual(error.kind, ErrorKind.ModuleNotFound);
+                    strictEqual(Reflect.get(error, 'code'), 'MODULE_NOT_FOUND');
+                    const cause = Reflect.get(error, 'cause');
+                    ok(cause instanceof Error);
+                    strictEqual(Reflect.get(cause, 'code'), 'ENOENT');
+                    return true;
+                });
+                await rejects(() => loader.resolver.resolveAsync('./async-missing.js', parent, {
+                    operation: ModuleOperation.Require,
+                }), { code: 'MODULE_NOT_FOUND' });
+            }
+            throws(() => loader.resolver.resolve('./async-missing.js', parent, {
+                operation: ModuleOperation.Require,
+            }), { code: 'MODULE_NOT_FOUND' });
+            throws(() => loader.resolver.resolveForInspection('./missing.js', parent, {
+                operation: ModuleOperation.Require,
+            }), { code: 'MODULE_NOT_FOUND' });
+            throws(() => loader.resolver.resolve('./missing.js', parent), { code: 'ENOENT' });
+            throws(() => requireProbe('bun:missing-module-fixture'), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' });
+            Deno.writeTextFileSync(`${directory}/body-error.js`,
+                `Deno.readTextFileSync(${JSON.stringify(`${directory}/body-file-missing`)});`);
+            throws(() => requireProbe('./body-error.js'), { code: 'ENOENT' });
             await rejects(() => probe('cts-missing-package-fixture'), error => {
                 ok(error instanceof Error);
                 strictEqual(Reflect.get(error, 'code'), 'ERR_MODULE_NOT_FOUND');
