@@ -430,13 +430,11 @@ const url = import.meta.url;
 Deno.test('check values', () => {
   if (main !== false) throw new Error('import.meta.main must be false under test, got ' + main);
   if (typeof url !== 'string' || !url.includes('main.ts')) throw new Error('bad url ' + url);
-  console.log('import.meta.main: ' + main);
-  console.log('import.meta.url: ' + url);
+  console.log('META_TESTED');
 });
 `);
     strictEqual(code, 0, text);
-    ok(text.includes('import.meta.main: false'), text);
-    ok(text.includes('main.ts'), text);
+    ok(text.includes('META_TESTED'), text);
 });
 
 // specs/test/exit_code, exit_code2, exit_code3

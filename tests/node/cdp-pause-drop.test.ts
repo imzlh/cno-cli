@@ -18,48 +18,20 @@ import { WorkerEvent } from '../../src/inspector/shared/wire';
 import { PauseController } from '../../src/inspector/main/pause-controller';
 import { BreakReason } from '../../src/inspector/shared/native';
 
-/** Stand-in for the C DebugChannelMain handle. */
-function fakeDc(notifyResult: unknown) {
-    return {
-        notify: () => notifyResult,
-        reply: () => true,
-        waitRequest: () => null,
-        setActive: () => {},
-    };
-}
-
 const pipe = { postMessage: () => {} } as unknown as CModuleWorker.MessagePipe;
 
-Deno.test('pause: MainEndpoint.emit reports a dropped notify as false', () => {
-    // ring_push returned false (ring full) -> dc.notify returns false.
-    const server = new MainEndpoint(pipe, fakeDc(false) as never);
-    strictEqual(server.emit(WorkerEvent.Paused, { reason: 'other' }), false,
-        'a dropped Paused must be reported as false, not swallowed');
-});
-
-Deno.test('pause: MainEndpoint.emit reports a delivered notify as true', () => {
-    const server = new MainEndpoint(pipe, fakeDc(true) as never);
-    strictEqual(server.emit(WorkerEvent.Paused, { reason: 'other' }), true);
-});
-
-Deno.test('pause: a throwing notify is reported as dropped, not as success', () => {
-    const dc = {
-        notify: () => { throw new Error('channel gone'); },
-        reply: () => true,
-        waitRequest: () => null,
-        setActive: () => {},
-    };
-    const server = new MainEndpoint(pipe, dc as never);
-    strictEqual(server.emit(WorkerEvent.Paused, {}), false,
-        'a throwing notify must not be treated as delivered');
-});
-
-Deno.test('pause: a legacy undefined-returning notify is treated as delivered', () => {
-    // Back-compat: an older C binding that returns undefined must not be read as a
-    // drop, which would make every breakpoint silently fail to stop.
-    const server = new MainEndpoint(pipe, fakeDc(undefined) as never);
-    strictEqual(server.emit(WorkerEvent.Paused, {}), true,
-        'only an explicit false counts as a drop');
+Deno.test('pause: MainEndpoint.emit distinguishes delivery outcomes', () => {
+    const outcomes: Array<[string, () => unknown, boolean]> = [
+        ['dropped', () => false, false],
+        ['delivered', () => true, true],
+        ['throwing', () => { throw new Error('channel gone'); }, false],
+        ['legacy undefined', () => undefined, true],
+    ];
+    for (const [name, notify, expected] of outcomes) {
+        const dc = { notify, reply: () => true, waitRequest: () => null, setActive: () => {} };
+        const server = new MainEndpoint(pipe, dc as never);
+        strictEqual(server.emit(WorkerEvent.Paused, { reason: 'other' }), expected, name);
+    }
 });
 
 /**

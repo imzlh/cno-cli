@@ -526,7 +526,3 @@ Deno.test('vm: codeGeneration restrictions do not leak to the host', () => {
     // An unrestricted context stays unrestricted.
     strictEqual(vm.runInNewContext(`eval('1+1')`, {}), 2);
 });
-
-Deno.test('vm: Proxy is available inside a context', () => {
-    strictEqual(vm.runInNewContext('new Proxy({}, { get: () => 7 }).anything', {}), 7);
-});

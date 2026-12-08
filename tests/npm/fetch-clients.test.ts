@@ -2,23 +2,6 @@ import { ok, strictEqual } from 'node:assert';
 import { createServer } from 'node:http';
 import { withServer } from '../_helpers/network.ts';
 
-async function withJsonServer(fn: (url: string) => Promise<void>): Promise<void> {
-    const server = createServer((req, res) => {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ method: req.method, path: req.url, ok: true }));
-    });
-
-    await withServer(server, (port) => fn(`http://127.0.0.1:${port}/probe`));
-}
-
-async function assertFetch(fetchFn: (url: string) => Promise<any>, url: string): Promise<void> {
-    const response = await fetchFn(url);
-    strictEqual(response.status, 200);
-    const body = await response.json();
-    strictEqual(body.path, '/probe');
-    strictEqual(body.ok, true);
-}
-
 async function withBehaviorServer(fn: (baseUrl: string) => Promise<void>): Promise<void> {
     const server = createServer((req, res) => {
         if (req.url === '/redirect') {
@@ -51,29 +34,7 @@ async function withBehaviorServer(fn: (baseUrl: string) => Promise<void>): Promi
     await withServer(server, (port) => fn(`http://127.0.0.1:${port}`));
 }
 
-Deno.test({ name: 'undici@5: fetches JSON from a local http server', timeout: 30000 }, async () => {
-    const mod = await import('npm:undici@5.28.5');
-    await withJsonServer((url) => assertFetch(mod.fetch, url));
-});
-
-Deno.test({ name: 'node-fetch@2: CJS fetches JSON from a local http server', timeout: 30000 }, async () => {
-    const mod = await import('npm:node-fetch@2');
-    const fetchFn = mod.default ?? mod;
-    await withJsonServer((url) => assertFetch(fetchFn, url));
-});
-
-Deno.test({ name: 'node-fetch@3: ESM fetches JSON from a local http server', timeout: 30000 }, async () => {
-    const mod = await import('npm:node-fetch@3');
-    await withJsonServer((url) => assertFetch(mod.default, url));
-});
-
-Deno.test({ name: 'cross-fetch: fetches JSON from a local http server', timeout: 30000 }, async () => {
-    const mod = await import('npm:cross-fetch');
-    const fetchFn = mod.fetch ?? mod.default ?? mod;
-    await withJsonServer((url) => assertFetch(fetchFn, url));
-});
-
-Deno.test({ name: 'fetch clients: send POST bodies and follow redirects', timeout: 30000 }, async () => {
+Deno.test({ name: 'fetch clients: parse GET JSON, send POST bodies, and follow redirects', timeout: 30000 }, async () => {
     const nodeFetch2Mod = await import('npm:node-fetch@2');
     const nodeFetch3Mod = await import('npm:node-fetch@3');
     const crossFetchMod = await import('npm:cross-fetch');
@@ -87,6 +48,10 @@ Deno.test({ name: 'fetch clients: send POST bodies and follow redirects', timeou
 
     await withBehaviorServer(async (baseUrl) => {
         for (const [name, fetchFn] of clients) {
+            const getResponse = await fetchFn(`${baseUrl}/echo`);
+            strictEqual(getResponse.status, 200, `${name} GET should succeed`);
+            strictEqual((await getResponse.json()).method, 'GET', `${name} should parse GET JSON`);
+
             const redirected = await fetchFn(`${baseUrl}/redirect`);
             strictEqual(redirected.status, 200, `${name} should follow redirect`);
             strictEqual(await redirected.text(), 'redirect-ok', `${name} should read redirected body`);

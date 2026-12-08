@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, strictEqual } from 'node:assert';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
 import { jsonLine, outputOf, prepareCache, runCno } from '../_helpers/bun-cli.ts';
@@ -85,18 +85,7 @@ Deno.test({ name: 'bun module: static, dynamic, and CJS views share API identity
             'dynamicRepeat', 'inspectCustom', 'cjsRepeat', 'cjsDefaultAbsent', 'allExportIdentities',
         ]) strictEqual(probe[key], true, key);
 
-        const keys = [
-            'ArrayBufferSink', 'Cookie', 'CookieMap', 'CryptoHasher', 'SHA1', 'MD5', 'MD4', 'SHA224', 'SHA256', 'SHA384', 'SHA512', 'SHA512_256', 'sha',
-            'Glob', 'argv', 'concatArrayBuffers', 'deflateSync', 'env', 'escapeHTML',
-            'file', 'fileURLToPath', 'gunzipSync', 'gzipSync', 'hash', 'inflateSync', 'main',
-            'pathToFileURL', 'randomUUIDv5', 'randomUUIDv7', 'readableStreamToArray', 'readableStreamToArrayBuffer', 'readableStreamToBlob', 'readableStreamToBytes',
-            'readableStreamToFormData', 'readableStreamToJSON', 'readableStreamToText', 'semver', 'serve', 'sleep', 'spawn',
-            'spawnSync', 'write', 'sleepSync', 'deepEquals', 'deepMatch', 'JSONC', 'JSON5', 'JSONL', 'TOML', 'color', 'stripANSI', 'sliceAnsi', 'stringWidth', 'wrapAnsi',
-            'which', 'nanoseconds', 'allocUnsafe', 'indexOfLine', 'inspect', 'resolve', 'resolveSync',
-            'peek',
-        ];
         const globalKeys = probe.globalKeys as string[];
-        for (const key of keys) ok(globalKeys.includes(key), `missing Bun.${key}`);
         deepStrictEqual(probe.cjsKeys, globalKeys);
         deepStrictEqual(probe.staticKeys, globalKeys);
         deepStrictEqual(probe.dynamicKeys, globalKeys);

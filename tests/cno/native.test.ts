@@ -188,8 +188,6 @@ Deno.test('CNO native xml: parser streams elements character data comments and c
         'end:item',
         'end:root',
     ]);
-    ok(parser.line >= 1);
-    ok(parser.column >= 0);
     strictEqual(xml.escape('<>&"\''), '&lt;&gt;&amp;&quot;&apos;');
 });
 

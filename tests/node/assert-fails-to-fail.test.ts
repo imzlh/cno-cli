@@ -70,6 +70,16 @@ Deno.test({ name: 'assert: truthiness and equality assertions fail when they mus
     assert.strictEqual(NaN, NaN);
 });
 
+Deno.test('assert/strict: importing the strict entry preserves loose root assertions', async () => {
+    const strictModule = await import('node:assert/strict');
+    const strictAssert = strictModule.default;
+
+    assert.equal(1, '1');
+    mustFail("strict.equal(1,'1')", () => strictAssert.equal(1, '1'));
+    strictEqual(strictModule.equal, strictAssert.equal);
+    strictEqual(strictAssert.strict, strictAssert);
+});
+
 Deno.test({ name: 'assert: 0 and -0 are never conflated', timeout: 10000 }, () => {
     const zeroMismatch = mustFail('strictEqual(0,-0)', () => assert.strictEqual(0, -0));
     mustFail('strictEqual(-0,0)', () => assert.strictEqual(-0, 0));
