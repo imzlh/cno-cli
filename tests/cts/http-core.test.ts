@@ -422,6 +422,43 @@ Deno.test('http h1: a null request body ends at the head', async () => {
     ok(!dec(concat(writes)).includes('transfer-encoding: chunked\r\n'));
 });
 
+Deno.test('http h1: HEAD skips representation bytes and preserves the next response', async () => {
+    for (const method of ['HEAD', 'head']) {
+        const { socket, connection, writes } = await fakeH1Client(
+            'HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n'
+            + 'HTTP/1.1 200 OK\r\nContent-Length: 42\r\nContent-Encoding: gzip\r\n\r\n'
+            + 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok',
+        );
+        let closed = false;
+        socket.close = () => { closed = true; };
+        try {
+            const stream = connection.createStream();
+            await stream.writeHead({
+                method, url: '/metadata', headers: [['host', 'example.test']],
+                httpVersion: '1.1', body: null,
+            });
+            const response = await stream.readMessage();
+            if ('method' in response) throw new Error('expected an HTTP response');
+            strictEqual(response.status, 200);
+            deepStrictEqual(response.headers, [['content-length', '42'], ['content-encoding', 'gzip']]);
+            strictEqual(response.body?.byteLength, 0);
+
+            const next = await h1.client.request(connection, {
+                method: 'GET', url: '/next', headers: [['host', 'example.test']],
+                httpVersion: '1.1', body: null,
+            });
+            strictEqual(next.status, 200);
+            strictEqual(dec(next.body!), 'ok');
+            strictEqual(closed, false, 'HEAD must preserve its keep-alive connection');
+            strictEqual(writes.length, 2);
+            ok(dec(writes[0]!).startsWith('HEAD /metadata HTTP/1.1\r\n'));
+            ok(dec(writes[1]!).startsWith('GET /next HTTP/1.1\r\n'));
+        } finally {
+            connection.close();
+        }
+    }
+});
+
 Deno.test('http h1: request builder emits defaults without overriding explicit headers', () => {
     const body = enc('hello');
     const builder = new HttpRequestBuilder({
