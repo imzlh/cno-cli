@@ -48,63 +48,55 @@ async function asyncCodeOf(fn: () => Promise<unknown>): Promise<string> {
     }
 }
 
-Deno.test('fs errno: sync ENOENT family matches Node', async () => {
-    await withTempDir('fserrno-enoent', (dir) => {
-        const missing = join(dir, 'nope');
-        strictEqual(codeOf(() => fs.readFileSync(missing)), 'ENOENT');
-        strictEqual(codeOf(() => fs.openSync(missing, 'r')), 'ENOENT');
-        strictEqual(codeOf(() => fs.statSync(missing)), 'ENOENT');
-        strictEqual(codeOf(() => fs.truncateSync(missing, 0)), 'ENOENT');
-        strictEqual(codeOf(() => fs.chmodSync(missing, 0o644)), 'ENOENT');
-        strictEqual(codeOf(() => fs.realpathSync(missing)), 'ENOENT');
-        strictEqual(codeOf(() => fs.utimesSync(missing, 0, 0)), 'ENOENT');
-        strictEqual(codeOf(() => fs.copyFileSync(missing, join(dir, 'cp'))), 'ENOENT');
-        strictEqual(codeOf(() => fs.renameSync(missing, join(dir, 'dst'))), 'ENOENT');
-    });
-});
+Deno.test('fs errno: sync ENOENT family matches Node', () => withTempDir('fserrno-enoent', (dir) => {
+    const missing = join(dir, 'nope');
+    strictEqual(codeOf(() => fs.readFileSync(missing)), 'ENOENT');
+    strictEqual(codeOf(() => fs.openSync(missing, 'r')), 'ENOENT');
+    strictEqual(codeOf(() => fs.statSync(missing)), 'ENOENT');
+    strictEqual(codeOf(() => fs.truncateSync(missing, 0)), 'ENOENT');
+    strictEqual(codeOf(() => fs.chmodSync(missing, 0o644)), 'ENOENT');
+    strictEqual(codeOf(() => fs.realpathSync(missing)), 'ENOENT');
+    strictEqual(codeOf(() => fs.utimesSync(missing, 0, 0)), 'ENOENT');
+    strictEqual(codeOf(() => fs.copyFileSync(missing, join(dir, 'cp'))), 'ENOENT');
+    strictEqual(codeOf(() => fs.renameSync(missing, join(dir, 'dst'))), 'ENOENT');
+}));
 
-Deno.test('fs errno: sync EISDIR when a directory is used as a file', async () => {
-    await withTempDir('fserrno-eisdir', (dir) => {
-        const sub = join(dir, 'sub');
-        fs.mkdirSync(sub);
-        strictEqual(codeOf(() => fs.readFileSync(sub)), 'EISDIR');
-        strictEqual(codeOf(() => fs.openSync(sub, 'w')), 'EISDIR');
-    });
-});
+Deno.test('fs errno: sync EISDIR when a directory is used as a file', () => withTempDir('fserrno-eisdir', (dir) => {
+    const sub = join(dir, 'sub');
+    fs.mkdirSync(sub);
+    strictEqual(codeOf(() => fs.readFileSync(sub)), 'EISDIR');
+    strictEqual(codeOf(() => fs.openSync(sub, 'w')), 'EISDIR');
+}));
 
-Deno.test('fs errno: sync EEXIST / ENOTEMPTY / EPERM match Node', async () => {
-    await withTempDir('fserrno-eexist', (dir) => {
-        const sub = join(dir, 'sub');
-        fs.mkdirSync(sub);
-        strictEqual(codeOf(() => fs.mkdirSync(sub)), 'EEXIST');
+Deno.test('fs errno: sync EEXIST / ENOTEMPTY / EPERM match Node', () => withTempDir('fserrno-eexist', (dir) => {
+    const sub = join(dir, 'sub');
+    fs.mkdirSync(sub);
+    strictEqual(codeOf(() => fs.mkdirSync(sub)), 'EEXIST');
 
-        const file = join(dir, 'f.txt');
-        fs.writeFileSync(file, 'x');
-        strictEqual(codeOf(() => fs.linkSync(file, sub)), 'EEXIST');
+    const file = join(dir, 'f.txt');
+    fs.writeFileSync(file, 'x');
+    strictEqual(codeOf(() => fs.linkSync(file, sub)), 'EEXIST');
 
-        const nonEmpty = join(dir, 'ne');
-        fs.mkdirSync(nonEmpty);
-        fs.writeFileSync(join(nonEmpty, 'child'), 'x');
-        strictEqual(codeOf(() => fs.rmdirSync(nonEmpty)), 'ENOTEMPTY');
+    const nonEmpty = join(dir, 'ne');
+    fs.mkdirSync(nonEmpty);
+    fs.writeFileSync(join(nonEmpty, 'child'), 'x');
+    strictEqual(codeOf(() => fs.rmdirSync(nonEmpty)), 'ENOTEMPTY');
 
-        // unlink of a directory: EPERM on Windows per Node; the Linux unlink(2)
-        // syscall itself reports EISDIR, which Node passes through (measured
-        // v24.22.3). Expect the value Node actually produces on this OS.
-        strictEqual(codeOf(() => fs.unlinkSync(sub)), Deno.build.os === 'windows' ? 'EPERM' : 'EISDIR');
-    });
-});
+    // unlink of a directory: EPERM on Windows per Node; the Linux unlink(2)
+    // syscall itself reports EISDIR, which Node passes through (measured
+    // v24.22.3). Expect the value Node actually produces on this OS.
+    strictEqual(codeOf(() => fs.unlinkSync(sub)), Deno.build.os === 'windows' ? 'EPERM' : 'EISDIR');
+}));
 
-Deno.test('fs errno: sync ENOTDIR when a directory op targets a file', async () => {
-    await withTempDir('fserrno-enotdir', (dir) => {
-        const file = join(dir, 'f.txt');
-        fs.writeFileSync(file, 'x');
-        strictEqual(codeOf(() => fs.readdirSync(file)), 'ENOTDIR');
-        // Traversing *through* a file: the kernel reports ENOTDIR and Node
-        // passes it through unchanged (measured v24.22.3 on Linux; an older
-        // note claimed ENOENT here, which Node no longer produces).
-        strictEqual(codeOf(() => fs.readFileSync(join(file, 'sub'))), 'ENOTDIR');
-    });
-});
+Deno.test('fs errno: sync ENOTDIR when a directory op targets a file', () => withTempDir('fserrno-enotdir', (dir) => {
+    const file = join(dir, 'f.txt');
+    fs.writeFileSync(file, 'x');
+    strictEqual(codeOf(() => fs.readdirSync(file)), 'ENOTDIR');
+    // Traversing *through* a file: the kernel reports ENOTDIR and Node
+    // passes it through unchanged (measured v24.22.3 on Linux; an older
+    // note claimed ENOENT here, which Node no longer produces).
+    strictEqual(codeOf(() => fs.readFileSync(join(file, 'sub'))), 'ENOTDIR');
+}));
 
 Deno.test('fs errno: sync EBADF on fd syscalls with a bogus descriptor', () => {
     const BOGUS = 99999;
@@ -113,27 +105,24 @@ Deno.test('fs errno: sync EBADF on fd syscalls with a bogus descriptor', () => {
     strictEqual(codeOf(() => fs.closeSync(BOGUS)), 'EBADF');
 });
 
-Deno.test('fs errno: sync and async agree on code for the same failure', async () => {
-    await withTempDir('fserrno-parity', async (dir) => {
-        const missing = join(dir, 'nope');
-        const sub = join(dir, 'sub');
-        fs.mkdirSync(sub);
+Deno.test('fs errno: sync and async agree on code for the same failure', () => withTempDir('fserrno-parity', async (dir) => {
+    const missing = join(dir, 'nope');
+    const sub = join(dir, 'sub');
+    fs.mkdirSync(sub);
 
-        // Cases where Node itself reports the same code from both paths.
-        strictEqual(codeOf(() => fs.readFileSync(missing)), await asyncCodeOf(() => fsp.readFile(missing)));
-        strictEqual(codeOf(() => fs.statSync(missing)), await asyncCodeOf(() => fsp.stat(missing)));
-        strictEqual(codeOf(() => fs.readFileSync(sub)), await asyncCodeOf(() => fsp.readFile(sub)));
-        strictEqual(codeOf(() => fs.mkdirSync(sub)), await asyncCodeOf(() => fsp.mkdir(sub)));
-        strictEqual(codeOf(() => fs.unlinkSync(sub)), await asyncCodeOf(() => fsp.unlink(sub)));
-    });
-});
+    // Cases where Node itself reports the same code from both paths.
+    strictEqual(codeOf(() => fs.readFileSync(missing)), await asyncCodeOf(() => fsp.readFile(missing)));
+    strictEqual(codeOf(() => fs.statSync(missing)), await asyncCodeOf(() => fsp.stat(missing)));
+    strictEqual(codeOf(() => fs.readFileSync(sub)), await asyncCodeOf(() => fsp.readFile(sub)));
+    strictEqual(codeOf(() => fs.mkdirSync(sub)), await asyncCodeOf(() => fsp.mkdir(sub)));
+    strictEqual(codeOf(() => fs.unlinkSync(sub)), await asyncCodeOf(() => fsp.unlink(sub)));
+}));
 
-Deno.test('fs errno: sync readonly-attribute write is EPERM', async () => {
-    await withTempDir('fserrno-ro', (dir) => {
-        const ro = join(dir, 'ro.txt');
-        fs.writeFileSync(ro, 'ro');
-        fs.chmodSync(ro, 0o444);
-        try {
+Deno.test('fs errno: sync readonly-attribute write is EPERM', () => withTempDir('fserrno-ro', (dir) => {
+    const ro = join(dir, 'ro.txt');
+    fs.writeFileSync(ro, 'ro');
+    fs.chmodSync(ro, 0o444);
+    try {
         // Windows denies the write with ERROR_ACCESS_DENIED -> EACCES, but Node
         // reports EPERM for the read-only attribute specifically. POSIX reports
         // the kernel's EACCES on every variant (measured v24.22.3).
@@ -142,108 +131,97 @@ Deno.test('fs errno: sync readonly-attribute write is EPERM', async () => {
         strictEqual(codeOf(() => fs.openSync(ro, 'w')), roCode);
         strictEqual(codeOf(() => fs.appendFileSync(ro, 'z')), roCode);
         strictEqual(codeOf(() => fs.truncateSync(ro, 0)), roCode);
-            // A read-only open of the same file still succeeds.
-            fs.closeSync(fs.openSync(ro, 'r'));
-        } finally {
-            fs.chmodSync(ro, 0o666);
-        }
-    });
-});
+        // A read-only open of the same file still succeeds.
+        fs.closeSync(fs.openSync(ro, 'r'));
+    } finally {
+        fs.chmodSync(ro, 0o666);
+    }
+}));
 
-Deno.test('fs errno: sync rmdir on a non-directory matches Node', async () => {
-    await withTempDir('fserrno-rmdir', (dir) => {
-        const file = join(dir, 'f.txt');
-        fs.writeFileSync(file, 'x');
-        // POSIX rmdir(2) reports ENOTDIR and Node passes it through (measured
-        // v24.22.3 on Linux); Windows reports ENOENT — there is no *directory*
-        // by that name there.
-        strictEqual(codeOf(() => fs.rmdirSync(file)), Deno.build.os === 'windows' ? 'ENOENT' : 'ENOTDIR');
-        strictEqual(codeOf(() => fs.rmdirSync(join(dir, 'missing'))), 'ENOENT');
-    });
-});
+Deno.test('fs errno: sync rmdir on a non-directory matches Node', () => withTempDir('fserrno-rmdir', (dir) => {
+    const file = join(dir, 'f.txt');
+    fs.writeFileSync(file, 'x');
+    // POSIX rmdir(2) reports ENOTDIR and Node passes it through (measured
+    // v24.22.3 on Linux); Windows reports ENOENT — there is no *directory*
+    // by that name there.
+    strictEqual(codeOf(() => fs.rmdirSync(file)), Deno.build.os === 'windows' ? 'ENOENT' : 'ENOTDIR');
+    strictEqual(codeOf(() => fs.rmdirSync(join(dir, 'missing'))), 'ENOENT');
+}));
 
-Deno.test('fs errno: sync readlink on a non-symlink is EINVAL', async () => {
-    await withTempDir('fserrno-readlink', (dir) => {
-        const file = join(dir, 'f.txt');
-        fs.writeFileSync(file, 'x');
-        const sub = join(dir, 'sub');
-        fs.mkdirSync(sub);
-        const nonEmpty = join(dir, 'ne');
-        fs.mkdirSync(nonEmpty);
-        fs.writeFileSync(join(nonEmpty, 'child'), 'x');
+Deno.test('fs errno: sync readlink on a non-symlink is EINVAL', () => withTempDir('fserrno-readlink', (dir) => {
+    const file = join(dir, 'f.txt');
+    fs.writeFileSync(file, 'x');
+    const sub = join(dir, 'sub');
+    fs.mkdirSync(sub);
+    const nonEmpty = join(dir, 'ne');
+    fs.mkdirSync(nonEmpty);
+    fs.writeFileSync(join(nonEmpty, 'child'), 'x');
 
-        // The native sync layer throws a bare TypeError with a localized message
-        // and no errno for these; errno-fix classifies by probing the filesystem.
-        strictEqual(codeOf(() => fs.readlinkSync(file)), 'EINVAL');
-        strictEqual(codeOf(() => fs.readlinkSync(sub)), 'EINVAL');
-        strictEqual(codeOf(() => fs.readlinkSync(nonEmpty)), 'EINVAL');
-        strictEqual(codeOf(() => fs.readlinkSync(join(dir, 'missing'))), 'ENOENT');
-    });
-});
+    // The native sync layer throws a bare TypeError with a localized message
+    // and no errno for these; errno-fix classifies by probing the filesystem.
+    strictEqual(codeOf(() => fs.readlinkSync(file)), 'EINVAL');
+    strictEqual(codeOf(() => fs.readlinkSync(sub)), 'EINVAL');
+    strictEqual(codeOf(() => fs.readlinkSync(nonEmpty)), 'EINVAL');
+    strictEqual(codeOf(() => fs.readlinkSync(join(dir, 'missing'))), 'ENOENT');
+}));
 
-Deno.test('fs errno: sync EPERM when a directory blocks the destination', async () => {
-    await withTempDir('fserrno-blocked', (dir) => {
-        const file = join(dir, 'f.txt');
-        fs.writeFileSync(file, 'x');
-        const sub = join(dir, 'sub');
-        fs.mkdirSync(sub);
-        const nonEmpty = join(dir, 'ne');
-        fs.mkdirSync(nonEmpty);
-        fs.writeFileSync(join(nonEmpty, 'child'), 'x');
+Deno.test('fs errno: sync EPERM when a directory blocks the destination', () => withTempDir('fserrno-blocked', (dir) => {
+    const file = join(dir, 'f.txt');
+    fs.writeFileSync(file, 'x');
+    const sub = join(dir, 'sub');
+    fs.mkdirSync(sub);
+    const nonEmpty = join(dir, 'ne');
+    fs.mkdirSync(nonEmpty);
+    fs.writeFileSync(join(nonEmpty, 'child'), 'x');
 
-        // Node distinguishes by WHAT is in the way, and POSIX reports the
-        // kernel's EISDIR for a directory destination while Windows maps it to
-        // EPERM (measured v24.22.3 on Linux). Empty vs non-empty makes no
-        // difference.
-        const dirInTheWay = Deno.build.os === 'windows' ? 'EPERM' : 'EISDIR';
-        strictEqual(codeOf(() => fs.copyFileSync(file, sub)), dirInTheWay);
-        strictEqual(codeOf(() => fs.copyFileSync(file, nonEmpty)), dirInTheWay);
-        strictEqual(codeOf(() => fs.renameSync(file, nonEmpty)), dirInTheWay);
-        // link is the exception: an existing directory destination is EEXIST.
-        strictEqual(codeOf(() => fs.linkSync(file, nonEmpty)), 'EEXIST');
+    // Node distinguishes by WHAT is in the way, and POSIX reports the
+    // kernel's EISDIR for a directory destination while Windows maps it to
+    // EPERM (measured v24.22.3 on Linux). Empty vs non-empty makes no
+    // difference.
+    const dirInTheWay = Deno.build.os === 'windows' ? 'EPERM' : 'EISDIR';
+    strictEqual(codeOf(() => fs.copyFileSync(file, sub)), dirInTheWay);
+    strictEqual(codeOf(() => fs.copyFileSync(file, nonEmpty)), dirInTheWay);
+    strictEqual(codeOf(() => fs.renameSync(file, nonEmpty)), dirInTheWay);
+    // link is the exception: an existing directory destination is EEXIST.
+    strictEqual(codeOf(() => fs.linkSync(file, nonEmpty)), 'EEXIST');
 
-        // Only assert symlink where the host actually grants the privilege.
-        const probe = join(dir, 'probe-link');
-        let maySymlink = true;
-        try { fs.symlinkSync(file, probe); } catch { maySymlink = false; }
-        if (maySymlink) {
-            strictEqual(codeOf(() => fs.symlinkSync(file, sub)),
-                Deno.build.os === 'windows' ? 'EPERM' : 'EEXIST');
-            strictEqual(codeOf(() => fs.symlinkSync(file, nonEmpty)),
-                Deno.build.os === 'windows' ? 'EPERM' : 'EEXIST');
-            strictEqual(codeOf(() => fs.symlinkSync(file, file)), 'EEXIST');
-        }
-    });
-});
+    // Only assert symlink where the host actually grants the privilege.
+    const probe = join(dir, 'probe-link');
+    let maySymlink = true;
+    try { fs.symlinkSync(file, probe); } catch { maySymlink = false; }
+    if (maySymlink) {
+        strictEqual(codeOf(() => fs.symlinkSync(file, sub)),
+            Deno.build.os === 'windows' ? 'EPERM' : 'EEXIST');
+        strictEqual(codeOf(() => fs.symlinkSync(file, nonEmpty)),
+            Deno.build.os === 'windows' ? 'EPERM' : 'EEXIST');
+        strictEqual(codeOf(() => fs.symlinkSync(file, file)), 'EEXIST');
+    }
+}));
 
-Deno.test('fs errno: truncate of a directory reports the kernel errno', async () => {
-    await withTempDir('fserrno-trunc', (dir) => {
-        const sub = join(dir, 'sub');
-        fs.mkdirSync(sub);
-        // The kernel rejects truncate(2) on a directory with EISDIR and Node
-        // passes it through (measured v24.22.3). An older note claimed EINVAL,
-        // measured on a different libc/host.
-        strictEqual(codeOf(() => fs.truncateSync(sub, 0)), 'EISDIR');
-    });
-});
+Deno.test('fs errno: truncate of a directory reports the kernel errno', () => withTempDir('fserrno-trunc', (dir) => {
+    const sub = join(dir, 'sub');
+    fs.mkdirSync(sub);
+    // The kernel rejects truncate(2) on a directory with EISDIR and Node
+    // passes it through (measured v24.22.3). An older note claimed EINVAL,
+    // measured on a different libc/host.
+    strictEqual(codeOf(() => fs.truncateSync(sub, 0)), 'EISDIR');
+}));
 
-Deno.test('fs errno: promises errors expose a string code, never a raw UV number', async () => {
-    await withTempDir('fserrno-ptrunc', async (dir) => {
-        const sub = join(dir, 'sub');
-        fs.mkdirSync(sub);
+Deno.test('fs errno: promises errors expose a string code, never a raw UV number', () => withTempDir('fserrno-ptrunc', async (dir) => {
+    const sub = join(dir, 'sub');
+    fs.mkdirSync(sub);
 
-        // `fsp.truncate` opens then ftruncates. The ftruncate step used to reject
-        // unwrapped, so `code` arrived as the raw UV number (-4071) with errno and
-        // syscall undefined — every `err.code === 'EISDIR'` check failed silently.
-        strictEqual(await asyncCodeOf(() => fsp.truncate(sub, 0)), 'EISDIR');
+    // `fsp.truncate` opens then ftruncates. The ftruncate step used to reject
+    // unwrapped, so `code` arrived as the raw UV number (-4071) with errno and
+    // syscall undefined — every `err.code === 'EISDIR'` check failed silently.
+    strictEqual(await asyncCodeOf(() => fsp.truncate(sub, 0)), 'EISDIR');
 
-        // Same class of bug on the FileHandle: a closed handle used to reject with a
-        // bare Error carrying no `code` at all. Node reports EBADF.
-        const fh = await fsp.open(join(dir, 'f.txt'), 'w');
-        await fh.close();
-        strictEqual(await asyncCodeOf(() => fh.stat()), 'EBADF');
-    });
-});
+    // Same class of bug on the FileHandle: a closed handle used to reject with a
+    // bare Error carrying no `code` at all. Node reports EBADF.
+    const fh = await fsp.open(join(dir, 'f.txt'), 'w');
+    await fh.close();
+    strictEqual(await asyncCodeOf(() => fh.stat()), 'EBADF');
+}));
 
 /*
  * ---------------------------------------------------------------------------
@@ -297,30 +275,28 @@ Deno.test('fs errno: fd-syscall code does not depend on the preceding call', () 
  * so cno reported code UNKNOWN where Node reported success.
  * ---------------------------------------------------------------------------
  */
-Deno.test('fs errno: chown family matches Node per platform', async () => {
-    await withTempDir('fserrno-chown', (dir) => {
-        const file = join(dir, 'f.txt');
-        fs.writeFileSync(file, 'x');
-        // Windows: no POSIX uid/gid, so libuv's fs__chown family is a bare
-        // SET_REQ_RESULT(req, 0) no-op and Node succeeds for any target.
-        // POSIX: the real syscall runs, so an unprivileged chown to uid 0 is
-        // EPERM, a missing path is ENOENT and a bogus fd is EBADF (measured
-        // v24.22.3). Both are what Node produces; assert the platform's own.
-        const win = Deno.build.os === 'windows';
-        const noThrow = () => win ? 'NO-THROW' : 'EPERM';
-        strictEqual(codeOf(() => fs.chownSync(file, 0, 0)), noThrow());
-        strictEqual(codeOf(() => fs.chownSync(join(dir, 'missing'), 0, 0)),
-            win ? 'NO-THROW' : 'ENOENT');
-        strictEqual(codeOf(() => fs.lchownSync(file, 0, 0)), noThrow());
-        strictEqual(codeOf(() => fs.fchownSync(99999, 0, 0)),
-            win ? 'NO-THROW' : 'EBADF');
+Deno.test('fs errno: chown family matches Node per platform', () => withTempDir('fserrno-chown', (dir) => {
+    const file = join(dir, 'f.txt');
+    fs.writeFileSync(file, 'x');
+    // Windows: no POSIX uid/gid, so libuv's fs__chown family is a bare
+    // SET_REQ_RESULT(req, 0) no-op and Node succeeds for any target.
+    // POSIX: the real syscall runs, so an unprivileged chown to uid 0 is
+    // EPERM, a missing path is ENOENT and a bogus fd is EBADF (measured
+    // v24.22.3). Both are what Node produces; assert the platform's own.
+    const win = Deno.build.os === 'windows';
+    const noThrow = () => win ? 'NO-THROW' : 'EPERM';
+    strictEqual(codeOf(() => fs.chownSync(file, 0, 0)), noThrow());
+    strictEqual(codeOf(() => fs.chownSync(join(dir, 'missing'), 0, 0)),
+        win ? 'NO-THROW' : 'ENOENT');
+    strictEqual(codeOf(() => fs.lchownSync(file, 0, 0)), noThrow());
+    strictEqual(codeOf(() => fs.fchownSync(99999, 0, 0)),
+        win ? 'NO-THROW' : 'EBADF');
 
-        const fd = fs.openSync(file, 'r');
-        const verdict = codeOf(() => fs.fchownSync(fd, 0, 0));
-        fs.closeSync(fd);
-        strictEqual(verdict, noThrow());
-    });
-});
+    const fd = fs.openSync(file, 'r');
+    const verdict = codeOf(() => fs.fchownSync(fd, 0, 0));
+    fs.closeSync(fd);
+    strictEqual(verdict, noThrow());
+}));
 
 Deno.test('fs errno: no fs error exposes a numeric code', async () => {
     // The dangerous class: a numeric `code` silently fails every
@@ -424,48 +400,42 @@ Deno.test('fs errno: no fs error exposes a numeric code', async () => {
  * mod_fs.c:114 rather than by refusing the open.
  * ---------------------------------------------------------------------------
  */
-Deno.test('fs errno: unlink of a readonly file succeeds', async () => {
-    await withTempDir('fserrno-known', (dir) => {
-        const ro = join(dir, 'ro.txt');
-        fs.writeFileSync(ro, 'ro');
-        fs.chmodSync(ro, 0o444);
-        strictEqual(codeOf(() => fs.unlinkSync(ro)), 'NO-THROW');
-    });
-});
+Deno.test('fs errno: unlink of a readonly file succeeds', () => withTempDir('fserrno-known', (dir) => {
+    const ro = join(dir, 'ro.txt');
+    fs.writeFileSync(ro, 'ro');
+    fs.chmodSync(ro, 0o444);
+    strictEqual(codeOf(() => fs.unlinkSync(ro)), 'NO-THROW');
+}));
 
-Deno.test('fs errno: openSync(dir, r) returns a directory fd', async () => {
-    await withTempDir('fserrno-known2', (dir) => {
-        const sub = join(dir, 'sub');
-        fs.mkdirSync(sub);
-        const fd = fs.openSync(sub, 'r');
-        try {
-            // The fd must be a real directory handle, not merely non-negative.
-            strictEqual(fs.fstatSync(fd).isDirectory(), true);
-        } finally {
-            fs.closeSync(fd);
-        }
-        // readFileSync must still report EISDIR even though the open succeeds.
-        strictEqual(codeOf(() => fs.readFileSync(sub)), 'EISDIR');
-    });
-});
+Deno.test('fs errno: openSync(dir, r) returns a directory fd', () => withTempDir('fserrno-known2', (dir) => {
+    const sub = join(dir, 'sub');
+    fs.mkdirSync(sub);
+    const fd = fs.openSync(sub, 'r');
+    try {
+        // The fd must be a real directory handle, not merely non-negative.
+        strictEqual(fs.fstatSync(fd).isDirectory(), true);
+    } finally {
+        fs.closeSync(fd);
+    }
+    // readFileSync must still report EISDIR even though the open succeeds.
+    strictEqual(codeOf(() => fs.readFileSync(sub)), 'EISDIR');
+}));
 
 // fchmod must change the mode; a successful no-op cannot satisfy this contract.
 Deno.test({
     name: 'fs errno: fchmodSync applies the mode',
-    fn: async () => {
-        await withTempDir('fserrno-fchmod', (dir) => {
-            const f = join(dir, 'f.txt');
-            fs.writeFileSync(f, 'x');
-            fs.chmodSync(f, 0o666);
-            const fd = fs.openSync(f, 'r+');
-            try {
-                strictEqual(codeOf(() => fs.fchmodSync(fd, 0o444)), 'NO-THROW');
-                strictEqual((fs.fstatSync(fd).mode & 0o777).toString(8), '444');
-            } finally {
-                fs.closeSync(fd);
-            }
-            strictEqual((fs.statSync(f).mode & 0o777).toString(8), '444');
-            fs.chmodSync(f, 0o666);
-        });
-    },
+    fn: () => withTempDir('fserrno-fchmod', (dir) => {
+        const f = join(dir, 'f.txt');
+        fs.writeFileSync(f, 'x');
+        fs.chmodSync(f, 0o666);
+        const fd = fs.openSync(f, 'r+');
+        try {
+            strictEqual(codeOf(() => fs.fchmodSync(fd, 0o444)), 'NO-THROW');
+            strictEqual((fs.fstatSync(fd).mode & 0o777).toString(8), '444');
+        } finally {
+            fs.closeSync(fd);
+        }
+        strictEqual((fs.statSync(f).mode & 0o777).toString(8), '444');
+        fs.chmodSync(f, 0o666);
+    }),
 });
