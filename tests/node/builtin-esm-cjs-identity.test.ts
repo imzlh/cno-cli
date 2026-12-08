@@ -51,8 +51,6 @@ Deno.test('builtins: require() copy is an extensible ordinary object', () => {
         const cjs = require(name) as object;
         ok(Object.isExtensible(cjs),
             `require('${name}') must be extensible`);
-        ok(!Object.isSealed(cjs),
-            `require('${name}') must not be sealed`);
         ok(Object.prototype.toString.call(cjs) !== '[object Module]',
             `require('${name}') must not be a module namespace exotic object`);
     }

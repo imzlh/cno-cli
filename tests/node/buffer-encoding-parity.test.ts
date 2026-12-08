@@ -90,13 +90,13 @@ Deno.test('buffer: writeBigUInt64LE rejects a non-BigInt value', () => {
     for (const method of ['writeBigUInt64LE', 'writeBigUInt64BE',
                           'writeBigInt64LE', 'writeBigInt64BE'] as const) {
         const b = Buffer.alloc(16);
-        throws(() => (b[method] as (v: unknown, o: number) => number)('1', 0), {
-            name: 'TypeError',
-            message: 'Cannot mix BigInt and other types, use explicit conversions',
-        }, `${method} must reject a string`);
-        throws(() => (b[method] as (v: unknown, o: number) => number)(1, 0), {
-            name: 'TypeError',
-        }, `${method} must reject a number`);
+        for (const [value, expected, label] of [
+            ['1', { name: 'TypeError', message: 'Cannot mix BigInt and other types, use explicit conversions' }, 'string'],
+            [1, { name: 'TypeError' }, 'number'],
+        ] as const) {
+            throws(() => (b[method] as (v: unknown, o: number) => number)(value, 0), expected,
+                `${method} must reject a ${label}`);
+        }
         // Nothing may have been written.
         strictEqual(b.toString('hex'), '0'.repeat(32), `${method} must not write`);
     }
@@ -126,41 +126,36 @@ Deno.test('buffer: BigInt writers validate the offset before the value type', ()
 // Node is not uniform here. Each assertion below is a measured cell; an
 // "obvious" uniform ordering was wrong on hundreds of cases.
 
-Deno.test('buffer: 8-bit writers report a bad offset type before a bad value range', () => {
+Deno.test('buffer: integer writers retain their measured offset/value validation order', () => {
     const b = Buffer.alloc(8);
-    throws(() => (b.writeUInt8 as (v: number, o: unknown) => number)(256, null),
-           { code: 'ERR_INVALID_ARG_TYPE' }, 'writeUInt8: offset type wins');
-    throws(() => (b.writeInt8 as (v: number, o: unknown) => number)(255, null),
-           { code: 'ERR_INVALID_ARG_TYPE' }, 'writeInt8: offset type wins');
-    // ...but the value range still wins when the offset is fine.
+    const cases: Array<[string, number, string, string]> = [
+        ['writeUInt8', 256, 'ERR_INVALID_ARG_TYPE', 'offset type wins'],
+        ['writeInt8', 255, 'ERR_INVALID_ARG_TYPE', 'offset type wins'],
+        ['writeUInt16LE', 65536, 'ERR_OUT_OF_RANGE', 'value range wins'],
+        ['writeUInt32LE', 4294967296, 'ERR_OUT_OF_RANGE', 'value range wins'],
+        ['writeInt16BE', 32768, 'ERR_OUT_OF_RANGE', 'value range wins'],
+    ];
+    for (const [method, value, code, precedence] of cases) {
+        throws(() => (b[method as keyof Buffer] as (v: number, o: unknown) => number)(value, null),
+            { code }, `${method}: ${precedence}`);
+    }
+    // The 8-bit value range still wins when its offset is valid.
     throws(() => b.writeUInt8(256, 0), { code: 'ERR_OUT_OF_RANGE' });
-});
-
-Deno.test('buffer: 16/32-bit writers report a bad value range before a bad offset', () => {
-    const b = Buffer.alloc(8);
-    // The REVERSE of the 8-bit rule. This is the cell an unconditional hoist broke.
-    throws(() => (b.writeUInt16LE as (v: number, o: unknown) => number)(65536, null),
-           { code: 'ERR_OUT_OF_RANGE' }, 'writeUInt16LE: value range wins');
-    throws(() => (b.writeUInt32LE as (v: number, o: unknown) => number)(4294967296, null),
-           { code: 'ERR_OUT_OF_RANGE' }, 'writeUInt32LE: value range wins');
-    throws(() => (b.writeInt16BE as (v: number, o: unknown) => number)(32768, null),
-           { code: 'ERR_OUT_OF_RANGE' }, 'writeInt16BE: value range wins');
 });
 
 Deno.test('buffer: variable-width reads — undefined offset outranks a bad byteLength', () => {
     const b = Buffer.alloc(8);
+    const cases: Array<[unknown, number, string, string]> = [
+        [undefined, 0, 'ERR_INVALID_ARG_TYPE', 'undefined offset wins'],
+        [null, 0, 'ERR_OUT_OF_RANGE', 'null offset loses to byteLength'],
+        [{}, 7, 'ERR_OUT_OF_RANGE', 'object offset loses to byteLength'],
+        [null, 3, 'ERR_INVALID_ARG_TYPE', 'null offset with valid byteLength'],
+    ];
     for (const method of ['readUIntLE', 'readUIntBE', 'readIntLE', 'readIntBE'] as const) {
-        // undefined offset wins...
-        throws(() => (b[method] as (o: unknown, bl: number) => number)(undefined, 0),
-               { code: 'ERR_INVALID_ARG_TYPE' }, `${method}: undefined offset wins`);
-        // ...but every OTHER bad offset loses to the byteLength check.
-        throws(() => (b[method] as (o: unknown, bl: number) => number)(null, 0),
-               { code: 'ERR_OUT_OF_RANGE' }, `${method}: null offset loses to byteLength`);
-        throws(() => (b[method] as (o: unknown, bl: number) => number)({}, 7),
-               { code: 'ERR_OUT_OF_RANGE' }, `${method}: object offset loses to byteLength`);
-        // A valid byteLength then validates the offset normally.
-        throws(() => (b[method] as (o: unknown, bl: number) => number)(null, 3),
-               { code: 'ERR_INVALID_ARG_TYPE' }, `${method}: null offset with valid byteLength`);
+        for (const [offset, byteLength, code, precedence] of cases) {
+            throws(() => (b[method] as (o: unknown, bl: number) => number)(offset, byteLength),
+                { code }, `${method}: ${precedence}`);
+        }
     }
 });
 

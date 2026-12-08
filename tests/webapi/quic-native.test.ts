@@ -126,7 +126,6 @@ Deno.test({
         try { conn.openStream(true); } catch { /* may throw or no-op */ }
         try { conn.close(); } catch { /* */ }
         try { peer?.close(); } catch { /* */ }
-        ok(true);
     } finally {
         try { conn?.close(); } catch { /* already closed */ }
         try { peer?.close(); } catch { /* already closed */ }
