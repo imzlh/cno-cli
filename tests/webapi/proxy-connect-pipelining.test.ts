@@ -18,14 +18,14 @@
  */
 
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
-import { createServer, type Server, type Socket } from 'node:net';
+import { createServer, type Socket } from 'node:net';
 import { openTcp } from '../../cno/src/utils/http.ts';
 import { prependTunnelBytes, readHttpHead } from '../../cno/src/utils/proxy.ts';
+import { concatBytes } from '../_helpers/bytes';
 import { close as closeServer } from '../_helpers/network.ts';
+import { listenServer, type ListeningServer } from '../_helpers/proxy-fixture';
 
 const CONNECT_HEAD = 'HTTP/1.1 200 Connection Established\r\n\r\n';
-
-interface ListeningServer { server: Server; port: number; }
 
 async function listenProxy(answer: (socket: Socket, request: string) => void): Promise<ListeningServer | null> {
     const server = createServer(socket => {
@@ -39,14 +39,7 @@ async function listenProxy(answer: (socket: Socket, request: string) => void): P
         socket.on('data', onData);
         socket.on('error', () => socket.destroy());
     });
-    try {
-        await new Promise<void>((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
-    } catch (error) {
-        // Sandboxes that forbid listening must not turn into a false failure.
-        if (String(error).includes('EPERM') || String(error).includes('operation not permitted')) return null;
-        throw error;
-    }
-    return { server, port: (server.address() as { port: number }).port };
+    return listenServer(server);
 }
 
 /** Deterministic payload: byte i is (i % 251), so any truncation or reorder shows up. */
@@ -83,10 +76,7 @@ async function readAtMost(socket: Awaited<ReturnType<typeof openTcp>>, size: num
         parts.push(chunk);
         total += chunk.length;
     }
-    const joined = new Uint8Array(total);
-    let offset = 0;
-    for (const part of parts) { joined.set(part, offset); offset += part.length; }
-    return joined;
+    return concatBytes(parts);
 }
 
 for (const size of [0, 16, 4095]) {
