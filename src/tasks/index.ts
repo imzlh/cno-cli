@@ -1,5 +1,5 @@
 import { basename, dirname, joinPaths, normalizePath, pathRoot, toPosixPath, readText, stripJsonc, safeParse, errMsg, matchLatestVersion, latestVersion, compareVersions, log, findLocalBin, WIN_BIN_EXTS, isWindows, hashString, isValidNpmPackageName, isOpaqueNpmDependencyRange, npmDepTarget } from '../../cts/src/utils';
-import { nodeCommandArgv, scanShellCommand, resolveWinBinEntry, resolveUnixBinEntry, type CommandSegment } from './shell';
+import { nodeCommandArgv, scanShellCommand, resolveWinBinEntry, resolveUnixBinEntry, taskBinPaths, type CommandSegment } from './shell';
 import { expandArgv, expandRedirectTarget, parseTaskScript, type TaskCommand, type TaskPipeline } from './task-shell';
 import { applyShellBuiltin, shellBuiltinNeedsShell, type ShellSession } from './shell-session';
 import { LockStore } from '../../cts/src/lock';
@@ -530,17 +530,7 @@ export function taskShellEnv(env: Record<string, string>, cwd: string): Record<s
     const sep = isWindows ? ';' : ':';
     // Project bins before inherited PATH, like npm. `node`/`deno` must not be
     // PATH links: that dir is also used for Windows DLL search.
-    let pathPrefix = '';
-    let dir = toPosixPath(cwd);
-    const root = pathRoot(dir);
-    while (true) {
-        const bin = joinPaths(dir, 'node_modules', '.bin');
-        pathPrefix = pathPrefix ? `${pathPrefix}${sep}${bin}` : bin;
-        if (dir === root) break;
-        const up = dirname(dir);
-        if (up === dir) break;
-        dir = up;
-    }
+    const pathPrefix = taskBinPaths(cwd).join(sep);
     const current = merged[pathKey] ?? '';
     return { ...merged, PWD: cwd, [pathKey]: current ? `${pathPrefix}${sep}${current}` : pathPrefix };
 }

@@ -5,10 +5,11 @@ import {
     runLifecyclePlan,
     type LifecycleCommand,
 } from './lifecycle-plan';
+import { taskBinPaths } from '../tasks/shell';
 import type { ShellSession } from '../tasks/shell-session';
 import type { LifecycleScriptEntry, RuntimeConfig } from '../../cts/src/types';
 import { errMsg } from '../../cts/src/utils/misc';
-import { dirname, joinPaths, pathRoot, toPosixPath } from '../../cts/src/utils/path';
+import { joinPaths, toPosixPath } from '../../cts/src/utils/path';
 import { isWindows } from '../../cts/src/utils/platform';
 import type { PrecacheProgress } from '../../cts/src/utils/progress';
 import { log } from '../../cts/src/utils/log';
@@ -66,16 +67,7 @@ function commandEnv(session: ShellSession, shimDir: string | null): Record<strin
     // The session is complete: re-merging the process environment would undo unset.
     const env: Record<string, string> = Object.assign(Object.create(null), session.env);
     const key = isWindows ? Object.keys(env).find((name) => name.toLowerCase() === 'path') ?? 'Path' : 'PATH';
-    const paths: string[] = shimDir ? [shimDir] : [];
-    let dir = session.cwd;
-    const root = pathRoot(dir);
-    while (true) {
-        paths.push(joinPaths(dir, 'node_modules', '.bin'));
-        if (dir === root) break;
-        const parent = dirname(dir);
-        if (parent === dir) break;
-        dir = parent;
-    }
+    const paths = [...(shimDir ? [shimDir] : []), ...taskBinPaths(session.cwd)];
     if (env[key]) paths.push(env[key]);
     env[key] = paths.join(isWindows ? ';' : ':');
     env.npm_node_execpath ??= os.exePath;

@@ -1,4 +1,4 @@
-import { dirname, joinPaths, normalizePath, toPosixPath } from '../../cts/src/utils';
+import { dirname, joinPaths, normalizePath, pathRoot, toPosixPath } from '../../cts/src/utils';
 
 const engine = import.meta.use('engine');
 const fs = import.meta.use('fs');
@@ -10,6 +10,20 @@ export interface CommandSegment {
 }
 
 export type ShellOperator = '&&' | '||' | ';' | '|' | '&';
+
+export function taskBinPaths(cwd: string): string[] {
+    const paths: string[] = [];
+    let dir = toPosixPath(cwd);
+    const root = pathRoot(dir);
+    while (true) {
+        paths.push(joinPaths(dir, 'node_modules', '.bin'));
+        if (dir === root) break;
+        const parent = dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+    }
+    return paths;
+}
 
 const SHELL_RESERVED_WORDS = new Set([
     '!', 'case', 'do', 'done', 'elif', 'else', 'esac', 'fi', 'for', 'if', 'in',
