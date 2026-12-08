@@ -22,6 +22,7 @@ import {
 	type ServeDataInfo,
 	type ServeHook,
 	type ServeResponseInfo,
+	type WSFrameInfo,
 } from '../../../cno/src/utils/network-hooks'
 import { getMemoryFile } from '../../../cts/src/utils/memfs'
 import { toFileUrl } from '../../../cts/src/utils/path'
@@ -248,6 +249,18 @@ export class Hooks {
 		setFetchHook(this.networkHook('fetch'))
 		setServeHook(this.networkHook('serve'))
 
+		const emitFrame = (i: WSFrameInfo, ev: NetWSKind.Recv | NetWSKind.Sent): void => {
+			this.safeEmit(WorkerEvent.NetWs, {
+				ev,
+				source: i.source,
+				requestId: i.requestId,
+				opcode: i.opcode,
+				masked: i.masked,
+				payloadData: i.payloadData,
+				timestamp: i.timestamp,
+			} satisfies NetWSFrame)
+		}
+
 		setWebSocketHook({
 			onCreated: (i) =>
 				this.safeEmit(WorkerEvent.NetWs, {
@@ -268,26 +281,8 @@ export class Hooks {
 					headers: i.headers,
 					timestamp: i.timestamp,
 				} satisfies NetWSHandshake),
-			onFrameReceived: (i) =>
-				this.safeEmit(WorkerEvent.NetWs, {
-					ev: NetWSKind.Recv,
-					source: i.source,
-					requestId: i.requestId,
-					opcode: i.opcode,
-					masked: i.masked,
-					payloadData: i.payloadData,
-					timestamp: i.timestamp,
-				} satisfies NetWSFrame),
-			onFrameSent: (i) =>
-				this.safeEmit(WorkerEvent.NetWs, {
-					ev: NetWSKind.Sent,
-					source: i.source,
-					requestId: i.requestId,
-					opcode: i.opcode,
-					masked: i.masked,
-					payloadData: i.payloadData,
-					timestamp: i.timestamp,
-				} satisfies NetWSFrame),
+			onFrameReceived: (i) => emitFrame(i, NetWSKind.Recv),
+			onFrameSent: (i) => emitFrame(i, NetWSKind.Sent),
 			onClosed: (i) =>
 				this.safeEmit(WorkerEvent.NetWs, {
 					ev: NetWSKind.Closed,
