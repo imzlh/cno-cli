@@ -82,38 +82,7 @@ function lex(script: string): TaskToken[] | null {
         if (quote !== null) {
             if (ch === quote) { quote = null; i++; continue; }
             if (quote === "'") { lit += ch; i++; continue; }
-            // Double quotes: $VAR expands; \" \\ \$ escape; other backslashes literal.
-            if (ch === '\\') {
-                const next = script.charAt(i + 1);
-                if (next === '\n' || next === '\r' && script.charAt(i + 2) === '\n') {
-                    i += next === '\n' ? 2 : 3;
-                    continue;
-                }
-                if (next === '"' || next === '\\' || next === '$' || next === '`') {
-                    lit += next;
-                    i += 2;
-                    continue;
-                }
-                lit += '\\';
-                i++;
-                continue;
-            }
-            if (ch === '`') return null;
-            if (ch === '$') {
-                const read = readVar(script, i);
-                if (read === null) return null;      // $( … ) — unsupported
-                if (read === undefined) { lit += '$'; i++; continue; }  // literal $
-                pushLit();
-                parts.push({ kind: 'var', name: read.name, quoted: true });
-                i = read.next;
-                continue;
-            }
-            lit += ch;
-            i++;
-            continue;
-        }
-
-        if (ch === "'" || ch === '"') {
+        } else if (ch === "'" || ch === '"') {
             started = true;
             quoted = true;
             quote = ch;
@@ -128,55 +97,62 @@ function lex(script: string): TaskToken[] | null {
                 i += next === '\n' ? 2 : 3;
                 continue;
             }
+            if (quote === '"' && next !== '"' && next !== '\\' && next !== '$' && next !== '`') {
+                lit += '\\';
+                i++;
+                continue;
+            }
             started = true;
             lit += next;
             i += 2;
             continue;
         }
 
-        if (ch === '#' && !started) {
-            while (i < script.length && script.charAt(i) !== '\n') i++;
-            continue;
-        }
-
-        if (ch === '\n' || ch === '\r') {
-            if (ch === '\r' && script.charAt(i + 1) !== '\n') return null;
-            endWord();
-            tokens.push({ kind: 'newline' });
-            i += ch === '\r' ? 2 : 1;
-            continue;
-        }
-
         if (ch === '$') {
             const read = readVar(script, i);
             if (read === null) return null;
-            if (read === undefined) { started = true; lit += '$'; i++; continue; }
             started = true;
+            if (read === undefined) { lit += '$'; i++; continue; }
             pushLit();
-            parts.push({ kind: 'var', name: read.name, quoted: false });
+            parts.push({ kind: 'var', name: read.name, quoted: quote === '"' });
             i = read.next;
             continue;
         }
 
-        // Operators (only outside quotes).
-        const two = script.slice(i, i + 2);
-        if (two === '&&' || two === '||') { pushOp(two); i += 2; continue; }
-        if (two === '>>') { pushOp('>>'); i += 2; continue; }
-        if (ch === ';') { pushOp(';'); i++; continue; }
-        if (ch === '|') { pushOp('|'); i++; continue; }
-        if (ch === '>') { pushOp('>'); i++; continue; }
-        // Lone `&` is a background job — outside the subset.
-        if (ch === '&') return null;
+        if (quote === null) {
+            if (ch === '#' && !started) {
+                while (i < script.length && script.charAt(i) !== '\n') i++;
+                continue;
+            }
 
-        if (isUnsupportedBare(ch)) return null;
-        // Leading `~` is home expansion — outside the subset.
-        if (ch === '~' && !started) return null;
+            if (ch === '\n' || ch === '\r') {
+                if (ch === '\r' && script.charAt(i + 1) !== '\n') return null;
+                endWord();
+                tokens.push({ kind: 'newline' });
+                i += ch === '\r' ? 2 : 1;
+                continue;
+            }
 
-        if (ch === ' ' || ch === '\t') {
-            endWord();
-            i++;
-            continue;
-        }
+            // Operators (only outside quotes).
+            const two = script.slice(i, i + 2);
+            if (two === '&&' || two === '||') { pushOp(two); i += 2; continue; }
+            if (two === '>>') { pushOp('>>'); i += 2; continue; }
+            if (ch === ';') { pushOp(';'); i++; continue; }
+            if (ch === '|') { pushOp('|'); i++; continue; }
+            if (ch === '>') { pushOp('>'); i++; continue; }
+            // Lone `&` is a background job — outside the subset.
+            if (ch === '&') return null;
+
+            if (isUnsupportedBare(ch)) return null;
+            // Leading `~` is home expansion — outside the subset.
+            if (ch === '~' && !started) return null;
+
+            if (ch === ' ' || ch === '\t') {
+                endWord();
+                i++;
+                continue;
+            }
+        } else if (ch === '`') return null;
 
         started = true;
         lit += ch;

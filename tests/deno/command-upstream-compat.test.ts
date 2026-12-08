@@ -12,30 +12,10 @@ function idleChild(): Deno.ChildProcess {
     }).spawn();
 }
 
-Deno.test({ name: 'deno command upstream: spawned child exposes ChildProcess public shape and kill after status throws', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno command upstream: piped stdout and stderr complete and kill after status throws', timeout: 10000 }, async () => {
     throws(() => new (Deno.ChildProcess as unknown as new () => Deno.ChildProcess)(), TypeError);
     throws(() => new (Deno.Process as unknown as new () => Deno.Process)(), TypeError);
 
-    const command = new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'Deno.exit(0)'],
-        stdin: 'null',
-        stdout: 'null',
-        stderr: 'null',
-    });
-
-    const child = command.spawn();
-    ok(Number.isInteger(child.pid) && child.pid > 0);
-
-    const status = await child.status;
-    strictEqual(status.success, true);
-    strictEqual(status.code, 0);
-    strictEqual(status.signal, null);
-
-    // Same exited child proves kill-after-status is rejected.
-    throws(() => child.kill(), /Child process has already terminated/);
-});
-
-Deno.test({ name: 'deno command upstream: piped stdout and stderr stream to completion', timeout: 10000 }, async () => {
     const child = new Deno.Command(Deno.execPath(), {
         args: ['eval', `
             await Deno.stdout.write(new TextEncoder().encode('out'));
@@ -45,6 +25,7 @@ Deno.test({ name: 'deno command upstream: piped stdout and stderr stream to comp
         stdout: 'piped',
         stderr: 'piped',
     }).spawn();
+    ok(Number.isInteger(child.pid) && child.pid > 0);
 
     const stdoutReader = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
     const stderrReader = child.stderr.pipeThrough(new TextDecoderStream()).getReader();
@@ -66,6 +47,9 @@ Deno.test({ name: 'deno command upstream: piped stdout and stderr stream to comp
     strictEqual(status.success, true);
     strictEqual(status.code, 0);
     strictEqual(status.signal, null);
+
+    // Same exited child proves kill-after-status is rejected.
+    throws(() => child.kill(), /Child process has already terminated/);
 });
 
 Deno.test({ name: 'deno command upstream: subprocess readable helpers drain bytes text json and arrayBuffer', timeout: 10000 }, async () => {
