@@ -2,16 +2,7 @@ import { ok, strictEqual } from 'node:assert';
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
-import { makePosixTempDir } from '../_helpers/temp.ts';
-
-async function withSetupDir(prefix: string, fn: (root: string) => Promise<void>): Promise<void> {
-    const root = makePosixTempDir(prefix);
-    try {
-        await fn(root);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-}
+import { withPosixTempDir } from '../_helpers/temp.ts';
 
 function runSetup(cacheDir: string, cwd: string): Promise<Deno.CommandOutput> {
     const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
@@ -38,7 +29,7 @@ function assertOnlyTypeScriptSources(root: string, allowMarker = false): void {
     visit(root);
 }
 
-Deno.test('setup: staged command installs local Node and Bun sources without transaction artifacts', () => withSetupDir('setup-command', async root => {
+Deno.test('setup: staged command installs local Node and Bun sources without transaction artifacts', () => withPosixTempDir('setup-command', async root => {
     const cacheDir = join(root, 'cache');
 
     // A staged binary must find the checkout beside its executable even
@@ -63,7 +54,7 @@ Deno.test('setup: staged command installs local Node and Bun sources without tra
     );
 }));
 
-Deno.test('setup: staged command does not replace a destination directory', () => withSetupDir('setup-directory-target', async root => {
+Deno.test('setup: staged command does not replace a destination directory', () => withPosixTempDir('setup-directory-target', async root => {
     const cacheDir = join(root, 'cache');
     const destination = join(cacheDir, 'node', 'fs', 'index.ts');
 
@@ -83,7 +74,7 @@ Deno.test('setup: staged command does not replace a destination directory', () =
     );
 }));
 
-Deno.test('setup: rejects symlinks in managed cache destinations', () => withSetupDir('setup-destination-symlink', async root => {
+Deno.test('setup: rejects symlinks in managed cache destinations', () => withPosixTempDir('setup-destination-symlink', async root => {
     const outside = join(root, 'outside');
 
     mkdirSync(outside, { recursive: true });
@@ -112,7 +103,7 @@ Deno.test('setup: rejects symlinks in managed cache destinations', () => withSet
     }
 }));
 
-Deno.test('setup: refresh prunes stale managed files and bytecode', () => withSetupDir('setup-refresh', async root => {
+Deno.test('setup: refresh prunes stale managed files and bytecode', () => withPosixTempDir('setup-refresh', async root => {
     const cacheDir = join(root, 'cache');
 
     const initial = await runSetup(cacheDir, Deno.cwd());
@@ -145,7 +136,7 @@ Deno.test('setup: refresh prunes stale managed files and bytecode', () => withSe
     strictEqual(existsSync(retainedBytecode), true, 'unchanged source bytecode should remain cached');
 }));
 
-Deno.test('setup: a failed refresh clears completion state so a later setup retries it', () => withSetupDir('setup-retry', async root => {
+Deno.test('setup: a failed refresh clears completion state so a later setup retries it', () => withPosixTempDir('setup-retry', async root => {
     const cacheDir = join(root, 'cache');
     const nodeSrc = join(root, 'cno', 'src', 'node');
     const bunSrc = join(root, 'cno', 'src', 'bun');
@@ -184,7 +175,7 @@ Deno.test('setup: a failed refresh clears completion state so a later setup retr
     ok(existsSync(marker));
 }));
 
-Deno.test('setup: skips directory symlink loops in a local source tree', () => withSetupDir('setup-symlink-loop', async root => {
+Deno.test('setup: skips directory symlink loops in a local source tree', () => withPosixTempDir('setup-symlink-loop', async root => {
     const cacheDir = join(root, 'cache');
     const nodeSrc = join(root, 'cno', 'src', 'node');
     const bunSrc = join(root, 'cno', 'src', 'bun');
