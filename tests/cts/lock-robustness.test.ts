@@ -1,7 +1,7 @@
 import { ok, strictEqual, throws } from 'node:assert';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { makePosixTempDir } from '../_helpers/temp.ts';
+import { makePosixTempDir, withPosixTempDir } from '../_helpers/temp';
 import { LockStore } from '../../cts/src/lock.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
 import { isWindows } from '../../cts/src/utils/platform.ts';
@@ -28,23 +28,18 @@ function populate(store: LockStore, root: string): void {
     store.addBin('alpha-cli', joinPaths(root, 'cache', 'alpha', 'cli.js'), 'alpha@1.0.0');
 }
 
-Deno.test('cts lock: fast close discards pending state before the database is opened', () => {
-    const root = makePosixTempDir('lock-unopened-close');
-    try {
-        for (const disabled of [false, true]) {
-            const store = new LockStore(root, false, disabled);
-            populate(store, root);
-            ok(store.dirtyCount > 0);
-            store.closeFast();
-            strictEqual(store.dirtyCount, 0);
-            strictEqual(existsSync(join(root, DB)), false);
-            store.close();
-            strictEqual(existsSync(join(root, DB)), false);
-        }
-    } finally {
-        rmSync(root, { recursive: true, force: true });
+Deno.test('cts lock: fast close discards pending state before the database is opened', () => withPosixTempDir('lock-unopened-close', root => {
+    for (const disabled of [false, true]) {
+        const store = new LockStore(root, false, disabled);
+        populate(store, root);
+        ok(store.dirtyCount > 0);
+        store.closeFast();
+        strictEqual(store.dirtyCount, 0);
+        strictEqual(existsSync(join(root, DB)), false);
+        store.close();
+        strictEqual(existsSync(join(root, DB)), false);
     }
-});
+}));
 
 Deno.test('cts lock determinism: identical input produces byte-identical lock', () => {
     const a = makePosixTempDir('lock-det-a');
@@ -73,85 +68,70 @@ Deno.test('cts lock determinism: identical input produces byte-identical lock', 
     }
 });
 
-Deno.test('cts lock corruption: non-SQLite bytes are recovered, not fatal', () => {
-    const root = makePosixTempDir('lock-corrupt-garbage');
-    try {
-        writeFileSync(join(root, DB), 'this is definitely not a sqlite database\n'.repeat(40));
-        const store = new LockStore(root, false);
-        populate(store, root);
-        store.flush();
-        // A recovered store must actually persist and read back.
-        const got = store.getModule('npm:alpha@1.0.0/index.js');
-        store.close();
-        ok(got, 'entry unreadable after recovery from garbage lock');
-        strictEqual(got?.fileKind, 'source');
-        ok(existsSync(join(root, DB + '.bak')), 'corrupt lock was not backed up to .bak');
-        // Reopen cold to prove it landed on disk.
-        const store2 = new LockStore(root, true);
-        const again = store2.getModule('npm:alpha@1.0.0/index.js');
-        store2.close();
-        ok(again, 'entry did not survive a cold reopen after recovery');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+Deno.test('cts lock corruption: non-SQLite bytes are recovered, not fatal', () => withPosixTempDir('lock-corrupt-garbage', root => {
+    writeFileSync(join(root, DB), 'this is definitely not a sqlite database\n'.repeat(40));
+    const store = new LockStore(root, false);
+    populate(store, root);
+    store.flush();
+    // A recovered store must actually persist and read back.
+    const got = store.getModule('npm:alpha@1.0.0/index.js');
+    store.close();
+    ok(got, 'entry unreadable after recovery from garbage lock');
+    strictEqual(got?.fileKind, 'source');
+    ok(existsSync(join(root, DB + '.bak')), 'corrupt lock was not backed up to .bak');
+    // Reopen cold to prove it landed on disk.
+    const store2 = new LockStore(root, true);
+    const again = store2.getModule('npm:alpha@1.0.0/index.js');
+    store2.close();
+    ok(again, 'entry did not survive a cold reopen after recovery');
+}));
 
-Deno.test('cts lock corruption: truncated SQLite header is recovered', () => {
-    const root = makePosixTempDir('lock-corrupt-trunc');
-    try {
-        // Build a real lock, then truncate it mid-page.
-        const seed = new LockStore(root, false);
-        populate(seed, root);
-        seed.flush();
-        seed.close();
-        const full = readFileSync(join(root, DB));
-        ok(full.length > 600, `seed lock too small to truncate: ${full.length}`);
-        writeFileSync(join(root, DB), full.subarray(0, 600));
+Deno.test('cts lock corruption: truncated SQLite header is recovered', () => withPosixTempDir('lock-corrupt-trunc', root => {
+    // Build a real lock, then truncate it mid-page.
+    const seed = new LockStore(root, false);
+    populate(seed, root);
+    seed.flush();
+    seed.close();
+    const full = readFileSync(join(root, DB));
+    ok(full.length > 600, `seed lock too small to truncate: ${full.length}`);
+    writeFileSync(join(root, DB), full.subarray(0, 600));
 
-        const store = new LockStore(root, false);
-        populate(store, root);
-        store.flush();
-        const got = store.getModule('npm:beta@2.3.4/lib/b.mjs');
-        store.close();
-        ok(got, 'entry unreadable after recovery from truncated lock');
-        strictEqual(got?.fileKind, 'source');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    const store = new LockStore(root, false);
+    populate(store, root);
+    store.flush();
+    const got = store.getModule('npm:beta@2.3.4/lib/b.mjs');
+    store.close();
+    ok(got, 'entry unreadable after recovery from truncated lock');
+    strictEqual(got?.fileKind, 'source');
+}));
 
-Deno.test('cts lock corruption: conflicting schema is recovered', () => {
-    const root = makePosixTempDir('lock-corrupt-schema');
-    try {
-        // A valid SQLite file whose `modules` table has an incompatible shape.
-        // CREATE TABLE IF NOT EXISTS will not fix it, so queries must fail and
-        // trigger the .bak recovery path.
-        const seed = new LockStore(root, false);
-        populate(seed, root);
-        seed.flush();
-        seed.close();
-        const bytes = readFileSync(join(root, DB));
-        // Corrupt the schema by rewriting the sqlite_master page marker region.
-        // Simpler and more honest: drop a hand-rolled DB with a wrong table.
-        rmSync(join(root, DB));
-        // Reuse sqlite through LockStore is not possible for arbitrary DDL, so
-        // emulate "wrong schema" as a file that is SQLite-shaped but garbage
-        // past the header (header valid → open succeeds, pages invalid).
-        const hdr = Buffer.alloc(bytes.length);
-        bytes.copy(hdr, 0, 0, 100);          // keep the 100-byte SQLite header
-        hdr.fill(0x5a, 100);                  // garbage pages
-        writeFileSync(join(root, DB), hdr);
+Deno.test('cts lock corruption: conflicting schema is recovered', () => withPosixTempDir('lock-corrupt-schema', root => {
+    // A valid SQLite file whose `modules` table has an incompatible shape.
+    // CREATE TABLE IF NOT EXISTS will not fix it, so queries must fail and
+    // trigger the .bak recovery path.
+    const seed = new LockStore(root, false);
+    populate(seed, root);
+    seed.flush();
+    seed.close();
+    const bytes = readFileSync(join(root, DB));
+    // Corrupt the schema by rewriting the sqlite_master page marker region.
+    // Simpler and more honest: drop a hand-rolled DB with a wrong table.
+    rmSync(join(root, DB));
+    // Reuse sqlite through LockStore is not possible for arbitrary DDL, so
+    // emulate "wrong schema" as a file that is SQLite-shaped but garbage
+    // past the header (header valid → open succeeds, pages invalid).
+    const hdr = Buffer.alloc(bytes.length);
+    bytes.copy(hdr, 0, 0, 100);          // keep the 100-byte SQLite header
+    hdr.fill(0x5a, 100);                  // garbage pages
+    writeFileSync(join(root, DB), hdr);
 
-        const store = new LockStore(root, false);
-        populate(store, root);
-        store.flush();
-        const got = store.getModule('npm:alpha@1.0.0/index.js');
-        store.close();
-        ok(got, 'entry unreadable after recovery from schema-corrupt lock');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    const store = new LockStore(root, false);
+    populate(store, root);
+    store.flush();
+    const got = store.getModule('npm:alpha@1.0.0/index.js');
+    store.close();
+    ok(got, 'entry unreadable after recovery from schema-corrupt lock');
+}));
 
 Deno.test('cts lock: failed backups preserve original locks and existing backup directories', () => {
     for (const corrupt of [false, true]) {
@@ -187,77 +167,72 @@ Deno.test('cts lock: failed backups preserve original locks and existing backup 
     }
 });
 
-Deno.test('cts lock: read-only store discards writes and preserves unsupported locks', () => {
-    const root = makePosixTempDir("lock-readonly-中文 space'$`");
+Deno.test('cts lock: read-only store discards writes and preserves unsupported locks', () => withPosixTempDir("lock-readonly-中文 space'$`", root => {
+    strictEqual(LockStore.existsAt(root), false);
+    const store = new LockStore(root, true);
+    strictEqual(store.writable, false);
+    // Every setter early-returns when readOnly, so writes are dropped by
+    // design and no lock file may appear.
+    populate(store, root);
+    strictEqual(store.dirtyCount, 0, 'read-only store queued pending writes');
+    store.flush();
+    strictEqual(store.getModule('npm:alpha@1.0.0/index.js'), undefined,
+        'read-only store retained a discarded write');
+    store.close();
+    strictEqual(existsSync(join(root, DB)), false, 'read-only store wrote a lock file');
+
+    const seed = new LockStore(root, false);
+    populate(seed, root);
+    seed.close();
+    const bytes = readFileSync(join(root, DB));
+    const expectedVersion = bytes.readUInt32BE(60);
+    bytes.writeUInt32BE(0, 60);
+    writeFileSync(join(root, DB), bytes);
+
+    const warnings: string[] = [];
+    const warn = log.warn;
+    const unsupported = new LockStore(root, true);
+    log.warn = (category, message) => {
+        warnings.push(`[${category}] ${typeof message === 'function' ? message() : message}`);
+    };
     try {
-        strictEqual(LockStore.existsAt(root), false);
-        const store = new LockStore(root, true);
-        strictEqual(store.writable, false);
-        // Every setter early-returns when readOnly, so writes are dropped by
-        // design and no lock file may appear.
-        populate(store, root);
-        strictEqual(store.dirtyCount, 0, 'read-only store queued pending writes');
-        store.flush();
-        strictEqual(store.getModule('npm:alpha@1.0.0/index.js'), undefined,
-            'read-only store retained a discarded write');
-        store.close();
-        strictEqual(existsSync(join(root, DB)), false, 'read-only store wrote a lock file');
-
-        const seed = new LockStore(root, false);
-        populate(seed, root);
-        seed.close();
-        const bytes = readFileSync(join(root, DB));
-        const expectedVersion = bytes.readUInt32BE(60);
-        bytes.writeUInt32BE(0, 60);
-        writeFileSync(join(root, DB), bytes);
-
-        const warnings: string[] = [];
-        const warn = log.warn;
-        const unsupported = new LockStore(root, true);
-        log.warn = (category, message) => {
-            warnings.push(`[${category}] ${typeof message === 'function' ? message() : message}`);
-        };
-        try {
-            strictEqual(unsupported.getModule('npm:alpha@1.0.0/index.js'), undefined);
-            unsupported.flush();
-        } finally {
-            unsupported.close();
-            log.warn = warn;
-        }
-        strictEqual(warnings.length, 1);
-        ok(warnings[0]!.includes(`found 0, expected ${expectedVersion}`));
-        ok(warnings[0]!.includes(`--lock-dir pointing to ${JSON.stringify(root)}`));
-        ok(warnings[0]!.includes('pass the project entry explicitly'));
-        strictEqual(Buffer.compare(readFileSync(join(root, DB)), bytes), 0);
-        strictEqual(existsSync(join(root, DB + '.bak')), false);
-
-        const rebuilt = new LockStore(root, false);
-        try {
-            rebuilt.load();
-            populate(rebuilt, root);
-            rebuilt.flush();
-        } finally {
-            rebuilt.close();
-        }
-        strictEqual(readFileSync(join(root, DB)).readUInt32BE(60), expectedVersion);
-        strictEqual(Buffer.compare(readFileSync(join(root, DB + '.bak')), bytes), 0);
-        warnings.length = 0;
-        const reopened = new LockStore(root, true);
-        log.warn = (category, message) => {
-            warnings.push(`[${category}] ${typeof message === 'function' ? message() : message}`);
-        };
-        try {
-            strictEqual(reopened.getModule('npm:alpha@1.0.0/index.js')?.localPath,
-                joinPaths(root, 'cache', 'alpha', 'index.js'));
-        } finally {
-            reopened.close();
-            log.warn = warn;
-        }
-        strictEqual(warnings.length, 0);
+        strictEqual(unsupported.getModule('npm:alpha@1.0.0/index.js'), undefined);
+        unsupported.flush();
     } finally {
-        rmSync(root, { recursive: true, force: true });
+        unsupported.close();
+        log.warn = warn;
     }
-});
+    strictEqual(warnings.length, 1);
+    ok(warnings[0]!.includes(`found 0, expected ${expectedVersion}`));
+    ok(warnings[0]!.includes(`--lock-dir pointing to ${JSON.stringify(root)}`));
+    ok(warnings[0]!.includes('pass the project entry explicitly'));
+    strictEqual(Buffer.compare(readFileSync(join(root, DB)), bytes), 0);
+    strictEqual(existsSync(join(root, DB + '.bak')), false);
+
+    const rebuilt = new LockStore(root, false);
+    try {
+        rebuilt.load();
+        populate(rebuilt, root);
+        rebuilt.flush();
+    } finally {
+        rebuilt.close();
+    }
+    strictEqual(readFileSync(join(root, DB)).readUInt32BE(60), expectedVersion);
+    strictEqual(Buffer.compare(readFileSync(join(root, DB + '.bak')), bytes), 0);
+    warnings.length = 0;
+    const reopened = new LockStore(root, true);
+    log.warn = (category, message) => {
+        warnings.push(`[${category}] ${typeof message === 'function' ? message() : message}`);
+    };
+    try {
+        strictEqual(reopened.getModule('npm:alpha@1.0.0/index.js')?.localPath,
+            joinPaths(root, 'cache', 'alpha', 'index.js'));
+    } finally {
+        reopened.close();
+        log.warn = warn;
+    }
+    strictEqual(warnings.length, 0);
+}));
 
 Deno.test('cts lock: newer schemas preserve the database, WAL and existing backup', () => {
     const root = makePosixTempDir('lock-newer-schema');
@@ -319,56 +294,51 @@ Deno.test('cts lock: newer schemas preserve the database, WAL and existing backu
     }
 });
 
-Deno.test({ name: 'cts lock: a busy healthy database is never recovered as an invalid lock', timeout: 15000 }, () => {
-    const root = makePosixTempDir('lock-busy-recovery');
+Deno.test({ name: 'cts lock: a busy healthy database is never recovered as an invalid lock', timeout: 15000 }, () => withPosixTempDir('lock-busy-recovery', root => {
+    const path = join(root, DB);
+    const module = {
+        specPath: 'npm:busy@1.0.0/index.js',
+        localPath: joinPaths(root, 'cache', 'busy', 'index.js'),
+        fileKind: 'source' as const,
+    };
+    const seed = new LockStore(root, false);
+    seed.setModule(module);
+    seed.close();
+    const bytes = readFileSync(path);
+    const blocker = sqlite3.open(path, sqlite3.O_READWRITE);
+    const warn = log.warn;
+    const warnings: string[] = [];
     try {
-        const path = join(root, DB);
-        const module = {
-            specPath: 'npm:busy@1.0.0/index.js',
-            localPath: joinPaths(root, 'cache', 'busy', 'index.js'),
-            fileKind: 'source' as const,
+        blocker.exec('BEGIN EXCLUSIVE');
+        log.warn = (category, message) => {
+            warnings.push(`[${category}] ${typeof message === 'function' ? message() : message}`);
         };
-        const seed = new LockStore(root, false);
-        seed.setModule(module);
-        seed.close();
-        const bytes = readFileSync(path);
-        const blocker = sqlite3.open(path, sqlite3.O_READWRITE);
-        const warn = log.warn;
-        const warnings: string[] = [];
-        try {
-            blocker.exec('BEGIN EXCLUSIVE');
-            log.warn = (category, message) => {
-                warnings.push(`[${category}] ${typeof message === 'function' ? message() : message}`);
-            };
-            for (const readOnly of [true, false]) {
-                warnings.length = 0;
-                const store = new LockStore(root, readOnly);
-                try {
-                    store.load();
-                } finally {
-                    store.closeFast();
-                }
-                ok(warnings.length > 0, 'busy database was silently accepted');
-                ok(warnings.every(warning => !warning.includes('unsupported lock schema')),
-                    'busy database was misclassified as an unsupported schema');
-                strictEqual(existsSync(path + '.bak'), false, 'healthy database was backed up');
-                strictEqual(Buffer.compare(readFileSync(path), bytes), 0, 'healthy database was replaced');
+        for (const readOnly of [true, false]) {
+            warnings.length = 0;
+            const store = new LockStore(root, readOnly);
+            try {
+                store.load();
+            } finally {
+                store.closeFast();
             }
-        } finally {
-            log.warn = warn;
-            if (blocker.inTransaction()) blocker.exec('ROLLBACK');
-            blocker.close();
-        }
-        const reopened = new LockStore(root, true);
-        try {
-            strictEqual(reopened.getModule(module.specPath)?.localPath, module.localPath);
-        } finally {
-            reopened.close();
+            ok(warnings.length > 0, 'busy database was silently accepted');
+            ok(warnings.every(warning => !warning.includes('unsupported lock schema')),
+                'busy database was misclassified as an unsupported schema');
+            strictEqual(existsSync(path + '.bak'), false, 'healthy database was backed up');
+            strictEqual(Buffer.compare(readFileSync(path), bytes), 0, 'healthy database was replaced');
         }
     } finally {
-        rmSync(root, { recursive: true, force: true });
+        log.warn = warn;
+        if (blocker.inTransaction()) blocker.exec('ROLLBACK');
+        blocker.close();
     }
-});
+    const reopened = new LockStore(root, true);
+    try {
+        strictEqual(reopened.getModule(module.specPath)?.localPath, module.localPath);
+    } finally {
+        reopened.close();
+    }
+}));
 
 Deno.test('cts lock: deleting an open lock reports persistence failure and closes cleanly', () => {
     const root = makePosixTempDir('lock-unlink-midrun');
@@ -466,42 +436,37 @@ Deno.test('cts lock: failed transactions retain pending writes for a complete re
     }
 });
 
-Deno.test('cts lock: second writer on the same file waits rather than corrupting', () => {
-    const root = makePosixTempDir('lock-concurrent');
-    try {
-        const a = new LockStore(root, false);
-        populate(a, root);
-        a.flush();
+Deno.test('cts lock: second writer on the same file waits rather than corrupting', () => withPosixTempDir('lock-concurrent', root => {
+    const a = new LockStore(root, false);
+    populate(a, root);
+    a.flush();
 
-        // Open a second writable store against the same path while the first
-        // is still open, then interleave writes.
-        const b = new LockStore(root, false);
-        b.setModule({
-            specPath: 'npm:delta@4.0.0/d.js',
-            localPath: joinPaths(root, 'cache', 'delta', 'd.js'),
-            fileKind: 'source',
-        });
-        b.flush();
+    // Open a second writable store against the same path while the first
+    // is still open, then interleave writes.
+    const b = new LockStore(root, false);
+    b.setModule({
+        specPath: 'npm:delta@4.0.0/d.js',
+        localPath: joinPaths(root, 'cache', 'delta', 'd.js'),
+        fileKind: 'source',
+    });
+    b.flush();
 
-        a.setModule({
-            specPath: 'npm:eps@5.0.0/e.js',
-            localPath: joinPaths(root, 'cache', 'eps', 'e.js'),
-            fileKind: 'source',
-        });
-        a.flush();
-        a.close();
-        b.close();
+    a.setModule({
+        specPath: 'npm:eps@5.0.0/e.js',
+        localPath: joinPaths(root, 'cache', 'eps', 'e.js'),
+        fileKind: 'source',
+    });
+    a.flush();
+    a.close();
+    b.close();
 
-        // Both writes must be present and the DB must still be readable.
-        const verify = new LockStore(root, true);
-        const d = verify.getModule('npm:delta@4.0.0/d.js');
-        const e = verify.getModule('npm:eps@5.0.0/e.js');
-        const seed = verify.getModule('npm:alpha@1.0.0/index.js');
-        verify.close();
-        ok(seed, 'first writer entry lost after concurrent access');
-        ok(d, 'second writer entry lost');
-        ok(e, 'first writer post-concurrency entry lost');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
+    // Both writes must be present and the DB must still be readable.
+    const verify = new LockStore(root, true);
+    const d = verify.getModule('npm:delta@4.0.0/d.js');
+    const e = verify.getModule('npm:eps@5.0.0/e.js');
+    const seed = verify.getModule('npm:alpha@1.0.0/index.js');
+    verify.close();
+    ok(seed, 'first writer entry lost after concurrent access');
+    ok(d, 'second writer entry lost');
+    ok(e, 'first writer post-concurrency entry lost');
+}));
