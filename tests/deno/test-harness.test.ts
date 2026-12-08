@@ -1,22 +1,9 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import { join } from 'node:path';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
+import { runCno } from '../_helpers/cli-run';
 import { withTempDir } from '../_helpers/temp.ts';
 
-async function runEval(code: string): Promise<{ stdout: string; stderr: string; code: number }> {
-    const output = await new Deno.Command(Deno.execPath(), {
-        args: ['eval', code],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).output();
-    return {
-        stdout: decodeUtf8(output.stdout),
-        stderr: decodeUtf8(output.stderr),
-        code: output.code,
-    };
-}
-
-function resultLine({ stdout, stderr, code }: Awaited<ReturnType<typeof runEval>>) {
+function resultLine({ stdout, stderr, code }: Awaited<ReturnType<typeof runCno>>) {
     strictEqual(code, 0, stderr);
     const line = stdout.trim().split(/\r?\n/).findLast((value) => value.startsWith('RESULT '));
     ok(line, `missing RESULT line in stdout:\n${stdout}`);
@@ -24,12 +11,8 @@ function resultLine({ stdout, stderr, code }: Awaited<ReturnType<typeof runEval>
 }
 
 async function runTestFiles(...files: string[]): Promise<{ code: number; text: string }> {
-    const output = await new Deno.Command(Deno.execPath(), {
-        args: ['test', ...files, '--concurrency=1'],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).output();
-    return { code: output.code, text: decodeUtf8(output.stdout) + decodeUtf8(output.stderr) };
+    const output = await runCno(['test', ...files, '--concurrency=1']);
+    return { code: output.code, text: output.stdout + output.stderr };
 }
 
 async function runTestSource(prefix: string, source: string): Promise<{ code: number; text: string }> {
@@ -41,7 +24,7 @@ async function runTestSource(prefix: string, source: string): Promise<{ code: nu
 }
 
 Deno.test({ name: 'deno test harness: FIFO before hooks LIFO after hooks steps each and benches run in order', timeout: 10000 }, async () => {
-    const child = await runEval(`
+    const child = await runCno(['eval', `
         const order = [];
         for (const hook of ['beforeAll', 'beforeEach', 'afterEach', 'afterAll']) {
             for (const index of [1, 2]) Deno.test[hook](() => order.push(hook + ' ' + index));
@@ -64,7 +47,7 @@ Deno.test({ name: 'deno test harness: FIFO before hooks LIFO after hooks steps e
         });
         const passed = await Deno.__startTest('harness-child.ts', 'both');
         console.log('RESULT ' + JSON.stringify({ passed, order }));
-    `);
+    `]);
 
     const result = resultLine(child);
     strictEqual(result.passed, true);
@@ -86,13 +69,13 @@ Deno.test({ name: 'deno test harness: FIFO before hooks LIFO after hooks steps e
 });
 
 Deno.test({ name: 'deno test harness: only filters ordinary tests', timeout: 10000 }, async () => {
-    const child = await runEval(`
+    const child = await runCno(['eval', `
         const order = [];
         Deno.test('ordinary child', () => order.push('ordinary'));
         Deno.test.only('only child', () => order.push('only'));
         const passed = await Deno.__startTest('only-child.ts', 'test');
         console.log('RESULT ' + JSON.stringify({ passed, order }));
-    `);
+    `]);
 
     const result = resultLine(child);
     // specs/test/only: selected tests run, but overall suite fails when only is used
@@ -105,14 +88,14 @@ Deno.test({ name: 'deno test harness: independent failure shapes report suite fa
     // failedTests, so a single suite could otherwise hide a broken failure
     // path behind whichever error happens to be reported first.
     const [ordinary, throws, steps, timeout] = await Promise.all([
-        runEval(`
+        runCno(['eval', `
         Deno.test('ordinary error child', () => {
             throw new Error('boom');
         });
         const passed = await Deno.__startTest('failure-child.ts', 'test');
         console.log('RESULT ' + JSON.stringify({ passed }));
-    `),
-        runEval(`
+    `]),
+        runCno(['eval', `
         Deno.test('undefined child', () => { throw undefined; });
         Deno.test('string child', () => { throw 'Hello, world!'; });
         Deno.test('aggregate child', () => {
@@ -120,8 +103,8 @@ Deno.test({ name: 'deno test harness: independent failure shapes report suite fa
         });
         const passed = await Deno.__startTest('throw-shapes-child.ts', 'test');
         console.log('RESULT ' + JSON.stringify({ passed }));
-    `),
-        runEval(`
+    `]),
+        runCno(['eval', `
         const order = [];
         let retryAttempts = 0;
         Deno.test({
@@ -152,12 +135,12 @@ Deno.test({ name: 'deno test harness: independent failure shapes report suite fa
         });
         const passed = await Deno.__startTest('retry-repeat-child.ts', 'test');
         console.log('RESULT ' + JSON.stringify({ passed, order }));
-    `),
-        runEval(`
+    `]),
+        runCno(['eval', `
         Deno.test({ name: 'timeout child', timeout: 30, fn: () => new Promise(() => {}) });
         const passed = await Deno.__startTest('timeout-child.ts', 'test');
         console.log('RESULT ' + JSON.stringify({ passed }));
-    `),
+    `]),
     ]);
 
     strictEqual(resultLine(ordinary).passed, false);
@@ -191,7 +174,7 @@ Deno.test({ name: 'deno test harness: noRun overload invalid-definition and benc
     // One shared suite for four scenarios that register no hooks, use no only
     // filter and assert no TestContext origin, so nothing cross-contaminates:
     // each keeps its own order/errors array and the whole suite passes.
-    const child = await runEval(`
+    const child = await runCno(['eval', `
         const noRunOrder = [];
         Deno.test({ name: 'type-only child', noRun: true, fn() {
             noRunOrder.push('noRun executed');
@@ -273,7 +256,7 @@ Deno.test({ name: 'deno test harness: noRun overload invalid-definition and benc
         console.log('RESULT ' + JSON.stringify({
             passed, noRunOrder, overloadOrder, errors, invalidOrder, benchOrder,
         }));
-    `);
+    `]);
 
     const result = resultLine(child);
     strictEqual(result.passed, true);
@@ -311,7 +294,7 @@ Deno.test({ name: 'deno test harness: noRun overload invalid-definition and benc
 });
 
 Deno.test({ name: 'deno test harness: failing hooks make __startTest return false', timeout: 10000 }, async () => {
-    const child = await runEval(`
+    const child = await runCno(['eval', `
         const order = [];
         for (const hook of ['beforeAll', 'beforeEach', 'afterEach', 'afterAll']) {
             Deno.test[hook](() => {
@@ -322,7 +305,7 @@ Deno.test({ name: 'deno test harness: failing hooks make __startTest return fals
         Deno.test('hook child', () => order.push('child'));
         const passed = await Deno.__startTest('hook-failure-child.ts', 'test');
         console.log('RESULT ' + JSON.stringify({ passed, order }));
-    `);
+    `]);
 
     const result = resultLine(child);
     strictEqual(result.passed, false);
@@ -342,7 +325,7 @@ Deno.test('deno test harness: TestContext.step rejects invalid step definitions'
 });
 
 Deno.test({ name: 'deno test harness: TestContext name origin and parent match upstream', timeout: 10000 }, async () => {
-    const child = await runEval(`
+    const child = await runCno(['eval', `
         const contexts = [];
         Deno.test(async function namedContext(t1) {
             contexts.push({ name: t1.name, origin: t1.origin, parent: t1.parent === undefined });
@@ -355,7 +338,7 @@ Deno.test({ name: 'deno test harness: TestContext name origin and parent match u
         });
         const passed = await Deno.__startTest('context-origin-child.ts', 'test');
         console.log('RESULT ' + JSON.stringify({ passed, contexts }));
-    `);
+    `]);
 
     const result = resultLine(child);
     strictEqual(result.passed, true);
@@ -369,7 +352,7 @@ Deno.test({ name: 'deno test harness: TestContext name origin and parent match u
 Deno.test({ name: 'deno test harness: assertSnapshot creates matches and paths resolve relative to the test file', timeout: 10000 }, async () => {
     // One child for both snapshot scenarios: the first uses explicit dirs, so
     // it is unaffected by the contextName the second needs for path resolution.
-    const child = await runEval(`
+    const child = await runCno(['eval', `
         const snapshotResult = [];
         Deno.test('snapshot child', async (t) => {
             const dir = Deno.makeTempDirSync({ prefix: 'cno-snapshot-' });
@@ -413,7 +396,7 @@ Deno.test({ name: 'deno test harness: assertSnapshot creates matches and paths r
         } finally {
             Deno.removeSync(root, { recursive: true });
         }
-    `);
+    `]);
 
     const result = resultLine(child);
     strictEqual(result.passed, true);
@@ -424,7 +407,7 @@ Deno.test({ name: 'deno test harness: assertSnapshot creates matches and paths r
 Deno.test({ name: 'deno test harness: bench only filters ordinary benches', timeout: 10000 }, async () => {
     // The bench-only scenario must stay in its own child: its only filter would
     // skip every other bench registered in the same suite.
-    const only = await runEval(`
+    const only = await runCno(['eval', `
         const order = [];
         Deno.bench('ordinary bench', () => order.push('ordinary'));
         Deno.bench({ name: 'only bench', only: true, fn(b) {
@@ -432,7 +415,7 @@ Deno.test({ name: 'deno test harness: bench only filters ordinary benches', time
         }});
         const passed = await Deno.__startTest('bench-only-child.ts', 'bench');
         console.log('RESULT ' + JSON.stringify({ passed, order }));
-    `);
+    `]);
 
     const onlyResult = resultLine(only);
     strictEqual(onlyResult.passed, true);
