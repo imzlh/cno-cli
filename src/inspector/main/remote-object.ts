@@ -15,6 +15,8 @@ import type {
 const MAX_PREVIEW_PROPS = 5;
 const MAX_STR = 100;
 const MAX_PROPS = 500; // cap getProperties to avoid oversized WS frames
+const MAP_SIZE_GETTER = Object.getOwnPropertyDescriptor(Map.prototype, 'size')!.get!;
+const SET_SIZE_GETTER = Object.getOwnPropertyDescriptor(Set.prototype, 'size')!.get!;
 interface Entry { value: unknown; group: string }
 
 const MAX_STORE_SIZE = { low: 1000, normal: 3000, high: 10000 }[getMemoryTier()] ?? 3000;
@@ -116,7 +118,7 @@ export class Serializer {
 		}
 	}
 
-	buildPreview(value: unknown, subtype?: RemoteObjectSubtype, description?: string): ObjectPreview {
+	private buildPreview(value: unknown, subtype?: RemoteObjectSubtype, description?: string, includeEntries = true): ObjectPreview {
 		// Report the real primitive type, or Map/Set entries preview as
 		// `Number => String` rather than `1 => "a"`.
 		const primitive = this.primitivePreview(value);
@@ -132,6 +134,12 @@ export class Serializer {
 		}
 
 		if (sub === 'map' || sub === 'set') {
+			if (!includeEntries) {
+				try {
+					preview.overflow = (sub === 'map' ? MAP_SIZE_GETTER : SET_SIZE_GETTER).call(value) > 0;
+				} catch {}
+				return preview;
+			}
 			preview.entries = [];
 			let n = 0;
 			try {
@@ -141,7 +149,10 @@ export class Serializer {
 							preview.overflow = true;
 							break;
 						}
-						preview.entries.push({ key: this.buildPreview(k), value: this.buildPreview(v) });
+						preview.entries.push({
+							key: this.buildPreview(k, undefined, undefined, false),
+							value: this.buildPreview(v, undefined, undefined, false),
+						});
 					}
 				} else {
 					for (const v of value as Set<unknown>) {
@@ -149,7 +160,7 @@ export class Serializer {
 							preview.overflow = true;
 							break;
 						}
-						preview.entries.push({ value: this.buildPreview(v) });
+						preview.entries.push({ value: this.buildPreview(v, undefined, undefined, false) });
 					}
 				}
 			} catch {}
@@ -286,8 +297,8 @@ function describeObject(value: unknown, subtype: RemoteObjectSubtype | undefined
 		if (subtype === 'regexp') return String(value);
 		if (subtype === 'date') return (value as Date).toString();
 		if (subtype === 'map' || subtype === 'set') {
-			const size = value && typeof value === 'object' ? Reflect.get(value, 'size') : undefined;
-			return `${className}(${typeof size === 'number' ? size : 0})`;
+			const size = (subtype === 'map' ? MAP_SIZE_GETTER : SET_SIZE_GETTER).call(value);
+			return `${className}(${size})`;
 		}
 	} catch {}
 	return className;

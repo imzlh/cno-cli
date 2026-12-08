@@ -190,7 +190,7 @@ Deno.test('inspector serializer: previews and property descriptors include own d
     strictEqual(computed.value, undefined);
 });
 
-Deno.test('inspector serializer: map previews expose entry previews and overflow', () => {
+Deno.test('inspector serializer: collection previews bound entries, cycles and overflow', () => {
     const serializer = new Serializer();
     const map = new Map<unknown, unknown>();
     for (let i = 0; i < 6; i++) map.set(`k${i}`, { value: i });
@@ -204,4 +204,44 @@ Deno.test('inspector serializer: map previews expose entry previews and overflow
     strictEqual(remote.preview?.entries?.[0]?.key?.type, 'string');
     strictEqual(remote.preview?.entries?.[0]?.key?.description, 'k0');
     strictEqual(remote.preview?.entries?.[0]?.value?.description, 'Object');
+
+    const selfMap = new Map<unknown, unknown>();
+    selfMap.set(selfMap, selfMap);
+    const selfSet = new Set<unknown>();
+    selfSet.add(selfSet);
+    for (const collection of [selfMap, selfSet]) {
+        const preview = serializer.serialize(collection, 'maps', { preview: true }).preview!;
+        strictEqual(preview.entries?.length, 1);
+        strictEqual(preview.overflow, false);
+        for (const entry of [preview.entries![0]!.key, preview.entries![0]!.value]) {
+            if (!entry) continue;
+            strictEqual(entry.subtype, preview.subtype);
+            strictEqual(entry.description, preview.description);
+            strictEqual(entry.overflow, true);
+            strictEqual(entry.entries, undefined);
+        }
+    }
+
+    const nestedMap = new Map([[1, 2]]);
+    const nestedSet = new Set([3]);
+    const emptySet = new Set();
+    let sizeReads = 0;
+    for (const collection of [nestedMap, nestedSet, emptySet]) {
+        Object.defineProperty(collection, 'size', { get() { sizeReads++; return 99; } });
+    }
+    const nested = new Map<unknown, unknown>([
+        [nestedMap, nestedSet],
+        ['empty', emptySet],
+    ]);
+    const preview = serializer.serialize(nested, 'maps', { preview: true }).preview!;
+    strictEqual(sizeReads, 0);
+    strictEqual(preview.entries![0]!.key!.description, 'Map(1)');
+    strictEqual(preview.entries![0]!.value.description, 'Set(1)');
+    strictEqual(preview.entries![1]!.value.description, 'Set(0)');
+    for (const entry of [preview.entries![0]!.key!, preview.entries![0]!.value]) {
+        strictEqual(entry.overflow, true);
+        strictEqual(entry.entries, undefined);
+    }
+    strictEqual(preview.entries![1]!.value.overflow, false);
+    strictEqual(preview.entries![1]!.value.entries, undefined);
 });
