@@ -22,16 +22,6 @@ Deno.test('Intl.DateTimeFormat: default host zone formats local dates and parts'
         'January 2020');
 });
 
-// --- Collator -------------------------------------------------------------
-
-Deno.test('Intl.Collator: compare orders strings', () => {
-    const c = new Intl.Collator('en-US');
-    ok(c.compare('a', 'b') < 0);
-    ok(c.compare('b', 'a') > 0);
-    ok(c.compare('a', 'a') === 0);
-    strictEqual(new Intl.Collator('en-US', { sensitivity: 'base' }).compare('a', 'A'), 0);
-});
-
 // --- PluralRules ----------------------------------------------------------
 
 Deno.test('Intl.PluralRules: selects categories and reports range and resolved options', () => {

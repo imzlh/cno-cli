@@ -46,10 +46,6 @@ function isDebugWorkerData(value: unknown): value is DebugWorkerData {
 		&& (value.entryFile === undefined || typeof value.entryFile === 'string')
 }
 
-function isPromiseRejectionEvent(value: Event): value is PromiseRejectionEvent {
-	return isRecord(value) && 'reason' in value && typeof value.preventDefault === 'function'
-}
-
 function toEntryUrl(entryFile?: string): string {
 	if (!entryFile) return 'about:blank'
 	if (hasSchemeId(entryFile)) return entryFile
@@ -78,7 +74,7 @@ globalThis.addEventListener?.('error', (event) => {
 })
 
 globalThis.addEventListener?.('unhandledrejection', (event) => {
-	if (!isPromiseRejectionEvent(event)) return
+	if (!('reason' in event)) return
 	const reason = event.reason
 	const error = reason instanceof Error ? reason : new Error(String(reason))
 	reportWorkerError({

@@ -170,6 +170,7 @@ Deno.test('webapi upstream: Event CustomEvent CloseEvent and ProgressEvent match
     strictEqual(custom.cancelable, true);
     strictEqual(custom.detail, detail);
     strictEqual(custom.toString(), '[object CustomEvent]');
+    strictEqual(new Event('composed', { composed: true }).composed, true);
 
     const close = new CloseEvent('close');
     strictEqual(close.wasClean, false);

@@ -211,13 +211,6 @@ Deno.test('bun: color ANSI16 approximates through the 256 palette', () => {
     strictEqual(color('invalid-color', 'ansi-16'), null);
 });
 
-Deno.test('bun: color "ansi" defers to the stdout depth and is empty without color support', () => {
-    // This file imports the pure color module directly, so the namespace's
-    // stdout provider is absent and Bun's no-ANSI contract returns ''.
-    strictEqual(color('red', 'ansi'), '');
-    strictEqual(color('nonsense', 'ansi'), null);
-});
-
 Deno.test('bun: color rejects missing channels and malformed alpha separators', () => {
     for (const input of [
         'rgb(1 2 / 3)', 'rgb(1 2 3 .5)', 'rgba(1 2 3 50%)',

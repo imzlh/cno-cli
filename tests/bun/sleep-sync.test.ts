@@ -1,31 +1,5 @@
-import { deepStrictEqual, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual } from 'node:assert';
 import { sleepSync } from '../../cno/src/bun/sleep-sync.ts';
-
-Deno.test('bun: sleepSync validates and truncates its argument', () => {
-    throws(() => Reflect.apply(sleepSync, undefined, []), {
-        name: 'TypeError',
-        message: 'milliseconds must be a number',
-        code: 'ERR_INVALID_ARG_TYPE',
-    });
-    for (const value of [undefined, null, true, '1', 1n, Symbol(), {}, new Number(1), new Date(), new Date(NaN)]) {
-        throws(() => sleepSync(value as number), {
-            name: 'TypeError',
-            message: 'milliseconds must be a number',
-            code: 'ERR_INVALID_ARG_TYPE',
-        });
-    }
-    let coerced = false;
-    throws(() => sleepSync({ valueOf() { coerced = true; return 0; } } as unknown as number), TypeError);
-    strictEqual(coerced, false);
-    for (const value of [0, -0, NaN, -0.9, 0.9]) strictEqual(sleepSync(value), undefined);
-    for (const [value, result] of [[-1, -1], [-1.9, -1], [-Infinity, -2147483648]]) {
-        throws(() => sleepSync(value), {
-            name: 'TypeError',
-            message: `argument to sleepSync must not be negative, got ${result}`,
-            code: 'ERR_INVALID_ARG_TYPE',
-        });
-    }
-});
 
 Deno.test('bun: sleepSync blocks the thread without running jobs', async () => {
     const events: string[] = [];

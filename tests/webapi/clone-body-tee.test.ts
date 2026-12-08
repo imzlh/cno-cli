@@ -16,25 +16,19 @@ function streamOf(...parts: string[]): ReadableStream<Uint8Array> {
 }
 
 Deno.test({ name: 'Response.clone: metadata survives and each body remains independently readable', timeout: 10000 }, async () => {
-    const r = new Response('PAYLOAD', { status: 201, statusText: 'Made', headers: { 'x-h': 'v' } });
+    const r = new Response('PAYLOAD', { status: 201, statusText: 'Made', headers: { 'x-h': 'v', 'content-type': 'text/plain' } });
     const c1 = r.clone();
     const c2 = r.clone();
     strictEqual(c1.status, 201);
     strictEqual(c1.statusText, 'Made');
     strictEqual(c1.headers.get('x-h'), 'v');
+    strictEqual(c1.headers.get('content-type'), 'text/plain');
+    c1.headers.set('x-h', 'changed');
+    strictEqual(r.headers.get('x-h'), 'v');
     strictEqual(new TextDecoder().decode(await c1.arrayBuffer()), 'PAYLOAD');
     strictEqual(r.bodyUsed, false);
     strictEqual(await c2.text(), 'PAYLOAD');
     strictEqual(r.bodyUsed, false);
-    strictEqual(await r.text(), 'PAYLOAD');
-});
-
-Deno.test({ name: 'Response.clone: a clone can itself be cloned', timeout: 10000 }, async () => {
-    const r = new Response('PAYLOAD');
-    const c = r.clone();
-    const cc = c.clone();
-    strictEqual(await cc.text(), 'PAYLOAD');
-    strictEqual(await c.text(), 'PAYLOAD');
     strictEqual(await r.text(), 'PAYLOAD');
 });
 

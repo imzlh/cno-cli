@@ -286,29 +286,15 @@ Deno.test('Response.clone: stream-backed lopsided readers stay in sync', async (
     strictEqual(sha(A), sha(B), 'lopsided clone readers must hash equal');
 });
 
-Deno.test('Response.clone: carries metadata and isolates header mutation', () => {
-    const r = new Response('z', {
-        status: 418, statusText: 'Teapot',
-        headers: { 'x-a': '1', 'content-type': 'text/plain' },
-    });
-    const c = r.clone();
-    strictEqual(c.status, 418);
-    strictEqual(c.statusText, 'Teapot');
-    strictEqual(c.headers.get('x-a'), '1');
-    strictEqual(c.headers.get('content-type'), 'text/plain');
-    c.headers.set('x-a', 'MUTATED');
-    strictEqual(r.headers.get('x-a'), '1', 'mutating clone headers must not affect the original');
-});
-
 Deno.test('Response.clone: clone-of-clone chain keeps every link readable', async () => {
-    const r = new Response('chain-payload');
-    const c1 = r.clone();
-    const c2 = c1.clone();
-    const c3 = c2.clone();
-    strictEqual(await r.text(), 'chain-payload');
-    strictEqual(await c1.text(), 'chain-payload');
-    strictEqual(await c2.text(), 'chain-payload');
-    strictEqual(await c3.text(), 'chain-payload');
+    for (const reverse of [false, true]) {
+        const original = new Response('chain-payload');
+        const first = original.clone();
+        const second = first.clone();
+        const chain = [original, first, second, second.clone()];
+        if (reverse) chain.reverse();
+        for (const response of chain) strictEqual(await response.text(), 'chain-payload');
+    }
 });
 
 // --- body single-use enforcement --------------------------------------------

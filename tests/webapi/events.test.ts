@@ -1,21 +1,5 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 
-// ============================================================================
-// Event / EventTarget / CustomEvent
-// ============================================================================
-
-Deno.test('Event and CustomEvent: types flags and detail', () => {
-    const event = new Event('click', { bubbles: true, cancelable: true, composed: true });
-    strictEqual(event.type, 'click');
-    ok(event.bubbles);
-    ok(event.cancelable);
-    ok(event.composed);
-
-    const custom = new CustomEvent('build', { detail: { status: 'ok' } });
-    strictEqual(custom.type, 'build');
-    strictEqual(custom.detail.status, 'ok');
-});
-
 Deno.test('ErrorEvent upstream: defaults and init fields', () => {
     const defaultEvent = new ErrorEvent('error');
     strictEqual(defaultEvent.type, 'error');
