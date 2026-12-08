@@ -66,17 +66,5 @@ Deno.test({
     name: 'worker_threads: a worker without a process exit reporter still emits exit on pipe close',
     timeout: 20000,
 }, async () => {
-    const worker = new Worker('0', { eval: true });
-    const code = await new Promise<number>((resolve, reject) => {
-        const timer = setTimeout(() => {
-            void worker.terminate();
-            reject(new Error('worker pipe close did not produce an exit event'));
-        }, 10000);
-        worker.once('exit', (exitCode: number) => {
-            clearTimeout(timer);
-            resolve(exitCode);
-        });
-        worker.once('error', reject);
-    });
-    strictEqual(code, 0);
+    strictEqual(await exitCodeOf('0'), 0, 'worker pipe close must produce an exit event');
 });
