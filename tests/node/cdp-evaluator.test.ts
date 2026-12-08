@@ -1,16 +1,3 @@
-/**
- * In-process tests for `src/inspector/main/evaluator.ts` (compileScript/runScript)
- * and the released-handle contract in `src/inspector/main/remote-object.ts`.
- *
- * `Evaluator` and `Serializer` are both trivially constructible (Serializer
- * owns its object handles), so this imports them by relative path and drives
- * the working-tree TypeScript with no rebuild.
- *
- * The compileScript diff (`export default (...)` plus a counter-based scriptId) had
- * no test at all. The oracle is real node v24.18.0 driven over its own --inspect
- * socket; each measured reply is quoted at its assertion.
- */
-
 import { ok, strictEqual } from 'node:assert';
 import { Evaluator } from '../../src/inspector/main/evaluator';
 import { Serializer } from '../../src/inspector/main/remote-object';
@@ -26,7 +13,6 @@ function compile(evaluator: Evaluator, expression: string, persistScript = true)
 
 Deno.test('evaluator: runScript on an unknown scriptId is an error, not a crash', async () => {
     const { evaluator } = newEvaluator();
-    // MEASURED, node v24.18: {"code":-32000,"message":"No script with given id"}.
     const run = await evaluator.runScript({ scriptId: 'script:does-not-exist' });
     ok(run.exceptionDetails, `an unknown scriptId must report an exception, got ${JSON.stringify(run)}`);
 });
@@ -40,11 +26,6 @@ Deno.test('evaluator: a syntax error compiles to exceptionDetails, not a throw',
 
 Deno.test('evaluator: a non-persisted script is consumed by its first run', async () => {
     const { evaluator } = newEvaluator();
-    // cno keeps a persisted script and drops a non-persisted one after the run.
-    // MEASURED, node v24.18: node drops it EITHER WAY — a second runScript on a
-    // persistScript:true id answers {"code":-32000,"message":"No script with given
-    // id"}, and with persistScript:false node returns no scriptId at all. So one run
-    // per compile is the real contract; this pins cno's non-persisted half of it.
     const compiled = compile(evaluator, '41 + 1', false);
     if (!compiled.scriptId) throw new Error(`compile failed: ${JSON.stringify(compiled)}`);
     const first = await evaluator.runScript({ scriptId: compiled.scriptId });
@@ -55,11 +36,7 @@ Deno.test('evaluator: a non-persisted script is consumed by its first run', asyn
 
 Deno.test('evaluator: repeated compiles do not grow the script table without bound', () => {
     const { evaluator } = newEvaluator();
-    // DevTools calls Runtime.compileScript with persistScript:true for watch
-    // expressions and autocomplete probes, and nothing ever releases them: there is
-    // no Runtime.releaseScript in CDP. Each entry pins a compiled engine.Module.
-    // Without a cap a long session grows this map forever — the same leak shape that
-    // MAX_CACHED_BODIES fixed in fetch.ts.
+    // CDP has no releaseScript command, so persisted compiled modules need a bounded cache.
     const ids = new Set<string>();
     for (let i = 0; i < 400; i++) {
         const compiled = compile(evaluator, `${i} + 1`);
@@ -82,10 +59,6 @@ Deno.test('evaluator: callFunctionOn on a released objectId reports failure', as
     });
     strictEqual(live.result?.value, 7, `expected 7 while live, got ${JSON.stringify(live)}`);
 
-    // After release the handle is stale. Previously `resolve()` returned undefined
-    // and the function RAN with `this === undefined`, so this returned a normal
-    // result for an object that no longer existed. MEASURED, node v24.18:
-    // {"code":-32000,"message":"Could not find object with given id"}.
     serializer.release(id);
     const dead = await evaluator.callFunctionOn({
         objectId: id,
@@ -153,36 +126,14 @@ Deno.test('serializer: getProperties on a released id is empty, not an error', (
     strictEqual(serializer.getProperties(id, 'grp').result.length, 2);
 
     serializer.release(id);
-    // DIVERGENCE, deliberately left as-is. MEASURED, node v24.18: getProperties on a
-    // released objectId answers {"code":-32000,"message":"Could not find object with
-    // given id"}. cno answers an empty property list, so DevTools renders the object
-    // as `{}` instead of flagging a stale handle.
-    //
-    // Not changed because cno releases the 'backtrace' group on every resume, and
-    // DevTools routinely issues getProperties for scope objects racing that release;
-    // erroring there would surface spurious console errors during normal stepping,
-    // whereas an empty result degrades quietly. callFunctionOn IS strict, because
-    // there a stale handle silently EXECUTES against the wrong receiver.
+    // Scope-object requests can race release of the backtrace group on resume.
+    // Return an empty list for stale handles; callFunctionOn must still reject them.
     strictEqual(serializer.getProperties(id, 'grp').result.length, 0);
 });
 
-// ------------------------------------------------------- awaitPromise contract
-//
-// `Evaluator` is disk-constructible, so these drive the working-tree TypeScript
-// and are meaningful without a rebuild. The production inspector path is baked
-// into the binary, so the end-to-end DevTools behaviour needs a rebuild to change.
-
 Deno.test('evaluator: awaitPromise:false returns the Promise, it does not resolve it', async () => {
     const { evaluator } = newEvaluator();
-    // `evalWithCapturedCompletion` is an async function, and an async function's
-    // return value is ALWAYS adopted -- a returned thenable is resolved before the
-    // caller's `await` observes it. So the promise was unwrapped before
-    // `q.awaitPromise` was ever consulted, and awaitPromise:false was unreachable.
-    //
-    // MEASURED, node v24.18.0, `new Promise(r=>setTimeout(()=>r(99),200))` with
-    // awaitPromise:false ->
-    //   {"type":"object","subtype":"promise","className":"Promise","objectId":...}
-    // MEASURED, cno before the fix, same input -> {"type":"number","value":99}.
+    // Async completion values must be boxed so awaitPromise:false can preserve the Promise.
     const r = await evaluator.evaluate({
         expression: 'new Promise(r=>setTimeout(()=>r(99),200))',
         awaitPromise: false,
@@ -197,8 +148,6 @@ Deno.test('evaluator: awaitPromise:false returns the Promise, it does not resolv
 
 Deno.test('evaluator: awaitPromise:true still resolves the Promise', async () => {
     const { evaluator } = newEvaluator();
-    // The other half of the contract: boxing the completion value must not break
-    // the case that already worked. MEASURED, node v24.18: -> {"type":"number","value":99}.
     const r = await evaluator.evaluate({
         expression: 'new Promise(r=>setTimeout(()=>r(99),200))',
         awaitPromise: true,
@@ -220,8 +169,7 @@ Deno.test('evaluator: a non-promise value is unaffected by the completion box', 
 
 Deno.test('evaluator: the statement fallback still yields a completion value', async () => {
     const { evaluator } = newEvaluator();
-    // Multi-statement input takes the IIFE fallback branch, where the box is built
-    // in-VM. MEASURED, node v24.18: `var x = 5; x * 2` -> {"type":"number","value":10}.
+    // The multi-statement fallback builds its completion box inside the VM.
     const r = await evaluator.evaluate({ expression: 'var __evStmt = 5; __evStmt * 2' });
     strictEqual(r.result?.type, 'number', `statement fallback lost its value: ${JSON.stringify(r)}`);
     strictEqual(r.result?.value, 10);
@@ -250,11 +198,6 @@ Deno.test('evaluator: top-level await still works through the box', async () => 
 
 Deno.test('evaluator: runScript honours awaitPromise', async () => {
     const { evaluator } = newEvaluator();
-    // runScript ignored awaitPromise entirely, so a promise-valued script answered
-    // the Promise itself -- which under returnByValue serialises to `{}`, a silently
-    // wrong result rather than an error.
-    // MEASURED, cno before the fix: compileScript `Promise.resolve(5)` + runScript
-    // {awaitPromise:true,returnByValue:true} -> value {}.
     const compiled = compile(evaluator, 'Promise.resolve(5)');
     if (!compiled.scriptId) throw new Error(`compile failed: ${JSON.stringify(compiled)}`);
     const run = await evaluator.runScript({
@@ -277,16 +220,7 @@ Deno.test('evaluator: runScript without awaitPromise reports the Promise', async
 
 Deno.test('evaluator: evaluation cannot abort on a re-entrant module shape', async () => {
     const { evaluator } = newEvaluator();
-    // Regression guard for the JS_MODULE_STATUS_EVALUATING process abort (rc=3,
-    // "assertion failed at quickjs.c:32126") that a sibling hit by calling .eval()
-    // on a module already evaluating. evaluator.ts deliberately does not bracket
-    // runScript with evalTracked; these are the shapes that would expose that if the
-    // reasoning were wrong. A thrown JS error would be acceptable -- a dead process
-    // would not, and an abort takes the whole test worker down with it.
-    //
-    // OBSERVED end-to-end over a real CDP session against the 21:53 binary: all four
-    // shapes plus three concurrent runScript calls on one persisted scriptId
-    // completed with no abort signature and the process still answering.
+    // Re-entrant module evaluation must not abort the test process.
     const shapes = [
         'globalThis.__abortReq = 1',
         'import("node:os").then(m => typeof m.platform)',

@@ -1,8 +1,3 @@
-/**
- * In-process DebuggerDomain tests using relative TypeScript imports.
- * Measured expectations use Node v24.18.0 over its `--inspect` socket.
- */
-
 import { ok, rejects, strictEqual } from 'node:assert';
 import { DebuggerDomain } from '../../src/inspector/domains/debugger';
 import { CDPDispatcher, CDPError, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
@@ -76,10 +71,6 @@ Deno.test('debugger: Debugger.enable replays scripts exactly once per session', 
     await h.dispatcher.dispatch('Debugger.enable', {});
     strictEqual(h.scriptParsed().length, 2, 'the first enable must replay every known script');
 
-    // MEASURED against node v24.18: a second Debugger.enable on the same session
-    // emits 0 scriptParsed (83 then 0) and returns the same debuggerId. Replaying
-    // unconditionally hands DevTools a duplicate scriptParsed for a scriptId it
-    // already has, which makes it show the same file twice in the sources tree.
     h.events.length = 0;
     await h.dispatcher.dispatch('Debugger.enable', {});
     strictEqual(h.scriptParsed().length, 0, 'a redundant enable must not re-replay scripts');
@@ -94,10 +85,6 @@ Deno.test('debugger: disable then enable does replay, so breakpoints still resol
     await h.dispatcher.dispatch('Debugger.disable', {});
     h.events.length = 0;
     await h.dispatcher.dispatch('Debugger.enable', {});
-    // MEASURED against node v24.18: 83 scriptParsed after the 1st enable and 83
-    // again after disable+enable. This is the case the removed `pendingScriptEvents`
-    // list got wrong — it was emptied by the first enable, so the second replayed
-    // nothing and no breakpoint in an already-loaded file could ever resolve.
     strictEqual(h.scriptParsed().length, 1, 'enable after disable must replay the full script tree');
 });
 
@@ -108,9 +95,7 @@ Deno.test('debugger: a reattaching frontend gets the full script tree again', as
     await h.dispatcher.dispatch('Debugger.enable', {});
     strictEqual(h.scriptParsed().length, 1);
 
-    // DevTools closes the socket without sending Debugger.disable. The domain must
-    // return to a state where the next frontend's enable replays everything;
-    // ConsoleDomain.setConnected already does exactly this for `enabled`.
+    // A socket can detach without Debugger.disable, so reconnect must replay scripts.
     h.domain.setConnected(false);
     h.events.length = 0;
     h.domain.setConnected(true);
@@ -120,11 +105,7 @@ Deno.test('debugger: a reattaching frontend gets the full script tree again', as
 
 Deno.test('debugger: evaluateOnCallFrame while not paused is a protocol error', async () => {
     const h = newDomain();
-    // MEASURED against node v24.18:
-    //   {"error":{"code":-32000,"message":"Can only perform operation while paused."}}
-    // Returning a *successful* result with a fabricated exceptionDetails instead
-    // tells DevTools the expression ran and threw, so the console prints a bogus
-    // "Not paused" error object rather than the command failing.
+    // A wrong-state command must fail at the protocol layer rather than fabricate an evaluated exception.
     await rejects(
         () => h.dispatcher.dispatch('Debugger.evaluateOnCallFrame', { callFrameId: '0', expression: '1+1' }),
         (error: unknown) => error instanceof CDPError && error.code === CdpErrorCode.ServerError && /paused/i.test(error.message),
@@ -132,17 +113,11 @@ Deno.test('debugger: evaluateOnCallFrame while not paused is a protocol error', 
 });
 
 Deno.test('debugger: a failed native breakpoint install cannot become an unhandled rejection', async () => {
-    // The worker installs an `unhandledrejection` listener that reports to the main
-    // thread as a worker crash, and the main thread now REJECTS the ready promise on
-    // a worker error. So an orphan rejection here aborts attach entirely. pipe-rpc's
-    // new failAllPending makes this reachable: a pipe fault rejects every pending
-    // rpc.call at once, including the fire-and-forget breakpoint installs.
+    // A pipe failure rejects pending RPCs; breakpoint installs must handle those rejections.
     const h = newDomain({ failCalls: new Set(['addBreakpoint']) });
 
-    // Detect *structurally* whether a rejection handler is attached: `void p` never
-    // calls p.then, while `p.catch(...)` does. The unhandledrejection event itself is
-    // swallowed by the test runner (MEASURED: a listener saw 0 for a known orphan
-    // rejection), so it cannot be observed directly here.
+    // The runner swallows unhandledrejection events, so inspect handler attachment.
+    // void p attaches no handler; p.catch(...) does.
     const proto = DebuggerDomain.prototype as unknown as Record<string, unknown>;
     const original = proto.installNativeBreakpoint as (bp: unknown) => Promise<void>;
     let thenCalls = 0;
@@ -175,10 +150,7 @@ Deno.test('debugger: a failed native breakpoint install cannot become an unhandl
 });
 
 Deno.test('debugger: setConnected(false) while paused cannot orphan the resume rejection', async () => {
-    // Same hazard on the other fire-and-forget site: setConnected(false) resumes a
-    // paused program, and doResume awaits releaseObjectGroup over the pipe. If the
-    // pipe just died, that rejects — and this path runs precisely when the socket is
-    // going away, i.e. exactly when the pipe is most likely to be gone.
+    // Detach may race a failed pipe while resuming and releasing the backtrace group.
     const h = newDomain({ failCalls: new Set(['releaseObjectGroup', 'setExceptionBreakpoint']) });
     h.domain.setConnected(true);
     await h.dispatcher.dispatch('Debugger.enable', {});
@@ -193,8 +165,7 @@ Deno.test('debugger: setConnected(false) while paused cannot orphan the resume r
 
 Deno.test('debugger: hitBreakpoints matches on the frame scriptId, not just hitFilename', async () => {
     const h = newDomain();
-    // A non-file module: the devtools url and the engine scriptId differ, which is
-    // the case the diff's `hitFiles` set exists to handle.
+    // Non-file modules can have different DevTools URLs and engine scriptIds.
     addScript(h, 'npm:left-pad@1.3.0/index.js', 'https://esm.example/left-pad/index.js');
     h.domain.setConnected(true);
     await h.dispatcher.dispatch('Debugger.enable', {});
@@ -208,9 +179,7 @@ Deno.test('debugger: hitBreakpoints matches on the frame scriptId, not just hitF
     h.events.length = 0;
     h.domain.onPaused({
         reason: 'other',
-        // hitFilename is empty/unrelated; only the top frame's scriptId identifies
-        // the script. Before the fix hitBreakpoints was always [] here, so DevTools
-        // highlighted no breakpoint even though it had stopped at one.
+        // With no hitFilename, the top frame's scriptId must identify the hit breakpoint.
         hitFilename: '',
         hitLine: 7,
         callFrames: [{ location: { scriptId: 'npm:left-pad@1.3.0/index.js', lineNumber: 6 } }],
@@ -234,12 +203,8 @@ Deno.test('debugger: an unconnected pause resumes instead of stranding the main 
     strictEqual(h.resumes, 1, 'an unconnected pause must resume the program');
 });
 
-/**
- * `FrameOffset.PausedSetVariable` is valid only in `serviceWhilePaused`.
- * Without a paused scope chain, `normalizeScope` can map scopeNumber:2 to the
- * real global scope. Node v24.18.0 rejects this command while running with
- * -32000, "Invalid call frame id".
- */
+// PausedSetVariable is valid only with a paused scope chain.
+// Otherwise scopeNumber:2 can resolve to the real global scope.
 Deno.test('debugger: setVariableValue while running is a protocol error', async () => {
     const h = newDomain();
     await h.dispatcher.dispatch('Debugger.enable', {});

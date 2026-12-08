@@ -1,12 +1,3 @@
-/**
- * hooks.ts leak/idempotency measurements.
- *
- * `Hooks` is exported and its constructor takes only (endpoint, serializer), so a
- * relative-path import loads the working-tree TypeScript and lets these poke the
- * real maps. Private fields are reached through a cast: the point is to MEASURE
- * container sizes, which is not otherwise observable.
- */
-
 import { ok, strictEqual } from 'node:assert';
 import { Hooks } from '../../src/inspector/main/hooks';
 import { getFetchInterceptHook } from '../../cno/src/utils/network-hooks';
@@ -53,11 +44,7 @@ function runReaper(priv: HooksInternals): void {
 }
 
 Deno.test('hooks: the reaper reclaims live-streamed ids that hold no body buffer', () => {
-    // Regression, MEASURED as a real leak before the fix: enableStreamingForRequest
-    // drops the body buffer, and the reaper only iterated fetch/serve buffers,
-    // so the id became unreachable. With the Done event lost --
-    // the exact case the reaper exists to cover -- it reclaimed 0 of 500 ids in
-    // BOTH side sets. Now tracked by registration timestamp.
+    // A lost Done event must not retain streamed ids after their body buffers are released.
     const { hooks, priv } = newHooks();
     for (let i = 0; i < 500; i++) hooks.enableStreamingForRequest(`req-${i}`, 'fetch');
 
@@ -81,10 +68,6 @@ Deno.test('hooks: the reaper does not evict a still-fresh streamed id', () => {
 });
 
 Deno.test('hooks: enableStreamingForRequest no longer poisons the other source', () => {
-    // Regression, MEASURED before the fix: the method could not tell a fetch id
-    // from a serve id, so it marked BOTH sets. The wrong-source entry had no Done
-    // event to clear it -- a guaranteed permanent leak per call. The worker knows
-    // the source (NetworkDomain.reqMeta), so it is now passed over the RPC.
     const { hooks, priv } = newHooks();
     hooks.enableStreamingForRequest('a-fetch-id', 'fetch');
     ok(priv.bodySources.fetch.live.has('a-fetch-id'), 'correct set marked');
@@ -144,10 +127,7 @@ Deno.test('hooks: completed truncated history is handed off exactly once', () =>
 });
 
 Deno.test('hooks: a double console install still tears down cleanly', () => {
-    // Regression: installConsole() captured globalThis.console's CURRENT methods as
-    // its originals. A second install therefore captured the first install's
-    // wrappers, so teardown restored a wrapper rather than the real method and the
-    // hook became permanent. Now guarded on consoleOriginals.
+    // Reinstalling must preserve the original console methods needed by teardown.
     const realLog = globalThis.console.log;
     const { hooks } = newHooks();
     const priv2 = hooks as unknown as { installConsole(): void; teardown(): void };
@@ -156,7 +136,7 @@ Deno.test('hooks: a double console install still tears down cleanly', () => {
     const afterFirst = globalThis.console.log;
     ok(afterFirst !== realLog, 'the first install must wrap console.log');
 
-    priv2.installConsole();          // second install — previously poisoned teardown
+    priv2.installConsole();
     priv2.teardown();
 
     strictEqual(globalThis.console.log, realLog,
@@ -164,11 +144,6 @@ Deno.test('hooks: a double console install still tears down cleanly', () => {
 });
 
 Deno.test('hooks: side maps are cleared by teardown', () => {
-    // MEASURED: teardown DOES clear these (100 -> 0), so the read-only audit's
-    // "no connection gating" concern does not apply to the side maps themselves.
-    // What remains true is that teardown is only reached from Inspector.stop() /
-    // forceStop() (src/inspector/main/inspector.ts:249,269) -- NOT from a client
-    // detach, which routes to onConnectedChange via the setConnected RPC.
     const { hooks, priv } = newHooks();
     for (let i = 0; i < 100; i++) hooks.enableStreamingForRequest(`d-${i}`, 'fetch');
     const before = priv.bodySources.fetch.live.size;
