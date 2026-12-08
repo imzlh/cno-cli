@@ -151,13 +151,18 @@ for (const [name, options, payload, detachedMessage] of [
                 };
             });
             if (options) main.port1.postMessage({ port: extra.port1 }, { transfer: [extra.port1] });
-            else main.port1.postMessage({ port: extra.port1 }, [extra.port1]);
+            else {
+                throws(() => main.port1.postMessage({ port: extra.port1 }), 'MessagePort must be listed in transfer list');
+                throws(() => main.port1.postMessage({ port: extra.port1 }, [extra.port1, extra.port1]), 'duplicate transferred MessagePort must throw');
+                main.port1.postMessage({ port: extra.port1 }, [extra.port1]);
+            }
             strictEqual(await got, payload);
             throws(() => extra.port1.postMessage('after-transfer'), detachedMessage);
             throws(() => main.port1.postMessage({ port: extra.port1 }, [extra.port1]), 'already transferred source port must not be transferable again');
         } finally {
             main.port1.close();
             main.port2.close();
+            extra.port1.close();
             extra.port2.close();
             moved?.close();
         }
@@ -247,34 +252,6 @@ Deno.test('MessageChannel: queued transfer keeps MessagePort in event.ports', as
         main.port2.close();
         extra.port2.close();
         moved?.close();
-    }
-});
-
-Deno.test('MessageChannel: MessagePort without transfer list is rejected', () => {
-    const main = new MessageChannel();
-    const extra = new MessageChannel();
-    try {
-        throws(() => main.port1.postMessage({ port: extra.port1 }), 'MessagePort must be listed in transfer list');
-        extra.port1.postMessage('still-open');
-    } finally {
-        main.port1.close();
-        main.port2.close();
-        extra.port1.close();
-        extra.port2.close();
-    }
-});
-
-Deno.test('MessageChannel: duplicate MessagePort transfer throws before detach', () => {
-    const main = new MessageChannel();
-    const extra = new MessageChannel();
-    try {
-        throws(() => main.port1.postMessage({ port: extra.port1 }, [extra.port1, extra.port1]), 'duplicate transferred MessagePort must throw');
-        extra.port1.postMessage('still-open');
-    } finally {
-        main.port1.close();
-        main.port2.close();
-        extra.port1.close();
-        extra.port2.close();
     }
 });
 

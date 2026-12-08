@@ -126,35 +126,14 @@ Deno.test('webapi: a throwing lock callback rejects the caller WITHOUT leaking a
     strictEqual(await isHeld('test-lock-leak'), false, 'the lock must be released after the callback throws');
 });
 
-Deno.test('webapi: locks are released on every exit path', async () => {
+Deno.test('webapi: locks are released after normal returns and async rejections', async () => {
     // normal return
     strictEqual(await navigator.locks.request('test-rel-return', () => 42), 42);
     strictEqual(await isHeld('test-rel-return'), false, 'released after a normal return');
 
-    // synchronous throw
-    await rejects(() => navigator.locks.request('test-rel-throw', () => { throw new Error('x'); }));
-    strictEqual(await isHeld('test-rel-throw'), false, 'released after a sync throw');
-
     // async callback that rejects
     await rejects(() => navigator.locks.request('test-rel-async', async () => { await sleep(5); throw new Error('y'); }));
     strictEqual(await isHeld('test-rel-async'), false, 'released after an async rejection');
-
-    // abort while queued behind a holder: the holder still finishes and releases
-    let releaseHolder!: () => void;
-    const gate = new Promise<void>((resolve) => { releaseHolder = resolve; });
-    const holder = navigator.locks.request('test-rel-abort', async () => { await gate; return 'h'; });
-    await sleep(10);
-    const ac = new AbortController();
-    let queuedRan = false;
-    const queued = navigator.locks.request('test-rel-abort', { signal: ac.signal }, () => { queuedRan = true; });
-    const queuedOutcome = queued.then(() => 'resolved', (e: Error) => e.name);
-    await sleep(10);
-    ac.abort();
-    strictEqual(await queuedOutcome, 'AbortError', 'an aborted queued request rejects with AbortError');
-    strictEqual(queuedRan, false, 'an aborted queued request never runs its callback');
-    releaseHolder();
-    strictEqual(await holder, 'h', 'aborting a queued request must not disturb the holder');
-    strictEqual(await isHeld('test-rel-abort'), false, 'released after an abort');
 });
 
 Deno.test('webapi: aborting after the lock is granted is ignored', async () => {
@@ -183,6 +162,7 @@ Deno.test('webapi: aborting the last queued request releases the empty queue', a
     let releaseHolder!: () => void;
     const holder = navigator.locks.request('test-lock-empty-queue', async () => {
         await new Promise<void>((resolve) => { releaseHolder = resolve; });
+        return 'h';
     });
     await sleep(10);
 
@@ -196,7 +176,7 @@ Deno.test('webapi: aborting the last queued request releases the empty queue', a
     await rejects(queued, (e: Error) => e.name === 'AbortError');
 
     releaseHolder();
-    await holder;
+    strictEqual(await holder, 'h', 'aborting a queued request must not disturb the holder');
     strictEqual(await navigator.locks.request('test-lock-empty-queue', () => 'reacquired'), 'reacquired');
     const state = await navigator.locks.query();
     strictEqual(state.held.some(({ name }) => name === 'test-lock-empty-queue'), false);
