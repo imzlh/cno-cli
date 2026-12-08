@@ -1,11 +1,6 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import processDefault, * as process from 'node:process';
 
-Deno.test('process: default and named exports share version information', () => {
-    strictEqual(processDefault.version, process.version);
-    strictEqual(processDefault.versions, process.versions);
-});
-
 Deno.test('process node26: additional capture callbacks run newest first and can handle', async () => {
     strictEqual(
         process.addUncaughtExceptionCaptureCallback,

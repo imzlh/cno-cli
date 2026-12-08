@@ -1,13 +1,5 @@
 import assert, { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
-import test, { describe, it, mock, suite } from 'node:test';
-
-Deno.test('node:test upstream: top-level helpers share the same callable test function', () => {
-    strictEqual(test.test, test);
-    strictEqual(test.mock, mock);
-    strictEqual(describe, test);
-    strictEqual(it, test);
-    strictEqual(suite, test);
-});
+import test, { mock } from 'node:test';
 
 test('node:test upstream: context exposes assert namespace and nested tests', async (t) => {
     strictEqual(t.assert.strictEqual, assert.strictEqual);

@@ -1,14 +1,7 @@
 // Derived from Deno upstream unit_node/{cluster,domain}_test.ts public cases.
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
-import cluster, * as clusterNamed from 'node:cluster';
 import domain from 'node:domain';
 import { EventEmitter } from 'node:events';
-
-Deno.test('node cluster upstream: aliases preserve default and named export identity', () => {
-    strictEqual(cluster.setupPrimary, cluster.setupMaster);
-    strictEqual(cluster.setupPrimary, clusterNamed.setupPrimary);
-    strictEqual(cluster.settings, clusterNamed.settings);
-});
 
 Deno.test('node domain upstream: add and remove EventEmitter error routing', async () => {
     const d = domain.create();

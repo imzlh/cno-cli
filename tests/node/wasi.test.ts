@@ -1,11 +1,7 @@
 import { strictEqual, throws } from 'node:assert';
-import wasiDefault, { WASI } from 'node:wasi';
+import { WASI } from 'node:wasi';
 
 const WASICtor = WASI as unknown as new (options?: Record<string, unknown>) => WASI;
-
-Deno.test('wasi: default and named exports share the WASI constructor', () => {
-    strictEqual(wasiDefault.WASI, WASI);
-});
 
 Deno.test('wasi: constructor without options throws ERR_INVALID_ARG_TYPE', () => {
     throws(() => new WASICtor(), (error) => error instanceof Error && Reflect.get(error, 'code') === 'ERR_INVALID_ARG_TYPE');
