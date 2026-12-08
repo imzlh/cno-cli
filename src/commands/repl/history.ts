@@ -39,22 +39,9 @@ export class HistoryStore {
         this.#open();
     }
 
-    get length(): number {
-        return this.#lines.length;
-    }
-
-    get index(): number {
-        return this.#index;
-    }
-
     /** Snapshot of in-memory history (oldest → newest). */
     lines(): string[] {
         return this.#lines.slice();
-    }
-
-    /** Path of the SQLite file, or null if memory-only. */
-    get path(): string | null {
-        return this.#path;
     }
 
     #open(): void {
