@@ -2,6 +2,7 @@ import { strictEqual, ok } from 'node:assert';
 import * as https from 'node:https';
 import * as net from 'node:net';
 import * as tls from 'node:tls';
+import { close, listenPort } from '../_helpers/network';
 
 const ssl = import.meta.use('ssl');
 
@@ -36,11 +37,8 @@ Deno.test('https: Agent preserves defaults and explicit pool options', () => {
 
 Deno.test({ name: 'https: request to a closed port emits error', timeout: 10000 }, async () => {
     const probe = net.createServer();
-    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
-    const addr = probe.address();
-    if (!addr || typeof addr === 'string') throw new Error('no port');
-    const port = addr.port;
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const port = await listenPort(probe);
+    await close(probe);
 
     const errored = await new Promise<boolean>((resolve) => {
         const req = https.request(`https://127.0.0.1:${port}/`, { agent: false, rejectUnauthorized: false }, () => resolve(false));

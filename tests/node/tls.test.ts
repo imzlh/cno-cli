@@ -3,7 +3,7 @@ import * as tls from 'node:tls';
 import * as net from 'node:net';
 import { Buffer } from 'node:buffer';
 import { Duplex } from 'node:stream';
-import { listen, withServer } from '../_helpers/network.ts';
+import { close, listen, listenPort, withServer } from '../_helpers/network.ts';
 
 const ssl = import.meta.use('ssl');
 
@@ -74,11 +74,8 @@ Deno.test({ name: 'tls upstream: setDefaultCACertificates validates and accepts 
 
 Deno.test({ name: 'tls: connect to a closed port emits error', timeout: 10000 }, async () => {
     const probe = net.createServer();
-    await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
-    const addr = probe.address();
-    if (!addr || typeof addr === 'string') throw new Error('no port');
-    const port = addr.port;
-    await new Promise<void>((r) => probe.close(() => r()));
+    const port = await listenPort(probe);
+    await close(probe);
 
     const errored = await new Promise<boolean>((resolve) => {
         const sock = tls.connect(port, '127.0.0.1', {}, () => resolve(false));
