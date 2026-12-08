@@ -162,17 +162,20 @@ Deno.test({ name: 'pack command: packs a mixed ESM/CJS/JSON project and runs fro
         // Move the .jspack container to a directory with none of the original
         // source files, proving it carries no dependency on the pack-time paths.
         const packedPath = join(projectDir, 'app.jspack');
-        const relocatedPath = join(runDir, 'app.jspack');
+        const relocatedPath = join(runDir, 'app #container.jspack');
         Deno.copyFileSync(packedPath, relocatedPath);
 
-        const runResult = await runCno([relocatedPath], runDir);
-        strictEqual(runResult.code, 0, runResult.output);
-        strictEqual(runResult.output.includes('hello from json, world (via esm)'), true, runResult.output);
-        strictEqual(runResult.output.includes('DATA_OK path.txt'), true, runResult.output);
-        strictEqual(runResult.output.includes('CJS-Hello, world (via cjs)'), true, runResult.output);
-        strictEqual(runResult.output.includes('hello from dynamic import'), true, runResult.output);
-        strictEqual(runResult.output.includes('DONE'), true, runResult.output);
-        strictEqual(runResult.output.includes('ERROR:'), false, runResult.output);
+        const relocatedUrl = pathToFileURL(relocatedPath).href;
+        for (const target of [relocatedPath, relocatedUrl, `${relocatedUrl}?view=1#entry`]) {
+            const runResult = await runCno([target], runDir);
+            strictEqual(runResult.code, 0, runResult.output);
+            strictEqual(runResult.output.includes('hello from json, world (via esm)'), true, runResult.output);
+            strictEqual(runResult.output.includes('DATA_OK path.txt'), true, runResult.output);
+            strictEqual(runResult.output.includes('CJS-Hello, world (via cjs)'), true, runResult.output);
+            strictEqual(runResult.output.includes('hello from dynamic import'), true, runResult.output);
+            strictEqual(runResult.output.includes('DONE'), true, runResult.output);
+            strictEqual(runResult.output.includes('ERROR:'), false, runResult.output);
+        }
 
         const decoded = decodePack(new Uint8Array(readFileSync(packedPath)));
         strictEqual(Object.keys(decoded.manifest.modules).some(id => id.startsWith('pack:node/')), false,

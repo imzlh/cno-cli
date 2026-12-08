@@ -5,7 +5,7 @@ import { loadPack } from '../../cts/src/pack/reader';
 import { BinResolver } from '../tasks';
 import { log } from '../../cts/src/utils/log';
 import { errMsg } from '../../cts/src/utils/misc';
-import { extname, toFileUrl } from '../../cts/src/utils/path';
+import { extname, fileUrlToPath, schemeId, toFileUrl } from '../../cts/src/utils/path';
 import type { ConfigOptions } from '../../cts/src/types';
 import { dispatchLoadEvent } from '../../cts/src/runtime/event-mux';
 import { canonicalEntryAndDir, entryUrl, hasUrlScheme, sourceExtension } from '../utils';
@@ -89,7 +89,8 @@ export async function runFile(opts: RunOpts): Promise<void> {
     const { entry, dir } = isStdin
         ? { entry: `${os.cwd}/$deno$stdin.${sourceLang}`, dir: os.cwd }
         : canonicalEntryAndDir(opts.file);
-    const isPack = !isStdin && extname(entry).toLowerCase() === '.jspack';
+    const entryPath = schemeId(entry) === 'file' ? fileUrlToPath(entry) : entry;
+    const isPack = !isStdin && extname(entryPath).toLowerCase() === '.jspack';
     // Packs contain their own graph and must not inherit project settings.
     const fileCfg = isPack ? {} : loadConfigFile(dir);
     const cliCfg  = flagsToConfig(flags);
@@ -123,7 +124,7 @@ export async function runFile(opts: RunOpts): Promise<void> {
         let namespace: Record<string, unknown>;
         if (isPack) {
             const packStarted = Date.now();
-            const { manifest } = loadPack(entry, resolver);
+            const { manifest } = loadPack(entryPath, resolver);
             const preparedAt = Date.now();
             publishChannel(CHANNEL_MAIN_SCRIPT, entryUrl(manifest.entry));
             namespace = asMain
