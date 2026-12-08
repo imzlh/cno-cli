@@ -478,7 +478,7 @@ function packageSatisfiesRange(pkgDir: string, range: string): boolean {
     const pkg = readPkgFresh(pkgDir);
     const ver = pkg?.version != null ? String(pkg.version) : null;
     if (!ver) return false;
-    if (isExactVersion(r)) return ver === r || ver === stripLeadingV(r);
+    if (isExactVersion(r)) return ver === r;
     // matchLatestVersion([ver], range) === ver ⇔ satisfies
     return matchLatestVersion([ver], r) === ver || ver === r;
 }
