@@ -2,12 +2,11 @@
 
 import { FrameOffset, native } from '../shared/native'
 import { containsAwait } from '../domains/side-effect'
-import { safeFnString, safeString, serializeNumber } from '../shared/cdp'
+import { primitiveRemoteObject } from '../shared/cdp'
 import type {
 	CompileScriptResponse,
 	EvaluateResponse,
 	ExceptionDetails,
-	RemoteObject,
 	RpcCallArgument,
 } from '../shared/cdp'
 import type { RpcParams } from '../shared/rpc-contract'
@@ -155,18 +154,6 @@ function canSplitTopLevelStatement(source: string, newlineIndex: number, nextSta
 
 function isStatementOnly(source: string): boolean {
 	return /^(?:var|let|const|function|class|if|for|while|do|switch|try|throw|return|break|continue|import|export)\b/.test(source)
-}
-
-/** Build a returnByValue RemoteObject (value embedded, no objectId). */
-function byValue(val: unknown): RemoteObject {
-	if (typeof val === 'undefined') return { type: 'undefined' }
-	if (typeof val === 'string') return { type: 'string', value: val }
-	if (typeof val === 'boolean') return { type: 'boolean', value: val }
-	if (typeof val === 'number') return serializeNumber(val)
-	if (typeof val === 'bigint') return { type: 'bigint', unserializableValue: `${val}n`, description: `${val}n` }
-	if (typeof val === 'symbol') return { type: 'symbol', description: safeString(val) }
-	if (typeof val === 'function') return { type: 'function', description: safeFnString(val) }
-	return { type: 'object', value: jsonSafeValue(val) }
 }
 
 export class Evaluator {
@@ -355,7 +342,7 @@ export class Evaluator {
 		options: { returnByValue?: boolean; generatePreview?: boolean },
 	): EvaluateResponse {
 		const result = options.returnByValue
-			? byValue(value)
+			? primitiveRemoteObject(value) ?? { type: 'object', value: jsonSafeValue(value) }
 			: this.serializer.serialize(value, group, { preview: !!options.generatePreview })
 		return { result }
 	}

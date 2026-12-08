@@ -53,6 +53,19 @@ export interface RemoteObject {
 	preview?: ObjectPreview;
 }
 
+export function primitiveRemoteObject(value: unknown): RemoteObject | null {
+	switch (typeof value) {
+		case 'undefined': return { type: 'undefined' }
+		case 'boolean': return { type: 'boolean', value }
+		case 'string': return { type: 'string', value }
+		case 'symbol': return { type: 'symbol', description: safeString(value) }
+		case 'bigint': return { type: 'bigint', unserializableValue: `${value}n`, description: `${value}n` }
+		case 'number': return serializeNumber(value)
+		case 'function': return { type: 'function', description: safeFnString(value) }
+		default: return null
+	}
+}
+
 export interface PropertyPreview {
 	name: string;
 	type: RemoteObjectType;

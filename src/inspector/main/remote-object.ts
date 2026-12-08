@@ -1,7 +1,7 @@
 /** Serialize live JS values into CDP RemoteObjects, minting objectIds. */
 
 import { getMemoryTier } from '../../../cno/src/utils/memory-tier';
-import { serializeNumber, safeFnString, safeString } from '../shared/cdp';
+import { primitiveRemoteObject, safeString } from '../shared/cdp';
 import type {
 	GetPropertiesResponse,
 	ObjectPreview,
@@ -82,15 +82,13 @@ export class Serializer {
 
 	// ── serialization ────────────────────────────────────────────
 	serialize(value: unknown, group = 'default', opts: { preview?: boolean } = {}): RemoteObject {
-		switch (typeof value) {
-			case 'undefined': return { type: 'undefined' };
-			case 'boolean':   return { type: 'boolean', value };
-			case 'string':    return { type: 'string', value };
-			case 'symbol':    return { type: 'symbol', description: safeString(value), objectId: this.add(value, group) };
-			case 'bigint':    return { type: 'bigint', unserializableValue: `${value}n`, description: `${value}n` };
-			case 'number':    return serializeNumber(value);
-			case 'function':  return { type: 'function', className: 'Function', description: safeFnString(value), objectId: this.add(value, group) };
-			default: break; // 'object'
+		const primitive = primitiveRemoteObject(value);
+		if (primitive) {
+			if (typeof value === 'symbol' || typeof value === 'function') {
+				primitive.objectId = this.add(value, group);
+				if (typeof value === 'function') primitive.className = 'Function';
+			}
+			return primitive;
 		}
 		if (value === null) return { type: 'object', subtype: 'null', value: null };
 
@@ -105,17 +103,14 @@ export class Serializer {
 
 	/** ObjectPreview for a non-object value, or null if `value` is an object. */
 	private primitivePreview(value: unknown): ObjectPreview | null {
+		const primitive = primitiveRemoteObject(value);
+		if (!primitive) return null;
 		const base = { overflow: false, properties: [] as ObjectPreview['properties'] };
-		switch (typeof value) {
-			case 'undefined': return { type: 'undefined', description: 'undefined', ...base };
-			case 'boolean':   return { type: 'boolean', description: String(value), ...base };
-			case 'string':    return { type: 'string', description: value, ...base };
-			case 'number':    return { type: 'number', description: serializeNumber(value).description ?? String(value), ...base };
-			case 'bigint':    return { type: 'bigint', description: `${value}n`, ...base };
-			case 'symbol':    return { type: 'symbol', description: safeString(value), ...base };
-			case 'function':  return { type: 'function', description: safeFnString(value), ...base };
-			default:          return null; // 'object' (incl. null, handled below)
-		}
+		return {
+			type: primitive.type,
+			description: primitive.description ?? String(value),
+			...base,
+		};
 	}
 
 	private buildPreview(value: unknown, subtype?: RemoteObjectSubtype, description?: string, includeEntries = true): ObjectPreview {
