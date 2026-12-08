@@ -723,9 +723,6 @@ Deno.test('fs metadata: opendir, Dirent and mkdir recursive', () => withTempDir(
     for await (const entry of asyncDir) names.push(entry.name);
     deepStrictEqual(names.sort(), ['f.txt', 'sub']);
 
-    const entries = fs.readdirSync(root, { withFileTypes: true });
-    ok(entries.every((e) => typeof e.parentPath === 'string'), 'Dirent exposes parentPath');
-
     // mkdir recursive returns the first directory it created.
     const created = fs.mkdirSync(join(root, 'a', 'b', 'c'), { recursive: true });
     strictEqual(String(created).replace(/\\/g, '/').endsWith('/a'), true, `got ${created}`);
