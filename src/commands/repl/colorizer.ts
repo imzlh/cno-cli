@@ -57,7 +57,7 @@ export class JSColorizer {
                     if (this.#peek() === '*') this.#parseBlockComment();
                     else if (this.#peek() === '/') this.#parseLineComment();
                     else if (this.#canBeRegex) {
-                        this.#parseRegex();
+                        this.#parseLiteral('/');
                         this.#canBeRegex = false;
                     } else {
                         this.#canBeRegex = true;
@@ -65,7 +65,7 @@ export class JSColorizer {
                     }
                     break;
                 case "'": case '"': case '`':
-                    this.#parseString(char);
+                    this.#parseLiteral(char);
                     this.#canBeRegex = false;
                     break;
                 case '(': case '[': case '{':
@@ -137,8 +137,9 @@ export class JSColorizer {
         for (this.#index++; this.#index < this.#length && this.#str[this.#index] !== '\n'; this.#index++);
     }
 
-    #parseString(delim: string) {
-        this.#currentStyle = 'string';
+    #parseLiteral(delim: string) {
+        const regex = delim === '/';
+        this.#currentStyle = regex ? 'regex' : 'string';
         const stateLength = this.#stateStack.length;
         this.#pushState(delim);
         let closed = false;
@@ -151,52 +152,29 @@ export class JSColorizer {
             }
             if (c === '\\') {
                 if (this.#index < this.#length) this.#index++;
-            } else if (c === delim) {
+                continue;
+            }
+            if (regex) {
+                if (this.#lastState() === '[') {
+                    if (c === ']') this.#popState();
+                    continue;
+                }
+                if (c === '[') {
+                    this.#pushState('[');
+                    if (this.#peek() === '[' || this.#peek() === ']') this.#index++;
+                    continue;
+                }
+            }
+            if (c === delim) {
                 this.#popState();
+                if (regex) {
+                    while (this.#index < this.#length && this.#isWordChar(this.#str[this.#index] ?? '')) this.#index++;
+                }
                 closed = true;
                 break;
             }
         }
         if (!closed && delim !== '`') {
-            this.#stateStack = this.#stateStack.slice(0, stateLength);
-            this.#invalid = true;
-            this.#currentStyle = 'error';
-        }
-    }
-
-    #parseRegex() {
-        this.#currentStyle = 'regex';
-        const stateLength = this.#stateStack.length;
-        this.#pushState('/');
-        let closed = false;
-        while (this.#index < this.#length) {
-            const c = this.#str[this.#index++];
-            if (c === '\n') {
-                this.#invalid = true;
-                this.#currentStyle = 'error';
-                continue;
-            }
-            if (c === '\\') {
-                if (this.#index < this.#length) this.#index++;
-                continue;
-            }
-            if (this.#lastState() === '[') {
-                if (c === ']') this.#popState();
-                continue;
-            }
-            if (c === '[') {
-                this.#pushState('[');
-                if (this.#peek() === '[' || this.#peek() === ']') this.#index++;
-                continue;
-            }
-            if (c === '/') {
-                this.#popState();
-                while (this.#index < this.#length && this.#isWordChar(this.#str[this.#index] ?? '')) this.#index++;
-                closed = true;
-                break;
-            }
-        }
-        if (!closed) {
             this.#stateStack = this.#stateStack.slice(0, stateLength);
             this.#invalid = true;
             this.#currentStyle = 'error';
