@@ -1,7 +1,7 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { makePosixTempDir } from '../_helpers/temp.ts';
+import { withPosixTempDir } from '../_helpers/temp';
 import { withTaskLock } from '../_helpers/task';
 import { parseShellCommand, resolveUnixBinEntry, resolveWinBinEntry, scanShellCommand } from '../../src/tasks/shell.ts';
 import { applyShellBuiltin, type ShellSession as LifecycleSession } from '../../src/tasks/shell-session.ts';
@@ -214,8 +214,7 @@ Deno.test('cts lifecycle: plans cd and export without shell fallback', () => {
 
 // Interpretive apply: token walk, not regex on the raw script.
 Deno.test('cts lifecycle: applyShellBuiltin mutates session cwd and env', () => {
-    const root = makePosixTempDir('lc-builtin-apply');
-    try {
+    return withPosixTempDir('lc-builtin-apply', (root) => {
         const sub = joinPaths(root, 'sub');
         mkdirSync(join(sub), { recursive: true });
         const session: LifecycleSession = { cwd: root, env: { FOO: 'old', KEEP: '1' } };
@@ -239,9 +238,7 @@ Deno.test('cts lifecycle: applyShellBuiltin mutates session cwd and env', () => 
 
         // invalid export name fails closed
         strictEqual(applyShellBuiltin(['export', '1bad=x'], session), 1);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts lifecycle: keeps single non-node and shell-only syntax on shell fallback', () => {
@@ -339,8 +336,7 @@ Deno.test('cts lifecycle: executes && || ; with shell-compatible short-circuitin
 
 // Session state: cd/export apply before spawn; failed cd blocks && next.
 Deno.test('cts lifecycle: runLifecyclePlan carries cwd/env and short-circuits failed cd', async () => {
-    const root = makePosixTempDir('lc-session-carry');
-    try {
+    return withPosixTempDir('lc-session-carry', async (root) => {
         const sub = joinPaths(root, 'pkg');
         mkdirSync(join(sub), { recursive: true });
         const session: LifecycleSession = { cwd: root, env: { FOO: '0' } };
@@ -382,14 +378,11 @@ Deno.test('cts lifecycle: runLifecyclePlan carries cwd/env and short-circuits fa
             { argv: ['export', 'Z=1'] },
         ], spawn, sess3), 0);
         strictEqual(sess3.env.Z, '1');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('cts shell: bin resolvers distinguish direct scripts, native binaries and npm wrappers', () => {
-    const root = makePosixTempDir('bin-entry-resolution');
-    try {
+    return withPosixTempDir('bin-entry-resolution', (root) => {
         const script = joinPaths(root, 'cli.js');
         writeFileSync(script, '#!/usr/bin/env node\nconsole.log("ok");\n');
         strictEqual(resolveUnixBinEntry(script), script);
@@ -418,9 +411,7 @@ Deno.test('cts shell: bin resolvers distinguish direct scripts, native binaries 
         writeFileSync(winShim, '@ECHO off\r\n"%dp0%\\..\\tool\\bin\\tool.js" %*\r\n');
         strictEqual(resolveUnixBinEntry(unixShim), normalizePath(entry));
         strictEqual(resolveWinBinEntry(winShim), normalizePath(entry));
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 for (const fixture of [
@@ -679,9 +670,8 @@ Deno.test({
 Deno.test({
     name: 'cts task: shell quoting globs boolean lists and session state match Deno',
     ignore: Deno.build.os === 'windows',
-    async fn() {
-        const root = makePosixTempDir('task-shell-semantics');
-        try {
+    fn() {
+        return withPosixTempDir('task-shell-semantics', async (root) => {
             writeFileSync(join(root, 'a.txt'), '');
             writeFileSync(join(root, 'b.txt'), '');
             mkdirSync(join(root, 'nested'));
@@ -776,18 +766,15 @@ Deno.test({
             const quotedReserved = await runCnoTask(['--no-lock', 'task', '-q', 'quotedReserved'], root);
             strictEqual(quotedReserved.code, 127, quotedReserved.stderr);
             strictEqual(quotedReserved.stdout, '');
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
 Deno.test({
     name: 'cts task: Windows internal shell preserves quotes, state, pipelines and redirects',
     ignore: Deno.build.os !== 'windows',
-    async fn() {
-        const root = makePosixTempDir('task-windows-internal-shell');
-        try {
+    fn() {
+        return withPosixTempDir('task-windows-internal-shell', async (root) => {
             mkdirSync(join(root, 'nested'));
             writeFileSync(join(root, 'stdin.cjs'),
                 "process.stdin.setEncoding('utf8');let s='';process.stdin.on('data',c=>s+=c);process.stdin.on('end',()=>console.log('got:'+s.trim()));");
@@ -861,18 +848,15 @@ Deno.test({
             const multiline = await runCnoTask(['task', '-q', 'multiline'], root);
             strictEqual(multiline.code, 0, multiline.stderr);
             strictEqual(multiline.stdout, 'first\ncontinued\ngot:value\nquoted word#tail #escaped\n');
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
 Deno.test({
     name: 'cts task: deno run forwarding preserves empty and escaped arguments',
     ignore: Deno.build.os === 'windows',
-    async fn() {
-        const root = makePosixTempDir('task-deno-run-args');
-        try {
+    fn() {
+        return withPosixTempDir('task-deno-run-args', async (root) => {
             writeFileSync(join(root, 'args.ts'), 'console.log(JSON.stringify(Deno.args));\n');
             writeFileSync(join(root, 'deno.json'), JSON.stringify({
                 tasks: { args: String.raw`deno run args.ts '' "" 'a\b'` },
@@ -881,9 +865,7 @@ Deno.test({
             const result = await runCnoTask(['task', '-q', 'args'], root);
             strictEqual(result.code, 0, result.stderr);
             deepStrictEqual(JSON.parse(result.stdout.trim()), ['', '', String.raw`a\b`]);
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
@@ -932,10 +914,9 @@ Deno.test({
 Deno.test({
     name: 'cts task cli: --config and --cwd split config lookup from execution cwd',
     ignore: Deno.build.os === 'windows',
-    async fn() {
-        const root = makePosixTempDir('task-cli-cwd');
-        const specDir = joinPaths(root, 'spec');
-        try {
+    fn() {
+        return withPosixTempDir('task-cli-cwd', async (root) => {
+            const specDir = joinPaths(root, 'spec');
             mkdirSync(join(specDir), { recursive: true });
             writeFileSync(join(specDir, 'deno.json'), JSON.stringify({
                 tasks: {
@@ -964,18 +945,15 @@ Deno.test({
             const fail = await runCnoTask(['task', '-q', '--config', 'deno.json', 'fail5'], specDir);
             strictEqual(fail.code, 5);
             ok(fail.stdout.includes('10'), fail.stdout);
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
 Deno.test({
     name: 'cts task cli: terminal signals handled by the foreground task do not kill its parent',
     ignore: Deno.build.os !== 'linux',
-    async fn() {
-        const root = makePosixTempDir('task-sigint-parent');
-        try {
+    fn() {
+        return withPosixTempDir('task-sigint-parent', async (root) => {
             writeFileSync(join(root, 'deno.json'), JSON.stringify({
                 tasks: { hold: 'deno run -A child.ts' },
             }));
@@ -1061,72 +1039,69 @@ Deno.test({
             ok(output.includes('CHILD_QUIT'), output);
             ok(output.includes('CHILD_TSTP'), output);
             ok(output.includes('CHILD_DONE'), output);
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
 Deno.test({
     name: 'cts task shell fallback: terminal signal status follows the leaf command',
     ignore: Deno.build.os !== 'linux',
-    async fn() {
-        const root = makePosixTempDir('task-shell-signal');
-        const caughtLeaf = join(root, 'caught.sh');
-        const defaultLeaf = join(root, 'default.sh');
-        const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-        writeFileSync(caughtLeaf, [
-            "trap 'exit 0' HUP INT QUIT USR1 TERM TSTP TTIN TTOU IO",
-            ': > "$1"',
-            'while :; do sleep 1; done',
-            '',
-        ].join('\n'));
-        writeFileSync(defaultLeaf, [
-            ': > "$1"',
-            'exec sleep 30',
-            '',
-        ].join('\n'));
+    fn() {
+        return withPosixTempDir('task-shell-signal', async (root) => {
+            const caughtLeaf = join(root, 'caught.sh');
+            const defaultLeaf = join(root, 'default.sh');
+            const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+            writeFileSync(caughtLeaf, [
+                "trap 'exit 0' HUP INT QUIT USR1 TERM TSTP TTIN TTOU IO",
+                ': > "$1"',
+                'while :; do sleep 1; done',
+                '',
+            ].join('\n'));
+            writeFileSync(defaultLeaf, [
+                ': > "$1"',
+                'exec sleep 30',
+                '',
+            ].join('\n'));
 
-        const runCase = async (
-            name: string,
-            signal: 'SIGHUP' | 'SIGINT' | 'SIGQUIT' | 'SIGUSR1' | 'SIGTERM' | 'SIGTSTP' | 'SIGTTIN' | 'SIGTTOU' | 'SIGIO',
-            catches: boolean,
-        ) => {
-            const ready = join(root, `${name}.ready`);
-            const leaf = catches ? caughtLeaf : defaultLeaf;
-            const child = new Deno.Command('setsid', {
-                args: taskShellArgv(`sh ${quote(leaf)} ${quote(ready)}`),
-                cwd: root,
-                stdin: 'null',
-                stdout: 'null',
-                stderr: 'piped',
-            }).spawn();
-            const statusPromise = child.status;
-            let settled = false;
-            try {
-                const readyDeadline = Date.now() + 5_000;
-                while (!existsSync(ready)) {
-                    ok(Date.now() < readyDeadline, `${name} leaf did not become ready`);
-                    await new Promise((resolve) => setTimeout(resolve, 10));
+            const runCase = async (
+                name: string,
+                signal: 'SIGHUP' | 'SIGINT' | 'SIGQUIT' | 'SIGUSR1' | 'SIGTERM' | 'SIGTSTP' | 'SIGTTIN' | 'SIGTTOU' | 'SIGIO',
+                catches: boolean,
+            ) => {
+                const ready = join(root, `${name}.ready`);
+                const leaf = catches ? caughtLeaf : defaultLeaf;
+                const child = new Deno.Command('setsid', {
+                    args: taskShellArgv(`sh ${quote(leaf)} ${quote(ready)}`),
+                    cwd: root,
+                    stdin: 'null',
+                    stdout: 'null',
+                    stderr: 'piped',
+                }).spawn();
+                const statusPromise = child.status;
+                let settled = false;
+                try {
+                    const readyDeadline = Date.now() + 5_000;
+                    while (!existsSync(ready)) {
+                        ok(Date.now() < readyDeadline, `${name} leaf did not become ready`);
+                        await new Promise((resolve) => setTimeout(resolve, 10));
+                    }
+                    Deno.kill(-child.pid, signal);
+                    const status = await Promise.race([
+                        statusPromise,
+                        new Promise<never>((_, reject) =>
+                            setTimeout(() => reject(new Error(`${name} shell did not exit`)), 5_000)
+                        ),
+                    ]);
+                    settled = true;
+                    return { status, stderr: await child.stderr.text() };
+                } finally {
+                    if (!settled) {
+                        try { Deno.kill(-child.pid, 'SIGKILL'); } catch {}
+                        await statusPromise.catch(() => {});
+                    }
                 }
-                Deno.kill(-child.pid, signal);
-                const status = await Promise.race([
-                    statusPromise,
-                    new Promise<never>((_, reject) =>
-                        setTimeout(() => reject(new Error(`${name} shell did not exit`)), 5_000)
-                    ),
-                ]);
-                settled = true;
-                return { status, stderr: await child.stderr.text() };
-            } finally {
-                if (!settled) {
-                    try { Deno.kill(-child.pid, 'SIGKILL'); } catch {}
-                    await statusPromise.catch(() => {});
-                }
-            }
-        };
+            };
 
-        try {
             for (const [name, signal, catches, expected] of [
                 ['caught-int', 'SIGINT', true, 0],
                 ['default-int', 'SIGINT', false, 130],
@@ -1140,9 +1115,7 @@ Deno.test({
                 strictEqual(status.code, expected, `${name}: ${stderr}`);
                 strictEqual(status.signal, null, `${name}: ${stderr}`);
             }
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
@@ -1209,18 +1182,18 @@ Deno.test('cts task child: cleanup failures do not replace a non-zero child stat
 Deno.test({
     name: 'cts task child: caught process-group signals are decided by the leaf',
     ignore: Deno.build.os !== 'linux',
-    async fn() {
-        const root = makePosixTempDir('task-child-signals');
-        const leaf = join(root, 'leaf.sh');
-        const runner = join(root, 'runner.ts');
-        const taskModule = decodeURIComponent(new URL('../../src/tasks/index.ts', import.meta.url).pathname);
-        writeFileSync(leaf, [
-            "trap 'exit 0' INT QUIT TSTP TTIN TTOU",
-            ': > "$1"',
-            'while :; do sleep 1; done',
-            '',
-        ].join('\n'));
-        writeFileSync(runner, `
+    fn() {
+        return withPosixTempDir('task-child-signals', async (root) => {
+            const leaf = join(root, 'leaf.sh');
+            const runner = join(root, 'runner.ts');
+            const taskModule = decodeURIComponent(new URL('../../src/tasks/index.ts', import.meta.url).pathname);
+            writeFileSync(leaf, [
+                "trap 'exit 0' INT QUIT TSTP TTIN TTOU",
+                ': > "$1"',
+                'while :; do sleep 1; done',
+                '',
+            ].join('\n'));
+            writeFileSync(runner, `
             import { runTaskChild } from ${JSON.stringify(taskModule)};
             const os = import.meta.use('os');
             const code = await runTaskChild(
@@ -1231,7 +1204,6 @@ Deno.test({
             Deno.exit(code);
         `);
 
-        try {
             for (const signal of ['SIGINT', 'SIGQUIT', 'SIGTSTP', 'SIGTTIN', 'SIGTTOU'] as const) {
                 const ready = join(root, `${signal}.ready`);
                 const child = new Deno.Command('setsid', {
@@ -1266,26 +1238,24 @@ Deno.test({
                     }
                 }
             }
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
 Deno.test({
     name: 'cts task child: direct non-terminal signals are not swallowed by the parent guard',
     ignore: Deno.build.os !== 'linux',
-    async fn() {
-        const root = makePosixTempDir('task-child-direct-signal');
-        const leaf = join(root, 'leaf.sh');
-        const runner = join(root, 'runner.ts');
-        const taskModule = decodeURIComponent(new URL('../../src/tasks/index.ts', import.meta.url).pathname);
-        writeFileSync(leaf, [
-            'printf "%s" "$$" > "$1"',
-            'while :; do sleep 1; done',
-            '',
-        ].join('\n'));
-        writeFileSync(runner, `
+    fn() {
+        return withPosixTempDir('task-child-direct-signal', async (root) => {
+            const leaf = join(root, 'leaf.sh');
+            const runner = join(root, 'runner.ts');
+            const taskModule = decodeURIComponent(new URL('../../src/tasks/index.ts', import.meta.url).pathname);
+            writeFileSync(leaf, [
+                'printf "%s" "$$" > "$1"',
+                'while :; do sleep 1; done',
+                '',
+            ].join('\n'));
+            writeFileSync(runner, `
             import { runTaskChild } from ${JSON.stringify(taskModule)};
             const os = import.meta.use('os');
             const code = await runTaskChild(
@@ -1296,7 +1266,6 @@ Deno.test({
             Deno.exit(code);
         `);
 
-        try {
             for (const signal of ['SIGHUP', 'SIGUSR1', 'SIGTERM'] as const) {
                 const pidFile = join(root, `${signal}.pid`);
                 const child = new Deno.Command(Deno.execPath(), {
@@ -1332,9 +1301,7 @@ Deno.test({
                     await statusPromise.catch(() => {});
                 }
             }
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
@@ -1371,9 +1338,8 @@ Deno.test({
  */
 Deno.test({
     name: 'cts task upstream: wildcard task names match and run once with deps',
-    async fn() {
-        const root = makePosixTempDir('task-wildcard');
-        try {
+    fn() {
+        return withPosixTempDir('task-wildcard', async (root) => {
             writeFileSync(
                 join(root, 'append.cjs'),
                 "require('node:fs').appendFileSync('out.txt', process.argv[2] + '\\n');",
@@ -1408,9 +1374,7 @@ Deno.test({
             const depOut = readFileSync(join(root, 'out.txt'), 'utf8');
             // foo-1 once, then dep-2, then dep-1 (diamond deps dedupe)
             strictEqual(depOut, 'foo-1\ndep-2\ndep-1\n', depOut);
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
@@ -1429,17 +1393,14 @@ Deno.test({
                 args: ['echo'], expected: 'package-echo',
             },
         ]) {
-            const root = makePosixTempDir(fixture.prefix);
-            try {
+            await withPosixTempDir(fixture.prefix, async (root) => {
                 writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: fixture.scripts }));
                 if (fixture.tasks) writeFileSync(join(root, 'deno.json'), JSON.stringify({ tasks: fixture.tasks }));
                 const result = await runCnoTask(['task', '-q', ...fixture.args], root);
                 strictEqual(result.code, 0, result.stderr);
                 ok(result.stdout.includes(fixture.expected), result.stdout);
                 if (fixture.tasks) ok(!result.stdout.includes('should-never-run'), result.stdout);
-            } finally {
-                rmSync(root, { recursive: true, force: true });
-            }
+            });
         }
     },
 });
@@ -1448,9 +1409,8 @@ Deno.test({
 Deno.test({
     name: 'cts task cli: lists descriptions, runs emoji tasks, fails unknown names',
     ignore: Deno.build.os === 'windows',
-    async fn() {
-        const root = makePosixTempDir('task-desc-emoji');
-        try {
+    fn() {
+        return withPosixTempDir('task-desc-emoji', async (root) => {
             writeFileSync(join(root, 'deno.json'), JSON.stringify({
                 tasks: {
                     echo_emoji: {
@@ -1481,18 +1441,15 @@ Deno.test({
             const missing = await runCnoTask(['task', '--config', join(root, 'deno.json'), 'non_existent'], root);
             strictEqual(missing.code, 1, missing.stderr + missing.stdout);
             ok(/Unknown task|not found|non_existent/i.test(missing.stderr + missing.stdout), missing.stderr + missing.stdout);
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
 
 // specs/task/eval
 Deno.test({
     name: 'cts task upstream: --eval runs ad-hoc shell and errors without command',
-    async fn() {
-        const root = makePosixTempDir('task-eval');
-        try {
+    fn() {
+        return withPosixTempDir('task-eval', async (root) => {
             writeFileSync(join(root, 'args.cjs'), 'console.log("EVAL_ARGS:" + JSON.stringify(Deno.args));\n');
             const args = ['one two', '', '$HOME', '--inspect', 'a"b'];
             for (const configured of [false, true]) {
@@ -1518,8 +1475,6 @@ Deno.test({
             const pwd = await runCnoTask(['task', '--eval', Deno.build.os === 'windows' ? 'cd' : 'echo $(pwd)'], root);
             strictEqual(pwd.code, 0, pwd.stderr + pwd.stdout);
             ok(pwd.stdout.includes(root) || pwd.stdout.trim().length > 0, pwd.stdout);
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
+        });
     },
 });
