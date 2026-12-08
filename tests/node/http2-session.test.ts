@@ -7,6 +7,7 @@ import * as net from 'node:net';
 import { H2Stream } from '@cnojs/http/h2';
 import { h2Available, __forceH2Unavailable } from '@cnojs/http/h2-native';
 import { ClientHttp2Session } from '../../cno/src/node/http2/session.ts';
+import { listenPort } from '../_helpers/network';
 
 function once<T extends unknown[]>(emitter: { once(event: string, fn: (...args: T) => void): void }, event: string): Promise<T> {
     return new Promise(resolve => {
@@ -17,16 +18,6 @@ function once<T extends unknown[]>(emitter: { once(event: string, fn: (...args: 
 function closeServer(server: { readonly listening: boolean; close(callback?: (error?: Error) => void): unknown }): Promise<void> {
     if (!server.listening) return Promise.resolve();
     return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-}
-
-function listenServer(server: {
-    once(event: 'error', listener: (error: Error) => void): unknown;
-    listen(port: number, host: string, callback: () => void): unknown;
-}): Promise<void> {
-    return new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', resolve);
-    });
 }
 
 Deno.test({
@@ -43,11 +34,7 @@ Deno.test({
 
     let session: http2.ClientHttp2Session | undefined;
     try {
-        await listenServer(server);
-
-        const addr = server.address();
-        ok(addr && typeof addr === 'object' && 'port' in addr, 'server has port');
-        const port = (addr as { port: number }).port;
+        const port = await listenPort(server);
 
         const activeSession = http2.connect(`http://127.0.0.1:${port}`);
         session = activeSession;
@@ -113,10 +100,8 @@ Deno.test({
 
     let session: http2.ClientHttp2Session | undefined;
     try {
-        await listenServer(server);
-        const address = server.address();
-        ok(address && typeof address === 'object' && 'port' in address);
-        session = http2.connect(`http://127.0.0.1:${(address as { port: number }).port}`);
+        const port = await listenPort(server);
+        session = http2.connect(`http://127.0.0.1:${port}`);
         await once(session, 'connect');
 
         const request = session.request({
@@ -182,10 +167,8 @@ Deno.test({
     });
     let session: http2.ClientHttp2Session | undefined;
     try {
-        await listenServer(server);
-        const address = server.address();
-        ok(address && typeof address === 'object');
-        const activeSession = http2.connect(`http://127.0.0.1:${address.port}`, {
+        const port = await listenPort(server);
+        const activeSession = http2.connect(`http://127.0.0.1:${port}`, {
             settings: { initialWindowSize: 131072, maxHeaderSize: 19000 },
         });
         session = activeSession;
@@ -254,10 +237,8 @@ Deno.test({
     let original: http2.ClientHttp2Session | undefined;
     let next: http2.ClientHttp2Session | undefined;
     try {
-        await listenServer(server);
-        const address = server.address();
-        ok(address && typeof address === 'object');
-        const authority = `http://127.0.0.1:${address.port}`;
+        const port = await listenPort(server);
+        const authority = `http://127.0.0.1:${port}`;
         original = http2.connect(authority);
         await once(original, 'remoteSettings');
         strictEqual(original.remoteSettings.maxConcurrentStreams, 7);
@@ -382,10 +363,8 @@ for (const method of ['GET', 'POST']) Deno.test({
     });
     let session: http2.ClientHttp2Session | undefined;
     try {
-        await listenServer(server);
-        const address = server.address();
-        ok(address && typeof address === 'object');
-        const activeSession = http2.connect(`http://127.0.0.1:${address.port}`);
+        const port = await listenPort(server);
+        const activeSession = http2.connect(`http://127.0.0.1:${port}`);
         session = activeSession;
         activeSession.on('error', () => {});
         await once(activeSession, 'connect');
@@ -420,12 +399,10 @@ Deno.test({
 }, async () => {
     const peer = net.createServer(socket => socket.destroy());
     try {
-        await listenServer(peer);
-        const address = peer.address();
-        ok(address && typeof address === 'object');
+        const port = await listenPort(peer);
         for (const termination of ['peer-close', 'close', 'socket-close'] as const) {
             let socket: net.Socket | undefined;
-            const session = http2.connect(`http://127.0.0.1:${address.port}`, termination === 'socket-close'
+            const session = http2.connect(`http://127.0.0.1:${port}`, termination === 'socket-close'
                 ? { createConnection: () => { socket = new net.Socket(); return socket; } }
                 : undefined);
             try {
@@ -468,14 +445,12 @@ Deno.test({
     let first: net.Socket | undefined;
     let second: net.Socket | undefined;
     try {
-        await listenServer(server);
-        const address = server.address();
-        ok(address && typeof address === 'object');
-        first = net.connect(address.port, '127.0.0.1');
+        const port = await listenPort(server);
+        first = net.connect(port, '127.0.0.1');
         await once(first, 'connect');
         session.attach(first, false);
 
-        second = net.connect(address.port, '127.0.0.1');
+        second = net.connect(port, '127.0.0.1');
         await once(second, 'connect');
         session.attach(second, false);
         strictEqual(second.destroyed, true);
@@ -501,16 +476,14 @@ Deno.test({
             stream.respond({ ':status': 200 });
             stream.end('custom');
         });
-        await listenServer(server);
-        const address = server.address();
-        ok(address && typeof address === 'object');
-        const authority = `http://127.0.0.1:${address.port}`;
+        const port = await listenPort(server);
+        const authority = `http://127.0.0.1:${port}`;
         const lifecycle: string[] = [];
         const options = {
             createConnection(target: string | URL, actual: http2.ClientSessionOptions) {
                 strictEqual(new URL(target).origin, authority);
                 strictEqual(actual.createConnection, options.createConnection);
-                socket = net.connect({ port: address.port, host: '127.0.0.1' });
+                socket = net.connect({ port, host: '127.0.0.1' });
                 return socket;
             },
         };
@@ -579,10 +552,7 @@ Deno.test({
 
     let session: http2.ClientHttp2Session | undefined;
     try {
-        await listenServer(server);
-        const addr = server.address();
-        ok(addr && typeof addr === 'object' && 'port' in addr, 'server has port');
-        const port = (addr as { port: number }).port;
+        const port = await listenPort(server);
         const activeSession = http2.connect(`http://127.0.0.1:${port}`);
         session = activeSession;
         await once(activeSession, 'connect');
