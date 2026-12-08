@@ -44,41 +44,22 @@ export function planLifecycleScript(script: string, opts: LifecyclePlanOptions, 
         return shellPlan(script, opts);
     }
 
-    if (segments.length === 1) {
-        const seg = segments[0];
-        if (!seg) return [];
-        const rawOp = seg.op;
-        const op = toLifecycleOperator(rawOp);
-        if (rawOp && !op) return shellPlan(script, opts);
-        if (op && op !== ';') return shellPlan(script, opts);
-        if (isShellBuiltinName(seg.bin)) {
-            return [{ argv: [seg.bin, ...seg.args], op }];
-        }
-        if (seg.bin === 'node') {
-            const argv = nodeCommandArgv(seg.args, opts.exePath);
-            return [{ argv, op }];
-        }
-        return shellPlan(script, opts);
-    }
-
     const commands: LifecycleCommand[] = [];
     for (let i = 0; i < segments.length; i++) {
         const seg = segments[i];
-        if (!seg) return shellPlan(script, opts);
+        if (!seg) return segments.length === 1 ? [] : shellPlan(script, opts);
         const rawOp = seg.op;
         const op = toLifecycleOperator(rawOp);
         if (rawOp && !op) return shellPlan(script, opts);
         if (i < segments.length - 1 && !op) return shellPlan(script, opts);
         if (i === segments.length - 1 && op && op !== ';') return shellPlan(script, opts);
 
-        if (isShellBuiltinName(seg.bin)) {
-            if (op) commands.push({ argv: [seg.bin, ...seg.args], op });
-            else commands.push({ argv: [seg.bin, ...seg.args] });
-            continue;
+        if (segments.length === 1 && !isShellBuiltinName(seg.bin) && seg.bin !== 'node') {
+            return shellPlan(script, opts);
         }
 
         const argv = seg.bin === 'node' ? nodeCommandArgv(seg.args, opts.exePath) : [seg.bin, ...seg.args];
-        if (op) commands.push({ argv, op });
+        if (op || segments.length === 1) commands.push({ argv, op });
         else commands.push({ argv });
     }
 
