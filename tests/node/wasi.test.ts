@@ -8,7 +8,7 @@ Deno.test('wasi: constructor without options throws ERR_INVALID_ARG_TYPE', () =>
 });
 
 Deno.test('wasi: constructor requires string version option', () => {
-    throws(() => new WASICtor({}), (error) => error instanceof Error && Reflect.get(error, 'code') === 'ERR_INVALID_ARG_TYPE');
+    throws(() => new WASICtor({}), (error) => error instanceof TypeError && Reflect.get(error, 'code') === 'ERR_INVALID_ARG_TYPE');
 });
 
 Deno.test('wasi: getImports mirrors getImportObject bindings', () => {

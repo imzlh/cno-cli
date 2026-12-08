@@ -333,12 +333,3 @@ Deno.test('wasi: returnOnExit surfaces the guest exit code', () => {
     const inst = new WebAssembly.Instance(new WebAssembly.Module(mod), w.getImportObject());
     strictEqual(w.start(inst), 7);
 });
-
-Deno.test('wasi: the constructor rejects a missing or unsupported version', () => {
-    throws(() => new WASI({} as ConstructorParameters<typeof WASI>[0]), TypeError);
-    throws(
-        () => new WASI({ version: 'preview9' } as unknown as ConstructorParameters<typeof WASI>[0]),
-        (e: unknown) => (e as { code?: string })?.code === 'ERR_INVALID_ARG_VALUE',
-    );
-    ok(new WASI({ version: 'preview1' }) instanceof WASI);
-});
