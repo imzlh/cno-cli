@@ -113,88 +113,74 @@ Deno.test({ name: 'child_process: all 256 byte values survive a stdout pipe', ti
 });
 
 Deno.test({ name: 'child_process: all 256 byte values survive a stdin pipe', timeout: 20000 }, async () => {
-    await withTempDir('cp-bin', async (dir) => {
-        const script = scriptIn(dir, 'echo.js',
-            'const c=[];process.stdin.on("data",(d)=>c.push(d));'
-            + 'process.stdin.on("end",()=>{process.stdout.write(Buffer.concat(c).toString("hex"));});');
-        const input = Buffer.alloc(256);
-        for (let i = 0; i < 256; i++) input[i] = i;
-        const hex = await new Promise<string>((resolve, reject) => {
-            const child = spawn(process.execPath, [script], { stdio: ['pipe', 'pipe', 'ignore'] });
-            let out = '';
-            child.stdout?.on('data', (d) => { out += String(d); });
-            child.on('error', reject);
-            child.on('close', () => resolve(out));
-            child.stdin?.end(input);
-        });
-        strictEqual(hex, input.toString('hex'));
+    const script = 'const c=[];process.stdin.on("data",(d)=>c.push(d));'
+        + 'process.stdin.on("end",()=>{process.stdout.write(Buffer.concat(c).toString("hex"));});';
+    const input = Buffer.alloc(256);
+    for (let i = 0; i < 256; i++) input[i] = i;
+    const hex = await new Promise<string>((resolve, reject) => {
+        const child = spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'ignore'] });
+        let out = '';
+        child.stdout?.on('data', (d) => { out += String(d); });
+        child.on('error', reject);
+        child.on('close', () => resolve(out));
+        child.stdin?.end(input);
     });
+    strictEqual(hex, input.toString('hex'));
 });
 
 Deno.test({ name: 'child_process: a multi-byte char split across reads is not corrupted', timeout: 20000 }, async () => {
-    await withTempDir('cp-bin', async (dir) => {
-        // Writes the 3 bytes of U+20AC one at a time with gaps, so the parent
-        // necessarily reads a partial sequence.
-        const script = scriptIn(dir, 'split.js',
-            'const fs=require("fs");const e=Buffer.from("\\u20ac");'
-            + 'fs.writeSync(1,e.subarray(0,1));'
-            + 'setTimeout(()=>{fs.writeSync(1,e.subarray(1,2));'
-            + 'setTimeout(()=>{fs.writeSync(1,e.subarray(2,3));},60);},60);');
-        const joined = await new Promise<string>((resolve, reject) => {
-            const child = spawn(process.execPath, [script], { stdio: ['ignore', 'pipe', 'ignore'] });
-            child.stdout?.setEncoding('utf8');
-            const parts: string[] = [];
-            child.stdout?.on('data', (d) => parts.push(String(d)));
-            child.on('error', reject);
-            child.on('close', () => resolve(parts.join('')));
-        });
-        strictEqual(joined, '€');
+    // Writes the 3 bytes of U+20AC one at a time with gaps, so the parent
+    // necessarily reads a partial sequence.
+    const script = 'const fs=require("fs");const e=Buffer.from("\\u20ac");'
+        + 'fs.writeSync(1,e.subarray(0,1));'
+        + 'setTimeout(()=>{fs.writeSync(1,e.subarray(1,2));'
+        + 'setTimeout(()=>{fs.writeSync(1,e.subarray(2,3));},60);},60);';
+    const joined = await new Promise<string>((resolve, reject) => {
+        const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+        child.stdout?.setEncoding('utf8');
+        const parts: string[] = [];
+        child.stdout?.on('data', (d) => parts.push(String(d)));
+        child.on('error', reject);
+        child.on('close', () => resolve(parts.join('')));
     });
+    strictEqual(joined, '€');
 });
 
 // ── maxBuffer ───────────────────────────────────────────────────────────────
 
 for (const [fd, fill, stream] of [[1, 0x61, 'stdout'], [2, 0x62, 'stderr']] as const) {
     Deno.test({ name: `child_process: maxBuffer exceeded on ${stream} reports ERR_CHILD_PROCESS_STDIO_MAXBUFFER`, timeout: 20000 }, async () => {
-        await withTempDir('cp-mb', async (dir) => {
-            const script = scriptIn(dir, fd === 1 ? 'big.js' : 'bigerr.js', `require("fs").writeSync(${fd},Buffer.alloc(100000,${fill}));`);
-            const err = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
-                execFile(process.execPath, [script], { maxBuffer: 100 }, (e) => resolve(e as NodeJS.ErrnoException));
-            });
-            ok(err, 'expected a maxBuffer error');
-            strictEqual(err?.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
-            if (fd === 1) ok(/maxBuffer length exceeded/.test(err?.message ?? ''), err?.message);
+        const script = `require("fs").writeSync(${fd},Buffer.alloc(100000,${fill}));`;
+        const err = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
+            execFile(process.execPath, ['-e', script], { maxBuffer: 100 }, (e) => resolve(e as NodeJS.ErrnoException));
         });
+        ok(err, 'expected a maxBuffer error');
+        strictEqual(err?.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
+        if (fd === 1) ok(/maxBuffer length exceeded/.test(err?.message ?? ''), err?.message);
     });
 }
 
 Deno.test({ name: 'child_process: output exactly at maxBuffer is not an error', timeout: 20000 }, async () => {
-    await withTempDir('cp-mb', async (dir) => {
-        const script = scriptIn(dir, 'exact.js', 'require("fs").writeSync(1,Buffer.alloc(100,0x61));');
-        const res = await new Promise<{ err: unknown; len: number }>((resolve) => {
-            execFile(process.execPath, [script], { maxBuffer: 100 }, (err, stdout) => {
-                resolve({ err, len: (stdout as string).length });
-            });
+    const res = await new Promise<{ err: unknown; len: number }>((resolve) => {
+        execFile(process.execPath, ['-e', 'require("fs").writeSync(1,Buffer.alloc(100,0x61));'], { maxBuffer: 100 }, (err, stdout) => {
+            resolve({ err, len: (stdout as string).length });
         });
-        strictEqual(res.err, null);
-        strictEqual(res.len, 100);
     });
+    strictEqual(res.err, null);
+    strictEqual(res.len, 100);
 });
 
 Deno.test({ name: 'child_process: output well past the pipe buffer arrives whole', timeout: 30000 }, async () => {
-    await withTempDir('cp-mb', async (dir) => {
-        const N = 4 * 1024 * 1024;
-        const script = scriptIn(dir, 'huge.js', `require("fs").writeSync(1,Buffer.alloc(${N},0x61));`);
-        const out = await new Promise<Buffer>((resolve, reject) => {
-            execFile(process.execPath, [script], { maxBuffer: 64 * 1024 * 1024, encoding: 'buffer' }, (err, stdout) => {
-                if (err) { reject(err); return; }
-                resolve(stdout as unknown as Buffer);
-            });
+    const N = 4 * 1024 * 1024;
+    const out = await new Promise<Buffer>((resolve, reject) => {
+        execFile(process.execPath, ['-e', `require("fs").writeSync(1,Buffer.alloc(${N},0x61));`], { maxBuffer: 64 * 1024 * 1024, encoding: 'buffer' }, (err, stdout) => {
+            if (err) { reject(err); return; }
+            resolve(stdout as unknown as Buffer);
         });
-        ok(Buffer.isBuffer(out));
-        strictEqual(out.length, N);
-        ok(out.every((b) => b === 0x61), 'payload was altered in transit');
     });
+    ok(Buffer.isBuffer(out));
+    strictEqual(out.length, N);
+    ok(out.every((b) => b === 0x61), 'payload was altered in transit');
 });
 
 // ── stdio shapes ────────────────────────────────────────────────────────────
@@ -264,25 +250,22 @@ Deno.test({ name: 'child_process: partial stdio arrays and overlapped keep stdou
 });
 
 Deno.test({ name: 'child_process: extra fds beyond stderr are exposed by fd index and carry data', timeout: 20000 }, async () => {
-    await withTempDir('cp-fd3', async (dir) => {
-        const script = scriptIn(dir, 'fd3.js',
-            'const fs=require("fs");fs.writeSync(3,"FROM3");fs.writeSync(4,"FROM4");process.stdout.write("done");');
-        const res = await new Promise<{ out: string; got3: string; got4: string; len: number }>((resolve, reject) => {
-            const child = spawn(process.execPath, [script], { stdio: ['ignore', 'pipe', 'ignore', 'pipe', 'pipe'] });
-            let out = '';
-            let got3 = '';
-            let got4 = '';
-            child.stdout?.on('data', (d) => { out += String(d); });
-            child.stdio[3]?.on('data', (d: unknown) => { got3 += String(d); });
-            child.stdio[4]?.on('data', (d: unknown) => { got4 += String(d); });
-            child.on('error', reject);
-            child.on('close', () => resolve({ out, got3, got4, len: child.stdio.length }));
-        });
-        strictEqual(res.len, 5);
-        strictEqual(res.out, 'done');
-        strictEqual(res.got3, 'FROM3');
-        strictEqual(res.got4, 'FROM4');
+    const script = 'const fs=require("fs");fs.writeSync(3,"FROM3");fs.writeSync(4,"FROM4");process.stdout.write("done");';
+    const res = await new Promise<{ out: string; got3: string; got4: string; len: number }>((resolve, reject) => {
+        const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore', 'pipe', 'pipe'] });
+        let out = '';
+        let got3 = '';
+        let got4 = '';
+        child.stdout?.on('data', (d) => { out += String(d); });
+        child.stdio[3]?.on('data', (d: unknown) => { got3 += String(d); });
+        child.stdio[4]?.on('data', (d: unknown) => { got4 += String(d); });
+        child.on('error', reject);
+        child.on('close', () => resolve({ out, got3, got4, len: child.stdio.length }));
     });
+    strictEqual(res.len, 5);
+    strictEqual(res.out, 'done');
+    strictEqual(res.got3, 'FROM3');
+    strictEqual(res.got4, 'FROM4');
 });
 
 // ── signals / lifetime ──────────────────────────────────────────────────────
@@ -509,75 +492,63 @@ Deno.test({ name: 'child_process: hostile argument shapes reach the child verbat
 
 Deno.test({ name: 'child_process: env keys differing only in case are deduplicated on Windows', timeout: 20000 }, async () => {
     if (!isWindows) return;
-    await withTempDir('cp-env', async (dir) => {
-        const script = scriptIn(dir, 'envkeys.js',
-            'const f=Object.keys(process.env).filter((k)=>k.toUpperCase().startsWith("CNOCASE"));'
-            + 'const o={};for(const k of f)o[k]=process.env[k];process.stdout.write(JSON.stringify(o));');
-        // Windows env lookup is case-insensitive, so a block holding both CNOCASE
-        // and cnocase is malformed. Node sorts the keys and keeps the first of each
-        // case-insensitive group, so the result is CNOCASE=upper whatever the
-        // insertion order (measured). Passing all three through left the child
-        // seeing three keys with an insertion-order-dependent value.
-        for (const env of [
-            { CNOCASE: 'upper', cnocase: 'lower', CnoCase: 'mixed' },
-            { CnoCase: 'mixed', cnocase: 'lower', CNOCASE: 'upper' },
-        ]) {
-            const r = spawnSync(process.execPath, [script], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', env });
-            strictEqual(r.status, 0);
-            deepStrictEqual(JSON.parse(r.stdout as string), { CNOCASE: 'upper' }, `for env ${JSON.stringify(env)}`);
-        }
-    });
+    const script = 'const f=Object.keys(process.env).filter((k)=>k.toUpperCase().startsWith("CNOCASE"));'
+        + 'const o={};for(const k of f)o[k]=process.env[k];process.stdout.write(JSON.stringify(o));';
+    // Windows env lookup is case-insensitive, so a block holding both CNOCASE
+    // and cnocase is malformed. Node sorts the keys and keeps the first of each
+    // case-insensitive group, so the result is CNOCASE=upper whatever the
+    // insertion order (measured). Passing all three through left the child
+    // seeing three keys with an insertion-order-dependent value.
+    for (const env of [
+        { CNOCASE: 'upper', cnocase: 'lower', CnoCase: 'mixed' },
+        { CnoCase: 'mixed', cnocase: 'lower', CNOCASE: 'upper' },
+    ]) {
+        const r = spawnSync(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', env });
+        strictEqual(r.status, 0);
+        deepStrictEqual(JSON.parse(r.stdout as string), { CNOCASE: 'upper' }, `for env ${JSON.stringify(env)}`);
+    }
 });
 
 Deno.test({ name: 'child_process: spawnSync with an explicit env still gives the child PATH and SYSTEMROOT', timeout: 20000 }, async () => {
     if (!isWindows) return;
-    await withTempDir('cp-env', async (dir) => {
-        const script = scriptIn(dir, 'env.js',
-            'const k=["PATH","SYSTEMROOT","TEMP","WINDIR"];const o={};'
-            + 'for(const n of k)o[n]=Object.keys(process.env).some((e)=>e.toUpperCase()===n);'
-            + 'process.stdout.write(JSON.stringify(o));');
-        // libuv merges these from the parent on every spawn with an explicit env
-        // (win/process.c required_vars). uv_spawn does it for the async path, but
-        // the sync native entry point bypasses uv_spawn, so the child used to get
-        // no PATH at all and a bare command name stopped resolving.
-        for (const env of [{}, { OTHER: '1' }]) {
-            const r = spawnSync(process.execPath, [script], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', env });
-            strictEqual(r.status, 0, `status ${r.status} err=${r.error?.message ?? ''}`);
-            const got = JSON.parse(r.stdout as string) as Record<string, boolean>;
-            strictEqual(got.PATH, true, `PATH missing for env ${JSON.stringify(env)}`);
-            strictEqual(got.SYSTEMROOT, true, `SYSTEMROOT missing for env ${JSON.stringify(env)}`);
-        }
-    });
+    const script = 'const k=["PATH","SYSTEMROOT","TEMP","WINDIR"];const o={};'
+        + 'for(const n of k)o[n]=Object.keys(process.env).some((e)=>e.toUpperCase()===n);'
+        + 'process.stdout.write(JSON.stringify(o));';
+    // libuv merges these from the parent on every spawn with an explicit env
+    // (win/process.c required_vars). uv_spawn does it for the async path, but
+    // the sync native entry point bypasses uv_spawn, so the child used to get
+    // no PATH at all and a bare command name stopped resolving.
+    for (const env of [{}, { OTHER: '1' }]) {
+        const r = spawnSync(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', env });
+        strictEqual(r.status, 0, `status ${r.status} err=${r.error?.message ?? ''}`);
+        const got = JSON.parse(r.stdout as string) as Record<string, boolean>;
+        strictEqual(got.PATH, true, `PATH missing for env ${JSON.stringify(env)}`);
+        strictEqual(got.SYSTEMROOT, true, `SYSTEMROOT missing for env ${JSON.stringify(env)}`);
+    }
 });
 
 Deno.test({ name: 'child_process: env null becomes the string "null" and undefined is dropped', timeout: 20000 }, async () => {
-    await withTempDir('cp-env', async (dir) => {
-        const script = scriptIn(dir, 'env2.js',
-            'process.stdout.write(`${"A" in process.env}:${"B" in process.env}:${process.env.B}:${process.env.C}`);');
-        // Measured on Node v24.18: A (undefined) is absent, B (null) is PRESENT as
-        // the literal "null", C passes through.
-        const r = spawnSync(process.execPath, [script], {
-            stdio: ['ignore', 'pipe', 'pipe'],
-            encoding: 'utf8',
-            env: { A: undefined, B: null, C: 'ok' } as never,
-        });
-        strictEqual(r.status, 0);
-        strictEqual(r.stdout, 'false:true:null:ok');
+    const script = 'process.stdout.write(`${"A" in process.env}:${"B" in process.env}:${process.env.B}:${process.env.C}`);';
+    // Measured on Node v24.18: A (undefined) is absent, B (null) is PRESENT as
+    // the literal "null", C passes through.
+    const r = spawnSync(process.execPath, ['-e', script], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8',
+        env: { A: undefined, B: null, C: 'ok' } as never,
     });
+    strictEqual(r.status, 0);
+    strictEqual(r.stdout, 'false:true:null:ok');
 });
 
 Deno.test({ name: 'child_process: argv0 is honoured by the async spawn', timeout: 20000 }, async () => {
-    await withTempDir('cp-argv0', async (dir) => {
-        const script = scriptIn(dir, 'argv0.js', 'process.stdout.write(String(process.argv0));');
-        // The native async spawn reads "argv0" but the option was never forwarded,
-        // so the child always reported the real exePath.
-        const out = await new Promise<string>((resolve, reject) => {
-            const child = spawn(process.execPath, [script], { stdio: ['ignore', 'pipe', 'ignore'], argv0: 'MYARGV0' });
-            let acc = '';
-            child.stdout?.on('data', (d) => { acc += String(d); });
-            child.on('error', reject);
-            child.on('close', () => resolve(acc));
-        });
-        strictEqual(out, 'MYARGV0');
+    // The native async spawn reads "argv0" but the option was never forwarded,
+    // so the child always reported the real exePath.
+    const out = await new Promise<string>((resolve, reject) => {
+        const child = spawn(process.execPath, ['-e', 'process.stdout.write(String(process.argv0));'], { stdio: ['ignore', 'pipe', 'ignore'], argv0: 'MYARGV0' });
+        let acc = '';
+        child.stdout?.on('data', (d) => { acc += String(d); });
+        child.on('error', reject);
+        child.on('close', () => resolve(acc));
     });
+    strictEqual(out, 'MYARGV0');
 });
