@@ -2,13 +2,9 @@
 import { rejects, strictEqual, throws } from 'node:assert';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
-
-function tmp(): string {
-    return fs.mkdtempSync(path.join(os.tmpdir(), 'fs-wv-'));
-}
+import { withTempDir } from '../_helpers/temp.ts';
 
 const BAD_DATA: [string, unknown][] = [
     ['number', 42],
@@ -18,8 +14,7 @@ const BAD_DATA: [string, unknown][] = [
 ];
 
 Deno.test('fs: invalid write data is rejected before altering the file', async () => {
-    const dir = tmp();
-    try {
+    await withTempDir('fs-write-invalid-data', async (dir) => {
         for (const [label, data] of BAD_DATA) {
             const file = path.join(dir, 'keep.txt');
             fs.writeFileSync(file, 'ORIGINAL');
@@ -42,14 +37,11 @@ Deno.test('fs: invalid write data is rejected before altering the file', async (
                 strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL', `${write.name}(${label}) altered the file`);
             }
         }
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('fs: promises writeFile accepts byte data, iterables and streams with explicit encoding', async () => {
-    const dir = tmp();
-    try {
+    await withTempDir('fs-write-byte-data', async (dir) => {
         const cases: Array<[string, () => Parameters<typeof fsp.writeFile>[1], string]> = [
             ['s', () => 'str', 'str'],
             ['b', () => Buffer.from('buf'), 'buf'],
@@ -74,16 +66,13 @@ Deno.test('fs: promises writeFile accepts byte data, iterables and streams with 
         const hexFile = path.join(dir, 'hex');
         await fsp.writeFile(hexFile, '4142', 'hex');
         strictEqual(fs.readFileSync(hexFile, 'utf8'), 'AB');
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
+    });
 });
 
 const BAD_FLAGS = ['zz', '', 'rw', 'q+', 'RW'];
 
 Deno.test('fs: open and openSync reject invalid flag strings without altering the file', async () => {
-    const dir = tmp();
-    try {
+    await withTempDir('fs-write-invalid-flags', async (dir) => {
         for (const flag of BAD_FLAGS) {
             const file = path.join(dir, 'flags.txt');
             fs.writeFileSync(file, 'ORIGINAL');
@@ -104,14 +93,11 @@ Deno.test('fs: open and openSync reject invalid flag strings without altering th
             );
             strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL', `flag ${flag} truncated the file`);
         }
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
+    });
 });
 
 Deno.test('fs: every documented flag string is still accepted', async () => {
-    const dir = tmp();
-    try {
+    await withTempDir('fs-write-valid-flags', async (dir) => {
         const file = path.join(dir, 'ok-flags.txt');
         fs.writeFileSync(file, 'seed');
         // Read-ish and append-ish flags must not be rejected by the validator.
@@ -128,7 +114,5 @@ Deno.test('fs: every documented flag string is still accepted', async () => {
             const h = await fsp.open(p, flag);
             await h.close();
         }
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
+    });
 });
