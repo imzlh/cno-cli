@@ -1,5 +1,15 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 
+async function assertInvalidDescriptor(value: unknown, expected: RegExp | ErrorConstructor): Promise<void> {
+    const descriptor = value as Deno.PermissionDescriptor;
+    await rejects(() => Deno.permissions.query(descriptor), expected);
+    throws(() => Deno.permissions.querySync(descriptor), expected);
+    await rejects(() => Deno.permissions.request(descriptor), expected);
+    throws(() => Deno.permissions.requestSync(descriptor), expected);
+    await rejects(() => Deno.permissions.revoke(descriptor), expected);
+    throws(() => Deno.permissions.revokeSync(descriptor), expected);
+}
+
 Deno.test('deno.permissions: async and sync methods return stable granted status', async () => {
     const desc: Deno.PermissionDescriptor = { name: 'read' };
     const queried = await Deno.permissions.query(desc);
@@ -18,18 +28,11 @@ Deno.test('deno.permissions: async and sync methods return stable granted status
 
 Deno.test('deno.permissions: invalid descriptors reject before returning granted status', async () => {
     for (const value of [undefined, null, {}, { name: 'bad' }]) {
-        await rejects(() => Deno.permissions.query(value as Deno.PermissionDescriptor), TypeError);
-        throws(() => Deno.permissions.querySync(value as Deno.PermissionDescriptor), TypeError);
-        await rejects(() => Deno.permissions.request(value as Deno.PermissionDescriptor), TypeError);
-        throws(() => Deno.permissions.requestSync(value as Deno.PermissionDescriptor), TypeError);
-        await rejects(() => Deno.permissions.revoke(value as Deno.PermissionDescriptor), TypeError);
-        throws(() => Deno.permissions.revokeSync(value as Deno.PermissionDescriptor), TypeError);
+        await assertInvalidDescriptor(value, TypeError);
     }
 
-    await rejects(() => Deno.permissions.query({ name: 'net', host: ':' }), URIError);
-    throws(() => Deno.permissions.querySync({ name: 'net', host: ':' }), URIError);
-    await rejects(() => Deno.permissions.query({ name: 'sys', kind: 'missing' as 'loadavg' }), TypeError);
-    throws(() => Deno.permissions.querySync({ name: 'sys', kind: 'missing' as 'loadavg' }), TypeError);
+    await assertInvalidDescriptor({ name: 'net', host: ':' }, URIError);
+    await assertInvalidDescriptor({ name: 'sys', kind: 'missing' as 'loadavg' }, TypeError);
     throws(() => new Deno.Permissions(), TypeError);
     throws(() => new Deno.PermissionStatus(), TypeError);
 });
