@@ -1,9 +1,9 @@
 /** Network CDP domain (worker): maps native fetch/websocket events to Network.*. */
 
-import { Domain } from './base'
 import { CDPError, CdpErrorCode } from '../worker/dispatcher'
 import { isRecord } from '../shared/cdp'
 import type { CDPDispatcher, EmitEvent } from '../worker/dispatcher'
+import { requiredString } from './params'
 import type { WorkerEndpoint } from '../transport/worker-endpoint'
 import {
 	setUserAgentOverride,
@@ -92,7 +92,7 @@ function statusText(status: number): string {
 	return http.strstatus(status) ?? 'OK';
 }
 
-export class NetworkDomain extends Domain {
+export class NetworkDomain {
 	private enabled = false
 	private cookies: Cookie[] = []
 	private responseBodyCache = new Map<string, BodyEntry>()
@@ -116,21 +116,20 @@ export class NetworkDomain extends Domain {
 		this.clearState()
 	}
 
-	constructor(dispatcher: CDPDispatcher, event: EmitEvent, private readonly rpc: WorkerEndpoint) {
-		super(dispatcher, event)
-		this.on('Network.enable', () => {
+	constructor(dispatcher: CDPDispatcher, private readonly event: EmitEvent, private readonly rpc: WorkerEndpoint) {
+		dispatcher.register('Network.enable', () => {
 			this.enabled = true
 			return {}
 		})
-		this.on('Network.disable', () => {
+		dispatcher.register('Network.disable', () => {
 			this.setConnected(false)
 			return {}
 		})
-		this.on('Network.setUserAgentOverride', (p) => {
-			setUserAgentOverride(this.reqStr(p, 'userAgent') || null)
+		dispatcher.register('Network.setUserAgentOverride', (p) => {
+			setUserAgentOverride(requiredString(p, 'userAgent') || null)
 			return {}
 		})
-		this.on('Network.setExtraHTTPHeaders', (p) => {
+		dispatcher.register('Network.setExtraHTTPHeaders', (p) => {
 			if (!isRecord(p.headers)) {
 				throw new CDPError(CdpErrorCode.InvalidParams, "CDP param 'headers' is required")
 			}
@@ -141,8 +140,8 @@ export class NetworkDomain extends Domain {
 			setExtraHTTPHeaders(headers)
 			return {}
 		})
-		this.on('Network.canEmulateNetworkConditions', () => ({ result: false }))
-		this.on('Network.emulateNetworkConditions', (p) => {
+		dispatcher.register('Network.canEmulateNetworkConditions', () => ({ result: false }))
+		dispatcher.register('Network.emulateNetworkConditions', (p) => {
 			// Only no-throttle requests are supported.
 			if (typeof p.offline !== 'boolean') {
 				throw new CDPError(CdpErrorCode.InvalidParams, "CDP param 'offline' is required")
@@ -161,13 +160,13 @@ export class NetworkDomain extends Domain {
 			}
 			return {}
 		})
-		this.onNoop(
+		dispatcher.registerNoop(
 			'Network.setCacheDisabled', 'Network.setBypassServiceWorker',
 			'Network.setAcceptedEncodings', 'Network.clearAcceptedEncodingsOverride',
 			'Network.setAttachDebugStack', 'Network.replayXHR',
 		)
-		this.on('Network.streamResourceContent', async (p) => {
-			const requestId = this.reqStr(p, 'requestId')
+		dispatcher.register('Network.streamResourceContent', async (p) => {
+			const requestId = requiredString(p, 'requestId')
 			if (!this.announced.has(requestId)) {
 				throw new CDPError(CdpErrorCode.InvalidParams, 'Request not found')
 			}
@@ -183,9 +182,9 @@ export class NetworkDomain extends Domain {
 			const bufferedData = mainData.byteLength > 0 ? nativeCrypto.base64Encode(mainData) : ''
 			return { bufferedData }
 		})
-		this.on('Network.searchInResponseBody', (p) => {
-			const requestId = this.reqStr(p, 'requestId')
-			const query = this.reqStr(p, 'query')
+		dispatcher.register('Network.searchInResponseBody', (p) => {
+			const requestId = requiredString(p, 'requestId')
+			const query = requiredString(p, 'query')
 			const entry = this.responseBodyCache.get(requestId)
 			if (!entry) {
 				throw new CDPError(CdpErrorCode.InvalidParams, 'Request not found')
@@ -222,34 +221,34 @@ export class NetworkDomain extends Domain {
 			return { result }
 		})
 
-		this.on('Network.getCookies', () => ({ cookies: this.cookies }))
-		this.on('Network.getAllCookies', () => ({ cookies: this.cookies }))
-		this.on('Network.deleteCookies', (p) => {
-			const name = this.reqStr(p, 'name')
+		dispatcher.register('Network.getCookies', () => ({ cookies: this.cookies }))
+		dispatcher.register('Network.getAllCookies', () => ({ cookies: this.cookies }))
+		dispatcher.register('Network.deleteCookies', (p) => {
+			const name = requiredString(p, 'name')
 			this.cookies = this.cookies.filter((c) => c.name !== name)
 			return {}
 		})
-		this.on('Network.clearBrowserCookies', () => {
+		dispatcher.register('Network.clearBrowserCookies', () => {
 			this.cookies = []
 			return {}
 		})
-		this.on('Network.setCookie', (p) => {
-			this.reqStr(p, 'name')
-			this.reqStr(p, 'value')
+		dispatcher.register('Network.setCookie', (p) => {
+			requiredString(p, 'name')
+			requiredString(p, 'value')
 			this.cookies.push(this.makeCookie(p))
 			return { success: true }
 		})
-		this.on('Network.setCookies', (p) => {
+		dispatcher.register('Network.setCookies', (p) => {
 			if (!Array.isArray(p.cookies)) {
 				throw new CDPError(CdpErrorCode.InvalidParams, "CDP param 'cookies' is required")
 			}
 			for (const c of p.cookies.filter(isRecord)) this.cookies.push(this.makeCookie(c))
 			return {}
 		})
-		this.onNoop('Network.clearBrowserCache')
+		dispatcher.registerNoop('Network.clearBrowserCache')
 
-		this.on('Network.getResponseBody', (p) => {
-			const requestId = this.reqStr(p, 'requestId')
+		dispatcher.register('Network.getResponseBody', (p) => {
+			const requestId = requiredString(p, 'requestId')
 			const entry = this.responseBodyCache.get(requestId)
 			if (!entry) {
 				throw new CDPError(CdpErrorCode.InvalidParams, 'Request not found')
@@ -261,8 +260,8 @@ export class NetworkDomain extends Domain {
 				base64Encoded,
 			}
 		})
-		this.on('Network.getRequestPostData', (p) => {
-			const requestId = this.reqStr(p, 'requestId')
+		dispatcher.register('Network.getRequestPostData', (p) => {
+			const requestId = requiredString(p, 'requestId')
 			const body = this.requestBodyCache.get(requestId)
 			if (!body) {
 				throw new CDPError(CdpErrorCode.InvalidParams, 'Request not found')

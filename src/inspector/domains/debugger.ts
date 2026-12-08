@@ -14,7 +14,7 @@ import type { ScriptParsedPayload } from '../shared/wire'
 import { normalizeScriptPath } from '../shared/user-files'
 import type { WorkerEndpoint } from '../transport/worker-endpoint'
 import { CDPError, CdpErrorCode, type CDPDispatcher, type EmitEvent, type CDPSessionContext } from '../worker/dispatcher'
-import { Domain } from './base'
+import { requiredString } from './params'
 
 const timers = import.meta.use('timers')
 const INITIAL_PAUSE_SETTLE_MS = 50
@@ -60,7 +60,7 @@ interface ResumeJob {
 	promise: Promise<Record<string, never>>
 }
 
-export class DebuggerDomain extends Domain {
+export class DebuggerDomain {
 	private enabled = false
 	private connected = false
 	private paused = false
@@ -79,11 +79,10 @@ export class DebuggerDomain extends Domain {
 
 	constructor(
 		dispatcher: CDPDispatcher,
-		event: EmitEvent,
+		private readonly event: EmitEvent,
 		private readonly rpc: WorkerEndpoint,
 	) {
-		super(dispatcher, event)
-		this.on('Debugger.enable', () => {
+		dispatcher.register('Debugger.enable', () => {
 			// The frontend is here: any bounded hold from onPaused has served its purpose
 			// and flushPendingPausedSoon below takes over delivery of the held event.
 			this.clearUnenabledPauseTimeout()
@@ -99,7 +98,7 @@ export class DebuggerDomain extends Domain {
 			this.flushPendingPausedSoon()
 			return { debuggerId: 'cno-debugger-1' }
 		})
-		this.on('Debugger.disable', async (_p, session) => {
+		dispatcher.register('Debugger.disable', async (_p, session) => {
 			if (session && !session.isCurrent()) return {}
 			this.enabled = false
 			this.clearPendingPaused()
@@ -123,17 +122,17 @@ export class DebuggerDomain extends Domain {
 			return {}
 		})
 
-		this.on('Debugger.pause', () => {
+		dispatcher.register('Debugger.pause', () => {
 			if (!this.paused) this.rpc.signalInterrupt()
 			return {}
 		})
-		this.on('Debugger.resume', (_p, session) => this.doResume(Step.None, session))
-		this.on('Debugger.stepOver', (_p, session) => this.doResume(Step.Over, session))
-		this.on('Debugger.stepInto', (_p, session) => this.doResume(Step.Into, session))
-		this.on('Debugger.stepOut', (_p, session) => this.doResume(Step.Out, session))
+		dispatcher.register('Debugger.resume', (_p, session) => this.doResume(Step.None, session))
+		dispatcher.register('Debugger.stepOver', (_p, session) => this.doResume(Step.Over, session))
+		dispatcher.register('Debugger.stepInto', (_p, session) => this.doResume(Step.Into, session))
+		dispatcher.register('Debugger.stepOut', (_p, session) => this.doResume(Step.Out, session))
 
-		this.on('Debugger.setBreakpointsActive', async (p) => {
-			const active = this.bool(p, 'active')
+		dispatcher.register('Debugger.setBreakpointsActive', async (p) => {
+			const active = p.active === true
 			// BPs set while inactive stay only in cdpBreakpoints — install on re-enable.
 			if (active && !this.breakpointsActive) {
 				for (const bp of this.cdpBreakpoints.values()) {
@@ -144,8 +143,8 @@ export class DebuggerDomain extends Domain {
 			return this.rpc.call('setBreakpointsActive', { active })
 		})
 
-		this.on('Debugger.setBreakpointByUrl', (p) => {
-			const q = this.extract<SetBreakpointByUrlParams>(p)
+		dispatcher.register('Debugger.setBreakpointByUrl', (p) => {
+			const q = p as unknown as SetBreakpointByUrlParams
 			// CDP requires one script locator: url, urlRegex or scriptHash. Only the
 			// no-locator case is rejected; a locator that cannot become a path keeps
 			// the lenient early return below, so no existing DevTools call changes.
@@ -163,15 +162,15 @@ export class DebuggerDomain extends Domain {
 				locations: [{ scriptId: resolved.scriptId, lineNumber, columnNumber: columnNumber ?? 0 }],
 			}
 		})
-		this.on('Debugger.setBreakpoint', (p) => {
+		dispatcher.register('Debugger.setBreakpoint', (p) => {
 			const loc = this.parseLocation(p.location)
 			this.requireLineNumber(loc.lineNumber)
 			const resolved = this.resolveScriptPath(loc.scriptId)
 			const breakpointId = this.addBreakpoint(resolved, loc.lineNumber, loc.columnNumber)
 			return { breakpointId, actualLocation: loc }
 		})
-		this.on('Debugger.removeBreakpoint', async (p) => {
-			const id = this.reqStr(p, 'breakpointId')
+		dispatcher.register('Debugger.removeBreakpoint', async (p) => {
+			const id = requiredString(p, 'breakpointId')
 			const bp = this.cdpBreakpoints.get(id)
 			if (bp) {
 				this.cdpBreakpoints.delete(id)
@@ -180,22 +179,22 @@ export class DebuggerDomain extends Domain {
 			return {}
 		})
 
-		this.on('Debugger.setPauseOnExceptions', (p) => {
-			const state = this.pauseOnExceptionsStateFrom(this.reqStr(p, 'state'))
+		dispatcher.register('Debugger.setPauseOnExceptions', (p) => {
+			const state = this.pauseOnExceptionsStateFrom(requiredString(p, 'state'))
 			if (this.pauseOnExceptionsState === state) return {}
 			this.pauseOnExceptionsState = state
 			return this.rpc.call('setExceptionBreakpoint', { state })
 		})
 
-		this.on('Debugger.getScriptSource', (p) => this.rpc.call('getScriptSource', { scriptId: this.reqStr(p, 'scriptId') }))
+		dispatcher.register('Debugger.getScriptSource', (p) => this.rpc.call('getScriptSource', { scriptId: requiredString(p, 'scriptId') }))
 
-		this.on('Debugger.evaluateOnCallFrame', (p) => {
+		dispatcher.register('Debugger.evaluateOnCallFrame', (p) => {
 			// Node answers {"code":-32000,"message":"Can only perform operation while
 			// paused."}; a fabricated exceptionDetails would print a bogus error.
 			if (!this.paused) {
 				throw new CDPError(CdpErrorCode.ServerError, 'Can only perform operation while paused.')
 			}
-			const q = this.extract<RpcParams['evaluate']>(p)
+			const q = p as unknown as RpcParams['evaluate']
 			// NOTE: side-effect.ts is a permissive BLOCKLIST, not a sandbox —
 			// instance-method calls (`arr.pop()`, `process.exit(1)`) pass it, so a
 			// preview can still mutate or kill the debuggee.
@@ -211,13 +210,13 @@ export class DebuggerDomain extends Domain {
 			})
 		})
 
-		this.on('Debugger.setVariableValue', (p) => {
+		dispatcher.register('Debugger.setVariableValue', (p) => {
 			// Paused-only, and gate on `paused` (set once onPaused ran), not
 			// rpc.isPaused(), which is true before that event is processed.
 			if (!this.paused) {
 				throw new CDPError(CdpErrorCode.ServerError, 'Can only perform operation while paused.')
 			}
-			const q = this.extract<RpcParams['setVariableValue']>(p)
+			const q = p as unknown as RpcParams['setVariableValue']
 			return this.rpc.call('setVariableValue', {
 				scopeNumber: q.scopeNumber,
 				variableName: q.variableName,
@@ -227,16 +226,16 @@ export class DebuggerDomain extends Domain {
 		})
 
 		// Stubs — acknowledged so DevTools doesn't error, but unsupported by cno.
-		this.onNoop(
+		dispatcher.registerNoop(
 			'Debugger.setAsyncCallStackDepth', 'Debugger.setBlackboxPatterns',
 			'Debugger.setBlackboxedRanges', 'Debugger.setSkipAllPauses',
 		)
-		this.on('Debugger.setScriptSource', () => ({ status: 'CompileError' }))
-		this.on('Debugger.searchInContent', () => ({ result: [] }))
-		this.on('Debugger.getStackTrace', () => ({ stackTrace: { callFrames: [] } }))
-		this.on('Debugger.restartFrame', () => ({ callFrames: [] }))
-		this.onNoop('Debugger.setReturnValue')
-		this.on('Debugger.getPossibleBreakpoints', (p) => {
+		dispatcher.register('Debugger.setScriptSource', () => ({ status: 'CompileError' }))
+		dispatcher.register('Debugger.searchInContent', () => ({ result: [] }))
+		dispatcher.register('Debugger.getStackTrace', () => ({ stackTrace: { callFrames: [] } }))
+		dispatcher.register('Debugger.restartFrame', () => ({ callFrames: [] }))
+		dispatcher.registerNoop('Debugger.setReturnValue')
+		dispatcher.register('Debugger.getPossibleBreakpoints', (p) => {
 			const start = isRecord(p.start) ? p.start : undefined
 			const end = isRecord(p.end) ? p.end : undefined
 			const scriptId = typeof start?.scriptId === 'string' ? start.scriptId : undefined

@@ -1,6 +1,5 @@
 /** Console CDP domain (worker), buffering pre-attach output for Console.enable. */
 
-import { Domain } from './base'
 import type { CDPDispatcher, EmitEvent } from '../worker/dispatcher'
 import type { RemoteObject } from '../shared/cdp'
 import type { ConsoleCallFrame, ConsolePayload } from '../shared/wire'
@@ -16,24 +15,23 @@ const CDP_LEVEL: Record<string, string> = {
 
 const MAX_BACKLOG = { low: 100, normal: 300, high: 500 }[getMemoryTier()] ?? 300
 
-export class ConsoleDomain extends Domain {
+export class ConsoleDomain {
 	private enabled = false
 	private backlog: ConsolePayload[] = []
 
-	constructor(dispatcher: CDPDispatcher, event: EmitEvent) {
-		super(dispatcher, event)
-		this.on('Console.enable', () => {
+	constructor(dispatcher: CDPDispatcher, private readonly event: EmitEvent) {
+		dispatcher.register('Console.enable', () => {
 			this.enabled = true
 			// Replay backlog then clear it — avoids duplicates on reconnect.
 			for (const entry of this.backlog) this.emitMessage(entry.method, entry.args, entry.timestamp, entry.callFrames)
 			this.backlog.length = 0
 			return {}
 		})
-		this.on('Console.disable', () => {
+		dispatcher.register('Console.disable', () => {
 			this.enabled = false
 			return {}
 		})
-		this.on('Console.clearMessages', () => {
+		dispatcher.register('Console.clearMessages', () => {
 			this.backlog.length = 0
 			return {}
 		})

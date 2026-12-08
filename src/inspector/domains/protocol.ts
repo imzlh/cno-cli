@@ -14,18 +14,18 @@ export function registerProtocolHandlers(dispatcher: CDPDispatcher, rpc: WorkerE
 		].map((name) => ({ name, version: '1.3' })),
 	}))
 
-	for (const method of [
+	dispatcher.registerNoop(
 		'Log.enable', 'Log.disable', 'Log.clear',
 		'Log.startViolationsReport', 'Log.stopViolationsReport',
-	]) dispatcher.register(method, () => ({}))
+	)
 
-	for (const method of ['Profiler.enable', 'Profiler.disable', 'Profiler.start']) dispatcher.register(method, () => ({}))
+	dispatcher.registerNoop('Profiler.enable', 'Profiler.disable', 'Profiler.start')
 	dispatcher.register('Profiler.stop', () => ({ profile: emptyProfile() }))
 	dispatcher.register('Profiler.takePreciseCoverage', () => ({ result: [], timestamp: Date.now() / 1000 }))
 	dispatcher.register('Profiler.startPreciseCoverage', () => ({ timestamp: Date.now() / 1000 }))
-	for (const method of ['Profiler.stopPreciseCoverage', 'Profiler.setSamplingInterval']) dispatcher.register(method, () => ({}))
+	dispatcher.registerNoop('Profiler.stopPreciseCoverage', 'Profiler.setSamplingInterval')
 
-	for (const method of ['HeapProfiler.enable', 'HeapProfiler.disable']) dispatcher.register(method, () => ({}))
+	dispatcher.registerNoop('HeapProfiler.enable', 'HeapProfiler.disable')
 	dispatcher.register('HeapProfiler.collectGarbage', () => rpc.call('collectGarbage', {}))
 	for (const method of ['startTrackingHeapObjects', 'stopTrackingHeapObjects', 'takeHeapSnapshot']) {
 		dispatcher.register(`HeapProfiler.${method}`, () => {

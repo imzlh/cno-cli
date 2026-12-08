@@ -9,24 +9,22 @@ import {
 	type EmitEvent,
 	type CDPSessionContext,
 } from '../worker/dispatcher'
-import { Domain } from './base'
+import { optionalString, requiredString } from './params'
 
 const TARGET_ID = 'cno-debug-1'
 const SESSION_ID = 'cno-session-1'
 const TARGET_TYPE = 'node'
 
-export class TargetDomain extends Domain {
+export class TargetDomain {
 	private entryUrl = 'file://'
 
-	constructor(dispatcher: CDPDispatcher, event: EmitEvent) {
-		super(dispatcher, event)
-
-		this.on('Target.setDiscoverTargets', (p) => {
-			if (this.bool(p, 'discover')) this.event('Target.targetCreated', { targetInfo: this.makeTarget() })
+	constructor(private readonly dispatcher: CDPDispatcher, private readonly event: EmitEvent) {
+		dispatcher.register('Target.setDiscoverTargets', (p) => {
+			if (p.discover === true) this.event('Target.targetCreated', { targetInfo: this.makeTarget() })
 			return {}
 		})
-		this.on('Target.setAutoAttach', (p) => {
-			if (this.bool(p, 'autoAttach')) {
+		dispatcher.register('Target.setAutoAttach', (p) => {
+			if (p.autoAttach === true) {
 				this.event('Target.attachedToTarget', {
 					sessionId: SESSION_ID,
 					targetInfo: this.makeTarget(),
@@ -35,16 +33,16 @@ export class TargetDomain extends Domain {
 			}
 			return {}
 		})
-		this.on('Target.getTargets', () => ({ targetInfos: [this.makeTarget()] }))
-		this.on('Target.getTargetInfo', () => ({ targetInfo: this.makeTarget() }))
-		this.on('Target.closeTarget', () => ({ success: false }))
-		this.on('Target.attachToTarget', () => ({ sessionId: SESSION_ID }))
-		this.on('Target.createTarget', () => ({ targetId: TARGET_ID }))
-		this.on('Target.getBrowserContexts', () => ({ browserContextIds: [] }))
-		this.on('Target.createBrowserContext', () => ({ browserContextId: '' }))
-		this.on('Target.sendMessageToTarget', async (p, session) => {
-			const sessionId = this.str(p, 'sessionId') ?? SESSION_ID
-			const raw = this.reqStr(p, 'message')
+		dispatcher.register('Target.getTargets', () => ({ targetInfos: [this.makeTarget()] }))
+		dispatcher.register('Target.getTargetInfo', () => ({ targetInfo: this.makeTarget() }))
+		dispatcher.register('Target.closeTarget', () => ({ success: false }))
+		dispatcher.register('Target.attachToTarget', () => ({ sessionId: SESSION_ID }))
+		dispatcher.register('Target.createTarget', () => ({ targetId: TARGET_ID }))
+		dispatcher.register('Target.getBrowserContexts', () => ({ browserContextIds: [] }))
+		dispatcher.register('Target.createBrowserContext', () => ({ browserContextId: '' }))
+		dispatcher.register('Target.sendMessageToTarget', async (p, session) => {
+			const sessionId = optionalString(p, 'sessionId') ?? SESSION_ID
+			const raw = requiredString(p, 'message')
 			const response = await this.dispatchNestedMessage(raw, session)
 			if (session && !session.isCurrent()) return {}
 			if (response) {
@@ -56,7 +54,7 @@ export class TargetDomain extends Domain {
 			}
 			return {}
 		})
-		this.onNoop(
+		dispatcher.registerNoop(
 			'Target.activateTarget', 'Target.detachFromTarget',
 			'Target.disposeBrowserContext', 'Target.setRemoteLocations',
 			'Target.exposeDevToolsProtocol',

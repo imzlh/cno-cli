@@ -56,6 +56,10 @@ export class CDPDispatcher {
 		this.handlers.set(method, handler)
 	}
 
+	registerNoop(...methods: string[]): void {
+		for (const method of methods) this.register(method, () => ({}))
+	}
+
 	/** Returns the handler result, or throws for unknown methods. */
 	async dispatch(method: string, params: CdpParams, session?: CDPSessionContext): Promise<unknown> {
 		const h = this.handlers.get(method)

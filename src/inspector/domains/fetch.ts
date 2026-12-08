@@ -1,8 +1,8 @@
 /** Fetch CDP domain (worker): request interception via Fetch.requestPaused. */
 
-import { Domain } from './base'
 import type { CDPDispatcher, EmitEvent } from '../worker/dispatcher'
 import type { WorkerEndpoint } from '../transport/worker-endpoint'
+import { requiredString } from './params'
 import type { FetchInterceptPayload } from '../shared/wire'
 import type { InterceptResult } from '../../../cno/src/utils/network-hooks'
 import { isRecord } from '../shared/cdp'
@@ -58,7 +58,7 @@ export function compileUrlPattern(pattern: string): (url: string) => boolean {
 	}
 }
 
-export class FetchDomain extends Domain {
+export class FetchDomain {
 	private enabled = false
 	private patterns: Pattern[] = []
 	private pending = new Set<string>()
@@ -68,11 +68,10 @@ export class FetchDomain extends Domain {
 
 	constructor(
 		dispatcher: CDPDispatcher,
-		event: EmitEvent,
+		private readonly event: EmitEvent,
 		private readonly rpc: WorkerEndpoint,
 	) {
-		super(dispatcher, event)
-		this.on('Fetch.enable', (p) => {
+		dispatcher.register('Fetch.enable', (p) => {
 			this.enabled = true
 			// CDP: omitted `patterns` means intercept everything. An empty list
 			// would make matchesAnyPattern() reject every request instead.
@@ -84,13 +83,13 @@ export class FetchDomain extends Domain {
 			}))
 			return {}
 		})
-		this.on('Fetch.disable', () => {
+		dispatcher.register('Fetch.disable', () => {
 			this.disable()
 			return {}
 		})
 
-		this.on('Fetch.continueRequest', (p) => {
-			const q = this.extract<FetchContinueRequestParams>(p)
+		dispatcher.register('Fetch.continueRequest', (p) => {
+			const q = p as unknown as FetchContinueRequestParams
 			this.settle(q.requestId, {
 				action: 'continue',
 				url: q.url,
@@ -100,8 +99,8 @@ export class FetchDomain extends Domain {
 			})
 			return {}
 		})
-		this.on('Fetch.fulfillRequest', (p) => {
-			const q = this.extract<FetchFulfillRequestParams>(p)
+		dispatcher.register('Fetch.fulfillRequest', (p) => {
+			const q = p as unknown as FetchFulfillRequestParams
 			if (!this.pending.has(q.requestId)) return {}
 			const body = q.body ? new Uint8Array(nativeCrypto.base64Decode(q.body)) : new Uint8Array(0)
 			// Bounded: DevTools never releases fulfilled bodies explicitly.
@@ -118,19 +117,19 @@ export class FetchDomain extends Domain {
 			})
 			return {}
 		})
-		this.on('Fetch.failRequest', (p) => {
-			const q = this.extract<FetchFailRequestParams>(p)
+		dispatcher.register('Fetch.failRequest', (p) => {
+			const q = p as unknown as FetchFailRequestParams
 			this.settle(q.requestId, { action: 'fail', reason: q.errorReason ?? q.reason ?? 'BlockedByClient' })
 			return {}
 		})
-		this.onNoop('Fetch.continueWithAuth')
-		this.on('Fetch.continueResponse', (p) => {
-			const q = this.extract<FetchContinueResponseParams>(p)
+		dispatcher.registerNoop('Fetch.continueWithAuth')
+		dispatcher.register('Fetch.continueResponse', (p) => {
+			const q = p as unknown as FetchContinueResponseParams
 			this.settle(q.requestId, { action: 'continue' })
 			return {}
 		})
-		this.on('Fetch.getResponseBody', (p) => {
-			const body = this.bodyCache.get(this.reqStr(p, 'requestId'))
+		dispatcher.register('Fetch.getResponseBody', (p) => {
+			const body = this.bodyCache.get(requiredString(p, 'requestId'))
 			if (!body) return { body: '', base64Encoded: true }
 			return { body: nativeCrypto.base64Encode(body), base64Encoded: true }
 		})

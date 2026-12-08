@@ -7,7 +7,7 @@ import type { RuntimeAwaitPromiseParams } from '../shared/cdp'
 import type { RpcParams } from '../shared/rpc-contract'
 import type { WorkerEndpoint } from '../transport/worker-endpoint'
 import type { CDPDispatcher, EmitEvent } from '../worker/dispatcher'
-import { Domain } from './base'
+import { optionalString, requiredString } from './params'
 import { isSideEffectFree, sideEffectException } from './side-effect'
 import { buildConsoleStackTrace, consoleAPICalledType } from '../shared/console-utils'
 import { getMemoryTier } from '../../../cno/src/utils/memory-tier'
@@ -16,18 +16,17 @@ import type { ConsolePayload } from '../shared/wire'
 /** Messages held until `Runtime.enable`, bounded to avoid leaking. */
 const MAX_CONSOLE_BACKLOG = { low: 100, normal: 300, high: 500 }[getMemoryTier()] ?? 300
 
-export class RuntimeDomain extends Domain {
+export class RuntimeDomain {
 	private enabled = false
 	private activeBindings = new Set<string>()
 	private consoleBacklog: ConsolePayload[] = []
 
 	constructor(
 		dispatcher: CDPDispatcher,
-		event: EmitEvent,
+		private readonly event: EmitEvent,
 		private readonly rpc: WorkerEndpoint,
 	) {
-		super(dispatcher, event)
-		this.on('Runtime.enable', () => {
+		dispatcher.register('Runtime.enable', () => {
 			this.enabled = true
 			this.event('Runtime.executionContextCreated', {
 				context: { id: 1, origin: '', name: 'cno', uniqueId: '1', auxData: { isDefault: true } },
@@ -40,19 +39,19 @@ export class RuntimeDomain extends Domain {
 			for (const payload of backlog) this.emitConsoleAPICalled(payload)
 			return {}
 		})
-		this.on('Runtime.disable', () => {
+		dispatcher.register('Runtime.disable', () => {
 			this.enabled = false
 			this.rpc.notify('releaseObjectGroup', { objectGroup: 'console' })
 			return this.rpc.call('releaseObjectGroup', { objectGroup: 'runtime' })
 		})
-		this.on('Runtime.runIfWaitingForDebugger', () => this.rpc.call('runtimeReady', {}))
+		dispatcher.register('Runtime.runIfWaitingForDebugger', () => this.rpc.call('runtimeReady', {}))
 		// CDP: discards collected console entries. Console arguments are interned
 		// into the 'console' object group, which nothing else ever releases.
-		this.on('Runtime.discardConsoleEntries', () =>
+		dispatcher.register('Runtime.discardConsoleEntries', () =>
 			this.rpc.call('releaseObjectGroup', { objectGroup: 'console' }))
 
-		this.on('Runtime.evaluate', (p) => {
-			const q = this.extract<RpcParams['evaluate']>(p)
+		dispatcher.register('Runtime.evaluate', (p) => {
+			const q = p as RpcParams['evaluate']
 			if (q.throwOnSideEffect && !isSideEffectFree(q.expression)) return sideEffectException()
 			const isPaused = this.rpc.isPaused()
 			return this.rpc.call('evaluate', {
@@ -66,8 +65,8 @@ export class RuntimeDomain extends Domain {
 			})
 		})
 
-		this.on('Runtime.getProperties', (p) => {
-			const q = this.extract<RpcParams['getProperties']>(p)
+		dispatcher.register('Runtime.getProperties', (p) => {
+			const q = p as RpcParams['getProperties']
 			return this.rpc.call('getProperties', {
 				objectId: q.objectId,
 				ownProperties: q.ownProperties,
@@ -76,14 +75,14 @@ export class RuntimeDomain extends Domain {
 			})
 		})
 
-		this.on('Runtime.releaseObject', (p) => this.rpc.call('releaseObject', { objectId: this.reqStr(p, 'objectId') }))
-		this.on('Runtime.releaseObjectGroup', (p) => {
-			const group = this.str(p, 'objectGroup') || this.str(p, 'objectGroupName') || 'runtime'
+		dispatcher.register('Runtime.releaseObject', (p) => this.rpc.call('releaseObject', { objectId: requiredString(p, 'objectId') }))
+		dispatcher.register('Runtime.releaseObjectGroup', (p) => {
+			const group = optionalString(p, 'objectGroup') || optionalString(p, 'objectGroupName') || 'runtime'
 			return this.rpc.call('releaseObjectGroup', { objectGroup: group })
 		})
 
-		this.on('Runtime.callFunctionOn', (p) => {
-			const q = this.extract<RpcParams['callFunctionOn']>(p)
+		dispatcher.register('Runtime.callFunctionOn', (p) => {
+			const q = p as RpcParams['callFunctionOn']
 			if (q.throwOnSideEffect && !isSideEffectFree(q.functionDeclaration)) return sideEffectException()
 			const isPaused = this.rpc.isPaused()
 			return this.rpc.call('callFunctionOn', {
@@ -97,20 +96,20 @@ export class RuntimeDomain extends Domain {
 			})
 		})
 
-		this.on('Runtime.compileScript', (p) => {
-			const q = this.extract<RpcParams['compileScript']>(p)
+		dispatcher.register('Runtime.compileScript', (p) => {
+			const q = p as RpcParams['compileScript']
 			// `expression` is required by the CDP contract; without the check a
 			// missing one compiled `export default (undefined)` and answered with a
 			// usable-looking scriptId.
-			this.reqStr(p, 'expression')
+			requiredString(p, 'expression')
 			return this.rpc.call('compileScript', {
 				expression: q.expression,
 				sourceURL: q.sourceURL,
 				persistScript: q.persistScript,
 			})
 		})
-		this.on('Runtime.runScript', (p) => {
-			const q = this.extract<RpcParams['runScript']>(p)
+		dispatcher.register('Runtime.runScript', (p) => {
+			const q = p as RpcParams['runScript']
 			return this.rpc.call('runScript', {
 				scriptId: q.scriptId,
 				objectGroup: q.objectGroup,
@@ -121,13 +120,13 @@ export class RuntimeDomain extends Domain {
 			})
 		})
 
-		this.on('Runtime.globalLexicalScopeNames', () => this.rpc.call('globalLexicalScopeNames', {}))
-		this.on('Runtime.getHeapUsage', () => this.rpc.call('getHeapUsage', {}))
-		this.on('Runtime.getIsolateId', () => ({ id: 'cno-isolate-1' }))
+		dispatcher.register('Runtime.globalLexicalScopeNames', () => this.rpc.call('globalLexicalScopeNames', {}))
+		dispatcher.register('Runtime.getHeapUsage', () => this.rpc.call('getHeapUsage', {}))
+		dispatcher.register('Runtime.getIsolateId', () => ({ id: 'cno-isolate-1' }))
 
 		// Stubs.
-		this.on('Runtime.awaitPromise', (p) => {
-			const q = this.extract<RuntimeAwaitPromiseParams>(p)
+		dispatcher.register('Runtime.awaitPromise', (p) => {
+			const q = p as RuntimeAwaitPromiseParams
 			const promiseObjectId = q.promiseObjectId ?? q.objectId
 			if (promiseObjectId) return this.rpc.call('awaitPromise', {
 				promiseObjectId,
@@ -138,25 +137,25 @@ export class RuntimeDomain extends Domain {
 			})
 			return { result: { type: 'undefined' } }
 		})
-		this.on('Runtime.queryObjects', (p) => {
-			const q = this.extract<RpcParams['queryObjects']>(p)
+		dispatcher.register('Runtime.queryObjects', (p) => {
+			const q = p as RpcParams['queryObjects']
 			return this.rpc.call('queryObjects', {
 				prototypeObjectId: q.prototypeObjectId,
 				objectGroup: q.objectGroup,
 			})
 		})
-		this.onNoop(
+		dispatcher.registerNoop(
 			'Runtime.terminateExecution', 'Runtime.setMaxCallStackSizeToCapture',
 			'Runtime.setCustomObjectFormatterEnabled',
 		)
 
-		this.on('Runtime.addBinding', (p) => {
-			const name = this.reqStr(p, 'name')
+		dispatcher.register('Runtime.addBinding', (p) => {
+			const name = requiredString(p, 'name')
 			this.activeBindings.add(name)
 			return this.rpc.call('addBinding', { name })
 		})
-		this.on('Runtime.removeBinding', (p) => {
-			const name = this.reqStr(p, 'name')
+		dispatcher.register('Runtime.removeBinding', (p) => {
+			const name = requiredString(p, 'name')
 			this.activeBindings.delete(name)
 			return this.rpc.call('removeBinding', { name })
 		})
