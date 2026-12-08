@@ -1,5 +1,5 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createConfig } from '../../cts/src/config.ts';
@@ -125,15 +125,27 @@ Deno.test('cts http protocol: normalizes relative URLs and caches successful fet
         const handler = new HttpHandler(createConfig({
             cacheDir: joinPaths(root, 'cache'), requestTimeout: 1234, silent: true,
         }));
+        const sources = new Map([
+            ['https://example.test/pkg/dep.ts', engine.encodeString('export const dep = 1;\n')],
+            ['https://example.test/a//entry.js', engine.encodeString('export default "double";\n')],
+            ['https://example.test/a/entry.js', engine.encodeString('export default "single";\n')],
+            ['https://example.test/a/entry.js/', engine.encodeString('export default "trailing";\n')],
+            ['https://example.test/a/entry.js//', engine.encodeString('export default "double trailing";\n')],
+            ['https://example.test/a//dep.js', engine.encodeString('export default "double dep";\n')],
+            ['https://example.test/a/dep.js', engine.encodeString('export default "single dep";\n')],
+        ]);
         const steps: Step[] = [];
-        const info = drive(handler.resolve('./dep.ts', 'https://example.test/pkg/main.ts'), (step) => {
+        const fetched: string[] = [];
+        const handleStep = (step: Step): unknown => {
             steps.push(step);
-            if (step.type === StepType.FS_EXISTS) return false;
+            if (step.type === StepType.FS_EXISTS) return existsSync(step.path);
             if (step.type === StepType.NET_FETCH) {
-                strictEqual(step.url, 'https://example.test/pkg/dep.ts');
                 strictEqual(step.timeout, 1234);
+                const body = sources.get(step.url);
+                ok(body, `unexpected fetch ${step.url}`);
+                fetched.push(step.url);
                 return { status: 200, headers: [['content-type', 'application/typescript']],
-                    body: engine.encodeString('export const dep = 1;\n') };
+                    body };
             }
             if (step.type === StepType.FS_ENSURE_DIR) {
                 mkdirSync(step.path, { recursive: true });
@@ -145,7 +157,8 @@ Deno.test('cts http protocol: normalizes relative URLs and caches successful fet
                 return undefined;
             }
             throw new Error(`unexpected step ${step.type}`);
-        });
+        };
+        const info = drive(handler.resolve('./dep.ts', 'https://example.test/pkg/main.ts'), handleStep);
         strictEqual(info.specPath, 'https://example.test/pkg/dep.ts');
         strictEqual(info.fileKind, 'source');
         strictEqual(readFileSync(info.localPath, 'utf8'), 'export const dep = 1;\n');
@@ -154,6 +167,24 @@ Deno.test('cts http protocol: normalizes relative URLs and caches successful fet
         strictEqual(drive(handler.resolve(info.specPath, 'https://example.test/pkg/main.ts'), (step) => {
             throw new Error(`cached resolve should not request step ${step.type}`);
         }).localPath, info.localPath);
+
+        const cachePaths = new Set([info.localPath]);
+        for (const url of sources.keys()) {
+            if (url === info.specPath) continue;
+            const relative = url.endsWith('/dep.js');
+            const parent = relative ? url.slice(0, -'dep.js'.length) + 'entry.js' : '/entry.ts';
+            const resolved = drive(handler.resolve(relative ? './dep.js' : url, parent), handleStep);
+            strictEqual(resolved.specPath, url);
+            strictEqual(cachePaths.has(resolved.localPath), false, url);
+            cachePaths.add(resolved.localPath);
+            deepStrictEqual(new Uint8Array(readFileSync(resolved.localPath)), sources.get(url), url);
+            const cached = drive(handler.resolve(url, parent), (step) => {
+                throw new Error(`cached resolve should not request step ${step.type}`);
+            });
+            strictEqual(cached.localPath, resolved.localPath);
+            deepStrictEqual(new Uint8Array(readFileSync(cached.localPath)), sources.get(url), url);
+        }
+        deepStrictEqual(fetched, [...sources.keys()]);
     });
 });
 
