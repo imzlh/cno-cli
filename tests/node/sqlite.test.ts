@@ -549,8 +549,7 @@ Deno.test('sqlite: closing invalidates the database and outstanding statements',
 // be unlinked while open and teardown noise would masquerade as a failure.
 // ============================================================================
 
-Deno.test('sqlite: a NUL byte does not truncate text', () => {
-    const db = new DatabaseSync(':memory:');
+Deno.test('sqlite: a NUL byte does not truncate text', () => withDatabase(new DatabaseSync(':memory:'), db => {
     db.exec('CREATE TABLE n (v TEXT)');
     db.prepare('INSERT INTO n VALUES (?)').run('a\0b');
     const row = db.prepare('SELECT v FROM n').get() as { v: string };
@@ -563,11 +562,9 @@ Deno.test('sqlite: a NUL byte does not truncate text', () => {
     strictEqual((db.prepare('SELECT ? AS s').get('a\0\0b\0c') as { s: string }).s.length, 6);
     // Byte count, not UTF-16 length: the guard must survive multi-byte text.
     strictEqual((db.prepare('SELECT ? AS s').get('é\0😀') as { s: string }).s.length, 4);
-    db.close();
-});
+}));
 
-Deno.test('sqlite: BigInt binds in range and throws outside it', () => {
-    const db = new DatabaseSync(':memory:');
+Deno.test('sqlite: BigInt binds in range and throws outside it', () => withDatabase(new DatabaseSync(':memory:'), db => {
 
     // Before: an inline BigInt carried JS_TAG_SHORT_BIG_INT and fell through to
     // the default case, so 42n was rejected while out-of-range values bound
@@ -587,11 +584,9 @@ Deno.test('sqlite: BigInt binds in range and throws outside it', () => {
         '9223372036854775807');
     strictEqual((db.prepare('SELECT CAST(? AS TEXT) AS v').get(-9223372036854775808n) as { v: string }).v,
         '-9223372036854775808');
-    db.close();
-});
+}));
 
-Deno.test('sqlite: errors carry ERR_SQLITE_ERROR with errcode and errstr', () => {
-    const db = new DatabaseSync(':memory:');
+Deno.test('sqlite: errors carry ERR_SQLITE_ERROR with errcode and errstr', () => withDatabase(new DatabaseSync(':memory:'), db => {
     db.exec('CREATE TABLE u (k TEXT UNIQUE)');
     db.prepare('INSERT INTO u VALUES (?)').run('dup');
 
@@ -614,11 +609,9 @@ Deno.test('sqlite: errors carry ERR_SQLITE_ERROR with errcode and errstr', () =>
         () => db.prepare('SELECT ?').get(undefined),
         (err: unknown) => (err as { code?: string })?.code === 'ERR_INVALID_ARG_TYPE',
     );
-    db.close();
-});
+}));
 
-Deno.test('sqlite: an int64 past 2**53 is never returned silently wrong', () => {
-    const db = new DatabaseSync(':memory:');
+Deno.test('sqlite: an int64 past 2**53 is never returned silently wrong', () => withDatabase(new DatabaseSync(':memory:'), db => {
     db.exec('CREATE TABLE big (v INTEGER)');
     db.exec('INSERT INTO big VALUES (9007199254740993)');
 
@@ -671,5 +664,4 @@ Deno.test('sqlite: an int64 past 2**53 is never returned silently wrong', () => 
         const got = on.get() as { v: number };
         strictEqual(got.v, expected, `readBigInts on: ${sql}`);
     }
-    db.close();
-});
+}));
