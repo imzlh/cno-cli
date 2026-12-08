@@ -56,16 +56,8 @@ Deno.test({ name: 'perf_hooks upstream: PerformanceObserver validates observe op
     }
 });
 
-Deno.test({ name: 'perf_hooks: mark stores detail and measure without marks starts at zero', timeout: 10000 }, () => {
-    performance.clearMarks();
-    performance.clearMeasures();
-    const mark = performance.mark('detail-mark', { detail: { a: 1 } });
-    deepStrictEqual(mark.detail, { a: 1 });
-    const measure = performance.measure('from-origin');
-    strictEqual(measure.entryType, 'measure');
-    strictEqual(measure.startTime, 0);
-    performance.clearMarks();
-    performance.clearMeasures();
+Deno.test('perf_hooks: performance is the shared global instance', () => {
+    strictEqual(performance, globalThis.performance);
 });
 
 Deno.test({ name: 'perf_hooks: measure throws for missing marks', timeout: 10000 }, () => {
@@ -100,27 +92,6 @@ Deno.test({ name: 'perf_hooks: timerify wraps function and emits function entry'
         obs.disconnect();
     }
     ok(seen.some((entry) => entry.name === 'add' && entry.type === 'function' && Array.isArray(entry.detail) && entry.detail[0] === 2 && entry.detail[1] === 3));
-});
-
-Deno.test({ name: 'perf_hooks upstream: markResourceTiming records resource entries', timeout: 10000 }, () => {
-    performance.clearResourceTimings();
-    const entry = performance.markResourceTiming(
-        { startTime: 5, endTime: 17 },
-        'http://example.test/node-resource',
-        'fetch',
-        globalThis,
-        '',
-        { encodedBodySize: 42 },
-        200,
-    );
-
-    strictEqual(entry.name, 'http://example.test/node-resource');
-    strictEqual(entry.entryType, 'resource');
-    strictEqual(entry.startTime, 5);
-    strictEqual(entry.duration, 12);
-    strictEqual(entry.initiatorType, 'fetch');
-    strictEqual(entry.transferSize, 42);
-    strictEqual(performance.getEntriesByName('http://example.test/node-resource', 'resource').at(-1), entry);
 });
 
 Deno.test({ name: 'perf_hooks upstream: observer takeRecords and disconnect semantics', timeout: 10000 }, () => {

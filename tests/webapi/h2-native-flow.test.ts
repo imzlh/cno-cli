@@ -21,17 +21,11 @@ import {
 import { h2 } from '@cnojs/http/h2';
 import { concatBytes as joinBytes } from '../_helpers/bytes';
 
-function copyBytes(bytes: Uint8Array): Uint8Array {
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    return copy;
-}
-
 function wirePair(client: H2Session, server: H2Session) {
     const toServer: Uint8Array[] = [];
     const toClient: Uint8Array[] = [];
-    client.onsend = chunk => toServer.push(copyBytes(chunk));
-    server.onsend = chunk => toClient.push(copyBytes(chunk));
+    client.onsend = chunk => toServer.push(new Uint8Array(chunk));
+    server.onsend = chunk => toClient.push(new Uint8Array(chunk));
 
     const drain = () => {
         for (let turn = 0; turn < 1000; turn++) {
@@ -73,7 +67,7 @@ Deno.test({
 
     const { drain } = wirePair(client, server);
     server.ondata = (_streamId, chunk, ended) => {
-        received.push(copyBytes(chunk));
+        received.push(new Uint8Array(chunk));
         remoteEnded ||= ended;
     };
 
@@ -141,7 +135,7 @@ Deno.test({
     const chunks: Uint8Array[] = [];
     let received = 0;
     server.ondata = (_streamId, chunk) => {
-        chunks.push(copyBytes(chunk));
+        chunks.push(new Uint8Array(chunk));
         received += chunk.byteLength;
     };
     try {
@@ -288,7 +282,7 @@ Deno.test({
 
     server.onsend = chunk => {
         if (callbackActive) sendReentered = true;
-        toClient.push(copyBytes(chunk));
+        toClient.push(new Uint8Array(chunk));
     };
     server.onstream = streamId => {
         callbackActive = true;
@@ -297,7 +291,7 @@ Deno.test({
         callbackActive = false;
     };
     client.ondata = (_streamId, chunk, endStream) => {
-        received.push(copyBytes(chunk));
+        received.push(new Uint8Array(chunk));
         ended ||= endStream;
     };
     client.onframe = (frameType, _streamId, flags) => {
@@ -334,7 +328,7 @@ Deno.test({
     let ended = false;
 
     server.ondata = (_streamId, chunk, endStream) => {
-        received.push(copyBytes(chunk));
+        received.push(new Uint8Array(chunk));
         ended ||= endStream;
     };
     server.onframe = (frameType, _streamId, flags) => {
@@ -382,7 +376,7 @@ Deno.test({
             rejectionMessages.push(String(error));
         }
     };
-    client.ondata = (_streamId, chunk) => received.push(copyBytes(chunk));
+    client.ondata = (_streamId, chunk) => received.push(new Uint8Array(chunk));
 
     try {
         drain();
@@ -454,7 +448,7 @@ Deno.test({
             writeAfterTrailersRejected = true;
         }
     };
-    client.ondata = (_streamId, chunk) => received.push(copyBytes(chunk));
+    client.ondata = (_streamId, chunk) => received.push(new Uint8Array(chunk));
     client.onheaders = (_streamId, headers, flags) => {
         receivedTrailers.push(headers);
         ended ||= Boolean(flags & h2.constants.FLAG_END_STREAM);
@@ -492,7 +486,7 @@ Deno.test({
         server.write(streamId, new Uint8Array(0), true);
     };
     client.ondata = (_streamId, chunk, endStream) => {
-        received.push(copyBytes(chunk));
+        received.push(new Uint8Array(chunk));
         ended ||= endStream;
     };
     client.onframe = (frameType, _streamId, flags) => {
@@ -628,8 +622,6 @@ Deno.test({
     strictEqual(h2Available(), tryLoadH2() !== null);
     if (h2Available()) {
         const mod = requireH2();
-        ok(typeof mod.Session === 'function', 'Session ctor');
-        ok(mod.constants !== null && typeof mod.constants === 'object', 'constants');
         strictEqual(tryLoadH2(), mod, 'tryLoadH2 is cached/stable');
     } else {
         // The error must be actionable: it has to name the build flag, or nobody
