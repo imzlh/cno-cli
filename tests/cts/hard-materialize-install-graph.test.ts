@@ -44,6 +44,22 @@ function edge(parentSpecPath: string, name: string, childSpecPath: string) {
     return { parentSpecPath, name, childSpecPath };
 }
 
+function createCacheApplication(cacheDir: string, projectDir: string, mode: 'soft' | 'hard' = 'hard'): LoaderApplication {
+    return createLoaderApplication({
+        cacheDir,
+        lockDir: projectDir,
+        enableCache: true,
+        enableNode: false,
+        enableHttp: false,
+        enableJsr: false,
+        cachedOnly: true,
+        silent: true,
+        disableLock: true,
+        ignoreScripts: true,
+        nodeModulesMode: mode,
+    }, projectDir, { execution: false });
+}
+
 /**
  * errno-style: host is a package.json cache seed (cno cache path); required dep
  * prr is in the store but never linked. ensureInstallGraph + hard materialize
@@ -69,19 +85,7 @@ Deno.test('hard materialize: ensureInstallGraph links missing required dep then 
             dependencies: { errno: '0.1.8' },
         }));
 
-        app = createLoaderApplication({
-            cacheDir,
-            lockDir: projectDir,
-            enableCache: true,
-            enableNode: false,
-            enableHttp: false,
-            enableJsr: false,
-            cachedOnly: true,
-            silent: true,
-            disableLock: true,
-            ignoreScripts: true,
-            nodeModulesMode: 'hard',
-        }, projectDir, { execution: false });
+        app = createCacheApplication(cacheDir, projectDir);
 
         const result = await new CacheWorkflow(app).scan(['npm:errno@0.1.8'], projectDir);
         ok(result.errors.length === 0, `precache errors: ${JSON.stringify(result.errors)}`);
@@ -112,19 +116,7 @@ Deno.test('hard materialize: optional missing dep is skipped', async () => {
         });
         writeFileSync(join(projectDir, 'main.ts'), `import 'npm:opt-host@1.0.0';\n`);
 
-        app = createLoaderApplication({
-            cacheDir,
-            lockDir: projectDir,
-            enableCache: true,
-            enableNode: false,
-            enableHttp: false,
-            enableJsr: false,
-            cachedOnly: true,
-            silent: true,
-            disableLock: true,
-            ignoreScripts: true,
-            nodeModulesMode: 'hard',
-        }, projectDir, { execution: false });
+        app = createCacheApplication(cacheDir, projectDir);
 
         const handlers = Reflect.get(app.resolver, 'handlers') as Map<string, {
             isPackageViewComplete(dir: string): boolean;
@@ -156,19 +148,7 @@ Deno.test('cache materialize: failed scans preserve the previous project depende
             const projectDir = joinPaths(root, 'project');
             mkdirSync(projectDir, { recursive: true });
             seedPkg(cacheDir, 'retained-root', '1.0.0');
-            app = createLoaderApplication({
-                cacheDir,
-                lockDir: projectDir,
-                enableCache: true,
-                enableNode: false,
-                enableHttp: false,
-                enableJsr: false,
-                cachedOnly: true,
-                silent: true,
-                disableLock: true,
-                ignoreScripts: true,
-                nodeModulesMode: mode,
-            }, projectDir, { execution: false });
+            app = createCacheApplication(cacheDir, projectDir, mode);
 
             const workflow = new CacheWorkflow(app);
             await workflow.scan(['npm:retained-root@1.0.0'], projectDir);
@@ -211,19 +191,7 @@ Deno.test('hard materialize: required dep absent and unobtainable still fails cl
         const manifest = join(projectDir, 'node_modules', '.cts-node-modules.json');
         const previousManifest = readFileSync(manifest, 'utf8');
 
-        app = createLoaderApplication({
-            cacheDir,
-            lockDir: projectDir,
-            enableCache: true,
-            enableNode: false,
-            enableHttp: false,
-            enableJsr: false,
-            cachedOnly: true,
-            silent: true,
-            disableLock: true,
-            ignoreScripts: true,
-            nodeModulesMode: 'hard',
-        }, projectDir, { execution: false });
+        app = createCacheApplication(cacheDir, projectDir);
 
         // ensureInstallGraph: soft on ghost-dep miss (cachedOnly cannot fetch).
         await app.resolver.ensureInstallGraph([{ name: 'hollow-host', version: '1.0.0' }]);
@@ -266,19 +234,7 @@ Deno.test('hard materialize: multi-level package.json deps filled from store', a
         // Only top is imported; mid→leaf never scanned.
         writeFileSync(join(projectDir, 'main.ts'), `import 'npm:top-app@1.0.0';\n`);
 
-        app = createLoaderApplication({
-            cacheDir,
-            lockDir: projectDir,
-            enableCache: true,
-            enableNode: false,
-            enableHttp: false,
-            enableJsr: false,
-            cachedOnly: true,
-            silent: true,
-            disableLock: true,
-            ignoreScripts: true,
-            nodeModulesMode: 'hard',
-        }, projectDir, { execution: false });
+        app = createCacheApplication(cacheDir, projectDir);
 
         const result = await new CacheWorkflow(app).scan([joinPaths(projectDir, 'main.ts')], projectDir);
         ok(result.errors.length === 0, `errors: ${JSON.stringify(result.errors)}`);
