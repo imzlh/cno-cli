@@ -2,6 +2,7 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import Bun, { spawn, spawnSync } from 'bun';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
+import { shadowBufferGetters } from '../_helpers/bun-parser';
 import { withTempDir } from '../_helpers/temp.ts';
 import { withTimeout } from '../_helpers/timeout';
 import type { BunProcessResourceUsage } from '../../cno/src/bun/process/types.ts';
@@ -214,9 +215,7 @@ Deno.test({ name: 'bun: spawn FileSink uses intrinsic binary brands and view slo
         return { buffer, typed: new Uint16Array(buffer, 2, 2), data: new DataView(buffer, 3, 2) };
     })()`);
     for (const value of Object.values(foreign) as object[]) {
-        for (const property of ['buffer', 'byteOffset', 'byteLength']) {
-            Object.defineProperty(value, property, { get() { throw new Error(`shadowed ${property}`); } });
-        }
+        shadowBufferGetters(value);
     }
 
     strictEqual(await child.stdin.write(foreign.buffer), 6);

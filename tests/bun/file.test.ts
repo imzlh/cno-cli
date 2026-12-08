@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { findPositiveSizePseudoFile, withDescriptor } from '../_helpers/bun-file';
-import { withTempDir } from '../_helpers/temp.ts';
+import { shadowBufferGetters } from '../_helpers/bun-parser';
+import { withTempDir, withTempPath } from '../_helpers/temp';
 
 function stagingFiles(): string[] {
     return [...Deno.readDirSync(tmpdir())]
@@ -86,8 +87,7 @@ Deno.test('bun: file infers Bun 1.4.4 MIME types for common extensions', () => {
 });
 
 Deno.test('bun: file borrows descriptors and consumes their shared read offset', async () => {
-    await withTempDir('bun-file-fd-read', async (root) => {
-        const path = join(root, 'source.txt');
+    await withTempPath('bun-file-fd-read', async path => {
         writeFileSync(path, '0123456789');
         await withDescriptor(path, 'r+', async fd => {
             const prefix = new Uint8Array(2);
@@ -116,8 +116,7 @@ Deno.test('bun: file borrows descriptors and consumes their shared read offset',
 });
 
 Deno.test('bun: descriptor streams and nonnegative slices use positional reads', async () => {
-    await withTempDir('bun-file-fd-stream', async (root) => {
-        const path = join(root, 'source.txt');
+    await withTempPath('bun-file-fd-stream', async path => {
         writeFileSync(path, '0123456789');
         await withDescriptor(path, 'r', async fd => {
             const prefix = new Uint8Array(4);
@@ -134,8 +133,7 @@ Deno.test('bun: descriptor streams and nonnegative slices use positional reads',
 });
 
 Deno.test('bun: descriptor writes and writers advance the shared offset without closing', async () => {
-    await withTempDir('bun-file-fd-write', async (root) => {
-        const path = join(root, 'target.txt');
+    await withTempPath('bun-file-fd-write', async path => {
         writeFileSync(path, '0123456789');
         await withDescriptor(path, 'r+', async fd => {
             const prefix = new Uint8Array(3);
@@ -153,8 +151,7 @@ Deno.test('bun: descriptor writes and writers advance the shared offset without 
 });
 
 Deno.test('bun: write accepts numeric descriptor destinations', async () => {
-    await withTempDir('bun-write-fd', async (root) => {
-        const path = join(root, 'target.txt');
+    await withTempPath('bun-write-fd', async path => {
         writeFileSync(path, '0123456789');
         await withDescriptor(path, 'r+', async fd => {
             strictEqual(readSync(fd, new Uint8Array(3), 0, 3, null), 3);
@@ -240,8 +237,7 @@ Deno.test('bun: descriptor construction validates eagerly but use stays lazy', a
         throws(() => file(value), { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' });
     }
 
-    await withTempDir('bun-file-fd-closed', async (root) => {
-        const path = join(root, 'closed.txt');
+    await withTempPath('bun-file-fd-closed', async path => {
         writeFileSync(path, 'closed');
         const fd = openSync(path, 'r');
         const source = file(fd);
@@ -278,8 +274,7 @@ Deno.test('bun: file reports missing and empty files without fabricated contents
 });
 
 Deno.test('bun: text and JSON reads detect BOMs after slicing and file replacement', async () => {
-    await withTempDir('bun-file-text-encoding', async root => {
-        const path = join(root, 'encoded.bin');
+    await withTempPath('bun-file-text-encoding', async path => {
         const source = file(path);
         const cases: Array<[number[], string]> = [
             [[65, 0xc3, 0xa9, 0xf0, 0x9f, 0x98, 0x80], 'Aé😀'],
@@ -349,8 +344,7 @@ Deno.test('bun: file formData uses its content type and remains repeatable', asy
 });
 
 Deno.test('bun: file slices use byte bounds, including nested slices and negatives', async () => {
-    await withTempDir('bun-file-slice', async (root) => {
-        const path = join(root, 'letters.txt');
+    await withTempPath('bun-file-slice', async path => {
         await write(path, 'abcdef');
         const source = file(path);
 
@@ -418,8 +412,7 @@ Deno.test('bun: file slice dispatches overloads without coercing arguments', asy
 });
 
 Deno.test('bun: slices stay lazy when files appear or change after slicing', async () => {
-    await withTempDir('bun-file-lazy-slice', async (root) => {
-        const path = join(root, 'later.txt');
+    await withTempPath('bun-file-lazy-slice', async path => {
         const source = file(path);
         strictEqual(source.size, 0);
         const bounded = source.slice(1, 5).slice(1, -1);
@@ -438,8 +431,7 @@ Deno.test('bun: slices stay lazy when files appear or change after slicing', asy
 });
 
 Deno.test('bun: synchronous Blob consumers read file data and slice bounds', async () => {
-    await withTempDir('bun-file-blob-bridge', async (root) => {
-        const path = join(root, 'snapshot.txt');
+    await withTempPath('bun-file-blob-bridge', async path => {
         await write(path, 'abcdef');
         const source = file(path).slice(1, 5).slice(-3, -1);
         const getBytes = Reflect.get(source, Symbol.for('cno.blob.bytes'));
@@ -493,8 +485,7 @@ Deno.test({
     ignore: Deno.build.os === 'windows',
     timeout: 10000,
 }, async () => {
-    await withTempDir('bun-file-fifo', async (root) => {
-        const path = join(root, 'pipe');
+    await withTempPath('bun-file-fifo', async path => {
         const created = await new Deno.Command('mkfifo', { args: [path] }).output();
         strictEqual(created.code, 0);
         const source = file(path);
@@ -517,8 +508,7 @@ Deno.test({
     ignore: Deno.build.os === 'windows',
     timeout: 10000,
 }, async () => {
-    await withTempDir('bun-file-fd-fifo', async (root) => {
-        const path = join(root, 'pipe');
+    await withTempPath('bun-file-fd-fifo', async path => {
         const created = await new Deno.Command('mkfifo', { args: [path] }).output();
         strictEqual(created.code, 0);
         const writer = new Deno.Command('/bin/sh', {
@@ -542,8 +532,7 @@ Deno.test({
     ignore: Deno.build.os === 'windows',
     timeout: 10000,
 }, async () => {
-    await withTempDir('bun-file-fd-fifo-cancel', async (root) => {
-        const path = join(root, 'pipe');
+    await withTempPath('bun-file-fd-fifo-cancel', async path => {
         const created = await new Deno.Command('mkfifo', { args: [path] }).output();
         strictEqual(created.code, 0);
         const writer = new Deno.Command('/bin/sh', {
@@ -568,8 +557,7 @@ Deno.test({
 });
 
 Deno.test({ name: 'bun: write preserves typed-array offsets and accepts Blob/Response inputs', timeout: 10000 }, async () => {
-    await withTempDir('bun-file-write-inputs', async (root) => {
-        const path = join(root, 'output.bin');
+    await withTempPath('bun-file-write-inputs', async path => {
         const source = new Uint8Array([0, 65, 66, 0]);
         strictEqual(await write(path, source.subarray(1, 3)), 2);
         deepStrictEqual(Array.from(await file(path).bytes()), [65, 66]);
@@ -592,8 +580,7 @@ Deno.test({ name: 'bun: write preserves typed-array offsets and accepts Blob/Res
 });
 
 Deno.test({ name: 'bun: write materializes BlobPart arrays before opening any destination', timeout: 10000 }, async () => {
-    await withTempDir('bun-file-write-parts', async (root) => {
-        const path = join(root, 'output.txt');
+    await withTempPath('bun-file-write-parts', async path => {
         for (const destination of ['path', 'file', 'fd'] as const) {
             writeFileSync(path, 'original');
             const source = new Uint8Array([0, 65, 0]);
@@ -641,8 +628,7 @@ Deno.test({ name: 'bun: write materializes BlobPart arrays before opening any de
 });
 
 Deno.test({ name: 'bun: write recognizes Blob inputs by intrinsic slots', timeout: 10000 }, async () => {
-    await withTempDir('bun-file-write-blob-slots', async (root) => {
-        const path = join(root, 'output.txt');
+    await withTempPath('bun-file-write-blob-slots', async path => {
         const writeBoth = async (value: Blob, expected: string) => {
             strictEqual(await write(path, value), expected.length);
             strictEqual(await file(path).text(), expected);
@@ -689,8 +675,7 @@ Deno.test({ name: 'bun: write recognizes Blob inputs by intrinsic slots', timeou
 });
 
 Deno.test('bun: write binary brands do not use a replaced ArrayBuffer.isView', async () => {
-    await withTempDir('bun-file-write-brands', async (root) => {
-        const path = join(root, 'output.bin');
+    await withTempPath('bun-file-write-brands', async path => {
         const originalIsView = ArrayBuffer.isView;
         let typedResult: Uint8Array;
         let dataResult: Uint8Array;
@@ -700,11 +685,7 @@ Deno.test('bun: write binary brands do not use a replaced ArrayBuffer.isView', a
             const typed = new Uint8Array([65, 66, 67, 68]).subarray(1, 3);
             const data = new DataView(new Uint8Array([9, 69, 70, 9]).buffer, 1, 2);
             for (const view of [typed, data]) {
-                for (const property of ['buffer', 'byteOffset', 'byteLength']) {
-                    Object.defineProperty(view, property, {
-                        get() { throw new Error(`shadowed ${property}`); },
-                    });
-                }
+                shadowBufferGetters(view);
             }
 
             strictEqual(await write(path, typed), 2);
@@ -743,8 +724,7 @@ Deno.test({ name: 'bun: write creates parents, truncates, and is safe for same-f
 });
 
 Deno.test('bun: write recognizes Request and Response inputs by intrinsic slots', async () => {
-    await withTempDir('bun-file-write-body-slots', async (root) => {
-        const path = join(root, 'output.txt');
+    await withTempPath('bun-file-write-body-slots', async path => {
         const writeBody = async (value: Request | Response, expected: string) => {
             Object.setPrototypeOf(value, null);
             Object.defineProperties(value, {
@@ -782,8 +762,7 @@ Deno.test('bun: write recognizes Request and Response inputs by intrinsic slots'
 });
 
 Deno.test({ name: 'bun: Response writes stream without arrayBuffer materialization', timeout: 10000 }, async () => {
-    await withTempDir('bun-file-response-stream', async (root) => {
-        const path = join(root, 'output.bin');
+    await withTempPath('bun-file-response-stream', async path => {
         let chunks = 0;
         const response = new Response(new ReadableStream({
             pull(controller) {
@@ -848,8 +827,7 @@ Deno.test('bun: write validates parent creation, mode and locked Response bodies
 });
 
 Deno.test({ name: 'bun: file stream cancellation releases its descriptor', timeout: 10000 }, async () => {
-    await withTempDir('bun-file-stream', async (root) => {
-        const path = join(root, 'stream.bin');
+    await withTempPath('bun-file-stream', async path => {
         await write(path, 'a'.repeat(128 * 1024));
         const reader = file(path).stream().getReader();
         const first = await reader.read();
@@ -897,8 +875,7 @@ Deno.test('bun: path file stream validates its advisory chunk size', async () =>
 });
 
 Deno.test('bun: file and write reject unsupported options and inputs', async () => {
-    await withTempDir('bun-file-errors', async (root) => {
-        const path = join(root, 'value.txt');
+    await withTempPath('bun-file-errors', async path => {
         throws(() => file(`${path}\0suffix`), { name: 'TypeError', code: 'ERR_INVALID_ARG_VALUE' });
         throws(() => file(new URL(`${pathToFileURL(path).href}%00suffix`)), {
             name: 'TypeError', code: 'ERR_INVALID_ARG_VALUE',

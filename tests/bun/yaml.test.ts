@@ -1,5 +1,6 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { file, YAML } from 'bun';
+import { shadowBufferGetters } from '../_helpers/bun-parser';
 
 Deno.test('bun: YAML parses block and flow syntax, scalar types and document streams', () => {
     const source = `%YAML 1.1
@@ -73,9 +74,7 @@ Deno.test('bun: YAML decodes binary windows and memory blobs synchronously', () 
         deepStrictEqual(YAML.parse(new DataView(shared, 2, bytes.length - 4)), expected);
     }
     const shadowed = new DataView(bytes.buffer, 2, bytes.length - 4);
-    for (const key of ['buffer', 'byteOffset', 'byteLength']) {
-        Object.defineProperty(shadowed, key, { get() { throw new Error('shadow getter ran'); } });
-    }
+    shadowBufferGetters(shadowed);
     deepStrictEqual(YAML.parse(shadowed), expected);
     const detached = new ArrayBuffer(2);
     const view = new DataView(detached);

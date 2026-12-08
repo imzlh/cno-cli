@@ -1,6 +1,7 @@
 import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
 import { concatArrayBuffers, readableStreamToArrayBuffer, readableStreamToBlob, readableStreamToBytes, readableStreamToFormData, readableStreamToJSON, readableStreamToText } from '../../cno/src/bun/utils/streams.ts';
+import { shadowBufferGetters } from '../_helpers/bun-parser';
 
 function stream<T>(chunks: T[]): ReadableStream<T> {
     return new ReadableStream({ start(controller) { for (const chunk of chunks) controller.enqueue(chunk); controller.close(); } });
@@ -51,9 +52,7 @@ Deno.test('bun: binary chunks use cross-realm brands and intrinsic view windows'
     deepStrictEqual([...new Uint8Array(concatArrayBuffers([foreign.buffer, foreign.typed, foreign.data, foreign.shared]))], [9, 65, 66, 9, 65, 66, 65, 66, 67, 68]);
 
     const shadowed = new DataView(new Uint8Array([9, 69, 70, 9]).buffer, 1, 2);
-    for (const key of ['buffer', 'byteOffset', 'byteLength']) {
-        Object.defineProperty(shadowed, key, { get() { throw new Error(`shadowed ${key} getter ran`); } });
-    }
+    shadowBufferGetters(shadowed);
     deepStrictEqual([...await readableStreamToBytes(stream([foreign.typed, shadowed]))], [65, 66, 69, 70]);
 });
 

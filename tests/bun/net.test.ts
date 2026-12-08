@@ -1,5 +1,6 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { connect, listen } from 'bun';
+import { shadowBufferGetters } from '../_helpers/bun-parser';
 
 // Inner deadlines stay well below the enclosing test timeouts (AGENT.md).
 
@@ -106,11 +107,7 @@ Deno.test({ name: 'bun.net: Socket writes use intrinsic view brands and windows'
                     const data = new DataView(source.buffer, 3, 2);
                     const ending = new Uint8Array(new Uint8Array([20, 21, 22, 23]).buffer, 1, 2);
                     for (const view of [typed, data, ending]) {
-                        for (const property of ['buffer', 'byteOffset', 'byteLength']) {
-                            Object.defineProperty(view, property, {
-                                get() { throw new Error(`shadowed ${property}`); },
-                            });
-                        }
+                        shadowBufferGetters(view);
                     }
 
                     const detached = new ArrayBuffer(4);

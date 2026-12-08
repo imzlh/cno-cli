@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { ArrayBufferSink } from '../../cno/src/bun/array-buffer-sink.ts';
+import { shadowBufferGetters } from '../_helpers/bun-parser';
 
 const test = Deno.test;
 
@@ -84,9 +85,7 @@ test('bun: ArrayBufferSink write() copies its input immediately', () => {
 test('bun: ArrayBufferSink reads the intrinsic view window without invoking shadowed accessors', () => {
     const source = new Uint8Array([10, 11, 12, 13]);
     const view = new Uint8Array(source.buffer, 1, 2);
-    for (const property of ['buffer', 'byteOffset', 'byteLength']) {
-        Object.defineProperty(view, property, { get() { throw new Error(`shadowed ${property}`); } });
-    }
+    shadowBufferGetters(view);
     const sink = started();
     assert.equal(sink.write(view), 2);
     assert.deepEqual(bytes(sink.end()), [11, 12]);

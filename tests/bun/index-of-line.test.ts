@@ -1,6 +1,7 @@
 import { strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
 import { indexOfLine } from 'bun';
+import { shadowBufferGetters } from '../_helpers/bun-parser';
 
 Deno.test('bun: indexOfLine supports bigint offsets', () => {
     const bytes = new TextEncoder().encode('ab\ncd\n');
@@ -46,12 +47,7 @@ Deno.test('bun: indexOfLine uses binary brands and intrinsic view metadata', () 
     strictEqual(indexOfLine(foreign.data), 2);
 
     const view = new Uint8Array([97, 98, 10, 99]);
-    for (const key of ['buffer', 'byteOffset', 'byteLength']) {
-        Object.defineProperty(view, key, {
-            configurable: true,
-            get() { throw new Error(`shadowed ${key} getter ran`); },
-        });
-    }
+    shadowBufferGetters(view);
     strictEqual(indexOfLine(view), 2);
 
     if (typeof SharedArrayBuffer === 'function') {
