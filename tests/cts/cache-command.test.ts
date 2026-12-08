@@ -475,20 +475,27 @@ Deno.test({ name: 'cache command: executes lifecycle scripts for cached npm pack
         }
     }));
 
-Deno.test({ name: 'cache command: retries missing native build outputs after lifecycle scripts', timeout: 30000 }, () =>
+Deno.test({ name: 'cache command: retries missing build outputs after lifecycle scripts', timeout: 30000 }, () =>
     withPosixTempDir('cache-lifecycle-native-output', async root => {
         const cacheDir = joinPaths(root, 'cache');
         const pkgDir = joinPaths(cacheDir, 'npm', 'native-output-fixture@1.0.0');
         const buildDir = joinPaths(pkgDir, 'build', 'Release');
         const addon = joinPaths(buildDir, 'native_output.node');
+        const generated = joinPaths(buildDir, 'generated.js');
         mkdirSync(buildDir, { recursive: true });
-        writeFileSync(join(pkgDir, 'index.js'), `module.exports = require('./build/Release/native_output.node');\n`);
+        writeFileSync(join(pkgDir, 'index.js'), `import './build/Release/generated.js';\nmodule.exports = require('./build/Release/native_output.node');\n`);
+        writeFileSync(join(pkgDir, 'install.js'), `
+            const fs = import.meta.use('fs');
+            const engine = import.meta.use('engine');
+            fs.writeFile(${JSON.stringify(addon)}, engine.encodeString('node'));
+            fs.writeFile(${JSON.stringify(generated)}, engine.encodeString('export const built = true;'));
+        `);
         writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
             name: 'native-output-fixture',
             version: '1.0.0',
             main: 'index.js',
             scripts: {
-                install: `node -e "import.meta.use('fs').writeFile('${addon}', import.meta.use('engine').encodeString('node'))"`,
+                install: 'node install.js',
             },
         }));
         writeFileSync(join(root, 'package.json'), JSON.stringify({
@@ -499,6 +506,7 @@ Deno.test({ name: 'cache command: retries missing native build outputs after lif
 
         strictEqual(result.code, 0, result.output);
         strictEqual(existsSync(addon), true);
+        strictEqual(readFileSync(generated, 'utf8'), 'export const built = true;');
     }));
 
 Deno.test({ name: 'cache command: fails when a lifecycle script exits non-zero', timeout: 30000 }, () =>

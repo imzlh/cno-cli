@@ -147,10 +147,52 @@ Deno.test('hard materialize: optional missing dep is skipped', async () => {
     }
 });
 
-/**
- * Required dep absent from store and unobtainable (cachedOnly): ensure soft-
- * continues, materialize still fail-closes (no success manifest).
- */
+Deno.test('cache materialize: failed scans preserve the previous project dependencies', async () => {
+    for (const mode of ['soft', 'hard'] as const) {
+        const root = makePosixTempDir(`mat-scan-fail-${mode}`);
+        let app: LoaderApplication | undefined;
+        try {
+            const cacheDir = joinPaths(root, 'cache');
+            const projectDir = joinPaths(root, 'project');
+            mkdirSync(projectDir, { recursive: true });
+            seedPkg(cacheDir, 'retained-root', '1.0.0');
+            app = createLoaderApplication({
+                cacheDir,
+                lockDir: projectDir,
+                enableCache: true,
+                enableNode: false,
+                enableHttp: false,
+                enableJsr: false,
+                cachedOnly: true,
+                silent: true,
+                disableLock: true,
+                ignoreScripts: true,
+                nodeModulesMode: mode,
+            }, projectDir, { execution: false });
+
+            const workflow = new CacheWorkflow(app);
+            await workflow.scan(['npm:retained-root@1.0.0'], projectDir);
+            const retained = join(projectDir, 'node_modules', 'retained-root');
+            const target = readlinkSync(retained);
+            const content = readFileSync(join(retained, 'index.js'), 'utf8');
+            const manifest = join(projectDir, 'node_modules', '.cts-node-modules.json');
+            const previousManifest = readFileSync(manifest, 'utf8');
+
+            await rejects(
+                () => workflow.scan(['npm:retained-root@2.0.0'], projectDir),
+                /Dependency scan failed with 1 error\(s\)/,
+            );
+            strictEqual(readlinkSync(retained), target, mode);
+            strictEqual(readFileSync(join(retained, 'index.js'), 'utf8'), content, mode);
+            strictEqual(readFileSync(manifest, 'utf8'), previousManifest, mode);
+            if (mode === 'hard') strictEqual(readFileSync(join(target, 'index.js'), 'utf8'), content);
+        } finally {
+            app?.cleanup();
+            rmSync(root, { recursive: true, force: true });
+        }
+    }
+});
+
 Deno.test('hard materialize: required dep absent and unobtainable still fails closed', async () => {
     const root = makePosixTempDir('hard-mat-fail');
     let app: LoaderApplication | undefined;
@@ -160,6 +202,14 @@ Deno.test('hard materialize: required dep absent and unobtainable still fails cl
         mkdirSync(join(projectDir), { recursive: true });
 
         seedPkg(cacheDir, 'hollow-host', '1.0.0', { 'ghost-dep': '1.0.0' });
+        seedPkg(cacheDir, 'previous-root', '1.0.0');
+        await materializeNodeModules([
+            edge(`${projectDir}/<entry>`, 'previous-root', 'npm:previous-root@1.0.0/index.js'),
+        ], 'hard', cacheDir, projectDir);
+        const previous = join(projectDir, 'node_modules', 'previous-root');
+        const previousTarget = readlinkSync(previous);
+        const manifest = join(projectDir, 'node_modules', '.cts-node-modules.json');
+        const previousManifest = readFileSync(manifest, 'utf8');
 
         app = createLoaderApplication({
             cacheDir,
@@ -189,8 +239,9 @@ Deno.test('hard materialize: required dep absent and unobtainable still fails cl
                 return true;
             },
         );
-        ok(!existsSync(join(projectDir, 'node_modules', '.cts-node-modules.json')),
-            'must not write success manifest after fail-closed materialize');
+        strictEqual(readlinkSync(previous), previousTarget);
+        strictEqual(readFileSync(join(previous, 'index.js'), 'utf8'), "export const v = '1.0.0';\n");
+        strictEqual(readFileSync(manifest, 'utf8'), previousManifest);
     } finally {
         app?.cleanup();
         rmSync(root, { recursive: true, force: true });

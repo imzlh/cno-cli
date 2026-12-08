@@ -50,9 +50,6 @@ export async function materializeNodeModules(
         }
     }
 
-    // Only project-level roots are pruned against the previous manifest.
-    resetProjectRoots(projectDir, rootEdges);
-
     // Read-only completeness check (no store writes). Hard mode also keeps the
     // reachable package list from this traversal for its virtual store bodies.
     const graph = collectHardPackages(pendingRoots, storeRoot, mode === 'hard');
@@ -64,6 +61,9 @@ export async function materializeNodeModules(
             `node_modules materialization failed (${graphMissing.length} missing): ${head}${more} (store ${storeRoot})`,
         );
     }
+
+    // Only project-level roots are pruned against the previous manifest.
+    resetProjectRoots(projectDir, rootEdges);
 
     const failures: string[] = [];
     if (mode === 'soft') {

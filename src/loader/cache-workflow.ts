@@ -88,19 +88,6 @@ export class CacheWorkflow {
                 result = await scanner.scanFromSpecifiers([...specifiers], projectDir);
                 progress?.pause();
             }
-            if (config.nodeModulesMode !== 'normal') {
-                progress?.setActivity(`materialize node_modules (${config.nodeModulesMode})`);
-                await materializeNodeModules(
-                    result.edges,
-                    config.nodeModulesMode,
-                    config.cacheDir,
-                    projectDir,
-                    (done, total) => progress?.setLinkProgress(done, total),
-                    changedPackages,
-                );
-                progress?.pause();
-            }
-            rememberScan(resolver, result);
             let fatal = 0;
             for (const item of result.errors) {
                 const message = `"${item.spec ?? '<runtime request>'}" from "${item.parent}": ${item.error}`;
@@ -116,6 +103,19 @@ export class CacheWorkflow {
             if (fatal) {
                 throw new Error(`Dependency scan failed with ${fatal} error(s)`);
             }
+            if (config.nodeModulesMode !== 'normal') {
+                progress?.setActivity(`materialize node_modules (${config.nodeModulesMode})`);
+                await materializeNodeModules(
+                    result.edges,
+                    config.nodeModulesMode,
+                    config.cacheDir,
+                    projectDir,
+                    (done, total) => progress?.setLinkProgress(done, total),
+                    changedPackages,
+                );
+                progress?.pause();
+            }
+            rememberScan(resolver, result);
             if (options.prepare !== false) await this.prepare(result, progress);
             return result;
         } catch (error) {
