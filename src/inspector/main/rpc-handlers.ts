@@ -2,7 +2,6 @@
  * Main-thread inspection RPC handlers; lifecycle handlers live in Inspector.
  */
 
-import { getMemoryFile } from '../../../cts/src/utils/memfs'
 import { FrameOffset, native } from '../shared/native'
 import type { RpcHandlerTable } from '../transport/main-endpoint'
 import type { Serializer } from './remote-object'
@@ -11,17 +10,7 @@ import type { Hooks } from './hooks'
 import type { PauseController } from './pause-controller'
 
 const engine = import.meta.use('engine')
-const fs = import.meta.use('fs')
 const os = import.meta.use('os')
-
-function readScriptText(path: string): string {
-	try {
-		const mem = getMemoryFile(path)
-		return engine.decodeString(mem !== undefined ? mem : new Uint8Array(fs.readFile(path)))
-	} catch {
-		return ''
-	}
-}
 
 export function createRpcHandlers(
 	serializer: Serializer,
@@ -31,7 +20,7 @@ export function createRpcHandlers(
 ): RpcHandlerTable {
 	return {
 		getScriptSource: (q) => {
-			return { scriptSource: readScriptText(hooks.scriptSourcePath(q.scriptId)) }
+			return { scriptSource: hooks.getScriptSource(q.scriptId) }
 		},
 		evaluate: (q) => q.paused ? evaluator.evaluateSync(q) : evaluator.evaluate(q),
 		callFunctionOn: (q) => q.paused ? evaluator.callFunctionOnSync(q) : evaluator.callFunctionOn(q),

@@ -76,6 +76,15 @@ interface BodySourceState {
 	dropped: Set<string>
 }
 
+function readScriptText(path: string): string {
+	try {
+		const mem = getMemoryFile(path)
+		return engine.decodeString(mem !== undefined ? mem : fs.readFile(path))
+	} catch {
+		return ''
+	}
+}
+
 function createBodySourceState(): BodySourceState {
 	return {
 		buffers: new Map(),
@@ -108,18 +117,9 @@ export class Hooks {
 		const sourcePath = info.localPath || specPath
 		this.scriptSourcePaths.set(specPath, sourcePath)
 		const url = devtoolsScriptUrl(specPath, sourcePath)
-		let length = 0
-		let endLine = 0
-		try {
-			// pack:/VFS localPaths are not on disk — prefer active store.
-			const mem = getMemoryFile(sourcePath)
-			const buf = mem !== undefined ? mem : fs.readFile(sourcePath)
-			const str = engine.decodeString(buf)
-			length = str.length
-			endLine = (str.match(/\n/g) ?? []).length
-		} catch {
-			/* unreadable source — report zero length */
-		}
+		const str = readScriptText(sourcePath)
+		const length = str.length
+		const endLine = (str.match(/\n/g) ?? []).length
 		this.safeEmit(WorkerEvent.ScriptParsed, { scriptId: specPath, url, sourcePath, length, endLine } satisfies ScriptParsedPayload)
 	}
 
@@ -151,16 +151,16 @@ export class Hooks {
 	}
 
 	// ── script ──────────────────────────────────────────────────────
-	scriptSourcePath(scriptId: string): string {
+	getScriptSource(scriptId: string): string {
 		const direct = this.scriptSourcePaths.get(scriptId)
-		if (direct) return direct
+		if (direct) return readScriptText(direct)
 		const normalized = normalizeScriptPath(scriptId)
 		for (const [specPath, sourcePath] of this.scriptSourcePaths) {
 			if (sameScriptPath(specPath, normalized) || sameScriptPath(sourcePath, normalized)) {
-				return sourcePath
+				return readScriptText(sourcePath)
 			}
 		}
-		return scriptId
+		return readScriptText(scriptId)
 	}
 
 	/** Map a physical file to the scriptId/url announced via scriptParsed. */
