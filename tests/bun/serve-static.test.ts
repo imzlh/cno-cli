@@ -3,27 +3,9 @@ import { serve } from 'bun';
 import { withTempDir } from '../_helpers/temp.ts';
 import { basename, dirname, join } from 'node:path';
 import { mkdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { findPositiveSizePseudoFile } from '../_helpers/bun-file';
 
-const positiveSizePseudoFile = (() => {
-    if (Deno.build.os !== 'linux') return undefined;
-    for (const path of [
-        '/sys/devices/system/cpu/online',
-        '/sys/devices/system/node/online',
-        '/sys/kernel/mm/lru_gen/enabled',
-        '/sys/kernel/uevent_seqnum',
-    ]) {
-        try {
-            const stat = Deno.statSync(path);
-            const bytes = Deno.readFileSync(path);
-            if (stat.isFile && stat.size > 0 && bytes.byteLength > 1 && bytes.byteLength !== stat.size) {
-                return { path, dir: dirname(path), name: basename(path), bytes };
-            }
-        } catch {
-            // Sysfs layout varies by kernel; try the next small candidate.
-        }
-    }
-    return undefined;
-})();
+const positiveSizePseudoFile = findPositiveSizePseudoFile();
 
 function makeAssetTree(root: string): string {
     const dir = join(root, 'assets');
@@ -403,9 +385,9 @@ Deno.test({
     await withServer(serve({
         hostname: '127.0.0.1',
         port: 0,
-        routes: { '/sys/*': { dir: candidate.dir } },
+        routes: { '/sys/*': { dir: dirname(candidate.path) } },
     }), async server => {
-        const url = new URL(`/sys/${candidate.name}`, server.url);
+        const url = new URL(`/sys/${basename(candidate.path)}`, server.url);
         const full = await fetch(url);
         strictEqual(full.status, 200);
         strictEqual(full.headers.get('content-length'), null);

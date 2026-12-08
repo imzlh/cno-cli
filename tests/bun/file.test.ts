@@ -4,7 +4,7 @@ import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { withDescriptor } from '../_helpers/bun-file';
+import { findPositiveSizePseudoFile, withDescriptor } from '../_helpers/bun-file';
 import { withTempDir } from '../_helpers/temp.ts';
 
 function stagingFiles(): string[] {
@@ -14,26 +14,7 @@ function stagingFiles(): string[] {
         .sort();
 }
 
-const positiveSizePseudoFile = (() => {
-    if (Deno.build.os !== 'linux') return undefined;
-    for (const path of [
-        '/sys/devices/system/cpu/online',
-        '/sys/devices/system/node/online',
-        '/sys/kernel/mm/lru_gen/enabled',
-        '/sys/kernel/uevent_seqnum',
-    ]) {
-        try {
-            const stat = Deno.statSync(path);
-            const bytes = Deno.readFileSync(path);
-            if (stat.isFile && stat.size > 0 && bytes.byteLength > 1 && bytes.byteLength !== stat.size) {
-                return { path, bytes };
-            }
-        } catch {
-            // Sysfs layout varies by kernel; try the next small candidate.
-        }
-    }
-    return undefined;
-})();
+const positiveSizePseudoFile = findPositiveSizePseudoFile();
 
 Deno.test({ name: 'bun: file lazily reads paths and local file URLs', timeout: 10000 }, async () => {
     await withTempDir('bun-file-read', async (root) => {
