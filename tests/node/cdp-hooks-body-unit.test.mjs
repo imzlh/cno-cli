@@ -102,6 +102,19 @@ function fixture({ preview = 16, budget = 8 } = {}) {
 
 const bytesOf = chunks => chunks === undefined ? undefined : Array.from(chunks, chunk => [...chunk]);
 
+test('hooks websocket frames share one payload shape with direction-specific events', () => {
+    const f = fixture();
+    const frame = { source: 'fetch', requestId: 'ws', opcode: 1, masked: true, payloadData: 'ping', timestamp: 1 };
+    f.callbacks.websocket.onFrameReceived(frame);
+    f.callbacks.websocket.onFrameSent({ ...frame, masked: false, payloadData: 'pong' });
+    assert.deepEqual(f.events.map(({ ev, params }) => [
+        ev, params.ev, params.source, params.requestId, params.opcode, params.masked, params.payloadData, params.timestamp,
+    ]), [
+        [wire.WorkerEvent.NetWs, wire.NetWSKind.Recv, 'fetch', 'ws', 1, true, 'ping', 1],
+        [wire.WorkerEvent.NetWs, wire.NetWSKind.Sent, 'fetch', 'ws', 1, false, 'pong', 1],
+    ]);
+});
+
 test('hooks body states retain source-specific events, metadata and independent counters', () => {
     const f = fixture();
     const connection = { remoteIPAddress: '127.0.0.1', remotePort: 443 };
