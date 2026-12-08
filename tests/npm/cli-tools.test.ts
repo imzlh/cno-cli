@@ -1,6 +1,7 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
 import { runCno } from '../_helpers/npm-cli';
+import { withTempDir } from '../_helpers/temp.ts';
 
 Deno.test({ name: 'prettier: formats source through parser plugins', timeout: 60000 }, async () => {
     const prettier = await import('npm:prettier');
@@ -49,8 +50,7 @@ Deno.test({ name: 'eslint bin: cno exec runs package binary with forwarded args'
 Deno.test({ name: 'typescript bin: cno exec resolves tsc and strips arg separator', timeout: 120000 }, async () => {
     const ts = await import('npm:typescript');
     const tsc = `npm:typescript@${ts.version}/tsc`;
-    const dir = await Deno.makeTempDir({ prefix: 'cno-tsc-' });
-    try {
+    await withTempDir('tsc', async (dir) => {
         await Deno.writeTextFile(join(dir, 'index.ts'), 'const value: number = 1;\n');
 
         const version = await runCno(['exec', tsc, '--version']);
@@ -59,29 +59,23 @@ Deno.test({ name: 'typescript bin: cno exec resolves tsc and strips arg separato
 
         const check = await runCno(['exec', tsc, '--noEmit', '--ignoreConfig', '--target', 'es2022', join(dir, 'index.ts')]);
         strictEqual(check.code, 0, check.stderr);
-    } finally {
-        await Deno.remove(dir, { recursive: true });
-    }
+    });
 });
 
 Deno.test({ name: 'tsx bin: executes TypeScript through IPC preflight and exits', timeout: 60000 }, async () => {
     await import('npm:tsx');
-    const dir = await Deno.makeTempDir({ prefix: 'cno-tsx-' });
-    try {
+    await withTempDir('tsx', async (dir) => {
         const script = join(dir, 'app.ts');
         await Deno.writeTextFile(script, 'console.log("tsx-run-ok", 21 * 2)\n');
 
         const result = await runCno(['exec', 'tsx', '--', script], { timeoutMs: 15000 });
         strictEqual(result.code, 0, result.stderr || result.stdout);
         ok(result.stdout.includes('tsx-run-ok 42'), result.stdout);
-    } finally {
-        await Deno.remove(dir, { recursive: true });
-    }
+    });
 });
 
 Deno.test({ name: 'node preload flag: --require runs before the entry script', timeout: 60000 }, async () => {
-    const dir = await Deno.makeTempDir({ prefix: 'cno-preload-' });
-    try {
+    await withTempDir('preload', async (dir) => {
         const preload = join(dir, 'preload.cjs');
         const main = join(dir, 'main.js');
         await Deno.writeTextFile(preload, 'globalThis.__cnoPreloaded = "ready";\n');
@@ -99,9 +93,7 @@ Deno.test({ name: 'node preload flag: --require runs before the entry script', t
         strictEqual(payload.preloaded, 'ready');
         deepStrictEqual(payload.argv.slice(1), [main, 'arg1']);
         deepStrictEqual(payload.execArgv, ['--require', preload]);
-    } finally {
-        await Deno.remove(dir, { recursive: true });
-    }
+    });
 });
 
 Deno.test({ name: 'commander and yargs: parse argv arrays with typed options', timeout: 30000 }, async () => {
