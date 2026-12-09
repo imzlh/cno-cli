@@ -767,6 +767,76 @@ Deno.test({ name: 'http client: Agent forwards TCP options and separates socketP
     }
 });
 
+Deno.test({ name: 'http client: Agent skips cancelled queued requests when reusing or replacing sockets', timeout: 30000 }, async () => {
+    for (const secure of [false, true]) {
+        for (const closeConnection of [false, true]) {
+            const paths: string[] = [];
+            let finishHold!: () => void;
+            await withPooledServer(secure, (req, res) => {
+                paths.push(req.url ?? '');
+                if (req.url === '/hold') {
+                    if (closeConnection) res.setHeader('connection', 'close');
+                    res.write('hold');
+                    finishHold = () => res.end('done');
+                } else res.end('next');
+            }, async (get, agent) => {
+                let started!: (socket: net.Socket) => void;
+                const activeStarted = new Promise<net.Socket>(resolve => { started = resolve; });
+                const active = new Promise<void>((resolve, reject) => {
+                    const req = get('/hold', res => {
+                        res.once('data', () => started(res.socket));
+                        res.once('end', resolve);
+                        res.once('error', reject);
+                    });
+                    req.once('error', reject);
+                });
+                const activeSocket = await withTimeout(activeStarted, 4000, 'HTTP lifecycle operation');
+                const controller = new AbortController();
+                let cancelledAssignments = 0;
+                const cancelled = ['destroy', 'abort', 'signal'].map(cancellation => {
+                    const req = get(`/cancel-${cancellation}`, res => res.resume(),
+                        cancellation === 'signal' ? controller.signal : undefined);
+                    req.on('error', () => {});
+                    req.once('socket', () => { cancelledAssignments++; });
+                    const closed = new Promise<void>(resolve => req.once('close', resolve));
+                    return { req, closed, cancellation };
+                });
+                let reusedSocket: boolean | undefined;
+                let nextSocket: net.Socket | undefined;
+                const next = new Promise<string>((resolve, reject) => {
+                    const req = get('/next', res => {
+                        let body = '';
+                        res.setEncoding('utf8');
+                        res.on('data', chunk => { body += chunk; });
+                        res.once('end', () => resolve(body));
+                        res.once('error', reject);
+                    });
+                    req.once('socket', socket => { nextSocket = socket; reusedSocket = req.reusedSocket; });
+                    req.once('error', reject);
+                });
+                void active.catch(() => {});
+                void next.catch(() => {});
+                strictEqual(Object.values(agent.requests).flat().length, 4);
+                for (const { req, cancellation } of cancelled) {
+                    if (cancellation === 'destroy') req.destroy();
+                    else if (cancellation === 'abort') req.abort();
+                    else controller.abort();
+                }
+                finishHold();
+                const [, body] = await withTimeout(Promise.all([
+                    active, next, ...cancelled.map(item => item.closed),
+                ]), 4000, 'HTTP lifecycle operation');
+                strictEqual(body, 'next');
+                strictEqual(cancelledAssignments, 0);
+                strictEqual(reusedSocket, !closeConnection);
+                strictEqual(nextSocket === activeSocket, !closeConnection);
+                deepStrictEqual(Object.values(agent.requests).flat(), []);
+                deepStrictEqual(paths, ['/hold', '/next']);
+            });
+        }
+    }
+});
+
 Deno.test({ name: 'http client: Agent.destroy preserves queued requests and remains reusable', timeout: 15000 }, async () => {
     const paths: string[] = [];
     const requests: http.ClientRequest[] = [];
