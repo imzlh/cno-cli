@@ -2,23 +2,11 @@ import { ok, rejects, strictEqual, throws } from 'node:assert';
 import { createServer, type Server, type Socket } from 'node:net';
 import { runCno } from '../_helpers/cli-run';
 import { close as closeServer } from '../_helpers/network.ts';
+import { listenServer, type ListeningServer } from '../_helpers/proxy-fixture';
 import { withTempDir } from '../_helpers/temp';
 
 // Keep fetch and HttpClient on the baked Web globals; disk imports mix AbortSignal realms.
 // Proxy routing is measured at real sockets, not by mocking curl options.
-interface ListeningServer { server: Server; port: number; }
-
-async function listen(handler: (socket: Socket) => void): Promise<ListeningServer | null> {
-    const server = createServer(handler);
-    try {
-        await new Promise<void>((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
-    } catch (error) {
-        if (String(error).includes('EPERM') || String(error).includes('operation not permitted')) return null;
-        throw error;
-    }
-    return { server, port: (server.address() as { port: number }).port };
-}
-
 function requestRecorder(reply: (request: string) => string) {
     return (socket: Socket) => {
         let request = '';
@@ -57,9 +45,9 @@ interface Fixture { origin: ListeningServer; proxy: ListeningServer; originHits:
 async function startFixture(): Promise<Fixture | null> {
     const originHits: string[] = [];
     const proxySeen: string[] = [];
-    const origin = await listen(recorder(originHits, 'origin'));
+    const origin = await listenServer(createServer(recorder(originHits, 'origin')));
     if (!origin) return null;
-    const proxy = await listen(recorder(proxySeen, 'proxy'));
+    const proxy = await listenServer(createServer(recorder(proxySeen, 'proxy')));
     if (!proxy) { await closeServer(origin.server); return null; }
     return { origin, proxy, originHits, proxySeen };
 }
@@ -77,7 +65,7 @@ interface KeepAliveFixture {
 
 async function startKeepAliveFixture(): Promise<KeepAliveFixture | null> {
     const sockets: Socket[] = [];
-    const listening = await listen(socket => {
+    const listening = await listenServer(createServer(socket => {
         sockets.push(socket);
         let pending = Buffer.alloc(0);
         socket.on('data', (chunk: Buffer) => {
@@ -90,7 +78,7 @@ async function startKeepAliveFixture(): Promise<KeepAliveFixture | null> {
             }
         });
         socket.on('error', () => socket.destroy());
-    });
+    }));
     return listening ? { ...listening, sockets } : null;
 }
 
@@ -147,10 +135,10 @@ Deno.test({ name: 'fetch client: a closed client rejects before contacting the s
 
 Deno.test({ name: 'fetch client: curl surfaces a real proxy transport failure', timeout: 20000 }, async () => {
     let proxyHits = 0;
-    const proxy = await listen(socket => {
+    const proxy = await listenServer(createServer(socket => {
         proxyHits++;
         socket.destroy();
-    });
+    }));
     if (!proxy) return;
     const client = Deno.createHttpClient({ proxy: { url: `http://127.0.0.1:${proxy.port}` } });
     const previousNoProxy = Deno.env.get('NO_PROXY');
@@ -193,9 +181,9 @@ Deno.test({ name: 'fetch client: custom proxy credentials replace system proxy c
     const clientRequests: string[] = [];
     const clientAuth = Buffer.from('client-user:client-pass').toString('base64');
     const systemAuth = Buffer.from('system-user:system-pass').toString('base64');
-    const systemProxy = await listen(recorder(systemRequests, 'system-proxy'));
+    const systemProxy = await listenServer(createServer(recorder(systemRequests, 'system-proxy')));
     if (!systemProxy) return;
-    const clientProxy = await listen(authenticatedProxyRecorder(clientRequests, `Basic ${clientAuth}`));
+    const clientProxy = await listenServer(createServer(authenticatedProxyRecorder(clientRequests, `Basic ${clientAuth}`)));
     if (!clientProxy) { await closeServer(systemProxy.server); return; }
 
     try {
