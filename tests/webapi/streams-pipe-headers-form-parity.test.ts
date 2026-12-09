@@ -32,40 +32,21 @@ const recorder = () => {
 
 // --- pipeTo ------------------------------------------------------------------
 
-Deno.test('pipeTo: writes every chunk then closes the destination', async () => {
-    const { ws, log } = recorder();
-    await source(4).pipeTo(ws);
-    strictEqual(log.join(','), 'w:A,w:B,w:C,w:D,close');
-});
-
-Deno.test('pipeTo: preventClose leaves the destination writable', async () => {
-    const { ws, log } = recorder();
-    await source(3).pipeTo(ws, { preventClose: true });
-    strictEqual(log.join(','), 'w:A,w:B,w:C', 'must not emit close');
-    const w = ws.getWriter();
-    strictEqual(w.desiredSize, 1, 'destination still accepts writes');
-    w.releaseLock();
-});
-
-Deno.test('pipeTo: a source error aborts the destination and rejects', async () => {
-    const { ws, log } = recorder();
-    let i = 0;
-    const rs = new ReadableStream<Uint8Array>({
-        pull(ctl) { i++ < 2 ? ctl.enqueue(new Uint8Array([48 + i])) : ctl.error(new Error('srcerr')); },
+for (const preventAbort of [false, true]) {
+    Deno.test(`pipeTo: a pull error rejects (preventAbort=${preventAbort})`, async () => {
+        const { ws, log } = recorder();
+        let index = 0;
+        const reason = new Error('srcerr');
+        const rs = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                if (index < (preventAbort ? 1 : 2)) controller.enqueue(new Uint8Array([65 + index++]));
+                else controller.error(reason);
+            },
+        });
+        await rejects(() => rs.pipeTo(ws, preventAbort ? { preventAbort } : undefined), error => error === reason);
+        strictEqual(log.some(entry => entry.startsWith('abort:')), !preventAbort);
     });
-    await rejects(() => rs.pipeTo(ws), /srcerr/);
-    ok(log.some((x) => x.startsWith('abort:')), 'destination must be aborted');
-});
-
-Deno.test('pipeTo: preventAbort suppresses the destination abort', async () => {
-    const { ws, log } = recorder();
-    let i = 0;
-    const rs = new ReadableStream<Uint8Array>({
-        pull(ctl) { i++ < 1 ? ctl.enqueue(new Uint8Array([65])) : ctl.error(new Error('srcerr2')); },
-    });
-    await rejects(() => rs.pipeTo(ws, { preventAbort: true }), /srcerr2/);
-    ok(!log.some((x) => x.startsWith('abort')), 'abort must be suppressed');
-});
+}
 
 Deno.test('pipeTo: an AbortSignal rejects with AbortError and aborts the sink', async () => {
     const ac = new AbortController();

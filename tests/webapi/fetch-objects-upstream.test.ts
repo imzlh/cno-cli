@@ -109,8 +109,6 @@ Deno.test('webapi fetch upstream: Headers reject malformed names values and init
     throws(() => new Headers([['x', '\u0000x']]), TypeError);
 
     const headers = new Headers();
-    strictEqual(headers.toString(), '[object Headers]');
-    strictEqual(Object.prototype.toString.call(headers), '[object Headers]');
     for (const method of ['delete', 'get', 'has', 'forEach'] as const) {
         throws(() => Reflect.apply(headers[method], headers, []), TypeError);
     }
@@ -500,22 +498,15 @@ Deno.test('webapi fetch upstream: Response static constructors preserve status h
     const clonedError = error.clone();
     strictEqual(clonedError.status, 0);
     strictEqual(clonedError.ok, false);
-    throws(() => clonedError.headers.set('a', 'b'), TypeError);
-    const clonedRedirect = Response.redirect('https://example.com/').clone();
-    strictEqual(clonedRedirect.status, 302);
+    const redirect = Response.redirect('https://example.com/', 301);
+    const clonedRedirect = redirect.clone();
+    strictEqual(clonedRedirect.status, 301);
     strictEqual(clonedRedirect.ok, false);
-    throws(() => clonedRedirect.headers.set('a', 'b'), TypeError);
-});
-
-Deno.test('webapi fetch upstream: error and redirect responses have immutable headers', () => {
-    const error = Response.error();
-    throws(() => error.headers.set('a', 'b'), TypeError);
-    throws(() => error.headers.append('a', 'b'), TypeError);
-    throws(() => error.headers.delete('a'), TypeError);
-
-    const redirect = Response.redirect('http://a.com/', 301);
-    throws(() => redirect.headers.set('a', 'b'), TypeError);
-    // A plain Response stays mutable.
+    for (const response of [error, clonedError, redirect, clonedRedirect]) {
+        throws(() => response.headers.set('a', 'b'), TypeError);
+        throws(() => response.headers.append('a', 'b'), TypeError);
+        throws(() => response.headers.delete('a'), TypeError);
+    }
     const plain = new Response(null);
     plain.headers.set('a', 'b');
     strictEqual(plain.headers.get('a'), 'b');

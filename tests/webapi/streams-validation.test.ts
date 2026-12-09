@@ -730,7 +730,13 @@ for (const preventClose of [false, true]) {
     Deno.test(`pipeTo: forwards chunks and releases both locks (preventClose=${preventClose})`, async () => {
         const chunks: string[] = [];
         let closed = false;
-        const ws = new WritableStream<string>({ write(chunk) { chunks.push(chunk); }, close() { closed = true; } });
+        const ws = new WritableStream<string>({
+            write(chunk) { chunks.push(chunk); },
+            close() {
+                deepStrictEqual(chunks, ['p', 'q'], 'sink closes after all writes');
+                closed = true;
+            },
+        });
         const rs = new ReadableStream<string>({ start(c) { c.enqueue('p'); c.enqueue('q'); c.close(); } });
         const piped = preventClose ? rs.pipeTo(ws, { preventClose }) : rs.pipeTo(ws);
         ok(rs.locked && ws.locked, 'pipeTo must lock both ends');
@@ -738,6 +744,11 @@ for (const preventClose of [false, true]) {
         deepStrictEqual(chunks, ['p', 'q']);
         strictEqual(closed, !preventClose);
         ok(!rs.locked && !ws.locked, 'both ends must unlock when the pipe finishes');
+        if (preventClose) {
+            const writer = ws.getWriter();
+            strictEqual(writer.desiredSize, 1, 'destination still accepts writes');
+            writer.releaseLock();
+        }
     });
 }
 
