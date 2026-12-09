@@ -217,9 +217,32 @@ Deno.test('url upstream: parse ends the host at non-host characters', () => {
     strictEqual(url.parse(`http://${'h'.repeat(300)}/p`).host, '');
 });
 
-Deno.test('url upstream: parse punycodes a non-ASCII hostname', () => {
-    strictEqual(url.parse('http://中文.com/p').hostname, 'xn--fiq228c.com');
-    strictEqual(url.parse('http://中文.com/p').href, 'http://xn--fiq228c.com/p');
+Deno.test('url upstream: legacy parse normalizes Unicode hostnames and preserves ASCII', () => {
+    for (const [input, hostname] of [
+        ['中文.com', 'xn--fiq228c.com'],
+        ['ｅｘａｍｐｌｅ.com', 'example.com'],
+        ['e\u0301.example', 'xn--9ca.example'],
+        ['a\u00adb.example', 'ab.example'],
+        ['123.א', '123.xn--4db'],
+        ['a_.א', 'a_.xn--4db'],
+        ['１２３.א', '123.xn--4db'],
+        ['ａ＿.א', 'a_.xn--4db'],
+        ['1é.א', 'xn--1-bga.xn--4db'],
+        ['xn--a', 'xn--a'],
+        ['xn--bcher-kva.xn--a', 'xn--bcher-kva.xn--a'],
+        ['a\u0008b.中文', 'a\u0008b.xn--fiq228c'],
+        ['a\u007fb.中文', 'a\u007fb.xn--fiq228c'],
+        ['127.1', '127.1'],
+    ]) {
+        const parsed = url.parse(`http://${input}/p`);
+        strictEqual(parsed.hostname, hostname, input);
+        strictEqual(parsed.href, `http://${hostname}/p`, input);
+    }
+    for (const input of [
+        '\u0301a.example', 'a\u200cb.example', 'a\u200db.example',
+        'a\uff0fb.example', 'a\uff20b.example', 'a\u00a0b.example',
+        'xn--a.中文', 'xn--a.\u00ad', '\u00ad', 'aمثال.com',
+    ]) throws(() => url.parse(`http://${input}/p`), { code: 'ERR_INVALID_URL' }, input);
 });
 
 Deno.test('url upstream: format only adds // for slashes or a slashed protocol', () => {
@@ -245,6 +268,9 @@ Deno.test('url: domainToASCII handles international domains and separators', () 
         ['münchen.de', 'xn--mnchen-3ya.de'],
         ['www.中文.com', 'www.xn--fiq228c.com'],
         ['中文。com', 'xn--fiq228c.com'],
+        ['123.א', '123.xn--4db'],
+        ['１２３.א', '123.xn--4db'],
+        ['1é.א', 'xn--1-bga.xn--4db'],
         ['%65xample.com', 'example.com'],
         ['a%2eb.com', 'a.b.com'],
         ['xn--a', 'xn--a'],
@@ -321,6 +347,9 @@ Deno.test('url: domainToUnicode decodes punycode and preserves ASCII', () => {
     for (const [input, expected] of [
         ['xn--fiq228c.com', '中文.com'],
         ['example.com', 'example.com'],
+        ['123.xn--4db', '123.א'],
+        ['１２３.א', '123.א'],
+        ['xn--1-bga.xn--4db', '1é.א'],
     ]) strictEqual(nodeUrl.domainToUnicode(input), expected, input);
 });
 
