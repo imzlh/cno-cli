@@ -791,7 +791,7 @@ export class NetworkDomain {
 	}
 
 	private buildInitiator(callFrames?: ConsoleCallFrame[], emptyType = 'script'): Record<string, unknown> {
-		const frames = this.limitCallFrames(callFrames)
+		const frames = callFrames ?? []
 		if (frames.length === 0) return { type: emptyType }
 		const top = frames[0]
 		return {
@@ -801,17 +801,6 @@ export class NetworkDomain {
 			columnNumber: top?.columnNumber ?? 0,
 			stack: { callFrames: frames },
 		}
-	}
-
-	private limitCallFrames(callFrames?: ConsoleCallFrame[]): ConsoleCallFrame[] {
-		if (!callFrames) return []
-		const frames: ConsoleCallFrame[] = []
-		for (const frame of callFrames) {
-			if (!frame || (!frame.url && !frame.scriptId)) continue
-			frames.push(frame)
-			if (frames.length >= 32) break
-		}
-		return frames
 	}
 
 	private buildHeadersText(headers: Record<string, string>, status: number, httpVersion?: number): string {
