@@ -127,6 +127,7 @@ Deno.test({ name: 'Event source imports preserve globals and own ResourceTiming/
         xhr.addEventListener('loadend', event => { loadEndEvent = event; });
         xhr.open('GET', 'data:text/plain,source-event');
         strictEqual(stateEvents.length, 1);
+        xhr.send();
         xhr.abort();
         ok(loadEndEvent, 'XHR loadend reaches its listener');
         notStrictEqual(loadEndEvent.constructor, globalThis.ProgressEvent, 'XHR owns its ProgressEvent');
@@ -135,7 +136,7 @@ Deno.test({ name: 'Event source imports preserve globals and own ResourceTiming/
         console.log('source-events-ok');
     `;
     const output = await new Deno.Command(Deno.execPath(), {
-        args: ['eval', '--ext=js', source],
+        args: ['eval', '--no-lock', '--ext=js', source],
         stdout: 'piped',
         stderr: 'piped',
     }).output();
