@@ -1,8 +1,9 @@
-import { strictEqual, ok } from 'node:assert';
+import { notStrictEqual, strictEqual, ok } from 'node:assert';
 import * as https from 'node:https';
 import * as net from 'node:net';
 import * as tls from 'node:tls';
 import { close, listenPort } from '../_helpers/network';
+import { withTimeout } from '../_helpers/timeout';
 
 const ssl = import.meta.use('ssl');
 
@@ -449,11 +450,17 @@ async function serveHttps(options: Parameters<typeof https.createServer>[0]): Pr
     return { server, port };
 }
 
-type HttpsOutcome = { status: number | null; body: string | null; error: string | null };
+type HttpsOutcome = {
+    status: number | null;
+    body: string | null;
+    error: string | null;
+    socket: net.Socket | null;
+    reusedSocket: boolean;
+};
 
-function requestHttps(options: Record<string, unknown>): Promise<HttpsOutcome> {
+function requestHttps(options: Record<string, unknown>, onResponse?: () => void): Promise<HttpsOutcome> {
     return new Promise((resolve) => {
-        const outcome: HttpsOutcome = { status: null, body: null, error: null };
+        const outcome: HttpsOutcome = { status: null, body: null, error: null, socket: null, reusedSocket: false };
         let settled = false;
         const finish = () => {
             if (settled) return;
@@ -464,6 +471,9 @@ function requestHttps(options: Record<string, unknown>): Promise<HttpsOutcome> {
         const timer = setTimeout(() => { outcome.error = outcome.error ?? 'timeout'; finish(); }, 8000);
         const req = https.request(options as Parameters<typeof https.request>[0], (res) => {
             outcome.status = res.statusCode ?? null;
+            outcome.socket = res.socket;
+            outcome.reusedSocket = req.reusedSocket;
+            onResponse?.();
             let body = '';
             res.setEncoding('utf8');
             res.on('data', (chunk: string) => { body += chunk; });
@@ -543,6 +553,91 @@ Deno.test({ name: 'https: keep-alive reuses one TLS agent across sequential requ
     } finally {
         try { agent.destroy(); } catch { /* already closed */ }
         server.close();
+    }
+});
+
+Deno.test({ name: 'https: keep-alive isolates TLS verification policies and reuses equivalent trust material', timeout: 25000 }, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
+    const { server, port } = await serveHttps({ cert, key });
+    const agent = new https.Agent({ keepAlive: true, maxSockets: 1 });
+    const mutableAgent = new https.Agent({ keepAlive: true, maxSockets: 1, rejectUnauthorized: false });
+    const options = { host: '127.0.0.1', port, path: '/', agent, servername: 'localhost' };
+    try {
+        const relaxed = await requestHttps({ ...options, rejectUnauthorized: false });
+        strictEqual(relaxed.status, 200, `relaxed request failed: ${relaxed.error}`);
+        for (const policy of [{}, { rejectUnauthorized: true }]) {
+            const strict = await requestHttps({ ...options, ...policy });
+            strictEqual(strict.status, null, 'strict verification must not reuse an unverified connection');
+            ok(strict.error && strict.error !== 'timeout', `strict verification did not fail promptly: ${strict.error}`);
+        }
+
+        const trusted = await requestHttps({ ...options, ca: Buffer.from(cert) });
+        strictEqual(trusted.status, 200, `trusted request failed: ${trusted.error}`);
+        notStrictEqual(trusted.socket, relaxed.socket);
+        const equivalent = await requestHttps({ ...options, ca: Buffer.from(cert) });
+        strictEqual(equivalent.status, 200, `equivalent CA request failed: ${equivalent.error}`);
+        strictEqual(equivalent.socket, trusted.socket);
+        strictEqual(equivalent.reusedSocket, true);
+
+        const wrongName = await requestHttps({ ...options, ca: Buffer.from(cert), servername: 'other.example' });
+        strictEqual(wrongName.status, null, 'a different servername must perform its own identity check');
+        ok(wrongName.error && wrongName.error !== 'timeout', `hostname verification did not fail promptly: ${wrongName.error}`);
+        const rejected = await requestHttps({
+            ...options,
+            ca: Buffer.from(cert),
+            checkServerIdentity: () => new Error('TLS pool identity rejected'),
+        });
+        strictEqual(rejected.status, null, 'a per-request identity check must not reuse the trusted connection');
+        strictEqual(rejected.error, 'TLS pool identity rejected');
+
+        const originalPolicy = await requestHttps({ ...options, ca: Buffer.from(cert) });
+        strictEqual(originalPolicy.status, 200, `original trusted policy failed: ${originalPolicy.error}`);
+        strictEqual(originalPolicy.socket, trusted.socket);
+        strictEqual(originalPolicy.reusedSocket, true);
+
+        const mutableOptions = { ...options, agent: mutableAgent };
+        const originalName = mutableAgent.getName({ ...mutableOptions, rejectUnauthorized: false });
+        const freed = new Promise<net.Socket>(resolve => mutableAgent.once('free', resolve));
+        const beforeMutation = await requestHttps(mutableOptions, () => {
+            mutableAgent.options.rejectUnauthorized = true;
+        });
+        strictEqual(beforeMutation.status, 200, `agent default request failed: ${beforeMutation.error}`);
+        strictEqual(await withTimeout(freed, 1000, 'HTTPS policy socket return'), beforeMutation.socket);
+        strictEqual(mutableAgent.freeSockets[originalName]?.[0], beforeMutation.socket);
+        for (const policy of [{}, { rejectUnauthorized: true }]) {
+            const strict = await requestHttps({ ...mutableOptions, ...policy });
+            strictEqual(strict.status, null, 'an active socket must retain its original verification policy');
+            ok(strict.error && strict.error !== 'timeout', `mutated agent did not verify promptly: ${strict.error}`);
+        }
+        strictEqual(mutableAgent.freeSockets[originalName]?.[0], beforeMutation.socket);
+
+        const other = ssl.createSelfSignedCert({ commonName: 'other.example', days: 1 });
+        const mutableCa = [Buffer.from(cert)];
+        const mutableCaAgent = new https.Agent({ keepAlive: true, maxSockets: 1, ca: mutableCa });
+        const mutableCaOptions = { ...options, agent: mutableCaAgent };
+        try {
+            const trustedByArray = await requestHttps(mutableCaOptions);
+            strictEqual(trustedByArray.status, 200, `array CA request failed: ${trustedByArray.error}`);
+            const arrayName = mutableCaAgent.getName({ ...mutableCaOptions, ca: mutableCa });
+            mutableCa[0] = Buffer.from(other.cert);
+            const rotated = await requestHttps(mutableCaOptions);
+            strictEqual(rotated.status, null, 'mutating CA material must not relabel the existing socket');
+            ok(rotated.error && rotated.error !== 'timeout', `rotated CA did not fail promptly: ${rotated.error}`);
+            strictEqual(mutableCaAgent.freeSockets[arrayName]?.[0], trustedByArray.socket);
+        } finally {
+            mutableCaAgent.destroy();
+        }
+    } finally {
+        const closed = [...Object.values(mutableAgent.sockets), ...Object.values(mutableAgent.freeSockets)]
+            .flat().map(socket => new Promise<void>(resolve => socket.once('close', () => resolve())));
+        mutableAgent.destroy();
+        agent.destroy();
+        await withTimeout(Promise.all(closed), 1000, 'HTTPS Agent cleanup');
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        for (const table of [mutableAgent.sockets, mutableAgent.freeSockets, mutableAgent.requests]) {
+            strictEqual(Object.keys(table).length, 0);
+        }
+        strictEqual(mutableAgent.totalSocketCount, 0);
     }
 });
 
