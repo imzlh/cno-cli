@@ -325,3 +325,32 @@ Deno.test('stream.web: duplexFromWeb bridges a TransformStream', async () => {
 
     deepStrictEqual(chunks, ['A', 'B']);
 });
+
+Deno.test('stream.web: duplexFromWeb propagates destroy to both Web sides', async () => {
+    const reason = new Error('duplex aborted');
+    let cancelReason: unknown;
+    let abortReason: unknown;
+    const readable = new ReadableStream({
+        start() {},
+        cancel(value) { cancelReason = value; },
+    });
+    const writable = new WritableStream({
+        abort(value) { abortReason = value; },
+    });
+    const duplex = streamWeb.duplexFromWeb({ readable, writable });
+    let observedError: unknown;
+    const closed = new Promise<void>((resolve) => {
+        duplex.once('error', error => {
+            observedError = error;
+        });
+        duplex.once('close', resolve);
+    });
+
+    duplex.destroy(reason);
+    await closed;
+    strictEqual(observedError, reason);
+    strictEqual(cancelReason, reason);
+    strictEqual(abortReason, reason);
+    strictEqual(readable.locked, true);
+    strictEqual(writable.locked, true);
+});
