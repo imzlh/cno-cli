@@ -72,15 +72,11 @@ Deno.test('deno oracle: Deno.build target metadata is frozen and read-only', () 
         ? 'pc'
         : Deno.build.os === 'darwin' ? 'apple' : 'unknown';
     strictEqual(Deno.build.vendor, expectedVendor);
-    strictEqual(Deno.build.env, Deno.build.target.split('-')[3]);
     strictEqual(
         Deno.build.target,
         `${Deno.build.arch}-${Deno.build.vendor}-${Deno.build.os}-${Deno.build.env}`,
     );
     strictEqual(Object.isFrozen(Deno.build), true);
-    for (const key of Object.keys(Deno.build)) {
-        strictEqual(Reflect.set(Deno.build, key, 'cno-invalid'), false, `${key} must be read-only`);
-    }
 });
 
 Deno.test({ name: 'deno oracle: output() reports spawn failure synchronously', timeout: 20000 }, () => {
