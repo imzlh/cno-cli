@@ -11,26 +11,16 @@ Deno.test({ name: 'deno-dom: parses HTML through jsr wasm entry', timeout: 30000
     const mod = await import('jsr:@b-fuze/deno-dom@0.1.56/wasm');
     const parser = new mod.DOMParser();
     const doc = parser.parseFromString(
-        '<main id="app"><h1>Hello</h1><a href="/docs">docs</a></main>',
+        '<main id="app"><h1>Hello</h1><a href="/docs">docs</a>' +
+            '<img alt="异世界悠闲农家 第二季"><strong>中文标题</strong></main>',
         'text/html',
     );
 
     ok(doc, 'DOMParser should return a document');
     strictEqual(doc.querySelector('#app h1')?.textContent, 'Hello');
     strictEqual(doc.querySelector('a')?.getAttribute('href'), '/docs');
-});
-
-Deno.test({ name: 'deno-dom: preserves utf8 text and attributes through wasm string glue', timeout: 30000 }, async () => {
-    const mod = await import('jsr:@b-fuze/deno-dom@0.1.56/wasm');
-    const parser = new mod.DOMParser();
-    const doc = parser.parseFromString(
-        '<main><img alt="异世界悠闲农家 第二季"><a>中文标题</a></main>',
-        'text/html',
-    );
-
-    ok(doc, 'DOMParser should return a document');
     strictEqual(doc.querySelector('img')?.getAttribute('alt'), '异世界悠闲农家 第二季');
-    strictEqual(doc.querySelector('a')?.textContent, '中文标题');
+    strictEqual(doc.querySelector('strong')?.textContent, '中文标题');
 });
 
 Deno.test({ name: 'deno-dom: re-importing a module that first evaluated it as a dependency settles', timeout: 30000 }, async () => {
