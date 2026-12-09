@@ -1,6 +1,6 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { loadTasks } from '../../src/tasks/index.ts';
+import { loadTasks, TaskRunner } from '../../src/tasks/index.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
 import { withTaskLock } from '../_helpers/task';
 
@@ -83,5 +83,42 @@ Deno.test('cts task config: a malformed override does not discard valid scripts 
         deepStrictEqual(loaded.runner.matchNames('*'), ['packageOnly']);
         strictEqual(loadTasks(root, lock, { configPath: brokenPath }), null);
         strictEqual(loadTasks(root, lock, { configPath: joinPaths(root, 'missing.json') }), null);
+    });
+});
+
+Deno.test('cts task config: task names and lifecycle use only own entries', async () => {
+    await withTaskLock('task-config-prototype', async (root, lock) => {
+        for (const [file, field] of [['package.json', 'scripts'], ['deno.json', 'tasks']]) {
+            const configPath = joinPaths(root, file);
+            const definitions = {
+                ['__proto__']: file === 'deno.json'
+                    ? { command: 'echo deno > result.txt', inherited: 'echo unexpected > inherited.txt' }
+                    : 'echo "$npm_lifecycle_event" > result.txt',
+                constructor: 'echo constructor > constructor.txt',
+            };
+            writeFileSync(configPath, JSON.stringify({ [field]: definitions }));
+            const loaded = loadTasks(root, lock, { configPath });
+            ok(loaded);
+            deepStrictEqual(loaded.runner.matchNames('*'), ['__proto__', 'constructor']);
+            deepStrictEqual(loaded.runner.matchNames('__proto__'), ['__proto__']);
+            for (const name of ['toString', 'inherited']) {
+                deepStrictEqual(loaded.runner.matchNames(name), []);
+                strictEqual(await loaded.runner.run(name), 1);
+            }
+            strictEqual(await loaded.runner.run('__proto__'), 0);
+            strictEqual(readFileSync(joinPaths(root, 'result.txt'), 'utf8').trim(),
+                file === 'deno.json' ? 'deno' : '__proto__');
+            strictEqual(await loaded.runner.run('constructor'), 0);
+            strictEqual(readFileSync(joinPaths(root, 'constructor.txt'), 'utf8').trim(), 'constructor');
+            strictEqual(existsSync(joinPaths(root, 'inherited.txt')), false);
+        }
+
+        const tasks = Object.create({ inherited: 'echo unexpected > inherited.txt', prenormal: 'false', postnormal: 'false' });
+        tasks.normal = 'true';
+        const runner = new TaskRunner(tasks, root, lock, { taskSources: { normal: 'package' } });
+        deepStrictEqual(runner.matchNames('inherited'), []);
+        strictEqual(await runner.run('inherited'), 1);
+        strictEqual(await runner.run('normal'), 0);
+        strictEqual(existsSync(joinPaths(root, 'inherited.txt')), false);
     });
 });

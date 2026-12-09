@@ -1009,7 +1009,7 @@ export class TaskRunner {
     /** Exact name or Deno-style task globs (`*` → `.*`, anchored). */
     matchNames(pattern: string): string[] {
         if (!pattern.includes('*')) {
-            return this.tasks[pattern] !== undefined ? [pattern] : [];
+            return Object.hasOwn(this.tasks, pattern) ? [pattern] : [];
         }
         const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, character => character === '*' ? '.*' : `\\${character}`);
         const re = new RegExp(`^${escaped}$`);
@@ -1021,7 +1021,7 @@ export class TaskRunner {
     }
 
     async run(name: string, extraArgs: string[] = [], includeLifecycle = true): Promise<number> {
-        const def = this.tasks[name];
+        const def = Object.hasOwn(this.tasks, name) ? this.tasks[name] : undefined;
         if (!def) {
             const names = Object.keys(this.tasks);
             console.error(`\x1b[31m✖ Unknown task:\x1b[0m ${name}`);
@@ -1042,9 +1042,10 @@ export class TaskRunner {
         const command = typeof def === 'string' ? def : def.command;
         const deps    = typeof def === 'string' ? [] : (def.dependencies ?? []);
         const inheritedInitCwd = os.environ().INIT_CWD;
+        const isPackageTask = Object.hasOwn(this.taskSources, name) && this.taskSources[name] === 'package';
         const env     = {
             INIT_CWD: inheritedInitCwd ?? this.initCwd,
-            ...(this.taskSources[name] === 'package' && this.packageMetadata
+            ...(isPackageTask && this.packageMetadata
                 ? packageTaskEnv(this.packageMetadata, name, command)
                 : {}),
             ...(typeof def === 'string' ? {} : (def.env ?? {})),
@@ -1073,9 +1074,9 @@ export class TaskRunner {
 
         if (this.done.has(name)) return 0;
 
-        if (includeLifecycle && this.taskSources[name] === 'package') {
+        if (includeLifecycle && isPackageTask) {
             const preName = `pre${name}`;
-            if (this.tasks[preName] !== undefined) {
+            if (Object.hasOwn(this.tasks, preName)) {
                 const preCode = await this.run(preName, [], false);
                 if (preCode !== 0) return preCode;
             }
@@ -1088,9 +1089,9 @@ export class TaskRunner {
         if (code !== 0) console.error(`\x1b[31m✖ Task \x1b[36m${name}\x1b[0m\x1b[31m exited with code ${code}\x1b[0m`);
         if (code !== 0) return code;
 
-        if (includeLifecycle && this.taskSources[name] === 'package') {
+        if (includeLifecycle && isPackageTask) {
             const postName = `post${name}`;
-            if (this.tasks[postName] !== undefined) {
+            if (Object.hasOwn(this.tasks, postName)) {
                 return await this.run(postName, [], false);
             }
         }
@@ -1152,7 +1153,7 @@ function taskRunnerForConfigs(
     lockStore: LockStore,
     options: LoadTasksOptions,
 ): { runner: TaskRunner; configPath: string } | null {
-    const merged: TaskConfig = { tasks: {}, taskSources: {} };
+    const merged: TaskConfig = { tasks: Object.create(null), taskSources: Object.create(null) };
     let configPath = '';
     for (const path of configPaths) {
         if (mergeTaskConfig(path, merged, !!options.configPath)) configPath = path;
