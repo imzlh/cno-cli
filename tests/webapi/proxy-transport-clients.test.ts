@@ -54,6 +54,28 @@ async function startHttpProxy(): Promise<(ListeningServer & HttpProxyRequests) |
     return listening ? { ...listening, ...requests } : null;
 }
 
+type ProxyClientTarget = ListeningServer & { cert?: string };
+
+async function withProxyClient(
+    secureTarget: boolean,
+    extras: Partial<ProxyConfig>,
+    run: (target: ProxyClientTarget, proxy: ListeningServer & HttpProxyRequests) => Promise<void>,
+): Promise<void> {
+    const target: ProxyClientTarget | null = secureTarget
+        ? await startSecureTargetServer()
+        : await startTargetServer();
+    if (!target) return;
+    const proxy = await startHttpProxy();
+    if (!proxy) { await closeServer(target.server); return; }
+    try {
+        useProxy('http', proxy.port, extras, target.cert ? [target.cert] : undefined);
+        await run(target, proxy);
+    } finally {
+        setRawConnectionHook(null);
+        await Promise.all([closeServer(proxy.server), closeServer(target.server)]);
+    }
+}
+
 /**
  * Install the proxy connector.
  *
@@ -86,80 +108,51 @@ Deno.test('proxy clients: importing source clients preserves the installed Web A
 });
 
 Deno.test({ name: 'EventSource: receives SSE through HTTP proxy', timeout: 15000 }, async () => {
-    const target = await startTargetServer();
-    if (!target) return;
-    const proxy = await startHttpProxy();
-    if (!proxy) { await closeServer(target.server); return; }
-    useProxy('http', proxy.port);
-    const eventSource = new EventSource(`http://127.0.0.1:${target.port}/sse`);
-    try {
-        strictEqual(await firstMessage(eventSource, 'EventSource'), 'proxy-sse');
-        // Plain http: target => absolute-form forwarding, never CONNECT.
-        strictEqual(proxy.connects.length, 0);
-        strictEqual(proxy.forwards.length, 1);
-        ok(proxy.forwards[0]!.endsWith('/sse'));
-    } finally {
-        eventSource.close();
-        setRawConnectionHook(null);
-        await Promise.all([closeServer(proxy.server), closeServer(target.server)]);
-    }
+    await withProxyClient(false, {}, async (target, proxy) => {
+        const eventSource = new EventSource(`http://127.0.0.1:${target.port}/sse`);
+        try {
+            strictEqual(await firstMessage(eventSource, 'EventSource'), 'proxy-sse');
+            // Plain http: target => absolute-form forwarding, never CONNECT.
+            strictEqual(proxy.connects.length, 0);
+            strictEqual(proxy.forwards.length, 1);
+            ok(proxy.forwards[0]!.endsWith('/sse'));
+        } finally { eventSource.close(); }
+    });
 });
 
 Deno.test({ name: 'EventSource: sends Proxy-Authorization through HTTP proxy', timeout: 15000 }, async () => {
-    const target = await startTargetServer();
-    if (!target) return;
-    const proxy = await startHttpProxy();
-    if (!proxy) { await closeServer(target.server); return; }
-    useProxy('http', proxy.port, { user: 'u', pass: 'p' });
-    const eventSource = new EventSource(`http://127.0.0.1:${target.port}/sse`);
-    try {
-        strictEqual(await firstMessage(eventSource, 'EventSource'), 'proxy-sse');
-        strictEqual(proxy.authorizations[0], `Basic ${btoa('u:p')}`);
-    } finally {
-        eventSource.close();
-        setRawConnectionHook(null);
-        await Promise.all([closeServer(proxy.server), closeServer(target.server)]);
-    }
+    await withProxyClient(false, { user: 'u', pass: 'p' }, async (target, proxy) => {
+        const eventSource = new EventSource(`http://127.0.0.1:${target.port}/sse`);
+        try {
+            strictEqual(await firstMessage(eventSource, 'EventSource'), 'proxy-sse');
+            strictEqual(proxy.authorizations[0], `Basic ${btoa('u:p')}`);
+        } finally { eventSource.close(); }
+    });
 });
 
 Deno.test({ name: 'WebSocket: upgrades and receives a frame through HTTP proxy', timeout: 15000 }, async () => {
-    const target = await startTargetServer();
-    if (!target) return;
-    const proxy = await startHttpProxy();
-    if (!proxy) { await closeServer(target.server); return; }
-    useProxy('http', proxy.port);
-    const socket = new WebSocket(`ws://127.0.0.1:${target.port}/ws`);
-    try {
-        strictEqual(await firstMessage(socket, 'WebSocket'), 'proxy-ws');
-        strictEqual(proxy.connects.length, 0);
-        strictEqual(proxy.forwards.length, 1);
-        // ws: is rewritten to http: for the absolute-form request-target.
-        ok(proxy.forwards[0]!.startsWith('http://'));
-    } finally {
-        try { socket.close(); } catch { /* already closing */ }
-        setRawConnectionHook(null);
-        await Promise.all([closeServer(proxy.server), closeServer(target.server)]);
-    }
+    await withProxyClient(false, {}, async (target, proxy) => {
+        const socket = new WebSocket(`ws://127.0.0.1:${target.port}/ws`);
+        try {
+            strictEqual(await firstMessage(socket, 'WebSocket'), 'proxy-ws');
+            strictEqual(proxy.connects.length, 0);
+            strictEqual(proxy.forwards.length, 1);
+            // ws: is rewritten to http: for the absolute-form request-target.
+            ok(proxy.forwards[0]!.startsWith('http://'));
+        } finally { try { socket.close(); } catch { /* already closing */ } }
+    });
 });
 
 Deno.test({ name: 'WebSocket: WSS uses CONNECT, TLS, upgrade and frames', timeout: 15000 }, async () => {
-    const target = await startSecureTargetServer();
-    if (!target) return;
-    const proxy = await startHttpProxy();
-    if (!proxy) { await closeServer(target.server); return; }
-    // The target certificate is self-signed, so the test names it as a trust
-    // root. Before the raw path verified anything this passed only because no
-    // check ran at all.
-    useProxy('http', proxy.port, {}, [target.cert]);
-    const socket = new WebSocket(`wss://127.0.0.1:${target.port}/ws`);
-    try {
-        strictEqual(await firstMessage(socket, 'WSS WebSocket'), 'proxy-ws');
-        strictEqual(proxy.connects.length, 1);
-        strictEqual(proxy.connects[0], `127.0.0.1:${target.port}`);
-        strictEqual(proxy.forwards.length, 0);
-    } finally {
-        try { socket.close(); } catch { /* already closing */ }
-        setRawConnectionHook(null);
-        await Promise.all([closeServer(proxy.server), closeServer(target.server)]);
-    }
+    await withProxyClient(true, {}, async (target, proxy) => {
+        // The target certificate is self-signed, so the fixture names it as a trust
+        // root rather than disabling verification.
+        const socket = new WebSocket(`wss://127.0.0.1:${target.port}/ws`);
+        try {
+            strictEqual(await firstMessage(socket, 'WSS WebSocket'), 'proxy-ws');
+            strictEqual(proxy.connects.length, 1);
+            strictEqual(proxy.connects[0], `127.0.0.1:${target.port}`);
+            strictEqual(proxy.forwards.length, 0);
+        } finally { try { socket.close(); } catch { /* already closing */ } }
+    });
 });
