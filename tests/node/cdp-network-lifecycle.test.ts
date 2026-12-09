@@ -140,25 +140,7 @@ function announcedIds(s: Session): string[] {
 
 // ── 1. the whole path works, and every id is well-formed ─────────────
 
-networkTest('network e2e: real loopback traffic produces a complete CDP lifecycle', async (s) => {
-    await s.send('Network.enable');
-    await s.until('a finished request', (e) =>
-        e.some((x) => x.method === 'Network.loadingFinished'));
-
-    const ids = announcedIds(s);
-    ok(ids.length > 0, 'must announce at least one request');
-    // Every announced id must be a non-empty string.
-    for (const id of ids) ok(id && id !== 'undefined', `bad requestId ${JSON.stringify(id)}`);
-
-    // At least one id must run start -> response -> terminal.
-    const complete = ids.find((id) => {
-        const seq = byId(s, id);
-        return seq.includes('Network.responseReceived') && seq.includes('Network.loadingFinished');
-    });
-    ok(complete, `no id completed a full lifecycle; ids=${ids.slice(0, 6).join(',')}`);
-});
-
-networkTest('network e2e: requestIds are well-formed and terminal events follow announcement', async (s) => {
+networkTest('network e2e: requestIds are well-formed and lifecycle events follow announcement', async (s) => {
     // The contract the domain's `announced` set exists to enforce, checked over
     // real traffic rather than synthesised hook calls.
     await s.send('Network.enable');
@@ -172,6 +154,7 @@ networkTest('network e2e: requestIds are well-formed and terminal events follow 
         if (requestId !== undefined) ok(typeof requestId === 'string' && requestId.length > 0, `malformed requestId ${JSON.stringify(requestId)}`);
         const id = String(ev.params?.requestId ?? '');
         if (ev.method === 'Network.requestWillBeSent' || ev.method === 'Network.webSocketCreated') {
+            ok(id && id !== 'undefined', `bad requestId ${JSON.stringify(id)}`);
             announced.add(id);
             continue;
         }
@@ -179,6 +162,12 @@ networkTest('network e2e: requestIds are well-formed and terminal events follow 
         if (terminal && !announced.has(id)) violations.push(`${ev.method} for unannounced ${id}`);
     }
     strictEqual(violations.length, 0, `terminal events for ids never announced: ${violations.slice(0, 5).join('; ')}`);
+    const ids = announcedIds(s);
+    const complete = ids.find((id) => {
+        const seq = byId(s, id);
+        return seq.includes('Network.responseReceived') && seq.includes('Network.loadingFinished');
+    });
+    ok(complete, `no id completed a full lifecycle; ids=${ids.slice(0, 6).join(',')}`);
 });
 
 networkTest('network e2e: a requestId is never reused for a second request', async (s) => {
