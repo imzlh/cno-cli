@@ -1,5 +1,7 @@
 import { createServer } from 'node:net';
 import { strictEqual, ok } from 'node:assert';
+import type { Socket } from 'node:net';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 // ============================================================================
 // Web API — EventSource (SSE)
@@ -64,6 +66,36 @@ Deno.test('webapi: EventSource constructor attributes and close state', () => {
             es.close();
         }
         strictEqual(es.readyState, EventSource.CLOSED);
+    }
+});
+
+Deno.test({ name: 'EventSource: close cancels a pending secure handshake', timeout: 5000 }, async () => {
+    if (!await canListenTcp()) return;
+
+    let accepted: Socket | null = null;
+    let receiveClientHello!: () => void;
+    const clientHello = new Promise<void>(resolve => { receiveClientHello = resolve; });
+    const server = createServer(socket => {
+        accepted = socket;
+        socket.on('error', () => {});
+        socket.once('data', receiveClientHello);
+    });
+    await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = (server.address() as { port: number }).port;
+    const eventSource = new EventSource(`https://127.0.0.1:${port}/`);
+    try {
+        await withTimeout(clientHello, 2000, 'EventSource client hello');
+        const peerClosed = new Promise<void>(resolve => accepted?.once('close', resolve));
+        eventSource.close();
+        await withTimeout(peerClosed, 1000, 'EventSource cancellation');
+        strictEqual(eventSource.readyState, EventSource.CLOSED);
+    } finally {
+        eventSource.close();
+        accepted?.destroy();
+        await new Promise<void>(resolve => server.close(() => resolve()));
     }
 });
 
