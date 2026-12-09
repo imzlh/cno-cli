@@ -5,22 +5,9 @@ import { strictEqual, ok, throws } from 'node:assert';
 import * as http2 from 'node:http2';
 import * as tls from 'node:tls';
 import { h2Available, __forceH2Unavailable } from '@cnojs/http/h2-native';
+import { closeServer, once } from './http2-fixture.ts';
 
 const ssl = import.meta.use('ssl');
-
-function once<T extends unknown[]>(
-    emitter: { once(event: string, fn: (...args: T) => void): void },
-    event: string,
-): Promise<T> {
-    return new Promise(resolve => {
-        emitter.once(event, (...args: T) => resolve(args));
-    });
-}
-
-function closeServer(server: { readonly listening: boolean; close(callback?: (error?: Error) => void): unknown }): Promise<void> {
-    if (!server.listening) return Promise.resolve();
-    return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-}
 
 Deno.test({
     name: 'http2: createSecureServer TLS+ALPN h2 GET round-trip',

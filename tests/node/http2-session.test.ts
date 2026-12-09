@@ -8,17 +8,7 @@ import { H2Stream } from '@cnojs/http/h2';
 import { h2Available, __forceH2Unavailable } from '@cnojs/http/h2-native';
 import { ClientHttp2Session } from '../../cno/src/node/http2/session.ts';
 import { listenPort } from '../_helpers/network';
-
-function once<T extends unknown[]>(emitter: { once(event: string, fn: (...args: T) => void): void }, event: string): Promise<T> {
-    return new Promise(resolve => {
-        emitter.once(event, (...args: T) => resolve(args));
-    });
-}
-
-function closeServer(server: { readonly listening: boolean; close(callback?: (error?: Error) => void): unknown }): Promise<void> {
-    if (!server.listening) return Promise.resolve();
-    return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-}
+import { closeServer, once } from './http2-fixture.ts';
 
 Deno.test({
     name: 'http2: h2c client GET round-trip against createServer',

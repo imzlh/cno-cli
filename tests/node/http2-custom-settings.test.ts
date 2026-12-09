@@ -1,14 +1,7 @@
 import { strictEqual, throws } from 'node:assert';
 import * as http2 from 'node:http2';
 import { h2Available } from '@cnojs/http/h2-native';
-
-function closeServer(server: {
-    readonly listening: boolean;
-    close(callback?: (error?: Error) => void): unknown;
-}): Promise<void> {
-    if (!server.listening) return Promise.resolve();
-    return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-}
+import { closeServer } from './http2-fixture.ts';
 
 function nextRemoteSettings(session: { once(event: string, listener: () => void): unknown }): Promise<void> {
     return new Promise(resolve => session.once('remoteSettings', () => resolve()));

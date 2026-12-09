@@ -1,5 +1,6 @@
 import { ok, strictEqual } from 'node:assert';
 import * as net from 'node:net';
+import { close, listen } from '../_helpers/network.ts';
 
 // A >=50ms interval spans every close in this file. A microtask enqueued from a
 // handle-close callback is invisible to libuv's aliveness test, so without a
@@ -10,15 +11,6 @@ function keepLoopAlive(): { done: () => void } {
     return { done: () => clearInterval(handle) };
 }
 
-function listen(server: net.Server, host = '127.0.0.1'): Promise<void> {
-    return new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, host, () => resolve());
-    });
-}
-function close(server: net.Server): Promise<void> {
-    return new Promise((resolve) => server.close(() => resolve()));
-}
 function connected(socket: net.Socket): Promise<void> {
     return new Promise((resolve, reject) => {
         socket.once('connect', () => resolve());
