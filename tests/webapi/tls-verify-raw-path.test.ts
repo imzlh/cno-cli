@@ -13,7 +13,6 @@
  */
 
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
-import { createServer as createTlsServer, type Server } from 'node:tls';
 import type { Socket } from 'node:net';
 import { connectDirectTcp, getRawTlsOptions } from '../../cno/src/utils/http.ts';
 import { connectViaProxy, type ProxyConfig } from '../../cno/src/utils/proxy.ts';
@@ -21,23 +20,7 @@ import { createServer, type Server as NetServer } from 'node:net';
 import { runCno } from '../_helpers/cli-run';
 import { close as closeServer } from '../_helpers/network';
 import { withTempDir } from '../_helpers/temp';
-
-const ssl = import.meta.use('ssl');
-
-interface Listening { server: Server; port: number; cert: string }
-
-async function listenTls(commonName: string): Promise<Listening | null> {
-    const { cert, key } = ssl.createSelfSignedCert({ commonName, days: 1 });
-    const server = createTlsServer({ cert, key }, (socket: Socket) => {
-        socket.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok');
-    });
-    server.on('tlsClientError', () => { /* expected on the rejection cases */ });
-    const port = await new Promise<number | null>(resolve => {
-        server.on('error', () => resolve(null));
-        server.listen(0, '127.0.0.1', () => resolve((server.address() as { port: number }).port));
-    });
-    return port === null ? null : { server, port, cert };
-}
+import { listenTls } from './tls-fixture';
 
 /**
  * Prove the TLS session actually carries application data.

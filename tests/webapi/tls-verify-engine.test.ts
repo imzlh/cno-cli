@@ -14,29 +14,12 @@
  */
 
 import { ok, strictEqual } from 'node:assert';
-import { createServer as createTlsServer, type Server } from 'node:tls';
-import type { Socket } from 'node:net';
 import { TcpSocket } from '@cnojs/http/socket';
 import { close as closeServer } from '../_helpers/network';
+import { listenTls } from './tls-fixture';
 
 const ssl = import.meta.use('ssl');
 const streams = import.meta.use('streams');
-
-interface Listening { server: Server; port: number }
-
-/** A TLS server whose leaf certificate is issued for `commonName`. */
-async function listenTls(commonName: string): Promise<Listening & { cert: string } | null> {
-    const { cert, key } = ssl.createSelfSignedCert({ commonName, days: 1 });
-    const server = createTlsServer({ cert, key }, (socket: Socket) => {
-        socket.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok');
-    });
-    server.on('tlsClientError', () => { /* expected for the rejection cases */ });
-    const port = await new Promise<number | null>(resolve => {
-        server.on('error', () => resolve(null));
-        server.listen(0, '127.0.0.1', () => resolve((server.address() as { port: number }).port));
-    });
-    return port === null ? null : { server, port, cert };
-}
 
 /**
  * Drive one client handshake and report whether it completed.

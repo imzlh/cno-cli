@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual, ok } from 'node:assert';
+import { deepStrictEqual, strictEqual } from 'node:assert';
 
 // ============================================================================
 // Intl — DateTimeFormat / NumberFormat / Collator / PluralRules / DisplayNames
@@ -29,9 +29,9 @@ Deno.test('Intl.PluralRules: selects categories and reports range and resolved o
     strictEqual(rules.select(1), 'one');
     strictEqual(rules.select(5), 'other');
     const category = rules.selectRange(1, 5);
-    ok(typeof category === 'string');
+    strictEqual(category, 'other');
     const options = rules.resolvedOptions();
-    ok(options.type === 'cardinal' || options.type === 'ordinal');
+    strictEqual(options.type, 'cardinal');
 });
 
 // --- ListFormat -----------------------------------------------------------
