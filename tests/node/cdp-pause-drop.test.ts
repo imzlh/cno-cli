@@ -16,7 +16,7 @@ import { strictEqual } from 'node:assert';
 import { MainEndpoint } from '../../src/inspector/transport/main-endpoint';
 import { WorkerEvent } from '../../src/inspector/shared/wire';
 import { PauseController } from '../../src/inspector/main/pause-controller';
-import { BreakReason } from '../../src/inspector/shared/native';
+import { native } from '../../src/inspector/shared/native';
 
 const pipe = { postMessage: () => {} } as unknown as CModuleWorker.MessagePipe;
 
@@ -63,7 +63,7 @@ function drivePause(emitResult: boolean): { emitCalls: number; serviceCalls: num
         () => true,
         () => ({ scriptId: '1', url: 'file:///pause-drop.ts' }),
     );
-    const rc = pc.onBreak(BreakReason.Breakpoint, 'file:///pause-drop.ts', 'fn', 10, 1);
+    const rc = pc.onBreak(native.BREAKPOINT, 'file:///pause-drop.ts', 'fn', 10, 1);
     return { emitCalls, serviceCalls, rc };
 }
 

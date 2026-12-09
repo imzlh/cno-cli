@@ -4,7 +4,6 @@ export const native = import.meta.use('debug');
 
 /** Why the main thread stopped at a safepoint (the onBreak `reason` argument). */
 export const BreakReason = {
-	Breakpoint: native.BREAKPOINT,
 	Exception: native.EXCEPTION,
 	/** `debugger;` statement (JS_DEBUG_TRACE_DEBUGGER_STMT). */
 	Debugger: native.DEBUGGER,
@@ -32,12 +31,6 @@ export const ExceptionBreakMode = {
 	All: native.EXCEPTION_ALL,
 } as const;
 
-export const DebugState = {
-	Idle: native.STATE_IDLE,
-	Running: native.STATE_RUNNING,
-	Paused: native.STATE_PAUSED,
-} as const;
-
 /** Kinds returned by DebugChannelWorker.recv() (main → worker queue). */
 export const ChannelRecv = {
 	Event: native.RES_EVENT,
@@ -45,11 +38,6 @@ export const ChannelRecv = {
 } as const;
 
 /** Kinds returned by DebugChannelMain.waitRequest() (worker → main queue). */
-export const ChannelReq = {
-	Inspect: native.REQ_INSPECT,
-	Resume: native.REQ_RESUME,
-} as const;
-
 /**
  * JS stack levels between `current_stack_frame` and user code for frame APIs.
  * Do not collapse to one constant.

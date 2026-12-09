@@ -2,7 +2,7 @@ import { log } from '../../../cts/src/utils/log';
 import { errMsg } from '../../../cts/src/utils/misc';
 import { isRpcMethod, type RpcMethod, type RpcParams } from '../shared/rpc-contract';
 import { isRecord } from '../shared/cdp';
-import { ChannelReq, Step, type DebugChannelMain, type StepCode } from '../shared/native';
+import { native, Step, type DebugChannelMain, type StepCode } from '../shared/native';
 import { PipeKind, WorkerEvent } from '../shared/wire';
 
 type Pipe = CModuleWorker.MessagePipe;
@@ -56,7 +56,7 @@ export class MainEndpoint {
 				log.debug('debug', () => `channel.service: waitRequest threw: ${error}`);
 				return Step.None;
 			}
-			if (req.kind === ChannelReq.Resume) {
+			if (req.kind === native.REQ_RESUME) {
 				const value = Reflect.get(req, 'step');
 				log.debug('debug', () => `channel.service: resume step=${String(value)}`);
 				const step = typeof value === 'number' ? value | 0 : Step.None;

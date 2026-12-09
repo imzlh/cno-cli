@@ -4,7 +4,7 @@
 import { log } from '../../../cts/src/utils/log';
 import { errMsg } from '../../../cts/src/utils/misc';
 import { isRecord } from '../shared/cdp';
-import { ChannelRecv, DebugState, ExceptionBreakMode, type DebugChannelWorker, type StepCode } from '../shared/native';
+import { ChannelRecv, ExceptionBreakMode, native, type DebugChannelWorker, type StepCode } from '../shared/native';
 import { RPC_TRANSPORT, type RpcMethod, type RpcParams } from '../shared/rpc-contract';
 import { PipeKind, isWorkerEvent, type WorkerEvent } from '../shared/wire';
 
@@ -205,7 +205,7 @@ export class WorkerEndpoint {
 	isPaused(): boolean {
 		if (this.paused) return true
 		try {
-			return this.dc.state() === DebugState.Paused
+			return this.dc.state() === native.STATE_PAUSED
 		} catch {
 			return this.paused
 		}

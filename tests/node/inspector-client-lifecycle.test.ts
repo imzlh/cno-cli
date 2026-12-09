@@ -31,7 +31,7 @@ async function withTransport(fn: (client: InspectorProtocolClient, mock: {
     const client = new InspectorProtocolClient();
     bus.set('cno.inspector', 'bridge', {
         open: () => mock.open(), close: async () => {}, url: () => undefined,
-        waitForConnection: async () => {}, waitForDebugger: async () => {}, isActive: () => false,
+        waitForDebugger: async () => {}, isActive: () => false,
     });
     Object.defineProperty(globalThis, 'WebSocket', {
         configurable: true,

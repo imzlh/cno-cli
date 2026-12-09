@@ -16,7 +16,6 @@ export interface InspectorBridge {
 	open(options?: OpenInspectorOptions): Promise<string>
 	close(): Promise<void>
 	url(): string | undefined
-	waitForConnection(): Promise<void>
 	waitForDebugger(): Promise<void>
 	isActive(): boolean
 }
@@ -103,15 +102,13 @@ export function installInspectorBridge(options: InspectorBridgeInstallOptions): 
 		close,
 		dispose(): Promise<void> {
 			disposed = true
-			uninstallInspectorBridge(bridge)
+			if (evbus.get(INSPECTOR_NAMESPACE, INSPECTOR_BRIDGE_KEY) === bridge) {
+				evbus.delete(INSPECTOR_NAMESPACE, INSPECTOR_BRIDGE_KEY)
+			}
 			return close()
 		},
 		url(): string | undefined {
 			return current()?.inspectorUrl || undefined
-		},
-		async waitForConnection(): Promise<void> {
-			const inspector = await ensureOpen()
-			await inspector.waitForConnection()
 		},
 		async waitForDebugger(): Promise<void> {
 			const inspector = await ensureOpen()
@@ -123,10 +120,4 @@ export function installInspectorBridge(options: InspectorBridgeInstallOptions): 
 	}
 	evbus.set(INSPECTOR_NAMESPACE, INSPECTOR_BRIDGE_KEY, bridge)
 	return bridge
-}
-
-export function uninstallInspectorBridge(bridge: InspectorBridge): void {
-	if (evbus.get(INSPECTOR_NAMESPACE, INSPECTOR_BRIDGE_KEY) === bridge) {
-		evbus.delete(INSPECTOR_NAMESPACE, INSPECTOR_BRIDGE_KEY)
-	}
 }
