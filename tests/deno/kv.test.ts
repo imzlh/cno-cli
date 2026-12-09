@@ -118,14 +118,6 @@ Deno.test({ name: 'deno: KV atomic insert with versionstamp:null check only comm
     strictEqual(entry.value, 'first', 'value must remain the first insert');
 }));
 
-Deno.test({ name: 'deno: KV atomic set + delete in one commit', timeout: 10000 }, () => withKv('atomic-op', async (kv) => {
-    await kv.set(['x'], 'old');
-    const r = await kv.atomic().set(['x'], 'new').delete(['y']).commit();
-    ok(r.ok);
-    strictEqual((await kv.get(['x'])).value, 'new');
-    strictEqual((await kv.get(['y'])).value, null);
-}));
-
 Deno.test({ name: 'deno: KV atomic operations validate keys and cannot be reused', timeout: 10000 }, () => withKv('atomic-validation', async (kv) => {
     throws(() => kv.atomic().check({ key: [], versionstamp: null }), /Key cannot be empty/);
     throws(() => kv.atomic().set([], 'x'), /Key cannot be empty/);
@@ -343,11 +335,11 @@ Deno.test({ name: 'deno: KV AtomicOperation exposes state through Deno.inspect',
 }));
 
 Deno.test({ name: 'deno: KV atomic operation is thenable and commits once', timeout: 10000 }, () => withKv('atomic-thenable', async (kv) => {
-    const thenResult = await kv.atomic()
-        .set(['thenable', 'then'], 'via-then')
-        .then((result) => result.ok ? 'committed' : 'failed');
+    const operation = kv.atomic().set(['thenable', 'then'], 'via-then');
+    const thenResult = await operation.then((result) => result.ok ? 'committed' : 'failed');
     strictEqual(thenResult, 'committed');
     strictEqual((await kv.get(['thenable', 'then'])).value, 'via-then');
+    throws(() => operation.commit(), /already committed/);
 
     let finalized = false;
     const finallyResult = await kv.atomic()
@@ -356,26 +348,26 @@ Deno.test({ name: 'deno: KV atomic operation is thenable and commits once', time
     strictEqual(finalized, true);
     ok(finallyResult.ok);
     strictEqual((await kv.get(['thenable', 'finally'])).value, 'via-finally');
-
-    const op = kv.atomic().set(['thenable', 'once'], 'once');
-    const first = await op.then((result) => result);
-    ok(first.ok);
-    throws(() => op.commit(), /already committed/);
 }));
 
 Deno.test({ name: 'deno: KV watch yields initial state and atomic and direct changes', timeout: 10000 }, () => withKv('watch', async (kv) => {
     await kv.set(['watch', 'a'], 'initial');
+    await kv.set(['watch', 'deleted'], 'old');
     const reader = kv.watch<[string, string]>([['watch', 'a'], ['watch', 'b']]).getReader();
     try {
         const initial = await reader.read();
         strictEqual(initial.done, false);
         deepStrictEqual(initial.value?.map(entry => entry.value), ['initial', null]);
 
-        const committed = await kv.atomic().set(['watch', 'b'], 'later').commit();
+        const committed = await kv.atomic()
+            .set(['watch', 'b'], 'later')
+            .delete(['watch', 'deleted'])
+            .commit();
         ok(committed.ok);
         const changed = await withTimeout(reader.read());
         strictEqual(changed.done, false);
         deepStrictEqual(changed.value?.map(entry => entry.value), ['initial', 'later']);
+        strictEqual((await kv.get(['watch', 'deleted'])).value, null);
 
         await kv.set(['watch', 'a'], 'updated');
         const updated = await withTimeout(reader.read());

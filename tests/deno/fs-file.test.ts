@@ -449,6 +449,10 @@ Deno.test('deno FsFile: closed handles and disposal reject further operations', 
 
     const syncFile = Deno.openSync(file, { read: true, write: true });
     syncFile.close();
+    strictEqual(syncFile.readSync(new Uint8Array(0)), 0);
+    strictEqual(await syncFile.read(new Uint8Array(0)), 0);
+    throws(() => syncFile.writeSync(new Uint8Array(0)), Deno.errors.BadResource);
+    await rejects(() => syncFile.write(new Uint8Array(0)), Deno.errors.BadResource);
     throws(() => syncFile.readSync(new Uint8Array(1)), Deno.errors.BadResource);
     throws(() => syncFile.writeSync(Buffer.from('x')), Deno.errors.BadResource);
     throws(() => syncFile.statSync(), Deno.errors.BadResource);

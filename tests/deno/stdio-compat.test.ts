@@ -98,23 +98,6 @@ Deno.test('deno stdio: validates byte views before zero-length shortcuts', async
     }
 });
 
-Deno.test('deno FsFile: zero reads bypass closed-resource checks but writes do not', async () => {
-    const path = Deno.makeTempFileSync({ prefix: 'cno-fsfile-empty-' });
-    const file = Deno.openSync(path, { read: true, write: true });
-    try {
-        file.close();
-        strictEqual(file.readSync(new Uint8Array(0)), 0);
-        strictEqual(await file.read(new Uint8Array(0)), 0);
-        throws(() => file.writeSync(new Uint8Array(0)), Deno.errors.BadResource);
-        await rejects(() => file.write(new Uint8Array(0)), Deno.errors.BadResource);
-    } finally {
-        // The body already closed the handle; close() again throws BadResource
-        // and would skip the temp-file cleanup. Symbol.dispose is idempotent.
-        file[Symbol.dispose]();
-        Deno.removeSync(path);
-    }
-});
-
 Deno.test('deno FsFile: readable rejects when the descriptor is not readable', async () => {
     const nullDevice = Deno.build.os === 'windows' ? 'NUL' : '/dev/null';
     const file = await Deno.open(nullDevice, { write: true });
