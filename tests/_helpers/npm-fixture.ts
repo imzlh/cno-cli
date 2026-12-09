@@ -1,4 +1,6 @@
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import { loadNpmConfig } from '../../cts/src/resolve/npm-config.ts';
 
 /**
  * Seed a fake npm cache entry: `npm/<pkg>@<version>/` with a package.json and
@@ -26,18 +28,27 @@ export async function writeCachedNpmPackage(
     return dir;
 }
 
-/** Seed the `meta.json` registry record (and its timestamp sentinel) for a package. */
+export function cachedNpmMetaPath(cacheDir: string, name: string, projectDir = dirname(cacheDir)): string {
+    const config = loadNpmConfig(projectDir);
+    const scope = name.startsWith('@') ? name.slice(0, name.indexOf('/')) : undefined;
+    const registry = scope === undefined ? config.registry : config.scopeRegistries[scope] ?? config.registry;
+    const registryHash = createHash('sha256').update(registry, 'utf8').digest('hex');
+    return join(cacheDir, 'npm', '.meta', registryHash, name, 'meta.json');
+}
+
+/** Seed the registry-specific `meta.json` record and its timestamp sentinel. */
 export async function writeCachedNpmMeta(
     cacheDir: string,
     name: string,
     versions: Record<string, Record<string, unknown>> = {},
     tags: Record<string, string> = {},
+    projectDir = dirname(cacheDir),
 ): Promise<void> {
-    const dir = join(cacheDir, 'npm', name);
-    await Deno.mkdir(dir, { recursive: true });
-    await Deno.writeTextFile(join(dir, 'meta.json'), JSON.stringify({
+    const path = cachedNpmMetaPath(cacheDir, name, projectDir);
+    await Deno.mkdir(dirname(path), { recursive: true });
+    await Deno.writeTextFile(path, JSON.stringify({
         versions,
         'dist-tags': tags,
     }));
-    await Deno.writeTextFile(join(dir, 'meta.json.ts'), String(Date.now()));
+    await Deno.writeTextFile(`${path}.ts`, String(Date.now()));
 }

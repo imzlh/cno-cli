@@ -26,6 +26,7 @@ import { ok, strictEqual } from 'node:assert';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
+import { cachedNpmMetaPath } from '../_helpers/npm-fixture.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
 import { createLoaderApplication } from '../../src/loader/application.ts';
 import { CacheWorkflow } from '../../src/loader/cache-workflow.ts';
@@ -44,7 +45,7 @@ function seedPkg(cacheDir: string, name: string, version: string): string {
     return dir;
 }
 /**
- * On-disk registry metadata at <cache>/npm/.meta/<name>/meta.json (+ `.ts`
+ * Registry-specific metadata at <cache>/npm/.meta/<registry-hash>/<name>/meta.json (+ `.ts`
  * marker). `ageHours` drives the 24h gate in fetchMetaBody: under 24 means
  * tier 1 reads it as authoritative; over means tier 1 must fetch (which
  * cachedOnly refuses) so only the any-age attestation reader sees it.
@@ -55,9 +56,11 @@ function seedMeta(
     versions: string[],
     latest: string,
     ageHours: number,
+    projectDir: string,
 ): void {
-    const dir = joinPaths(cacheDir, 'npm', '.meta', name);
-    mkdirSync(join(dir), { recursive: true });
+    mkdirSync(projectDir, { recursive: true });
+    const path = cachedNpmMetaPath(cacheDir, name, projectDir);
+    mkdirSync(join(path, '..'), { recursive: true });
     const records: Record<string, unknown> = {};
     for (const v of versions) {
         records[v] = {
@@ -66,14 +69,15 @@ function seedMeta(
             dist: { tarball: `https://registry.invalid/${name}/-/${name}-${v}.tgz` },
         };
     }
-    writeFileSync(join(dir, 'meta.json'), JSON.stringify({ versions: records, 'dist-tags': { latest } }));
-    writeFileSync(join(dir, 'meta.json.ts'), String(Date.now() - Math.round(ageHours * 3600 * 1000)));
+    writeFileSync(path, JSON.stringify({ versions: records, 'dist-tags': { latest } }));
+    writeFileSync(`${path}.ts`, String(Date.now() - Math.round(ageHours * 3600 * 1000)));
 }
 
 function rtOpts(cacheDir: string, projectDir: string) {
     return {
         cacheDir,
         lockDir: projectDir,
+        npmConfigDir: projectDir,
         enableCache: true,
         enableNode: false,
         enableHttp: false,
@@ -143,7 +147,7 @@ Deno.test('npm version policy: unconstrained rejects a store version absent from
         seedPkg(cacheDir, 'verplant', '2.20.3');
         seedPkg(cacheDir, 'verplant', '99.0.0');
         // Metadata never published 99.0.0. Stale, so tier 1 must fall through.
-        seedMeta(cacheDir, 'verplant', ['1.0.0', '2.20.3', '15.0.0'], '15.0.0', 100);
+        seedMeta(cacheDir, 'verplant', ['1.0.0', '2.20.3', '15.0.0'], '15.0.0', 100, projectDir);
 
         const { result, threw } = await precacheSpec(cacheDir, projectDir, ['npm:verplant']);
         ok(threw === null, `unexpected throw: ${threw}`);
@@ -168,7 +172,7 @@ Deno.test('npm version policy: unconstrained honours dist-tags.latest over store
         seedPkg(cacheDir, 'vertag', '1.0.0');
         seedPkg(cacheDir, 'vertag', '99.0.0');
         // latest is 1.0.0 even though 99.0.0 sits in the store. age 0 -> tier 1.
-        seedMeta(cacheDir, 'vertag', ['1.0.0', '2.0.0'], '1.0.0', 0);
+        seedMeta(cacheDir, 'vertag', ['1.0.0', '2.0.0'], '1.0.0', 0, projectDir);
 
         const { result, threw } = await precacheSpec(cacheDir, projectDir, ['npm:vertag']);
         ok(threw === null, `unexpected throw: ${threw}`);
@@ -215,7 +219,7 @@ Deno.test('npm version policy: unconstrained refuses rather than substituting un
         const cacheDir = joinPaths(root, 'cache');
         const projectDir = joinPaths(root, 'project');
         seedPkg(cacheDir, 'verrefuse', '1.0.0');
-        seedMeta(cacheDir, 'verrefuse', ['1.0.0', '15.0.0'], '15.0.0', 0);
+        seedMeta(cacheDir, 'verrefuse', ['1.0.0', '15.0.0'], '15.0.0', 0, projectDir);
 
         const { result, threw } = await precacheSpec(cacheDir, projectDir, ['npm:verrefuse']);
         const picked = resolvedVersionOf(result, 'verrefuse');
@@ -259,10 +263,7 @@ Deno.test('npm version policy: constrained ranges keep the warm-store fast path'
             strictEqual(resolvedVersionOf(result, `verfast${i}`), want, `verfast${i} range must pick ${want}`);
         }
         // No metadata may be created or required for a constrained store hit.
-        for (let i = 0; i < 12; i++) {
-            ok(!existsSync(join(cacheDir, 'npm', '.meta', `verfast${i}`, 'meta.json')),
-                `constrained range must not need registry meta for verfast${i}`);
-        }
+        ok(!existsSync(join(cacheDir, 'npm', '.meta')), 'constrained ranges must not need registry metadata');
         ok(elapsed < 5000, `12 constrained store-hit ranges took ${elapsed.toFixed(1)}ms (want <5000ms)`);
     } finally {
         rmSync(root, { recursive: true, force: true });

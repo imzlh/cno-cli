@@ -102,8 +102,7 @@ Deno.test('npm store hit: range resolves from flat store without meta.json', () 
     ok(existsSync(join(cacheDir, 'npm', 'host@1.0.0', 'package.json')));
     ok(existsSync(join(cacheDir, 'npm', 'dep@1.2.3', 'package.json')));
     // No registry meta should have been required/created for dep range resolve.
-    ok(!existsSync(join(cacheDir, 'npm', 'dep', 'meta.json')), 'must not fetch meta for store-hit range');
-    ok(!existsSync(join(cacheDir, 'npm', 'host', 'meta.json')), 'must not fetch meta for store-hit range');
+    ok(!existsSync(join(cacheDir, 'npm', '.meta')), 'must not fetch meta for store-hit range');
 }));
 
 Deno.test('npm store hit: a sole empty dependency name skips installation, including aliases', () => withPosixTempDir('npm-empty-dependency', root => {
@@ -118,7 +117,7 @@ Deno.test('npm store hit: a sole empty dependency name skips installation, inclu
         const parent = joinPaths(projectDir, 'main.ts');
         strictEqual(application.resolver.resolve('npm:empty-name@1.0.0', parent).localPath, joinPaths(plainDir, 'index.js'));
         strictEqual(application.resolver.resolve('npm:empty-alias@1.0.0', parent).localPath, joinPaths(aliasDir, 'index.js'));
-        ok(!existsSync(join(cacheDir, 'npm', 'missing-alias-target', 'meta.json')));
+        ok(!existsSync(join(cacheDir, 'npm', '.meta')));
         ok(!existsSync(join(cacheDir, 'npm', 'missing-alias-target@1.0.0')));
     } finally {
         application.cleanup();
@@ -211,9 +210,7 @@ Deno.test('npm warm multi-package: complete views re-resolve under 2s', () => wi
     ok(r2.errors.length === 0, `warm errors: ${JSON.stringify(r2.errors)}`);
     ok(elapsed < 2000, `warm multi-package precache took ${elapsed.toFixed(1)}ms (want <2000ms)`);
     // Still no registry meta for store-hit names.
-    for (const n of ['root-p', 'root-q', 'mid-x', 'mid-y', 'leaf-a', 'leaf-b', 'leaf-c']) {
-        ok(!existsSync(join(cacheDir, 'npm', n, 'meta.json')), `no meta for ${n}`);
-    }
+    ok(!existsSync(join(cacheDir, 'npm', '.meta')), 'store-hit names must not need registry metadata');
     // Deps remain linked under mid-x.
     ok(existsSync(join(midX, 'node_modules', 'leaf-a', 'package.json')));
     ok(existsSync(join(midX, 'node_modules', 'leaf-b', 'package.json')));
@@ -280,6 +277,5 @@ Deno.test('npm warm: incomplete package view is repaired on second pass', () => 
     const pkg = JSON.parse(readFileSync(join(verPath, 'package.json'), 'utf8'));
     strictEqual(pkg.version, '2.0.0');
     ok(existsSync(join(depDir, 'package.json')));
-    ok(!existsSync(join(cacheDir, 'npm', 'need-me', 'meta.json')), 'repair must not need meta');
-    ok(!existsSync(join(cacheDir, 'npm', 'hollow', 'meta.json')), 'repair must not need meta');
+    ok(!existsSync(join(cacheDir, 'npm', '.meta')), 'repair must not need meta');
 }));
