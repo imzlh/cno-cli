@@ -93,6 +93,11 @@ function writeMixedProject(root: string): void {
 
     writeFileSync(join(root, 'lib', 'inner.cjs'), `module.exports = { prefix: () => 'CJS-Hello' };\n`);
 
+    writeFileSync(join(root, 'lib', 'escaped-require.cjs'), `
+const inner = requ\\u0069re('./inner.cjs');
+module.exports = { value: inner.prefix() };
+`.trimStart());
+
     writeFileSync(join(root, 'lib', 'greet.cjs'), `
 const inner = require('./inner.cjs');
 module.exports = { cjsGreet: (name) => \`\${inner.prefix()}, \${name} (via cjs)\` };
@@ -111,10 +116,12 @@ import { esmGreet } from './lib/esm-helper.ts';
 import * as greetMod from './lib/greet.cjs';
 import dataValue from 'data:text/javascript,export default "DATA_OK"';
 import { basename as pathBasename } from 'node:path';
+const escapedRequire = require('./lib/escaped-require.cjs');
 
 async function main() {
     console.log(esmGreet('world'));
     console.log(dataValue, pathBasename('/pack/node/path.txt'));
+    console.log(escapedRequire.value, 'ESCAPED_REQUIRE_OK');
 
     const cjsGreet = (greetMod as any).cjsGreet ?? (greetMod as any).default?.cjsGreet;
     console.log(cjsGreet('world'));
@@ -135,7 +142,7 @@ Deno.test({ name: 'pack command: packs a mixed ESM/CJS/JSON project and runs fro
     try {
         writeMixedProject(projectDir);
 
-        const packResult = await runCno(['pack', 'entry.ts', '-o', 'app.jspack'], projectDir);
+        const packResult = await runCno(['pack', 'entry.ts', '-o', 'app.jspack', '--no-oxc'], projectDir);
         strictEqual(packResult.code, 0, packResult.output);
         // pack prints `resolvePath(outPath)`, which is POSIX-form throughout cts.
         // node:path join() emits '\' on win32, so comparing it directly could
@@ -151,7 +158,7 @@ Deno.test({ name: 'pack command: packs a mixed ESM/CJS/JSON project and runs fro
         strictEqual(packResult.output.includes('✅'), false, 'pack should print one final module summary');
         strictEqual(existsSync(join(projectDir, 'cts.lock')), false, 'pack must not persist project lock state');
 
-        const secondPack = await runCno(['pack', 'entry.ts', '-q', '-o', 'app-repeat.jspack'], projectDir);
+        const secondPack = await runCno(['pack', 'entry.ts', '-q', '-o', 'app-repeat.jspack', '--no-oxc'], projectDir);
         strictEqual(secondPack.code, 0, secondPack.output);
         const firstBytes = new Uint8Array(readFileSync(join(projectDir, 'app.jspack')));
         const secondBytes = new Uint8Array(readFileSync(join(projectDir, 'app-repeat.jspack')));
@@ -171,6 +178,7 @@ Deno.test({ name: 'pack command: packs a mixed ESM/CJS/JSON project and runs fro
             strictEqual(runResult.code, 0, runResult.output);
             strictEqual(runResult.output.includes('hello from json, world (via esm)'), true, runResult.output);
             strictEqual(runResult.output.includes('DATA_OK path.txt'), true, runResult.output);
+            strictEqual(runResult.output.includes('CJS-Hello ESCAPED_REQUIRE_OK'), true, runResult.output);
             strictEqual(runResult.output.includes('CJS-Hello, world (via cjs)'), true, runResult.output);
             strictEqual(runResult.output.includes('hello from dynamic import'), true, runResult.output);
             strictEqual(runResult.output.includes('DONE'), true, runResult.output);
