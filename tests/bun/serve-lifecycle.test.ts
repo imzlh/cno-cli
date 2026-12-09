@@ -70,6 +70,7 @@ Deno.test({ name: 'bun.serve lifecycle: tracks concurrent handlers and response 
         await Promise.resolve();
         strictEqual(server.pendingRequests, 2);
         strictEqual(stopped, false);
+        throws(() => server.stop(true), /forceful stop is unsupported/);
 
         release.resolve();
         strictEqual(await (await held).text(), 'released');

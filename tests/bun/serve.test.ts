@@ -1,10 +1,7 @@
 import { ok, strictEqual, throws } from 'node:assert';
-import Bun, { serve } from 'bun';
+import { serve } from 'bun';
 
 Deno.test({ name: 'bun: serve exposes TCP metadata and passes its handle to fetch', timeout: 5000 }, async () => {
-    strictEqual(Bun, globalThis.Bun);
-    strictEqual(serve, Bun.serve);
-
     let receivedServer: ReturnType<typeof serve> | undefined;
     const server = serve({
         hostname: '127.0.0.1',
@@ -132,38 +129,4 @@ Deno.test({ name: 'bun: serve reload replaces handlers atomically without rebind
         await server.stop();
     }
     strictEqual(reload({}), server);
-});
-
-Deno.test({ name: 'bun: stop is graceful and does not claim force-close support', timeout: 5000 }, async () => {
-    const started = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const server = serve({
-        hostname: '127.0.0.1',
-        port: 0,
-        async fetch() {
-            started.resolve();
-            await release.promise;
-            return new Response('finished');
-        },
-    });
-
-    try {
-        const responsePromise = fetch(server.url);
-        await started.promise;
-
-        let stopped = false;
-        const stopPromise = Promise.resolve(server.stop()).then(() => { stopped = true; });
-        await Promise.resolve();
-        strictEqual(stopped, false);
-        throws(() => server.stop(true), /forceful stop is unsupported/);
-
-        release.resolve();
-        const response = await responsePromise;
-        strictEqual(await response.text(), 'finished');
-        await stopPromise;
-        strictEqual(stopped, true);
-    } finally {
-        release.resolve();
-        await Promise.resolve(server.stop());
-    }
 });

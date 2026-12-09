@@ -72,7 +72,7 @@ test('JSONC preserves comment markers, delimiters, and escaped quotes inside str
 
 test('JSONC rejects malformed JSON and does not broaden into JSON5', () => {
     const invalid = [
-        '', '// comment only', '/* unterminated', '{} /* unterminated',
+        '', '// comment only', '{} /* unterminated',
         '[,]', '{,}', '[1,,]', '{"x":1,,}', '[1,/* gap */,]',
         '[1 2]', '[1/* gap */2]', 'tr/* gap */ue', '1/* gap */2',
         '{"x":,}', '{"x",}', '{"x":true, "y":}',

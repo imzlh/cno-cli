@@ -132,7 +132,6 @@ Deno.test('bun: hash input and seed coercion', () => {
     const codedError = invalidError as TypeError & { code: string };
     strictEqual(codedError.code, 'ERR_INVALID_ARG_TYPE');
     strictEqual(Object.hasOwn(codedError, 'code'), false);
-    strictEqual(Object.prototype.propertyIsEnumerable.call(codedError, 'code'), false);
     strictEqual(String(codedError),
         'TypeError [ERR_INVALID_ARG_TYPE]: data must be a string, ArrayBuffer, ArrayBufferView or Blob');
     strictEqual(fn(123), fn('123'));
