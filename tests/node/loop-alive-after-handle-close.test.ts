@@ -45,17 +45,7 @@
 // when uv_run() returns 0 while JS jobs are still pending), so this file only
 // passes against a binary rebuilt after that change.
 import { strictEqual } from 'node:assert';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
-interface RunResult {
-    status: number | null;
-    stdout: string;
-    stderr: string;
-    marker: string | null;
-}
+import { runCnoFixture, type CnoFixtureResult } from './run-cno-fixture.ts';
 
 /**
  * Prologue every fixture shares: listen, then close and await a promise resolved
@@ -86,29 +76,12 @@ const EPILOGUE = [
     '',
 ].join('\n');
 
-function runFixture(name: string, ...tail: string[]): RunResult {
-    const dir = mkdtempSync(join(tmpdir(), 'cno-loopalive-'));
-    const file = join(dir, `${name}.mjs`);
-    const marker = join(dir, 'marker.txt');
-    try {
-        writeFileSync(file, PRELUDE + tail.join('\n') + EPILOGUE, 'utf8');
-        const r = spawnSync(process.execPath, ['run', file, marker], {
-            encoding: 'utf8',
-            timeout: 60_000,
-        });
-        return {
-            status: r.status,
-            stdout: String(r.stdout ?? ''),
-            stderr: String(r.stderr ?? ''),
-            marker: existsSync(marker) ? readFileSync(marker, 'utf8') : null,
-        };
-    } finally {
-        try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
-    }
+function runFixture(name: string, ...tail: string[]): CnoFixtureResult {
+    return runCnoFixture('cno-loopalive-', name, PRELUDE + tail.join('\n') + EPILOGUE);
 }
 
 /** A missing marker means the child abandoned the work and exited. */
-function assertSettled(label: string, r: RunResult, expected: string): void {
+function assertSettled(label: string, r: CnoFixtureResult, expected: string): void {
     const detail = r.marker === null
         ? ' No marker at all: work started after server.close() was abandoned and the process exited without running it.'
         : '';

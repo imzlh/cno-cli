@@ -31,11 +31,7 @@
  * os.exit() does not drain a queued pipe write.
  */
 import { deepStrictEqual } from 'node:assert';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import process from 'node:process';
+import { runCnoFixture } from './run-cno-fixture.ts';
 
 interface RunResult {
     status: number | null;
@@ -45,24 +41,12 @@ interface RunResult {
 }
 
 function runFixture(name: string, body: string): RunResult {
-    const dir = mkdtempSync(join(tmpdir(), 'cno-ahrej-'));
-    const file = join(dir, `${name}.mjs`);
-    const marker = join(dir, 'marker.json');
-    try {
-        writeFileSync(file, body, 'utf8');
-        const r = spawnSync(process.execPath, ['run', file, marker], {
-            encoding: 'utf8',
-            timeout: 60_000,
-        });
-        const raw = existsSync(marker) ? readFileSync(marker, 'utf8') : '';
-        return {
-            status: r.status,
-            stderr: String(r.stderr ?? ''),
-            seen: raw === '' ? [] : JSON.parse(raw) as string[],
-        };
-    } finally {
-        try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
-    }
+    const result = runCnoFixture('cno-ahrej-', name, body);
+    return {
+        status: result.status,
+        stderr: result.stderr,
+        seen: result.marker === null || result.marker === '' ? [] : JSON.parse(result.marker) as string[],
+    };
 }
 
 /**

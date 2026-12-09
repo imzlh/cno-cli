@@ -37,49 +37,10 @@
  */
 import { ok, strictEqual } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import process from 'node:process';
+import { runCnoFixture } from './run-cno-fixture.ts';
 
-interface RunResult {
-    status: number | null;
-    stdout: string;
-    stderr: string;
-    /** Contents of the marker file the fixture writes, or null if never written. */
-    marker: string | null;
-}
-
-/**
- * Run a fixture as a real child process and report its status.
- *
- * The fixture records "the loop was still running" by writing a marker FILE, not
- * by printing. That is not fastidiousness: os.exit() is libc exit() and does not
- * drain a queued pipe write, so a `console.log` from the last callback before
- * exit is lost when stdout is a pipe — OBSERVED, `MARK: drained` printed on a
- * TTY and captured as empty output from the same program. writeFileSync is
- * synchronous, so the marker cannot be lost that way.
- */
-function runFixture(name: string, body: string): RunResult {
-    const dir = mkdtempSync(join(tmpdir(), 'cno-exitcode-'));
-    const file = join(dir, `${name}.mjs`);
-    const marker = join(dir, 'marker.txt');
-    try {
-        writeFileSync(file, body, 'utf8');
-        const r = spawnSync(process.execPath, ['run', file, marker], {
-            encoding: 'utf8',
-            timeout: 60_000,
-        });
-        return {
-            status: r.status,
-            stdout: String(r.stdout ?? ''),
-            stderr: String(r.stderr ?? ''),
-            marker: existsSync(marker) ? readFileSync(marker, 'utf8') : null,
-        };
-    } finally {
-        try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
-    }
-}
+const runFixture = runCnoFixture.bind(null, 'cno-exitcode-');
 
 /**
  * Prologue every fixture shares.
