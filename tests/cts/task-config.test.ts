@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { loadTasks, TaskRunner } from '../../src/tasks/index.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
@@ -121,4 +121,38 @@ Deno.test('cts task config: task names and lifecycle use only own entries', asyn
         strictEqual(await runner.run('normal'), 0);
         strictEqual(existsSync(joinPaths(root, 'inherited.txt')), false);
     });
+});
+
+Deno.test('cts task runner: post failures leave tasks retryable', async () => {
+    for (const throwing of [false, true]) {
+        await withTaskLock('task-post-retry', async (root, lock) => {
+            let ready = false;
+            const failure = new Error('post task failed');
+            const runner = new TaskRunner({
+                prepare: 'echo dependency >> order.txt',
+                prefoo: 'echo pre >> order.txt',
+                foo: { command: 'echo main >> order.txt', dependencies: ['prepare'] },
+                postfoo: {
+                    get command(): string {
+                        if (ready) return 'echo post >> order.txt';
+                        if (throwing) throw failure;
+                        return 'false';
+                    },
+                    dependencies: ['foo'],
+                },
+                bar: { command: 'echo dependent >> order.txt', dependencies: ['foo'] },
+            }, root, lock, { taskSources: { foo: 'package' } });
+
+            for (const name of ['foo', 'foo', 'bar']) {
+                if (throwing) await rejects(() => runner.run(name), error => error === failure);
+                else strictEqual(await runner.run(name), 1);
+            }
+            ready = true;
+            strictEqual(await runner.run('bar'), 0);
+            strictEqual(await runner.run('foo'), 0);
+            strictEqual(await runner.run('bar'), 0);
+            deepStrictEqual(readFileSync(joinPaths(root, 'order.txt'), 'utf8').trim().split(/\r?\n/),
+                ['dependency', 'pre', 'main', 'main', 'main', 'main', 'post', 'dependent']);
+        });
+    }
 });
