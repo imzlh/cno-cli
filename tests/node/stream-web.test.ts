@@ -4,6 +4,7 @@ import { Duplex, isDisturbed, Readable, Writable } from 'node:stream';
 import * as web from 'node:stream/web';
 import { setImmediate } from 'node:timers';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 type StreamWebExtensions = typeof web & {
     readableFromWeb(stream: ReadableStream, options?: { objectMode?: boolean }): Readable;
@@ -314,6 +315,7 @@ Deno.test('stream.web: duplexFromWeb bridges a TransformStream', async () => {
     });
     const duplex = streamWeb.duplexFromWeb(transform, { objectMode: true });
     const chunks: string[] = [];
+    const closed = new Promise<void>(resolve => duplex.once('close', resolve));
 
     await new Promise<void>((resolve, reject) => {
         duplex.on('data', chunk => chunks.push(String(chunk)));
@@ -323,34 +325,102 @@ Deno.test('stream.web: duplexFromWeb bridges a TransformStream', async () => {
         duplex.end('b');
     });
 
+    await withTimeout(closed, 1000, 'Web duplex completion');
     deepStrictEqual(chunks, ['A', 'B']);
 });
 
 Deno.test('stream.web: duplexFromWeb propagates destroy to both Web sides', async () => {
-    const reason = new Error('duplex aborted');
-    let cancelReason: unknown;
-    let abortReason: unknown;
-    const readable = new ReadableStream({
-        start() {},
-        cancel(value) { cancelReason = value; },
-    });
-    const writable = new WritableStream({
-        abort(value) { abortReason = value; },
-    });
-    const duplex = streamWeb.duplexFromWeb({ readable, writable });
-    let observedError: unknown;
-    const closed = new Promise<void>((resolve) => {
-        duplex.once('error', error => {
-            observedError = error;
+    for (const reason of [undefined, new Error('duplex aborted')]) {
+        const cancelEntered = Promise.withResolvers<void>();
+        const abortEntered = Promise.withResolvers<void>();
+        const cancelGate = Promise.withResolvers<void>();
+        const abortGate = Promise.withResolvers<void>();
+        const cancelReasons: unknown[] = [];
+        const abortReasons: unknown[] = [];
+        const events: string[] = [];
+        const errors: unknown[] = [];
+        const readable = new ReadableStream({
+            cancel(value) {
+                cancelReasons.push(value);
+                cancelEntered.resolve();
+                return cancelGate.promise;
+            },
         });
-        duplex.once('close', resolve);
-    });
+        const writable = new WritableStream({
+            close() { events.push('sink-close'); },
+            abort(value) {
+                abortReasons.push(value);
+                abortEntered.resolve();
+                return abortGate.promise;
+            },
+        });
+        const duplex = Duplex.fromWeb({ readable, writable });
+        duplex.on('error', error => {
+            errors.push(error);
+            events.push('error');
+        });
+        const closed = new Promise<void>(resolve => duplex.once('close', () => {
+            events.push('close');
+            resolve();
+        }));
+        try {
+            duplex.resume();
+            duplex.destroy(reason);
+            duplex.destroy(new Error('second destroy'));
+            await withTimeout(Promise.all([cancelEntered.promise, abortEntered.promise]), 1000, 'Web duplex cancellation');
+            deepStrictEqual(events, []);
+            strictEqual(duplex.closed, false);
+            cancelGate.resolve();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            strictEqual(duplex.closed, false, 'Node close waits for both Web sides');
+            if (reason) abortGate.reject(new Error('Web abort failed'));
+            else abortGate.resolve();
+            await withTimeout(closed, 1000, 'Web duplex destroy');
+            deepStrictEqual(events, reason ? ['error', 'close'] : ['close']);
+            deepStrictEqual(errors, reason ? [reason] : []);
+            deepStrictEqual(cancelReasons, [reason]);
+            deepStrictEqual(abortReasons, [reason]);
+            strictEqual(readable.locked, true);
+            strictEqual(writable.locked, true);
+        } finally {
+            cancelGate.resolve();
+            abortGate.resolve();
+            duplex.destroy();
+        }
+    }
+});
 
-    duplex.destroy(reason);
-    await closed;
-    strictEqual(observedError, reason);
-    strictEqual(cancelReason, reason);
-    strictEqual(abortReason, reason);
-    strictEqual(readable.locked, true);
-    strictEqual(writable.locked, true);
+Deno.test('stream.web: duplexFromWeb observes Web errors without pending I/O', async () => {
+    for (const side of ['readable', 'writable'] as const) {
+        for (const beforeAdaptation of [false, true]) {
+            const reason = new Error(`${side} failed`);
+            let controller!: ReadableStreamDefaultController | WritableStreamDefaultController;
+            let oppositeAbort: unknown;
+            let oppositeCancel: unknown;
+            const writable = new WritableStream({
+                start(value) { if (side === 'writable') controller = value; },
+                abort(value) { oppositeAbort = value; },
+            });
+            const source = new ReadableStream({
+                start(value) { if (side === 'readable') controller = value; },
+                cancel(value) { oppositeCancel = value; },
+            });
+            if (beforeAdaptation) controller.error(reason);
+            const duplex = Duplex.fromWeb({ readable: source, writable });
+            const errors: unknown[] = [];
+            duplex.on('error', error => errors.push(error));
+            const closed = new Promise<void>(resolve => duplex.once('close', resolve));
+            try {
+                if (!beforeAdaptation) controller.error(reason);
+                await withTimeout(closed, 1000, `${side} failure`);
+                deepStrictEqual(errors, [reason]);
+                strictEqual(duplex.errored, reason);
+                strictEqual(duplex.destroyed, true);
+                if (side === 'readable') strictEqual(oppositeAbort, reason);
+                else strictEqual(oppositeCancel, reason);
+            } finally {
+                duplex.destroy();
+            }
+        }
+    }
 });
