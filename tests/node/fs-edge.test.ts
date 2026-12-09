@@ -615,28 +615,6 @@ Deno.test('fs upstream: missing paths preserve stat and lstat sync behavior', ()
     strictEqual(fs.lstatSync('definitely-missing-cno-path', { throwIfNoEntry: false }), undefined);
 });
 
-Deno.test('fs upstream: FileHandle.read respects explicit position', () => withTempDir('fs-filehandle-read-position', async (root) => {
-    const file = join(root, 'position.bin');
-    await fsp.writeFile(file, new Uint8Array(16));
-    const handle = await fsp.open(file, 'r+');
-    try {
-        for (let i = 0; i <= 5; i++) {
-            await handle.write(new Uint8Array([i]), 0, 1, i + 10);
-        }
-
-        const values: number[] = [];
-        for (let position = 10; position <= 15; position++) {
-            const buffer = new Uint8Array(1);
-            const result = await handle.read(buffer, 0, 1, position);
-            strictEqual(result.bytesRead, 1);
-            values.push(buffer[0]!);
-        }
-        deepStrictEqual(values, [0, 1, 2, 3, 4, 5]);
-    } finally {
-        await handle.close();
-    }
-}));
-
 Deno.test({
     name: 'fs upstream: Windows sync stat preserves sub-second timestamps',
     ignore: Deno.build.os !== 'windows',

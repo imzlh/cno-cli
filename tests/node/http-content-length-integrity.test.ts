@@ -17,10 +17,10 @@
 import { strictEqual } from 'node:assert';
 import * as http from 'node:http';
 import { createHash } from 'node:crypto';
-import { createReadStream, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { createReadStream, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { close, listen } from '../_helpers/http-response';
+import { withTempDir } from '../_helpers/temp.ts';
 
 const sha256 = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex');
 
@@ -40,23 +40,22 @@ function makeAsset(): Uint8Array {
     return out;
 }
 
-interface Served {
-    bytes: Uint8Array;
-    contentLength: string | null;
-    contentEncoding: string | null;
-}
-
-async function serveAndFetch(handler: http.RequestListener): Promise<Served> {
-    const server = http.createServer(handler);
+async function assertAssetResponse(send: (response: http.ServerResponse) => void, size = asset.length): Promise<void> {
+    const server = http.createServer((_request, response) => {
+        response.writeHead(200, {
+            'content-type': 'application/javascript',
+            'content-length': String(size),
+        });
+        send(response);
+    });
     const port = await listen(server);
     try {
         const resp = await fetch(`http://127.0.0.1:${port}/index.js`);
         const bytes = new Uint8Array(await resp.arrayBuffer());
-        return {
-            bytes,
-            contentLength: resp.headers.get('content-length'),
-            contentEncoding: resp.headers.get('content-encoding'),
-        };
+        strictEqual(bytes.length, size, 'served byte count must equal the source length');
+        strictEqual(sha256(bytes), assetHash, 'served bytes must hash-match the source');
+        strictEqual(resp.headers.get('content-length'), String(size), 'Content-Length must survive to the client');
+        strictEqual(resp.headers.get('content-encoding'), null, 'server must not auto-compress');
     } finally {
         await close(server);
     }
@@ -65,43 +64,18 @@ async function serveAndFetch(handler: http.RequestListener): Promise<Served> {
 const asset = makeAsset();
 const assetHash = sha256(asset);
 
-Deno.test({ name: 'http: Content-Length + pipe() delivers every byte', timeout: 30000 }, async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'cno-cl-pipe-'));
+Deno.test({ name: 'http: Content-Length + pipe() delivers every byte', timeout: 30000 }, () => withTempDir('cl-pipe', async (dir) => {
     const file = join(dir, 'index.js');
     writeFileSync(file, asset);
-    try {
-        const size = statSync(file).size;
-        strictEqual(size, asset.length, 'fixture must land on disk intact');
-
-        // express.static's exact shape: CL from stat(), body from a piped stream.
-        const served = await serveAndFetch((_req, res) => {
-            res.writeHead(200, {
-                'content-type': 'application/javascript',
-                'content-length': String(size),
-            });
-            createReadStream(file).pipe(res);
-        });
-
-        strictEqual(served.bytes.length, size, 'served byte count must equal the file size');
-        strictEqual(sha256(served.bytes), assetHash, 'served bytes must hash-match the file');
-        // Defect 1: the handler's Content-Length must reach the client. A dropped CL
-        // breaks any length-dependent client, proxy or progress indicator.
-        strictEqual(served.contentLength, String(size), 'Content-Length must survive to the client');
-        // The server must not invent a Content-Encoding the handler did not ask for:
-        // that is what invalidated the Content-Length.
-        strictEqual(served.contentEncoding, null, 'server must not auto-compress');
-    } finally {
-        rmSync(dir, { recursive: true, force: true });
-    }
-});
+    // express.static's exact shape: CL from stat(), body from a piped stream.
+    await assertAssetResponse((response) => {
+        createReadStream(file).pipe(response);
+    }, statSync(file).size);
+}));
 
 Deno.test({ name: 'http: Content-Length + many write() calls delivers every byte', timeout: 30000 }, async () => {
     const size = asset.length;
-    const served = await serveAndFetch((_req, res) => {
-        res.writeHead(200, {
-            'content-type': 'application/javascript',
-            'content-length': String(size),
-        });
+    await assertAssetResponse((res) => {
         // Incremental writes: the shape that a single terminal end(buffer) hid.
         const step = Math.ceil(size / 300);
         for (let off = 0; off < size; off += step) {
@@ -109,17 +83,10 @@ Deno.test({ name: 'http: Content-Length + many write() calls delivers every byte
         }
         res.end();
     });
-
-    strictEqual(served.bytes.length, size, 'served byte count must equal the source length');
-    strictEqual(sha256(served.bytes), assetHash, 'served bytes must hash-match the source');
-    strictEqual(served.contentLength, String(size), 'Content-Length must survive to the client');
-    strictEqual(served.contentEncoding, null, 'server must not auto-compress');
 });
 
 Deno.test({ name: 'http: empty write() must not terminate a Content-Length body', timeout: 30000 }, async () => {
-    const size = asset.length;
-    const served = await serveAndFetch((_req, res) => {
-        res.writeHead(200, { 'content-length': String(size) });
+    await assertAssetResponse((res) => {
         // A zero-length chunked frame is the terminator `0\r\n\r\n`; an empty write
         // must be a no-op on the wire, never an end-of-body signal.
         res.write(new Uint8Array(0));
@@ -128,7 +95,4 @@ Deno.test({ name: 'http: empty write() must not terminate a Content-Length body'
         res.write(asset.subarray(1000));
         res.end();
     });
-
-    strictEqual(served.bytes.length, size, 'empty writes must not truncate the body');
-    strictEqual(sha256(served.bytes), assetHash, 'served bytes must hash-match the source');
 });

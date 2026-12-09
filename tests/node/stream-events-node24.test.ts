@@ -267,41 +267,33 @@ Deno.test('node24 stream: duplexPair applies directional options', () => {
     first.destroy();
 });
 
-Deno.test('node24 stream: duplexPair propagates backpressure in both directions', () => {
+Deno.test('node24 stream: duplexPair retains queued writes under backpressure and supports replies', () => {
     const [left, right] = duplexPair({ objectMode: true, highWaterMark: 1 });
     const callbacks: string[] = [];
     left.on('drain', () => callbacks.push('drain'));
 
     strictEqual(left.write(1, () => callbacks.push('one')), false);
     strictEqual(left.write(2, () => callbacks.push('two')), false);
-    strictEqual(left.writableLength, 2);
+    strictEqual(left.write(3, () => callbacks.push('three')), false);
+    strictEqual(left.writableLength, 3);
     strictEqual(right.readableLength, 1);
 
     strictEqual(right.read(), 1);
     deepStrictEqual(callbacks, ['one']);
-    strictEqual(left.writableLength, 1);
+    strictEqual(left.writableLength, 2);
     strictEqual(right.readableLength, 1);
 
     strictEqual(right.read(), 2);
-    deepStrictEqual(callbacks, ['one', 'drain', 'two']);
+    deepStrictEqual(callbacks, ['one', 'two']);
+    strictEqual(left.writableLength, 1);
+    strictEqual(right.readableLength, 1);
+
+    strictEqual(right.read(), 3);
+    deepStrictEqual(callbacks, ['one', 'two', 'drain', 'three']);
     strictEqual(left.writableLength, 0);
 
     right.write('reply');
     strictEqual(left.read(), 'reply');
-    left.destroy();
-});
-
-Deno.test('node24 stream: duplexPair retains every queued write under pressure', () => {
-    const [left, right] = duplexPair({ objectMode: true, highWaterMark: 1 });
-    const callbacks: number[] = [];
-    strictEqual(left.write(1, () => callbacks.push(1)), false);
-    strictEqual(left.write(2, () => callbacks.push(2)), false);
-    strictEqual(left.write(3, () => callbacks.push(3)), false);
-
-    strictEqual(right.read(), 1);
-    strictEqual(right.read(), 2);
-    strictEqual(right.read(), 3);
-    deepStrictEqual(callbacks, [1, 2, 3]);
     left.destroy();
 });
 
