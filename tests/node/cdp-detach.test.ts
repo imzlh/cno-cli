@@ -46,38 +46,28 @@ function newFetchDomain() {
     return { dispatcher, settled, domain };
 }
 
-Deno.test('console detach: buffering resumes so a reattaching frontend sees output', async () => {
+Deno.test('console detach: attach preserves the backlog and detach resumes buffering', async () => {
     const dispatcher = new CDPDispatcher();
     const emitted: string[] = [];
     const domain = new ConsoleDomain(dispatcher, (method) => emitted.push(method));
 
-    await dispatcher.dispatch('Console.enable', {});
-    domain.onConsole('log', [{ type: 'string', value: 'attached' }], 1);
-    strictEqual(emitted.length, 1);
-
-    // `enabled` is per-session state in V8. Left set after a detach, every message
-    // emitted while nobody is attached goes to a dead sink and is lost, so the next
-    // frontend opens on an empty console.
-    domain.setConnected(false);
-    domain.onConsole('log', [{ type: 'string', value: 'detached' }], 2);
-    strictEqual(emitted.length, 1, 'a detached console must not emit');
-
-    await dispatcher.dispatch('Console.enable', {});
-    strictEqual(emitted.length, 2, 'the message buffered while detached must be replayed');
-});
-
-Deno.test('console detach: setConnected(true) does not clear the backlog', async () => {
-    const dispatcher = new CDPDispatcher();
-    const emitted: string[] = [];
-    const domain = new ConsoleDomain(dispatcher, (method) => emitted.push(method));
-
-    // Messages logged before any frontend attaches must survive the attach itself;
-    // only Console.enable drains the backlog.
     domain.onConsole('log', [{ type: 'string', value: 'early' }], 1);
     domain.setConnected(true);
     strictEqual(emitted.length, 0);
     await dispatcher.dispatch('Console.enable', {});
     strictEqual(emitted.length, 1, 'early output must be replayed on enable');
+    domain.onConsole('log', [{ type: 'string', value: 'attached' }], 2);
+    strictEqual(emitted.length, 2);
+
+    // `enabled` is per-session state in V8. Left set after a detach, every message
+    // emitted while nobody is attached goes to a dead sink and is lost, so the next
+    // frontend opens on an empty console.
+    domain.setConnected(false);
+    domain.onConsole('log', [{ type: 'string', value: 'detached' }], 3);
+    strictEqual(emitted.length, 2, 'a detached console must not emit');
+
+    await dispatcher.dispatch('Console.enable', {});
+    strictEqual(emitted.length, 3, 'the message buffered while detached must be replayed');
 });
 
 Deno.test('fetch detach: every paused request is released', async () => {
