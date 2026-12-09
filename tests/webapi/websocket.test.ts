@@ -1,6 +1,7 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
-import type { Server as NetServer } from 'node:net';
+import type { Server as NetServer, Socket } from 'node:net';
 import { isLoopbackPermissionError } from '../_helpers/network.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 // ============================================================================
 // WebSocket — state machine + echo over a real local server
@@ -188,6 +189,36 @@ Deno.test({ name: 'WebSocket: close while connecting cannot leave CLOSING or reo
     strictEqual(ws.readyState, WebSocket.CLOSED);
     strictEqual(event.code, 1006);
     strictEqual(event.wasClean, false);
+});
+
+Deno.test({ name: 'WebSocket: close cancels a pending secure handshake', timeout: 5000 }, async () => {
+    const { createServer } = require('node:net') as typeof import('node:net');
+    let accepted: Socket | null = null;
+    let receiveClientHello!: () => void;
+    const clientHello = new Promise<void>(resolve => { receiveClientHello = resolve; });
+    const server = createServer(socket => {
+        accepted = socket;
+        socket.on('error', () => {});
+        socket.once('data', receiveClientHello);
+    });
+    await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = (server.address() as { port: number }).port;
+    const ws = new WebSocket(`wss://127.0.0.1:${port}/`);
+    ws.onerror = () => {};
+    const closed = new Promise<CloseEvent>(resolve => { ws.onclose = resolve; });
+    try {
+        await withTimeout(clientHello, 2000, 'WSS client hello');
+        const peerClosed = new Promise<void>(resolve => accepted?.once('close', resolve));
+        ws.close();
+        await withTimeout(Promise.all([closed, peerClosed]), 1000, 'WSS cancellation');
+        strictEqual(ws.readyState, WebSocket.CLOSED);
+    } finally {
+        accepted?.destroy();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+    }
 });
 
 Deno.test('WebSocket upstream: close validates custom code and reason before sending', () => {
