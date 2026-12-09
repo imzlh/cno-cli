@@ -25,7 +25,7 @@ import { WASI } from 'node:wasi';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { uleb, str, vec, section, moduleBytes, funcType as ftype, body } from '../_helpers/wasm.ts';
+import { buildWasiProbe } from './wasi-probe.ts';
 
 /* A drive letter is a Windows notion, but the guest-side check must refuse it
  * wherever the host runs: the vector is the input shape, not the host OS. */
@@ -37,52 +37,12 @@ function driveAbsolutePath(hostPath: string, separator: '/' | '\\'): string {
     return separator === '/' ? absolute : absolute.replace(/\//g, '\\');
 }
 
-const I32 = 0x7f, I64 = 0x7e;
-const W = 'wasi_snapshot_preview1';
-
 interface Probe {
     memory: WebAssembly.Memory;
     w_path_open: (dirfd: number, dirflags: number, p: number, plen: number, oflags: number, base: bigint, inh: bigint, fdflags: number, fdOut: number) => number;
     w_fd_read: (fd: number, iovs: number, iovsLen: number, nreadOut: number) => number;
     w_fd_close: (fd: number) => number;
     w_path_filestat_get: (dirfd: number, flags: number, p: number, plen: number, out: number) => number;
-}
-
-function buildProbe(): Uint8Array {
-    const sigs = [
-        ftype([I32, I32, I32, I32, I32, I64, I64, I32, I32], [I32]), // 0 path_open
-        ftype([I32, I32, I32, I32], [I32]),                          // 1 fd_read
-        ftype([I32], [I32]),                                         // 2 fd_close
-        ftype([I32, I32, I32, I32, I32], [I32]),                     // 3 path_filestat_get
-        ftype([], []),                                               // 4 _start
-    ];
-    const imports = [
-        [...str(W), ...str('path_open'), 0x00, 0],
-        [...str(W), ...str('fd_read'), 0x00, 1],
-        [...str(W), ...str('fd_close'), 0x00, 2],
-        [...str(W), ...str('path_filestat_get'), 0x00, 3],
-    ];
-    const fwd = (nparams: number, target: number): number[] => {
-        const code: number[] = [];
-        for (let i = 0; i < nparams; i++) code.push(0x20, ...uleb(i));
-        code.push(0x10, ...uleb(target));
-        return body([], code);
-    };
-    return moduleBytes(
-        section(1, vec(sigs)),
-        section(2, vec(imports)),
-        section(3, vec([[0], [1], [2], [3], [4]])),
-        section(5, vec([[0x00, 2]])),
-        section(7, vec([
-            [...str('w_path_open'), 0x00, 4],
-            [...str('w_fd_read'), 0x00, 5],
-            [...str('w_fd_close'), 0x00, 6],
-            [...str('w_path_filestat_get'), 0x00, 7],
-            [...str('_start'), 0x00, 8],
-            [...str('memory'), 0x02, 0],
-        ])),
-        section(10, vec([fwd(9, 0), fwd(4, 1), fwd(1, 2), fwd(5, 3), body([], [])])),
-    );
 }
 
 const RIGHTS = 2n | 64n | 8192n | 0x4000n | 0x20n | 0x8n | 0x40000n | 0x1000000n;
@@ -108,7 +68,7 @@ function probe(sb: Sandbox): Probe {
         preopens: { '/jail': sb.jail },
         returnOnExit: true,
     });
-    const inst = new WebAssembly.Instance(new WebAssembly.Module(buildProbe()), w.getImportObject());
+    const inst = new WebAssembly.Instance(new WebAssembly.Module(buildWasiProbe(false)), w.getImportObject());
     w.start(inst);
     return inst.exports as unknown as Probe;
 }

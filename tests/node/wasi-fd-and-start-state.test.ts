@@ -30,15 +30,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { uleb, sleb, str, vec, section, moduleBytes, funcType as ftype, body } from '../_helpers/wasm.ts';
+import { buildWasiProbe } from './wasi-probe.ts';
 
-const I32 = 0x7f, I64 = 0x7e;
+const I32 = 0x7f;
 const W = 'wasi_snapshot_preview1';
 
-/*
- * A probe module that re-exports the WASI calls it imports, so the host can
- * drive each syscall with arbitrary arguments instead of baking one scenario
- * into the wasm. `entry` is the exported entry point name.
- */
 interface Probe {
     memory: WebAssembly.Memory;
     w_path_open: (dirfd: number, dirflags: number, p: number, plen: number, oflags: number, base: bigint, inh: bigint, fdflags: number, fdOut: number) => number;
@@ -47,50 +43,6 @@ interface Probe {
     w_fd_fdstat_get: (fd: number, out: number) => number;
     w_path_filestat_get: (dirfd: number, flags: number, p: number, plen: number, out: number) => number;
     [k: string]: unknown;
-}
-function buildProbe(entry: string): Uint8Array {
-    /* import order fixes the func indices: 0..4 imports, then locals. */
-    const sigs = [
-        ftype([I32, I32, I32, I32, I32, I64, I64, I32, I32], [I32]), // 0 path_open
-        ftype([I32, I32, I32, I32], [I32]),                          // 1 fd_read
-        ftype([I32], [I32]),                                         // 2 fd_close
-        ftype([I32, I32], [I32]),                                    // 3 fd_fdstat_get
-        ftype([I32, I32, I32, I32, I32], [I32]),                     // 4 path_filestat_get
-        ftype([], []),                                               // 5 entry
-    ];
-    const imports = [
-        [...str(W), ...str('path_open'), 0x00, 0],
-        [...str(W), ...str('fd_read'), 0x00, 1],
-        [...str(W), ...str('fd_close'), 0x00, 2],
-        [...str(W), ...str('fd_fdstat_get'), 0x00, 3],
-        [...str(W), ...str('path_filestat_get'), 0x00, 4],
-    ];
-    /* Forwarding wrapper: push every param in order, then call the import. */
-    const fwd = (nparams: number, target: number): number[] => {
-        const code: number[] = [];
-        for (let i = 0; i < nparams; i++) code.push(0x20, ...uleb(i));
-        code.push(0x10, ...uleb(target));
-        return body([], code);
-    };
-    return moduleBytes(
-        section(1, vec(sigs)),
-        section(2, vec(imports)),
-        section(3, vec([[0], [1], [2], [3], [4], [5]])),  // 6 local funcs, types in order
-        section(5, vec([[0x00, 2]])),                     // memory, 2 pages
-        section(7, vec([
-            [...str('w_path_open'), 0x00, 5],
-            [...str('w_fd_read'), 0x00, 6],
-            [...str('w_fd_close'), 0x00, 7],
-            [...str('w_fd_fdstat_get'), 0x00, 8],
-            [...str('w_path_filestat_get'), 0x00, 9],
-            [...str(entry), 0x00, 10],
-            [...str('memory'), 0x02, 0],
-        ])),
-        section(10, vec([
-            fwd(9, 0), fwd(4, 1), fwd(1, 2), fwd(2, 3), fwd(5, 4),
-            body([], []),                                  // entry: no-op
-        ])),
-    );
 }
 
 /* Rights must be a realistic subset: node validates the requested rights
@@ -116,7 +68,7 @@ function startProbe(sb: Sandbox, opts: Record<string, unknown> = {}): { w: WASI;
         returnOnExit: true,
         ...opts,
     });
-    const inst = new WebAssembly.Instance(new WebAssembly.Module(buildProbe('_start')), w.getImportObject());
+    const inst = new WebAssembly.Instance(new WebAssembly.Module(buildWasiProbe(true)), w.getImportObject());
     w.start(inst);
     return { w, x: inst.exports as unknown as Probe };
 }
