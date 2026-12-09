@@ -25,13 +25,7 @@ const INITIAL_PAUSE_SETTLE_MS = 50
  */
 const UNENABLED_PAUSE_GRACE_MS = 2000
 
-interface KnownScript {
-	scriptId: string
-	url: string
-	/** Host/VFS localPath when it differs from scriptId (CJS frames use this). */
-	sourcePath?: string
-	length?: number
-	endLine?: number
+interface KnownScript extends ScriptParsedPayload {
 	normalizedUrl: string
 	normalizedScriptId: string
 	normalizedSourcePath?: string
@@ -180,7 +174,10 @@ export class DebuggerDomain {
 		})
 
 		dispatcher.register('Debugger.setPauseOnExceptions', (p) => {
-			const state = this.pauseOnExceptionsStateFrom(requiredString(p, 'state'))
+			const state = requiredString(p, 'state')
+			if (state !== 'none' && state !== 'caught' && state !== 'uncaught' && state !== 'all') {
+				throw new CDPError(CdpErrorCode.InvalidParams, `Unsupported pause-on-exceptions state: ${state}`)
+			}
 			if (this.pauseOnExceptionsState === state) return {}
 			this.pauseOnExceptionsState = state
 			return this.rpc.call('setExceptionBreakpoint', { state })
@@ -545,18 +542,6 @@ export class DebuggerDomain {
 		if (this.pendingPausedTimer == null) return
 		timers.clearTimeout(this.pendingPausedTimer)
 		this.pendingPausedTimer = null
-	}
-
-	private pauseOnExceptionsStateFrom(state: string): PauseOnExceptionsState {
-		switch (state) {
-			case 'none':
-			case 'caught':
-			case 'uncaught':
-			case 'all':
-				return state
-			default:
-				throw new CDPError(CdpErrorCode.InvalidParams, `Unsupported pause-on-exceptions state: ${state}`)
-		}
 	}
 
 	// CDP lineNumber is 0-based; negative or non-integer is InvalidParams.
