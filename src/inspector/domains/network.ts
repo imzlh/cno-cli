@@ -336,13 +336,7 @@ export class NetworkDomain {
 				const requestHeadersText = t?.requestHeadersText ?? this.buildRequestHeadersText(meta?.method ?? 'GET', url, requestHeaders, conn?.httpVersion)
 				const actualRequestHeaders = data.source === 'fetch' ? this.headersTextToRecord(requestHeadersText, requestHeaders) : requestHeaders
 				if (data.source === 'fetch') {
-					this.event('Network.requestWillBeSentExtraInfo', {
-						requestId: data.requestId,
-						associatedCookies: [],
-						headers: actualRequestHeaders,
-						connectTiming: { requestTime: start },
-						siteHasCookieInOtherPartition: false,
-					})
+					this.emitRequestExtraInfo(data.requestId, actualRequestHeaders, start)
 				}
 				if (data.source === 'serve' && (this.wsUpgradeRequests.has(data.requestId) || !this.announced.has(data.requestId))) break
 				this.emitNetworkResponse(data, resourceType, {
@@ -492,17 +486,21 @@ export class NetworkDomain {
 			})
 			// Fetch reports the actual wire request headers with its response.
 			if (data.source === 'serve') {
-				this.event('Network.requestWillBeSentExtraInfo', {
-					requestId: data.requestId,
-					associatedCookies: [],
-					headers: data.headers,
-					connectTiming: { requestTime: data.timestamp },
-					siteHasCookieInOtherPartition: false,
-				})
+				this.emitRequestExtraInfo(data.requestId, data.headers, data.timestamp)
 			}
 		}
 		// A workload where nothing completes must still evict stale requests.
 		this.cleanupStaleEntries(data.timestamp)
+	}
+
+	private emitRequestExtraInfo(requestId: string, headers: Record<string, string>, requestTime: number): void {
+		this.event('Network.requestWillBeSentExtraInfo', {
+			requestId,
+			associatedCookies: [],
+			headers,
+			connectTiming: { requestTime },
+			siteHasCookieInOtherPartition: false,
+		})
 	}
 
 	private emitNetworkResponse(
