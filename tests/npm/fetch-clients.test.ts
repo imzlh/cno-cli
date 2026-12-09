@@ -1,38 +1,5 @@
 import { ok, strictEqual } from 'node:assert';
-import { createServer } from 'node:http';
-import { withServer } from '../_helpers/network.ts';
-
-async function withBehaviorServer(fn: (baseUrl: string) => Promise<void>): Promise<void> {
-    const server = createServer((req, res) => {
-        if (req.url === '/redirect') {
-            res.writeHead(302, { location: '/final' });
-            res.end();
-            return;
-        }
-        if (req.url === '/final') {
-            res.writeHead(200, { 'content-type': 'text/plain' });
-            res.end('redirect-ok');
-            return;
-        }
-        if (req.url === '/echo') {
-            const chunks: Buffer[] = [];
-            req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-            req.on('end', () => {
-                res.writeHead(200, { 'content-type': 'application/json' });
-                res.end(JSON.stringify({
-                    method: req.method,
-                    contentType: req.headers['content-type'],
-                    body: Buffer.concat(chunks).toString('utf8'),
-                }));
-            });
-            return;
-        }
-        res.writeHead(404);
-        res.end('missing');
-    });
-
-    await withServer(server, (port) => fn(`http://127.0.0.1:${port}`));
-}
+import { withHttpServer } from './_http.ts';
 
 Deno.test({ name: 'fetch clients: parse GET JSON, send POST bodies, and follow redirects', timeout: 30000 }, async () => {
     const nodeFetch2Mod = await import('npm:node-fetch@2');
@@ -46,7 +13,7 @@ Deno.test({ name: 'fetch clients: parse GET JSON, send POST bodies, and follow r
         ['cross-fetch', crossFetchMod.fetch ?? crossFetchMod.default ?? crossFetchMod],
     ];
 
-    await withBehaviorServer(async (baseUrl) => {
+    await withHttpServer(async (baseUrl) => {
         for (const [name, fetchFn] of clients) {
             const getResponse = await fetchFn(`${baseUrl}/echo`);
             strictEqual(getResponse.status, 200, `${name} GET should succeed`);
@@ -67,5 +34,5 @@ Deno.test({ name: 'fetch clients: parse GET JSON, send POST bodies, and follow r
             strictEqual(echo.body, `${name}-payload`, `${name} should send request body`);
             ok(String(echo.contentType).includes('text/plain'), `${name} should send content-type header`);
         }
-    });
+    }, '/final');
 });

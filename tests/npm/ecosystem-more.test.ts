@@ -1,41 +1,9 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
-import { createServer, request } from 'node:http';
+import { request } from 'node:http';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { withServer } from '../_helpers/network';
 import { withTempDir } from '../_helpers/temp';
-
-async function withHttpServer(fn: (baseUrl: string) => Promise<void>): Promise<void> {
-    const server = createServer((req, res) => {
-        if (req.url === '/redirect') {
-            res.writeHead(302, { location: '/json' });
-            res.end();
-            return;
-        }
-        if (req.url === '/json') {
-            res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ ok: true, method: req.method }));
-            return;
-        }
-        if (req.url === '/echo') {
-            const chunks: Buffer[] = [];
-            req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-            req.on('end', () => {
-                res.writeHead(200, { 'content-type': 'application/json' });
-                res.end(JSON.stringify({
-                    method: req.method,
-                    contentType: req.headers['content-type'],
-                    body: Buffer.concat(chunks).toString('utf8'),
-                }));
-            });
-            return;
-        }
-        res.writeHead(404);
-        res.end('missing');
-    });
-
-    await withServer(server, (port) => fn(`http://127.0.0.1:${port}`));
-}
+import { withHttpServer } from './_http.ts';
 
 Deno.test({ name: 'axios and got: follow redirects and send JSON bodies', timeout: 60000 }, async () => {
     const axiosMod = await import('npm:axios');
