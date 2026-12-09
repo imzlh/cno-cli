@@ -1092,7 +1092,13 @@ export class TaskRunner {
         if (includeLifecycle && isPackageTask) {
             const postName = `post${name}`;
             if (Object.hasOwn(this.tasks, postName)) {
-                return await this.run(postName, [], false);
+                let postCode: number | undefined;
+                try {
+                    postCode = await this.run(postName, [], false);
+                    return postCode;
+                } finally {
+                    if (postCode !== 0) this.done.delete(name);
+                }
             }
         }
 
