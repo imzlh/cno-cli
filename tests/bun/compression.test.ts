@@ -9,16 +9,6 @@ import {
 
 const decoder = new TextDecoder();
 
-Deno.test('bun: compression helpers round-trip gzip and raw deflate', () => {
-    const text = 'Bun compression compatibility payload. '.repeat(64);
-    const input = new TextEncoder().encode(text);
-    const gzip = gzipSync(input);
-    const deflate = deflateSync(input);
-
-    strictEqual(decoder.decode(gunzipSync(gzip)), text);
-    strictEqual(decoder.decode(inflateSync(deflate)), text);
-});
-
 Deno.test('bun: deflateSync uses raw DEFLATE and gzip output is deterministic', () => {
     const deflated = deflateSync('hello');
     strictEqual(Buffer.from(deflated).toString('hex'), 'cb48cdc9c90700');
@@ -124,12 +114,14 @@ Deno.test('bun: compression captures binary input after option coercion', () => 
 
 Deno.test('bun: compression levels, memory level, and strategy reach zlib', () => {
     const input = 'compressible '.repeat(200);
-    const stored = gzipSync(input, { level: 0 });
-    const compressed = gzipSync(input, { level: 9, memLevel: 9, strategy: 0 });
+    const bytes = new TextEncoder().encode(input);
+    const stored = gzipSync(bytes, { level: 0 });
+    const compressed = gzipSync(bytes, { level: 9, memLevel: 9, strategy: 0 });
 
     ok(stored.byteLength > compressed.byteLength);
     strictEqual(decoder.decode(gunzipSync(stored)), input);
     strictEqual(decoder.decode(gunzipSync(compressed)), input);
+    strictEqual(decoder.decode(inflateSync(deflateSync(bytes))), input);
     // Bun truncates level rather than applying the strict integer validation
     // used for memLevel and strategy.
     deepStrictEqual(gzipSync(input, { level: 1.9 }), gzipSync(input, { level: 1 }));

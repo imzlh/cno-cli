@@ -3,6 +3,7 @@ import Bun, { stderr, stdin, stdout } from 'bun';
 import { join } from 'node:path';
 import { chmodSync, closeSync, fstatSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { shadowBufferGetters } from '../_helpers/bun-parser';
 import { withTempDir } from '../_helpers/temp.ts';
 
 const nativeFs = import.meta.use('fs');
@@ -190,16 +191,9 @@ Deno.test({ name: 'bun.file.writer: binary chunks use cross-realm brands and int
                 result.shared = shared;
                 result.sharedView = new Uint8Array(shared, 1, 2);
             }
-            for (const value of Object.values(result)) {
-                for (const property of ['buffer', 'byteOffset', 'byteLength']) {
-                    Object.defineProperty(value, property, {
-                        configurable: true,
-                        get() { throw new Error('shadowed ' + property + ' getter ran'); },
-                    });
-                }
-            }
             return result;
         })()`);
+        for (const value of Object.values(foreign) as object[]) shadowBufferGetters(value);
 
         const path = join(dir, 'binary.bin');
         const sink = Bun.file(path).writer();

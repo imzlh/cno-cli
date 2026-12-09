@@ -1,12 +1,11 @@
-import { deepStrictEqual, doesNotThrow, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
 import { JSONL, parseJSONL, parseJSONLChunk } from '../../cno/src/bun/utils/jsonl.ts';
 import { shadowBufferGetters } from '../_helpers/bun-parser';
-
 const enc = (text: string) => new TextEncoder().encode(text);
 
-Deno.test('bun: JSONL.parse returns each top-level value from LF, CRLF, and blank-line input', () => {
-    deepStrictEqual(JSONL.parse('{"a":1}\n{"b":2}\n'), [{ a: 1 }, { b: 2 }]);
+Deno.test('bun: JSONL.parse returns each top-level value independently of its receiver', () => {
+    deepStrictEqual(JSONL.parse.call(null, '{"a":1}\n{"b":2}\n'), [{ a: 1 }, { b: 2 }]);
     deepStrictEqual(JSONL.parse('{"a":1}\n{"b":2}'), [{ a: 1 }, { b: 2 }]);
     deepStrictEqual(JSONL.parse('{"a":1}\r\n{"b":2}\r\n'), [{ a: 1 }, { b: 2 }]);
     deepStrictEqual(JSONL.parse('\n\n{"a":1}\n\n\n{"b":2}\n\n'), [{ a: 1 }, { b: 2 }]);
@@ -316,8 +315,4 @@ Deno.test('bun: JSONL single-byte EOF classification matches the oracle', () => 
     for (const ch of ['<', '>', '?', '@', '\\', '^', '`', '|', '~', '!', '#', '%', '&', "'", '*', '+', '/']) {
         strictEqual(parseJSONLChunk(ch).error instanceof SyntaxError, true, ch);
     }
-});
-
-Deno.test('bun: JSONL preserves receiver independence', () => {
-    doesNotThrow(() => JSONL.parse.call(null, '1\n'));
 });

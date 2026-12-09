@@ -73,37 +73,25 @@ test('bun: ArrayBufferSink write() accepts SharedArrayBuffer and views over it',
     assert.deepEqual(bytes(sink.end()), [5, 6, 7, 8, 6, 7]);
 });
 
-test('bun: ArrayBufferSink write() copies its input immediately', () => {
-    const source = new Uint8Array([1, 2, 3]);
-    const sink = started();
-    sink.write(source);
-    source.fill(0xff);
-    sink.write(source);
-    assert.deepEqual(bytes(sink.end()), [1, 2, 3, 255, 255, 255]);
-});
-
-test('bun: ArrayBufferSink reads the intrinsic view window without invoking shadowed accessors', () => {
+test('bun: ArrayBufferSink copies intrinsic view windows without using ArrayBuffer.isView', () => {
     const source = new Uint8Array([10, 11, 12, 13]);
     const view = new Uint8Array(source.buffer, 1, 2);
     shadowBufferGetters(view);
     const sink = started();
     assert.equal(sink.write(view), 2);
-    assert.deepEqual(bytes(sink.end()), [11, 12]);
-});
-
-test('bun: ArrayBufferSink write() is unaffected by replacing ArrayBuffer.isView', () => {
+    source.fill(0xff);
+    assert.equal(sink.write(view), 2);
     const original = ArrayBuffer.isView;
     let result: SinkResult;
     try {
         ArrayBuffer.isView = () => { throw new Error('replaced ArrayBuffer.isView'); };
-        const sink = started();
         assert.equal(sink.write(new Uint8Array([20, 21])), 2);
         assert.equal(sink.write(new DataView(new Uint8Array([22, 23]).buffer)), 2);
         result = sink.end();
     } finally {
         ArrayBuffer.isView = original;
     }
-    assert.deepEqual(bytes(result), [20, 21, 22, 23]);
+    assert.deepEqual(bytes(result), [11, 12, 255, 255, 20, 21, 22, 23]);
 });
 
 test('bun: ArrayBufferSink write() rejects unsupported chunks with TypeError', () => {

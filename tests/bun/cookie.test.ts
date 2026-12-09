@@ -116,7 +116,11 @@ Deno.test('bun: CookieMap set merges and delete removes all matching duplicates'
     strictEqual(deleted.has('a'), false);
     deepStrictEqual([...deleted], [['before', 'x'], ['between', 'y'], ['after', 'z']]);
     deepStrictEqual(deleted.toJSON(), { before: 'x', between: 'y', after: 'z' });
-    deepStrictEqual(deleted.toSetCookieHeaders(), ['a=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax']);
+    deleted.delete({ name: 'other', path: '/p', domain: 'example.com' });
+    deepStrictEqual(deleted.toSetCookieHeaders(), [
+        'a=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax',
+        'other=; Domain=example.com; Path=/p; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax',
+    ]);
     deleted.set('a', 'restored');
     strictEqual(deleted.size, 4);
     strictEqual(deleted.get('a'), 'restored');
@@ -223,16 +227,6 @@ Deno.test('bun: CookieMap numeric expires uses Unix seconds', () => {
         throws(() => map.set('q', 'v', { expires }), RangeError);
         strictEqual(map.size, 0);
     }
-});
-
-Deno.test('bun: CookieMap delete emits an expiring Set-Cookie header', () => {
-    const map = new CookieMap('gone=1');
-    map.delete('gone');
-    map.delete({ name: 'other', path: '/p', domain: 'example.com' });
-    deepStrictEqual(map.toSetCookieHeaders(), [
-        'gone=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax',
-        'other=; Domain=example.com; Path=/p; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax',
-    ]);
 });
 
 Deno.test('bun: CookieMap validates names and values', () => {
