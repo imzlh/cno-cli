@@ -5,12 +5,12 @@ import { createRequire } from '../../cno/src/node/module/mod.ts';
 import { createConfig } from '../../cts/src/config.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
 import { ModuleOperation } from '../../cts/src/types.ts';
-import { joinPaths } from '../../cts/src/utils/path.ts';
+import { joinPaths, toFileUrl } from '../../cts/src/utils/path.ts';
 import { createLoaderApplication } from '../../src/loader/application.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
 Deno.test('require.resolve: inspects local state without loading or fetching', async () => {
-    await withTempDir('require-inspection', root => {
+    await withTempDir('require-inspection', async root => {
         const directory = root.replaceAll('\\', '/');
         const filename = joinPaths(directory, 'entry.js');
         const dependency = joinPaths(directory, 'local.js');
@@ -21,20 +21,22 @@ Deno.test('require.resolve: inspects local state without loading or fetching', a
             enableCache: false, enableOxc: false, silent: true,
         }, directory);
         const calls: Array<{ specifier: string; cachedOnly: boolean }> = [];
+        const sourceParents: Array<string | undefined> = [];
         const resolve = application.resolver.resolve;
-        application.resolver.resolve = function (specifier, parent, attributes) {
+        application.resolver.resolve = function (specifier, parent, attributes, sourceParentPath) {
             calls.push({ specifier, cachedOnly: application.config.cachedOnly });
+            sourceParents.push(sourceParentPath);
             if (specifier === 'registry-probe') {
                 throw Object.assign(new Error('registry probe'), {
                     code: application.config.cachedOnly ? 'MODULE_NOT_FOUND' : 'FETCH_PATH',
                 });
             }
-            return resolve.call(this, specifier, parent, attributes);
+            return resolve.call(this, specifier, parent, attributes, sourceParentPath);
         };
         try {
             const require = createRequire(filename);
             strictEqual(require.resolve('./local.js').replaceAll('\\', '/'), dependency);
-            strictEqual(application.runtime.graph.get(dependency), undefined);
+            strictEqual(application.runtime.graph.get(toFileUrl(dependency)), undefined);
             deepStrictEqual(calls, [{ specifier: './local.js', cachedOnly: true }]);
 
             throws(() => require.resolve('registry-probe'), { code: 'MODULE_NOT_FOUND' });
@@ -44,6 +46,17 @@ Deno.test('require.resolve: inspects local state without loading or fetching', a
                 { specifier: 'registry-probe', cachedOnly: false },
             ]);
             strictEqual(application.config.cachedOnly, false);
+
+            const callCount = calls.length;
+            const inline = await application.runtime.evaluateSource(
+                'export const resolved = require.resolve("./local.js");',
+                'inline:require-inspection',
+                { localPath: filename },
+            );
+            strictEqual((inline.resolved as string).replaceAll('\\', '/'), dependency);
+            strictEqual(application.runtime.graph.get(toFileUrl(dependency)), undefined);
+            deepStrictEqual(calls.slice(callCount), [{ specifier: './local.js', cachedOnly: true }]);
+            strictEqual(sourceParents.at(-1), filename);
 
             const count = calls.length;
             for (const specifier of ['fs', 'node:fs', 'node:test']) {

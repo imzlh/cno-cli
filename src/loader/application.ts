@@ -6,6 +6,7 @@ import { LoaderExtensions } from '../../cts/src/extensions/registry';
 import { ImportScanner } from '../../cts/src/import-scanner';
 import { ResolverSourceLoader } from '../../cts/src/load/adapter';
 import { sourceLocationUrl } from '../../cts/src/load/location';
+import type { SourceLocation } from '../../cts/src/load/providers';
 import { LockStore } from '../../cts/src/lock';
 import { registerModuleHooks } from '../../cts/src/module-hooks';
 import { tryLoadOxc, type OxcTranspiler } from '../../cts/src/oxc';
@@ -191,10 +192,11 @@ export function createLoaderApplication(
                 resolveForInspection: (specifier, parent, inspectOptions) => {
                     runtime.assertOpen();
                     parent = nodeParentRef(parent);
-                    let parentURL: string | undefined;
-                    try { parentURL = sourceLocationUrl(runtime.location(parent)); } catch {}
+                    let parentLocation: SourceLocation | undefined;
+                    try { parentLocation = runtime.location(parent); } catch {}
                     return loader.resolveForInspection(specifier, parent, {
-                        parentURL,
+                        parentURL: parentLocation === undefined ? undefined : sourceLocationUrl(parentLocation),
+                        parentLocation,
                         operation: inspectOptions?.esm === true ? ModuleOperation.StaticImport : ModuleOperation.Require,
                         conditions: config.conditions,
                     });
