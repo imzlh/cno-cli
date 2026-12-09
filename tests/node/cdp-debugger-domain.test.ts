@@ -63,7 +63,7 @@ function addScript(h: Harness, scriptId: string, url: string): void {
     h.domain.onScriptParsed({ scriptId, url, length: 10, endLine: 5 } as Parameters<DebuggerDomain['onScriptParsed']>[0]);
 }
 
-Deno.test('debugger: Debugger.enable replays scripts exactly once per session', async () => {
+Deno.test('debugger: enable replays scripts once, again after disable or reconnect', async () => {
     const h = newDomain();
     addScript(h, '/app/a.ts', 'file:///app/a.ts');
     addScript(h, '/app/b.ts', 'file:///app/b.ts');
@@ -74,33 +74,19 @@ Deno.test('debugger: Debugger.enable replays scripts exactly once per session', 
     h.events.length = 0;
     await h.dispatcher.dispatch('Debugger.enable', {});
     strictEqual(h.scriptParsed().length, 0, 'a redundant enable must not re-replay scripts');
-});
-
-Deno.test('debugger: disable then enable does replay, so breakpoints still resolve', async () => {
-    const h = newDomain();
-    addScript(h, '/app/a.ts', 'file:///app/a.ts');
-    await h.dispatcher.dispatch('Debugger.enable', {});
-    strictEqual(h.scriptParsed().length, 1);
 
     await h.dispatcher.dispatch('Debugger.disable', {});
     h.events.length = 0;
     await h.dispatcher.dispatch('Debugger.enable', {});
-    strictEqual(h.scriptParsed().length, 1, 'enable after disable must replay the full script tree');
-});
-
-Deno.test('debugger: a reattaching frontend gets the full script tree again', async () => {
-    const h = newDomain();
-    addScript(h, '/app/a.ts', 'file:///app/a.ts');
     h.domain.setConnected(true);
-    await h.dispatcher.dispatch('Debugger.enable', {});
-    strictEqual(h.scriptParsed().length, 1);
+    strictEqual(h.scriptParsed().length, 2, 'enable after disable must replay the full script tree');
 
     // A socket can detach without Debugger.disable, so reconnect must replay scripts.
     h.domain.setConnected(false);
     h.events.length = 0;
     h.domain.setConnected(true);
     await h.dispatcher.dispatch('Debugger.enable', {});
-    strictEqual(h.scriptParsed().length, 1, 'a reattached frontend must see the scripts again');
+    strictEqual(h.scriptParsed().length, 2, 'a reattached frontend must see the scripts again');
 });
 
 Deno.test('debugger: evaluateOnCallFrame while not paused is a protocol error', async () => {
