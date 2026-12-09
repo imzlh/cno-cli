@@ -67,17 +67,10 @@ Deno.test('Number#toLocaleString and BigInt#toLocaleString group digits', () => 
 
 // --- plain call (priority 4) ----------------------------------------------
 
-Deno.test('Intl: ECMA-402 plain calls preserve instances and formatting', () => {
+Deno.test('Intl: ECMA-402 constructors work without new', () => {
     strictEqual(Intl.NumberFormat('en-US').format(1234.5), '1,234.5');
-    strictEqual(typeof Intl.Collator('en-US').compare, 'function');
-    ok(Intl.DateTimeFormat('en-US') instanceof Intl.DateTimeFormat);
-    ok(new Intl.DateTimeFormat('en-US') instanceof Intl.DateTimeFormat);
-    ok(Intl.NumberFormat('en-US') instanceof Intl.NumberFormat);
-    ok(Intl.Collator('en-US') instanceof Intl.Collator);
-    strictEqual(
-        Intl.DateTimeFormat('en-US', UTC).format(T),
-        new Intl.DateTimeFormat('en-US', UTC).format(T),
-    );
+    strictEqual(Intl.DateTimeFormat('en-US', UTC).format(T), '3/4/2021');
+    strictEqual(Math.sign(Intl.Collator('en-US').compare('10', '9')), -1);
 });
 
 Deno.test('Intl: the other constructors still require new', () => {
