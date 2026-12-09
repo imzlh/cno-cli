@@ -187,10 +187,9 @@ Deno.test('process.dlopen: loads Node-API fixture into module.exports', () => {
     process.dlopen(mod, addon);
 
     ok(mod.exports !== null && typeof mod.exports === 'object', 'exports object set');
-    const exp = mod.exports as { tag?: unknown; hello?: unknown };
+    const exp = mod.exports as { tag: string; hello(): string };
     strictEqual(exp.tag, 'cno-napi-fixture');
-    ok(typeof exp.hello === 'function', 'hello export is a function');
-    strictEqual((exp.hello as () => string)(), 'from-napi');
+    strictEqual(exp.hello(), 'from-napi');
 });
 
 Deno.test('process.dlopen: failed wrap/finalizer keeps native ownership with addon', () => {
@@ -200,9 +199,8 @@ Deno.test('process.dlopen: failed wrap/finalizer keeps native ownership with add
     const mod: { exports?: unknown } = { exports: {} };
     process.dlopen(mod, addon);
     const fn = (mod.exports as {
-        tryFailedAttachment?: (mode: number, target: object) => number;
+        tryFailedAttachment(mode: number, target: object): number;
     }).tryFailedAttachment;
-    ok(typeof fn === 'function');
 
     for (const mode of [0, 1]) {
         const encoded = fn(mode, Object.preventExtensions({}));
@@ -221,9 +219,8 @@ Deno.test('process.dlopen: napi_get_dataview_info ignores shadowed accessors', (
     const mod: { exports?: unknown } = { exports: {} };
     process.dlopen(mod, addon);
     const fn = (mod.exports as {
-        getDataViewInfo?: (view: DataView) => { offset: number; length: number; buffer: ArrayBuffer };
+        getDataViewInfo(view: DataView): { offset: number; length: number; buffer: ArrayBuffer };
     }).getDataViewInfo;
-    ok(typeof fn === 'function');
 
     const bytes = new Uint8Array([10, 20, 30, 40]);
     const view = new DataView(bytes.buffer, 1, 2);
