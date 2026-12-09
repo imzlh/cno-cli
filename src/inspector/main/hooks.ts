@@ -496,41 +496,36 @@ export class Hooks {
 	private handleBodyData(source: 'fetch' | 'serve', i: FetchDataInfo | ServeDataInfo): void {
 		const state = this.bodySources[source]
 		state.totals.set(i.requestId, (state.totals.get(i.requestId) ?? 0) + i.data.byteLength)
-		let data: Uint8Array
-		if (state.live.has(i.requestId)) {
-			data = new Uint8Array(i.data)
-		} else {
-			if (!state.dropped.has(i.requestId)) {
-				let buf = state.buffers.get(i.requestId)
-				if (!buf) {
-					buf = { chunks: [], total: 0, createdAt: Date.now() }
-					state.buffers.set(i.requestId, buf)
-				}
-				if (buf.total + i.data.byteLength > inspectorPreviewBodyBytes) {
-					this.evictOldestBody(state.completed)
-					state.completed.set(i.requestId, { data: this.mergeChunks(buf.chunks), createdAt: Date.now() })
-					state.dropped.add(i.requestId)
-					state.bytes = Math.max(0, state.bytes - buf.total)
-					// Preview truncation keeps a zero-byte placeholder for the 30 s reaper.
-					buf.chunks = []
-					buf.total = 0
-				} else if (this.ensureBodyCapacity(state, i.requestId, i.data.byteLength)) {
-					// Own only bytes that will be retained or forwarded, never a dropped chunk.
-					const copy = new Uint8Array(i.data)
-					buf.chunks.push(copy)
-					buf.total += copy.byteLength
-					state.bytes += copy.byteLength
-					return
-				}
+		const live = state.live.has(i.requestId)
+		if (!live && !state.dropped.has(i.requestId)) {
+			let buf = state.buffers.get(i.requestId)
+			if (!buf) {
+				buf = { chunks: [], total: 0, createdAt: Date.now() }
+				state.buffers.set(i.requestId, buf)
 			}
-			data = new Uint8Array(0)
+			if (buf.total + i.data.byteLength > inspectorPreviewBodyBytes) {
+				this.evictOldestBody(state.completed)
+				state.completed.set(i.requestId, { data: this.mergeChunks(buf.chunks), createdAt: Date.now() })
+				state.dropped.add(i.requestId)
+				state.bytes = Math.max(0, state.bytes - buf.total)
+				// Preview truncation keeps a zero-byte placeholder for the 30 s reaper.
+				buf.chunks = []
+				buf.total = 0
+			} else if (this.ensureBodyCapacity(state, i.requestId, i.data.byteLength)) {
+				// Own only bytes that will be retained or forwarded, never a dropped chunk.
+				const copy = new Uint8Array(i.data)
+				buf.chunks.push(copy)
+				buf.total += copy.byteLength
+				state.bytes += copy.byteLength
+				return
+			}
 		}
 		this.safeEmit(source === 'fetch' ? WorkerEvent.NetFetch : WorkerEvent.NetServe, {
 			ev: NetworkEventKind.Data,
 			source,
 			requestId: i.requestId,
 			timestamp: i.timestamp,
-			data,
+			data: live ? new Uint8Array(i.data) : new Uint8Array(0),
 			byteLength: i.data.byteLength,
 		})
 	}
@@ -610,7 +605,8 @@ export class Hooks {
 		this.lastBufferCleanupTime = now
 		const staleCutoff = now - 120_000
 		const truncCutoff = now - 30_000
-		for (const state of Object.values(this.bodySources)) {
+		const states = Object.values(this.bodySources)
+		for (const state of states) {
 			for (const [id, buf] of state.buffers) {
 				if (buf.createdAt < staleCutoff || (buf.total === 0 && buf.createdAt < truncCutoff)) {
 					this.dropBodyBuffer(state, id)
@@ -619,6 +615,9 @@ export class Hooks {
 					state.dropped.delete(id)
 				}
 			}
+			for (const [id, entry] of state.completed) {
+				if (entry.createdAt < staleCutoff) state.completed.delete(id)
+			}
 		}
 		// Live-streamed ids hold no body buffer, so the loops above never see them;
 		// sweep them by registration timestamp or a lost Done event pins them.
@@ -626,16 +625,10 @@ export class Hooks {
 			if (at >= staleCutoff) continue
 			if (this.bodySources.fetch.buffers.has(id) || this.bodySources.serve.buffers.has(id)) continue
 			this.streamRegisteredAt.delete(id)
-			this.bodySources.fetch.live.delete(id)
-			this.bodySources.serve.live.delete(id)
-			this.bodySources.fetch.dropped.delete(id)
-			this.bodySources.serve.dropped.delete(id)
-			this.bodySources.fetch.totals.delete(id)
-			this.bodySources.serve.totals.delete(id)
-		}
-		for (const state of Object.values(this.bodySources)) {
-			for (const [id, entry] of state.completed) {
-				if (entry.createdAt < staleCutoff) state.completed.delete(id)
+			for (const state of states) {
+				state.live.delete(id)
+				state.dropped.delete(id)
+				state.totals.delete(id)
 			}
 		}
 	}

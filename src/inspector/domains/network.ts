@@ -18,7 +18,6 @@ import {
 	type NetworkEvent,
 	type NetworkDone,
 	type NetworkRequest,
-	type NetworkResponse,
 	type NetWSEvent,
 	type FetchConnection,
 	type NetworkSource,
@@ -339,20 +338,43 @@ export class NetworkDomain {
 					this.emitRequestExtraInfo(data.requestId, actualRequestHeaders, start)
 				}
 				if (data.source === 'serve' && (this.wsUpgradeRequests.has(data.requestId) || !this.announced.has(data.requestId))) break
-				this.emitNetworkResponse(data, resourceType, {
-					url,
-					statusText: data.source === 'serve' ? data.statusText ?? statusText(data.status) : statusText(data.status),
+				const context = data.source === 'serve' ? SERVE_CONTEXT : FETCH_CONTEXT
+				this.event('Network.responseReceived', {
+					requestId: data.requestId,
+					loaderId: context.loaderId,
+					timestamp: data.timestamp,
+					type: resourceType,
+					frameId: context.frameId,
+					hasExtraInfo: true,
+					response: {
+						status: data.status,
+						headers: data.headers,
+						fromDiskCache: false,
+						fromServiceWorker: false,
+						encodedDataLength: 0,
+						url,
+						statusText: data.source === 'serve' ? data.statusText ?? statusText(data.status) : statusText(data.status),
+						headersText: responseHeadersText,
+						requestHeaders: actualRequestHeaders,
+						requestHeadersText,
+						mimeType: t?.contentType ?? this.headerValue(data.headers, 'content-type') ?? '',
+						connectionReused: (t?.numConnects ?? 1) === 0,
+						connectionId: conn ? this.connectionId(conn) : 0,
+						remoteIPAddress: conn?.remoteIPAddress ?? '',
+						remotePort: conn?.remotePort ?? 0,
+						protocol: data.source === 'fetch' ? protocolFromVersion(conn?.httpVersion) : 'http/1.1',
+						securityState: data.source === 'fetch' ? this.securityState(url, t?.sslVerifyResult) : url.startsWith('https:') ? 'secure' : 'neutral',
+						timing: data.source === 'fetch' ? this.buildTiming(start, conn) : this.buildServeTiming(start, timestamp),
+					},
+				})
+				this.event('Network.responseReceivedExtraInfo', {
+					requestId: data.requestId,
+					blockedCookies: [],
+					headers: data.headers,
 					headersText: responseHeadersText,
-					requestHeaders: actualRequestHeaders,
-					requestHeadersText,
-					mimeType: t?.contentType ?? this.headerValue(data.headers, 'content-type') ?? '',
-					connectionReused: (t?.numConnects ?? 1) === 0,
-					connectionId: conn ? this.connectionId(conn) : 0,
-					remoteIPAddress: conn?.remoteIPAddress ?? '',
-					remotePort: conn?.remotePort ?? 0,
-					protocol: data.source === 'fetch' ? protocolFromVersion(conn?.httpVersion) : 'http/1.1',
-					securityState: data.source === 'fetch' ? this.securityState(url, t?.sslVerifyResult) : url.startsWith('https:') ? 'secure' : 'neutral',
-					timing: data.source === 'fetch' ? this.buildTiming(start, conn) : this.buildServeTiming(start, timestamp),
+					resourceIPAddressSpace: 'Unknown',
+					statusCode: data.status,
+					exemptedCookies: [],
 				})
 				break
 			}
@@ -500,39 +522,6 @@ export class NetworkDomain {
 			headers,
 			connectTiming: { requestTime },
 			siteHasCookieInOtherPartition: false,
-		})
-	}
-
-	private emitNetworkResponse(
-		data: NetworkResponse,
-		resourceType: string,
-		response: Record<string, unknown> & { headersText: string },
-	): void {
-		const context = data.source === 'serve' ? SERVE_CONTEXT : FETCH_CONTEXT
-		this.event('Network.responseReceived', {
-			requestId: data.requestId,
-			loaderId: context.loaderId,
-			timestamp: data.timestamp,
-			type: resourceType,
-			frameId: context.frameId,
-			hasExtraInfo: true,
-			response: {
-				status: data.status,
-				headers: data.headers,
-				fromDiskCache: false,
-				fromServiceWorker: false,
-				encodedDataLength: 0,
-				...response,
-			},
-		})
-		this.event('Network.responseReceivedExtraInfo', {
-			requestId: data.requestId,
-			blockedCookies: [],
-			headers: data.headers,
-			headersText: response.headersText,
-			resourceIPAddressSpace: 'Unknown',
-			statusCode: data.status,
-			exemptedCookies: [],
 		})
 	}
 
