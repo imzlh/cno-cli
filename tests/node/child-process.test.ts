@@ -783,15 +783,33 @@ Deno.test({ name: 'child_process: execFileSync/execSync error carries the spawnS
     }, 'missing command must throw');
 });
 
-Deno.test({ name: 'child_process upstream: kill can be called repeatedly without throwing', timeout: 10000 }, () => withForkScript('child-process-kill-repeat', 'setInterval(() => {}, 1000);\n', async (child) => {
+Deno.test({ name: 'child_process: kill can escalate after an ignored signal', timeout: 10000, ignore: Deno.build.os === 'windows' }, () => withForkScript('child-process-kill-escalation', `
+    process.on('SIGTERM', () => {});
+    process.send('ready');
+    setInterval(() => {}, 1000);
+`, async (child) => {
     try {
         const closed = new Promise<void>((resolve, reject) => {
             child.on('error', reject);
             child.on('close', () => resolve());
         });
-        strictEqual(child.kill(), true);
-        strictEqual(child.kill(), false);
+        await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('child did not become ready')), 5000);
+            child.on('error', (error) => { clearTimeout(timer); reject(error); });
+            child.on('message', (message) => {
+                if (message === 'ready') {
+                    clearTimeout(timer);
+                    resolve();
+                }
+            });
+        });
+        strictEqual(child.kill('SIGTERM'), true);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        strictEqual(child.exitCode, null);
+        strictEqual(child.signalCode, null);
+        strictEqual(child.kill('SIGKILL'), true);
         await closed;
+        strictEqual(child.signalCode, 'SIGKILL');
     } finally {
         try { child.kill('SIGKILL'); } catch {}
     }
