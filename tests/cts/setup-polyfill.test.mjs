@@ -36,6 +36,7 @@ async function compile(revision) {
                         '../../cno/src/utils/path': ['normalize', 'resolvePath', 'pathParents', 'dirname', 'join', 'toPosixPath'],
                         '../../cts/src/utils/log': ['log'],
                         '../../cts/src/utils/misc': ['isRecord'],
+                        '../../cts/src/utils/yield': ['yieldEventLoop'],
                         '../env': ['readEnv'],
                     };
                     plugin.onResolve({ filter: /./ }, args => Object.hasOwn(exports, args.path)
@@ -63,6 +64,8 @@ async function fixture(t, revision = REVISION_A, root, options = {}) {
     }
     const cacheDir = path.join(root, 'cache');
     const requests = [];
+    const logs = [];
+    const errors = [];
     let failDownload = false;
     let failRawPath = options.failRawPath ?? null;
     let failPublishRename = false;
@@ -81,7 +84,10 @@ async function fixture(t, revision = REVISION_A, root, options = {}) {
             pid: process.pid, args: ['cno'],
             uname: () => ({ sysname: process.platform === 'win32' ? 'Windows_NT' : 'Linux' }),
         },
-        console: { log() {}, error() {} },
+        console: {
+            log: (...values) => logs.push(values.join(' ')),
+            error: (...values) => errors.push(values.join(' ')),
+        },
         fs: {
             stat: value => stat(fs.statSync(value)), lstat: value => stat(fs.lstatSync(value)),
             readFile: fs.readFileSync, writeFile: fs.writeFileSync, readdir: fs.readdirSync,
@@ -172,6 +178,7 @@ async function fixture(t, revision = REVISION_A, root, options = {}) {
         isRecord: value => typeof value === 'object' && value !== null && !Array.isArray(value),
         readEnv: () => null,
         log: { debug() {} },
+        yieldEventLoop: () => Promise.resolve(),
         bootstrapWebRuntime() {
             webRuntimeReady = true;
             webRuntimeBoots++;
@@ -206,7 +213,7 @@ async function fixture(t, revision = REVISION_A, root, options = {}) {
         return [path.basename(file.path, '.js'), module.exports];
     }));
     return {
-        ...modules.setup, cli: modules.cli, root, cacheDir, requests,
+        ...modules.setup, cli: modules.cli, root, cacheDir, requests, logs, errors,
         webRuntimeBoots: () => webRuntimeBoots,
         flags: { 'cache-dir': cacheDir },
         metadata: () => JSON.parse(fs.readFileSync(path.join(cacheDir, 'node/.cno-setup-ready'), 'utf8')),
@@ -269,9 +276,30 @@ function assertNoRemoteTransactionTrees(cacheDir) {
     );
 }
 
+function setupProgress() {
+    const pending = new Map();
+    const completed = [];
+    let clears = 0;
+    return {
+        pending, completed,
+        get clears() { return clears; },
+        startTask(key, label) {
+            assert.equal(pending.has(key), false, 'setup task is already active');
+            pending.set(key, label);
+        },
+        finishTask(key, error) {
+            assert.equal(pending.has(key), true, 'setup task was not started');
+            completed.push({ label: pending.get(key), error });
+            pending.delete(key);
+        },
+        clearForOutput() { clears++; },
+    };
+}
+
 test('remote setup downloads the tree and all sources at the bundled commit', async t => {
     const f = await fixture(t);
-    await f.runSetup(f.flags);
+    const progress = setupProgress();
+    await f.runSetup(f.flags, progress);
     assert.equal(f.webRuntimeBoots(), 1);
     assert.equal(f.requests[0], `https://api.github.com/repos/imzlh/cno/git/trees/${REVISION_A}?recursive=1`);
     assert.deepEqual(f.requests.slice(1).sort(), [
@@ -279,25 +307,37 @@ test('remote setup downloads the tree and all sources at the bundled commit', as
         'src/bun/index.ts', 'src/bun/sqlite/index.ts', 'src/utils/path.ts',
     ].map(file => `https://raw.githubusercontent.com/imzlh/cno/${REVISION_A}/${file}`).sort());
     assert.equal(f.metadata().revision, REVISION_A);
-    await f.ensureNodePolyfills(f.cacheDir);
+    assert.deepEqual(progress.completed, [{ label: 'Node, Bun and shared polyfills', error: undefined }]);
+    assert.equal(progress.pending.size, 0);
+    assert.deepEqual(f.logs, []);
+    await f.ensureNodePolyfills(f.cacheDir, progress);
     assert.equal(f.requests.length, 6, 'same CLI reuses the complete installation');
+    assert.equal(progress.completed.length, 1, 'ready cache does not restart setup tasks');
 });
 
-for (const [name, fail, error] of [
-    ['a failed raw download leaves the previous remote tree and marker byte-for-byte intact', f => f.failRaw('src/node/path.ts'), /Some files failed to download/],
+for (const [name, fail, error, diagnostic] of [
+    ['a failed raw download leaves the previous remote tree and marker byte-for-byte intact', f => f.failRaw('src/node/path.ts'), /Some files failed to download/, /FAIL.*node\/path\.ts: HTTP 503/],
     ['a publish rename failure rolls back all live trees and the old marker', f => f.failPublishRename(), /injected publish rename failure/],
 ]) {
     test(name, async t => {
         const f = await fixture(t);
         await f.runSetup(f.flags);
         const before = snapshotPolyfillTree(f.cacheDir);
+        const logsBefore = f.logs.length;
+        const progress = setupProgress();
 
         fail(f);
         await assert.rejects(
-            f.runSetup({ ...f.flags, 'polyfill-revision': REVISION_B }),
+            f.runSetup({ ...f.flags, 'polyfill-revision': REVISION_B }, progress),
             error,
         );
 
+        assert.equal(progress.pending.size, 0);
+        assert.equal(progress.completed.length, 1);
+        assert.match(progress.completed[0].error, error);
+        assert.ok(progress.clears > 0, 'setup failure clears the progress region for diagnostics');
+        assert.deepEqual(f.logs.slice(logsBefore), [], 'failed setup does not print a ready message');
+        if (diagnostic) assert.match(f.errors.join('\n'), diagnostic);
         assertSameSnapshot(snapshotPolyfillTree(f.cacheDir), before);
         assertNoRemoteTransactionTrees(f.cacheDir);
     });
@@ -531,12 +571,23 @@ test('local setup finds checkout sources beside the staged executable from an un
         exePath,
     });
     writeLocalSources(path.join(workspace, 'cno', 'src'));
+    fs.mkdirSync(path.join(workspace, 'http'));
+    fs.writeFileSync(path.join(workspace, 'http', 'package.json'), JSON.stringify({ name: '@cnojs/http', version: '1.2.3' }));
+    fs.writeFileSync(path.join(workspace, 'http', 'index.ts'), 'export const local = true;\n');
 
-    await f.runSetup(f.flags);
+    const progress = setupProgress();
+    await f.runSetup(f.flags, progress);
 
     assert.equal(f.metadata().source, 'local');
     assert.equal(f.requests.length, 0);
     assert.equal(f.webRuntimeBoots(), 0, 'local setup does not need the Web runtime');
+    assert.deepEqual(progress.completed, [
+        'Node polyfills', 'Bun polyfills', 'Shared polyfills', '@cnojs/http@1.2.3 store',
+    ].map(label => ({ label, error: undefined })));
+    assert.equal(progress.pending.size, 0);
+    assert.deepEqual(f.logs, []);
+    assert.equal(fs.readFileSync(path.join(f.cacheDir, 'npm', '@cnojs/http@1.2.3', 'index.ts'), 'utf8'),
+        'export const local = true;\n');
 });
 
 test('source-mode setup keeps local installs and requires an explicit commit for remote downloads', async t => {

@@ -15,6 +15,7 @@ export type CacheWorkflowOptions = Pick<LoaderApplication, 'config' | 'resolver'
 export interface CacheScanOptions extends DepScannerOptions {
     /** Pack scans can defer compilation until canonical pack identities exist. */
     readonly prepare?: boolean;
+    readonly progress?: PrecacheProgress | null;
 }
 
 function payloadKind(fileKind: FileKind): PayloadKind {
@@ -64,7 +65,9 @@ export class CacheWorkflow {
         options: CacheScanOptions = {},
     ): Promise<ScanResult> {
         const { config, resolver } = this.options;
-        const progress = config.silent ? null : new PrecacheProgress(6);
+        const progress = options.progress === undefined
+            ? config.silent ? null : new PrecacheProgress(6)
+            : options.progress;
         const analyses = new Map<string, SourceAnalysisHint>();
         const scanner = new DepScanner(
             resolver,
@@ -132,7 +135,8 @@ export class CacheWorkflow {
             throw error;
         } finally {
             analyses.clear();
-            progress?.stop();
+            if (options.progress === undefined) progress?.stop();
+            else progress?.pause();
             resolver.clearFileResolutionCaches();
             try {
                 resolver.flushLock();

@@ -3,7 +3,6 @@
 import { BinResolver, binRunArgv } from '../tasks';
 import { uname } from '../../cts/src/utils/platform';
 import { commandOptionTokensFor, flagsFromOptions, type ParsedCli } from '../cli';
-import { ensureNodePolyfills } from './setup';
 
 const os = import.meta.use('os');
 const console = import.meta.use('console');
@@ -44,8 +43,6 @@ export async function spawnBinary(
         const cacheEnv = { ...os.environ(), ...env };
         const effectiveCacheDir = requestedCacheDir || cacheEnv.CTS_CACHE_DIR;
         if (effectiveCacheDir) cacheEnv.CTS_CACHE_DIR = effectiveCacheDir;
-        // postinstall scripts resolve node: from the cache polyfill tree
-        await ensureNodePolyfills(effectiveCacheDir);
         const cacheArgs = [os.exePath, ...invocation.kernelArgs, 'cache'];
         if (effectiveCacheDir) cacheArgs.push(`--cache-dir=${effectiveCacheDir}`);
         cacheArgs.push(`--lock-dir=${lockDir}`);

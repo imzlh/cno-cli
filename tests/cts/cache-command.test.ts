@@ -296,6 +296,11 @@ Deno.test('cache command: absolute entry discovers its project config and runs f
         const text = decoder.decode(output.stdout) + decoder.decode(output.stderr);
 
         strictEqual(output.code, 0, text);
+        strictEqual(text.includes('modules cached'), true, text);
+        strictEqual(/(?:Node|Bun|Shared) polyfills:|polyfills ready at:|@cnojs\/http@\S+ store:/.test(text), false, text);
+        for (const source of ['node/fs/index.ts', 'bun/index.ts', 'utils/path.ts']) {
+            strictEqual(existsSync(join(cacheDir, source)), true, source);
+        }
         strictEqual(existsSync(join(project, 'cts.lock')), true, 'lock belongs to the entry project');
         strictEqual(existsSync(join(caller, 'cts.lock')), false, 'invocation cwd does not own the entry lock');
         if (linked) {

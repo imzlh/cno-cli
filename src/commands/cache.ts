@@ -1,5 +1,6 @@
 import { loadConfigFile } from '../../cts/src/config';
 import { cwd, dirname, fileUrlToPath } from '../../cts/src/utils/path';
+import { PrecacheProgress } from '../../cts/src/utils/progress';
 import { C } from '../help';
 import { createLoaderApplication } from '../loader/application';
 import { CacheWorkflow } from '../loader/cache-workflow';
@@ -68,24 +69,27 @@ export async function runCache(
         console.error(`${C.warn('⚠')} No imports in deno.json or dependencies in package.json`);
         throw new CliExit(1);
     }
-    // npm lifecycle scripts (`node postinstall.mjs`) resolve node: against cacheDir/node
-    await ensureNodePolyfills(typeof cfg.cacheDir === 'string' ? cfg.cacheDir : undefined);
     const app = createLoaderApplication(cfg, projectDir, { execution: false });
+    const progress = app.config.silent ? null : new PrecacheProgress(6);
 
     try {
+        await ensureNodePolyfills(app.config.cacheDir, progress);
         for (const entry of parsedEntries) {
             try {
                 app.resolver.resolve(entry, `${projectDir}/<cache-cmd>`);
             } catch (e) {
+                progress?.clearForOutput();
                 console.error(`${C.warn('⚠')} Cannot resolve entry: ${entry}`);
                 console.error(`  ${(e instanceof Error ? e.message : String(e))}`);
                 throw new CliExit(1);
             }
         }
-        await new CacheWorkflow(app).scan(entries, projectDir);
+        await new CacheWorkflow(app).scan(entries, projectDir, { progress, reportSummary: false });
+        progress?.pause();
         console.log(`${C.green('✔')} ${app.resolver.lockSize} modules cached`);
         console.log(`  ${C.dim('Lock:')} ${app.resolver.lockPath}`);
     } finally {
+        progress?.stop();
         app.cleanup();
     }
 }

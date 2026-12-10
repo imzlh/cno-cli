@@ -237,7 +237,7 @@ export class DepScanner {
                 });
             } finally {
                 // Clear tracked row even on resolve-only (never downloaded) work.
-                if (trackProgress) prog.finishDownload(spec);
+                if (trackProgress) prog.finishTask(spec);
                 const age = Date.now() - startedMs;
                 if (age >= 5000) {
                     log.debug('deps', () =>
