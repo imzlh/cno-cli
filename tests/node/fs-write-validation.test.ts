@@ -40,6 +40,59 @@ Deno.test('fs: invalid write data is rejected before altering the file', async (
     });
 });
 
+Deno.test('fs: callback writes validate signals and preserve files when cancelled', async () => {
+    await withTempDir('fs-write-abort', async (dir) => {
+        const file = path.join(dir, 'keep.txt');
+        const reason = new Error('cancel write');
+        for (const method of ['writeFile', 'appendFile'] as const) {
+            const write = fs[method];
+            for (const useFd of [false, true]) {
+                fs.writeFileSync(file, 'ORIGINAL');
+                const target = useFd ? fs.openSync(file, 'r+') : file;
+                try {
+                    let callbackCalls = 0;
+                    write(target, 'CHANGED', { signal: AbortSignal.abort(reason) }, error => {
+                        callbackCalls++;
+                        strictEqual(error?.name, 'AbortError');
+                        strictEqual(error?.code, 'ABORT_ERR');
+                        strictEqual(error?.cause, reason);
+                    });
+                    strictEqual(callbackCalls, 1, `${method} must report pre-cancellation synchronously`);
+                    strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL');
+                    if (typeof target === 'number') strictEqual(fs.fstatSync(target).isFile(), true);
+                } finally {
+                    if (typeof target === 'number') fs.closeSync(target);
+                }
+            }
+            for (const signal of [null, true, 1, '', {}]) {
+                let callbackCalls = 0;
+                throws(
+                    () => write(file, 'CHANGED', { signal: signal as AbortSignal }, () => { callbackCalls++; }),
+                    { code: 'ERR_INVALID_ARG_TYPE' },
+                );
+                strictEqual(callbackCalls, 0);
+                strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL');
+            }
+            const controller = new AbortController();
+            const writing = new Promise<void>((resolve, reject) => {
+                write(file, 'CHANGED', { flag: 'r+', signal: controller.signal }, error => {
+                    try {
+                        strictEqual(error?.name, 'AbortError');
+                        strictEqual(error?.code, 'ABORT_ERR');
+                        strictEqual(error?.cause, reason);
+                        resolve();
+                    } catch (failure) {
+                        reject(failure);
+                    }
+                });
+            });
+            controller.abort(reason);
+            await writing;
+            strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL');
+        }
+    });
+});
+
 Deno.test('fs: promises writeFile accepts byte data, iterables and streams with explicit encoding', async () => {
     await withTempDir('fs-write-byte-data', async (dir) => {
         const cases: Array<[string, () => Parameters<typeof fsp.writeFile>[1], string]> = [
