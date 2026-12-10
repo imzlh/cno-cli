@@ -467,7 +467,7 @@ export class CnoRepl implements LineEditorHost {
             this.#sigintHandle?.ref();
             this.#evaluating = true;
             const expression = kind === EvaluationKind.Expression;
-            const code = expression ? this.#transform(expr) : `await import(${JSON.stringify(expr)});`;
+            const code = expression ? () => this.#transform(expr) : `await import(${JSON.stringify(expr)});`;
             const filename = expression ? '<eval>' : joinPaths(os.cwd, '<repl>');
             this.#evaluation = evaluation = engine.createEvaluation();
             const result = (await evaluation.run<unknown>(code, filename)).value;

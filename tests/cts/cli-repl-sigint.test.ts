@@ -10,9 +10,9 @@ interface ReplSession {
     output(): string;
 }
 
-async function withRepl(root: string, run: (session: ReplSession) => Promise<void>): Promise<void> {
+async function withRepl(root: string, run: (session: ReplSession) => Promise<void>, entry?: string): Promise<void> {
     const child = new Deno.Command(Deno.execPath().replace(/ \(deleted\)$/, ''), {
-        args: ['repl'],
+        args: entry === undefined ? ['repl'] : ['run', '--no-lock', entry],
         cwd: root,
         stdin: 'piped',
         stdout: 'piped',
@@ -70,6 +70,42 @@ Deno.test({ name: 'cli stage: REPL Ctrl+C cancels a busy evaluation and continue
             await send('6 * 7\n');
             await waitFor((output) => output.includes('\n42\n'));
         });
+    });
+});
+
+Deno.test({ name: 'cli stage: REPL Ctrl+C cancels source preparation and keeps transforming', timeout: 15000 }, async () => {
+    await withTempDir('cli-repl-prepare-sigint', async (root) => {
+        const entry = join(root, 'repl.ts');
+        const runner = new URL('../../src/commands/repl/runner.ts', import.meta.url).href;
+        const transform = new URL('../../cts/src/source/transform.ts', import.meta.url).href;
+        await Deno.writeTextFile(entry, `
+import { CnoRepl } from ${JSON.stringify(runner)};
+import { Transformer } from ${JSON.stringify(transform)};
+const console = import.meta.use('console');
+const transformer = new Transformer({ sourceMaps: false });
+const repl = new CnoRepl({
+    transform(code) {
+        if (code === '__ctsPrepareBlocked') {
+            console.log('__CTS_REPL_PREPARING__');
+            while (true) {}
+        }
+        return transformer.transform(code, '<prepared>.ts');
+    },
+});
+try { await repl.start(); } finally { repl.cleanup(); }
+`);
+        await withRepl(root, async ({ send, waitFor, interrupt }) => {
+            await send('__ctsPrepareBlocked\n');
+            await waitFor((output) => output.includes('__CTS_REPL_PREPARING__'));
+            interrupt();
+            await waitFor((output) => output.includes('\n^C\n') && output.split('cno > ').length >= 3);
+            await send('const __ctsPreparedValue: number = 42; __ctsPreparedValue\n');
+            await waitFor((output) => output.includes('\n42\n'));
+            await send('const __ctsPreparedInvalid: number = ;\n' +
+                "console.log('__CTS_REPL_PREPARE_RECOVERED__:' + __ctsPreparedValue)\n");
+            await waitFor((output) => output.includes('TransformError') &&
+                output.includes('__CTS_REPL_PREPARE_RECOVERED__:42'));
+        }, entry);
     });
 });
 
