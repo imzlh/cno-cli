@@ -1,5 +1,7 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 
+const engine = import.meta.use('engine');
+
 const {
     UnsafePointer,
     UnsafePointerView,
@@ -13,6 +15,36 @@ const {
     UnsafeFnPointer: any;
     dlopen: (filename: string | URL, symbols: Record<string, unknown>) => unknown;
 };
+
+function createRawCallbackAddress(): { address: bigint; callback: WeakRef<Deno.UnsafeCallback> } {
+    const callback = new UnsafeCallback({ parameters: ['u32'], result: 'u32' }, (value: number) => value + 1);
+    callback.ref();
+    strictEqual(callback.unref(), 0);
+    return {
+        address: UnsafePointer.value(callback.pointer),
+        callback: new WeakRef(callback),
+    };
+}
+
+async function collect(): Promise<void> {
+    for (let pass = 0; pass < 3; pass++) {
+        engine.gc.run();
+        await Promise.resolve();
+    }
+}
+
+function invokeRawCallback(address: bigint, callbackRef: WeakRef<Deno.UnsafeCallback>): void {
+    const callback = callbackRef.deref();
+    ok(callback, 'an open callback remains alive when only its numeric address is retained');
+    try {
+        const pointer = UnsafePointer.create(address);
+        ok(pointer);
+        const fnPointer = new UnsafeFnPointer(pointer, { parameters: ['u32'], result: 'u32' });
+        strictEqual(fnPointer.call(41), 42);
+    } finally {
+        callback.close();
+    }
+}
 
 Deno.test('deno ffi: UnsafePointer create value equals and offset semantics', () => {
     strictEqual(UnsafePointer.create(0n), null);
@@ -112,6 +144,14 @@ Deno.test('deno ffi: UnsafeCallback lifecycle methods are idempotent around poin
         () => UnsafeCallback.threadSafe({ parameters: [], result: 'void' }, () => {}),
         (error: Error) => error.name === 'NotSupported' && /Thread-safe FFI callbacks/.test(error.message),
     );
+});
+
+Deno.test('deno ffi: UnsafeCallback raw addresses remain valid until close', async () => {
+    const { address, callback: callbackRef } = createRawCallbackAddress();
+    await collect();
+    invokeRawCallback(address, callbackRef);
+    await collect();
+    strictEqual(callbackRef.deref(), undefined, 'closing releases the callback keepalive');
 });
 
 Deno.test('deno ffi: UnsafeFnPointer calls UnsafeCallback pointers and propagates errors', () => {
