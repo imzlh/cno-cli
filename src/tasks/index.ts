@@ -573,10 +573,10 @@ function taskRedirectPath(cwd: string, target: string): string {
     return joinPaths(cwd, target);
 }
 
-function openTaskRedirect(command: TaskCommand, session: ShellSession): number | undefined | null {
+function openTaskRedirect(command: TaskCommand, session: ShellSession): number | undefined {
     if (!command.redirect) return undefined;
     const target = expandRedirectTarget(command.redirect, session.env);
-    if (target === null) return null;
+    if (target === null) throw new Error('Ambiguous redirect target');
     const flags = fs.OPEN_WRONLY | fs.OPEN_CREAT |
         (command.redirect.op === '>>' ? fs.OPEN_APPEND : fs.OPEN_TRUNC);
     return fs.open(taskRedirectPath(session.cwd, target), flags, 0o666);
@@ -659,51 +659,46 @@ async function executeInternalTaskCommand(
 ): Promise<InternalCommandResult> {
     const expanded = expandArgv(command, session.env);
     const { assignments, argv } = splitTaskAssignments(expanded);
-    if (argv.length === 0) {
-        Object.assign(session.env, assignments);
-        return { code: 0, stdout: capture ? new Uint8Array(0) : undefined };
-    }
-
-    const redirectFd = openTaskRedirect(command, session);
-    if (redirectFd === null) return { code: 1 };
-    // A redirect consumes this command's stdout even when the command is an
-    // intermediate pipeline stage.  In that case the next stage receives EOF;
-    // there is no pipe-backed child.stdout to read.
-    const captureOutput = capture && redirectFd === undefined;
-    const builtin = runInternalTaskBuiltin(argv, session);
-    if (builtin) {
+    try {
+        const redirectFd = openTaskRedirect(command, session);
         try {
-            if (captureOutput) return { code: builtin.code, stdout: builtin.output };
-            if (builtin.output.byteLength > 0) fs.write(redirectFd ?? os.STDOUT_FILENO, builtin.output);
-            return { code: builtin.code, stdout: capture ? new Uint8Array(0) : undefined };
+            if (argv.length === 0) {
+                Object.assign(session.env, assignments);
+                return { code: 0, stdout: capture ? new Uint8Array(0) : undefined };
+            }
+
+            // Redirected pipeline stages send EOF to the next command.
+            const captureOutput = capture && redirectFd === undefined;
+            const builtin = runInternalTaskBuiltin(argv, session);
+            if (builtin) {
+                if (captureOutput) return { code: builtin.code, stdout: builtin.output };
+                if (builtin.output.byteLength > 0) fs.write(redirectFd ?? os.STDOUT_FILENO, builtin.output);
+                return { code: builtin.code, stdout: capture ? new Uint8Array(0) : undefined };
+            }
+
+            const childEnv = { ...session.env, ...assignments };
+            const concrete = resolveInternalTaskArgv(argv, resolver, session, forwardedArgs);
+            const child = process.spawn(concrete, {
+                stdin: input === undefined ? 'inherit' : 'pipe',
+                stdout: captureOutput ? 'pipe' : redirectFd ?? 'inherit',
+                stderr: 'inherit',
+                env: childEnv,
+                cwd: session.cwd,
+            });
+            const inputDone = input === undefined
+                ? Promise.resolve()
+                : child.stdin.write(input).then(() => child.stdin.shutdown());
+            const output = captureOutput
+                ? readTaskPipe(child.stdout)
+                : Promise.resolve(capture ? new Uint8Array(0) : undefined);
+            const [info, stdout] = await Promise.all([child.wait(), output, inputDone]);
+            return { code: taskExitCode(info), stdout };
         } finally {
             if (redirectFd !== undefined) fs.close(redirectFd);
         }
-    }
-
-    const childEnv = { ...session.env, ...assignments };
-    const concrete = resolveInternalTaskArgv(argv, resolver, session, forwardedArgs);
-    try {
-        const child = process.spawn(concrete, {
-            stdin: input === undefined ? 'inherit' : 'pipe',
-            stdout: captureOutput ? 'pipe' : redirectFd ?? 'inherit',
-            stderr: 'inherit',
-            env: childEnv,
-            cwd: session.cwd,
-        });
-        const inputDone = input === undefined
-            ? Promise.resolve()
-            : child.stdin.write(input).then(() => child.stdin.shutdown());
-        const output = captureOutput
-            ? readTaskPipe(child.stdout)
-            : Promise.resolve(capture ? new Uint8Array(0) : undefined);
-        const [info, stdout] = await Promise.all([child.wait(), output, inputDone]);
-        return { code: taskExitCode(info), stdout };
     } catch (e) {
-        console.error(`[task] Failed to spawn: ${concrete.join(' ')}\n  ${errMsg(e)}`);
-        return { code: 1 };
-    } finally {
-        if (redirectFd !== undefined) fs.close(redirectFd);
+        console.error(`[task] Command failed: ${expanded.join(' ') || '<redirection>'}\n  ${errMsg(e)}`);
+        return { code: 1, stdout: capture ? new Uint8Array(0) : undefined };
     }
 }
 

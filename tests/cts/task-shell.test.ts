@@ -785,7 +785,12 @@ Deno.test({
                     quotes: `echo "quoted $FOO" '$FOO'`,
                     logic: 'false && echo BAD || echo GOOD',
                     redirect: 'echo one > out.txt ; echo two >> out.txt',
+                    redirectFailure: 'echo lost > absent/output.txt || echo RECOVERED ; echo AFTER',
                     redirectedPipe: 'echo hidden > redirected.txt | node stdin.cjs',
+                    failedRedirectedPipe: 'echo hidden > absent/output.txt | node stdin.cjs',
+                    assignmentRedirect: 'KEEP=assigned > assigned.txt ; node env.cjs',
+                    emptyRedirect: '> empty.txt',
+                    failedAssignmentRedirect: 'KEEP=lost > absent/output.txt || node env.cjs',
                     pipe: 'echo value | node stdin.cjs',
                     pipeExit: 'echo value | exit 7 ; echo AFTER',
                     exit: 'exit 7 ; echo BAD',
@@ -820,10 +825,33 @@ Deno.test({
             strictEqual(redirect.code, 0, redirect.stderr);
             strictEqual(readFileSync(join(root, 'out.txt'), 'utf8'), 'one\ntwo\n');
 
+            const redirectFailure = await runCnoTask(['task', '-q', 'redirectFailure'], root);
+            strictEqual(redirectFailure.code, 0, redirectFailure.stderr);
+            strictEqual(redirectFailure.stdout, 'RECOVERED\nAFTER\n');
+            ok(redirectFailure.stderr.includes('Command failed'), redirectFailure.stderr);
+
             const redirectedPipe = await runCnoTask(['task', '-q', 'redirectedPipe'], root);
             strictEqual(redirectedPipe.code, 0, redirectedPipe.stderr);
             strictEqual(redirectedPipe.stdout, 'got:\n');
             strictEqual(readFileSync(join(root, 'redirected.txt'), 'utf8'), 'hidden\n');
+
+            const failedRedirectedPipe = await runCnoTask(['task', '-q', 'failedRedirectedPipe'], root);
+            strictEqual(failedRedirectedPipe.code, 0, failedRedirectedPipe.stderr);
+            strictEqual(failedRedirectedPipe.stdout, 'got:\n');
+
+            const assignmentRedirect = await runCnoTask(['task', '-q', 'assignmentRedirect'], root);
+            strictEqual(assignmentRedirect.code, 0, assignmentRedirect.stderr);
+            strictEqual(assignmentRedirect.stdout, ':assigned\n');
+            strictEqual(readFileSync(join(root, 'assigned.txt'), 'utf8'), '');
+
+            const emptyRedirect = await runCnoTask(['task', '-q', 'emptyRedirect'], root);
+            strictEqual(emptyRedirect.code, 0, emptyRedirect.stderr);
+            strictEqual(emptyRedirect.stdout, '');
+            strictEqual(readFileSync(join(root, 'empty.txt'), 'utf8'), '');
+
+            const failedAssignmentRedirect = await runCnoTask(['task', '-q', 'failedAssignmentRedirect'], root);
+            strictEqual(failedAssignmentRedirect.code, 0, failedAssignmentRedirect.stderr);
+            strictEqual(failedAssignmentRedirect.stdout, ':\n');
 
             const pipe = await runCnoTask(['task', '-q', 'pipe'], root);
             strictEqual(pipe.code, 0, pipe.stderr);
