@@ -37,17 +37,22 @@ type Captured = { readonly v: unknown }
 
 async function evalWithCapturedCompletion(expression: string, sourceURL = '<devtools>'): Promise<Captured> {
 	const slot = `${DEVTOOLS_EVAL_SLOT_PREFIX}${++nextDevtoolsEvalSlot}`
+	const flags = engine.EVAL_ASYNC | engine.EVAL_NEW_BACKTRACE | engine.EVAL_COMPILE_ONLY
+	let compiled: unknown
+	let statementFallback = false
 	try {
 		try {
-			await engine.eval(`globalThis[${JSON.stringify(slot)}] = (${expression})`, sourceURL, engine.EVAL_ASYNC | engine.EVAL_NEW_BACKTRACE)
+			compiled = engine.eval(`globalThis[${JSON.stringify(slot)}] = (${expression})`, sourceURL, flags)
 		} catch (e) {
-			if (!isSyntaxLikeError(e)) throw e
+			if (!(e instanceof SyntaxError)) throw e
 			// The fallback IIFE is async so the body may use top-level await; that
 			// makes its return value adopted too, so the box must be built INSIDE it.
-			await engine.eval(`globalThis[${JSON.stringify(slot)}] = await (async () => {\n${returnifyLastStatement(expression)}\n})()`, sourceURL, engine.EVAL_ASYNC | engine.EVAL_NEW_BACKTRACE)
-			return { v: unboxCaptured(Reflect.get(globalThis, slot)) }
+			compiled = engine.eval(`globalThis[${JSON.stringify(slot)}] = await (async () => {\n${returnifyLastStatement(expression)}\n})()`, sourceURL, flags)
+			statementFallback = true
 		}
-		return { v: Reflect.get(globalThis, slot) }
+		await engine.evalCompiled(compiled)
+		const value = Reflect.get(globalThis, slot)
+		return { v: statementFallback ? unboxCaptured(value) : value }
 	} finally {
 		Reflect.deleteProperty(globalThis, slot)
 	}
@@ -57,14 +62,6 @@ async function evalWithCapturedCompletion(expression: string, sourceURL = '<devt
 function unboxCaptured(boxed: unknown): unknown {
 	if (boxed && typeof boxed === 'object' && CAPTURE_KEY in boxed) return Reflect.get(boxed, CAPTURE_KEY)
 	return undefined
-}
-
-function isSyntaxLikeError(e: unknown): boolean {
-	const name = typeof e === 'object' && e !== null ? Reflect.get(e, 'name') : undefined
-	const message = e instanceof Error ? e.message : String(e)
-	return name === 'SyntaxError'
-		|| name === 'TransformError'
-		|| /\b(?:SyntaxError|Transform Error|Unexpected|Missing|Invalid|Unterminated)\b/i.test(message)
 }
 
 /** Wrap the return because the async IIFE would otherwise adopt a promise. */

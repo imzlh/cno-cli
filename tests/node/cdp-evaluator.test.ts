@@ -208,12 +208,27 @@ Deno.test('evaluator: a non-promise value is unaffected by the completion box', 
     strictEqual(JSON.stringify(obj.result?.value), '{"a":1}', `box leaked into the result: ${JSON.stringify(obj)}`);
 });
 
-Deno.test('evaluator: the statement fallback still yields a completion value', async () => {
+Deno.test('evaluator: compilation selects fallback without retrying runtime errors', async () => {
     const { evaluator } = newEvaluator();
     // The multi-statement fallback builds its completion box inside the VM.
     const r = await evaluator.evaluate({ expression: 'var __evStmt = 5; __evStmt * 2' });
     strictEqual(r.result?.type, 'number', `statement fallback lost its value: ${JSON.stringify(r)}`);
     strictEqual(r.result?.value, 10);
+    try {
+        for (const expression of [
+            '(() => { globalThis.__cnoEvalAttempts++; throw new SyntaxError("runtime failure"); })()',
+            '(() => { globalThis.__cnoEvalAttempts++; throw new Error("Unexpected runtime failure"); })()',
+            'await (async () => { globalThis.__cnoEvalAttempts++; throw new SyntaxError("runtime failure"); })()',
+        ]) {
+            Reflect.set(globalThis, '__cnoEvalAttempts', 0);
+            const response = await evaluator.evaluate({ expression });
+            ok(response.exceptionDetails, `runtime error was lost: ${JSON.stringify(response)}`);
+            ok(response.exceptionDetails.text.includes('runtime failure'));
+            strictEqual(Reflect.get(globalThis, '__cnoEvalAttempts'), 1, expression);
+        }
+    } finally {
+        Reflect.deleteProperty(globalThis, '__cnoEvalAttempts');
+    }
 });
 
 Deno.test('evaluator: the statement fallback honours awaitPromise:false too', async () => {
