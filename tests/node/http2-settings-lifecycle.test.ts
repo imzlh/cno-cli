@@ -118,6 +118,110 @@ Deno.test('http2: closing a session cancels pings before close with only an erro
     deepStrictEqual(events, ['ping', 'close']);
 });
 
+Deno.test('http2: destroy during drain emits error before close', () => {
+    const session = new Http2Session(0);
+    const events: string[] = [];
+    const failure = new Error('destroyed during drain');
+    const native = { localSettings: getDefaultSettings(), remoteSettings: getDefaultSettings(), configure() {}, ping() {} };
+    const conn = {
+        session: native,
+        beginDrain() {},
+        isClosed() { return false; },
+        destroy() { session.onConnectionClosed(); },
+        close() {},
+    };
+    Reflect.set(session, 'conn', conn);
+    Reflect.get(session, 'onTransportAttached').call(session, false);
+    session.on('error', error => {
+        strictEqual(error, failure);
+        events.push('error');
+    });
+    session.on('close', () => events.push('close'));
+    session.close();
+    session.destroy(failure);
+    deepStrictEqual(events, ['error', 'close']);
+});
+
+Deno.test('http2: destroy from close listener does not emit close twice', () => {
+    const session = new Http2Session(0);
+    let closeEvents = 0;
+    session.on('close', () => {
+        closeEvents++;
+        session.destroy();
+    });
+
+    session.destroy();
+    strictEqual(closeEvents, 1);
+});
+
+Deno.test('http2: destroy from connection-close listener does not emit close twice', () => {
+    const session = new Http2Session(0);
+    const native = { localSettings: getDefaultSettings(), remoteSettings: getDefaultSettings(), configure() {}, ping() {} };
+    Reflect.set(session, 'conn', { session: native, close() {}, destroy() {} });
+    Reflect.get(session, 'onTransportAttached').call(session, false);
+    let closeEvents = 0;
+    session.on('close', () => {
+        closeEvents++;
+        session.destroy();
+    });
+
+    session.onConnectionClosed();
+    strictEqual(closeEvents, 1);
+});
+
+Deno.test('http2: close still drains after a ping callback throws', async () => {
+    const session = new Http2Session(0);
+    let drainStarted = false;
+    Reflect.set(session, 'conn', {
+        session: { localSettings: getDefaultSettings(), remoteSettings: getDefaultSettings(), configure() {}, ping() {} },
+        beginDrain() { drainStarted = true; },
+        isClosed() { return false; },
+        close() {},
+        destroy() {},
+    });
+    Reflect.get(session, 'onTransportAttached').call(session, false);
+    const failure = new Error('ping callback failed');
+    session.ping(new Uint8Array(8), () => { throw failure; });
+
+    throws(() => session.close(), error => error === failure);
+    strictEqual(drainStarted, true);
+    session.onConnectionClosed();
+    await Promise.resolve();
+    strictEqual(session.destroyed, true);
+});
+
+Deno.test('http2: close schedules callbacks when drain error listeners throw', async () => {
+    const session = new Http2Session(0);
+    const transportFailure = new Error('drain failed');
+    const errorListenerFailure = new Error('error listener failed');
+    const closeListenerFailure = new Error('close listener failed');
+    const events: string[] = [];
+    Reflect.set(session, 'conn', {
+        session: { localSettings: getDefaultSettings(), remoteSettings: getDefaultSettings(), configure() {}, ping() {} },
+        beginDrain() { throw transportFailure; },
+        isClosed() { return false; },
+        close() {},
+        destroy() {},
+    });
+    Reflect.get(session, 'onTransportAttached').call(session, false);
+    session.on('error', error => {
+        strictEqual(error, transportFailure);
+        events.push('error');
+        throw errorListenerFailure;
+    });
+    session.on('close', () => {
+        events.push('close');
+        throw closeListenerFailure;
+    });
+    let callbackRan = false;
+
+    throws(() => session.close(() => { callbackRan = true; }), error => error === errorListenerFailure);
+    deepStrictEqual(events, ['error', 'close']);
+    await Promise.resolve();
+    strictEqual(callbackRan, true);
+    strictEqual(session.destroyed, true);
+});
+
 for (const terminal of ['close', 'destroy'] as const) {
     Deno.test(`http2: ${terminal} completes teardown when cancellation and error listeners throw`, async () => {
         const session = new Http2Session(0);

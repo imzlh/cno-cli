@@ -76,6 +76,75 @@ Deno.test({
 });
 
 Deno.test({
+    name: 'http2: session.close drains an active response before closing',
+    ignore: !h2Available(),
+    timeout: 15000,
+}, async () => {
+    const server = http2.createServer();
+    let session: http2.ClientHttp2Session | undefined;
+    try {
+        const streamReady = once<[{ respond(h: Record<string, unknown>): void; end(d?: string): void }]>(server, 'stream');
+        const port = await listenPort(server);
+        const activeSession = http2.connect(`http://127.0.0.1:${port}`);
+        session = activeSession;
+        await once(activeSession, 'connect');
+        const request = activeSession.request({ ':method': 'GET', ':path': '/drain' });
+        const chunks: Buffer[] = [];
+        const ended = new Promise<void>((resolve, reject) => {
+            request.on('response', () => {
+                request.on('data', chunk => chunks.push(Buffer.from(chunk)));
+                request.once('end', resolve);
+            });
+            request.once('error', reject);
+        });
+        const closeCallback = new Promise<void>(resolve => activeSession.close(resolve));
+        const [stream] = await streamReady;
+        stream.respond({ ':status': 200 });
+        setTimeout(() => stream.end('drained'), 100);
+        await ended;
+        strictEqual(Buffer.concat(chunks).toString(), 'drained');
+        await closeCallback;
+        strictEqual(activeSession.destroyed, true);
+    } finally {
+        session?.destroy();
+        await closeServer(server);
+    }
+});
+
+Deno.test({
+    name: 'http2: server session close completes after transport drain',
+    ignore: !h2Available(),
+    timeout: 15000,
+}, async () => {
+    const server = http2.createServer();
+    let session: http2.ServerHttp2Session | undefined;
+    let closeEvents = 0;
+    try {
+        const port = await listenPort(server);
+        session = await new Promise<http2.ServerHttp2Session>((resolve, reject) => {
+            server.once('session', value => {
+                session = value;
+                value.once('close', () => { closeEvents++; });
+                resolve(value);
+            });
+            server.once('error', reject);
+            http2.connect(`http://127.0.0.1:${port}`);
+        });
+        let callbackCount = 0;
+        await new Promise<void>(resolve => session!.close(() => {
+            callbackCount++;
+            resolve();
+        }));
+        strictEqual(callbackCount, 1);
+        await new Promise<void>(resolve => queueMicrotask(resolve));
+        strictEqual(closeEvents, 1);
+    } finally {
+        session?.destroy();
+        await closeServer(server);
+    }
+});
+
+Deno.test({
     name: 'http2: server stream listeners run before the request adapter',
     ignore: !h2Available(),
     timeout: 15000,
