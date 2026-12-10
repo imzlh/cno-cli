@@ -1,5 +1,27 @@
 # TODO
 
+## Handoff Update (2026-12-10, Compiler Hot Path And Stream Validation)
+
+The unified compiler now caches source-equality decisions during JavaScript
+preparation and short-circuits identical string or byte-source references.
+This removes repeated full-buffer comparisons from the large-source path without
+changing source-occurrence mapping, transform-hook behavior, artifact keys, or
+module identity. CTS commit `c899fc6` contains the focused optimization.
+
+The staged runtime was rebuilt after the current cno stream and HTTP/2 changes.
+`tests/node/stream-web.test.ts` passed all 8 cases, including Web Duplex
+cancel/abort teardown and propagated Web-side errors. The HTTP/2 lifecycle file
+passed all 13 cases. CTS type-check and `cts/tests/transform-analysis.test.ts`
+passed all 4 cases. The checkout-root `cts.lock` schema-0 warning remains an
+unrelated local artifact; no lock files were regenerated.
+
+### Remaining Checks
+
+- Keep the staged binary refreshed when validating nested cno source changes;
+  setup is required for Node/Bun polyfill-only edits.
+- The large `coreBundle.js` probe still needs a cold/warm benchmark after this
+  optimization before claiming a complete performance fix.
+
 ## Handoff Update (2026-12-09, Loader Build Fingerprint)
 
 The CLI version output now includes a short CTS compiler fingerprint when the
