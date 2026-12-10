@@ -20,18 +20,15 @@ Deno.test('cts: OXC string and byte failures retry through Sucrase', () => {
         transformer.transform(source, 'subject.ts'),
         transformer.transformCapture(source, 'subject.ts').code,
         transformer.transformBytes(bytes, 'subject.ts'),
+        transformer.transformCaptureBytes(bytes, 'subject.ts')?.code,
         transformer.transform(source, 'subject.cts'),
     ];
     for (const result of outputs) {
+        ok(result !== undefined);
         const output = typeof result === 'string' ? result : engine.decodeString(result);
         ok(output.includes('identity'), output);
         ok(!output.includes(': number'), output);
     }
-    strictEqual(
-        transformer.transformCaptureBytes(bytes, 'subject.ts'),
-        null,
-        'byte capture must let its caller retry with a string transform',
-    );
     let unsupportedCalls = 0;
     const oldOxc = new OxcTranspiler({
         version: 'old-language-kinds',

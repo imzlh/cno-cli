@@ -96,10 +96,10 @@ test('static module cycles retain live bindings from source and warm artifacts',
                     const transformer = new Transformer();
                     transformer.setOxcLoader(() => null);
                     if (${warm}) {
-                        transformer.transform = () => {
+                        transformer.transform = transformer.transformCapture = () => {
                             throw new Error('warm run transformed source instead of loading an artifact');
                         };
-                        transformer.transformBytes = () => {
+                        transformer.transformBytes = transformer.transformCaptureBytes = () => {
                             throw new Error('warm run transformed bytes instead of loading an artifact');
                         };
                     }

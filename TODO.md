@@ -1,5 +1,45 @@
 # TODO
 
+## Handoff Update (2026-12-10, Sucrase Fallback Parse Reuse)
+
+The Sucrase fallback now accepts a parser `File` supplied by CTS. CTS parses
+transformable source once with the exact TS/JSX flags, extracts original import
+requests before transformer metadata is mutated, and reuses that parse for code
+generation and source-map capture. Byte capture falls back to the same path for
+valid UTF-8 TypeScript/TSX/CTS, while malformed JavaScript bytes retain the
+lossy string fallback and malformed TS-family bytes still fail with the UTF-8
+diagnostic.
+
+CTS also carries the pre-transform request list through capture results. The
+compiler keeps OXC scanner precedence and uses the list only to map transformed
+requests back to UTF-16 source occurrences. Shebang sources deliberately do not
+reuse ranges whose offsets changed. The warm artifact guard now covers both
+capture entry points.
+
+### Commits And Validation
+
+- Sucrase: `1107b6c` adds the optional parsed-file bridge.
+- CTS: `e96ab62` reuses fallback parse metadata and adds Unicode, type-only,
+  duplicate-request, TSX, and `.cts` occurrence coverage; `f68ca38` updates the
+  Sucrase gitlink.
+- Root tests update capture-byte fallback expectations and guard warm artifact
+  runs against both transform and capture APIs.
+- `pnpm --dir cts run type-check`, root `pnpm run type-check`, and
+  `git diff --check` passed. Sucrase CNO entry/source-map tests passed 62/62.
+  The staged runtime was rebuilt with `cmake --build build --target cno -j2`.
+  Focused CTS transform, fallback, UTF-8, decorator-map, and analysis tests
+  passed 5/5 files; the static cycle warm-artifact test passed 1/1.
+- The checkout-root and default cache `cts.lock` schema-0 warnings remain
+  unrelated local artifacts. The valid `nop/cts.lock` is schema 6; the old
+  short warning is produced by a stale cno binary and does not justify relaxing
+  the lock schema contract.
+- A fresh instrumented no-OXC run without persistent artifacts completed the
+  same package graph in about 40.27 seconds; `coreBundle.js` capture still took
+  about 10.69 seconds. This is not a controlled before/after comparison. The
+  parsed-file reuse targets fallback work for transformed TS-family modules;
+  ordinary large JavaScript still requires one full parser pass, so the
+  original large-bundle hot path remains open for separate parser optimization.
+
 ## Handoff Update (2026-12-10, Compiler Hot Path And Stream Validation)
 
 The unified compiler now caches source-equality decisions during JavaScript
