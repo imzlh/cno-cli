@@ -1,5 +1,27 @@
 # TODO
 
+## Handoff Update (2026-12-10, Cache Scan Analysis Reuse)
+
+Cache preparation now reuses workflow-local JavaScript source analysis when
+language and source digests match, including the actual input after transform
+hooks. Only zero-feature results qualify; TS/JSX, decorators, bundle intrinsics,
+shebangs and malformed UTF-8 retain their existing compilation paths. Hints
+contain requests and small metadata, never source buffers or parser tokens, and
+are cleared before lifecycle rescans and after preparation.
+
+An instrumented two-module integration test confirms cold no-OXC cache parsing
+drops from four calls to two. A second explicit cache still scans both files and
+restores two artifacts; warm evaluation restores both with zero parser calls.
+The same test checks Unicode request ranges, duplicate import/require edges,
+changed source and in-place hook mutation. Root and CTS type-checks passed; the
+staged binary was rebuilt. Focused transform/artifact/OXC API, malformed UTF-8,
+cache-command and native scanner checks passed. No full suite was run.
+
+The large-bundle profile shows interpreter/token allocation cost without
+evidence of runaway parser backtracking. A standalone no-OXC parse still takes
+about ten seconds under QuickJS; this change removes proven duplicate cache
+work and does not establish a general parser speedup.
+
 ## Handoff Update (2026-12-10, Sucrase Fallback Parse Reuse)
 
 The Sucrase fallback now accepts a parser `File` supplied by CTS. CTS parses

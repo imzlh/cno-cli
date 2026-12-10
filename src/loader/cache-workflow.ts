@@ -1,5 +1,6 @@
 import { DepScanner, type DepScannerOptions, type ScanResult } from './dependencies';
 import type { SourceLocation } from '../../cts/src/load/providers';
+import type { SourceAnalysisHint } from '../../cts/src/import-scanner';
 import { PayloadKind } from '../../cts/src/model/module';
 import type { ModuleResolver } from '../../cts/src/resolve';
 import { materializeNodeModules } from './linker';
@@ -64,12 +65,19 @@ export class CacheWorkflow {
     ): Promise<ScanResult> {
         const { config, resolver } = this.options;
         const progress = config.silent ? null : new PrecacheProgress(6);
+        const analyses = new Map<string, SourceAnalysisHint>();
         const scanner = new DepScanner(
             resolver,
             config,
             progress,
             config.enableOxc ? this.options.oxc : null,
-            options,
+            options.prepare === false ? options : {
+                ...options,
+                onSourceAnalysis: (specPath, analysis) => {
+                    analyses.set(specPath, analysis);
+                    options.onSourceAnalysis?.(specPath, analysis);
+                },
+            },
         );
         let failed = false;
         try {
@@ -85,6 +93,7 @@ export class CacheWorkflow {
                 if (changed.length === 0) break;
                 for (const dir of changed) changedPackages.add(dir);
                 resolver.clearFileResolutionCaches();
+                analyses.clear();
                 result = await scanner.scanFromSpecifiers([...specifiers], projectDir);
                 progress?.pause();
             }
@@ -116,12 +125,13 @@ export class CacheWorkflow {
                 progress?.pause();
             }
             rememberScan(resolver, result);
-            if (options.prepare !== false) await this.prepare(result, progress);
+            if (options.prepare !== false) await this.prepare(result, progress, analyses);
             return result;
         } catch (error) {
             failed = true;
             throw error;
         } finally {
+            analyses.clear();
             progress?.stop();
             resolver.clearFileResolutionCaches();
             try {
@@ -133,7 +143,7 @@ export class CacheWorkflow {
         }
     }
 
-    private async prepare(result: ScanResult, progress: PrecacheProgress | null): Promise<void> {
+    private async prepare(result: ScanResult, progress: PrecacheProgress | null, analyses: Map<string, SourceAnalysisHint>): Promise<void> {
         const modules = result.modules.filter(module => !isTypeDecl(module.localPath));
         progress?.setCompileProgress(0, modules.length);
         let completed = 0;
@@ -147,7 +157,9 @@ export class CacheWorkflow {
                 ...(info.lang === undefined ? {} : { lang: info.lang }),
             };
             progress?.setActivity(module.specPath);
-            await this.options.runtime.compiler.prepareAsync(location);
+            const analysis = analyses.get(module.specPath);
+            analyses.delete(module.specPath);
+            await this.options.runtime.compiler.prepareAsync(location, analysis);
             progress?.setCompileProgress(++completed, modules.length);
             if (Date.now() - yielded >= 16) {
                 await yieldEventLoop();

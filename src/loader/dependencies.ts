@@ -1,12 +1,14 @@
 import { ModuleOperation, moduleRef, type RuntimeConfig, type FileKind, type ImportRequest, type StaticImportRequest, type ResolvedImportEdge } from '../../cts/src/types';
 import { ModuleResolver } from '../../cts/src/resolve/index';
 import type { ScanEdge } from './linker';
-import { errMsg, log, getMemoryTier, PrecacheProgress, npmPackageName, isRelative, isAbsolute, yieldEventLoop, schemeId } from '../../cts/src/utils';
+import { errMsg, log, getMemoryTier, PrecacheProgress, npmPackageName, isRelative, isAbsolute, yieldEventLoop, schemeId, readBytes } from '../../cts/src/utils';
 import type { OxcTranspiler } from '../../cts/src/oxc';
-import { ImportScanner } from '../../cts/src/import-scanner';
+import { ImportScanner, type SourceAnalysisHint } from '../../cts/src/import-scanner';
 import { isCompileTimeOnlyImport, isScannablePath, isWasmPath } from '../../cts/src/scan';
 import { isBunSpecifier } from '../../cts/src/resolve/bun-specifier';
 import { err, ErrorKind } from '../../cts/src/errors';
+
+const crypto = import.meta.use('crypto');
 
 // Batch size / wall budget before flush+yield (UI needs macrotasks to paint).
 const SCAN_BATCH_ITEMS = 32;
@@ -51,6 +53,7 @@ export interface DepScannerOptions {
     fileKindOverrides?: ReadonlyMap<string, FileKind>;
     /** Scan caller-owned source snapshots instead of reading the file again. */
     readSource?: (specPath: string, localPath: string, fileKind?: FileKind) => { bytes: Uint8Array; lang?: string };
+    readonly onSourceAnalysis?: (specPath: string, analysis: SourceAnalysisHint) => void;
 }
 
 /** Parents worth recording node_modules edges for: real npm packages, and the
@@ -340,9 +343,23 @@ export class DepScanner {
             }
         }
         const source = this.options.readSource?.(specPath, localPath, fileKind);
-        const imports = source
-            ? this.importScanner.scanRequestsBytes(source.bytes, localPath, source.lang, strict)
-            : this.importScanner.scanRequestsFileResult(localPath, undefined, strict);
+        const onSourceAnalysis = this.options.onSourceAnalysis;
+        let imports: readonly ImportRequest[] | null;
+        if (onSourceAnalysis) {
+            const bytes = source?.bytes ?? readBytes(localPath);
+            const lang = source?.lang ?? this.resolver.getInfo(specPath).lang;
+            const analysis = this.importScanner.analyzeRequestsBytes(bytes, localPath, lang, strict);
+            imports = analysis.requests;
+            if (analysis.featureFlags === 0) {
+                onSourceAnalysis(specPath, {
+                    ...analysis, lang, sourceDigest: crypto.hexEncode(crypto.sha256(bytes)),
+                });
+            }
+        } else {
+            imports = source
+                ? this.importScanner.scanRequestsBytes(source.bytes, localPath, source.lang, strict)
+                : this.importScanner.scanRequestsFileResult(localPath, undefined, strict);
+        }
         if (imports === null) {
             if (strict) throw new Error(`Could not read source for full dependency scan: ${localPath}`);
             return [];
