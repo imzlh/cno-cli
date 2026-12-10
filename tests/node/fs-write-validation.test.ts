@@ -6,6 +6,8 @@ import * as path from 'node:path';
 import { Readable } from 'node:stream';
 import { withTempDir } from '../_helpers/temp.ts';
 
+const nativeAsyncFs = import.meta.use('asyncfs');
+
 const BAD_DATA: [string, unknown][] = [
     ['number', 42],
     ['boolean', true],
@@ -40,7 +42,7 @@ Deno.test('fs: invalid write data is rejected before altering the file', async (
     });
 });
 
-Deno.test('fs: callback writes validate signals and preserve files when cancelled', async () => {
+Deno.test('fs: compound writes validate signals and preserve files when cancelled', async () => {
     await withTempDir('fs-write-abort', async (dir) => {
         const file = path.join(dir, 'keep.txt');
         const reason = new Error('cancel write');
@@ -71,8 +73,17 @@ Deno.test('fs: callback writes validate signals and preserve files when cancelle
                     { code: 'ERR_INVALID_ARG_TYPE' },
                 );
                 strictEqual(callbackCalls, 0);
+                await rejects(
+                    fsp[method](file, 'CHANGED', { signal: signal as AbortSignal }),
+                    { code: 'ERR_INVALID_ARG_TYPE' },
+                );
                 strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL');
             }
+            await rejects(
+                fsp[method](file, 'CHANGED', { signal: AbortSignal.abort(reason) }),
+                { name: 'AbortError', code: 'ABORT_ERR', cause: reason },
+            );
+            strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL');
             const controller = new AbortController();
             const writing = new Promise<void>((resolve, reject) => {
                 write(file, 'CHANGED', { flag: 'r+', signal: controller.signal }, error => {
@@ -89,6 +100,56 @@ Deno.test('fs: callback writes validate signals and preserve files when cancelle
             controller.abort(reason);
             await writing;
             strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL');
+
+            const drainAbort = new AbortController();
+            async function* cancelledAtEnd() {
+                yield 'ABCD';
+                drainAbort.abort(reason);
+            }
+            await rejects(
+                fsp[method](file, cancelledAtEnd(), { signal: drainAbort.signal }),
+                { name: 'AbortError', code: 'ABORT_ERR', cause: reason },
+            );
+            strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL');
+
+            const nativeHandle = await nativeAsyncFs.open(file, 'r+');
+            const prototype = Object.getPrototypeOf(nativeHandle);
+            await nativeHandle.close();
+            const nativeWrite = Object.getOwnPropertyDescriptor(prototype, 'write')!;
+            const nativeClose = Object.getOwnPropertyDescriptor(prototype, 'close')!;
+            const shortWriteAbort = new AbortController();
+            let writes = 0;
+            let closes = 0;
+            Object.defineProperty(prototype, 'write', {
+                ...nativeWrite,
+                async value(this: CModuleAsyncFS.FileHandle, buffer: Uint8Array, position?: number) {
+                    const written = await Reflect.apply(nativeWrite.value, this, [buffer.subarray(0, 1), position]);
+                    if (++writes === 1) shortWriteAbort.abort(reason);
+                    return written;
+                },
+            });
+            Object.defineProperty(prototype, 'close', {
+                ...nativeClose,
+                async value(this: CModuleAsyncFS.FileHandle) {
+                    await Reflect.apply(nativeClose.value, this, []);
+                    closes++;
+                },
+            });
+            try {
+                await rejects(
+                    fsp[method](file, 'ABCD', {
+                        flag: method === 'writeFile' ? 'r+' : 'a',
+                        signal: shortWriteAbort.signal,
+                    }),
+                    { name: 'AbortError', code: 'ABORT_ERR', cause: reason },
+                );
+                strictEqual(writes, 1);
+                strictEqual(closes, 1);
+                strictEqual(fs.readFileSync(file, 'utf8'), method === 'writeFile' ? 'ARIGINAL' : 'ORIGINALA');
+            } finally {
+                Object.defineProperty(prototype, 'write', nativeWrite);
+                Object.defineProperty(prototype, 'close', nativeClose);
+            }
         }
     });
 });
