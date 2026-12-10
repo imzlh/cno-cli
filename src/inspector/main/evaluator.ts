@@ -198,7 +198,7 @@ export class Evaluator {
 			const fn = (await evalWithCapturedCompletion(`(${q.functionDeclaration})`)).v
 			if (typeof fn !== 'function') throw new TypeError('callFunctionOn: declaration is not a function')
 			let val: unknown = Reflect.apply(fn, target, args)
-			if (isThenable(val)) val = await val
+			if (q.awaitPromise && isThenable(val)) val = await val
 			return this.result(val, group, q)
 		} catch (e) {
 			return this.errorResult(e)

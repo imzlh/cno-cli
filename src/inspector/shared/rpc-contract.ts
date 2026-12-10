@@ -39,6 +39,7 @@ export interface RpcParams {
 		objectId?: string
 		functionDeclaration: string
 		arguments?: RpcCallArgument[]
+		awaitPromise?: boolean
 		returnByValue?: boolean
 		generatePreview?: boolean
 		objectGroup?: string

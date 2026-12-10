@@ -89,6 +89,7 @@ export class RuntimeDomain {
 				objectId: q.objectId,
 				functionDeclaration: q.functionDeclaration,
 				arguments: q.arguments,
+				awaitPromise: q.awaitPromise,
 				returnByValue: q.returnByValue,
 				generatePreview: q.generatePreview,
 				objectGroup: q.objectGroup,

@@ -1,6 +1,11 @@
 import { ok, strictEqual } from 'node:assert';
 import { Evaluator } from '../../src/inspector/main/evaluator';
 import { Serializer } from '../../src/inspector/main/remote-object';
+import { RuntimeDomain } from '../../src/inspector/domains/runtime';
+import type { EvaluateResponse } from '../../src/inspector/shared/cdp';
+import type { RpcParams } from '../../src/inspector/shared/rpc-contract';
+import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
+import { CDPDispatcher } from '../../src/inspector/worker/dispatcher';
 
 function newEvaluator(): { evaluator: Evaluator; serializer: Serializer } {
     const serializer = new Serializer();
@@ -93,6 +98,42 @@ Deno.test('evaluator: callFunctionOn with no objectId still runs (global receive
         functionDeclaration: 'function(){ return 5 }',
     });
     strictEqual(res.result?.value, 5, `expected 5, got ${JSON.stringify(res)}`);
+});
+
+Deno.test('cdp: callFunctionOn preserves pending promises unless awaitPromise is true', async () => {
+    const { evaluator, serializer } = newEvaluator();
+    const dispatcher = new CDPDispatcher();
+    const rpc = {
+        isPaused: () => false,
+        call: (method: string, params: RpcParams['callFunctionOn']) => {
+            strictEqual(method, 'callFunctionOn');
+            return evaluator.callFunctionOn(params);
+        },
+    } as unknown as WorkerEndpoint;
+    new RuntimeDomain(dispatcher, () => {}, rpc);
+    const pending = Promise.withResolvers<number>();
+    const objectId = serializer.add(pending.promise, 'call-promise');
+    const params = { functionDeclaration: 'function(value) { return value; }', arguments: [{ objectId }] };
+    const deadline = setTimeout(() => pending.resolve(42), 1000);
+    try {
+        for (const options of [{}, { awaitPromise: false }]) {
+            const response = await dispatcher.dispatch('Runtime.callFunctionOn', { ...params, ...options }) as EvaluateResponse;
+            const result = response.result;
+            ok(result);
+            strictEqual(result.subtype, 'promise');
+            ok(result.objectId);
+            strictEqual(serializer.resolve(result.objectId), pending.promise);
+        }
+        const response = dispatcher.dispatch('Runtime.callFunctionOn', { ...params, awaitPromise: true });
+        pending.resolve(42);
+        const result = (await response as EvaluateResponse).result;
+        ok(result);
+        strictEqual(result.type, 'number');
+        strictEqual(result.value, 42);
+    } finally {
+        clearTimeout(deadline);
+        pending.resolve(42);
+    }
 });
 
 Deno.test('serializer: a released id does not resolve to a live value', () => {
