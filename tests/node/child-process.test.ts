@@ -883,36 +883,80 @@ Deno.test({ name: 'child_process upstream: fork json IPC serializes typed array 
     });
 }));
 
-Deno.test({ name: 'child_process upstream: fork advanced IPC preserves structured values', timeout: 10000 }, () => withForkScript('child-process-ipc-advanced', `
-            process.on('message', (message) => {
+Deno.test({ name: 'child_process: fork buffers early process messages and preserves serialization', timeout: 15000 }, async () => {
+    for (const serialization of ['json', 'advanced'] as const) {
+        const advanced = serialization === 'advanced';
+        await withForkScript(`child-process-ipc-${serialization}-early`, `
+            const sequences = [];
+            let attaching = false;
+            let synchronous = false;
+            process.on('disconnect', () => process.stdout.write('disconnect\\n'));
+            function receive(message) {
+                synchronous ||= attaching;
+                sequences.push(message.sequence);
+                if (sequences.length === 1) process.on('message', receive);
+                if (sequences.length !== 3) return;
                 process.send({
-                    big: message.big + 1n,
+                    sequences, synchronous,
+                    big: message.big + ${advanced ? '1n' : '1'},
                     view: new Uint8Array([4, 5, 6]),
                     receivedView: Array.from(message.view),
-                    mapValue: message.map.get('key'),
-                    setHas: message.set.has(7),
+                    mapValue: ${advanced ? "message.map.get('key')" : 'message.map.key'},
+                    setHas: ${advanced ? 'message.set.has(7)' : 'message.set.includes(7)'},
                 });
                 process.disconnect();
-            });
+            }
+            setTimeout(() => {
+                attaching = true;
+                process.${advanced ? 'prependOnceListener' : 'once'}('message', receive);
+                attaching = false;
+            }, 25);
         `, async (child) => {
-    const reply = await new Promise<any>((resolve, reject) => {
-        child.on('message', resolve);
-        child.on('error', reject);
-        child.send({
-            big: 41n,
-            view: new Uint8Array([1, 2, 3]),
-            map: new Map([['key', 'value']]),
-            set: new Set([7]),
-        });
-    });
-
-    strictEqual(reply.big, 42n);
-    ok(reply.view instanceof Uint8Array);
-    deepStrictEqual(Array.from(reply.view), [4, 5, 6]);
-    deepStrictEqual(reply.receivedView, [1, 2, 3]);
-    strictEqual(reply.mapValue, 'value');
-    strictEqual(reply.setHas, true);
-}, { serialization: 'advanced' }));
+            let stderr = '';
+            let stdout = '';
+            const replies: unknown[] = [];
+            const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+            child.stderr?.on('data', chunk => { stderr += decodeUtf8(chunk); });
+            child.stdout?.on('data', chunk => { stdout += decodeUtf8(chunk); });
+            child.on('message', message => replies.push(message));
+            let deadline: ReturnType<typeof setTimeout> | undefined;
+            let cleanupDeadline: ReturnType<typeof setTimeout> | undefined;
+            try {
+                const result = await new Promise<{ code: number | null; signal: string | null }>((resolve, reject) => {
+                    deadline = setTimeout(() => reject(new Error(`${serialization}: IPC did not settle: ${stderr}`)), 5000);
+                    child.once('error', reject);
+                    child.once('close', (code, signal) => resolve({ code, signal }));
+                    for (let sequence = 0; sequence < 3; sequence++) {
+                        strictEqual(child.send({
+                            sequence,
+                            big: advanced ? 41n : 41,
+                            view: new Uint8Array([1, 2, 3]),
+                            map: advanced ? new Map([['key', 'value']]) : { key: 'value' },
+                            set: advanced ? new Set([7]) : [7],
+                        }), true);
+                    }
+                });
+                strictEqual(result.code, 0, stderr);
+                strictEqual(result.signal, null, stderr);
+                strictEqual(stdout, 'disconnect\n');
+                deepStrictEqual(replies, [{
+                    sequences: [0, 1, 2], synchronous: false,
+                    big: advanced ? 42n : 42,
+                    view: advanced ? new Uint8Array([4, 5, 6]) : [4, 5, 6],
+                    receivedView: [1, 2, 3], mapValue: 'value', setHas: true,
+                }]);
+            } finally {
+                clearTimeout(deadline);
+                child.kill('SIGKILL');
+                await Promise.race([
+                    closed,
+                    new Promise<void>((resolve) => { cleanupDeadline = setTimeout(resolve, 1000); }),
+                ]);
+                clearTimeout(cleanupDeadline);
+            }
+        }, { serialization });
+    }
+});
 
 Deno.test({ name: 'child_process upstream: send after IPC close reports ERR_IPC_CHANNEL_CLOSED', timeout: 10000 }, () => withForkScript('child-process-ipc-closed', 'process.disconnect();\n', async (child) => {
     const code = await new Promise<string | undefined>((resolve, reject) => {
