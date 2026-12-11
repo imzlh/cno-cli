@@ -48,7 +48,7 @@ function parseEnvFile(
         const trimmed = raw.trim();
         if (trimmed === '' || trimmed.startsWith('#')) continue;
 
-        const match = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(raw);
+        const match = /^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(raw);
         if (!match) {
             warn?.(`Failed to parse env file "${path}" at line ${i + 1}`);
             return null;

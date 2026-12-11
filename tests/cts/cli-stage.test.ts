@@ -592,13 +592,13 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
             'PROTO_VALUE=${__proto__}',
             'CONSTRUCTOR_VALUE=${constructor}',
             'TOSTRING_VALUE=${toString}',
-            'FOO=BAR',
-            'ANOTHER_FOO=ANOTHER_${FOO}',
-            'MULTILINE="First Line',
+            '  FOO=BAR',
+            '\t export ANOTHER_FOO=ANOTHER_${FOO}',
+            'export MULTILINE="First Line',
             'Second Line"',
             'ESCAPED_NEWLINE="First Line\\nSecond Line"',
             'ESCAPED_QUOTE="First \\"Quoted\\" Line"',
-            "SINGLE_LITERAL='${FOO}\\n # \"Quoted\" \\path' # trailing comment",
+            "  export SINGLE_LITERAL='${FOO}\\n # \"Quoted\" \\path' # trailing comment",
             "SINGLE_MULTILINE='First Line",
             "Second ${FOO} # Line'",
             "SINGLE_BACKSLASH='tail\\'",
@@ -606,9 +606,10 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
             'SINGLE_COPY=${SINGLE_LITERAL}',
             '',
         ].join('\n'));
-        await Deno.writeTextFile(join(root, 'env_one'), 'ANOTHER_FOO=OVERRIDEN_BY_ENV_ONE\n');
-        await Deno.writeTextFile(join(root, 'env_two'), 'FOO=OVERRIDEN_BY_ENV_TWO\n');
+        await Deno.writeTextFile(join(root, 'env_one'), '\tANOTHER_FOO=OVERRIDEN_BY_ENV_ONE\n');
+        await Deno.writeTextFile(join(root, 'env_two'), 'export\tFOO=OVERRIDEN_BY_ENV_TWO\n');
         await Deno.writeTextFile(join(root, 'bad_env'), 'FOO=valid\nANOTHER_FOO=c:\\path\n');
+        await Deno.writeTextFile(join(root, 'bad_export'), 'FOO=valid\nexport 1INVALID=value\n');
         await Deno.writeTextFile(join(root, 'bad_single'), "FOO=valid\nSINGLE_LITERAL='unterminated\n");
         await Deno.writeTextFile(join(root, 'bad_single_tail'), "FOO=valid\nSINGLE_LITERAL='closed' trailing\n");
 
@@ -653,6 +654,7 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
 
         const basic = await runCno(['run', '--env=./env', main], root, hostEnv);
         strictEqual(basic.code, 0, basic.stderr);
+        strictEqual(basic.stderr, '');
         deepStrictEqual(basic.stdout.trim().split(/\r?\n/), [
             JSON.stringify({
                 undefinedConstructor: 'host-constructor',
@@ -676,6 +678,7 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
 
         const multiple = await runCno(['run', '--env=./env', '--env=./env_one', '--env-file=./env_two', main], root, hostEnv);
         strictEqual(multiple.code, 0, multiple.stderr);
+        strictEqual(multiple.stderr, '');
         deepStrictEqual(multiple.stdout.trim().split(/\r?\n/), [
             JSON.stringify({
                 undefinedConstructor: 'host-constructor',
@@ -702,7 +705,7 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
         ok(missing.stderr.includes('Warning Failed to load env file'), missing.stderr);
         deepStrictEqual(missing.stdout.trim().split(/\r?\n/), ['{}', 'undefined', 'undefined', 'undefined', 'undefined', 'undefined', '{}']);
 
-        for (const filename of ['bad_env', 'bad_single', 'bad_single_tail']) {
+        for (const filename of ['bad_env', 'bad_export', 'bad_single', 'bad_single_tail']) {
             const bad = await runCno(['run', `--env=./${filename}`, main], root);
             strictEqual(bad.code, 0, bad.stderr);
             ok(bad.stderr.includes('Warning Failed to parse env file'), bad.stderr);

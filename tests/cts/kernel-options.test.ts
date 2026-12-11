@@ -21,10 +21,10 @@ function probe(result: Awaited<ReturnType<typeof runCno>>) {
 
 Deno.test({ name: 'kernel options: env files prepare conditions and preloads in region order', timeout: 15000 }, async () => {
     await withTempDir('kernel-env-options', async root => {
-        await Deno.writeTextFile(join(root, 'prefix.env'), 'KERNEL_PROBE_VALUE=prefix\n');
+        await Deno.writeTextFile(join(root, 'prefix.env'), '  KERNEL_PROBE_VALUE=prefix\n');
         await Deno.writeTextFile(join(root, 'command.env'), [
-            'KERNEL_PROBE_VALUE=command',
-            'NODE_OPTIONS=--require "./node preload.cjs" --conditions=environment',
+            '\texport KERNEL_PROBE_VALUE=command',
+            'export NODE_OPTIONS=--require "./node preload.cjs" --conditions=environment',
         ].join('\n'));
         for (const name of ['prefix', 'command', 'node preload', 'cli']) {
             await Deno.writeTextFile(join(root, `${name}.cjs`),
