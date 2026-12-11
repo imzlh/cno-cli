@@ -8,6 +8,8 @@ import {
 } from '../../cts/src/module-hooks.ts';
 import { createConfig } from '../../cts/src/config.ts';
 import { ResolverSourceLoader } from '../../cts/src/load/adapter.ts';
+import { SourceCacheMode } from '../../cts/src/load/providers.ts';
+import { PayloadKind } from '../../cts/src/model/module.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
 import { V4Runtime } from '../../cts/src/runtime/v4.ts';
 import { ModuleOperation, moduleViewRef } from '../../cts/src/types.ts';
@@ -164,8 +166,30 @@ Deno.test('module hooks: adapter preserves resolution identity and forwarded sou
         const runtime = new V4Runtime({ loader });
         const secondParents: Array<string | undefined> = [];
         const loadUrls: string[] = [];
+        const sourceLanguageFormats: string[] = [];
         const requestContexts: Array<{ url: string; conditions: string[]; attributes: Record<string, unknown> }> = [];
         const options = { operation: ModuleOperation.Require, attributes: { purpose: 'final-target' } };
+        loader.extensions.registerProtocol('lang-test', {
+            resolve(request) {
+                if (request.specifier !== 'lang-test:lower' && request.specifier !== 'lang-test:upper') return null;
+                return {
+                    specPath: request.specifier,
+                    payloadKind: PayloadKind.JavaScript,
+                    lang: request.specifier.endsWith('upper') ? 'TS' : 'ts',
+                };
+            },
+            load(location) {
+                return {
+                    source: 'export const value: number = 42;',
+                    descriptor: {
+                        payloadKind: PayloadKind.JavaScript,
+                        sourceDigest: location.specPath,
+                        lang: location.lang,
+                    },
+                    cacheMode: SourceCacheMode.Runtime,
+                };
+            },
+        });
         const controller = registerModuleHooks({
             resolve(specifier, context, nextResolve) {
                 if (specifier.startsWith('hook-context:')) return { url: specifier, shortCircuit: true };
@@ -187,6 +211,7 @@ Deno.test('module hooks: adapter preserves resolution identity and forwarded sou
             },
             load(url, context, nextLoad) {
                 loadUrls.push(url);
+                if (url.startsWith('lang-test:')) sourceLanguageFormats.push(context.format ?? '');
                 if (url === payloadUrl) {
                     const source = context.format === 'text' ? 'HOOKED_TEXT'
                         : context.format === 'bytes' ? 'HOOKED_BYTES'
@@ -295,6 +320,12 @@ Deno.test('module hooks: adapter preserves resolution identity and forwarded sou
                 strictEqual(location.lang, 'ts');
                 strictEqual((await runtime.evaluate(location)).value, 42);
             }
+
+            for (const specifier of ['lang-test:lower', 'lang-test:upper']) {
+                strictEqual((await runtime.evaluate(runtime.resolve(specifier, parent))).value, 42);
+            }
+            deepStrictEqual(sourceLanguageFormats, ['module-typescript', 'module-typescript']);
+
             for (const suffix of ['invalid-payload', 'redirect-payload']) {
                 const invalidPayload = loader.resolve(`${typedUrl}?${suffix}`, parent);
                 throws(() => loader.loadSync(invalidPayload), /cannot change the resolved payload kind/);

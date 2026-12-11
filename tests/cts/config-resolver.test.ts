@@ -12,7 +12,7 @@ import { DataHandler } from '../../cts/src/resolve/protocols/data.ts';
 import { NpmHandler } from '../../cts/src/resolve/protocols/npm.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
 import { ModuleOperation, moduleRef, moduleViewRef } from '../../cts/src/types.ts';
-import { dirname, joinPaths, parentDirKey, toFileUrl } from '../../cts/src/utils/path.ts';
+import { dirname, joinPaths, moduleExtension, parentDirKey, toFileUrl } from '../../cts/src/utils/path.ts';
 
 /**
  * A ModuleResolver owns a SQLite handle on cts.lock. SQLite opens through its
@@ -873,9 +873,18 @@ Deno.test('cts npm: local package lookup follows symlink real paths for private 
 }));
 
 Deno.test('cts resolver: file kind and attr helpers classify common paths', () => {
+    strictEqual(moduleExtension('/x/mod.TS'), '.ts');
+    strictEqual(moduleExtension('/x/mod.TK'), '.tK');
+    strictEqual(moduleExtension('pack:bundle/mod.TS?view=1#entry'), '.ts');
+    strictEqual(moduleExtension('/x/mod.TS#literal'), '.ts#literal');
     strictEqual(guessFileKind('/x/mod.ts'), 'source');
+    strictEqual(guessFileKind('/x/mod.TS'), 'source');
+    strictEqual(guessFileKind('/x/mod.TSX'), 'source');
+    strictEqual(guessFileKind('/x/mod.TS#literal'), 'binary');
     strictEqual(guessFileKind('/x/data.jsonc'), 'json');
+    strictEqual(guessFileKind('/x/data.JSONC'), 'json');
     strictEqual(guessFileKind('/x/addon.wasm'), 'wasm');
+    strictEqual(guessFileKind('/x/addon.WASM'), 'wasm');
     strictEqual(guessFileKind('/x/addon.node'), 'binary');
     strictEqual(applyAttrType('source', { type: 'text' }), 'text');
     strictEqual(applyAttrType('source', { type: 'bytes' }), 'binary');

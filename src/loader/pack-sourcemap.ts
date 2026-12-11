@@ -8,6 +8,11 @@ const ANNOTATION = /^\/[/*][#@][ \t]*sourceMappingURL=/;
 const LINE_END = /[\r\n\u2028\u2029]/;
 const ANNOTATION_BYTES = engine.encodeString('sourceMappingURL');
 
+function isTypeScriptLanguage(lang: string): boolean {
+    const normalized = lang.toLowerCase();
+    return normalized === 'ts' || normalized === 'tsx' || normalized === 'mts' || normalized === 'cts';
+}
+
 interface AnnotationEdit {
     start: number;
     end: number;
@@ -23,8 +28,8 @@ export interface StripResult {
 function annotationEdits(text: string, lang: string): AnnotationEdit[] {
     if (text.indexOf('sourceMappingURL') === -1) return [];
 
-    const isTypeScript = lang === 'ts' || lang === 'tsx' || lang === 'mts' || lang === 'cts';
-    const { tokens } = parse(text, lang === 'jsx' || lang === 'tsx', isTypeScript, false);
+    const normalizedLang = lang.toLowerCase();
+    const { tokens } = parse(text, normalizedLang === 'jsx' || normalizedLang === 'tsx', isTypeScriptLanguage(normalizedLang), false);
     const edits: AnnotationEdit[] = [];
     let position = 0;
     if (text.startsWith('#!')) {
@@ -71,7 +76,7 @@ export function stripSourceMappingURL(text: string, lang: string): StripResult {
 
 export function stripSourceMappingURLBytes(bytes: Uint8Array, lang: string, filename: string): { bytes: Uint8Array; removed: number } {
     if (algorithm.bytesIndexOf(bytes, ANNOTATION_BYTES) === -1) return { bytes, removed: 0 };
-    const isTypeScript = lang === 'ts' || lang === 'tsx' || lang === 'mts' || lang === 'cts';
+    const isTypeScript = isTypeScriptLanguage(lang);
     const validUtf8 = algorithm.bytesIsUtf8(bytes);
     if (isTypeScript && !validUtf8) rejectNonUtf8(bytes, filename);
     const text = engine.decodeString(bytes);

@@ -29,6 +29,8 @@ Deno.test('cts: OXC string and byte failures retry through Sucrase', () => {
         ok(output.includes('identity'), output);
         ok(!output.includes(': number'), output);
     }
+    const uppercase = transformer.transform('export const value: number = 42;', 'subject.TS');
+    ok(!uppercase.includes(': number'), uppercase);
     let unsupportedCalls = 0;
     const oldOxc = new OxcTranspiler({
         version: 'old-language-kinds',
@@ -115,6 +117,13 @@ Deno.test('cts: OXC transform APIs receive one execution mode and source languag
             ok(oxc.transpileCapture(ctsSource, 'subject.cts', 'inline:entry', 'ts'));
         }
         deepStrictEqual(kinds, [api === 'compat' ? 'ts' : 2], api);
+        kinds.length = 0;
+        if (api === 'bytes' || api === 'shared') {
+            ok(oxc.transpileBytes(engine.encodeString(ctsSource), 'subject.TS'));
+        } else {
+            ok(oxc.transpileCapture(ctsSource, 'subject.TS'));
+        }
+        deepStrictEqual(kinds, [api === 'compat' ? 'ts' : 2], `${api}: uppercase suffix selects TypeScript`);
     }
 });
 

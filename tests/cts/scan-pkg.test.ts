@@ -95,17 +95,22 @@ Deno.test('cts scan: finds from-clause after a long named import list', () => {
 
 Deno.test('cts scan: path helpers match scan extension policy', () => {
     // .mts/.cts are TS-family sources and must be scanned (require/import graph).
-    for (const path of ['a.ts', 'a.tsx', 'a.js', 'a.jsx', 'a.mjs', 'a.cjs', 'a.mts', 'a.cts', 'a.d.ts', 'a.d.cts']) {
+    for (const path of ['a.ts', 'a.tsx', 'a.js', 'a.jsx', 'a.mjs', 'a.cjs', 'a.mts', 'a.cts', 'a.d.ts', 'a.d.cts',
+        'a.TS', 'a.TSX', 'a.JS', 'a.JSX', 'a.MJS', 'a.CTS']) {
         ok(isScannablePath(path), path);
     }
     for (const path of ['a.json', 'a.wasm']) {
         strictEqual(isScannablePath(path), false, path);
     }
-    for (const path of ['a.ts', 'a.tsx', 'a.mts', 'a.mtsx', 'a.cts', 'a.ctsx']) {
+    for (const path of [
+        'a.ts', 'a.tsx', 'a.mts', 'a.mtsx', 'a.cts', 'a.ctsx',
+        'a.TS', 'a.TSX', 'a.MTS', 'a.MTSX', 'a.CTS', 'a.CTSX',
+    ]) {
         ok(isTsLikePath(path), path);
     }
     strictEqual(isTsLikePath('a.jsx'), false);
     ok(isWasmPath('mod.wasm'));
+    ok(isWasmPath('mod.WASM'));
     strictEqual(isWasmPath('mod.wasm.js'), false);
 });
 

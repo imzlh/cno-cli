@@ -3,7 +3,7 @@ import { PayloadKind } from '../../cts/src/model/module';
 import { DepScanner, type ScanResult } from './dependencies';
 import { guessFileKind } from '../../cts/src/resolve/protocols/base';
 import { isBunSpecifier } from '../../cts/src/resolve/bun-specifier';
-import { relativePath, dirname, basename, extname, canonicalizePath, ensureDir, isMissingFileError, PrecacheProgress, log, schemeId } from '../../cts/src/utils';
+import { relativePath, dirname, basename, moduleExtension, canonicalizePath, ensureDir, isMissingFileError, PrecacheProgress, log, schemeId } from '../../cts/src/utils';
 import { err, ErrorKind } from '../../cts/src/errors';
 import { encodePackHeader, completePackManifest, type PackBlobSource, type PackManifest, type PackModuleEntry } from '../../cts/src/pack/format';
 import { writeAll, writeAtomicallyStreamed } from '../../cts/src/pack/integrity';
@@ -200,10 +200,12 @@ export async function writePack(
             fileSnapshots.set(localPath, snapshot);
             return snapshot;
         };
-        const sourceLanguage = (specPath: string, localPath: string): string | undefined =>
-            (specPath === entryInfo.specPath ? options.entryLang : undefined)
+        const sourceLanguage = (specPath: string, localPath: string): string | undefined => {
+            const lang = (specPath === entryInfo.specPath ? options.entryLang : undefined)
                 ?? context.resolver.getInfo(specPath).lang
-                ?? (extname(localPath).slice(1) || undefined);
+                ?? (moduleExtension(localPath).slice(1) || undefined);
+            return lang?.toLowerCase();
+        };
         const captureSource = (localPath: string, lang: string | undefined): SourceSnapshot => {
             const file = captureFile(localPath);
             const cached = file.sources.get(lang ?? '');

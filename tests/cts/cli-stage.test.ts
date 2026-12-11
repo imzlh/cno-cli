@@ -357,6 +357,18 @@ Deno.test({ name: 'cli stage: run supports local query hash imports and BOM sour
         const bomRun = await runCno(['run', bom], root);
         strictEqual(bomRun.code, 0, bomRun.stderr);
         ok(bomRun.stdout.includes('HELLO-JS'), bomRun.stdout);
+
+        const upperDependency = join(root, 'UpperDependency.TS');
+        const upperEntry = join(root, 'UpperEntry.TS');
+        await Deno.writeTextFile(upperDependency, 'export const value: string = "UPPER-DEPENDENCY";\n');
+        await Deno.writeTextFile(upperEntry, `
+            import { value } from './UpperDependency.TS?variant=one#entry';
+            const message: string = value;
+            console.log(message);
+        `);
+        const upperRun = await runCno(['run', '--no-lock', upperEntry], root);
+        strictEqual(upperRun.code, 0, upperRun.stderr);
+        strictEqual(upperRun.stdout.trim(), 'UPPER-DEPENDENCY');
     });
 });
 

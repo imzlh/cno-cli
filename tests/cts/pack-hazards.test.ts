@@ -2,7 +2,7 @@
  * Pack hazard gates: full-byte integrity, attribute/view identity and source
  * preservation. Drives shipped pack APIs + cno pack/run.
  */
-import { ok, strictEqual } from 'node:assert';
+import { ok, strictEqual, throws } from 'node:assert';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
@@ -133,6 +133,9 @@ Deno.test({
             ['jsx', 'const x = <div>\n//# sourceMappingURL=KEEP\n</div>;'],
             ['tsx', 'const x: unknown = <div>\n/*# sourceMappingURL=KEEP */\n</div>;'],
             ['ts', 'const x = <string>`\n//# sourceMappingURL=KEEP\n`;'],
+            ['TS', 'const x: unknown = "//# sourceMappingURL=KEEP";\n'],
+            ['TSX', 'const x: unknown = <div>\n/*# sourceMappingURL=KEEP */\n</div>;'],
+            ['JSX', 'const x = <div>\n//# sourceMappingURL=KEEP\n</div>;'],
         ]) {
             const stripped = stripSourceMappingURL(source!, lang!);
             strictEqual(stripped.text, source);
@@ -143,6 +146,25 @@ Deno.test({
         const stripped = stripSourceMappingURL(annotated, 'js');
         strictEqual(stripped.text, 'const x = `A${1 }B`;\r\n \r\n\u2028\u2029console.log(x); \n');
         strictEqual(stripped.removed, 3);
+
+        const typedAnnotation = 'const value: number = 1;\n//# sourceMappingURL=REMOVE\n';
+        const typedStripped = stripSourceMappingURL(typedAnnotation, 'TS');
+        strictEqual(typedStripped.text, 'const value: number = 1;\n \n');
+        strictEqual(typedStripped.removed, 1);
+        const typedBytesStripped = stripSourceMappingURLBytes(encoder.encode(typedAnnotation), 'TS', join(projectDir, 'upper.TS'));
+        strictEqual(decoder.decode(typedBytesStripped.bytes), 'const value: number = 1;\n \n');
+        strictEqual(typedBytesStripped.removed, 1);
+        const tsxAnnotation = 'const value: unknown = <div />;\n/*# sourceMappingURL=REMOVE */\n';
+        const tsxStripped = stripSourceMappingURL(tsxAnnotation, 'TSX');
+        strictEqual(tsxStripped.text, 'const value: unknown = <div />;\n \n');
+        strictEqual(tsxStripped.removed, 1);
+        const jsxAnnotation = 'const value = <div />;\n//# sourceMappingURL=REMOVE\n';
+        const jsxStripped = stripSourceMappingURL(jsxAnnotation, 'JSX');
+        strictEqual(jsxStripped.text, 'const value = <div />;\n \n');
+        strictEqual(jsxStripped.removed, 1);
+        const invalidTypedBytes = new Uint8Array([0xe9, ...encoder.encode('\n//# sourceMappingURL=REMOVE\n')]);
+        throws(() => stripSourceMappingURLBytes(invalidTypedBytes, 'TS', join(projectDir, 'upper-invalid.TS')),
+            'upper-case TypeScript labels must keep UTF-8 validation');
 
         const utf8Annotated = 'const text = "中文😀";\r\n/*# sourceMappingURL=REMOVE\r\n\u2028\u2029*/console.log(text);\n';
         const utf8Encoded = encoder.encode(utf8Annotated);
@@ -156,6 +178,7 @@ Deno.test({
         strictEqual(decoder.decode(lossyStripped.bytes), 'export default "\ufffd";\n \n');
 
         writeFileSync(join(projectDir, 'payload.ts'), `export const marker: string = 'HAZARD_SOURCE_OK_';\n`);
+        writeFileSync(join(projectDir, 'upper.TS'), `const typed: number = 1;\n//# sourceMappingURL=REMOVE_UPPER\nexport { typed };\n`);
         writeFileSync(join(projectDir, 'entry.ts'), `
 import text from './payload.ts' with { type: 'text' };
 import { marker } from './payload.ts';
@@ -215,6 +238,15 @@ console.log('DONE');
         strictEqual(malformedPack.code !== 0, true, malformedPack.output);
         strictEqual(malformedPack.output.includes('not valid UTF-8'), true, malformedPack.output);
         strictEqual(existsSync(join(projectDir, 'malformed.jspack')), false);
+
+        const upperPack = await runCno(['pack', 'upper.TS', '-q', '-o', 'upper.jspack', '--no-oxc'], projectDir, cacheDir);
+        strictEqual(upperPack.code, 0, upperPack.output);
+        const upper = decodePack(new Uint8Array(readFileSync(join(projectDir, 'upper.jspack'))));
+        const upperEntry = upper.manifest.modules[upper.manifest.entry]!;
+        strictEqual(upperEntry.lang, 'ts');
+        const upperSource = decoder.decode(upper.blob.subarray(
+            upperEntry.source.offset, upperEntry.source.offset + upperEntry.source.length));
+        strictEqual(upperSource.includes('REMOVE_UPPER'), false, upperSource);
     } finally {
         Deno.removeSync(projectDir, { recursive: true });
         Deno.removeSync(runDir, { recursive: true });
