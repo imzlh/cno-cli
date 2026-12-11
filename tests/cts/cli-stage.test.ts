@@ -582,6 +582,16 @@ Deno.test({ name: 'cli stage: run covers cts and js-to-ts module interop', timeo
 Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 }, async () => {
     await withTempDir('cli-run-env-file', async (root) => {
         await Deno.writeTextFile(join(root, 'env'), [
+            'UNDEFINED_CONSTRUCTOR=${constructor}',
+            'UNDEFINED_TOSTRING=${toString}',
+            'UNDEFINED_GETTER=${__defineGetter__}',
+            'HOST_PROTO_VALUE=${__proto__}',
+            '__proto__=proto-value',
+            'constructor=ctor-value',
+            'toString=string-value',
+            'PROTO_VALUE=${__proto__}',
+            'CONSTRUCTOR_VALUE=${constructor}',
+            'TOSTRING_VALUE=${toString}',
             'FOO=BAR',
             'ANOTHER_FOO=ANOTHER_${FOO}',
             'MULTILINE="First Line',
@@ -604,6 +614,16 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
 
         const main = join(root, 'env_file.ts');
         await Deno.writeTextFile(main, `
+            console.log(JSON.stringify({
+                undefinedConstructor: Deno.env.get("UNDEFINED_CONSTRUCTOR"),
+                undefinedToString: Deno.env.get("UNDEFINED_TOSTRING"),
+                undefinedGetter: Deno.env.get("UNDEFINED_GETTER"),
+                hostProtoValue: Deno.env.get("HOST_PROTO_VALUE"),
+                proto: Deno.env.get("__proto__"),
+                protoValue: Deno.env.get("PROTO_VALUE"),
+                constructor: Deno.env.get("CONSTRUCTOR_VALUE"),
+                toString: Deno.env.get("TOSTRING_VALUE"),
+            }));
             console.log(Deno.env.get("FOO"));
             console.log(Deno.env.get("ANOTHER_FOO"));
             console.log(Deno.env.get("MULTILINE"));
@@ -624,10 +644,26 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
             empty: '',
             copy: '${FOO}\\n # "Quoted" \\path',
         });
+        const hostEnv = {
+            constructor: 'host-constructor',
+            toString: 'host-toString',
+            __defineGetter__: '',
+            ['__proto__']: 'host-proto',
+        };
 
-        const basic = await runCno(['run', '--env=./env', main], root);
+        const basic = await runCno(['run', '--env=./env', main], root, hostEnv);
         strictEqual(basic.code, 0, basic.stderr);
         deepStrictEqual(basic.stdout.trim().split(/\r?\n/), [
+            JSON.stringify({
+                undefinedConstructor: 'host-constructor',
+                undefinedToString: 'host-toString',
+                undefinedGetter: '',
+                hostProtoValue: 'host-proto',
+                proto: 'proto-value',
+                protoValue: 'proto-value',
+                constructor: 'ctor-value',
+                toString: 'string-value',
+            }),
             'BAR',
             'ANOTHER_BAR',
             'First Line',
@@ -638,9 +674,19 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
             singleQuoted,
         ]);
 
-        const multiple = await runCno(['run', '--env=./env', '--env=./env_one', '--env-file=./env_two', main], root);
+        const multiple = await runCno(['run', '--env=./env', '--env=./env_one', '--env-file=./env_two', main], root, hostEnv);
         strictEqual(multiple.code, 0, multiple.stderr);
         deepStrictEqual(multiple.stdout.trim().split(/\r?\n/), [
+            JSON.stringify({
+                undefinedConstructor: 'host-constructor',
+                undefinedToString: 'host-toString',
+                undefinedGetter: '',
+                hostProtoValue: 'host-proto',
+                proto: 'proto-value',
+                protoValue: 'proto-value',
+                constructor: 'ctor-value',
+                toString: 'string-value',
+            }),
             'OVERRIDEN_BY_ENV_TWO',
             'OVERRIDEN_BY_ENV_ONE',
             'First Line',
@@ -654,13 +700,13 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
         const missing = await runCno(['run', '--env=./missing_env', main], root);
         strictEqual(missing.code, 0, missing.stderr);
         ok(missing.stderr.includes('Warning Failed to load env file'), missing.stderr);
-        deepStrictEqual(missing.stdout.trim().split(/\r?\n/), ['undefined', 'undefined', 'undefined', 'undefined', 'undefined', '{}']);
+        deepStrictEqual(missing.stdout.trim().split(/\r?\n/), ['{}', 'undefined', 'undefined', 'undefined', 'undefined', 'undefined', '{}']);
 
         for (const filename of ['bad_env', 'bad_single', 'bad_single_tail']) {
             const bad = await runCno(['run', `--env=./${filename}`, main], root);
             strictEqual(bad.code, 0, bad.stderr);
             ok(bad.stderr.includes('Warning Failed to parse env file'), bad.stderr);
-            deepStrictEqual(bad.stdout.trim().split(/\r?\n/), ['undefined', 'undefined', 'undefined', 'undefined', 'undefined', '{}']);
+            deepStrictEqual(bad.stdout.trim().split(/\r?\n/), ['{}', 'undefined', 'undefined', 'undefined', 'undefined', 'undefined', '{}']);
         }
     });
 });

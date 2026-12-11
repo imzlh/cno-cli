@@ -41,7 +41,7 @@ function parseEnvFile(
     base: Record<string, string>,
     warn?: EnvWarn,
 ): Record<string, string> | null {
-    const vars = { ...base };
+    const vars: Record<string, string> = Object.assign(Object.create(null), base);
     const lines = text.replace(/\r\n?/g, '\n').split('\n');
     for (let i = 0; i < lines.length; i++) {
         const raw = lines[i]!;
@@ -97,7 +97,7 @@ function parseEnvFile(
 }
 
 export function loadEnvFiles(paths: string[], warn?: EnvWarn): void {
-    let vars: Record<string, string> = {};
+    let vars: Record<string, string> = Object.create(null);
     for (const path of paths) {
         try {
             const parsed = parseEnvFile(engine.decodeString(fs.readFile(resolveEnvFilePath(path))), path, vars, warn);
