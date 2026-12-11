@@ -526,7 +526,7 @@ function shellCommand(script: string, extraArgs: string[]): string {
 }
 
 export function taskShellEnv(env: Record<string, string>, cwd: string): Record<string, string> {
-    const merged = { ...os.environ(), ...env };
+    const merged: Record<string, string> = Object.assign(Object.create(null), os.environ(), env);
     let pathKey = 'PATH';
     if (isWindows) {
         pathKey = 'Path';
@@ -542,7 +542,9 @@ export function taskShellEnv(env: Record<string, string>, cwd: string): Record<s
     // PATH links: that dir is also used for Windows DLL search.
     const pathPrefix = taskBinPaths(cwd).join(sep);
     const current = merged[pathKey] ?? '';
-    return { ...merged, PWD: cwd, [pathKey]: current ? `${pathPrefix}${sep}${current}` : pathPrefix };
+    merged.PWD = cwd;
+    merged[pathKey] = current ? `${pathPrefix}${sep}${current}` : pathPrefix;
+    return merged;
 }
 
 /**
@@ -583,7 +585,7 @@ function openTaskRedirect(command: TaskCommand, session: ShellSession): number |
 }
 
 function splitTaskAssignments(argv: string[]): { assignments: Record<string, string>; argv: string[] } {
-    const assignments: Record<string, string> = {};
+    const assignments: Record<string, string> = Object.create(null);
     let index = 0;
     while (index < argv.length) {
         const word = argv[index] ?? '';

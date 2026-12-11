@@ -557,11 +557,14 @@ Deno.test({
                     tag: process.argv[2],
                     execPath: process.execPath,
                     foo: process.env.FOO,
+                    special: [process.env.__proto__ ?? null, process.env.constructor ?? null, process.env.toString ?? null],
                 }) + '\\n');
             `);
             writeFileSync(join(root, 'deno.json'), JSON.stringify({
                 tasks: {
-                    probe: "node probe.cjs assigned-node && deno run probe.cjs assigned-deno",
+                    probe: 'unset __proto__ constructor toString && export __proto__=task-proto constructor=task-constructor toString=task-string && ' +
+                        'node probe.cjs assigned-node && deno run probe.cjs assigned-deno && ' +
+                        'unset __proto__ constructor toString && node probe.cjs unset',
                     serveHelp: 'deno serve --help',
                 },
             }));
@@ -571,11 +574,16 @@ Deno.test({
             strictEqual(await loaded.runner.run('probe'), 0);
             const events = readFileSync(join(root, 'runtime.jsonl'), 'utf8')
                 .trim().split('\n').map((line) => JSON.parse(line));
-            deepStrictEqual(events.map((event) => event.tag), ['assigned-node', 'assigned-deno']);
+            deepStrictEqual(events.map((event) => event.tag), ['assigned-node', 'assigned-deno', 'unset']);
             const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
             for (const event of events) strictEqual(event.execPath.replace(/ \(deleted\)$/, ''), execPath);
             strictEqual(events[0].foo, undefined);
             strictEqual(events[1].foo, undefined);
+            deepStrictEqual(events.map(event => event.special), [
+                ['task-proto', 'task-constructor', 'task-string'],
+                ['task-proto', 'task-constructor', 'task-string'],
+                [null, null, null],
+            ]);
             strictEqual(await loaded.runner.run('serveHelp'), 0);
 
             const cacheDir = joinPaths(root, 'tool-cache');
@@ -780,6 +788,8 @@ Deno.test({
                 "process.stdin.setEncoding('utf8');let s='';process.stdin.on('data',c=>s+=c);process.stdin.on('end',()=>console.log('got:'+s.trim()));");
             writeFileSync(join(root, 'env.cjs'),
                 "console.log([process.env.ONCE ?? '', process.env.KEEP ?? ''].join(':'));");
+            writeFileSync(join(root, 'special-env.cjs'),
+                'console.log(JSON.stringify([process.env.__proto__ ?? null, process.env.constructor ?? null, process.env.toString ?? null]));');
             writeFileSync(join(root, 'deno.json'), JSON.stringify({
                 tasks: {
                     quotes: `echo "quoted $FOO" '$FOO'`,
@@ -795,6 +805,9 @@ Deno.test({
                     pipeExit: 'echo value | exit 7 ; echo AFTER',
                     exit: 'exit 7 ; echo BAD',
                     scopedEnv: 'ONCE=one node env.cjs ; node env.cjs',
+                    specialEnv: 'unset __proto__ constructor toString ; __proto__=temporary node special-env.cjs ; ' +
+                        'node special-env.cjs ; __proto__=persisted ; node special-env.cjs ; ' +
+                        'unset __proto__ ; echo "$__proto__" "$constructor" "$toString"',
                     state: 'cd nested ; export KEEP=yes ; node ../env.cjs ; pwd',
                     multiline: [
                         '# heading && echo BAD',
@@ -868,6 +881,11 @@ Deno.test({
             const scopedEnv = await runCnoTask(['task', '-q', 'scopedEnv'], root);
             strictEqual(scopedEnv.code, 0, scopedEnv.stderr);
             strictEqual(scopedEnv.stdout, 'one:\n:\n');
+
+            const specialEnv = await runCnoTask(['task', '-q', 'specialEnv'], root);
+            strictEqual(specialEnv.code, 0, specialEnv.stderr);
+            strictEqual(specialEnv.stdout,
+                '["temporary",null,null]\n[null,null,null]\n["persisted",null,null]\n  \n');
 
             const state = await runCnoTask(['task', '-q', 'state'], root);
             strictEqual(state.code, 0, state.stderr);
