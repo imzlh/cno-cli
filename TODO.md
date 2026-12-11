@@ -1,5 +1,19 @@
 # TODO
 
+## Handoff Update (2026-12-11, Process Events And Bundle Profiling)
+
+- `cno` commit `c7602cf` preserves Symbol identity in `process.emit()`. Root
+  regression coverage checks distinct same-description Symbols, string-key
+  isolation, and `once()` behavior. The focused test and full
+  `tests/node/process.test.ts` passed after building the staged runtime and
+  using an isolated lock directory; `pnpm --dir cno run type-check` passed.
+- A phase probe of the 3.6 MB Playwright `coreBundle.js` found one native
+  compilation per module and no duplicate CTS/Sucrase parse on the default
+  zero-feature JavaScript path. Evaluation takes longer than compilation, but
+  current instrumentation does not isolate the remaining cost. Keep this
+  investigation open; profile QuickJS evaluation before proposing parser or
+  compiler changes.
+
 ## Handoff Update (2026-12-10, Cache Scan Analysis Reuse)
 
 Cache preparation now reuses workflow-local JavaScript source analysis when

@@ -222,6 +222,26 @@ Deno.test('process upstream: capture callback does not intercept a manual proces
     }
 });
 
+Deno.test('process: emit preserves symbol event identity', () => {
+    const first = Symbol('event');
+    const second = Symbol('event');
+    const received: symbol[] = [];
+    const onFirst = () => received.push(first);
+    const onSecond = () => received.push(second);
+    process.on(first, onFirst);
+    process.once(second, onSecond);
+    try {
+        strictEqual(process.emit(first), true);
+        strictEqual(process.emit('Symbol(event)'), false);
+        strictEqual(process.emit(second), true);
+        strictEqual(process.emit(second), false);
+        deepStrictEqual(received, [first, second]);
+    } finally {
+        process.off(first, onFirst);
+        process.off(second, onSecond);
+    }
+});
+
 Deno.test('process upstream: default export exposes writable process fields', () => {
     const mutable = processDefault as typeof processDefault & {
         mainModule?: unknown;
