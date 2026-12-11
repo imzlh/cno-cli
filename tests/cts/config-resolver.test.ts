@@ -87,6 +87,45 @@ Deno.test('cts config: loadConfigFile merges tsconfig deno import maps and packa
     strictEqual(cfg.nodeModulesMode, 'soft');
 }));
 
+Deno.test('cts config: preserves special-key import maps, scopes, and path aliases', () => withPosixTempDir('config-special-keys', root => {
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, 'global.ts'), 'export const source = "global";\n');
+    writeFileSync(join(root, 'scoped.ts'), 'export const source = "scoped";\n');
+    writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({
+        compilerOptions: { paths: { ['__proto__']: ['./aliases.ts'] } },
+    }));
+    writeFileSync(join(root, 'deno.json'), JSON.stringify({
+        imports: { ['__proto__']: './global.ts' },
+        scopes: {
+            './src/': { ['__proto__']: './scoped.ts' },
+            ['__proto__']: { scoped: './scope.ts' },
+        },
+    }));
+    const config = loadConfigFile(joinPaths(root, 'src'));
+
+    strictEqual(Object.hasOwn(config.importMap ?? {}, '__proto__'), true);
+    strictEqual(config.importMap?.['__proto__'], joinPaths(root, 'global.ts'));
+    strictEqual(Object.hasOwn(config.importMapScopes ?? {}, '__proto__'), true);
+    strictEqual(Object.hasOwn(config.importMapScopes?.[`${toFileUrl(joinPaths(root, 'src'))}/`] ?? {}, '__proto__'), true);
+    strictEqual(Object.hasOwn(config.pathAliases ?? {}, '__proto__'), true);
+    deepStrictEqual(config.pathAliases?.['__proto__'], ['./aliases.ts']);
+
+    let resolver: ModuleResolver | null = null;
+    try {
+        resolver = new ModuleResolver(createConfig({
+            ...config,
+            cacheDir: joinPaths(root, 'cache'),
+            disableLock: true,
+            enableOxc: false,
+            silent: true,
+        }), root, true);
+        strictEqual(resolver.resolve('__proto__', joinPaths(root, 'entry.ts')).localPath, joinPaths(root, 'global.ts'));
+        strictEqual(resolver.resolve('__proto__', joinPaths(root, 'src', 'entry.ts')).localPath, joinPaths(root, 'scoped.ts'));
+    } finally {
+        closeResolverQuietly(resolver);
+    }
+}));
+
 Deno.test('cts config: external import map targets resolve from the map file', () => withPosixTempDir('external-import-map-base', root => {
     const mapDir = joinPaths(root, 'config', 'maps');
     const target = joinPaths(mapDir, 'targets', 'dep.ts');
