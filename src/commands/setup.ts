@@ -20,16 +20,16 @@ type GitHubTreeNode = { path: string; type: string };
 type FetchAsync = typeof import('../../cno/src/webapi/fetch').fetchAsync;
 
 export interface SetupReporter {
-    startTask(key: string, label: string): void;
+    startTask(key: string, label: string, retainFinished?: boolean): void;
     finishTask(key: string, error?: string): void;
     clearForOutput(): void;
 }
 
 async function setupTask<T>(reporter: SetupReporter | null | undefined, label: string, run: () => T | Promise<T>): Promise<T> {
     const key = `setup:${label}`;
-    reporter?.startTask(key, label);
-    if (reporter) await yieldEventLoop();
+    reporter?.startTask(key, label, true);
     try {
+        if (reporter) await yieldEventLoop();
         const result = await run();
         reporter?.finishTask(key);
         return result;
@@ -846,51 +846,53 @@ export async function runSetup(flags: Record<string, string | boolean>, reporter
     const requestedRevision = flags['polyfill-revision'];
     const localSrc = requestedRevision === undefined ? findRuntimePolyfillSource() : null;
     const revision = localSrc ? null : requirePolyfillRevision(requestedRevision ?? bundledPolyfillRevision);
-    const fetchAsync = localSrc ? null : await loadRemoteFetch();
-    await withSetupLock(cacheDir, async () => {
-        cleanupRemoteDownloads(cacheDir);
-        recoverRemotePublish(cacheDir);
-        const nodeDst = join(cacheDir, 'node');
-        const bunDst = join(cacheDir, 'bun');
-        const utilsDst = join(cacheDir, 'utils');
-        const destinations = [nodeDst, bunDst, utilsDst];
-        for (const destination of destinations) assertNoSymlinkPath(destination);
-        for (const destination of destinations) assertNoSymlinksInTree(destination);
-        for (const destination of destinations) ensureDirectorySync(destination, 0o755);
+    const installSources = async () => {
+        const fetchAsync = localSrc ? null : await loadRemoteFetch();
+        await withSetupLock(cacheDir, async () => {
+            cleanupRemoteDownloads(cacheDir);
+            recoverRemotePublish(cacheDir);
+            const nodeDst = join(cacheDir, 'node');
+            const bunDst = join(cacheDir, 'bun');
+            const utilsDst = join(cacheDir, 'utils');
+            const destinations = [nodeDst, bunDst, utilsDst];
+            for (const destination of destinations) assertNoSymlinkPath(destination);
+            for (const destination of destinations) assertNoSymlinksInTree(destination);
+            for (const destination of destinations) ensureDirectorySync(destination, 0o755);
 
-        if (localSrc) {
-            // Local workspace refreshes keep the existing per-file transaction
-            // semantics; invalidate readiness before their first live mutation.
-            unlinkIfPresent(nodePolyfillMarker(cacheDir));
-            const { node, bun, utils } = localSrc;
-            if (!bun) throw new Error(`No Bun polyfill sources found beside ${node}`);
-            if (!utils) throw new Error(`No shared polyfill sources found beside ${node}`);
-            log.debug('setup', () => `Installing from local source: ${localSrc.root}`);
-            await setupTask(reporter, 'Node polyfills', () => installLocal(node, nodeDst, 'Node', verbose));
-            await setupTask(reporter, 'Bun polyfills', () => installLocal(bun, bunDst, 'Bun', verbose));
-            await setupTask(reporter, 'Shared polyfills', () => installLocal(utils, utilsDst, 'Shared', verbose));
-            const httpPackage = findLocalHttpPackage(localSrc.root);
-            if (httpPackage) {
-                log.debug('setup', () => `Syncing @cnojs/http from ${httpPackage.dir}`);
-                await setupTask(reporter, `@cnojs/http@${httpPackage.version} store`, () =>
-                    installLocalHttpToStore(httpPackage.dir, httpPackage.version, cacheDir, verbose));
+            if (localSrc) {
+                // Local workspace refreshes keep the existing per-file transaction
+                // semantics; invalidate readiness before their first live mutation.
+                unlinkIfPresent(nodePolyfillMarker(cacheDir));
+                const { node, bun, utils } = localSrc;
+                if (!bun) throw new Error(`No Bun polyfill sources found beside ${node}`);
+                if (!utils) throw new Error(`No shared polyfill sources found beside ${node}`);
+                log.debug('setup', () => `Installing from local source: ${localSrc.root}`);
+                await setupTask(reporter, 'Node polyfills', () => installLocal(node, nodeDst, 'Node', verbose));
+                await setupTask(reporter, 'Bun polyfills', () => installLocal(bun, bunDst, 'Bun', verbose));
+                await setupTask(reporter, 'Shared polyfills', () => installLocal(utils, utilsDst, 'Shared', verbose));
+                const httpPackage = findLocalHttpPackage(localSrc.root);
+                if (httpPackage) {
+                    log.debug('setup', () => `Syncing @cnojs/http from ${httpPackage.dir}`);
+                    await setupTask(reporter, `@cnojs/http@${httpPackage.version} store`, () =>
+                        installLocalHttpToStore(httpPackage.dir, httpPackage.version, cacheDir, verbose));
+                } else {
+                    log.debug('setup', () => 'Local @cnojs/http package not found beside node source');
+                }
+                writeNodePolyfillMarker(cacheDir, revision);
             } else {
-                log.debug('setup', () => 'Local @cnojs/http package not found beside node source');
-            }
-            writeNodePolyfillMarker(cacheDir, revision);
-        } else {
-            if (verbose) console.log(`Installing Node and Bun polyfills from imzlh/cno@${revision}`);
-            await setupTask(reporter, 'Node, Bun and shared polyfills', async () => {
+                if (verbose) console.log(`Installing Node and Bun polyfills from imzlh/cno@${revision}`);
                 const install = await installRemote(cacheDir, revision!, fetchAsync!, reporter);
                 publishRemoteInstall(cacheDir, revision!, install);
-            });
-        }
+            }
 
-        if (verbose) {
-            console.log(`Node polyfills ready at: ${nodeDst}`);
-            console.log(`Bun polyfills ready at: ${bunDst}`);
-        }
-    });
+            if (verbose) {
+                console.log(`Node polyfills ready at: ${nodeDst}`);
+                console.log(`Bun polyfills ready at: ${bunDst}`);
+            }
+        });
+    };
+    if (localSrc) await installSources();
+    else await setupTask(reporter, 'Node, Bun and shared polyfills', installSources);
 }
 
 /** Install missing polyfills and refresh caches created for a different build. */

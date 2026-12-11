@@ -283,9 +283,10 @@ Deno.test('cache command: absolute entry discovers its project config and runs f
         if (linked) cacheEntries.unshift(linkedEntry, toFileUrl(linkedEntry) + linkedSuffix);
 
         const output = await new Deno.Command(execPath, {
-            args: ['cache', '--silent', '--no-oxc', `--cache-dir=${cacheDir}`, ...cacheEntries],
+            args: ['cache', '--no-oxc', `--cache-dir=${cacheDir}`, ...cacheEntries],
             cwd: caller,
             env: {
+                CTS_SILENT: 'false',
                 ALL_PROXY: '', HTTPS_PROXY: '', HTTP_PROXY: '',
                 all_proxy: '', https_proxy: '', http_proxy: '',
                 NO_PROXY: '*', no_proxy: '*',

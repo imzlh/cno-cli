@@ -180,6 +180,7 @@ async function fixture(t, revision = REVISION_A, root, options = {}) {
         log: { debug() {} },
         yieldEventLoop: () => Promise.resolve(),
         bootstrapWebRuntime() {
+            options.onBootstrap?.();
             webRuntimeReady = true;
             webRuntimeBoots++;
         },
@@ -297,8 +298,13 @@ function setupProgress() {
 }
 
 test('remote setup downloads the tree and all sources at the bundled commit', async t => {
-    const f = await fixture(t);
     const progress = setupProgress();
+    const f = await fixture(t, REVISION_A, undefined, {
+        onBootstrap() {
+            assert.equal(progress.pending.get('setup:Node, Bun and shared polyfills'), 'Node, Bun and shared polyfills');
+            assert.equal(progress.completed.length, 0);
+        },
+    });
     await f.runSetup(f.flags, progress);
     assert.equal(f.webRuntimeBoots(), 1);
     assert.equal(f.requests[0], `https://api.github.com/repos/imzlh/cno/git/trees/${REVISION_A}?recursive=1`);
@@ -313,6 +319,23 @@ test('remote setup downloads the tree and all sources at the bundled commit', as
     await f.ensureNodePolyfills(f.cacheDir, progress);
     assert.equal(f.requests.length, 6, 'same CLI reuses the complete installation');
     assert.equal(progress.completed.length, 1, 'ready cache does not restart setup tasks');
+
+    const before = snapshotPolyfillTree(f.cacheDir);
+    const bootstrapError = '';
+    const failedProgress = setupProgress();
+    const failed = await fixture(t, REVISION_A, f.root, {
+        onBootstrap() { throw bootstrapError; },
+    });
+    await assert.rejects(
+        failed.runSetup({ ...failed.flags, 'polyfill-revision': REVISION_B }, failedProgress),
+        error => error === bootstrapError,
+    );
+    assert.equal(failed.requests.length, 0);
+    assert.equal(failedProgress.pending.size, 0);
+    assert.deepEqual(failedProgress.completed, [{ label: 'Node, Bun and shared polyfills', error: '' }]);
+    assert.equal(failedProgress.clears, 1);
+    assertSameSnapshot(snapshotPolyfillTree(f.cacheDir), before);
+    assertNoRemoteTransactionTrees(f.cacheDir);
 });
 
 for (const [name, fail, error, diagnostic] of [
