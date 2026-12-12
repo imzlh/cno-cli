@@ -260,6 +260,74 @@ Deno.test('deno fs upstream: readDir yields stable entry shapes and iterates asy
     throws(() => [...Deno.readDirSync(join(root, 'a.txt'))], Error);
     throws(() => [...Deno.readDirSync(join(root, 'missing'))], Deno.errors.NotFound);
     await rejects(() => Deno.readDir(join(root, 'missing'))[Symbol.asyncIterator]().next(), Deno.errors.NotFound);
+
+    const asyncfs = import.meta.use('asyncfs');
+    const readDir = Object.getOwnPropertyDescriptor(asyncfs, 'readDir')!;
+    let opens = 0;
+    let reads = 0;
+    let closes = 0;
+    try {
+        Object.defineProperty(asyncfs, 'readDir', {
+            ...readDir,
+            value: async () => {
+                opens++;
+                let yielded = false;
+                return {
+                    async next() {
+                        reads++;
+                        if (!yielded) {
+                            yielded = true;
+                            return {
+                                done: false as const,
+                                value: {
+                                    name: 'entry',
+                                    isBlockDevice: false,
+                                    isCharacterDevice: false,
+                                    isDirectory: false,
+                                    isFIFO: false,
+                                    isFile: true,
+                                    isSocket: false,
+                                    isSymbolicLink: false,
+                                },
+                            };
+                        }
+                        return { done: true as const, value: undefined };
+                    },
+                    async close() { closes++; },
+                    [Symbol.asyncIterator]() { return this; },
+                };
+            },
+        });
+
+        const exhausted = Deno.readDir(join(root, 'synthetic'));
+        strictEqual((await exhausted.next()).done, false);
+        const eof = { done: true, value: undefined };
+        deepStrictEqual(await exhausted.next(), eof);
+        strictEqual(closes, 1, 'natural EOF closes the native directory handle');
+        deepStrictEqual(await exhausted.next(), eof);
+        deepStrictEqual(await exhausted.return!(), eof);
+        strictEqual(opens, 1);
+        strictEqual(reads, 2);
+        strictEqual(closes, 1);
+
+        const unopened = Deno.readDir(join(root, 'unopened'));
+        deepStrictEqual(await unopened.return!(), eof);
+        deepStrictEqual(await unopened.next(), eof);
+        strictEqual(opens, 1, 'return before iteration does not open the directory');
+
+        const early = Deno.readDir(join(root, 'early-return'));
+        for await (const _entry of early) break;
+        strictEqual(opens, 2);
+        strictEqual(reads, 3);
+        strictEqual(closes, 2, 'breaking iteration closes the native directory handle');
+        deepStrictEqual(await early.next(), eof);
+        deepStrictEqual(await early.return!(), eof);
+        strictEqual(opens, 2);
+        strictEqual(reads, 3);
+        strictEqual(closes, 2);
+    } finally {
+        Object.defineProperty(asyncfs, 'readDir', readDir);
+    }
 }));
 
 Deno.test('deno fs upstream: readTextFile replaces malformed utf8 bytes consistently', () => withTempDir('deno-upstream-fs', async (root) => {
