@@ -712,18 +712,27 @@ async function executeInternalTaskPipeline(
 ): Promise<number> {
     let input: Uint8Array | undefined;
     let code = 0;
+    const isolatedStages = pipeline.commands.length > 1;
     for (let i = 0; i < pipeline.commands.length; i++) {
         const capture = i + 1 < pipeline.commands.length;
+        const stageSession: ShellSession = isolatedStages
+            ? {
+                cwd: session.cwd,
+                env: Object.assign(Object.create(null), session.env),
+                status: session.status,
+            }
+            : session;
         const result = await executeInternalTaskCommand(
-            pipeline.commands[i]!, input, capture, session, resolver, forwardedArgs,
+            pipeline.commands[i]!, input, capture, stageSession, resolver, forwardedArgs,
         );
-        session.status = code = result.code;
-        if (session.exitCode !== undefined) {
-            if (pipeline.commands.length === 1) return session.exitCode;
-            delete session.exitCode;
+        stageSession.status = code = result.code;
+        if (stageSession.exitCode !== undefined) {
+            if (!isolatedStages) return stageSession.exitCode;
+            delete stageSession.exitCode;
         }
         input = result.stdout;
     }
+    session.status = code;
     return code;
 }
 

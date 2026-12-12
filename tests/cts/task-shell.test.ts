@@ -788,6 +788,8 @@ Deno.test({
                 "process.stdin.setEncoding('utf8');let s='';process.stdin.on('data',c=>s+=c);process.stdin.on('end',()=>console.log('got:'+s.trim()));");
             writeFileSync(join(root, 'env.cjs'),
                 "console.log([process.env.ONCE ?? '', process.env.KEEP ?? ''].join(':'));");
+            writeFileSync(join(root, 'session-probe.cjs'),
+                "console.log(JSON.stringify({ cwd: Deno.cwd(), tag: Deno.args[0] }));");
             writeFileSync(join(root, 'special-env.cjs'),
                 'console.log(JSON.stringify([process.env.__proto__ ?? null, process.env.constructor ?? null, process.env.toString ?? null]));');
             writeFileSync(join(root, 'deno.json'), JSON.stringify({
@@ -803,6 +805,9 @@ Deno.test({
                     failedAssignmentRedirect: 'KEEP=lost > absent/output.txt || node env.cjs',
                     pipe: 'echo value | node stdin.cjs',
                     pipeExit: 'echo value | exit 7 ; echo AFTER',
+                    pipeExitStatus: 'false ; true | exit || echo RECOVERED',
+                    pipeState: 'cd nested | node session-probe.cjs pipe-cwd',
+                    pipeEnv: 'export KEEP=changed | echo value ; node env.cjs',
                     exit: 'exit 7 ; echo BAD',
                     scopedEnv: 'ONCE=one node env.cjs ; node env.cjs',
                     specialEnv: 'unset __proto__ constructor toString ; __proto__=temporary node special-env.cjs ; ' +
@@ -873,6 +878,20 @@ Deno.test({
             const pipeExit = await runCnoTask(['task', '-q', 'pipeExit'], root);
             strictEqual(pipeExit.code, 0, pipeExit.stderr);
             strictEqual(pipeExit.stdout, 'AFTER\n');
+
+            const pipeExitStatus = await runCnoTask(['task', '-q', 'pipeExitStatus'], root);
+            strictEqual(pipeExitStatus.code, 0, pipeExitStatus.stderr);
+            strictEqual(pipeExitStatus.stdout, 'RECOVERED\n');
+
+            const pipeState = await runCnoTask(['task', '-q', 'pipeState'], root);
+            strictEqual(pipeState.code, 0, pipeState.stderr);
+            const pipeStateEvent = JSON.parse(pipeState.stdout);
+            strictEqual(pipeStateEvent.tag, 'pipe-cwd');
+            strictEqual(normalizePath(pipeStateEvent.cwd), normalizePath(root));
+
+            const pipeEnv = await runCnoTask(['task', '-q', 'pipeEnv'], root);
+            strictEqual(pipeEnv.code, 0, pipeEnv.stderr);
+            strictEqual(pipeEnv.stdout, 'value\n:\n');
 
             const exit = await runCnoTask(['task', '-q', 'exit'], root);
             strictEqual(exit.code, 7, exit.stderr);
