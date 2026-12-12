@@ -68,20 +68,23 @@ jobs:
             libcurl4-openssl-dev libltdl-dev libffi-dev libsqlite3-dev \
             libssl-dev zlib1g-dev libexpat1-dev libbrotli-dev libnghttp2-dev
 
-      - name: Install macOS dependencies
+      - uses: ./.github/actions/setup-macos
         if: runner.os == 'macOS'
-        run: |
-          brew install cmake ninja pkgconf libffi sqlite openssl@3 zlib expat curl brotli nghttp2
-          prefixes="$(brew --prefix)"
-          for formula in libffi sqlite openssl@3 zlib expat curl brotli nghttp2; do
-            prefixes="$prefixes;$(brew --prefix "$formula")"
-          done
-          printf 'CNO_CMAKE_PREFIX_PATH=%s\n' "$prefixes" >> "$GITHUB_ENV"
 
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
         with:
           arch: ${{ matrix.target == 'windows-arm64' && 'arm64' || 'x64' }}
+
+      - name: Configure Rust MSVC linker
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $compiler = (Get-Command cl.exe -ErrorAction Stop).Source
+          $linker = Join-Path (Split-Path $compiler) 'link.exe'
+          if (-not (Test-Path $linker)) { throw "MSVC linker not found beside $compiler" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linker" >> $env:GITHUB_ENV
+          "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=$linker" >> $env:GITHUB_ENV
 
       - name: Configure Windows dependency cache
         if: runner.os == 'Windows'
@@ -133,7 +136,27 @@ jobs:
 
       - name: Build cno and OXC
         id: native-build
-        run: node scripts/ci/build.mjs
+        shell: bash
+        run: node scripts/ci/build.mjs 2>&1 | tee native-build.log
+
+      - name: Report native build diagnostics
+        if: failure() && steps.native-build.outcome == 'failure'
+        run: node scripts/ci/report-build-errors.mjs native-build.log
+
+      - name: Build native FFI test fixture
+        if: inputs.run-tests
+        run: cmake --build build --config Release --target ffi_fixture
+
+      - name: Upload native test fixtures
+        if: inputs.run-tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: cno-test-fixtures-${{ matrix.target }}
+          path: |
+            build/circu.js/libffi_fixture.so
+            build/circu.js/libffi_fixture.dylib
+            build/circu.js/ffi_fixture.dll
+          if-no-files-found: error
 
       - name: Check OXC transforms
         if: inputs.run-tests && matrix.target == 'linux-x86_64'
@@ -141,17 +164,20 @@ jobs:
 
       - name: Check cycle guards and packing against the staged runtime
         if: inputs.run-tests
-        run: node --test tests/cts/module-id-cycle-guard.test.mjs tests/cts/pack-command.test.mjs
+        shell: bash
+        run: node --test tests/cts/module-id-cycle-guard.test.mjs tests/cts/pack-command.test.mjs 2>&1 | tee cycle-pack.log
 
       - name: Check native protocol runtime ownership
+        shell: bash
         run: |
-          cmake --build build --config Release --target protocol_runtime_test
-          ctest --test-dir build -C Release -R '^protocol_runtime_test$' --output-on-failure
+          cmake --build build --config Release --target protocol_runtime_test 2>&1 | tee protocol-build.log
+          ctest --test-dir build -C Release -R '^protocol_runtime_test$' --output-on-failure 2>&1 | tee protocol-test.log
 
       - name: Check HTTP/2 interoperability with Node.js
+        shell: bash
         env:
           CNO_TEST_BINARY: ${{ runner.os == 'Windows' && 'build/stage/cno.exe' || 'build/stage/cno' }}
-        run: node --test tests/node/http2-interop.test.mjs
+        run: node --test tests/node/http2-interop.test.mjs 2>&1 | tee http2-interop.log
 
       - name: Save Windows native dependencies
         if: always() && !cancelled() && runner.os == 'Windows' && steps.vcpkg-cache.outputs.cache-hit != 'true' && steps.vcpkg-cache.outputs.cache-primary-key != ''
@@ -164,15 +190,17 @@ jobs:
 
       - name: Smoke test staged runtime
         if: inputs.run-tests
+        shell: bash
         env:
           CTS_CACHE_DIR: ${{ runner.temp }}/cno-smoke-cache
-        run: node scripts/ci/smoke.mjs build/stage
+        run: node scripts/ci/smoke.mjs build/stage 2>&1 | tee smoke.log
 
       - name: Smoke test built-in protocols
         if: ${{ !inputs.run-tests }}
+        shell: bash
         env:
           CTS_CACHE_DIR: ${{ runner.temp }}/cno-smoke-cache
-        run: node scripts/ci/smoke.mjs build/stage --protocols-only
+        run: node scripts/ci/smoke.mjs build/stage --protocols-only 2>&1 | tee smoke.log
 
       - name: Package
         if: runner.os != 'Windows'
@@ -197,6 +225,14 @@ jobs:
           path: artifacts/*
           if-no-files-found: error
 
+      - name: Upload failure diagnostics
+        if: failure() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-${{ matrix.target }}
+          path: '*.log'
+          if-no-files-found: ignore
+
   test:
     name: test ${{ matrix.target }}
     needs: native
@@ -211,10 +247,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - uses: ./.github/actions/setup-js
+      - uses: ./.github/actions/setup-macos
+        if: runner.os == 'macOS'
       - uses: actions/download-artifact@v4
         with:
           name: cno-${{ matrix.target }}
           path: build/stage
+      - uses: actions/download-artifact@v4
+        with:
+          name: cno-test-fixtures-${{ matrix.target }}
+          path: build/circu.js
       - name: Unpack staged runtime
         if: runner.os != 'Windows'
         run: tar -xzf "build/stage/cno-${{ matrix.target }}.tar.gz" -C build/stage
@@ -222,7 +265,34 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: Expand-Archive -Path "build/stage/cno-${{ matrix.target }}.zip" -DestinationPath build/stage -Force
+      - name: Record Node platform expectations
+        timeout-minutes: 1
+        shell: bash
+        run: node scripts/ci/platform-oracle.mjs 2>&1 | tee platform-oracle.log
       - name: Run runtime test suite
+        id: runtime-tests
+        shell: bash
         env:
           CTS_CACHE_DIR: ${{ runner.temp }}/cno-test-cache
-        run: node scripts/ci/run-tests.mjs --stage=build/stage --shards=core,node,web,compat
+        run: node scripts/ci/run-tests.mjs --stage=build/stage --shards=core,node,web,compat 2>&1 | tee runtime-tests.log
+
+      - name: Report runtime test failures
+        if: failure() && steps.runtime-tests.outcome == 'failure'
+        run: node scripts/ci/report-test-errors.mjs runtime-tests.log
+
+      - name: Record runtime platform behavior
+        if: failure() && steps.runtime-tests.outcome == 'failure'
+        timeout-minutes: 1
+        shell: bash
+        env:
+          CTS_CACHE_DIR: ${{ runner.temp }}/cno-test-cache
+          CNO_TEST_BINARY: ${{ runner.os == 'Windows' && 'build/stage/cno.exe' || 'build/stage/cno' }}
+        run: '"$CNO_TEST_BINARY" run --no-lock scripts/ci/platform-oracle.mjs 2>&1 | tee runtime-platform.log'
+
+      - name: Upload failure diagnostics
+        if: failure() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-test-${{ matrix.target }}
+          path: '*.log'
+          if-no-files-found: ignore

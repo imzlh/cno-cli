@@ -210,23 +210,15 @@ Deno.test({ name: 'deno command upstream: non-piped stdio getters and invalid si
         throws(() => child.stdin, TypeError);
         throws(() => child.stdout, TypeError);
         throws(() => child.stderr, TypeError);
-        throws(() => child.kill('SIGEMT' as Deno.Signal), TypeError);
         throws(() => child.kill('CNO_BAD_SIGNAL' as Deno.Signal), TypeError);
 
-        // Real Deno's Windows signal table has no SIGIO/SIGUNUSED either: both
-        // throw `Invalid signal`. Only assert the alias contract on unix.
-        if (Deno.build.os !== 'windows') {
-            for (const sig of ['SIGIO', 'SIGUNUSED'] as const) {
-                try {
-                    Deno.kill(999999999, sig as Deno.Signal);
-                } catch (err) {
-                    ok(!String((err as Error).message).includes('Invalid signal'), `${sig} should be accepted as a signal alias`);
-                }
-            }
-        } else {
-            for (const sig of ['SIGIO', 'SIGUNUSED'] as const) {
-                throws(() => Deno.kill(999999999, sig as Deno.Signal), TypeError);
-            }
+        const supported = Deno.build.os === 'linux' ? ['SIGIO', 'SIGUNUSED']
+            : Deno.build.os === 'darwin' ? ['SIGEMT', 'SIGIO'] : [];
+        for (const signal of ['SIGEMT', 'SIGIO', 'SIGUNUSED']) {
+            throws(
+                () => Deno.kill(0x7fffffff, signal as Deno.Signal),
+                supported.includes(signal) ? Deno.errors.NotFound : TypeError,
+            );
         }
     } finally {
         try { child.kill('SIGKILL'); } catch {}
@@ -336,7 +328,9 @@ Deno.test({ name: 'deno command upstream: URL command and cwd paths are accepted
             const output = method === 'output' ? await command.output() : command.outputSync();
             strictEqual(output.success, true);
             strictEqual(decodeUtf8(output.stderr), '');
-            deepStrictEqual(decodeUtf8(output.stdout).trim().split(/\r?\n/), [root, 'visible']);
+            const lines = decodeUtf8(output.stdout).trim().split(/\r?\n/);
+            strictEqual(Deno.realPathSync(lines[0]), Deno.realPathSync(root));
+            strictEqual(lines[1], 'visible');
         }
     });
 });

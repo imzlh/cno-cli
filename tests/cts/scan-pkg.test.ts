@@ -141,6 +141,11 @@ Deno.test('cts pkg: package metadata rejects non-string type values', () => {
 Deno.test('cts pkg: malformed package.json is not treated as a missing manifest', () => {
     const root = makePosixTempDir('pkg-malformed-json');
     try {
+        strictEqual(readPkg(root), null);
+        strictEqual(readPkgFresh(root), null);
+        const missingDirectory = joinPaths(root, 'missing');
+        strictEqual(readPkg(missingDirectory), null);
+        strictEqual(readPkgFresh(missingDirectory), null);
         const dir = joinPaths(root, 'broken');
         mkdirSync(dir, { recursive: true });
         writeFileSync(joinPaths(dir, 'package.json'), '{\n');

@@ -167,6 +167,8 @@ Deno.test({ name: 'cli stage: run --cwd resolves files, config, preloads and arg
             })), 0);
         `);
         await Deno.writeTextFile(join(source, 'relative.ts'), 'export const value = "relative-import";');
+        const expectedApp = Deno.realPathSync(app).replaceAll('\\', '/');
+        const expectedEntry = Deno.realPathSync(entry).replaceAll('\\', '/');
         const entryUrl = pathToFileURL(entry).href;
         for (const [runDir, target] of [
             ['app', 'src space/main.ts'], [app, entry],
@@ -179,15 +181,14 @@ Deno.test({ name: 'cli stage: run --cwd resolves files, config, preloads and arg
             ], root);
             strictEqual(result.code, 0, result.stderr);
             const output = JSON.parse(result.stdout);
-            const normalizedApp = app.replaceAll('\\', '/');
-            strictEqual(output.cwd.replaceAll('\\', '/'), normalizedApp);
-            strictEqual(output.nodeCwd.replaceAll('\\', '/'), normalizedApp);
-            strictEqual(output.preload.replaceAll('\\', '/'), normalizedApp);
+            strictEqual(output.cwd.replaceAll('\\', '/'), expectedApp);
+            strictEqual(output.nodeCwd.replaceAll('\\', '/'), expectedApp);
+            strictEqual(output.preload.replaceAll('\\', '/'), expectedApp);
             const isFileUrl = target.startsWith('file:');
-            strictEqual(output.argv[0].replaceAll('\\', '/'), isFileUrl ? target : entry.replaceAll('\\', '/'));
+            strictEqual(output.argv[0].replaceAll('\\', '/'), isFileUrl ? target : expectedEntry);
             deepStrictEqual(output.args, ['--cwd', 'script-argument']);
             deepStrictEqual(output.argv.slice(1), output.args);
-            strictEqual(output.main, isFileUrl ? target : entryUrl);
+            strictEqual(output.main, isFileUrl ? target : pathToFileURL(Deno.realPathSync(entry)).href);
             strictEqual(output.dependency, 'entry-config');
             strictEqual(output.value, 'relative-import');
             strictEqual(output.required, 'relative-require');

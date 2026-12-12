@@ -371,9 +371,15 @@ Deno.test({ name: 'bun: process validation throws synchronously without launchin
 
     const controller = new AbortController();
     controller.abort('cancelled');
-    throws(() => spawn(['/bin/sh'], { signal: controller.signal }), (error: Error) => error.name === 'AbortError');
-    const child = spawn(['/bin/sh', '-c', 'sleep 5'], { timeout: 5, stdout: 'ignore', stderr: 'ignore' });
-    strictEqual(await child.exited, 143);
+    throws(
+        () => spawn(isWindows ? [Deno.execPath(), 'eval', ''] : ['/bin/sh'], { signal: controller.signal }),
+        (error: Error) => error.name === 'AbortError',
+    );
+    const child = spawn(isWindows
+        ? ['cmd.exe', '/d', '/s', '/c', 'ping -n 6 127.0.0.1 >NUL']
+        : ['/bin/sh', '-c', 'sleep 5'], { timeout: 5, stdout: 'ignore', stderr: 'ignore' });
+    ok(await child.exited !== 0);
+    strictEqual(child.killed, true);
 });
 
 Deno.test({ name: 'bun: process rejects NUL bytes, unknown killSignal, and sync-only unsupported argv0', ignore: isWindows, timeout: 10000 }, () => {

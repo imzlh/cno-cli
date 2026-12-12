@@ -74,7 +74,9 @@ Deno.test('deno oracle: Deno.build target metadata is frozen and read-only', () 
     strictEqual(Deno.build.vendor, expectedVendor);
     strictEqual(
         Deno.build.target,
-        `${Deno.build.arch}-${Deno.build.vendor}-${Deno.build.os}-${Deno.build.env}`,
+        [Deno.build.arch, Deno.build.vendor, Deno.build.os, Deno.build.env]
+            .filter((value) => value !== undefined)
+            .join('-'),
     );
     strictEqual(Object.isFrozen(Deno.build), true);
 });

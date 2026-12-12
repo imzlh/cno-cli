@@ -146,6 +146,7 @@ Deno.test('fs.watchFile preserves the registration AsyncLocalStorage context', (
 Deno.test('fs.watchFile: missing file reports zero stats once before creation', () =>
     withTempDir('fs-watch-missing', async (root) => {
         const target = path.join(root, 'missing-watch-file-baseline.txt');
+        const staging = `${target}.staging`;
         for (const bigint of [false, true]) {
             const changes: Array<[fs.Stats | fs.BigIntStats, fs.Stats | fs.BigIntStats]> = [];
             let registering = true;
@@ -165,7 +166,8 @@ Deno.test('fs.watchFile: missing file reports zero stats once before creation', 
                     }
                     strictEqual(stat.mtime.getTime(), 0);
                 }
-                await fsp.writeFile(target, 'created');
+                await fsp.writeFile(staging, 'created');
+                await fsp.rename(staging, target);
                 await new Promise(resolve => setTimeout(resolve, 250));
                 strictEqual(changes.length, 2);
                 strictEqual(changes[1][0].size, bigint ? 7n : 7);
@@ -173,6 +175,7 @@ Deno.test('fs.watchFile: missing file reports zero stats once before creation', 
             } finally {
                 fs.unwatchFile(target);
                 await fsp.rm(target, { force: true });
+                await fsp.rm(staging, { force: true });
             }
         }
     }));

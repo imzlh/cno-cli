@@ -1,4 +1,5 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readTestChildResult } from '../../src/commands/test-result-pipe.ts';
 import { collectTests, parseTestChildArgs, settleChild, shuffleFiles } from '../../src/commands/test.ts';
@@ -36,6 +37,15 @@ class FakePipe {
         this.closed = true;
     }
 }
+
+const posix = (path: string): string => path.replaceAll('\\', '/');
+
+Deno.test('test runner keeps Node IPC out of the CLI result path', () => {
+    for (const path of ['../../src/commands/test.ts', '../../src/main.ts']) {
+        const source = readFileSync(new URL(path, import.meta.url), 'utf8');
+        ok(!source.includes('cno/src/node/ipc_channel'));
+    }
+});
 
 Deno.test('test runner still escalates cleanup when the native waiter rejects', async () => {
     const killedWith: Array<CModuleSignals.Signal | undefined> = [];
@@ -185,10 +195,10 @@ Deno.test('test discovery preserves extension scope and honors cno-host false ma
         await Deno.writeTextFile(continuedBoundary, `${boundaryPrefix}${marker} for now\n`);
         await Deno.writeTextFile(explicitMjs, 'throw new Error("explicit node host test");\n');
 
-        deepStrictEqual(collectTests([root]), [bomBeyondBoundary, continuedBoundary, lateMarker, markerWithSuffix, discovered]);
-        deepStrictEqual(collectTests([skipped]), [skipped]);
-        deepStrictEqual(collectTests([bomSkipped]), [bomSkipped]);
-        deepStrictEqual(collectTests([explicitMjs]), [explicitMjs]);
+        deepStrictEqual(collectTests([root]), [bomBeyondBoundary, continuedBoundary, lateMarker, markerWithSuffix, discovered].map(posix));
+        deepStrictEqual(collectTests([skipped]), [posix(skipped)]);
+        deepStrictEqual(collectTests([bomSkipped]), [posix(bomSkipped)]);
+        deepStrictEqual(collectTests([explicitMjs]), [posix(explicitMjs)]);
     });
 });
 
@@ -214,12 +224,12 @@ Deno.test('test discovery excludes repeated paths and glob patterns', async () =
 
         try {
             Deno.chdir(root);
-            deepStrictEqual(collectTests([root], ['skip', '**/slow*.test.ts']), [keep, similar]);
+            deepStrictEqual(collectTests([root], ['skip', '**/slow*.test.ts']), [keep, similar].map(posix));
             deepStrictEqual(collectTests([skip], ['skip']), []);
-            deepStrictEqual(collectTests([root], ['nested/*']), [keep, skip, similar]);
-            deepStrictEqual(collectTests([root], ['**/deep/slow_????.test.ts']), [keep, slow, skip, similar]);
-            deepStrictEqual(collectTests([root], [skip]), [keep, deep, slow, similar]);
-            deepStrictEqual(collectTests([root], ['nested/slow**deep.test.ts']), [keep, deep, slow, skip, similar]);
+            deepStrictEqual(collectTests([root], ['nested/*']), [keep, skip, similar].map(posix));
+            deepStrictEqual(collectTests([root], ['**/deep/slow_????.test.ts']), [keep, slow, skip, similar].map(posix));
+            deepStrictEqual(collectTests([root], [skip]), [keep, deep, slow, similar].map(posix));
+            deepStrictEqual(collectTests([root], ['nested/slow**deep.test.ts']), [keep, deep, slow, skip, similar].map(posix));
 
             let linked = true;
             try {
@@ -234,9 +244,9 @@ Deno.test('test discovery excludes repeated paths and glob patterns', async () =
                 deepStrictEqual(collectTests([skipDir], ['skip-alias/*.test.ts']), []);
                 deepStrictEqual(collectTests([skipDir], [join(skipAlias, '*.test.ts')]), []);
                 deepStrictEqual(collectTests([skipDir], ['skip-alias/**']), []);
-                deepStrictEqual(collectTests([root], ['skip-alias/*.test.ts']), [keep, deep, slow, similar]);
-                deepStrictEqual(collectTests([root], [join(skipAlias, '*.test.ts')]), [keep, deep, slow, similar]);
-                deepStrictEqual(collectTests([root], ['skip-alias/**']), [keep, deep, slow, similar]);
+                deepStrictEqual(collectTests([root], ['skip-alias/*.test.ts']), [keep, deep, slow, similar].map(posix));
+                deepStrictEqual(collectTests([root], [join(skipAlias, '*.test.ts')]), [keep, deep, slow, similar].map(posix));
+                deepStrictEqual(collectTests([root], ['skip-alias/**']), [keep, deep, slow, similar].map(posix));
             }
 
             const outside = join(root, '..', `${root.split(/[\\/]/).pop()}-outside`);

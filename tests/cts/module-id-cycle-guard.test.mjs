@@ -24,7 +24,7 @@ test('CTS unified modules preserve cycle results, payload identity and async bou
     const bundle = join(directory, 'cycle-probe.mjs');
     await build({
         absWorkingDir: repository, bundle: true, format: 'esm', platform: 'node',
-        target: 'es2024', keepNames: true, outfile: bundle,
+        target: 'es2024', keepNames: true, minifySyntax: true, minifyWhitespace: true, outfile: bundle,
         plugins: [{
             name: 'bundle-runtime-assertions',
             setup(plugin) {

@@ -2,7 +2,7 @@ import { ok, strictEqual } from 'node:assert';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
-import { withTempDir } from '../_helpers/temp';
+import { withPosixTempDir } from '../_helpers/temp';
 
 function readFirstJsFile(dir: string): string {
     const entries = readdirSync(dir, { withFileTypes: true });
@@ -49,7 +49,7 @@ function getFreePort(): Promise<number> {
     });
 }
 
-Deno.test({ name: 'vite: builds a disk app through rolldown/native resolver path', timeout: 150000 }, () => withTempDir('vite-app', async (root) => {
+Deno.test({ name: 'vite: builds a disk app through rolldown/native resolver path', timeout: 150000 }, () => withPosixTempDir('vite-app', async (root) => {
     mkdirSync(join(root, 'src'), { recursive: true });
     writeFileSync(join(root, 'index.html'), '<div id="app"></div><script type="module" src="/src/main.js"></script>\n');
     writeFileSync(join(root, 'src', 'dep.js'), 'export const value = 20 + 2;\n');
@@ -76,7 +76,7 @@ Deno.test({ name: 'vite: builds a disk app through rolldown/native resolver path
     ok(js.includes('20 + 2') || js.includes('22'), `vite output should include bundled dependency value: ${js}`);
 }));
 
-Deno.test({ name: 'vite: dev server serves transformed TypeScript from disk', timeout: 90000 }, () => withTempDir('vite-dev', async (root) => {
+Deno.test({ name: 'vite: dev server serves transformed TypeScript from disk', timeout: 90000 }, () => withPosixTempDir('vite-dev', async (root) => {
     const port = await getFreePort();
     let server: any;
     try {
@@ -103,7 +103,7 @@ Deno.test({ name: 'vite: dev server serves transformed TypeScript from disk', ti
         ok(html.body.includes('/src/main.ts'), `vite should serve project HTML: ${html.body}`);
 
         const transformed = await requestText(`${baseUrl}/src/main.ts`);
-        strictEqual(transformed.status, 200);
+        strictEqual(transformed.status, 200, transformed.body);
         ok(transformed.body.includes('const value = 42'), `vite should transform TypeScript: ${transformed.body}`);
     } finally {
         if (server) await server.close();

@@ -67,7 +67,14 @@ Deno.test('deno process: umask cache and signal validation are observable', () =
     }
     strictEqual(Deno.umask(), original);
 
-    throws(() => Deno.kill(Deno.pid, 'SIGEMT' as Deno.Signal), TypeError);
+    const supported = Deno.build.os === 'linux' ? ['SIGIO', 'SIGUNUSED']
+        : Deno.build.os === 'darwin' ? ['SIGEMT', 'SIGIO'] : [];
+    for (const signal of ['SIGEMT', 'SIGIO', 'SIGUNUSED']) {
+        throws(
+            () => Deno.kill(0x7fffffff, signal as Deno.Signal),
+            supported.includes(signal) ? Deno.errors.NotFound : TypeError,
+        );
+    }
     Deno.kill(Deno.pid, 0);
     throws(() => Deno.kill(999999, 0), Deno.errors.NotFound);
     throws(() => Deno.addSignalListener('CNO_NO_SUCH_SIGNAL' as Deno.Signal, () => {}), /Invalid signal/);

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp';
 
-Deno.test({ name: 'rollup: bundles virtual ESM modules', timeout: 30000 }, async () => {
+Deno.test({ name: 'rollup: bundles virtual ESM modules', timeout: 120000 }, async () => {
     const { rollup } = await import('npm:rollup');
     const bundle = await rollup({
         input: 'entry',

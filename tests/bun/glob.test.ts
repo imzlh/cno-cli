@@ -157,8 +157,8 @@ Deno.test('bun Glob: scan options, paths, depth and iterator parity', async () =
         await scanBoth('**/*.ts', { cwd: root, dot: true }, ['a.ts', '.dot.ts', 'sub/c.ts', '.hidden/h.ts']);
         await scanBoth('*', { cwd: root, onlyFiles: false }, ['a.ts', 'b.js', 'sub']);
         await scanBoth('./*.ts', { cwd: root }, ['./a.ts']);
-        await scanBoth('*.ts', { cwd: root, absolute: true }, [join(root, 'a.ts')]);
-        await scanBoth(join(root, '*.ts'), { cwd: root }, [join(root, 'a.ts')]);
+        await scanBoth('*.ts', { cwd: root, absolute: true }, [join(root, 'a.ts').replaceAll('\\', '/')]);
+        await scanBoth(join(root, '*.ts').replaceAll('\\', '/'), { cwd: root }, [join(root, 'a.ts').replaceAll('\\', '/')]);
         await scanBoth('!*.ts', { cwd: root }, ['b.js']);
         await scanBoth('!sub/*.ts', { cwd: root }, []);
         await scanBoth('{a,b}.{ts,js}', { cwd: root }, ['a.ts', 'b.js']);
@@ -193,14 +193,20 @@ Deno.test('bun Glob: negated scans preserve suffix shape and depth', async () =>
 
 Deno.test('bun Glob: scan preserves escaped literal metacharacters', async () => {
     await withTempDir('bun-glob-escaped-literals', async root => {
-        Deno.mkdirSync(join(root, 'dir*'));
-        for (const name of ['file*.ts', 'file?.ts', 'file1.ts', '[draft].ts', 'dir*/inside.ts']) {
+        const windows = Deno.build.os === 'windows';
+        const names = windows
+            ? ['[draft].ts']
+            : ['file*.ts', 'file?.ts', 'file1.ts', '[draft].ts', 'dir*/inside.ts'];
+        if (!windows) Deno.mkdirSync(join(root, 'dir*'));
+        for (const name of names) {
             Deno.writeTextFileSync(join(root, name), 'x');
         }
-        await scanBoth('file\\*.ts', { cwd: root }, ['file*.ts']);
-        await scanBoth('file\\?.ts', { cwd: root }, ['file?.ts']);
         await scanBoth('\\[draft\\].ts', { cwd: root }, ['[draft].ts']);
-        await scanBoth('dir\\*/inside.ts', { cwd: root }, ['dir*/inside.ts']);
+        if (!windows) {
+            await scanBoth('file\\*.ts', { cwd: root }, ['file*.ts']);
+            await scanBoth('file\\?.ts', { cwd: root }, ['file?.ts']);
+            await scanBoth('dir\\*/inside.ts', { cwd: root }, ['dir*/inside.ts']);
+        }
     });
 });
 
