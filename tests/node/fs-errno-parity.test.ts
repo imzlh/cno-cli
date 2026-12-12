@@ -92,10 +92,10 @@ Deno.test('fs errno: sync ENOTDIR when a directory op targets a file', () => wit
     const file = join(dir, 'f.txt');
     fs.writeFileSync(file, 'x');
     strictEqual(codeOf(() => fs.readdirSync(file)), 'ENOTDIR');
-    // Traversing *through* a file: the kernel reports ENOTDIR and Node
-    // passes it through unchanged (measured v24.22.3 on Linux; an older
-    // note claimed ENOENT here, which Node no longer produces).
-    strictEqual(codeOf(() => fs.readFileSync(join(file, 'sub'))), 'ENOTDIR');
+    // Traversing through a file reports ENOTDIR on POSIX. Windows maps this
+    // missing child path to ENOENT (measured against Node on both platforms).
+    strictEqual(codeOf(() => fs.readFileSync(join(file, 'sub'))),
+        Deno.build.os === 'windows' ? 'ENOENT' : 'ENOTDIR');
 }));
 
 Deno.test('fs errno: sync EBADF on fd syscalls with a bogus descriptor', () => {
@@ -103,6 +103,23 @@ Deno.test('fs errno: sync EBADF on fd syscalls with a bogus descriptor', () => {
     strictEqual(codeOf(() => fs.fstatSync(BOGUS)), 'EBADF');
     strictEqual(codeOf(() => fs.readSync(BOGUS, Buffer.alloc(4), 0, 4, 0)), 'EBADF');
     strictEqual(codeOf(() => fs.closeSync(BOGUS)), 'EBADF');
+});
+
+Deno.test('fs errno: fd metadata failures report EBADF from the native call', () => {
+    const BOGUS = 99999;
+    strictEqual(codeOf(() => fs.futimesSync(BOGUS, new Date(), new Date())), 'EBADF');
+    strictEqual(codeOf(() => fs.ftruncateSync(BOGUS, 0)), 'EBADF');
+    strictEqual(codeOf(() => fs.fstatSync(BOGUS)), 'EBADF');
+});
+
+Deno.test('fs errno: fd-syscall messages quote no synthetic path', () => {
+    let message = '';
+    try {
+        fs.fsyncSync(99999);
+    } catch (error) {
+        message = (error as Error).message;
+    }
+    strictEqual(message.includes('fd:'), false, `message leaked the fd: form: ${message}`);
 });
 
 Deno.test('fs errno: sync and async agree on code for the same failure', () => withTempDir('fserrno-parity', async (dir) => {
@@ -201,10 +218,10 @@ Deno.test('fs errno: sync EPERM when a directory blocks the destination', () => 
 Deno.test('fs errno: truncate of a directory reports the kernel errno', () => withTempDir('fserrno-trunc', (dir) => {
     const sub = join(dir, 'sub');
     fs.mkdirSync(sub);
-    // The kernel rejects truncate(2) on a directory with EISDIR and Node
-    // passes it through (measured v24.22.3). An older note claimed EINVAL,
-    // measured on a different libc/host.
-    strictEqual(codeOf(() => fs.truncateSync(sub, 0)), 'EISDIR');
+    // POSIX rejects truncate(2) on a directory with EISDIR; Windows reports
+    // EINVAL for this operation.
+    strictEqual(codeOf(() => fs.truncateSync(sub, 0)),
+        Deno.build.os === 'windows' ? 'EINVAL' : 'EISDIR');
 }));
 
 Deno.test('fs errno: promises errors expose a string code, never a raw UV number', () => withTempDir('fserrno-ptrunc', async (dir) => {
@@ -214,7 +231,8 @@ Deno.test('fs errno: promises errors expose a string code, never a raw UV number
     // `fsp.truncate` opens then ftruncates. The ftruncate step used to reject
     // unwrapped, so `code` arrived as the raw UV number (-4071) with errno and
     // syscall undefined — every `err.code === 'EISDIR'` check failed silently.
-    strictEqual(await asyncCodeOf(() => fsp.truncate(sub, 0)), 'EISDIR');
+    strictEqual(await asyncCodeOf(() => fsp.truncate(sub, 0)),
+        Deno.build.os === 'windows' ? 'EINVAL' : 'EISDIR');
 
     // Same class of bug on the FileHandle: a closed handle used to reject with a
     // bare Error carrying no `code` at all. Node reports EBADF.

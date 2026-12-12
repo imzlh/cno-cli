@@ -4,6 +4,11 @@ import * as process from 'node:process';
 import processDefault from 'node:process';
 import { withTempDir } from '../_helpers/temp';
 
+Deno.test('process upstream: argv contains only strings', () => {
+    ok(Array.isArray(process.argv));
+    ok(process.argv.every((value) => typeof value === 'string'));
+});
+
 // --- 4. process.cwd / chdir round-trip ------------------------------------
 
 Deno.test('process: cwd and chdir round-trip', () => {

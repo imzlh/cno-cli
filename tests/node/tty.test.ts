@@ -1,9 +1,18 @@
-import { strictEqual, throws } from 'node:assert';
+import { ok, strictEqual, throws } from 'node:assert';
 import * as tty from 'node:tty';
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const thisFile = fileURLToPath(import.meta.url);
+
+Deno.test('tty: ReadStream and WriteStream expose Node public shape', () => {
+    ok(typeof tty.ReadStream === 'function');
+    ok(typeof tty.WriteStream === 'function');
+    ok('setRawMode' in tty.ReadStream.prototype);
+    for (const method of ['cursorTo', 'clearLine', 'clearScreenDown', 'getWindowSize']) {
+        ok(method in tty.WriteStream.prototype, `WriteStream must have ${method}`);
+    }
+});
 
 Deno.test('tty: isatty false for regular file', () => {
     const fd = fs.openSync(thisFile, 'r');
