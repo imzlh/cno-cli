@@ -284,6 +284,8 @@ Deno.test('url: domainToASCII handles international domains and separators', () 
         strictEqual(nodeUrl.domainToASCII(input), '', input);
         strictEqual(nodeUrl.domainToUnicode(input), '', input);
     }
+    throws(() => nodeUrl.domainToASCII(Symbol('x') as unknown as string), TypeError);
+    throws(() => nodeUrl.domainToUnicode(Symbol('x') as unknown as string), TypeError);
 });
 
 Deno.test('url: domain conversion canonicalizes numeric IPv4 hosts', () => {
