@@ -292,11 +292,16 @@ Deno.test('fs opendir: disposal is idempotent after disposal, explicit close, an
         ];
 
         for (const open of openDirectories) {
-            for (const boundary of ['dispose', 'close', 'iterator'] as const) {
+            for (const boundary of ['dispose', 'sync-dispose', 'sync-close', 'close', 'iterator'] as const) {
                 const dir = await open();
                 try {
                     if (boundary === 'dispose') {
                         await Promise.all([dir[Symbol.asyncDispose](), dir[Symbol.asyncDispose]()]);
+                    } else if (boundary === 'sync-dispose') {
+                        strictEqual(dir[Symbol.dispose](), undefined);
+                        await rejects(dir.read(), closedError);
+                    } else if (boundary === 'sync-close') {
+                        strictEqual(dir.closeSync(), undefined);
                     } else if (boundary === 'close') {
                         const closing = dir.close();
                         await Promise.all([closing, dir[Symbol.asyncDispose]()]);
@@ -312,10 +317,33 @@ Deno.test('fs opendir: disposal is idempotent after disposal, explicit close, an
                     await dir[Symbol.asyncDispose]();
                     await dir[Symbol.asyncDispose]();
                     dir[Symbol.dispose]();
+                    throws(() => dir.closeSync(), closedError);
                     await rejects(dir.read(), closedError);
                     await rejects(dir.close(), closedError);
                 } finally {
                     try { await dir.close(); } catch {}
+                }
+            }
+        }
+
+        const handle = await import.meta.use('asyncfs').readDir(root);
+        const nativeDir = createAsyncDir(root, handle);
+        nativeDir[Symbol.dispose]();
+        strictEqual(handle.path, undefined, 'sync disposal releases the native directory before returning');
+        await nativeDir[Symbol.asyncDispose]();
+
+        for (const open of [() => fsp.opendir(root), () => opendirCb(root)]) {
+            for (const operation of ['closeSync', Symbol.dispose] as const) {
+                const dir = await open();
+                try {
+                    const reading = dir.read();
+                    throws(() => dir[operation](), { code: 'ERR_DIR_CONCURRENT_OPERATION' });
+                    strictEqual((await reading)?.name, 'entry');
+                    strictEqual(await dir.read(), null);
+                    dir[operation]();
+                    await rejects(dir.read(), closedError);
+                } finally {
+                    await dir[Symbol.asyncDispose]();
                 }
             }
         }
@@ -351,6 +379,9 @@ Deno.test('fs opendir: concurrent disposal waits for the shared native close res
             const completionOrder: string[] = [];
             const handle: CModuleAsyncFS.DirHandle = {
                 path: 'deferred-dir',
+                closeSync() {
+                    throw new Error('async disposal must wait for the asynchronous native close');
+                },
                 close() {
                     closeCalls++;
                     markCloseStarted();
