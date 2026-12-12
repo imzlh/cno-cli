@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual, ok } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, rejects } from 'node:assert';
 import * as readline from 'node:readline';
 import * as readlinePromises from 'node:readline/promises';
 import { PassThrough, Readable, Writable } from 'node:stream';
@@ -26,6 +26,54 @@ Deno.test('readline: question resolves with answer', async () => {
     });
     rl.close();
     strictEqual(answer, 'my-answer');
+});
+
+Deno.test('readline/promises: question aborts with Node AbortError shape and reason', async () => {
+    for (const alreadyAborted of [true, false]) {
+        const input = new PassThrough();
+        const controller = new AbortController();
+        const reason = new Error('cancel question');
+        if (alreadyAborted) controller.abort(reason);
+        const rl = readlinePromises.createInterface({ input, terminal: false });
+        try {
+            const pending = rl.question('prompt> ', { signal: controller.signal });
+            if (!alreadyAborted) controller.abort(reason);
+            await rejects(pending, error => {
+                ok(error instanceof Error);
+                strictEqual(error.constructor.name, 'AbortError');
+                strictEqual(error.name, 'AbortError');
+                strictEqual((error as Error & { code?: string }).code, 'ABORT_ERR');
+                strictEqual(error.message, 'The operation was aborted');
+                strictEqual(Object.hasOwn(error, 'cause'), true);
+                strictEqual((error as Error & { cause?: unknown }).cause, reason);
+                return true;
+            });
+            strictEqual(rl.listenerCount('line'), 0);
+            if (!alreadyAborted) {
+                const next = rl.question('next> ');
+                input.write('answer\n');
+                strictEqual(await next, 'answer');
+            }
+        } finally {
+            rl.close();
+            input.destroy();
+        }
+    }
+});
+
+Deno.test('readline/promises: question rejects after close', async () => {
+    const input = new PassThrough();
+    const rl = readlinePromises.createInterface({ input, terminal: false });
+    rl.close();
+    try {
+        await rejects(rl.question('prompt> '), error => {
+            strictEqual((error as Error & { code?: string }).code, 'ERR_USE_AFTER_CLOSE');
+            strictEqual((error as Error).message, 'readline was closed');
+            return true;
+        });
+    } finally {
+        input.destroy();
+    }
 });
 
 Deno.test('readline: question writes prompt to provided output', async () => {
