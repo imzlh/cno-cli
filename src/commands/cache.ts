@@ -70,7 +70,7 @@ export async function runCache(
         throw new CliExit(1);
     }
     const app = createLoaderApplication(cfg, projectDir, { execution: false });
-    const progress = app.config.silent ? null : new PrecacheProgress(6);
+    const progress = app.config.silent ? null : new PrecacheProgress(6, 'Precaching', true);
 
     try {
         await ensureNodePolyfills(app.config.cacheDir, progress);

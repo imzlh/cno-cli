@@ -9,8 +9,9 @@ import { stripVTControlCharacters } from 'node:util';
 test('TTY progress retains setup phases completed between paint ticks', async () => {
     let paint;
     let output = '';
+    let tty = true;
     const native = {
-        os: { STDOUT_FILENO: 1, guessHandle: () => 'tty' },
+        os: { STDOUT_FILENO: 1, guessHandle: () => tty ? 'tty' : 'file' },
         engine: { encodeString: value => Buffer.from(value) },
         fs: { write: (_fd, bytes) => { output = Buffer.from(bytes).toString(); } },
         timers: {
@@ -49,19 +50,31 @@ test('TTY progress retains setup phases completed between paint ticks', async ()
         __test_use__: name => native[name],
     });
 
-    const progress = new module.exports.PrecacheProgress(6);
-    const labels = ['Node polyfills', 'Bun polyfills', 'Shared polyfills', '@cnojs/http store'];
+    const progress = new module.exports.PrecacheProgress(6, 'Precaching', true);
+    const labels = ['Node', 'Bun', 'Shared', 'http store'];
     for (const label of labels) {
         const key = `setup:${label}`;
         progress.startTask(key, label, true);
-        progress.finishTask(key);
+        progress.finishTask(key, undefined, '7 copied · 215 up-to-date · 0 stale → …/.cts/node');
     }
+    const completionFrame = stripVTControlCharacters(output);
+    for (const label of labels) assert.ok(completionFrame.includes(`✓ ${label} · 7 copied`), completionFrame);
     progress.startResolve('active');
     paint();
 
     const setupFrame = stripVTControlCharacters(output);
     assert.ok(setupFrame.includes('resolve active'), setupFrame);
-    for (const label of labels) assert.ok(setupFrame.includes(`✓ ${label}`), setupFrame);
+    for (const label of labels) {
+        assert.ok(setupFrame.includes(`✓ ${label}`), setupFrame);
+        assert.ok(setupFrame.includes('7 copied'), setupFrame);
+        assert.ok(setupFrame.includes('215 up-to-date'), setupFrame);
+        assert.ok(setupFrame.includes('→ …/.cts/node'), setupFrame);
+    }
+
+    progress.collapseRetained('Polyfills', '4 phases, 12 copied, 840 up-to-date, 0 stale removed → …/.cts');
+    const collapsedFrame = stripVTControlCharacters(output);
+    assert.ok(collapsedFrame.includes('✓ Polyfills · 4 phases, 12 copied'), collapsedFrame);
+    assert.equal(collapsedFrame.includes('✓ Node ·'), false, collapsedFrame);
 
     progress.onDownloadProgress('download')(10, 10);
     progress.finishTask('download');
@@ -69,7 +82,7 @@ test('TTY progress retains setup phases completed between paint ticks', async ()
     const downloadFrame = stripVTControlCharacters(output);
     assert.ok(downloadFrame.includes('downloaded 1'), downloadFrame);
     assert.ok(downloadFrame.includes('✓ fetch download'), downloadFrame);
-    for (const label of labels) assert.ok(downloadFrame.includes(`✓ ${label}`), downloadFrame);
+    assert.ok(downloadFrame.includes('✓ Polyfills · 4 phases'), downloadFrame);
 
     for (let index = 0; index < 8; index++) progress.startResolve(`pending-${index}`);
     progress.startResolve('failed');
@@ -77,7 +90,10 @@ test('TTY progress retains setup phases completed between paint ticks', async ()
     paint();
     const crowdedFrame = stripVTControlCharacters(output);
     assert.ok(crowdedFrame.includes('✗ resolve failed offline'), crowdedFrame);
+    assert.ok(crowdedFrame.includes('offline'), crowdedFrame);
     assert.ok(crowdedFrame.includes('resolve active'), crowdedFrame);
+    assert.ok(crowdedFrame.includes('resolve pending-0'), crowdedFrame);
+    assert.ok(crowdedFrame.includes('✓ Polyfills · 4 phases'), crowdedFrame);
     assert.equal(crowdedFrame.trimEnd().split('\n').length, 7);
     assert.equal(crowdedFrame.includes('✓ fetch download'), false, crowdedFrame);
 
@@ -101,4 +117,18 @@ test('TTY progress retains setup phases completed between paint ticks', async ()
     assert.equal(paint, undefined);
     progress.startResolve('stopped');
     assert.equal(paint, undefined);
+
+    tty = false;
+    const pipedModule = { exports: {} };
+    runInNewContext(bundle.outputFiles[0].text, {
+        module: pipedModule,
+        exports: pipedModule.exports,
+        Buffer,
+        __test_use__: name => native[name],
+    });
+    const piped = new pipedModule.exports.PrecacheProgress(6, 'Precaching', true);
+    piped.startTask('setup:Node', 'Node', true);
+    piped.finishTask('setup:Node', undefined, '7 copied, 215 up-to-date, 0 stale removed → …/.cts/node');
+    assert.match(stripVTControlCharacters(output), /✓ Node · 7 copied, 215 up-to-date, 0 stale removed → …\/\.cts\/node/);
+    piped.stop();
 });

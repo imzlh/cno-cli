@@ -280,19 +280,24 @@ function assertNoRemoteTransactionTrees(cacheDir) {
 function setupProgress() {
     const pending = new Map();
     const completed = [];
+    const collapsed = [];
     let clears = 0;
     return {
-        pending, completed,
+        pending, completed, collapsed,
         get clears() { return clears; },
         startTask(key, label) {
             assert.equal(pending.has(key), false, 'setup task is already active');
             pending.set(key, label);
         },
-        finishTask(key, error) {
+        finishTask(key, error, detail) {
             assert.equal(pending.has(key), true, 'setup task was not started');
-            completed.push({ label: pending.get(key), error });
+            completed.push({
+                label: pending.get(key), error,
+                ...(detail === undefined ? {} : { detail }),
+            });
             pending.delete(key);
         },
+        collapseRetained(label, detail) { collapsed.push({ label, detail }); },
         clearForOutput() { clears++; },
     };
 }
@@ -301,7 +306,7 @@ test('remote setup downloads the tree and all sources at the bundled commit', as
     const progress = setupProgress();
     const f = await fixture(t, REVISION_A, undefined, {
         onBootstrap() {
-            assert.equal(progress.pending.get('setup:Node, Bun and shared polyfills'), 'Node, Bun and shared polyfills');
+            assert.equal(progress.pending.get('setup:Remote polyfills'), 'Remote polyfills');
             assert.equal(progress.completed.length, 0);
         },
     });
@@ -313,7 +318,10 @@ test('remote setup downloads the tree and all sources at the bundled commit', as
         'src/bun/index.ts', 'src/bun/sqlite/index.ts', 'src/utils/path.ts',
     ].map(file => `https://raw.githubusercontent.com/imzlh/cno/${REVISION_A}/${file}`).sort());
     assert.equal(f.metadata().revision, REVISION_A);
-    assert.deepEqual(progress.completed, [{ label: 'Node, Bun and shared polyfills', error: undefined }]);
+    assert.deepEqual(progress.completed, [{
+        label: 'Remote polyfills', error: undefined,
+        detail: '5 sources @0123456789ab → …/cache/{node,bun,utils}',
+    }]);
     assert.equal(progress.pending.size, 0);
     assert.deepEqual(f.logs, []);
     await f.ensureNodePolyfills(f.cacheDir, progress);
@@ -332,7 +340,7 @@ test('remote setup downloads the tree and all sources at the bundled commit', as
     );
     assert.equal(failed.requests.length, 0);
     assert.equal(failedProgress.pending.size, 0);
-    assert.deepEqual(failedProgress.completed, [{ label: 'Node, Bun and shared polyfills', error: '' }]);
+    assert.deepEqual(failedProgress.completed, [{ label: 'Remote polyfills', error: '' }]);
     assert.equal(failedProgress.clears, 1);
     assertSameSnapshot(snapshotPolyfillTree(f.cacheDir), before);
     assertNoRemoteTransactionTrees(f.cacheDir);
@@ -605,8 +613,15 @@ test('local setup finds checkout sources beside the staged executable from an un
     assert.equal(f.requests.length, 0);
     assert.equal(f.webRuntimeBoots(), 0, 'local setup does not need the Web runtime');
     assert.deepEqual(progress.completed, [
-        'Node polyfills', 'Bun polyfills', 'Shared polyfills', '@cnojs/http@1.2.3 store',
-    ].map(label => ({ label, error: undefined })));
+        { label: 'Node', error: undefined, detail: '1 copied, 0 up-to-date, 0 stale removed → …/cache/node' },
+        { label: 'Bun', error: undefined, detail: '2 copied, 0 up-to-date, 0 stale removed → …/cache/bun' },
+        { label: 'Shared', error: undefined, detail: '1 copied, 0 up-to-date, 0 stale removed → …/cache/utils' },
+        { label: 'http store', error: undefined, detail: '2 copied, 0 up-to-date, 0 stale removed → …/@cnojs/http@1.2.3' },
+    ]);
+    assert.deepEqual(progress.collapsed, [{
+        label: 'Polyfills',
+        detail: '4 phases, 6 copied, 0 up-to-date, 0 stale removed → …/cache',
+    }]);
     assert.equal(progress.pending.size, 0);
     assert.deepEqual(f.logs, []);
     assert.equal(fs.readFileSync(path.join(f.cacheDir, 'npm', '@cnojs/http@1.2.3', 'index.ts'), 'utf8'),
