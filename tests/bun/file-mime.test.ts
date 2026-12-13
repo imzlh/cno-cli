@@ -29,7 +29,11 @@ Deno.test('bun: equal file MIME strings retain distinct source provenance when s
     }
 
     const inferred = file('mime-provenance.js');
-    const explicit = file('mime-provenance.js', { type: 'text/javascript;charset=utf-8' });
+    let reads = 0;
+    const explicit = file('mime-provenance.js', {
+        get type() { return ++reads === 1 ? 'text/javascript;charset=utf-8' : 'text/plain'; },
+    });
+    strictEqual(reads, 1);
     strictEqual(inferred.type, explicit.type);
     assertMimeInheritance(inferred, 'text/javascript;charset=utf-8', 'inferred JavaScript');
     assertMimeInheritance(explicit, '', 'explicit non-interned JavaScript');
