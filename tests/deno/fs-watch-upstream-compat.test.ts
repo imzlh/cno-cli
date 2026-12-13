@@ -83,13 +83,87 @@ Deno.test({ name: 'deno fs upstream: watcher exposes next and close resolves a p
         const watcher = Deno.watchFs(root);
         strictEqual(watcher[Symbol.asyncIterator](), watcher);
 
-        const pending = watcher.next();
+        const pending = [watcher.next(), watcher.next()];
         watcher.close();
 
-        const result = await pending;
-        strictEqual(result.done, true);
+        const results = await withTimeout(Promise.all(pending), 2000, 'concurrent next calls did not close');
+        strictEqual(results.every(result => result.done), true);
         strictEqual((await watcher.next()).done, true);
         strictEqual((await watcher.return!()).done, true);
+    });
+});
+
+Deno.test({ name: 'deno fs upstream: native watcher errors close all roots and reject once', timeout: 10000 }, async () => {
+    await withTempDir('deno-watchfs-native-error', async (root) => {
+        const fswatch = import.meta.use('fswatch');
+        const nativeError = import.meta.use('error');
+        type ErrorCallback = NonNullable<Parameters<typeof fswatch.watch>[3]>;
+        const originalWatch = Object.getOwnPropertyDescriptor(fswatch, 'watch');
+        ok(originalWatch?.configurable, 'the cached fswatch namespace must permit a scoped watch stub');
+
+        const nativeWatchers: Array<{ fail(error: CModuleError.Error): void; closeCalls: number }> = [];
+        const watchStub = (
+            _path: string,
+            _callback: Parameters<typeof fswatch.watch>[1],
+            _recursive?: boolean,
+            errorCallback?: ErrorCallback,
+        ): ReturnType<typeof fswatch.watch> => {
+            if (!errorCallback) throw new Error('Deno.watchFs did not provide the native error callback');
+            const nativeWatcher = {
+                closeCalls: 0,
+                fail(error: CModuleError.Error) { errorCallback(error); },
+                close() { nativeWatcher.closeCalls++; },
+            };
+            nativeWatchers.push(nativeWatcher);
+            return nativeWatcher as ReturnType<typeof fswatch.watch>;
+        };
+
+        try {
+            Object.defineProperty(fswatch, 'watch', { ...originalWatch, value: watchStub });
+
+            async function verifyFailure(deliverWhilePending: boolean, suffix: string) {
+                const roots = [join(root, `${suffix}-one`), join(root, `${suffix}-two`)];
+                for (const path of roots) Deno.mkdirSync(path);
+                const start = nativeWatchers.length;
+                const watcher = Deno.watchFs(roots);
+                const iterator = watcher[Symbol.asyncIterator]();
+                const pair = nativeWatchers.slice(start);
+                strictEqual(pair.length, 2);
+
+                let errorResult: Promise<{ error: unknown } | { result: IteratorResult<Deno.FsEvent> }>;
+                if (deliverWhilePending) {
+                    errorResult = iterator.next().then(
+                        result => ({ result }),
+                        error => ({ error }),
+                    );
+                    pair[0]!.fail(nativeError.Error(nativeError.errno.ENOENT));
+                } else {
+                    pair[0]!.fail(nativeError.Error(nativeError.errno.ENOENT));
+                    await sleep(0);
+                    strictEqual(pair.every(nativeWatcher => nativeWatcher.closeCalls === 1), true);
+                    errorResult = iterator.next().then(
+                        result => ({ result }),
+                        error => ({ error }),
+                    );
+                }
+
+                const [first, second, third] = await withTimeout(Promise.all([
+                    errorResult,
+                    iterator.next(),
+                    iterator.next(),
+                ]), 2000, 'terminal watcher error did not settle iteration');
+                ok('error' in first, 'the terminal error must reject exactly one next call');
+                ok(first.error instanceof Deno.errors.NotFound);
+                strictEqual(second.done, true);
+                strictEqual(third.done, true);
+                strictEqual(pair.every(nativeWatcher => nativeWatcher.closeCalls === 1), true);
+            }
+
+            await verifyFailure(true, 'pending');
+            await verifyFailure(false, 'future');
+        } finally {
+            Object.defineProperty(fswatch, 'watch', originalWatch);
+        }
     });
 });
 
