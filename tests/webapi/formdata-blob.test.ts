@@ -168,7 +168,12 @@ Deno.test('File upstream: constructor metadata defaults and string tag', async (
     throws(() => Reflect.construct(File, [[]]), TypeError);
 
     const before = Date.now();
-    const file = new File(['bits'], 'name.txt', { type: 'TEXT/PLAIN', lastModified: 123 });
+    let typeReads = 0;
+    let modifiedReads = 0;
+    const file = new File(['bits'], 'name.txt', {
+        get type() { return ++typeReads === 1 ? 'TEXT/PLAIN' : 'text/other'; },
+        get lastModified() { return ++modifiedReads === 1 ? 123 : 456; },
+    });
     const defaultModified = new File([], 'empty');
     const after = Date.now();
 
