@@ -1,4 +1,5 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
+import { once } from 'node:events';
 import { Readable, Writable, Duplex, Transform, PassThrough, pipeline, compose, getDefaultHighWaterMark, setDefaultHighWaterMark, isDisturbed, isReadable } from 'node:stream';
 import { collectOutput } from '../_helpers/node-stream';
 
@@ -65,6 +66,34 @@ Deno.test('stream: Readable.from emits Buffer as one binary chunk', async () => 
     strictEqual(out[0].toString('utf8'), 'abc');
 });
 
+Deno.test('stream: Readable.from unwraps only sync iterator values and closes the iterator at EOF', async () => {
+    const collect = async (stream: Readable) => {
+        const chunks: unknown[] = [];
+        stream.on('data', chunk => chunks.push(chunk));
+        await once(stream, 'close');
+        return chunks;
+    };
+    const sync = Readable.from([1, Promise.resolve(2)]);
+    strictEqual(sync.read(), 1);
+    deepStrictEqual(await collect(sync), [2]);
+
+    const rawValue = Promise.resolve('raw');
+    const values = [rawValue][Symbol.iterator]();
+    let returnCalls = 0;
+    const source: AsyncIterableIterator<Promise<string>> = {
+        [Symbol.asyncIterator]() { return this; },
+        async next() { return values.next(); },
+        async return() {
+            returnCalls++;
+            return { done: true, value: undefined };
+        },
+    };
+    const chunks = await collect(Readable.from(source));
+    strictEqual(chunks.length, 1);
+    strictEqual(chunks[0], rawValue);
+    strictEqual(returnCalls, 1);
+});
+
 Deno.test('stream: Writable.end callback fires when already ended', async () => {
     const calls: string[] = [];
     const w = new Writable({ write(_c, _e, cb) { cb(); } });
@@ -125,6 +154,18 @@ Deno.test('stream: Readable.from propagates async iterable errors after yielded 
     strictEqual(err!.message, 'boom');
     await new Promise(resolve => setTimeout(resolve, 0));
     strictEqual(errorEvents, 1, 'iterator error must be emitted exactly once');
+});
+
+Deno.test('stream: iteration reports an asynchronous cleanup failure after the last value', async () => {
+    const failure = new Error('cleanup failed');
+    const source = Object.assign([1][Symbol.iterator](), {
+        async return(): Promise<never> { throw failure; },
+    });
+    const stream = Readable.from(source);
+    const iterator = stream[Symbol.asyncIterator]();
+    deepStrictEqual(await iterator.next(), { value: 1, done: false });
+    await rejects(iterator.next(), (error: unknown) => error === failure);
+    strictEqual(stream.closed, true);
 });
 
 Deno.test('stream: async iterator does not retain an error listener after close', async () => {

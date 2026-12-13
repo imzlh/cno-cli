@@ -20,6 +20,15 @@ async function upload(conn: Deno.TcpConn, size: number): Promise<void> {
     }
 }
 
+function assertBufferedBody(request: IncomingMessage): void {
+    const length = request.readableLength;
+    ok(length > 0 && length <= 128 * 1024);
+    const bytes = request.read() as Uint8Array;
+    strictEqual(bytes.byteLength, length);
+    ok(bytes.every(byte => byte === 65));
+    strictEqual(request.readableLength, 0);
+}
+
 async function readAll(conn: Deno.TcpConn): Promise<string> {
     const buffer = new Uint8Array(65536);
     const decoder = new TextDecoder();
@@ -102,7 +111,7 @@ Deno.test({ name: 'http: paused upload resumes without losing body bytes', timeo
 });
 
 for (const disconnect of ['request destroy', 'peer close'] as const) {
-    Deno.test({ name: `http: ${disconnect} releases a paused request body`, timeout: 10000 }, async () => {
+    Deno.test({ name: `http: ${disconnect} preserves buffered bytes and closes the transport`, timeout: 10000 }, async () => {
         let incoming: IncomingMessage | undefined;
         let requestClosed = false;
         const server = createServer((req, _res) => {
@@ -119,7 +128,7 @@ for (const disconnect of ['request destroy', 'peer close'] as const) {
             else conn.close();
             await waitFor(() => requestClosed);
             strictEqual(incoming!.aborted, true);
-            strictEqual(incoming!.readableLength, 0);
+            assertBufferedBody(incoming!);
             await waitFor(() => incoming!.socket.destroyed);
         } finally {
             try { conn.close(); } catch { /* already closed */ }
@@ -157,7 +166,7 @@ for (const reused of [false, true]) {
             await waitFor(() => requestClosed);
             strictEqual(incoming!.complete, false);
             strictEqual(incoming!.aborted, true);
-            strictEqual(incoming!.readableLength, 0);
+            assertBufferedBody(incoming!);
             await waitFor(() => incoming!.socket.destroyed);
         } finally {
             try { conn.close(); } catch { /* already closed */ }

@@ -5,11 +5,6 @@
  * asserted against cno, rather than derived from the docs. Where node's own
  * behaviour is surprising it is called out in a comment and matched anyway,
  * because parity is the point.
- *
- * Deliberately NOT asserted: the exact number of items an abandoned generator
- * source yields before it is destroyed. node pulls one more than cno here (a
- * readahead difference in `Readable.from`, not in these helpers), so the tests
- * assert that short-circuiting happens at all, which is the real contract.
  */
 import { strictEqual, deepStrictEqual, ok, throws, rejects } from 'node:assert';
 import { getEventListeners } from 'node:events';
@@ -420,6 +415,50 @@ Deno.test('stream helpers: throwing into a preserving iterator respects autoDest
             }
         }
     }
+});
+
+Deno.test('stream helpers: async iterator EOF closes a half-open Duplex', async () => {
+    const duplex = new Duplex({
+        read() { this.push(null); },
+        write(_chunk, _encoding, callback) { callback(); },
+    });
+    duplex.on('error', () => {});
+    deepStrictEqual(await duplex[Symbol.asyncIterator]().next(), { value: undefined, done: true });
+    strictEqual(duplex.destroyed, true);
+    strictEqual((duplex.errored as Error & { code?: string }).code, 'ABORT_ERR');
+
+    const finishing = new Duplex({
+        allowHalfOpen: false,
+        read() { this.push(null); },
+        write(_chunk, _encoding, callback) { callback(); },
+    });
+    deepStrictEqual(await finishing[Symbol.asyncIterator]().next(), { value: undefined, done: true });
+    strictEqual(finishing.destroyed, true);
+    strictEqual(finishing.writableEnded, true);
+    strictEqual(finishing.writableFinished, true);
+    strictEqual(finishing.closed, true);
+    finishing.destroy();
+
+    const cleanupFailure = new Error('duplex cleanup failed');
+    const readOnly = new Duplex({
+        writable: false,
+        read() { this.push(null); },
+        destroy(_error, callback) { setTimeout(() => callback(cleanupFailure), 5); },
+    });
+    await rejects(
+        () => readOnly[Symbol.asyncIterator]().next(),
+        (error: unknown) => error === cleanupFailure,
+    );
+    strictEqual(readOnly.closed, true);
+
+    const preserved = new Duplex({
+        read() { this.push(null); },
+        write(_chunk, _encoding, callback) { callback(); },
+    });
+    deepStrictEqual(await preserved.iterator({ destroyOnReturn: false }).next(), { value: undefined, done: true });
+    strictEqual(preserved.destroyed, false);
+    strictEqual(preserved.writable, true);
+    preserved.destroy();
 });
 
 Deno.test('stream helpers: iterator termination waits for pending next requests', async () => {
