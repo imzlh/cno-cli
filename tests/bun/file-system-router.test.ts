@@ -14,6 +14,8 @@ Deno.test('bun FileSystemRouter: route precedence, decoded captures and query co
         strictEqual(router.match('/blog/new')!.kind, 'exact');
         strictEqual(router.match('/blog/index/')!.name, '/blog');
         strictEqual(router.match('/index')!.name, '/');
+        deepStrictEqual(router.match('/blog/new%3Fz=1')!.query, { z: '1' });
+        deepStrictEqual(router.match('/blog/new?literal=a%3Fb')!.query, { slug: 'new?literal=a', b: '' });
         const article = router.match('/blog/hello%20world?slug=ignored&tag=a&tag=b&plus=a+b&__proto__=safe')!;
         strictEqual(Deno.realPathSync(article.filePath), Deno.realPathSync(join(directory, 'blog/[slug].tsx')));
         strictEqual(article.pathname, '/blog/hello world?slug=ignored&tag=a&tag=b&plus=a+b&__proto__=safe');
