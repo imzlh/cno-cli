@@ -933,6 +933,6 @@ Deno.test('fs upstream: openAsBlob exposes file data and rejects reads after mut
     await rejects(blob.text(), { name: 'NotReadableError' });
     throws(
         () => fs.openAsBlob(join(root, 'missing.txt')),
-        { code: 'ERR_INVALID_ARG_VALUE' },
+        { code: 'ENOENT', syscall: 'stat', path: join(root, 'missing.txt') },
     );
 }));
