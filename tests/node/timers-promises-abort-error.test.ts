@@ -1,4 +1,5 @@
 import { ok, rejects, strictEqual, deepStrictEqual } from 'node:assert';
+import { getEventListeners } from 'node:events';
 import * as timersPromises from 'node:timers/promises';
 
 async function abortedRejection(reason?: unknown) {
@@ -70,4 +71,27 @@ Deno.test('timers/promises: setImmediate and setInterval abort with the same Abo
             throw new Error('setInterval yielded on a pre-aborted signal');
         }
     }, error => error instanceof Error && error.constructor.name === 'AbortError');
+});
+
+Deno.test('timers/promises: earlier stopImmediatePropagation does not block cancellation', async () => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const reason = new Error('protected-abort');
+    signal.addEventListener('abort', event => event.stopImmediatePropagation());
+    const interval = timersPromises.setInterval(50, 'unused', { signal });
+    const pending = [
+        timersPromises.setTimeout(50, 'unused', { signal }),
+        timersPromises.setImmediate('unused', { signal }),
+        interval.next(),
+    ];
+    controller.abort(reason);
+    await Promise.all(pending.map(promise => rejects(promise, error => {
+        ok(error instanceof Error && 'code' in error);
+        strictEqual(error.name, 'AbortError');
+        strictEqual(error.code, 'ABORT_ERR');
+        strictEqual(error.cause, reason);
+        return true;
+    })));
+    strictEqual((await interval.next()).done, true);
+    strictEqual(getEventListeners(signal, 'abort').length, 1);
 });
