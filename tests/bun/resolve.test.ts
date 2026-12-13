@@ -43,21 +43,35 @@ Deno.test('Bun resolve wrapper passes a directory as a synthetic importer and re
             message: 'Cannot convert a symbol to a string',
         });
         deepStrictEqual(coercions, ['specifier']);
-        bridge.resolveEsmForInspection = () => { throw Object.assign(new Error('invalid'), { code: 'ERR_INVALID_MODULE_SPECIFIER' }); };
-        throws(() => resolveSync('', '/tmp'), {
-            name: 'ResolveMessage',
-            code: 'ERR_MODULE_NOT_FOUND',
-            message: "Cannot find module '' imported from /tmp",
-        });
+        const invalid = Object.assign(new Error('invalid'), { code: 'ERR_INVALID_MODULE_SPECIFIER' });
+        bridge.resolveEsmForInspection = () => { throw invalid; };
+        throws(() => resolveSync('invalid', '/tmp', false), error => error === invalid);
+        throws(() => resolveSync('', '/tmp'), { name: 'ResolveMessage', code: 'ERR_MODULE_NOT_FOUND', message: "Cannot find module '' imported from /tmp" });
+        await rejects(resolve('', '', false), { name: 'ResolveMessage', code: 'MODULE_NOT_FOUND', message: "Cannot find module ''", requireStack: [] });
         bridge.resolveEsmForInspection = () => { throw Object.assign(new Error('missing'), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' }); };
-        throws(() => resolveSync('node:not-a-builtin', '/tmp'), {
-            name: 'ResolveMessage',
-            code: 'ERR_UNKNOWN_BUILTIN_MODULE',
-            message: 'No such built-in module: node:not-a-builtin',
-        });
+        for (const esm of [true, false]) {
+            throws(() => resolveSync('node:missing', '/tmp', esm), {
+                name: 'ResolveMessage', code: 'ERR_UNKNOWN_BUILTIN_MODULE', message: 'No such built-in module: node:missing',
+            });
+        }
         bridge.resolveEsmForInspection = () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); };
-        throws(() => resolveSync('./missing', '/tmp'), { name: 'ResolveMessage', code: 'ERR_MODULE_NOT_FOUND' });
-        await rejects(resolve('./missing', '/tmp'), { name: 'ResolveMessage', code: 'ERR_MODULE_NOT_FOUND' });
+        for (const [spec, parent, message] of [
+            ['pkg/sub', '/tmp', "Cannot find package 'pkg' imported from /tmp"],
+            ['@scope/pkg/sub', '/', "Cannot find package '@scope/pkg' imported from /"],
+            ['./missing', '/tmp', "Cannot find module './missing' imported from /tmp"],
+            ['pkg', '', "Cannot find package 'pkg' from ''"],
+            ['pkg/sub', '', "Cannot find module 'pkg/sub' from ''"],
+        ] as const) {
+            const expected = { name: 'ResolveMessage', code: 'ERR_MODULE_NOT_FOUND', message };
+            throws(() => resolveSync(spec, parent), expected);
+            await rejects(resolve(spec, parent), expected);
+        }
+        throws(() => resolveSync('pkg/sub', '/', false), {
+            name: 'ResolveMessage', code: 'MODULE_NOT_FOUND', message: "Cannot find module 'pkg/sub'\nRequire stack:\n- /", requireStack: ['/'],
+        });
+        await rejects(resolve('./missing', '', false), {
+            name: 'ResolveMessage', code: 'MODULE_NOT_FOUND', message: "Cannot find module './missing'", requireStack: [],
+        });
     } finally {
         bridge.resolveEsmForInspection = previous;
     }
