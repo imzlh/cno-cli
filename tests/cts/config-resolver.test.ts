@@ -359,6 +359,50 @@ Deno.test('cts resolver: package subpaths use request operations for extension a
     strictEqual(resolver.resolve('package/dir', parent, requireOptions).localPath, joinPaths(pkgDir, 'dir', 'index.js'));
 }));
 
+Deno.test('cts resolver: unversioned local packages without manifests keep file identity', () => withPosixTempDir('resolver-no-manifest', root => {
+    const nestedPackage = joinPaths(root, 'nested', 'node_modules', '@scope', 'local');
+    const localPackage = joinPaths(root, 'node_modules', '@scope', 'local');
+    mkdirSync(joinPaths(nestedPackage, 'index.js'), { recursive: true });
+    mkdirSync(joinPaths(localPackage, 'subdir'), { recursive: true });
+    writeFileSync(joinPaths(root, 'package.json'), '{"name":"project","version":"1.0.0"}');
+    writeFileSync(joinPaths(dirname(localPackage), 'package.json'), '{"name":"scope"}');
+    writeFileSync(joinPaths(localPackage, 'index.js'), '');
+    writeFileSync(joinPaths(localPackage, 'feature.js'), '');
+    writeFileSync(joinPaths(nestedPackage, 'feature.js'), '');
+    writeFileSync(joinPaths(localPackage, 'subdir', 'index.js'), '');
+    const near = joinPaths(root, 'nested', 'node_modules', 'near');
+    const far = joinPaths(root, 'node_modules', 'near');
+    mkdirSync(near, { recursive: true });
+    mkdirSync(far, { recursive: true });
+    writeFileSync(joinPaths(near, 'index.js'), '');
+    writeFileSync(joinPaths(far, 'package.json'), '{');
+
+    const resolver = new ModuleResolver(createConfig({
+        cacheDir: joinPaths(root, 'cache'),
+        disableLock: true,
+        silent: true,
+        cachedOnly: true,
+    }), root, true);
+    try {
+        const parent = joinPaths(root, 'entry.ts');
+        const nested = joinPaths(root, 'nested', 'entry.ts');
+        const requireOptions = { operation: ModuleOperation.Require };
+        strictEqual(resolver.resolve('near', nested).localPath, joinPaths(near, 'index.js'));
+        throws(() => resolver.resolve('near', parent), { code: 'ERR_INVALID_PACKAGE_CONFIG' });
+        const entry = resolver.resolve('@scope/local', nested);
+        strictEqual(entry.specPath, toFileUrl(joinPaths(localPackage, 'index.js')));
+        strictEqual(resolver.resolve('./node_modules/@scope/local/index.js', parent).specPath, entry.specPath);
+        strictEqual(resolver.resolve('@scope/local/feature.js', parent).localPath, joinPaths(localPackage, 'feature.js'));
+        strictEqual(resolver.resolve('@scope/local/feature.js', nested).localPath, joinPaths(nestedPackage, 'feature.js'));
+        strictEqual(resolver.resolve('@scope/local/subdir', nested, requireOptions).localPath, joinPaths(localPackage, 'subdir', 'index.js'));
+        for (const spec of ['npm:@scope/local', '@scope/local@latest', '@scope/local@1.0.0']) {
+            throws(() => resolver.resolve(spec, parent), /cache|not found/i);
+        }
+    } finally {
+        resolver.close();
+    }
+}));
+
 Deno.test('cts path: parentDirKey collapses same-dir file parents', () => {
     strictEqual(parentDirKey('/proj/a.js'), '/proj');
     strictEqual(parentDirKey('/proj/b.js'), '/proj');

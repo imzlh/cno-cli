@@ -339,11 +339,11 @@ Deno.test('cts resolver: lifecycle retry clears local npm package misses', async
     try {
         writeFileSync(parent, '');
         mkdirSync(pkgDir, { recursive: true });
-        writeFileSync(index, 'module.exports = 1;');
         await rejects(resolver.resolveAsync('lifecycle-local-fixture', parent), {
             kind: ErrorKind.ModuleNotFound,
         });
 
+        writeFileSync(index, 'module.exports = 1;');
         writeFileSync(joinPaths(pkgDir, 'package.json'), JSON.stringify({
             name: 'lifecycle-local-fixture', version: '1.0.0', main: 'index.js', type: 'commonjs',
         }));
