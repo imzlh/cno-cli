@@ -597,6 +597,37 @@ Deno.test({ name: 'tls: checkServerIdentity matches IP SANs against an IP peer, 
     ok(cnIgnored instanceof Error, 'the CN must not be consulted when a DNS SAN exists');
 });
 
+Deno.test('tls: bracketed IPv6 identities match canonical IP SANs only', () => {
+    const match = tls.checkServerIdentity('[0:0:0:0:0:0:0:1]', {
+        subject: {},
+        subjectaltname: 'IP Address:::1',
+    });
+    strictEqual(match, undefined);
+
+    const unbracketedMatch = tls.checkServerIdentity('0:0:0:0:0:0:0:1', {
+        subject: {},
+        subjectaltname: 'IP Address:::1',
+    });
+    strictEqual(unbracketedMatch, undefined);
+
+    const mismatch = tls.checkServerIdentity('[::1]', {
+        subject: {},
+        subjectaltname: 'DNS:[::1]',
+    }) as (Error & { code?: string; reason?: string; host?: string }) | undefined;
+    ok(mismatch instanceof Error);
+    strictEqual(mismatch.code, 'ERR_TLS_CERT_ALTNAME_INVALID');
+    strictEqual(mismatch.host, '[::1]');
+    strictEqual(mismatch.reason, "IP: [::1] is not in the cert's list: ");
+
+    const invalid = tls.checkServerIdentity('[::g]', {
+        subject: { CN: '[::g]' },
+        subjectaltname: 'DNS:[::g]',
+    }) as (Error & { code?: string; reason?: string }) | undefined;
+    ok(invalid instanceof Error, 'an invalid bracketed address must not become a DNS identity');
+    strictEqual(invalid.code, 'ERR_TLS_CERT_ALTNAME_INVALID');
+    strictEqual(invalid.reason, 'Host contains a forbidden host code point');
+});
+
 // --- hostname verification (checkServerIdentity) ---------------------------
 //
 // The whole point of TLS PKI: a certificate valid for one name must not be

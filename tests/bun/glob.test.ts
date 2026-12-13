@@ -69,6 +69,24 @@ Deno.test('bun Glob: lexical matching, escaped separators and validation', () =>
     throws(() => new Glob(new Proxy(new String('*.ts'), {}) as unknown as string), TypeError);
 });
 
+Deno.test('bun Glob: character classes can match path separators', () => {
+    const cases: Array<[string, string, boolean]> = [
+        ['[!a].txt', '/.txt', true],
+        ['[!a].txt', '//.txt', false],
+        ['/[!a].txt', '/.txt', false],
+        ['/[!a].txt', '//.txt', true],
+        ['[a/].txt', '/.txt', true],
+        ['a[!b].txt', 'a/.txt', true],
+        ['**/[!a].txt', 'x//.txt', true],
+        ['[!a]/**', '//foo', true],
+        ['[!a].txt', 'x.txt', true],
+        ['[!a].txt', 'a.txt', false],
+    ];
+    for (const [pattern, value, expected] of cases) {
+        strictEqual(new Glob(pattern).match(value), expected, `${pattern} / ${value}`);
+    }
+});
+
 Deno.test('bun Glob: method restrictions, brands and string extraction', () => {
     const glob = new Glob('*');
     strictEqual(Object.prototype.toString.call(glob), '[object Glob]');
@@ -151,6 +169,7 @@ Deno.test('bun Glob: scan options, paths, depth and iterator parity', async () =
         for (const name of ['a.ts', 'b.js', '.dot.ts', 'sub/c.ts', 'sub/d.js', 'sub/deep/e.js', '.hidden/h.ts']) {
             Deno.writeTextFileSync(join(root, name), 'x');
         }
+        Deno.writeTextFileSync(join(root, 'sub', '.txt'), 'x');
         await scanBoth('*.ts', root, ['a.ts']);
         await scanBoth('*.ts', { cwd: root, dot: true }, ['a.ts', '.dot.ts']);
         await scanBoth('**/*.ts', { cwd: root }, ['a.ts', 'sub/c.ts']);
@@ -161,6 +180,11 @@ Deno.test('bun Glob: scan options, paths, depth and iterator parity', async () =
         await scanBoth(join(root, '*.ts').replaceAll('\\', '/'), { cwd: root }, [join(root, 'a.ts').replaceAll('\\', '/')]);
         await scanBoth('!*.ts', { cwd: root }, ['b.js']);
         await scanBoth('!sub/*.ts', { cwd: root }, []);
+        strictEqual(new Glob('**/sub[!b].txt').match('sub/.txt'), true);
+        await scanBoth('sub[!b].txt', { cwd: root }, []);
+        await scanBoth('sub[!b].txt', { cwd: root, dot: true }, []);
+        await scanBoth('**/sub[!b].txt', { cwd: root }, []);
+        await scanBoth('**/sub[!b].txt', { cwd: root, dot: true }, []);
         await scanBoth('{a,b}.{ts,js}', { cwd: root }, ['a.ts', 'b.js']);
         throws(() => [...new Glob('*').scanSync({ cwd: join(root, 'missing') })]);
         throws(() => [...new Glob('*').scanSync({ cwd: join(root, 'a.ts') })], /ENOTDIR/);
