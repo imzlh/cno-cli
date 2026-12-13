@@ -13,6 +13,10 @@ Deno.test('bun FileSystemRouter: route precedence, decoded captures and query co
         const router = new Bun.FileSystemRouter({ dir: directory, style: 'nextjs', origin: 'https://example.test/', assetPrefix: '/assets/' });
         strictEqual(router.match('/blog/new')!.kind, 'exact');
         strictEqual(router.match('/blog/index/')!.name, '/blog');
+        strictEqual(router.match('/blog//index')!.name, '/blog');
+        strictEqual(router.match('/blog/index%2F')!.name, '/blog');
+        strictEqual(router.match('/blog/index//')!.name, '/blog/[slug]');
+        strictEqual(router.match('/blog/index//')!.params.slug, 'index');
         strictEqual(router.match('/index')!.name, '/');
         deepStrictEqual(router.match('/blog/new%3Fz=1')!.query, { z: '1' });
         deepStrictEqual(router.match('/blog/new?literal=a%3Fb')!.query, { slug: 'new?literal=a', b: '' });

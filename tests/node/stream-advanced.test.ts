@@ -56,6 +56,31 @@ Deno.test('stream: pipeline callback receives error on transform failure', async
     }), (error: Error) => /transform-fail/.test(error.message));
 });
 
+Deno.test('stream: _read errors update readable state and respect autoDestroy', async () => {
+    for (const autoDestroy of [true, false]) {
+        const failure = new Error(`read-${autoDestroy}`);
+        const events: string[] = [];
+        const readable = new Readable({
+            autoDestroy,
+            read() {
+                events.push('read');
+                throw failure;
+            },
+        });
+        const errorEvent = new Promise<Error>(resolve => readable.once('error', resolve));
+        const closeEvent = new Promise<void>(resolve => readable.once('close', resolve));
+        readable.resume();
+        strictEqual(await errorEvent, failure);
+        if (autoDestroy) await closeEvent;
+        strictEqual(readable.errored, failure);
+        strictEqual(readable.readable, false);
+        strictEqual(readable.readableAborted, true);
+        strictEqual(readable.destroyed, autoDestroy);
+        strictEqual(readable.closed, autoDestroy);
+        deepStrictEqual(events, ['read']);
+    }
+});
+
 // --- 5. Readable.from yields chunks ----------------------------------------
 
 Deno.test('stream: Readable.from emits Buffer as one binary chunk', async () => {
