@@ -289,10 +289,11 @@ code, command renaming, CLI impersonation, or broad README/website redesign.
 - [x] Fifth pass (2026-11-06): `Bun.serve({ routes })` gained Bun 1.4.4's dynamic patterns over
   the fourth-pass exact-path subset: `:param` segments capture one
   non-empty decoded segment, a trailing `/*` matches everything under its
-  prefix (including the prefix slash form, not the bare prefix), matching
-  prefers exact, then parameter, then wildcard patterns with more static
-  segments first and registration order breaking ties (upstream's finer
-  ordering remains unverified against a live oracle), and route-dispatched handlers receive a non-enumerable
+  prefix (including the prefix slash form, not the bare prefix). Matching checks
+  exact paths first, then compares dynamic pattern segments left-to-right
+  (`static` > `:parameter` > trailing `/*`). Equivalent shapes resolve each
+  method independently, with later method-specific registrations winning.
+  Route-dispatched handlers receive a non-enumerable
   read-only `params` property (empty for exact and wildcard routes, mirroring
   `BunRequest`'s typed params and the upstream behavior that wildcard
   remainders are not captured). Pattern keys are precompiled whole-segment

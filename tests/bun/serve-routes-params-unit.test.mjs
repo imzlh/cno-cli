@@ -69,11 +69,51 @@ test('serve params: exact routes beat parameter routes beat wildcards', async t 
     assert.equal(await (await mock.request('/api/users/9/extra')).text(), 'api-wildcard');
     assert.equal(await (await mock.request('/anything')).text(), 'catchall');
     assert.equal(await (await mock.request('/')).text(), 'catchall');
-    // More static segments win within the same tier.
     assert.equal(await (await mock.request('/deep/a/x/c')).text(), 'deep-param');
     assert.equal(await (await mock.request('/deep/x/y/c')).text(), 'one-static');
     assert.equal(await (await mock.request('/deep/a/b/c/d')).text(), 'deep-wildcard');
     await server.stop();
+});
+
+test('serve params: static segment position wins independently of registration order', async t => {
+    const mock = host(t, 43113);
+    const cases = [
+        {
+            path: '/deep/a/y/c',
+            first: ['/deep/a/:b/c', 'early-static'],
+            second: ['/deep/:x/y/c', 'late-static'],
+            expected: 'early-static',
+        },
+        {
+            path: '/a/b/c/d',
+            first: ['/a/:x/c/:y', 'first'],
+            second: ['/a/b/:x/:y', 'second'],
+            expected: 'second',
+        },
+        {
+            path: '/foo/bar/baz',
+            first: ['/:a/:b/baz', 'first'],
+            second: ['/:a/bar/:c', 'second'],
+            expected: 'second',
+        },
+        {
+            path: '/foo/bar',
+            first: ['/foo/*', 'static-wildcard'],
+            second: ['/:bucket/:id', 'parameter'],
+            expected: 'static-wildcard',
+        },
+    ];
+
+    for (const item of cases) {
+        for (const routes of [
+            { [item.first[0]]: () => new Response(item.first[1]), [item.second[0]]: () => new Response(item.second[1]) },
+            { [item.second[0]]: () => new Response(item.second[1]), [item.first[0]]: () => new Response(item.first[1]) },
+        ]) {
+            const server = serve({ routes });
+            assert.equal(await (await mock.request(item.path)).text(), item.expected);
+            await server.stop();
+        }
+    }
 });
 
 test('serve params: disabled routes fall through to fetch and shadow later patterns', async t => {
@@ -116,6 +156,93 @@ test('serve params: dynamic method maps dispatch methods and implicit HEAD', asy
     const head = await mock.request('/users/1', 'HEAD');
     assert.equal(head.status, 200);
     assert.equal((await mock.request('/both/1', 'HEAD')).status, 202);
+    await server.stop();
+});
+
+test('serve params: matching specificity groups resolve methods before falling through', async t => {
+    const mock = host(t, 43113);
+    const server = serve({
+        routes: {
+            '/users/:first': {
+                GET: request => new Response(`first:${request.params.first}`),
+                PUT: request => new Response(`first-put:${request.params.first}`),
+            },
+            '/users/:second': {
+                GET: request => new Response(`second-get:${request.params.second}`),
+                POST: request => new Response(`second:${request.params.second}`),
+            },
+            '/users/:third': {
+                GET: request => new Response(`third-get:${request.params.third}`),
+                DELETE: request => new Response(`third-delete:${request.params.third}`),
+            },
+            '/files/static/:name': {
+                GET: () => new Response('specific-get'),
+            },
+            '/files/:bucket/:name': {
+                POST: request => new Response(`lower-post:${request.params.bucket}:${request.params.name}`),
+            },
+            '/boundary/closed/:id': false,
+            '/boundary/open/:id': {
+                GET: request => new Response(`open:${request.params.id}`),
+            },
+            '/reverse/open/:id': {
+                GET: request => new Response(`reverse:${request.params.id}`),
+            },
+            '/reverse/closed/:id': false,
+            '/head/:first': {
+                HEAD: () => new Response('explicit-head-first'),
+            },
+            '/head/:second': {
+                GET: request => new Response(`implicit-head-latest:${request.params.second}`),
+            },
+            '/head-explicit/:first': {
+                GET: () => new Response('get-only'),
+            },
+            '/head-explicit/:second': {
+                HEAD: () => new Response('explicit-head'),
+            },
+            '/exact/:id': {
+                POST: request => new Response(`dynamic-post:${request.params.id}`),
+            },
+            '/exact/9': {
+                GET: () => new Response('exact-get'),
+            },
+            '/exact/:blocked': {
+                DELETE: () => new Response('dynamic-delete'),
+            },
+            '/exact/10': false,
+            '/disabled/:first': {
+                GET: () => new Response('disabled-group-get'),
+                HEAD: () => new Response('disabled-group-head'),
+            },
+            '/disabled/:second': false,
+            '/disabled/*': () => new Response('disabled-wildcard'),
+            '/mixed/:first': request => new Response(`generic:${request.params.first}`),
+            '/mixed/:second': {
+                GET: request => new Response(`mapped:${request.params.second}`),
+            },
+        },
+        fetch: () => new Response('fallback', { status: 418 }),
+    });
+
+    assert.equal(await (await mock.request('/users/7')).text(), 'third-get:7');
+    assert.equal(await (await mock.request('/users/8', 'POST')).text(), 'second:8');
+    assert.equal(await (await mock.request('/users/8', 'PUT')).text(), 'first-put:8');
+    assert.equal(await (await mock.request('/users/8', 'DELETE')).text(), 'third-delete:8');
+    assert.equal(await (await mock.request('/mixed/5')).text(), 'mapped:5');
+    assert.equal(await (await mock.request('/mixed/6', 'POST')).text(), 'generic:6');
+    for (const method of ['GET', 'HEAD']) {
+        assert.equal(await (await mock.request('/boundary/open/7', method)).text(), 'open:7');
+        assert.equal(await (await mock.request('/reverse/open/8', method)).text(), 'reverse:8');
+    }
+    assert.equal(await (await mock.request('/files/static/logo', 'POST')).text(), 'lower-post:static:logo');
+    assert.equal(await (await mock.request('/head/3', 'HEAD')).text(), 'implicit-head-latest:3');
+    assert.equal(await (await mock.request('/head-explicit/3', 'HEAD')).text(), 'explicit-head');
+    assert.equal(await (await mock.request('/exact/9', 'POST')).text(), 'dynamic-post:9');
+    assert.equal((await mock.request('/exact/10', 'DELETE')).status, 418);
+    assert.equal(await (await mock.request('/disabled/4')).text(), 'disabled-group-get');
+    assert.equal((await mock.request('/disabled/4', 'POST')).status, 418);
+    assert.equal((await mock.request('/disabled/4', 'HEAD')).status, 418);
     await server.stop();
 });
 
