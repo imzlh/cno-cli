@@ -54,6 +54,21 @@ Deno.test('string_decoder: incremental writes and incomplete byte sequences matc
     }
 });
 
+Deno.test('string_decoder: pending bytes survive reuse of the input buffer', () => {
+    for (const [encoding, first, prefix, second, suffix] of [
+        ['utf8', '41c3', 'A', 'a9', 'é'],
+        ['utf16le', '41003dd8', 'A', '42de', '🙂'],
+        ['base64', '61626366', 'YWJj', '6f6f', 'Zm9v'],
+        ['base64url', '616263fbff', 'YWJj', 'ff', '-___'],
+    ] as const) {
+        const decoder = new StringDecoder(encoding);
+        const chunk = Buffer.from(first, 'hex');
+        strictEqual(decoder.write(chunk), prefix, encoding);
+        chunk.fill(0);
+        strictEqual(decoder.end(Buffer.from(second, 'hex')), suffix, encoding);
+    }
+});
+
 Deno.test('string_decoder: utf16le split code units are reassembled across writes', () => {
     const d = new StringDecoder('utf16le');
     const bytes = Buffer.from('A🙂B', 'utf16le');

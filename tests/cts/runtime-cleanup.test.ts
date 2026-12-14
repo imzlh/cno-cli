@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createLoaderApplication } from '../../src/loader/application.ts';
 import { createConfig } from '../../cts/src/config.ts';
 import { LockStore } from '../../cts/src/lock.ts';
-import { PayloadKind } from '../../cts/src/model/module.ts';
+import { ModuleRecordState, PayloadKind } from '../../cts/src/model/module.ts';
 import { encodePack } from '../../cts/src/pack/format.ts';
 import { loadPack } from '../../cts/src/pack/reader.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
@@ -36,6 +36,26 @@ Deno.test('cts application disposal closes its owned lock and rejects further lo
             strictEqual(registry.has(store), false);
         } finally {
             application.cleanup();
+        }
+    });
+});
+
+Deno.test('cts disposal during linking prevents synchronous module delivery and evaluation', async () => {
+    await withTempDir('runtime-cleanup-linked', (root) => {
+        for (const operation of ['load', 'requireLocation'] as const) {
+            const application = createLoaderApplication({ cacheDir: `${root}/cache`, silent: true }, root,
+                { execution: false });
+            const { runtime } = application;
+            const location = { specPath: `inline:dispose-${operation}`, payloadKind: PayloadKind.JavaScript };
+            const unregister = runtime.inline.register(location, 'throw new Error("module body executed");');
+            try {
+                runtime.observeLinked(() => runtime.dispose());
+                throws(() => runtime[operation](location), { code: 'ERR_CTS_RUNTIME_DISPOSED' });
+                strictEqual(runtime.graph.get(location.specPath)?.state, ModuleRecordState.Linked);
+            } finally {
+                unregister();
+                application.cleanup();
+            }
         }
     });
 });

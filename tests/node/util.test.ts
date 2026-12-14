@@ -203,6 +203,20 @@ Deno.test('util: parseArgs handles strings booleans defaults negation and tokens
         { kind: 'option', name: 'verbose', rawName: '-v', index: 2 },
         { kind: 'option', name: 'file', rawName: '-f', index: 2, value: 'GROUP', inlineValue: true },
     ]);
+    const separate = parseArgs({
+        args: ['-vo', 'out.txt'],
+        options: {
+            verbose: { type: 'boolean', short: 'v' },
+            output: { type: 'string', short: 'o' },
+        },
+        tokens: true,
+    });
+    deepStrictEqual({ ...separate.values }, { verbose: true, output: 'out.txt' });
+    deepStrictEqual(separate.positionals, []);
+    strictEqual(separate.tokens?.length, 2);
+    deepStrictEqual(separate.tokens?.[1], {
+        kind: 'option', name: 'output', rawName: '-o', index: 0, value: 'out.txt', inlineValue: false,
+    });
     let typeReads = 0;
     const changingType = parseArgs({
         args: ['-vx', 'VALUE'],
