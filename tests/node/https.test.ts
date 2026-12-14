@@ -124,6 +124,46 @@ Deno.test({ name: 'https: server.close lets an active response finish', timeout:
     }
 });
 
+Deno.test({ name: 'https: server.close drains dispatched responses without waiting for partial headers', timeout: 10000 }, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
+    for (const pipelined of [false, true]) {
+        const release = Promise.withResolvers<void>();
+        const server = https.createServer({ cert, key }, async (_request, response) => {
+            await release.promise;
+            response.end('complete');
+        });
+        const port = await listenHttps(server);
+        const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+            const first = pipelined ? 'GET /first HTTP/1.1\r\nHost: local\r\n\r\n' : '';
+            socket.write(first + 'GET /partial HTTP/1.1\r\nHost: loc');
+        });
+        const ended = Promise.withResolvers<void>();
+        let data = '';
+        socket.setEncoding('utf8');
+        socket.on('data', (chunk: string) => { data += chunk; });
+        socket.once('error', ended.reject);
+        socket.once('end', () => ended.resolve());
+        try {
+            const states = Reflect.get(server, '_httpsConnections');
+            const deadline = Date.now() + 2000;
+            while (states.values().next().value?.incoming?.url !== '/partial') {
+                if (Date.now() >= deadline) throw new Error('HTTPS parser did not receive partial headers');
+                await new Promise(resolve => setTimeout(resolve, 5));
+            }
+            const closed = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+            release.resolve();
+            await withTimeout(Promise.all([closed, ended.promise]), 2000, 'HTTPS partial header shutdown');
+            strictEqual(data.endsWith('\r\n\r\ncomplete'), pipelined);
+            strictEqual(states.size, 0);
+        } finally {
+            release.resolve();
+            socket.destroy();
+            server.closeAllConnections();
+            if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+        }
+    }
+});
+
 Deno.test({ name: 'https: request honors custom lookup with global agent and without agent', timeout: 10000 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
     const server = https.createServer({ cert, key }, (req, res) => {
