@@ -1,5 +1,6 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
-import { Readable, Writable } from 'node:stream';
+import { once } from 'node:events';
+import { getDefaultHighWaterMark, Readable, Writable } from 'node:stream';
 import {
     arrayBufferSync,
     bytes,
@@ -118,12 +119,17 @@ Deno.test('node26 stream/iter: classic stream adapters cover common pipelines', 
     const writable = toWritable({
         async write(chunk) { writerChunks.push(Buffer.from(chunk)); },
     });
+    const payload = Buffer.alloc(getDefaultHighWaterMark(false), 0x61);
+    strictEqual(writable.write(payload), false);
+    strictEqual(writable.writableNeedDrain, true);
+    await once(writable, 'drain');
+    strictEqual(writable.writableNeedDrain, false);
     writable.end('classic writable');
     await new Promise<void>((resolve, reject) => {
         writable.once('finish', resolve);
         writable.once('error', reject);
     });
-    strictEqual(Buffer.concat(writerChunks).toString(), 'classic writable');
+    deepStrictEqual(writerChunks, [payload, Buffer.from('classic writable')]);
 });
 
 Deno.test('node26 zlib/iter: unsupported Zstd has an explicit runtime error', () => {
