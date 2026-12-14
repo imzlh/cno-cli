@@ -170,6 +170,7 @@ Deno.test({ name: 'https: server parser preserves split header fields and values
     let observed = false;
     const server = https.createServer({ cert, key }, (req, res) => {
         observed = true;
+        strictEqual(req.url, '/split');
         strictEqual(req.headers['x-custom-header'], 'value-one');
         const headerIndex = req.rawHeaders.indexOf('X-Custom-Header');
         ok(headerIndex !== -1 && headerIndex % 2 === 0, 'rawHeaders must keep the original split header name');
@@ -181,7 +182,10 @@ Deno.test({ name: 'https: server parser preserves split header fields and values
         const body = await new Promise<string>((resolve, reject) => {
             const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, async () => {
                 try {
-                    socket.write('GET /split HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Cus');
+                    socket.write('GET /sp');
+                    await new Promise(resolve => setTimeout(resolve, 15));
+                    server.closeIdleConnections();
+                    socket.write('lit HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Cus');
                     await new Promise((r) => setTimeout(r, 10));
                     socket.write('tom-Header: value-');
                     await new Promise((r) => setTimeout(r, 10));
@@ -212,43 +216,49 @@ Deno.test({ name: 'https: server parser preserves split header fields and values
 Deno.test({ name: 'https: server handles sequential requests on one TLS connection', timeout: 10000 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
     const urls: string[] = [];
-    let firstSocket: unknown;
-    const server = https.createServer({ cert, key }, (req, res) => {
+    const timeoutListeners: number[] = [];
+    const deadlines: number[] = [];
+    let firstSocket: net.Socket | undefined;
+    const server = https.createServer({ cert, key, keepAliveTimeout: 100, keepAliveTimeoutBuffer: 25 }, (req, res) => {
         urls.push(req.url || '');
+        timeoutListeners.push(req.socket.listenerCount('timeout'));
+        deadlines.push(req.socket.timeout ?? 0);
         if (!firstSocket) firstSocket = req.socket;
         else strictEqual(req.socket, firstSocket);
 
         const body = req.url === '/one' ? 'one' : 'two';
         res.setHeader('Content-Length', String(body.length));
-        res.end(body);
+        if (req.url === '/one') res.end(body);
+        else res.setTimeout(30, () => res.end(body));
     });
+    server.setTimeout(10000);
 
     await withHttpsServer(server, async (port) => {
-        const data = await new Promise<string>((resolve, reject) => {
-            const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
-                socket.write('GET /one HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n');
-            });
-            let received = '';
-            let sentSecond = false;
-            socket.setEncoding('utf8');
-            socket.on('data', (chunk: string) => {
-                received += chunk;
-                if (!sentSecond && received.includes('\r\n\r\none')) {
-                    sentSecond = true;
-                    socket.write('GET /two HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
-                }
-                if (sentSecond && received.includes('\r\n\r\ntwo')) {
-                    socket.destroy();
-                    resolve(received);
-                }
-            });
-            socket.on('error', reject);
-            socket.on('end', () => resolve(received));
+        const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+            socket.write('GET /one HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
         });
-
-        strictEqual(urls.join(','), '/one,/two');
-        ok(data.includes('\r\n\r\none'), 'first response body must be delivered');
-        ok(data.includes('\r\n\r\ntwo'), 'second response body must be delivered');
+        const done = Promise.withResolvers<void>();
+        let data = '';
+        socket.setEncoding('utf8');
+        socket.on('data', (chunk: string) => { data += chunk; });
+        socket.on('error', done.reject);
+        socket.on('close', () => done.resolve());
+        server.once('timeout', idleSocket => {
+            deadlines.push(idleSocket.timeout ?? 0);
+            socket.write('GET /two HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+        });
+        try {
+            await withTimeout(done.promise, 3000, 'HTTPS idle close');
+            strictEqual(socket.readableEnded, true);
+            strictEqual(socket.writableFinished, true);
+            strictEqual(urls.join(','), '/one,/two');
+            strictEqual(timeoutListeners.join(','), '1,1');
+            strictEqual(deadlines.join(','), '10000,125,10000');
+            ok(/keep-alive: timeout=0\r\n/i.test(data));
+            ok(data.includes('\r\n\r\none') && data.includes('\r\n\r\ntwo'));
+        } finally {
+            socket.destroy();
+        }
     });
 });
 
@@ -332,8 +342,12 @@ Deno.test({ name: 'https: request listener runs before slow body completes', tim
     const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
     let listenerStartedBeforeBody = false;
     let bodyFinished = false;
+    const timeouts: string[] = [];
     const server = https.createServer({ cert, key }, (req, res) => {
         listenerStartedBeforeBody = !bodyFinished;
+        req.setTimeout(10000, () => timeouts.push('request'));
+        res.setTimeout(10000, () => timeouts.push('response'));
+        req.socket.emit('timeout');
         let body = '';
         req.setEncoding('utf8');
         req.on('data', (chunk: string) => {
@@ -341,11 +355,13 @@ Deno.test({ name: 'https: request listener runs before slow body completes', tim
         });
         req.on('end', () => {
             bodyFinished = true;
+            req.socket.emit('timeout');
             strictEqual(body, 'hello');
             res.setHeader('Content-Length', '2');
             res.end('ok');
         });
     });
+    server.setTimeout(10000, () => timeouts.push('server'));
 
     await withHttpsServer(server, async (port) => {
         const data = await new Promise<string>((resolve, reject) => {
@@ -368,7 +384,32 @@ Deno.test({ name: 'https: request listener runs before slow body completes', tim
         });
 
         ok(listenerStartedBeforeBody, 'request listener must run before the request body completes');
+        strictEqual(timeouts.join(','), 'request,response,server,response,server');
         ok(data.includes('\r\n\r\nok'), 'response body must be delivered');
+    });
+});
+
+Deno.test({ name: 'https: an unhandled timeout aborts an incomplete upload', timeout: 10000 }, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
+    const closed = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const server = https.createServer({ cert, key }, req => {
+        req.on('aborted', () => events.push('aborted'));
+        req.on('error', (error: NodeJS.ErrnoException) => events.push(String(error.code)));
+        req.on('close', () => closed.resolve());
+        req.setTimeout(30);
+    });
+    await withHttpsServer(server, async port => {
+        const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+            socket.write('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhe');
+        });
+        socket.on('error', closed.reject);
+        try {
+            await withTimeout(closed.promise, 3000, 'incomplete HTTPS upload');
+            strictEqual(events.join(','), 'aborted,ECONNRESET');
+        } finally {
+            socket.destroy();
+        }
     });
 });
 

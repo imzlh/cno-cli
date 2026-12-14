@@ -193,6 +193,24 @@ for (const transport of ['tcp', 'pipe'] as const) {
     });
 }
 
+Deno.test('http: listen abort signal closes the listener and releases its subscription', async () => {
+    const { signal, controller, listeners } = trackedSignal();
+    const server = http.createServer();
+    const listening = new Promise<void>(resolve => server.once('listening', resolve));
+    const closed = new Promise<void>(resolve => server.once('close', resolve));
+    server.listen({ host: '127.0.0.1', port: 0, signal });
+    try {
+        await listening;
+        strictEqual(listeners.size, 1);
+        controller.abort();
+        await closed;
+        strictEqual(server.listening, false);
+        strictEqual(listeners.size, 0);
+    } finally {
+        if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+});
+
 for (const send of ['end', 'write', 'flushHeaders'] as const) {
     Deno.test(`http: failed ${send} closes the request and releases its AbortSignal listener`, async () => {
         const { signal, listeners } = trackedSignal();

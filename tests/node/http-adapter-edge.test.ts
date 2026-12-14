@@ -286,13 +286,14 @@ Deno.test({ name: 'http: short-lived core connections release Node socket facade
             });
         }
         await new Promise((resolve) => setTimeout(resolve, 100));
-        const tracked = Reflect.get(server, '_httpConnections') as Set<unknown>;
+        const tracked = Reflect.get(server, '_httpConnections');
         strictEqual(tracked.size, 0, 'all short-lived HTTP socket facades must be released');
     });
 });
 
 Deno.test({ name: 'http: keep-alive reuses one facade and releases it at terminal close', timeout: 15000 }, async () => {
     const sockets = new Set<unknown>();
+    const timeouts: number[] = [];
     const server = http.createServer((req, res) => {
         sockets.add(req.socket);
         res.end('ok');
@@ -304,6 +305,8 @@ Deno.test({ name: 'http: keep-alive reuses one facade and releases it at termina
         if (!addr || typeof addr === 'string') throw new Error('no port');
         const request = () => new Promise<void>((resolve, reject) => {
             const req = http.get({ host: '127.0.0.1', port: addr.port, agent }, (res) => {
+                timeouts.push(res.socket.timeout ?? 0);
+                res.setTimeout(10000);
                 res.resume();
                 res.once('end', resolve);
             });
@@ -311,11 +314,12 @@ Deno.test({ name: 'http: keep-alive reuses one facade and releases it at termina
         });
         await request();
         await request();
+        strictEqual(timeouts.join(','), '0,0', 'a pooled socket must not retain a previous response timeout');
         strictEqual(sockets.size, 1, 'keep-alive requests must share one Node facade');
-        strictEqual((Reflect.get(server, '_httpConnections') as Set<unknown>).size, 1);
+        strictEqual(Reflect.get(server, '_httpConnections').size, 1);
         agent.destroy();
         await new Promise((resolve) => setTimeout(resolve, 100));
-        strictEqual((Reflect.get(server, '_httpConnections') as Set<unknown>).size, 0);
+        strictEqual(Reflect.get(server, '_httpConnections').size, 0);
     } finally {
         agent.destroy();
         await close(server);

@@ -1,6 +1,7 @@
 import { ok, strictEqual } from 'node:assert';
 import { createServer, type Server } from 'node:http';
 import { close, listen, readUntil, writeAll } from '../_helpers/http-connection';
+import { withTimeout } from '../_helpers/timeout';
 
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const encode = (value: string) => new TextEncoder().encode(value);
@@ -16,7 +17,6 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 function retainedConnections(server: Server): number {
     const core = Reflect.get(server, '_httpServer');
     return Reflect.get(server, '_httpConnections').size
-        + Reflect.get(server, '_httpActiveSockets').size
         + core.connections.size + core.inflight.size;
 }
 
@@ -44,7 +44,7 @@ for (const cleanup of ['idle', 'all', 'socket'] as const) {
         try {
             await writeAll(conn, encode('GET / HTTP/1.1\r\nHost: local\r\n\r\n'));
             await readUntil(conn, 'ready');
-            await waitFor(() => Reflect.get(server, '_httpActiveSockets').size === 0);
+            await waitFor(() => [...Reflect.get(server, '_httpConnections').values()].every(state => state.connection.isIdle));
             ok(accepted);
             strictEqual(accepted.destroyed, false);
             if (cleanup === 'idle') server.closeIdleConnections();
@@ -58,6 +58,43 @@ for (const cleanup of ['idle', 'all', 'socket'] as const) {
         }
     });
 }
+
+Deno.test({ name: 'http: request timeouts follow the active exchange and survive partial headers', timeout: 10000 }, async () => {
+    const events: string[] = [];
+    const server = createServer({ keepAliveTimeout: 2500, keepAliveTimeoutBuffer: 75 }, (request, response) => {
+        events.push(`${request.url}:${request.socket.timeout}`);
+        if (request.url === '/first') {
+            response.setTimeout(10000, () => events.push('stale'));
+            response.end('FIRST');
+        } else {
+            request.setTimeout(10000, () => events.push('request'));
+            response.setTimeout(10000, () => events.push('response'));
+            request.socket.emit('timeout');
+            request.resume();
+            request.once('end', () => response.end('SECOND'));
+        }
+    });
+    server.setTimeout(5000, () => events.push('server'));
+    const port = await listen(server);
+    const conn = await Deno.connect({ hostname: '127.0.0.1', port });
+    try {
+        await writeAll(conn, encode('GET /first HTTP/1.1\r\nHost: local\r\n\r\n'));
+        ok(/keep-alive: timeout=2\r\n/i.test(await readUntil(conn, 'FIRST')));
+        const [state] = Reflect.get(server, '_httpConnections').values();
+        await waitFor(() => state.connection.isIdle);
+        strictEqual(state.socket.timeout, 2575);
+        await writeAll(conn, encode('POST /second HTTP/1.1\r\nHost: local'));
+        await waitFor(() => !state.connection.isIdle);
+        strictEqual(state.socket.timeout, 5000);
+        server.closeIdleConnections();
+        await writeAll(conn, encode('\r\nContent-Length: 2\r\n\r\nok'));
+        await withTimeout(readUntil(conn, 'SECOND'), 2000);
+        strictEqual(events.join(','), '/first:5000,/second:5000,request,response,server');
+    } finally {
+        conn.close();
+        await close(server);
+    }
+});
 
 Deno.test({ name: 'http: force cleanup owns partial requests before and after close while preserving upgrades', timeout: 10000 }, async () => {
     let upgradedSocket: import('node:net').Socket | undefined;
