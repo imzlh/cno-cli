@@ -66,6 +66,47 @@ Deno.test('webcrypto upstream: RSA-PSS and RSASSA sign verify round-trips', asyn
     }
 });
 
+Deno.test('webcrypto: Ed25519 publisher signatures survive raw public key transfer', async () => {
+    const { subtle } = crypto;
+    const { privateKey, publicKey } = await subtle.generateKey('Ed25519', false, ['sign', 'verify']);
+    strictEqual(privateKey.algorithm.name, 'Ed25519');
+    deepStrictEqual(privateKey.usages, ['sign']);
+    deepStrictEqual(publicKey.usages, ['verify']);
+    const data = encodeUtf8('xartifact digest').subarray(1);
+    const signature = new Uint8Array(await subtle.sign('ed25519', privateKey, data));
+    strictEqual(signature.byteLength, 64);
+    const raw = new Uint8Array(await subtle.exportKey('raw', publicKey));
+    strictEqual(raw.byteLength, 32);
+    const imported = await subtle.importKey('raw', raw.buffer, { name: 'Ed25519' }, false, ['verify']);
+    raw.fill(0);
+    strictEqual(await subtle.verify('Ed25519', imported, signature, data), true);
+    strictEqual(await subtle.verify('Ed25519', publicKey, signature, encodeUtf8('artifact digest')), true);
+    const shared = new Uint8Array(new SharedArrayBuffer(32));
+    await rejects(() => subtle.importKey('raw', shared, 'Ed25519', true, ['verify']), TypeError);
+    await rejects(() => subtle.sign('Ed25519', privateKey, shared.subarray(0, 0)), TypeError);
+    await rejects(() => subtle.verify('Ed25519', imported, shared, data), TypeError);
+    await rejects(() => subtle.verify('Ed25519', imported, signature, {} as BufferSource), TypeError);
+    signature[0] ^= 1;
+    strictEqual(await subtle.verify('Ed25519', imported, signature, data), false);
+    strictEqual(await subtle.verify('Ed25519', imported, signature.subarray(1), data), false);
+    await rejects(() => subtle.generateKey('Ed25519', true, ['verify']), { name: 'SyntaxError' });
+    await rejects(() => subtle.importKey('raw', raw, 'Ed25519', true, ['sign']), { name: 'SyntaxError' });
+    await rejects(() => subtle.importKey('raw', raw.subarray(1), 'Ed25519', true, ['verify']), { name: 'DataError' });
+    await rejects(() => subtle.sign('Ed25519', publicKey, data), { name: 'InvalidAccessError' });
+    await rejects(() => subtle.exportKey('raw', imported), { name: 'InvalidAccessError' });
+});
+
+Deno.test('webcrypto: Ed25519 verifies the empty message in RFC 8032 section 7.1', async () => {
+    const raw = Uint8Array.fromHex('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a');
+    const signature = Uint8Array.fromHex('e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155'
+        + '5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b');
+    const padded = new Uint8Array(34);
+    padded.set(raw, 1);
+    const key = await crypto.subtle.importKey('raw', new DataView(padded.buffer, 1, 32), 'Ed25519', false, ['verify']);
+    strictEqual(await crypto.subtle.verify('Ed25519', key, signature, new Uint8Array()), true);
+    strictEqual(await crypto.subtle.verify('Ed25519', key, signature, new Uint8Array([0])), false);
+});
+
 Deno.test('webcrypto upstream: ECDSA sign verify and key direction errors', async () => {
     const keyPair = await crypto.subtle.generateKey(
         { name: 'ECDSA', namedCurve: 'P-384' },
