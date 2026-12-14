@@ -2,6 +2,7 @@ import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import { spawn, exec, execFile, execFileSync, execSync, fork, spawnSync } from 'node:child_process';
 import type { ExecException, ForkOptions } from 'node:child_process';
 import { Buffer } from 'node:buffer';
+import { getEventListeners } from 'node:events';
 import { join } from 'node:path';
 import * as fs from 'node:fs';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
@@ -183,18 +184,17 @@ Deno.test({ name: 'child_process: spawn rejects invalid AbortSignal before start
     });
 });
 
-Deno.test({ name: 'child_process: abort after close does not emit a late error', timeout: 10000 }, async () => {
+Deno.test({ name: 'child_process: abort at exit preserves output through close', timeout: 10000 }, async () => {
     const controller = new AbortController();
-    const { cmd, args } = tinyChild('exit 0', '0');
+    const { cmd, args } = tinyChild('printf done', 'process.stdout.write("done");');
     const child = spawn(cmd, args, { signal: controller.signal });
-    let abortErrors = 0;
-    child.on('error', (err: Error & { code?: string }) => {
-        if (err.code === 'ABORT_ERR') abortErrors++;
+    let listenersAtExit: number | undefined;
+    child.once('exit', () => {
+        listenersAtExit = getEventListeners(controller.signal, 'abort').length;
+        controller.abort();
     });
-    await new Promise<void>((resolve) => child.once('close', () => resolve()));
-    controller.abort();
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
-    strictEqual(abortErrors, 0);
+    strictEqual(await readChildStdout(child), 'done');
+    strictEqual(listenersAtExit, 0);
 });
 
 Deno.test({ name: 'child_process: spawn aborts a running child through its signal', timeout: 10000 }, async () => {
@@ -209,10 +209,12 @@ Deno.test({ name: 'child_process: spawn aborts a running child through its signa
         });
     });
     const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
-    controller.abort();
+    const reason = new Error('cancel child');
+    controller.abort(reason);
     const error = await abortError;
     await closed;
     strictEqual(error.name, 'AbortError');
+    strictEqual(error.cause, reason);
 });
 
 Deno.test({ name: 'child_process: execFile runs a file with args and respects cwd', timeout: 10000 }, async () => {
