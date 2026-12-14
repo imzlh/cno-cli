@@ -4,28 +4,36 @@ import { serve } from 'bun';
 Deno.test({ name: 'bun: exact static routes preserve responses across repeated HTTP requests', timeout: 15000 }, async () => {
     const source = new Response('static-payload', {
         status: 203,
-        headers: { 'content-type': 'text/plain', 'x-snapshot': 'original' },
+        headers: { 'content-type': 'text/plain', 'x-snapshot': 'original', 'content-length': '42' },
     });
     const server = serve({
         hostname: '127.0.0.1',
         port: 0,
         routes: {
             '/asset': source,
-            '/a%2Fb': new Response('encoded-path'),
+            '/a%2Fb': new Response('encoded-path', { headers: { 'transfer-encoding': 'chunked' } }),
             '/empty': new Response(null, { status: 204 }),
         },
     });
 
     try {
         source.headers.set('x-snapshot', 'changed');
+        const head = await fetch(new URL('/asset', server.url), { method: 'HEAD' });
+        strictEqual(head.headers.get('content-length'), '14');
+        strictEqual(await head.text(), '');
         for (const path of ['/asset', '/asset?version=2', '/asset']) {
             const response = await fetch(new URL(path, server.url));
             strictEqual(response.status, 203);
             strictEqual(response.headers.get('x-snapshot'), 'original');
+            strictEqual(response.headers.get('content-length'), '14');
             strictEqual(await response.text(), 'static-payload');
         }
+        strictEqual(source.headers.get('content-length'), '42');
         strictEqual(await source.text(), 'static-payload');
-        strictEqual(await (await fetch(new URL('/a%2Fb', server.url))).text(), 'encoded-path');
+        const encoded = await fetch(new URL('/a%2Fb', server.url));
+        strictEqual(encoded.headers.get('transfer-encoding'), null);
+        strictEqual(encoded.headers.get('content-length'), '12');
+        strictEqual(await encoded.text(), 'encoded-path');
         for (const path of ['/Asset', '/asset/', '/a/b', '/missing']) {
             const response = await fetch(new URL(path, server.url));
             strictEqual(response.status, 404, path);
@@ -33,6 +41,7 @@ Deno.test({ name: 'bun: exact static routes preserve responses across repeated H
         }
         const empty = await fetch(new URL('/empty', server.url));
         strictEqual(empty.status, 204);
+        strictEqual(empty.headers.get('content-length'), null);
         strictEqual(await empty.text(), '');
     } finally {
         await server.stop();
