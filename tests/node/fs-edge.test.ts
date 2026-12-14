@@ -922,7 +922,13 @@ Deno.test('fs upstream: disposable temp directories remove recursively and idemp
 Deno.test('fs upstream: openAsBlob exposes file data and rejects reads after mutation', () => withTempDir('fs-open-blob', async (root) => {
     const file = join(root, 'blob.txt');
     fs.writeFileSync(file, 'hello');
-    const blob = await fs.openAsBlob(file, { type: 'TEXT/PLAIN' });
+    const pending = fs.openAsBlob(file, { type: 'TEXT/PLAIN' });
+    ok(pending instanceof Promise);
+    const blob = await pending;
+    const syncBlob = fs.openAsBlobSync(pathToFileURL(file));
+    ok(syncBlob instanceof Blob);
+    strictEqual(syncBlob.type, '');
+    strictEqual(await syncBlob.slice(-2).text(), 'lo');
     ok(blob instanceof Blob);
     strictEqual(blob.size, 5);
     strictEqual(blob.type, 'TEXT/PLAIN');
@@ -931,8 +937,12 @@ Deno.test('fs upstream: openAsBlob exposes file data and rejects reads after mut
 
     fs.writeFileSync(file, 'changed contents');
     await rejects(blob.text(), { name: 'NotReadableError' });
-    throws(
-        () => fs.openAsBlob(join(root, 'missing.txt')),
-        { code: 'ENOENT', syscall: 'stat', path: join(root, 'missing.txt') },
-    );
+    await rejects(syncBlob.text(), { name: 'NotReadableError' });
+    const missing = join(root, 'missing.txt');
+    for (const openBlob of [fs.openAsBlob, fs.openAsBlobSync]) {
+        throws(() => openBlob(missing), { code: 'ENOENT', syscall: 'stat', path: missing });
+        for (const type of [false, 0, null]) {
+            throws(() => openBlob(missing, { type: type as unknown as string }), { code: 'ERR_INVALID_ARG_TYPE' });
+        }
+    }
 }));
