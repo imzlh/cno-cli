@@ -1,5 +1,23 @@
 # TODO
 
+## Heimdall compatibility report (2026-12-14)
+
+Heimdall targets under 100 MB of resident memory for the gateway and eview
+desktop together. Track library compatibility and observable runtime behavior here.
+
+- [ ] Load static ESM dependencies in the eview page realm through the same
+  `ResourceProvider` as the entry module. A relative import from an entry served
+  by the provider bypasses it and attempts a network request; a static `file:`
+  import fails with `TypeError: module belongs to another context`. Heimdall's
+  browser assets need a page-owned module graph. The eview script runner must
+  await dependency preparation, bind each request in the page context and cancel
+  pending loads on close. Keep the QuickJS context ownership check intact.
+
+The staged Linux runtime passed the time zone, Ed25519, streaming fetch,
+shutdown, HTTP/WebSocket routing and Worker regressions. Heimdall's calendar,
+plugin host and isolated plugin tests passed, including parent Blob imports,
+denied file imports and the idle watchdog. Windows ICU still needs a native run.
+
 ## Handoff Update (2026-12-11, Process Events And Bundle Profiling)
 
 - `cno` commit `c7602cf` preserves Symbol identity in `process.emit()`. Root

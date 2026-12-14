@@ -1,5 +1,6 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { writeFileSync, unlinkSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { ADD_WASM } from '../_helpers/wasm.ts';
 import { withTempDir } from '../_helpers/temp';
 
@@ -82,11 +83,10 @@ async function waitForWorkerExit(worker: Worker): Promise<void> {
     const deadline = performance.now() + 5000;
     while (performance.now() < deadline) {
         try {
-            // An uncloneable payload checks lifecycle state without writing to the pipe.
             worker.postMessage(() => {});
+            return;
         } catch (error) {
             const name = (error as Error).name;
-            if (name === 'InvalidStateError') return;
             strictEqual(name, 'DataCloneError');
         }
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -163,6 +163,57 @@ Deno.test({ name: 'Worker upstream: data URL worker echoes messages and receives
     }
 });
 
+Deno.test({ name: 'Worker: deno permissions none denies host capabilities', timeout: 10000 }, async () => {
+    const plugin = URL.createObjectURL(new Blob([`
+        export async function check({ file, executable }) {
+            const permissions = Deno.permissions;
+            for (const name of ['read', 'write', 'env', 'run', 'net', 'sys', 'import', 'ffi']) {
+                const descriptor = { name };
+                for (const operation of ['query', 'querySync', 'request', 'requestSync', 'revoke', 'revokeSync']) {
+                    const status = await permissions[operation](descriptor);
+                    if (status.state !== 'denied' || status.partial) return [name, operation, status.state];
+                }
+            }
+            const result = [];
+            for (const operation of [
+                () => Deno.env.get('CNO_WORKER_TEST'),
+                () => Deno.readTextFile(new URL(file)),
+                () => Deno.writeTextFile(new URL(file), 'unexpected'),
+                () => fetch(file),
+                () => fetch('http://127.0.0.1:1/'),
+                () => new Deno.Command(executable, { args: ['--version'] }).output(),
+                () => import(file),
+                () => new Worker('data:text/javascript,'),
+            ]) {
+                try { await operation(); result.push('allowed'); }
+                catch (error) { result.push(/^Requires (\\w+) access/.exec(error.message)?.[1] ?? error.message); }
+            }
+            result.push(await (await fetch('data:text/plain,ok')).text());
+            return result;
+        }
+    `], { type: 'application/javascript' }));
+    const source = `self.onmessage = async ({ data }) => {
+        try { self.postMessage(await (await import(data.plugin)).check(data)); }
+        catch (error) { self.postMessage(error.message); }
+    };`;
+    const path = writeWorker('export default "parent"');
+    let worker: Worker | undefined;
+    try {
+        const file = pathToFileURL(path).href;
+        strictEqual((await import(file)).default, 'parent');
+        const options = { type: 'module', deno: { permissions: 'none' }, __cno_denied_permissions: false } as const;
+        worker = new Worker(`data:application/javascript;base64,${btoa(source)}`, options);
+        const reply = nextWorkerMessage(worker);
+        worker.postMessage({ plugin, file, executable: Deno.execPath() });
+        deepStrictEqual(await reply, ['env', 'read', 'write', 'read', 'net', 'run', 'read', 'run', 'ok']);
+        strictEqual(await Deno.readTextFile(path), 'export default "parent"');
+    } finally {
+        worker?.terminate();
+        URL.revokeObjectURL(plugin);
+        unlinkSync(path);
+    }
+});
+
 Deno.test({ name: 'Worker upstream: blob URL worker can dynamically import blob modules', timeout: 10000 }, async () => {
     const moduleCode = `
         const hash = await crypto.subtle.digest('SHA-1', new TextEncoder().encode('data'));
@@ -208,6 +259,38 @@ Deno.test({ name: 'Worker upstream: blob URL worker can dynamically import blob 
     } finally {
         worker.terminate();
         URL.revokeObjectURL(workerUrl);
+    }
+});
+
+Deno.test({ name: 'Worker: imports live parent blob URLs on demand and keeps loaded modules', timeout: 10000 }, async () => {
+    const entry = URL.createObjectURL(new Blob([`
+        import { isMainThread, parentPort, workerData } from 'node:worker_threads';
+        self.onmessage = async ({ data }) => {
+            try {
+                const module = await import(data);
+                self.postMessage([module.default, module === await import(data.replace('blob:', 'BLOB:'))]);
+            } catch (error) {
+                self.postMessage(error.message);
+            }
+        };
+        self.postMessage([isMainThread, parentPort, workerData]);
+    `], { type: 'application/javascript' }));
+    const worker = new Worker(entry, { type: 'module' });
+    const script = URL.createObjectURL(new Blob(['export default "你好"'], { type: 'application/javascript' }));
+    const revoked = URL.createObjectURL(new Blob(['export default "unreachable"']));
+    const load = (url: string) => nextWorkerMessage(worker, () => worker.postMessage(url));
+    try {
+        deepStrictEqual(await nextWorkerMessage(worker), [true, null, null]);
+        URL.revokeObjectURL(revoked);
+        ok(String(await load(revoked)).includes('Invalid object URL'));
+        deepStrictEqual(await load(script), ['你好', true]);
+        URL.revokeObjectURL(script);
+        deepStrictEqual(await load(script), ['你好', true]);
+    } finally {
+        worker.terminate();
+        URL.revokeObjectURL(entry);
+        URL.revokeObjectURL(script);
+        URL.revokeObjectURL(revoked);
     }
 });
 
@@ -1477,12 +1560,17 @@ Deno.test({ name: 'Worker: queued messages survive GC before message listener re
 
 Deno.test({ name: 'Worker: late message listeners do not replay queued messages after natural exit', timeout: 10000 }, async () => {
     const file = writeWorker(`
-        for (let i = 0; i < 3; i++) self.postMessage(i);
+        self.addEventListener('message', ({ ports }) => {
+            for (let index = 0; index < 3; index++) self.postMessage(index);
+            ports[0].postMessage('queued');
+            ports[0].close();
+        }, { once: true });
     `);
     try {
         for (const registration of ['onmessage', 'addEventListener'] as const) {
             const worker = new Worker(file, { type: 'module' });
             try {
+                await waitForQueuedMessages(worker);
                 await waitForWorkerExit(worker);
                 const messages: number[] = [];
                 const listener = (event: MessageEvent) => { messages.push(event.data); };

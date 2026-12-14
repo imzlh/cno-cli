@@ -86,19 +86,24 @@ function isNodeWorkerData(value: unknown): value is Record<string, unknown> {
 }
 
 function isWorkerCloseError(value: unknown): boolean {
-    return (isRecord(value) && value.__cno_worker_close === true)
-        || (value instanceof Error && value.name === 'WorkerCloseError' && value.message === 'Worker closed');
+    try {
+        return (isRecord(value) && value.__cno_worker_close === true)
+            || (value instanceof Error && value.name === 'WorkerCloseError' && value.message === 'Worker closed');
+    } catch {
+        return false;
+    }
 }
 
-function nodeWorkerErrorInfo(error: unknown): { name: string; message: string; stack?: string } {
-    if (error instanceof Error) {
-        return {
-            name: error.name,
-            message: error.message,
-            stack: typeof error.stack === 'string' ? error.stack : undefined,
-        };
+function workerErrorInfo(error: unknown): { name: string; message: string; stack?: string } {
+    try {
+        if (error instanceof Error) {
+            const { name, message, stack } = error;
+            return { name: String(name), message: String(message), stack: typeof stack === 'string' ? stack : undefined };
+        }
+        return { name: 'Error', message: String(error) };
+    } catch {
+        return { name: 'Error', message: 'Worker initialization failed' };
     }
-    return { name: 'Error', message: String(error) };
 }
 
 async function runEntry(
@@ -417,6 +422,11 @@ async function workerEntry(): Promise<void> {
         const isNodeWorker = isNodeWorkerData(workerData);
         if (isNodeWorker) worker.pipe?.unref();
         try {
+            if (workerData.__cno_denied_permissions === true) {
+                const { runRestrictedWorker } = await import('./loader/restricted-worker');
+                await runRestrictedWorker(file);
+                return;
+            }
             const kernel = await prepareKernel({ kernelOptions: [], commandOptions: [] }, { inheritNodeOptions: false });
             await runEntry(file, {}, makeRunArgs(file), kernel, decodeWorkerRuntimeConfig(workerData?.__cts_runtime_config));
         } catch (e) {
@@ -464,7 +474,16 @@ mainEntry().catch(e => {
     const { error: cause, context } = commandErrorInfo(e);
     if (worker.isWorker && isWorkerCloseError(cause)) return;
     if (worker.isWorker && isNodeWorkerData(worker.workerData)) {
-        worker.pipe?.postMessage({ __cno_node_worker_error__: nodeWorkerErrorInfo(cause) });
+        worker.pipe?.postMessage({ __cno_node_worker_error__: workerErrorInfo(cause) });
+        return;
+    }
+    if (worker.isWorker && isRecord(worker.workerData) && worker.workerData.__cts_role === 'web') {
+        try {
+            const error = workerErrorInfo(cause);
+            worker.pipe?.postMessage({ __cno_role: 'error', message: error.message, error, filename: context });
+        } finally {
+            worker.close();
+        }
         return;
     }
     fatal(cause, context);

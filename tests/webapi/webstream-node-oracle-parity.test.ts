@@ -16,6 +16,7 @@
 // while those defects are being fixed.
 import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
 import http from 'node:http';
+import { withTimeout } from '../_helpers/timeout';
 
 const hex = (b: Uint8Array): string =>
     Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
@@ -132,71 +133,34 @@ Deno.test({
     }
 });
 
-// ============================================================================
-// F6 — a ReadableStream request body is not streamed; it is drained to a temp file
-//      in full before a single byte reaches the wire
-//
-// Measured with a source emitting 3 chunks 200 ms apart, server-side timestamps:
-//   node: SOURCE enqueue0@212 | SERVER headers@215 te=chunked cl=none | data@215 +3
-//         data@422 +3 | data@632 +3   -> headersAt=215 < lastEnqueueAt=631, STREAMED
-//   cno:  enqueue0@212 | enqueue1@414 | enqueue2@617 | SOURCE close@621
-//         SERVER headers@640 te=none cl=9 | data@641 +9 (ALL AT ONCE), NOT streamed
-// The server sees nothing until 19 ms AFTER the source closed, and Content-Length
-// replaces Transfer-Encoding: chunked — you cannot know cl=9 without having consumed
-// the whole stream.
-// Source: cno/src/webapi/fetch/helpers.ts:467 `await writeStreamToTempFile(...)` inside
-// prepareRequestBody (line 459); writeStreamToTempFile at line 430 writes
-// `${os.tmpDir}/fetch-body-*.tmp`; cno/src/webapi/fetch/perform.ts:266 then calls
-// curl.setUploadFile(path). (The temp file IS unlinked — perform.ts:187-195 — so this
-// is not a file leak.)
-// Silent-wrong: the bytes and hash are CORRECT, so only timing and framing expose it.
-// The fix is architectural (a curl read-callback upload), not a one-liner.
-// ============================================================================
-
 Deno.test({
     name: 'node oracle: a ReadableStream request body streams chunked instead of buffering',
-    ignore: true,
-    timeout: 30000,
+    timeout: 10000,
 }, async () => {
-    let sawHeadersAt = -1;
-    let framing = '';
-    const server = http.createServer((req: { url?: string; headers: Record<string, string | string[] | undefined>; on: (e: string, f: (...a: never[]) => void) => void }, res: { writeHead: (s: number, h?: Record<string, string>) => void; end: (b?: string) => void }) => {
-        sawHeadersAt = Date.now() - t0;
-        framing = `te=${req.headers['transfer-encoding'] ?? 'none'} cl=${req.headers['content-length'] ?? 'none'}`;
-        req.on('data', () => { /* drain */ });
-        req.on('end', () => { res.writeHead(200); res.end('ack'); });
+    const received = Promise.withResolvers<void>();
+    const server = http.createServer((request, response) => {
+        let bytes = 0;
+        request.on('data', (chunk: Buffer) => {
+            bytes += chunk.length;
+            received.resolve();
+        });
+        request.on('end', () => response.end(`${request.headers['transfer-encoding']}:${bytes}`));
     });
-    // Keepalive spanning the close: a microtask enqueued from a handle-close callback is
-    // invisible to libuv's aliveness test, so the run can otherwise exit with nothing done.
-    const keepalive = setInterval(() => { }, 50);
-    let t0 = 0;
     try {
-        await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
         const port = (server.address() as { port: number }).port;
-        let lastEnqueueAt = -1;
-        let i = 0;
-        t0 = Date.now();
         const body = new ReadableStream<Uint8Array>({
-            async pull(ctl) {
-                if (i >= 3) { ctl.close(); return; }
-                await new Promise((r) => setTimeout(r, 200));
-                lastEnqueueAt = Date.now() - t0;
-                ctl.enqueue(new TextEncoder().encode('c' + i + '-'));
-                i++;
+            start(controller) { controller.enqueue(new Uint8Array([1])); },
+            async pull(controller) {
+                await withTimeout(received.promise, 3000, 'initial upload bytes');
+                controller.enqueue(new Uint8Array(128 * 1024));
+                controller.close();
             },
         });
-        const res = await fetch(`http://127.0.0.1:${port}/`, {
-            method: 'POST', body, duplex: 'half',
-        } as RequestInit);
-        strictEqual(await res.text(), 'ack');
-        ok(sawHeadersAt >= 0, 'server must have seen the request');
-        ok(sawHeadersAt < lastEnqueueAt,
-            `request headers must reach the server BEFORE the last chunk is produced `
-            + `(headersAt=${sawHeadersAt} lastEnqueueAt=${lastEnqueueAt})`);
-        strictEqual(framing, 'te=chunked cl=none',
-            'a stream body must be sent chunked, not with a precomputed Content-Length');
+        const response = await fetch(`http://127.0.0.1:${port}/`, { method: 'POST', body, duplex: 'half' } as RequestInit);
+        strictEqual(await response.text(), 'chunked:131073');
     } finally {
-        clearInterval(keepalive);
+        server.closeAllConnections();
         server.close();
     }
 });

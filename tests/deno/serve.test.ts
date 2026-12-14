@@ -220,14 +220,12 @@ Deno.test('deno: HttpClient exposes proxy helpers and rejects connections after 
             basicAuth: { username: 'user', password: 'pass' },
         },
     }) as Deno.HttpClient & {
-        shouldUseProxy(url: URL): boolean;
         getProxyUrl(): URL | null;
         getProxyAuth(): string | null;
         getSSLContext(): unknown;
         connect(hostname: string, port: number, isSecure: boolean): Promise<unknown>;
     };
 
-    strictEqual(client.shouldUseProxy(new URL('https://example.test/')), true);
     strictEqual(client.getProxyUrl()?.href, 'http://proxy.local:8080/');
     strictEqual(client.getProxyAuth(), 'Basic dXNlcjpwYXNz');
     strictEqual(client.getSSLContext(), null);
@@ -283,33 +281,6 @@ Deno.test({ name: 'deno: HttpClient CONNECT preserves bytes pipelined by an HTTP
         proxy?.close();
         listener.close();
         client.close();
-    }
-});
-
-Deno.test('deno: HttpClient uses the shared NO_PROXY matcher', () => {
-    const previousUpper = Deno.env.get('NO_PROXY');
-    const previousLower = Deno.env.get('no_proxy');
-    const client = new Deno.HttpClient({
-        proxy: {
-            url: 'http://proxy.local:8080',
-        },
-    }) as Deno.HttpClient & {
-        shouldUseProxy(url: URL): boolean;
-    };
-    try {
-        Deno.env.delete('no_proxy');
-        Deno.env.set('NO_PROXY', 'example.test:443; <local>; [::1]:8080');
-
-        strictEqual(client.shouldUseProxy(new URL('https://api.example.test/')), false);
-        strictEqual(client.shouldUseProxy(new URL('http://intranet/')), false);
-        strictEqual(client.shouldUseProxy(new URL('http://[::1]:8080/')), false);
-        strictEqual(client.shouldUseProxy(new URL('http://[::1]:8081/')), true);
-    } finally {
-        client.close();
-        if (previousUpper === undefined) Deno.env.delete('NO_PROXY');
-        else Deno.env.set('NO_PROXY', previousUpper);
-        if (previousLower === undefined) Deno.env.delete('no_proxy');
-        else Deno.env.set('no_proxy', previousLower);
     }
 });
 

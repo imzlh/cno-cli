@@ -5,6 +5,7 @@ import { connectHttp, connectTcp } from '../../cno/src/utils/http.ts';
 import { setRawConnectionHook } from '../../cno/src/utils/network-hooks.ts';
 import { createProxyConnector, shouldBypassProxy, type ProxyConfig, type ProxyType } from '../../cno/src/utils/proxy.ts';
 import { close as closeServer } from '../_helpers/network';
+import { withTimeout } from '../_helpers/timeout';
 import { SocketReader, connectUpstream, handleHttpProxySocket, handleTargetSocket, listenServer, type HttpProxyRequests, type ListeningServer } from '../_helpers/proxy-fixture';
 
 const ssl = import.meta.use('ssl');
@@ -80,6 +81,11 @@ async function startSocks5Proxy(credentials?: { user: string; pass: string }): P
             let host: string;
             let addressBytes: Buffer;
             if (addressType === 1) { addressBytes = await reader.read(4); host = Array.from(addressBytes).join('.'); }
+            else if (addressType === 4) {
+                addressBytes = await reader.read(16);
+                if (addressBytes.toString('hex') !== '00000000000000000000000000000001') { socket.destroy(); return; }
+                host = 'localhost';
+            }
             else if (addressType === 3) {
                 const length = await reader.read(1);
                 const name = await reader.read(length[0]!);
@@ -247,16 +253,39 @@ Deno.test({ name: 'raw transport: HTTPS proxy supports nested TLS to HTTPS targe
     }
 });
 
-/*
- * The EventSource / WebSocket cases live in proxy-transport-clients.test.ts.
- * They cannot run here: the global `EventSource` / `WebSocket` are the *baked*
- * classes, which read `getRawConnectionHook()` from the baked copy of
- * cno/src/utils/network-hooks.ts, while `setRawConnectionHook` imported above
- * writes to the disk copy. Two module instances, two separate hook variables —
- * so the baked globals connect straight to the target and the proxy counters
- * stay at 0. The sibling file drives the disk-imported classes instead, so the
- * client and the hook share one instance.
- */
+for (const scheme of ['http', 'socks5'] as const) {
+    Deno.test({ name: `HttpClient: fetch and WebSocket share authenticated ${scheme} routing and trust roots`, timeout: 15000 }, async () => {
+        const target = await listenTls(handleTargetSocket, 'localhost');
+        if (!target) return;
+        const proxy = scheme === 'http' ? await startHttpProxy() : await startSocks5Proxy({ user: 'u', pass: 'p' });
+        if (!proxy) { await closeServer(target.server); return; }
+        const client = Deno.createHttpClient({
+            caCerts: [target.cert], http2: false, poolMaxIdlePerHost: 0,
+            proxy: { url: `${scheme}://127.0.0.1:${proxy.port}`, basicAuth: { username: 'u', password: 'p' } },
+        });
+        let socket: WebSocket | undefined;
+        try {
+            const response = await fetch(`https://localhost:${target.port}/raw`, { client });
+            strictEqual(await response.text(), 'proxy-ok');
+            socket = new WebSocket(`wss://localhost:${target.port}/ws`, { client });
+            const message = Promise.withResolvers<string>();
+            socket.onmessage = event => message.resolve(event.data);
+            socket.onerror = () => message.reject(new Error('WebSocket handshake failed'));
+            strictEqual(await withTimeout(message.promise, 4000), 'proxy-ws');
+            if ('connects' in proxy) {
+                strictEqual(proxy.connects.length, 2);
+                strictEqual(proxy.authorizations.join(','), 'Basic dTpw,Basic dTpw');
+            } else {
+                strictEqual(proxy.requests.length, 2);
+                for (const frame of proxy.wire) strictEqual(frame.auth, '01 01 75 01 70');
+            }
+        } finally {
+            socket?.close();
+            client.close();
+            await Promise.all([closeServer(proxy.server), closeServer(target.server)]);
+        }
+    });
+}
 
 Deno.test({ name: 'raw transport: SOCKS5 authenticates and resolves DNS locally', timeout: 10000 }, async () => {
     const target = await startTargetServer();

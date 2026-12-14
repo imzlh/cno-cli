@@ -1,5 +1,6 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import type { Server as NetServer, Socket } from 'node:net';
+import { createServer as createTlsServer, type TlsOptions } from 'node:tls';
 import { isLoopbackPermissionError } from '../_helpers/network.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
 
@@ -9,7 +10,10 @@ import { withTimeout } from '../_helpers/timeout.ts';
 
 function startWSServer(
     initialFrame?: Uint8Array,
-    handshake: { connection?: string; upgrade?: string; extraHeaders?: string[]; echoClose?: boolean } = {},
+    handshake: {
+        connection?: string; upgrade?: string; extraHeaders?: string[]; echoClose?: boolean;
+        tls?: TlsOptions; onRequest?: (head: string) => void;
+    } = {},
 ): Promise<{ server: NetServer; port: number } | null> {
     return new Promise((resolve, reject) => {
         // Use a minimal WS handshake via Node's built-in? We don't have 'ws'.
@@ -17,7 +21,7 @@ function startWSServer(
         // performs the HTTP upgrade handshake manually.
         const net = require('node:net') as typeof import('node:net');
         const crypto = require('node:crypto') as typeof import('node:crypto');
-        const srv = net.createServer((socket) => {
+        const onConnection = (socket: Socket) => {
             socket.on('error', () => {});
             let buf = Buffer.alloc(0);
             let upgraded = false;
@@ -25,6 +29,7 @@ function startWSServer(
                 buf = Buffer.concat([buf, chunk]);
                 if (!upgraded && buf.includes(Buffer.from('\r\n\r\n'))) {
                     upgraded = true;
+                    handshake.onRequest?.(buf.toString());
                     const key = buf.toString().match(/sec-websocket-key: (.+)\r\n/i)?.[1];
                     if (!key) { socket.destroy(); return; }
                     const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
@@ -70,7 +75,8 @@ function startWSServer(
                     });
                 }
             });
-        });
+        };
+        const srv = handshake.tls ? createTlsServer(handshake.tls, onConnection) : net.createServer(onConnection);
         const onError = (error: Error) => {
             srv.removeListener('listening', onListening);
             if (isLoopbackPermissionError(error)) resolve(null);
@@ -133,6 +139,36 @@ Deno.test('WebSocket upstream: constructor rejects invalid URLs and duplicate pr
     throws(() => new WebSocket('ws://localhost:4242/#'), DOMException);
     throws(() => new WebSocket('ws://localhost:4242/#foo'), DOMException);
     throws(() => new WebSocket('ws://localhost:4242', ['foo', 'foo']), DOMException);
+    throws(() => new WebSocket('ws://localhost:4242', { protocols: ['foo', 'foo'] }), DOMException);
+    throws(() => new WebSocket('ws://localhost:4242', { client: {} as Deno.HttpClient }), TypeError);
+});
+
+Deno.test({ name: 'WebSocket: HttpClient authenticates WSS and leaves the upgrade GET bodyless', timeout: 10000 }, async () => {
+    const ssl = import.meta.use('ssl');
+    const target = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
+    const identity = ssl.createSelfSignedCert({ commonName: 'ws-client', days: 1 });
+    let head = '';
+    await withWSServer(startWSServer(undefined, {
+        tls: { ...target, ca: identity.cert, requestCert: true, rejectUnauthorized: true },
+        onRequest(request) { head = request; },
+    }), async port => {
+        const client = Deno.createHttpClient({ ...identity, caCerts: [target.cert] });
+        const socket = new WebSocket(`wss://127.0.0.1:${port}/chat?room=1`, {
+            client, headers: { 'Content-Length': '17', 'Transfer-Encoding': 'chunked', 'X-Route': 'chat' },
+        });
+        try {
+            await withTimeout(new Promise<void>((resolve, reject) => {
+                socket.onopen = () => resolve();
+                socket.onerror = reject;
+            }), 4000, 'WSS upgrade');
+            ok(head.startsWith('GET /chat?room=1 HTTP/1.1\r\n'));
+            ok(/^x-route: chat\r?$/im.test(head));
+            ok(!/^(content-length|transfer-encoding):/im.test(head));
+        } finally {
+            socket.close();
+            client.close();
+        }
+    });
 });
 
 Deno.test('WebSocket upstream: constructor converts iterable protocol sequences', () => {

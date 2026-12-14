@@ -67,7 +67,6 @@ async function startOrigin(handler: (request: Incoming) => void = request => rep
                 let body: string;
                 let end: number;
                 if (lines.some(line => /^transfer-encoding:\s*chunked/i.test(line))) {
-                    // Deno can stream the upload; cno currently buffers it before perform().
                     let position = bodyStart;
                     const chunks: Buffer[] = [];
                     while (true) {
@@ -326,6 +325,65 @@ Deno.test({ name: 'fetch client ownership: close rejects an unadmitted redirect 
     }
 });
 
+Deno.test({ name: 'fetch client ownership: uploads switch to GET on 303 and follow subsequent redirects', timeout: 15000 }, async () => {
+    const origin = await startOrigin(request => {
+        if (request.path === '/replay') reply(request, '', '302 Found', 'Location: /upload\r\n');
+        else if (request.path === '/upload') reply(request, '', '303 See Other', 'Location: /next\r\n');
+        else if (request.path === '/next') reply(request, '', '302 Found', 'Location: /done\r\n');
+        else reply(request, request.method);
+    });
+    const client = Deno.createHttpClient({ http2: false });
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(new Uint8Array([1])); controller.close(); },
+        cancel() { cancelled = true; },
+    });
+    try {
+        const response = await within(fetch(`${origin.url}/upload`, { method: 'PUT', body, client }), 'redirect chain');
+        strictEqual(await response.text(), 'GET');
+        strictEqual(origin.hits.map(hit => hit.method).join(','), 'PUT,GET,GET');
+        strictEqual(body.locked, false);
+        strictEqual(cancelled, false);
+
+        const replay = await within(fetch(`${origin.url}/replay`, { method: 'PATCH', body: 'buffered', client }), 'buffered redirect');
+        strictEqual(await replay.text(), 'GET');
+        strictEqual(origin.hits.slice(-4).map(hit => `${hit.method}:${hit.body}`).join(','), 'PATCH:buffered,PATCH:buffered,GET:,GET:');
+    } finally {
+        client.close();
+        await origin.stop();
+    }
+});
+
+Deno.test({ name: 'fetch client ownership: cloned Blob and FormData bodies replay after 307', timeout: 15000 }, async () => {
+    const origin = await startOrigin(request => {
+        if (request.path === '/upload') reply(request, '', '307 Temporary Redirect', 'Location: /done\r\n');
+        else reply(request, request.method);
+    });
+    const client = Deno.createHttpClient({ http2: false });
+    const form = new FormData();
+    form.set('item', 'form payload');
+    const bodies = [new Blob(['blob payload'], { type: 'text/plain' }), form];
+    try {
+        for (const body of bodies) {
+            const source = new Request(`${origin.url}/upload`, { method: 'POST', body, client });
+            for (const request of [source.clone(), new Request(source)]) {
+                const response = await within(fetch(request), 'cloned body redirect');
+                strictEqual(await response.text(), 'POST');
+                strictEqual(request.bodyUsed, true);
+                const [upload, replay] = origin.hits.slice(-2);
+                strictEqual(upload?.method, 'POST');
+                strictEqual(replay?.method, 'POST');
+                ok(body instanceof Blob
+                    ? upload?.body === 'blob payload' && replay.body === upload.body
+                    : upload?.body.includes('name="item"') && upload.body.includes('form payload') && replay?.body === upload.body);
+            }
+        }
+    } finally {
+        client.close();
+        await origin.stop();
+    }
+});
+
 Deno.test({ name: 'fetch client ownership: admitted redirect completes after close', timeout: 15000 }, async () => {
     const arrived = Promise.withResolvers<Incoming>();
     const target = await startOrigin(request => arrived.resolve(request));
@@ -363,6 +421,16 @@ Deno.test({ name: 'fetch client ownership: preparation failure releases the last
         controller.error(new Error('upload producer failed'));
         await within(rejection, 'failed body preparation rejects');
         await within(origin.connections[idleId - 1].closed, 'failed preparation releases the pool');
+        for (const signal of [AbortSignal.abort(), undefined]) {
+            let cancelled: unknown;
+            const stream = new ReadableStream<Uint8Array>({ cancel(reason) { cancelled = reason; } });
+            const request = new Request(origin.url, { client, method: 'POST', body: stream, signal });
+            await rejects(fetch(request), (error: unknown) => {
+                strictEqual(cancelled, error);
+                return signal ? error === signal.reason : error instanceof Deno.errors.BadResource;
+            });
+            strictEqual(stream.locked, false);
+        }
     } finally {
         client[Symbol.dispose]();
         await origin.stop();
@@ -378,10 +446,14 @@ Deno.test({
     const previousHook = Reflect.get(globalThis, hookKey);
     const hadHook = Object.prototype.hasOwnProperty.call(globalThis, hookKey);
     try {
-        for (const mode of ['fulfill', 'fail', 'throw'] as const) {
+        for (const mode of ['fulfill', 'fail', 'throw', 'replace', 'GET', 'HEAD'] as const) {
             const origin = await startOrigin();
             const client = Deno.createHttpClient({ http2: false });
             const failure = new Error('interceptor failed');
+            let cancellations = 0;
+            const body = new ReadableStream<Uint8Array>({
+                cancel() { cancellations++; return new Promise<void>(() => {}); },
+            });
             try {
                 const idleId = await connectionId(origin.url, client);
                 Reflect.set(globalThis, hookKey, {
@@ -389,6 +461,8 @@ Deno.test({
                         client.close();
                         if (mode === 'throw') throw failure;
                         if (mode === 'fail') return { action: 'fail', reason: 'BlockedByClient' };
+                        if (mode === 'replace') return { action: 'continue', postData: new TextEncoder().encode('replacement') };
+                        if (mode === 'GET' || mode === 'HEAD') return { action: 'continue', method: mode };
                         return {
                             action: 'fulfill',
                             responseCode: 200,
@@ -397,12 +471,21 @@ Deno.test({
                         };
                     },
                 });
-                const pending = fetch(`${origin.url}/intercepted`, { client });
+                const pending = fetch(`${origin.url}/intercepted`, { method: 'POST', body, client });
                 if (mode === 'fulfill') strictEqual(await (await pending).text(), 'intercepted');
+                else if (mode === 'replace') strictEqual(await (await pending).text(), 'ok');
+                else if (mode === 'GET') strictEqual(await (await pending).text(), 'ok');
+                else if (mode === 'HEAD') strictEqual((await pending).body, null);
                 else if (mode === 'throw') await rejects(pending, (error: unknown) => error === failure);
                 else await rejects(pending, TypeError);
+                strictEqual(cancellations, 1);
+                strictEqual(body.locked, false);
                 await within(origin.connections[idleId - 1].closed, `${mode} releases the closed pool`);
-                strictEqual(origin.hits.length, 1, 'interception must not start a native transfer');
+                if (mode === 'replace') strictEqual(origin.hits[1]?.body, 'replacement');
+                else if (mode === 'GET' || mode === 'HEAD') {
+                    strictEqual(origin.hits[1]?.method, mode);
+                    strictEqual(origin.hits[1]?.body, '');
+                } else strictEqual(origin.hits.length, 1, 'interception must not start a native transfer');
             } finally {
                 if (hadHook) Reflect.set(globalThis, hookKey, previousHook);
                 else Reflect.deleteProperty(globalThis, hookKey);
@@ -438,10 +521,18 @@ Deno.test({
             },
         });
         const failure = new Error('abort while interception is pending');
-        const pending = fetch(`${origin.url}/aborted`, { client, signal: controller.signal });
+        let cancelled: unknown;
+        const body = new ReadableStream<Uint8Array>({ cancel(reason) { cancelled = reason; } });
+        const source = new Request(`${origin.url}/aborted`, { method: 'POST', body, client, signal: controller.signal });
+        const pending = fetch(source);
         await within(entered.promise, 'interception hook starts');
+        strictEqual(source.body, body);
+        strictEqual(source.bodyUsed, true);
+        strictEqual(body.locked, true);
         controller.abort(failure);
         await within(rejects(pending, (error: unknown) => error === failure), 'fetch rejects on abort');
+        strictEqual(cancelled, failure);
+        strictEqual(body.locked, false);
 
         client.close();
         await within(origin.connections[idleId - 1].closed, 'abort releases the admitted client lease');

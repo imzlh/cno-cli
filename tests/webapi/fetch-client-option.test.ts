@@ -2,7 +2,7 @@ import { ok, rejects, strictEqual, throws } from 'node:assert';
 import { createServer, type Server, type Socket } from 'node:net';
 import { runCno } from '../_helpers/cli-run';
 import { close as closeServer } from '../_helpers/network.ts';
-import { listenServer, type ListeningServer } from '../_helpers/proxy-fixture';
+import { handleTargetSocket, listenServer, type ListeningServer } from '../_helpers/proxy-fixture';
 import { withTempDir } from '../_helpers/temp';
 
 // Keep fetch and HttpClient on the baked Web globals; disk imports mix AbortSignal realms.
@@ -144,8 +144,8 @@ Deno.test({ name: 'fetch client: curl surfaces a real proxy transport failure', 
     const previousNoProxy = Deno.env.get('NO_PROXY');
     const previousNoProxyLower = Deno.env.get('no_proxy');
     try {
-        Deno.env.set('NO_PROXY', '');
-        Deno.env.set('no_proxy', '');
+        Deno.env.set('NO_PROXY', '*');
+        Deno.env.set('no_proxy', '*');
         await rejects(() => fetch('http://example.invalid/proxy-failure', { client } as RequestInit));
         strictEqual(proxyHits, 1, 'the request must reach the configured proxy before failing');
     } finally {
@@ -185,11 +185,25 @@ Deno.test({ name: 'fetch client: custom proxy credentials replace system proxy c
     if (!systemProxy) return;
     const clientProxy = await listenServer(createServer(authenticatedProxyRecorder(clientRequests, `Basic ${clientAuth}`)));
     if (!clientProxy) { await closeServer(systemProxy.server); return; }
+    const directRequests: string[] = [];
+    const origin = await listenServer(createServer(socket => {
+        socket.once('data', (data: Buffer) => directRequests.push(data.toString()));
+        handleTargetSocket(socket);
+    }));
+    if (!origin) { await Promise.all([closeServer(systemProxy.server), closeServer(clientProxy.server)]); return; }
 
     try {
         await withTempDir('client-proxy', async (tempDir) => {
             const script = `${tempDir}/client-proxy.mjs`;
             await Deno.writeTextFile(script, [
+                `using direct = Deno.createHttpClient({});`,
+                `const directResponse = await fetch('http://127.0.0.1:${origin.port}/direct', { client: direct });`,
+                `if (await directResponse.text() !== 'proxy-ok') throw new Error('explicit direct client used system proxy');`,
+                `const socket = new WebSocket('ws://127.0.0.1:${origin.port}/ws', { client: direct, headers: { 'x-route': 'direct' } });`,
+                `await new Promise((resolve, reject) => { socket.onmessage = resolve; socket.onerror = reject; });`,
+                `socket.close();`,
+                `Deno.env.set('NO_PROXY', '*');`,
+                `Deno.env.set('no_proxy', '*');`,
                 `const client = Deno.createHttpClient({`,
                 `  proxy: {`,
                 `    url: ${JSON.stringify(`http://127.0.0.1:${clientProxy.port}`)},`,
@@ -202,7 +216,7 @@ Deno.test({ name: 'fetch client: custom proxy credentials replace system proxy c
                 `  console.log('REACHED END');`,
                 `} finally { client.close(); }`,
             ].join('\n'));
-            const { stdout } = await runCno(['--system-proxy', 'run', script], undefined, {
+            const { code, stdout, stderr } = await runCno(['--system-proxy', 'run', script], undefined, {
                 HTTP_PROXY: `http://system-user:system-pass@127.0.0.1:${systemProxy.port}`,
                 http_proxy: `http://system-user:system-pass@127.0.0.1:${systemProxy.port}`,
                 HTTPS_PROXY: '',
@@ -212,7 +226,10 @@ Deno.test({ name: 'fetch client: custom proxy credentials replace system proxy c
                 NO_PROXY: '',
                 no_proxy: '',
             });
+            strictEqual(code, 0, stderr);
             ok(stdout.includes('REACHED END'), `child did not finish: ${stdout}`);
+            strictEqual(directRequests.length, 2);
+            ok(/^x-route: direct\r?$/im.test(directRequests[1]));
             strictEqual(systemRequests.length, 0, 'a custom HttpClient proxy must replace the system proxy');
             ok(clientRequests.some(request => request.toLowerCase().includes(`proxy-authorization: basic ${clientAuth}`.toLowerCase())),
                 'the custom proxy must receive its own credentials');
@@ -220,7 +237,7 @@ Deno.test({ name: 'fetch client: custom proxy credentials replace system proxy c
                 'system proxy credentials must never reach the custom proxy');
         });
     } finally {
-        await Promise.all([closeServer(systemProxy.server), closeServer(clientProxy.server)]);
+        await Promise.all([closeServer(systemProxy.server), closeServer(clientProxy.server), closeServer(origin.server)]);
     }
 });
 

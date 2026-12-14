@@ -48,6 +48,97 @@ Deno.test('Deno.serve: shutdown removes its signal subscription and is idempoten
     await server.shutdown();
 });
 
+Deno.test('Deno.serve: abort interrupts a pending 100-continue upload', async () => {
+    const controller = new AbortController();
+    const interrupted = Promise.withResolvers<unknown>();
+    const reading = Promise.withResolvers<void>();
+    const server = Deno.serve({ hostname: '127.0.0.1', port: 0, signal: controller.signal }, async (request, info) => {
+        void info.completed.then(() => interrupted.resolve(undefined), interrupted.resolve);
+        reading.resolve();
+        return new Response(await request.text());
+    });
+    const addr = server.addr as Deno.NetAddr;
+    const connection = await Deno.connect({ hostname: addr.hostname, port: addr.port });
+    try {
+        await connection.write(new TextEncoder().encode(
+            'POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n',
+        ));
+        strictEqual(await readUntil(connection, '\r\n\r\n'), 'HTTP/1.1 100 Continue\r\n\r\n');
+        await withTimeout(reading.promise, 2000);
+        controller.abort();
+        await withTimeout(server.finished, 2000, 'aborted server waited for upload');
+        ok(await withTimeout(interrupted.promise, 2000) instanceof Deno.errors.Interrupted);
+        strictEqual(await withTimeout(connection.read(new Uint8Array(64)), 2000), null);
+    } finally {
+        connection.close();
+        await withTimeout(server.shutdown(), 2000);
+    }
+});
+
+Deno.test('Deno.serve: shutdown releases an empty POST and closes upgraded sockets', async () => {
+    const server = Deno.serve({ hostname: '127.0.0.1', port: 0 }, request => {
+        if (request.method === 'POST') return new Response('ready');
+        const { socket, response } = Deno.upgradeWebSocket(request);
+        socket.onmessage = event => socket.send(event.data);
+        return response;
+    });
+    const clients: WebSocket[] = [];
+    try {
+        const response = await fetch(address(server), { method: 'POST' });
+        strictEqual(await response.text(), 'ready');
+        const closed: Promise<CloseEvent>[] = [];
+        for (const message of ['first', 'second']) {
+            const socket = new WebSocket(address(server).replace('http:', 'ws:'));
+            clients.push(socket);
+            const echo = Promise.withResolvers<string>();
+            closed.push(new Promise(resolve => { socket.onclose = resolve; }));
+            socket.onopen = () => socket.send(message);
+            socket.onmessage = event => echo.resolve(event.data);
+            socket.onerror = echo.reject;
+            strictEqual(await withTimeout(echo.promise, 2000), message);
+            if (message === 'first') socket.close();
+        }
+        await withTimeout(server.shutdown(), 2000, 'upgraded server did not drain');
+        const [first, second] = await withTimeout(Promise.all(closed), 2000, 'WebSocket transport remained open');
+        strictEqual(first.code, 1000);
+        strictEqual(second.code, 1001);
+        strictEqual(second.reason, 'Server shutting down');
+        ok(first.wasClean && second.wasClean);
+    } finally {
+        for (const socket of clients) socket.close();
+        await withTimeout(server.shutdown(), 2000);
+    }
+});
+
+Deno.test('Deno.serve: shutdown bounds a WebSocket close blocked by Blob conversion', async () => {
+    const reading = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<ArrayBuffer>();
+    const closed = Promise.withResolvers<CloseEvent>();
+    const server = Deno.serve({ hostname: '127.0.0.1', port: 0 }, request => {
+        const { socket, response } = Deno.upgradeWebSocket(request);
+        socket.onopen = () => {
+            const blob = new Blob(['x']);
+            blob.arrayBuffer = () => { reading.resolve(); return pending.promise; };
+            socket.send(blob);
+        };
+        socket.onclose = closed.resolve;
+        return response;
+    });
+    const client = new WebSocket(address(server).replace('http:', 'ws:'));
+    client.onerror = reading.reject;
+    try {
+        await withTimeout(reading.promise, 2000, 'Blob conversion did not start');
+        const [event] = await withTimeout(Promise.all([closed.promise, server.shutdown(), server.finished]),
+            2500, 'server waited for a stalled WebSocket send');
+        strictEqual(event.code, 1006);
+        strictEqual(event.wasClean, false);
+    } finally {
+        pending.resolve(new ArrayBuffer(1));
+        client.close();
+        await withTimeout(server.shutdown(), 2000);
+    }
+});
+
 Deno.test('Deno.serve: remoteAddr identifies the accepted client rather than the listener', async () => {
     const peer = Promise.withResolvers<Deno.Addr>();
     const server = Deno.serve({ hostname: '127.0.0.1', port: 0 }, (_request, info) => {

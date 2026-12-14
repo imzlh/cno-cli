@@ -13,6 +13,7 @@ notes belong in `docs/` or regression tests.
 - Prefer numeric enums for internal states and operations over string enums.
 - Keep comments brief and limited to non-obvious behavior. Tests should exercise important behavior, not API existence or one-test-per-fix churn.
 - Fix root causes and restructure when needed; avoid layering patches that degrade the design.
+- Focus Deno compatibility on libraries and observable runtime behavior. Keep development tools such as type checking, formatting, and linting outside the runtime CLI.
 
 ## Project Overview
 
