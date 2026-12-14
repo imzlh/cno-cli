@@ -17,6 +17,8 @@ Deno.test('child_process: timeout validation rejects invalid values before spawn
             throws(invoke, { name: 'RangeError', code: 'ERR_OUT_OF_RANGE' }, `${name}: ${String(timeout)}`);
         }
     }
+    throws(() => spawn(process.execPath, { killSignal: 0 }), { code: 'ERR_UNKNOWN_SIGNAL' });
+    throws(() => execFile(process.execPath, { killSignal: false } as never), { code: 'ERR_INVALID_ARG_TYPE' });
 });
 
 Deno.test('child_process: null and zero timeouts remain valid', () => {
@@ -32,28 +34,30 @@ Deno.test({
     timeout: 10000,
 }, async () => {
     await withTempDir('exec-inherited-output', async (dir) => {
-        for (const termination of ['timeout', 'maxBuffer', 'abort'] as const) {
+        for (const termination of ['timeout', 'maxBuffer', 'abort', 'exited'] as const) {
             const pidFile = `${dir}/${termination}.pid`;
             const controller = new AbortController();
             let callbackCalls = 0;
             let timeoutReads = 0;
+            let killSignalReads = 0;
             const result = Promise.withResolvers<ExecException | null>();
             const child = execFile('/bin/sh', [
-                '-c', 'sleep 30 & printf "%s" "$!" > "$1"; printf ready; wait', 'cno-exec-test', pidFile,
+                '-c', 'sleep 30 & printf "%s" "$!" > "$1"; printf ready; if [ "$2" = exited ]; then exit 7; fi; wait',
+                'cno-exec-test', pidFile, termination,
             ], {
-                get timeout() { timeoutReads++; return termination === 'timeout' ? 100 : 0; },
+                get timeout() { timeoutReads++; return termination === 'timeout' || termination === 'exited' ? 300 : 0; },
                 maxBuffer: termination === 'maxBuffer' ? 1 : Infinity,
                 signal: controller.signal,
-                killSignal: 'SIGKILL',
+                get killSignal() { killSignalReads++; return 'SIGKILL' as const; },
             }, error => { callbackCalls++; result.resolve(error); });
-            const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+            const closed = new Promise<NodeJS.Signals | null>(resolve => child.once('close', (_code, signal) => resolve(signal)));
             child.on('error', error => {
                 if (termination !== 'abort' || error.name !== 'AbortError') result.reject(error);
             });
             if (termination === 'abort') child.stdout?.once('data', () => controller.abort());
             let deadline: ReturnType<typeof setTimeout> | undefined;
             try {
-                const [error] = await Promise.race([
+                const [error, signal] = await Promise.race([
                     Promise.all([result.promise, closed]),
                     new Promise<never>((_, reject) => {
                         deadline = setTimeout(() => reject(new Error(`${termination}: child did not settle`)), 2000);
@@ -62,10 +66,19 @@ Deno.test({
                 strictEqual(child.stdout?.destroyed, true, termination);
                 strictEqual(child.stderr?.destroyed, true, termination);
                 strictEqual(timeoutReads, 1);
+                strictEqual(killSignalReads, 1);
                 ok(error);
+                strictEqual(child.timedOut, termination === 'timeout');
+                strictEqual(error.timedOut, child.timedOut);
                 if (termination === 'maxBuffer') strictEqual(error.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
-                else if (termination === 'abort') strictEqual(error.code, 'ABORT_ERR');
-                else {
+                else if (termination === 'abort') {
+                    strictEqual(error.code, 'ABORT_ERR');
+                    strictEqual(signal, 'SIGTERM');
+                } else if (termination === 'exited') {
+                    strictEqual(error.code, 7);
+                    strictEqual(error.killed, true);
+                    strictEqual(child.killed, false);
+                } else {
                     strictEqual(error.signal, 'SIGKILL');
                     strictEqual(error.killed, true);
                 }

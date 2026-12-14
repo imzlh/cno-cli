@@ -400,6 +400,7 @@ Deno.test({ name: 'child_process: kill(0) probes liveness without preventing a l
     ok(stillAlive, 'kill(0) terminated the child');
     strictEqual(realRet, true);
     ok(settled, 'a real kill after kill(0) did not terminate the child');
+    strictEqual(child.timedOut, false);
 });
 
 Deno.test({ name: 'child_process: exitCode/signalCode reflect the exit shape', timeout: 30000 }, async () => {
@@ -422,20 +423,27 @@ Deno.test({ name: 'child_process: exitCode/signalCode reflect the exit shape', t
     strictEqual(signalled.signalCode, 'SIGTERM');
 });
 
-Deno.test({ name: 'child_process: timeout + killSignal terminates the child', timeout: 30000 }, async () => {
+Deno.test({ name: 'child_process: timeout still terminates the child after kill(0)', timeout: 30000 }, async () => {
     const started = Date.now();
     const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},20000)'], {
         stdio: ['ignore', 'ignore', 'ignore'],
         timeout: 700,
         killSignal: 'SIGKILL',
     });
-    const settled = await new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => resolve(false), 12000);
-        child.on('close', () => { clearTimeout(timer); resolve(true); });
-    });
-    const elapsed = Date.now() - started;
-    ok(settled, 'timeout did not kill the child');
-    ok(elapsed < 11000, `timeout took ${elapsed}ms`);
+    try {
+        strictEqual(child.timedOut, false);
+        strictEqual(child.kill(0), true);
+        await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('timeout did not kill the child')), 12000);
+            child.once('error', error => { clearTimeout(timer); reject(error); });
+            child.once('close', () => { clearTimeout(timer); resolve(); });
+        });
+        strictEqual(child.timedOut, true);
+        const elapsed = Date.now() - started;
+        ok(elapsed < 11000, `timeout took ${elapsed}ms`);
+    } finally {
+        child.kill('SIGKILL');
+    }
 });
 
 // ── fork / IPC ──────────────────────────────────────────────────────────────

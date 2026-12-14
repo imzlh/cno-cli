@@ -726,10 +726,6 @@ Deno.test({ name: 'child_process: native spawn failures preserve errno and deliv
     });
 });
 
-// Node decorates a pre-existing exec/execFile failure (spawn error, maxBuffer) with
-// `cmd` ONLY — killed/signal appear solely on the exit-status error it builds itself.
-// Measured on v24.18: ENOENT gives [errno,code,syscall,path,spawnargs,cmd] and
-// maxBuffer gives [code,cmd], while a non-zero exit gives [code,killed,signal,cmd].
 Deno.test({ name: 'child_process: execFile error decoration matches Node per failure kind', timeout: 20000 }, async () => {
     const missing = await new Promise<NodeJS.ErrnoException>((resolve) => {
         execFile(join('.', 'no-such-cno-execfile-target'), ['a'], (err) => resolve(err as NodeJS.ErrnoException));
@@ -757,6 +753,7 @@ Deno.test({ name: 'child_process: execFile error decoration matches Node per fai
     strictEqual(overflow.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
     strictEqual(Reflect.has(overflow, 'killed'), false, 'maxBuffer error must not carry killed');
     strictEqual(Reflect.has(overflow, 'signal'), false, 'maxBuffer error must not carry signal');
+    for (const error of [missing, exited, overflow]) strictEqual(Reflect.get(error, 'timedOut'), false);
 });
 
 // execSync/execFileSync throw an Error carrying the whole spawnSync result. Node
