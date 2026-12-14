@@ -142,6 +142,38 @@ Deno.test('Deno.serve: producer cancellation cannot stall failed response comple
     }
 });
 
+Deno.test('Deno.serve: cancelling invalid responses preserves the framing error without delaying recovery', async () => {
+    const cleanup = Promise.withResolvers<void>();
+    let reason: unknown;
+    let failure: unknown;
+    const server = Deno.serve({
+        hostname: '127.0.0.1', port: 0,
+        onError(error) { failure = error; return new Response('recovered', { status: 500 }); },
+    }, request => {
+        const body = new ReadableStream<Uint8Array>({
+            cancel(error) { reason = error; return cleanup.promise; },
+        });
+        if (request.url.endsWith('/throw')) {
+            body.cancel = error => { reason = error; throw new Error('cancel failed'); };
+        }
+        return new Response(body, { headers: { 'content-length': 'invalid' } });
+    });
+    try {
+        for (const path of ['/pending', '/throw']) {
+            reason = undefined;
+            const response = await withTimeout(fetch(address(server) + path), 2000, 'recovery waited for cancellation');
+            strictEqual(await response.text(), 'recovered');
+            strictEqual(response.status, 500);
+            ok(failure instanceof Error);
+            strictEqual(failure.message, 'Invalid Content-Length: invalid');
+            strictEqual(reason, failure);
+        }
+    } finally {
+        cleanup.resolve();
+        await server.shutdown();
+    }
+});
+
 Deno.test('Deno.serve: HEAD completes while the unused producer is still cancelling', async () => {
     const cleanup = Promise.withResolvers<void>();
     let cancelled = false;
