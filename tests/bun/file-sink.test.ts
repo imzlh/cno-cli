@@ -1,4 +1,4 @@
-import { rejects, strictEqual, throws } from 'node:assert';
+import { ok, rejects, strictEqual, throws } from 'node:assert';
 import Bun, { stderr, stdin, stdout } from 'bun';
 import { join } from 'node:path';
 import { chmodSync, closeSync, fstatSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -7,6 +7,7 @@ import { shadowBufferGetters } from '../_helpers/bun-parser';
 import { withTempDir } from '../_helpers/temp.ts';
 
 const nativeFs = import.meta.use('fs');
+const streams = import.meta.use('streams');
 
 Deno.test({ name: 'bun.file.writer: buffered writes flush through end()', timeout: 10000 }, async () => {
     await withTempDir('file-sink', (dir) => {
@@ -168,12 +169,44 @@ Deno.test({ name: 'bun.file.writer: rejects Blob chunks and creates the target e
     });
 });
 
-Deno.test({ name: 'bun.file.writer: FIFO open fails without blocking when no reader exists', ignore: Deno.build.os === 'windows', timeout: 10000 }, async () => {
+Deno.test({ name: 'bun.file.writer: FIFO requires a reader and writes sequentially', ignore: Deno.build.os === 'windows', timeout: 10000 }, async () => {
     await withTempDir('file-sink-fifo', async (dir) => {
         const path = join(dir, 'pipe');
         const created = await new Deno.Command('mkfifo', { args: [path] }).output();
         strictEqual(created.code, 0);
         throws(() => Bun.file(path).writer(), { code: 'ENXIO', syscall: 'open', path });
+        const initial = nativeFs.open(path, nativeFs.OPEN_RDONLY | nativeFs.OPEN_NONBLOCK);
+        const sink = Bun.file(path).writer();
+        nativeFs.close(initial);
+        sink.write('discard');
+        throws(() => sink.flush(), { code: 'EPIPE', syscall: 'write' });
+        const reader = new streams.Pipe();
+        reader.open(nativeFs.open(path, nativeFs.OPEN_RDONLY | nativeFs.OPEN_NONBLOCK));
+        try {
+            strictEqual(sink.write('abc'), 3);
+            strictEqual(sink.flush(), 3);
+            const payload = Buffer.alloc(1024 * 1024, 65);
+            const pending = sink.write(payload);
+            ok(pending instanceof Promise);
+            strictEqual(sink.write('tail'), pending);
+            strictEqual(sink.flush(true), pending);
+            strictEqual(sink.end(), pending);
+            strictEqual(sink.end(), pending);
+            const expected = Buffer.concat([Buffer.from('abc'), payload, Buffer.from('tail')]);
+            payload.fill(66);
+            const buffer = Buffer.alloc(65536);
+            let received = 0;
+            for (;;) {
+                const count = await reader.read(buffer);
+                if (!count) break;
+                ok(buffer.subarray(0, count).equals(expected.subarray(received, received + count)));
+                received += count;
+            }
+            strictEqual(await pending, payload.byteLength + 4);
+            strictEqual(received, expected.byteLength);
+        } finally {
+            reader.close();
+        }
     });
 });
 
