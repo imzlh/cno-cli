@@ -9,6 +9,9 @@ function waitForClose(socket: WebSocket): Promise<void> {
 }
 
 Deno.test({ name: 'bun.serve websocket: upgrade survives handler failure and echoes', timeout: 10000 }, async () => {
+    const failure = new Error('after-upgrade');
+    const cleanup = Promise.withResolvers<void>();
+    let cancelled: unknown;
     let errors = 0;
     const server = serve({
         hostname: '127.0.0.1',
@@ -17,10 +20,15 @@ Deno.test({ name: 'bun.serve websocket: upgrade survives handler failure and ech
             open(socket) { socket.sendText('ready'); },
             message(socket, message) { socket.sendText(`echo:${message}`); },
         },
-        error() { errors++; return new Response('ignored', { status: 500 }); },
+        async error() {
+            errors++;
+            return new Response(new ReadableStream({
+                cancel(reason) { cancelled = reason; return cleanup.promise; },
+            }), { status: 500 });
+        },
         fetch(request, current) {
             ok(current.upgrade(request, { data: { role: 'test' } }));
-            throw new Error('after-upgrade');
+            throw failure;
         },
     });
     const socket = new WebSocket(`ws://127.0.0.1:${server.port}/`);
@@ -37,7 +45,9 @@ Deno.test({ name: 'bun.serve websocket: upgrade survives handler failure and ech
         await firstMessage.promise;
         deepStrictEqual(messages, ['ready', 'echo:ping']);
         strictEqual(errors, 1);
+        strictEqual(cancelled, failure);
     } finally {
+        cleanup.resolve();
         socket.close();
         await waitForClose(socket).catch(() => {});
         await server.stop();
@@ -48,6 +58,7 @@ Deno.test({ name: 'bun.serve websocket: upgrade survives handler failure and ech
 Deno.test({ name: 'bun.serve websocket: async handler rejection reaches error handler', timeout: 10000 }, async () => {
     const failure = new Error('async websocket failure');
     const reported = Promise.withResolvers<Error>();
+    let cancelled = false;
     const server = serve({
         hostname: '127.0.0.1',
         port: 0,
@@ -57,6 +68,9 @@ Deno.test({ name: 'bun.serve websocket: async handler rejection reaches error ha
         },
         fetch(request, current) {
             current.upgrade(request);
+            return new Response(new ReadableStream({
+                cancel() { cancelled = true; throw new Error('cancel failed'); },
+            }));
         },
     });
     const socket = new WebSocket(`ws://127.0.0.1:${server.port}/`);
@@ -66,6 +80,7 @@ Deno.test({ name: 'bun.serve websocket: async handler rejection reaches error ha
             socket.addEventListener('error', reject, { once: true });
         });
         strictEqual(await reported.promise, failure);
+        strictEqual(cancelled, true);
     } finally {
         socket.close();
         await waitForClose(socket).catch(() => {});
