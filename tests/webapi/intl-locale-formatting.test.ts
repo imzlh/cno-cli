@@ -53,8 +53,7 @@ Deno.test('Date#toLocale* rejects a style from the wrong group', () => {
 });
 
 Deno.test('Date#toLocaleString surfaces an unsupported zone loudly', () => {
-    // Previously this silently formatted in the host zone: wrong for 8 months a year.
-    throws(() => new Date(T).toLocaleString('en-US', { timeZone: 'America/New_York' }), RangeError);
+    throws(() => new Date(T).toLocaleString('en-US', { timeZone: 'Mars/Olympus' }), RangeError);
 });
 
 Deno.test('Number#toLocaleString and BigInt#toLocaleString group digits', () => {
@@ -338,7 +337,7 @@ Deno.test('Intl.supportedValuesOf reports only what cno can honour', () => {
     ok(zones.includes('UTC'));
     ok(zones.includes('Etc/GMT+5'));
     ok(zones.includes('Etc/GMT-14'));
-    ok(!zones.includes('America/New_York'), 'does not advertise zones that throw');
+    ok(zones.includes('America/New_York'));
     // Every advertised zone must actually construct.
     for (const tz of zones) new Intl.DateTimeFormat('en-US', { timeZone: tz });
     ok(Intl.supportedValuesOf('currency').includes('USD'));

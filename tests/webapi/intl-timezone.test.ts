@@ -1,18 +1,4 @@
-import { strictEqual, ok, throws, match } from 'node:assert';
-
-// ============================================================================
-// Intl: time zones, resolvedOptions round-trip, plain call, root collation,
-// and the Date.prototype.toLocale* re-point.
-//
-// Every expectation below was verified against node v24.18.0 by differential
-// extraction, EXCEPT the cases marked DIVERGENT, which are deliberate.
-//
-// BOUND ON HOST-ZONE CORRECTNESS: on Windows, quickjs.c getTimezoneOffset(int64_t
-// time) ignores its `time` argument and returns the CURRENT DST state from
-// GetTimeZoneInformation (quickjs.c:49495-49504). Host-zone formatting here is
-// therefore exactly as correct as date.getHours() in the same runtime and no more.
-// These tests pin fixed offsets so they do not depend on that.
-// ============================================================================
+import { strictEqual, ok, throws } from 'node:assert';
 
 const T = Date.UTC(2021, 2, 4, 15, 7, 9); // Thu 2021-03-04T15:07:09Z
 const hm = (tz: string) =>
@@ -67,14 +53,34 @@ Deno.test('Intl tz: offset literals are range-checked to 23:59', () => {
     throws(() => hm('Z'), RangeError, 'node rejects bare Z as a timeZone');
 });
 
-// --- zones that must throw ------------------------------------------------
+Deno.test('Intl tz: system zones use the offset at each instant', () => {
+    const formatter = (timeZone: string) => new Intl.DateTimeFormat('en-US', {
+        timeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    const shanghai = formatter('asia/shanghai');
+    strictEqual(shanghai.resolvedOptions().timeZone, 'Asia/Shanghai');
+    strictEqual(shanghai.format(Date.parse('2026-09-23T16:00Z')), '09/24, 00:00');
+    const newYork = formatter('America/New_York');
+    for (const [instant, before, after] of [
+        ['2026-03-08T07:00Z', '03/08, 01:59', '03/08, 03:00'],
+        ['2026-11-01T06:00Z', '11/01, 01:59', '11/01, 01:00'],
+        ['2050-03-13T07:00Z', '03/13, 01:59', '03/13, 03:00'],
+    ]) {
+        const time = Date.parse(instant);
+        strictEqual(newYork.format(time - 1), before);
+        strictEqual(newYork.format(time), after);
+    }
+    const saoPaulo = formatter('America/Sao_Paulo');
+    const midnight = Date.parse('2018-11-04T03:00Z');
+    strictEqual(saoPaulo.format(midnight - 1), '11/03, 23:59');
+    strictEqual(saoPaulo.format(midnight), '11/04, 01:00');
+});
 
-Deno.test('Intl tz: named IANA zones throw RangeError naming the remedy', () => {
-    for (const tz of ['America/New_York', 'America/Denver', 'Asia/Tokyo', 'Europe/Berlin', 'Asia/Shanghai',
-        'Australia/Sydney', 'Not/AZone', 'garbage']) {
+Deno.test('Intl tz: unrecognized zones raise RangeError at construction', () => {
+    for (const tz of ['Mars/Olympus', 'Factory', 'Etc/Unknown', 'garbage', '../localtime', 'posix/America/New_York']) {
         throws(
             () => new Intl.DateTimeFormat('en-US', { timeZone: tz }),
-            (err: unknown) => err instanceof RangeError && err.message.includes(tz) && /Etc\/GMT/.test(err.message),
+            (err: unknown) => err instanceof RangeError && err.message.includes(tz),
             'zone ' + tz,
         );
     }
@@ -107,17 +113,10 @@ Deno.test('Intl tz: an explicit offset literal is reported back as itself', () =
 
 Deno.test('Intl tz: the host zone is reported honestly, never as a false UTC', () => {
     const reported = new Intl.DateTimeFormat('en-US').resolvedOptions().timeZone;
-    const hostOffset = -new Date(T).getTimezoneOffset();
-    if (hostOffset === 0) {
-        strictEqual(reported, 'UTC');
-    } else {
-        // DIVERGENT: node reports the IANA name (e.g. Asia/Shanghai). cno has no
-        // tzdata and no native API to learn it, so it reports the actual offset,
-        // which is truthful and round-trips. Reporting 'UTC' was simply false.
-        match(reported, /^[+-][0-9]{2}:[0-9]{2}$/);
-        const sign = hostOffset < 0 ? '-' : '+';
-        const abs = Math.abs(hostOffset);
-        const pad = (n: number) => (n < 10 ? '0' + n : String(n));
-        strictEqual(reported, sign + pad(Math.floor(abs / 60)) + ':' + pad(abs % 60));
-    }
+    const today = new Date();
+    const clock = new Intl.DateTimeFormat('en-US', {
+        timeZone: reported, hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
+    });
+    const local = [today.getHours(), today.getMinutes()].map(value => String(value).padStart(2, '0'));
+    strictEqual(clock.format(today), local.join(':'));
 });
