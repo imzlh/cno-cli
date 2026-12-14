@@ -141,9 +141,10 @@ Deno.test({ name: 'bun.net: Socket writes use intrinsic view brands and windows'
     }
 });
 
-Deno.test({ name: 'bun.net: allowHalfOpen keeps the server socket writable after client FIN', timeout: 10000 }, async () => {
-    let serverSawEnd = false;
+Deno.test({ name: 'bun.net: allowHalfOpen drains replies after client FIN and closes both sides once', timeout: 10000 }, async () => {
     let serverReadyStateAfterEnd: number | undefined;
+    const serverEvents: string[] = [];
+    let clientCloses = 0;
     const listener = listen({
         hostname: '127.0.0.1',
         port: 0,
@@ -153,38 +154,44 @@ Deno.test({ name: 'bun.net: allowHalfOpen keeps the server socket writable after
                 socket.write(Buffer.from(chunk).toString());
             },
             end(socket) {
-                serverSawEnd = true;
                 serverReadyStateAfterEnd = socket.readyState;
-                socket.write('-ok');
-                socket.end();
+                serverEvents.push('end');
+                socket.write('-');
+                socket.end('ok');
+            },
+            close(socket) {
+                strictEqual(socket.readyState, -1);
+                serverEvents.push('close');
             },
         },
     });
-    const received: string[] = [];
-    let closed = false;
+    let received = '';
     try {
         await connect({
             hostname: '127.0.0.1',
             port: listener.port,
+            allowHalfOpen: true,
             socket: {
                 open(sock) {
                     sock.write('abc');
                 },
                 data(sock, chunk) {
-                    received.push(decode(chunk));
-                    if (received.length === 1) sock.end();
+                    received += decode(chunk);
+                    if (received === 'abc') sock.shutdown();
                 },
-                close() {
-                    closed = true;
+                close(socket) {
+                    strictEqual(socket.readyState, -1);
+                    clientCloses++;
                 },
             },
         });
-        await until(() => closed, 'client close');
-        ok(serverSawEnd);
+        await until(() => clientCloses > 0 && serverEvents.includes('close'), 'both half-open sides close');
         strictEqual(serverReadyStateAfterEnd, 1);
-        strictEqual(received.join(''), 'abc-ok');
+        deepStrictEqual(serverEvents, ['end', 'close']);
+        strictEqual(clientCloses, 1);
+        strictEqual(received, 'abc-ok');
     } finally {
-        listener.stop();
+        listener.stop(true);
     }
 });
 
