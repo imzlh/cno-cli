@@ -248,6 +248,37 @@ Deno.test('node24 stream: corked writes use writev and drain before callbacks', 
     strictEqual(writable.writableNeedDrain, false);
 });
 
+Deno.test('node24 stream: ending a corked stream respects destruction and synchronous write failures', async () => {
+    const failure = new Error('write failed');
+    for (const destroyed of [true, false]) {
+        const events: string[] = [];
+        const writable = new Writable({
+            highWaterMark: 1,
+            write(chunk, _encoding, callback) {
+                events.push(`write:${chunk}`);
+                callback(failure);
+            },
+            final(callback) { events.push('final'); callback(); },
+        });
+        const record = (name: string) => (error?: Error | null) => {
+            if (destroyed) strictEqual((error as NodeJS.ErrnoException).code, 'ERR_STREAM_DESTROYED');
+            else strictEqual(error, failure);
+            events.push(name);
+        };
+        writable.on('error', record('error'));
+        writable.on('close', () => events.push('close'));
+        writable.cork();
+        writable.write('a', record('a'));
+        if (destroyed) writable.destroy();
+        writable.end(record('end'));
+        if (!destroyed) strictEqual(writable.write('b', record('b')), false);
+        await new Promise(resolve => setImmediate(resolve));
+        deepStrictEqual(events, destroyed ? ['a', 'end', 'close'] : ['write:a', 'a', 'b', 'end', 'error', 'close']);
+        strictEqual(writable.writableLength, 0);
+        strictEqual(writable.writableNeedDrain, false);
+    }
+});
+
 Deno.test('node24 stream: duplexPair applies directional options', () => {
     const [first, second] = duplexPair({
         allowHalfOpen: false,

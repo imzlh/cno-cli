@@ -57,27 +57,97 @@ Deno.test('stream: pipeline callback receives error on transform failure', async
 });
 
 Deno.test('stream: _read errors update readable state and respect autoDestroy', async () => {
-    for (const autoDestroy of [true, false]) {
-        const failure = new Error(`read-${autoDestroy}`);
-        const events: string[] = [];
-        const readable = new Readable({
-            autoDestroy,
-            read() {
-                events.push('read');
-                throw failure;
-            },
-        });
-        const errorEvent = new Promise<Error>(resolve => readable.once('error', resolve));
-        const closeEvent = new Promise<void>(resolve => readable.once('close', resolve));
-        readable.resume();
-        strictEqual(await errorEvent, failure);
-        if (autoDestroy) await closeEvent;
-        strictEqual(readable.errored, failure);
-        strictEqual(readable.readable, false);
-        strictEqual(readable.readableAborted, true);
-        strictEqual(readable.destroyed, autoDestroy);
-        strictEqual(readable.closed, autoDestroy);
-        deepStrictEqual(events, ['read']);
+    for (const Stream of [Readable, Duplex]) {
+        for (const autoDestroy of [true, false]) {
+            const failure = new Error('read failed');
+            const events: string[] = [];
+            const readable = new Stream({
+                autoDestroy,
+                read() {
+                    this.push('a');
+                    this.push('b');
+                    throw failure;
+                },
+            });
+            readable.on('error', error => {
+                strictEqual(error, failure);
+                events.push('error');
+            });
+            readable.on('data', chunk => events.push(`data:${chunk}`));
+            await new Promise<void>(resolve => readable.once(autoDestroy ? 'close' : 'error', () => resolve()));
+            strictEqual(readable.errored, failure);
+            strictEqual(readable.readable, false);
+            strictEqual(readable.readableAborted, true);
+            strictEqual(readable.destroyed, autoDestroy);
+            strictEqual(readable.closed, autoDestroy);
+            strictEqual(readable.readableLength, 0);
+            strictEqual(readable.readableDidRead, autoDestroy);
+            deepStrictEqual(events, autoDestroy ? ['data:a', 'data:b', 'error'] : ['error']);
+        }
+    }
+});
+
+Deno.test('stream: teardown keeps the original failure and emits at most one error', async () => {
+    const failure = new Error('stream failed');
+    const cleanup = new Error('cleanup failed');
+    for (const Stream of [Readable, Duplex]) {
+        for (const autoDestroy of [false, true]) {
+            const events: string[] = [];
+            const stream = new Stream({
+                autoDestroy,
+                read() { throw failure; },
+                destroy(error, callback) {
+                    events.push(`destroy:${error?.message}`);
+                    callback(cleanup);
+                },
+            });
+            stream.on('error', error => {
+                strictEqual(error, autoDestroy ? cleanup : failure);
+                events.push('error');
+                if (!autoDestroy) stream.destroy(cleanup);
+            });
+            const closed = new Promise<void>(resolve => stream.once('close', resolve));
+            stream.read();
+            events.push('returned');
+            await closed;
+            strictEqual(stream.errored, failure);
+            deepStrictEqual(events, autoDestroy
+                ? ['destroy:stream failed', 'returned', 'error']
+                : ['error', 'destroy:cleanup failed', 'returned']);
+        }
+    }
+    for (const Stream of [Writable, Duplex]) {
+        for (const [hookError, pending] of [[null, false], [cleanup, false], [cleanup, true]] as const) {
+            const events: string[] = [];
+            let completeWrite: (() => void) | undefined;
+            const stream = new Stream({
+                write(_chunk, _encoding, callback) { completeWrite = callback; },
+                final(callback) {
+                    events.push('final');
+                    callback(failure);
+                },
+                destroy(error, callback) {
+                    events.push(`destroy:${error?.message}`);
+                    callback(hookError);
+                },
+            });
+            stream.on('error', error => {
+                strictEqual(error, hookError);
+                events.push('error');
+            });
+            stream.on('close', () => events.push('close'));
+            if (pending) stream.write('pending', () => events.push('write'));
+            stream.end((error?: Error | null) => {
+                strictEqual(error, failure);
+                events.push('end');
+            });
+            completeWrite?.();
+            await new Promise(resolve => setImmediate(resolve));
+            strictEqual(stream.errored, failure);
+            deepStrictEqual(events, pending
+                ? ['write', 'final', 'end', 'destroy:stream failed', 'error', 'close']
+                : ['final', 'destroy:stream failed', ...(hookError ? ['error'] : []), 'close', 'end']);
+        }
     }
 });
 
@@ -191,6 +261,16 @@ Deno.test('stream: iteration reports an asynchronous cleanup failure after the l
     deepStrictEqual(await iterator.next(), { value: 1, done: false });
     await rejects(iterator.next(), (error: unknown) => error === failure);
     strictEqual(stream.closed, true);
+
+    const original = new Error('original failure');
+    for (const hookError of [null, failure]) {
+        const readable = new Readable({
+            read() { throw original; },
+            destroy(_error, callback) { callback(hookError); },
+        });
+        await rejects(readable[Symbol.asyncIterator]().next(), (error: unknown) => error === (hookError ?? original));
+        strictEqual(readable.errored, original);
+    }
 });
 
 Deno.test('stream: async iterator does not retain an error listener after close', async () => {
