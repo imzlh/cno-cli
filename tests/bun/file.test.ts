@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { findPositiveSizePseudoFile, withDescriptor } from '../_helpers/bun-file';
 import { shadowBufferGetters } from '../_helpers/bun-parser';
 import { withTempDir, withTempPath } from '../_helpers/temp';
+import { withTimeout } from '../_helpers/timeout';
 
 function stagingFiles(): string[] {
     return [...Deno.readDirSync(tmpdir())]
@@ -797,6 +798,34 @@ Deno.test('bun: failed Response streams preserve existing files and clean stagin
             },
         }));
         await rejects(() => write(path, response), /input failed/);
+        await withDescriptor(path, 'r', async fd => {
+            for (const destination of [path, fd]) {
+                const cleanup = Promise.withResolvers<void>();
+                let cancelled: unknown;
+                const stream = new ReadableStream({
+                    start(controller) {
+                        controller.enqueue(new Uint8Array([1]));
+                        controller.enqueue({});
+                    },
+                    cancel(reason) {
+                        cancelled = reason;
+                        if (destination === fd) throw new Error('cancel failed');
+                        return cleanup.promise;
+                    },
+                });
+                try {
+                    await rejects(withTimeout(write(destination, stream), 2000, 'write waited for cancellation'), (error: unknown) => {
+                        strictEqual(error, cancelled);
+                        return destination === fd
+                            ? error instanceof Error && 'code' in error && error.code === 'EBADF'
+                            : error instanceof TypeError;
+                    });
+                    strictEqual(stream.locked, false);
+                } finally {
+                    cleanup.resolve();
+                }
+            }
+        });
         strictEqual(await file(path).text(), 'original');
         deepStrictEqual([...Deno.readDirSync(root)].map(entry => entry.name), ['output.bin']);
         deepStrictEqual(stagingFiles(), []);
