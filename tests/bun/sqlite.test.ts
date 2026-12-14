@@ -419,9 +419,16 @@ Deno.test('bun:sqlite cache eviction remains usable but closes with its database
         strictEqual(cached.isFinalized, true);
         deepStrictEqual(evicted.get(), { value: 1 });
 
+        Database.MAX_QUERY_CACHE_SIZE = 0;
+        const native = db.query('SELECT 3').native;
+        db.query('SELECT 3').finalize();
+        db.clearQueryCache();
+        strictEqual(native.expand(), 'SELECT 3');
+
         db.close();
         strictEqual(evicted.isFinalized, true);
         strictEqual(cached.isFinalized, true);
+        strictEqual(native.expand(), '');
         throws(() => evicted.get(), /Database has closed/);
     } finally {
         Database.MAX_QUERY_CACHE_SIZE = previousLimit;
