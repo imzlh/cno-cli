@@ -46,7 +46,7 @@ function httpGet(url: string): Promise<{ status: number; body: string; headers: 
 }
 
 function requestTunnel(
-    options: http.RequestOptions,
+    req: http.ClientRequest,
     event: 'upgrade' | 'connect',
     inspect: { header?: string; information?: boolean },
 ): Promise<{ status: number; header: http.IncomingHttpHeaders[string]; head: string; echo: string; infoCount: number }> {
@@ -62,7 +62,6 @@ function requestTunnel(
                 ? `${event === 'upgrade' ? 'upgraded' : 'connected'} socket timed out`
                 : `${event} response timed out`));
         }, 3000);
-        const req = http.request(options);
         if (inspect.information) req.on('information', () => {
             infoCount++;
         });
@@ -531,7 +530,7 @@ Deno.test({ name: 'http: client emits upgrade for 101 response with head', timeo
         });
     });
     await withTcpServer(server, async (port) => {
-        const result = await requestTunnel({
+        const result = await requestTunnel(http.request({
             host: '127.0.0.1',
             port,
             path: '/',
@@ -539,7 +538,7 @@ Deno.test({ name: 'http: client emits upgrade for 101 response with head', timeo
                 Connection: 'Upgrade',
                 Upgrade: 'websocket',
             },
-        }, 'upgrade', { header: 'upgrade' });
+        }), 'upgrade', { header: 'upgrade' });
 
         strictEqual(result.status, 101);
         strictEqual(result.header, 'websocket');
@@ -551,8 +550,12 @@ Deno.test({ name: 'http: client emits upgrade for 101 response with head', timeo
 // --- http: client CONNECT keeps socket + leftover head ---------------------
 
 Deno.test({ name: 'http: client emits connect for CONNECT response with head', timeout: 10000 }, async () => {
+    let requestHead = '';
     const server = net.createServer((socket) => {
-        socket.once('data', () => {
+        const readHead = (data: Buffer) => {
+            requestHead += data.toString();
+            if (!requestHead.includes('\r\n\r\n')) return;
+            socket.off('data', readHead);
             socket.write('HTTP/1.1 200 Connection');
             setTimeout(() => {
                 socket.write(' Established\r\nProxy-Agent: cno\r\n\r');
@@ -563,20 +566,31 @@ Deno.test({ name: 'http: client emits connect for CONNECT response with head', t
                     });
                 }, 10);
             }, 10);
-        });
+        };
+        socket.on('data', readHead);
     });
     await withTcpServer(server, async (port) => {
-        const result = await requestTunnel({
-            host: '127.0.0.1',
-            port,
-            method: 'CONNECT',
-            path: 'example.com:443',
-        }, 'connect', { header: 'proxy-agent' });
+        const url = new URL(`http://127.0.0.1:${port}/example.com:443`);
+        const cases: [http.RequestOptions, string, string | undefined][] = [
+            [{}, 'example.com:443', 'example.com:443'],
+            [{ path: '/explicit', headers: { Host: 'custom' } }, '/explicit', 'custom'],
+            [{ setHost: false }, 'example.com:443', undefined],
+            [{ path: '', defaultPort: String(port) }, '/', `127.0.0.1:${port}`],
+        ];
+        for (const [options, target, host] of cases) {
+            requestHead = '';
+            const req = http.request(url, { method: 'connect', ...options });
+            strictEqual(req.path, target);
+            strictEqual(req.getHeader('host'), host);
+            const result = await requestTunnel(req, 'connect', { header: 'proxy-agent' });
 
-        strictEqual(result.status, 200);
-        strictEqual(result.header, 'cno');
-        strictEqual(result.head, 'TUNNEL');
-        strictEqual(result.echo, 'echo:ping');
+            ok(requestHead.startsWith(`CONNECT ${target} HTTP/1.1\r\n`));
+            strictEqual(/^Host: (.*)$/im.exec(requestHead)?.[1], host);
+            strictEqual(result.status, 200);
+            strictEqual(result.header, 'cno');
+            strictEqual(result.head, 'TUNNEL');
+            strictEqual(result.echo, 'echo:ping');
+        }
     });
 });
 
@@ -593,12 +607,12 @@ Deno.test({ name: 'http: client CONNECT treats first 1xx response as tunnel head
         });
     });
     await withTcpServer(server, async (port) => {
-        const result = await requestTunnel({
+        const result = await requestTunnel(http.request({
             host: '127.0.0.1',
             port,
             method: 'CONNECT',
             path: 'example.com:443',
-        }, 'connect', { information: true });
+        }), 'connect', { information: true });
 
         strictEqual(result.status, 100);
         strictEqual(result.infoCount, 0);
