@@ -94,6 +94,47 @@ Deno.test('module: createRequire from filenames, directory paths and file URLs l
     });
 });
 
+Deno.test('module: findPackageJSON distinguishes package roots from nested file scopes without invoking hooks', () => {
+    return withTempDir('node-module-find-package', (root) => {
+        const entry = path.join(root, 'entry.mjs');
+        const base = pathToFileURL(entry);
+        const host = path.join(root, 'package.json');
+        const dependency = path.join(root, 'node_modules', 'lookup-dep');
+        const scoped = path.join(root, 'node_modules', '@lookup', 'scoped');
+        const nested = path.join(dependency, 'nested');
+        const target = path.join(nested, 'main.mjs');
+        const manifest = path.join(dependency, 'package.json');
+        const nestedManifest = path.join(nested, 'package.json');
+        Deno.mkdirSync(nested, { recursive: true });
+        Deno.mkdirSync(scoped, { recursive: true });
+        Deno.writeTextFileSync(host, JSON.stringify({ name: 'lookup-host', exports: './entry.mjs' }));
+        Deno.writeTextFileSync(manifest, JSON.stringify({ exports: './nested/main.mjs' }));
+        Deno.writeTextFileSync(path.join(scoped, 'package.json'), '{}');
+        Deno.writeTextFileSync(nestedManifest, '{}');
+        Deno.writeTextFileSync(target, 'throw new Error("must not evaluate the target");');
+
+        const hooks = module.registerHooks({ resolve() { throw new Error('unexpected resolve hook'); } });
+        try {
+            strictEqual(module.findPackageJSON('lookup-host', entry), host);
+            strictEqual(module.findPackageJSON('lookup-dep', base.href), manifest);
+            strictEqual(module.findPackageJSON('lookup-dep/nested/main.mjs', base), manifest);
+            strictEqual(module.findPackageJSON('@lookup/scoped/unexported', entry), path.join(scoped, 'package.json'));
+            strictEqual(module.findPackageJSON('./node_modules/lookup-dep/nested/main.mjs', base), nestedManifest);
+            strictEqual(module.findPackageJSON('./node_modules/lookup-dep/nested/', entry), nestedManifest);
+            strictEqual(Module.findPackageJSON(pathToFileURL(target)), nestedManifest);
+            strictEqual(module.findPackageJSON(pathToFileURL(target).href, base), nestedManifest);
+            if (path.sep === '/') strictEqual(module.findPackageJSON(target, base.href), nestedManifest);
+            throws(() => module.findPackageJSON('./missing.mjs', base), { code: 'ERR_MODULE_NOT_FOUND' });
+            throws(() => module.findPackageJSON('fs', base), { code: 'ERR_MODULE_NOT_FOUND' });
+            throws(() => module.findPackageJSON('.bad-name', base), { code: 'ERR_INVALID_MODULE_SPECIFIER' });
+            throws(() => module.findPackageJSON('node:fs', base), { code: 'ERR_INVALID_URL_SCHEME' });
+            throws(() => module.findPackageJSON('./entry.mjs'), { code: 'ERR_UNSUPPORTED_RESOLVE_REQUEST' });
+        } finally {
+            hooks.deregister();
+        }
+    });
+});
+
 Deno.test('module: require.resolve searches the supplied filesystem directories', () => {
     return withTempDir('node-module-resolve-paths', (root) => {
         const searchDir = path.join(root, 'project');
