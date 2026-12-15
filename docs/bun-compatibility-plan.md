@@ -125,8 +125,9 @@ paths. Preserve existing Node builtin names and `--no-node` behavior.
    - an intentional stop/shutdown contract and error cleanup.
    First inspect what the host actually supports. Do not advertise placeholder
    lifecycle methods. Reject unsupported websocket/TLS/routes/hot-reload options
-   explicitly; do not silently accept them. Document any supported `stop`
-   limitation rather than implying force-close semantics the host lacks.
+   explicitly; do not silently accept them. `stop()` drains HTTP work and waits
+   for upgraded sockets. `stop(true)` closes active HTTP transports and flushes
+   the WebSocket close frame without waiting for a peer reply.
 6. Cover `run`, `eval`, cache/precache, lock/frozen behavior, CJS, workers, and
    relocated/offline `.jspack` execution for the initial builtin. Runtime-provided
    modules must not acquire a dependency on the original checkout or be copied

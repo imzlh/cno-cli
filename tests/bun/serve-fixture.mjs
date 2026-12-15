@@ -7,6 +7,7 @@ const bundled = await bundleTest('cno/src/bun/serve.ts', {
         const testUse = name => {
             if (name === 'engine') return nativeTypes;
             if (name === 'algorithm') return {};
+            if (name === 'evbus') return { get() {} };
             throw new Error('Unexpected native binding: ' + name);
         };`,
     },

@@ -1,6 +1,7 @@
-import { deepStrictEqual, notStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, notStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { serve } from 'bun';
 import { decodeUtf8, encodeUtf8 } from '../_helpers/bytes.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 async function waitFor(condition: () => boolean, message: string): Promise<void> {
     const deadline = Date.now() + 2000;
@@ -70,7 +71,6 @@ Deno.test({ name: 'bun.serve lifecycle: tracks concurrent handlers and response 
         await Promise.resolve();
         strictEqual(server.pendingRequests, 2);
         strictEqual(stopped, false);
-        throws(() => server.stop(true), /forceful stop is unsupported/);
 
         release.resolve();
         strictEqual(await (await held).text(), 'released');
@@ -93,6 +93,85 @@ Deno.test({ name: 'bun.serve lifecycle: tracks concurrent handlers and response 
         try { body?.close(); } catch {}
         await server.stop();
         await observer.stop();
+    }
+});
+
+Deno.test({ name: 'bun.serve lifecycle: stop escalates while a handler and a WebSocket are active', timeout: 6000 }, async () => {
+    const entered = Promise.withResolvers<Request>();
+    const release = Promise.withResolvers<Response>();
+    const echo = Promise.withResolvers<string>();
+    const closed = Promise.withResolvers<CloseEvent>();
+    const server = serve({
+        hostname: '127.0.0.1', port: 0,
+        fetch(request, current) {
+            if (current.upgrade(request)) return;
+            entered.resolve(request);
+            return release.promise;
+        },
+        websocket: { message(socket, message) { socket.send(message); } },
+    });
+    const socket = new WebSocket(`ws://127.0.0.1:${server.port}/`);
+    socket.onmessage = event => echo.resolve(event.data);
+    socket.onclose = closed.resolve;
+    try {
+        await new Promise<void>((resolve, reject) => {
+            socket.onopen = () => resolve();
+            socket.onerror = reject;
+        });
+        const pending = rejects(fetch(server.url));
+        const request = await entered.promise;
+        let stopped = false;
+        const graceful = server.stop().then(() => { stopped = true; });
+        socket.send('still open');
+        strictEqual(await withTimeout(echo.promise, 1500), 'still open');
+        strictEqual(stopped, false);
+        strictEqual(server.pendingRequests, 1);
+        strictEqual(server.pendingWebSockets, 1);
+
+        await withTimeout(Promise.all([server.stop(true), graceful, pending]), 2000, 'force stop waited for the handler');
+        strictEqual(request.signal.aborted, true);
+        strictEqual(server.pendingRequests, 0);
+        strictEqual(server.pendingWebSockets, 0);
+        const event = await withTimeout(closed.promise, 1000);
+        strictEqual(event.code, 1001);
+        strictEqual(event.reason, 'Server closed');
+    } finally {
+        release.resolve(new Response('late'));
+        socket.close();
+        await server.stop(true);
+    }
+});
+
+Deno.test({ name: 'bun.serve lifecycle: force stop flushes a queued close without a peer reply', timeout: 5000 }, async () => {
+    const opened = Promise.withResolvers<void>();
+    const closes: [number, string][] = [];
+    const server = serve({
+        hostname: '127.0.0.1', port: 0,
+        fetch(request, current) { current.upgrade(request); },
+        websocket: {
+            open(socket) {
+                socket.send('ok');
+                socket.close(3003, 'bye');
+                opened.resolve();
+            },
+            close(_socket, code, reason) { closes.push([code, reason]); },
+        },
+    });
+    const peer = await Deno.connect({ hostname: '127.0.0.1', port: server.port });
+    try {
+        await peer.write(encodeUtf8('GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+            + 'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n'));
+        await withTimeout(opened.promise, 1500);
+        const stop = server.stop(true);
+        strictEqual(server.stop(true), stop);
+        await withTimeout(stop, 1500);
+        deepStrictEqual(closes, [[3003, 'bye']]);
+        const received = await withTimeout(new Response(peer.readable).bytes(), 1000);
+        const headerEnd = decodeUtf8(received).indexOf('\r\n\r\n') + 4;
+        deepStrictEqual([...received.subarray(headerEnd)], [0x81, 2, ...encodeUtf8('ok'), 0x88, 5, 0x0b, 0xbb, ...encodeUtf8('bye')]);
+    } finally {
+        peer.close();
+        await server.stop(true);
     }
 });
 

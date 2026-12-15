@@ -428,6 +428,7 @@ only a missing *value* is graceful, a missing bus is a broken install.
 | `cno.inspector` | `bridge` / `networkHooks` | CLI inspector → node `inspector`, node network debug |
 | `cno.node` | `httpInternals` | bootstrap → node `http.Server` binding |
 | `cno.http` | `createBunHttpClient` | Deno HTTP bootstrap → `Bun.fetch` proxy and TLS configuration |
+| `cno.http` | `stopBunServer` | Deno server adapter → `Bun.serve` drain and force-close controls |
 | `cno.wasm` | `nativeBindings` | WebAssembly ↔ CTS native extern identities and function wrappers |
 | `cno.args` | `surface` / `refresh` | cts args state ↔ node `process` argv |
 | `cts.internal` | `bridge`, event `bridge-ready` | cts → cno module interop |
