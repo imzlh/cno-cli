@@ -6,16 +6,20 @@ const ssl = import.meta.use('ssl');
 const engine = import.meta.use('engine');
 
 Deno.test({ name: 'bun.fetch: explicit proxy, NO_PROXY, redirects and streaming bodies share one request lifetime', timeout: 15000 }, async () => {
-    const savedNoProxy = Deno.env.get('NO_PROXY');
-    const savedLowerNoProxy = Deno.env.get('no_proxy');
+    const savedEnv = ['NO_PROXY', 'no_proxy', 'http_proxy'].map(name => [name, Deno.env.get(name)] as const);
     const hits: string[] = [];
     let stream!: ReadableStreamDefaultController<Uint8Array>;
-    const origin = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} }, () => new Response('origin'));
+    const origin = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} }, request => {
+        if (new URL(request.url).pathname === '/to-proxy') return Response.redirect(`${otherHost}/proxied`, 302);
+        return new Response('origin');
+    });
     const target = `http://127.0.0.1:${(origin.addr as Deno.NetAddr).port}`;
+    const otherHost = `http://localhost:${(origin.addr as Deno.NetAddr).port}`;
     const proxy = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} }, async request => {
         const path = new URL(request.url).pathname;
         hits.push(`${request.method}:${path}`);
         if (path === '/redirect') return new Response(null, { status: 302, headers: { location: `${target}/stream` } });
+        if (path === '/to-origin') return Response.redirect(`${target}/direct`, 302);
         if (path === '/stream') {
             return new Response(new ReadableStream<Uint8Array>({
                 start(controller) {
@@ -57,13 +61,38 @@ Deno.test({ name: 'bun.fetch: explicit proxy, NO_PROXY, redirects and streaming 
         Deno.env.set('NO_PROXY', '*');
         strictEqual(await (await bunFetch(`${target}/direct`, { proxy: proxyUrl } as never)).text(), 'origin');
         strictEqual(hits.length, 4);
-        await rejects(bunFetch(target, { proxy: { url: proxyUrl, respectNoProxy: false } } as never), /respectNoProxy/);
+        const forced = await bunFetch(`${target}/forced`, { proxy: { url: proxyUrl, respectNoProxy: false } } as never);
+        strictEqual((await forced.json()).from, 'proxy');
+        Deno.env.set('no_proxy', '127.0.0.1');
+        const bypass = await bunFetch(`${otherHost}/to-origin`, { proxy: { url: proxyUrl, respectNoProxy: true } } as never);
+        strictEqual(await bypass.text(), 'origin');
+        strictEqual(bypass.redirected, true);
+        const proxied = await bunFetch(new Request(`${target}/to-proxy`), { proxy: new URL(proxyUrl) } as never);
+        strictEqual((await proxied.json()).from, 'proxy');
+        strictEqual(proxied.redirected, true);
+        deepStrictEqual(hits.slice(4), ['GET:/forced', 'GET:/to-origin', 'GET:/proxied']);
+
+        Deno.env.set('NO_PROXY', '');
+        Deno.env.set('no_proxy', '');
+        Deno.env.set('http_proxy', proxyUrl);
+        strictEqual((await (await bunFetch(`${target}/tls-only`, { tls: {} } as never)).json()).from, 'proxy');
+        strictEqual(await (await bunFetch(target, { proxy: false } as never)).text(), 'origin');
+        strictEqual(await (await bunFetch(target, { proxy: false, tls: {} } as never)).text(), 'origin');
+        deepStrictEqual(hits.slice(7), ['GET:/tls-only']);
+        const client = Deno.createHttpClient({ proxy: { url: proxyUrl } });
+        try {
+            await rejects(bunFetch(target, { proxy: false, client } as never), /host client cannot be combined/);
+            strictEqual((await (await bunFetch(target, { client } as never)).json()).from, 'proxy');
+        } finally {
+            client.close();
+        }
+        await rejects(bunFetch(target, { proxy: { url: proxyUrl, respectNoProxy: 'false' } } as never), /respectNoProxy/);
         await rejects(bunFetch(target, { proxy: { url: proxyUrl, headers: { 'x-proxy': 'unsupported' } } } as never), /proxy headers/);
     } finally {
-        if (savedNoProxy === undefined) Deno.env.delete('NO_PROXY');
-        else Deno.env.set('NO_PROXY', savedNoProxy);
-        if (savedLowerNoProxy === undefined) Deno.env.delete('no_proxy');
-        else Deno.env.set('no_proxy', savedLowerNoProxy);
+        for (const [name, value] of savedEnv) {
+            if (value === undefined) Deno.env.delete(name);
+            else Deno.env.set(name, value);
+        }
         await Promise.all([origin.shutdown(), proxy.shutdown()]);
     }
 });
