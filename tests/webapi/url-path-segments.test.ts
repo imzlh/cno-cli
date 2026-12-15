@@ -135,6 +135,7 @@ Deno.test('URL: file drive letter survives dot segments and empty segments', () 
     strictEqual(new URL('file:///C:/../..').pathname, '/C:/');
     strictEqual(new URL('file:///C:/a/../b').pathname, '/C:/b');
     strictEqual(new URL('../../x', 'file:///C:/a/b').href, 'file:///C:/x');
+    strictEqual(new URL('../x', 'file:///C:').href, 'file:///C:/x');
     // The path-start state preserves the base's drive for an absolute reference.
     strictEqual(new URL('/x', 'file:///C:/dir/f.txt').href, 'file:///C:/x');
     // ...and empty segments survive alongside the drive.
@@ -167,4 +168,77 @@ Deno.test('URL: file pathname setter normalizes Windows separators', () => {
     u.pathname = 'D:' + '\\' + 'docs' + '\\' + 'project' + '\\' + 'main.ts';
     strictEqual(u.href, 'file:///D:/docs/project/main.ts');
     strictEqual(u.pathname, '/D:/docs/project/main.ts');
+});
+
+Deno.test('URL: non-special URLs preserve an omitted pathname', () => {
+    for (const input of ['socks5://127.0.0.1:1080', 'foo://', 'foo://host?x#f', 'constructor://Mixed.Host']) {
+        const url = new URL(input);
+        strictEqual(url.pathname, '');
+        url.protocol = 'https';
+        strictEqual(url.href, input);
+    }
+    for (const input of ['socks5://127.0.0.1:1080/', 'foo://host/', 'foo:///']) {
+        const url = new URL(input);
+        strictEqual(url.pathname, '/');
+        strictEqual(url.href, input);
+    }
+    for (const input of ['foo://', 'foo:///x', 'foo:/x']) {
+        const url = new URL(input);
+        url.pathname = '';
+        strictEqual(url.pathname, '/');
+        strictEqual(url.href, input === 'foo:/x' ? 'foo:/' : 'foo:///');
+    }
+    const hostless = new URL('foo:/a/..//foo');
+    strictEqual(hostless.pathname, '//foo');
+    strictEqual(hostless.href, 'foo:/.//foo');
+});
+
+Deno.test('URL: non-special path and query mutations retain explicit path state', () => {
+    const url = new URL('foo://host?old#fragment');
+    strictEqual(new URL('', url).href, 'foo://host?old');
+    strictEqual(new URL('#next', url).href, 'foo://host?old#next');
+    strictEqual(new URL('?', url).href, 'foo://host?');
+    strictEqual(new URL('/', url).href, 'foo://host/');
+    url.pathname = '';
+    strictEqual(url.href, 'foo://host?old#fragment');
+    url.pathname = '/next';
+    strictEqual(url.href, 'foo://host/next?old#fragment');
+    url.search = '??q=1#part';
+    const params = url.searchParams;
+    strictEqual(params.get('?q'), '1#part');
+    strictEqual(url.href, 'foo://host/next??q=1%23part#fragment');
+    url.search = '';
+    strictEqual(params.size, 0);
+    params.set('q', '1');
+    strictEqual(url.href, 'foo://host/next?q=1#fragment');
+});
+
+Deno.test('URL: empty non-special authorities reject userinfo and ports', () => {
+    for (const input of ['foo://@/x', 'foo://@?q', 'foo://:80']) {
+        strictEqual(URL.canParse(input), false, input);
+    }
+    for (const input of ['foo:///x', 'foo://']) {
+        for (const [property, value] of [['username', 'user'], ['password', 'pass'], ['port', '9']] as const) {
+            const url = new URL(input);
+            url[property] = value;
+            strictEqual(url.href, input);
+        }
+    }
+    const url = new URL('foo://Mixed.Host:9/x');
+    url.hostname = 'Changed.Host/path';
+    strictEqual(url.href, 'foo://Changed.Host:9/x');
+    url.host = 'Final.Host:10';
+    url.hostname = 'ignore:11';
+    strictEqual(url.href, 'foo://Final.Host:10/x');
+    for (const base of ['foo://name@Host/x', 'foo://Host:123/x']) {
+        for (const property of ['host', 'hostname'] as const) {
+            const unchanged = new URL(base);
+            unchanged[property] = '';
+            strictEqual(unchanged.href, base);
+        }
+    }
+    const colon = new URL('foo://Host/x');
+    colon.host = ':10';
+    colon.hostname = ':10';
+    strictEqual(colon.href, 'foo://Host/x');
 });

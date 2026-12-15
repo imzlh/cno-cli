@@ -6,12 +6,36 @@ Heimdall targets under 100 MB of resident memory for the gateway and eview
 desktop together. Track library compatibility and observable runtime behavior here.
 
 - [ ] Load static ESM dependencies in the eview page realm through the same
-  `ResourceProvider` as the entry module. A relative import from an entry served
-  by the provider bypasses it and attempts a network request; a static `file:`
+  `ResourceProvider` as the entry module. With the local `build-webapi` host,
+  serving `main.mjs` and importing `./dep.mjs` reaches the provider only for
+  `main.mjs`, then attempts a network request for `dep.mjs`. A static `file:`
   import fails with `TypeError: module belongs to another context`. Heimdall's
   browser assets need a page-owned module graph. The eview script runner must
   await dependency preparation, bind each request in the page context and cancel
   pending loads on close. Keep the QuickJS context ownership check intact.
+- [x] Preserve the permission error when a Worker cannot import a file. An
+  earlier staged CNO 1.1.0 build wrapped `Requires read access` in
+  `Cannot resolve ...` for `import(fileURL)`. Rechecked with the current staged
+  CNO 1.1.0 (`CTS d361cf772c17`), `tests/webapi/worker.test.ts` passes, including
+  `Worker: deno permissions none denies host capabilities`. The denied access
+  stays denied, and importing a parent-created Blob succeeds.
+- [x] Preserve empty pathnames and `href` serialization for non-special URLs.
+  An earlier staged CNO 1.1.0 build serialized
+  `new URL("socks5://127.0.0.1:1080")` as
+  `socks5://127.0.0.1:1080/` with pathname `/`. Rechecked with the current
+  staged CNO 1.1.0 (`CTS d361cf772c17`), both CNO and Deno 2.9.8 preserve
+  `socks5://127.0.0.1:1080` with an empty pathname. `tests/web/proxy-ssr.test.tsx`
+  and the full Heimdall verification pass.
+- [ ] Diagnose and handle detached nested scroll offsets during page snapshots.
+  Native X11 desktop smoke reaches eview snapshot capture and intermittently
+  fails with `PageSnapshotError::InvalidInput: invalid nested scroll state`.
+  `page_snapshot_capture.cpp` collects only elements in the current document,
+  while `page_view.cpp` filters saved nested offsets through
+  `DocumentSession::contains`, which can still resolve detached nodes. A later
+  run creates the context menu and sets `aria-expanded=true`, but eview reports
+  a `0x0` bounding box after ten seconds. The exact offending node/offset was
+  not captured, so add native trace or reject stale detached offsets before
+  changing Heimdall scroll behavior. Diagnose the separate menu layout failure.
 
 The staged Linux runtime passed the time zone, Ed25519, streaming fetch,
 shutdown, HTTP/WebSocket routing and Worker regressions. Heimdall's calendar,
