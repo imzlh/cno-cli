@@ -98,9 +98,11 @@ class GitHub:
     def __init__(self, token: str):
         self.token = token.strip()
 
-    def request(self, path: str) -> tuple[int, bytes, dict[str, str]]:
+    def request(self, path: str, *, method: str = "GET") -> tuple[int, bytes, dict[str, str]]:
         request = urllib.request.Request(
             API + path,
+            data=b"" if method != "GET" else None,
+            method=method,
             headers={
                 "Accept": "application/vnd.github+json",
                 "Authorization": f"Bearer {self.token}",
@@ -588,6 +590,7 @@ def main() -> None:
     mode.add_argument("--logs", action="store_true")
     mode.add_argument("--start", action="store_true")
     mode.add_argument("--diagnostics", nargs=2, metavar=("REPOSITORY", "RUN_ID"))
+    mode.add_argument("--rerun", nargs=2, metavar=("REPOSITORY", "RUN_ID"))
     parser.add_argument("--token-file", type=Path, help="Read the token inside the script without displaying it")
     args = parser.parse_args()
     if args.check:
@@ -601,6 +604,16 @@ def main() -> None:
         if repository not in WORKFLOWS or not run_id.isdigit() or args.token_file is None:
             parser.error("--diagnostics requires a known repository, numeric run ID, and --token-file")
         collect_failure_diagnostics(GitHub(args.token_file.read_text()), repository, int(run_id))
+    elif args.rerun:
+        repository, run_id = args.rerun
+        if repository not in WORKFLOWS or not run_id.isdigit() or args.token_file is None:
+            parser.error("--rerun requires a known repository, numeric run ID, and --token-file")
+        client = GitHub(args.token_file.read_text())
+        status, body, _ = client.request(
+            f"/repos/{OWNER}/{repository}/actions/runs/{run_id}/rerun", method="POST")
+        if status != 201:
+            raise RuntimeError(f"GitHub rerun request returned HTTP {status}: {body.decode(errors='replace')}")
+        print(f"Requested a fresh run of {repository} Actions run {run_id}.")
     else:
         if Path.cwd().resolve() != ROOT:
             raise RuntimeError(f"Run from the repository root: cd {ROOT}")
