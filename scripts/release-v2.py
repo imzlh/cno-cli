@@ -337,7 +337,8 @@ def prepare_and_push(client: GitHub, token_file: Path) -> dict[str, str]:
     link_revisions = {path: revisions[repository] for repository, path in SUBMODULES.items()}
     revisions["cno-cli"] = commit_and_push(
         "cno-cli", "release(v2): prepare v2.0.0 and repair Windows CI",
-        ("package.json", ".github/workflows/build.yml", ".github/workflows/release.yml",
+        ("package.json", ".github/actions/setup-macos/action.yml", ".github/workflows/build.yml",
+         ".github/workflows/ci.yml", ".github/workflows/release.yml",
          "tests/cts/fixtures/pack-command.ts",
          "scripts/release-v2.py", "circu.js", "cno", "cts", "http"), token_file,
         link_revisions=link_revisions)

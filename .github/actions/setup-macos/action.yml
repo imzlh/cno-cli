@@ -4,6 +4,8 @@ runs:
   using: composite
   steps:
     - shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: '1'
       run: |
         brew install cmake ninja pkgconf libffi sqlite openssl@3 zlib expat curl brotli nghttp2
         prefixes=""
