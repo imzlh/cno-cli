@@ -110,11 +110,24 @@ class GitHub:
                 "User-Agent": "cno-cli-release-v2",
             },
         )
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                return response.status, response.read(), dict(response.headers)
-        except urllib.error.HTTPError as error:
-            return error.code, error.read(), dict(error.headers)
+        for attempt in range(5):
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    return response.status, response.read(), dict(response.headers)
+            except urllib.error.HTTPError as error:
+                status, body, headers = error.code, error.read(), dict(error.headers)
+                if status not in {429, 500, 502, 503, 504} or attempt == 4:
+                    return status, body, headers
+            except OSError as error:
+                if attempt == 4:
+                    raise
+                status = None
+                body = str(error).encode()
+                headers = {}
+            delay = 2 ** (attempt + 1)
+            print(f"GitHub request to {path} failed transiently; retrying in {delay}s.", flush=True)
+            time.sleep(delay)
+        return status, body, headers
 
     def json(self, path: str) -> dict:
         status, body, _ = self.request(path)
