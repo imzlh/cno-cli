@@ -216,9 +216,14 @@ def check_branch(name: str, token_file: Path) -> str:
         staged_status = subprocess.run(["git", "-C", str(path), "diff", "--cached", "--quiet"]).returncode
         if staged_status != 0:
             raise RuntimeError(f"{name} has staged changes. Commit or unstage them before release")
-    git(name, "fetch", "--no-tags", "origin", BRANCH, token_file=token_file)
     current = git(name, "rev-parse", "HEAD")
-    remote = git(name, "rev-parse", "FETCH_HEAD")
+    remote_ref = git(name, "ls-remote", "origin", f"refs/heads/{BRANCH}", token_file=token_file).split()
+    if len(remote_ref) != 2:
+        raise RuntimeError(f"Could not resolve origin/{BRANCH} for {name}")
+    remote = remote_ref[0]
+    if name == "cno" or current != remote:
+        git(name, "fetch", "--no-tags", "origin", BRANCH, token_file=token_file)
+        remote = git(name, "rev-parse", "FETCH_HEAD")
     if name == "cno":
         if current != remote:
             print("cno checkout differs from remote; its release workflow will be committed from an isolated remote-based worktree.", flush=True)
