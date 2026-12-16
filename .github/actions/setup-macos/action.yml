@@ -7,11 +7,25 @@ runs:
       env:
         HOMEBREW_NO_AUTO_UPDATE: '1'
       run: |
-        brew install cmake ninja pkgconf libffi sqlite openssl@3 zlib expat curl brotli nghttp2
-        prefixes=""
-        for formula in libffi sqlite openssl@3 zlib expat curl brotli nghttp2; do
+        formulas=(cmake ninja pkgconf libffi sqlite openssl@3 zlib expat curl brotli nghttp2)
+        missing_formulas=()
+        for formula in "${formulas[@]}"; do
+          if ! brew list --versions "$formula" >/dev/null 2>&1; then
+            missing_formulas+=("$formula")
+          fi
+        done
+        if ((${#missing_formulas[@]})); then
+          brew install "${missing_formulas[@]}"
+        fi
+        openssl_prefix="$(brew --prefix openssl@3)"
+        prefixes="$openssl_prefix"
+        for formula in libffi sqlite zlib expat curl brotli nghttp2; do
           prefixes="${prefixes:+$prefixes;}$(brew --prefix "$formula")"
         done
-        prefixes="$prefixes;$(brew --prefix)"
+        cno_cflags="-I$openssl_prefix/include"
+        if [[ -n "${CFLAGS:-}" ]]; then
+          cno_cflags="$cno_cflags $CFLAGS"
+        fi
         printf 'CNO_CMAKE_PREFIX_PATH=%s\n' "$prefixes" >> "$GITHUB_ENV"
-        printf 'CNO_OPENSSL_ROOT_DIR=%s\n' "$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+        printf 'CNO_OPENSSL_ROOT_DIR=%s\n' "$openssl_prefix" >> "$GITHUB_ENV"
+        printf 'CFLAGS=%s\n' "$cno_cflags" >> "$GITHUB_ENV"
