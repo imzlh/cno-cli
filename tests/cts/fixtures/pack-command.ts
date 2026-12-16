@@ -755,7 +755,7 @@ Deno.test({ name: 'pack runtime: validates blob bounds and contains hostile modu
     const target = join(root, '..', `pack-path-traversal-${Date.now()}.json`);
     try {
         const payload = new TextEncoder().encode('{"safe":true}');
-        const hostileId = `pack:/../../../../../../${target.replace(/^\//, '')}`;
+        const hostileId = `pack:/../../../../../../${target.replaceAll('\\', '/').replace(/^\//, '')}`;
         const manifest: PackManifest = {
             entry: hostileId,
             modules: {
@@ -770,8 +770,8 @@ Deno.test({ name: 'pack runtime: validates blob bounds and contains hostile modu
         writeFileSync(hostilePack, encodePack(manifest, payload));
         // A container id is an opaque key, never a path, so a traversal id is
         // simply a module name: the entry loads from the blob (exit 0) and
-        // nothing is written outside the container. Measured both separator
-        // forms. `existsSync(target) === false` is the security property —
+        // nothing is written outside the container. The module id uses forward
+        // slashes on both host platforms. The missing target proves traversal did not escape —
         // do not relax it, and do not "fix" the exit code to expect a refusal.
         const hostileResult = await runCno([hostilePack], root);
         strictEqual(hostileResult.code, 0, hostileResult.output);
