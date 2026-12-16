@@ -168,13 +168,17 @@ def verify_token(client: GitHub, token_file: Path) -> None:
         client.json(f"/repos/{OWNER}/{repository}/actions/runs?per_page=1")
     for repository in WORKFLOWS:
         SSH_REPOSITORIES.add(repository)
+        push_source = "HEAD"
+        if repository == "cno":
+            git(repository, "fetch", "--no-tags", "origin", BRANCH, token_file=token_file)
+            push_source = git(repository, "rev-parse", "FETCH_HEAD")
         try:
-            git(repository, "push", "--dry-run", "origin", f"HEAD:refs/heads/{BRANCH}", token_file=token_file)
+            git(repository, "push", "--dry-run", "origin", f"{push_source}:refs/heads/{BRANCH}", token_file=token_file)
             print(f"{repository}: SSH Git access preflight passed.", flush=True)
         except RuntimeError as ssh_error:
             SSH_REPOSITORIES.discard(repository)
             try:
-                git(repository, "push", "--dry-run", "origin", f"HEAD:refs/heads/{BRANCH}", token_file=token_file)
+                git(repository, "push", "--dry-run", "origin", f"{push_source}:refs/heads/{BRANCH}", token_file=token_file)
                 print(f"{repository}: HTTPS Git access preflight passed.", flush=True)
             except RuntimeError as https_error:
                 raise RuntimeError(
@@ -344,6 +348,15 @@ def extract_archive(archive: Path, destination: Path) -> None:
         source.extractall(destination)
 
 
+def extract_log_download(archive: Path, destination: Path, name: str) -> None:
+    with archive.open("rb") as source:
+        signature = source.read(4)
+    if signature.startswith(b"PK\x03\x04"):
+        extract_archive(archive, destination / name)
+    else:
+        archive.replace(destination / f"{name}.log")
+
+
 def collect_failure_diagnostics(client: GitHub, repository: str, run_id: int) -> None:
     destination = STATE_DIR / "logs" / f"{repository}-{run_id}"
     destination.mkdir(parents=True, exist_ok=True)
@@ -355,7 +368,7 @@ def collect_failure_diagnostics(client: GitHub, repository: str, run_id: int) ->
         name = re.sub(r"[^A-Za-z0-9]+", "-", job["name"]).strip("-") or str(job["id"])
         archive = destination / f"{name}.zip"
         if client.download(f"/repos/{OWNER}/{repository}/actions/jobs/{job['id']}/logs", archive):
-            extract_archive(archive, destination / name)
+            extract_log_download(archive, destination, name)
     artifacts = client.json(f"/repos/{OWNER}/{repository}/actions/runs/{run_id}/artifacts?per_page=100")
     (destination / "artifacts.json").write_text(json.dumps(artifacts, indent=2))
     for artifact in artifacts.get("artifacts", []):
@@ -366,7 +379,7 @@ def collect_failure_diagnostics(client: GitHub, repository: str, run_id: int) ->
         name = re.sub(r"[^A-Za-z0-9]+", "-", artifact["name"]).strip("-") or str(artifact["id"])
         archive = destination / f"{name}.zip"
         if client.download(f"/repos/{OWNER}/{repository}/actions/artifacts/{artifact['id']}/zip", archive):
-            extract_archive(archive, destination / name)
+            extract_log_download(archive, destination, name)
     print(f"Failure diagnostics saved under {destination}", flush=True)
     recent_errors = []
     for path in destination.rglob("*.log"):
