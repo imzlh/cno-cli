@@ -1,5 +1,5 @@
 import { ok, strictEqual, throws } from 'node:assert';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createConfig } from '../../cts/src/config.ts';
 import { StepType, type Flow, type Step, type StepResult, type TarFile } from '../../cts/src/flow.ts';
@@ -52,7 +52,7 @@ function install(
     dist: { integrity?: string; shasum?: string },
     stats = { archiveCount: 0 },
     options: { requestedVersion?: string; registryVersion?: string; tarVersion?: string } = {},
-): { archiveCount: number; entry: string } {
+): { archiveCount: number; entry: string; manifestAtomicWrites: boolean[] } {
     const cacheDir = join(root, 'cache');
     const handler = new NpmHandler(createConfig({
         cacheDir,
@@ -71,6 +71,7 @@ function install(
         'dist-tags': { latest: registryVersion },
     }));
     const requestedVersion = options.requestedVersion ?? VERSION;
+    const manifestAtomicWrites: boolean[] = [];
     const info = drive(handler.resolve(`npm:${PACKAGE_NAME}@${requestedVersion}`, join(root, 'entry.ts')), (step) => {
         switch (step.type) {
             case StepType.FS_EXISTS:
@@ -88,8 +89,23 @@ function install(
                 return undefined;
             case StepType.FS_WRITE_BYTES:
                 mkdirSync(dirname(step.path), { recursive: true });
-                writeFileSync(step.path,
-                    step.data instanceof Uint8Array ? step.data : new Uint8Array(step.data));
+                if (toPosixPath(step.path).endsWith('/package.json')) {
+                    manifestAtomicWrites.push(step.atomic === true);
+                }
+                if (step.atomic) {
+                    const temporaryPath = `${step.path}.test-atomic`;
+                    try {
+                        writeFileSync(temporaryPath,
+                            step.data instanceof Uint8Array ? step.data : new Uint8Array(step.data));
+                        renameSync(temporaryPath, step.path);
+                    } catch (error) {
+                        rmSync(temporaryPath, { force: true });
+                        throw error;
+                    }
+                } else {
+                    writeFileSync(step.path,
+                        step.data instanceof Uint8Array ? step.data : new Uint8Array(step.data));
+                }
                 return undefined;
             case StepType.NET_FETCH:
                 return {
@@ -104,7 +120,7 @@ function install(
                 throw new Error(`Unexpected flow step: ${step.type}`);
         }
     });
-    return { archiveCount: stats.archiveCount, entry: info.localPath };
+    return { archiveCount: stats.archiveCount, entry: info.localPath, manifestAtomicWrites };
 }
 
 for (const testCase of [
@@ -147,6 +163,8 @@ Deno.test('cts npm registry: accepts SRI and legacy shasum metadata', () => {
         try {
             const result = install(root, testCase.dist);
             strictEqual(result.archiveCount, 1);
+            strictEqual(result.manifestAtomicWrites.length, 1);
+            strictEqual(result.manifestAtomicWrites[0], true);
             strictEqual(readFileSync(result.entry, 'utf8'), 'module.exports = 42;\n');
         } finally {
             rmSync(root, { recursive: true, force: true });
@@ -177,6 +195,8 @@ Deno.test('cts npm URL tarball: unsafe package version cannot select the store d
             requestedVersion: TARBALL_URL,
             tarVersion: '1.0.0/../../escape',
         });
+        strictEqual(result.manifestAtomicWrites.length, 1);
+        strictEqual(result.manifestAtomicWrites[0], true);
         // localPath is posix-normalized; node:path.join yields backslashes on
         // win32, so the prefix must be normalized before comparing.
         const npmRoot = toPosixPath(join(root, 'cache', 'npm'));
