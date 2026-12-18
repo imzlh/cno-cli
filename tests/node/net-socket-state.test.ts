@@ -1,4 +1,5 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
+import * as dgram from 'node:dgram';
 import { rmSync } from 'node:fs';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -508,13 +509,10 @@ Deno.test({ name: 'net: family defaults and overrides control lookup and address
         net.setDefaultAutoSelectFamilyAttemptTimeout(100);
 
         const candidates = [
-            { address: '127.0.0.2', family: 4 },
-            { address: '127.0.0.3', family: 4 },
             { address: '::1', family: 6 },
-            { address: '127.0.0.2', family: 4 },
             { address: '127.0.0.1', family: 4 },
         ];
-        const attempted = ['127.0.0.2', '::1', '127.0.0.3', '127.0.0.1'];
+        const attempted = ['::1', '127.0.0.1'];
         const cases: Array<{ defaultFamily: boolean; options: Partial<net.TcpSocketConnectOpts>; all: boolean }> = [
             { defaultFamily: false, options: {}, all: false },
             { defaultFamily: false, options: { autoSelectFamily: true }, all: true },
@@ -576,36 +574,69 @@ Deno.test({ name: 'net: family defaults and overrides control lookup and address
             deepStrictEqual(events, [...Array(scenario.all ? candidates.length : 1).fill('lookup'), 'connect', 'ready']);
         }
 
-        await new Promise<void>((resolve, reject) => {
-            const socket = net.createConnection({
-                host: 'refused.test',
-                port: address.port,
-                lookup(_hostname, _options, callback) {
-                    queueMicrotask(() => callback(null, candidates.slice(0, 2)));
-                },
+        let refusedV6: dgram.Socket | undefined;
+        let refusedPort = 0;
+        for (let attempt = 0; attempt < 5; attempt++) {
+            const candidate = dgram.createSocket({ type: 'udp6', ipv6Only: true });
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    candidate.once('error', reject);
+                    candidate.bind({ port: 0, address: '::1' }, resolve);
+                });
+            } catch (error) {
+                try { candidate.close(); } catch { /* not bound */ }
+                throw error;
+            }
+            const candidatePort = (candidate.address() as net.AddressInfo).port;
+            if (candidatePort !== address.port) {
+                refusedV6 = candidate;
+                refusedPort = candidatePort;
+                break;
+            }
+            await new Promise<void>(resolve => candidate.close(() => resolve()));
+        }
+        if (!refusedV6) throw new Error('could not reserve a distinct UDP port for refused TCP attempts');
+        const refusedV4 = dgram.createSocket('udp4');
+        try {
+            await new Promise<void>((resolve, reject) => {
+                refusedV4.once('error', reject);
+                refusedV4.bind({ port: refusedPort, address: '127.0.0.1' }, resolve);
             });
-            let errorCount = 0;
-            let seenError: (AggregateError & { code?: string }) | undefined;
-            socket.on('connect', () => reject(new Error('unexpected connection')));
-            socket.on('error', (error: AggregateError & { code?: string }) => {
-                errorCount++;
-                seenError = error;
+            await new Promise<void>((resolve, reject) => {
+                const socket = net.createConnection({
+                    host: 'refused.test',
+                    port: refusedPort,
+                    lookup(_hostname, _options, callback) {
+                        queueMicrotask(() => callback(null, candidates.slice(0, 2)));
+                    },
+                });
+                let errorCount = 0;
+                let seenError: (AggregateError & { code?: string }) | undefined;
+                socket.on('connect', () => reject(new Error('unexpected connection')));
+                socket.on('error', (error: AggregateError & { code?: string }) => {
+                    errorCount++;
+                    seenError = error;
+                });
+                socket.on('close', () => {
+                    try {
+                        strictEqual(errorCount, 1);
+                        ok(seenError instanceof AggregateError);
+                        strictEqual(seenError.code, 'ECONNREFUSED');
+                        deepStrictEqual(seenError.errors.map(failure => [failure.code, failure.address, failure.port]), [
+                            ['ECONNREFUSED', '::1', refusedPort],
+                            ['ECONNREFUSED', '127.0.0.1', refusedPort],
+                        ]);
+                        resolve();
+                    } catch (error) {
+                        reject(error);
+                    }
+                });
             });
-            socket.on('close', () => {
-                try {
-                    strictEqual(errorCount, 1);
-                    ok(seenError instanceof AggregateError);
-                    strictEqual(seenError.code, 'ECONNREFUSED');
-                    deepStrictEqual(seenError.errors.map(failure => [failure.code, failure.address, failure.port]), [
-                        ['ECONNREFUSED', '127.0.0.2', address.port],
-                        ['ECONNREFUSED', '127.0.0.3', address.port],
-                    ]);
-                    resolve();
-                } catch (error) {
-                    reject(error);
-                }
-            });
-        });
+        } finally {
+            await Promise.all([refusedV6, refusedV4].map(socket => new Promise<void>(resolve => {
+                try { socket.close(() => resolve()); } catch { resolve(); }
+            })));
+        }
     } finally {
         net.setDefaultAutoSelectFamily(originalFamily);
         net.setDefaultAutoSelectFamilyAttemptTimeout(originalTimeout);

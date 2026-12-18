@@ -718,7 +718,7 @@ Deno.test({ name: 'http client: Agent forwards TCP options and separates socketP
         req.on('error', reject);
     }), 4000, 'HTTP lifecycle operation');
     try {
-        for (const [family, all, localAddress] of [[4, false, '127.0.0.2'], [0, false, undefined], [0, true, undefined]] as const) {
+        for (const [family, all, localAddress] of [[4, false, '127.0.0.1'], [0, false, undefined], [0, true, undefined]] as const) {
             let lookups = 0;
             strictEqual(await get({
                 host: 'http-agent-options.test', port, path: `/tcp?family=${family}&all=${all}`,
@@ -739,7 +739,22 @@ Deno.test({ name: 'http client: Agent forwards TCP options and separates socketP
             }), 'ok');
             strictEqual(lookups, 1);
         }
-        strictEqual(peers[0], '127.0.0.2');
+        strictEqual(peers[0], '127.0.0.1');
+        const invalidLocalAddressError = await new Promise<Error & { code?: string }>((resolve, reject) => {
+            const req = http.get({
+                host: 'http-agent-options.test', port, path: '/invalid-local-address', agent,
+                localAddress: '203.0.113.1',
+                lookup(_hostname, _options, callback) {
+                    queueMicrotask(() => callback(null, '127.0.0.1', 4));
+                },
+            }, (res) => {
+                res.resume();
+                reject(new Error('Agent ignored localAddress and connected successfully'));
+            });
+            requests.push(req);
+            req.once('error', resolve);
+        });
+        strictEqual(invalidLocalAddressError.code, 'EADDRNOTAVAIL');
         await withTimeout(tcpClose(server), 4000, 'HTTP lifecycle operation');
         if (Deno.build.os !== 'windows') pipeDir = await Deno.makeTempDir({ prefix: 'cno-http-agent-' });
         const socketPath = pipeDir ? `${pipeDir}/agent.sock` : `\\\\.\\pipe\\cno-http-agent-${Deno.pid}-${Date.now()}`;

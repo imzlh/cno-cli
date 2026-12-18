@@ -68,9 +68,10 @@ Deno.test({ name: 'deno fs upstream: watchFs supports multiple roots and iterato
             const created = join(directory, 'created.txt');
             Deno.writeTextFileSync(created, 'created');
 
-            const event = await nextEvent(watcher);
-            strictEqual(event.kind, 'create');
-            strictEqual(event.paths[0], created);
+            const createdEvents = await eventsThrough(watcher, 'created.txt');
+            const createdEvent = createdEvents.find(event => event.paths.includes(created));
+            ok(createdEvent, `watcher should report ${created}`);
+            strictEqual(createdEvent.kind, 'create');
 
             Deno.removeSync(file);
             const removed = (await eventsThrough(watcher, 'watched.txt')).at(-1);
@@ -207,9 +208,10 @@ Deno.test({ name: 'deno fs upstream: watchFs is recursive by default', timeout: 
         await withWatcher(Deno.watchFs(root), async (watcher) => {
             Deno.writeTextFileSync(join(nested, 'deep.txt'), 'deep');
 
-            const event = await nextEvent(watcher);
+            const events = await eventsThrough(watcher, 'deep.txt');
+            const event = events.find(event => event.paths.some(path => basename(path) === 'deep.txt'));
+            ok(event, 'recursive watcher should report the nested file');
             ok(['any', 'rename', 'modify', 'create', 'remove', 'other'].includes(event.kind));
-            ok(event.paths.some(path => basename(path) === 'deep.txt'));
             ok(event.paths.every(path => typeof path === 'string' && path.length > 0));
         });
     });

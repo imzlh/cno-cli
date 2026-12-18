@@ -756,9 +756,10 @@ Deno.test('fs readFile with flags reads zero-size sources and stops at early EOF
                     };
                 },
             });
-            strictEqual(await fsp.readFile('ignored-path', { flag: 'r', encoding: 'utf8' }), 'source bytes');
+            const ignoredPath = join(Deno.cwd(), 'ignored-path');
+            strictEqual(await fsp.readFile(ignoredPath, { flag: 'r', encoding: 'utf8' }), 'source bytes');
             strictEqual(await new Promise<string>((resolve, reject) => {
-                fs.readFile('ignored-path', { flag: 'r', encoding: 'utf8' }, (error, data) => {
+                fs.readFile(ignoredPath, { flag: 'r', encoding: 'utf8' }, (error, data) => {
                     if (error) reject(error);
                     else resolve(data);
                 });

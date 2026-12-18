@@ -82,10 +82,10 @@ Deno.test('fs errno: sync EEXIST / ENOTEMPTY / EPERM match Node', () => withTemp
     fs.writeFileSync(join(nonEmpty, 'child'), 'x');
     strictEqual(codeOf(() => fs.rmdirSync(nonEmpty)), 'ENOTEMPTY');
 
-    // unlink of a directory: EPERM on Windows per Node; the Linux unlink(2)
-    // syscall itself reports EISDIR, which Node passes through (measured
-    // v24.22.3). Expect the value Node actually produces on this OS.
-    strictEqual(codeOf(() => fs.unlinkSync(sub)), Deno.build.os === 'windows' ? 'EPERM' : 'EISDIR');
+    // Node reports EPERM on Windows and macOS; Linux unlink(2) reports EISDIR,
+    // which Node passes through (measured with v24.22.3).
+    strictEqual(codeOf(() => fs.unlinkSync(sub)),
+        Deno.build.os === 'linux' ? 'EISDIR' : 'EPERM');
 }));
 
 Deno.test('fs errno: sync ENOTDIR when a directory op targets a file', () => withTempDir('fserrno-enotdir', (dir) => {

@@ -321,7 +321,7 @@ Deno.test({ name: 'deno command upstream: URL command and cwd paths are accepted
     await withTempDir('command-url-cwd', async (root) => {
         for (const method of ['output', 'outputSync'] as const) {
             const command = new Deno.Command(new URL(`file://${Deno.execPath()}`), {
-                args: ['eval', 'console.log(Deno.cwd()); console.log(Deno.env.get("CNO_URL_CWD"))'],
+                args: ['--no-lock', 'eval', 'console.log(Deno.cwd()); console.log(Deno.env.get("CNO_URL_CWD"))'],
                 cwd: new URL(`file://${root}/`),
                 env: { CNO_URL_CWD: 'visible' },
             });
