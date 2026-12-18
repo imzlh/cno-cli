@@ -110,6 +110,38 @@ jobs:
             vcpkg-v1-${{ matrix.runner }}-${{ matrix.target }}-${{ steps.windows-deps.outputs.toolchain }}-
             vcpkg-v1-${{ matrix.runner }}-${{ matrix.target }}-
 
+      - name: Restore Windows installed dependencies
+        if: runner.os == 'Windows'
+        id: vcpkg-installed-cache
+        uses: actions/cache/restore@v4
+        with:
+          # Reuse the exact manifest-mode install tree consumed by CMake.
+          path: build/vcpkg_installed
+          key: installed-v1-${{ matrix.runner }}-${{ matrix.target }}-${{ steps.windows-deps.outputs.toolchain }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake', 'cmake/triplets/*windows*.cmake', 'scripts/ci/build.mjs') }}
+
+      - name: Report Windows dependency cache status
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VCPKG_BINARY_CACHE_MATCHED_KEY: ${{ steps.vcpkg-cache.outputs.cache-matched-key }}
+          VCPKG_BINARY_CACHE_PRIMARY_KEY: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+          VCPKG_INSTALLED_CACHE_HIT: ${{ steps.vcpkg-installed-cache.outputs.cache-hit }}
+        run: |
+          if (-not $env:VCPKG_BINARY_CACHE_MATCHED_KEY) {
+            $binaryCacheStatus = 'miss'
+          } elseif ($env:VCPKG_BINARY_CACHE_MATCHED_KEY -eq $env:VCPKG_BINARY_CACHE_PRIMARY_KEY) {
+            $binaryCacheStatus = 'exact hit'
+          } else {
+            $binaryCacheStatus = 'prefix hit; vcpkg validates package ABI'
+          }
+          if ($env:VCPKG_INSTALLED_CACHE_HIT -eq 'true') {
+            $installedCacheStatus = 'exact hit'
+          } else {
+            $installedCacheStatus = 'miss'
+          }
+          "Windows vcpkg binary package cache: $binaryCacheStatus" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "Windows installed dependency cache: $installedCacheStatus" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
       - uses: lukka/run-vcpkg@v11
         if: runner.os == 'Windows'
         with:
@@ -142,6 +174,13 @@ jobs:
       - name: Report native build diagnostics
         if: failure() && steps.native-build.outcome == 'failure'
         run: node scripts/ci/report-build-errors.mjs native-build.log
+
+      - name: Save Windows installed dependencies
+        if: always() && !cancelled() && runner.os == 'Windows' && steps.native-build.outcome == 'success' && steps.vcpkg-installed-cache.outputs.cache-hit != 'true' && steps.vcpkg-installed-cache.outputs.cache-primary-key != ''
+        uses: actions/cache/save@v4
+        with:
+          path: build/vcpkg_installed
+          key: ${{ steps.vcpkg-installed-cache.outputs.cache-primary-key }}
 
       - name: Build native FFI test fixture
         if: inputs.run-tests
