@@ -474,6 +474,35 @@ Deno.test('process upstream: signal event listeners are exposed through listener
     strictEqual(process.listeners('SIGINT').length, 0);
 });
 
+Deno.test({ name: 'process: signal listeners follow EventEmitter order', ignore: Deno.build.os === 'windows', timeout: 10000 }, async () => {
+    const output = await new Deno.Command(Deno.execPath(), {
+        args: ['eval', `
+            let text = '';
+            const first = () => { text += '0'; };
+            const second = () => { text += '1'; };
+            const waitFor = async (length) => {
+                const deadline = Date.now() + 1500;
+                while (text.length < length && Date.now() < deadline) {
+                    await new Promise((resolve) => setTimeout(resolve, 10));
+                }
+            };
+            process.on('SIGUSR2', first);
+            process.prependListener('SIGUSR2', second);
+            process.kill(process.pid, 'SIGUSR2');
+            await waitFor(2);
+            process.off('SIGUSR2', second);
+            process.kill(process.pid, 'SIGUSR2');
+            await waitFor(3);
+            process.off('SIGUSR2', first);
+            console.log(text);
+        `],
+        stdout: 'piped',
+        stderr: 'piped',
+    }).output();
+    strictEqual(output.code, 0, new TextDecoder().decode(output.stderr));
+    strictEqual(new TextDecoder().decode(output.stdout), '100\n');
+});
+
 Deno.test('process: setMaxListeners returns process and updates getMaxListeners', () => {
     const previous = process.getMaxListeners();
     try {
