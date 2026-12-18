@@ -36,13 +36,11 @@ Deno.test('cts node protocol: resolves bare and subpath polyfills from cache dir
         deepStrictEqual(runSync(handler.resolve('node:fs', '/entry.ts')), {
             specPath: 'node:fs',
             localPath: fsPath,
-            format: 'esm',
             fileKind: 'source',
         });
         deepStrictEqual(runSync(handler.resolve('node:stream/web', '/entry.ts')), {
             specPath: 'node:stream/web',
             localPath: streamWebPath,
-            format: 'esm',
             fileKind: 'source',
         });
         strictEqual(handler.localPath('node:stream/web'), streamWebPath);
@@ -62,14 +60,12 @@ Deno.test('cts node protocol: relative polyfill imports stay inside builtin name
         deepStrictEqual(runSync(handler.resolve('./internal', 'node:stream/web')), {
             specPath: 'node:stream/internal',
             localPath: internalPath,
-            format: 'esm',
             fileKind: 'source',
         });
         const nested = runSync(handler.resolve('./internal/foo', 'node:stream/web'));
         deepStrictEqual(nested, {
             specPath: 'node:stream/internal/foo',
             localPath: nestedPath,
-            format: 'esm',
             fileKind: 'source',
         });
         strictEqual(handler.localPath(nested.specPath), nested.localPath);
@@ -90,14 +86,12 @@ Deno.test('cts node protocol: resolves the shared utils tree as a node builtin',
         deepStrictEqual(runSync(handler.resolve('node:utils', '/entry.ts')), {
             specPath: 'node:utils',
             localPath: indexPath,
-            format: 'esm',
             fileKind: 'source',
         });
         strictEqual(handler.localPath('node:utils'), indexPath);
         deepStrictEqual(runSync(handler.resolve('./path', 'node:utils')), {
             specPath: 'node:utils/path',
             localPath: pathPath,
-            format: 'esm',
             fileKind: 'source',
         });
     } finally {
@@ -115,7 +109,6 @@ Deno.test('cts node protocol: registered resolver bypasses cache filesystem look
         deepStrictEqual(runSync(handler.resolve('node:external', '/entry.ts')), {
             specPath: 'node:external',
             localPath: '/virtual/external.ts',
-            format: 'esm',
             fileKind: 'source',
         });
     } finally {

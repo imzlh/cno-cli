@@ -1,21 +1,20 @@
-import { notStrictEqual, ok, strictEqual } from 'node:assert';
+import { ok, strictEqual } from 'node:assert';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 
-// cno builtins use `export * as default from './mod'` which produces a sealed
-// namespace exotic object.  CTS's CJS bridge gives require() a mutable copy
-// (Object.assign({}, defaultExport)) so CommonJS consumers can patch it without
-// touching the frozen ESM namespace.  This is a DELIBERATE divergence from Node
-// (where require() === import.default holds).  These tests pin the cno contract:
-//
-//  1. require('X') returns an extensible ordinary object (not a namespace).
-//  2. require('X') is cached: repeated calls return the same copy.
-//  3. Mutating the require copy does NOT leak into the ESM namespace.
+// Node builtins share one mutable default object between require() and ESM.
 
 const BUILTINS = [
+    'assert',
+    'events',
+    'fs',
+    'module',
     'os',
+    'path',
     'util',
+    'buffer',
+    'stream',
     'querystring',
     'string_decoder',
     'punycode',
@@ -31,22 +30,22 @@ const BUILTINS = [
     'trace_events',
 ] as const;
 
-Deno.test('builtins: require() returns a distinct cached mutable copy', async () => {
+Deno.test('builtins: require() and ESM share the default object', async () => {
     for (const name of BUILTINS) {
         const cjs = require(name) as object;
         const ns = await import(`node:${name}`) as { default: object };
-        // The copy is NOT the namespace itself
-        notStrictEqual(cjs, ns.default,
-            `require('${name}') must not be the sealed ESM namespace`);
-        // But it IS cached across calls
+        strictEqual(cjs, ns.default,
+            `require('${name}') must be the ESM default object`);
+        strictEqual(Object.hasOwn(cjs, 'default'), false,
+            `require('${name}') must not expose a synthetic default property`);
         strictEqual(require(name), cjs,
-            `require('${name}') must return the same cached copy`);
+            `require('${name}') must return the same object`);
         strictEqual(require(`node:${name}`), cjs,
             `require('node:${name}') must share the cache with bare form`);
     }
 });
 
-Deno.test('builtins: require() copy is an extensible ordinary object', () => {
+Deno.test('builtins: require() returns an extensible ordinary object', () => {
     for (const name of BUILTINS) {
         const cjs = require(name) as object;
         ok(Object.isExtensible(cjs),
@@ -56,7 +55,7 @@ Deno.test('builtins: require() copy is an extensible ordinary object', () => {
     }
 });
 
-Deno.test('builtins: mutating require() copy does not leak into ESM namespace', async () => {
+Deno.test('builtins: require() mutations are visible through the ESM default', async () => {
     for (const name of BUILTINS) {
         const cjs = require(name) as Record<string, unknown>;
         const ns = await import(`node:${name}`) as { default: Record<string, unknown> };
@@ -64,8 +63,8 @@ Deno.test('builtins: mutating require() copy does not leak into ESM namespace', 
         cjs[probe] = 1;
         strictEqual(cjs[probe], 1,
             `require('${name}') must accept property assignment`);
-        strictEqual(ns.default[probe], undefined,
-            `require('${name}') mutation must not leak into ESM namespace`);
+        strictEqual(ns.default[probe], 1,
+            `require('${name}') mutation must be visible through the ESM default`);
         delete cjs[probe];
     }
 });

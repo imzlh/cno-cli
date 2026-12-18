@@ -57,18 +57,25 @@ Deno.test({ name: 'deno fs upstream: watchFs ignore filters contained paths', ti
 
 Deno.test({ name: 'deno fs upstream: watchFs supports multiple roots and iterator return', timeout: 10000 }, async () => {
     await withTempDir('deno-watchfs-multi', async (root) => {
-        const one = join(root, 'one');
-        const two = join(root, 'two');
-        Deno.mkdirSync(one);
-        Deno.mkdirSync(two);
+        const file = join(root, 'watched.txt');
+        const directory = join(root, 'directory');
+        Deno.writeTextFileSync(file, 'existing');
+        Deno.mkdirSync(directory);
 
-        const watcher = Deno.watchFs([one, two]);
+        const watcher = Deno.watchFs([file, directory]);
         const iterator = watcher[Symbol.asyncIterator]();
         await withWatcher(watcher, async () => {
-            Deno.writeTextFileSync(join(two, 'from-two.txt'), 'created');
+            const created = join(directory, 'created.txt');
+            Deno.writeTextFileSync(created, 'created');
 
             const event = await nextEvent(watcher);
-            ok(event.paths.some(path => basename(path) === 'from-two.txt'));
+            strictEqual(event.kind, 'create');
+            strictEqual(event.paths[0], created);
+
+            Deno.removeSync(file);
+            const removed = (await eventsThrough(watcher, 'watched.txt')).at(-1);
+            strictEqual(removed?.kind, 'remove');
+            strictEqual(removed?.paths[0], file);
 
             const returned = await iterator.return?.();
             strictEqual(returned?.done, true);
@@ -93,7 +100,7 @@ Deno.test({ name: 'deno fs upstream: watcher exposes next and close resolves a p
     });
 });
 
-Deno.test({ name: 'deno fs upstream: native watcher errors close all roots and reject once', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno fs upstream: watchFs handles delayed events and terminal native errors', timeout: 10000 }, async () => {
     await withTempDir('deno-watchfs-native-error', async (root) => {
         const fswatch = import.meta.use('fswatch');
         const nativeError = import.meta.use('error');
@@ -101,15 +108,20 @@ Deno.test({ name: 'deno fs upstream: native watcher errors close all roots and r
         const originalWatch = Object.getOwnPropertyDescriptor(fswatch, 'watch');
         ok(originalWatch?.configurable, 'the cached fswatch namespace must permit a scoped watch stub');
 
-        const nativeWatchers: Array<{ fail(error: CModuleError.Error): void; closeCalls: number }> = [];
+        const nativeWatchers: Array<{
+            emit: Parameters<typeof fswatch.watch>[1];
+            fail(error: CModuleError.Error): void;
+            closeCalls: number;
+        }> = [];
         const watchStub = (
             _path: string,
-            _callback: Parameters<typeof fswatch.watch>[1],
+            emit: Parameters<typeof fswatch.watch>[1],
             _recursive?: boolean,
             errorCallback?: ErrorCallback,
         ): ReturnType<typeof fswatch.watch> => {
             if (!errorCallback) throw new Error('Deno.watchFs did not provide the native error callback');
             const nativeWatcher = {
+                emit,
                 closeCalls: 0,
                 fail(error: CModuleError.Error) { errorCallback(error); },
                 close() { nativeWatcher.closeCalls++; },
@@ -120,6 +132,21 @@ Deno.test({ name: 'deno fs upstream: native watcher errors close all roots and r
 
         try {
             Object.defineProperty(fswatch, 'watch', { ...originalWatch, value: watchStub });
+
+            const transient = join(root, 'transient.txt');
+            const delayed = Deno.watchFs(root);
+            try {
+                Deno.writeTextFileSync(transient, 'transient');
+                Deno.removeSync(transient);
+                nativeWatchers[0]!.emit('transient.txt', 'rename');
+                nativeWatchers[0]!.emit(transient, 'change');
+                for (const event of [await nextEvent(delayed), await nextEvent(delayed)]) {
+                    strictEqual(event.kind, 'remove');
+                    strictEqual(event.paths[0], transient);
+                }
+            } finally {
+                delayed.close();
+            }
 
             async function verifyFailure(deliverWhilePending: boolean, suffix: string) {
                 const roots = [join(root, `${suffix}-one`), join(root, `${suffix}-two`)];
@@ -199,6 +226,35 @@ Deno.test({ name: 'deno fs upstream: watchFs recursive false excludes nested fil
             const seen = await eventsThrough(watcher, 'visible.txt');
             ok(seen.some(event => event.paths.some(path => basename(path) === 'visible.txt')));
             ok(seen.every(event => event.paths.every(path => basename(path) !== 'hidden.txt')));
+        });
+    });
+});
+
+Deno.test({ name: 'deno fs upstream: watchFs maps single-file replacement and symlink removal', ignore: Deno.build.os !== 'linux', timeout: 10000 }, async () => {
+    await withTempDir('deno-watchfs-replacement', async (root) => {
+        const file = join(root, 'file.txt');
+        const replacement = join(root, 'replacement.txt');
+        Deno.writeTextFileSync(file, 'before');
+        await withWatcher(Deno.watchFs(file), async (watcher) => {
+            Deno.renameSync(file, replacement);
+            Deno.writeTextFileSync(file, 'after');
+            const event = await nextEvent(watcher);
+            ok(event.kind === 'remove' || event.kind === 'rename', `unexpected replacement event: ${event.kind}`);
+            strictEqual(event.paths[0], file);
+        });
+
+        const target = join(root, 'target');
+        const link = join(root, 'link');
+        Deno.mkdirSync(target);
+        await withWatcher(Deno.watchFs(root), async (watcher) => {
+            Deno.symlinkSync(target, link);
+            const created = await nextEvent(watcher);
+            strictEqual(created.kind, 'create');
+            strictEqual(created.paths[0], link);
+            Deno.removeSync(link);
+            const event = await nextEvent(watcher);
+            strictEqual(event.kind, 'remove');
+            strictEqual(event.paths[0], link);
         });
     });
 });

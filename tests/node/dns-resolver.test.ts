@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
+import { deepStrictEqual, rejects, strictEqual } from 'node:assert';
 import * as dns from 'node:dns';
 import * as dnsp from 'node:dns/promises';
 import { concatBytes as joinBytes } from '../_helpers/bytes';
@@ -228,40 +228,32 @@ Deno.test('dns Resolver with no servers reports the native c-ares error', async 
         strictEqual((error as NodeJS.ErrnoException).syscall, 'queryA');
         return true;
     });
-
-    const previous = dns.getServers();
-    try {
-        dns.setServers([]);
-        // The global API restores the platform resolver when its server list is
-        // empty; an explicit Resolver keeps the empty list and reports the
-        // c-ares error above.
-        const addresses = await dnsp.resolve4('localhost');
-        ok(addresses.length > 0, 'global DNS must use the platform resolver');
-    } finally {
-        dns.setServers(previous);
-    }
 });
 
-Deno.test('dns global empty server list falls back to the native default servers', async () => {
+Deno.test('dns global empty server list remains empty like Node', async () => {
     const nativeDns = import.meta.use('dns');
     const previous = dns.getServers();
     const nativeServers = Object.getOwnPropertyDescriptor(nativeDns, '__default_dnssrv');
     const nativeQuery = Object.getOwnPropertyDescriptor(nativeDns, 'query');
-    let queriedServer: string | undefined;
+    let queryCalled = false;
 
     try {
         Object.defineProperty(nativeDns, '__default_dnssrv', {
             configurable: true,
             value: ['192.0.2.53'],
         });
-        Reflect.set(nativeDns, 'query', async (_hostname: string, _type: number, server: string) => {
-            queriedServer = server;
+        Reflect.set(nativeDns, 'query', async () => {
+            queryCalled = true;
             return [{ type: nativeDns.A, address: '203.0.113.7', ttl: 60 }];
         });
         dns.setServers([]);
 
-        deepStrictEqual(await dnsp.resolve4('fixture.test'), ['203.0.113.7']);
-        strictEqual(queriedServer, '192.0.2.53');
+        deepStrictEqual(dns.getServers(), []);
+        await rejects(dnsp.resolve4('fixture.test'), {
+            code: 'UNKNOWN_ARES_ERROR',
+            syscall: 'queryA',
+        });
+        strictEqual(queryCalled, false, 'an empty global server list must not restore the system servers');
     } finally {
         dns.setServers(previous);
         if (nativeServers) Object.defineProperty(nativeDns, '__default_dnssrv', nativeServers);

@@ -140,6 +140,8 @@ export function createLoaderApplication(
         const transformer = new Transformer({
             sourceMaps: true,
             inlineSourceMaps: config.enableInlineSourceMap,
+            jsx: config.jsx,
+            jsxImportSource: config.jsxImportSource,
             jsxPragma: config.jsxPragma,
             jsxFragmentPragma: config.jsxFragmentPragma,
         });

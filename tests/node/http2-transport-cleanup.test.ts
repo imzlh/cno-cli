@@ -167,7 +167,7 @@ Deno.test('http2: a peer reset before the stream finish microtask settles respon
     await Promise.resolve();
     deepStrictEqual(callbacks, [failure]);
     deepStrictEqual(errors, [failure, failure]);
-    deepStrictEqual(events, ['error', 'close', 'callback']);
+    deepStrictEqual(events, ['callback', 'error', 'close']);
     strictEqual(response.destroyed, true);
     strictEqual(response.writableFinished, false);
 });

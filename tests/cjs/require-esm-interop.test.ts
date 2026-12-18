@@ -26,6 +26,41 @@ Deno.test('cjs: require() exposes static named exports', () => {
     strictEqual(namespace.b, 2);
 });
 
+Deno.test('cjs: require() returns initial exports for an empty CommonJS .js module', () => {
+    const value = require('./fixtures/empty-commonjs/empty.js');
+    deepStrictEqual(value, {});
+    strictEqual(Object.getPrototypeOf(value), Object.prototype);
+});
+
+Deno.test('cjs: syntax-detected ESM .js keeps its empty namespace through require()', async () => {
+    const spec = './fixtures/empty-commonjs/esm.js';
+    const namespace = require(spec);
+    strictEqual(namespace, await import(spec));
+    deepStrictEqual(Object.keys(namespace), []);
+    strictEqual(Object.isExtensible(namespace), false);
+});
+
+Deno.test('cjs: dynamic import in ambiguous .js does not change require() to ESM', () => {
+    const value = require('./fixtures/empty-commonjs/dynamic-import.js');
+    deepStrictEqual(value, {});
+    strictEqual(Object.getPrototypeOf(value), Object.prototype);
+});
+
+Deno.test('cjs: import.meta in ambiguous .js preserves Node syntax detection', async () => {
+    const spec = './fixtures/empty-commonjs/import-meta.js';
+    const namespace = require(spec);
+    strictEqual(namespace, await import(spec));
+    deepStrictEqual(Object.keys(namespace), []);
+    strictEqual(Object.isExtensible(namespace), false);
+});
+
+Deno.test('cjs: top-level await in ambiguous .js remains an async ESM require error', () => {
+    throws(
+        () => require('./fixtures/empty-commonjs/top-level-await.js'),
+        { code: 'ERR_REQUIRE_ASYNC_MODULE' },
+    );
+});
+
 Deno.test('cjs: require() keeps static default and live named exports', async () => {
     const spec = './fixtures/cjs-require-esm/default-and-named.js';
     const namespace = require(spec);
@@ -51,18 +86,18 @@ Deno.test('cjs: circular require returns partial exports', () => {
 Deno.test('cjs: __esModule and default properties retain their ordinary values', async () => {
     const spec = './fixtures/esm-esmodule-bridge/transpiled.cjs';
     const namespace = require(spec);
-    strictEqual(await import(spec), namespace);
+    const imported = await import(spec);
+    strictEqual(imported.default, namespace);
     strictEqual(namespace.foo, 'foo');
-    strictEqual(Object.hasOwn(namespace, '__esModule'), false);
-    strictEqual(namespace.default.__esModule, true);
-    strictEqual(Object.getOwnPropertyDescriptor(namespace.default, '__esModule')?.enumerable, false);
-    deepStrictEqual(namespace.default.default, { d: 1 });
+    strictEqual(namespace.__esModule, true);
+    strictEqual(Object.getOwnPropertyDescriptor(namespace, '__esModule')?.enumerable, false);
+    deepStrictEqual(namespace.default, { d: 1 });
 });
 
 Deno.test('cjs: runtime writes preserve reserved export names', async () => {
     const spec = './fixtures/cjs-exports-shape/module-exports-key.cjs';
     const ns = await import(spec);
-    strictEqual(require(spec), ns);
+    strictEqual(require(spec), ns.default);
     strictEqual(ns['module.exports'], 6);
     strictEqual(ns.class, 'class');
     strictEqual(ns.default['module.exports'], 6);
@@ -94,7 +129,7 @@ Deno.test('cjs: runtime writes preserve non-identifier export names', async () =
         'name variable': 'a',
         'foo - bar': 'foo - bar',
     };
-    strictEqual(require(spec), ns);
+    strictEqual(require(spec), ns.default);
     deepStrictEqual(Object.keys(ns.default), Object.keys(expected));
     for (const [name, value] of Object.entries(expected)) {
         strictEqual(ns[name], value);

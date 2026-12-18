@@ -314,6 +314,25 @@ Deno.test("exit status: 'beforeExit' re-fires while a listener queues work", () 
         `each round must run its queued work before the next fire; stdout: ${r.stdout}`);
 });
 
+Deno.test("exit status: nextTick work from 'beforeExit' does not re-fire it", () => {
+    // Node drains a nextTick queued by beforeExit, then proceeds to exit.  A
+    // nextTick is not a new libuv drain and must not cause an unbounded second
+    // beforeExit round.  Tape's stall checker relies on this distinction.
+    const r = runFixture('be-nexttick', fixture(
+        'let n = 0;',
+        "process.on('beforeExit', () => {",
+        "    n++;",
+        "    process.nextTick(() => console.log('TICK:' + n));",
+        '});',
+        "process.on('exit', (code) => console.log('EXIT:' + code + ' FIRES:' + n));",
+        'setTimeout(done, 40);',
+    ));
+    strictEqual(r.status, 0, `stderr: ${r.stderr}`);
+    strictEqual(r.marker, 'ALIVE');
+    ok(/TICK:1/.test(r.stdout), `queued nextTick did not run; stdout: ${r.stdout}`);
+    ok(/EXIT:0 FIRES:1/.test(r.stdout), `beforeExit re-fired for nextTick-only work; stdout: ${r.stdout}`);
+});
+
 Deno.test("exit status: 'beforeExit' does NOT fire on process.exit()", () => {
     const r = runFixture('be-not-exit', fixture(
         "process.on('beforeExit', () => console.log('BE:WRONG'));",

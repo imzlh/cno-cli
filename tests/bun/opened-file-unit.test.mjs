@@ -40,6 +40,7 @@ function mockHandle(bytes, stat = fileStat(bytes.length), options = {}) {
             if (position === undefined) offset += count;
             return count;
         },
+        cancelRead() {},
         async close() { closes++; },
     };
     return {

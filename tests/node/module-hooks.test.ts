@@ -38,22 +38,91 @@ Deno.test('module hooks: require.extensions is one shared table', () => {
     strictEqual(a.cache, Module._cache, 'require.cache must be Module._cache');
 });
 
-Deno.test('module hooks: executable extensions fail closed and registerHooks loads custom source', () => {
+Deno.test('module hooks: require.extensions handlers use Module._compile and share Node cache state', () => {
     return withTempDir('module-hooks-ext', (root) => {
         const filename = path.join(root, 'data.custom');
-        const targetUrl = pathToFileURL(filename).href;
-        Deno.writeTextFileSync(filename, 'not javascript {{{');
-        const req = module.createRequire(path.join(root, 'entry.cjs'));
-        const table = Module._extensions as Record<string, unknown>;
+        Deno.writeTextFileSync(filename, 'not JavaScript {{{');
+        const entry = new Module(path.join(root, 'entry.cjs'));
+        const table = Module._extensions as Record<string, ((mod: InstanceType<typeof Module>, filename: string) => unknown) | undefined>;
+        const originalCustom = table['.custom'];
         let handlerCalls = 0;
-        const handler = () => {
+        let wasCachedBeforeHandler = false;
+        let wasUnloadedBeforeHandler = false;
+        const handler = (mod: InstanceType<typeof Module>, resolved: string): unknown => {
             handlerCalls++;
+            wasCachedBeforeHandler = Module._cache[resolved] === mod;
+            wasUnloadedBeforeHandler = !mod.loaded;
+            mod._compile('module.exports = { value: 42, filename: __filename, dirname: __dirname };', resolved);
+            return 'handler return values are ignored';
         };
-        throws(() => { table['.custom'] = handler; }, { code: 'ERR_NOT_SUPPORTED' });
-        throws(() => Object.defineProperty(table, '.custom', { value: handler }), { code: 'ERR_NOT_SUPPORTED' });
-        strictEqual(handlerCalls, 0);
-        strictEqual(table['.custom'], undefined);
+        table['.custom'] = handler;
+        try {
+            Object.defineProperty(table, '.defined', { value: handler, configurable: true, writable: true });
+            strictEqual(table['.defined'], handler, 'defineProperty must accept an executable extension handler');
+            delete table['.defined'];
 
+            const loaded = entry.require('./data') as { value: number; filename: string; dirname: string };
+            const cached = Module._cache[filename] as InstanceType<typeof Module>;
+            strictEqual(entry.require('./data'), loaded, 'the second require must return the cached exports object');
+            strictEqual(entry.require('./data.custom'), loaded, 'explicit and extensionless requests share the resolved module');
+            strictEqual(Module._resolveFilename('./data', entry), filename);
+            strictEqual(loaded.value, 42);
+            strictEqual(loaded.filename, filename);
+            strictEqual(loaded.dirname, root);
+            strictEqual(handlerCalls, 1);
+            strictEqual(wasCachedBeforeHandler, true);
+            strictEqual(wasUnloadedBeforeHandler, true);
+            strictEqual(cached.loaded, true);
+            strictEqual(cached.parent, entry);
+            ok(entry.children.includes(cached));
+        } finally {
+            delete Module._cache[filename];
+            if (originalCustom === undefined) delete table['.custom'];
+            else table['.custom'] = originalCustom;
+        }
+    });
+});
+
+Deno.test('module hooks: failed extension handlers preserve errors and clean cache and children for retry', () => {
+    return withTempDir('module-hooks-ext-failure', (root) => {
+        const filename = path.join(root, 'fail.custom');
+        Deno.writeTextFileSync(filename, 'ignored');
+        const entry = new Module(path.join(root, 'entry.cjs'));
+        const table = Module._extensions as Record<string, ((mod: InstanceType<typeof Module>, filename: string) => unknown) | undefined>;
+        const original = table['.custom'];
+        const failure = Object.assign(new Error('extension handler failed'), { code: 'ERR_EXTENSION_ORACLE' });
+        let calls = 0;
+        table['.custom'] = () => {
+            calls++;
+            throw failure;
+        };
+        try {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                let caught: unknown;
+                try {
+                    entry.require('./fail.custom');
+                } catch (error) {
+                    caught = error;
+                }
+                strictEqual(caught, failure, 'the original thrown object must escape unchanged');
+                strictEqual(Module._cache[filename], undefined);
+                strictEqual(entry.children.some(child => child.filename === filename), false);
+            }
+            strictEqual(calls, 2, 'a failed module must be retried on the next require');
+        } finally {
+            if (original === undefined) delete table['.custom'];
+            else table['.custom'] = original;
+            delete Module._cache[filename];
+        }
+    });
+});
+
+Deno.test('module hooks: registerHooks loads custom source for an unregistered extension', () => {
+    return withTempDir('module-hooks-custom-load', (root) => {
+        const filename = path.join(root, 'data.custom');
+        const targetUrl = pathToFileURL(filename).href;
+        Deno.writeTextFileSync(filename, 'not JavaScript {{{');
+        const req = module.createRequire(path.join(root, 'entry.cjs'));
         const controller = module.registerHooks({
             resolve(specifier: string, context: unknown, next: (specifier: string, context?: unknown) => unknown) {
                 return specifier === './data.custom'
@@ -70,9 +139,32 @@ Deno.test('module hooks: executable extensions fail closed and registerHooks loa
             const loaded = req('./data.custom') as { handled: boolean; filename: string };
             strictEqual(loaded.handled, true);
             strictEqual(loaded.filename.replaceAll('\\', '/'), filename.replaceAll('\\', '/'));
-            strictEqual(handlerCalls, 0);
         } finally {
             controller.deregister();
+        }
+    });
+});
+
+Deno.test('module hooks: a custom .js handler can call the original CTS extension without recursion', () => {
+    return withTempDir('module-hooks-js-extension', (root) => {
+        const filename = path.join(root, 'dep.js');
+        Deno.writeTextFileSync(filename, 'module.exports = { original: true };');
+        const entry = new Module(path.join(root, 'entry.cjs'));
+        const table = Module._extensions as Record<string, ((mod: InstanceType<typeof Module>, filename: string) => unknown) | undefined>;
+        const original = table['.js']!;
+        let calls = 0;
+        table['.js'] = function (mod, resolved) {
+            calls++;
+            original.call(this, mod, resolved);
+        };
+        try {
+            const loaded = entry.require('./dep.js') as { original: boolean };
+            strictEqual(loaded.original, true);
+            strictEqual(calls, 1);
+            strictEqual((Module._cache[filename] as InstanceType<typeof Module>).loaded, true);
+        } finally {
+            table['.js'] = original;
+            delete Module._cache[filename];
         }
     });
 });
@@ -85,7 +177,10 @@ Deno.test('module hooks: registerHooks transforms source without replacing exten
         const req = module.createRequire(path.join(root, 'entry.cjs'));
         const table = Module._extensions;
         const originalJs = table['.js'];
-        throws(() => { table['.js'] = () => {}; }, { code: 'ERR_NOT_SUPPORTED' });
+        const customJs = () => {};
+        table['.js'] = customJs;
+        strictEqual(table['.js'], customJs, 'extension handlers are mutable');
+        table['.js'] = originalJs;
         strictEqual(table['.js'], originalJs);
 
         let resolveCalls = 0;
@@ -365,36 +460,42 @@ Deno.test('module hooks: require.cache replacement is process-wide', () => {
     });
 });
 
-Deno.test('module hooks: in-body extension table replacement stays shared and fails closed', () => {
+Deno.test('module hooks: in-body extension table replacement stays shared and dispatches handlers', () => {
     return withTempDir('module-hooks-inbody-extensions-replace', (root) => {
-        Deno.writeTextFileSync(path.join(root, 'data.js'), 'ignored');
+        const filename = path.join(root, 'data.js');
+        Deno.writeTextFileSync(filename, 'ignored');
         Deno.writeTextFileSync(
             path.join(root, 'probe.cjs'),
             `const M = require('module');
              const table = Object.create(null);
              require.extensions = table;
              let handlerCalls = 0;
-             table['.js'] = () => { handlerCalls++; };
-             let errorCode;
-             try { require('./data.js'); } catch (error) { errorCode = error.code; }
+             table['.js'] = (loaded, filename) => { handlerCalls++; loaded.exports = { filename }; };
+             const loaded = require('./data.js');
              module.exports = {
                  sameRequire: require.extensions === table,
                  sameModule: M._extensions === table,
                  handlerCalls,
-                 errorCode,
+                 loadedFilename: loaded.filename,
              };`,
         );
         const req = module.createRequire(path.join(root, 'entry.cjs'));
         const original = Module._extensions;
         try {
-            const result = req('./probe.cjs') as { sameRequire: boolean; sameModule: boolean; handlerCalls: number; errorCode: string };
+            const result = req('./probe.cjs') as {
+                sameRequire: boolean;
+                sameModule: boolean;
+                handlerCalls: number;
+                loadedFilename: string;
+            };
             strictEqual(result.sameRequire, true);
             strictEqual(result.sameModule, true);
-            strictEqual(result.handlerCalls, 0);
-            strictEqual(result.errorCode, 'ERR_NOT_SUPPORTED');
+            strictEqual(result.handlerCalls, 1);
+            strictEqual(result.loadedFilename, filename);
             strictEqual(req.extensions, Module._extensions, 'new createRequire views must observe the replacement');
         } finally {
             Module._extensions = original;
+            delete Module._cache[filename];
         }
     });
 });

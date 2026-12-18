@@ -22,12 +22,17 @@ Deno.test('cts artifacts restore each source-map representation under its canoni
                 const captured = cold.takeSourceMap(identity);
                 ok(captured !== undefined);
                 strictEqual(cold.takeSourceMap(identity), undefined);
-                cache.store(key, { bytecode: new Uint8Array([1, 2, 3]), requests: [], sourceMap: captured });
+                cache.store(key, {
+                    bytecode: new Uint8Array([1, 2, 3]), requests: [], openExports: true,
+                    completionBinding: '__ctsModuleExportsComplete0', sourceMap: captured,
+                });
                 sourceMap.remove(identity);
 
                 const artifact = cache.load(key);
                 ok(artifact?.sourceMap !== undefined);
                 deepStrictEqual(artifact.bytecode, new Uint8Array([1, 2, 3]));
+                strictEqual(artifact.openExports, true);
+                strictEqual(artifact.completionBinding, '__ctsModuleExportsComplete0');
                 deepStrictEqual(artifact.sourceMap, input);
                 const warm = new Transformer();
                 warm.restoreSourceMap(identity, artifact.sourceMap);

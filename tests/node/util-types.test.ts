@@ -1,5 +1,14 @@
 import { strictEqual, throws } from 'node:assert';
-import * as types from 'node:util/types';
+import typesDefault, * as types from 'node:util/types';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+
+Deno.test('util.types: default and CommonJS entries expose the builtin object', () => {
+    strictEqual(typesDefault.isUint8Array, types.isUint8Array);
+    strictEqual(require('node:util/types'), typesDefault);
+    strictEqual(require('util/types'), typesDefault);
+});
 
 Deno.test('util.types: ArrayBuffer and view predicates distinguish DataView', () => {
     const buffer = new ArrayBuffer(8);

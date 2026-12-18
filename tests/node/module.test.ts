@@ -94,6 +94,50 @@ Deno.test('module: createRequire from filenames, directory paths and file URLs l
     });
 });
 
+Deno.test('module: require exposes mutable initial exports for CommonJS .js modules', async () => {
+    await withTempDir('node-module-mutable-exports', async (root) => {
+        const dep = path.join(root, 'dep.js');
+        Deno.writeTextFileSync(path.join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
+        Deno.writeTextFileSync(dep, 'exports.answer = 42; exports.ordinary = Object.getPrototypeOf(exports) === Object.prototype;');
+        const req = module.createRequire(path.join(root, 'entry.cjs'));
+        const loaded = req('./dep.js') as Record<string, unknown>;
+        const imported = await import(pathToFileURL(dep).href) as { default: Record<string, unknown> };
+
+        strictEqual(loaded.answer, 42);
+        strictEqual(loaded.ordinary, true);
+        strictEqual(loaded, imported.default);
+        ok(Object.isExtensible(loaded));
+        loaded.answer = 43;
+        strictEqual(imported.default.answer, 43);
+    });
+});
+
+Deno.test('module: require preserves CommonJS result identity and empty .cjs exports', async () => {
+    await withTempDir('node-module-cjs-results', async root => {
+        const empty = path.join(root, 'empty.cjs');
+        Deno.writeTextFileSync(empty, '');
+        const replacement = path.join(root, 'replacement.cjs');
+        Deno.writeTextFileSync(replacement, 'module.exports = { answer: 42 };');
+        const req = module.createRequire(path.join(root, 'entry.cjs'));
+
+        const emptyRequired = req('./empty.cjs') as Record<string, unknown>;
+        const emptyImported = await import(pathToFileURL(empty).href) as { default: Record<string, unknown> };
+        deepStrictEqual(Object.keys(emptyRequired), []);
+        strictEqual(Object.getPrototypeOf(emptyRequired), Object.prototype);
+        ok(Object.isExtensible(emptyRequired));
+        deepStrictEqual(Object.keys(emptyImported), []);
+        strictEqual(emptyImported.default, undefined,
+            'static namespace shape follows CTS module semantics, not the .cjs extension');
+        ok(!Object.hasOwn(emptyRequired, 'default'));
+
+        const replacementRequired = req('./replacement.cjs') as Record<string, unknown>;
+        const replacementImported = await import(pathToFileURL(replacement).href) as { default: Record<string, unknown> };
+        strictEqual(replacementRequired.answer, 42);
+        strictEqual(replacementRequired, replacementImported.default);
+        ok(!Object.hasOwn(replacementRequired, 'default'));
+    });
+});
+
 Deno.test('module: findPackageJSON distinguishes package roots from nested file scopes without invoking hooks', () => {
     return withTempDir('node-module-find-package', (root) => {
         const entry = path.join(root, 'entry.mjs');
@@ -597,7 +641,7 @@ Deno.test('module: runtime getters retain their source namespace and lexical res
             export const sub = module.sub;
             export const defaultMain = module.default.main;
             export const defaultSub = module.default.sub;
-            export const sameResult = require("same-specifier-reexport-package") === module;
+            export const sameResult = require("same-specifier-reexport-package") === module.default;
             export const hasSyntheticResult = Object.hasOwn(module, "module.exports");
         `);
 
@@ -783,6 +827,8 @@ Deno.test('module: Module.wrap preserves its syntax while _compile uses lexical 
     ok(wrapped.startsWith('(function (exports, require, module, __filename, __dirname)'));
     ok(wrapped.endsWith('\n});'));
 
+    const compileInput = '/tmp/compiled.js';
+    const compileFilename = path.sep === '\\' ? path.win32.resolve(compileInput) : compileInput;
     const mod = new module.Module('/tmp/compiled.js');
     mod._compile(`
         const path = require('node:path');
@@ -792,7 +838,7 @@ Deno.test('module: Module.wrap preserves its syntax while _compile uses lexical 
         exports.filename = module.filename;
         exports.url = import.meta.url;
         export const lexicalResult = module.exports;
-    `, '/tmp/compiled.js');
+    `, compileInput);
 
     const result = mod.exports;
     deepStrictEqual({
@@ -803,10 +849,10 @@ Deno.test('module: Module.wrap preserves its syntax while _compile uses lexical 
         url: result.url,
     }, {
         basename: 'compiled.js',
-        dirname: '/tmp',
-        moduleId: '/tmp/compiled.js',
-        filename: '/tmp/compiled.js',
-        url: pathToFileURL('/tmp/compiled.js').href,
+        dirname: path.dirname(compileFilename),
+        moduleId: compileFilename,
+        filename: compileFilename,
+        url: pathToFileURL(compileFilename).href,
     });
     strictEqual(result.default, result.lexicalResult);
     strictEqual(result.lexicalResult.basename, result.basename);

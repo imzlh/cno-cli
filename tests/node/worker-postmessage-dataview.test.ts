@@ -1,79 +1,100 @@
-/*
- * postMessage(DataView) used to wedge the event loop.
- *
- * A DataView IS an ArrayBufferView, so encodeForPipe's generic
- * `if (isArrayBufferView(value)) return value;` passthrough handed it straight to
- * the native pipe serializer, which rejects it with "unsupported object class".
- * Typed arrays survive that encoder; DataView does not.
- *
- * The failure mode was worse than a throw. When the receiving worker is not ready
- * yet the payload is queued, so the rejection surfaced later out of
- * `_flushOutgoingQueue` — unreachable by any try/catch around postMessage — and the
- * loop never drained. Measured before the fix: cno rc=124 (killed on timeout)
- * against node rc=0.
- *
- * Every case asserts a CONCRETE DELIVERED VALUE rather than merely "did not
- * throw": the pre-fix symptom is a hang, so an absence-of-exception assertion
- * could pass by timing out into the reject guard and be read as a failure for the
- * wrong reason.
- */
 import { Worker } from 'node:worker_threads';
-import { strictEqual, deepStrictEqual } from 'node:assert';
+import { deepStrictEqual, strictEqual } from 'node:assert';
 
 const WORKER_SRC = `
-import { parentPort } from 'node:worker_threads';
-parentPort.on('message', (m) => {
-    parentPort.postMessage(JSON.stringify({
-        aOffset: m.a.byteOffset, aLen: m.a.byteLength,
-        bOffset: m.b.byteOffset, bLen: m.b.byteLength,
-        sameBuffer: m.a.buffer === m.b.buffer,
-        aBytes: [m.a.getUint8(0), m.a.getUint8(1), m.a.getUint8(2)],
-        isDataView: m.a instanceof DataView,
-    }));
-});
+await new Promise(resolve => setTimeout(resolve, 20));
+const { parentPort } = await import('node:worker_threads');
+const describe = value => {
+    if (typeof value === 'string') return value;
+    return {
+        isDataView: value.a instanceof DataView,
+        aOffset: value.a.byteOffset,
+        aLen: value.a.byteLength,
+        bOffset: value.b.byteOffset,
+        bLen: value.b.byteLength,
+        sameBuffer: value.a.buffer === value.b.buffer,
+        aBytes: [value.a.getUint8(0), value.a.getUint8(1), value.a.getUint8(2)],
+    };
+};
+parentPort.on('message', value => parentPort.postMessage({ receiver: 'parentPort', value: describe(value) }));
 `;
 
-/** Round-trip one payload through a worker; rejects rather than hanging. */
-function roundTrip(payload: unknown, ms = 20000): Promise<string> {
-    return new Promise<string>((resolve, reject) => {
-        const w = new Worker(WORKER_SRC, { eval: true });
+type Reply = { receiver: 'parentPort'; value: unknown };
+
+function roundTrip(payloads: unknown[], ms = 20000): Promise<Reply[]> {
+    return new Promise<Reply[]>((resolve, reject) => {
+        const worker = new Worker(WORKER_SRC, { eval: true });
+        const replies: Reply[] = [];
+        let settled = false;
+        const finish = (error?: unknown): void => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (error !== undefined) reject(error);
+            else resolve(replies);
+        };
         const timer = setTimeout(() => {
-            w.terminate();
-            reject(new Error('worker never replied — the queue likely wedged'));
+            void worker.terminate();
+            finish(new Error('worker never delivered all startup messages'));
         }, ms);
-        w.on('message', (m: string) => {
-            clearTimeout(timer);
-            w.terminate();
-            resolve(m);
+        worker.on('message', (message: Reply) => {
+            replies.push(message);
+            if (replies.length === payloads.length) {
+                finish();
+                void worker.terminate();
+            }
         });
-        w.on('error', (e: Error) => {
-            clearTimeout(timer);
-            w.terminate();
-            reject(e);
+        worker.on('error', (error: Error) => {
+            void worker.terminate();
+            finish(error);
         });
-        w.postMessage(payload);
+        worker.once('exit', (code: number) => {
+            if (!settled) finish(new Error(`worker exited with code ${code} before replying`));
+        });
+        for (const payload of payloads) worker.postMessage(payload);
     });
 }
 
-for (const wholeBuffer of [false, true]) {
-    Deno.test({
-        name: wholeBuffer
-            ? 'worker postMessage: whole-buffer DataView round-trips'
-            : 'worker postMessage: DataView survives the pipe with offset and length',
-        timeout: 30000,
-    }, async () => {
-        const buf = new Uint8Array(wholeBuffer ? [9, 8, 7] : [1, 2, 3, 4, 5]).buffer;
-        const got = JSON.parse(await roundTrip({
-            a: wholeBuffer ? new DataView(buf) : new DataView(buf, 1, 3),
-            b: new DataView(buf, 0, 2),
-        }));
+Deno.test({
+    name: 'worker postMessage: startup string and DataView reach parentPort in order',
+    timeout: 30000,
+}, async () => {
+    const backing = new Uint8Array([1, 2, 3, 4, 5]).buffer;
+    const payloads = [
+        'before DataView',
+        { a: new DataView(backing, 1, 3), b: new DataView(backing, 0, 2) },
+        'after DataView',
+    ];
+    const replies = await roundTrip(payloads);
+    const expected = [
+        'before DataView',
+        {
+            isDataView: true,
+            aOffset: 1,
+            aLen: 3,
+            bOffset: 0,
+            bLen: 2,
+            sameBuffer: true,
+            aBytes: [2, 3, 4],
+        },
+        'after DataView',
+    ];
 
-        strictEqual(got.isDataView, true, 'must arrive as a real DataView');
-        strictEqual(got.aOffset, wholeBuffer ? 0 : 1, 'byteOffset must survive');
-        strictEqual(got.aLen, 3, 'byteLength must survive');
-        strictEqual(got.bOffset, 0);
-        strictEqual(got.bLen, 2);
-        deepStrictEqual(got.aBytes, wholeBuffer ? [9, 8, 7] : [2, 3, 4], 'the view must address the right bytes');
-        strictEqual(got.sameBuffer, true, 'both views must still share one buffer');
+    strictEqual(replies.length, expected.length, 'parentPort must receive every startup message');
+    deepStrictEqual(replies.map(reply => reply.value), expected,
+        'parentPort must preserve message order and DataView metadata');
+});
+
+Deno.test({ name: 'worker postMessage: whole-buffer DataView round-trips', timeout: 30000 }, async () => {
+    const backing = new Uint8Array([9, 8, 7]).buffer;
+    const [reply] = await roundTrip([{ a: new DataView(backing), b: new DataView(backing, 1, 2) }]);
+    deepStrictEqual(reply.value, {
+        isDataView: true,
+        aOffset: 0,
+        aLen: 3,
+        bOffset: 1,
+        bLen: 2,
+        sameBuffer: true,
+        aBytes: [9, 8, 7],
     });
-}
+});

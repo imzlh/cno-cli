@@ -74,9 +74,13 @@ Deno.test({ name: 'runtime config: file and eval workers inherit the prepared sn
             const cfg = import.meta.use('evbus').get('cno.runtime', 'workerRuntimeConfig');
             parentPort.postMessage({
                 silent: cfg.silent, jsx: cfg.jsxPragma, fragment: cfg.jsxFragmentPragma,
+                jsxRuntime: cfg.jsx, jsxImportSource: cfg.jsxImportSource,
                 timeout: cfg.requestTimeout, ttl: cfg.jsrCacheTTL,
             });
         `;
+        await Deno.writeTextFile(join(root, 'deno.json'), JSON.stringify({
+            compilerOptions: { jsx: 'react-jsxdev', jsxImportSource: 'preact' },
+        }));
         await Deno.writeTextFile(join(root, 'worker.mjs'), workerSource);
         await Deno.writeTextFile(join(root, 'main.mjs'), `
             import { Worker } from 'node:worker_threads';
@@ -103,7 +107,11 @@ Deno.test({ name: 'runtime config: file and eval workers inherit the prepared sn
             CTS_SILENT: 'false', CTS_JSX_PRAGMA: 'h', CTS_JSX_FRAGMENT_PRAGMA: 'Fragment',
             CTS_REQUEST_TIMEOUT: '2345', CTS_JSR_CACHE_TTL: '2',
         });
-        const expected = { silent: true, jsx: 'h', fragment: 'Fragment', timeout: 2345, ttl: 2 * 24 * 60 * 60 * 1000 };
+        const expected = {
+            silent: true, jsx: 'h', fragment: 'Fragment',
+            jsxRuntime: 'react-jsxdev', jsxImportSource: 'preact',
+            timeout: 2345, ttl: 2 * 24 * 60 * 60 * 1000,
+        };
         deepStrictEqual(probe(output), [expected, expected]);
     });
 });

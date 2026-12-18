@@ -1,6 +1,6 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve as resolvePath } from 'node:path';
 import { createRequire } from '../../cno/src/node/module/mod.ts';
 import { createConfig } from '../../cts/src/config.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
@@ -67,7 +67,7 @@ Deno.test('require.resolve: inspects local state without loading or fetching', a
             const paths = require.resolve.paths('some-pkg');
             ok(Array.isArray(paths) && paths.length > 1);
             ok(paths.every(path => path.endsWith('node_modules')));
-            deepStrictEqual(require.resolve.paths('./local.js'), [root]);
+            deepStrictEqual(require.resolve.paths('./local.js'), [resolvePath(root)]);
         } finally {
             application.resolver.resolve = resolve;
             application.cleanup();

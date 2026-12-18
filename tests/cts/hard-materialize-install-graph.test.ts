@@ -14,6 +14,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
+import { writeCachedNpmMeta } from '../_helpers/npm-fixture.ts';
 import { createLoaderApplication, type LoaderApplication } from '../../src/loader/application.ts';
 import { CacheWorkflow } from '../../src/loader/cache-workflow.ts';
 import { materializeNodeModules } from '../../src/loader/linker.ts';
@@ -133,6 +134,39 @@ Deno.test('hard materialize: optional missing dep is skipped', async () => {
         ok(result.errors.length === 0, `errors: ${JSON.stringify(result.errors)}`);
         ok(existsSync(join(hostDir, 'package.json')));
         ok(!existsSync(join(cacheDir, 'npm', 'never-fetched-opt@1.0.0', 'package.json')));
+    } finally {
+        app?.cleanup();
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+Deno.test({ name: 'hard materialize: complete package views still link cached optional dependencies', timeout: 15000 }, async () => {
+    const root = makePosixTempDir('hard-mat-opt-present');
+    let app: LoaderApplication | undefined;
+    try {
+        const cacheDir = joinPaths(root, 'cache');
+        const projectDir = joinPaths(root, 'project');
+        mkdirSync(join(projectDir), { recursive: true });
+
+        const hostDir = seedPkg(cacheDir, 'opt-host-cached', '1.0.0', {}, {
+            optionalDependencies: { 'opt-dep-cached': '^1.0.0' },
+        });
+        seedPkg(cacheDir, 'opt-dep-cached', '1.0.0');
+        await writeCachedNpmMeta(cacheDir, 'opt-dep-cached', {
+            '1.0.0': { version: '1.0.0' },
+        }, { latest: '1.0.0' }, projectDir);
+
+        app = createCacheApplication(cacheDir, projectDir);
+        const handlers = Reflect.get(app.resolver, 'handlers') as Map<string, {
+            isPackageViewComplete(dir: string): boolean;
+        }>;
+        const npm = handlers.get('npm');
+        ok(npm, 'runtime must register the npm handler');
+        strictEqual(npm.isPackageViewComplete(hostDir), true);
+
+        const result = await new CacheWorkflow(app).scan(['npm:opt-host-cached@1.0.0'], projectDir);
+        ok(result.errors.length === 0, `errors: ${JSON.stringify(result.errors)}`);
+        ok(existsSync(join(hostDir, 'node_modules', 'opt-dep-cached', 'package.json')));
     } finally {
         app?.cleanup();
         rmSync(root, { recursive: true, force: true });

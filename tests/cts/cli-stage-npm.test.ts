@@ -383,6 +383,13 @@ Deno.test({ name: 'cli stage: npm configuration expands project values independe
             await Deno.writeTextFile(join(root, 'package.json'), JSON.stringify({
                 dependencies: { 'unrelated-project-dependency': '1.0.0' },
             }));
+            const localPackageDir = join(root, 'node_modules', packageName);
+            await Deno.mkdir(localPackageDir, { recursive: true });
+            await Deno.writeTextFile(join(localPackageDir, 'package.json'), JSON.stringify({
+                name: packageName, version: '1.0.0', main: './index.js', bin: './cli.js',
+            }));
+            await Deno.writeTextFile(join(localPackageDir, 'index.js'), 'export const marker = "LOCAL";\n');
+            await Deno.writeTextFile(join(localPackageDir, 'cli.js'), 'throw new Error("local binary must not run");\n');
             for (const mode of ['flag', 'environment']) {
                 const auth = [
                     '//${CNO_TEST_NPM_AUTH_HOST}/:_authToken="${CNO_TEST_NPM_HOST_AUTH}"',
@@ -413,6 +420,7 @@ Deno.test({ name: 'cli stage: npm configuration expands project values independe
                 ok(existsSync(join(root, lockDir, 'cts.lock')));
                 ok(!existsSync(join(root, cacheDir, 'npm', 'unrelated-project-dependency@1.0.0')));
             }
+            await Deno.remove(join(root, 'node_modules'), { recursive: true });
 
             const nested = join(root, 'src');
             const caller = join(root, 'caller');

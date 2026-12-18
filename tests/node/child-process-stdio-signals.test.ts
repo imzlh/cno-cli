@@ -559,7 +559,9 @@ Deno.test({ name: 'child_process: env null becomes the string "null" and undefin
         encoding: 'utf8',
         env: { A: undefined, B: null, C: 'ok' } as never,
     });
-    strictEqual(r.status, 0);
+    const error = r.error as NodeJS.ErrnoException | undefined;
+    strictEqual(r.status, 0,
+        `status=${r.status} error=${error?.code ?? 'none'}: ${error?.message ?? ''}; stdout=${String(r.stdout)}; stderr=${String(r.stderr)}`);
     strictEqual(r.stdout, 'false:true:null:ok');
 });
 

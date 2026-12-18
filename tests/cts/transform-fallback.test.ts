@@ -29,6 +29,42 @@ Deno.test('cts: fallback still rejects bun:bundle imports', () => {
     }
 });
 
+Deno.test('cts: automatic JSX config selects Sucrase only when OXC cannot express it', () => {
+    const source = 'export const node = <div id="foo" />;';
+    let nativeCalls = 0;
+    const native: OxcModule = {
+        version: 'jsx-runtime-config-test',
+        transpile(code) { nativeCalls++; return { code: `native:${code}`, deps: [] }; },
+        scanImports() { return []; },
+    };
+
+    const development = new Transformer({ jsx: 'react-jsxdev', jsxImportSource: 'preact' });
+    development.setOxc(new OxcTranspiler(native));
+    const devOutput = development.transform(source, 'automatic-dev.tsx');
+    ok(devOutput.includes('from "preact/jsx-dev-runtime"'), devOutput);
+    ok(devOutput.includes('jsxDEV('), devOutput);
+    strictEqual(nativeCalls, 0, 'OXC cannot select the configured development runtime');
+
+    const production = new Transformer({ jsx: 'react-jsx', jsxImportSource: 'preact' });
+    production.setOxc(new OxcTranspiler(native));
+    const prodCapture = production.transformCaptureBytes(engine.encodeString(source), 'automatic-prod.tsx');
+    ok(prodCapture);
+    ok(prodCapture.code.includes('from "preact/jsx-runtime"'), String(prodCapture.code));
+    ok(String(prodCapture.code).includes('jsx('), String(prodCapture.code));
+    strictEqual(nativeCalls, 0, 'OXC cannot select a custom JSX import source');
+
+    const sourceOnly = new Transformer({ jsxImportSource: 'preact' });
+    sourceOnly.setOxc(new OxcTranspiler(native));
+    const sourceOnlyOutput = sourceOnly.transform(source, 'automatic-source-only.tsx');
+    ok(sourceOnlyOutput.includes('from "preact/jsx-runtime"'), sourceOnlyOutput);
+    strictEqual(nativeCalls, 0, 'a custom JSX import source also selects Sucrase');
+
+    const nativeDefault = new Transformer({ jsx: 'react-jsx' });
+    nativeDefault.setOxc(new OxcTranspiler(native));
+    strictEqual(nativeDefault.transform(source, 'automatic-default.tsx'), `native:${source}`);
+    strictEqual(nativeCalls, 1, 'the default production runtime retains the OXC fast path');
+});
+
 Deno.test('cts: fallback does not classify an escaped ordinary string as bun:bundle', () => {
     const transformer = new Transformer({ sourceMaps: false });
     transformer.setOxcLoader(() => null);

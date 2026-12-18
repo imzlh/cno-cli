@@ -1,5 +1,6 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withFile } from '../_helpers/deno-file';
@@ -32,14 +33,84 @@ Deno.test('deno FsFile upstream: default read survives invalid seek and open acc
 
     for (const synchronous of [true, false]) {
         const url = new URL(`file://${join(dir, `${synchronous ? 'sync' : 'async'}-url.txt`)}`);
-        const options = { write: true, createNew: true, mode: 0o626 };
-        const file = synchronous ? Deno.openSync(url, options) : await Deno.open(url, options);
-        file.close();
+        let mode = 0o626;
+        let write = true;
+        const reads: string[] = [];
+        const options = {
+            get write() { reads.push('write'); return write; },
+            createNew: true,
+            get mode() { reads.push('mode'); return mode; },
+        };
+        const opened = synchronous ? Deno.openSync(url, options) : Deno.open(url, options);
+        deepStrictEqual(reads.slice(0, 2), ['write', 'mode']);
+        write = false;
+        mode = 0o600;
+        await withFile(await opened, file => {
+            strictEqual(file.writeSync(Uint8Array.of(42)), 1);
+        });
         const info = synchronous ? Deno.statSync(url) : await Deno.stat(url);
         strictEqual(info.isFile, true);
         if (Deno.build.os !== 'windows') {
             strictEqual(info.mode! & 0o777, 0o626 & ~Deno.umask());
         }
+    }
+}));
+
+Deno.test({ name: 'deno open: queued relative path retains cwd across chdir', ignore: Deno.build.os === 'windows', timeout: 10000 }, () => withTempDir('deno-open-cwd', async (root) => {
+    const original = Deno.cwd();
+    const other = join(root, 'other');
+    const fifo = join(root, 'blocked.fifo');
+    const ready = join(root, 'ready');
+    const result = join(root, 'result');
+    const script = join(root, 'child.ts');
+    Deno.mkdirSync(other);
+    Deno.writeTextFileSync(join(root, 'target.txt'), 'A');
+    Deno.writeTextFileSync(join(other, 'target.txt'), 'B');
+    strictEqual(new Deno.Command('mkfifo', { args: [fifo] }).outputSync().code, 0);
+    Deno.writeTextFileSync(script, `
+        const [fifo, other, ready, result] = Deno.args;
+        const blocked = Deno.open(fifo);
+        const target = Deno.open('target.txt');
+        Deno.chdir(other);
+        Deno.writeTextFileSync(ready, 'ready');
+        const fifoFile = await blocked;
+        fifoFile.close();
+        const file = await target;
+        const buffer = new Uint8Array(1);
+        await file.read(buffer);
+        file.close();
+        Deno.writeTextFileSync(result, new TextDecoder().decode(buffer));
+    `);
+
+    const child = new Deno.Command(Deno.execPath().replace(/ \(deleted\)$/, ''), {
+        args: ['run', '--no-lock', script, fifo, other, ready, result],
+        cwd: root,
+        env: { UV_THREADPOOL_SIZE: '1' },
+        stdin: 'null',
+        stdout: 'null',
+        stderr: 'piped',
+    }).spawn();
+    const status = child.status;
+    let exited = false;
+    let fifoHandle: Deno.FsFile | undefined;
+    try {
+        const deadline = Date.now() + 5000;
+        while (!existsSync(ready)) {
+            ok(Date.now() < deadline, 'child did not queue both opens');
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        fifoHandle = Deno.openSync(fifo, { read: true, write: true });
+        const exit = await withTimeout(status, 5000, 'child did not finish queued opens');
+        exited = true;
+        strictEqual(exit.code, 0);
+        strictEqual(Deno.readTextFileSync(result), 'A');
+    } finally {
+        fifoHandle?.close();
+        if (!exited) {
+            try { child.kill('SIGKILL'); } catch {}
+            await status.catch(() => {});
+        }
+        Deno.chdir(original);
     }
 }));
 
@@ -307,6 +378,28 @@ Deno.test('deno open: options require an explicit access mode and compatible cre
     const fh = Deno.openSync(join(dir, 'new.txt'), { createNew: true, write: true });
     fh.close();
     throws(() => Deno.openSync(join(dir, 'new.txt'), { createNew: true, write: true }));
+}));
+
+Deno.test('deno openSync: returned file owns the opened descriptor', () => withTempPath('deno-open-sync-owned', (path) => {
+    const file = Deno.openSync(path, {
+        read: true,
+        write: true,
+        create: true,
+        truncate: true,
+    });
+    try {
+        const content = Buffer.from('direct native handle');
+        strictEqual(file.writeSync(content), content.byteLength);
+        strictEqual(file.seekSync(0, Deno.SeekMode.Start), 0);
+
+        const readback = new Uint8Array(content.byteLength);
+        strictEqual(file.readSync(readback), content.byteLength);
+        deepStrictEqual(readback, new Uint8Array(content));
+    } finally {
+        file.close();
+    }
+
+    strictEqual(Deno.readTextFileSync(path), 'direct native handle');
 }));
 
 Deno.test('deno FsFile: read and write reject null buffers', () => withTempPath('deno-fsfile', async (file) => {

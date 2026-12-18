@@ -159,18 +159,65 @@ Deno.test('util: callbackify forwards fulfillment rejection and falsy rejection'
 });
 
 Deno.test('util: parseArgs handles strings booleans defaults negation and tokens', () => {
-    const basic = parseArgs({
-        args: ['--name', 'x', '--flag'],
-        options: { name: { type: 'string' }, flag: { type: 'boolean' } },
+    for (const [name, value] of [
+        ['args', 'argv'],
+        ['strict', 'yes'],
+        ['allowPositionals', 1],
+        ['allowNegative', 1],
+        ['tokens', 1],
+        ['options', []],
+    ] as const) {
+        throws(() => parseArgs({ [name]: value } as never), { code: 'ERR_INVALID_ARG_TYPE' });
+    }
+
+    let shortReads = 0;
+    const changingShort = {
+        type: 'boolean' as const,
+        get short(): string {
+            shortReads++;
+            return shortReads === 1 ? 'a' : 'b';
+        },
+    };
+    deepStrictEqual({ ...parseArgs({ args: ['-b'], options: { changingShort }, tokens: true }).values }, { changingShort: true });
+    ok(shortReads >= 2);
+
+    const fallback = ['base'];
+    const invalidDefault = { type: 'string', default: 42 } as never;
+    throws(() => parseArgs({ args: ['--item', 'override'], options: { item: invalidDefault } }),
+        { code: 'ERR_INVALID_ARG_TYPE', message: /options\.item\.default/ });
+    const invalidMultipleDefault = { type: 'string', multiple: true, default: 'base' } as never;
+    throws(() => parseArgs({ options: { item: invalidMultipleDefault } }), {
+        code: 'ERR_INVALID_ARG_TYPE', message: /options\.item\.default.*instance of Array/,
     });
-    deepStrictEqual({ ...basic.values }, { name: 'x', flag: true });
+    const lazyDefault = { type: 'string', get default(): string { throw new Error('default was read'); } };
+    throws(() => parseArgs({ args: ['--item', 'override'], options: { item: lazyDefault } }), { message: 'default was read' });
+    let definitionReads = 0;
+    const dynamicDefinitions = {};
+    Object.defineProperty(dynamicDefinitions, 'enabled', {
+        enumerable: true,
+        get() {
+            return { type: 'boolean', default: ++definitionReads === 1 };
+        },
+    });
+    strictEqual(parseArgs({ options: dynamicDefinitions }).values.enabled, false);
+    strictEqual(definitionReads, 2);
+    const basic = parseArgs({
+        args: ['--name', '-', '--flag'],
+        options: {
+            name: { type: 'string' }, flag: { type: 'boolean' },
+            tag: { type: 'string', multiple: true, default: fallback },
+        },
+    });
+    deepStrictEqual({ ...basic.values }, { name: '-', flag: true, tag: ['base'] });
+    strictEqual(basic.values.tag, fallback);
     deepStrictEqual(basic.positionals, []);
     const loose = parseArgs({
-        args: ['--name=alice', '--flag=false', '--unknown', '--', '--literal', 'file.txt'],
+        args: ['--name', '-5', '--flag=false', '--no-flag=0', '--no-unknown', '--', '--literal', 'file.txt'],
         options: { name: { type: 'string' }, flag: { type: 'boolean' } },
         strict: false,
+        allowNegative: true,
     });
-    deepStrictEqual({ ...loose.values }, { name: 'alice', flag: 'false', unknown: true });
+    deepStrictEqual({ ...loose.values }, { name: '-5', flag: 'false', 'no-flag': '0', unknown: false });
     deepStrictEqual(loose.positionals, ['--literal', 'file.txt']);
     const parsed = parseArgs({
         args: ['-n', 'alice', '-v', '--no-color', '--tag=a', '--tag', 'b', '--', 'pos'],
@@ -178,15 +225,20 @@ Deno.test('util: parseArgs handles strings booleans defaults negation and tokens
             name: { type: 'string', short: 'n' },
             verbose: { type: 'boolean', short: 'v' },
             color: { type: 'boolean', default: true },
-            tag: { type: 'string', multiple: true, default: ['base'] },
+            tag: { type: 'string', multiple: true, default: fallback },
         },
         allowNegative: true,
         allowPositionals: true,
         tokens: true,
     });
-    deepStrictEqual({ ...parsed.values }, { name: 'alice', verbose: true, color: false, tag: ['base', 'a', 'b'] });
+    deepStrictEqual({ ...parsed.values }, { name: 'alice', verbose: true, color: false, tag: ['a', 'b'] });
+    deepStrictEqual(parsed.tokens?.[2], {
+        kind: 'option', name: 'color', rawName: '--no-color', index: 3, value: undefined, inlineValue: undefined,
+    });
     deepStrictEqual(parsed.positionals, ['pos']);
     strictEqual(parsed.tokens?.at(-1)?.kind, 'positional');
+    strictEqual(parsed.values.tag === fallback, false);
+    deepStrictEqual(fallback, ['base']);
     const short = parseArgs({
         args: ['-fVALUE', '-a=1', '-vfGROUP'],
         options: {
@@ -200,9 +252,60 @@ Deno.test('util: parseArgs handles strings booleans defaults negation and tokens
     deepStrictEqual(short.tokens, [
         { kind: 'option', name: 'file', rawName: '-f', index: 0, value: 'VALUE', inlineValue: true },
         { kind: 'option', name: 'argument', rawName: '-a', index: 1, value: '=1', inlineValue: true },
-        { kind: 'option', name: 'verbose', rawName: '-v', index: 2 },
+        { kind: 'option', name: 'verbose', rawName: '-v', index: 2, value: undefined, inlineValue: undefined },
         { kind: 'option', name: 'file', rawName: '-f', index: 2, value: 'GROUP', inlineValue: true },
     ]);
+    const terminatedShort = parseArgs({
+        args: ['-v-f', 'tail'],
+        options: {
+            verbose: { type: 'boolean', short: 'v' },
+            flag: { type: 'boolean', short: 'f' },
+        },
+        allowPositionals: true,
+        tokens: true,
+    });
+    deepStrictEqual({ ...terminatedShort.values }, { verbose: true });
+    deepStrictEqual(terminatedShort.positionals, ['-f', 'tail']);
+    deepStrictEqual(terminatedShort.tokens, [
+        { kind: 'option', name: 'verbose', rawName: '-v', index: 0, value: undefined, inlineValue: undefined },
+        { kind: 'option-terminator', index: 0 },
+        { kind: 'positional', index: 1, value: '-f' },
+        { kind: 'positional', index: 2, value: 'tail' },
+    ]);
+    const terminatedStringShort = parseArgs({
+        args: ['-v-fg'],
+        options: {
+            verbose: { type: 'boolean', short: 'v' },
+            file: { type: 'string', short: 'f' },
+        },
+        allowPositionals: true,
+        tokens: true,
+    });
+    deepStrictEqual(terminatedStringShort.positionals, ['-fg']);
+    deepStrictEqual(terminatedStringShort.tokens, [
+        { kind: 'option', name: 'verbose', rawName: '-v', index: 0, value: undefined, inlineValue: undefined },
+        { kind: 'option-terminator', index: 0 },
+        { kind: 'positional', index: 1, value: '-fg' },
+    ]);
+    const terminatedBooleanShort = parseArgs({
+        args: ['-v--foo'],
+        options: { verbose: { type: 'boolean', short: 'v' } },
+        allowPositionals: true,
+        tokens: true,
+    });
+    deepStrictEqual(terminatedBooleanShort.positionals, ['--', '-f', '-o', '-o']);
+    const separatedTerminator = parseArgs({
+        args: ['-v-x-y'],
+        options: { verbose: { type: 'boolean', short: 'v' } },
+        allowPositionals: true,
+        tokens: true,
+    });
+    deepStrictEqual(separatedTerminator.positionals, ['-x', '--', '-y']);
+    const stringShortSuffix = parseArgs({
+        args: ['-n-f'],
+        options: { name: { type: 'string', short: 'n' } },
+    });
+    deepStrictEqual({ ...stringShortSuffix.values }, { name: '-f' });
     const separate = parseArgs({
         args: ['-vo', 'out.txt'],
         options: {
@@ -234,8 +337,18 @@ Deno.test('util: parseArgs handles strings booleans defaults negation and tokens
     deepStrictEqual(changingType.positionals, ['VALUE']);
     throws(() => parseArgs({ args: ['--unknown'], options: {} }), { code: 'ERR_PARSE_ARGS_UNKNOWN_OPTION' });
     throws(() => parseArgs({
-        args: ['--flag=false'], options: { flag: { type: 'boolean' } },
+        args: ['--no-flag=false'], allowNegative: true, options: { flag: { type: 'boolean' } },
     }), { code: 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' });
+    throws(() => parseArgs({ args: ['--', 'x'], strict: false, allowPositionals: false }),
+        { code: 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL' });
+    throws(() => parseArgs({ args: ['--name', '-5'], options: { name: { type: 'string' } } }),
+        { code: 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE', message: /ambiguous/ });
+    const hiddenOptions = {};
+    Object.defineProperty(hiddenOptions, 'hidden', {
+        value: { type: 'boolean', default: true }, enumerable: false,
+    });
+    deepStrictEqual({ ...parseArgs({ options: hiddenOptions }).values }, {});
+    deepStrictEqual({ ...parseArgs({ args: ['--hidden'], options: hiddenOptions }).values }, { hidden: true });
 });
 
 Deno.test('util: system error helpers expose errno map and validate arguments', () => {

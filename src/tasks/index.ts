@@ -613,7 +613,7 @@ function resolveInternalTaskArgv(
     // Other Deno subcommands (for example `deno serve`) are runtime CLI
     // commands too. Resolve the command name directly instead of letting the
     // child search PATH, where it could select a host Deno or a shim.
-    if (bin === 'deno') return [os.exePath, ...forwardedArgs, ...args];
+    if (bin === 'deno' || bin === 'cno') return [os.exePath, ...forwardedArgs, ...args];
     const resolved = resolver.resolve(bin, session.cwd);
     if (!resolved) return argv;
     if (resolved.fallback) {
@@ -790,7 +790,11 @@ async function execCommand(
     forwardedArgs: string[] = [],
 ): Promise<number> {
     const fullScript = shellCommand(cmd, extraArgs);
-    if (isWindows) {
+    // cmd.exe expands %NAME% even inside quotes. Our internal subset supports
+    // the portable $NAME syntax only, so keep percent-based task scripts on
+    // the real platform shell instead of treating the marker as plain text.
+    const requiresWindowsShell = isWindows && fullScript.includes('%');
+    if (isWindows && !requiresWindowsShell) {
         const internal = parseTaskScript(fullScript);
         if (internal) return executeInternalTaskShell(internal, env, cwd, resolver, forwardedArgs);
     }
@@ -798,7 +802,7 @@ async function execCommand(
     const session: ShellSession = { cwd, env: taskShellEnv(env, cwd) };
     const last = segments[segments.length - 1];
     if (last) last.args.push(...extraArgs);
-    if (needsShell || hasShellOnlySyntax(segments, session.env)) {
+    if (needsShell || requiresWindowsShell || hasShellOnlySyntax(segments, session.env)) {
         return rawExec(taskShellArgv(fullScript, forwardedArgs), session.env, session.cwd);
     }
     if (!segments.length) return 0;
@@ -810,11 +814,11 @@ async function execCommand(
         const allArgs = seg.args;
         const applied = applyShellBuiltin([seg.bin, ...allArgs], session);
         if (applied !== null) return applied;
-        if (seg.bin === 'deno') {
+        if (seg.bin === 'deno' || seg.bin === 'cno') {
             const command = seg.args[0];
-            if (command === 'run' || command === 'task') {
-                const args = command === 'run' ? stripDenoRunFlags(seg.args.slice(1)) : seg.args.slice(1);
-                if (command === 'run' && !args.length) {
+            if (seg.bin === 'deno' && command === 'run') {
+                const args = stripDenoRunFlags(seg.args.slice(1));
+                if (!args.length) {
                     console.error('[task] `deno run` with no entry file');
                     return 1;
                 }
@@ -934,7 +938,18 @@ export async function runTaskChild(
     cwd: string,
 ): Promise<number> {
     const signalGuards: CModuleSignals.SignalHandler[] = [];
+    const termSignal = signals.signals.SIGTERM;
     let primaryExitCode: number | undefined;
+    let child: CModuleProcess.ChildProcess | undefined;
+    if (typeof termSignal === 'number') {
+        try {
+            signalGuards.push(signals.signal(termSignal, () => {
+                child?.kill(termSignal);
+            }));
+        } catch {
+            // A platform may not support SIGTERM listeners.
+        }
+    }
     for (const signalNumber of availableTaskSignalNumbers(taskTerminalSignalNames)) {
         try {
             signalGuards.push(signals.signal(signalNumber, () => {}));
@@ -944,7 +959,7 @@ export async function runTaskChild(
     }
 
     try {
-        const child = process.spawn(argv, {
+        child = process.spawn(argv, {
             stdin: 'inherit', stdout: 'inherit', stderr: 'inherit',
             env, cwd,
         });

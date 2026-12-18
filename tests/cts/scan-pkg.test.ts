@@ -141,26 +141,40 @@ Deno.test('cts pkg: package metadata rejects non-string type values', () => {
 Deno.test('cts pkg: malformed package.json is not treated as a missing manifest', () => {
     const root = makePosixTempDir('pkg-malformed-json');
     try {
+        const hasInvalidConfigCode = (error: unknown): boolean =>
+            (error as { code?: unknown }).code === 'ERR_INVALID_PACKAGE_CONFIG';
         strictEqual(readPkg(root), null);
         strictEqual(readPkgFresh(root), null);
         const missingDirectory = joinPaths(root, 'missing');
         strictEqual(readPkg(missingDirectory), null);
         strictEqual(readPkgFresh(missingDirectory), null);
+
+        writeFileSync(joinPaths(root, 'package.json'), '{\n');
+        throws(() => readPkg(root), hasInvalidConfigCode);
+        write(root, 'package.json', JSON.stringify({ main: './broken' }));
+
         const dir = joinPaths(root, 'broken');
         mkdirSync(dir, { recursive: true });
         writeFileSync(joinPaths(dir, 'package.json'), '{\n');
-        const hasInvalidConfigCode = (error: unknown): boolean =>
-            (error as { code?: unknown }).code === 'ERR_INVALID_PACKAGE_CONFIG';
 
         throws(() => readPkg(dir), hasInvalidConfigCode);
         throws(() => readPkgFresh(dir), hasInvalidConfigCode);
         throws(() => createCtx(dir), hasInvalidConfigCode);
 
-        write(root, 'package.json', JSON.stringify({ main: './broken' }));
         write(root, 'broken/index.js');
         const ctx = createCtx(root, { operation: ModuleOperation.Require })!;
-        throws(() => resolveMain(ctx), hasInvalidConfigCode);
-        throws(() => resolveSubpath(ctx, './broken'), hasInvalidConfigCode);
+        const errorCodes: unknown[] = [];
+        for (const resolve of [() => resolveMain(ctx), () => resolveSubpath(ctx, './broken')]) {
+            throws(() => {
+                try {
+                    resolve();
+                } catch (error) {
+                    errorCodes.push((error as { code?: unknown }).code);
+                    throw error;
+                }
+            }, hasInvalidConfigCode);
+        }
+        strictEqual(errorCodes[1], errorCodes[0]);
 
         const notDirectory = write(root, 'not-a-directory', 'file');
         strictEqual(readPkg(notDirectory), null);

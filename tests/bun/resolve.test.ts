@@ -1,7 +1,17 @@
 import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
-import { resolve as resolvePath } from 'node:path';
+import { join, resolve as resolvePath } from 'node:path';
 import { getCtsBridge } from '../../cno/src/node/_internal/cts-bridge.ts';
 import { resolve, resolveSync } from '../../cno/src/bun/resolve.ts';
+import { withTempDir } from '../_helpers/temp.ts';
+
+Deno.test('Bun resolve returns a host-formatted path for local modules', async () => {
+    await withTempDir('bun-resolve-path', async root => {
+        const entry = join(root, 'entry.mjs');
+        await Deno.writeTextFile(entry, 'export default 1;');
+        strictEqual(resolveSync('./entry.mjs', root), entry);
+        strictEqual(await resolve('./entry.mjs', root), entry);
+    });
+});
 
 Deno.test('Bun resolve wrapper passes a directory as a synthetic importer and returns the bridge result', async () => {
     const bridge = getCtsBridge()!;

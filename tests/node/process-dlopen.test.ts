@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import process from 'node:process';
-import { createRequire } from 'node:module';
+import { createRequire, Module } from 'node:module';
 import { spawnSync } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
@@ -179,6 +179,22 @@ Deno.test('process.dlopen: missing file fails closed', () => {
     });
 });
 
+Deno.test('module: failed native require removes its cache entry for a retry', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cno-invalid-napi-'));
+    const addon = join(root, 'invalid.node');
+    writeFileSync(addon, 'not a native addon');
+    const req = createRequire(join(root, 'entry.cjs'));
+    try {
+        for (let attempt = 0; attempt < 2; attempt++) {
+            throws(() => req(addon));
+            strictEqual(req.cache[addon], undefined, 'failed addon loads must not remain cached');
+        }
+    } finally {
+        delete req.cache[addon];
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
 Deno.test('process.dlopen: loads Node-API fixture into module.exports', () => {
     const addon = ensureNapiFixture();
     if (!addon) return; // no C toolchain; ensureNapiFixture() logged the reason
@@ -190,6 +206,36 @@ Deno.test('process.dlopen: loads Node-API fixture into module.exports', () => {
     const exp = mod.exports as { tag: string; hello(): string };
     strictEqual(exp.tag, 'cno-napi-fixture');
     strictEqual(exp.hello(), 'from-napi');
+});
+
+Deno.test('module: require loads and caches a native Node-API addon', () => {
+    const addon = ensureNapiFixture();
+    if (!addon) return;
+
+    const req = createRequire(join(FIXTURE_DIR, 'entry.cjs'));
+    const cached = req.cache[addon];
+    delete req.cache[addon];
+    try {
+        const first = req(addon) as { tag: string; hello(): string };
+        strictEqual(first.tag, 'cno-napi-fixture');
+        strictEqual(first.hello(), 'from-napi');
+
+        const loadedModule = req.cache[addon] as Module;
+        ok(loadedModule instanceof Module, 'require.cache should contain the native Module instance');
+        strictEqual(loadedModule.filename, addon);
+        strictEqual(loadedModule.loaded, true);
+        strictEqual(loadedModule.exports, first);
+        ok(loadedModule.parent?.children.includes(loadedModule), 'parent.children should include the loaded addon');
+        strictEqual(req(addon), first, 'repeated require should return the exact cached addon exports');
+
+        delete req.cache[addon];
+        const second = req(addon);
+        ok(second !== first, 'deleting require.cache should load a fresh native exports object');
+        strictEqual(req.cache[addon]!.exports, second);
+    } finally {
+        delete req.cache[addon];
+        if (cached !== undefined) req.cache[addon] = cached;
+    }
 });
 
 Deno.test('process.dlopen: failed wrap/finalizer keeps native ownership with addon', () => {

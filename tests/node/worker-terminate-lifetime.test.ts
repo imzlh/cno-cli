@@ -130,7 +130,7 @@ Deno.test({
 
 const NATURAL_EXIT_TIMEOUT_MS = 12000;
 
-async function runScript(source: string): Promise<{ code: number; stdout: string; timedOut: boolean }> {
+async function runScript(source: string, timeoutMs = NATURAL_EXIT_TIMEOUT_MS): Promise<{ code: number; stdout: string; timedOut: boolean }> {
     const dir = Deno.makeTempDirSync({ prefix: 'cno-wexit-' });
     const file = `${dir}/m.mjs`;
     Deno.writeTextFileSync(file, source);
@@ -146,7 +146,7 @@ async function runScript(source: string): Promise<{ code: number; stdout: string
     const killer = setTimeout(() => {
         timedOut = true;
         try { child.kill(); } catch { /* already gone */ }
-    }, NATURAL_EXIT_TIMEOUT_MS);
+    }, timeoutMs);
 
     let output;
     try {
@@ -202,6 +202,56 @@ Deno.test({
     ok(!r.timedOut, 'an unref\'d worker must never hold the process open');
     ok(r.stdout.includes('REACHED END'),
         `script must run to completion; stdout: ${JSON.stringify(r.stdout)}`);
+    strictEqual(r.code, 0, `expected a clean exit, got ${r.code}`);
+});
+
+Deno.test({
+    name: 'worker_threads: unref lets the process exit when workerData transfers a MessagePort',
+    timeout: 40000,
+}, async () => {
+    const r = await runScript(`
+        import { MessageChannel, Worker } from 'node:worker_threads';
+        const channel = new MessageChannel();
+        const worker = new Worker(
+            \`const { workerData } = require('node:worker_threads');
+             workerData.port.on('message', () => {});\`,
+            { eval: true, workerData: { port: channel.port2 }, transferList: [channel.port2] },
+        );
+        worker.unref();
+        setTimeout(() => console.log('REACHED END'), 300);
+    `);
+    ok(!r.timedOut, 'a transferred but unobserved port must not keep an unref\'d worker process alive');
+    ok(r.stdout.includes('REACHED END'),
+        `script must run to completion; stdout: ${JSON.stringify(r.stdout)}`);
+    strictEqual(r.code, 0, `expected a clean exit, got ${r.code}`);
+});
+
+Deno.test({
+    name: 'worker_threads: unref on a received MessagePort releases its worker pipe',
+    timeout: 20000,
+}, async () => {
+    const r = await runScript(`
+        import { Worker } from 'node:worker_threads';
+        const worker = new Worker(
+            \`const { parentPort, MessageChannel } = require('node:worker_threads');
+             const channel = new MessageChannel();
+             channel.port2.on('message', () => {});
+             parentPort.postMessage(channel.port1, [channel.port1]);
+             setInterval(() => {}, 1000);\`,
+            { eval: true },
+        );
+        worker.unref();
+        const timeout = setTimeout(() => console.log('REMOTE_PORT_TIMEOUT'), 1500);
+        worker.once('message', (port) => {
+            port.on('message', () => {});
+            port.unref();
+            clearTimeout(timeout);
+            console.log('REMOTE_PORT_UNREFED');
+        });
+    `, 2500);
+    ok(!r.timedOut, 'an unref\'d received port must not keep the process open');
+    ok(r.stdout.includes('REMOTE_PORT_UNREFED'),
+        `the child must receive and unref the port; stdout: ${JSON.stringify(r.stdout)}`);
     strictEqual(r.code, 0, `expected a clean exit, got ${r.code}`);
 });
 

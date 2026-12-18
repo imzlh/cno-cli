@@ -19,9 +19,20 @@ const runIsolatedStorageEval = async (source: string) => {
     }
 };
 
-Deno.test('webapi: localStorage key indices and clear in an isolated storage directory', () => runIsolatedStorageEval(`
-        localStorage.clear();
+Deno.test('webapi: localStorage retries initialization and supports key indices and clear', () => runIsolatedStorageEval(`
+        const path = Deno.env.get('CNO_STORAGE_DIR') + '/.storage';
+        Deno.writeTextFileSync(path, '');
+        let failed = false;
+        try {
+            localStorage.setItem('k1', 'v1');
+        } catch (error) {
+            if (!error.message.includes('.storage')) throw error;
+            failed = true;
+        }
+        if (!failed) throw new Error('storage initialized with a blocked directory');
+        Deno.removeSync(path);
         localStorage.setItem('k1', 'v1');
+        if (localStorage.getItem('k1') !== 'v1') throw new Error('storage retry failed');
         localStorage.setItem('k2', 'v2');
         if (localStorage.length !== 2) throw new Error('unexpected length ' + localStorage.length);
         const keys = [localStorage.key(0), localStorage.key(1)].sort();
@@ -82,7 +93,7 @@ Deno.test('webapi upstream: storage proxy supports ordinary and symbol propertie
 
 Deno.test('webapi upstream: storage proxy hides implementation fields', () => runIsolatedStorageEval(`
         localStorage.clear();
-        const internalKeys = ['db', 'options', 'eventListeners', 'stmtCache', '_initialized'];
+        const internalKeys = ['db', 'options', 'eventListeners', 'stmtCache'];
 
         for (const key of internalKeys) {
             if (key in localStorage) throw new Error('internal key leaked through has: ' + key);

@@ -461,7 +461,7 @@ Deno.test('cts bun: imports and require share the Bun object while its namespace
         const esm = Reflect.get(globalThis, '__bunProbe');
         strictEqual(esm.hasDefault, false, 'namespace must not own default');
         strictEqual(esm.dynHasDefault, false, 'dynamic import namespace must not own default');
-        deepStrictEqual(esm.keys, ['argv', 'env', 'version', 'sleep'], 'keys are Object.keys(Bun)');
+        deepStrictEqual(esm.keys, ['argv', 'env', 'sleep', 'version'], 'module namespace keys are sorted');
         ok(!esm.names.includes('default'), String(esm.names));
         strictEqual(esm.dynIsNs, true, 'namespace identity is stable across static and dynamic import');
         strictEqual(esm.dynStable, true);
@@ -490,16 +490,23 @@ Deno.test('cts bun pack: the hidden implementation view resolves from setup sour
     const entryPath = join(root, 'entry.ts');
     writeFileSync(entryPath, '');
     const entry = 'pack:/entry.ts';
-    // A pack holds the canonical edge only: no bun module and no payload view.
-    const manifest: PackManifest = {
-        entry,
-        modules: { [entry]: { payloadKind: PayloadKind.JavaScript, source: { offset: 0, length: 0 } } },
-        edges: {},
-    };
     const resolver = new ModuleResolver(createConfig({
         cacheDir, disableLock: true, silent: true,
         enableHttp: false, enableJsr: false, cachedOnly: true,
     }), root, true);
+    const profile = resolver.profileForRequest({ operation: 0 });
+    // A pack records builtin edges but keeps their setup-installed source out
+    // of the manifest, including the hidden payload views used by the loader.
+    const manifest: PackManifest = {
+        entry,
+        modules: { [entry]: { payloadKind: PayloadKind.JavaScript, source: { offset: 0, length: 0 } } },
+        edges: {
+            [entry]: [
+                { occurrence: 0, operation: 0, specifier: 'bun', attributes: {}, conditions: profile.conditions, policyVersion: profile.policyVersion, target: 'bun' },
+                { occurrence: 1, operation: 0, specifier: 'bun:sqlite', attributes: {}, conditions: profile.conditions, policyVersion: profile.policyVersion, target: 'bun:sqlite' },
+            ],
+        },
+    };
     resolver.registerPackHandler(new PackHandler(manifest));
     try {
         const bun = resolver.resolve('bun', entry);

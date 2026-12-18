@@ -7,7 +7,7 @@ import { readEnv } from './env';
 
 const MIN_USABLE_STACK_SIZE = 512 * 1024;
 
-const WORKER_RUNTIME_STRING_KEYS = ['cacheDir', 'npmConfigDir', 'lockDir', 'polyfill', 'baseUrl', 'jsxPragma', 'jsxFragmentPragma'] as const satisfies readonly (keyof ConfigOptions)[];
+const WORKER_RUNTIME_STRING_KEYS = ['cacheDir', 'npmConfigDir', 'lockDir', 'polyfill', 'baseUrl', 'jsxImportSource', 'jsxPragma', 'jsxFragmentPragma'] as const satisfies readonly (keyof ConfigOptions)[];
 const WORKER_RUNTIME_BOOLEAN_KEYS = [
     'enableHttp', 'enableJsr', 'enableNode', 'enableCache', 'cachedOnly',
     'enableOxc', 'enableInlineSourceMap', 'frozen', 'disableLock', 'ignoreScripts', 'silent',
@@ -18,7 +18,7 @@ export const WORKER_RUNTIME_CONFIG_KEYS = [
     ...WORKER_RUNTIME_STRING_KEYS,
     ...WORKER_RUNTIME_BOOLEAN_KEYS,
     ...WORKER_RUNTIME_NUMBER_KEYS,
-    'conditions', 'importMap', 'importMapScopes', 'pathAliases',
+    'jsx', 'conditions', 'importMap', 'importMapScopes', 'pathAliases',
 ] as const satisfies readonly (keyof ConfigOptions)[];
 
 function validateStackSize(bytes: number | undefined): number | undefined {
@@ -155,6 +155,7 @@ export function decodeWorkerRuntimeConfig(value: unknown): Partial<ConfigOptions
     for (const key of WORKER_RUNTIME_STRING_KEYS) {
         if (typeof value[key] === 'string') cfg[key] = value[key];
     }
+    if (value.jsx === 'react-jsx' || value.jsx === 'react-jsxdev') cfg.jsx = value.jsx;
     for (const key of WORKER_RUNTIME_BOOLEAN_KEYS) {
         if (typeof value[key] === 'boolean') cfg[key] = value[key];
     }

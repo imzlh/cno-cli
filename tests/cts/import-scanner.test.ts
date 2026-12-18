@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 import { createConfig } from '../../cts/src/config.ts';
 import { DepScanner } from '../../src/loader/dependencies.ts';
-import { hasImportAttributes, extractImports } from '../../cts/src/scan.ts';
+import { analyzeRuntimeExports, hasImportAttributes, extractImports, mayCreateRuntimeExports } from '../../cts/src/scan.ts';
 import { ImportScanner } from '../../cts/src/import-scanner.ts';
 import { LockStore } from '../../cts/src/lock.ts';
 import { tryLoadOxc } from '../../cts/src/oxc.ts';
@@ -93,6 +93,35 @@ Deno.test('extractImports cooks string specifiers and only scans global require 
         import require from './loader.js';
         require('./local.js');
     `), ['./loader.js']);
+});
+
+Deno.test('runtime export capability follows lexical module and exports references', () => {
+    strictEqual(mayCreateRuntimeExports('exports.answer = 42;'), true);
+    strictEqual(mayCreateRuntimeExports('module.exports = { answer: 42 };'), true);
+    strictEqual(mayCreateRuntimeExports('function add(exports) { return exports.answer; }'), false);
+    strictEqual(mayCreateRuntimeExports('function read() { const module = {}; return module.id; }'), false);
+    strictEqual(mayCreateRuntimeExports('function read() { const module = {}; { return module.id; } }'), false);
+    strictEqual(mayCreateRuntimeExports('function read() { { var module = {}; } return module.id; }'), false);
+    strictEqual(mayCreateRuntimeExports('function read() { const module = {}; } module.id;'), true);
+    strictEqual(mayCreateRuntimeExports('const exports = {}; export const answer = exports.answer;'), false);
+    strictEqual(mayCreateRuntimeExports('const value = eval("exports.answer = 42");'), true);
+    strictEqual(mayCreateRuntimeExports('const value = object.exports; export { value };'), false);
+});
+
+Deno.test('runtime export analysis chooses a binding clear of original and emitted names', () => {
+    const analysis = analyzeRuntimeExports(
+        'exports.answer = 42;',
+        'const __ctsModuleExportsComplete0: number = 0; exports.answer = 42;',
+    );
+    strictEqual(analysis.openExports, true);
+    strictEqual(analysis.completionBinding, '__ctsModuleExportsComplete1');
+    strictEqual(analyzeRuntimeExports('export const value = 42;').openExports, false);
+});
+
+Deno.test('runtime export capability indexes scopes in large generated JavaScript', () => {
+    const source = Array.from({ length: 1600 }, (_, index) =>
+        `function read${index}() { const module = {}; return module.id; }`).join('\n');
+    strictEqual(mayCreateRuntimeExports(source), false);
 });
 
 Deno.test('ImportScanner strict mode preserves parse failures', () => {

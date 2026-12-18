@@ -2,8 +2,10 @@ import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import { Serializer } from '../../src/inspector/main/remote-object.ts';
 import { MainEndpoint } from '../../src/inspector/transport/main-endpoint.ts';
 import { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint.ts';
-import { ChannelReq, Step } from '../../src/inspector/shared/native.ts';
+import { Step } from '../../src/inspector/shared/native.ts';
 import { PipeKind, WorkerEvent, type PipeMsg } from '../../src/inspector/shared/wire.ts';
+
+const debug = import.meta.use('debug');
 
 class FakePipe {
     peer: FakePipe | null = null;
@@ -34,7 +36,7 @@ function fakeWorkerChannel(): CModuleDebug.DebugChannelWorker {
 }
 
 function fakeMainChannel(): CModuleDebug.DebugChannelMain {
-    return { notify: () => true, reply: () => true, waitRequest: () => ({ kind: ChannelReq.Resume, step: Step.None }) } as unknown as CModuleDebug.DebugChannelMain;
+    return { notify: () => true, reply: () => true, waitRequest: () => ({ kind: debug.REQ_RESUME, step: Step.None }) } as unknown as CModuleDebug.DebugChannelMain;
 }
 
 Deno.test('inspector pipe rpc: client calls server handlers and resolves replies', async () => {
@@ -112,10 +114,10 @@ Deno.test('inspector pipe rpc: replies remain asynchronous and report non-transf
 
 Deno.test('inspector channel rpc: invalid methods and asynchronous handlers reply before resume', () => {
     const requests = [
-        { kind: ChannelReq.Inspect, id: 1, method: 'evaluate', params: null },
-        { kind: ChannelReq.Inspect, id: 2, method: 'unknown', params: {} },
-        { kind: ChannelReq.Inspect, id: 3, method: 'evaluate', params: { expression: 'async' } },
-        { kind: ChannelReq.Resume, step: Step.Into },
+        { kind: debug.REQ_INSPECT, id: 1, method: 'evaluate', params: null },
+        { kind: debug.REQ_INSPECT, id: 2, method: 'unknown', params: {} },
+        { kind: debug.REQ_INSPECT, id: 3, method: 'evaluate', params: { expression: 'async' } },
+        { kind: debug.REQ_RESUME, step: Step.Into },
     ];
     const replies: unknown[] = [];
     const channel = {

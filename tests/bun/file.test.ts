@@ -1,6 +1,6 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { file, write } from 'bun';
-import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -500,6 +500,96 @@ Deno.test({
             strictEqual(await source.slice(1, 5).text(), 'bcde');
         } finally {
             strictEqual((await writer.status).code, 0);
+        }
+    });
+});
+
+Deno.test({
+    name: 'bun: path FIFO stream cancellation interrupts an active read',
+    ignore: Deno.build.os === 'windows',
+    timeout: 10000,
+}, async () => {
+    await withTempPath('bun-file-path-fifo-cancel', async path => {
+        const created = await new Deno.Command('mkfifo', { args: [path] }).output();
+        strictEqual(created.code, 0);
+        const writer = Deno.openSync(path, { read: true, write: true });
+        const reader = file(path).stream().getReader();
+        try {
+            writer.writeSync(Uint8Array.of(42));
+            const first = await withTimeout(reader.read(), 2000, 'path FIFO did not open');
+            deepStrictEqual(first.value, Uint8Array.of(42));
+            const pendingRead = reader.read();
+            await withTimeout(reader.cancel(), 1000, 'path FIFO cancellation remained blocked');
+            strictEqual((await withTimeout(pendingRead, 1000, 'path FIFO read remained blocked')).done, true);
+        } finally {
+            writer.close();
+            reader.releaseLock();
+        }
+    });
+});
+
+Deno.test({
+    name: 'bun: path FIFO stream stays pending until a writer arrives',
+    ignore: Deno.build.os !== 'linux' && Deno.build.os !== 'darwin',
+    timeout: 10000,
+}, async () => {
+    await withTempPath('bun-file-path-fifo-no-writer-cancel', async path => {
+        const created = await new Deno.Command('mkfifo', { args: [path] }).output();
+        strictEqual(created.code, 0);
+        const reader = file(path).stream().getReader();
+        const pendingRead = reader.read();
+        try {
+            const remainedPending = await Promise.race([
+                pendingRead.then(() => false, () => false),
+                new Promise<boolean>(resolve => setTimeout(() => resolve(true), 50)),
+            ]);
+            strictEqual(remainedPending, true, 'a FIFO with no writer must not be treated as EOF');
+            await withTimeout(reader.cancel(), 1000, 'no-writer FIFO cancellation remained blocked');
+            strictEqual((await withTimeout(pendingRead, 1000, 'no-writer FIFO read remained blocked')).done, true);
+        } finally {
+            try { await reader.cancel(); } catch {}
+            try { reader.releaseLock(); } catch {}
+        }
+    });
+});
+
+Deno.test({
+    name: 'bun: path FIFO stream waits through an idle writer and reads delayed bytes',
+    ignore: Deno.build.os !== 'linux' && Deno.build.os !== 'darwin',
+    timeout: 10000,
+}, async () => {
+    await withTempPath('bun-file-path-fifo-delayed-writer', async path => {
+        const created = await new Deno.Command('mkfifo', { args: [path] }).output();
+        strictEqual(created.code, 0);
+        const writerReady = join(dirname(path), 'writer-ready');
+        const writer = new Deno.Command('/bin/sh', {
+            args: ['-c', 'exec 3>"$1"; : > "$2"; sleep 1; printf abcdef >&3', 'sh', path, writerReady],
+            stdout: 'null',
+            stderr: 'null',
+        }).spawn();
+        const reader = file(path).stream().getReader();
+        const pendingRead = reader.read();
+        try {
+            const writerDeadline = Date.now() + 1000;
+            while (!existsSync(writerReady) && Date.now() < writerDeadline) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            strictEqual(existsSync(writerReady), true, 'FIFO writer did not connect');
+            const remainedPending = await Promise.race([
+                pendingRead.then(() => false, () => false),
+                new Promise<boolean>(resolve => setTimeout(() => resolve(true), 50)),
+            ]);
+            strictEqual(remainedPending, true, 'an idle connected writer must not be treated as EOF');
+            const first = await withTimeout(pendingRead, 3000, 'FIFO did not deliver delayed writer data');
+            strictEqual(first.done, false);
+            deepStrictEqual(first.value, new TextEncoder().encode('abcdef'));
+            strictEqual((await withTimeout(reader.read(), 3000, 'FIFO did not reach writer EOF')).done, true);
+            strictEqual((await withTimeout(writer.status, 3000, 'FIFO writer did not exit')).code, 0);
+        } finally {
+            try { writer.kill('SIGKILL'); } catch {}
+            try { await reader.cancel(); } catch {}
+            try { reader.releaseLock(); } catch {}
+            await writer.status;
         }
     });
 });

@@ -45,6 +45,8 @@ Deno.test('cts config: loadConfigFile merges tsconfig deno import maps and packa
         compilerOptions: {
             baseUrl: './src',
             paths: { '@ts/*': ['./ts/*'] },
+            jsx: 'react-jsxdev',
+            jsxImportSource: 'preact',
         },
     }));
     writeFileSync(join(root, 'import_map.json'), JSON.stringify({
@@ -75,6 +77,8 @@ Deno.test('cts config: loadConfigFile merges tsconfig deno import maps and packa
 
     const cfg = loadConfigFile(subdir);
     strictEqual(cfg.baseUrl, joinPaths(root, './src'));
+    strictEqual(cfg.jsx, 'react-jsxdev');
+    strictEqual(cfg.jsxImportSource, 'preact');
     deepStrictEqual(cfg.pathAliases, {
         '@ts/*': ['./ts/*'],
         '@deno/*': ['./deno/*'],

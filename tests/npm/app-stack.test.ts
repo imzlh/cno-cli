@@ -2,7 +2,7 @@ import { ok, strictEqual } from 'node:assert';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
-import { withPosixTempDir } from '../_helpers/temp';
+import { withPosixTempDir, withTempDir } from '../_helpers/temp';
 
 function readFirstJsFile(dir: string): string {
     const entries = readdirSync(dir, { withFileTypes: true });

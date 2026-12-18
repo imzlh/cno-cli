@@ -3,6 +3,7 @@
 import { BinResolver, binRunArgv } from '../tasks';
 import { uname } from '../../cts/src/utils/platform';
 import { commandOptionTokensFor, flagsFromOptions, type ParsedCli } from '../cli';
+import { CACHE_PACKAGE_STORE_ONLY_ENV } from './cache-mode';
 
 const os = import.meta.use('os');
 const console = import.meta.use('console');
@@ -43,6 +44,7 @@ export async function spawnBinary(
         const cacheEnv = { ...os.environ(), ...env };
         const effectiveCacheDir = requestedCacheDir || cacheEnv.CTS_CACHE_DIR;
         if (effectiveCacheDir) cacheEnv.CTS_CACHE_DIR = effectiveCacheDir;
+        cacheEnv[CACHE_PACKAGE_STORE_ONLY_ENV] = '1';
         const cacheArgs = [os.exePath, ...invocation.kernelArgs, 'cache'];
         if (effectiveCacheDir) cacheArgs.push(`--cache-dir=${effectiveCacheDir}`);
         cacheArgs.push(`--lock-dir=${lockDir}`);

@@ -383,6 +383,93 @@ Deno.test('cts module results: function and arbitrary named exports keep identit
             strictEqual(typeof callable.default, 'function');
             strictEqual(typeof callable.ValidationError, 'function');
 
+            const ajvShape = await loader.runtime.evaluateSource(`
+                function Ajv2020() {}
+                exports.Ajv2020 = Ajv2020;
+                module.exports = exports = Ajv2020;
+                module.exports.Ajv2020 = Ajv2020;
+            `, `${root}/ajv-shape.js`);
+            const ajv2020 = ajvShape.default as Record<string, unknown>;
+            strictEqual(ajvShape.Ajv2020, ajv2020);
+            ajv2020.Ajv2020 = 12;
+            strictEqual(ajvShape.Ajv2020, ajv2020,
+                'named replacement exports snapshot the value at module completion');
+
+            const replacement = await loader.runtime.evaluateSource(`
+                exports.previous = 1;
+                module.exports = { previous: 2, current: 2 };
+                module.exports.previous = 3;
+            `, `${root}/replacement-snapshot.js`);
+            strictEqual(replacement.previous, 3);
+            strictEqual(replacement.current, 2);
+            strictEqual(replacement.previous, (replacement.default as Record<string, unknown>).previous);
+            (replacement.default as Record<string, unknown>).previous = 4;
+            strictEqual(replacement.previous, 3);
+
+            const reentrant = await loader.runtime.evaluateSource(`
+                const original = {};
+                Object.defineProperty(original, 'stale', {
+                    enumerable: true,
+                    get() { module.exports = { fresh: 42 }; return 1; },
+                });
+                module.exports = original;
+            `, `${root}/reentrant-replacement.js`);
+            strictEqual(reentrant.stale, 1,
+                'named exports are sampled from the replacement selected before invoking its getters');
+            strictEqual(reentrant.fresh, undefined,
+                'a getter side effect does not restart the named export snapshot');
+
+            const afterAwait = await loader.runtime.evaluateSource(`
+                await Promise.resolve();
+                function AsyncExport() {}
+                module.exports = AsyncExport;
+                module.exports.AsyncExport = AsyncExport;
+            `, `${root}/async-replacement.js`);
+            strictEqual(afterAwait.AsyncExport, afterAwait.default,
+                'the completion snapshot runs after top-level await');
+
+            const throwing = await loader.runtime.evaluateSource(`
+                exports.throws = 0;
+                Object.defineProperty(exports, 'throws', {
+                    enumerable: true,
+                    get() { throw new Error('replacement getter failed'); },
+                });
+            `, `${root}/throwing-replacement.js`);
+            strictEqual(throwing.throws, undefined,
+                'a throwing named getter snapshots as undefined without failing module evaluation');
+            throws(() => (throwing.default as Record<string, unknown>).throws, /replacement getter failed/);
+
+            const reentrantPath = `${root}/reentrant-snapshot.js`;
+            const reentrantSource = `
+                exports.original = exports;
+                exports.value = 0;
+                Object.defineProperty(exports, 'value', {
+                    enumerable: true,
+                    configurable: true,
+                    get() { module.exports = { fresh: 42 }; return 1; },
+                });
+            `;
+            Deno.writeTextFileSync(reentrantPath, reentrantSource);
+            const reentrantSnapshot = await loader.runtime.evaluateSource(reentrantSource, reentrantPath);
+            strictEqual(reentrantSnapshot.value, 1,
+                'the named snapshot keeps the getter value from the original exports object');
+            strictEqual(reentrantSnapshot.default, reentrantSnapshot.original,
+                'the default export remains the original exports object after the getter replaces module.exports');
+            const requiredExports = loader.runtime.require(reentrantPath, `${root}/entry.js`) as Record<string, unknown>;
+            strictEqual(requiredExports.fresh, 42, 'require observes the replacement made by the getter');
+            strictEqual(reentrantSnapshot.default, reentrantSnapshot.original,
+                'the require result and completed default export keep their distinct identities');
+
+            const defaultOnlyPath = `${root}/default-only.js`;
+            await loader.runtime.evaluateSource('exports.default = 1;', defaultOnlyPath);
+            strictEqual(loader.runtime.getModule(defaultOnlyPath)?.hasExports, true);
+            const symbolOnlyPath = `${root}/symbol-only.js`;
+            await loader.runtime.evaluateSource(
+                "Object.defineProperty(exports, Symbol.for('only'), { enumerable: true, value: 1 });",
+                symbolOnlyPath,
+            );
+            strictEqual(loader.runtime.getModule(symbolOnlyPath)?.hasExports, true);
+
             const namespace = await loader.runtime.evaluateSource(`
                 module.exports = {
                     exports: { kind: 'exports' },
@@ -396,6 +483,25 @@ Deno.test('cts module results: function and arbitrary named exports keep identit
             for (const name of Object.keys(result)) strictEqual(namespace[name], result[name]);
             deepStrictEqual(Object.keys(namespace).sort(), ['default', ...Object.keys(result)].sort());
             deepStrictEqual(Object.getOwnPropertyNames(globalThis), before);
+        } finally {
+            loader.dispose();
+        }
+    });
+});
+
+Deno.test('cts module namespace shape does not depend on the source extension', async () => {
+    await withTempDir('module-extension-shape', async root => {
+        const loader = createStandaloneLoader(createConfig({
+            cacheDir: `${root}/cache`, disableLock: true, enableCache: false,
+            enableOxc: false, silent: true,
+        }));
+        try {
+            const source = 'export const value = 42;';
+            const js = await loader.runtime.evaluateSource(source, `${root}/module.js`);
+            const cjs = await loader.runtime.evaluateSource(source, `${root}/module.cjs`);
+            deepStrictEqual(Object.keys(cjs), Object.keys(js));
+            strictEqual(cjs.value, js.value);
+            strictEqual(Object.hasOwn(cjs, 'default'), Object.hasOwn(js, 'default'));
         } finally {
             loader.dispose();
         }

@@ -1,5 +1,5 @@
 import { loadConfigFile } from '../../cts/src/config';
-import { cwd, dirname, fileUrlToPath } from '../../cts/src/utils/path';
+import { cwd, dirname, fileUrlToPath, joinPaths } from '../../cts/src/utils/path';
 import { PrecacheProgress } from '../../cts/src/utils/progress';
 import { C } from '../help';
 import { createLoaderApplication } from '../loader/application';
@@ -9,8 +9,11 @@ import { CliExit } from '../command-error';
 import { buildCacheConfig, collectSpecifiers, findProjectConfigDir } from './cache-utils';
 import { ensureNodePolyfills } from './setup';
 import { effectiveRuntimeFlags, type KernelContext } from '../kernel';
+import { readEnv } from '../env';
+import { CACHE_PACKAGE_STORE_ONLY_ENV } from './cache-mode';
 
 const console = import.meta.use('console');
+const os = import.meta.use('os');
 
 function localEntryDirectory(entry: string): string | null {
     if (!hasUrlScheme(entry)) return dirname(entry);
@@ -55,6 +58,8 @@ export async function runCache(
     kernel?: KernelContext,
 ): Promise<void> {
     const flags = kernel ? effectiveRuntimeFlags(kernel, commandFlags) : commandFlags;
+    const packageStoreOnly = readEnv(CACHE_PACKAGE_STORE_ONLY_ENV) === '1';
+    if (packageStoreOnly) os.unsetenv(CACHE_PACKAGE_STORE_ONLY_ENV);
     const invocationDir = cwd();
     const parsedEntries = files.map(file => canonicalEntryAndDir(file).entry);
     const projectDir = cacheProjectDir(parsedEntries, invocationDir);
@@ -71,12 +76,15 @@ export async function runCache(
     }
     const app = createLoaderApplication(cfg, projectDir, { execution: false });
     const progress = app.config.silent ? null : new PrecacheProgress(6, 'Precaching', true);
+    const scanDir = packageStoreOnly
+        ? joinPaths(app.config.cacheDir, 'npm', '.cno-exec')
+        : projectDir;
 
     try {
         await ensureNodePolyfills(app.config.cacheDir, progress);
         for (const entry of parsedEntries) {
             try {
-                app.resolver.resolve(entry, `${projectDir}/<cache-cmd>`);
+                app.resolver.resolve(entry, `${scanDir}/${packageStoreOnly ? '<cache>' : '<cache-cmd>'}`);
             } catch (e) {
                 progress?.clearForOutput();
                 console.error(`${C.warn('⚠')} Cannot resolve entry: ${entry}`);
@@ -84,7 +92,7 @@ export async function runCache(
                 throw new CliExit(1);
             }
         }
-        await new CacheWorkflow(app).scan(entries, projectDir, { progress, reportSummary: false });
+        await new CacheWorkflow(app).scan(entries, scanDir, { progress, reportSummary: false });
         progress?.pause();
         console.log(`${C.green('✔')} ${app.resolver.lockSize} modules cached`);
         console.log(`  ${C.dim('Lock:')} ${app.resolver.lockPath}`);

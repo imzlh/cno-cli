@@ -126,8 +126,8 @@ Deno.test({ name: 'conf: applies schema defaults and persists delete operations'
 });
 
 Deno.test({ name: 'lowdb: updates and rewrites records across reloads', timeout: 30000 }, async () => {
-    const lowdb = await import('npm:lowdb');
-    const node = await import('npm:lowdb/node');
+    const lowdb = await import('npm:lowdb@7.0.1');
+    const node = await import('npm:lowdb@7.0.1/node');
 
     await withTempDir('npm-lowdb-update', async (dir) => {
         const file = join(dir, 'db.json');

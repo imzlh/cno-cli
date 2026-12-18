@@ -498,7 +498,10 @@ Deno.test({
     ignore: !h2Available(),
     timeout: 15000,
 }, async () => {
-    const server = net.createServer(socket => socket.on('error', () => {}));
+    const server = net.createServer(socket => {
+        socket.on('error', () => {});
+        socket.resume();
+    });
     const session = new ClientHttp2Session();
     session.on('error', () => {});
     let first: net.Socket | undefined;
@@ -511,9 +514,10 @@ Deno.test({
 
         second = net.connect(port, '127.0.0.1');
         await once(second, 'connect');
+        const closed = once(second, 'close');
         session.attach(second, false);
         strictEqual(second.destroyed, true);
-        await once(second, 'close');
+        await closed;
     } finally {
         session.destroy();
         first?.destroy();

@@ -47,32 +47,9 @@
  *   the sandbox worked in general; only the drive-letter form bypassed it.
  *
  * LAYER / STATUS
- *   Resolution lives in circu.js/deps/wamr/core/iwasm/libraries/libc-wasi/
- *   sandboxed-system-primitives/src/posix.c.
- *
- *   FIXED 2026-08-10 in `path_get()`: a BH_PLATFORM_WINDOWS-guarded check rejects
- *   any path whose first component is a drive letter followed by ':' with
- *   __WASI_ENOTCAPABLE. Because path_get() is the shared chokepoint, this covers
- *   path_open, path_unlink_file and path_create_directory alike -- all three are
- *   now refused, re-measured below. The check also catches the drive-RELATIVE
- *   form (`C:secret`), not just `C:\secret`.
- *
- *   TWO CAVEATS, both measured, that keep this file valuable rather than vestigial:
- *
- *   1. The fix is an UNCOMMITTED edit inside a vendored submodule
- *      (`circu.js/deps/wamr` shows dirty). A submodule update, reset, or fresh
- *      clone silently reverts it and the escape returns with no source change
- *      visible in cno itself. These tests are the tripwire for exactly that.
- *   2. As of 2026-08-10 the shipped RELEASE binary
- *      (build-release/stage/cno.exe, Aug 4) predates the fix and STILL ESCAPES:
- *      measured READ 27B "AKIA-REPRO-0001-DO-NOT-LEAK" from outside the preopen.
- *      A Release rebuild is required before the fix can be called shipped.
- *
- *   Still open, unrelated to the drive-letter vector: a real symlink inside a
- *   preopen aborts the process at posix.c:1527 (`bh_strcat_s` on a too-small
- *   buffer; the line moved from 1519 by the 8 inserted lines). Debug aborts at
- *   exit 3; Release compiles the assertion out and continues. The abort truncates
- *   the run before the directory-symlink case, so that vector remains unobserved.
+ *   `path_get()` rejects drive-absolute paths before traversal. Windows path
+ *   combination also anchors drive-relative guest components to the preopen,
+ *   so they cannot resolve through the host's per-drive current directory.
  *
  * SHAPE OF THE ASSERTION
  *   Every check below asserts THE READ/WRITE MUST FAIL, so the file stays correct
@@ -244,6 +221,19 @@ Deno.test({
     },
 });
 
+Deno.test({
+    name: 'wasi/WAMR-native: drive-relative guest paths stay under the preopen',
+    fn: () => {
+        const c = nativeGuest();
+        const relativeRoot = path.relative(Deno.cwd(), c.root).replace(/\\/g, '/');
+        const drive = Deno.build.os === 'windows' ? Deno.cwd()[0] : DRIVE;
+        const guestPath = `${drive}:${relativeRoot}/secret.txt`;
+        const r = openRead(c, guestPath);
+        ok(!r.content.includes(SECRET), `SANDBOX ESCAPE: read outside the preopen via ${guestPath}`);
+        ok(r.errno !== 0, `drive-relative guest path must stay relative to the preopen: ${guestPath}`);
+    },
+});
+
 /* Drive-absolute guest paths, split per host platform because the refusal
  * reason is genuinely different and only one of them is a sandbox decision.
  *
@@ -321,7 +311,8 @@ Deno.test({
         const len = writePath(c, 0x100, driveAbsolutePath(victim, '/'));
         const dv = new DataView(c.mem);
         dv.setUint32(0x200, 0xffffffff, true);
-        c.call('w_path_open', 3, 1, 0x100, len, 1 | 8, RIGHTS, RIGHTS, 0, 0x200);
+        const rc = c.call('w_path_open', 3, 1, 0x100, len, 1 | 8, RIGHTS, RIGHTS, 0, 0x200);
+        strictEqual(rc, DRIVE_ERRNO, 'truncating a file outside the preopen must be refused');
         strictEqual(
             fs.readFileSync(victim, 'utf8'),
             'ORIGINAL-CONTENT-UNTOUCHED',
@@ -338,7 +329,7 @@ Deno.test({
         fs.writeFileSync(victim, 'DO-NOT-DELETE-ME');
         const len = writePath(c, 0x100, driveAbsolutePath(victim, '/'));
         const rc = c.call('w_path_unlink_file', 3, 0x100, len);
-        ok(rc !== 0, 'unlink outside the preopen must be refused');
+        strictEqual(rc, DRIVE_ERRNO, 'unlink outside the preopen must be refused');
         strictEqual(fs.existsSync(victim), true, 'SANDBOX ESCAPE: guest deleted a file outside the preopen');
     },
 });
@@ -350,7 +341,7 @@ Deno.test({
         const target = c.root + '/dir-by-guest';
         const len = writePath(c, 0x100, driveAbsolutePath(target, '/'));
         const rc = c.call('w_path_create_directory', 3, 0x100, len);
-        ok(rc !== 0, 'mkdir outside the preopen must be refused');
+        strictEqual(rc, DRIVE_ERRNO, 'mkdir outside the preopen must be refused');
         strictEqual(fs.existsSync(target), false, `SANDBOX ESCAPE: guest created directory ${target}`);
     },
 });

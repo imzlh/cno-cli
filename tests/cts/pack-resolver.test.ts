@@ -8,6 +8,7 @@ import { loadPack } from '../../cts/src/pack/reader.ts';
 import { PayloadKind } from '../../cts/src/model/module.ts';
 import { PackHandler } from '../../cts/src/resolve/protocols/pack.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
+import { joinPaths } from '../../cts/src/utils/path.ts';
 import { createLoaderApplication } from '../../src/loader/application.ts';
 import { concatBytes } from '../_helpers/bytes.ts';
 import { makePosixTempDir } from '../_helpers/temp.ts';
@@ -111,7 +112,7 @@ Deno.test('pack resolver: manifest edges precede import maps and external protoc
         strictEqual(resolver.resolve('./promises', entry).specPath, 'node:fs/promises');
         strictEqual((await resolver.resolveAsync('./sqlite', entry)).specPath, 'node:sqlite');
         strictEqual(resolver.resolve('../_internal/pack-probe', 'node:fs/promises').localPath,
-            join(cacheDir, 'node', '_internal', 'pack-probe.ts'));
+            joinPaths(cacheDir, 'node', '_internal', 'pack-probe.ts'));
         resolver.lockStore.close();
     } finally {
         Deno.removeSync(root, { recursive: true });

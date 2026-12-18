@@ -13,6 +13,7 @@ Deno.test('bun: feature lowering preserves bindings and CJS effects across cache
             'entry.ts': `
                 import { feature } from 'bun:bundle';
                 import { selected, local } from './choice.js';
+                import { runtime } from './runtime.js';
                 import { escaped } from './escaped.js';
                 import { escapedUnicode } from './escaped-unicode.js';
                 import { escapedCodepoint } from './escaped-codepoint.js';
@@ -25,7 +26,7 @@ Deno.test('bun: feature lowering preserves bindings and CJS effects across cache
                 const live = [readLive()];
                 updateLive();
                 live.push(readLive());
-                console.log(JSON.stringify({ selected, local, escaped, escapedUnicode, escapedCodepoint, escapedContinuation, value, live, observed }));
+                console.log(JSON.stringify({ selected, local, runtime, escaped, escapedUnicode, escapedCodepoint, escapedContinuation, value, live, observed }));
             `,
             'choice.js': `
                 import { feature as enabled } from 'bun:bundle';
@@ -39,6 +40,7 @@ Deno.test('bun: feature lowering preserves bindings and CJS effects across cache
                 export let live = 5;
                 export function update() { live++; }
             `,
+            'runtime.js': 'exports.runtime = 11;\n',
             'effects.ts': `
                 globalThis.bundleFeatureEffects.push('effects');
                 export const unused = 1;
@@ -91,7 +93,7 @@ Deno.test('bun: feature lowering preserves bindings and CJS effects across cache
         for (let attempt = 0; attempt < 2; attempt++) {
             const result = await runCno(['run', ...flags, entry], root, cache);
             strictEqual(result.code, 0, outputOf(result));
-            strictEqual(result.stdout.trim(), '{"selected":"default","local":"LOCAL","escaped":7,"escapedUnicode":8,"escapedCodepoint":10,"escapedContinuation":9,"value":42,"live":[5,6],"observed":["state","effects","left","decorator"]}');
+            strictEqual(result.stdout.trim(), '{"selected":"default","local":"LOCAL","runtime":11,"escaped":7,"escapedUnicode":8,"escapedCodepoint":10,"escapedContinuation":9,"value":42,"live":[5,6],"observed":["state","effects","left","decorator"]}');
         }
         const invalid = await runCno(['run', ...flags, join(root, 'invalid.js')], root, cache);
         ok(invalid.code !== 0, outputOf(invalid));

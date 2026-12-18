@@ -88,10 +88,6 @@ Deno.test({ name: 'deno oracle: output() reports spawn failure synchronously', t
     }, Deno.errors.NotFound);
 });
 
-// DEFECT: watchFs maps node's two-event vocabulary straight onto deno's, at
-// cno/src/deno/02_fs.ts:368 (`ev === 'rename' ? 'rename' : 'modify'`), so 'create' and
-// 'remove' are never emitted -- a created file reports 'rename' and a deleted one is
-// indistinguishable. The canonical `if (event.kind === 'create')` watcher never fires.
 Deno.test({ name: 'deno oracle: watchFs reports create and remove kinds', timeout: 30000 }, async () => {
     await withTempDir('deno-oracle-watch', async (dir) => {
         const collect = async (act: () => Promise<void>) => {
@@ -114,10 +110,6 @@ Deno.test({ name: 'deno oracle: watchFs reports create and remove kinds', timeou
     });
 });
 
-// DEFECT: Deno.listen does not validate `port`, at cno/src/deno/05_net.ts:196-207
-// (`port: opt.port ?? 80` handed straight to bind, which truncates to 16 bits). An
-// out-of-range port silently binds a DIFFERENT port: 70000 -> 4464, -1 -> 65535,
-// 1.5 -> 1. Omitting the port binds 80 where deno picks an ephemeral one.
 Deno.test('deno oracle: listen rejects out-of-range ports instead of wrapping them', () => {
     for (const port of [70000, 65536, -1, 4294967296]) {
         throws(() => Deno.listen({ hostname: '127.0.0.1', port }).close(), RangeError, `port ${port} must be rejected`);
@@ -125,8 +117,6 @@ Deno.test('deno oracle: listen rejects out-of-range ports instead of wrapping th
     for (const port of [1.5, NaN]) {
         throws(() => Deno.listen({ hostname: '127.0.0.1', port }).close(), TypeError, `port ${port} must be rejected`);
     }
-    // listenTls repeats the pattern with a different default (cno/src/deno/05_net.ts:1235,
-    // `opt.port ?? 443`), so it needs the same guard.
     throws(() => Deno.listenTls({ hostname: '127.0.0.1', port: 70000, cert: '', key: '' }).close(), RangeError);
 });
 

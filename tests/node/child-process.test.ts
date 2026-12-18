@@ -321,7 +321,9 @@ Deno.test({ name: 'child_process: spawnSync stdio array undefined defaults to pi
         env: { ...process.env, CTS_DISABLE_CACHE: 'true' },
         encoding: 'utf8',
     });
-    strictEqual(r.status, 0);
+    const error = r.error as NodeJS.ErrnoException | undefined;
+    strictEqual(r.status, 0,
+        `status=${r.status} error=${error?.code ?? 'none'}: ${error?.message ?? ''}; stdout=${String(r.stdout)}; stderr=${String(r.stderr)}`);
     strictEqual(r.stdout, 'hello');
     strictEqual(r.stderr, 'world');
 });

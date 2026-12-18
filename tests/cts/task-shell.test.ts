@@ -1316,7 +1316,7 @@ Deno.test({
             const runner = join(root, 'runner.ts');
             const taskModule = decodeURIComponent(new URL('../../src/tasks/index.ts', import.meta.url).pathname);
             writeFileSync(leaf, [
-                'printf "%s" "$$" > "$1"',
+                ': > "$1"',
                 'while :; do sleep 1; done',
                 '',
             ].join('\n'));
@@ -1333,23 +1333,20 @@ Deno.test({
 
             for (const signal of ['SIGHUP', 'SIGUSR1', 'SIGTERM'] as const) {
                 const pidFile = join(root, `${signal}.pid`);
-                const child = new Deno.Command(Deno.execPath(), {
-                    args: ['run', runner, leaf, pidFile],
+                const child = new Deno.Command('setsid', {
+                    args: [Deno.execPath(), 'run', runner, leaf, pidFile],
                     cwd: root,
                     stdin: 'null',
                     stdout: 'null',
-                    stderr: 'piped',
+                    stderr: 'inherit',
                 }).spawn();
                 const statusPromise = child.status;
-                let leafPid: number | undefined;
                 try {
                     const readyDeadline = Date.now() + 5_000;
                     while (!existsSync(pidFile)) {
                         ok(Date.now() < readyDeadline, `${signal} leaf did not become ready`);
                         await new Promise((resolve) => setTimeout(resolve, 10));
                     }
-                    leafPid = Number(readFileSync(pidFile, 'utf8'));
-                    ok(Number.isInteger(leafPid) && leafPid > 0, `${signal} invalid leaf pid`);
                     Deno.kill(child.pid, signal);
                     const status = await Promise.race([
                         statusPromise,
@@ -1357,14 +1354,82 @@ Deno.test({
                             setTimeout(() => reject(new Error(`${signal} task parent did not exit`)), 5_000)
                         ),
                     ]);
-                    strictEqual(status.signal, signal);
-                } finally {
-                    if (leafPid !== undefined) {
-                        try { Deno.kill(leafPid, 'SIGKILL'); } catch {}
+                    if (signal === 'SIGTERM') {
+                        strictEqual(status.code, 143);
+                        strictEqual(status.signal, null);
+                    } else {
+                        strictEqual(status.signal, signal);
                     }
-                    try { Deno.kill(child.pid, 'SIGKILL'); } catch {}
+                } finally {
+                    try { Deno.kill(-child.pid, 'SIGKILL'); } catch {}
                     await statusPromise.catch(() => {});
                 }
+            }
+        });
+    },
+});
+
+Deno.test({
+    name: 'cts task cli: forwards direct SIGTERM and waits for graceful leaf exit',
+    ignore: Deno.build.os !== 'linux',
+    fn() {
+        return withPosixTempDir('task-sigterm-forward', async (root) => {
+            const leaf = join(root, 'leaf.ts');
+            const ready = join(root, 'leaf.ready');
+            const handled = join(root, 'leaf.handled');
+            const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+            writeFileSync(join(root, 'deno.json'), JSON.stringify({
+                tasks: { serve: `cno --no-lock --cached-only run leaf.ts ${quote(ready)} ${quote(handled)}` },
+            }));
+            writeFileSync(leaf, `
+                const [ready, handled] = Deno.args;
+                Deno.addSignalListener('SIGTERM', () => {
+                    Deno.writeTextFileSync(handled, 'SIGTERM');
+                    Deno.exit(0);
+                });
+                Deno.writeTextFileSync(ready, String(Deno.pid));
+                setInterval(() => {}, 1000);
+            `);
+
+            const cno = Deno.execPath().replace(/ \(deleted\)$/, '');
+            const parent = new Deno.Command('setsid', {
+                args: [cno, '--no-lock', '--cached-only', 'task', 'serve'],
+                cwd: root,
+                stdin: 'null',
+                stdout: 'null',
+                stderr: 'piped',
+            }).spawn();
+            const parentStatus = parent.status;
+            let settled = false;
+            try {
+                const readyDeadline = Date.now() + 5_000;
+                while (!existsSync(ready)) {
+                    ok(Date.now() < readyDeadline, 'task leaf did not become ready');
+                    await new Promise((resolve) => setTimeout(resolve, 10));
+                }
+                Deno.kill(parent.pid, 'SIGTERM');
+
+                let timeout: number | undefined;
+                let status: Awaited<typeof parentStatus>;
+                try {
+                    status = await Promise.race([
+                        parentStatus,
+                        new Promise<never>((_, reject) => {
+                            timeout = setTimeout(() => reject(new Error('task parent did not wait for SIGTERM cleanup')), 5_000);
+                        }),
+                    ]);
+                } finally {
+                    if (timeout !== undefined) clearTimeout(timeout);
+                }
+                strictEqual(status.code, 0);
+                strictEqual(status.signal, null);
+                strictEqual(readFileSync(handled, 'utf8'), 'SIGTERM');
+                settled = true;
+            } finally {
+                if (!settled) {
+                    try { Deno.kill(-parent.pid, 'SIGKILL'); } catch {}
+                }
+                await parentStatus.catch(() => {});
             }
         });
     },

@@ -11,8 +11,20 @@ interface ReplSession {
 }
 
 async function withRepl(root: string, run: (session: ReplSession) => Promise<void>, entry?: string): Promise<void> {
-    const child = new Deno.Command(Deno.execPath().replace(/ \(deleted\)$/, ''), {
-        args: entry === undefined ? ['repl'] : ['run', '--no-lock', entry],
+    const executable = Deno.execPath().replace(/ \(deleted\)$/, '');
+    const args = entry === undefined ? ['repl'] : ['run', '--no-lock', entry];
+    const usePty = Deno.build.os === 'windows';
+    const pty = usePty
+        ? await CNO.openpty({
+            argv: [executable, ...args],
+            cwd: root,
+            cols: 100,
+            rows: 30,
+            env: { CTS_SILENT: 'true', HOME: root, USERPROFILE: root },
+        })
+        : undefined;
+    const child = pty ? undefined : new Deno.Command(executable, {
+        args,
         cwd: root,
         stdin: 'piped',
         stdout: 'piped',
@@ -22,20 +34,23 @@ async function withRepl(root: string, run: (session: ReplSession) => Promise<voi
     let stdout = '';
     let stderr = '';
     let exited = false;
-    const status = child.status.finally(() => { exited = true; });
+    const status = (pty
+        ? pty.wait().then(result => ({ code: result.exitStatus }))
+        : child!.status).finally(() => { exited = true; });
     void status.catch(() => {});
     const drain = async (stream: ReadableStream<Uint8Array>, append: (text: string) => void) => {
         const reader = stream.getReader();
         for (;;) {
             const { done, value } = await reader.read();
             if (done) return;
-            append(decodeUtf8(value));
+            const text = decodeUtf8(value);
+            append(usePty ? text.replaceAll('\r\n', '\n') : text);
         }
     };
-    const collectStdout = drain(child.stdout, (text) => stdout += text);
-    const collectStderr = drain(child.stderr, (text) => stderr += text);
-    const writer = child.stdin.getWriter();
-    const send = (input: string) => writer.write(new TextEncoder().encode(input));
+    const collectStdout = drain(pty?.readable ?? child!.stdout, (text) => stdout += text);
+    const collectStderr = child ? drain(child.stderr, (text) => stderr += text) : Promise.resolve();
+    const writer = (pty?.writable ?? child!.stdin).getWriter();
+    const send = (input: string) => writer.write(new TextEncoder().encode(usePty ? input.replaceAll('\n', '\r') : input));
     const waitFor = async (condition: (stdout: string) => boolean) => {
         const deadline = Date.now() + 5000;
         while (!condition(stdout)) {
@@ -46,15 +61,29 @@ async function withRepl(root: string, run: (session: ReplSession) => Promise<voi
     };
     try {
         await waitFor((output) => output.includes('cno > '));
-        await run({ send, waitFor, interrupt: () => child.kill('SIGINT'), output: () => stdout });
+        await run({
+            send,
+            waitFor,
+            // uv_kill(SIGINT) terminates a Windows child process. A real Ctrl+C
+            // is the ETX character delivered through the console input path.
+            interrupt: () => {
+                if (pty) void writer.write(Uint8Array.of(3));
+                else child!.kill('SIGINT');
+            },
+            output: () => stdout,
+        });
         await send('.q\n');
-        await writer.close();
         await waitFor(() => exited);
+        await writer.close().catch(() => {});
         const result = await status;
         await Promise.all([collectStdout, collectStderr]);
         strictEqual(result.code, 0, stderr);
     } finally {
-        if (child.exitCode === null) child.kill('SIGKILL');
+        if (pty && !exited) {
+            try { pty.kill('SIGKILL'); } catch {}
+        } else if (child && child.exitCode === null) {
+            try { child.kill('SIGKILL'); } catch {}
+        }
         await writer.abort().catch(() => {});
         await Promise.allSettled([status, collectStdout, collectStderr]);
     }

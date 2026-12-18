@@ -1,8 +1,9 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp';
+import { withServer } from '../_helpers/network';
 import { withHttpServer } from './_http.ts';
 
 Deno.test({ name: 'axios and got: follow redirects and send JSON bodies', timeout: 60000 }, async () => {
