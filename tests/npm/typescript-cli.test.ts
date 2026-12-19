@@ -19,7 +19,14 @@ Deno.test({ name: 'typescript bin: cno exec resolves tsc and forwards compiler o
             { cacheFlag: true, timeoutMs: 90000 },
         );
         strictEqual(result.code, 0, `tsc compile failed or timed out: ${result.stderr || result.stdout}`);
-        ok((result.stdout + result.stderr).includes(source), `tsc did not report compiling ${source}: ${result.stdout || result.stderr}`);
+        const output = `${result.stdout}\n${result.stderr}`;
+        const normalize = (value: string) => Deno.build.os === 'windows'
+            ? value.replaceAll('\\', '/').toLowerCase()
+            : value;
+        ok(
+            normalize(output).includes(normalize(source)),
+            `tsc did not report compiling ${source}; output tail:\n${output.slice(-4096)}`,
+        );
         strictEqual(existsSync(join(dir, 'index.js')), false, 'tsc --noEmit must not emit JavaScript');
     });
 });

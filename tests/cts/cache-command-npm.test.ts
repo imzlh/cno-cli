@@ -37,7 +37,7 @@ Deno.test({ name: 'cache command: executes lifecycle scripts for cached npm pack
         const nestedDir = joinPaths(pkgDir, 'nested');
         const scripts = {
             install: Deno.build.os === 'windows'
-                ? 'cd nested && set SESSION_VALUE=install && set PARENT_ONLY= && node ../capture.js'
+                ? 'cd nested && set "SESSION_VALUE=install" && set "PARENT_ONLY=" && node ../capture.js'
                 : 'cd nested && export SESSION_VALUE=install && unset PARENT_ONLY && node ../capture.js',
             postinstall: 'node capture.js',
         };

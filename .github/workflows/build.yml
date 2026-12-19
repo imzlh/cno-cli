@@ -256,7 +256,16 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           New-Item -ItemType Directory -Force artifacts | Out-Null
-          Compress-Archive -Path build/stage/cno.exe, build/stage/*.dll, build/stage/ext, build/stage/lib/cno/node.exe -DestinationPath "artifacts/cno-$env:TARGET.zip"
+          # Archive from inside stage so the private Node-API shim keeps its
+          # `lib/cno/node.exe` relative path after extraction. Passing the
+          # nested file as an independent Compress-Archive input flattens it
+          # to `node.exe`, which makes the runtime's absolute shim lookup fail.
+          Push-Location build/stage
+          try {
+            Compress-Archive -Path cno.exe, *.dll, ext, lib -DestinationPath "../../artifacts/cno-$env:TARGET.zip"
+          } finally {
+            Pop-Location
+          }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -303,7 +312,11 @@ jobs:
       - name: Unpack staged runtime (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Expand-Archive -Path "build/stage/cno-${{ matrix.target }}.zip" -DestinationPath build/stage -Force
+        run: |
+          Expand-Archive -Path "build/stage/cno-${{ matrix.target }}.zip" -DestinationPath build/stage -Force
+          if (-not (Test-Path build/stage/lib/cno/node.exe -PathType Leaf)) {
+            throw 'Windows package is missing lib/cno/node.exe Node-API host shim'
+          }
       - name: Record Node platform expectations
         timeout-minutes: 1
         shell: bash

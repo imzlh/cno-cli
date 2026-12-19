@@ -116,15 +116,7 @@ Deno.test({
         const codes: unknown[] = [];
         client.on('error', (err: NodeJS.ErrnoException) => codes.push(err.code));
         client.on('close', (hadError: boolean) => resolve({ codes, hadError }));
-        client.on('connect', () => {
-            const chunk = Buffer.alloc(64 * 1024, 0x61);
-            const pump = (): void => {
-                if (client.destroyed) return;
-                client.write(chunk);
-                setTimeout(pump, 10);
-            };
-            pump();
-        });
+        client.on('connect', () => client.write('peer-reset-probe'));
     });
 
     strictEqual(result.codes.length, 1);

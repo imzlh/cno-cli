@@ -28,49 +28,48 @@ async function nextFsEvent(
     throw new Error(`timed out waiting for ${description}`);
 }
 
-function dnsNoAnswer(request: Uint8Array): Uint8Array {
-    const name = dnsQuestionName(request);
+type DnsQuestion = { name: string; type: number; end: number };
+
+function dnsQuestion(request: Uint8Array): DnsQuestion {
     let cursor = 12;
+    const labels: string[] = [];
     while (cursor < request.length) {
         const length = request[cursor++];
-        if (length === 0) break;
-        if (cursor + length > request.length) return request;
+        if (length === 0) {
+            if (cursor + 4 > request.length) return { name: '', type: -1, end: request.length };
+            const type = (request[cursor] << 8) | request[cursor + 1];
+            return { name: labels.join('.'), type, end: cursor + 4 };
+        }
+        if (cursor + length > request.length) return { name: '', type: -1, end: request.length };
+        labels.push(new TextDecoder().decode(request.subarray(cursor, cursor + length)));
         cursor += length;
     }
-    const questionEnd = Math.min(request.length, cursor + 4);
-    const response = request.slice(0, questionEnd);
+    return { name: '', type: -1, end: request.length };
+}
+
+function dnsNoAnswer(request: Uint8Array): Uint8Array {
+    const question = dnsQuestion(request);
+    if (question.type < 0) return request;
+    const response = request.slice(0, question.end);
     const view = new DataView(response.buffer, response.byteOffset, response.byteLength);
     // NXDOMAIN for the missing name; NOERROR with an empty answer for the
     // existing name without the requested record type.
-    view.setUint16(2, name === 'empty.cno-oracle.test' ? 0x8180 : 0x8183);
+    view.setUint16(2, question.name === 'empty.cno-oracle.test' ? 0x8180 : 0x8183);
     view.setUint16(6, 0);
     view.setUint16(8, 0);
     view.setUint16(10, 0);
     return response;
 }
 
-function dnsQuestionName(request: Uint8Array): string {
-    let cursor = 12;
-    const labels: string[] = [];
-    while (cursor < request.length) {
-        const length = request[cursor++];
-        if (length === 0) break;
-        if (cursor + length > request.length) return '';
-        labels.push(new TextDecoder().decode(request.subarray(cursor, cursor + length)));
-        cursor += length;
-    }
-    return labels.join('.');
-}
-
-async function withDnsFixture(run: (port: number, queries: string[]) => Promise<void>): Promise<void> {
+async function withDnsFixture(run: (port: number, queries: DnsQuestion[]) => Promise<void>): Promise<void> {
     const socket = Deno.listenDatagram({ transport: 'udp', hostname: '127.0.0.1', port: 0 });
-    const queries: string[] = [];
+    const queries: DnsQuestion[] = [];
     let running = true;
     const pump = (async () => {
         while (running) {
             try {
                 const [request, remote] = await socket.receive();
-                queries.push(dnsQuestionName(request));
+                queries.push(dnsQuestion(request));
                 await socket.send(dnsNoAnswer(request), remote);
             } catch (error) {
                 if (running) throw error;
@@ -105,7 +104,7 @@ Deno.test({ name: 'deno oracle: a caught spawn failure still exits cleanly', tim
         stdout: 'piped',
         stderr: 'piped',
     }).output();
-    // Today this observes 139 (SIGSEGV) rather than 0.
+    // The child must exit successfully; this also guards against the historical teardown segfault.
     strictEqual(child.code, 0);
     strictEqual(child.success, true);
 });
@@ -169,8 +168,14 @@ Deno.test({ name: 'deno oracle: resolveDns raises NotFound when there are no rec
             () => Deno.resolveDns('empty.cno-oracle.test', 'CNAME', { nameServer }),
             Deno.errors.NotFound,
         );
-        ok(queries.includes('missing.cno-oracle.test'), `fixture did not receive missing-name query: ${queries.join(', ')}`);
-        ok(queries.includes('empty.cno-oracle.test'), `fixture did not receive empty-answer query: ${queries.join(', ')}`);
+        ok(
+            queries.some(({ name, type }) => name === 'missing.cno-oracle.test' && type === 1),
+            `fixture did not receive the missing-name A query: ${JSON.stringify(queries)}`,
+        );
+        ok(
+            queries.some(({ name, type }) => name === 'empty.cno-oracle.test' && type === 5),
+            `fixture did not receive the empty-answer CNAME query: ${JSON.stringify(queries)}`,
+        );
     });
 });
 

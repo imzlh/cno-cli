@@ -1,4 +1,5 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
+import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp';
 

@@ -8,6 +8,7 @@ import { withTempDir } from '../_helpers/temp.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
 
 const nativeFs = import.meta.use('fs');
+const asyncFs = import.meta.use('asyncfs');
 const streams = import.meta.use('streams');
 
 Deno.test({ name: 'bun.file.writer: buffered writes flush through end()', timeout: 10000 }, async () => {
@@ -185,8 +186,15 @@ Deno.test({ name: 'bun.file.writer: FIFO requires a reader and writes sequential
         stage = 'verify EPIPE with no reader';
         sink.write('discard');
         throws(() => sink.flush(), { code: 'EPIPE', syscall: 'write' });
-        const reader = new streams.Pipe();
-        reader.open(nativeFs.open(path, nativeFs.OPEN_RDONLY | nativeFs.OPEN_NONBLOCK));
+        // Darwin's kqueue backend does not reliably report FIFO EOF when the
+        // last writer closes. Keep the EOF assertion while using libuv's
+        // async file read fallback on that platform; other hosts exercise the
+        // native Pipe path used by FileSink directly.
+        const darwinReader = Deno.build.os === 'darwin'
+            ? await asyncFs.open(path, 'r')
+            : undefined;
+        const reader = darwinReader ? undefined : new streams.Pipe();
+        reader?.open(nativeFs.open(path, nativeFs.OPEN_RDONLY | nativeFs.OPEN_NONBLOCK));
         try {
             stage = 'write and flush initial bytes';
             strictEqual(sink.write('abc'), 3);
@@ -208,7 +216,7 @@ Deno.test({ name: 'bun.file.writer: FIFO requires a reader and writes sequential
                 stage = 'drain FIFO through EOF';
                 const drain = (async () => {
                     for (;;) {
-                        const count = await reader.read(buffer);
+                        const count = darwinReader ? await darwinReader.read(buffer) : await reader!.read(buffer);
                         if (!count) break;
                         ok(buffer.subarray(0, count).equals(expected.subarray(received, received + count)));
                         received += count;
@@ -223,7 +231,8 @@ Deno.test({ name: 'bun.file.writer: FIFO requires a reader and writes sequential
                 throw new Error(`FIFO writer case failed during ${stage}`, { cause: error });
             }
         } finally {
-            reader.close();
+            if (darwinReader) await darwinReader.close();
+            else reader!.close();
         }
     });
 });

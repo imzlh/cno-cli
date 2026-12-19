@@ -29,7 +29,7 @@ function assertResourceUsage(usage: BunProcessResourceUsage | undefined): void {
 
 Deno.test({ name: 'bun: spawnSync returns Buffer output and Bun result state', timeout: 10000 }, () => {
     const result = spawnSync(isWindows
-        ? ['cmd.exe', '/d', '/s', '/c', 'echo sync-out & exit /b 7']
+        ? ['cmd.exe', '/d', '/s', '/c', 'echo sync-out& exit /b 7']
         : ['/bin/sh', '-c', 'printf sync-out; printf sync-err >&2; exit 7']);
 
     strictEqual(result.exitCode, 7);
@@ -46,7 +46,7 @@ Deno.test({ name: 'bun: spawnSync returns Buffer output and Bun result state', t
 Deno.test({ name: 'bun: spawn exposes stable lifecycle state and drains output', timeout: 10000 }, async () => {
     let callback: unknown[] | undefined;
     const child = spawn(isWindows
-        ? ['cmd.exe', '/d', '/s', '/c', 'echo async-out & exit /b 3']
+        ? ['cmd.exe', '/d', '/s', '/c', 'echo async-out& exit /b 3']
         : ['/bin/sh', '-c', 'printf async-out; printf async-err >&2; exit 3'], {
         stdout: 'pipe',
         stderr: 'pipe',
@@ -105,7 +105,7 @@ Deno.test({ name: 'bun: spawn FileSink serializes stdin writes and closes with E
     strictEqual(await second, 2);
     strictEqual(await child.stdin.flush(), 5);
     strictEqual(await child.stdin.end(), 0);
-    strictEqual(await child.stdout.text(), 'abcde');
+    strictEqual(await child.stdout.text(), isWindows ? 'abcde\r\n' : 'abcde');
     strictEqual(await child.exited, 0);
     strictEqual(child.stdin.write('late'), true);
     strictEqual(child.stdin.flush(), true);

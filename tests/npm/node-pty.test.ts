@@ -10,6 +10,45 @@ function packageDir(spec: string): string {
     return dirname(require.resolve(`${spec}/package.json`));
 }
 
+interface PtyChild {
+    onExit(listener: () => void): { dispose(): void };
+    kill(): void;
+}
+
+function waitForPtyExit(child: PtyChild, timeoutDiagnostic: () => string): Promise<void> {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        let timedOut = false;
+        let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+        let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
+        let exitListener: { dispose(): void } | undefined;
+        let resolveExited!: () => void;
+        const exited = new Promise<void>(resolve => { resolveExited = resolve; });
+
+        const finish = (complete: () => void) => {
+            if (settled) return;
+            settled = true;
+            if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
+            if (cleanupTimer !== undefined) clearTimeout(cleanupTimer);
+            exitListener?.dispose();
+            complete();
+        };
+
+        exitListener = child.onExit(() => {
+            resolveExited();
+            if (!timedOut) finish(resolve);
+        });
+
+        timeoutTimer = setTimeout(() => {
+            timedOut = true;
+            const timeout = new Error(timeoutDiagnostic());
+            try { child.kill(); } catch { /* the PTY may have exited at the deadline */ }
+            cleanupTimer = setTimeout(() => finish(() => reject(timeout)), 1000);
+            void exited.then(() => finish(() => reject(timeout)));
+        }, 5000);
+    });
+}
+
 type NodePtyLoad = { api: Record<string, any>; error?: never } | { api?: never; error: unknown };
 const nodePtyLoad: NodePtyLoad = await import('npm:node-pty').then(
     mod => ({ api: apiFrom(mod) }),
@@ -40,7 +79,7 @@ Deno.test({ name: 'node-pty: runs shell with the default environment', ignore: !
     if (!nodePtyLoad.api) throw new Error('node-pty addon should be available for this test');
     const api = nodePtyLoad.api;
 
-    const shell = Deno.build.os === 'windows' ? 'cmd.exe' : 'sh';
+    const shell = Deno.build.os === 'windows' ? 'cmd.exe' : '/bin/sh';
     const args = Deno.build.os === 'windows'
         ? ['/d', '/s', '/c', 'echo cno-node-pty']
         : ['-lc', 'printf cno-node-pty'];
@@ -57,16 +96,7 @@ Deno.test({ name: 'node-pty: runs shell with the default environment', ignore: !
         output += data;
     });
 
-    await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-            child.kill();
-            reject(new Error(`node-pty timed out; output=${JSON.stringify(output)}`));
-        }, 5000);
-        child.onExit(() => {
-            clearTimeout(timer);
-            resolve();
-        });
-    });
+    await waitForPtyExit(child, () => `node-pty timed out; output=${JSON.stringify(output)}`);
 
     strictEqual(stripVTControlCharacters(output).replace(/\r?\n/g, ''), 'cno-node-pty');
 });
@@ -75,7 +105,7 @@ Deno.test({ name: 'node-pty: writes interactive input through a shell with the d
     if (!nodePtyLoad.api) throw new Error('node-pty addon should be available for this test');
     const api = nodePtyLoad.api;
 
-    const shell = Deno.build.os === 'windows' ? 'cmd.exe' : 'sh';
+    const shell = Deno.build.os === 'windows' ? 'cmd.exe' : '/bin/sh';
     const args = Deno.build.os === 'windows'
         ? ['/d', '/s', '/c', 'set /p line=&call echo got:%line%']
         : ['-lc', 'IFS= read line; printf "got:%s" "$line"'];
@@ -93,16 +123,7 @@ Deno.test({ name: 'node-pty: writes interactive input through a shell with the d
     });
     child.write('hello-pty\r');
 
-    await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-            child.kill();
-            reject(new Error(`node-pty interactive timed out; output=${JSON.stringify(output)}`));
-        }, 5000);
-        child.onExit(() => {
-            clearTimeout(timer);
-            resolve();
-        });
-    });
+    await waitForPtyExit(child, () => `node-pty interactive timed out; output=${JSON.stringify(output)}`);
 
     ok(output.includes('got:hello-pty'), output);
 });
