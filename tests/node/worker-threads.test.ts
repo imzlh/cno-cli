@@ -35,13 +35,32 @@ function nextWorkerMessage<T>(worker: Worker, start?: () => void): Promise<T> {
 }
 
 function nextWorkerMessages<T>(worker: Worker, count: number): Promise<T[]> {
+    if (count <= 0) return Promise.resolve([]);
     return new Promise((resolve, reject) => {
         const messages: T[] = [];
-        worker.on('message', (value: T) => {
+        let settled = false;
+        const cleanup = () => {
+            worker.off('message', onMessage);
+            worker.off('error', onError);
+            worker.off('exit', onExit);
+        };
+        const finish = (complete: () => void) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            complete();
+        };
+        const onMessage = (value: T) => {
             messages.push(value);
-            if (messages.length === count) resolve(messages);
-        });
-        worker.once('error', reject);
+            if (messages.length === count) finish(() => resolve(messages));
+        };
+        const onError = (error: Error) => finish(() => reject(error));
+        const onExit = (code: number) => finish(() => reject(
+            new Error(`worker exited with code ${code} before sending ${count} messages`),
+        ));
+        worker.on('message', onMessage);
+        worker.on('error', onError);
+        worker.on('exit', onExit);
     });
 }
 
@@ -575,6 +594,7 @@ Deno.test({ name: 'worker_threads: Worker postMessage duplicate transfer throws 
     const buffer = new ArrayBuffer(4);
     throws(
         () => worker.postMessage({ buffer }, [buffer, buffer]),
+        { name: 'DataCloneError' },
         'duplicate transfer list entries must throw',
     );
     strictEqual(buffer.byteLength, 4);
@@ -967,6 +987,8 @@ Deno.test({ name: 'worker_threads: workerData transfer preserves queued port mes
     const queuedPort = new MessageChannel();
     channel.port1.postMessage('queued-before-transfer', [queuedPort.port2]);
     const src = `
+        // Let the Web Worker pipe queue the transferred-port frame before Node subscribes.
+        await new Promise((resolve) => setTimeout(resolve, 250));
         const { parentPort, workerData } = require('node:worker_threads');
         const received = [];
         let transferredPort;
@@ -974,7 +996,7 @@ Deno.test({ name: 'worker_threads: workerData transfer preserves queued port mes
             received.push(event.data);
             transferredPort ??= event.ports[0];
             if (received.length === 1) {
-                setTimeout(() => parentPort.postMessage({ received, port: transferredPort }, [transferredPort]), 50);
+                parentPort.postMessage({ received, port: transferredPort }, [transferredPort]);
             }
         };
     `;
@@ -1287,7 +1309,7 @@ Deno.test({ name: 'worker_threads: workerData duplicate transferList throws befo
         eval: true,
         workerData: { buffer },
         transferList: [buffer, buffer],
-    }), 'duplicate workerData transferList entries must throw');
+    }), { name: 'DataCloneError' }, 'duplicate workerData transferList entries must throw');
     strictEqual(buffer.byteLength, 4);
 });
 
@@ -1351,7 +1373,11 @@ Deno.test({ name: 'worker_threads: markAsUncloneable rejects postMessage payload
     try {
         const value = { blocked: true };
         markAsUncloneable(value);
-        throws(() => port1.postMessage(value), 'marked object must not be cloned');
+        throws(
+            () => port1.postMessage(value),
+            { name: 'DataCloneError' },
+            'marked object must not be cloned',
+        );
     } finally {
         port1.close();
         port2.close();
@@ -1363,7 +1389,11 @@ Deno.test({ name: 'worker_threads: markAsUntransferable rejects transfer without
     try {
         const buffer = new ArrayBuffer(4);
         markAsUntransferable(buffer);
-        throws(() => port1.postMessage({ buffer }, [buffer]), 'marked object must not be transferred');
+        throws(
+            () => port1.postMessage({ buffer }, [buffer]),
+            { name: 'DataCloneError' },
+            'marked object must not be transferred',
+        );
         strictEqual(buffer.byteLength, 4);
     } finally {
         port1.close();

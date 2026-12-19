@@ -1471,9 +1471,14 @@ Deno.test({
             const loaded = loadTasks(root, lock);
             ok(loaded);
             strictEqual(await loaded.runner.run('boolean_logic'), 0);
-            // Wait briefly for background `&` job to finish writing
-            await new Promise((r) => setTimeout(r, 200));
-            const text = readFileSync(join(root, 'out.txt'), 'utf8');
+            const deadline = Date.now() + 3000;
+            let text = '';
+            while (Date.now() < deadline) {
+                text = readFileSync(join(root, 'out.txt'), 'utf8');
+                if (text.includes('3') && text.includes('4')) break;
+                await new Promise((r) => setTimeout(r, 10));
+            }
+            ok(text.includes('3') && text.includes('4'), `background shell writes did not finish: ${text}`);
             for (const n of ['1', '2', '3', '4']) ok(text.includes(n), text);
             ok(!text.includes('NOPE'), text);
         });

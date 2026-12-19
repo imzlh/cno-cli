@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import * as http2 from 'node:http2';
 import { createServer } from '@cnojs/http/server';
 import { h2Available } from '@cnojs/http/h2-native';
+import { getCurlInitHook, setCurlInitHook } from '../../cno/src/utils/network-hooks.ts';
 
 const curl = import.meta.use('curl');
 const ssl = import.meta.use('ssl');
@@ -187,6 +188,8 @@ Deno.test({
 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
     const negotiated: string[] = [];
+    const alpnDebug: string[] = [];
+    const previousCurlInitHook = getCurlInitHook();
     const server = createServer(async (request, response) => {
         negotiated.push(request.httpVersion);
         await response.end('fetch-protocol');
@@ -198,6 +201,15 @@ Deno.test({
         await server.acceptLoop();
         const address = server.address();
         ok(address && 'port' in address);
+        setCurlInitHook((handle, target) => {
+            previousCurlInitHook?.(handle, target);
+            if (target.hostname !== 'localhost' || target.port !== String(address.port)) return;
+            handle.onDebug((type, data) => {
+                if (type !== curl.CURLINFO_TEXT) return;
+                const line = new TextDecoder().decode(new Uint8Array(data)).trim();
+                if (/alpn/i.test(line)) alpnDebug.push(line);
+            });
+        });
         client = Deno.createHttpClient({ caCerts: [cert] });
         http1 = Deno.createHttpClient({ caCerts: [cert], http2: false });
         const url = `https://localhost:${address.port}/`;
@@ -205,8 +217,12 @@ Deno.test({
             const response = await fetch(url, { client: transport });
             strictEqual(await response.text(), 'fetch-protocol');
         }
-        deepStrictEqual(negotiated, ['2.0', '1.1'], `unexpected HTTP protocol negotiation (${curlBuildInfo()})`);
+        deepStrictEqual(negotiated, ['2.0', '1.1'],
+            `unexpected HTTP protocol negotiation (${curlBuildInfo()})${
+                alpnDebug.length > 0 ? `\nALPN diagnostics:\n${alpnDebug.join('\n')}` : ''
+            }`);
     } finally {
+        setCurlInitHook(previousCurlInitHook);
         client?.close();
         http1?.close();
         server.close();

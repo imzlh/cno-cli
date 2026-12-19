@@ -11,10 +11,10 @@ Deno.test({ name: 'bun cli: run accepts an absolute env file and observes lifecy
         await Deno.writeTextFile(entry, `
             import Bun, { argv, env, main, sleep } from 'bun';
 
-            const started = Date.now();
-            await sleep(4);
-            const dateStarted = Date.now();
-            await sleep(new Date(dateStarted + 4));
+            const started = performance.now();
+            await sleep(40);
+            const dateStarted = performance.now();
+            await sleep(new Date(Date.now() + 40));
             const globalMatches = Bun === globalThis.Bun;
             const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Bun');
             console.log('BUN_RUN:' + JSON.stringify({
@@ -23,8 +23,8 @@ Deno.test({ name: 'bun cli: run accepts an absolute env file and observes lifecy
                 args: Bun.argv.slice(-2),
                 env: Bun.env.CNO_BUN_RUN_ENV,
                 main: Bun.main,
-                delayed: Date.now() - started >= 2,
-                dateDelayed: Date.now() - dateStarted >= 2,
+                delayed: performance.now() - started >= 36,
+                dateDelayed: performance.now() - dateStarted >= 36,
                 descriptor: descriptor && {
                     writable: descriptor.writable,
                     configurable: descriptor.configurable,

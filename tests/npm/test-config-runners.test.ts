@@ -19,22 +19,30 @@ Deno.test({ name: 'arktype: validates runtime object schemas', timeout: 30000 },
 });
 
 Deno.test({ name: 'uvu: registers and runs assertion tests in-process', timeout: 30000 }, async () => {
-    Reflect.set(globalThis, 'UVU_DEFER', true);
-    Reflect.set(globalThis, 'UVU_QUEUE', [[null]]);
-    const uvu = await import('npm:uvu');
-    const assert = await import('npm:uvu/assert');
-    let ran = false;
+    const previousDefer = Object.getOwnPropertyDescriptor(globalThis, 'UVU_DEFER');
+    const previousQueue = Object.getOwnPropertyDescriptor(globalThis, 'UVU_QUEUE');
+    try {
+        Reflect.set(globalThis, 'UVU_DEFER', true);
+        Reflect.set(globalThis, 'UVU_QUEUE', [[null]]);
+        const uvu = await import('npm:uvu');
+        const assert = await import('npm:uvu/assert');
+        let ran = false;
 
-    const suite = uvu.suite('cno-compat-uvu');
-    suite('executes a case', () => {
-        ran = true;
-        assert.equal({ answer: 42 }, { answer: 42 });
-    });
-    suite.run();
-    await uvu.exec();
-    Reflect.deleteProperty(globalThis, 'UVU_DEFER');
+        const suite = uvu.suite('cno-compat-uvu');
+        suite('executes a case', () => {
+            ran = true;
+            assert.equal({ answer: 42 }, { answer: 42 });
+        });
+        suite.run();
+        await uvu.exec();
 
-    strictEqual(ran, true);
+        strictEqual(ran, true);
+    } finally {
+        if (previousDefer) Object.defineProperty(globalThis, 'UVU_DEFER', previousDefer);
+        else Reflect.deleteProperty(globalThis, 'UVU_DEFER');
+        if (previousQueue) Object.defineProperty(globalThis, 'UVU_QUEUE', previousQueue);
+        else Reflect.deleteProperty(globalThis, 'UVU_QUEUE');
+    }
 });
 
 Deno.test({ name: 'tape: executes a TAP assertion stream', timeout: 30000 }, async () => {

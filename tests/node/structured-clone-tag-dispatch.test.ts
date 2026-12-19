@@ -298,12 +298,7 @@ Deno.test('structuredClone: platform objects with internal slots still throw', (
     ];
     for (const [name, clone] of ENTRIES) {
         for (const [label, make] of cases) {
-            let instance: unknown;
-            try {
-                instance = make();
-            } catch {
-                continue; // constructor unavailable in this build; not this test's subject
-            }
+            const instance = make();
             throws(
                 () => clone(instance),
                 { name: 'DataCloneError', code: 25 },

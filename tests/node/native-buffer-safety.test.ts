@@ -14,8 +14,9 @@ function udpPair(): { rx: CModuleSocket.Socket; tx: CModuleSocket.Socket } {
         const rx = new socket.Socket(AF_INET, SOCK_DGRAM, 0);
         try {
             rx.bind({ ip: '127.0.0.1', port });
-        } catch {
+        } catch (error) {
             rx.close();
+            if (!(error instanceof Error) || Reflect.get(error, 'code') !== 'EADDRINUSE') throw error;
             continue;
         }
         const tx = new socket.Socket(AF_INET, SOCK_DGRAM, 0);
@@ -27,18 +28,34 @@ function udpPair(): { rx: CModuleSocket.Socket; tx: CModuleSocket.Socket } {
 
 /** Read the first pending datagram, or null if none arrives within `ms`. */
 function firstDatagram(rx: CModuleSocket.Socket, ms: number): Promise<Uint8Array | null> {
-    return new Promise((resolve) => {
-        const timer = setTimeout(() => { try { rx.stopPoll(); } catch {} resolve(null); }, ms);
-        rx.poll(socket.READABLE, () => {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout>;
+        const finish = (complete: () => void) => {
+            if (settled) return;
+            settled = true;
             clearTimeout(timer);
-            // stopPoll/recv must not run inside the poll callback.
-            setTimeout(() => {
-                try { rx.stopPoll(); } catch {}
-                let data: Uint8Array | null = null;
-                try { data = rx.recv(65535); } catch { data = null; }
-                resolve(data);
-            }, 0);
-        });
+            try { rx.stopPoll(); } catch {}
+            complete();
+        };
+        timer = setTimeout(() => finish(() => resolve(null)), ms);
+        try {
+            rx.poll(socket.READABLE, () => {
+                if (settled) return;
+                // stopPoll/recv must not run inside the poll callback.
+                setTimeout(() => {
+                    if (settled) return;
+                    try {
+                        const data = rx.recv(65535);
+                        finish(() => resolve(data));
+                    } catch (error) {
+                        finish(() => reject(error));
+                    }
+                }, 0);
+            });
+        } catch (error) {
+            finish(() => reject(error));
+        }
     });
 }
 

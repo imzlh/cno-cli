@@ -86,5 +86,5 @@ Deno.test('scheduler upstream: TaskSignal forwards abort events reason and throw
     strictEqual(tc.signal.aborted, true);
     strictEqual(tc.signal.reason, 'task-stop');
     strictEqual(events.length, 1);
-    throws(() => tc.signal.throwIfAborted(), 'task-stop');
+    throws(() => tc.signal.throwIfAborted(), error => error === 'task-stop');
 });

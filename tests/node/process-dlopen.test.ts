@@ -119,13 +119,6 @@ function buildFixtureMsvc(): FixtureBuildResult {
     writeFileSync(bat, [
         '@echo off',
         `call "${vcvars}" >nul 2>&1 || exit /b 90`,
-        'if not exist "%SystemRoot%\System32\where.exe" exit /b 91',
-        '"%SystemRoot%\System32\where.exe" cl.exe >nul 2>&1',
-        'if errorlevel 2 exit /b 91',
-        'if errorlevel 1 exit /b 94',
-        '"%SystemRoot%\System32\where.exe" lib.exe >nul 2>&1',
-        'if errorlevel 2 exit /b 91',
-        'if errorlevel 1 exit /b 95',
         `cd /d "${work}" || exit /b 92`,
         `lib /nologo "/def:${join(FIXTURE_DIR, 'cno.def')}" /out:cno.lib /machine:${machine} || exit /b 93`,
         // /IMPLIB keeps cl's .lib/.exp byproducts out of the repo; only the
@@ -140,10 +133,7 @@ function buildFixtureMsvc(): FixtureBuildResult {
             return { kind: 'failed', reason: `failed to run cmd.exe: ${r.error.message}` };
         }
         if (r.status === 0) return { kind: 'built' };
-        if (r.status === 94 || r.status === 95) {
-            return { kind: 'unavailable', reason: `MSVC ${r.status === 94 ? 'cl.exe' : 'lib.exe'} is not installed for ${machine}` };
-        }
-        const stage = { 90: 'vcvars', 91: 'where.exe preflight', 92: 'chdir', 93: 'lib', 96: 'cl' }[r.status ?? -1] ?? 'spawn';
+        const stage = { 90: 'vcvars', 92: 'chdir', 93: 'lib', 96: 'cl' }[r.status ?? -1] ?? 'spawn';
         return {
             kind: 'failed',
             reason: [`MSVC ${stage} failed (status ${r.status ?? r.signal})`, r.stdout, r.stderr]

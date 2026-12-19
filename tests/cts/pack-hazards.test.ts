@@ -163,8 +163,11 @@ Deno.test({
         strictEqual(jsxStripped.text, 'const value = <div />;\n \n');
         strictEqual(jsxStripped.removed, 1);
         const invalidTypedBytes = new Uint8Array([0xe9, ...encoder.encode('\n//# sourceMappingURL=REMOVE\n')]);
-        throws(() => stripSourceMappingURLBytes(invalidTypedBytes, 'TS', join(projectDir, 'upper-invalid.TS')),
-            'upper-case TypeScript labels must keep UTF-8 validation');
+        throws(
+            () => stripSourceMappingURLBytes(invalidTypedBytes, 'TS', join(projectDir, 'upper-invalid.TS')),
+            /source is not valid UTF-8/,
+            'upper-case TypeScript labels must keep UTF-8 validation',
+        );
 
         const utf8Annotated = 'const text = "中文😀";\r\n/*# sourceMappingURL=REMOVE\r\n\u2028\u2029*/console.log(text);\n';
         const utf8Encoded = encoder.encode(utf8Annotated);

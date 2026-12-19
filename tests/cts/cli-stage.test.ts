@@ -995,16 +995,26 @@ Deno.test({ name: 'cli stage: run preserves dynamic import TLA and failure cachi
         strictEqual(pending.stdout.trim(), 'true true');
 
         const missingMain = join(root, 'missing_main.ts');
+        const missingUrl = pathToFileURL(join(root, 'later.ts')).href;
         await Deno.writeTextFile(missingMain, `
+            const assertMissingImport = error => {
+                if (!(error instanceof Error) ||
+                    Reflect.get(error, 'code') !== 'ERR_MODULE_NOT_FOUND' ||
+                    Reflect.get(error, 'url') !== ${JSON.stringify(missingUrl)}) {
+                    throw new Error('expected dynamic import miss for later.ts');
+                }
+            };
             try {
                 await import("./later.ts");
-            } catch {
+            } catch (error) {
+                assertMissingImport(error);
                 console.log("first fail");
             }
             await Deno.writeTextFile("./later.ts", "console.log('created later');\\n");
             try {
                 await import("./later.ts");
-            } catch {
+            } catch (error) {
+                assertMissingImport(error);
                 console.log("second fail");
             }
         `);

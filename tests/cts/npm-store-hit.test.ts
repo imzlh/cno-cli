@@ -239,14 +239,12 @@ Deno.test('npm cycle: mutual deps finish without hang', () => withPosixTempDir('
     const elapsed = performance.now() - t0;
     ok(result.errors.length === 0, `errors: ${JSON.stringify(result.errors)}`);
     ok(elapsed < 8000, `cycle precache took ${elapsed.toFixed(1)}ms`);
-    // At least one direction of the link graph should exist after prepare.
+    // Both declarations are part of the fixture: resolving A must expose B,
+    // and resolving B through A must be able to reach the back-edge to A.
     const aToB = join(cacheDir, 'npm', 'cycle-a@1.0.0', 'node_modules', 'cycle-b');
     const bToA = join(cacheDir, 'npm', 'cycle-b@1.0.0', 'node_modules', 'cycle-a');
-    ok(
-        existsSync(join(aToB, 'package.json')) || existsSync(aToB) ||
-        existsSync(join(bToA, 'package.json')) || existsSync(bToA),
-        `expected cycle link a→b or b→a`,
-    );
+    ok(existsSync(join(aToB, 'package.json')), `expected cycle-a → cycle-b link: ${aToB}`);
+    ok(existsSync(join(bToA, 'package.json')), `expected cycle-b → cycle-a back-link: ${bToA}`);
 }));
 
 /** Incomplete package view must still be repaired on prepare (not skipped forever). */

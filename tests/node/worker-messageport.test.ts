@@ -1,6 +1,7 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import { MessageChannel, MessagePort, receiveMessageOnPort } from 'node:worker_threads';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 async function withMessageChannel<T>(fn: (channel: MessageChannel) => T | Promise<T>): Promise<T> {
     const channel = new MessageChannel();
@@ -198,7 +199,11 @@ Deno.test('worker_threads: ArrayBuffer view is not transferable', () => {
     try {
         const buffer = new ArrayBuffer(4);
         const view = new Uint8Array(buffer);
-        throws(() => port2.postMessage({ view }, [view]), 'typed array views must not be accepted as transfer entries');
+        throws(
+            () => port2.postMessage({ view }, [view]),
+            { name: 'DataCloneError' },
+            'typed array views must not be accepted as transfer entries',
+        );
         strictEqual(buffer.byteLength, 4);
     } finally {
         port1.close();
@@ -210,7 +215,11 @@ Deno.test('worker_threads: duplicate transfer list throws before detach', () => 
     const { port1, port2 } = new MessageChannel();
     try {
         const buffer = new ArrayBuffer(4);
-        throws(() => port2.postMessage({ buffer }, [buffer, buffer]), 'duplicate transfer list entries must throw');
+        throws(
+            () => port2.postMessage({ buffer }, [buffer, buffer]),
+            { name: 'DataCloneError' },
+            'duplicate transfer list entries must throw',
+        );
         strictEqual(buffer.byteLength, 4);
     } finally {
         port1.close();
@@ -222,7 +231,11 @@ Deno.test('worker_threads: MessagePort without transfer list is rejected', () =>
     const main = new MessageChannel();
     const extra = new MessageChannel();
     try {
-        throws(() => main.port2.postMessage({ port: extra.port1 }), 'MessagePort must be listed in transfer list');
+        throws(
+            () => main.port2.postMessage({ port: extra.port1 }),
+            { name: 'DataCloneError' },
+            'MessagePort must be listed in transfer list',
+        );
         strictEqual(extra.port1.postMessage('still-open'), true);
     } finally {
         main.port1.close();
@@ -236,7 +249,11 @@ Deno.test('worker_threads: duplicate MessagePort transfer throws before detach',
     const main = new MessageChannel();
     const extra = new MessageChannel();
     try {
-        throws(() => main.port2.postMessage({ port: extra.port1 }, [extra.port1, extra.port1]), 'duplicate transferred MessagePort must throw');
+        throws(
+            () => main.port2.postMessage({ port: extra.port1 }, [extra.port1, extra.port1]),
+            { name: 'DataCloneError' },
+            'duplicate transferred MessagePort must throw',
+        );
         strictEqual(extra.port1.postMessage('still-open'), true);
     } finally {
         main.port1.close();
@@ -354,13 +371,15 @@ Deno.test('worker_threads: onmessage event exposes transferred ports in order', 
     }
 });
 
-Deno.test('worker_threads: port.close fires close', async () => {
+Deno.test({ name: 'worker_threads: port.close fires close', timeout: 10000 }, async () => {
     const { port1 } = new MessageChannel();
-    let closed = false;
-    port1.on('close', () => { closed = true; });
-    port1.close();
-    await new Promise((r) => setTimeout(r, 20));
-    ok(closed);
+    try {
+        const closed = new Promise<void>((resolve) => port1.once('close', resolve));
+        port1.close();
+        await withTimeout(closed, 1000, 'MessagePort close event was not emitted');
+    } finally {
+        port1.close();
+    }
 });
 
 Deno.test('worker_threads: postMessage to closed port returns true without throwing', () => {

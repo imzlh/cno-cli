@@ -1,4 +1,5 @@
-import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, strictEqual } from 'node:assert';
+import process from 'node:process';
 
 Deno.test({ name: 'ansi/chalk color stack: generate and strip ANSI sequences', timeout: 30000 }, async () => {
     const ansiEscapesMod = await import('npm:ansi-escapes');
@@ -12,7 +13,18 @@ Deno.test({ name: 'ansi/chalk color stack: generate and strip ANSI sequences', t
 
     strictEqual(stripAnsi(`${ansiEscapes.cursorTo(0, 0)}${colors.red('red')}`), 'red');
     strictEqual(stripAnsi(chalk.bold.blue('text')), 'text');
-    ok('stdout' in supportsColorMod || 'default' in supportsColorMod);
+
+    const previousForceColor = process.env.FORCE_COLOR;
+    process.env.FORCE_COLOR = '3';
+    try {
+        deepStrictEqual(
+            supportsColorMod.createSupportsColor({ isTTY: false }, { sniffFlags: false }),
+            { level: 3, hasBasic: true, has256: true, has16m: true },
+        );
+    } finally {
+        if (previousForceColor === undefined) delete process.env.FORCE_COLOR;
+        else process.env.FORCE_COLOR = previousForceColor;
+    }
 });
 
 Deno.test({ name: 'pako and fflate: gzip round-trip binary data', timeout: 30000 }, async () => {

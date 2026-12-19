@@ -283,7 +283,11 @@ Deno.test('structuredClone: ignores symbol-keyed properties and rejects symbol v
     strictEqual(cloned.regular, 1);
     strictEqual(Object.getOwnPropertySymbols(cloned).length, 0);
 
-    throws(() => structuredClone({ value: Symbol('value') }), 'symbol values must not be cloneable');
+    throws(
+        () => structuredClone({ value: Symbol('value') }),
+        { name: 'DataCloneError' },
+        'symbol values must not be cloneable',
+    );
 });
 
 for (const transfer of [false, true]) {
@@ -477,7 +481,11 @@ Deno.test('structuredClone: transfer uses ArrayBuffer internal slots, not an ins
 Deno.test('structuredClone: ArrayBuffer view is not transferable', () => {
     const ab = new ArrayBuffer(4);
     const view = new Uint8Array(ab);
-    throws(() => structuredClone({ view }, { transfer: [view as unknown as Transferable] }), 'typed array views must not be accepted as transfer entries');
+    throws(
+        () => structuredClone({ view }, { transfer: [view as unknown as Transferable] }),
+        { name: 'DataCloneError' },
+        'typed array views must not be accepted as transfer entries',
+    );
     strictEqual(ab.byteLength, 4);
 });
 
@@ -493,7 +501,11 @@ Deno.test('structuredClone: SharedArrayBuffer is cloneable but not transferable'
     strictEqual(new Uint8Array(cloned.sabA)[0], 77);
     new Uint8Array(cloned.sabA)[0] = 88;
     strictEqual(new Uint8Array(sab)[0], 88);
-    throws(() => structuredClone({ sab }, { transfer: [sab as unknown as Transferable] }), 'SharedArrayBuffer must not be accepted as a transfer entry');
+    throws(
+        () => structuredClone({ sab }, { transfer: [sab as unknown as Transferable] }),
+        { name: 'DataCloneError' },
+        'SharedArrayBuffer must not be accepted as a transfer entry',
+    );
 });
 
 Deno.test('structuredClone: transfers shared buffers through Map keys, values and Set entries', () => {
@@ -654,13 +666,21 @@ Deno.test('structuredClone: Error reads stack once and ignores message/cause acc
 
 Deno.test('structuredClone: duplicate transfer list throws before detach', () => {
     const ab = new ArrayBuffer(4);
-    throws(() => structuredClone({ ab }, { transfer: [ab, ab] }), 'duplicate transfer list entries must throw');
+    throws(
+        () => structuredClone({ ab }, { transfer: [ab, ab] }),
+        { name: 'DataCloneError' },
+        'duplicate transfer list entries must throw',
+    );
     strictEqual(ab.byteLength, 4);
 });
 
 Deno.test('structuredClone: invalid transfer list entry throws before detach', () => {
     const ab = new ArrayBuffer(4);
-    throws(() => structuredClone({ ab }, { transfer: [ab, {} as Transferable] }), 'invalid transfer list entries must throw');
+    throws(
+        () => structuredClone({ ab }, { transfer: [ab, {} as Transferable] }),
+        { name: 'DataCloneError' },
+        'invalid transfer list entries must throw',
+    );
     strictEqual(ab.byteLength, 4);
 });
 

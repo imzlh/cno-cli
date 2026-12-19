@@ -106,6 +106,20 @@ async function withRepl(root: string, run: (session: ReplSession) => Promise<voi
     }
 }
 
+Deno.test({ name: 'cli stage: REPL Ctrl+C at the prompt restores input', timeout: 15000 }, async () => {
+    await withTempDir('cli-repl-idle-sigint', async (root) => {
+        await withRepl(root, async ({ send, waitFor, interrupt, output }) => {
+            const beforeInterrupt = output();
+            const promptCount = beforeInterrupt.split('cno > ').length;
+            await interrupt();
+            await waitFor((text) => text.slice(beforeInterrupt.length).includes('^C') &&
+                text.split('cno > ').length > promptCount, 'idle Ctrl+C and next prompt');
+            await send('6 * 7\n');
+            await waitFor((text) => text.includes('\n42\n'), 'evaluation after idle Ctrl+C');
+        });
+    });
+});
+
 Deno.test({ name: 'cli stage: REPL Ctrl+C cancels a busy evaluation and continues', timeout: 15000 }, async () => {
     await withTempDir('cli-repl-sigint', async (root) => {
         await withRepl(root, async ({ send, waitFor, interrupt }) => {

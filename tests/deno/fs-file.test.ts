@@ -290,7 +290,7 @@ Deno.test('deno FsFile upstream: sync and stream operations use the same kernel 
     await withFsFileStage(async (setStage) => {
         setStage('write fixture');
         Deno.writeTextFileSync(path, 'abcdef');
-        setStage('open');
+        setStage('open read-only cursor');
         const readerFile = Deno.openSync(path, { read: true });
         try {
             const pendingBuffer = new Uint8Array(2);
@@ -307,11 +307,11 @@ Deno.test('deno FsFile upstream: sync and stream operations use the same kernel 
             setStage('drain readable stream');
             strictEqual(await new Response(readerFile.readable).text(), 'ef');
         } finally {
-            setStage('close');
+            setStage('close read-only cursor');
             readerFile[Symbol.dispose]();
         }
 
-        setStage('open');
+        setStage('open truncating writer cursor');
         const writerFile = Deno.openSync(path, { read: true, write: true, truncate: true });
         try {
             setStage('queue async write');
@@ -333,7 +333,7 @@ Deno.test('deno FsFile upstream: sync and stream operations use the same kernel 
             setStage('verify stream output through path');
             strictEqual(Deno.readTextFileSync(path), text + 'ef');
         } finally {
-            setStage('close');
+            setStage('close truncating writer cursor');
             writerFile[Symbol.dispose]();
         }
     });
