@@ -204,7 +204,13 @@ Deno.test('fs errno: sync EPERM when a directory blocks the destination', () => 
     // Only assert symlink where the host actually grants the privilege.
     const probe = join(dir, 'probe-link');
     let maySymlink = true;
-    try { fs.symlinkSync(file, probe); } catch { maySymlink = false; }
+    try {
+        fs.symlinkSync(file, probe);
+    } catch (error) {
+        const code = (error as { code?: string }).code;
+        if (Deno.build.os !== 'windows' || (code !== 'EPERM' && code !== 'EACCES')) throw error;
+        maySymlink = false;
+    }
     if (maySymlink) {
         strictEqual(codeOf(() => fs.symlinkSync(file, sub)),
             Deno.build.os === 'windows' ? 'EPERM' : 'EEXIST');
