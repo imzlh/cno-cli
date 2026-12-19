@@ -77,11 +77,12 @@ test('release verification rejects stale Bun payloads in tar and zip archives', 
     const stage = join(directory, 'stage');
     const artifacts = join(directory, 'artifacts');
     mkdirSync(join(stage, 'ext'), { recursive: true });
-    mkdirSync(join(stage, 'lib'), { recursive: true });
+    mkdirSync(join(stage, 'lib/cno'), { recursive: true });
     mkdirSync(artifacts);
     for (const file of ['cno', 'cno.exe', 'ext/oxc.so', 'ext/oxc.dylib', 'ext/oxc.dll', 'lib/example.so']) {
         writeFileSync(join(stage, file), 'fixture');
     }
+    writeFileSync(join(stage, 'lib/cno/node.exe'), 'node addon host shim');
     chmodSync(join(stage, 'cno'), 0o755);
     const tar = join(directory, 'clean.tar.gz');
     const zip = join(directory, 'clean.zip');

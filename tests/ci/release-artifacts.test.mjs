@@ -35,6 +35,10 @@ function makeStage(directory, archive, executable) {
     mkdirSync(join(stage, 'ext'));
     writeFileSync(join(stage, archive.endsWith('.zip') ? 'cno.exe' : 'cno'), 'runtime');
     writeFileSync(join(stage, 'ext', archive.endsWith('.zip') ? 'oxc.dll' : archive.startsWith('cno-macos-') ? 'oxc.dylib' : 'oxc.so'), 'extension');
+    if (archive.endsWith('.zip')) {
+        mkdirSync(join(stage, 'lib/cno'), { recursive: true });
+        writeFileSync(join(stage, 'lib/cno/node.exe'), 'node addon host shim');
+    }
     if (archive.includes('-minimal-') || archive.includes('-dynamic-')) {
         mkdirSync(join(stage, 'lib'));
         writeFileSync(join(stage, 'lib', 'libdependency.so.1'), 'dependency');
@@ -74,7 +78,7 @@ function setWindowsAttributes(archive) {
 // PKWARE APPNOTE 4.5.7 stores hardlink targets after the 12-byte Unix metadata.
 // zip(1) dereferences disk hardlinks, so write this actual ZIP link representation.
 function makeLinkedZip(output, member, target, location = 'both') {
-    const entries = ['cno.exe', 'ext/oxc.dll'];
+    const entries = ['cno.exe', 'ext/oxc.dll', 'lib/cno/node.exe'];
     const localParts = [];
     const centralParts = [];
     let offset = 0;

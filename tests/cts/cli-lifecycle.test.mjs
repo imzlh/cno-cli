@@ -137,21 +137,24 @@ test('REPL configures raw VT input and restores normal mode', async () => {
     class TTY {
         size = { width: 80, height: 24 };
         constructor(fd) { this.fd = fd; }
+        setRaw(enabled, cbreak) { rawModes.push([this.fd, enabled, cbreak]); }
         set mode(value) {
             if (failRestore) throw new Error('TTY is closing');
             modes.push([this.fd, value]);
         }
     }
+    const rawModes = [];
     const native = {
         os: { STDIN_FILENO: 0, STDOUT_FILENO: 1, guessHandle: () => 'tty' },
-        streams: { TTY, TTY_MODE_RAW_VT: 2, TTY_MODE_NORMAL: 0 },
+        streams: { TTY },
         fs: {},
     };
     const { LineEditor } = await fixture('src/commands/repl/line-editor.ts', { __test_use__: name => native[name] });
     const editor = new LineEditor({}, { tty: true, output: new TTY(1) });
-    assert.deepEqual(modes, [[0, 2]]);
+    assert.deepEqual(rawModes, [[0, true, true]]);
+    assert.deepEqual(modes, []);
     editor.setTerminalMode(0);
-    assert.deepEqual(modes, [[0, 2], [0, 0]]);
+    assert.deepEqual(modes, [[0, 0]]);
     failRestore = true;
     assert.throws(() => editor.setTerminalMode(0), /TTY is closing/);
 });
@@ -183,7 +186,7 @@ test('REPL editor tracks shared output width and retains its fallback', async ()
     };
     const native = {
         os: { STDIN_FILENO: 0, guessHandle: () => 'file' },
-        streams: { TTY: class {}, TTY_MODE_RAW_VT: 2 }, fs: {},
+        streams: { TTY: class { setRaw() {} } }, fs: {},
     };
     const { LineEditor } = await fixture('src/commands/repl/line-editor.ts', { __test_use__: name => native[name] });
     const editor = new LineEditor(host, { tty: true, output });
@@ -212,6 +215,7 @@ async function replFixture(t, { startRead, stopRead, evaluationFactory, now = ()
         size = { width: 80, height: 24 };
         mode = 0;
         constructor(_fd, readable) { if (readable) input = this; else outputs++; }
+        setRaw() {}
         startRead() { startRead?.(); }
         stopRead() { stopRead?.(); }
         write() {}
@@ -226,7 +230,7 @@ async function replFixture(t, { startRead, stopRead, evaluationFactory, now = ()
                 throw new Error(`unexpected exit: ${code}`);
             },
         },
-        streams: { TTY, TTY_MODE_RAW_VT: 2, TTY_MODE_NORMAL: 0 },
+        streams: { TTY, TTY_MODE_NORMAL: 0 },
         signals: {
             signals: { SIGINT: 2 },
             signal(_number, callback) { signal = callback; return { close() {}, ref() {}, unref() {} }; },
@@ -345,6 +349,7 @@ for (const mode of ['file', 'tty']) {
             size = { width: 80, height: 24 };
             mode = 0;
             constructor(fd, readable) { if (fd === 0 && readable) input = this; }
+            setRaw() {}
             startRead() {
                 const chunk = chunks[reads++];
                 setImmediate(() => this.onread?.(chunk ?? null, undefined));
@@ -360,7 +365,7 @@ for (const mode of ['file', 'tty']) {
                 getenv() { throw new Error('unset'); },
                 exit(code) { throw new Error(`unexpected exit: ${code}`); },
             },
-            streams: { TTY, TTY_MODE_RAW_VT: 2, TTY_MODE_NORMAL: 0 },
+            streams: { TTY, TTY_MODE_NORMAL: 0 },
             signals: { signals: { SIGINT: 2 }, signal() { return { close() {}, ref() {}, unref() {} }; } },
             console: { log() {}, warn() {}, error() {} },
             engine: {
