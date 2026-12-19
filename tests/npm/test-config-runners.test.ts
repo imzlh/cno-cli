@@ -56,8 +56,12 @@ Deno.test({ name: 'tape: executes a TAP assertion stream', timeout: 30000 }, asy
         });
     });
 
-    ok(seen.join('').includes('# cno compat tape case'));
-    ok(seen.join('').includes('1..2'));
+    const output = seen.join('');
+    ok(output.includes('# cno compat tape case'), output);
+    ok(output.includes('1..2'), output);
+    ok(output.includes('ok 1'), output);
+    ok(output.includes('ok 2'), output);
+    ok(!output.includes('not ok'), output);
 });
 
 Deno.test({ name: 'vitest: standalone expect assertions execute', timeout: 30000 }, async () => {

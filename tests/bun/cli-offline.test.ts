@@ -17,7 +17,6 @@ Deno.test({ name: 'bun cli: bare bun works offline with --no-node while node bui
                 dynamic = String(error);
             }
             try {
-                if (typeof require !== 'function') throw new Error('require is not available');
                 require('node:fs');
             } catch (error) {
                 cjs = String(error);
@@ -46,8 +45,8 @@ Deno.test({ name: 'bun cli: bare bun works offline with --no-node while node bui
 
         const probe = jsonLine(result, 'BUN_NO_NODE:');
         strictEqual(probe.global, true);
-        ok(/node:fs|node|disabled|require/i.test(String(probe.dynamic)), String(probe.dynamic));
-        ok(/node:fs|node|disabled|require/i.test(String(probe.cjs)), String(probe.cjs));
+        ok(String(probe.dynamic).includes('Protocol "node:" is disabled'), String(probe.dynamic));
+        ok(String(probe.cjs).includes('Protocol "node:" is disabled'), String(probe.cjs));
 
         let npmCacheExists = false;
         try {

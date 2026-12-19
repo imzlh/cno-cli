@@ -46,7 +46,7 @@ function fixture(t) {
     return { directory, stage, record, run, calls };
 }
 
-test('native CI configure overrides cached protocol options on every native platform', t => {
+test('native CI configure passes platform-specific protocol options on every native platform', t => {
     for (const platform of ['linux', 'darwin', 'win32']) {
         const f = fixture(t);
         const build = join(f.directory, 'build');

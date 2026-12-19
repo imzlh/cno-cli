@@ -12,17 +12,21 @@ Deno.test({ name: 'bun module: unknown bun:* imports fail closed without npm or 
             const specifier = ${JSON.stringify(specifier)};
             let dynamic = '';
             let cjs = '';
+            let dynamicCode = '';
+            let cjsCode = '';
             try {
                 await import(specifier);
             } catch (error) {
                 dynamic = String(error);
+                dynamicCode = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
             }
             try {
                 require(specifier);
             } catch (error) {
                 cjs = String(error);
+                cjsCode = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
             }
-            console.log('BUN_UNKNOWN:' + JSON.stringify({ dynamic, cjs }));
+            console.log('BUN_UNKNOWN:' + JSON.stringify({ dynamic, cjs, dynamicCode, cjsCode }));
         `);
         await Deno.writeTextFile(staticEntry, `import ${JSON.stringify(specifier)};\n`);
 
@@ -39,6 +43,8 @@ Deno.test({ name: 'bun module: unknown bun:* imports fail closed without npm or 
         const caughtProbe = jsonLine(caughtResult, 'BUN_UNKNOWN:');
         ok(String(caughtProbe.dynamic).includes(specifier), String(caughtProbe.dynamic));
         ok(String(caughtProbe.cjs).includes(specifier), String(caughtProbe.cjs));
+        strictEqual(caughtProbe.dynamicCode, 'ERR_UNKNOWN_BUILTIN_MODULE');
+        strictEqual(caughtProbe.cjsCode, 'ERR_UNKNOWN_BUILTIN_MODULE');
         ok(!outputOf(caughtResult).includes('npm package'), outputOf(caughtResult));
 
         const staticCache = join(root, 'cache-static');

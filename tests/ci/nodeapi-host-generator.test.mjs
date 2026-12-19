@@ -58,6 +58,25 @@ test('Node-API host generator emits proxy bindings for x64 and ARM64', async t =
         assert.match(shimDef, /uv_async_init=cno_nodeapi_host_proxy_\d+/);
         assert.doesNotMatch(shimDef, /cno\.exe|cjs\.exe/);
         assert.match(bindings, /CNO_NODEAPI_HOST_BINDING_COUNT 5/);
+        for (const [index, name] of names.entries()) {
+            const target = 'cno_nodeapi_host_target_' + index;
+            const proxy = 'cno_nodeapi_host_proxy_' + index;
+            assert.ok(shimDef.includes('    ' + name + '=' + proxy), architecture + ' shim is missing ' + name);
+            assert.ok(bindings.includes('    {"' + name + '", &' + target + '},'), architecture + ' binding is missing ' + name);
+            const start = assembly.indexOf(architecture === 'x64'
+                ? 'PUBLIC ' + proxy
+                : '        IMPORT  ' + target);
+            assert.notEqual(start, -1, architecture + ' assembly is missing ' + proxy);
+            const block = assembly.slice(start, start + 240);
+            if (architecture === 'x64') {
+                assert.ok(block.includes(proxy + ' PROC'));
+                assert.ok(block.includes('jmp QWORD PTR [' + target + ']'));
+            } else {
+                assert.ok(block.includes('IMPORT  ' + target));
+                assert.ok(block.includes('LDR     x16, =' + target));
+                assert.ok(block.includes('BR      x16'));
+            }
+        }
         for (const name of names) assert.match(shimDef, new RegExp(`^    ${name}=`, 'm'));
         assert.equal((bindings.match(/&cno_nodeapi_host_target_\d+/g) ?? []).length, names.length);
         if (architecture === 'x64') {

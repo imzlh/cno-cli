@@ -19,6 +19,17 @@ function run(command, args, options = {}) {
     });
 }
 
+function assertProcessFailed(result, label) {
+    const detail = label + ': status=' + String(result.status)
+        + ' signal=' + String(result.signal)
+        + ' error=' + (result.error?.message ?? 'none') + '\\n'
+        + (result.stderr ?? '') + (result.stdout ?? '');
+    assert.equal(result.error, undefined, detail);
+    assert.equal(result.signal, null, detail);
+    assert.equal(Number.isInteger(result.status), true, detail);
+    assert.notEqual(result.status, 0, detail);
+}
+
 function fixture(t) {
     const directory = mkdtempSync(join(tmpdir(), 'cno-linux-deps-'));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -61,6 +72,14 @@ test('stages recursive shared dependencies, compiler runtimes and cycles without
         assert.equal(existsSync(join(f.destination, name)), true, name);
         assert.equal(lstatSync(join(f.destination, name)).isSymbolicLink(), false);
     }
+    for (const [name, source] of [
+        ['libcurl.so.4', join(f.libs, 'libcurl.so.4')],
+        ['libssl.so.3', join(f.libs, 'libssl.so.3')],
+        ['libcrypto.so.3', join(f.libs, 'libcrypto.so.3')],
+        ['libgcc_s.so.1', join(f.runtime, 'libgcc_s.so.1')],
+    ]) {
+        assert.deepEqual(readFileSync(join(f.destination, name)), readFileSync(source), name);
+    }
     assert.equal(existsSync(join(f.destination, 'libc.so')), false);
     assert.match(readFileSync(join(f.destination, 'DEPENDENCIES.txt'), 'utf8'), /libcrypto\.so\.3/);
     f.elf(join(f.libs, 'libcurl.so.4'), ['libssl.so.3', 'libgcc_s.so.1', 'libc.so']);
@@ -93,7 +112,7 @@ test('disabled Brotli rejects a transitive curl dependency instead of omitting a
     const disabled = f.stageDeps('musl', [f.binary], {
         env: { ...process.env, CNO_WITH_BROTLI: 'false' },
     });
-    assert.notEqual(disabled.status, 0);
+    assertProcessFailed(disabled, 'Brotli-disabled dependency');
     assert.match(disabled.stderr, /Brotli is disabled.*libbrotlidec\.so\.1/);
     assert.equal(existsSync(join(f.destination, 'libbrotlidec.so.1')), false);
     const enabled = f.stageDeps('musl', [f.binary], {
@@ -124,7 +143,7 @@ test('rejects missing transitive libraries, host architecture, invalid names and
         if (scenario === 'glibc') f.elf(join(f.libs, 'libcrypto.so.3'), ['libc.so.6']);
         if (scenario === 'invalid') writeFileSync(join(f.libs, 'libcrypto.so.3'), 'not ELF');
         const result = f.stageDeps(scenario === 'musl' ? 'glibc' : 'musl');
-        assert.notEqual(result.status, 0, scenario);
+        assertProcessFailed(result, scenario);
         assert.equal(existsSync(join(f.destination, 'DEPENDENCIES.txt')), false);
     }
 });
@@ -141,13 +160,13 @@ test('release checks reject static external libraries and nonrelocatable search 
     const check = () => run(shell, [verify, 'musl', f.stage, f.readelf]);
     assert.equal(check().status, 0);
     f.elf(f.binary, needed.filter(name => name !== 'libcurl.so.1'), options);
-    assert.notEqual(check().status, 0);
+    assertProcessFailed(check(), 'missing libcurl');
     f.elf(f.binary, needed.filter(name => name !== 'libnghttp2.so.1'), options);
-    assert.notEqual(check().status, 0);
+    assertProcessFailed(check(), 'missing libnghttp2');
     f.elf(f.binary, needed, { ...options, rpath: '/build/host/lib' });
-    assert.notEqual(check().status, 0);
+    assertProcessFailed(check(), 'non-relocatable rpath');
     f.elf(f.binary, [...needed, 'libuv.so.1'], options);
-    assert.notEqual(check().status, 0);
+    assertProcessFailed(check(), 'unexpected libuv dependency');
 });
 
 test('unified linkage checks preserve static and libc requirements', t => {
@@ -158,15 +177,15 @@ test('unified linkage checks preserve static and libc requirements', t => {
     f.elf(f.binary, []);
     assert.equal(check('static').status, 0);
     f.elf(f.binary, ['libc.so']);
-    assert.notEqual(check('static').status, 0);
+    assertProcessFailed(check('static'), 'static binary with shared libc');
     f.elf(f.binary, [], { interpreter: '/lib/ld-musl-mips.so.1' });
-    assert.notEqual(check('static').status, 0);
+    assertProcessFailed(check('static'), 'static binary with interpreter');
     assert.match(check('musl').stderr, /Missing musl shared dependency/);
     f.elf(f.binary, ['libc.so', 'libc.so.6'], { interpreter: '/lib/ld-musl-mips.so.1' });
     assert.match(check('musl').stderr, /Unexpected glibc dependency/);
     f.elf(f.binary, ['libc.so.6'], { interpreter: '/lib/ld-linux.so.2' });
     assert.match(check('musl').stderr, /Expected a dynamic musl interpreter/);
-    assert.notEqual(check('unknown').status, 0);
+    assertProcessFailed(check('unknown'), 'unknown linkage mode');
 });
 
 test('real ELF dependency bundle runs after relocation and falls back when lib/ is removed', {

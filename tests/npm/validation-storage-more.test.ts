@@ -69,6 +69,6 @@ Deno.test({ name: 'localforage: reports a usable storage driver or a clear unsup
         strictEqual(await localforage.getItem('cno-key'), 'value');
     } catch (e) {
         ok(e instanceof Error);
-        ok(/No available storage method|indexedDB|localStorage|driver/i.test(e.message), e.message);
+        strictEqual(e.message, 'No available storage method found.', e.message);
     }
 });

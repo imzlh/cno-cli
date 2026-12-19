@@ -32,8 +32,10 @@ Deno.test({ name: 'cli stage: test discovers nested tests and reports failures w
         `);
         const fail = await runCno(['test', failing], root);
         strictEqual(fail.code, 1);
-        ok(fail.stdout.includes('FAIL') || fail.stderr.includes('sample fail'), fail.stdout + fail.stderr);
-        ok(fail.stdout.includes('✖ 0/1') || fail.stdout.includes('0/1'), fail.stdout);
+        const failureOutput = fail.stdout + fail.stderr;
+        ok(failureOutput.includes('sample fail'), failureOutput);
+        ok(failureOutput.includes('expected cli failure'), failureOutput);
+        ok(failureOutput.includes('0/1'), failureOutput);
     });
 });
 

@@ -31,6 +31,17 @@ function fixture(t, interpreter = '/lib/ld-musl-mips.so.1') {
     return { binary, libc, compilerRoot, destination, interpreter, run };
 }
 
+function assertProcessFailed(result, label) {
+    const detail = label + ': status=' + String(result.status)
+        + ' signal=' + String(result.signal)
+        + ' error=' + (result.error?.message ?? 'none') + '\\n'
+        + (result.stderr ?? '') + (result.stdout ?? '');
+    assert.equal(result.error, undefined, detail);
+    assert.equal(result.signal, null, detail);
+    assert.equal(Number.isInteger(result.status), true, detail);
+    assert.notEqual(result.status, 0, detail);
+}
+
 test('prepares the actual loader and libc names for every musl cross target', t => {
     for (const arch of ['mips', 'mipsel', 'mips64', 'riscv64', 'arm']) {
         const f = fixture(t, `/lib/ld-musl-${arch}.so.1`);
@@ -62,7 +73,7 @@ test('rejects missing, foreign, malformed or multiple interpreters before writin
     for (const interpreter of ['', '/lib/ld-linux.so.2', '/lib/ld-musl-../../escape.so.1',
         '/lib/ld-musl-mips.so.1]\n[Requesting program interpreter: /lib/ld-musl-arm.so.1']) {
         const f = fixture(t, interpreter);
-        assert.notEqual(f.run().status, 0);
+        assertProcessFailed(f.run(), 'invalid interpreter ' + interpreter);
         assert.equal(existsSync(f.destination), false);
     }
 });
@@ -74,7 +85,7 @@ test('rejects a missing or invalid libc and refreshes a previous runtime root', 
     assert.equal(f.run().status, 0);
     assert.deepEqual(readFileSync(f.destination + f.interpreter), readFileSync(f.libc));
     writeFileSync(f.libc, 'not an ELF library');
-    assert.notEqual(f.run().status, 0);
+    assertProcessFailed(f.run(), 'invalid libc');
     rmSync(f.libc);
-    assert.notEqual(f.run().status, 0);
+    assertProcessFailed(f.run(), 'missing libc');
 });
