@@ -1,6 +1,9 @@
 import { ok, strictEqual } from 'node:assert';
-import { dirname } from 'node:path';
+import { chmodSync, cpSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
+import { makeTempDir } from '../_helpers/temp.ts';
 
 function apiFrom(mod: Record<string, any>): Record<string, any> {
     return mod.default && typeof mod.default.spawn === 'function' ? mod.default : mod;
@@ -11,11 +14,11 @@ function packageDir(spec: string): string {
 }
 
 interface PtyChild {
-    onExit(listener: () => void): { dispose(): void };
+    onExit(listener: (event: { exitCode: number }) => void): { dispose(): void };
     kill(): void;
 }
 
-function waitForPtyExit(child: PtyChild, timeoutDiagnostic: () => string): Promise<void> {
+function waitForPtyExit(child: PtyChild, timeoutDiagnostic: () => string): Promise<number> {
     return new Promise((resolve, reject) => {
         let settled = false;
         let timedOut = false;
@@ -34,9 +37,9 @@ function waitForPtyExit(child: PtyChild, timeoutDiagnostic: () => string): Promi
             complete();
         };
 
-        exitListener = child.onExit(() => {
+        exitListener = child.onExit(({ exitCode }) => {
             resolveExited();
-            if (!timedOut) finish(resolve);
+            if (!timedOut) finish(() => resolve(exitCode));
         });
 
         timeoutTimer = setTimeout(() => {
@@ -50,8 +53,21 @@ function waitForPtyExit(child: PtyChild, timeoutDiagnostic: () => string): Promi
 }
 
 type NodePtyLoad = { api: Record<string, any>; error?: never } | { api?: never; error: unknown };
-const nodePtyLoad: NodePtyLoad = await import('npm:node-pty').then(
-    mod => ({ api: apiFrom(mod) }),
+let isolatedPackageDir: string | undefined;
+const nodePtyLoad: NodePtyLoad = await (async () => {
+    if (Deno.build.os !== 'darwin') return apiFrom(await import('npm:node-pty@1.1.0'));
+
+    await import('npm:node-pty@1.1.0/package.json', { with: { type: 'json' } });
+    const source = packageDir('npm:node-pty@1.1.0');
+    const fixture = makeTempDir('node-pty');
+    process.once('exit', () => rmSync(fixture, { recursive: true, force: true }));
+    cpSync(source, fixture, { recursive: true });
+    // node-pty 1.1.0 publishes Darwin spawn-helper without executable bits.
+    chmodSync(join(fixture, 'prebuilds', `darwin-${process.arch}`, 'spawn-helper'), 0o755);
+    isolatedPackageDir = fixture;
+    return apiFrom(await import(pathToFileURL(join(fixture, 'lib', 'index.js')).href));
+})().then(
+    api => ({ api }),
     error => ({ error }),
 );
 const nativeAddonAvailable = nodePtyLoad.api !== undefined;
@@ -59,7 +75,7 @@ const nativeAddonAvailable = nodePtyLoad.api !== undefined;
 function assertExpectedMissingAddon(error: unknown): void {
     const message = error instanceof Error ? error.message : String(error);
     const normalizedMessage = message.replaceAll('\\', '/');
-    const root = packageDir('node-pty').replaceAll('\\', '/');
+    const root = (isolatedPackageDir ?? packageDir('npm:node-pty@1.1.0')).replaceAll('\\', '/');
     ok(normalizedMessage.includes('Failed to load native module: pty.node'), message);
     ok(normalizedMessage.includes(`${root}/lib/utils.js`), message);
     ok(normalizedMessage.includes('build/Release'), message);
@@ -96,8 +112,9 @@ Deno.test({ name: 'node-pty: runs shell with the default environment', ignore: !
         output += data;
     });
 
-    await waitForPtyExit(child, () => `node-pty timed out; output=${JSON.stringify(output)}`);
+    const exitCode = await waitForPtyExit(child, () => `node-pty timed out; output=${JSON.stringify(output)}`);
 
+    strictEqual(exitCode, 0, output);
     strictEqual(stripVTControlCharacters(output).replace(/\r?\n/g, ''), 'cno-node-pty');
 });
 
@@ -107,8 +124,8 @@ Deno.test({ name: 'node-pty: writes interactive input through a shell with the d
 
     const shell = Deno.build.os === 'windows' ? 'cmd.exe' : '/bin/sh';
     const args = Deno.build.os === 'windows'
-        ? ['/d', '/s', '/c', 'set /p line=&call echo got:%line%']
-        : ['-lc', 'IFS= read line; printf "got:%s" "$line"'];
+        ? ['/d', '/v:on', '/s', '/c', 'echo cno-pty-ready&set /p line=&echo got:!line!']
+        : ['-lc', 'printf "cno-pty-ready\n"; IFS= read line; printf "got:%s" "$line"'];
 
     const child = api.spawn(shell, args, {
         name: 'xterm-color',
@@ -118,12 +135,19 @@ Deno.test({ name: 'node-pty: writes interactive input through a shell with the d
     });
 
     let output = '';
+    let inputSent = false;
     child.onData((data: string) => {
         output += data;
+        // node-pty on Windows queues input until the first output arrives.
+        if (!inputSent && output.includes('cno-pty-ready')) {
+            inputSent = true;
+            child.write('hello-pty\r');
+        }
     });
-    child.write('hello-pty\r');
 
-    await waitForPtyExit(child, () => `node-pty interactive timed out; output=${JSON.stringify(output)}`);
+    const exitCode = await waitForPtyExit(child, () => `node-pty interactive timed out; output=${JSON.stringify(output)}`);
 
+    strictEqual(exitCode, 0, output);
+    strictEqual(inputSent, true, output);
     ok(output.includes('got:hello-pty'), output);
 });

@@ -3,11 +3,6 @@ import { withTimeout } from '../_helpers/timeout.ts';
 
 const ssl = import.meta.use('ssl');
 
-function isSandboxSocketError(error: unknown): boolean {
-    const message = (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).toLowerCase();
-    return message.includes('EPERM') || message.includes('operation not permitted');
-}
-
 for (const upgrade of [false, true]) {
 Deno.test({ name: `deno tls: ${upgrade ? 'startTls upgrades and consumes a TCP connection' : 'listenTls and connectTls negotiate ALPN and exchange bytes'}`, timeout: 10000 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
@@ -16,18 +11,13 @@ Deno.test({ name: `deno tls: ${upgrade ? 'startTls upgrades and consumes a TCP c
     let clientConn: Deno.TlsConn | undefined;
     let tcpConn: Deno.TcpConn | undefined;
 
-    try {
-        listener = Deno.listenTls({
-            hostname: '127.0.0.1',
-            port: 0,
-            cert,
-            key,
-            alpnProtocols: ['deno', 'rocks'],
-        });
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
-    }
+    listener = Deno.listenTls({
+        hostname: '127.0.0.1',
+        port: 0,
+        cert,
+        key,
+        alpnProtocols: ['deno', 'rocks'],
+    });
 
     try {
         const addr = listener.addr;
@@ -65,9 +55,6 @@ Deno.test({ name: `deno tls: ${upgrade ? 'startTls upgrades and consumes a TCP c
         const buf = new Uint8Array(text.length);
         strictEqual(await withTimeout(receiver.read(buf), 5000), text.length);
         strictEqual(new TextDecoder().decode(buf), text);
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
     } finally {
         try { serverConn?.close(); } catch {}
         try { clientConn?.close(); } catch {}
@@ -82,12 +69,7 @@ Deno.test({ name: 'deno tls: handshake maps transport EOF to a Deno error', time
     let serverConn: Deno.TcpConn | undefined;
     let clientConn: Deno.TlsConn | undefined;
 
-    try {
-        listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
-    }
+    listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
 
     try {
         const accepted = listener.accept();
@@ -99,9 +81,6 @@ Deno.test({ name: 'deno tls: handshake maps transport EOF to a Deno error', time
             () => withTimeout(clientConn!.handshake(), 5000),
             (error: unknown) => error instanceof Deno.errors.UnexpectedEof || error instanceof Deno.errors.ConnectionReset,
         );
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
     } finally {
         try { serverConn?.close(); } catch {}
         try { clientConn?.close(); } catch {}
@@ -114,12 +93,7 @@ Deno.test({ name: 'deno tls: startTls rejects while the TCP connection has a pen
     let serverConn: Deno.TcpConn | undefined;
     let clientConn: Deno.TcpConn | undefined;
 
-    try {
-        listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
-    }
+    listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
 
     try {
         const addr = listener.addr;
@@ -135,9 +109,6 @@ Deno.test({ name: 'deno tls: startTls rejects while the TCP connection has a pen
 
         serverConn.close();
         strictEqual(await withTimeout(pendingRead, 5000), null);
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
     } finally {
         try { serverConn?.close(); } catch {}
         try { clientConn?.close(); } catch {}

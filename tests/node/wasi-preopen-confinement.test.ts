@@ -165,35 +165,57 @@ function linkSandbox(): { root: string; jail: string; outside: string } {
     return { root, jail, outside };
 }
 
-Deno.test('wasi: a file symlink pointing outside the preopen is refused', () => {
-    const { root, jail, outside } = linkSandbox();
+function symlinkUnavailableReason(type: 'file' | 'junction'): string | undefined {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cno-wasi-link-probe-'));
+    const target = path.join(root, type === 'file' ? 'target.txt' : 'target-dir');
+    const link = path.join(root, 'link');
     try {
+        if (type === 'file') fs.writeFileSync(target, 'target');
+        else fs.mkdirSync(target);
+        try {
+            fs.symlinkSync(target, link, type);
+            return undefined;
+        } catch (error) {
+            const code = error !== null && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
+            if (code === 'EPERM' || code === 'EACCES' || code === 'ENOSYS' || code === 'ENOTSUP' || code === 'EOPNOTSUPP') {
+                return `${type} symlink creation is unavailable (${String(code)})`;
+            }
+            throw error;
+        }
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+}
+
+const fileSymlinkUnavailable = symlinkUnavailableReason('file');
+const junctionUnavailable = symlinkUnavailableReason('junction');
+
+Deno.test({
+    name: `wasi: a file symlink pointing outside the preopen is refused${fileSymlinkUnavailable ? ` (${fileSymlinkUnavailable})` : ''}`,
+    ignore: fileSymlinkUnavailable !== undefined,
+    fn: () => {
+        const { root, jail, outside } = linkSandbox();
         try {
             fs.symlinkSync(path.join(outside, 'loot.txt'), path.join(jail, 'link.txt'), 'file');
-        } catch {
-            /* Creating symlinks can require elevation; skip rather than pass vacuously. */
-            console.log('    (skipped: cannot create a symlink in this environment)');
-            return;
-        }
-        const r = probe(jail, 'link.txt');
-        ok(!r.content.includes('LINK-CANARY'), 'a symlink must not leak content from outside the preopen');
-        strictEqual(r.nread, 0, 'no bytes may be read through a symlink out of the preopen');
-    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+            const r = probe(jail, 'link.txt');
+            ok(!r.content.includes('LINK-CANARY'), 'a symlink must not leak content from outside the preopen');
+            strictEqual(r.nread, 0, 'no bytes may be read through a symlink out of the preopen');
+        } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    },
 });
 
-Deno.test('wasi: traversal through a directory junction is refused', () => {
-    const { root, jail, outside } = linkSandbox();
-    try {
+Deno.test({
+    name: `wasi: traversal through a directory junction is refused${junctionUnavailable ? ` (${junctionUnavailable})` : ''}`,
+    ignore: junctionUnavailable !== undefined,
+    fn: () => {
+        const { root, jail, outside } = linkSandbox();
         try {
             fs.symlinkSync(outside, path.join(jail, 'dirlink'), 'junction');
-        } catch {
-            console.log('    (skipped: cannot create a junction in this environment)');
-            return;
-        }
-        const r = probe(jail, 'dirlink/loot.txt');
-        ok(!r.content.includes('LINK-CANARY'), 'a junction must not leak content from outside the preopen');
-        strictEqual(r.nread, 0, 'no bytes may be read through a junction out of the preopen');
-    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+            const r = probe(jail, 'dirlink/loot.txt');
+            ok(!r.content.includes('LINK-CANARY'), 'a junction must not leak content from outside the preopen');
+            strictEqual(r.nread, 0, 'no bytes may be read through a junction out of the preopen');
+        } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    },
 });
 
 Deno.test('wasi: a path that normalises back inside the preopen still works', () => {

@@ -200,10 +200,14 @@ networkTest('network e2e: concurrent requests do not cross-contaminate their eve
     ok(idA && idB, 'both concurrent requests must be announced');
     ok(idA !== idB, 'concurrent requests must get distinct ids');
 
+    await s.until('responses for concurrent ids ' + idA + ' (/a) and ' + idB + ' (/b)', (events) =>
+        [idA, idB].every((id) => events.some((event) =>
+            event.method === 'Network.responseReceived' && event.params?.requestId === id)));
+
     // Each id's response must carry its OWN url.
     for (const [id, suffix] of [[idA, '/a'], [idB, '/b']] as Array<[string, string]>) {
         const res = netEvents(s).find((e) => e.method === 'Network.responseReceived' && e.params?.requestId === id);
-        if (!res) continue;   // may not have landed inside the window
+        ok(res, 'id ' + id + ' did not receive a response');
         const url = String(res.params?.response?.url ?? '');
         ok(url.endsWith(suffix), `id ${id} announced ${suffix} but responseReceived carries ${url}`);
     }

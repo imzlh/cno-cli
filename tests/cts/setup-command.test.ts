@@ -74,7 +74,7 @@ Deno.test('setup: staged command does not replace a destination directory', () =
     );
 }));
 
-Deno.test('setup: rejects symlinks in managed cache destinations', () => withPosixTempDir('setup-destination-symlink', async root => {
+Deno.test('setup: rejects junctions in managed cache destinations', () => withPosixTempDir('setup-destination-junction', async root => {
     const outside = join(root, 'outside');
 
     mkdirSync(outside, { recursive: true });
@@ -84,24 +84,57 @@ Deno.test('setup: rejects symlinks in managed cache destinations', () => withPos
             mkdirSync(join(cache, 'node'), { recursive: true });
             symlinkSync(outside, join(cache, 'node', 'fs'), 'junction');
         }],
-        ['file', (cache: string) => {
-            mkdirSync(join(cache, 'node', 'fs'), { recursive: true });
-            symlinkSync(join(outside, 'index.ts'), join(cache, 'node', 'fs', 'index.ts'), 'file');
-        }],
     ] as const) {
         const cache = join(root, `cache-${name}`);
         mkdirSync(cache, { recursive: true });
-        try {
-            prepare(cache);
-        } catch {
-            // Symlink creation may be unavailable under the host policy.
-            return;
-        }
+        prepare(cache);
         const result = await runSetup(cache, Deno.cwd());
-        ok(result.code !== 0, `${name} symlink must be rejected`);
+        ok(result.code !== 0, `${name} junction must be rejected`);
         strictEqual(existsSync(join(outside, 'index.ts')), false);
     }
 }));
+
+function fileSymlinkUnavailableReason(): string | undefined {
+    const root = Deno.makeTempDirSync({ prefix: 'cno-setup-file-link-probe-' });
+    const target = join(root, 'target.txt');
+    const link = join(root, 'link.txt');
+    try {
+        writeFileSync(target, 'target');
+        try {
+            symlinkSync(target, link, 'file');
+            return undefined;
+        } catch (error) {
+            const code = error !== null && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
+            if (code === 'EPERM' || code === 'EACCES' || code === 'ENOSYS' || code === 'ENOTSUP' || code === 'EOPNOTSUPP') {
+                return `file symlink creation is unavailable (${String(code)})`;
+            }
+            throw error;
+        }
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+}
+
+const fileSymlinkUnavailable = fileSymlinkUnavailableReason();
+const fileSymlinkTestName = fileSymlinkUnavailable === undefined
+    ? 'setup: rejects a file symlink in managed cache destinations'
+    : `setup: rejects a file symlink in managed cache destinations (ignored: ${fileSymlinkUnavailable})`;
+
+Deno.test({
+    name: fileSymlinkTestName,
+    ignore: fileSymlinkUnavailable !== undefined,
+    fn: () => withPosixTempDir('setup-file-destination-symlink', async root => {
+        const outside = join(root, 'outside');
+        const cache = join(root, 'cache');
+        mkdirSync(outside, { recursive: true });
+        mkdirSync(join(cache, 'node', 'fs'), { recursive: true });
+        symlinkSync(join(outside, 'index.ts'), join(cache, 'node', 'fs', 'index.ts'), 'file');
+
+        const result = await runSetup(cache, Deno.cwd());
+        ok(result.code !== 0, 'file symlink must be rejected');
+        strictEqual(existsSync(join(outside, 'index.ts')), false);
+    }),
+});
 
 Deno.test('setup: refresh prunes stale managed files and bytecode', () => withPosixTempDir('setup-refresh', async root => {
     const cacheDir = join(root, 'cache');
@@ -188,12 +221,7 @@ Deno.test('setup: skips directory symlink loops in a local source tree', () => w
     writeFileSync(join(bunSrc, 'sqlite', 'index.ts'), 'export default class Database {}\n');
     mkdirSync(utilsSrc, { recursive: true });
     writeFileSync(join(utilsSrc, 'path.ts'), 'export {};\n');
-    try {
-        symlinkSync(nodeSrc, join(nodeSrc, 'loop'), 'junction');
-    } catch {
-        // Creating links can be prohibited by the host policy.
-        return;
-    }
+    symlinkSync(nodeSrc, join(nodeSrc, 'loop'), 'junction');
 
     const result = await runSetup(cacheDir, root);
     strictEqual(result.code, 0, decodeUtf8(result.stderr));

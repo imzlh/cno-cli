@@ -7,12 +7,13 @@ import {
 export interface LifecyclePlanOptions {
     exePath: string;
     shell: string;
-    shellArg: string;
+    shellArg: '-c' | '/c';
 }
 
 export interface LifecycleCommand {
     argv: string[];
     op?: '&&' | '||' | ';';
+    windowsVerbatimArguments?: true;
 }
 
 export type LifecycleSpawn = (command: LifecycleCommand, session: ShellSession) => Promise<number>;
@@ -33,7 +34,13 @@ function isPathLikeCommand(command: string): boolean {
 }
 
 function shellPlan(script: string, opts: LifecyclePlanOptions): LifecycleCommand[] {
-    return [{ argv: [opts.shell, opts.shellArg, script] }];
+    if (opts.shellArg !== '/c') return [{ argv: [opts.shell, opts.shellArg, script] }];
+    if (!script.includes('"')) return [{ argv: [opts.shell, '/d', '/s', '/c', script] }];
+    // cmd /s removes the outer quotes; libuv must preserve the inner ones.
+    return [{
+        argv: [opts.shell, '/d', '/s', '/c', '"' + script + '"'],
+        windowsVerbatimArguments: true,
+    }];
 }
 
 export function planLifecycleScript(script: string, opts: LifecyclePlanOptions, env?: Record<string, string>): LifecycleCommand[] {

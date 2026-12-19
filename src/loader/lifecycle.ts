@@ -119,6 +119,7 @@ async function spawnCommand(
             stdout: 'pipe',
             stderr: 'pipe',
             env: commandEnv(session, shimDir),
+            windowsVerbatimArguments: command.windowsVerbatimArguments,
         });
     } catch (error) {
         const nativeError = error as { code?: unknown; errno?: unknown };

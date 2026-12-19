@@ -27,6 +27,22 @@ import { withTempDir } from '../_helpers/temp.ts';
 
 const isWindows = Deno.build.os === 'windows';
 
+function symlinkUnavailable(error: unknown): boolean {
+    if (!isWindows || !(error instanceof Error)) return false;
+    const code = Reflect.get(error, 'code');
+    return code === 'EPERM' || code === 'EACCES' || code === 'ENOSYS';
+}
+
+function createOptionalWindowsSymlink(create: () => void): boolean {
+    try {
+        create();
+        return true;
+    } catch (error) {
+        if (!symlinkUnavailable(error)) throw error;
+        return false;
+    }
+}
+
 interface Fixture {
     /** The directory the tests walk. */
     walk: string;
@@ -57,11 +73,12 @@ function build(root: string): Fixture {
     fs.writeFileSync(join(walk, 'realdir', 'r1.txt'), 'r1');
 
     const have = { jnc: false, dsym: false, fsym: false };
-    // A junction needs no elevation; the two symlink kinds do, so an EPERM here
-    // is a Windows privilege matter and those assertions are skipped.
-    try { fs.symlinkSync(target, join(walk, 'jnc'), 'junction'); have.jnc = true; } catch { /* unavailable */ }
-    try { fs.symlinkSync(target, join(walk, 'dsym'), 'dir'); have.dsym = true; } catch { /* unavailable */ }
-    try { fs.symlinkSync(join(root, 'tfile.txt'), join(walk, 'fsym'), 'file'); have.fsym = true; } catch { /* unavailable */ }
+    // Junctions need no elevation. Windows directory/file symlinks may be
+    // unavailable without the symlink privilege.
+    fs.symlinkSync(target, join(walk, 'jnc'), 'junction');
+    have.jnc = true;
+    have.dsym = createOptionalWindowsSymlink(() => fs.symlinkSync(target, join(walk, 'dsym'), 'dir'));
+    have.fsym = createOptionalWindowsSymlink(() => fs.symlinkSync(join(root, 'tfile.txt'), join(walk, 'fsym'), 'file'));
     return { walk, have };
 }
 
@@ -477,23 +494,21 @@ Deno.test({
             fs.mkdirSync(join(walk, 'sub'), { recursive: true });
             fs.writeFileSync(join(walk, 'sub', 's.txt'), 's');
 
-            const made = { broken: false, rel: false, chain: false };
-            // Broken junction: the target never exists.
-            try { fs.symlinkSync(join(root, 'nope-dir'), join(walk, 'bjnc'), 'junction'); made.broken = true; } catch { /* unavailable */ }
+            const made = { rel: false, chain: false };
+            // Junctions do not require symlink privilege, even for a missing target.
+            fs.symlinkSync(join(root, 'nope-dir'), join(walk, 'bjnc'), 'junction');
             // Relative directory symlink: resolved against the link's own directory.
-            try { fs.symlinkSync('sub', join(walk, 'relsym'), 'dir'); made.rel = true; } catch { /* unavailable */ }
+            made.rel = createOptionalWindowsSymlink(() => fs.symlinkSync('sub', join(walk, 'relsym'), 'dir'));
             // Link to a link.
             if (made.rel) {
-                try { fs.symlinkSync(join(walk, 'relsym'), join(walk, 'chain'), 'dir'); made.chain = true; } catch { /* unavailable */ }
+                made.chain = createOptionalWindowsSymlink(() => fs.symlinkSync(join(walk, 'relsym'), join(walk, 'chain'), 'dir'));
             }
 
             const names = fs.readdirSync(walk, { recursive: true }).map(slash);
 
             // A broken link is listed and simply not descended into — no throw.
-            if (made.broken) {
-                ok(names.includes('bjnc'));
-                deepStrictEqual(names.filter((s) => s.startsWith('bjnc/')), []);
-            }
+            ok(names.includes('bjnc'));
+            deepStrictEqual(names.filter((s) => s.startsWith('bjnc/')), []);
             // A relative target resolves against the link's directory, so the
             // walk reaches through it.
             if (made.rel) deepStrictEqual(names.filter((s) => s.startsWith('relsym/')), ['relsym/s.txt']);
@@ -516,9 +531,7 @@ Deno.test({
             const walk = join(root, 'walk');
             fs.mkdirSync(join(walk, 'a'), { recursive: true });
             fs.writeFileSync(join(walk, 'a', 'leaf.txt'), 'x');
-            let made = false;
-            try { fs.symlinkSync(walk, join(walk, 'a', 'loop'), 'junction'); made = true; } catch { /* unavailable */ }
-            ok(made, 'a self-referential junction must be creatable');
+            fs.symlinkSync(walk, join(walk, 'a', 'loop'), 'junction');
 
             // Windows refuses to resolve a path past ~64 reparse traversals
             // (measured: the cutoff tracks the junction count, not the path

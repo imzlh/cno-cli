@@ -3,18 +3,95 @@ import { withTempDir } from '../_helpers/temp';
 import { withTimeout } from '../_helpers/timeout.ts';
 
 function isSandboxSocketError(error: unknown): boolean {
+    if (error === null || typeof error !== 'object') return false;
+    const code = Reflect.get(error, 'code');
+    if (code === 'EPERM' || code === 'EACCES') return true;
     const message = (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).toLowerCase();
-    return message.includes('EPERM') || message.includes('operation not permitted');
+    return /\b(?:operation not permitted|permission denied)\b/.test(message);
 }
 
-function listenLoopback(): Deno.Listener | undefined {
+function listenLoopback(): Deno.Listener {
+    return Deno.listen({ hostname: '127.0.0.1', port: 0 });
+}
+
+async function probeLoopbackTcp(): Promise<string | undefined> {
+    let listener: Deno.Listener | undefined;
+    let client: Deno.Conn | undefined;
+    let server: Deno.Conn | undefined;
     try {
-        return Deno.listen({ hostname: '127.0.0.1', port: 0 });
+        listener = listenLoopback();
+        const accepting = listener.accept();
+        void accepting.catch(() => {});
+        const addr = listener.addr as Deno.NetAddr;
+        client = await Deno.connect({ hostname: addr.hostname, port: addr.port });
+        server = await withTimeout(accepting, 2000, 'loopback TCP capability probe');
+        return undefined;
     } catch (error) {
-        if (isSandboxSocketError(error)) return undefined;
+        if (isSandboxSocketError(error)) return String(error);
+        throw error;
+    } finally {
+        try { server?.close(); } catch {}
+        try { client?.close(); } catch {}
+        try { listener?.close(); } catch {}
+    }
+}
+
+function probeTcpWildcard(): string | undefined {
+    let listener: Deno.Listener | undefined;
+    try {
+        listener = Deno.listen({ hostname: undefined, port: 0 });
+        return undefined;
+    } catch (error) {
+        if (isSandboxSocketError(error)) return String(error);
+        throw error;
+    } finally {
+        try { listener?.close(); } catch {}
+    }
+}
+
+function probeUdpLoopback(): string | undefined {
+    let socket: Deno.DatagramConn | undefined;
+    try {
+        socket = Deno.listenDatagram({ transport: 'udp', hostname: '127.0.0.1', port: 0 });
+        return undefined;
+    } catch (error) {
+        if (isSandboxSocketError(error)) return String(error);
+        throw error;
+    } finally {
+        try { socket?.close(); } catch {}
+    }
+}
+
+function probeNetworkInterfaces(): string | undefined {
+    try {
+        Deno.networkInterfaces();
+        return undefined;
+    } catch (error) {
+        if (isSandboxSocketError(error)) return String(error);
         throw error;
     }
 }
+
+function probeUnixListener(): string | undefined {
+    const directory = Deno.makeTempDirSync({ prefix: `cno-unix-probe-${Deno.pid}-` });
+    let listener: Deno.UnixListener | undefined;
+    try {
+        listener = Deno.listen({ transport: 'unix', path: `${directory}/probe.sock` });
+        return undefined;
+    } catch (error) {
+        if (isSandboxSocketError(error)) return String(error);
+        throw error;
+    } finally {
+        try { listener?.close(); } catch {}
+        try { Deno.removeSync(directory, { recursive: true }); } catch {}
+    }
+}
+
+const loopbackTcpSkip = await probeLoopbackTcp();
+const wildcardTcpSkip = probeTcpWildcard();
+const loopbackUdpSkip = probeUdpLoopback();
+const networkInterfacesSkip = probeNetworkInterfaces();
+const unixSocketSkip = Deno.build.os === 'windows' ? undefined : probeUnixListener();
 
 function assertNetworkInterface(info: Deno.NetworkInterfaceInfo): void {
     strictEqual(typeof info.name, 'string');
@@ -93,16 +170,11 @@ Deno.test('deno process: umask cache and signal validation are observable', () =
     }
 });
 
-Deno.test('deno net: networkInterfaces returns Deno-shaped interface entries with cidr prefixes', () => {
-    let interfaces: Deno.NetworkInterfaceInfo[];
-    try {
-        interfaces = Deno.networkInterfaces();
-    } catch (error) {
-        ok(error instanceof Deno.errors.NotSupported);
-        ok(String(error).includes('EPERM'));
-        if (isSandboxSocketError(error)) return;
-        throw error;
-    }
+Deno.test({
+    name: 'deno net: networkInterfaces returns Deno-shaped interface entries with cidr prefixes',
+    ignore: networkInterfacesSkip !== undefined,
+}, () => {
+    const interfaces = Deno.networkInterfaces();
     ok(Array.isArray(interfaces));
     ok(interfaces.length > 0);
 
@@ -155,9 +227,8 @@ Deno.test('deno net: validation failures happen before opening sockets', async (
     );
 });
 
-Deno.test({ name: 'deno net: listener async iterator and Conn streams exchange bytes', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno net: listener async iterator and Conn streams exchange bytes', ignore: loopbackTcpSkip !== undefined, timeout: 10000 }, async () => {
     const listener = listenLoopback();
-    if (listener === undefined) return;
 
     const addr = listener.addr as Deno.NetAddr;
     const encoder = new TextEncoder();
@@ -194,9 +265,6 @@ Deno.test({ name: 'deno net: listener async iterator and Conn streams exchange b
         serverReader.releaseLock();
         strictEqual(fromClient.done, false);
         strictEqual(decoder.decode(fromClient.value), 'from-client');
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
     } finally {
         await iterator.return?.();
         try { serverConn?.close(); } catch {}
@@ -205,33 +273,36 @@ Deno.test({ name: 'deno net: listener async iterator and Conn streams exchange b
     }
 });
 
-Deno.test({ name: 'deno net: listener close settles pending accept and async iterator', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno net: listener close settles pending accept and async iterator', ignore: loopbackTcpSkip !== undefined, timeout: 10000 }, async () => {
     const listener = listenLoopback();
-    if (listener === undefined) return;
+    try {
+        const pending = listener.accept();
+        await rejects(() => listener.accept(), Deno.errors.Busy);
+        listener.close();
+        await rejects(() => pending, Deno.errors.BadResource);
 
-    const pending = listener.accept();
-    await rejects(() => listener.accept(), Deno.errors.Busy);
-    listener.close();
-    await rejects(() => pending, Deno.errors.BadResource);
-
-    const iterator = listener[Symbol.asyncIterator]();
-    deepStrictEqual(await iterator.next(), { value: undefined, done: true });
+        const iterator = listener[Symbol.asyncIterator]();
+        deepStrictEqual(await iterator.next(), { value: undefined, done: true });
+    } finally {
+        try { listener.close(); } catch {}
+    }
 });
 
-Deno.test({ name: 'deno net: async iterator next resolves done when listener closes', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno net: async iterator next resolves done when listener closes', ignore: loopbackTcpSkip !== undefined, timeout: 10000 }, async () => {
     const listener = listenLoopback();
-    if (listener === undefined) return;
-
-    const iterator = listener[Symbol.asyncIterator]();
-    const next = iterator.next();
-    listener.close();
-    deepStrictEqual(await next, { value: undefined, done: true });
-    deepStrictEqual(await iterator.next(), { value: undefined, done: true });
+    try {
+        const iterator = listener[Symbol.asyncIterator]();
+        const next = iterator.next();
+        listener.close();
+        deepStrictEqual(await next, { value: undefined, done: true });
+        deepStrictEqual(await iterator.next(), { value: undefined, done: true });
+    } finally {
+        try { listener.close(); } catch {}
+    }
 });
 
-Deno.test({ name: 'deno net: listener async iterator break closes listener', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno net: listener async iterator break closes listener', ignore: loopbackTcpSkip !== undefined, timeout: 10000 }, async () => {
     const listener = listenLoopback();
-    if (listener === undefined) return;
     let client: Deno.Conn | undefined;
 
     try {
@@ -247,16 +318,13 @@ Deno.test({ name: 'deno net: listener async iterator break closes listener', tim
         client = undefined;
         await withTimeout(iterated);
         await rejects(() => withTimeout(listener.accept(), 250), Deno.errors.BadResource);
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
     } finally {
         try { client?.close(); } catch {}
         try { listener.close(); } catch {}
     }
 });
 
-Deno.test({ name: 'deno net: explicit undefined hostname binds wildcard address', timeout: 10000 }, () => {
+Deno.test({ name: 'deno net: explicit undefined hostname binds wildcard address', ignore: wildcardTcpSkip !== undefined, timeout: 10000 }, () => {
     let listener: Deno.Listener | undefined;
     try {
         listener = Deno.listen({ hostname: undefined, port: 0 });
@@ -264,18 +332,14 @@ Deno.test({ name: 'deno net: explicit undefined hostname binds wildcard address'
         strictEqual(addr.transport, 'tcp');
         strictEqual(addr.hostname, '0.0.0.0');
         ok(addr.port > 0);
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
     } finally {
         try { listener?.close(); } catch {}
     }
 });
 
 for (const halfClose of [false, true]) {
-Deno.test({ name: `deno net: tcp ${halfClose ? 'closeWrite half-closes writes while reads continue' : 'listen port 0 reports selected port and accepts a connection'}`, timeout: 10000 }, async () => {
+Deno.test({ name: `deno net: tcp ${halfClose ? 'closeWrite half-closes writes while reads continue' : 'listen port 0 reports selected port and accepts a connection'}`, ignore: loopbackTcpSkip !== undefined, timeout: 10000 }, async () => {
     const listener = listenLoopback();
-    if (listener === undefined) return;
     const addr = listener.addr as Deno.NetAddr;
     strictEqual(addr.transport, 'tcp');
     strictEqual(addr.hostname, '127.0.0.1');
@@ -309,9 +373,6 @@ Deno.test({ name: `deno net: tcp ${halfClose ? 'closeWrite half-closes writes wh
         strictEqual(await (halfClose ? withTimeout(read) : read), 4);
         strictEqual(decoder.decode(response), 'pong');
         await server;
-    } catch (error) {
-        if ((halfClose || !client) && isSandboxSocketError(error)) return;
-        throw error;
     } finally {
         if (halfClose) {
             try { client?.close(); } catch {}
@@ -323,7 +384,7 @@ Deno.test({ name: `deno net: tcp ${halfClose ? 'closeWrite half-closes writes wh
 
 Deno.test({
     name: 'deno net: unix listener exchanges bytes reports addresses and rejects occupied paths',
-    ignore: Deno.build.os === 'windows',
+    ignore: Deno.build.os === 'windows' || unixSocketSkip !== undefined,
     timeout: 10000,
 }, () => withTempDir('unix', async (dir) => {
     const socketPath = `${dir}/cno.sock`;
@@ -357,9 +418,6 @@ Deno.test({
         const fromClient = new Uint8Array(5);
         strictEqual(await withTimeout(serverConn.read(fromClient)), 5);
         strictEqual(decoder.decode(fromClient), 'world');
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
     } finally {
         try { serverConn?.close(); } catch {}
         try { client?.close(); } catch {}
@@ -367,18 +425,13 @@ Deno.test({
     }
 }));
 
-Deno.test({ name: 'deno net: udp listenDatagram sends receives and iterates messages', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno net: udp listenDatagram sends receives and iterates messages', ignore: loopbackUdpSkip !== undefined, timeout: 10000 }, async () => {
     let alice: Deno.DatagramConn | undefined;
     let bob: Deno.DatagramConn | undefined;
     try {
         alice = Deno.listenDatagram({ transport: 'udp', hostname: '127.0.0.1', port: 0 });
         bob = Deno.listenDatagram({ transport: 'udp', hostname: '127.0.0.1', port: 0 });
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
-    }
 
-    try {
         strictEqual(alice.addr.transport, 'udp');
         strictEqual(alice.addr.hostname, '127.0.0.1');
         ok(alice.addr.port > 0);
@@ -402,35 +455,36 @@ Deno.test({ name: 'deno net: udp listenDatagram sends receives and iterates mess
         strictEqual(iterated.done, false);
         deepStrictEqual([...iterated.value[0]], [4, 5]);
         strictEqual(iterated.value[1].transport, 'udp');
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
     } finally {
         try { alice?.close(); } catch {}
         try { bob?.close(); } catch {}
     }
 });
 
-Deno.test({ name: 'deno net: udp concurrent sends and iterator close settle cleanly', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno net: udp concurrent sends and iterator close settle cleanly', ignore: loopbackUdpSkip !== undefined, timeout: 10000 }, async () => {
     let socket: Deno.DatagramConn | undefined;
+    let emptyReceiver: Deno.DatagramConn | undefined;
+    let payloadReceiver: Deno.DatagramConn | undefined;
     let iteratorSocket: Deno.DatagramConn | undefined;
     try {
         socket = Deno.listenDatagram({ transport: 'udp', hostname: '127.0.0.1', port: 0 });
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
-    }
+        emptyReceiver = Deno.listenDatagram({ transport: 'udp', hostname: '127.0.0.1', port: 0 });
+        payloadReceiver = Deno.listenDatagram({ transport: 'udp', hostname: '127.0.0.1', port: 0 });
 
-    try {
-        const receive = socket.receive();
+        // A DatagramConn supports one outstanding receive, so prepost one on
+        // each target before exercising concurrent sends from the same socket.
+        const receives = Promise.all([emptyReceiver.receive(), payloadReceiver.receive()]);
         const sends = Promise.all([
-            socket.send(new Uint8Array(), socket.addr),
-            socket.send(new Uint8Array([1, 2, 3]), socket.addr),
+            socket.send(new Uint8Array(), emptyReceiver.addr),
+            socket.send(new Uint8Array([1, 2, 3]), payloadReceiver.addr),
         ]);
-        const [received] = await withTimeout(receive);
-        ok(received.byteLength === 0 || received.byteLength === 3);
-        const sent = await sends;
-        deepStrictEqual(sent.sort((a, b) => a - b), [0, 3]);
+        const [received, sent] = await withTimeout(Promise.all([receives, sends]));
+        const [[empty, emptyRemote], [payload, payloadRemote]] = received;
+        deepStrictEqual([...empty], []);
+        deepStrictEqual([...payload], [1, 2, 3]);
+        strictEqual(emptyRemote.port, socket.addr.port);
+        strictEqual(payloadRemote.port, socket.addr.port);
+        deepStrictEqual(sent, [0, 3]);
 
         socket.close();
         socket = undefined;
@@ -441,11 +495,10 @@ Deno.test({ name: 'deno net: udp concurrent sends and iterator close settle clea
         iteratorSocket.close();
         deepStrictEqual(await withTimeout(next), { value: undefined, done: true });
         deepStrictEqual(await withTimeout(iterator.next()), { value: undefined, done: true });
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
     } finally {
         try { socket?.close(); } catch {}
+        try { emptyReceiver?.close(); } catch {}
+        try { payloadReceiver?.close(); } catch {}
         try { iteratorSocket?.close(); } catch {}
     }
 });

@@ -17,6 +17,27 @@ function replHistoryEnv(root: string): Record<string, string> {
     return { CTS_SILENT: 'true', HOME: root, USERPROFILE: root };
 }
 
+function python3UnavailableReason(): string | undefined {
+    try {
+        const output = new Deno.Command('python3', {
+            args: ['--version'],
+            stdout: 'null',
+            stderr: 'piped',
+        }).outputSync();
+        if (!output.success) {
+            throw new Error('python3 --version failed (exit ' + output.code + '): ' + decodeUtf8(output.stderr));
+        }
+        return undefined;
+    } catch (error) {
+        if (error !== null && typeof error === 'object' && Reflect.get(error, 'code') === 'ENOENT') {
+            return 'python3 is unavailable (ENOENT)';
+        }
+        throw error;
+    }
+}
+
+const python3SkipReason = Deno.build.os === 'windows' ? undefined : python3UnavailableReason();
+
 /** Read lines from the REPL SQLite history DB (oldest → newest). */
 function readReplHistoryDb(home: string): string[] {
     const sqlite3 = import.meta.use('sqlite3');
@@ -211,8 +232,8 @@ Deno.test({
 });
 
 Deno.test({
-    name: 'cli stage: repl treats a detached POSIX terminal as EOF',
-    ignore: Deno.build.os === 'windows',
+    name: 'cli stage: repl treats a detached POSIX terminal as EOF' + (python3SkipReason ? ' (' + python3SkipReason + ')' : ''),
+    ignore: Deno.build.os === 'windows' || python3SkipReason !== undefined,
     timeout: 10000,
 }, async () => {
     await withTempDir('cli-repl-pty', async (root) => {
@@ -228,16 +249,11 @@ Deno.test({
             'print(json.dumps({"code": child.returncode, "stdout": stdout.decode(errors="replace"), "stderr": stderr.decode(errors="replace")}))',
         ].join('\n');
 
-        let output: Deno.CommandOutput;
-        try {
-            output = await new Deno.Command('python3', {
-                args: ['-c', harness, execPath, root],
-                stdout: 'piped',
-                stderr: 'piped',
-            }).output();
-        } catch {
-            return;
-        }
+        const output = await new Deno.Command('python3', {
+            args: ['-c', harness, execPath, root],
+            stdout: 'piped',
+            stderr: 'piped',
+        }).output();
 
         strictEqual(output.code, 0, decodeUtf8(output.stderr));
         const result = JSON.parse(decodeUtf8(output.stdout)) as { code: number; stderr: string };

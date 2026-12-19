@@ -148,14 +148,25 @@ Deno.test({ name: 'chokidar: observes add change and unlink events', timeout: 60
         rmSync(target);
 
         await new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error(`chokidar events timed out; events=${events.join(',')}`)), 5000);
+            let pollTimer: ReturnType<typeof setTimeout> | undefined;
+            const stopPolling = () => {
+                if (pollTimer !== undefined) {
+                    clearTimeout(pollTimer);
+                    pollTimer = undefined;
+                }
+            };
+            const timer = setTimeout(() => {
+                stopPolling();
+                reject(new Error(`chokidar events timed out; events=${events.join(',')}`));
+            }, 5000);
             const poll = () => {
                 if (events.includes('add') && events.includes('change') && events.includes('unlink')) {
                     clearTimeout(timer);
+                    stopPolling();
                     resolve();
                     return;
                 }
-                setTimeout(poll, 25);
+                pollTimer = setTimeout(poll, 25);
             };
             poll();
         });

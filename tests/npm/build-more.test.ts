@@ -74,9 +74,11 @@ Deno.test({ name: 'sass: compiles disk entry with @use dependency', timeout: 300
 
 Deno.test({ name: 'terser: minifies modern JavaScript', timeout: 30000 }, async () => {
     const terser = await import('npm:terser');
-    const result = await terser.minify('function add(a, b) { return a + b; } console.log(add(1, 2));');
-    ok(result.code?.includes('function add'));
-    ok(result.code?.includes('console.log'));
+    const source = 'function add(a, b) { return a + b; }\nconst answer = add(1, 2);\n';
+    const result = await terser.minify(source);
+    if (!result.code) throw new Error('Terser did not produce output');
+    ok(result.code.length < source.length, 'Terser output should be shorter than the source');
+    strictEqual(new Function(`${result.code}\nreturn answer;`)(), 3);
 });
 
 Deno.test({ name: 'magic-string: overwrites and emits source map', timeout: 30000 }, async () => {

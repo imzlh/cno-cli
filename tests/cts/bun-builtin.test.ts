@@ -18,6 +18,29 @@ function bunSources(cacheDir: string): string {
     return dir;
 }
 
+function isSymlinkPermissionUnavailable(error: unknown): boolean {
+    if (error === null || typeof error !== 'object') return false;
+    const code = Reflect.get(error, 'code');
+    return code === 'EPERM' || code === 'EACCES' || code === 'ENOSYS' || code === 'ENOTSUP' || code === 'EOPNOTSUPP';
+}
+
+function probeFileSymlinkSupport(): string | undefined {
+    const root = mkdtempSync(join(tmpdir(), 'cts-bun-symlink-probe-'));
+    try {
+        const target = join(root, 'target.ts');
+        writeFileSync(target, 'export {};\n');
+        symlinkSync(target, join(root, 'link.ts'));
+        return undefined;
+    } catch (error) {
+        if (!isSymlinkPermissionUnavailable(error)) throw error;
+        return 'file symlinks unavailable (' + String(Reflect.get(error, 'code')) + ')';
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+}
+
+const symlinkSkipReason = probeFileSymlinkSupport();
+
 Deno.test('cts bun: the whole bun / bun:* family is reserved and safe subpaths are canonical', () => {
     for (const spec of ['bun', 'bun:sqlite', 'bun:', 'bun:ffi', 'bun:sqlite/x', 'BUN:sqlite']) {
         ok(isBunSpecifier(spec), spec);
@@ -248,37 +271,37 @@ Deno.test('cts bun resolver: an in-progress setup publication fails closed', asy
     }
 });
 
-Deno.test('cts bun resolver: setup source symlinks cannot escape the cache', () => {
-    const root = mkdtempSync(join(tmpdir(), 'cts-bun-source-symlink-'));
-    const cacheDir = join(root, 'cache');
-    const bunDir = join(cacheDir, 'bun');
-    const outside = join(root, 'outside.ts');
-    try {
-        mkdirSync(bunDir, { recursive: true });
-        writeFileSync(join(bunDir, 'index.ts'), 'export { value } from "./escape";\n');
-        writeFileSync(outside, 'export const value = 1;\n');
+Deno.test({
+    name: 'cts bun resolver: setup source symlinks cannot escape the cache' + (symlinkSkipReason ? ' (skip: ' + symlinkSkipReason + ')' : ''),
+    ignore: symlinkSkipReason !== undefined,
+    fn: () => {
+        const root = mkdtempSync(join(tmpdir(), 'cts-bun-source-symlink-'));
+        const cacheDir = join(root, 'cache');
+        const bunDir = join(cacheDir, 'bun');
+        const outside = join(root, 'outside.ts');
         try {
+            mkdirSync(bunDir, { recursive: true });
+            writeFileSync(join(bunDir, 'index.ts'), 'export { value } from "./escape";\n');
+            writeFileSync(outside, 'export const value = 1;\n');
             symlinkSync(outside, join(bunDir, 'escape.ts'));
-        } catch {
-            return;
-        }
 
-        const resolver = new ModuleResolver(createConfig({
-            cacheDir, disableLock: true, silent: true,
-            enableHttp: false, enableJsr: false, cachedOnly: true,
-        }), root);
-        try {
-            const implementation = resolver.getInfo(bunPayloadViewRef('bun'));
-            throws(
-                () => resolver.resolve('./escape', resolver.moduleRef(implementation)),
-                /escapes the setup source cache/,
-            );
+            const resolver = new ModuleResolver(createConfig({
+                cacheDir, disableLock: true, silent: true,
+                enableHttp: false, enableJsr: false, cachedOnly: true,
+            }), root);
+            try {
+                const implementation = resolver.getInfo(bunPayloadViewRef('bun'));
+                throws(
+                    () => resolver.resolve('./escape', resolver.moduleRef(implementation)),
+                    /escapes the setup source cache/,
+                );
+            } finally {
+                resolver.close();
+            }
         } finally {
-            resolver.close();
+            rmSync(root, { recursive: true, force: true });
         }
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    },
 });
 
 Deno.test('cts bun resolver: forged bun-internal identities are not public imports', async () => {
@@ -308,102 +331,98 @@ Deno.test('cts bun resolver: forged bun-internal identities are not public impor
     }
 });
 
-Deno.test('cts bun resolver: the public Bun entry cannot be a cache-escaping symlink', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'cts-bun-entry-symlink-'));
-    const cacheDir = join(root, 'cache');
-    const bunDir = join(cacheDir, 'bun');
-    const outside = join(root, 'outside.ts');
-    try {
-        mkdirSync(bunDir, { recursive: true });
-        writeFileSync(outside, 'export default {};\n');
+Deno.test({
+    name: 'cts bun resolver: the public Bun entry cannot be a cache-escaping symlink' + (symlinkSkipReason ? ' (skip: ' + symlinkSkipReason + ')' : ''),
+    ignore: symlinkSkipReason !== undefined,
+    fn: async () => {
+        const root = mkdtempSync(join(tmpdir(), 'cts-bun-entry-symlink-'));
+        const cacheDir = join(root, 'cache');
+        const bunDir = join(cacheDir, 'bun');
+        const outside = join(root, 'outside.ts');
         try {
+            mkdirSync(bunDir, { recursive: true });
+            writeFileSync(outside, 'export default {};\n');
             symlinkSync(outside, join(bunDir, 'index.ts'));
-        } catch {
-            return;
-        }
 
-        for (const method of ['resolve', 'resolveAsync'] as const) {
-            const resolver = new ModuleResolver(createConfig({
-                cacheDir, disableLock: true, silent: true,
-                enableHttp: false, enableJsr: false, cachedOnly: true,
-            }), root);
-            try {
-                let caught: unknown;
-                try { await resolver[method]('bun', join(root, 'entry.ts')); } catch (e) { caught = e; }
-                ok(caught instanceof Error);
-                strictEqual(Reflect.get(caught, 'code'), 'MODULE_NOT_FOUND');
-            } finally {
-                resolver.close();
+            for (const method of ['resolve', 'resolveAsync'] as const) {
+                const resolver = new ModuleResolver(createConfig({
+                    cacheDir, disableLock: true, silent: true,
+                    enableHttp: false, enableJsr: false, cachedOnly: true,
+                }), root);
+                try {
+                    let caught: unknown;
+                    try { await resolver[method]('bun', join(root, 'entry.ts')); } catch (e) { caught = e; }
+                    ok(caught instanceof Error);
+                    strictEqual(Reflect.get(caught, 'code'), 'MODULE_NOT_FOUND');
+                } finally {
+                    resolver.close();
+                }
             }
+        } finally {
+            rmSync(root, { recursive: true, force: true });
         }
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    },
 });
 
-Deno.test('cts bun resolver: Bun paths into node and shared sources reject escaping symlinks', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'cts-bun-internal-symlink-'));
-    const cacheDir = join(root, 'cache');
-    const links = [
-        {
-            spec: '../node/stream',
-            link: join(cacheDir, 'node', 'stream', 'index.ts'),
-            target: join(root, 'outside-node.ts'),
-        },
-        {
-            spec: '../utils/value',
-            link: join(cacheDir, 'utils', 'value.ts'),
-            target: join(root, 'outside-utils.ts'),
-        },
-    ];
-    try {
-        bunSources(cacheDir);
-        for (const { link, target } of links) {
-            mkdirSync(join(link, '..'), { recursive: true });
-            writeFileSync(target, 'export const value = 1;\n');
-            try {
-                symlinkSync(target, link);
-            } catch {
-                return;
-            }
-        }
-        mkdirSync(join(cacheDir, 'node', 'buffer'), { recursive: true });
-        writeFileSync(join(cacheDir, 'node', 'buffer', 'index.ts'), 'export * from "./mod";\n');
-        const nodeModTarget = join(root, 'outside-node-mod.ts');
-        writeFileSync(nodeModTarget, 'export const value = 1;\n');
+Deno.test({
+    name: 'cts bun resolver: Bun paths into node and shared sources reject escaping symlinks' + (symlinkSkipReason ? ' (skip: ' + symlinkSkipReason + ')' : ''),
+    ignore: symlinkSkipReason !== undefined,
+    fn: async () => {
+        const root = mkdtempSync(join(tmpdir(), 'cts-bun-internal-symlink-'));
+        const cacheDir = join(root, 'cache');
+        const links = [
+            {
+                spec: '../node/stream',
+                link: join(cacheDir, 'node', 'stream', 'index.ts'),
+                target: join(root, 'outside-node.ts'),
+            },
+            {
+                spec: '../utils/value',
+                link: join(cacheDir, 'utils', 'value.ts'),
+                target: join(root, 'outside-utils.ts'),
+            },
+        ];
         try {
-            symlinkSync(nodeModTarget, join(cacheDir, 'node', 'buffer', 'mod.ts'));
-        } catch {
-            return;
-        }
-
-        for (const method of ['resolve', 'resolveAsync'] as const) {
-            const resolver = new ModuleResolver(createConfig({
-                cacheDir, disableLock: true, silent: true,
-                enableHttp: false, enableJsr: false, cachedOnly: true,
-            }), root);
-            try {
-                const implementation = resolver.getInfo(bunPayloadViewRef('bun'));
-                const parent = resolver.moduleRef(implementation);
-                for (const { spec } of links) {
-                    let caught: unknown;
-                    try { await resolver[method](spec, parent); } catch (e) { caught = e; }
-                    ok(caught instanceof Error, `${method} ${spec} must throw`);
-                    strictEqual(Reflect.get(caught, 'code'), 'MODULE_NOT_FOUND');
-                }
-                const node = await resolver[method]('../node/buffer', parent);
-                strictEqual(node.specPath, 'node:buffer');
-                let caught: unknown;
-                try { await resolver[method]('./mod', node.specPath); } catch (e) { caught = e; }
-                ok(caught instanceof Error, `${method} node relative import must throw`);
-                strictEqual(Reflect.get(caught, 'code'), 'MODULE_NOT_FOUND');
-            } finally {
-                resolver.close();
+            bunSources(cacheDir);
+            for (const { link, target } of links) {
+                mkdirSync(join(link, '..'), { recursive: true });
+                writeFileSync(target, 'export const value = 1;\n');
+                symlinkSync(target, link);
             }
+            mkdirSync(join(cacheDir, 'node', 'buffer'), { recursive: true });
+            writeFileSync(join(cacheDir, 'node', 'buffer', 'index.ts'), 'export * from "./mod";\n');
+            const nodeModTarget = join(root, 'outside-node-mod.ts');
+            writeFileSync(nodeModTarget, 'export const value = 1;\n');
+            symlinkSync(nodeModTarget, join(cacheDir, 'node', 'buffer', 'mod.ts'));
+
+            for (const method of ['resolve', 'resolveAsync'] as const) {
+                const resolver = new ModuleResolver(createConfig({
+                    cacheDir, disableLock: true, silent: true,
+                    enableHttp: false, enableJsr: false, cachedOnly: true,
+                }), root);
+                try {
+                    const implementation = resolver.getInfo(bunPayloadViewRef('bun'));
+                    const parent = resolver.moduleRef(implementation);
+                    for (const { spec } of links) {
+                        let caught: unknown;
+                        try { await resolver[method](spec, parent); } catch (e) { caught = e; }
+                        ok(caught instanceof Error, `${method} ${spec} must throw`);
+                        strictEqual(Reflect.get(caught, 'code'), 'MODULE_NOT_FOUND');
+                    }
+                    const node = await resolver[method]('../node/buffer', parent);
+                    strictEqual(node.specPath, 'node:buffer');
+                    let caught: unknown;
+                    try { await resolver[method]('./mod', node.specPath); } catch (e) { caught = e; }
+                    ok(caught instanceof Error, `${method} node relative import must throw`);
+                    strictEqual(Reflect.get(caught, 'code'), 'MODULE_NOT_FOUND');
+                } finally {
+                    resolver.close();
+                }
+            }
+        } finally {
+            rmSync(root, { recursive: true, force: true });
         }
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    },
 });
 
 Deno.test('cts bun: imports and require share the Bun object while its namespace hides default', async () => {

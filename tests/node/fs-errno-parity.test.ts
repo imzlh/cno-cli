@@ -113,13 +113,12 @@ Deno.test('fs errno: fd metadata failures report EBADF from the native call', ()
 });
 
 Deno.test('fs errno: fd-syscall messages quote no synthetic path', () => {
-    let message = '';
-    try {
-        fs.fsyncSync(99999);
-    } catch (error) {
-        message = (error as Error).message;
-    }
-    strictEqual(message.includes('fd:'), false, `message leaked the fd: form: ${message}`);
+    throws(
+        () => fs.fsyncSync(99999),
+        (error: unknown) => (error as NodeJS.ErrnoException).code === 'EBADF'
+            && !(error as Error).message.includes('fd:'),
+        'fsyncSync must throw EBADF without quoting a synthetic fd path',
+    );
 });
 
 Deno.test('fs errno: sync and async agree on code for the same failure', () => withTempDir('fserrno-parity', async (dir) => {

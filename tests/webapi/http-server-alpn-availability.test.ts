@@ -9,26 +9,37 @@ import * as tls from 'node:tls';
 const ssl = import.meta.use('ssl');
 
 type Outcome =
-    | { kind: 'bytes'; text: string }
-    | { kind: 'eof' }
-    | { kind: 'reset'; message: string }
-    | { kind: 'timeout' };
+    | { kind: 'bytes' | 'eof' | 'timeout'; text: string }
+    | { kind: 'reset'; text: string; message: string };
 
-/** One bounded read. Never hangs; distinguishes a drop from a real response. */
-function readOnce(sock: tls.TLSSocket, ms: number): Promise<Outcome> {
+/** TCP reads may split the HTTP/2 frame header or HTTP/1 status line. */
+function readPrefix(sock: tls.TLSSocket, alpn: string | null, ms: number): Promise<Outcome> {
     return new Promise(resolve => {
         let done = false;
+        let text = '';
         const finish = (o: Outcome) => {
             if (done) return;
             done = true;
             clearTimeout(timer);
+            sock.off('data', onData);
+            sock.off('end', onEnd);
+            sock.off('close', onEnd);
+            sock.off('error', onError);
             resolve(o);
         };
-        const timer = setTimeout(() => finish({ kind: 'timeout' }), ms);
-        sock.once('data', (d: Buffer) => finish({ kind: 'bytes', text: d.toString('latin1') }));
-        sock.once('end', () => finish({ kind: 'eof' }));
-        sock.once('close', () => finish({ kind: 'eof' }));
-        sock.once('error', (e: Error) => finish({ kind: 'reset', message: e.message }));
+        const onData = (chunk: Buffer) => {
+            text += chunk.toString('latin1');
+            if (alpn === 'h2' ? text.length >= 9 : text.includes('\r\n')) {
+                finish({ kind: 'bytes', text });
+            }
+        };
+        const onEnd = () => finish({ kind: 'eof', text });
+        const onError = (error: Error) => finish({ kind: 'reset', text, message: error.message });
+        const timer = setTimeout(() => finish({ kind: 'timeout', text }), ms);
+        sock.once('end', onEnd);
+        sock.once('close', onEnd);
+        sock.once('error', onError);
+        sock.on('data', onData);
     });
 }
 
@@ -53,27 +64,39 @@ async function probe(protocols: HttpVersion[], clientAlpn: string[]): Promise<Pr
         await res.end('alpn-ok');
     }, { hostname: '127.0.0.1', port: 0, cert, key, protocols });
 
-    server.listen();
-    await server.acceptLoop();
-    const addr = server.address();
-    ok(addr && 'port' in addr, 'server has a port');
-    const port = (addr as { port: number }).port;
-
+    let sock: tls.TLSSocket | undefined;
     try {
-        const sock = tls.connect({
-            host: '127.0.0.1', port,
+        server.listen();
+        await server.acceptLoop();
+        const addr = server.address();
+        ok(addr && 'port' in addr, 'server has a port');
+        const activeSocket = tls.connect({
+            host: '127.0.0.1', port: addr.port,
             rejectUnauthorized: false,
             ALPNProtocols: clientAlpn,
         });
+        sock = activeSocket;
         const hs = await new Promise<{ ok: boolean; err?: string }>(resolve => {
-            const t = setTimeout(() => resolve({ ok: false, err: 'handshake timeout' }), 10000);
-            sock.once('secureConnect', () => { clearTimeout(t); resolve({ ok: true }); });
-            sock.once('error', (e: Error) => { clearTimeout(t); resolve({ ok: false, err: e.message }); });
+            const finish = (result: { ok: boolean; err?: string }) => {
+                clearTimeout(timer);
+                activeSocket.off('secureConnect', onSecure);
+                activeSocket.off('error', onError);
+                activeSocket.off('close', onClose);
+                resolve(result);
+            };
+            const onSecure = () => finish({ ok: true });
+            const onError = (error: Error) => finish({ ok: false, err: error.message });
+            const onClose = () => finish({ ok: false, err: 'connection closed before handshake' });
+            const timer = setTimeout(() => finish({ ok: false, err: 'handshake timeout' }), 10000);
+            activeSocket.once('secureConnect', onSecure);
+            activeSocket.once('error', onError);
+            activeSocket.once('close', onClose);
         });
         ok(hs.ok, `TLS handshake failed: ${hs.err}`);
 
         const raw = (sock as unknown as { alpnProtocol: string | false | null }).alpnProtocol;
         const alpn = raw === false || raw === undefined ? null : raw;
+        const reading = readPrefix(sock, alpn, 6000);
         if (alpn === 'h2') {
             sock.write(Buffer.concat([
                 Buffer.from('PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'),
@@ -82,14 +105,14 @@ async function probe(protocols: HttpVersion[], clientAlpn: string[]): Promise<Pr
         } else {
             sock.write('GET /probe HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
         }
-        const outcome = await readOnce(sock, 6000);
-        try { sock.destroy(); } catch { /* peer may already be gone */ }
+        const outcome = await reading;
         return {
             alpn, outcome, handlerRan,
             effective: server.effectiveProtocols,
             unavailable: server.unavailableProtocols,
         };
     } finally {
+        sock?.destroy();
         await server.shutdown();
     }
 }
@@ -104,7 +127,7 @@ Deno.test({
         // Complete build: h2 is preferred and nothing is dropped.
         strictEqual(p.alpn, 'h2', 'a build with the native must still select h2');
         deepStrictEqual(p.unavailable, [], 'nothing is unavailable on a complete build');
-        strictEqual(p.outcome.kind, 'bytes');
+        strictEqual(p.outcome.kind, 'bytes', `expected a complete HTTP/2 frame header: ${JSON.stringify(p.outcome)}`);
         if (p.outcome.kind === 'bytes') strictEqual(p.outcome.text.charCodeAt(3), 4, 'server SETTINGS');
     } else {
         // THE DEFECT. Advertising h2 here steered the client into a protocol we
@@ -115,9 +138,9 @@ Deno.test({
         deepStrictEqual(p.unavailable, [HttpVersion.HTTP2], 'H2 is reported unavailable');
         // And the connection must actually WORK, not merely negotiate politely.
         strictEqual(p.outcome.kind, 'bytes',
-            `expected an HTTP/1.1 response, got ${p.outcome.kind}`);
-        ok(/^HTTP\/1\.1 200 /.test((p.outcome as { text: string }).text),
-            `expected 200, got ${(p.outcome as { text: string }).text.slice(0, 40)}`);
+            `expected an HTTP/1.1 status line: ${JSON.stringify(p.outcome)}`);
+        ok(/^HTTP\/1\.1 200 /.test(p.outcome.text),
+            `expected 200, got ${p.outcome.text.slice(0, 40)}`);
         strictEqual(p.handlerRan, true, 'the request handler must run');
     }
 });
@@ -191,8 +214,8 @@ Deno.test({
         // Fail closed. It must NOT silently downgrade to HTTP/1.1: the caller
         // asked for h2 exclusively, and answering in H1 would be protocol
         // confusion rather than a graceful fallback.
-        ok(p.outcome.kind === 'eof' || p.outcome.kind === 'reset',
-            `expected the connection to be dropped, got ${p.outcome.kind}`);
+        ok((p.outcome.kind === 'eof' || p.outcome.kind === 'reset') && p.outcome.text.length === 0,
+            `expected the connection to be dropped without response bytes: ${JSON.stringify(p.outcome)}`);
         strictEqual(p.handlerRan, false, 'the handler must never run');
     }
 });
@@ -206,12 +229,13 @@ Deno.test({
     if (h2Available()) {
         deepStrictEqual(p.unavailable, []);
         strictEqual(p.handlerRan, false);
-        ok(p.outcome.kind === 'eof' || p.outcome.kind === 'reset', `expected refusal, got ${p.outcome.kind}`);
+        ok((p.outcome.kind === 'eof' || p.outcome.kind === 'reset') && p.outcome.text.length === 0,
+            `expected refusal without response bytes: ${JSON.stringify(p.outcome)}`);
     } else {
         deepStrictEqual(p.effective, []);
         strictEqual(p.handlerRan, false, 'the handler must never run');
-        ok(p.outcome.kind === 'eof' || p.outcome.kind === 'reset',
-            `expected the connection to be dropped, got ${p.outcome.kind}`);
+        ok((p.outcome.kind === 'eof' || p.outcome.kind === 'reset') && p.outcome.text.length === 0,
+            `expected the connection to be dropped without response bytes: ${JSON.stringify(p.outcome)}`);
     }
 });
 

@@ -1,29 +1,57 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
 const generator = join(repository, 'circu.js/scripts/generate-nodeapi-host-def.mjs');
 
+function parseMappings(source, pattern, label) {
+    return source.trim().split(/\r?\n/).map(line => {
+        const match = pattern.exec(line.trim());
+        assert.ok(match, `${label}: invalid mapping ${line}`);
+        return match.slice(1);
+    });
+}
+
+function parseAssemblyMappings(assembly, architecture) {
+    const blocks = architecture === 'x64'
+        ? /^EXTERN (cno_nodeapi_host_target_\d+):QWORD\r?\nPUBLIC (cno_nodeapi_host_proxy_\d+)\r?\n(.*?) PROC\r?\n([\s\S]*?)^(.*?) ENDP$/gm
+        : /^        IMPORT  (cno_nodeapi_host_target_\d+)\r?\n        EXPORT  (cno_nodeapi_host_proxy_\d+)\r?\n(.*?)\r?\n([\s\S]*?)(?=^        IMPORT |^        END$)/gm;
+    return [...assembly.matchAll(blocks)].map(([, target, proxy, label, body, end]) => {
+        assert.equal(label, proxy, `${architecture}: exported proxy must name its entry point`);
+        const instructions = body.trim().split(/\r?\n/).map(line => line.trim().replace(/\s+/g, ' '));
+        if (architecture === 'x64') {
+            assert.equal(end, proxy, `${architecture}: proxy must end at its own ENDP`);
+            assert.deepEqual(instructions, [`jmp QWORD PTR [${target}]`], proxy);
+        } else {
+            assert.deepEqual(instructions, [`LDR x16, =${target}`, 'LDR x16, [x16]', 'BR x16'], proxy);
+        }
+        return [proxy, target];
+    });
+}
+
 test('Node-API host generator emits proxy bindings for x64 and ARM64', async t => {
     const directory = mkdtempSync(join(tmpdir(), 'cno-nodeapi-generator-'));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
-    const tools = join(directory, 'tools');
     const work = join(directory, 'work');
     const archive = join(directory, 'uv.lib');
     const nodeApi = join(directory, 'mod_nodeapi.c');
-    const dumpbin = join(tools, 'dumpbin.exe');
-    const split = process.platform === 'win32' ? ';' : delimiter;
-    const pathName = Object.keys(process.env).find(name => name.toLowerCase() === 'path') ?? 'PATH';
-    const env = { ...process.env, [pathName]: `${tools}${split}${process.env[pathName] ?? ''}` };
-    mkdirSync(tools);
+    const preloader = join(directory, 'dumpbin-preload.mjs');
     mkdirSync(work);
-    writeFileSync(dumpbin, '#!/bin/sh\nprintf "%s\\n" "uv_async_init" "uv_loop_init" "uv_queue_work"\n');
-    chmodSync(dumpbin, 0o755);
+    writeFileSync(preloader, [
+        "import childProcess from 'node:child_process';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        'const spawnSync = childProcess.spawnSync;',
+        'childProcess.spawnSync = (command, ...args) => {',
+        '    if (command !== "dumpbin.exe") return spawnSync(command, ...args);',
+        '    return { status: 0, stdout: "uv_async_init\\nuv_loop_init\\nuv_queue_work\\nuv_async_init\\nuv__work_submit\\n", stderr: "" };',
+        '};',
+        'syncBuiltinESMExports();',
+    ].join('\n'));
     writeFileSync(archive, 'fixture');
     writeFileSync(nodeApi, [
         'NAPI_EXTERN napi_status NAPI_CDECL napi_get_last_error_info(void);',
@@ -39,7 +67,7 @@ test('Node-API host generator emits proxy bindings for x64 and ARM64', async t =
             join(work, `${architecture}-bindings.h`),
             join(work, output), architecture,
         ];
-        const result = spawnSync(process.execPath, args, { encoding: 'utf8', env });
+        const result = spawnSync(process.execPath, ['--import', preloader, ...args], { encoding: 'utf8' });
         assert.equal(result.status, 0, result.stderr || result.error?.message);
 
         const hostDef = readFileSync(args[3], 'utf8');
@@ -53,39 +81,43 @@ test('Node-API host generator emits proxy bindings for x64 and ARM64', async t =
         assert.deepEqual(hostDef.trim().split(/\r?\n/), [
             'EXPORTS', '    uv_async_init', '    uv_loop_init', '    uv_queue_work',
         ]);
-        assert.match(shimDef, /^LIBRARY node\.exe\nEXPORTS/m);
-        assert.match(shimDef, /napi_get_last_error_info=cno_nodeapi_host_proxy_\d+/);
-        assert.match(shimDef, /uv_async_init=cno_nodeapi_host_proxy_\d+/);
-        assert.doesNotMatch(shimDef, /cno\.exe|cjs\.exe/);
-        assert.match(bindings, /CNO_NODEAPI_HOST_BINDING_COUNT 5/);
-        for (const [index, name] of names.entries()) {
-            const target = 'cno_nodeapi_host_target_' + index;
-            const proxy = 'cno_nodeapi_host_proxy_' + index;
-            assert.ok(shimDef.includes('    ' + name + '=' + proxy), architecture + ' shim is missing ' + name);
-            assert.ok(bindings.includes('    {"' + name + '", &' + target + '},'), architecture + ' binding is missing ' + name);
-            const start = assembly.indexOf(architecture === 'x64'
-                ? 'PUBLIC ' + proxy
-                : '        IMPORT  ' + target);
-            assert.notEqual(start, -1, architecture + ' assembly is missing ' + proxy);
-            const block = assembly.slice(start, start + 240);
-            if (architecture === 'x64') {
-                assert.ok(block.includes(proxy + ' PROC'));
-                assert.ok(block.includes('jmp QWORD PTR [' + target + ']'));
-            } else {
-                assert.ok(block.includes('IMPORT  ' + target));
-                assert.ok(block.includes('LDR     x16, =' + target));
-                assert.ok(block.includes('BR      x16'));
-            }
-        }
-        for (const name of names) assert.match(shimDef, new RegExp(`^    ${name}=`, 'm'));
-        assert.equal((bindings.match(/&cno_nodeapi_host_target_\d+/g) ?? []).length, names.length);
+        const expected = names.map((name, index) => ({
+            name, proxy: `cno_nodeapi_host_proxy_${index}`, target: `cno_nodeapi_host_target_${index}`,
+        }));
+        const shimLines = shimDef.trim().split(/\r?\n/);
+        assert.deepEqual(shimLines.splice(0, 2), ['LIBRARY node.exe', 'EXPORTS']);
+        assert.deepEqual(
+            parseMappings(shimLines.join('\n'), /^(\w+)=(cno_nodeapi_host_proxy_\d+)$/, `${architecture} shim`),
+            expected.map(({ name, proxy }) => [name, proxy]),
+        );
+        const bindingTable = bindings.match(/^static const CnoNodeApiHostBinding cno_nodeapi_host_bindings\[\] = \{\r?\n([\s\S]*?)^\};$/m);
+        assert.ok(bindingTable, `${architecture}: missing binding table`);
+        assert.deepEqual(
+            parseMappings(bindingTable[1], /^\{"(\w+)", &(cno_nodeapi_host_target_\d+)\},$/, `${architecture} header`),
+            expected.map(({ name, target }) => [name, target]),
+        );
+        const bindingCount = bindings.match(/^#define CNO_NODEAPI_HOST_BINDING_COUNT (\d+)$/m);
+        assert.ok(bindingCount, `${architecture}: missing binding count`);
+        assert.equal(Number(bindingCount[1]), expected.length);
+        assert.equal(
+            (bindings.match(/&cno_nodeapi_host_target_\d+/g) ?? []).length,
+            expected.length,
+            architecture + ' binding target count',
+        );
+        const declarationCount = pattern => [...assembly.matchAll(pattern)].length;
         if (architecture === 'x64') {
-            assert.equal((assembly.match(/^PUBLIC cno_nodeapi_host_proxy_\d+/gm) ?? []).length, names.length);
-            assert.match(assembly, /jmp QWORD PTR \[cno_nodeapi_host_target_/);
+            assert.equal(declarationCount(/^EXTERN\s+.+$/gm), expected.length, 'x64 extern count');
+            assert.equal(declarationCount(/^PUBLIC\s+.+$/gm), expected.length, 'x64 public count');
+            assert.equal(declarationCount(/^cno_nodeapi_host_proxy_\d+ PROC$/gm), expected.length, 'x64 procedure count');
+            assert.equal(declarationCount(/^cno_nodeapi_host_proxy_\d+ ENDP$/gm), expected.length, 'x64 procedure end count');
         } else {
-            assert.equal((assembly.match(/^        EXPORT  cno_nodeapi_host_proxy_\d+/gm) ?? []).length, names.length);
-            assert.match(assembly, /IMPORT  cno_nodeapi_host_target_/);
-            assert.match(assembly, /BR      x16/);
+            assert.equal(declarationCount(/^        IMPORT\s+.+$/gm), expected.length, 'ARM64 import count');
+            assert.equal(declarationCount(/^        EXPORT\s+.+$/gm), expected.length, 'ARM64 export count');
+            assert.equal(declarationCount(/^        END$/gm), 1, 'ARM64 end marker count');
         }
+        assert.deepEqual(
+            parseAssemblyMappings(assembly, architecture),
+            expected.map(({ proxy, target }) => [proxy, target]),
+        );
     }
 });

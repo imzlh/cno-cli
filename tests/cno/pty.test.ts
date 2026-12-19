@@ -120,10 +120,14 @@ Deno.test({
             }
             strictEqual(result[0].code, 0, stderr);
             strictEqual(result[0].signal, null);
-            ok(stdout.includes('PTY_SYNC_STAGE:spawned'), stdout);
-            ok(stdout.includes('PTY_SYNC_STAGE:waited:0:null'), stdout);
-            ok(stdout.includes('PTY_SYNC_STAGE:read:1'), stdout);
-            ok(stdout.includes('PTY_SYNC_STAGE:read:null'), stdout);
+            deepStrictEqual(stdout.split(/\r?\n/).filter(line => line.startsWith('PTY_SYNC_STAGE:')), [
+                'PTY_SYNC_STAGE:spawned',
+                'PTY_SYNC_STAGE:waited:0:null',
+                'PTY_SYNC_STAGE:before-read',
+                'PTY_SYNC_STAGE:read:1',
+                'PTY_SYNC_STAGE:before-read',
+                'PTY_SYNC_STAGE:read:null',
+            ], stdout);
             const resultLine = stdout.split(/\r?\n/).find(line => line.startsWith('PTY_SYNC_RESULT:'));
             ok(resultLine, stdout);
             deepStrictEqual(JSON.parse(resultLine.slice('PTY_SYNC_RESULT:'.length)), {
@@ -166,10 +170,10 @@ Deno.test({
             });
             stream.startRead();
             throws(() => stream.startRead(), /startRead already in progress/);
+            await withTimeout(eof, 2500, 'PTY callback read did not report EOF');
             const status = child.waitSync();
             strictEqual(status.exit_status, 0);
             strictEqual(status.term_signal, null);
-            await eof;
             strictEqual(chunks.join(''), 'x');
             // Leave the stream active briefly to catch a duplicate EOF queued
             // just after the first notification.
@@ -180,6 +184,7 @@ Deno.test({
             stream.close();
             stream.close();
         } finally {
+            try { child.kill('SIGKILL'); } catch {}
             closeStream(stream);
         }
     },
@@ -193,11 +198,17 @@ Deno.test({
         for (let i = 0; i < 50; i++) {
             const child = spawnOutputPty();
             const stream = child.readable;
-            const pending = stream.read(new Uint8Array(1));
-            stream.cancelRead();
-            await rejects(pending);
-            child.waitSync();
-            stream.close();
+            try {
+                const pending = stream.read(new Uint8Array(1));
+                stream.cancelRead();
+                await rejects(pending);
+                const status = await withTimeout(child.wait(), 1000, `PTY child ${i} did not exit after read cancellation`);
+                strictEqual(status.exit_status, 0, `PTY child ${i}`);
+                strictEqual(status.term_signal, null, `PTY child ${i}`);
+            } finally {
+                try { child.kill('SIGKILL'); } catch {}
+                closeStream(stream);
+            }
         }
     },
 });
@@ -251,44 +262,80 @@ Deno.test({
     ignore: Deno.build.os === 'windows',
     timeout: 10000,
     fn: async () => {
-        const child = process.spawn(['/bin/sh', '-c', 'sleep 0.02; exit 7'], {
-            stdin: 'ignore',
-            stdout: 'ignore',
-            stderr: 'ignore',
-        });
-        const pending = child.wait();
-        strictEqual(child.wait(), pending);
-        const syncStatus = child.waitSync();
-        strictEqual(syncStatus.exit_status, 7);
-        strictEqual(syncStatus.term_signal, null);
-        const asyncStatus = await withTimeout(pending, 10000);
-        strictEqual(asyncStatus.exit_status, 7);
-        strictEqual(asyncStatus.term_signal, null);
-        const cached = await child.wait();
-        deepStrictEqual(
-            { exit_status: cached.exit_status, term_signal: cached.term_signal },
-            { exit_status: 7, term_signal: null },
-        );
-        child.kill();
+        const source = `
+            const process = import.meta.use('process');
+            const report = value => Deno.stdout.writeSync(
+                new TextEncoder().encode('PTY_WAIT_SYNC_STAGE:' + value + '\\n'));
+            const child = process.spawn(['/bin/sh', '-c', 'sleep 0.02; exit 7'], {
+                stdin: 'ignore', stdout: 'ignore', stderr: 'ignore',
+            });
+            const pending = child.wait();
+            report('normal-spawned');
+            report('child-pid:' + child.pid);
+            if (child.wait() !== pending) throw new Error('normal wait Promise identity changed');
+            const syncStatus = child.waitSync();
+            report('normal-waited:' + syncStatus.exit_status + ':' + syncStatus.term_signal);
+            if (syncStatus.exit_status !== 7 || syncStatus.term_signal !== null)
+                throw new Error('unexpected normal sync status');
+            const asyncStatus = await pending;
+            if (asyncStatus.exit_status !== 7 || asyncStatus.term_signal !== null)
+                throw new Error('unexpected normal async status');
+            const cached = await child.wait();
+            if (cached.exit_status !== 7 || cached.term_signal !== null)
+                throw new Error('unexpected cached normal status');
 
-        const ptyChild = process.spawn(['/bin/sh'], {
-            pty: true,
-            name: '/bin/sh',
-            argv: ['/bin/sh', '-c', 'sleep 0.02; exit 6'],
-            env: {},
-        });
-        const stream = ptyChild.readable;
-        try {
+            const ptyChild = process.spawn(['/bin/sh'], {
+                pty: true, name: '/bin/sh', argv: ['/bin/sh', '-c', 'sleep 0.02; exit 6'], env: {},
+            });
             const ptyPending = ptyChild.wait();
-            strictEqual(ptyChild.wait(), ptyPending);
+            report('pty-spawned');
+            report('pty-child-pid:' + ptyChild.pid);
+            if (ptyChild.wait() !== ptyPending) throw new Error('PTY wait Promise identity changed');
             const ptySyncStatus = ptyChild.waitSync();
-            strictEqual(ptySyncStatus.exit_status, 6);
-            strictEqual(ptySyncStatus.term_signal, null);
-            const ptyAsyncStatus = await withTimeout(ptyPending, 10000);
-            strictEqual(ptyAsyncStatus.exit_status, 6);
-            strictEqual(ptyAsyncStatus.term_signal, null);
+            report('pty-waited:' + ptySyncStatus.exit_status + ':' + ptySyncStatus.term_signal);
+            if (ptySyncStatus.exit_status !== 6 || ptySyncStatus.term_signal !== null)
+                throw new Error('unexpected PTY sync status');
+            const ptyAsyncStatus = await ptyPending;
+            if (ptyAsyncStatus.exit_status !== 6 || ptyAsyncStatus.term_signal !== null)
+                throw new Error('unexpected PTY async status');
+            ptyChild.readable.close();
+            console.log('PTY_WAIT_SYNC_RESULT:ok');
+        `;
+        const child = new Deno.Command(Deno.execPath(), {
+            args: ['eval', '--no-lock', '--no-oxc', source],
+            stdout: 'piped',
+            stderr: 'piped',
+        }).spawn();
+        let stdout = '';
+        let stderr = '';
+        const statusTask = child.status;
+        const outputTask = readAll(child.stdout, text => stdout += text);
+        const errorTask = readAll(child.stderr, text => stderr += text);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<null>(resolve => {
+            timer = setTimeout(() => resolve(null), 5000);
+        });
+        const completed = Promise.all([statusTask, outputTask, errorTask]);
+        try {
+            const result = await Promise.race([completed, timeout]);
+            if (result === null) {
+                const pid = Number(stdout.match(/PTY_WAIT_SYNC_STAGE:pty-child-pid:(\d+)/)?.[1]
+                    ?? stdout.match(/PTY_WAIT_SYNC_STAGE:child-pid:(\d+)/)?.[1]);
+                if (Number.isInteger(pid) && pid > 1) {
+                    try { process.kill(pid, 'SIGKILL'); } catch {}
+                }
+                try { child.kill('SIGKILL'); } catch {}
+                await Promise.race([Promise.allSettled([completed]), new Promise(resolve => setTimeout(resolve, 1000))]);
+                const stage = stdout.match(/PTY_WAIT_SYNC_STAGE:[^\r\n]*/g)?.at(-1) ?? 'no stage reported';
+                throw new Error(`waitSync probe timed out at ${stage}; stdout=${stdout}; stderr=${stderr}`);
+            }
+            strictEqual(result[0].code, 0, stderr);
+            strictEqual(result[0].signal, null);
+            ok(stdout.includes('PTY_WAIT_SYNC_STAGE:normal-waited:7:null'), stdout);
+            ok(stdout.includes('PTY_WAIT_SYNC_STAGE:pty-waited:6:null'), stdout);
+            ok(stdout.includes('PTY_WAIT_SYNC_RESULT:ok'), stdout);
         } finally {
-            closeStream(stream);
+            if (timer !== undefined) clearTimeout(timer);
         }
     },
 });
@@ -325,27 +372,32 @@ Deno.test({
     timeout: 10000,
     fn: async () => {
         const pty = await CNO.openpty({
-            argv: ['/bin/sh', '-c', 'sleep 0.1; exit 3'],
+            argv: ['/bin/sh', '-c', 'IFS= read -r release; [ "$release" = release ] || exit 4; exit 3'],
             env: {},
         });
-        let ticked = false;
-        const tick = new Promise<void>((resolve) => {
-            setTimeout(() => {
-                ticked = true;
-                resolve();
-            }, 1);
-        });
-        const wait = pty.wait();
-        strictEqual(pty.wait(), wait);
-        const status = await withTimeout(wait, 10000);
-        strictEqual(pty.wait(), wait);
-        await tick;
-        strictEqual(ticked, true);
-        strictEqual(status.exitStatus, 3);
-        strictEqual(status.termSignal, null);
-        const reader = pty.readable.getReader();
-        await reader.cancel();
-        reader.releaseLock();
+        const writer = pty.writable.getWriter();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            // The child cannot exit until the parent's event loop releases it.
+            const release = new Promise<void>((resolve, reject) => {
+                timer = setTimeout(() => {
+                    writer.write(new TextEncoder().encode('release\n')).then(resolve, reject);
+                }, 1);
+            });
+            const wait = pty.wait();
+            strictEqual(pty.wait(), wait);
+            const [status] = await withTimeout(Promise.all([wait, release]), 3000,
+                'PTY wait did not let the parent timer release the child');
+            strictEqual(pty.wait(), wait);
+            strictEqual(status.exitStatus, 3);
+            strictEqual(status.termSignal, null);
+        } finally {
+            if (timer !== undefined) clearTimeout(timer);
+            try { pty.kill('SIGKILL'); } catch {}
+            writer.releaseLock();
+            const reader = pty.readable.getReader();
+            try { await reader.cancel(); } finally { reader.releaseLock(); }
+        }
     },
 });
 

@@ -22,7 +22,7 @@ function run(command, args, options = {}) {
 function assertProcessFailed(result, label) {
     const detail = label + ': status=' + String(result.status)
         + ' signal=' + String(result.signal)
-        + ' error=' + (result.error?.message ?? 'none') + '\\n'
+        + ' error=' + (result.error?.message ?? 'none') + '\n'
         + (result.stderr ?? '') + (result.stdout ?? '');
     assert.equal(result.error, undefined, detail);
     assert.equal(result.signal, null, detail);
@@ -68,17 +68,15 @@ test('stages recursive shared dependencies, compiler runtimes and cycles without
     const f = fixture(t);
     const result = f.stageDeps();
     assert.equal(result.status, 0, result.stderr || result.error?.message);
-    for (const name of ['libcurl.so.4', 'libssl.so.3', 'libcrypto.so.3', 'libgcc_s.so.1']) {
-        assert.equal(existsSync(join(f.destination, name)), true, name);
-        assert.equal(lstatSync(join(f.destination, name)).isSymbolicLink(), false);
-    }
     for (const [name, source] of [
         ['libcurl.so.4', join(f.libs, 'libcurl.so.4')],
         ['libssl.so.3', join(f.libs, 'libssl.so.3')],
         ['libcrypto.so.3', join(f.libs, 'libcrypto.so.3')],
         ['libgcc_s.so.1', join(f.runtime, 'libgcc_s.so.1')],
     ]) {
-        assert.deepEqual(readFileSync(join(f.destination, name)), readFileSync(source), name);
+        const staged = join(f.destination, name);
+        assert.equal(lstatSync(staged).isSymbolicLink(), false, name);
+        assert.deepEqual(readFileSync(staged), readFileSync(source), name);
     }
     assert.equal(existsSync(join(f.destination, 'libc.so')), false);
     assert.match(readFileSync(join(f.destination, 'DEPENDENCIES.txt'), 'utf8'), /libcrypto\.so\.3/);
@@ -92,6 +90,7 @@ test('copies SONAME symlinks as standalone files', t => {
     const source = join(f.libs, 'libcurl.so.4');
     const real = join(f.libs, 'libcurl.so.4.8.0');
     renameSync(source, real);
+    const expected = readFileSync(real);
     try {
         symlinkSync(real, source);
     } catch (error) {
@@ -100,9 +99,10 @@ test('copies SONAME symlinks as standalone files', t => {
     }
     const result = f.stageDeps();
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(lstatSync(join(f.destination, 'libcurl.so.4')).isSymbolicLink(), false);
+    const staged = join(f.destination, 'libcurl.so.4');
+    assert.equal(lstatSync(staged).isSymbolicLink(), false);
     rmSync(real);
-    assert.equal(existsSync(join(f.destination, 'libcurl.so.4')), true);
+    assert.deepEqual(readFileSync(staged), expected);
 });
 
 test('disabled Brotli rejects a transitive curl dependency instead of omitting a required library', t => {

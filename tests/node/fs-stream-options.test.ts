@@ -643,11 +643,7 @@ Deno.test('fs metadata: junction lstat/stat/readlink match Node', () => withTemp
     fs.mkdirSync(targetDir);
     fs.writeFileSync(join(targetDir, 'inner.txt'), 'i');
     const link = join(root, 'jnc');
-    try {
-        fs.symlinkSync(targetDir, link, 'junction');
-    } catch {
-        return; // no privilege to create reparse points here
-    }
+    fs.symlinkSync(targetDir, link, 'junction');
     const viaStat = fs.statSync(link);
     const viaLstat = fs.lstatSync(link);
     strictEqual(viaStat.isDirectory(), true, 'stat follows the junction');

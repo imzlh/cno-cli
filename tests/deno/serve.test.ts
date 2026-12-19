@@ -1,5 +1,4 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { createServer } from 'node:net';
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { fileURLToPath } from 'node:url';
 import { withTimeout } from '../_helpers/timeout.ts';
@@ -63,31 +62,8 @@ async function assertHttpGet(
 // Find a free port by spawning with port 0 is not observable via stdout here,
 // so we bind a fixed port unlikely to collide.
 const PORT = 18091;
-let canListenTcpPromise: Promise<boolean> | undefined;
 const WS_KEY = 'dGhlIHNhbXBsZSBub25jZQ==';
 const WS_ACCEPT = 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=';
-
-function canListenTcp(): Promise<boolean> {
-    canListenTcpPromise ??= new Promise((resolve, reject) => {
-        const server = createServer();
-        const onError = (error: unknown) => {
-            if (String(error).includes('EPERM')) {
-                resolve(false);
-                return;
-            }
-            reject(error);
-        };
-        server.once('error', onError);
-        try {
-            server.listen(0, '127.0.0.1', () => {
-                server.close(() => resolve(true));
-            });
-        } catch (error) {
-            onError(error);
-        }
-    });
-    return canListenTcpPromise;
-}
 
 function hasOpenSsl(): boolean {
     try {
@@ -106,7 +82,7 @@ function hasOpenSsl(): boolean {
     }
 }
 
-const TLS_FIXTURE_AVAILABLE = await canListenTcp() && hasOpenSsl();
+const TLS_FIXTURE_AVAILABLE = hasOpenSsl();
 
 /** A failure we can attribute; retrying it would only convert it into a timeout. */
 class DefinitiveError extends Error {}
@@ -267,7 +243,6 @@ Deno.test('deno: HttpClient exposes proxy helpers and rejects connections after 
 });
 
 Deno.test({ name: 'deno: HttpClient CONNECT preserves bytes pipelined by an HTTP proxy', timeout: 5000 }, async () => {
-    if (!await canListenTcp()) return;
     const listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
     const client = new Deno.HttpClient({
         proxy: {
@@ -319,8 +294,6 @@ Deno.test('deno: Deno.serve rejects a non-function handler before listening', ()
 });
 
 Deno.test({ name: 'deno: Deno.serve lifecycle exposes addr onListen finished abort and onError', timeout: 10000 }, async () => {
-    if (!await canListenTcp()) return;
-
     const controller = new AbortController();
     const listened: Deno.NetAddr[] = [];
     const server = Deno.serve({
@@ -370,8 +343,6 @@ Deno.test({ name: 'deno: Deno.serve lifecycle exposes addr onListen finished abo
 });
 
 Deno.test({ name: 'deno: Deno.serve completed waits for the full streamed response', timeout: 10000 }, async () => {
-    if (!await canListenTcp()) return;
-
     const releaseBody = Promise.withResolvers<void>();
     const completion = Promise.withResolvers<'resolved' | 'rejected'>();
     let completionState = 'pending';
@@ -421,8 +392,6 @@ Deno.test({ name: 'deno: Deno.serve completed waits for the full streamed respon
 });
 
 Deno.test({ name: 'deno: Deno.serve recovers from response validation with fresh response state', timeout: 5000 }, async () => {
-    if (!await canListenTcp()) return;
-
     const errors: unknown[] = [];
     const server = Deno.serve({
         hostname: '127.0.0.1',
@@ -448,8 +417,6 @@ Deno.test({ name: 'deno: Deno.serve recovers from response validation with fresh
 });
 
 Deno.test({ name: 'deno: Deno.serve shutdown drains active requests', timeout: 10000 }, async () => {
-    if (!await canListenTcp()) return;
-
     const requestStarted = Promise.withResolvers<void>();
     const releaseRequest = Promise.withResolvers<void>();
     const server = Deno.serve({ hostname: '127.0.0.1', port: 0 }, async () => {
@@ -493,8 +460,6 @@ Deno.test({
     name: 'deno: Deno.serve client abort mid-response does not invoke onError',
     timeout: 10000,
 }, async () => {
-    if (!await canListenTcp()) return;
-
     const onErrorHits: unknown[] = [];
     const controller = new AbortController();
     const completion = Promise.withResolvers<unknown>();
@@ -598,7 +563,6 @@ Deno.test({
 });
 
 Deno.test({ name: 'deno: Deno.serve handles text/json/404 routes', timeout: SPAWN_TEST_TIMEOUT_MS }, async () => {
-    if (!await canListenTcp()) return;
     const target = startTarget(['--inspect=0', 'run', '--allow-net', TARGET]);
     try {
         await waitForServer(target);
@@ -620,7 +584,6 @@ Deno.test({ name: 'deno: Deno.serve handles text/json/404 routes', timeout: SPAW
 });
 
 Deno.test({ name: 'deno: Deno.serve handles request body HEAD stream and handler errors', timeout: SPAWN_TEST_TIMEOUT_MS }, async () => {
-    if (!await canListenTcp()) return;
     const target = startTarget(['run', '--allow-net', TARGET]);
     try {
         await waitForServer(target);

@@ -6,9 +6,31 @@ import { withTimeout } from '../_helpers/timeout.ts';
 
 function nextWorkerMessage<T>(worker: Worker, start?: () => void): Promise<T> {
     return new Promise((resolve, reject) => {
-        worker.once('message', resolve);
-        worker.once('error', reject);
-        start?.();
+        let settled = false;
+        const cleanup = () => {
+            worker.off('message', onMessage);
+            worker.off('error', onError);
+            worker.off('exit', onExit);
+        };
+        const finish = (complete: () => void) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            complete();
+        };
+        const onMessage = (value: T) => finish(() => resolve(value));
+        const onError = (error: Error) => finish(() => reject(error));
+        const onExit = (code: number) => finish(() => reject(
+            new Error(`worker exited with code ${code} before sending a message`),
+        ));
+        worker.on('message', onMessage);
+        worker.on('error', onError);
+        worker.on('exit', onExit);
+        try {
+            start?.();
+        } catch (error) {
+            finish(() => reject(error));
+        }
     });
 }
 
@@ -940,7 +962,7 @@ Deno.test({ name: 'worker_threads: workerData transfers a MessagePort for bidire
     }
 });
 
-Deno.test({ name: 'worker_threads: workerData transfer preserves queued port messages', timeout: 15000 }, async () => {
+Deno.test({ name: 'worker_threads: workerData transfer preserves queued port messages', timeout: 25000 }, async () => {
     const channel = new MessageChannel();
     const queuedPort = new MessageChannel();
     channel.port1.postMessage('queued-before-transfer', [queuedPort.port2]);
@@ -962,12 +984,20 @@ Deno.test({ name: 'worker_threads: workerData transfer preserves queued port mes
         transferList: [channel.port2],
     });
     try {
-        const result = await nextWorkerMessage<{ received: unknown[]; port: MessagePort }>(worker);
+        const result = await withTimeout(
+            nextWorkerMessage<{ received: unknown[]; port: MessagePort }>(worker),
+            10000,
+            'worker did not deliver the message queued on workerData.port before transfer',
+        );
         deepStrictEqual(result.received, ['queued-before-transfer']);
         ok(result.port instanceof MessagePort, 'queued event.ports must survive the worker transfer');
         const reply = new Promise<unknown>((resolve) => result.port.once('message', resolve));
         queuedPort.port1.postMessage('queued-event-port-round-trip');
-        strictEqual(await reply, 'queued-event-port-round-trip');
+        strictEqual(await withTimeout(
+            reply,
+            10000,
+            'the MessagePort from queued event.ports did not complete its round-trip',
+        ), 'queued-event-port-round-trip');
     } finally {
         await worker.terminate();
         channel.port1.close();

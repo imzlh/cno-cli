@@ -7,22 +7,26 @@ export { close } from './network';
 
 /** Send raw request bytes, collect the whole reply until the peer closes. */
 export function rawExchange(port: number, request: string, timeoutMs = 10000): Promise<Uint8Array> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
         const chunks: Uint8Array[] = [];
         let settled = false;
         const sock = net.connect(port, '127.0.0.1');
-        const finish = (): void => {
+        const finish = (error?: Error): void => {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
             try { sock.destroy(); } catch { /* already gone */ }
-            resolve(concatBytes(chunks));
+            if (error) reject(error);
+            else resolve(concatBytes(chunks));
         };
-        const timer = setTimeout(finish, timeoutMs);
+        const timer = setTimeout(() => finish(new Error(
+            `HTTP response did not reach EOF within ${timeoutMs}ms; received ${chunks.reduce((total, chunk) => total + chunk.length, 0)} bytes`,
+        )), timeoutMs);
         sock.on('connect', () => sock.write(request));
         sock.on('data', (d: Uint8Array) => chunks.push(d));
-        sock.on('close', finish);
-        sock.on('error', finish);
+        sock.once('end', () => finish());
+        sock.once('close', () => finish(new Error('HTTP response socket closed before EOF')));
+        sock.once('error', error => finish(error));
     });
 }
 

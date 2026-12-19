@@ -34,7 +34,7 @@ function fixture(t, interpreter = '/lib/ld-musl-mips.so.1') {
 function assertProcessFailed(result, label) {
     const detail = label + ': status=' + String(result.status)
         + ' signal=' + String(result.signal)
-        + ' error=' + (result.error?.message ?? 'none') + '\\n'
+        + ' error=' + (result.error?.message ?? 'none') + '\n'
         + (result.stderr ?? '') + (result.stdout ?? '');
     assert.equal(result.error, undefined, detail);
     assert.equal(result.signal, null, detail);
@@ -70,10 +70,16 @@ test('ignores a loader symlink pointing at a missing original build machine path
 });
 
 test('rejects missing, foreign, malformed or multiple interpreters before writing files', t => {
-    for (const interpreter of ['', '/lib/ld-linux.so.2', '/lib/ld-musl-../../escape.so.1',
-        '/lib/ld-musl-mips.so.1]\n[Requesting program interpreter: /lib/ld-musl-arm.so.1']) {
+    for (const [interpreter, diagnostic] of [
+        ['', /^Expected one musl interpreter in /],
+        ['/lib/ld-linux.so.2', /^Expected one musl interpreter in /],
+        ['/lib/ld-musl-../../escape.so.1', /^Expected one musl interpreter in /],
+        ['/lib/ld-musl-mips.so.1]\n[Requesting program interpreter: /lib/ld-musl-arm.so.1', /^Multiple ELF interpreters in /],
+    ]) {
         const f = fixture(t, interpreter);
-        assertProcessFailed(f.run(), 'invalid interpreter ' + interpreter);
+        const result = f.run();
+        assertProcessFailed(result, 'invalid interpreter ' + interpreter);
+        assert.match(result.stderr, diagnostic);
         assert.equal(existsSync(f.destination), false);
     }
 });

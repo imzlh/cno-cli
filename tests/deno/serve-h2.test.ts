@@ -3,6 +3,7 @@
  * Client: node:http2 over https with ALPN h2.
  */
 import { deepStrictEqual, strictEqual, ok } from 'node:assert';
+import { once } from 'node:events';
 import * as http2 from 'node:http2';
 import { createServer } from '@cnojs/http/server';
 import { h2Available } from '@cnojs/http/h2-native';
@@ -14,15 +15,6 @@ const CURL_VERSION_HTTP2 = 1 << 16;
 function curlBuildInfo(): string {
     const version = curl.version;
     return `libcurl=${version.curl}, features=0x${version.features.toString(16)} (${version.features}), protocols=${version.protocols}`;
-}
-
-function once<T extends unknown[]>(
-    emitter: { once(event: string, fn: (...args: T) => void): void },
-    event: string,
-): Promise<T> {
-    return new Promise(resolve => {
-        emitter.once(event, (...args: T) => resolve(args));
-    });
 }
 
 Deno.test({
@@ -59,7 +51,10 @@ Deno.test({
             ALPNProtocols: ['h2'],
         });
         session = activeSession;
-        await once(activeSession, 'connect');
+        const failed = Promise.withResolvers<never>();
+        activeSession.on('error', failed.reject);
+        await Promise.race([once(activeSession, 'connect'), failed.promise]);
+        strictEqual(activeSession.alpnProtocol, 'h2');
         const clientPort = activeSession.socket?.localPort;
         ok(typeof clientPort === 'number' && clientPort > 0);
 
@@ -71,17 +66,37 @@ Deno.test({
         });
 
         const chunks: Buffer[] = [];
-        const responseHeaders = await new Promise<Record<string, string | string[]>>((resolve, reject) => {
-            req.on('response', (h: Record<string, string | string[]>) => resolve(h));
-            req.on('error', reject);
-            req.on('data', (c: Buffer) => chunks.push(c));
+        const response = new Promise<Record<string, string | string[]>>((resolve, reject) => {
+            let headers: Record<string, string | string[]> | undefined;
+            const cleanup = () => {
+                req.off('response', onResponse);
+                req.off('data', onData);
+                req.off('end', onEnd);
+                req.off('error', onError);
+                req.off('aborted', onAborted);
+                req.off('close', onClose);
+            };
+            const onResponse = (value: Record<string, string | string[]>) => { headers = value; };
+            const onData = (chunk: Buffer) => { chunks.push(chunk); };
+            const onEnd = () => {
+                cleanup();
+                if (headers) resolve(headers);
+                else reject(new Error('HTTP/2 stream ended before response headers'));
+            };
+            const onError = (error: unknown) => {
+                cleanup();
+                reject(error);
+            };
+            const onAborted = () => onError(new Error('HTTP/2 response aborted before end'));
+            const onClose = () => onError(new Error('HTTP/2 response closed before end'));
+            req.on('response', onResponse);
+            req.on('data', onData);
+            req.on('end', onEnd);
+            req.on('error', onError);
+            req.on('aborted', onAborted);
+            req.on('close', onClose);
         });
-
-        await new Promise<void>((resolve, reject) => {
-            req.on('end', () => resolve());
-            req.on('error', reject);
-            req.on('close', () => resolve());
-        });
+        const responseHeaders = await Promise.race([response, failed.promise]);
 
         strictEqual(String(responseHeaders[':status']), '200');
         strictEqual(responseHeaders['transfer-encoding'], undefined);
@@ -107,8 +122,15 @@ Deno.test({
     let activeRequests = 0;
     let maxActiveRequests = 0;
     let arrivals = 0;
+    let arrivalTimedOut = false;
+    let arrivalsAtDeadline: number | undefined;
     const allArrived = Promise.withResolvers<void>();
-    const arrivalDeadline = setTimeout(() => allArrived.resolve(), 2000);
+    let arrivalDeadline: ReturnType<typeof setTimeout> | undefined;
+    const releaseArrivals = () => {
+        if (arrivalDeadline !== undefined) clearTimeout(arrivalDeadline);
+        arrivalDeadline = undefined;
+        allArrived.resolve();
+    };
     let server: Deno.HttpServer | undefined;
     let session: http2.ClientHttp2Session | undefined;
     try {
@@ -117,10 +139,7 @@ Deno.test({
         }, async request => {
             activeRequests++;
             maxActiveRequests = Math.max(maxActiveRequests, activeRequests);
-            if (++arrivals === 3) {
-                clearTimeout(arrivalDeadline);
-                allArrived.resolve();
-            }
+            if (++arrivals === 3) releaseArrivals();
             await allArrived.promise;
             activeRequests--;
             return new Response(await request.arrayBuffer());
@@ -132,6 +151,11 @@ Deno.test({
         activeSession.on('error', failed.reject);
         await Promise.race([once(activeSession, 'connect'), failed.promise]);
         strictEqual(activeSession.alpnProtocol, 'h2');
+        arrivalDeadline = setTimeout(() => {
+            arrivalTimedOut = true;
+            arrivalsAtDeadline = arrivals;
+            releaseArrivals();
+        }, 15000);
         const transfers = [0x41, 0x62, 0x39].map(async value => {
             const payload = Buffer.alloc(256 * 1024, value);
             const request = activeSession.request({ 'X-Stream': String(value), ':method': 'POST', ':path': `/echo/${value}` }, { endStream: false });
@@ -146,9 +170,11 @@ Deno.test({
             deepStrictEqual(Buffer.concat(chunks), payload);
         });
         await Promise.race([Promise.all(transfers), failed.promise]);
-        strictEqual(maxActiveRequests, 3, `expected three concurrent handlers, got ${maxActiveRequests}`);
+        strictEqual(arrivalTimedOut, false, `arrival barrier timed out at ${arrivalsAtDeadline}/3 handlers; final arrivals=${arrivals}, max concurrency=${maxActiveRequests}`);
+        strictEqual(arrivals, 3, `expected three request handlers to arrive, got ${arrivals}`);
+        strictEqual(maxActiveRequests, 3, `expected three concurrent handlers, got ${maxActiveRequests}; arrivals=${arrivals}`);
     } finally {
-        clearTimeout(arrivalDeadline);
+        releaseArrivals();
         session?.destroy();
         await server?.shutdown();
     }

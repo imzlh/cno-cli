@@ -251,6 +251,28 @@ Deno.test('cts lifecycle: keeps single non-node and shell-only syntax on shell f
             exePath: '/bin/cno', shell: 'sh', shellArg: '-c',
         }), [{ argv: ['sh', '-c', script] }], script);
     }
+
+    for (const shell of ['cmd.exe', 'C:/Windows/System32/cmd.exe']) {
+        const opts = { exePath: 'C:/cno.exe', shell, shellArg: '/c' as const };
+        const plain = 'prebuild-install --runtime napi';
+        deepStrictEqual(planLifecycleScript(plain, opts), [{
+            argv: [shell, '/d', '/s', '/c', plain],
+        }]);
+        for (const script of [
+            'cd nested && set "SESSION_VALUE=install" && set "PARENT_ONLY=" && node ../capture.js',
+            '"C:/Program Files/tool.exe" --path "C:/with space"',
+            'node build.js > "build output.txt"',
+        ]) {
+            deepStrictEqual(planLifecycleScript(script, opts), [{
+                argv: [shell, '/d', '/s', '/c', '"' + script + '"'],
+                windowsVerbatimArguments: true,
+            }], script);
+        }
+        deepStrictEqual(planLifecycleScript(shell + ' /c "echo direct" && node install.js', opts), [
+            { argv: [shell, '/c', 'echo direct'], op: '&&' },
+            { argv: ['C:/cno.exe', 'run', 'install.js'] },
+        ]);
+    }
 });
 
 Deno.test('cts lifecycle: resolves fallback bins without touching shell or path commands', () => {

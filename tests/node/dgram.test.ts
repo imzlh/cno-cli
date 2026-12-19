@@ -1,7 +1,11 @@
 import { ok, strictEqual, throws } from 'node:assert';
 import * as dgram from 'node:dgram';
+import { withTimeout } from '../_helpers/timeout.ts';
 
-let udp4Probe: Promise<boolean> | undefined;
+const UDP4_HOST_LIMIT_CODES = new Set([
+    'EACCES', 'EAFNOSUPPORT', 'EADDRNOTAVAIL', 'ENETUNREACH', 'ENOSYS',
+    'ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EPROTONOSUPPORT',
+]);
 
 async function closeSocket(socket: dgram.Socket): Promise<void> {
     try { socket.close(); } catch {}
@@ -15,31 +19,41 @@ function bindSocket(socket: dgram.Socket): Promise<void> {
     });
 }
 
-function hasUdp4(): Promise<boolean> {
-    if (udp4Probe) return udp4Probe;
-    udp4Probe = new Promise((resolve) => {
-        let done = false;
-        const finish = (value: boolean) => {
-            if (done) return;
-            done = true;
-            resolve(value);
-        };
-        const s = dgram.createSocket('udp4');
-        s.once('error', () => {
-            closeSocket(s).then(() => finish(false));
-        });
-        s.bind(0, '127.0.0.1', () => {
-            closeSocket(s).then(() => finish(true));
-        });
-        setTimeout(() => {
-            closeSocket(s).then(() => finish(false));
-        }, 1000);
-    });
-    return udp4Probe;
+function errorCode(error: unknown): string | undefined {
+    if (error === null || typeof error !== 'object') return undefined;
+    const code = Reflect.get(error, 'code');
+    return typeof code === 'string' ? code : undefined;
 }
 
-Deno.test('dgram: binds an IPv4 address and receives a datagram', async () => {
-    if (!await hasUdp4()) return;
+async function probeUdp4HostLimit(): Promise<string | undefined> {
+    let socket: dgram.Socket | undefined;
+    try {
+        socket = dgram.createSocket('udp4');
+        await withTimeout(new Promise<void>((resolve, reject) => {
+            socket!.once('error', reject);
+            socket!.bind(0, '127.0.0.1', resolve);
+        }), 1000, 'IPv4 UDP capability probe');
+        return undefined;
+    } catch (error) {
+        const code = errorCode(error);
+        if (code !== undefined && UDP4_HOST_LIMIT_CODES.has(code)) return code;
+        throw error;
+    } finally {
+        if (socket !== undefined) await closeSocket(socket);
+    }
+}
+
+const udp4HostLimit = await probeUdp4HostLimit();
+
+function udp4Test(name: string, fn: () => void | Promise<void>): void {
+    Deno.test({
+        name: udp4HostLimit === undefined ? name : name + ' (host lacks IPv4 UDP capability: ' + udp4HostLimit + ')',
+        ignore: udp4HostLimit !== undefined,
+        fn,
+    });
+}
+
+udp4Test('dgram: binds an IPv4 address and receives a datagram', async () => {
     const sender = dgram.createSocket('udp4');
     const receiver = dgram.createSocket('udp4');
     try {
@@ -62,8 +76,7 @@ Deno.test('dgram: binds an IPv4 address and receives a datagram', async () => {
     }
 });
 
-Deno.test('dgram upstream: reuseAddr allows multiple sockets to bind the same UDP port', async () => {
-    if (!await hasUdp4()) return;
+udp4Test('dgram upstream: reuseAddr allows multiple sockets to bind the same UDP port', async () => {
     const socket0 = dgram.createSocket({ type: 'udp4', reuseAddr: true });
     let socket1: dgram.Socket | undefined;
     const sender = dgram.createSocket('udp4');
@@ -111,8 +124,7 @@ Deno.test('dgram: ref/unref return the socket and close emits its event', async 
     ok(closed, 'close must emit');
 });
 
-Deno.test('dgram: send(Buffer, offset, length, ...) sends slice and reports byte count', async () => {
-    if (!await hasUdp4()) return;
+udp4Test('dgram: send(Buffer, offset, length, ...) sends slice and reports byte count', async () => {
     const sender = dgram.createSocket('udp4');
     const receiver = dgram.createSocket('udp4');
     try {
@@ -140,8 +152,7 @@ Deno.test('dgram: send(Buffer, offset, length, ...) sends slice and reports byte
     }
 });
 
-Deno.test('dgram: connected socket send omits port and address', async () => {
-    if (!await hasUdp4()) return;
+udp4Test('dgram: connected socket send omits port and address', async () => {
     const sender = dgram.createSocket('udp4');
     const receiver = dgram.createSocket('udp4');
     try {

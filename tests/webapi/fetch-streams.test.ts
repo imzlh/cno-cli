@@ -3,7 +3,6 @@ import { createReadStream } from 'node:fs';
 import { createServer, RequestListener } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
-import { isLoopbackPermissionError } from '../_helpers/network.ts';
 
 async function withFetchServer(listener: RequestListener, run: (port: number) => Promise<void>): Promise<void> {
     const server = createServer(listener);
@@ -25,15 +24,11 @@ async function withFetchServer(listener: RequestListener, run: (port: number) =>
                 reject(error);
             }
         });
-    } catch (error) {
-        server.close();
-        if (isLoopbackPermissionError(error)) return;
-        throw error;
-    }
-    try {
         await run((server.address() as AddressInfo).port);
     } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
+        if (server.listening) {
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
     }
 }
 

@@ -29,6 +29,26 @@ function decodeBytes(data: Uint8Array | ArrayBuffer): string {
     return decodeUtf8(new Uint8Array(data));
 }
 
+function directorySymlinkUnavailableReason(): string | undefined {
+    const root = makePosixTempDir('config-symlink-probe');
+    const target = joinPaths(root, 'target');
+    mkdirSync(target);
+    try {
+        symlinkSync(target, joinPaths(root, 'link'), 'dir');
+        return undefined;
+    } catch (error) {
+        const code = error !== null && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
+        if (code === 'EPERM' || code === 'EACCES' || code === 'ENOSYS' || code === 'ENOTSUP' || code === 'EOPNOTSUPP') {
+            return `directory symlink creation is unavailable (${String(code)})`;
+        }
+        throw error;
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+}
+
+const directorySymlinkUnavailable = directorySymlinkUnavailableReason();
+
 Deno.test('cts config: parseSize accepts common units and rejects malformed values', () => {
     strictEqual(parseSize(undefined), undefined);
     strictEqual(parseSize('512'), 512);
@@ -885,96 +905,96 @@ Deno.test('cts npm: nested npm parents resolve dependency ranges from their own 
     strictEqual(parentChild.specPath, 'npm:@denotest/different-nested-dep-child@1.0.0/main.js');
 }));
 
-Deno.test('cts npm: bundled dependencies stay within the importing store package', () => withPosixTempDir('npm-bundled', async root => {
-    const cacheDir = joinPaths(root, 'cache');
-    const host = joinPaths(cacheDir, 'npm', 'host@1.0.0');
-    const nested = joinPaths(host, 'lib', 'node_modules', 'bar');
-    const project = joinPaths(root, 'project');
-    for (const [dir, name, version] of [
-        [nested, 'bar', '1.0.0'],
-        [joinPaths(host, 'node_modules', 'bar'), 'bar', '1.0.0'],
-        [joinPaths(host, 'node_modules', 'alias'), 'target', '1.9.0'],
-        [joinPaths(project, 'node_modules', 'cwd-only'), 'cwd-only', '1.0.0'],
-    ] as const) {
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(joinPaths(dir, 'package.json'), JSON.stringify({ name, version }));
-        writeFileSync(joinPaths(dir, 'index.js'), '');
-    }
-    const flatTarget = joinPaths(cacheDir, 'npm', 'target@1.0.0');
-    mkdirSync(flatTarget, { recursive: true });
-    writeFileSync(joinPaths(flatTarget, 'package.json'), JSON.stringify({ name: 'target', version: '1.0.0' }));
-    writeFileSync(joinPaths(flatTarget, 'index.js'), '');
-    try {
-        symlinkSync(flatTarget, joinPaths(host, 'lib', 'node_modules', 'alias'), 'dir');
-    } catch {
-        return;
-    }
-    writeFileSync(joinPaths(host, 'package.json'), JSON.stringify({
-        name: 'host', version: '1.0.0', main: 'lib/a.js',
-        dependencies: { alias: 'npm:target@^1.0.0' },
-        bundledDependencies: ['alias'],
-        optionalDependencies: { 'cwd-only': '1.0.0' },
-    }));
-    writeFileSync(joinPaths(host, 'lib', 'a.js'), '');
-    writeFileSync(joinPaths(nested, 'child.js'), '');
-    const resolver = new ModuleResolver(createConfig({ cacheDir, cachedOnly: true, silent: true, disableLock: true }), project, true);
-    try {
-        const parent = resolver.resolve('npm:host@1.0.0', joinPaths(project, 'main.js')).specPath;
-        const requireOptions = { operation: ModuleOperation.Require };
-        const target = resolver.resolveForInspection('bar', parent, requireOptions);
-        strictEqual(target.localPath, joinPaths(nested, 'index.js'));
-        strictEqual(target.specPath, 'npm:host@1.0.0/lib/node_modules/bar/index.js');
-        strictEqual((await resolver.resolveAsync('bar', parent)).specPath, target.specPath);
-        strictEqual(resolver.resolve('./child.js', target.specPath).localPath, joinPaths(nested, 'child.js'));
-        const alias = resolver.resolve('alias', parent);
-        strictEqual(alias.localPath, joinPaths(flatTarget, 'index.js'));
-        strictEqual(alias.specPath, 'npm:target@1.0.0/index.js');
-        const previous = Deno.cwd();
-        try {
-            Deno.chdir(project);
-            throws(() => resolver.resolveForInspection('cwd-only', parent, requireOptions), /cache|not found/i);
-        } finally {
-            Deno.chdir(previous);
+Deno.test({
+    name: `cts npm: bundled dependencies stay within the importing store package${directorySymlinkUnavailable ? ` (ignored: ${directorySymlinkUnavailable})` : ''}`,
+    ignore: directorySymlinkUnavailable !== undefined,
+    fn: () => withPosixTempDir('npm-bundled', async root => {
+        const cacheDir = joinPaths(root, 'cache');
+        const host = joinPaths(cacheDir, 'npm', 'host@1.0.0');
+        const nested = joinPaths(host, 'lib', 'node_modules', 'bar');
+        const project = joinPaths(root, 'project');
+        for (const [dir, name, version] of [
+            [nested, 'bar', '1.0.0'],
+            [joinPaths(host, 'node_modules', 'bar'), 'bar', '1.0.0'],
+            [joinPaths(host, 'node_modules', 'alias'), 'target', '1.9.0'],
+            [joinPaths(project, 'node_modules', 'cwd-only'), 'cwd-only', '1.0.0'],
+        ] as const) {
+            mkdirSync(dir, { recursive: true });
+            writeFileSync(joinPaths(dir, 'package.json'), JSON.stringify({ name, version }));
+            writeFileSync(joinPaths(dir, 'index.js'), '');
         }
-    } finally {
-        resolver.close();
-    }
-}));
+        const flatTarget = joinPaths(cacheDir, 'npm', 'target@1.0.0');
+        mkdirSync(flatTarget, { recursive: true });
+        writeFileSync(joinPaths(flatTarget, 'package.json'), JSON.stringify({ name: 'target', version: '1.0.0' }));
+        writeFileSync(joinPaths(flatTarget, 'index.js'), '');
+        symlinkSync(flatTarget, joinPaths(host, 'lib', 'node_modules', 'alias'), 'dir');
+        writeFileSync(joinPaths(host, 'package.json'), JSON.stringify({
+            name: 'host', version: '1.0.0', main: 'lib/a.js',
+            dependencies: { alias: 'npm:target@^1.0.0' },
+            bundledDependencies: ['alias'],
+            optionalDependencies: { 'cwd-only': '1.0.0' },
+        }));
+        writeFileSync(joinPaths(host, 'lib', 'a.js'), '');
+        writeFileSync(joinPaths(nested, 'child.js'), '');
+        const resolver = new ModuleResolver(createConfig({ cacheDir, cachedOnly: true, silent: true, disableLock: true }), project, true);
+        try {
+            const parent = resolver.resolve('npm:host@1.0.0', joinPaths(project, 'main.js')).specPath;
+            const requireOptions = { operation: ModuleOperation.Require };
+            const target = resolver.resolveForInspection('bar', parent, requireOptions);
+            strictEqual(target.localPath, joinPaths(nested, 'index.js'));
+            strictEqual(target.specPath, 'npm:host@1.0.0/lib/node_modules/bar/index.js');
+            strictEqual((await resolver.resolveAsync('bar', parent)).specPath, target.specPath);
+            strictEqual(resolver.resolve('./child.js', target.specPath).localPath, joinPaths(nested, 'child.js'));
+            const alias = resolver.resolve('alias', parent);
+            strictEqual(alias.localPath, joinPaths(flatTarget, 'index.js'));
+            strictEqual(alias.specPath, 'npm:target@1.0.0/index.js');
+            const previous = Deno.cwd();
+            try {
+                Deno.chdir(project);
+                throws(() => resolver.resolveForInspection('cwd-only', parent, requireOptions), /cache|not found/i);
+            } finally {
+                Deno.chdir(previous);
+            }
+        } finally {
+            resolver.close();
+        }
+    }),
+});
 
-Deno.test('cts npm: local package lookup follows symlink real paths for private deps', () => withPosixTempDir('local-symlink-deps', root => {
-    const realPkg = joinPaths(root, 'store', 'foo');
-    const linkPkg = joinPaths(root, 'node_modules', 'foo');
-    const depDir = joinPaths(realPkg, 'node_modules', 'dep-fixture');
-    mkdirSync(join(depDir), { recursive: true });
-    mkdirSync(join(root, 'node_modules'), { recursive: true });
-    writeFileSync(join(realPkg, 'package.json'), JSON.stringify({
-        name: 'foo',
-        version: '1.0.0',
-        dependencies: { 'dep-fixture': '1.0.0' },
-    }));
-    writeFileSync(join(realPkg, 'index.js'), 'module.exports = require("dep-fixture");\n');
-    writeFileSync(join(depDir, 'package.json'), JSON.stringify({
-        name: 'dep-fixture',
-        version: '1.0.0',
-        main: 'index.js',
-    }));
-    writeFileSync(join(depDir, 'index.js'), 'module.exports = "private";\n');
-    try {
+Deno.test({
+    name: `cts npm: local package lookup follows symlink real paths for private deps${directorySymlinkUnavailable ? ` (ignored: ${directorySymlinkUnavailable})` : ''}`,
+    ignore: directorySymlinkUnavailable !== undefined,
+    fn: () => withPosixTempDir('local-symlink-deps', root => {
+        const realPkg = joinPaths(root, 'store', 'foo');
+        const linkPkg = joinPaths(root, 'node_modules', 'foo');
+        const depDir = joinPaths(realPkg, 'node_modules', 'dep-fixture');
+        mkdirSync(join(depDir), { recursive: true });
+        mkdirSync(join(root, 'node_modules'), { recursive: true });
+        writeFileSync(join(realPkg, 'package.json'), JSON.stringify({
+            name: 'foo',
+            version: '1.0.0',
+            dependencies: { 'dep-fixture': '1.0.0' },
+        }));
+        writeFileSync(join(realPkg, 'index.js'), 'module.exports = require("dep-fixture");\n');
+        writeFileSync(join(depDir, 'package.json'), JSON.stringify({
+            name: 'dep-fixture',
+            version: '1.0.0',
+            main: 'index.js',
+        }));
+        writeFileSync(join(depDir, 'index.js'), 'module.exports = "private";\n');
         symlinkSync(realPkg, linkPkg, 'dir');
-    } catch {
-        return;
-    }
 
-    const resolver = new ModuleResolver(createConfig({
-        cacheDir: joinPaths(root, 'cache'),
-        enableOxc: false,
-        silent: true,
-    }), root, true);
-    const info = resolver.resolve('dep-fixture', joinPaths(linkPkg, 'index.js'), { operation: ModuleOperation.Require });
+        const resolver = new ModuleResolver(createConfig({
+            cacheDir: joinPaths(root, 'cache'),
+            enableOxc: false,
+            silent: true,
+        }), root, true);
+        const info = resolver.resolve('dep-fixture', joinPaths(linkPkg, 'index.js'), { operation: ModuleOperation.Require });
 
-    strictEqual(info.localPath, joinPaths(depDir, 'index.js'));
-    strictEqual(info.specPath, 'npm:dep-fixture@1.0.0/index.js');
-}));
+        strictEqual(info.localPath, joinPaths(depDir, 'index.js'));
+        strictEqual(info.specPath, 'npm:dep-fixture@1.0.0/index.js');
+    }),
+});
 
 Deno.test('cts resolver: file kind and attr helpers classify common paths', () => {
     strictEqual(moduleExtension('/x/mod.TS'), '.ts');

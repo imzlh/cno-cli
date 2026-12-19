@@ -27,6 +27,68 @@ function maskedFrame(opcode: number, payload: Uint8Array, fin = true): Uint8Arra
     return frame;
 }
 
+for (const outcome of ['peer-close', 'local-close', 'close-before-open', 'write-error', 'read-error', 'stalled-write'] as const) {
+    Deno.test({ name: 'WebSocket server: close completion preserves ' + outcome, timeout: 5000 }, async () => {
+        const opened = Promise.withResolvers<void>();
+        const closed = Promise.withResolvers<CloseEvent>();
+        const writing = Promise.withResolvers<void>();
+        const write = Promise.withResolvers<void>();
+        const reading = Promise.withResolvers<void>();
+        const payload = new Uint8Array([0x0b, 0xb9, 0x64, 0x6f, 0x6e, 0x65]);
+        const writes: number[][] = [];
+        const events: string[] = [];
+        let openFired = false;
+        let transportCloses = 0;
+        let receive!: Parameters<ServerWebSocketConnection['socket']['onReadable']>[0];
+        let readError: Parameters<ServerWebSocketConnection['socket']['onReadable']>[1];
+        const transport: ServerWebSocketConnection['socket'] = {
+            onReadable(callback, error) { receive = callback; readError = error; reading.resolve(); },
+            stopReading() {},
+            write(data) { writes.push([...data]); writing.resolve(); return write.promise; },
+            close() { transportCloses++; },
+        };
+        const socket = createWebSocketFromConnection(Promise.resolve({ socket: transport }));
+        socket.onopen = () => { openFired = true; opened.resolve(); };
+        socket.onerror = () => { events.push('error'); };
+        socket.onclose = event => { events.push('close'); closed.resolve(event); };
+        try {
+            await (outcome === 'close-before-open' ? reading.promise : opened.promise);
+            if (outcome === 'close-before-open') {
+                strictEqual(socket.readyState, WebSocket.OPEN);
+                strictEqual(openFired, false);
+            }
+            if (outcome === 'local-close') {
+                socket.close(3001, 'done');
+                await writing.promise;
+            }
+            receive(maskedFrame(8, payload));
+            if (outcome === 'read-error') {
+                await writing.promise;
+                readError!(new Error('controlled read failure'));
+            } else if (outcome === 'write-error') {
+                receive(null);
+                await writing.promise;
+                write.reject(new Error('controlled write failure'));
+            } else {
+                receive(null);
+                if (outcome !== 'stalled-write') write.resolve();
+            }
+            const event = await closed.promise;
+            const clean = outcome === 'peer-close' || outcome === 'local-close' || outcome === 'close-before-open';
+            strictEqual(event.code, clean ? 3001 : 1006);
+            strictEqual(event.reason, clean ? 'done' : '');
+            strictEqual(event.wasClean, clean);
+            deepStrictEqual(events, clean ? ['close'] : ['error', 'close']);
+            deepStrictEqual(writes, [[0x88, payload.length, ...payload]]);
+            strictEqual(socket.readyState, WebSocket.CLOSED);
+            strictEqual(transportCloses, 1);
+        } finally {
+            write.resolve();
+            receive?.(null);
+        }
+    });
+}
+
 for (const failure of ['eof', 'close-timeout', 'read-error', 'read-error-before-open'] as const) {
     Deno.test({ name: `WebSocket server: ${failure} releases pending receive data`, timeout: 5000 }, async () => {
         const reader = Promise.withResolvers<Parameters<ServerWebSocketConnection['socket']['onReadable']>[0]>();

@@ -209,20 +209,30 @@ Deno.test('inspector serializer: collection previews bound entries, cycles and o
 
     const selfMap = new Map<unknown, unknown>();
     selfMap.set(selfMap, selfMap);
+    const mapPreview = serializer.serialize(selfMap, 'maps', { preview: true }).preview!;
+    strictEqual(mapPreview.entries?.length, 1);
+    strictEqual(mapPreview.overflow, false);
+    const mapEntry = mapPreview.entries![0]!;
+    ok(mapEntry.key, 'Map circular key preview must be present');
+    ok(mapEntry.value, 'Map circular value preview must be present');
+    for (const entry of [mapEntry.key, mapEntry.value]) {
+        strictEqual(entry.subtype, 'map');
+        strictEqual(entry.description, 'Map(1)');
+        strictEqual(entry.overflow, true);
+        strictEqual(entry.entries, undefined);
+    }
+
     const selfSet = new Set<unknown>();
     selfSet.add(selfSet);
-    for (const collection of [selfMap, selfSet]) {
-        const preview = serializer.serialize(collection, 'maps', { preview: true }).preview!;
-        strictEqual(preview.entries?.length, 1);
-        strictEqual(preview.overflow, false);
-        for (const entry of [preview.entries![0]!.key, preview.entries![0]!.value]) {
-            if (!entry) continue;
-            strictEqual(entry.subtype, preview.subtype);
-            strictEqual(entry.description, preview.description);
-            strictEqual(entry.overflow, true);
-            strictEqual(entry.entries, undefined);
-        }
-    }
+    const setPreview = serializer.serialize(selfSet, 'maps', { preview: true }).preview!;
+    strictEqual(setPreview.entries?.length, 1);
+    strictEqual(setPreview.overflow, false);
+    const setEntry = setPreview.entries![0]!;
+    ok(setEntry.value, 'Set circular value preview must be present');
+    strictEqual(setEntry.value.subtype, 'set');
+    strictEqual(setEntry.value.description, 'Set(1)');
+    strictEqual(setEntry.value.overflow, true);
+    strictEqual(setEntry.value.entries, undefined);
 
     const nestedMap = new Map([[1, 2]]);
     const nestedSet = new Set([3]);
