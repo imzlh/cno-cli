@@ -90,9 +90,8 @@ Deno.test({ name: 'tls: secureContext supplies the CA (with positive control)', 
         const control = await attempt({
             port, host: '127.0.0.1', servername: 'localhost',
             ca: cert,
-            // Isolate the trust decision from name checking: createSelfSignedCert
-            // emits no subjectAltName, so the built-in identity check is not what
-            // this test is about.
+            // Isolate the trust decision from name checking; this case only
+            // measures whether secureContext supplies the CA.
             checkServerIdentity: () => undefined,
         });
         ok(control.connected, `positive control must connect, got code=${control.code}`);

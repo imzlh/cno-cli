@@ -78,7 +78,7 @@ export class LineEditor {
         const streams = import.meta.use('streams');
         if (opts.tty) {
             const stdin = new streams.TTY(os.STDIN_FILENO, true);
-            stdin.mode = streams.TTY_MODE_RAW_VT;
+            stdin.setRaw(true, true);
             this.#stdin = stdin;
             this.#refreshTermWidth();
         } else {

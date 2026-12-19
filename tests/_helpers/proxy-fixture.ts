@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns';
-import { connect, type Server, type Socket } from 'node:net';
+import { connect, createServer, type Server, type Socket } from 'node:net';
 import { setTimeout } from 'node:timers';
 
 export class SocketReader {
@@ -55,6 +55,12 @@ export class SocketReader {
 
 export interface ListeningServer { server: Server; port: number; }
 
+function isLoopbackPermissionError(error: unknown): boolean {
+    if (error === null || typeof error !== 'object') return false;
+    const code = Reflect.get(error, 'code');
+    return code === 'EPERM' || code === 'EACCES';
+}
+
 /** Try every resolved address because cno's node:net only dials addresses[0]. */
 export async function connectUpstream(port: number, host: string): Promise<Socket> {
     const addresses = await new Promise<Array<{ address: string }>>(resolve => {
@@ -77,10 +83,23 @@ export async function listenServer(server: Server): Promise<ListeningServer | nu
     try {
         await new Promise<void>((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
     } catch (error) {
-        if (String(error).includes('EPERM') || String(error).includes('operation not permitted')) return null;
+        if (isLoopbackPermissionError(error)) return null;
         throw error;
     }
     return { server, port: (server.address() as { port: number }).port };
+}
+
+export async function probeLoopbackAccess(): Promise<boolean> {
+    const server = createServer();
+    try {
+        return (await listenServer(server)) !== null;
+    } finally {
+        if (server.listening) {
+            await new Promise<void>((resolve, reject) => {
+                server.close(error => error ? reject(error) : resolve());
+            });
+        }
+    }
 }
 
 export function handleTargetSocket(socket: Socket): void {

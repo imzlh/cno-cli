@@ -1,15 +1,15 @@
 import { ok, strictEqual } from 'node:assert';
 
 Deno.test({ name: 'argon2: native prebuild hashes and verifies passwords', timeout: 30000 }, async () => {
-    const mod = await import('npm:argon2');
+    const mod = await import('npm:@node-rs/argon2@2.2.2');
     const argon2 = mod.default ?? mod;
     const hash = await argon2.hash('secret', {
-        type: argon2.argon2id,
         memoryCost: 2 ** 12,
         timeCost: 2,
         parallelism: 1,
     });
 
+    strictEqual(hash.startsWith('$argon2id$'), true);
     strictEqual(await argon2.verify(hash, 'secret'), true);
     strictEqual(await argon2.verify(hash, 'wrong'), false);
 });

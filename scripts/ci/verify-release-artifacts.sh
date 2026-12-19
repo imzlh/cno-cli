@@ -61,6 +61,7 @@ check_archive() {
     runtime=$2
     extension=$3
     shared=${4:-false}
+    sidecar=${5:-}
     test -s "$archive" || { printf 'Missing release archive: %s\n' "$archive" >&2; exit 1; }
     case "$archive" in
         *.tar.gz) entries=$(tar -tzf "$archive") ;;
@@ -70,7 +71,8 @@ check_archive() {
         printf '%s contains an unsafe archive path\n' "$archive" >&2
         exit 1
     fi
-    for path in "$runtime" "$extension"; do
+    for path in "$runtime" "$extension" "$sidecar"; do
+        [ -n "$path" ] || continue
         if ! printf '%s\n' "$entries" | sed 's|^\./||' | grep -Fx "$path" >/dev/null; then
             printf '%s is missing %s\n' "$archive" "$path" >&2
             exit 1
@@ -165,7 +167,7 @@ for target in x86_64 arm64; do
     check_archive "cno-macos-$target.tar.gz" cno ext/oxc.dylib
 done
 for target in x64 arm64; do
-    check_archive "cno-windows-$target.zip" cno.exe ext/oxc.dll
+    check_archive "cno-windows-$target.zip" cno.exe ext/oxc.dll false lib/cno/node.exe
 done
 set -- ./*.tar.gz ./*.zip
 if [ "$#" -ne "$expected" ]; then

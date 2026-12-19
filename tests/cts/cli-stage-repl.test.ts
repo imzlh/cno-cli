@@ -394,27 +394,36 @@ Deno.test({ name: 'cli stage upstream test: ignore and only filter registered te
     await withTempDir('cli-test-ignore-only', async (root) => {
         await Deno.writeTextFile(join(root, 'ignore_main.ts'), `
             for (let i = 0; i < 3; i++) {
-                Deno.test({ name: "ignored " + i, ignore: true, fn() { throw new Error("unreachable"); } });
+                Deno.test({ name: "ignored " + i, ignore: true, fn() { console.log("IGNORE_RAN_" + i); throw new Error("unreachable"); } });
             }
-            Deno.test.ignore("ignored helper", () => { throw new Error("unreachable"); });
-            Deno.test("runs", () => {});
+            Deno.test.ignore("ignored helper", () => { console.log("IGNORE_RAN_HELPER"); throw new Error("unreachable"); });
+            Deno.test("runs", () => console.log("IGNORE_SELECTED_RAN"));
         `);
         const ignored = await runCno(['test', 'ignore_main.ts'], root);
         strictEqual(ignored.code, 0, ignored.stderr + ignored.stdout);
-        ok(ignored.stdout.includes('runs') || ignored.stderr.includes('runs') || ignored.stdout.includes('ok'), ignored.stdout + ignored.stderr);
+        const ignoredOutput = ignored.stdout + ignored.stderr;
+        ok(ignored.stdout.includes('IGNORE_SELECTED_RAN'), ignoredOutput);
+        for (let i = 0; i < 3; i++) {
+            ok(ignored.stderr.includes(`skip ignored ${i}`), ignoredOutput);
+            ok(!ignoredOutput.includes(`IGNORE_RAN_${i}`), ignoredOutput);
+        }
+        ok(ignored.stderr.includes('skip ignored helper'), ignoredOutput);
+        ok(!ignoredOutput.includes('IGNORE_RAN_HELPER'), ignoredOutput);
 
         await Deno.writeTextFile(join(root, 'only_main.ts'), `
-            Deno.test("before", () => { throw new Error("before should not run"); });
-            Deno.test({ only: true, name: "only", fn() {} });
-            Deno.test.only("only2", () => {});
-            Deno.test("after", () => { throw new Error("after should not run"); });
+            Deno.test("before", () => { console.log("ONLY_EXCLUDED_BEFORE"); throw new Error("before should not run"); });
+            Deno.test({ only: true, name: "only", fn() { console.log("ONLY_SELECTED_FLAG"); } });
+            Deno.test.only("only2", () => console.log("ONLY_SELECTED_METHOD"));
+            Deno.test("after", () => { console.log("ONLY_EXCLUDED_AFTER"); throw new Error("after should not run"); });
         `);
         const only = await runCno(['test', 'only_main.ts'], root);
-        // Deno exits 1 when only is used (filter failure mode); cno may exit 0 if only tests pass.
-        // Assert the non-only tests did not fail the run as executed failures.
-        ok(only.code === 0 || only.code === 1, only.stderr + only.stdout);
-        ok(!only.stderr.includes('before should not run'), only.stderr);
-        ok(!only.stderr.includes('after should not run'), only.stderr);
+        const onlyOutput = only.stdout + only.stderr;
+        strictEqual(only.code, 1, onlyOutput);
+        ok(only.stderr.includes('only option'), onlyOutput);
+        strictEqual(only.stdout.split('ONLY_SELECTED_FLAG').length - 1, 1, only.stdout);
+        strictEqual(only.stdout.split('ONLY_SELECTED_METHOD').length - 1, 1, only.stdout);
+        ok(!onlyOutput.includes('ONLY_EXCLUDED_BEFORE'), onlyOutput);
+        ok(!onlyOutput.includes('ONLY_EXCLUDED_AFTER'), onlyOutput);
     });
 });
 

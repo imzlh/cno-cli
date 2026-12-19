@@ -1,7 +1,6 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 import { runCno, runCnoWithInput, ADD_WASM } from '../_helpers/cli-stage-run.ts';
 
@@ -456,12 +455,22 @@ Deno.test({ name: 'cli stage: run dedupes concurrent dynamic imports already eva
         const entry = join(root, 'main.ts');
         await Deno.writeTextFile(target, `
             console.log('TARGET-START');
-            await new Promise((resolve) => setTimeout(resolve, 25));
+            const gate = (globalThis as any).__cnoImportGate;
+            gate.started();
+            await gate.release;
             console.log('TARGET-END');
         `);
         await Deno.writeTextFile(entry, `
-            import('./target.ts').then(() => console.log('DONE'));
-            import('./target.ts').then(() => console.log('DONE'));
+            let signalStarted: () => void;
+            let release: () => void;
+            const started = new Promise<void>(resolve => signalStarted = resolve);
+            const releaseGate = new Promise<void>(resolve => release = resolve);
+            (globalThis as any).__cnoImportGate = { started: signalStarted!, release: releaseGate };
+            const first = import('./target.ts').then(() => console.log('DONE'));
+            await started;
+            const second = import('./target.ts').then(() => console.log('DONE'));
+            release!();
+            await Promise.all([first, second]);
         `);
 
         const result = await runCno(['run', entry], root);
@@ -665,7 +674,7 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
             ['__proto__']: 'host-proto',
         };
 
-        const basic = await runCno(['run', '--env=./env', main], root, hostEnv);
+        const basic = await runCno(['run', '--no-lock', '--env=./env', main], root, hostEnv);
         strictEqual(basic.code, 0, basic.stderr);
         strictEqual(basic.stderr, '');
         deepStrictEqual(basic.stdout.trim().split(/\r?\n/), [
@@ -689,7 +698,7 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
             singleQuoted,
         ]);
 
-        const multiple = await runCno(['run', '--env=./env', '--env=./env_one', '--env-file=./env_two', main], root, hostEnv);
+        const multiple = await runCno(['run', '--no-lock', '--env=./env', '--env=./env_one', '--env-file=./env_two', main], root, hostEnv);
         strictEqual(multiple.code, 0, multiple.stderr);
         strictEqual(multiple.stderr, '');
         deepStrictEqual(multiple.stdout.trim().split(/\r?\n/), [
@@ -713,13 +722,13 @@ Deno.test({ name: 'cli stage: run loads env files before entry', timeout: 15000 
             singleQuoted,
         ]);
 
-        const missing = await runCno(['run', '--env=./missing_env', main], root);
+        const missing = await runCno(['run', '--no-lock', '--env=./missing_env', main], root);
         strictEqual(missing.code, 0, missing.stderr);
         ok(missing.stderr.includes('Warning Failed to load env file'), missing.stderr);
         deepStrictEqual(missing.stdout.trim().split(/\r?\n/), ['{}', 'undefined', 'undefined', 'undefined', 'undefined', 'undefined', '{}']);
 
         for (const filename of ['bad_env', 'bad_export', 'bad_single', 'bad_single_tail']) {
-            const bad = await runCno(['run', `--env=./${filename}`, main], root);
+            const bad = await runCno(['run', '--no-lock', `--env=./${filename}`, main], root);
             strictEqual(bad.code, 0, bad.stderr);
             ok(bad.stderr.includes('Warning Failed to parse env file'), bad.stderr);
             deepStrictEqual(bad.stdout.trim().split(/\r?\n/), ['{}', 'undefined', 'undefined', 'undefined', 'undefined', 'undefined', '{}']);
@@ -739,7 +748,7 @@ Deno.test({ name: 'cli stage: run supports process loadEnvFile', timeout: 15000 
             console.log(Deno.env.get("FOO"));
         `);
 
-        const result = await runCno(['run', main], root);
+        const result = await runCno(['run', '--no-lock', main], root);
         strictEqual(result.code, 0, result.stderr);
         strictEqual(result.stdout.trim(), 'BAR');
     });
@@ -1324,7 +1333,7 @@ Deno.test({ name: 'cli stage: run handles concurrent stdio reads and writes', ti
                 ]);
             }
         `);
-        const stdout = await runCno(['run', stdoutMain], root);
+        const stdout = await runCno(['run', '--no-lock', stdoutMain], root);
         strictEqual(stdout.code, 0, stdout.stderr);
         strictEqual(stdout.stdout.split(/\r?\n/).filter(Boolean).length, 25, stdout.stdout);
 
@@ -1336,7 +1345,7 @@ Deno.test({ name: 'cli stage: run handles concurrent stdio reads and writes', ti
                 await Deno.stdout.write(encoder.encode("Hello\\n"));
             }
         `);
-        const mixed = await runCno(['run', mixedMain], root);
+        const mixed = await runCno(['run', '--no-lock', mixedMain], root);
         strictEqual(mixed.code, 0, mixed.stderr);
         strictEqual(mixed.stdout.trim().split(/\r?\n/).filter((line) => line === 'Hello').length, 50, mixed.stdout);
     });
@@ -1360,7 +1369,7 @@ Deno.test({ name: 'cli stage: run drains duplex stdio beyond the pipe buffer', t
             if (total === 0) throw new Error('empty input');
         `);
         const input = '0123456789abcdef'.repeat(64 * 1024); // 1 MiB per pipe.
-        const result = await runCnoWithInput(['run', echoScript], input, root);
+        const result = await runCnoWithInput(['run', '--no-lock', echoScript], input, root);
         strictEqual(result.code, 0, result.stderr);
         strictEqual(result.stdout, input);
         strictEqual(result.stderr, input);

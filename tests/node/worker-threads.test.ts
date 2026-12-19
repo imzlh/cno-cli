@@ -2,6 +2,7 @@ import { deepStrictEqual, strictEqual, ok, throws, rejects } from 'node:assert';
 import process from 'node:process';
 import { MessageChannel, MessagePort, Worker, getEnvironmentData, isMainThread, isMarkedAsUntransferable, markAsUncloneable, markAsUntransferable, moveMessagePortToContext, postMessageToThread, receiveMessageOnPort, setEnvironmentData, threadId } from 'node:worker_threads';
 import { ADD_WASM } from '../_helpers/wasm.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 function nextWorkerMessage<T>(worker: Worker, start?: () => void): Promise<T> {
     return new Promise((resolve, reject) => {
@@ -47,8 +48,12 @@ Deno.test({ name: 'worker_threads: a closed native parentPort drops later messag
         parentPort.postMessage('late');
     `, async (worker) => {
     const messages: unknown[] = [];
+    const exited = new Promise<{ kind: 'exit'; code: number } | { kind: 'error'; error: Error }>(resolve => {
+        worker.once('exit', code => resolve({ kind: 'exit', code }));
+        worker.once('error', error => resolve({ kind: 'error', error }));
+    });
     worker.on('message', message => messages.push(message));
-    await new Promise<void>((resolve, reject) => {
+    const ready = new Promise<void>((resolve, reject) => {
         const onMessage = (message: unknown) => {
             if (message !== 'ready') return;
             worker.off('message', onMessage);
@@ -62,7 +67,10 @@ Deno.test({ name: 'worker_threads: a closed native parentPort drops later messag
         worker.on('message', onMessage);
         worker.on('error', onError);
     });
-    await new Promise(resolve => setTimeout(resolve, 30));
+    await withTimeout(ready, 5000, 'worker did not send its ready message');
+    const outcome = await withTimeout(exited, 5000, 'worker did not exit after parentPort.close()');
+    if (outcome.kind === 'error') throw outcome.error;
+    strictEqual(outcome.code, 0);
     deepStrictEqual(messages, ['ready']);
 }));
 
@@ -85,29 +93,33 @@ Deno.test({ name: 'worker_threads: explicit parentPort ref survives listener rem
         const onMessage = () => {
             parentPort.ref();
             parentPort.off('message', onMessage);
-            parentPort.postMessage('explicit-ref-retained');
+            const timer = setTimeout(() => {
+                parentPort.postMessage('alive-after-unref-timer');
+            }, 100);
+            timer.unref();
+            parentPort.postMessage({ message: 'explicit-ref-retained', hasRef: parentPort.hasRef() });
         };
         parentPort.on('message', onMessage);
     `, async (worker) => {
-    let exited = false;
-    worker.on('exit', () => { exited = true; });
-    worker.postMessage('remove-listener');
-    const reply = await new Promise<unknown>((resolve, reject) => {
-        const timer = setTimeout(() => {
-            reject(new Error('worker did not confirm explicit ref'));
-        }, 5000);
-        worker.once('message', (value: unknown) => {
-            clearTimeout(timer);
-            resolve(value);
+    const outcome = await withTimeout(new Promise<
+        { kind: 'messages'; values: unknown[] } | { kind: 'exit'; code: number }
+    >((resolve, reject) => {
+        const values: unknown[] = [];
+        worker.on('message', (message: unknown) => {
+            values.push(message);
+            if (values.length === 2) resolve({ kind: 'messages', values });
         });
-        worker.once('error', (error: Error) => {
-            clearTimeout(timer);
-            reject(error);
-        });
-    });
-    strictEqual(reply, 'explicit-ref-retained');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    strictEqual(exited, false, 'removing the message listener must not undo parentPort.ref()');
+        worker.once('exit', code => resolve({ kind: 'exit', code }));
+        worker.once('error', reject);
+        worker.postMessage('remove-listener');
+    }), 5000, 'worker did not stay alive after parentPort.ref()');
+    if (outcome.kind === 'exit') {
+        throw new Error(`worker exited with code ${outcome.code} before its unreferenced timer ran`);
+    }
+    deepStrictEqual(outcome.values, [
+        { message: 'explicit-ref-retained', hasRef: true },
+        'alive-after-unref-timer',
+    ], 'removing the listener must not undo parentPort.ref()');
 }));
 
 Deno.test({ name: 'worker_threads: MessagePort echo (reply on same channel)', timeout: 10000 }, async () => {
@@ -1345,18 +1357,35 @@ Deno.test({ name: 'worker_threads: moveMessagePortToContext returns a working Me
     }
 });
 
-Deno.test({ name: 'worker_threads: process.exit in worker is not catchable', timeout: 10000 }, () => withEvalWorker(`
+Deno.test({ name: 'worker_threads: process.exit in worker is not catchable', timeout: 15000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
-        try {
-            process.exit(0);
-        } catch (e) {
-            parentPort.postMessage({ caught: String(e && e.message || e) });
-        }
-        parentPort.postMessage({ afterExit: true });
+        parentPort.postMessage('ready');
+        parentPort.once('message', () => {
+            try {
+                process.exit(0);
+            } catch (e) {
+                parentPort.postMessage({ caught: String(e && e.message || e) });
+            }
+            parentPort.postMessage({ afterExit: true });
+        });
     `, async (worker) => {
-    const message = await Promise.race([
-        nextWorkerMessage(worker),
-        new Promise((resolve) => setTimeout(() => resolve(undefined), 150)),
-    ]);
-    strictEqual(message, undefined);
+    const messages: unknown[] = [];
+    const ready = new Promise<void>((resolve, reject) => {
+        worker.on('message', (message) => {
+            messages.push(message);
+            if (message === 'ready') {
+                worker.postMessage('exit-now');
+                resolve();
+            }
+        });
+        worker.once('error', reject);
+    });
+    const exited = new Promise<number>((resolve, reject) => {
+        worker.once('exit', resolve);
+        worker.once('error', reject);
+    });
+
+    await withTimeout(ready, 5000, 'worker did not reach process.exit trigger');
+    strictEqual(await withTimeout(exited, 5000, 'process.exit did not terminate worker'), 0);
+    deepStrictEqual(messages, ['ready'], 'process.exit must skip both catch and following code');
 }));

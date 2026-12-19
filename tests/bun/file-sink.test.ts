@@ -5,6 +5,7 @@ import { chmodSync, closeSync, fstatSync, openSync, readFileSync, statSync, writ
 import { runInNewContext } from 'node:vm';
 import { shadowBufferGetters } from '../_helpers/bun-parser';
 import { withTempDir } from '../_helpers/temp.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 const nativeFs = import.meta.use('fs');
 const streams = import.meta.use('streams');
@@ -172,22 +173,29 @@ Deno.test({ name: 'bun.file.writer: rejects Blob chunks and creates the target e
 Deno.test({ name: 'bun.file.writer: FIFO requires a reader and writes sequentially', ignore: Deno.build.os === 'windows', timeout: 10000 }, async () => {
     await withTempDir('file-sink-fifo', async (dir) => {
         const path = join(dir, 'pipe');
+        let stage = 'create FIFO';
         const created = await new Deno.Command('mkfifo', { args: [path] }).output();
         strictEqual(created.code, 0);
+        stage = 'reject writer without a reader';
         throws(() => Bun.file(path).writer(), { code: 'ENXIO', syscall: 'open', path });
+        stage = 'open nonblocking reader for writer';
         const initial = nativeFs.open(path, nativeFs.OPEN_RDONLY | nativeFs.OPEN_NONBLOCK);
         const sink = Bun.file(path).writer();
         nativeFs.close(initial);
+        stage = 'verify EPIPE with no reader';
         sink.write('discard');
         throws(() => sink.flush(), { code: 'EPIPE', syscall: 'write' });
         const reader = new streams.Pipe();
         reader.open(nativeFs.open(path, nativeFs.OPEN_RDONLY | nativeFs.OPEN_NONBLOCK));
         try {
+            stage = 'write and flush initial bytes';
             strictEqual(sink.write('abc'), 3);
             strictEqual(sink.flush(), 3);
             const payload = Buffer.alloc(1024 * 1024, 65);
+            stage = 'queue backpressured payload';
             const pending = sink.write(payload);
             ok(pending instanceof Promise);
+            pending.catch(() => {});
             strictEqual(sink.write('tail'), pending);
             strictEqual(sink.flush(true), pending);
             strictEqual(sink.end(), pending);
@@ -196,14 +204,24 @@ Deno.test({ name: 'bun.file.writer: FIFO requires a reader and writes sequential
             payload.fill(66);
             const buffer = Buffer.alloc(65536);
             let received = 0;
-            for (;;) {
-                const count = await reader.read(buffer);
-                if (!count) break;
-                ok(buffer.subarray(0, count).equals(expected.subarray(received, received + count)));
-                received += count;
+            try {
+                stage = 'drain FIFO through EOF';
+                const drain = (async () => {
+                    for (;;) {
+                        const count = await reader.read(buffer);
+                        if (!count) break;
+                        ok(buffer.subarray(0, count).equals(expected.subarray(received, received + count)));
+                        received += count;
+                    }
+                })();
+                drain.catch(() => {});
+                await withTimeout(drain, 7000, 'FIFO reader did not drain through EOF');
+                stage = 'await pending write completion';
+                strictEqual(await withTimeout(pending, 1500, 'FIFO write did not finish after draining'), payload.byteLength + 4);
+                strictEqual(received, expected.byteLength);
+            } catch (error) {
+                throw new Error(`FIFO writer case failed during ${stage}`, { cause: error });
             }
-            strictEqual(await pending, payload.byteLength + 4);
-            strictEqual(received, expected.byteLength);
         } finally {
             reader.close();
         }

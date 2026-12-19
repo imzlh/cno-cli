@@ -23,9 +23,15 @@ import { openTcp } from '../../cno/src/utils/http.ts';
 import { prependTunnelBytes, readHttpHead } from '../../cno/src/utils/proxy.ts';
 import { concatBytes } from '../_helpers/bytes';
 import { close as closeServer } from '../_helpers/network.ts';
-import { listenServer, type ListeningServer } from '../_helpers/proxy-fixture';
+import { listenServer, probeLoopbackAccess, type ListeningServer } from '../_helpers/proxy-fixture';
 
 const CONNECT_HEAD = 'HTTP/1.1 200 Connection Established\r\n\r\n';
+const LOOPBACK_ACCESSIBLE = await probeLoopbackAccess();
+
+function requireProxy(proxy: ListeningServer | null): ListeningServer {
+    if (!proxy) throw new Error('proxy failed to bind after the loopback probe succeeded');
+    return proxy;
+}
 
 async function listenProxy(answer: (socket: Socket, request: string) => void): Promise<ListeningServer | null> {
     const server = createServer(socket => {
@@ -80,9 +86,8 @@ async function readAtMost(socket: Awaited<ReturnType<typeof openTcp>>, size: num
 }
 
 for (const size of [0, 16, 4095]) {
-    Deno.test({ name: `CONNECT pushback: head is exact and ${size} pipelined bytes survive`, timeout: 15000 }, async () => {
-        const proxy = await startPipeliningProxy(size);
-        if (!proxy) return;
+    Deno.test({ name: `CONNECT pushback: head is exact and ${size} pipelined bytes survive`, ignore: !LOOPBACK_ACCESSIBLE, timeout: 15000 }, async () => {
+        const proxy = requireProxy(await startPipeliningProxy(size));
         const socket = await connectAndRequest(proxy.port);
         try {
             const head = await readHttpHead(socket);
@@ -116,10 +121,9 @@ for (const size of [0, 16, 4095]) {
  * The callback read path (`onReadable`) is a different code path from `read()` —
  * websocket.ts and sse.ts use it — so the pushback has to cover it too.
  */
-Deno.test({ name: 'CONNECT pushback: pipelined bytes reach the onReadable path first', timeout: 15000 }, async () => {
+Deno.test({ name: 'CONNECT pushback: pipelined bytes reach the onReadable path first', ignore: !LOOPBACK_ACCESSIBLE, timeout: 15000 }, async () => {
     const size = 16;
-    const proxy = await startPipeliningProxy(size);
-    if (!proxy) return;
+    const proxy = requireProxy(await startPipeliningProxy(size));
     const socket = await connectAndRequest(proxy.port);
     try {
         const head = await readHttpHead(socket);
@@ -150,14 +154,13 @@ Deno.test({ name: 'CONNECT pushback: pipelined bytes reach the onReadable path f
  * the 200. Before the fix the response body vanished and the caller hung or saw a
  * truncated stream; the guard here is that the whole response arrives.
  */
-Deno.test({ name: 'CONNECT pushback: a response pipelined behind the 200 is fully readable', timeout: 15000 }, async () => {
+Deno.test({ name: 'CONNECT pushback: a response pipelined behind the 200 is fully readable', ignore: !LOOPBACK_ACCESSIBLE, timeout: 15000 }, async () => {
     const body = 'tunnelled-payload';
     const response = `HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`;
-    const proxy = await listenProxy(socket => {
+    const proxy = requireProxy(await listenProxy(socket => {
         // Head + tunnelled response in ONE write.
         socket.write(Buffer.from(CONNECT_HEAD + response, 'latin1'));
-    });
-    if (!proxy) return;
+    }));
     const socket = await connectAndRequest(proxy.port);
     try {
         const head = await readHttpHead(socket);
@@ -173,14 +176,13 @@ Deno.test({ name: 'CONNECT pushback: a response pipelined behind the 200 is full
 });
 
 /** A head split across reads must still be assembled, and the split must not shift. */
-Deno.test({ name: 'CONNECT pushback: head split across writes still splits correctly', timeout: 15000 }, async () => {
+Deno.test({ name: 'CONNECT pushback: head split across writes still splits correctly', ignore: !LOOPBACK_ACCESSIBLE, timeout: 15000 }, async () => {
     const size = 32;
-    const proxy = await listenProxy(socket => {
+    const proxy = requireProxy(await listenProxy(socket => {
         // Terminator straddles two writes: '...\r\n' then '\r\n' + payload.
         socket.write(Buffer.from('HTTP/1.1 200 Connection Established\r\n', 'latin1'));
         setTimeout(() => socket.write(Buffer.concat([Buffer.from('\r\n', 'latin1'), payloadOf(size)])), 20);
-    });
-    if (!proxy) return;
+    }));
     const socket = await connectAndRequest(proxy.port);
     try {
         const head = await readHttpHead(socket);
@@ -196,12 +198,11 @@ Deno.test({ name: 'CONNECT pushback: head split across writes still splits corre
 });
 
 /** A payload containing `\r\n\r\n` must not move the split. */
-Deno.test({ name: 'CONNECT pushback: a second CRLFCRLF in the payload does not move the split', timeout: 15000 }, async () => {
+Deno.test({ name: 'CONNECT pushback: a second CRLFCRLF in the payload does not move the split', ignore: !LOOPBACK_ACCESSIBLE, timeout: 15000 }, async () => {
     const payload = Buffer.from('POST / HTTP/1.1\r\nX: 1\r\n\r\nbody-after-second-terminator', 'latin1');
-    const proxy = await listenProxy(socket => {
+    const proxy = requireProxy(await listenProxy(socket => {
         socket.write(Buffer.concat([Buffer.from(CONNECT_HEAD, 'latin1'), payload]));
-    });
-    if (!proxy) return;
+    }));
     const socket = await connectAndRequest(proxy.port);
     try {
         const head = await readHttpHead(socket);

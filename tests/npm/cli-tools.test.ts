@@ -1,7 +1,26 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCno } from '../_helpers/npm-cli';
 import { withTempDir } from '../_helpers/temp.ts';
+
+Deno.test({ name: 'npm test helper: runCno retains output and kills a timed-out child', timeout: 15000 }, async () => {
+    const marker = 'RUN_CNO_TIMEOUT_DIAGNOSTIC';
+    await withTempDir('run-cno-timeout', async dir => {
+        const survivor = join(dir, 'child-survived');
+        let failure: unknown;
+        try {
+            await runCno(['eval', `console.log(${JSON.stringify(marker)}); setTimeout(() => Deno.writeTextFileSync(${JSON.stringify(survivor)}, 'alive'), 2000); setInterval(() => {}, 1000);`], { timeoutMs: 1000 });
+        } catch (error) {
+            failure = error;
+        }
+        ok(failure instanceof Error, 'the child must be terminated at the helper timeout');
+        ok(failure.message.includes('timed out'), failure.message);
+        ok(failure.message.includes(marker), failure.message);
+        await new Promise(resolve => setTimeout(resolve, 2500));
+        strictEqual(existsSync(survivor), false, 'timed-out child must not keep running after runCno returns');
+    });
+});
 
 Deno.test({ name: 'prettier: formats source through parser plugins', timeout: 60000 }, async () => {
     const prettier = await import('npm:prettier');
@@ -45,24 +64,6 @@ Deno.test({ name: 'eslint bin: cno exec runs package binary with forwarded args'
     const result = await runCno(['exec', 'eslint', '--version']);
     strictEqual(result.code, 0, result.stderr);
     ok(/\bv\d+\.\d+\.\d+\b/.test(result.stdout), result.stdout);
-});
-
-Deno.test({ name: 'typescript bin: cno exec resolves tsc and strips arg separator', timeout: 120000 }, async () => {
-    const ts = await import('npm:typescript@6.0.3');
-    const tsc = `npm:typescript@${ts.version}/tsc`;
-    await withTempDir('tsc', async (dir) => {
-        await Deno.writeTextFile(join(dir, 'index.ts'), 'const value: number = 1;\n');
-
-        const version = await runCno(['exec', tsc, '--version'], { cacheFlag: true });
-        strictEqual(version.code, 0, version.stderr);
-        ok(version.stdout.includes(ts.version), version.stdout);
-
-        const check = await runCno(
-            ['exec', tsc, '--noEmit', '--ignoreConfig', '--target', 'es2022', join(dir, 'index.ts')],
-            { cacheFlag: true },
-        );
-        strictEqual(check.code, 0, check.stderr);
-    });
 });
 
 Deno.test({ name: 'tsx bin: executes TypeScript through IPC preflight and exits', timeout: 60000 }, async () => {

@@ -10,6 +10,82 @@
 import { ok, rejects, strictEqual, throws } from 'node:assert';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
+
+async function nextFsEvent(
+    watcher: Deno.FsWatcher,
+    predicate: (event: Deno.FsEvent) => boolean,
+    description: string,
+    timeout = 3000,
+): Promise<Deno.FsEvent> {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+        const remaining = deadline - Date.now();
+        const result = await withTimeout(watcher.next(), remaining, description);
+        ok(!result.done, `watcher closed before ${description}`);
+        if (predicate(result.value)) return result.value;
+    }
+    throw new Error(`timed out waiting for ${description}`);
+}
+
+function dnsNoAnswer(request: Uint8Array): Uint8Array {
+    const name = dnsQuestionName(request);
+    let cursor = 12;
+    while (cursor < request.length) {
+        const length = request[cursor++];
+        if (length === 0) break;
+        if (cursor + length > request.length) return request;
+        cursor += length;
+    }
+    const questionEnd = Math.min(request.length, cursor + 4);
+    const response = request.slice(0, questionEnd);
+    const view = new DataView(response.buffer, response.byteOffset, response.byteLength);
+    // NXDOMAIN for the missing name; NOERROR with an empty answer for the
+    // existing name without the requested record type.
+    view.setUint16(2, name === 'empty.cno-oracle.test' ? 0x8180 : 0x8183);
+    view.setUint16(6, 0);
+    view.setUint16(8, 0);
+    view.setUint16(10, 0);
+    return response;
+}
+
+function dnsQuestionName(request: Uint8Array): string {
+    let cursor = 12;
+    const labels: string[] = [];
+    while (cursor < request.length) {
+        const length = request[cursor++];
+        if (length === 0) break;
+        if (cursor + length > request.length) return '';
+        labels.push(new TextDecoder().decode(request.subarray(cursor, cursor + length)));
+        cursor += length;
+    }
+    return labels.join('.');
+}
+
+async function withDnsFixture(run: (port: number, queries: string[]) => Promise<void>): Promise<void> {
+    const socket = Deno.listenDatagram({ transport: 'udp', hostname: '127.0.0.1', port: 0 });
+    const queries: string[] = [];
+    let running = true;
+    const pump = (async () => {
+        while (running) {
+            try {
+                const [request, remote] = await socket.receive();
+                queries.push(dnsQuestionName(request));
+                await socket.send(dnsNoAnswer(request), remote);
+            } catch (error) {
+                if (running) throw error;
+                return;
+            }
+        }
+    })();
+    try {
+        await Promise.race([run(socket.addr.port, queries), pump]);
+    } finally {
+        running = false;
+        socket.close();
+        await pump;
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Open defects. Each block holds the deno 2.9.3 expectation. Keep genuinely
@@ -35,9 +111,8 @@ Deno.test({ name: 'deno oracle: a caught spawn failure still exits cleanly', tim
 });
 
 // Windows-only: clearEnv must prevent libuv from restoring required Windows
-// variables from the parent environment on the asynchronous spawn path. There
-// is no portable equivalent (POSIX children inherit whatever envp we pass), so
-// this stays gated to the platform it was measured on.
+// variables from the parent environment on the asynchronous spawn path. The
+// synchronous path establishes the environment that cmd.exe creates itself.
 const CLEAR_ENV_EXPECTED = ['COMSPEC', 'PATHEXT', 'PROMPT'];
 Deno.test({
     name: 'deno oracle: clearEnv clears the async child env as thoroughly as the sync one',
@@ -52,19 +127,51 @@ Deno.test({
             .map((name) => name.toUpperCase())
             .sort();
 
-    const asyncNames = names((await new Deno.Command('cmd', { args: ['/c', 'set'], clearEnv: true }).output()).stdout);
-    const syncNames = names(new Deno.Command('cmd', { args: ['/c', 'set'], clearEnv: true }).outputSync().stdout);
+    const asyncOutput = await new Deno.Command('cmd', { args: ['/c', 'set'], clearEnv: true }).output();
+    strictEqual(asyncOutput.success, true, new TextDecoder().decode(asyncOutput.stderr));
+    const syncOutput = new Deno.Command('cmd', { args: ['/c', 'set'], clearEnv: true }).outputSync();
+    strictEqual(syncOutput.success, true,
+        `code=${syncOutput.code} signal=${syncOutput.signal ?? 'none'}: ${new TextDecoder().decode(syncOutput.stderr)}`);
+    const asyncNames = names(asyncOutput.stdout);
+    const syncNames = names(syncOutput.stdout);
 
     strictEqual(JSON.stringify(syncNames), JSON.stringify(CLEAR_ENV_EXPECTED));
     strictEqual(JSON.stringify(asyncNames), JSON.stringify(syncNames));
+
+    const childKey = 'CNO_CLEAR_ENV_CHILD';
+    const explicitEnv = { [childKey]: 'explicit' };
+    const explicitAsync = await new Deno.Command('cmd', {
+        args: ['/c', 'set'], clearEnv: true, env: explicitEnv,
+    }).output();
+    strictEqual(explicitAsync.success, true, new TextDecoder().decode(explicitAsync.stderr));
+    const explicitSync = new Deno.Command('cmd', {
+        args: ['/c', 'set'], clearEnv: true, env: explicitEnv,
+    }).outputSync();
+    strictEqual(explicitSync.success, true,
+        `code=${explicitSync.code} signal=${explicitSync.signal ?? 'none'}: ${new TextDecoder().decode(explicitSync.stderr)}`);
+    const expectedExplicitNames = [...CLEAR_ENV_EXPECTED, childKey].sort();
+    const explicitAsyncNames = names(explicitAsync.stdout);
+    const explicitSyncNames = names(explicitSync.stdout);
+    strictEqual(JSON.stringify(explicitSyncNames), JSON.stringify(expectedExplicitNames));
+    strictEqual(JSON.stringify(explicitAsyncNames), JSON.stringify(explicitSyncNames));
 });
 
 // Both NXDOMAIN and an existing name without the requested record type map to
 // Deno.errors.NotFound. Other resolver failures retain their original errors.
 Deno.test({ name: 'deno oracle: resolveDns raises NotFound when there are no records', timeout: 20000 }, async () => {
-    await rejects(() => Deno.resolveDns('nonexistent-cno-oracle-probe.invalid', 'A'), Deno.errors.NotFound);
-    // example.com exists but has no CNAME, which is the same no-answer path.
-    await rejects(() => Deno.resolveDns('example.com', 'CNAME'), Deno.errors.NotFound);
+    await withDnsFixture(async (port, queries) => {
+        const nameServer = { ipAddr: '127.0.0.1', port };
+        await rejects(
+            () => Deno.resolveDns('missing.cno-oracle.test', 'A', { nameServer }),
+            Deno.errors.NotFound,
+        );
+        await rejects(
+            () => Deno.resolveDns('empty.cno-oracle.test', 'CNAME', { nameServer }),
+            Deno.errors.NotFound,
+        );
+        ok(queries.includes('missing.cno-oracle.test'), `fixture did not receive missing-name query: ${queries.join(', ')}`);
+        ok(queries.includes('empty.cno-oracle.test'), `fixture did not receive empty-answer query: ${queries.join(', ')}`);
+    });
 });
 
 Deno.test('deno oracle: Deno.build target metadata is frozen and read-only', () => {
@@ -90,23 +197,39 @@ Deno.test({ name: 'deno oracle: output() reports spawn failure synchronously', t
 
 Deno.test({ name: 'deno oracle: watchFs reports create and remove kinds', timeout: 30000 }, async () => {
     await withTempDir('deno-oracle-watch', async (dir) => {
-        const collect = async (act: () => Promise<void>) => {
+        const expectPathEvent = async (name: string, kind: Deno.FsEvent['kind'], act: () => Promise<void>) => {
+            const path = join(dir, name);
+            const readyPath = join(dir, `.watch-ready-${name}`);
             const watcher = Deno.watchFs(dir);
-            const kinds: Deno.FsEvent['kind'][] = [];
-            const pump = (async () => { for await (const event of watcher) kinds.push(event.kind); })();
-            await new Promise((resolve) => setTimeout(resolve, 250));
-            await act();
-            await new Promise((resolve) => setTimeout(resolve, 1200));
-            try { watcher.close(); } catch { /* already closed */ }
-            try { await pump; } catch { /* closing ends the iterator */ }
-            return kinds;
+            try {
+                const ready = nextFsEvent(
+                    watcher,
+                    event => event.paths.includes(readyPath),
+                    `watcher readiness for ${readyPath}`,
+                );
+                await Deno.writeTextFile(readyPath, 'ready');
+                await ready;
+                await Deno.remove(readyPath);
+                await act();
+                const event = await nextFsEvent(
+                    watcher,
+                    event => event.kind === kind && event.paths.includes(path),
+                    `${kind} event for ${path}`,
+                );
+                strictEqual(event.kind, kind);
+                ok(event.paths.includes(path), `${kind} event should include ${path}`);
+            } finally {
+                watcher.close();
+                try { await Deno.remove(readyPath); } catch { /* already removed */ }
+            }
         };
 
-        const created = await collect(async () => { await Deno.writeTextFile(join(dir, 'made.txt'), 'a'); });
-        ok(created.includes('create'), `expected a create event, saw ${JSON.stringify(created)}`);
-
-        const removed = await collect(async () => { await Deno.remove(join(dir, 'made.txt')); });
-        ok(removed.includes('remove'), `expected a remove event, saw ${JSON.stringify(removed)}`);
+        await expectPathEvent('made.txt', 'create', async () => {
+            await Deno.writeTextFile(join(dir, 'made.txt'), 'a');
+        });
+        await expectPathEvent('made.txt', 'remove', async () => {
+            await Deno.remove(join(dir, 'made.txt'));
+        });
     });
 });
 

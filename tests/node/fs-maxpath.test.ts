@@ -161,19 +161,19 @@ Deno.test({
                 seen.push([label, err.path, err.message]);
             }
         };
+        const grabAsync = async (label: string, fn: () => Promise<unknown>) => {
+            try { await fn(); seen.push([label, undefined, '']); } catch (e) {
+                const err = e as NodeJS.ErrnoException;
+                seen.push([label, err.path, err.message]);
+            }
+        };
         grab('statSync', () => fs.statSync(missing));
         grab('lstatSync', () => fs.lstatSync(missing));
         grab('readdirSync', () => fs.readdirSync(missing));
         grab('readFileSync', () => fs.readFileSync(missing));
         grab('rmSync', () => fs.rmSync(missing, { recursive: true }));
-        try { await fsp.stat(missing); } catch (e) {
-            const err = e as NodeJS.ErrnoException;
-            seen.push(['fsp.stat', err.path, err.message]);
-        }
-        try { await fsp.readdir(missing); } catch (e) {
-            const err = e as NodeJS.ErrnoException;
-            seen.push(['fsp.readdir', err.path, err.message]);
-        }
+        await grabAsync('fsp.stat', () => fsp.stat(missing));
+        await grabAsync('fsp.readdir', () => fsp.readdir(missing));
 
         for (const [label, p, message] of seen) {
             strictEqual(p, missing, `${label}: err.path must be the caller's path`);

@@ -254,29 +254,54 @@ Deno.test({ name: 'bun: spawn FileSink uses intrinsic binary brands and view slo
 });
 
 Deno.test({ name: 'bun: spawn and spawnSync replace explicit env and preserve typed-array offsets', timeout: 10000 }, async () => {
-    if (isWindows) return;
-    await withTempDir('bun-process-env', async (root) => {
-        const asyncChild = spawn(['/bin/sh', '-c', 'printf "%s:%s" "$CNO_SET" "${CNO_DROP-unset}"'], {
-            cwd: root,
-            env: { CNO_SET: 'yes', CNO_DROP: undefined },
-            stdout: 'pipe',
-            stderr: 'pipe',
-        });
-        strictEqual(await asyncChild.stdout.text(), 'yes:unset');
-        strictEqual(await asyncChild.exited, 0);
+    const previousSet = Deno.env.get('CNO_SET');
+    const previousDrop = Deno.env.get('CNO_DROP');
+    try {
+        Deno.env.set('CNO_SET', 'parent');
+        Deno.env.set('CNO_DROP', 'parent');
+        await withTempDir('bun-process-env', async (root) => {
+            const asyncChild = spawn([Deno.execPath(), 'eval', '--no-lock',
+                `console.log(Deno.env.get('CNO_SET') + ':' + (Deno.env.get('CNO_DROP') ?? 'unset'))`], {
+                cwd: root,
+                env: { CNO_SET: 'yes', CNO_DROP: undefined },
+                stdout: 'pipe',
+                stderr: 'pipe',
+            });
+            const [asyncStdout, asyncStderr, asyncExit] = await Promise.all([
+                asyncChild.stdout.text(), asyncChild.stderr.text(), asyncChild.exited,
+            ]);
+            strictEqual(asyncExit, 0, asyncStderr);
+            strictEqual(asyncStdout.trim(), 'yes:unset');
 
-        const bytes = new Uint8Array([0, 65, 66, 67, 0]);
-        const sync = spawnSync(['/bin/sh', '-c', 'cat'], {
-            cwd: root,
-            env: { CNO_ONLY: 'value' },
-            stdin: bytes.subarray(1, 4),
-            stdout: 'pipe',
-            stderr: 'pipe',
+            const bytes = new Uint8Array([0, 65, 66, 67, 0]);
+            const sync = spawnSync([Deno.execPath(), 'eval', '--no-lock', `
+                const input = new Uint8Array(3);
+                let offset = 0;
+                while (offset < input.length) {
+                    const count = Deno.stdin.readSync(input.subarray(offset));
+                    if (count === null || count === 0) break;
+                    offset += count;
+                }
+                const env = [Deno.env.get('CNO_ONLY') ?? 'missing', Deno.env.get('CNO_SET') ?? 'unset',
+                    Deno.env.get('CNO_DROP') ?? 'unset'].join(':');
+                Deno.stdout.writeSync(new TextEncoder().encode(env + ':' + new TextDecoder().decode(input.subarray(0, offset))));
+            `], {
+                cwd: root,
+                env: { CNO_ONLY: 'value' },
+                stdin: bytes.subarray(1, 4),
+                stdout: 'pipe',
+                stderr: 'pipe',
+            });
+            strictEqual(sync.exitCode, 0, sync.stderr.toString());
+            strictEqual(sync.stdout.toString(), 'value:unset:unset:ABC');
+            strictEqual(sync.success, true);
         });
-        strictEqual(sync.stdout.toString(), 'ABC');
-        strictEqual(sync.exitCode, 0);
-        strictEqual(sync.success, true);
-    });
+    } finally {
+        if (previousSet === undefined) Deno.env.delete('CNO_SET');
+        else Deno.env.set('CNO_SET', previousSet);
+        if (previousDrop === undefined) Deno.env.delete('CNO_DROP');
+        else Deno.env.set('CNO_DROP', previousDrop);
+    }
 });
 
 Deno.test({ name: 'bun: static Blob stdin uses intrinsic slots and constructors', ignore: isWindows, timeout: 10000 }, async () => {

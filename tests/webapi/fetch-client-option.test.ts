@@ -82,6 +82,15 @@ async function startKeepAliveFixture(): Promise<KeepAliveFixture | null> {
     return listening ? { ...listening, sockets } : null;
 }
 
+async function canBindLoopback(): Promise<boolean> {
+    const listening = await listenServer(createServer());
+    if (!listening) return false;
+    await closeServer(listening.server);
+    return true;
+}
+
+const LOOPBACK_FIXTURES_AVAILABLE = await canBindLoopback();
+
 async function stopKeepAliveFixture(fixture: KeepAliveFixture): Promise<void> {
     for (const socket of fixture.sockets) socket.destroy();
     await closeServer(fixture.server);
@@ -95,9 +104,9 @@ async function waitFor(predicate: () => boolean, label: string): Promise<void> {
     }
 }
 
-Deno.test({ name: 'fetch client: a client proxy is applied, so traffic arrives at the proxy not the origin', timeout: 20000 }, async () => {
+Deno.test({ name: 'fetch client: a client proxy is applied, so traffic arrives at the proxy not the origin', ignore: !LOOPBACK_FIXTURES_AVAILABLE, timeout: 20000 }, async () => {
     const fixture = await startFixture();
-    if (!fixture) return;
+    if (!fixture) throw new Error('loopback proxy fixture failed after the capability probe');
     const { origin, proxy, originHits, proxySeen } = fixture;
     const client = Deno.createHttpClient({ proxy: { url: `http://127.0.0.1:${proxy.port}` } });
     try {
@@ -116,9 +125,9 @@ Deno.test({ name: 'fetch client: a client proxy is applied, so traffic arrives a
     }
 });
 
-Deno.test({ name: 'fetch client: a closed client rejects before contacting the server', timeout: 20000 }, async () => {
+Deno.test({ name: 'fetch client: a closed client rejects before contacting the server', ignore: !LOOPBACK_FIXTURES_AVAILABLE, timeout: 20000 }, async () => {
     const fixture = await startFixture();
-    if (!fixture) return;
+    if (!fixture) throw new Error('loopback proxy fixture failed after the capability probe');
     const { origin, originHits } = fixture;
     const client = Deno.createHttpClient();
     client.close();
@@ -133,13 +142,13 @@ Deno.test({ name: 'fetch client: a closed client rejects before contacting the s
     }
 });
 
-Deno.test({ name: 'fetch client: curl surfaces a real proxy transport failure', timeout: 20000 }, async () => {
+Deno.test({ name: 'fetch client: curl surfaces a real proxy transport failure', ignore: !LOOPBACK_FIXTURES_AVAILABLE, timeout: 20000 }, async () => {
     let proxyHits = 0;
     const proxy = await listenServer(createServer(socket => {
         proxyHits++;
         socket.destroy();
     }));
-    if (!proxy) return;
+    if (!proxy) throw new Error('loopback proxy fixture failed after the capability probe');
     const client = Deno.createHttpClient({ proxy: { url: `http://127.0.0.1:${proxy.port}` } });
     const previousNoProxy = Deno.env.get('NO_PROXY');
     const previousNoProxyLower = Deno.env.get('no_proxy');
@@ -158,9 +167,9 @@ Deno.test({ name: 'fetch client: curl surfaces a real proxy transport failure', 
     }
 });
 
-Deno.test({ name: 'fetch client: poolIdleTimeout closes idle keep-alive sockets', timeout: 20000 }, async () => {
+Deno.test({ name: 'fetch client: poolIdleTimeout closes idle keep-alive sockets', ignore: !LOOPBACK_FIXTURES_AVAILABLE, timeout: 20000 }, async () => {
     const fixture = await startKeepAliveFixture();
-    if (!fixture) return;
+    if (!fixture) throw new Error('loopback keep-alive fixture failed after the capability probe');
     const client = Deno.createHttpClient({ http2: false, poolIdleTimeout: 20 });
     try {
         const url = `http://127.0.0.1:${fixture.port}/idle-timeout`;
@@ -176,21 +185,27 @@ Deno.test({ name: 'fetch client: poolIdleTimeout closes idle keep-alive sockets'
     }
 });
 
-Deno.test({ name: 'fetch client: custom proxy credentials replace system proxy credentials', timeout: 60000 }, async () => {
+Deno.test({ name: 'fetch client: custom proxy credentials replace system proxy credentials', ignore: !LOOPBACK_FIXTURES_AVAILABLE, timeout: 60000 }, async () => {
     const systemRequests: string[] = [];
     const clientRequests: string[] = [];
     const clientAuth = Buffer.from('client-user:client-pass').toString('base64');
     const systemAuth = Buffer.from('system-user:system-pass').toString('base64');
     const systemProxy = await listenServer(createServer(recorder(systemRequests, 'system-proxy')));
-    if (!systemProxy) return;
+    if (!systemProxy) throw new Error('system proxy fixture failed after the capability probe');
     const clientProxy = await listenServer(createServer(authenticatedProxyRecorder(clientRequests, `Basic ${clientAuth}`)));
-    if (!clientProxy) { await closeServer(systemProxy.server); return; }
+    if (!clientProxy) {
+        await closeServer(systemProxy.server);
+        throw new Error('client proxy fixture failed after the capability probe');
+    }
     const directRequests: string[] = [];
     const origin = await listenServer(createServer(socket => {
         socket.once('data', (data: Buffer) => directRequests.push(data.toString()));
         handleTargetSocket(socket);
     }));
-    if (!origin) { await Promise.all([closeServer(systemProxy.server), closeServer(clientProxy.server)]); return; }
+    if (!origin) {
+        await Promise.all([closeServer(systemProxy.server), closeServer(clientProxy.server)]);
+        throw new Error('origin fixture failed after the capability probe');
+    }
 
     try {
         await withTempDir('client-proxy', async (tempDir) => {
@@ -241,9 +256,9 @@ Deno.test({ name: 'fetch client: custom proxy credentials replace system proxy c
     }
 });
 
-Deno.test({ name: 'fetch client: without a client the request goes direct (control)', timeout: 20000 }, async () => {
+Deno.test({ name: 'fetch client: without a client the request goes direct (control)', ignore: !LOOPBACK_FIXTURES_AVAILABLE, timeout: 20000 }, async () => {
     const fixture = await startFixture();
-    if (!fixture) return;
+    if (!fixture) throw new Error('loopback proxy fixture failed after the capability probe');
     const { origin, originHits, proxySeen } = fixture;
     try {
         strictEqual(await (await fetch(`http://127.0.0.1:${origin.port}/direct`)).text(), 'origin');
@@ -254,9 +269,9 @@ Deno.test({ name: 'fetch client: without a client the request goes direct (contr
     }
 });
 
-Deno.test({ name: 'fetch client: a non-HttpClient client throws TypeError, never silently ignored', timeout: 20000 }, async () => {
+Deno.test({ name: 'fetch client: a non-HttpClient client throws TypeError, never silently ignored', ignore: !LOOPBACK_FIXTURES_AVAILABLE, timeout: 20000 }, async () => {
     const fixture = await startFixture();
-    if (!fixture) return;
+    if (!fixture) throw new Error('loopback proxy fixture failed after the capability probe');
     const { origin, originHits } = fixture;
     try {
         const url = `http://127.0.0.1:${origin.port}/bogus`;
@@ -275,9 +290,9 @@ Deno.test({ name: 'fetch client: a non-HttpClient client throws TypeError, never
     }
 });
 
-Deno.test({ name: 'fetch client: null and undefined mean "no client" and are accepted', timeout: 20000 }, async () => {
+Deno.test({ name: 'fetch client: null and undefined mean "no client" and are accepted', ignore: !LOOPBACK_FIXTURES_AVAILABLE, timeout: 20000 }, async () => {
     const fixture = await startFixture();
-    if (!fixture) return;
+    if (!fixture) throw new Error('loopback proxy fixture failed after the capability probe');
     const { origin, originHits } = fixture;
     try {
         const url = `http://127.0.0.1:${origin.port}/nullclient`;

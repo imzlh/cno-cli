@@ -9,6 +9,16 @@ Deno.test('process upstream: argv contains only strings', () => {
     ok(process.argv.every((value) => typeof value === 'string'));
 });
 
+Deno.test('process upstream: process object brand matches Node', () => {
+    strictEqual(Object.prototype.toString.call(processDefault), '[object process]');
+    deepStrictEqual(Object.getOwnPropertyDescriptor(processDefault, Symbol.toStringTag), {
+        value: 'process',
+        writable: false,
+        enumerable: false,
+        configurable: false,
+    });
+});
+
 // --- 4. process.cwd / chdir round-trip ------------------------------------
 
 Deno.test('process: cwd and chdir round-trip', () => {

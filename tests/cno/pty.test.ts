@@ -23,52 +23,114 @@ function closeStream(stream: CModuleStreams.Pipe): void {
     } catch {}
 }
 
+async function readAll(stream: ReadableStream<Uint8Array>, append: (text: string) => void): Promise<void> {
+    const reader = stream.getReader();
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) return;
+            append(decoder.decode(value));
+        }
+    } finally {
+        reader.releaseLock();
+    }
+}
+
 Deno.test({
-    name: 'CNO PTY: async read maps Linux master EIO to zero-byte EOF',
+    name: 'CNO PTY: async read reports POSIX master EOF after draining output',
     ignore: Deno.build.os === 'windows',
+    timeout: 10000,
     fn: async () => {
         const child = spawnOutputPty();
         const stream = child.readable;
         const buffer = new Uint8Array(16);
         try {
-            const status = child.waitSync();
+            const status = await withTimeout(child.wait(), 2500, 'PTY child did not exit');
             strictEqual(status.exit_status, 0);
             strictEqual(status.term_signal, null);
-            const cachedStatus = child.waitSync();
+            const cachedStatus = await withTimeout(child.wait(), 2500, 'cached PTY child status did not settle');
             strictEqual(cachedStatus.exit_status, 0);
             strictEqual(cachedStatus.term_signal, null);
-            const n = await stream.read(buffer);
+            const n = await withTimeout(stream.read(buffer), 2500, 'PTY read did not return buffered output');
             strictEqual(n, 1);
             strictEqual(decoder.decode(buffer.subarray(0, n)), 'x');
-            strictEqual(await stream.read(buffer), 0);
+            strictEqual(await withTimeout(stream.read(buffer), 2500, 'PTY read did not report EOF'), 0);
         } finally {
+            try { child.kill('SIGKILL'); } catch {}
             closeStream(stream);
         }
     },
 });
 
 Deno.test({
-    name: 'CNO PTY: sync read maps Linux master EIO to null EOF',
+    name: 'CNO PTY: sync read reports POSIX master EOF after draining output',
     ignore: Deno.build.os === 'windows',
-    fn: () => {
-        const child = spawnOutputPty();
-        const stream = child.readable;
-        const buffer = new Uint8Array(16);
-        let output = '';
-        try {
+    timeout: 10000,
+    fn: async () => {
+        const source = `
+            const process = import.meta.use('process');
+            const engine = import.meta.use('engine');
+            const child = process.spawn(['/bin/sh'], {
+                pty: true, name: '/bin/sh', argv: ['/bin/sh', '-c', 'printf x'],
+                cols: 80, rows: 24, env: {},
+            });
+            const stream = child.readable;
+            const report = value => Deno.stdout.writeSync(
+                new TextEncoder().encode('PTY_SYNC_STAGE:' + value + '\\n'));
+            report('spawned');
             const status = child.waitSync();
-            strictEqual(status.exit_status, 0);
-            strictEqual(status.term_signal, null);
-            while (true) {
+            report('waited:' + status.exit_status + ':' + status.term_signal);
+            const buffer = new Uint8Array(16);
+            let output = '';
+            for (;;) {
+                report('before-read');
                 const n = stream.readSync(buffer);
+                report('read:' + n);
                 if (n === null) break;
-                ok(n > 0);
-                output += decoder.decode(buffer.subarray(0, n));
+                if (n <= 0) throw new Error('expected positive output before EOF, got ' + n);
+                output += engine.decodeString(buffer.subarray(0, n));
             }
-            strictEqual(output, 'x');
-            strictEqual(stream.readSync(buffer), null);
+            if (output !== 'x') throw new Error('expected PTY output x, got ' + JSON.stringify(output));
+            if (stream.readSync(buffer) !== null) throw new Error('EOF was not stable');
+            stream.close();
+            console.log('PTY_SYNC_RESULT:' + JSON.stringify({ output, exitStatus: status.exit_status, termSignal: status.term_signal }));
+        `;
+        const child = new Deno.Command(Deno.execPath(), {
+            args: ['eval', '--no-lock', '--no-oxc', source],
+            stdout: 'piped',
+            stderr: 'piped',
+        }).spawn();
+        let stdout = '';
+        let stderr = '';
+        const statusTask = child.status;
+        const outputTask = readAll(child.stdout, text => stdout += text);
+        const errorTask = readAll(child.stderr, text => stderr += text);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<null>(resolve => {
+            timer = setTimeout(() => resolve(null), 5000);
+        });
+        const completed = Promise.all([statusTask, outputTask, errorTask]);
+        try {
+            const result = await Promise.race([completed, timeout]);
+            if (result === null) {
+                try { child.kill('SIGKILL'); } catch {}
+                await Promise.race([Promise.allSettled([completed]), new Promise(resolve => setTimeout(resolve, 1000))]);
+                const stage = stdout.match(/PTY_SYNC_STAGE:[^\r\n]*/g)?.at(-1) ?? 'no stage reported';
+                throw new Error(`sync PTY probe timed out at ${stage}; stdout=${stdout}; stderr=${stderr}`);
+            }
+            strictEqual(result[0].code, 0, stderr);
+            strictEqual(result[0].signal, null);
+            ok(stdout.includes('PTY_SYNC_STAGE:spawned'), stdout);
+            ok(stdout.includes('PTY_SYNC_STAGE:waited:0:null'), stdout);
+            ok(stdout.includes('PTY_SYNC_STAGE:read:1'), stdout);
+            ok(stdout.includes('PTY_SYNC_STAGE:read:null'), stdout);
+            const resultLine = stdout.split(/\r?\n/).find(line => line.startsWith('PTY_SYNC_RESULT:'));
+            ok(resultLine, stdout);
+            deepStrictEqual(JSON.parse(resultLine.slice('PTY_SYNC_RESULT:'.length)), {
+                output: 'x', exitStatus: 0, termSignal: null,
+            });
         } finally {
-            closeStream(stream);
+            if (timer !== undefined) clearTimeout(timer);
         }
     },
 });
@@ -81,19 +143,24 @@ Deno.test({
         const child = spawnOutputPty();
         const stream = child.readable;
         const chunks: string[] = [];
-        let callbackCount = 0;
+        const callbackKinds: ('data' | 'eof')[] = [];
         try {
             const eof = new Promise<void>((resolve, reject) => {
                 stream.onread = (data, error) => {
-                    callbackCount++;
                     if (error !== undefined) {
                         reject(error);
                         return;
                     }
                     if (data === null) {
+                        callbackKinds.push('eof');
+                        if (callbackKinds.length === 1) {
+                            reject(new Error('PTY delivered EOF before its output data'));
+                            return;
+                        }
                         resolve();
                         return;
                     }
+                    callbackKinds.push('data');
                     chunks.push(engine.decodeString(data));
                 };
             });
@@ -103,9 +170,11 @@ Deno.test({
             strictEqual(status.exit_status, 0);
             strictEqual(status.term_signal, null);
             await eof;
-            await new Promise((resolve) => setTimeout(resolve, 10));
             strictEqual(chunks.join(''), 'x');
-            strictEqual(callbackCount, 2);
+            // Leave the stream active briefly to catch a duplicate EOF queued
+            // just after the first notification.
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            deepStrictEqual(callbackKinds, ['data', 'eof']);
             stream.stopRead();
             stream.stopRead();
             stream.close();

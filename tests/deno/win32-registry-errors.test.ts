@@ -1,4 +1,4 @@
-import { strictEqual, throws } from 'node:assert';
+import { ok, strictEqual, throws } from 'node:assert';
 
 const win32 = import.meta.use('win32');
 const errors = import.meta.use('error').errno;

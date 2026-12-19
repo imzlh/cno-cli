@@ -6,9 +6,15 @@ import { setRawConnectionHook } from '../../cno/src/utils/network-hooks.ts';
 import { createProxyConnector, shouldBypassProxy, type ProxyConfig, type ProxyType } from '../../cno/src/utils/proxy.ts';
 import { close as closeServer } from '../_helpers/network';
 import { withTimeout } from '../_helpers/timeout';
-import { SocketReader, connectUpstream, handleHttpProxySocket, handleTargetSocket, listenServer, type HttpProxyRequests, type ListeningServer } from '../_helpers/proxy-fixture';
+import { SocketReader, connectUpstream, handleHttpProxySocket, handleTargetSocket, listenServer, probeLoopbackAccess, type HttpProxyRequests, type ListeningServer } from '../_helpers/proxy-fixture';
 
 const ssl = import.meta.use('ssl');
+const LOOPBACK_ACCESSIBLE = await probeLoopbackAccess();
+
+function requireLoopbackFixture<T>(fixture: T | null, name: string): T {
+    if (!fixture) throw new Error(`${name} failed to bind after the loopback probe succeeded`);
+    return fixture;
+}
 
 async function listen(handler: (socket: Socket) => void): Promise<ListeningServer | null> {
     return listenServer(createServer(handler));
@@ -200,11 +206,10 @@ async function readSecureTarget(port: number): Promise<string> {
     return response;
 }
 
-Deno.test({ name: 'raw transport: HTTP proxy uses absolute-form forwarding', timeout: 10000 }, async () => {
-    const target = await startTargetServer();
-    if (!target) return;
+Deno.test({ name: 'raw transport: HTTP proxy uses absolute-form forwarding', ignore: !LOOPBACK_ACCESSIBLE, timeout: 10000 }, async () => {
+    const target = requireLoopbackFixture(await startTargetServer(), 'target server');
     const proxy = await startHttpProxy();
-    if (!proxy) { await closeServer(target.server); return; }
+    if (!proxy) { await closeServer(target.server); throw new Error('HTTP proxy failed to bind after the loopback probe succeeded'); }
     try {
         useProxy('http', proxy.port, { user: 'u', pass: 'p' });
         ok((await readRawTarget(target.port)).endsWith('proxy-ok'));
@@ -217,11 +222,10 @@ Deno.test({ name: 'raw transport: HTTP proxy uses absolute-form forwarding', tim
     }
 });
 
-Deno.test({ name: 'raw transport: HTTPS target uses CONNECT then TLS', timeout: 10000 }, async () => {
-    const target = await startSecureTargetServer();
-    if (!target) return;
+Deno.test({ name: 'raw transport: HTTPS target uses CONNECT then TLS', ignore: !LOOPBACK_ACCESSIBLE, timeout: 10000 }, async () => {
+    const target = requireLoopbackFixture(await startSecureTargetServer(), 'TLS target server');
     const proxy = await startHttpProxy();
-    if (!proxy) { await closeServer(target.server); return; }
+    if (!proxy) { await closeServer(target.server); throw new Error('HTTP proxy failed to bind after the loopback probe succeeded'); }
     try {
         // The target's certificate is named as a trust root. This test is about
         // CONNECT-then-TLS mechanics, not about trust, and before the raw path
@@ -236,11 +240,10 @@ Deno.test({ name: 'raw transport: HTTPS target uses CONNECT then TLS', timeout: 
     }
 });
 
-Deno.test({ name: 'raw transport: HTTPS proxy supports nested TLS to HTTPS target', timeout: 10000 }, async () => {
-    const target = await startSecureTargetServer();
-    if (!target) return;
+Deno.test({ name: 'raw transport: HTTPS proxy supports nested TLS to HTTPS target', ignore: !LOOPBACK_ACCESSIBLE, timeout: 10000 }, async () => {
+    const target = requireLoopbackFixture(await startSecureTargetServer(), 'TLS target server');
     const proxy = await startHttpProxy(true);
-    if (!proxy) { await closeServer(target.server); return; }
+    if (!proxy) { await closeServer(target.server); throw new Error('HTTPS proxy failed to bind after the loopback probe succeeded'); }
     try {
         // Two separate handshakes, so both certificates must be trusted: the
         // proxy's own, and the target's inside the tunnel.
@@ -254,11 +257,10 @@ Deno.test({ name: 'raw transport: HTTPS proxy supports nested TLS to HTTPS targe
 });
 
 for (const scheme of ['http', 'socks5'] as const) {
-    Deno.test({ name: `HttpClient: fetch and WebSocket share authenticated ${scheme} routing and trust roots`, timeout: 15000 }, async () => {
-        const target = await listenTls(handleTargetSocket, 'localhost');
-        if (!target) return;
+    Deno.test({ name: `HttpClient: fetch and WebSocket share authenticated ${scheme} routing and trust roots`, ignore: !LOOPBACK_ACCESSIBLE, timeout: 15000 }, async () => {
+        const target = requireLoopbackFixture(await listenTls(handleTargetSocket, 'localhost'), 'TLS target server');
         const proxy = scheme === 'http' ? await startHttpProxy() : await startSocks5Proxy({ user: 'u', pass: 'p' });
-        if (!proxy) { await closeServer(target.server); return; }
+        if (!proxy) { await closeServer(target.server); throw new Error(`${scheme} proxy failed to bind after the loopback probe succeeded`); }
         const client = Deno.createHttpClient({
             caCerts: [target.cert], http2: false, poolMaxIdlePerHost: 0,
             proxy: { url: `${scheme}://127.0.0.1:${proxy.port}`, basicAuth: { username: 'u', password: 'p' } },
@@ -287,11 +289,10 @@ for (const scheme of ['http', 'socks5'] as const) {
     });
 }
 
-Deno.test({ name: 'raw transport: SOCKS5 authenticates and resolves DNS locally', timeout: 10000 }, async () => {
-    const target = await startTargetServer();
-    if (!target) return;
+Deno.test({ name: 'raw transport: SOCKS5 authenticates and resolves DNS locally', ignore: !LOOPBACK_ACCESSIBLE, timeout: 10000 }, async () => {
+    const target = requireLoopbackFixture(await startTargetServer(), 'target server');
     const proxy = await startSocks5Proxy({ user: 'u', pass: 'p' });
-    if (!proxy) { await closeServer(target.server); return; }
+    if (!proxy) { await closeServer(target.server); throw new Error('SOCKS5 proxy failed to bind after the loopback probe succeeded'); }
     try {
         useProxy('socks5', proxy.port, { user: 'u', pass: 'p' });
         ok((await readRawTarget(target.port, 'localhost')).endsWith('proxy-ok'));
@@ -303,11 +304,10 @@ Deno.test({ name: 'raw transport: SOCKS5 authenticates and resolves DNS locally'
     }
 });
 
-Deno.test({ name: 'raw transport: SOCKS4a delegates hostname resolution to proxy', timeout: 10000 }, async () => {
-    const target = await startTargetServer();
-    if (!target) return;
+Deno.test({ name: 'raw transport: SOCKS4a delegates hostname resolution to proxy', ignore: !LOOPBACK_ACCESSIBLE, timeout: 10000 }, async () => {
+    const target = requireLoopbackFixture(await startTargetServer(), 'target server');
     const proxy = await startSocks4Proxy();
-    if (!proxy) { await closeServer(target.server); return; }
+    if (!proxy) { await closeServer(target.server); throw new Error('SOCKS4a proxy failed to bind after the loopback probe succeeded'); }
     try {
         useProxy('socks4a', proxy.port);
         ok((await readRawTarget(target.port, 'localhost')).endsWith('proxy-ok'));
@@ -325,11 +325,10 @@ Deno.test({ name: 'raw transport: SOCKS4a delegates hostname resolution to proxy
  * username/password auth) and the SOCKS4a extension.
  */
 
-Deno.test({ name: 'raw transport: SOCKS5 greeting and auth match RFC 1928/1929', timeout: 10000 }, async () => {
-    const target = await startTargetServer();
-    if (!target) return;
+Deno.test({ name: 'raw transport: SOCKS5 greeting and auth match RFC 1928/1929', ignore: !LOOPBACK_ACCESSIBLE, timeout: 10000 }, async () => {
+    const target = requireLoopbackFixture(await startTargetServer(), 'target server');
     const proxy = await startSocks5Proxy({ user: 'u', pass: 'p' });
-    if (!proxy) { await closeServer(target.server); return; }
+    if (!proxy) { await closeServer(target.server); throw new Error('SOCKS5 proxy failed to bind after the loopback probe succeeded'); }
     try {
         useProxy('socks5', proxy.port, { user: 'u', pass: 'p' });
         ok((await readRawTarget(target.port)).endsWith('proxy-ok'));
@@ -346,11 +345,10 @@ Deno.test({ name: 'raw transport: SOCKS5 greeting and auth match RFC 1928/1929',
     }
 });
 
-Deno.test({ name: 'raw transport: SOCKS5 without credentials offers NO_AUTH only', timeout: 10000 }, async () => {
-    const target = await startTargetServer();
-    if (!target) return;
+Deno.test({ name: 'raw transport: SOCKS5 without credentials offers NO_AUTH only', ignore: !LOOPBACK_ACCESSIBLE, timeout: 10000 }, async () => {
+    const target = requireLoopbackFixture(await startTargetServer(), 'target server');
     const proxy = await startSocks5Proxy();
-    if (!proxy) { await closeServer(target.server); return; }
+    if (!proxy) { await closeServer(target.server); throw new Error('SOCKS5 proxy failed to bind after the loopback probe succeeded'); }
     try {
         useProxy('socks5h', proxy.port);
         ok((await readRawTarget(target.port, 'localhost')).endsWith('proxy-ok'));
@@ -367,13 +365,12 @@ Deno.test({ name: 'raw transport: SOCKS5 without credentials offers NO_AUTH only
     }
 });
 
-Deno.test({ name: 'raw transport: SOCKS5 rejects a proxy that demands an unoffered method', timeout: 10000 }, async () => {
-    const target = await startTargetServer();
-    if (!target) return;
+Deno.test({ name: 'raw transport: SOCKS5 rejects a proxy that demands an unoffered method', ignore: !LOOPBACK_ACCESSIBLE, timeout: 10000 }, async () => {
+    const target = requireLoopbackFixture(await startTargetServer(), 'target server');
     // Proxy wants username/password; client is configured without credentials,
     // so it offers NO_AUTH only and the fixture answers 05 ff (no acceptable method).
     const proxy = await startSocks5Proxy({ user: 'u', pass: 'p' });
-    if (!proxy) { await closeServer(target.server); return; }
+    if (!proxy) { await closeServer(target.server); throw new Error('SOCKS5 proxy failed to bind after the loopback probe succeeded'); }
     try {
         useProxy('socks5', proxy.port);
         let message = 'no error';
@@ -386,11 +383,10 @@ Deno.test({ name: 'raw transport: SOCKS5 rejects a proxy that demands an unoffer
     }
 });
 
-Deno.test({ name: 'raw transport: SOCKS4 sends a resolved IPv4 and no hostname field', timeout: 10000 }, async () => {
-    const target = await startTargetServer();
-    if (!target) return;
+Deno.test({ name: 'raw transport: SOCKS4 sends a resolved IPv4 and no hostname field', ignore: !LOOPBACK_ACCESSIBLE, timeout: 10000 }, async () => {
+    const target = requireLoopbackFixture(await startTargetServer(), 'target server');
     const proxy = await startSocks4Proxy();
-    if (!proxy) { await closeServer(target.server); return; }
+    if (!proxy) { await closeServer(target.server); throw new Error('SOCKS4 proxy failed to bind after the loopback probe succeeded'); }
     try {
         useProxy('socks4', proxy.port, { user: 'bob' });
         ok((await readRawTarget(target.port, 'localhost')).endsWith('proxy-ok'));
@@ -407,11 +403,10 @@ Deno.test({ name: 'raw transport: SOCKS4 sends a resolved IPv4 and no hostname f
     }
 });
 
-Deno.test({ name: 'raw transport: SOCKS4a uses the 0.0.0.x sentinel then a NUL-terminated host', timeout: 10000 }, async () => {
-    const target = await startTargetServer();
-    if (!target) return;
+Deno.test({ name: 'raw transport: SOCKS4a uses the 0.0.0.x sentinel then a NUL-terminated host', ignore: !LOOPBACK_ACCESSIBLE, timeout: 10000 }, async () => {
+    const target = requireLoopbackFixture(await startTargetServer(), 'target server');
     const proxy = await startSocks4Proxy();
-    if (!proxy) { await closeServer(target.server); return; }
+    if (!proxy) { await closeServer(target.server); throw new Error('SOCKS4a proxy failed to bind after the loopback probe succeeded'); }
     try {
         useProxy('socks4a', proxy.port, { user: 'bob' });
         ok((await readRawTarget(target.port, 'localhost')).endsWith('proxy-ok'));
@@ -431,11 +426,10 @@ Deno.test({ name: 'raw transport: SOCKS4a uses the 0.0.0.x sentinel then a NUL-t
     }
 });
 
-Deno.test({ name: 'raw transport: NO_PROXY match bypasses the proxy entirely', timeout: 10000 }, async () => {
-    const target = await startTargetServer();
-    if (!target) return;
+Deno.test({ name: 'raw transport: NO_PROXY match bypasses the proxy entirely', ignore: !LOOPBACK_ACCESSIBLE, timeout: 10000 }, async () => {
+    const target = requireLoopbackFixture(await startTargetServer(), 'target server');
     const proxy = await startHttpProxy();
-    if (!proxy) { await closeServer(target.server); return; }
+    if (!proxy) { await closeServer(target.server); throw new Error('HTTP proxy failed to bind after the loopback probe succeeded'); }
     try {
         useProxy('http', proxy.port, { noProxy: '127.0.0.1' });
         const response = await readRawTarget(target.port);

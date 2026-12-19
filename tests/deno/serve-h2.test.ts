@@ -7,7 +7,14 @@ import * as http2 from 'node:http2';
 import { createServer } from '@cnojs/http/server';
 import { h2Available } from '@cnojs/http/h2-native';
 
+const curl = import.meta.use('curl');
 const ssl = import.meta.use('ssl');
+const CURL_VERSION_HTTP2 = 1 << 16;
+
+function curlBuildInfo(): string {
+    const version = curl.version;
+    return `libcurl=${version.curl}, features=0x${version.features.toString(16)} (${version.features}), protocols=${version.protocols}`;
+}
 
 function once<T extends unknown[]>(
     emitter: { once(event: string, fn: (...args: T) => void): void },
@@ -149,7 +156,7 @@ Deno.test({
 
 Deno.test({
     name: 'fetch: HttpClient negotiates HTTP/2 by default and honours http2 false',
-    ignore: !h2Available(),
+    ignore: !h2Available() || (curl.version.features & CURL_VERSION_HTTP2) === 0,
     timeout: 20000,
 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
@@ -172,7 +179,7 @@ Deno.test({
             const response = await fetch(url, { client: transport });
             strictEqual(await response.text(), 'fetch-protocol');
         }
-        deepStrictEqual(negotiated, ['2.0', '1.1']);
+        deepStrictEqual(negotiated, ['2.0', '1.1'], `unexpected HTTP protocol negotiation (${curlBuildInfo()})`);
     } finally {
         client?.close();
         http1?.close();

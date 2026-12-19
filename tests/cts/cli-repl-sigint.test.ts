@@ -5,8 +5,8 @@ import { withTempDir } from '../_helpers/temp.ts';
 
 interface ReplSession {
     send(input: string): Promise<void>;
-    waitFor(condition: (stdout: string) => boolean): Promise<void>;
-    interrupt(): void;
+    waitFor(condition: (stdout: string) => boolean, phase: string): Promise<void>;
+    interrupt(): Promise<void>;
     output(): string;
 }
 
@@ -34,6 +34,7 @@ async function withRepl(root: string, run: (session: ReplSession) => Promise<voi
     let stdout = '';
     let stderr = '';
     let exited = false;
+    let phase = 'starting REPL';
     const status = (pty
         ? pty.wait().then(result => ({ code: result.exitStatus }))
         : child!.status).finally(() => { exited = true; });
@@ -51,41 +52,57 @@ async function withRepl(root: string, run: (session: ReplSession) => Promise<voi
     const collectStderr = child ? drain(child.stderr, (text) => stderr += text) : Promise.resolve();
     const writer = (pty?.writable ?? child!.stdin).getWriter();
     const send = (input: string) => writer.write(new TextEncoder().encode(usePty ? input.replaceAll('\n', '\r') : input));
-    const waitFor = async (condition: (stdout: string) => boolean) => {
+    const waitFor = async (condition: (stdout: string) => boolean, nextPhase: string) => {
+        phase = nextPhase;
         const deadline = Date.now() + 5000;
         while (!condition(stdout)) {
-            if (exited) throw new Error(`REPL exited early; stdout=${stdout}; stderr=${stderr}`);
-            if (Date.now() >= deadline) throw new Error(`timed out; stdout=${stdout}; stderr=${stderr}`);
+            if (exited) throw new Error(`REPL exited during ${phase}; stdout=${stdout}; stderr=${stderr}`);
+            if (Date.now() >= deadline) throw new Error(`timed out during ${phase}; stdout=${stdout}; stderr=${stderr}`);
             await new Promise((resolve) => setTimeout(resolve, 10));
         }
     };
+    let operationFailed = false;
     try {
-        await waitFor((output) => output.includes('cno > '));
+        await waitFor((output) => output.includes('cno > '), 'initial prompt');
         await run({
             send,
             waitFor,
-            // uv_kill(SIGINT) terminates a Windows child process. A real Ctrl+C
-            // is the ETX character delivered through the console input path.
-            interrupt: () => {
-                if (pty) void writer.write(Uint8Array.of(3));
+            // uv_kill(SIGINT) terminates a Windows child process. On Windows,
+            // send ETX through ConPTY and await delivery; POSIX uses SIGINT.
+            interrupt: async () => {
+                if (pty) await writer.write(Uint8Array.of(3));
                 else child!.kill('SIGINT');
             },
             output: () => stdout,
         });
+        phase = 'REPL exit after .q';
         await send('.q\n');
-        await waitFor(() => exited);
+        await waitFor(() => exited, phase);
         await writer.close().catch(() => {});
         const result = await status;
         await Promise.all([collectStdout, collectStderr]);
         strictEqual(result.code, 0, stderr);
+    } catch (error) {
+        operationFailed = true;
+        throw error;
     } finally {
         if (pty && !exited) {
             try { pty.kill('SIGKILL'); } catch {}
         } else if (child && child.exitCode === null) {
             try { child.kill('SIGKILL'); } catch {}
         }
-        await writer.abort().catch(() => {});
-        await Promise.allSettled([status, collectStdout, collectStderr]);
+        const cleanup = Promise.allSettled([
+            writer.abort(), status, collectStdout, collectStderr,
+        ]);
+        let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
+        const finished = await Promise.race([
+            cleanup.then(() => true),
+            new Promise<boolean>(resolve => { cleanupTimer = setTimeout(() => resolve(false), 1500); }),
+        ]);
+        if (cleanupTimer !== undefined) clearTimeout(cleanupTimer);
+        if (!finished && !operationFailed) {
+            throw new Error(`REPL cleanup timed out after ${phase}; stdout=${stdout}; stderr=${stderr}`);
+        }
     }
 }
 
@@ -93,11 +110,12 @@ Deno.test({ name: 'cli stage: REPL Ctrl+C cancels a busy evaluation and continue
     await withTempDir('cli-repl-sigint', async (root) => {
         await withRepl(root, async ({ send, waitFor, interrupt }) => {
             await send("console.log('__CTS_REPL_BUSY__'); while (true) {}\n");
-            await waitFor((output) => output.includes('__CTS_REPL_BUSY__'));
-            interrupt();
-            await waitFor((output) => output.includes('\n^C\n') && output.split('cno > ').length >= 3);
+            await waitFor((output) => output.includes('__CTS_REPL_BUSY__'), 'busy evaluation started');
+            await interrupt();
+            await waitFor((output) => output.includes('\n^C\n') && output.split('cno > ').length >= 3,
+                'busy evaluation cancellation and next prompt');
             await send('6 * 7\n');
-            await waitFor((output) => output.includes('\n42\n'));
+            await waitFor((output) => output.includes('\n42\n'), 'evaluation after interrupt');
         });
     });
 });
@@ -125,15 +143,16 @@ try { await repl.start(); } finally { repl.cleanup(); }
 `);
         await withRepl(root, async ({ send, waitFor, interrupt }) => {
             await send('__ctsPrepareBlocked\n');
-            await waitFor((output) => output.includes('__CTS_REPL_PREPARING__'));
-            interrupt();
-            await waitFor((output) => output.includes('\n^C\n') && output.split('cno > ').length >= 3);
+            await waitFor((output) => output.includes('__CTS_REPL_PREPARING__'), 'source preparation entered');
+            await interrupt();
+            await waitFor((output) => output.includes('\n^C\n') && output.split('cno > ').length >= 3,
+                'source preparation cancellation and next prompt');
             await send('const __ctsPreparedValue: number = 42; __ctsPreparedValue\n');
-            await waitFor((output) => output.includes('\n42\n'));
+            await waitFor((output) => output.includes('\n42\n'), 'transform after preparation interrupt');
             await send('const __ctsPreparedInvalid: number = ;\n' +
                 "console.log('__CTS_REPL_PREPARE_RECOVERED__:' + __ctsPreparedValue)\n");
             await waitFor((output) => output.includes('TransformError') &&
-                output.includes('__CTS_REPL_PREPARE_RECOVERED__:42'));
+                output.includes('__CTS_REPL_PREPARE_RECOVERED__:42'), 'transform recovery after invalid input');
         }, entry);
     });
 });
@@ -153,17 +172,18 @@ Deno.test({ name: 'cli stage: REPL .load preserves results and cancels suspended
                 'globalThis.__ctsLoadGate = new Promise(resolve => globalThis.__ctsLoadRelease = resolve); 37\n' +
                 ".load modules/loaded's.ts\n" +
                 "console.log('__CTS_REPL_LOAD_STATE__:' + _ + ':' + globalThis.__ctsLoadValue)\n");
-            await waitFor((text) => text.includes('__CTS_REPL_LOAD_STATE__:37:17'));
+            await waitFor((text) => text.includes('__CTS_REPL_LOAD_STATE__:37:17'), 'loaded module result');
             ok(!output().includes('__ctsLoadNamespace'), output());
             const promptCount = output().split('cno > ').length;
             await send('.load blocked.ts\n');
-            await waitFor((text) => text.includes('__CTS_REPL_LOAD_BUSY__'));
-            interrupt();
-            await waitFor((text) => text.includes('\n^C\n') && text.split('cno > ').length > promptCount);
+            await waitFor((text) => text.includes('__CTS_REPL_LOAD_BUSY__'), 'suspended .load entered');
+            await interrupt();
+            await waitFor((text) => text.includes('\n^C\n') && text.split('cno > ').length > promptCount,
+                'suspended .load cancellation and next prompt');
             await send('const __ctsLoadInvalid: number = ;\n' +
                 '__ctsLoadRelease(); await new Promise(resolve => setTimeout(resolve, 20)); ' +
                 "console.log('__CTS_REPL_LOAD_RECOVERED__:' + __ctsLoadStale + ':' + (6 * 7))\n");
-            await waitFor((text) => text.includes('__CTS_REPL_LOAD_RECOVERED__:0:42'));
+            await waitFor((text) => text.includes('__CTS_REPL_LOAD_RECOVERED__:0:42'), 'recovery after cancelling .load');
             ok(output().includes('TransformError'), output());
         });
     });

@@ -36,6 +36,24 @@ interface Sink {
     arrivals: number;
 }
 
+function waitForSinkArrivals(sink: Sink, count: number, timeoutMs = 2000): Promise<void> {
+    if (sink.arrivals >= count) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+        const onConnection = () => {
+            if (sink.arrivals < count) return;
+            clearTimeout(timer);
+            sink.server.off('connection', onConnection);
+            resolve();
+        };
+        const timer = setTimeout(() => {
+            sink.server.off('connection', onConnection);
+            reject(new Error(`expected ${count} connections, got ${sink.arrivals}`));
+        }, timeoutMs);
+        sink.server.on('connection', onConnection);
+        onConnection();
+    });
+}
+
 interface CurlRecorder {
     handle: CModuleCURL.CURL;
     proxies: Array<{ url: string; type: unknown }>;
@@ -367,22 +385,28 @@ Deno.test({ name: 'fetch system proxy selects HTTP_PROXY and HTTPS_PROXY indepen
 
 // --- tests: NO_PROXY --------------------------------------------------------
 
-Deno.test({ name: 'NO_PROXY bypasses the proxy for a matching host', timeout: 20000 }, async () => {
+Deno.test({ name: 'NO_PROXY bypasses the proxy and reaches the matching origin', timeout: 20000 }, async () => {
     const sink = await startSink();
+    const origin = await startSink();
     try {
-        await withProxyEnv({ HTTP_PROXY: `http://127.0.0.1:${sink.port}`, NO_PROXY: 'example.invalid' });
-        await connectThroughHook('http://example.invalid/x').catch(() => undefined);
+        await withProxyEnv({ HTTP_PROXY: `http://127.0.0.1:${sink.port}`, NO_PROXY: '127.0.0.1' });
+        await connectThroughHook(`http://127.0.0.1:${origin.port}/x`);
+        await waitForSinkArrivals(origin, 1);
         strictEqual(sink.arrivals, 0, 'a NO_PROXY host must not reach the proxy');
-    } finally { clearProxyEnv(); stopNetwork(); setRawConnectionHook(null); await closeSink(sink); }
+        strictEqual(origin.arrivals, 1, 'a NO_PROXY host must connect directly to the origin');
+    } finally { clearProxyEnv(); stopNetwork(); setRawConnectionHook(null); await Promise.all([closeSink(sink), closeSink(origin)]); }
 });
 
-Deno.test({ name: 'no_proxy lowercase also bypasses', timeout: 20000 }, async () => {
+Deno.test({ name: 'no_proxy lowercase also bypasses and reaches the matching origin', timeout: 20000 }, async () => {
     const sink = await startSink();
+    const origin = await startSink();
     try {
-        await withProxyEnv({ http_proxy: `http://127.0.0.1:${sink.port}`, no_proxy: 'example.invalid' });
-        await connectThroughHook('http://example.invalid/x').catch(() => undefined);
+        await withProxyEnv({ http_proxy: `http://127.0.0.1:${sink.port}`, no_proxy: '127.0.0.1' });
+        await connectThroughHook(`http://127.0.0.1:${origin.port}/x`);
+        await waitForSinkArrivals(origin, 1);
         strictEqual(sink.arrivals, 0, 'lowercase no_proxy must be honoured');
-    } finally { clearProxyEnv(); stopNetwork(); setRawConnectionHook(null); await closeSink(sink); }
+        strictEqual(origin.arrivals, 1, 'a lowercase no_proxy host must connect directly to the origin');
+    } finally { clearProxyEnv(); stopNetwork(); setRawConnectionHook(null); await Promise.all([closeSink(sink), closeSink(origin)]); }
 });
 
 Deno.test({ name: 'NO_PROXY that does not match still proxies', timeout: 20000 }, async () => {
@@ -394,22 +418,25 @@ Deno.test({ name: 'NO_PROXY that does not match still proxies', timeout: 20000 }
     } finally { clearProxyEnv(); stopNetwork(); setRawConnectionHook(null); await closeSink(sink); }
 });
 
-Deno.test('env NO_PROXY applies to a registry-sourced proxy', async () => {
-    if (!REGISTRY_PROXY) return; // needs a registry proxy to override
-    try {
-        await withProxyEnv({ NO_PROXY: 'example.invalid' });
-        let proxied = 0;
-        for (const hook of [getCnoCurlInitHook(), getCtsCurlInitHook()]) {
-            ok(hook);
-            for (const scheme of ['http', 'https']) {
-                const recorder = recordCurl();
-                hook(recorder.handle, new URL(`${scheme}://example.invalid/x`));
-                proxied += recorder.proxies.length;
-                if (recorder.proxies.length) strictEqual(recorder.options.get(curl.CURLOPT_NOPROXY), 'example.invalid');
+Deno.test({
+    name: 'env NO_PROXY applies to a configured registry-sourced proxy',
+    ignore: !REGISTRY_PROXY, // requires an enabled Windows registry proxy
+    fn: async () => {
+        try {
+            await withProxyEnv({ NO_PROXY: 'example.invalid' });
+            let proxied = 0;
+            for (const hook of [getCnoCurlInitHook(), getCtsCurlInitHook()]) {
+                ok(hook);
+                for (const scheme of ['http', 'https']) {
+                    const recorder = recordCurl();
+                    hook(recorder.handle, new URL(`${scheme}://example.invalid/x`));
+                    proxied += recorder.proxies.length;
+                    if (recorder.proxies.length) strictEqual(recorder.options.get(curl.CURLOPT_NOPROXY), 'example.invalid');
+                }
             }
-        }
-        ok(proxied, 'the registry proxy must still be in effect');
-    } finally { clearProxyEnv(); stopNetwork(); }
+            ok(proxied, 'the registry proxy must still be in effect');
+        } finally { clearProxyEnv(); stopNetwork(); }
+    },
 });
 
 Deno.test('stopNetwork clears hooks and the retained curl hook proxy', async () => {

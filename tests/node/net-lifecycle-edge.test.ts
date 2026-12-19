@@ -4,9 +4,10 @@
  */
 import { strictEqual, ok } from 'node:assert';
 import * as net from 'node:net';
+import process from 'node:process';
 import { close as closeServer, listenPort as listen } from '../_helpers/network';
-
-const delay = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+import { withTimeout } from '../_helpers/timeout.ts';
+import { withTempDir } from '../_helpers/temp.ts';
 
 Deno.test({
     name: "net: server.listen(p) then server.on('listening') still fires",
@@ -15,13 +16,17 @@ Deno.test({
     // `listen()` used to emit 'listening' INLINE, so this idiom — attaching the
     // handler on the line after listen() — never fired at all.
     const server = net.createServer();
-    let fired = false;
-    server.listen(0, '127.0.0.1');
-    server.on('listening', () => { fired = true; });
-    await delay(150);
-    strictEqual(fired, true);
-    strictEqual(server.listening, true);
-    await closeServer(server);
+    try {
+        server.listen(0, '127.0.0.1');
+        const listening = new Promise<void>((resolve, reject) => {
+            server.once('listening', resolve);
+            server.once('error', reject);
+        });
+        await withTimeout(listening, 2000, 'listening event did not fire after listen returned');
+        strictEqual(server.listening, true);
+    } finally {
+        await closeServer(server);
+    }
 });
 
 Deno.test({
@@ -123,7 +128,7 @@ Deno.test({
     });
 
     strictEqual(result.codes.length, 1);
-    strictEqual(typeof result.codes[0], 'string');
+    strictEqual(result.codes[0], 'ECONNRESET');
     strictEqual(result.hadError, true);
     await closeServer(server);
 });
@@ -137,17 +142,16 @@ Deno.test({
     const server = net.createServer((socket) => socket.on('error', () => { /* ignore */ }));
     const port = await listen(server);
 
-    const caught = await new Promise<boolean>((resolve) => {
+    const caughtOnNextTick = await new Promise<boolean>((resolve) => {
         const client = net.connect(port, '127.0.0.1');
         client.on('connect', () => {
-            let seen = false;
             client.destroy(Object.assign(new Error('boom'), { code: 'EBOOM' }));
-            client.on('error', () => { seen = true; });
-            setTimeout(() => resolve(seen), 120);
+            client.once('error', () => resolve(true));
+            process.nextTick(() => resolve(false));
         });
     });
 
-    strictEqual(caught, true);
+    strictEqual(caughtOnNextTick, true, 'the error must be emitted before the following nextTick callback');
     await closeServer(server);
 });
 
@@ -233,16 +237,17 @@ Deno.test({
     // listen(undefined) / listen(null) used to do nothing at all: no
     // 'listening', no 'error', a silent hang. Node binds an ephemeral port.
     const server = net.createServer();
-    const bound = await new Promise<number>((resolve, reject) => {
-        server.once('error', reject);
-        const timer = setTimeout(() => reject(new Error('listen(undefined) never settled')), 3000);
-        server.listen(undefined, '127.0.0.1', () => {
-            clearTimeout(timer);
-            resolve((server.address() as net.AddressInfo).port);
-        });
-    });
-    ok(bound > 0, 'must bind a real ephemeral port');
-    await closeServer(server);
+    try {
+        const bound = await withTimeout(new Promise<number>((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(undefined, '127.0.0.1', () => {
+                resolve((server.address() as net.AddressInfo).port);
+            });
+        }), 3000, 'listen(undefined) never settled');
+        ok(bound > 0, 'must bind a real ephemeral port');
+    } finally {
+        if (server.listening) await closeServer(server);
+    }
 });
 
 Deno.test({
@@ -250,20 +255,32 @@ Deno.test({
     timeout: 10000,
 }, async () => {
     // Guards the numeric-string coercion added for listen('8080'): it must not
-    // reach an explicit `path`, or listen({path:'8080'}) would silently bind TCP
-    // port 8080 instead of a pipe named "8080".
-    const server = net.createServer();
-    const outcome = await new Promise<string>((resolve) => {
-        const timer = setTimeout(() => resolve('nothing'), 2500);
-        server.once('error', () => { clearTimeout(timer); resolve('error'); });
-        server.listen({ path: '8080' }, () => {
-            clearTimeout(timer);
-            const addr = server.address();
-            resolve(typeof addr === 'string' ? 'pipe:' + addr : 'TCP:' + JSON.stringify(addr));
-        });
+    // reach an explicit `path`, or listen({path:'0'}) would silently bind an
+    // ephemeral TCP port instead of a pipe named "0". Use a private cwd because
+    // a successful POSIX bind creates a filesystem socket at this relative path.
+    await withTempDir('net-numeric-path', async (root) => {
+        const previousCwd = Deno.cwd();
+        const server = net.createServer();
+        try {
+            Deno.chdir(root);
+            const outcome = await withTimeout(new Promise<{ kind: 'error'; code?: string } | { kind: 'listening' }>((resolve) => {
+                server.once('error', error => resolve({ kind: 'error', code: error.code }));
+                server.once('listening', () => resolve({ kind: 'listening' }));
+                server.listen({ path: '0' });
+            }), 2500, "listen({ path: '0' }) did not emit error or listening");
+            if (Deno.build.os === 'windows') {
+                strictEqual(outcome.kind, 'error', 'an unqualified Windows pipe path must not become TCP port 0');
+                if (outcome.kind === 'error') strictEqual(outcome.code, 'EACCES');
+            } else {
+                strictEqual(outcome.kind, 'listening', 'a POSIX pipe path should bind successfully');
+                strictEqual(server.address(), '0', 'an explicit pipe path must remain a string address');
+            }
+        } finally {
+            try {
+                if (server.listening) await closeServer(server);
+            } finally {
+                Deno.chdir(previousCwd);
+            }
+        }
     });
-    // Either the bogus pipe name is rejected by the OS, or it binds as a pipe —
-    // but it must never come back as a TCP AddressInfo.
-    ok(!outcome.startsWith('TCP:'), `path must not become a TCP port (got ${outcome})`);
-    try { server.close(); } catch { /* may never have listened */ }
 });

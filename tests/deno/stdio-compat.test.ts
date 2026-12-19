@@ -421,9 +421,24 @@ Deno.test({
     },
 });
 
+function hasWindowsConsoleOutput(): boolean {
+    if (Deno.build.os !== 'windows') return false;
+    try {
+        const fd = fs.openSync('CONOUT$', 'r+');
+        fs.closeSync(fd);
+        return true;
+    } catch (error) {
+        const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
+        if (code === 'ENOENT' || code === 'ENXIO' || code === 'ENODEV') return false;
+        throw error;
+    }
+}
+
+const windowsConsoleOutputAvailable = hasWindowsConsoleOutput();
+
 Deno.test({
-    name: 'deno FsFile: Windows TTY retains the descriptor owned by libuv',
-    ignore: Deno.build.os !== 'windows',
+    name: 'deno FsFile: Windows TTY retains the descriptor owned by libuv when a console is attached',
+    ignore: !windowsConsoleOutputAvailable,
     fn: async () => {
         // CONOUT$ must be opened for reading too: libuv's handle probe calls
         // GetConsoleMode, which needs GENERIC_READ, so a write-only console

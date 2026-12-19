@@ -38,8 +38,12 @@ function brotliNativeAvailable(): boolean {
     }
 }
 
-Deno.test('zlib: brotli compress then decompress round-trips', () => {
-    if (!brotliNativeAvailable()) return;
+const BROTLI_AVAILABLE = brotliNativeAvailable();
+
+Deno.test({
+    name: 'zlib: brotli compress then decompress round-trips',
+    ignore: !BROTLI_AVAILABLE,
+}, () => {
     const s = 'brotli payload ' + 'x'.repeat(200);
     const c = zlib.brotliCompressSync(encodeUtf8(s));
     ok(Buffer.isBuffer(c));
@@ -55,8 +59,10 @@ for (const [name, useFactory] of [
     ['BrotliCompress and BrotliDecompress classes stream data', false],
     ['Brotli streams preserve state across input chunks', true],
 ] as const) {
-    Deno.test(`zlib upstream: ${name}`, async () => {
-        if (!brotliNativeAvailable()) return;
+    Deno.test({
+        name: `zlib upstream: ${name}`,
+        ignore: !BROTLI_AVAILABLE,
+    }, async () => {
         const compress = useFactory
             ? zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
             : new zlib.BrotliCompress();
@@ -153,8 +159,10 @@ Deno.test('zlib: streaming gunzip pipeline finishes split gzip payload', async (
     strictEqual(Buffer.concat(chunks).toString('utf8'), 'streamed-ok');
 });
 
-Deno.test('zlib upstream: BrotliDecompress accepts a split compressed frame', async () => {
-    if (!brotliNativeAvailable()) return;
+Deno.test({
+    name: 'zlib upstream: BrotliDecompress accepts a split compressed frame',
+    ignore: !BROTLI_AVAILABLE,
+}, async () => {
     const compressed = zlib.brotliCompressSync('split-brotli-payload');
     const decompress = zlib.createBrotliDecompress();
     const output = collectOutput(decompress);
@@ -207,8 +215,10 @@ Deno.test('zlib upstream: advanced options apply or fail explicitly', () => {
     throws(() => zlib.createInflate({ windowBits: 12 }), /windowBits/);
 });
 
-Deno.test('zlib upstream: Brotli validates operations and passes large-window params', () => {
-    if (!brotliNativeAvailable()) return;
+Deno.test({
+    name: 'zlib upstream: Brotli validates operations and passes large-window params',
+    ignore: !BROTLI_AVAILABLE,
+}, () => {
     throws(() => zlib.createBrotliCompress({ flush: zlib.constants.Z_FULL_FLUSH }), RangeError);
     throws(() => zlib.brotliCompressSync('x', { finishFlush: 9 }), RangeError);
 

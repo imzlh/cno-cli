@@ -4,9 +4,11 @@ import type { ExecException, ForkOptions } from 'node:child_process';
 import { Buffer } from 'node:buffer';
 import { getEventListeners } from 'node:events';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import * as fs from 'node:fs';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withTempDir } from '../_helpers/temp.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 const nativeError = import.meta.use('error');
 
@@ -311,6 +313,253 @@ Deno.test({ name: 'child_process: spawnSync accepts options as second argument a
     strictEqual(result.stdout, 'shell-ok');
 });
 
+Deno.test({
+    name: 'child_process: spawnSync resolves PATH and applies cwd/env to no-shebang files',
+    ignore: Deno.build.os === 'windows',
+    timeout: 10000,
+}, async () => {
+    await withTempDir('child-process-spawn-sync-path', (root) => {
+        const bin = join(root, 'bin');
+        fs.mkdirSync(bin);
+        const script = join(bin, 'cno-spawn-sync-path');
+        fs.writeFileSync(script, 'printf "%s:%s" "$PWD" "$CNO_SPAWN_SYNC_VALUE"\n');
+        fs.chmodSync(script, 0o755);
+
+        const result = spawnSync('cno-spawn-sync-path', [], {
+            cwd: root,
+            env: { PATH: bin, CNO_SPAWN_SYNC_VALUE: 'explicit' },
+            encoding: 'utf8',
+        });
+        strictEqual(result.status, 0,
+            'status=' + result.status + ' signal=' + (result.signal ?? 'none') +
+            ' error=' + (result.error?.message ?? 'none'));
+        strictEqual(result.stdout, root + ':explicit');
+    });
+});
+
+Deno.test({
+    name: 'child_process: spawnSync keeps a fatal PATH error after an earlier EACCES',
+    ignore: Deno.build.os === 'windows',
+    timeout: 10000,
+}, () => withTempDir('child-process-spawn-sync-path-errors', (root) => {
+    const denied = join(root, 'denied');
+    const loop = join(root, 'loop');
+    const command = 'cno-spawn-sync-path-error';
+    fs.mkdirSync(denied);
+    fs.mkdirSync(loop);
+    const deniedCommand = join(denied, command);
+    fs.writeFileSync(deniedCommand, 'exit 0\n');
+    fs.chmodSync(deniedCommand, 0o644);
+    fs.symlinkSync(command, join(loop, command));
+
+    const result = spawnSync(command, [], {
+        cwd: root,
+        env: { PATH: `${denied}:${loop}` },
+        encoding: 'utf8',
+    });
+    const error = result.error as NodeJS.ErrnoException | undefined;
+    strictEqual(result.status, null, `status=${result.status} signal=${result.signal ?? 'none'} stdout=${result.stdout}`);
+    strictEqual(error?.code, 'ELOOP', error?.message ?? 'spawnSync should report the fatal PATH error');
+}));
+
+Deno.test({
+    name: 'child_process: spawnSync skips overlong PATH entries',
+    ignore: Deno.build.os === 'windows',
+    timeout: 10000,
+}, () => withTempDir('child-process-spawn-sync-long-path', (root) => {
+    const bin = join(root, 'bin');
+    const command = 'cno-spawn-sync-after-long-path';
+    fs.mkdirSync(bin);
+    const script = join(bin, command);
+    fs.writeFileSync(script, '#!/bin/sh\nprintf path-ok\n');
+    fs.chmodSync(script, 0o755);
+
+    const result = spawnSync(command, [], {
+        cwd: root,
+        env: { PATH: `${'x'.repeat(8192)}:${bin}` },
+        encoding: 'utf8',
+    });
+    strictEqual(result.status, 0,
+        `status=${result.status} error=${result.error?.code ?? 'none'}: ${result.error?.message ?? ''}`);
+    strictEqual(result.stdout, 'path-ok');
+}));
+
+Deno.test({
+    name: 'child_process: inherited async spawn stays coherent during Worker env churn',
+    ignore: Deno.build.os === 'windows',
+    timeout: 20000,
+}, async () => {
+    const suffix = `${process.pid}_${Date.now()}`;
+    const stableKey = `CNO_ENV_SPAWN_STABLE_${suffix}`;
+    const generationKey = `CNO_ENV_SPAWN_GENERATION_${suffix}`;
+    const churnKeys = Array.from({ length: 16 }, (_, index) => `CNO_ENV_SPAWN_CHURN_${suffix}_${index}`);
+    const keys = [stableKey, generationKey, ...churnKeys];
+    const previous = keys.map((key) => ({
+        key,
+        present: Object.hasOwn(process.env, key),
+        value: process.env[key],
+    }));
+    const childProcesses: Array<{ child: ReturnType<typeof spawn>; closed: Promise<void> }> = [];
+    const envControl = new Int32Array(new SharedArrayBuffer(16));
+    let worker: Worker | undefined;
+
+    try {
+        process.env[stableKey] = `stable-${suffix}`;
+        worker = new Worker(`
+            const { parentPort } = require('node:worker_threads');
+            const { workerData } = require('node:worker_threads');
+            const env = process.env;
+            const keys = ${JSON.stringify(churnKeys)};
+            const generationKey = ${JSON.stringify(generationKey)};
+            const control = new Int32Array(workerData);
+            parentPort.postMessage('ready');
+            parentPort.once('message', (message) => {
+                if (message !== 'start') return;
+                parentPort.postMessage('churning');
+                while (Atomics.load(control, 0) === 0) {
+                    if (Atomics.load(control, 1) === 0) {
+                        Atomics.wait(control, 1, 0, 100);
+                        continue;
+                    }
+                    const generation = Atomics.load(control, 2);
+                    for (const key of keys) {
+                        const value = String(generation);
+                        env[key] = value;
+                        if (env[key] !== value) throw new Error('process.env write did not take effect');
+                        delete env[key];
+                        if (env[key] !== undefined) throw new Error('process.env delete did not take effect');
+                    }
+                    const marker = 'generation-' + generation;
+                    env[generationKey] = marker;
+                    if (env[generationKey] !== marker) throw new Error('process.env generation marker write did not take effect');
+                    Atomics.store(control, 2, generation + 1);
+                    Atomics.notify(control, 2);
+                    while (Atomics.load(control, 0) === 0 && Atomics.load(control, 3) === generation) {
+                        Atomics.wait(control, 3, generation, 100);
+                    }
+                }
+                parentPort.postMessage('done:' + Atomics.load(control, 2));
+            });
+        `, { eval: true, workerData: envControl.buffer });
+
+        const waitForWorker = (accept: (message: unknown) => boolean): Promise<unknown> => new Promise((resolve, reject) => {
+            const onMessage = (message: unknown) => {
+                if (!accept(message)) return;
+                cleanup();
+                resolve(message);
+            };
+            const onError = (error: Error) => { cleanup(); reject(error); };
+            const onExit = (code: number) => { cleanup(); reject(new Error(`environment worker exited early: ${code}`)); };
+            const cleanup = () => {
+                worker?.off('message', onMessage);
+                worker?.off('error', onError);
+                worker?.off('exit', onExit);
+            };
+            worker!.on('message', onMessage);
+            worker!.once('error', onError);
+            worker!.once('exit', onExit);
+        });
+
+        await withTimeout(waitForWorker((message) => message === 'ready'), 5000, 'environment worker did not start');
+        const completed = waitForWorker((message) => typeof message === 'string' && message.startsWith('done:'));
+        completed.catch(() => {});
+        const churning = waitForWorker((message) => message === 'churning');
+        worker.postMessage('start');
+        await withTimeout(churning, 5000, 'environment worker did not enter its churn loop');
+        Atomics.store(envControl, 1, 1);
+        Atomics.notify(envControl, 1);
+
+        const churnDeadline = Date.now() + 5000;
+        const waitForChurnAfter = (previous: number): number => {
+            let rounds = Atomics.load(envControl, 2);
+            while (rounds <= previous) {
+                const remaining = churnDeadline - Date.now();
+                if (remaining <= 0 || Atomics.wait(envControl, 2, rounds, remaining) === 'timed-out') {
+                    throw new Error('environment worker did not complete another mutation round');
+                }
+                rounds = Atomics.load(envControl, 2);
+            }
+            return rounds;
+        };
+
+        let rounds = waitForChurnAfter(0);
+
+        const script = `process.stdout.write(JSON.stringify({ stable: process.env[${JSON.stringify(stableKey)}], generation: process.env[${JSON.stringify(generationKey)}] }));`;
+        const spawnInheritedProbe = () => {
+            const result = new Promise<{ stable?: string; generation?: string }>((resolve, reject) => {
+                const child = spawn(process.execPath, ['-e', script], {
+                    stdio: ['ignore', 'pipe', 'pipe'],
+                });
+                let resolveClosed!: () => void;
+                const closed = new Promise<void>((resolveClose) => { resolveClosed = resolveClose; });
+                child.once('close', () => resolveClosed());
+                childProcesses.push({ child, closed });
+                let stdout = '';
+                let stderr = '';
+                child.stdout?.on('data', (chunk) => { stdout += decodeUtf8(chunk); });
+                child.stderr?.on('data', (chunk) => { stderr += decodeUtf8(chunk); });
+                child.once('error', reject);
+                child.once('close', (code, signal) => {
+                    if (code !== 0 || signal !== null) {
+                        reject(new Error(`inherited child failed: code=${code}, signal=${signal}, stderr=${stderr}`));
+                        return;
+                    }
+                    try {
+                        resolve(JSON.parse(stdout) as { stable?: string; generation?: string });
+                    } catch (error) {
+                        reject(error);
+                    }
+                });
+            });
+            result.catch(() => {});
+            return result;
+        };
+
+        const probeResults: Array<Promise<{ stable?: string; generation?: string }>> = [];
+        for (let i = 0; i < 8; i++) {
+            const generation = rounds - 1;
+            const marker = `generation-${generation}`;
+            strictEqual(process.env[generationKey], marker);
+            probeResults.push(spawnInheritedProbe());
+            if (i < 7) {
+                Atomics.store(envControl, 3, rounds);
+                Atomics.notify(envControl, 3);
+                rounds = waitForChurnAfter(rounds);
+            }
+        }
+        Atomics.store(envControl, 0, 1);
+        Atomics.notify(envControl, 0);
+        Atomics.notify(envControl, 3);
+        const [probes, completion] = await Promise.all([
+            withTimeout(Promise.all(probeResults), 12000, 'inherited children did not finish during environment churn'),
+            withTimeout(completed, 5000, 'environment worker did not stop'),
+        ]);
+        strictEqual(Number(String(completion).slice('done:'.length)), 8, 'environment worker must complete one mutation round per child snapshot');
+        deepStrictEqual(probes, Array.from({ length: 8 }, (_, generation) => ({
+            stable: `stable-${suffix}`,
+            generation: `generation-${generation}`,
+        })));
+    } finally {
+        if (worker) {
+            Atomics.store(envControl, 0, 1);
+            Atomics.notify(envControl, 0);
+            try { await worker.terminate(); } catch {}
+        }
+        const pendingClose: Promise<void>[] = [];
+        for (const { child, closed } of childProcesses) {
+            if (child.exitCode === null && child.signalCode === null) {
+                try { child.kill('SIGKILL'); } catch {}
+            }
+            pendingClose.push(closed);
+        }
+        try { await withTimeout(Promise.all(pendingClose), 1000, 'inherited children did not close after cleanup'); } catch {}
+        for (const { key, present, value } of previous) {
+            if (present) process.env[key] = value!;
+            else delete process.env[key];
+        }
+    }
+});
+
 Deno.test({ name: 'child_process: spawnSync stdio array undefined defaults to pipe', timeout: 10000 }, () => {
     const { cmd, args } = tinyChild(
         'printf hello; printf world >&2',
@@ -323,7 +572,7 @@ Deno.test({ name: 'child_process: spawnSync stdio array undefined defaults to pi
     });
     const error = r.error as NodeJS.ErrnoException | undefined;
     strictEqual(r.status, 0,
-        `status=${r.status} error=${error?.code ?? 'none'}: ${error?.message ?? ''}; stdout=${String(r.stdout)}; stderr=${String(r.stderr)}`);
+        `status=${r.status} signal=${r.signal ?? 'none'} error=${error?.code ?? 'none'}: ${error?.message ?? ''}; stdout=${String(r.stdout)}; stderr=${String(r.stderr)}`);
     strictEqual(r.stdout, 'hello');
     strictEqual(r.stderr, 'world');
 });
@@ -979,7 +1228,7 @@ Deno.test({ name: 'child_process upstream: spawn supports ipc stdio entry outsid
             process.send('hahah');
         `);
 
-        const child = spawn(process.execPath, [script], {
+        const child = spawn(process.execPath, ['--no-lock', script], {
             stdio: ['ipc', 'ignore', 'ignore'],
             env: { ...process.env, CTS_DISABLE_CACHE: 'true' },
         });
@@ -1020,7 +1269,7 @@ Deno.test({ name: 'child_process upstream: spawn exposes extra pipe stdio entrie
             pipe.startRead();
         `);
 
-        const child = spawn(process.execPath, [script], {
+        const child = spawn(process.execPath, ['--no-lock', script], {
             stdio: ['ignore', 'ignore', 'inherit', 'ignore', 'pipe'],
             env: { ...process.env, CTS_DISABLE_CACHE: 'true' },
         });

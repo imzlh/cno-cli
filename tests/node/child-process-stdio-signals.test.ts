@@ -15,6 +15,14 @@ import { scriptIn } from '../_helpers/child-script';
 import { withTempDir } from '../_helpers/temp.ts';
 
 const isWindows = Deno.build.os === 'windows';
+const WINDOWS_REQUIRED_ENV_VARS = ['PATH', 'SYSTEMROOT', 'TEMP', 'WINDIR'] as const;
+
+function assertWindowsRequiredEnvPresent(got: Record<string, boolean>): void {
+    const parentNames = new Set(Object.keys(Deno.env.toObject()).map(name => name.toUpperCase()));
+    for (const name of WINDOWS_REQUIRED_ENV_VARS) {
+        strictEqual(got[name], parentNames.has(name), `${name} presence must match the Windows parent environment`);
+    }
+}
 
 /** Child that writes the 256 byte values 0x00..0xff to stdout. */
 const BYTES256 = 'const b=Buffer.alloc(256);for(let i=0;i<256;i++)b[i]=i;require("fs").writeSync(1,b);';
@@ -532,9 +540,9 @@ Deno.test({ name: 'child_process: env keys differing only in case are deduplicat
     }
 });
 
-Deno.test({ name: 'child_process: spawnSync with an explicit env still gives the child PATH and SYSTEMROOT', timeout: 20000 }, async () => {
+Deno.test({ name: 'child_process: spawnSync with an explicit env still gives the child Windows required variables', timeout: 20000 }, async () => {
     if (!isWindows) return;
-    const script = 'const k=["PATH","SYSTEMROOT","TEMP","WINDIR"];const o={};'
+    const script = `const k=${JSON.stringify(WINDOWS_REQUIRED_ENV_VARS)};const o={};`
         + 'for(const n of k)o[n]=Object.keys(process.env).some((e)=>e.toUpperCase()===n);'
         + 'process.stdout.write(JSON.stringify(o));';
     // libuv merges these from the parent on every spawn with an explicit env
@@ -545,9 +553,26 @@ Deno.test({ name: 'child_process: spawnSync with an explicit env still gives the
         const r = spawnSync(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', env });
         strictEqual(r.status, 0, `status ${r.status} err=${r.error?.message ?? ''}`);
         const got = JSON.parse(r.stdout as string) as Record<string, boolean>;
-        strictEqual(got.PATH, true, `PATH missing for env ${JSON.stringify(env)}`);
-        strictEqual(got.SYSTEMROOT, true, `SYSTEMROOT missing for env ${JSON.stringify(env)}`);
+        assertWindowsRequiredEnvPresent(got);
     }
+});
+
+Deno.test({ name: 'child_process: async spawn with an explicit env still gets Windows required variables', timeout: 20000, ignore: !isWindows }, async () => {
+    const script = `const k=${JSON.stringify(WINDOWS_REQUIRED_ENV_VARS)};const o={};`
+        + 'for(const n of k)o[n]=Object.keys(process.env).some((e)=>e.toUpperCase()===n);'
+        + 'process.stdout.write(JSON.stringify(o));';
+    const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'], env: {} });
+        const stdout: string[] = [];
+        const stderr: string[] = [];
+        child.stdout?.on('data', data => stdout.push(String(data)));
+        child.stderr?.on('data', data => stderr.push(String(data)));
+        child.once('error', reject);
+        child.once('close', code => resolve({ code, stdout: stdout.join(''), stderr: stderr.join('') }));
+    });
+    strictEqual(result.code, 0, result.stderr);
+    const got = JSON.parse(result.stdout) as Record<string, boolean>;
+    assertWindowsRequiredEnvPresent(got);
 });
 
 Deno.test({ name: 'child_process: env null becomes the string "null" and undefined is dropped', timeout: 20000 }, async () => {
@@ -561,7 +586,7 @@ Deno.test({ name: 'child_process: env null becomes the string "null" and undefin
     });
     const error = r.error as NodeJS.ErrnoException | undefined;
     strictEqual(r.status, 0,
-        `status=${r.status} error=${error?.code ?? 'none'}: ${error?.message ?? ''}; stdout=${String(r.stdout)}; stderr=${String(r.stderr)}`);
+        `status=${r.status} signal=${r.signal ?? 'none'} error=${error?.code ?? 'none'}: ${error?.message ?? ''}; stdout=${String(r.stdout)}; stderr=${String(r.stderr)}`);
     strictEqual(r.stdout, 'false:true:null:ok');
 });
 

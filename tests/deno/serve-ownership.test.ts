@@ -96,7 +96,10 @@ Deno.test('Deno.serve: shutdown releases an empty POST and closes upgraded socke
             socket.onmessage = event => echo.resolve(event.data);
             socket.onerror = echo.reject;
             strictEqual(await withTimeout(echo.promise, 2000), message);
-            if (message === 'first') socket.close();
+            if (message === 'first') {
+                socket.close();
+                await withTimeout(closed[0], 2000, 'first WebSocket did not finish its client close');
+            }
         }
         await withTimeout(server.shutdown(), 2000, 'upgraded server did not drain');
         const [first, second] = await withTimeout(Promise.all(closed), 2000, 'WebSocket transport remained open');

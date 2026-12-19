@@ -89,6 +89,25 @@ function canListenTcp(): Promise<boolean> {
     return canListenTcpPromise;
 }
 
+function hasOpenSsl(): boolean {
+    try {
+        const result = new Deno.Command('openssl', {
+            args: ['version'],
+            stdout: 'null',
+            stderr: 'piped',
+        }).outputSync();
+        if (!result.success) {
+            throw new Error(`openssl version failed (exit ${result.code}): ${new TextDecoder().decode(result.stderr)}`);
+        }
+        return true;
+    } catch (error) {
+        if (error instanceof Deno.errors.NotFound) return false;
+        throw error;
+    }
+}
+
+const TLS_FIXTURE_AVAILABLE = await canListenTcp() && hasOpenSsl();
+
 /** A failure we can attribute; retrying it would only convert it into a timeout. */
 class DefinitiveError extends Error {}
 
@@ -681,8 +700,11 @@ Deno.test({
     }
 });
 
-Deno.test({ name: 'deno: cno serve --cert/--key completes a TLS handshake with the pinned CA', timeout: SPAWN_TEST_TIMEOUT_MS }, async () => {
-    if (!await canListenTcp()) return;
+Deno.test({
+    name: 'deno: cno serve --cert/--key completes a TLS handshake with the pinned CA',
+    ignore: !TLS_FIXTURE_AVAILABLE,
+    timeout: SPAWN_TEST_TIMEOUT_MS,
+}, async () => {
     const dir = await Deno.makeTempDir();
     let target: Target | undefined;
     let conn: Deno.TlsConn | null = null;
@@ -695,10 +717,17 @@ Deno.test({ name: 'deno: cno serve --cert/--key completes a TLS handshake with t
                 '-subj', '/CN=127.0.0.1',
                 '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost',
                 '-keyout', `${dir}/key.pem`, '-out', `${dir}/cert.pem`],
-            stdout: 'null',
-            stderr: 'null',
+            stdout: 'piped',
+            stderr: 'piped',
         }).output();
-        if (!gen.success) return;
+        if (!gen.success) {
+            const decoder = new TextDecoder();
+            throw new Error([
+                `openssl req failed (exit ${gen.code})`,
+                decoder.decode(gen.stdout).trim(),
+                decoder.decode(gen.stderr).trim(),
+            ].filter(Boolean).join('\n'));
+        }
         const caCerts = [new TextDecoder().decode(await Deno.readFile(`${dir}/cert.pem`))];
         target = startTarget([
             'serve', `--port=${PORT}`, `--cert=${dir}/cert.pem`, `--key=${dir}/key.pem`, CLI_TARGET,

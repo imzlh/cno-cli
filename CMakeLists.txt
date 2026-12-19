@@ -86,6 +86,9 @@ set(CJS_BLOB_C "${_BLOB_C}" CACHE INTERNAL
 # ── circu.js ──────────────────────────────────────────────────────────────────
 set(CJS_USE_SYMBOL_INTERNAL ON CACHE BOOL "" FORCE)
 set(ENABLE_ASAN OFF CACHE BOOL "" FORCE)
+if(WIN32)
+    set(CJS_NODEAPI_HOST_MODULE_NAME "cno.exe")
+endif()
 if(NOT CNO_WITH_BROTLI)
     # circu.js discovers Brotli automatically. Normal empty variables suppress
     # its find_* calls, even when a previous configure cached system libraries.
@@ -329,7 +332,17 @@ if(WIN32)
         DEPENDS "${_CNO_BIN}"
         COMMENT "Stage runtime DLLs"
         VERBATIM)
+    set(_NODEAPI_HOST_BIN "${_STAGE_DIR}/lib/cno/node.exe")
+    add_custom_command(
+        OUTPUT "${_NODEAPI_HOST_BIN}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_STAGE_DIR}/lib/cno"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "$<TARGET_FILE:cno-nodeapi-host>" "${_NODEAPI_HOST_BIN}"
+        DEPENDS cno-nodeapi-host
+        COMMENT "Stage private Node-API host shim"
+        VERBATIM)
 else()
+    set(_NODEAPI_HOST_BIN "")
     add_custom_command(
         OUTPUT  "${_DLL_STAMP}"
         COMMAND "${CMAKE_COMMAND}" -E touch "${_DLL_STAMP}"
@@ -357,7 +370,7 @@ endif()
 
 # ── Umbrella target ───────────────────────────────────────────────────────────
 add_custom_target(cno ALL
-    DEPENDS "${_DLL_STAMP}" ${_STAGED_EXTS}
+    DEPENDS "${_DLL_STAMP}" ${_NODEAPI_HOST_BIN} ${_STAGED_EXTS}
     COMMENT "cno staged at ${_STAGE_DIR}")
 
 # ── Install ───────────────────────────────────────────────────────────────────
@@ -370,6 +383,7 @@ if(WIN32)
     install(DIRECTORY "${_STAGE_DIR}/"
             DESTINATION "${CMAKE_INSTALL_BINDIR}"
             FILES_MATCHING PATTERN "*.dll")
+    install(FILES "${_NODEAPI_HOST_BIN}" DESTINATION "${CMAKE_INSTALL_LIBDIR}/cno")
 endif()
 
 # ── Status ────────────────────────────────────────────────────────────────────

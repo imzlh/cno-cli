@@ -24,8 +24,9 @@
  * stall branch *alone* would have converted the hang into a guaranteed write failure on
  * every server socket. Both halves are pinned here.
  */
-import { strictEqual, ok } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok } from 'node:assert';
 import { TcpSocket, type SocketTransport } from '@cnojs/http/socket';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -203,17 +204,48 @@ Deno.test({
     const s = new TcpSocket(srvRaw as never);
     try {
         s.onReadable(() => { /* */ }, () => { /* */ });   // native startRead() is now active
-        s.sslPipe = stubPipe({ write: () => 0, getOutput: () => null }) as never;
-        void cliRaw.write(enc('PEER-BYTES'));
+        let peerInput = new Uint8Array(0);
+        let receivedPeerInput = false;
+        let writeAttempts = 0;
+        let cipherOutput: Uint8Array | undefined;
+        let observeFirstWriteAttempt!: () => void;
+        const firstWriteAttempt = new Promise<void>(resolve => { observeFirstWriteAttempt = resolve; });
+        s.sslPipe = stubPipe({
+            write(data: Uint8Array) {
+                writeAttempts++;
+                if (!receivedPeerInput) {
+                    if (writeAttempts === 1) observeFirstWriteAttempt();
+                    return 0;
+                }
+                cipherOutput = enc('<' + dec(data) + '>');
+                return data.length;
+            },
+            getOutput() {
+                const output = cipherOutput;
+                cipherOutput = undefined;
+                return output ? output.buffer as ArrayBuffer : null;
+            },
+            feed(data: Uint8Array) {
+                const received = new Uint8Array(peerInput.length + data.length);
+                received.set(peerInput);
+                received.set(data, peerInput.length);
+                peerInput = received;
+                receivedPeerInput = true;
+                return data.length;
+            },
+        }) as never;
+        const appWrite = s.write(enc('APP-DATA'));
+        await withTimeout(firstWriteAttempt, 3000, 'TLS write did not enter its first stall');
+        strictEqual(writeAttempts, 1, 'the first TLS write must stall before peer input arrives');
 
-        const verdict = await Promise.race([
-            s.write(enc('APP-DATA')).then(() => 'resolved', (e: Error & { code?: string }) => 'rejected:' + (e.code ?? e.message)),
-            new Promise<string>(r => setTimeout(() => r('pending'), 3000)),
-        ]);
-        ok(
-            !String(verdict).includes('startRead already in progress'),
-            `the stall path must not race the streaming reader, got: ${verdict}`,
-        );
+        await withTimeout(cliRaw.write(enc('PEER-BYTES')), 3000, 'peer input write');
+        await withTimeout(appWrite, 3000, 'TLS write did not resume after peer input');
+        strictEqual(dec(peerInput), 'PEER-BYTES', 'the active reader must deliver peer input');
+        strictEqual(writeAttempts, 2, 'the stalled TLS write must retry after peer input');
+
+        const output = new Uint8Array(64);
+        const outputLength = await withTimeout(cliRaw.read(output), 3000, 'TLS output was not readable by the peer');
+        deepStrictEqual(output.subarray(0, outputLength), enc('<APP-DATA>'));
     } finally {
         try { s.close(); } catch { /* */ }
         try { cliRaw.close(); } catch { /* */ }

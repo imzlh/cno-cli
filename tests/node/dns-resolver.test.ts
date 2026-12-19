@@ -99,15 +99,28 @@ function makeResponse(request: Uint8Array): Uint8Array {
     return joinBytes([header, request.slice(12, question.questionEnd), ...records]);
 }
 
-function unavailable(error: unknown): boolean {
+function unsupportedSocketBind(error: unknown): boolean {
     const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
-    const message = error instanceof Error ? error.message : String(error);
-    return code === 'EPERM' || code === 'EACCES' || code === 'ENOSYS' || code === 'ENOTSUP'
-        || message.includes('EPERM') || message.includes('EACCES');
+    return code === 'EPERM' || code === 'EACCES' || code === 'ENOSYS' || code === 'ENOTSUP';
 }
+
+function probeDnsFixture(): boolean {
+    let socket: Deno.DatagramConn;
+    try {
+        socket = Deno.listenDatagram({ transport: 'udp', hostname: '127.0.0.1', port: 0 });
+    } catch (error) {
+        if (unsupportedSocketBind(error)) return false;
+        throw error;
+    }
+    socket.close();
+    return true;
+}
+
+const DNS_FIXTURE_AVAILABLE = probeDnsFixture();
 
 interface FixtureServer {
     port: number;
+    pump: Promise<void>;
     close: () => void;
     requestCount: () => number;
 }
@@ -116,54 +129,46 @@ async function startServer(respond = true): Promise<FixtureServer> {
     const socket = Deno.listenDatagram({ transport: 'udp', hostname: '127.0.0.1', port: 0 });
     let running = true;
     let requests = 0;
-    void (async () => {
+    const pump = (async () => {
         while (running) {
             try {
                 const [request, remote] = await socket.receive();
                 requests++;
                 const response = makeResponse(request);
                 if (respond && response.length > 0) await socket.send(response, remote);
-            } catch {
+            } catch (error) {
+                if (running) throw error;
                 return;
             }
         }
     })();
     return {
         port: socket.addr.port,
+        pump,
         requestCount: () => requests,
         close: () => { running = false; socket.close(); },
     };
 }
 
 async function withServer(run: (server: FixtureServer) => Promise<void>): Promise<void> {
-    let server: FixtureServer | undefined;
+    const server = await startServer();
     try {
-        server = await startServer();
-        await run(server);
-    } catch (error) {
-        if (!unavailable(error)) throw error;
+        await Promise.race([run(server), server.pump]);
     } finally {
-        server?.close();
+        server.close();
+        await server.pump;
     }
 }
 
-Deno.test({ name: 'dns Resolver uses its configured IPv4 port and shapes common records', timeout: 10000 }, async () => {
-    let server: FixtureServer;
-    try {
-        server = await startServer();
-    } catch (error) {
-        if (unavailable(error)) return;
-        throw error;
-    }
-
+Deno.test({ name: 'dns Resolver uses its configured IPv4 port and shapes common records', ignore: !DNS_FIXTURE_AVAILABLE, timeout: 10000 }, async () => {
     const previous = dns.getServers();
     try {
-        const resolver = new dnsp.Resolver({ timeout: 500 });
-        resolver.setServers([`127.0.0.1:${server.port}`]);
-        strictEqual(resolver.getServers()[0], `127.0.0.1:${server.port}`);
-        deepStrictEqual(dns.getServers(), previous);
+        await withServer(async server => {
+            const resolver = new dnsp.Resolver({ timeout: 500 });
+            resolver.setServers([`127.0.0.1:${server.port}`]);
+            strictEqual(resolver.getServers()[0], `127.0.0.1:${server.port}`);
+            deepStrictEqual(dns.getServers(), previous);
 
-        try {
             deepStrictEqual(await resolver.resolve4('fixture.test', { ttl: true }), [{ address: '203.0.113.7', ttl: 321 }]);
             deepStrictEqual(await resolver.resolve4('high-ttl.test', { ttl: true }), [{ address: '203.0.113.7', ttl: 0xffffffff }]);
             deepStrictEqual(await resolver.resolve6('fixture.test'), ['2001:db8::7']);
@@ -182,17 +187,13 @@ Deno.test({ name: 'dns Resolver uses its configured IPv4 port and shapes common 
             await rejects(resolver.resolve4('missing.test'), { code: 'ENOTFOUND', syscall: 'queryA' });
             await rejects(resolver.resolve4('empty.test'), { code: 'ENODATA' });
             await rejects(resolver.resolveTxt('malformed.test'), { code: 'EBADRESP' });
-        } catch (error) {
-            if (unavailable(error)) return;
-            throw error;
-        }
+        });
     } finally {
-        server.close();
         dns.setServers(previous);
     }
 });
 
-Deno.test({ name: 'dns Resolver cancel and timeout settle promises', timeout: 10000 }, () => withServer(async server => {
+Deno.test({ name: 'dns Resolver cancel and timeout settle promises', ignore: !DNS_FIXTURE_AVAILABLE, timeout: 10000 }, () => withServer(async server => {
     const resolver = new dnsp.Resolver({ timeout: 30 });
     resolver.setServers([`127.0.0.1:${server.port}`]);
     const cancelled = resolver.resolve4('slow.test');
@@ -201,7 +202,7 @@ Deno.test({ name: 'dns Resolver cancel and timeout settle promises', timeout: 10
     await rejects(resolver.resolve4('slow.test'), { code: 'ETIMEOUT' });
 }));
 
-Deno.test('dns callback Resolver uses per-instance server', () => withServer(async server => {
+Deno.test({ name: 'dns callback Resolver uses per-instance server', ignore: !DNS_FIXTURE_AVAILABLE }, () => withServer(async server => {
     const resolver = new dns.Resolver({ timeout: 500 });
     resolver.setServers([`127.0.0.1:${server.port}`]);
     const value = await new Promise<string[]>((resolve, reject) => {
@@ -263,32 +264,30 @@ Deno.test('dns global empty server list remains empty like Node', async () => {
     }
 });
 
-Deno.test({ name: 'dns Resolver uses backup servers and configured tries', timeout: 10000 }, async () => {
-    let silent: FixtureServer;
-    let responding: FixtureServer;
+Deno.test({ name: 'dns Resolver uses backup servers and configured tries', ignore: !DNS_FIXTURE_AVAILABLE, timeout: 10000 }, async () => {
+    const silent = await startServer(false);
+    let responding: FixtureServer | undefined;
     try {
-        silent = await startServer(false);
         responding = await startServer();
-    } catch (error) {
-        if (unavailable(error)) return;
-        throw error;
-    }
-    try {
-        const failover = new dnsp.Resolver({ timeout: 20, tries: 1, maxTimeout: 20 });
-        failover.setServers([
-            `127.0.0.1:${silent.port}`,
-            `127.0.0.1:${responding.port}`,
-        ]);
-        deepStrictEqual(await failover.resolve4('fixture.test'), ['203.0.113.7']);
-        strictEqual(silent.requestCount(), 1);
-        strictEqual(responding.requestCount(), 1);
+        const run = async () => {
+            const failover = new dnsp.Resolver({ timeout: 20, tries: 1, maxTimeout: 20 });
+            failover.setServers([
+                `127.0.0.1:${silent.port}`,
+                `127.0.0.1:${responding!.port}`,
+            ]);
+            deepStrictEqual(await failover.resolve4('fixture.test'), ['203.0.113.7']);
+            strictEqual(silent.requestCount(), 1);
+            strictEqual(responding!.requestCount(), 1);
 
-        const retries = new dnsp.Resolver({ timeout: 10, tries: 2, maxTimeout: 10 });
-        retries.setServers([`127.0.0.1:${silent.port}`]);
-        await rejects(retries.resolve4('slow.test'), { code: 'ETIMEOUT' });
-        strictEqual(silent.requestCount(), 3);
+            const retries = new dnsp.Resolver({ timeout: 10, tries: 2, maxTimeout: 10 });
+            retries.setServers([`127.0.0.1:${silent.port}`]);
+            await rejects(retries.resolve4('slow.test'), { code: 'ETIMEOUT' });
+            strictEqual(silent.requestCount(), 3);
+        };
+        await Promise.race([run(), silent.pump, responding.pump]);
     } finally {
         silent.close();
-        responding.close();
+        responding?.close();
+        await Promise.all([silent.pump, ...(responding ? [responding.pump] : [])]);
     }
 });

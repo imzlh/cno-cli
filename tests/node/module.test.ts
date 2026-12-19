@@ -829,7 +829,9 @@ Deno.test('module: Module.wrap preserves its syntax while _compile uses lexical 
 
     const compileInput = '/tmp/compiled.js';
     const compileFilename = path.sep === '\\' ? path.win32.resolve(compileInput) : compileInput;
-    const mod = new module.Module('/tmp/compiled.js');
+    const moduleId = 'constructor-module-id';
+    const mod = new module.Module(moduleId);
+    mod.filename = compileFilename;
     mod._compile(`
         const path = require('node:path');
         exports.basename = path.basename(__filename);
@@ -850,7 +852,7 @@ Deno.test('module: Module.wrap preserves its syntax while _compile uses lexical 
     }, {
         basename: 'compiled.js',
         dirname: path.dirname(compileFilename),
-        moduleId: compileFilename,
+        moduleId,
         filename: compileFilename,
         url: pathToFileURL(compileFilename).href,
     });
@@ -858,6 +860,58 @@ Deno.test('module: Module.wrap preserves its syntax while _compile uses lexical 
     strictEqual(result.lexicalResult.basename, result.basename);
     ok(result !== result.lexicalResult);
 });
+
+Deno.test('module: repeated _compile calls with the same filename keep separate module identities', () =>
+    withTempDir('node-module-compile-identities', root => {
+        const compileFilename = path.join(root, 'repeated-compiled.js');
+        Deno.writeTextFileSync(path.join(root, 'dependency.js'), `module.exports = 'relative-dependency';\n`);
+        const countKey = '__cnoModuleCompileCount';
+        const previous = Object.getOwnPropertyDescriptor(globalThis, countKey);
+        Object.defineProperty(globalThis, countKey, { value: 0, writable: true, configurable: true });
+        try {
+            const key = JSON.stringify(countKey);
+            const source = [
+                'globalThis[' + key + ']++;',
+                'exports.moduleId = module.id;',
+                'exports.filename = module.filename;',
+                'exports.url = import.meta.url;',
+                "exports.relative = require('./dependency.js');",
+                'exports.execution = globalThis[' + key + '];',
+            ].join('\n');
+            const first = new module.Module('first-compile-id');
+            first.filename = compileFilename;
+            first._compile(source, compileFilename);
+            const second = new module.Module('second-compile-id');
+            second.filename = compileFilename;
+            second._compile(source, compileFilename);
+
+            deepStrictEqual([first.exports, second.exports].map(result => ({
+                moduleId: result.moduleId,
+                filename: result.filename,
+                url: result.url,
+                relative: result.relative,
+                execution: result.execution,
+            })), [
+                {
+                    moduleId: 'first-compile-id',
+                    filename: compileFilename,
+                    url: pathToFileURL(compileFilename).href,
+                    relative: 'relative-dependency',
+                    execution: 1,
+                },
+                {
+                    moduleId: 'second-compile-id',
+                    filename: compileFilename,
+                    url: pathToFileURL(compileFilename).href,
+                    relative: 'relative-dependency',
+                    execution: 2,
+                },
+            ]);
+        } finally {
+            if (previous === undefined) Reflect.deleteProperty(globalThis, countKey);
+            else Object.defineProperty(globalThis, countKey, previous);
+        }
+}));
 
 Deno.test('module upstream: Module._compile with relative fake filename resolves package requires from cwd', () => {
     return withTempDir('node-module-compile-fake-filename', (root) => {

@@ -182,9 +182,14 @@ export function createLoaderApplication(
                 },
                 require: (specifier, parent) => runtime.require(specifier, nodeParentRef(parent)),
                 requireLocation: location => runtime.requireLocation(runtime.location(location.specPath)),
-                requireSource: (source, filename) => {
+                requireSource: (source, filename, inlineOptions) => {
                     const localPath = normalizePath(filename);
-                    return runtime.requireSource(source, toFileUrl(localPath), { localPath });
+                    const sourceUrl = toFileUrl(localPath);
+                    return runtime.requireSource(source, sourceUrl, {
+                        localPath,
+                        ...inlineOptions,
+                        ...(inlineOptions?.moduleId === undefined ? {} : { sourceUrl }),
+                    });
                 },
                 getModule: specifier => runtime.getModule(specifier),
             }, {

@@ -3,9 +3,11 @@
  * Regression coverage for the WAMR-native preopen boundary.
  *
  * These tests PASS on a fixed runtime and go RED if the fix is reverted. They
- * are no longer `ignore`d: the drive-letter vector was fixed on 2026-08-10 (see
- * LAYER / STATUS below), so the file now serves as the tripwire for a revert
- * rather than documentation of an open hole.
+ * The Windows drive-letter vector was fixed on 2026-08-10 (see LAYER / STATUS
+ * below), so those cases run in the Windows lane as the tripwire for a revert.
+ * POSIX keeps the ordinary confinement controls active; a synthetic drive
+ * prefix there is only a missing relative component and cannot exercise the
+ * Windows regression.
  * ===========================================================================
  *
  * VECTOR
@@ -60,6 +62,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { uleb, str, vec, section, moduleBytes, funcType as ftype, body } from '../_helpers/wasm.ts';
+
+const engine = import.meta.use('engine');
 
 const I32 = 0x7f, I64 = 0x7e;
 const W = 'wasi_snapshot_preview1';
@@ -126,16 +130,49 @@ interface Ctx {
  * wasm_runtime_set_wasi_args via configureWasi, and no JS WASI bindings are
  * supplied, so WAMR's libc-wasi serves every syscall.
  */
-/*
- * Sandboxes created by this file, removed by the last test. These tests are
- * `ignore: true`, so this only matters once someone un-ignores them -- at which
- * point a litter of temp dirs in the repo root would be its own nuisance.
- */
+/* Sandboxes are removed and checked after every test, including assertion failures. */
 const createdRoots: string[] = [];
-function cleanupRoots(): void {
+function cleanupRoots(): string[] {
+    const remaining: string[] = [];
     for (const r of createdRoots.splice(0)) {
         try { fs.rmSync(r, { recursive: true, force: true }); } catch { /* best effort */ }
+        if (fs.existsSync(r)) remaining.push(r);
     }
+    return remaining;
+}
+
+function registerNativeTest(test: { name: string; fn: () => void; ignore?: boolean }): void {
+    Deno.test({
+        name: test.name,
+        ignore: test.ignore ?? false,
+        fn: () => {
+            let failed = false;
+            let failure: unknown;
+            try {
+                test.fn();
+            } catch (error) {
+                failed = true;
+                failure = error;
+            }
+            // Instances keep their module alive, and WAMR retains preopen
+            // handles until the instance/module finalizers run. Collect twice
+            // before removing the host directories.
+            engine.gc.run();
+            engine.gc.run();
+            const remaining = cleanupRoots();
+            let cleanupFailure: unknown;
+            try {
+                strictEqual(remaining.length, 0, `WAMR test sandboxes remained after cleanup: ${remaining.join(', ')}`);
+            } catch (error) {
+                cleanupFailure = error;
+            }
+            if (failed && cleanupFailure !== undefined) {
+                throw new AggregateError([failure, cleanupFailure], 'WAMR test failed and sandbox cleanup also failed');
+            }
+            if (failed) throw failure;
+            if (cleanupFailure !== undefined) throw cleanupFailure;
+        },
+    });
 }
 
 function nativeGuest(): Ctx {
@@ -201,7 +238,7 @@ function openRead(c: Ctx, guestPath: string): { errno: number; content: string }
 
 const WASI_ENOTCAPABLE = 76;
 
-Deno.test({
+registerNativeTest({
     name: 'wasi/WAMR-native: baseline inside the preopen is readable (control)',
     fn: () => {
         const c = nativeGuest();
@@ -211,7 +248,7 @@ Deno.test({
     },
 });
 
-Deno.test({
+registerNativeTest({
     name: 'wasi/WAMR-native: parent traversal is refused (control that isolates the vector)',
     fn: () => {
         const c = nativeGuest();
@@ -221,8 +258,9 @@ Deno.test({
     },
 });
 
-Deno.test({
+registerNativeTest({
     name: 'wasi/WAMR-native: drive-relative guest paths stay under the preopen',
+    ignore: Deno.build.os !== 'windows',
     fn: () => {
         const c = nativeGuest();
         const relativeRoot = path.relative(Deno.cwd(), c.root).replace(/\\/g, '/');
@@ -259,8 +297,9 @@ function driveAbsolutePath(hostPath: string, separator: '/' | '\\'): string {
     return separator === '/' ? absolute : absolute.replace(/\//g, '\\');
 }
 
-Deno.test({
+registerNativeTest({
     name: 'wasi/WAMR-native: a drive-absolute path must NOT read outside the preopen',
+    ignore: Deno.build.os !== 'windows',
     fn: () => {
         const c = nativeGuest();
         const guestPath = driveAbsolutePath(c.secretPath, '/');
@@ -273,8 +312,9 @@ Deno.test({
     },
 });
 
-Deno.test({
+registerNativeTest({
     name: 'wasi/WAMR-native: a drive-absolute path with backslashes must NOT read outside',
+    ignore: Deno.build.os !== 'windows',
     fn: () => {
         const c = nativeGuest();
         const guestPath = driveAbsolutePath(c.secretPath, '\\');
@@ -287,8 +327,9 @@ Deno.test({
     },
 });
 
-Deno.test({
+registerNativeTest({
     name: 'wasi/WAMR-native: a drive-absolute path must NOT create a file outside the preopen',
+    ignore: Deno.build.os !== 'windows',
     fn: () => {
         const c = nativeGuest();
         const target = c.root + '/created-by-guest.txt';
@@ -302,8 +343,9 @@ Deno.test({
     },
 });
 
-Deno.test({
+registerNativeTest({
     name: 'wasi/WAMR-native: a drive-absolute path must NOT truncate a file outside the preopen',
+    ignore: Deno.build.os !== 'windows',
     fn: () => {
         const c = nativeGuest();
         const victim = c.root + '/victim.txt';
@@ -321,8 +363,9 @@ Deno.test({
     },
 });
 
-Deno.test({
+registerNativeTest({
     name: 'wasi/WAMR-native: a drive-absolute path must NOT unlink a file outside the preopen',
+    ignore: Deno.build.os !== 'windows',
     fn: () => {
         const c = nativeGuest();
         const victim = c.root + '/to-delete.txt';
@@ -334,8 +377,9 @@ Deno.test({
     },
 });
 
-Deno.test({
+registerNativeTest({
     name: 'wasi/WAMR-native: a drive-absolute path must NOT create a directory outside the preopen',
+    ignore: Deno.build.os !== 'windows',
     fn: () => {
         const c = nativeGuest();
         const target = c.root + '/dir-by-guest';
@@ -343,13 +387,5 @@ Deno.test({
         const rc = c.call('w_path_create_directory', 3, 0x100, len);
         strictEqual(rc, DRIVE_ERRNO, 'mkdir outside the preopen must be refused');
         strictEqual(fs.existsSync(target), false, `SANDBOX ESCAPE: guest created directory ${target}`);
-    },
-});
-
-Deno.test({
-    name: 'wasi/WAMR-native: cleanup (removes the sandboxes this file created)',
-    fn: () => {
-        cleanupRoots();
-        ok(true);
     },
 });
