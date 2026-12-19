@@ -32,7 +32,8 @@ if (windows) {
         `-DVCPKG_OVERLAY_TRIPLETS=${root}/cmake/triplets`,
         `-DVCPKG_TARGET_TRIPLET=${triplet}`,
         `-DVCPKG_HOST_TRIPLET=${triplet}`,
-        `-DVCPKG_INSTALLED_DIR=${buildDir}/vcpkg_installed`);
+        `-DVCPKG_INSTALLED_DIR=${buildDir}/vcpkg_installed`,
+        `-DCNO_NODEAPI_HOST_ARCH=${architecture}`);
     if (architecture === 'arm64') {
         // WAMR's autodetection does not recognize Windows' uppercase ARM64.
         native.push('-DWAMR_BUILD_TARGET=AARCH64');

@@ -86,9 +86,6 @@ set(CJS_BLOB_C "${_BLOB_C}" CACHE INTERNAL
 # ── circu.js ──────────────────────────────────────────────────────────────────
 set(CJS_USE_SYMBOL_INTERNAL ON CACHE BOOL "" FORCE)
 set(ENABLE_ASAN OFF CACHE BOOL "" FORCE)
-if(WIN32)
-    set(CJS_NODEAPI_HOST_MODULE_NAME "cno.exe")
-endif()
 if(NOT CNO_WITH_BROTLI)
     # circu.js discovers Brotli automatically. Normal empty variables suppress
     # its find_* calls, even when a previous configure cached system libraries.
