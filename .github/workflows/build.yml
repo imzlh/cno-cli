@@ -116,8 +116,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           # Reuse the exact manifest-mode tree; build.mjs does not affect the package graph.
-          path: vcpkg_installed
-          key: installed-v3-${{ matrix.runner }}-${{ matrix.target }}-${{ steps.windows-deps.outputs.toolchain }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake', 'cmake/triplets/*windows*.cmake') }}
+          path: build/vcpkg_installed
+          key: installed-v4-${{ matrix.runner }}-${{ matrix.target }}-${{ steps.windows-deps.outputs.toolchain }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake', 'cmake/triplets/*windows*.cmake', 'scripts/ci/build.mjs') }}
 
       - name: Report Windows dependency cache status
         if: runner.os == 'Windows'
@@ -179,7 +179,7 @@ jobs:
         if: always() && !cancelled() && runner.os == 'Windows' && steps.native-build.outcome == 'success' && steps.vcpkg-installed-cache.outputs.cache-hit != 'true' && steps.vcpkg-installed-cache.outputs.cache-primary-key != ''
         uses: actions/cache/save@v4
         with:
-          path: vcpkg_installed
+          path: build/vcpkg_installed
           key: ${{ steps.vcpkg-installed-cache.outputs.cache-primary-key }}
 
       - name: Build native FFI test fixture
