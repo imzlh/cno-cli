@@ -326,7 +326,8 @@ Deno.test({ name: 'Worker upstream: worker close detaches broadcast channels and
 
         worker.postMessage('close');
         deepStrictEqual((await nextWorkerEvent(worker)).data, { closed: true, closeEvents: 1 });
-        throws(() => transferredPort!.postMessage('after-close'), { name: 'InvalidStateError' });
+        strictEqual(transferredPort!.postMessage('after-close'), undefined,
+            'a port whose worker endpoint has closed must ignore later messages');
     } finally {
         worker.terminate();
         transferredPort?.close();

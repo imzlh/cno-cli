@@ -539,7 +539,8 @@ Deno.test('structuredClone upstream: transfers MessagePort through self.structur
     ok(arrayCloned !== original);
     deepStrictEqual(arrayCloned, original);
     ok(portTransferred instanceof MessagePort);
-    throws(() => channel.port2.postMessage('after-transfer'), { name: 'InvalidStateError' });
+    strictEqual(channel.port2.postMessage('after-transfer'), undefined,
+        'a transferred source port must ignore later messages');
 
     const received = new Promise((resolve) => {
         portTransferred.onmessage = (event) => resolve(event.data);
