@@ -7,6 +7,7 @@
  */
 import { strictEqual, ok, deepStrictEqual } from 'node:assert';
 import { join } from 'node:path';
+import { withTimeout } from '../_helpers/timeout.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 import {
     FileInput,
@@ -163,9 +164,14 @@ Deno.test('FileInput.startRead does not dispatch synchronously', async () => {
                     if (!res) resolve();
                 };
             });
-            input.startRead();
-            seen.push('startRead-returned');
-            await done;
+            try {
+                input.startRead();
+                seen.push('startRead-returned');
+                await withTimeout(done, 3000, 'FileInput read completion');
+            } finally {
+                input.stopRead();
+                input.onread = undefined;
+            }
         });
         strictEqual(seen[0], 'startRead-returned', `onread fired synchronously: ${seen.join(',')}`);
         deepStrictEqual(seen, ['startRead-returned', 'data', 'eof']);

@@ -2,6 +2,7 @@ import { strictEqual, ok, throws } from 'node:assert';
 import { join } from 'node:path';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withTempDir } from '../_helpers/temp.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 Deno.test('deno upstream: global aliases and mutable global names match Deno', () => {
     strictEqual(globalThis.self, globalThis);
@@ -183,7 +184,9 @@ Deno.test('deno: isatty matches stdio terminals and rejects invalid descriptors'
 
 Deno.test('deno: refTimer and unrefTimer accept timer handles and reject invalid handles', async () => {
     let fired = false;
-    const timer = setTimeout(() => { fired = true; }, 1);
+    let resolveFired!: () => void;
+    const firedEvent = new Promise<void>((resolve) => { resolveFired = resolve; });
+    const timer = setTimeout(() => { fired = true; resolveFired(); }, 1);
     Deno.unrefTimer(timer);
     Deno.refTimer(timer);
     Deno.unrefTimer(Number(timer));
@@ -192,7 +195,7 @@ Deno.test('deno: refTimer and unrefTimer accept timer handles and reject invalid
     Deno.refTimer(NaN);
     throws(() => Deno.refTimer({} as unknown as number), /Invalid timer/);
     throws(() => Deno.unrefTimer({} as unknown as number), /Invalid timer/);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await withTimeout(firedEvent, 3000, 'referenced timer callback');
     strictEqual(fired, true);
 });
 

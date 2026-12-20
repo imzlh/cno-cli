@@ -974,21 +974,83 @@ Deno.test({ name: 'Worker upstream: message handler errors dispatch cancelable e
 }, { type: 'module', name: 'handler-error-worker' }));
 
 Deno.test({ name: 'Worker upstream: terminating pending TLA workers is stable', timeout: 10000 }, async () => {
+    const continuationDelay = 500;
     const source = `
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        self.postMessage('started');
+        await new Promise((resolve) => {
+            self.onmessage = (event) => {
+                if (event.data !== 'continue') return;
+                self.onmessage = null;
+                self.postMessage('pending');
+                setTimeout(resolve, ${continuationDelay});
+            };
+        });
         self.postMessage('late');
+        self.postMessage('exit');
     `;
     const url = `data:application/typescript;base64,${btoa(source)}`;
-    for (let i = 0; i < 10; i++) {
-        const worker = new Worker(url, { type: 'module' });
-        try {
+    const workers: Array<{ worker: Worker; messages: string[]; failure?: Error }> = [];
+    try {
+        const started: Promise<void>[] = [];
+        const pending: Promise<void>[] = [];
+        for (let i = 0; i < 10; i++) {
+            const worker = new Worker(url, { type: 'module' });
+            const messages: string[] = [];
+            const probe: { worker: Worker; messages: string[]; failure?: Error } = { worker, messages };
+            workers.push(probe);
+
+            let rejectFailure!: (error: Error) => void;
+            const failure = new Promise<never>((_resolve, reject) => { rejectFailure = reject; });
+            const fail = (error: Error): void => {
+                probe.failure ??= error;
+                rejectFailure(error);
+            };
+            // Late worker errors must remain observable even between the two
+            // handshakes and during the post-termination quiet period.
+            void failure.catch(() => {});
+            const startedSignal = Promise.withResolvers<void>();
+            const pendingSignal = Promise.withResolvers<void>();
+            worker.onmessage = (event) => {
+                const message = String(event.data);
+                messages.push(message);
+                if (message === 'started') startedSignal.resolve();
+                else if (message === 'pending') pendingSignal.resolve();
+                else fail(new Error(`unexpected worker message: ${message}`));
+            };
+            worker.onerror = (event) => fail(event.error instanceof Error ? event.error : new Error(event.message || 'worker error'));
+            worker.onmessageerror = () => fail(new Error('worker message decode failed'));
+
+            const waitFor = (signal: Promise<void>, phase: string) => {
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                const deadline = new Promise<void>((_resolve, reject) => {
+                    timer = setTimeout(() => reject(new Error(`worker did not reach ${phase}`)), 3000);
+                });
+                return Promise.race([signal, failure, deadline]).finally(() => {
+                    if (timer !== undefined) clearTimeout(timer);
+                });
+            };
+            started.push(waitFor(startedSignal.promise, 'module evaluation'));
+            pending.push(waitFor(pendingSignal.promise, 'pending top-level await'));
+        }
+
+        const allPending = Promise.all(pending);
+        void allPending.catch(() => {});
+        await Promise.all(started);
+        for (const { worker } of workers) worker.postMessage('continue');
+        await allPending;
+
+        for (const { worker } of workers) {
             worker.terminate();
-            worker.terminate();
-        } finally {
             worker.terminate();
         }
+        await new Promise((resolve) => setTimeout(resolve, continuationDelay + 100));
+        for (const { messages, failure } of workers) {
+            if (failure) throw failure;
+            deepStrictEqual(messages, ['started', 'pending']);
+        }
+    } finally {
+        for (const { worker } of workers) worker.terminate();
     }
-    await new Promise((resolve) => setTimeout(resolve, 25));
 });
 
 Deno.test({ name: 'Worker: WebAssembly streaming APIs work inside worker', timeout: 10000 }, () => withWorkerFile(`
@@ -1185,8 +1247,8 @@ Deno.test({ name: 'Worker: postMessage exposes transfer-only MessagePort in even
             channels.push(currentChannel);
             const ready = nextWorkerMessage<{ tag: string; portCount: number; hasPayloadPort: boolean }>(worker);
             worker.postMessage({ tag: 'transfer-only' }, [currentChannel.port1]);
-            throws(() => currentChannel.port1.postMessage('after-transfer'),
-                'source port must be detached even when only listed in transfer');
+            strictEqual(currentChannel.port1.postMessage('after-transfer'), undefined,
+                'a transferred source port must ignore later messages');
             const status = await ready;
             strictEqual(status.tag, 'transfer-only');
             strictEqual(status.portCount, 1);

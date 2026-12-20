@@ -2,8 +2,9 @@ import { Worker } from 'node:worker_threads';
 import { deepStrictEqual, strictEqual } from 'node:assert';
 
 const WORKER_SRC = `
-await new Promise(resolve => setTimeout(resolve, 20));
-const { parentPort } = await import('node:worker_threads');
+const { parentPort, workerData } = require('node:worker_threads');
+parentPort.postMessage('ready');
+Atomics.wait(new Int32Array(workerData.release), 0, 0);
 const describe = value => {
     if (typeof value === 'string') return value;
     return {
@@ -23,9 +24,11 @@ type Reply = { receiver: 'parentPort'; value: unknown };
 
 function roundTrip(payloads: unknown[], ms = 20000): Promise<Reply[]> {
     return new Promise<Reply[]>((resolve, reject) => {
-        const worker = new Worker(WORKER_SRC, { eval: true });
+        const release = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+        const worker = new Worker(WORKER_SRC, { eval: true, workerData: { release: release.buffer } });
         const replies: Reply[] = [];
         let settled = false;
+        let started = false;
         const finish = (error?: unknown): void => {
             if (settled) return;
             settled = true;
@@ -35,9 +38,21 @@ function roundTrip(payloads: unknown[], ms = 20000): Promise<Reply[]> {
         };
         const timer = setTimeout(() => {
             void worker.terminate();
-            finish(new Error('worker never delivered all startup messages'));
+            finish(new Error('worker never completed the startup message round-trip'));
         }, ms);
-        worker.on('message', (message: Reply) => {
+        worker.on('message', (message: Reply | 'ready') => {
+            if (message === 'ready') {
+                if (started) {
+                    void worker.terminate();
+                    finish(new Error('worker reported startup readiness more than once'));
+                    return;
+                }
+                started = true;
+                for (const payload of payloads) worker.postMessage(payload);
+                Atomics.store(release, 0, 1);
+                Atomics.notify(release, 0);
+                return;
+            }
             replies.push(message);
             if (replies.length === payloads.length) {
                 finish();
@@ -51,7 +66,6 @@ function roundTrip(payloads: unknown[], ms = 20000): Promise<Reply[]> {
         worker.once('exit', (code: number) => {
             if (!settled) finish(new Error(`worker exited with code ${code} before replying`));
         });
-        for (const payload of payloads) worker.postMessage(payload);
     });
 }
 
