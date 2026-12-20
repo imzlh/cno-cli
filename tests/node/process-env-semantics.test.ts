@@ -39,34 +39,42 @@ Deno.test('process.env: the global and node:process share one env object', () =>
 
 // --- case-insensitivity on Windows ------------------------------------------
 
-Deno.test('process.env: PATH/Path/path agree on Windows', () => {
-    if (!isWindows) return;
+Deno.test({ name: 'process.env: PATH/Path/path agree on Windows', ignore: !isWindows }, () => {
     strictEqual(typeof process.env.PATH, 'string');
     strictEqual(process.env.PATH, process.env.Path);
     strictEqual(process.env.PATH, process.env.path);
 });
 
-Deno.test('process.env: a cross-case write hits the same slot', () => {
-    if (!isWindows) return;
-    process.env.CnoCase1 = 'first';
-    strictEqual(process.env.CNOCASE1, 'first');
-    strictEqual(process.env.cnocase1, 'first');
-    process.env.CNOCASE1 = 'second';
-    strictEqual(process.env.CnoCase1, 'second');
-    // exactly one key, keeping the ORIGINAL writer's casing
-    const matching = Object.keys(process.env).filter(k => k.toUpperCase() === 'CNOCASE1');
-    strictEqual(matching.length, 1, `expected 1 key, got ${JSON.stringify(matching)}`);
-    strictEqual(matching[0], 'CnoCase1');
-    delete process.env.CNOCASE1;
+Deno.test({ name: 'process.env: a cross-case write hits the same slot', ignore: !isWindows }, () => {
+    let key = `CnoCase1_${process.pid}_${Date.now()}`;
+    while (key in process.env) key += '_';
+    try {
+        process.env[key] = 'first';
+        strictEqual(process.env[key.toUpperCase()], 'first');
+        strictEqual(process.env[key.toLowerCase()], 'first');
+        process.env[key.toUpperCase()] = 'second';
+        strictEqual(process.env[key], 'second');
+        // exactly one key, keeping the ORIGINAL writer's casing
+        const matching = Object.keys(process.env).filter(k => k.toUpperCase() === key.toUpperCase());
+        strictEqual(matching.length, 1, `expected 1 key, got ${JSON.stringify(matching)}`);
+        strictEqual(matching[0], key);
+    } finally {
+        delete process.env[key];
+    }
 });
 
-Deno.test('process.env: a cross-case delete removes the variable', () => {
-    if (!isWindows) return;
-    process.env.CnoCase2 = 'v';
-    delete process.env.cnocase2;
-    strictEqual('CNOCASE2' in process.env, false);
-    strictEqual(process.env.CnoCase2, undefined);
-    strictEqual(Object.keys(process.env).filter(k => k.toUpperCase() === 'CNOCASE2').length, 0);
+Deno.test({ name: 'process.env: a cross-case delete removes the variable', ignore: !isWindows }, () => {
+    let key = `CnoCase2_${process.pid}_${Date.now()}`;
+    while (key in process.env) key += '_';
+    try {
+        process.env[key] = 'v';
+        delete process.env[key.toLowerCase()];
+        strictEqual(key.toUpperCase() in process.env, false);
+        strictEqual(process.env[key], undefined);
+        strictEqual(Object.keys(process.env).filter(k => k.toUpperCase() === key.toUpperCase()).length, 0);
+    } finally {
+        delete process.env[key];
+    }
 });
 
 // --- enumeration ------------------------------------------------------------

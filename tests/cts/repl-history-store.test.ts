@@ -17,9 +17,23 @@ function stripAnsi(value: string): string {
     return value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
 }
 
-async function runRepl(input: string, cwd?: string, env?: Record<string, string>): Promise<string> {
-    const output = await runCnoWithInput(['repl'], input, cwd, env);
-    return stripAnsi(`${output.stdout}\n${output.stderr}`);
+async function runRepl(
+    input: string,
+    cwd?: string,
+    env?: Record<string, string>,
+    timeoutMs = 7_000,
+): Promise<string> {
+    return await withTempDir('repl-home', async (tempHome) => {
+        const home = env?.HOME ?? env?.USERPROFILE ?? tempHome;
+        const output = await runCnoWithInput(
+            ['repl'],
+            input,
+            cwd,
+            { ...env, HOME: home, USERPROFILE: home },
+            timeoutMs,
+        );
+        return stripAnsi(`${output.stdout}\n${output.stderr}`);
+    });
 }
 
 function readDbLines(path: string): string[] {

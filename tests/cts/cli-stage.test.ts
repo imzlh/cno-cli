@@ -405,7 +405,7 @@ Deno.test({ name: 'cli stage: run exposes entry metadata and Deno.mainModule to 
 
 Deno.test({ name: 'cli stage: run defaults stdin and extensionless entries to TypeScript', timeout: 15000 }, async () => {
     await withTempDir('cli-run-default-ts', async (root) => {
-        const stdin = await runCnoWithInput(['run', '-'], 'const x: string = "foo"; console.log(x);\n', root);
+        const stdin = await runCnoWithInput(['run', '-'], 'const x: string = "foo"; console.log(x);\n', root, undefined, 10_000);
         strictEqual(stdin.code, 0, stdin.stderr);
         strictEqual(stdin.stdout.trim(), 'foo');
 
@@ -1328,7 +1328,7 @@ Deno.test({ name: 'cli stage: run handles concurrent stdio reads and writes', ti
             await Deno.stdout.write(out);
         `);
         const input = '01234567890123456789012345678901234567890123456789';
-        const stdin = await runCnoWithInput(['run', stdinMain], input, root);
+        const stdin = await runCnoWithInput(['run', stdinMain], input, root, undefined, 15_000);
         strictEqual(stdin.code, 0, stdin.stderr);
         strictEqual(stdin.stdout, input);
 
@@ -1361,6 +1361,20 @@ Deno.test({ name: 'cli stage: run handles concurrent stdio reads and writes', ti
     });
 });
 
+Deno.test({ name: 'cli stage: stdin helper kills a child that exceeds its deadline', timeout: 10000 }, async () => {
+    await withTempDir('cli-stage-child-deadline', async (root) => {
+        const entry = join(root, 'hang.ts');
+        await Deno.writeTextFile(entry, 'while (true) {}\n');
+        let failure: unknown;
+        try {
+            await runCnoWithInput(['run', '--no-lock', entry], '', root, undefined, 1_500);
+        } catch (error) {
+            failure = error;
+        }
+        ok(failure instanceof Error && failure.message.includes('within 1500ms'), String(failure));
+    });
+});
+
 Deno.test({ name: 'cli stage: run drains duplex stdio beyond the pipe buffer', timeout: 30000 }, async () => {
     await withTempDir('cli-stage-duplex', async (root) => {
         // A child that echoes input while both output pipes stream back: without
@@ -1379,7 +1393,7 @@ Deno.test({ name: 'cli stage: run drains duplex stdio beyond the pipe buffer', t
             if (total === 0) throw new Error('empty input');
         `);
         const input = '0123456789abcdef'.repeat(64 * 1024); // 1 MiB per pipe.
-        const result = await runCnoWithInput(['run', '--no-lock', echoScript], input, root);
+        const result = await runCnoWithInput(['run', '--no-lock', echoScript], input, root, undefined, 25_000);
         strictEqual(result.code, 0, result.stderr);
         strictEqual(result.stdout, input);
         strictEqual(result.stderr, input);

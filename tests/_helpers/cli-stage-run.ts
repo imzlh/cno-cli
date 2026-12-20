@@ -12,6 +12,7 @@ export async function runCnoWithInput(
     input: string,
     cwd?: string,
     env?: Record<string, string>,
+    timeoutMs = 30_000,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
     const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
     const child = new Deno.Command(execPath, {
@@ -25,6 +26,13 @@ export async function runCnoWithInput(
             ...env,
         },
     }).spawn();
+    let deadlineTimer: number | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+        deadlineTimer = setTimeout(
+            () => reject(new Error(`child did not finish within ${timeoutMs}ms`)),
+            timeoutMs,
+        );
+    });
     // Drain stdout/stderr while stdin is still being written: a child that
     // echoes more than the pipe buffer back before reading its stdin would
     // otherwise deadlock this harness (write blocks on a full pipe).
@@ -61,6 +69,7 @@ export async function runCnoWithInput(
         const [status] = await Promise.race([
             Promise.all([statusTask, inputWork, drainingOut, drainingErr]),
             eofGuard,
+            deadline,
         ]);
         return {
             code: status.code,
@@ -91,6 +100,7 @@ export async function runCnoWithInput(
     } finally {
         ioFinished = true;
         if (eofTimer !== undefined) clearTimeout(eofTimer);
+        if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
         stdoutReader.releaseLock();
         stderrReader.releaseLock();
         writer.releaseLock();

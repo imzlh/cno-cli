@@ -58,7 +58,7 @@ Deno.test({ name: 'cli stage: repl .q persists SQLite history across sessions', 
         const env = replHistoryEnv(root);
         const expected: string[] = [];
         for (const line of ['const seed = 42', 'const next = 7']) {
-            const output = await runCnoWithInput(['repl'], `${line}\n.q\n`, root, env);
+            const output = await runCnoWithInput(['repl'], `${line}\n.q\n`, root, env, 6_000);
             strictEqual(output.code, 0, output.stderr);
             expected.push(line);
             deepStrictEqual(readReplHistoryDb(root), expected);
@@ -137,6 +137,7 @@ Deno.test({
             `${line}\nsomeVariableName\n.q\n`,
             root,
             replHistoryEnv(root),
+            15_000,
         );
         strictEqual(output.code, 0, output.stderr);
         const stdout = output.stdout;
@@ -173,6 +174,7 @@ Deno.test({
             + '.q\n',
             root,
             replHistoryEnv(root),
+            15_000,
         );
         strictEqual(output.code, 0, output.stderr);
         const stdout = output.stdout;
@@ -194,6 +196,7 @@ Deno.test({
             + '.q\n',
             root,
             replHistoryEnv(root),
+            15_000,
         );
         strictEqual(output.code, 0, output.stderr);
         // REPL and diagnostics are independent runtime-evbus subscriptions;
@@ -218,6 +221,7 @@ Deno.test({
             `const saved = 5\n.save ${savePath.replace(/\\/g, '/')}\n.exit\n`,
             root,
             replHistoryEnv(root),
+            15_000,
         );
         strictEqual(output.code, 0, output.stderr);
         const stdout = output.stdout;
@@ -451,6 +455,8 @@ Deno.test({ name: 'cli stage upstream run: stdin --ext=cjs resolves relative req
             ['run', '-q', '--ext=cjs', '-'],
             "require('./say_hello.js');\n",
             root,
+            undefined,
+            10_000,
         );
         strictEqual(result.code, 0, result.stderr);
         strictEqual(result.stdout.trim(), 'Hello!');

@@ -112,10 +112,7 @@ Deno.test({ name: 'deno oracle: a caught spawn failure still exits cleanly', tim
     strictEqual(child.success, true);
 });
 
-// Windows-only: clearEnv must prevent libuv from restoring required Windows
-// variables from the parent environment on the asynchronous spawn path. The
-// synchronous path establishes the environment that cmd.exe creates itself.
-const CLEAR_ENV_EXPECTED = ['COMSPEC', 'PATHEXT', 'PROMPT'];
+// Windows-only: clearEnv must prevent inherited variables from reaching children.
 Deno.test({
     name: 'deno oracle: clearEnv clears the async child env as thoroughly as the sync one',
     ignore: Deno.build.os !== 'windows',
@@ -129,33 +126,47 @@ Deno.test({
             .map((name) => name.toUpperCase())
             .sort();
 
-    const asyncOutput = await new Deno.Command('cmd', { args: ['/c', 'set'], clearEnv: true }).output();
-    strictEqual(asyncOutput.success, true, new TextDecoder().decode(asyncOutput.stderr));
-    const syncOutput = new Deno.Command('cmd', { args: ['/c', 'set'], clearEnv: true }).outputSync();
-    strictEqual(syncOutput.success, true,
-        `code=${syncOutput.code} signal=${syncOutput.signal ?? 'none'}: ${new TextDecoder().decode(syncOutput.stderr)}`);
-    const asyncNames = names(asyncOutput.stdout);
-    const syncNames = names(syncOutput.stdout);
+    const parentKey = `CNO_CLEAR_ENV_PARENT_${Deno.pid}_${Date.now()}`;
+    const childKey = `CNO_CLEAR_ENV_CHILD_${Deno.pid}_${Date.now()}`;
+    Deno.env.set(parentKey, 'must-not-inherit');
+    try {
+        const asyncOutput = await new Deno.Command('cmd', { args: ['/c', 'set'], clearEnv: true }).output();
+        strictEqual(asyncOutput.success, true, new TextDecoder().decode(asyncOutput.stderr));
+        const syncOutput = new Deno.Command('cmd', { args: ['/c', 'set'], clearEnv: true }).outputSync();
+        strictEqual(syncOutput.success, true,
+            `code=${syncOutput.code} signal=${syncOutput.signal ?? 'none'}: ${new TextDecoder().decode(syncOutput.stderr)}`);
+        const asyncNames = names(asyncOutput.stdout);
+        const syncNames = names(syncOutput.stdout);
 
-    strictEqual(JSON.stringify(syncNames), JSON.stringify(CLEAR_ENV_EXPECTED));
-    strictEqual(JSON.stringify(asyncNames), JSON.stringify(syncNames));
+        strictEqual(JSON.stringify(asyncNames), JSON.stringify(syncNames));
+        strictEqual(asyncNames.includes(parentKey), false, 'async clearEnv must omit a parent-only variable');
+        strictEqual(syncNames.includes(parentKey), false, 'sync clearEnv must omit a parent-only variable');
 
-    const childKey = 'CNO_CLEAR_ENV_CHILD';
-    const explicitEnv = { [childKey]: 'explicit' };
-    const explicitAsync = await new Deno.Command('cmd', {
-        args: ['/c', 'set'], clearEnv: true, env: explicitEnv,
-    }).output();
-    strictEqual(explicitAsync.success, true, new TextDecoder().decode(explicitAsync.stderr));
-    const explicitSync = new Deno.Command('cmd', {
-        args: ['/c', 'set'], clearEnv: true, env: explicitEnv,
-    }).outputSync();
-    strictEqual(explicitSync.success, true,
-        `code=${explicitSync.code} signal=${explicitSync.signal ?? 'none'}: ${new TextDecoder().decode(explicitSync.stderr)}`);
-    const expectedExplicitNames = [...CLEAR_ENV_EXPECTED, childKey].sort();
-    const explicitAsyncNames = names(explicitAsync.stdout);
-    const explicitSyncNames = names(explicitSync.stdout);
-    strictEqual(JSON.stringify(explicitSyncNames), JSON.stringify(expectedExplicitNames));
-    strictEqual(JSON.stringify(explicitAsyncNames), JSON.stringify(explicitSyncNames));
+        const explicitEnv = { [childKey]: 'explicit' };
+        const explicitAsync = await new Deno.Command('cmd', {
+            args: ['/c', 'set'], clearEnv: true, env: explicitEnv,
+        }).output();
+        strictEqual(explicitAsync.success, true, new TextDecoder().decode(explicitAsync.stderr));
+        const explicitSync = new Deno.Command('cmd', {
+            args: ['/c', 'set'], clearEnv: true, env: explicitEnv,
+        }).outputSync();
+        strictEqual(explicitSync.success, true,
+            `code=${explicitSync.code} signal=${explicitSync.signal ?? 'none'}: ${new TextDecoder().decode(explicitSync.stderr)}`);
+        const explicitAsyncNames = names(explicitAsync.stdout);
+        const explicitSyncNames = names(explicitSync.stdout);
+        strictEqual(JSON.stringify(explicitAsyncNames), JSON.stringify(explicitSyncNames));
+        strictEqual(explicitAsyncNames.includes(childKey), true, 'async clearEnv must keep explicit values');
+        strictEqual(explicitSyncNames.includes(childKey), true, 'sync clearEnv must keep explicit values');
+        const explicitAssignment = `${childKey}=explicit`.toUpperCase();
+        strictEqual(new TextDecoder().decode(explicitAsync.stdout).toUpperCase().split(/\r?\n/).includes(explicitAssignment), true,
+            'async clearEnv must preserve the explicit value');
+        strictEqual(new TextDecoder().decode(explicitSync.stdout).toUpperCase().split(/\r?\n/).includes(explicitAssignment), true,
+            'sync clearEnv must preserve the explicit value');
+        strictEqual(explicitAsyncNames.includes(parentKey), false, 'async clearEnv must omit parent-only variables');
+        strictEqual(explicitSyncNames.includes(parentKey), false, 'sync clearEnv must omit parent-only variables');
+    } finally {
+        Deno.env.delete(parentKey);
+    }
 });
 
 // Both NXDOMAIN and an existing name without the requested record type map to

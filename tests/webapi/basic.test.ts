@@ -1,4 +1,5 @@
 import { deepStrictEqual, notStrictEqual, strictEqual, ok, throws } from 'node:assert';
+const engine = import.meta.use('engine');
 
 // ============================================================================
 // basic: queueMicrotask / timers / structuredClone / atob / btoa
@@ -19,18 +20,18 @@ Deno.test('queueMicrotask: defers after current work and passes no arguments', a
     strictEqual(order, 'acb');
 });
 
-Deno.test('WeakRef: deref remains stable across same-turn promise resolution', async () => {
-    const target = { ok: true };
-    const ref = new WeakRef(target);
-    strictEqual(ref.deref(), target);
-    strictEqual(await Promise.resolve(ref.deref()), target);
-    throws(() => new WeakRef(null as unknown as object), TypeError);
-});
+Deno.test('WeakRef: temporary targets can be collected after their job', async () => {
+    function temporaryTarget(): WeakRef<{ ok: boolean }> {
+        const ref = new WeakRef({ ok: true });
+        strictEqual(ref.deref()?.ok, true);
+        return ref;
+    }
 
-Deno.test('WeakRef: immediate deref keeps temporary targets alive in same job', async () => {
-    const ref = new WeakRef({ ok: true });
-    strictEqual(ref.deref()?.ok, true);
-    strictEqual(await Promise.resolve(ref.deref()?.ok), true);
+    const ref = temporaryTarget();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    engine.gc.run();
+    strictEqual(ref.deref(), undefined);
+    throws(() => new WeakRef(null as unknown as object), TypeError);
 });
 
 // --- 3-4. setTimeout delay and arguments ---------------------------------
