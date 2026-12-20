@@ -1,4 +1,5 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
+import { join } from 'node:path';
 import { withTimeout } from '../_helpers/timeout';
 
 const process = import.meta.use('process');
@@ -10,7 +11,7 @@ function spawnOutputPty(): CModuleProcess.ChildProcess<true> {
     return process.spawn(['/bin/sh'], {
         pty: true,
         name: '/bin/sh',
-        argv: ['/bin/sh', '-c', 'printf x'],
+        argv: ['/bin/sh', '-c', 'test -t 0 && test -t 1 && test -t 2 && { : </dev/tty; } 2>/dev/null && printf x'],
         cols: 80,
         rows: 24,
         env: {},
@@ -35,6 +36,102 @@ async function readAll(stream: ReadableStream<Uint8Array>, append: (text: string
         reader.releaseLock();
     }
 }
+
+async function waitForFile(
+    path: string,
+    expected: string,
+    phase: string,
+    exited: () => boolean,
+    details: () => string,
+): Promise<void> {
+    const deadline = Date.now() + 5000;
+    let actual = '<missing>';
+    while (Date.now() < deadline) {
+        try {
+            actual = Deno.readTextFileSync(path);
+            if (actual === expected) return;
+        } catch {
+            actual = '<missing>';
+        }
+        if (exited()) {
+            throw new Error(`child exited before ${phase}; expected=${expected}; actual=${actual}; ${details()}`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`timed out waiting for ${phase}; expected=${expected}; actual=${actual}; ${details()}`);
+}
+
+Deno.test({
+    name: 'CNO.openpty: ETX is data without cbreak and SIGINT with cbreak',
+    timeout: 20000,
+    fn: async () => {
+        const dir = Deno.makeTempDirSync({ prefix: 'cno-pty-sigint-' });
+        const readyPath = join(dir, 'ready');
+        const dataPath = join(dir, 'data');
+        const signalPath = join(dir, 'signal');
+        const source = `
+            const os = import.meta.use('os');
+            const streams = import.meta.use('streams');
+            const signals = import.meta.use('signals');
+            const tty = new streams.TTY(os.STDIN_FILENO, true);
+            const bytes = new Uint8Array(16);
+            tty.setRaw(true, false);
+            Deno.writeTextFileSync(${JSON.stringify(readyPath)}, 'data');
+            const length = await tty.read(bytes);
+            Deno.writeTextFileSync(${JSON.stringify(dataPath)}, Array.from(bytes.subarray(0, length)).join(','));
+            const sigint = signals.signal(signals.signals.SIGINT, () => {
+                Deno.writeTextFileSync(${JSON.stringify(signalPath)}, 'SIGINT');
+                os.exit(0);
+            });
+            sigint.ref();
+            tty.setRaw(true, true);
+            Deno.writeTextFileSync(${JSON.stringify(readyPath)}, 'signal');
+            const unexpectedLength = await tty.read(bytes);
+            Deno.writeTextFileSync(${JSON.stringify(signalPath)}, 'DATA:' + Array.from(bytes.subarray(0, unexpectedLength)).join(','));
+            os.exit(42);
+        `;
+        let pty: CNO.PtyPipe | undefined;
+        let writer: WritableStreamDefaultWriter<Uint8Array> | undefined;
+        let outputTask: Promise<void> | undefined;
+        let statusTask: Promise<CNO.ExitInfo> | undefined;
+        let exited = false;
+        let exitInfo: CNO.ExitInfo | undefined;
+        let output = '';
+        try {
+            pty = await CNO.openpty({
+                argv: [Deno.execPath(), 'eval', '--no-lock', '--no-oxc', source],
+                cwd: dir,
+                cols: 80,
+                rows: 24,
+            });
+            writer = pty.writable.getWriter();
+            outputTask = readAll(pty.readable, (text) => output += text);
+            statusTask = pty.wait().then((status) => {
+                exitInfo = status;
+                exited = true;
+                return status;
+            });
+            const details = () => `exit=${JSON.stringify(exitInfo)}; output=${output}`;
+            await waitForFile(readyPath, 'data', 'raw input setup', () => exited, details);
+            await writer.write(Uint8Array.of(3));
+            await waitForFile(dataPath, '3', 'ETX input delivery', () => exited, details);
+            await waitForFile(readyPath, 'signal', 'cbreak signal setup', () => exited, details);
+            await writer.write(Uint8Array.of(3));
+            await waitForFile(signalPath, 'SIGINT', 'SIGINT handler', () => exited, details);
+            const status = await withTimeout(statusTask, 5000, 'signal probe child exit');
+            strictEqual(status.exitStatus, 0, output);
+            strictEqual(status.termSignal, null, output);
+        } finally {
+            if (pty && !exited) {
+                try { pty.kill('SIGKILL'); } catch {}
+            }
+            await writer?.abort().catch(() => {});
+            await statusTask?.catch(() => {});
+            await outputTask?.catch(() => {});
+            try { Deno.removeSync(dir, { recursive: true }); } catch {}
+        }
+    },
+});
 
 Deno.test({
     name: 'CNO PTY: async read reports POSIX master EOF after draining output',
@@ -71,7 +168,8 @@ Deno.test({
             const process = import.meta.use('process');
             const engine = import.meta.use('engine');
             const child = process.spawn(['/bin/sh'], {
-                pty: true, name: '/bin/sh', argv: ['/bin/sh', '-c', 'printf x'],
+                pty: true, name: '/bin/sh',
+                argv: ['/bin/sh', '-c', 'test -t 0 && test -t 1 && test -t 2 && { : </dev/tty; } 2>/dev/null && printf x'],
                 cols: 80, rows: 24, env: {},
             });
             const stream = child.readable;

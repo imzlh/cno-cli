@@ -18,10 +18,11 @@ async function nextFsEvent(
     description: string,
     timeout = 3000,
 ): Promise<Deno.FsEvent> {
+    const iterator = watcher[Symbol.asyncIterator]();
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
         const remaining = deadline - Date.now();
-        const result = await withTimeout(watcher.next(), remaining, description);
+        const result = await withTimeout(iterator.next(), remaining, description);
         ok(!result.done, `watcher closed before ${description}`);
         if (predicate(result.value)) return result.value;
     }
@@ -78,7 +79,9 @@ async function withDnsFixture(run: (port: number, queries: DnsQuestion[]) => Pro
         }
     })();
     try {
-        await Promise.race([run(socket.addr.port, queries), pump]);
+        const address = socket.addr;
+        if (!('port' in address)) throw new Error('UDP fixture did not bind an Internet address');
+        await Promise.race([run(address.port, queries), pump]);
     } finally {
         running = false;
         socket.close();
@@ -204,17 +207,24 @@ Deno.test({ name: 'deno oracle: watchFs reports create and remove kinds', timeou
     await withTempDir('deno-oracle-watch', async (dir) => {
         const expectPathEvent = async (name: string, kind: Deno.FsEvent['kind'], act: () => Promise<void>) => {
             const path = join(dir, name);
-            const readyPath = join(dir, `.watch-ready-${name}`);
             const watcher = Deno.watchFs(dir);
+            const readinessPaths = new Set<string>();
             try {
+                let isReady = false;
                 const ready = nextFsEvent(
                     watcher,
-                    event => event.paths.includes(readyPath),
-                    `watcher readiness for ${readyPath}`,
-                );
-                await Deno.writeTextFile(readyPath, 'ready');
+                    event => event.paths.some(eventPath => readinessPaths.has(eventPath)),
+                    `watcher readiness for ${name}`,
+                ).then(() => { isReady = true; });
+                let attempt = 0;
+                while (!isReady) {
+                    const readyPath = join(dir, `.watch-ready-${name}-${attempt++}`);
+                    readinessPaths.add(readyPath);
+                    await Deno.writeTextFile(readyPath, 'ready');
+                    await Promise.race([ready, new Promise(resolve => setTimeout(resolve, 25))]);
+                }
                 await ready;
-                await Deno.remove(readyPath);
+                for (const readyPath of readinessPaths) await Deno.remove(readyPath);
                 await act();
                 const event = await nextFsEvent(
                     watcher,
@@ -225,7 +235,9 @@ Deno.test({ name: 'deno oracle: watchFs reports create and remove kinds', timeou
                 ok(event.paths.includes(path), `${kind} event should include ${path}`);
             } finally {
                 watcher.close();
-                try { await Deno.remove(readyPath); } catch { /* already removed */ }
+                for (const readyPath of readinessPaths) {
+                    try { await Deno.remove(readyPath); } catch { /* already removed */ }
+                }
             }
         };
 

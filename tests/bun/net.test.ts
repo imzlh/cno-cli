@@ -69,7 +69,7 @@ Deno.test({ name: 'bun.net: echo preserves socket state and binaryType chunk sha
             await until(() => closed, `close for ${String(binaryType)}`);
             strictEqual(shape, binaryType ?? 'buffer');
             deepStrictEqual(received, ['ping']);
-            ok(opened >= 1);
+            strictEqual(opened, 1, 'one connection should produce one open callback');
             strictEqual(socket.readyState, -1);
             strictEqual(socket.write('after close'), -1);
         } finally {

@@ -140,38 +140,31 @@ Deno.test({ name: 'chokidar: observes add change and unlink events', timeout: 60
         watcher.on('all', (event: string, path: string) => {
             if (path === target) events.push(event);
         });
-
-        writeFileSync(target, 'one');
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        writeFileSync(target, 'two');
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        rmSync(target);
-
-        await new Promise<void>((resolve, reject) => {
-            let pollTimer: ReturnType<typeof setTimeout> | undefined;
-            const stopPolling = () => {
-                if (pollTimer !== undefined) {
-                    clearTimeout(pollTimer);
-                    pollTimer = undefined;
-                }
+        const waitForEvent = (expected: string, trigger: () => void): Promise<void> => new Promise((resolve, reject) => {
+            const listener = (event: string, path: string) => {
+                if (path !== target || event !== expected) return;
+                clearTimeout(timer);
+                watcher.off('all', listener);
+                resolve();
             };
             const timer = setTimeout(() => {
-                stopPolling();
-                reject(new Error(`chokidar events timed out; events=${events.join(',')}`));
+                watcher.off('all', listener);
+                reject(new Error(`chokidar ${expected} event timed out; events=${events.join(',')}`));
             }, 5000);
-            const poll = () => {
-                if (events.includes('add') && events.includes('change') && events.includes('unlink')) {
-                    clearTimeout(timer);
-                    stopPolling();
-                    resolve();
-                    return;
-                }
-                pollTimer = setTimeout(poll, 25);
-            };
-            poll();
+            watcher.on('all', listener);
+            try {
+                trigger();
+            } catch (error) {
+                clearTimeout(timer);
+                watcher.off('all', listener);
+                reject(error);
+            }
         });
 
-        deepStrictEqual(['add', 'change', 'unlink'].every(event => events.includes(event)), true);
+        await waitForEvent('add', () => writeFileSync(target, 'one'));
+        await waitForEvent('change', () => writeFileSync(target, 'two'));
+        await waitForEvent('unlink', () => rmSync(target));
+        deepStrictEqual(events, ['add', 'change', 'unlink']);
     } finally {
         await watcher.close();
     }

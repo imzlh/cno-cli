@@ -1,4 +1,5 @@
 import { rejects, strictEqual } from 'node:assert';
+import { withTimeout } from '../_helpers/timeout.ts';
 import { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint.ts';
 import { ChannelRecv } from '../../src/inspector/shared/native.ts';
 import { PipeKind, WorkerEvent } from '../../src/inspector/shared/wire.ts';
@@ -126,8 +127,14 @@ Deno.test('inspector endpoint disposal during a channel event does not restart p
         },
     } as unknown as CModuleDebug.DebugChannelWorker;
     const endpoint = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, channel);
-    endpoint.onEvent = () => endpoint.dispose();
+    const eventReceived = new Promise<void>((resolve) => {
+        endpoint.onEvent = () => {
+            endpoint.dispose();
+            resolve();
+        };
+    });
     try {
+        await withTimeout(eventReceived, 3000, 'inspector channel event');
         await delay();
         strictEqual(received, true);
         strictEqual(polls, 1);

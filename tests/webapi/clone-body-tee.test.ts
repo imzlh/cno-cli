@@ -44,17 +44,13 @@ Deno.test({ name: 'Response.clone: cloning a consumed body still rejects', timeo
     }
     reader.releaseLock();
     strictEqual(r.bodyUsed, true);
-    let threw = '';
-    try { r.clone(); } catch (e) { threw = (e as Error).constructor.name; }
-    strictEqual(threw, 'TypeError');
+    throws(() => r.clone(), TypeError);
 });
 
 Deno.test({ name: 'Response.clone: cloning after text() rejects', timeout: 10000 }, async () => {
     const r = new Response('PAYLOAD');
     strictEqual(await r.text(), 'PAYLOAD');
-    let threw = '';
-    try { r.clone(); } catch (e) { threw = (e as Error).constructor.name; }
-    strictEqual(threw, 'TypeError');
+    throws(() => r.clone(), TypeError);
 });
 
 Deno.test('Response: consumed bodies release the combined byte result', async () => {
@@ -206,9 +202,7 @@ Deno.test({ name: 'Request.clone: a string body clone works in either order', ti
 Deno.test({ name: 'Request.clone: cloning a consumed body rejects', timeout: 10000 }, async () => {
     const q = new Request('http://x/', { method: 'POST', body: 'REQBODY' });
     strictEqual(await q.text(), 'REQBODY');
-    let threw = '';
-    try { q.clone(); } catch (e) { threw = (e as Error).constructor.name; }
-    strictEqual(threw, 'TypeError');
+    throws(() => q.clone(), TypeError);
 });
 
 Deno.test({ name: 'Request.clone: method, url and headers survive', timeout: 10000 }, async () => {

@@ -1,5 +1,6 @@
 import { ok, strictEqual } from 'node:assert';
 import * as net from 'node:net';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 // A >=50ms interval spans every close. A microtask enqueued from a handle-close
 // callback is invisible to libuv's aliveness test, so without a live timer an
@@ -57,19 +58,31 @@ async function peerEndTeardown(
     const port = (server.address() as net.AddressInfo).port;
     const socket = makeSocket();
     const events: string[] = [];
-    socket.on('end', () => events.push('end'));
-    socket.on('close', () => events.push('close'));
-    socket.on('finish', () => events.push('finish'));
+    let resolveEnd!: () => void;
+    let resolveFinish!: () => void;
+    let resolveClose!: () => void;
+    const ended = new Promise<void>(resolve => { resolveEnd = resolve; });
+    const finished = new Promise<void>(resolve => { resolveFinish = resolve; });
+    const closed = new Promise<void>(resolve => { resolveClose = resolve; });
+    socket.on('end', () => { events.push('end'); resolveEnd(); });
+    socket.on('close', () => { events.push('close'); resolveClose(); });
+    socket.on('finish', () => { events.push('finish'); resolveFinish(); });
     // The readable side must reach EOF for 'end' to fire at all — a paused
     // socket never emits it, which would make both columns look inert and hide
     // the very semantics under test.
     socket.on('data', () => {});
-    await new Promise<void>((resolve, reject) => {
+    await withTimeout(new Promise<void>((resolve, reject) => {
         socket.once('connect', () => resolve());
         socket.once('error', reject);
         socket.connect(port, '127.0.0.1');
-    });
-    await new Promise<void>((r) => setTimeout(r, 400));
+    }), 3000, 'socket connection');
+    await withTimeout(ended, 3000, 'peer EOF');
+    if (socket.allowHalfOpen) {
+        // Let the end-event turn and its queued lifecycle callbacks complete.
+        await new Promise<void>(resolve => setImmediate(resolve));
+    } else {
+        await withTimeout(Promise.all([finished, closed]), 3000, 'automatic half-open teardown');
+    }
     // Snapshot before the cleanup below. Returning the live array lets the
     // explicit socket.destroy() append a synthetic 'close' to the result and
     // falsely reports a half-open socket as having closed on peer EOF.

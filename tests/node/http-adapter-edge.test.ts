@@ -1,6 +1,21 @@
 import { strictEqual, ok } from 'node:assert';
 import * as http from 'node:http';
 import { listen, close, withServer } from '../_helpers/network.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
+
+const nativeError = import.meta.use('error');
+const expectedDisconnectCodes = new Set(['EOF', 'ECONNRESET', 'EPIPE', 'ECONNABORTED']);
+
+function isExpectedDisconnectError(error: unknown): boolean {
+    if (!(error instanceof Error)) return false;
+    const code = Reflect.get(error, 'code');
+    const name = typeof code === 'string'
+        ? code
+        : typeof code === 'number'
+        ? nativeError.getErrorName(code)
+        : undefined;
+    return name !== undefined && expectedDisconnectCodes.has(name);
+}
 
 function get(url: string): Promise<{ status: number; statusMessage: string; body: string }> {
     return new Promise((resolve, reject) => {
@@ -16,15 +31,17 @@ function get(url: string): Promise<{ status: number; statusMessage: string; body
 for (const body of [undefined, 'payload']) {
     Deno.test({ name: `http: res.end(${body === undefined ? 'callback' : 'data, callback'}) delivers its body and calls back once`, timeout: 10000 }, async () => {
         let calls = 0;
+        let resolveEnd!: () => void;
+        const endCalled = new Promise<void>(resolve => { resolveEnd = resolve; });
         const server = http.createServer((_req, res) => {
-            const onEnd = () => { calls++; };
+            const onEnd = () => { calls++; resolveEnd(); };
             if (body === undefined) res.end(onEnd);
             else res.end(body, onEnd);
         });
         await withServer(server, async (port) => {
             const result = await get(`http://127.0.0.1:${port}/`);
             strictEqual(result.body, body ?? '');
-            await new Promise((r) => setTimeout(r, 50));
+            await withTimeout(endCalled, 2000, 'response end callback');
             strictEqual(calls, 1, 'end callback must fire exactly once');
         });
     });
@@ -62,13 +79,15 @@ Deno.test({ name: 'http: flushHeaders() sends headers before body', timeout: 100
 
 Deno.test({ name: 'http: writeEarlyHints invokes callback', timeout: 10000 }, async () => {
     let fired = false;
+    let resolveHint!: () => void;
+    const hinted = new Promise<void>(resolve => { resolveHint = resolve; });
     const server = http.createServer((_req, res) => {
-        res.writeEarlyHints({ link: '</style.css>; rel=preload' }, () => { fired = true; });
+        res.writeEarlyHints({ link: '</style.css>; rel=preload' }, () => { fired = true; resolveHint(); });
         res.end('x');
     });
     await withServer(server, async (port) => {
         await get(`http://127.0.0.1:${port}/`);
-        await new Promise((r) => setTimeout(r, 50));
+        await withTimeout(hinted, 2000, 'writeEarlyHints callback');
         ok(fired, 'writeEarlyHints callback must fire');
     });
 });
@@ -78,13 +97,17 @@ Deno.test({ name: 'http: writeEarlyHints invokes callback', timeout: 10000 }, as
 Deno.test({ name: 'http: second res.end only invokes its own callback, no crash', timeout: 10000 }, async () => {
     let first = 0;
     let second = 0;
+    let resolveFirst!: () => void;
+    let resolveSecond!: () => void;
+    const firstEnded = new Promise<void>(resolve => { resolveFirst = resolve; });
+    const secondEnded = new Promise<void>(resolve => { resolveSecond = resolve; });
     const server = http.createServer((_req, res) => {
-        res.end('a', () => { first++; });
-        res.end('b', () => { second++; });
+        res.end('a', () => { first++; resolveFirst(); });
+        res.end('b', () => { second++; resolveSecond(); });
     });
     await withServer(server, async (port) => {
         await get(`http://127.0.0.1:${port}/`);
-        await new Promise((r) => setTimeout(r, 50));
+        await withTimeout(Promise.all([firstEnded, secondEnded]), 2000, 'res.end callbacks');
         strictEqual(first, 1, 'first end callback fires once');
         strictEqual(second, 1, 'second end callback fires once (no-op path)');
     });
@@ -139,40 +162,75 @@ Deno.test({
     timeout: 10000,
 }, async () => {
     const serverErrors: unknown[] = [];
-    let writeStarted: () => void;
-    const writeGate = new Promise<void>((r) => { writeStarted = r; });
+    let connectionClosed!: () => void;
+    const serverConnectionClosed = new Promise<void>(resolve => { connectionClosed = resolve; });
 
     const server = http.createServer((_req, res) => {
+        let tickTimer: ReturnType<typeof setTimeout> | undefined;
+        let responseClosed = false;
+        res.once('close', () => {
+            responseClosed = true;
+            if (tickTimer !== undefined) clearTimeout(tickTimer);
+        });
         res.writeHead(200, { 'Content-Type': 'text/plain', 'Transfer-Encoding': 'chunked' });
         // Keep writing until the peer leaves (Vite HMR style streaming).
         const tick = () => {
-            if (res.writableEnded) return;
+            if (responseClosed || res.writableEnded) return;
             res.write('x'.repeat(16 * 1024), (err) => {
-                if (err) return;
-                writeStarted();
-                setTimeout(tick, 0);
+                if (err || responseClosed) return;
+                tickTimer = setTimeout(() => { tickTimer = undefined; tick(); }, 0);
             });
         };
         tick();
     });
+    server.on('connection', socket => socket.once('close', connectionClosed));
     server.on('error', (err) => { serverErrors.push(err); });
 
     await withServer(server, async (port) => {
-        await new Promise<void>((resolve, reject) => {
-            const req = http.get(`http://127.0.0.1:${port}/`, (res) => {
-                res.once('data', () => {
-                    // Drop the client as soon as the first chunk arrives.
+        const firstChunk = await new Promise<Buffer | string>((resolve, reject) => {
+            let receivedResponseData = false;
+            let settled = false;
+            let timer: ReturnType<typeof setTimeout>;
+            let req!: http.ClientRequest;
+
+            const onError = (error: Error) => {
+                if (receivedResponseData || settled) return;
+                settled = true;
+                clearTimeout(timer);
+                req.destroy();
+                reject(error);
+            };
+            const onClose = () => {
+                clearTimeout(timer);
+                req.off('error', onError);
+                if (!receivedResponseData && !settled) {
+                    settled = true;
+                    reject(new Error('client closed before receiving response data'));
+                }
+            };
+
+            req = http.get(`http://127.0.0.1:${port}/`, (res) => {
+                res.once('data', (chunk: Buffer | string) => {
+                    receivedResponseData = true;
+                    settled = true;
+                    clearTimeout(timer);
+                    // Drop the client only after a real response chunk arrives.
                     req.destroy();
-                    resolve();
+                    resolve(chunk);
                 });
             });
-            req.once('error', () => resolve());
-            setTimeout(() => reject(new Error('client abort timeout')), 5000);
+            req.on('error', onError);
+            req.once('close', onClose);
+            timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                req.destroy();
+                reject(new Error('client abort timed out before response data'));
+            }, 5000);
         });
+        ok(firstChunk.length > 0, 'client must receive response data before aborting');
 
-        // Let the server drain the EPIPE / close path.
-        await writeGate;
-        await new Promise((r) => setTimeout(r, 100));
+        await withTimeout(serverConnectionClosed, 3000, 'server connection close after response abort');
 
         strictEqual(serverErrors.length, 0, `server must not emit disconnect as error: ${serverErrors}`);
     });
@@ -240,9 +298,9 @@ Deno.test({
 
         const net = await import('node:net');
         const sock = net.connect(addr.port, '127.0.0.1');
-        const closed = new Promise<void>((resolve) => {
-            sock.once('close', () => resolve());
-            sock.once('error', () => resolve());
+        const closed = new Promise<void>((resolve, reject) => {
+            sock.once('close', resolve);
+            sock.once('error', reject);
         });
         await new Promise<void>((resolve, reject) => {
             sock.once('connect', () => {
@@ -258,17 +316,21 @@ Deno.test({
         });
 
         server!.closeAllConnections();
-        await Promise.race([
-            closed,
-            new Promise((_, reject) => setTimeout(() => reject(new Error('closeAllConnections timeout')), 3000)),
-        ]);
+        await withTimeout(closed, 3000, 'closeAllConnections client close');
     } finally {
         await close(server);
     }
 });
 
 Deno.test({ name: 'http: short-lived core connections release Node socket facades', timeout: 30000 }, async () => {
+    let closedCount = 0;
+    let resolveConnectionsClosed!: () => void;
+    const connectionsClosed = new Promise<void>(resolve => { resolveConnectionsClosed = resolve; });
     const server = http.createServer((_req, res) => res.end('ok'));
+    server.on('connection', socket => socket.once('close', () => {
+        closedCount++;
+        if (closedCount === 250) resolveConnectionsClosed();
+    }));
     await withServer(server, async (port) => {
         for (let i = 0; i < 250; i++) {
             await new Promise<void>((resolve, reject) => {
@@ -285,7 +347,7 @@ Deno.test({ name: 'http: short-lived core connections release Node socket facade
                 req.once('error', reject);
             });
         }
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await withTimeout(connectionsClosed, 5000, 'all short-lived HTTP connections close');
         const tracked = Reflect.get(server, '_httpConnections');
         strictEqual(tracked.size, 0, 'all short-lived HTTP socket facades must be released');
     });
@@ -294,10 +356,13 @@ Deno.test({ name: 'http: short-lived core connections release Node socket facade
 Deno.test({ name: 'http: keep-alive reuses one facade and releases it at terminal close', timeout: 15000 }, async () => {
     const sockets = new Set<unknown>();
     const timeouts: number[] = [];
+    let resolveSocketClosed!: () => void;
+    const socketClosed = new Promise<void>(resolve => { resolveSocketClosed = resolve; });
     const server = http.createServer((req, res) => {
         sockets.add(req.socket);
         res.end('ok');
     });
+    server.once('connection', socket => socket.once('close', resolveSocketClosed));
     const agent = new http.Agent({ keepAlive: true, maxSockets: 1, maxFreeSockets: 1 });
     await listen(server);
     try {
@@ -318,7 +383,7 @@ Deno.test({ name: 'http: keep-alive reuses one facade and releases it at termina
         strictEqual(sockets.size, 1, 'keep-alive requests must share one Node facade');
         strictEqual(Reflect.get(server, '_httpConnections').size, 1);
         agent.destroy();
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await withTimeout(socketClosed, 3000, 'destroyed keep-alive server socket close');
         strictEqual(Reflect.get(server, '_httpConnections').size, 0);
     } finally {
         agent.destroy();
@@ -335,11 +400,20 @@ Deno.test({
     const serverErrors: unknown[] = [];
     let bodyError: unknown;
     let bodyDone: () => void;
+    let responseSettled!: () => void;
+    let partialBodyReceived: () => void;
+    let clientAborted = false;
     const bodyGate = new Promise<void>((r) => { bodyDone = r; });
+    const responseDone = new Promise<void>(resolve => { responseSettled = resolve; });
+    const partialBodyGate = new Promise<void>((r) => { partialBodyReceived = r; });
 
     const server = http.createServer(async (req, res) => {
+        res.once('finish', responseSettled);
+        res.once('close', responseSettled);
         try {
-            for await (const _ of req) { /* drain until peer leaves */ }
+            for await (const chunk of req) {
+                if (chunk.length > 0) partialBodyReceived();
+            }
         } catch (err) {
             bodyError = err;
         } finally {
@@ -354,38 +428,98 @@ Deno.test({
         // Open a raw TCP client: partial Content-Length body, then RST/FIN.
         const net = await import('node:net');
         await new Promise<void>((resolve, reject) => {
-            const sock = net.connect(port, '127.0.0.1', () => {
+            const sock = net.connect(port, '127.0.0.1');
+            let connected = false;
+            let closeSeen = false;
+            let settled = false;
+            let timer: ReturnType<typeof setTimeout>;
+            let onConnect: () => void;
+            let onError: (error: Error) => void;
+            let onClose: () => void;
+
+            const cleanup = () => {
+                clearTimeout(timer);
+                sock.off('connect', onConnect);
+                sock.off('error', onError);
+                sock.off('close', onClose);
+            };
+            const fail = (error: Error) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                sock.off('connect', onConnect);
+                if (closeSeen) {
+                    sock.off('error', onError);
+                    sock.off('close', onClose);
+                } else {
+                    sock.once('close', () => sock.off('error', onError));
+                    sock.destroy();
+                }
+                reject(error);
+            };
+            onConnect = () => {
+                connected = true;
                 sock.write(
                     'POST /upload HTTP/1.1\r\n' +
                     'Host: 127.0.0.1\r\n' +
                     'Content-Length: 100\r\n' +
                     '\r\n' +
                     'partial',
+                    (error?: Error | null) => {
+                        if (error && (!clientAborted || !isExpectedDisconnectError(error))) fail(error);
+                    },
                 );
-                // Peer gone before the rest of the body arrives.
-                setTimeout(() => {
-                    sock.destroy();
-                    resolve();
-                }, 30);
+            };
+            onError = (error: Error) => {
+                if (!clientAborted || !isExpectedDisconnectError(error)) fail(error);
+            };
+            onClose = () => {
+                closeSeen = true;
+                if (!clientAborted) {
+                    fail(new Error(connected
+                        ? 'client socket closed before the intentional mid-body abort'
+                        : 'client socket closed before connecting'));
+                    return;
+                }
+                if (settled) {
+                    cleanup();
+                    return;
+                }
+                settled = true;
+                cleanup();
+                resolve();
+            };
+
+            timer = setTimeout(() => {
+                fail(new Error('server did not receive the partial request body before timeout'));
+            }, 5000);
+            sock.once('connect', onConnect);
+            sock.on('error', onError);
+            sock.once('close', onClose);
+            void partialBodyGate.then(() => {
+                if (settled) return;
+                if (!connected) {
+                    fail(new Error('server received request body before the client connect event'));
+                    return;
+                }
+                // The server confirmed receipt of body bytes; now disconnect
+                // before satisfying Content-Length.
+                clientAborted = true;
+                sock.destroy();
             });
-            sock.once('error', () => resolve());
-            setTimeout(() => reject(new Error('mid-body abort timeout')), 5000);
         });
 
         await bodyGate;
-        await new Promise((r) => setTimeout(r, 50));
+        await withTimeout(responseDone, 2000, 'server response completion after request abort');
 
         strictEqual(serverErrors.length, 0, `server must not emit body-EOF as error: ${serverErrors}`);
         // Peer left mid-body: stream ends quietly (aborted/complete). A throw is ok
         // only when it carries a structured disconnect code — never a bare message.
         if (bodyError !== undefined) {
-            const code = bodyError instanceof Error
-                ? Reflect.get(bodyError, 'code')
-                : undefined;
+            const code = bodyError instanceof Error ? Reflect.get(bodyError, 'code') : undefined;
             ok(
-                code === 'EOF' || code === 'ECONNRESET' || code === 'EPIPE' ||
-                code === 'ECONNABORTED' || typeof code === 'number',
-                `body error must carry structured code, got ${String(bodyError)} code=${String(code)}`,
+                clientAborted && isExpectedDisconnectError(bodyError),
+                `body error must be an expected disconnect after the intentional abort, got ${String(bodyError)} code=${String(code)}`,
             );
         }
     });

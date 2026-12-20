@@ -191,7 +191,7 @@ Deno.test({ name: 'worker_threads: closed local MessagePort still validates and 
         );
 
         const buffer = new ArrayBuffer(4);
-        port1.postMessage({ buffer }, [buffer]);
+        strictEqual(port1.postMessage({ buffer }, [buffer]), undefined);
         strictEqual(buffer.byteLength, 0, 'closed ports must still commit valid transfers');
     } finally {
         port1.close();
@@ -975,6 +975,76 @@ Deno.test({ name: 'worker_threads: workerData transfers a MessagePort for bidire
         const reply = new Promise<unknown>((resolve) => channel.port1.once('message', resolve));
         channel.port1.postMessage('tsx-worker-rpc');
         deepStrictEqual(await reply, { reply: 'tsx-worker-rpc' });
+    } finally {
+        await worker.terminate();
+        channel.port1.close();
+        channel.port2.close();
+    }
+});
+
+Deno.test({ name: 'worker_threads: closing one transferred port notifies its peer route', timeout: 15000 }, async () => {
+    const channel = new MessageChannel();
+    const worker = new Worker(`
+        const { parentPort, workerData } = require('node:worker_threads');
+        const closed = [];
+        workerData.first.once('close', () => closed.push('first'));
+        workerData.second.once('close', () => closed.push('second'));
+        parentPort.on('message', (command) => {
+            if (command === 'close') {
+                workerData.first.close();
+                parentPort.postMessage('close-issued');
+            } else if (command === 'probe') {
+                setImmediate(() => parentPort.postMessage(closed.sort()));
+            }
+        });
+        parentPort.postMessage('ready');
+    `, {
+        eval: true,
+        workerData: { first: channel.port1, second: channel.port2 },
+        transferList: [channel.port1, channel.port2],
+    });
+    try {
+        strictEqual(await withTimeout(nextWorkerMessage(worker), 5000, 'worker did not start'), 'ready');
+        strictEqual(await withTimeout(
+            nextWorkerMessage<string>(worker, () => worker.postMessage('close')),
+            5000,
+            'worker did not close its first port',
+        ), 'close-issued');
+        deepStrictEqual(await withTimeout(
+            nextWorkerMessage<string[]>(worker, () => worker.postMessage('probe')),
+            5000,
+            'closing one transferred port did not notify the peer route',
+        ), ['first', 'second']);
+    } finally {
+        await worker.terminate();
+        channel.port1.close();
+        channel.port2.close();
+    }
+});
+
+Deno.test({ name: 'worker_threads: postMessage on a closed transferred port is a no-op', timeout: 15000 }, async () => {
+    const channel = new MessageChannel();
+    const src = `
+        const { parentPort, workerData } = require('node:worker_threads');
+        workerData.port.close();
+        let cloneError;
+        try { workerData.port.postMessage(Symbol('not cloneable')); }
+        catch (error) { cloneError = error.name; }
+        const buffer = new ArrayBuffer(4);
+        const result = workerData.port.postMessage({ buffer }, [buffer]);
+        parentPort.postMessage({ cloneError, result, byteLength: buffer.byteLength });
+    `;
+    const worker = new Worker(src, {
+        eval: true,
+        workerData: { port: channel.port2 },
+        transferList: [channel.port2],
+    });
+    try {
+        deepStrictEqual(await withTimeout(
+            nextWorkerMessage<{ cloneError: string; result: unknown; byteLength: number }>(worker),
+            10000,
+            'closed transferred port did not return from postMessage',
+        ), { cloneError: 'DataCloneError', result: undefined, byteLength: 0 });
     } finally {
         await worker.terminate();
         channel.port1.close();

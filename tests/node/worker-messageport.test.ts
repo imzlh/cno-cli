@@ -325,7 +325,7 @@ Deno.test('worker_threads: transfer list MessagePort appears in event.ports with
             };
         });
         main.port2.postMessage({ tag: 'transfer-only' }, [extra.port1]);
-        strictEqual(extra.port1.postMessage('after-transfer'), true);
+        strictEqual(extra.port1.postMessage('after-transfer'), undefined);
         strictEqual(await got, 'from-other-end');
     } finally {
         main.port1.close();
@@ -382,11 +382,25 @@ Deno.test({ name: 'worker_threads: port.close fires close', timeout: 10000 }, as
     }
 });
 
-Deno.test('worker_threads: postMessage to closed port returns true without throwing', () => {
+Deno.test({ name: 'worker_threads: postMessage to closed port returns true without leaking transferred ports', timeout: 10000 }, async () => {
     const { port1, port2 } = new MessageChannel();
-    port2.close();
-    strictEqual(port1.postMessage('to-closed'), true);
-    port1.close();
+    const transferred = new MessageChannel();
+    try {
+        port2.close();
+        strictEqual(port1.postMessage('to-closed'), true);
+
+        const peerClosed = new Promise<void>((resolve) => {
+            transferred.port2.once('close', resolve);
+        });
+        strictEqual(port1.postMessage({ port: transferred.port1 }, [transferred.port1]), true);
+        await withTimeout(peerClosed, 1000, 'discarded transferred port did not close its peer');
+        strictEqual(transferred.port1.postMessage('after-transfer'), undefined);
+    } finally {
+        port1.close();
+        port2.close();
+        transferred.port1.close();
+        transferred.port2.close();
+    }
 });
 
 Deno.test('worker_threads: on("message") receives values after start()', async () => {

@@ -182,28 +182,44 @@ async function readRawTarget(port: number, hostname = '127.0.0.1'): Promise<stri
     if (connection.proxyAuthorization) {
         head += `Proxy-Authorization: ${connection.proxyAuthorization}\r\n`;
     }
-    await connection.socket.write(new TextEncoder().encode(`${head}\r\n`));
-    let response = '';
-    while (!response.includes('proxy-ok')) {
-        const chunk = await connection.socket.read(256);
-        if (!chunk) break;
-        response += new TextDecoder().decode(chunk);
+    try {
+        await connection.socket.write(new TextEncoder().encode(`${head}\r\n`));
+        const deadline = Date.now() + 4000;
+        let response = '';
+        while (!response.includes('proxy-ok')) {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) throw new Error('raw proxy target response timed out');
+            const chunk = await withTimeout(
+                connection.socket.read(256),
+                remaining,
+                'raw proxy target response',
+            );
+            if (!chunk) break;
+            response += new TextDecoder().decode(chunk);
+        }
+        return response;
+    } finally {
+        connection.socket.close();
     }
-    connection.socket.close();
-    return response;
 }
 
 async function readSecureTarget(port: number): Promise<string> {
     const socket = await connectTcp(new URL(`https://127.0.0.1:${port}/raw`));
-    await socket.write(new TextEncoder().encode('GET /raw HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'));
-    let response = '';
-    while (!response.includes('proxy-ok')) {
-        const chunk = await socket.read(256);
-        if (!chunk) break;
-        response += new TextDecoder().decode(chunk);
+    try {
+        await socket.write(new TextEncoder().encode('GET /raw HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'));
+        const deadline = Date.now() + 4000;
+        let response = '';
+        while (!response.includes('proxy-ok')) {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) throw new Error('secure proxy target response timed out');
+            const chunk = await withTimeout(socket.read(256), remaining, 'secure proxy target response');
+            if (!chunk) break;
+            response += new TextDecoder().decode(chunk);
+        }
+        return response;
+    } finally {
+        socket.close();
     }
-    socket.close();
-    return response;
 }
 
 Deno.test({ name: 'raw transport: HTTP proxy uses absolute-form forwarding', ignore: !LOOPBACK_ACCESSIBLE, timeout: 10000 }, async () => {

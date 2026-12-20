@@ -5,6 +5,33 @@ import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { withTempDir } from '../_helpers/temp.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
+
+async function writeAndWaitForChange(
+    watcher: fs.FSWatcher,
+    write: () => Promise<unknown>,
+): Promise<{ eventType: string; filename: string | Buffer | null }> {
+    let onChange!: (eventType: string, filename: string | Buffer) => void;
+    let onError!: (error: Error) => void;
+    const change = new Promise<{ eventType: string; filename: string | Buffer | null }>((resolve, reject) => {
+        onChange = (eventType, filename) => resolve({ eventType, filename: filename ?? null });
+        onError = reject;
+        watcher.once('change', onChange);
+        watcher.once('error', onError);
+    });
+
+    try {
+        await withTimeout(
+            Promise.all([Promise.resolve().then(write), change]),
+            3000,
+            'fs.watch change event',
+        );
+        return await change;
+    } finally {
+        watcher.off('change', onChange);
+        watcher.off('error', onError);
+    }
+}
 
 Deno.test('fs.watch: invalid paths do not retain abort listeners', () => {
     const controller = new AbortController();
@@ -30,15 +57,10 @@ Deno.test('fs.watch: emits change on file write', () =>
     withTempDir('fs-watch-change', async (root) => {
         const target = path.join(root, 'file.txt');
         await fsp.writeFile(target, 'initial');
-        let sawChange = false;
-        const watcher = fs.watch(target, (eventType) => {
-            if (eventType === 'change') sawChange = true;
-        });
+        const watcher = fs.watch(target);
         try {
-            await new Promise((r) => setTimeout(r, 150));
-            await fsp.writeFile(target, 'modified');
-            await new Promise((r) => setTimeout(r, 300));
-            ok(sawChange, 'fs.watch must emit change event on file write');
+            const event = await writeAndWaitForChange(watcher, () => fsp.writeFile(target, 'modified'));
+            strictEqual(event.eventType, 'change', 'fs.watch must report a file write as change');
         } finally {
             watcher.close();
         }
@@ -49,34 +71,24 @@ Deno.test('fs.watch: ref/unref return the watcher and close fires its event', ()
         const w = fs.watch(root);
         strictEqual(w.ref(), w);
         strictEqual(w.unref(), w);
-        let closed = false;
-        w.on('close', () => { closed = true; });
+        const closed = new Promise<void>(resolve => w.once('close', resolve));
         strictEqual(w.close(), undefined);
-        await new Promise((r) => setTimeout(r, 30));
-        ok(closed, 'close must emit');
+        await withTimeout(closed, 1000, 'fs.watch close event');
     }));
 
 Deno.test('fs.watch: encoding buffer yields Buffer filename when provided', () =>
     withTempDir('fs-watch-buffer', async (root) => {
         const target = path.join(root, 'buffer-name.txt');
         await fsp.writeFile(target, 'a');
-        const seen = await new Promise<{ eventType: string; filename: Buffer | null }>((resolve, reject) => {
-            const watcher = fs.watch(target, { encoding: 'buffer' }, (eventType, filename) => {
-                watcher.close();
-                resolve({
-                    eventType,
-                    filename: filename ?? null,
-                });
-            });
-            watcher.once('error', reject);
-            setTimeout(() => reject(new Error('timeout')), 3000);
-            setTimeout(() => {
-                fsp.writeFile(target, 'b').catch(reject);
-            }, 150);
-        });
-        strictEqual(seen.eventType, 'change');
-        ok(seen.filename === null || Buffer.isBuffer(seen.filename));
-        if (seen.filename) strictEqual(seen.filename.toString(), 'buffer-name.txt');
+        const watcher = fs.watch(target, { encoding: 'buffer' });
+        try {
+            const seen = await writeAndWaitForChange(watcher, () => fsp.writeFile(target, 'b'));
+            strictEqual(seen.eventType, 'change');
+            ok(seen.filename === null || Buffer.isBuffer(seen.filename));
+            if (seen.filename) strictEqual(seen.filename.toString(), 'buffer-name.txt');
+        } finally {
+            watcher.close();
+        }
     }));
 
 Deno.test('fs.watchFile + unwatchFile', () =>
@@ -86,18 +98,20 @@ Deno.test('fs.watchFile + unwatchFile', () =>
         strictEqual(fs.unwatchFile(target), undefined);
         let changes = 0;
         let sawStatsObjects = false;
+        let resolveChange!: () => void;
+        const changed = new Promise<void>(resolve => { resolveChange = resolve; });
         const listener = (curr: fs.Stats, prev: fs.Stats) => {
             sawStatsObjects = curr instanceof fs.Stats && prev instanceof fs.Stats;
-            if (curr.mtimeMs !== prev.mtimeMs) changes++;
+            changes++;
+            resolveChange();
         };
         fs.watchFile(target, { interval: 50 }, listener);
         try {
-            await new Promise((r) => setTimeout(r, 100));
-            await fsp.writeFile(target, 'b');
-            await new Promise((r) => setTimeout(r, 200));
+            await fsp.writeFile(target, 'changed');
+            await withTimeout(changed, 2000, 'watchFile change after write');
             strictEqual(fs.unwatchFile(target, listener), undefined);
             ok(sawStatsObjects, 'watchFile listener must receive fs.Stats objects');
-            ok(changes >= 1, `watchFile must report >=1 change, got ${changes}`);
+            strictEqual(changes, 1, 'watchFile must report the file write once');
         } finally {
             fs.unwatchFile(target, listener);
         }
@@ -110,7 +124,11 @@ Deno.test('fs.watchFile preserves the registration AsyncLocalStorage context', (
         const storage = new AsyncLocalStorage<string>();
         let secondStore: string | undefined;
         let resolveStore!: (value: string | undefined) => void;
-        const observedStore = new Promise<string | undefined>(resolve => { resolveStore = resolve; });
+        const observedStore = withTimeout(
+            new Promise<string | undefined>(resolve => { resolveStore = resolve; }),
+            2000,
+            'watchFile callback context',
+        );
         const listener = () => {
             resolveStore(storage.getStore());
             fs.unwatchFile(target, listener);
@@ -123,21 +141,10 @@ Deno.test('fs.watchFile preserves the registration AsyncLocalStorage context', (
             fs.watchFile(target, { interval: 10 }, () => { secondStore = storage.getStore(); });
         });
         try {
-            await new Promise(resolve => setTimeout(resolve, 40));
             await fsp.writeFile(target, 'after');
-            let timeout: ReturnType<typeof setTimeout> | undefined;
-            try {
-                const store = await Promise.race([
-                    observedStore,
-                    new Promise<undefined>((_, reject) => {
-                        timeout = setTimeout(() => reject(new Error('watchFile timed out')), 2000);
-                    }),
-                ]);
-                strictEqual(store, 'watch-file-context');
-                strictEqual(secondStore, 'watch-file-context');
-            } finally {
-                if (timeout !== undefined) clearTimeout(timeout);
-            }
+            const store = await observedStore;
+            strictEqual(store, 'watch-file-context');
+            strictEqual(secondStore, 'watch-file-context');
         } finally {
             fs.unwatchFile(target);
         }
@@ -151,13 +158,19 @@ Deno.test('fs.watchFile: missing file reports zero stats once before creation', 
             const changes: Array<[fs.Stats | fs.BigIntStats, fs.Stats | fs.BigIntStats]> = [];
             let registering = true;
             let synchronous = false;
+            let resolveMissing!: () => void;
+            let resolveCreated!: () => void;
+            const missing = new Promise<void>(resolve => { resolveMissing = resolve; });
+            const created = new Promise<void>(resolve => { resolveCreated = resolve; });
             fs.watchFile(target, { interval: 20, bigint }, (curr, prev) => {
                 synchronous ||= registering;
                 changes.push([curr, prev]);
+                if (curr.nlink === (bigint ? 0n : 0)) resolveMissing();
+                else resolveCreated();
             });
             registering = false;
             try {
-                await new Promise(resolve => setTimeout(resolve, 250));
+                await withTimeout(missing, 2000, 'watchFile initial missing state');
                 strictEqual(synchronous, false);
                 strictEqual(changes.length, 1);
                 for (const stat of changes[0]) {
@@ -168,7 +181,7 @@ Deno.test('fs.watchFile: missing file reports zero stats once before creation', 
                 }
                 await fsp.writeFile(staging, 'created');
                 await fsp.rename(staging, target);
-                await new Promise(resolve => setTimeout(resolve, 250));
+                await withTimeout(created, 2000, 'watchFile creation after missing state');
                 strictEqual(changes.length, 2);
                 strictEqual(changes[1][0].size, bigint ? 7n : 7);
                 strictEqual(changes[1][1].size, bigint ? 0n : 0);
@@ -185,11 +198,16 @@ Deno.test('fs.watchFile: an immediate mutation is compared with registration sta
         const target = path.join(root, 'watch-file-immediate-mutation.txt');
         await fsp.writeFile(target, 'before');
         let calls = 0;
-        const listener = () => { calls++; };
+        let resolveChange!: () => void;
+        const changed = new Promise<void>(resolve => { resolveChange = resolve; });
+        const listener = () => {
+            calls++;
+            resolveChange();
+        };
         fs.watchFile(target, { interval: 20 }, listener);
         try {
             await fsp.writeFile(target, 'after-registration');
-            await new Promise(resolve => setTimeout(resolve, 250));
+            await withTimeout(changed, 2000, 'watchFile immediate mutation');
             strictEqual(calls, 1);
         } finally {
             fs.unwatchFile(target, listener);

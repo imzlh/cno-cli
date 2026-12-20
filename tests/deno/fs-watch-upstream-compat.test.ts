@@ -1,5 +1,5 @@
 import { ok, strictEqual, throws } from 'node:assert';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
 
@@ -7,9 +7,24 @@ function sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function isWithinPath(parent: string, candidate: string): boolean {
+    const path = relative(parent, candidate);
+    return !isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`);
+}
+
 async function closeWatcher(watcher: Deno.FsWatcher): Promise<void> {
+    const iterator = watcher[Symbol.asyncIterator]();
     watcher.close();
-    await sleep(50);
+    const deadline = Date.now() + 1000;
+    while (Date.now() < deadline) {
+        const result = await withTimeout(
+            iterator.next(),
+            Math.max(1, deadline - Date.now()),
+            'watcher close did not settle next()',
+        );
+        if (result.done) return;
+    }
+    throw new Error('watcher close did not finish draining queued events');
 }
 
 async function withWatcher(
@@ -86,10 +101,13 @@ Deno.test({ name: 'deno fs upstream: watchFs ignore filters contained paths', ti
             Deno.writeTextFileSync(join(ignored, 'hidden.txt'), 'hidden');
             const visible = join(root, 'visible.txt');
             Deno.writeTextFileSync(visible, 'visible');
+            const barrier = join(root, 'watch-barrier.txt');
+            Deno.writeTextFileSync(barrier, 'barrier');
 
-            const seen = await eventsThrough(watcher, 'visible.txt');
+            const seen = await eventsThrough(watcher, 'watch-barrier.txt');
             ok(seen.some(event => event.paths.some(path => basename(path) === 'visible.txt')));
-            ok(seen.every(event => event.paths.every(path => !path.includes(`${ignored}/`))));
+            ok(seen.some(event => event.paths.some(path => basename(path) === 'watch-barrier.txt')));
+            ok(seen.every(event => event.paths.every(path => !isWithinPath(ignored, path))));
         });
     });
 });

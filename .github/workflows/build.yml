@@ -115,9 +115,9 @@ jobs:
         id: vcpkg-installed-cache
         uses: actions/cache/restore@v4
         with:
-          # Reuse the exact manifest-mode install tree consumed by CMake.
+          # Reuse the exact manifest-mode tree; build.mjs does not affect the package graph.
           path: build/vcpkg_installed
-          key: installed-v1-${{ matrix.runner }}-${{ matrix.target }}-${{ steps.windows-deps.outputs.toolchain }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake', 'cmake/triplets/*windows*.cmake', 'scripts/ci/build.mjs') }}
+          key: installed-v2-${{ matrix.runner }}-${{ matrix.target }}-${{ steps.windows-deps.outputs.toolchain }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake', 'cmake/triplets/*windows*.cmake') }}
 
       - name: Report Windows dependency cache status
         if: runner.os == 'Windows'

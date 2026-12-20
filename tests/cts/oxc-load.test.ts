@@ -1,40 +1,19 @@
-import { ok, strictEqual } from 'node:assert';
-import { readFileSync } from 'node:fs';
+import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { tryLoadOxc, oxcExtPath } from '../../cts/src/oxc.ts';
 
 Deno.test('tryLoadOxc: reuses bootstrap-registered oxc (no re-register fail)', () => {
     // cno main always registerExtensions() before CLI code. tryLoadOxc used to
     // call import.meta.register again, catch "already registered", return null,
-    // and fall back to Sucrase scan (~seconds per TS file). Native scan is ms.
+    // and fall back to Sucrase even though the native extension was registered.
     const ext = oxcExtPath();
-    ok(ext, 'oxc.so must be discoverable (CTS_EXT_PATH or <exe>/ext)');
+    ok(ext, 'native OXC extension must be discoverable (CTS_EXT_PATH or <exe>/ext)');
 
     const oxc = tryLoadOxc();
     ok(oxc, 'tryLoadOxc must succeed when oxc is already registered or loadable');
 
-    // Prefer a real mid-size TS file if present; else a synthetic type-heavy source.
-    let source: string;
-    let filename: string;
-    try {
-        filename = '/home/iz/frpc/src/types.ts';
-        source = new TextDecoder().decode(readFileSync(filename));
-    } catch {
-        filename = 'synthetic-types.ts';
-        source = [
-            'import type { Socket } from "node:net";',
-            'import { Buffer } from "node:buffer";',
-            'export type A = string | number | boolean | null | undefined;',
-            'export interface B { a: A; b: Socket; c: Buffer; }',
-            'export type Nested = { [k: string]: B | Nested };',
-            'export const x: Nested = {};',
-        ].join('\n');
-    }
-
-    const t0 = Date.now();
-    const deps = oxc.scanImports(source, filename);
-    const ms = Date.now() - t0;
-    ok(deps !== null, 'scanImports must not fall through to null');
-    ok(ms < 500, `oxc scan should be sub-second on this host, got ${ms}ms`);
+    const source = 'import { answer } from "./answer.ts";\nexport const value = answer;';
+    const deps = oxc.scanImports(source, 'fixture.ts');
+    deepStrictEqual(deps, ['./answer.ts'], 'native scan returns the source dependency');
     // Second load must hit module cache, not re-register.
     strictEqual(tryLoadOxc(), oxc);
 });

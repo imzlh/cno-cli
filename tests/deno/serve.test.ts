@@ -506,10 +506,8 @@ Deno.test({
         const reader = res.body.getReader();
         await reader.read();
         await reader.cancel();
-        // Let the server drain the write/EPIPE path.
-        await sleep(150);
-        strictEqual(onErrorHits.length, 0, `onError must not fire on peer disconnect: ${onErrorHits}`);
         const completionError = await withTimeout(completion.promise);
+        strictEqual(onErrorHits.length, 0, `onError must not fire on peer disconnect: ${onErrorHits}`);
         ok(completionError instanceof Deno.errors.Interrupted, 'completed must reject with Interrupted on disconnect');
     } finally {
         controller.abort();

@@ -188,7 +188,15 @@ Deno.test({
 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
     const negotiated: string[] = [];
-    const alpnDebug: string[] = [];
+    const curlInitTargets: string[] = [];
+    const curlDiagnostics: Array<{
+        target: string;
+        handle: CModuleCURL.CURL;
+        debugEvents: number;
+        textLines: string[];
+        httpVersion?: number;
+        httpVersionError?: string;
+    }> = [];
     const previousCurlInitHook = getCurlInitHook();
     const server = createServer(async (request, response) => {
         negotiated.push(request.httpVersion);
@@ -203,24 +211,48 @@ Deno.test({
         ok(address && 'port' in address);
         setCurlInitHook((handle, target) => {
             previousCurlInitHook?.(handle, target);
+            if (curlInitTargets.length < 16) curlInitTargets.push(target.href);
             if (target.hostname !== 'localhost' || target.port !== String(address.port)) return;
+            const diagnostic = { target: target.href, handle, debugEvents: 0, textLines: [] as string[] };
+            curlDiagnostics.push(diagnostic);
             handle.onDebug((type, data) => {
-                if (type !== curl.CURLINFO_TEXT) return;
-                const line = new TextDecoder().decode(new Uint8Array(data)).trim();
-                if (/alpn/i.test(line)) alpnDebug.push(line);
+                diagnostic.debugEvents++;
+                if (type === curl.CURLINFO_TEXT && diagnostic.textLines.length < 24) {
+                    const line = new TextDecoder().decode(new Uint8Array(data)).trim();
+                    diagnostic.textLines.push(line.length > 512 ? `${line.slice(0, 512)}…` : line);
+                }
             });
         });
         client = Deno.createHttpClient({ caCerts: [cert] });
         http1 = Deno.createHttpClient({ caCerts: [cert], http2: false });
         const url = `https://localhost:${address.port}/`;
         for (const transport of [client, http1]) {
+            const firstDiagnostic = curlDiagnostics.length;
             const response = await fetch(url, { client: transport });
             strictEqual(await response.text(), 'fetch-protocol');
+            for (const diagnostic of curlDiagnostics.slice(firstDiagnostic)) {
+                try {
+                    const version = diagnostic.handle.getInfo(curl.CURLINFO_HTTP_VERSION);
+                    if (version != null) diagnostic.httpVersion = Number(version);
+                } catch (error) {
+                    diagnostic.httpVersionError = String(error);
+                }
+            }
         }
+        const curlDetails = curlDiagnostics.map((diagnostic, index) => {
+            const text = diagnostic.textLines.length > 0
+                ? `\n    curl text:\n      ${diagnostic.textLines.join('\n      ')}`
+                : '';
+            const version = diagnostic.httpVersion === undefined
+                ? (diagnostic.httpVersionError ? `unavailable (${diagnostic.httpVersionError})` : 'unavailable')
+                : String(diagnostic.httpVersion);
+            return `\n  request ${index + 1}: target=${diagnostic.target}, curl HTTP version=${version}, debug callbacks=${diagnostic.debugEvents}${text}`;
+        }).join('');
         deepStrictEqual(negotiated, ['2.0', '1.1'],
-            `unexpected HTTP protocol negotiation (${curlBuildInfo()})${
-                alpnDebug.length > 0 ? `\nALPN diagnostics:\n${alpnDebug.join('\n')}` : ''
-            }`);
+            `unexpected HTTP protocol negotiation (${curlBuildInfo()})`
+                + `\ncurl init-hook targets: ${JSON.stringify(curlInitTargets)}`
+                + (curlDetails || '\nno matching curl init-hook call was observed')
+        );
     } finally {
         setCurlInitHook(previousCurlInitHook);
         client?.close();
