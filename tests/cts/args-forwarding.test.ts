@@ -1,6 +1,7 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
+import { joinPaths } from '../../cts/src/utils/path.ts';
 
 async function fixture(root: string): Promise<{ cacheDir: string; preload: string }> {
     const cacheDir = join(root, 'cache');
@@ -86,7 +87,7 @@ Deno.test({ name: 'args forwarding: task preserves kernel options for cached bin
             // config used to resolve the task's cached executable.
             deepStrictEqual(probe.execArgv.slice(1), [
                 ...kernelArgs,
-                '--config=' + join(root, 'deno.json'),
+                '--config=' + joinPaths(root, 'deno.json'),
             ]);
             deepStrictEqual(probe.argv, [task]);
             deepStrictEqual(probe.deno, probe.argv);
