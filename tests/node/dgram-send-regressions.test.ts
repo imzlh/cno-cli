@@ -2,6 +2,8 @@ import { strictEqual, throws } from 'node:assert';
 import { createSocket, type Socket } from 'node:dgram';
 import { withTimeout } from '../_helpers/timeout';
 
+const UDP6_UNSUPPORTED_CODES = new Set(['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EPROTONOSUPPORT']);
+
 async function bind(socket: Socket, address: string): Promise<void> {
     await new Promise<void>((resolve, reject) => {
         socket.once('error', reject);
@@ -22,6 +24,31 @@ async function exchange(receiver: Socket, send: (callback: (error: Error | null,
     strictEqual(result[1], 2);
 }
 
+async function probeUdp6Support(): Promise<string | undefined> {
+    const socket = createSocket('udp6');
+    try {
+        await withTimeout(new Promise<void>((resolve, reject) => {
+            socket.once('error', reject);
+            socket.bind(0, '::1', resolve);
+        }), 1000, 'IPv6 UDP capability probe');
+        return undefined;
+    } catch (error) {
+        const code = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+            ? (error as { code: string }).code
+            : undefined;
+        if (code !== undefined && UDP6_UNSUPPORTED_CODES.has(code)) return code;
+        throw error;
+    } finally {
+        try {
+            socket.close();
+        } catch {
+            // The probe may have failed before the socket was bound.
+        }
+    }
+}
+
+const udp6HostLimit = await probeUdp6Support();
+
 Deno.test('dgram: connected offset/length sends invoke their callback', async () => {
     const receiver = createSocket('udp4');
     const sender = createSocket('udp4');
@@ -38,16 +65,14 @@ Deno.test('dgram: connected offset/length sends invoke their callback', async ()
     }
 });
 
-Deno.test('dgram: udp6 defaults to the IPv6 loopback address', async () => {
+Deno.test({
+    name: `dgram: udp6 defaults to the IPv6 loopback address${udp6HostLimit === undefined ? '' : ` (host lacks IPv6 UDP capability: ${udp6HostLimit})`}`,
+    ignore: udp6HostLimit !== undefined,
+}, async () => {
     const receiver = createSocket('udp6');
     const sender = createSocket('udp6');
     try {
-        try {
-            await bind(receiver, '::1');
-        } catch (error) {
-            if (['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EPROTONOSUPPORT'].includes((error as { code: string }).code)) return;
-            throw error;
-        }
+        await bind(receiver, '::1');
         await exchange(receiver, callback => sender.send('xy', receiver.address().port, callback));
     } finally {
         sender.close();

@@ -22,7 +22,8 @@ function sleep(ms: number): Promise<void> {
 
 function isSandboxSocketError(error: unknown): boolean {
     const message = (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).toLowerCase();
-    return message.includes('EPERM') || message.includes('operation not permitted');
+    const code = error !== null && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
+    return code === 'EPERM' || message.includes('eperm') || message.includes('operation not permitted');
 }
 
 function removeTree(path: string): void {
@@ -32,6 +33,25 @@ function removeTree(path: string): void {
         // Best-effort cleanup for temporary socket directories.
     }
 }
+
+function supportsUnixSockets(): boolean {
+    if (Deno.build.os === 'windows') return false;
+    const dir = Deno.makeTempDirSync({ prefix: 'cno-unix-probe-' });
+    const socketPath = `${dir}/probe.sock`;
+    let listener: Deno.Listener | undefined;
+    try {
+        listener = Deno.listen({ transport: 'unix', path: socketPath });
+        return true;
+    } catch (error) {
+        if (isSandboxSocketError(error)) return false;
+        throw error;
+    } finally {
+        try { listener?.close(); } catch {}
+        removeTree(dir);
+    }
+}
+
+const UNIX_SOCKET_AVAILABLE = supportsUnixSockets();
 
 async function readUntil(conn: Deno.Conn, marker: string): Promise<string> {
     const decoder = new TextDecoder();
@@ -518,7 +538,7 @@ Deno.test({
 
 Deno.test({
     name: 'deno: Deno.serve supports Unix domain socket path and reports Unix addr',
-    ignore: Deno.build.os === 'windows',
+    ignore: !UNIX_SOCKET_AVAILABLE,
     timeout: 10000,
 }, async () => {
     const dir = Deno.makeTempDirSync();
@@ -550,9 +570,6 @@ Deno.test({
 
         controller.abort();
         await withTimeout(server.finished);
-    } catch (error) {
-        if (isSandboxSocketError(error)) return;
-        throw error;
     } finally {
         try { conn?.close(); } catch {}
         try { await server?.shutdown(); } catch {}
@@ -630,18 +647,16 @@ async function connectUnixWithRetry(socketPath: string, budgetMs: number, target
         try {
             return await Deno.connect({ transport: 'unix', path: socketPath });
         } catch (error) {
-            if (isSandboxSocketError(error)) throw new SkipSignal();
+            if (isSandboxSocketError(error)) throw error;
         }
         await sleep(120);
     }
     throw new Error(`unix socket ${socketPath} never appeared within ${budgetMs}ms`);
 }
 
-class SkipSignal extends Error {}
-
 Deno.test({
     name: 'deno: cno serve --unix listens on a socket file and answers fetch',
-    ignore: Deno.build.os === 'windows',
+    ignore: !UNIX_SOCKET_AVAILABLE,
     timeout: SPAWN_TEST_TIMEOUT_MS,
 }, async () => {
     const dir = await Deno.makeTempDir();
@@ -651,9 +666,6 @@ Deno.test({
     try {
         conn = await connectUnixWithRetry(socketPath, SERVER_START_BUDGET_MS, target);
         await assertHttpGet(conn, 'cli-ok');
-    } catch (error) {
-        if (error instanceof SkipSignal) return;
-        throw error;
     } finally {
         try { conn?.close(); } catch {}
         await target.stop();

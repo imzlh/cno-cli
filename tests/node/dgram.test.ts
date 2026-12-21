@@ -185,7 +185,7 @@ udp4Test('dgram: connected socket send omits port and address', async () => {
     }
 });
 
-Deno.test('dgram: ttl and multicast options apply once bound', async () => {
+udp4Test('dgram: ttl and multicast options apply once bound', async () => {
     const s = dgram.createSocket('udp4');
     try {
         await new Promise<void>((resolve) => s.bind(0, '127.0.0.1', resolve));
@@ -207,7 +207,7 @@ Deno.test('dgram: ttl and multicast options apply once bound', async () => {
 // sliceBuffer, which coerces both with `>>> 0` BEFORE comparing -- that coercion
 // is why a negative offset reports 'offset' while a negative length reports
 // 'length'. All five cases measured against node v24.18.0.
-Deno.test('dgram: send() bounds-checks offset and length like Node', async () => {
+udp4Test('dgram: send() bounds-checks offset and length like Node', async () => {
     const s = dgram.createSocket('udp4');
     try {
         await new Promise<void>((resolve) => s.bind(0, '127.0.0.1', resolve));

@@ -20,8 +20,6 @@ import { finished } from 'node:stream/promises';
 import { Writable } from 'node:stream';
 import { Buffer } from 'node:buffer';
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
 /** Resolve to 'RESOLVED' | 'REJECTED:<code>' | 'NEVER_SETTLED' within `ms`. */
 function settle(promise: Promise<unknown>, ms: number): Promise<string> {
     let timer: ReturnType<typeof setTimeout>;
@@ -38,7 +36,41 @@ function settle(promise: Promise<unknown>, ms: number): Promise<string> {
 }
 
 function waitClose(child: ReturnType<typeof spawn>): Promise<void> {
-    return new Promise<void>((resolve) => child.once('close', () => resolve()));
+    return new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+            child.off('close', onClose);
+            child.off('error', onError);
+        };
+        const onClose = () => {
+            cleanup();
+            resolve();
+        };
+        const onError = (error: Error) => {
+            cleanup();
+            reject(error);
+        };
+        child.once('close', onClose);
+        child.once('error', onError);
+    });
+}
+
+function waitSpawn(child: ReturnType<typeof spawn>): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+        const onSpawn = () => {
+            child.off('error', onError);
+            resolve();
+        };
+        const onError = (error: Error) => {
+            child.off('spawn', onSpawn);
+            reject(error);
+        };
+        child.once('spawn', onSpawn);
+        child.once('error', onError);
+    });
+}
+
+function waitEvent(emitter: { once(event: string, listener: () => void): unknown }, event: string): Promise<void> {
+    return new Promise<void>((resolve) => emitter.once(event, resolve));
 }
 
 // ── the hang itself ─────────────────────────────────────────────────────────
@@ -96,9 +128,10 @@ Deno.test({ name: 'child_process: stdin is destroyed before exit, and its close 
         };
     });
     child.on('close', () => events.push('child_close'));
+    const stdinClosed = waitEvent(child.stdin!, 'close');
 
     await waitClose(child);
-    await sleep(500);
+    strictEqual(await settle(stdinClosed, 5000), 'RESOLVED', 'stdin close was never emitted');
 
     ok(atExit !== null, "'exit' was never emitted");
     // destroy() runs before 'exit'.
@@ -157,12 +190,13 @@ Deno.test({ name: 'child_process: a signal-killed child still destroys stdin', t
     const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], { stdio: ['pipe', 'pipe', 'pipe'] });
     child.stdout!.resume();
     const pending = settle(finished(child.stdin!, { cleanup: true }), 12000);
+    const stdinClosed = waitEvent(child.stdin!, 'close');
     let destroyedAtExit: boolean | null = null;
     child.on('exit', () => { destroyedAtExit = child.stdin!.destroyed; });
-    await sleep(400);
+    strictEqual(await settle(waitSpawn(child), 5000), 'RESOLVED', 'child did not spawn');
     child.kill('SIGKILL');
     await waitClose(child);
-    await sleep(300);
+    strictEqual(await settle(stdinClosed, 5000), 'RESOLVED', 'stdin close was never emitted');
     strictEqual(destroyedAtExit, true, 'stdin was not destroyed for a signal-killed child');
     strictEqual(child.stdin!.writableEnded, false);
     ok(await pending !== 'NEVER_SETTLED', 'finished(stdin) never settled for a signal-killed child');
@@ -172,8 +206,9 @@ Deno.test({ name: 'child_process: a detached child destroys stdin the same way',
     const child = spawn(process.execPath, ['-e', "console.log('d')"], { stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     child.stdout!.resume();
     const pending = settle(finished(child.stdin!, { cleanup: true }), 12000);
+    const stdinClosed = waitEvent(child.stdin!, 'close');
     await waitClose(child);
-    await sleep(300);
+    strictEqual(await settle(stdinClosed, 5000), 'RESOLVED', 'stdin close was never emitted');
     strictEqual(child.stdin!.destroyed, true);
     strictEqual(child.stdin!.writableEnded, false);
     ok(await pending !== 'NEVER_SETTLED', 'finished(stdin) never settled for a detached child');
@@ -191,10 +226,17 @@ Deno.test({ name: 'child_process: a write the child never reads is discarded, no
     child.stdin!.on('error', () => { /* EOF on a dead child's pipe is expected */ });
 
     let writeCb: 'nocall' | 'ok' | 'err' = 'nocall';
-    child.stdin!.write(Buffer.alloc(200_000, 0x61), (err) => { writeCb = err ? 'err' : 'ok'; });
+    const writeSettled = new Promise<void>((resolve) => {
+        child.stdin!.write(Buffer.alloc(200_000, 0x61), (err) => {
+            writeCb = err ? 'err' : 'ok';
+            resolve();
+        });
+    });
+    const stdinClosed = waitEvent(child.stdin!, 'close');
 
     await waitClose(child);
-    await sleep(600);
+    strictEqual(await settle(stdinClosed, 5000), 'RESOLVED', 'stdin close was never emitted');
+    strictEqual(await settle(writeSettled, 5000), 'RESOLVED', 'pending write callback was never invoked');
 
     strictEqual(child.stdin!.destroyed, true);
     strictEqual(child.stdin!.writableEnded, false, 'the unread write was flushed via end() instead of discarded');
@@ -219,9 +261,10 @@ Deno.test({ name: 'child_process: child.stdin exposes a callable _destroy for wr
     const original = stdin._destroy as (...a: unknown[]) => void;
     let spyCalls = 0;
     stdin._destroy = (...args: unknown[]) => { spyCalls++; original.call(stdin, ...args); };
+    const stdinClosed = waitEvent(stdin, 'close');
 
     await waitClose(child);
-    await sleep(400);
+    strictEqual(await settle(stdinClosed, 5000), 'RESOLVED', 'stdin close was never emitted');
     strictEqual(spyCalls, 1, 'the exit path did not route through stdin._destroy exactly once');
     strictEqual(child.stdin!.destroyed, true);
     strictEqual(child.stdin!.errored, null, 'the destroy spy produced a spurious error on stdin');

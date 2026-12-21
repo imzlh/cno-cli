@@ -165,19 +165,28 @@ Deno.test({ name: 'worker_threads: explicit parentPort ref survives listener rem
 
 Deno.test({ name: 'worker_threads: MessagePort echo (reply on same channel)', timeout: 10000 }, async () => {
     const { port1, port2 } = new MessageChannel();
-    const reply = new Promise<any>((resolve) => {
-        port2.onmessage = (ev) => {
-            // echo back with a tag
-            port2.postMessage({ ...ev.data, replied: true });
-        };
-        port1.onmessage = (ev) => resolve(ev.data);
-        port1.postMessage({ ping: 1 });
-    });
-    const r = await reply;
-    strictEqual(r.ping, 1);
-    ok(r.replied, 'port2 must have tagged the reply');
-    port1.close();
-    port2.close();
+    try {
+        const reply = new Promise<any>((resolve, reject) => {
+            port2.onmessage = (ev) => {
+                // echo back with a tag
+                port2.postMessage({ ...ev.data, replied: true });
+            };
+            port1.onmessage = (ev) => resolve(ev.data);
+            port1.onmessageerror = () => reject(new Error('echo reply could not be deserialized'));
+            port2.onmessageerror = () => reject(new Error('echo request could not be deserialized'));
+            port1.postMessage({ ping: 1 });
+        });
+        const r = await withTimeout(reply, 5000, 'MessagePort echo did not reply');
+        strictEqual(r.ping, 1);
+        ok(r.replied, 'port2 must have tagged the reply');
+    } finally {
+        port1.onmessage = null;
+        port1.onmessageerror = null;
+        port2.onmessage = null;
+        port2.onmessageerror = null;
+        port1.close();
+        port2.close();
+    }
 });
 
 Deno.test({ name: 'worker_threads: closed local MessagePort still validates and transfers', timeout: 10000 }, () => {
@@ -374,12 +383,24 @@ Deno.test({ name: 'worker_threads: Worker WebAssembly API is available inside ev
 // an already-exited worker or a second call — never 0. Verified on win32:
 //   alive.terminate() -> 1 | second terminate() -> undefined | exited.terminate() -> undefined
 Deno.test({ name: 'worker_threads: Worker terminate resolves with exit code 1 for a live worker', timeout: 10000 }, async () => {
-    const worker = new Worker('setInterval(() => {}, 1000);', { eval: true });
-    const first = worker.terminate();
-    const concurrent = worker.terminate();
-    strictEqual(await first, 1);
-    strictEqual(await concurrent, 1);
-    strictEqual(await worker.terminate(), undefined);
+    const worker = new Worker(`
+        const { parentPort } = require('node:worker_threads');
+        parentPort.postMessage('ready');
+        setInterval(() => {}, 1000);
+    `, { eval: true });
+    try {
+        strictEqual(
+            await withTimeout(nextWorkerMessage(worker), 5000, 'worker did not become ready'),
+            'ready',
+        );
+        const first = worker.terminate();
+        const concurrent = worker.terminate();
+        strictEqual(await first, 1);
+        strictEqual(await concurrent, 1);
+        strictEqual(await worker.terminate(), undefined);
+    } finally {
+        await worker.terminate();
+    }
 });
 
 Deno.test({ name: 'worker_threads: listener errors do not strand queued messages or terminate join', timeout: 10000 }, async () => {

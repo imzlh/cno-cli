@@ -89,6 +89,47 @@ async function eventsThrough(watcher: Deno.FsWatcher, name: string): Promise<Den
     return seen;
 }
 
+/**
+ * A barrier event orders the writes that happened before it, but a separate
+ * native watcher notification can still arrive afterwards. Collect events
+ * until a bounded quiet window so the ignore assertion also covers that tail.
+ */
+async function drainAfterBarrier(
+    watcher: Deno.FsWatcher,
+    quietMs = 500,
+    budgetMs = 2_000,
+): Promise<Deno.FsEvent[]> {
+    const iterator = watcher[Symbol.asyncIterator]();
+    const events: Deno.FsEvent[] = [];
+    const deadline = Date.now() + budgetMs;
+    while (Date.now() < deadline) {
+        const waitMs = Math.min(quietMs, deadline - Date.now());
+        const result = await new Promise<
+            { kind: 'event'; value: IteratorResult<Deno.FsEvent> } | { kind: 'quiet' }
+        >((resolve, reject) => {
+            const timer = setTimeout(() => resolve({ kind: 'quiet' }), waitMs);
+            iterator.next().then(
+                value => {
+                    clearTimeout(timer);
+                    resolve({ kind: 'event', value });
+                },
+                error => {
+                    clearTimeout(timer);
+                    reject(error);
+                },
+            );
+        });
+        if (result.kind === 'quiet') {
+            await iterator.return?.();
+            return events;
+        }
+        if (result.value.done) return events;
+        events.push(result.value.value);
+    }
+    await iterator.return?.();
+    throw new Error('watcher did not stay quiet within the bounded post-barrier drain');
+}
+
 Deno.test({ name: 'deno fs upstream: watchFs ignore filters contained paths', timeout: 10000 }, async () => {
     await withTempDir('deno-watchfs', async (root) => {
         const ignored = join(root, 'ignored');
@@ -104,7 +145,8 @@ Deno.test({ name: 'deno fs upstream: watchFs ignore filters contained paths', ti
             const barrier = join(root, 'watch-barrier.txt');
             Deno.writeTextFileSync(barrier, 'barrier');
 
-            const seen = await eventsThrough(watcher, 'watch-barrier.txt');
+            const throughBarrier = await eventsThrough(watcher, 'watch-barrier.txt');
+            const seen = throughBarrier.concat(await drainAfterBarrier(watcher));
             ok(seen.some(event => event.paths.some(path => basename(path) === 'visible.txt')));
             ok(seen.some(event => event.paths.some(path => basename(path) === 'watch-barrier.txt')));
             ok(seen.every(event => event.paths.every(path => !isWithinPath(ignored, path))));
