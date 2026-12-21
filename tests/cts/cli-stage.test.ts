@@ -1372,6 +1372,7 @@ Deno.test({ name: 'cli stage: stdin helper kills a child that exceeds its deadli
             failure = error;
         }
         ok(failure instanceof Error && failure.message.includes('within 1500ms'), String(failure));
+        ok(!failure.message.includes('did not exit after SIGKILL'), failure.message);
     });
 });
 

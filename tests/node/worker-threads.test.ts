@@ -987,14 +987,15 @@ Deno.test({ name: 'worker_threads: closing one transferred port notifies its pee
     const worker = new Worker(`
         const { parentPort, workerData } = require('node:worker_threads');
         const closed = [];
-        workerData.first.once('close', () => closed.push('first'));
-        workerData.second.once('close', () => closed.push('second'));
+        const reportCloseEvents = () => {
+            if (closed.length === 2) parentPort.postMessage(closed.sort());
+        };
+        workerData.first.once('close', () => { closed.push('first'); reportCloseEvents(); });
+        workerData.second.once('close', () => { closed.push('second'); reportCloseEvents(); });
         parentPort.on('message', (command) => {
             if (command === 'close') {
                 workerData.first.close();
                 parentPort.postMessage('close-issued');
-            } else if (command === 'probe') {
-                setImmediate(() => parentPort.postMessage(closed.sort()));
             }
         });
         parentPort.postMessage('ready');
@@ -1005,16 +1006,13 @@ Deno.test({ name: 'worker_threads: closing one transferred port notifies its pee
     });
     try {
         strictEqual(await withTimeout(nextWorkerMessage(worker), 5000, 'worker did not start'), 'ready');
-        strictEqual(await withTimeout(
-            nextWorkerMessage<string>(worker, () => worker.postMessage('close')),
-            5000,
-            'worker did not close its first port',
-        ), 'close-issued');
+        const replies = nextWorkerMessages<unknown>(worker, 2);
+        worker.postMessage('close');
         deepStrictEqual(await withTimeout(
-            nextWorkerMessage<string[]>(worker, () => worker.postMessage('probe')),
+            replies,
             5000,
-            'closing one transferred port did not notify the peer route',
-        ), ['first', 'second']);
+            'worker did not report both transferred port close events',
+        ), ['close-issued', ['first', 'second']]);
     } finally {
         await worker.terminate();
         channel.port1.close();

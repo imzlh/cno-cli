@@ -4,6 +4,23 @@ import { pathToFileURL } from 'node:url';
 import { ADD_WASM } from '../_helpers/wasm.ts';
 import { withTempDir } from '../_helpers/temp';
 
+async function assertNoMessage(port: MessagePort, send: () => void, label: string): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let listener: EventListener | undefined;
+    try {
+        await new Promise<void>((resolve, reject) => {
+            listener = (event) => reject(new Error(`${label}: received unexpected message ${String((event as MessageEvent).data)}`));
+            port.addEventListener('message', listener);
+            port.start();
+            timer = setTimeout(resolve, 100);
+            send();
+        });
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        if (listener) port.removeEventListener('message', listener);
+    }
+}
+
 const decodeUtf8 = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 
 function writeWorker(source: string): string {
@@ -1247,8 +1264,8 @@ Deno.test({ name: 'Worker: postMessage exposes transfer-only MessagePort in even
             channels.push(currentChannel);
             const ready = nextWorkerMessage<{ tag: string; portCount: number; hasPayloadPort: boolean }>(worker);
             worker.postMessage({ tag: 'transfer-only' }, [currentChannel.port1]);
-            strictEqual(currentChannel.port1.postMessage('after-transfer'), undefined,
-                'a transferred source port must ignore later messages');
+            await assertNoMessage(currentChannel.port2, () => currentChannel.port1.postMessage('after-transfer'),
+                'a transferred source port must not deliver later messages');
             const status = await ready;
             strictEqual(status.tag, 'transfer-only');
             strictEqual(status.portCount, 1);

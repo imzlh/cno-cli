@@ -1,6 +1,23 @@
 import { deepStrictEqual, notStrictEqual, strictEqual, ok, throws } from 'node:assert';
 const engine = import.meta.use('engine');
 
+async function assertNoMessage(port: MessagePort, send: () => void, label: string): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let listener: EventListener | undefined;
+    try {
+        await new Promise<void>((resolve, reject) => {
+            listener = (event) => reject(new Error(`${label}: received unexpected message ${String((event as MessageEvent).data)}`));
+            port.addEventListener('message', listener);
+            port.start();
+            timer = setTimeout(resolve, 100);
+            send();
+        });
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        if (listener) port.removeEventListener('message', listener);
+    }
+}
+
 // ============================================================================
 // basic: queueMicrotask / timers / structuredClone / atob / btoa
 // ============================================================================
@@ -540,8 +557,8 @@ Deno.test('structuredClone upstream: transfers MessagePort through self.structur
     ok(arrayCloned !== original);
     deepStrictEqual(arrayCloned, original);
     ok(portTransferred instanceof MessagePort);
-    strictEqual(channel.port2.postMessage('after-transfer'), undefined,
-        'a transferred source port must ignore later messages');
+    await assertNoMessage(channel.port1, () => channel.port2.postMessage('after-transfer'),
+        'a transferred source port must not deliver later messages');
 
     const received = new Promise((resolve) => {
         portTransferred.onmessage = (event) => resolve(event.data);

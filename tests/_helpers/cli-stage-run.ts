@@ -54,7 +54,11 @@ export async function runCnoWithInput(
         await writer.write(new TextEncoder().encode(input));
         await writer.close();
     })();
-    const statusTask = child.status;
+    let childExited = false;
+    const statusTask = child.status.then(status => {
+        childExited = true;
+        return status;
+    });
     let ioFinished = false;
     let eofTimer: number | undefined;
     const eofGuard = statusTask.then(() => new Promise<never>((_resolve, reject) => {
@@ -95,6 +99,18 @@ export async function runCnoWithInput(
             ]);
         } finally {
             if (cleanupTimer !== undefined) clearTimeout(cleanupTimer);
+        }
+        if (!childExited) {
+            let exitTimer: number | undefined;
+            const exited = await Promise.race([
+                statusTask.then(() => true),
+                new Promise<boolean>(resolve => { exitTimer = setTimeout(() => resolve(false), 1000); }),
+            ]).finally(() => {
+                if (exitTimer !== undefined) clearTimeout(exitTimer);
+            });
+            if (!exited) {
+                throw new Error(`${String(failure)}; child ${child.pid} did not exit after SIGKILL`);
+            }
         }
         throw failure;
     } finally {

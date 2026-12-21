@@ -1,6 +1,23 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import { withTimeout } from '../_helpers/timeout.ts';
 
+async function assertNoMessage(port: MessagePort, send: () => void, label: string): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let listener: EventListener | undefined;
+    try {
+        await new Promise<void>((resolve, reject) => {
+            listener = (event) => reject(new Error(`${label}: received unexpected message ${String((event as MessageEvent).data)}`));
+            port.addEventListener('message', listener);
+            port.start();
+            timer = setTimeout(resolve, 100);
+            send();
+        });
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        if (listener) port.removeEventListener('message', listener);
+    }
+}
+
 // ============================================================================
 // MessageChannel / MessagePort
 // ============================================================================
@@ -179,7 +196,7 @@ for (const [name, options, payload, detachedMessage] of [
                 main.port1.postMessage({ port: extra.port1 }, [extra.port1]);
             }
             strictEqual(await got, payload);
-            strictEqual(extra.port1.postMessage('after-transfer'), undefined, detachedMessage);
+            await assertNoMessage(extra.port2, () => extra.port1.postMessage('after-transfer'), detachedMessage);
             throws(() => main.port1.postMessage({ port: extra.port1 }, [extra.port1]), 'already transferred source port must not be transferable again');
         } finally {
             main.port1.close();

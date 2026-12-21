@@ -718,12 +718,8 @@ Deno.test({
     // releasing the pseudoconsole on child exit could regress -- close too
     // eagerly and the tail of a still-buffered pipe would be cut off.
     //
-    // Assertions are chosen against what ConPTY actually guarantees. It is a
-    // terminal emulator, so the drained text is the payload wrapped in a
-    // constant 86 bytes of VT (measured identical at 176 B, 1 MiB and 2 MiB),
-    // which makes a byte-exact total wrong -- but it is NOT weaker to assert a
-    // lower bound plus an exact line count: LINE_HITS === lines catches a drop
-    // anywhere in the stream, not just at the tail, which a byte total cannot.
+    // ConPTY wraps the payload in terminal-control bytes, so compare the full
+    // payload within the stream instead of requiring an exact total byte count.
     // Measured on the 10:10 build: 2080106 bytes, 40000/40000 lines, sentinel
     // present, EOF reached, ~1.8s, byte-for-byte reproducible over repeats.
     ignore: Deno.build.os !== 'windows',
@@ -737,7 +733,6 @@ Deno.test({
             const line = 'LINE-padpadpadpadpadpadpadpadpadpadpadpadpadpadpad\r\n';
             const payload = line.repeat(lines) + 'SENTINEL_LAST_LINE\r\n';
             Deno.writeTextFileSync(dir + '\\big.txt', payload);
-            const fileBytes = Deno.statSync(dir + '\\big.txt').size;
 
             // Bare filename with `cwd` set: the Windows quoter escapes `"` as
             // `\"`, which cmd does not understand, so avoid nested quotes.
@@ -750,13 +745,11 @@ Deno.test({
             });
             const reader = pty.readable.getReader();
             const readAll = (async () => {
-                let total = 0;
                 let text = '';
                 try {
                     while (true) {
                         const result = await reader.read();
-                        if (result.done) return { total, text };
-                        total += result.value.byteLength;
+                        if (result.done) return text;
                         text += decoder.decode(result.value);
                     }
                 } finally {
@@ -764,22 +757,16 @@ Deno.test({
                 }
             })();
 
-            const [status, res] = await withTimeout(
+            const [status, text] = await withTimeout(
                 Promise.all([pty.wait(), readAll]),
                 25000,
             );
             strictEqual(status.exitStatus, 0);
             strictEqual(status.termSignal, null);
-            ok(
-                res.text.includes('SENTINEL_LAST_LINE'),
-                'releasing the pseudoconsole truncated the tail of the output',
-            );
-            // No line lost or duplicated anywhere in the stream.
-            strictEqual((res.text.match(/LINE-/g) ?? []).length, lines);
-            ok(
-                res.total >= fileBytes,
-                `truncated: expected >= ${fileBytes} bytes, got ${res.total}`,
-            );
+            ok(text.includes(payload), 'the full payload must arrive intact and in order');
+            // The exact payload check catches edits and reordering; this also
+            // catches duplicate data outside the intact payload.
+            strictEqual((text.match(/LINE-/g) ?? []).length, lines);
         } finally {
             try {
                 Deno.removeSync(dir, { recursive: true });
@@ -805,7 +792,7 @@ Deno.test({
     ignore: Deno.build.os !== 'windows',
     timeout: 30000,
     fn: async () => {
-        const runOne = async (tag: string) => {
+        const runOne = async (tag: string): Promise<WeakRef<CNO.PtyPipe>> => {
             // Scoped so both the wrapper and its reader become unreachable when
             // this returns, letting the finalizer run on the next gc.
             const pty = await CNO.openpty({
@@ -828,13 +815,23 @@ Deno.test({
             }
             strictEqual(status.exitStatus, 0);
             ok(text.includes(tag), `${tag}: output missing: ${JSON.stringify(text)}`);
+            return new WeakRef(pty);
+        };
+        const collectWrapper = async (reference: WeakRef<CNO.PtyPipe>, tag: string): Promise<void> => {
+            for (let attempt = 0; attempt < 20; attempt++) {
+                // Leave the current job so WeakRef's same-job keep-alive rule
+                // cannot make a collected wrapper appear live.
+                await new Promise<void>((resolve) => setTimeout(resolve, 1));
+                engine.gc.run();
+                if (reference.deref() === undefined) return;
+            }
+            throw new Error(`${tag}: PTY wrapper remained reachable after 20 GC cycles`);
         };
 
         for (let i = 0; i < 6; i++) {
-            await runOne('IDEM_' + i);
-            // close #2: the finalizer on the now-unreachable wrapper.
-            engine.gc.run();
-            engine.gc.run();
+            const tag = 'IDEM_' + i;
+            const reference = await runOne(tag);
+            await collectWrapper(reference, tag);
         }
         await runOne('CANARY_AFTER_GC');
     },

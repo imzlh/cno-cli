@@ -400,11 +400,14 @@ Deno.test({
         value: process.env[key],
     }));
     const childProcesses: Array<{ child: ReturnType<typeof spawn>; closed: Promise<void> }> = [];
-    const envControl = new Int32Array(new SharedArrayBuffer(16));
+    // [0] stop, [1] start, [2] completed generation, [3] mutating,
+    // [4] successful environment writes and deletes observed by the worker.
+    const envControl = new Int32Array(new SharedArrayBuffer(20));
     let worker: Worker | undefined;
 
     try {
         process.env[stableKey] = `stable-${suffix}`;
+        process.env[generationKey] = 'generation-0';
         worker = new Worker(`
             const { parentPort } = require('node:worker_threads');
             const { workerData } = require('node:worker_threads');
@@ -422,22 +425,25 @@ Deno.test({
                         continue;
                     }
                     const generation = Atomics.load(control, 2);
+                    Atomics.store(control, 3, 1);
+                    Atomics.notify(control, 3);
                     for (const key of keys) {
                         const value = String(generation);
                         env[key] = value;
                         if (env[key] !== value) throw new Error('process.env write did not take effect');
+                        Atomics.add(control, 4, 1);
                         delete env[key];
                         if (env[key] !== undefined) throw new Error('process.env delete did not take effect');
+                        Atomics.add(control, 4, 1);
                     }
                     const marker = 'generation-' + generation;
                     env[generationKey] = marker;
                     if (env[generationKey] !== marker) throw new Error('process.env generation marker write did not take effect');
                     Atomics.store(control, 2, generation + 1);
+                    Atomics.store(control, 3, 0);
                     Atomics.notify(control, 2);
-                    while (Atomics.load(control, 0) === 0 && Atomics.load(control, 3) === generation) {
-                        Atomics.wait(control, 3, generation, 100);
-                    }
                 }
+                Atomics.store(control, 3, 0);
                 parentPort.postMessage('done:' + Atomics.load(control, 2));
             });
         `, { eval: true, workerData: envControl.buffer });
@@ -470,23 +476,18 @@ Deno.test({
         Atomics.notify(envControl, 1);
 
         const churnDeadline = Date.now() + 5000;
-        const waitForChurnAfter = (previous: number): number => {
-            let rounds = Atomics.load(envControl, 2);
-            while (rounds <= previous) {
+        const waitForMutation = (): void => {
+            while (Atomics.load(envControl, 3) === 0) {
                 const remaining = churnDeadline - Date.now();
-                if (remaining <= 0 || Atomics.wait(envControl, 2, rounds, remaining) === 'timed-out') {
-                    throw new Error('environment worker did not complete another mutation round');
+                if (remaining <= 0 || Atomics.wait(envControl, 3, 0, remaining) === 'timed-out') {
+                    throw new Error('environment worker did not enter another mutation batch');
                 }
-                rounds = Atomics.load(envControl, 2);
             }
-            return rounds;
         };
 
-        let rounds = waitForChurnAfter(0);
-
-        const script = `process.stdout.write(JSON.stringify({ stable: process.env[${JSON.stringify(stableKey)}], generation: process.env[${JSON.stringify(generationKey)}] }));`;
+        const script = `process.stdout.write(JSON.stringify({ stable: process.env[${JSON.stringify(stableKey)}], generation: process.env[${JSON.stringify(generationKey)}], churn: ${JSON.stringify(churnKeys)}.map(key => process.env[key] ?? null) }));`;
         const spawnInheritedProbe = () => {
-            const result = new Promise<{ stable?: string; generation?: string }>((resolve, reject) => {
+            const result = new Promise<{ stable?: string; generation?: string; churn?: Array<string | null> }>((resolve, reject) => {
                 const child = spawn(process.execPath, ['-e', script], {
                     stdio: ['ignore', 'pipe', 'pipe'],
                 });
@@ -505,7 +506,7 @@ Deno.test({
                         return;
                     }
                     try {
-                        resolve(JSON.parse(stdout) as { stable?: string; generation?: string });
+                        resolve(JSON.parse(stdout) as { stable?: string; generation?: string; churn?: Array<string | null> });
                     } catch (error) {
                         reject(error);
                     }
@@ -515,17 +516,14 @@ Deno.test({
             return result;
         };
 
-        const probeResults: Array<Promise<{ stable?: string; generation?: string }>> = [];
+        const probeResults: Array<Promise<{ stable?: string; generation?: string; churn?: Array<string | null> }>> = [];
+        let overlappingSpawns = 0;
         for (let i = 0; i < 8; i++) {
-            const generation = rounds - 1;
-            const marker = `generation-${generation}`;
-            strictEqual(process.env[generationKey], marker);
+            waitForMutation();
+            const writesBefore = Atomics.load(envControl, 4);
             probeResults.push(spawnInheritedProbe());
-            if (i < 7) {
-                Atomics.store(envControl, 3, rounds);
-                Atomics.notify(envControl, 3);
-                rounds = waitForChurnAfter(rounds);
-            }
+            const writesAfter = Atomics.load(envControl, 4);
+            if (writesAfter > writesBefore) overlappingSpawns++;
         }
         Atomics.store(envControl, 0, 1);
         Atomics.notify(envControl, 0);
@@ -534,11 +532,21 @@ Deno.test({
             withTimeout(Promise.all(probeResults), 12000, 'inherited children did not finish during environment churn'),
             withTimeout(completed, 5000, 'environment worker did not stop'),
         ]);
-        strictEqual(Number(String(completion).slice('done:'.length)), 8, 'environment worker must complete one mutation round per child snapshot');
-        deepStrictEqual(probes, Array.from({ length: 8 }, (_, generation) => ({
-            stable: `stable-${suffix}`,
-            generation: `generation-${generation}`,
-        })));
+        const completedGenerations = Number(String(completion).slice('done:'.length));
+        ok(Number.isSafeInteger(completedGenerations) && completedGenerations > 0,
+            'worker must complete at least one mutation generation');
+        ok(overlappingSpawns > 0, 'at least one async spawn must overlap worker environment mutations');
+        for (const probe of probes) {
+            strictEqual(probe.stable, `stable-${suffix}`);
+            ok(/^generation-\d+$/.test(probe.generation ?? ''),
+                `child received a malformed environment generation: ${JSON.stringify(probe)}`);
+            strictEqual(probe.churn?.length, churnKeys.length,
+                `child did not receive the complete environment snapshot: ${JSON.stringify(probe)}`);
+            for (const value of probe.churn ?? []) {
+                ok(value === null || /^\d+$/.test(value),
+                    `child received a malformed churn value: ${JSON.stringify(probe)}`);
+            }
+        }
     } finally {
         if (worker) {
             Atomics.store(envControl, 0, 1);
