@@ -1,5 +1,5 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
-import { ADD_WASM, memoryImportWasm, moduleBytes, section, str, uleb, vec } from '../_helpers/wasm.ts';
+import { ADD_WASM, body, funcType, memoryImportWasm, moduleBytes, section, str, uleb, vec } from '../_helpers/wasm.ts';
 
 const wasm = import.meta.use('wasm');
 
@@ -28,6 +28,39 @@ const IMPORT_FUNCTION_WASM = new Uint8Array([
     2, 13, 1, 3, 101, 110, 118, 5, 118, 97, 108, 117, 101, 0, 0,
     7, 7, 1, 3, 103, 101, 116, 0, 0,
 ]);
+
+const EXTERNREF_RECLAIM_WASM = moduleBytes(
+    section(1, vec([
+        funcType([], [0x6f]),
+        funcType([0x6f], [0x6f]),
+        funcType([], []),
+        funcType([], [0x6f]),
+    ])),
+    section(2, vec([
+        [...str('env'), ...str('make'), 0, 0],
+        [...str('env'), ...str('reenter'), 0, 1],
+    ])),
+    section(3, vec([uleb(2), uleb(3), uleb(1)])),
+    section(4, vec([[0x6f, 1, 1, 1]])),
+    section(6, vec([[0x6f, 1, 0xd0, 0x6f, 0x0b]])),
+    section(7, vec([
+        [...str('table'), 1, 0],
+        [...str('slot'), 3, 0],
+        [...str('save'), 0, 2],
+        [...str('get'), 0, 3],
+        [...str('run'), 0, 4],
+    ])),
+    section(10, vec([
+        body([], [0x41, 0, 0x10, 0, 0x26, 0]),
+        body([], [0x41, 0, 0x25, 0]),
+        body([], [0x20, 0, 0x10, 1, 0x1a, 0x20, 0]),
+    ])),
+);
+
+const EXTERNREF_TABLE_WASM = moduleBytes(
+    section(4, vec([[0x6f, 0, 1]])),
+    section(7, vec([[...str('table'), 1, 0]])),
+);
 
 Deno.test('CNO native wasm: Module.info handles an unnamed bytecode module', () => {
     const module = wasm.load(ADD_WASM);
@@ -127,4 +160,81 @@ Deno.test('CNO native wasm: function callbacks are configured per Instance', () 
     strictEqual(first.call('get'), 11);
     strictEqual(second.call('get'), 29);
     strictEqual(first.call('get'), 11);
+});
+
+Deno.test('CNO native wasm: externref reclaim keeps table roots and reentrant call values', async () => {
+    const engine = import.meta.use('engine');
+    const weakValues: WeakRef<object>[] = [];
+    let latest: object | undefined;
+    let instance: CModuleWASM.Instance;
+    const module = wasm.load(EXTERNREF_RECLAIM_WASM);
+    instance = module.instantiate({
+        functions: [
+            {
+                module: 'env',
+                name: 'make',
+                func() {
+                    const value = { index: weakValues.length };
+                    weakValues.push(new WeakRef(value));
+                    latest = value;
+                    return value;
+                },
+            },
+            {
+                module: 'env',
+                name: 'reenter',
+                func(value) {
+                    strictEqual(instance.call('get'), latest);
+                    return value;
+                },
+            },
+        ],
+    });
+
+    for (let index = 0; index < 64; index++) instance.call('save');
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    engine.gc.run();
+    engine.gc.run();
+    for (let index = 0; index < weakValues.length - 1; index++) {
+        strictEqual(weakValues[index]!.deref(), undefined, `overwritten externref ${index} should be reclaimed`);
+    }
+    strictEqual(instance.call('get'), latest);
+
+    const probe = { reentrant: true };
+    strictEqual(instance.call('run', probe), probe);
+    strictEqual(instance.call('get'), latest);
+});
+
+Deno.test('CNO native wasm: replacing an externref global releases the old value', async () => {
+    const engine = import.meta.use('engine');
+    const instance = wasm.load(EXTERNREF_RECLAIM_WASM).instantiate({
+        functions: [
+            { module: 'env', name: 'make', func: () => null },
+            { module: 'env', name: 'reenter', func: value => value },
+        ],
+    });
+    let value: object | null = { global: true };
+    const weakValue = new WeakRef(value);
+    instance.setGlobal('slot', value);
+    instance.setGlobalAt(0, null);
+    value = null;
+    engine.gc.run();
+    engine.gc.run();
+    strictEqual(weakValue.deref(), undefined);
+});
+
+Deno.test('CNO native wasm: table release can finalize a boxed Wasm instance', () => {
+    const engine = import.meta.use('engine');
+    const holder = wasm.load(EXTERNREF_TABLE_WASM).instantiate();
+    const weakBoxed = (() => {
+        const boxed = wasm.load(MEMORY_WASM).instantiate();
+        const weak = new WeakRef(boxed);
+        holder.tableSet('table', 0, boxed);
+        return weak;
+    })();
+    holder.tableSet('table', 0, null);
+    engine.gc.run();
+    engine.gc.run();
+    strictEqual(weakBoxed.deref(), undefined);
+    strictEqual(holder.tableGet('table', 0), null);
 });

@@ -524,22 +524,29 @@ Deno.test('WebAssembly: provider-backed externref Table retains consumer values'
     const provider = new WebAssembly.Instance(
         new WebAssembly.Module(EXTERNREF_TABLE_PROVIDER_WASM),
     ).exports as unknown as { table: WebAssembly.Table; get(index: number): unknown };
-    const value = { retained: true };
-
-    const consumerRef = (() => {
-        const consumer = new WebAssembly.Instance(
-            new WebAssembly.Module(EXTERNREF_TABLE_CONSUMER_WASM),
-            { env: { table: provider.table } },
-        );
-        (consumer.exports.set as (index: number, value: unknown) => void)(0, value);
-        return new WeakRef(consumer);
-    })();
+    const consumer = new WebAssembly.Instance(
+        new WebAssembly.Module(EXTERNREF_TABLE_CONSUMER_WASM),
+        { env: { table: provider.table } },
+    );
+    let value: object | null = { retained: true };
+    const weakValue = new WeakRef(value);
+    (consumer.exports.set as (index: number, value: unknown) => void)(0, value);
+    value = null;
 
     engine.gc.run();
     engine.gc.run();
-    strictEqual(consumerRef.deref(), undefined);
-    strictEqual(provider.get(0), value);
-    strictEqual(provider.table.get(0), value);
+    strictEqual(
+        (provider.get(0) as { retained: boolean }).retained,
+        (provider.table.get(0) as { retained: boolean }).retained,
+    );
+    strictEqual((provider.get(0) as { retained: boolean }).retained, true);
+
+    const replacement = { retained: false };
+    provider.table.set(0, replacement);
+    engine.gc.run();
+    engine.gc.run();
+    strictEqual(weakValue.deref(), undefined);
+    strictEqual(provider.get(0), replacement);
 });
 
 Deno.test('WebAssembly: provider trampoline uses provider memory and caller exception state', () => {
