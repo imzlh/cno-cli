@@ -12,7 +12,13 @@ function normalizeConptyText(value: string): string {
     // CRLF, CRCRLF, or CR. Compare the terminal payload after removing that
     // framing while retaining every printable byte and its order.
     return value
+        // OSC sequences (for example title updates) may be terminated by BEL
+        // or ST and are not covered by the CSI expression below.
+        .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '')
         .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+        // Keep line feeds; other C0 controls are terminal bookkeeping rather
+        // than bytes from `type big.txt`.
+        .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
         .replace(/\r+\n/g, '\n')
         .replace(/\r/g, '\n');
 }
