@@ -5,6 +5,7 @@ import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listen, close, withServer } from '../_helpers/network.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 function tcpAddress(server: net.Server): net.AddressInfo {
     const address = server.address();
@@ -76,19 +77,23 @@ Deno.test({ name: 'net: refused connection emits ECONNREFUSED before close', tim
 Deno.test({ name: 'net: bytesWritten accumulates and write callback precedes end', timeout: 10000 }, async () => {
     const server = net.createServer((s) => s.resume());
     await withServer(server, async (port) => {
-        const result = await new Promise<{ written: number; fired: boolean }>((resolve, reject) => {
-            const sock = net.connect(port, '127.0.0.1', () => {
-                let fired = false;
-                sock.write('aaaa', () => { fired = true; });
-                sock.write('bbbb');
-                sock.write('cccc');
-                sock.end(() => resolve({ written: sock.bytesWritten, fired }));
-            });
-            sock.on('error', reject);
-            setTimeout(() => reject(new Error('timeout')), 3000);
-        });
-        strictEqual(result.written, 12, `expected 12 bytesWritten, got ${result.written}`);
-        ok(result.fired, 'write callback must fire');
+        let socket: net.Socket | undefined;
+        try {
+            const result = await withTimeout(new Promise<{ written: number; fired: boolean }>((resolve, reject) => {
+                const sock = socket = net.connect(port, '127.0.0.1', () => {
+                    let fired = false;
+                    sock.write('aaaa', () => { fired = true; });
+                    sock.write('bbbb');
+                    sock.write('cccc');
+                    sock.end(() => resolve({ written: sock.bytesWritten, fired }));
+                });
+                sock.on('error', reject);
+            }), 3000, 'socket writes did not finish');
+            strictEqual(result.written, 12, `expected 12 bytesWritten, got ${result.written}`);
+            ok(result.fired, 'write callback must fire');
+        } finally {
+            socket?.destroy();
+        }
     });
 });
 
@@ -104,13 +109,17 @@ Deno.test({ name: 'net: socket.end(data) sends final data then closes', timeout:
         });
     });
     await withServer(server, async (port) => {
-        await new Promise<void>((resolve, reject) => {
-            const sock = net.connect(port, '127.0.0.1', () => {
-                sock.end('final', () => resolve());
-            });
-            sock.on('error', reject);
-            setTimeout(() => reject(new Error('timeout')), 3000);
-        });
+        let socket: net.Socket | undefined;
+        try {
+            await withTimeout(new Promise<void>((resolve, reject) => {
+                const sock = socket = net.connect(port, '127.0.0.1', () => {
+                    sock.end('final', () => resolve());
+                });
+                sock.on('error', reject);
+            }), 3000, 'socket.end(data) did not finish');
+        } finally {
+            socket?.destroy();
+        }
     });
 });
 
@@ -311,17 +320,24 @@ Deno.test({ name: 'net: server.maxConnections limits accepted sockets', timeout:
     server.maxConnections = 1;
     let accepted = 0;
     let dropped = 0;
-    server.on('connection', (s) => { accepted++; s.resume(); });
-    server.on('drop', () => { dropped++; });
+    let resolveAccepted!: () => void;
+    let resolveDropped!: () => void;
+    const acceptedEvent = new Promise<void>((resolve) => { resolveAccepted = resolve; });
+    const droppedEvent = new Promise<void>((resolve) => { resolveDropped = resolve; });
+    server.on('connection', (s) => { accepted++; s.resume(); resolveAccepted(); });
+    server.on('drop', () => { dropped++; resolveDropped(); });
     await withServer(server, async (port) => {
-        const a = net.connect(port, '127.0.0.1');
-        const b = net.connect(port, '127.0.0.1');
-        await new Promise((r) => setTimeout(r, 200));
-        a.destroy();
-        b.destroy();
-        await new Promise((r) => setTimeout(r, 200));
-        strictEqual(accepted, 1, 'only one connection should be accepted');
-        strictEqual(dropped, 1, 'the excess connection should emit drop');
+        const clients = [net.connect(port, '127.0.0.1'), net.connect(port, '127.0.0.1')];
+        for (const client of clients) client.on('error', () => {});
+        const closed = clients.map((client) => new Promise<void>((resolve) => client.once('close', () => resolve())));
+        try {
+            await withTimeout(Promise.all([acceptedEvent, droppedEvent]), 3000, 'connection/drop events did not arrive');
+            strictEqual(accepted, 1, 'only one connection should be accepted');
+            strictEqual(dropped, 1, 'the excess connection should emit drop');
+        } finally {
+            for (const client of clients) client.destroy();
+            await withTimeout(Promise.all(closed), 3000, 'client sockets did not close');
+        }
     });
 });
 
