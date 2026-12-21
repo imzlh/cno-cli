@@ -124,7 +124,7 @@ Deno.test('cts config: explicit config path is loaded without nearest-file fallb
     writeFileSync(join(sourceDir, 'deno.json'), JSON.stringify({ imports: { nearest: './nearest.ts' } }));
 
     const cfg = loadConfigFile(sourceDir, join(configDir, 'custom.json'));
-    strictEqual(cfg.importMap?.custom, join(configDir, 'custom.ts'));
+    strictEqual(cfg.importMap?.custom, joinPaths(configDir, 'custom.ts'));
     strictEqual(cfg.importMap?.nearest, undefined);
     strictEqual(cfg.jsx, 'react-jsx');
     strictEqual(cfg.jsxImportSource, 'preact');

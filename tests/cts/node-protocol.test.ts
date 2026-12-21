@@ -150,9 +150,9 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
             cacheDir, disableLock: true, importMap: { 'fs-alias': 'node:fs' },
         }), root);
         try {
-            const externalDir = join(root, 'virtual');
-            const externalPath = join(externalDir, 'fs.ts');
-            const externalChild = join(externalDir, 'child.ts');
+            const externalDir = joinPaths(root, 'virtual');
+            const externalPath = joinPaths(externalDir, 'fs.ts');
+            const externalChild = joinPaths(externalDir, 'child.ts');
             mkdirSync(externalDir, { recursive: true });
             writeFileSync(externalPath, 'export const external = true;\n');
             writeFileSync(externalChild, 'export const child = true;\n');
@@ -166,10 +166,10 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
                 ? resolver.resolve('./child', 'node:fs', undefined, cachedPath).localPath
                 : (await resolver.resolveAsync('./child', 'node:fs', undefined, undefined, cachedPath)).localPath;
             strictEqual(cachedParentChild, cachedChild);
-            const newExternalDir = join(root, 'new-virtual');
-            const newExternalPath = join(newExternalDir, 'fs.ts');
-            const newExternalChild = join(newExternalDir, 'child.ts');
-            const oldParentChild = join(externalDir, 'old-child.ts');
+            const newExternalDir = joinPaths(root, 'new-virtual');
+            const newExternalPath = joinPaths(newExternalDir, 'fs.ts');
+            const newExternalChild = joinPaths(newExternalDir, 'child.ts');
+            const oldParentChild = joinPaths(externalDir, 'old-child.ts');
             mkdirSync(newExternalDir);
             writeFileSync(newExternalPath, 'export const external = "new";\n');
             writeFileSync(newExternalChild, 'export const child = "new";\n');

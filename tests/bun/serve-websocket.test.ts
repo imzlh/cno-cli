@@ -126,3 +126,56 @@ Deno.test({ name: 'bun.serve websocket: topic publish excludes source and stop d
     }
     strictEqual(server.pendingWebSockets, 0);
 });
+
+Deno.test({ name: 'bun.serve websocket: pressure drains once and keeps connection limits across reload', timeout: 10000 }, async () => {
+    const drain = Promise.withResolvers<void>();
+    const received = Promise.withResolvers<void>();
+    const results: number[] = [];
+    const messages: string[] = [];
+    let drainCount = 0;
+    let server: ReturnType<typeof serve> | undefined;
+    server = serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        websocket: {
+            backpressureLimit: 1024,
+            open(socket) {
+                results.push(socket.sendText('a'.repeat(512)));
+                results.push(socket.sendText('b'.repeat(4096)));
+                results.push(socket.sendText('c'.repeat(4096)));
+                results.push(socket.sendText('d'.repeat(4096)));
+                ok(server);
+                server.reload({
+                    websocket: {
+                        backpressureLimit: 8192,
+                        message() {},
+                        drain() {
+                            drainCount++;
+                            drain.resolve();
+                        },
+                    },
+                });
+                results.push(socket.sendText('e'.repeat(4096)));
+            },
+        },
+        fetch(request, current) {
+            current.upgrade(request);
+            return new Response(null, { status: 400 });
+        },
+    });
+    const socket = new WebSocket(`ws://127.0.0.1:${server.port}/`);
+    socket.addEventListener('message', event => {
+        messages.push(String(event.data));
+        if (messages.length === 2) received.resolve();
+    });
+    try {
+        await Promise.all([drain.promise, received.promise]);
+        deepStrictEqual(results, [512, -1, 0, 0, 0]);
+        deepStrictEqual(messages, ['a'.repeat(512), 'b'.repeat(4096)]);
+        strictEqual(drainCount, 1);
+    } finally {
+        socket.close();
+        await waitForClose(socket).catch(() => {});
+        await server.stop();
+    }
+});
