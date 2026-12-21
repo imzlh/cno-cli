@@ -7,6 +7,16 @@ const engine = import.meta.use('engine');
 
 const decoder = new TextDecoder();
 
+function normalizeConptyText(value: string): string {
+    // ConPTY may add VT control sequences and represent a line ending as
+    // CRLF, CRCRLF, or CR. Compare the terminal payload after removing that
+    // framing while retaining every printable byte and its order.
+    return value
+        .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+        .replace(/\r+\n/g, '\n')
+        .replace(/\r/g, '\n');
+}
+
 function spawnOutputPty(): CModuleProcess.ChildProcess<true> {
     return process.spawn(['/bin/sh'], {
         pty: true,
@@ -763,10 +773,13 @@ Deno.test({
             );
             strictEqual(status.exitStatus, 0);
             strictEqual(status.termSignal, null);
-            ok(text.includes(payload), 'the full payload must arrive intact and in order');
+            const normalizedText = normalizeConptyText(text);
+            const normalizedPayload = normalizeConptyText(payload);
+            ok(normalizedText.includes(normalizedPayload),
+                'the full payload must arrive intact and in order');
             // The exact payload check catches edits and reordering; this also
             // catches duplicate data outside the intact payload.
-            strictEqual((text.match(/LINE-/g) ?? []).length, lines);
+            strictEqual((normalizedText.match(/LINE-/g) ?? []).length, lines);
         } finally {
             try {
                 Deno.removeSync(dir, { recursive: true });
