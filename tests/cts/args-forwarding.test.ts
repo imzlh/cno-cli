@@ -81,9 +81,13 @@ Deno.test({ name: 'args forwarding: task preserves kernel options for cached bin
             ], root, cacheDir);
             strictEqual(result.probes.length, 1, result.text);
             const probe = result.probes[0];
-            // The task runner supplies a default lock directory before user
-            // kernel options; the explicit user value must remain last.
-            deepStrictEqual(probe.execArgv.slice(1), kernelArgs);
+            // The task runner supplies its default lock directory first, then
+            // preserves user kernel options and appends the resolved project
+            // config used to resolve the task's cached executable.
+            deepStrictEqual(probe.execArgv.slice(1), [
+                ...kernelArgs,
+                '--config=' + join(root, 'deno.json'),
+            ]);
             deepStrictEqual(probe.argv, [task]);
             deepStrictEqual(probe.deno, probe.argv);
             strictEqual(probe.preloaded, true);
