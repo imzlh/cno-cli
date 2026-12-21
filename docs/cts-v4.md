@@ -105,9 +105,13 @@ overwrite execution resolutions with inspection-only conditions.
 
 `LoaderExtensions` owns disposable protocols, transformers and conditions.
 Reserved builtin/container protocols cannot be replaced. Async entry/import
-paths can prefetch asynchronous providers; synchronous require and native static
-hooks reject a provider that only supports asynchronous work. Node customization
-hooks enter through the source adapter, without another execution pipeline.
+paths can prefetch asynchronous providers when no synchronous Node customization
+hook intercepts that phase. `node:module.registerHooks()` remains synchronous even
+for dynamic imports, so an intercepted resolve or load phase requires a provider
+with the matching synchronous operation. Synchronous require and native static
+hooks likewise reject providers that only support asynchronous work. Node
+customization hooks enter through the source adapter, without another execution
+pipeline.
 
 ## Lexical Hosts And Result Values
 

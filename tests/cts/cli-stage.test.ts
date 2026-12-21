@@ -143,6 +143,12 @@ Deno.test({ name: 'cli stage: run --cwd resolves files, config, preloads and arg
         await Deno.writeTextFile(join(root, '.env'), 'CNO_RUN_CWD_ENV=invocation\n');
         await Deno.writeTextFile(join(app, '.env'), 'CNO_RUN_CWD_ENV=wrong-directory\n');
         await Deno.writeTextFile(join(app, 'data.txt'), 'execution-directory');
+        await Deno.mkdir(join(root, 'maps'));
+        await Deno.writeTextFile(join(root, 'maps', 'cli-map.json'), JSON.stringify({
+            imports: { 'cli-map-dependency': './cli-map-dependency.ts' },
+        }));
+        await Deno.writeTextFile(join(root, 'maps', 'cli-map-dependency.ts'), 'export default "invocation-map";');
+        await Deno.writeTextFile(join(app, 'import-map.ts'), 'import value from "cli-map-dependency"; console.log(value);\n');
         await Deno.writeTextFile(join(app, 'preload.ts'), 'Deno.env.set("CNO_RUN_PRELOAD_CWD", Deno.cwd());');
         await Deno.writeTextFile(join(app, 'deno.json'), JSON.stringify({
             imports: { 'cwd-dependency': './wrong-dep.ts' },
@@ -194,6 +200,13 @@ Deno.test({ name: 'cli stage: run --cwd resolves files, config, preloads and arg
             strictEqual(output.data, 'execution-directory');
             strictEqual(output.env, 'invocation');
         }
+
+        const importMap = await runCno([
+            'run', '--no-lock', '--no-oxc', '--cache-dir=' + cacheDir,
+            '--import-map=maps/cli-map.json', '--cwd=app', 'import-map.ts',
+        ], root);
+        strictEqual(importMap.code, 0, importMap.stderr);
+        strictEqual(importMap.stdout.trim(), 'invocation-map');
     });
 });
 

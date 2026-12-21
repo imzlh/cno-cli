@@ -1,5 +1,5 @@
 import { ok, strictEqual } from 'node:assert';
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withPosixTempDir } from '../_helpers/temp.ts';
@@ -45,6 +45,10 @@ Deno.test('setup: staged command installs local Node and Bun sources without tra
     ok(existsSync(join(cacheDir, 'bun', 'index.ts')));
     ok(existsSync(join(cacheDir, 'bun', 'sqlite', 'index.ts')));
     ok(existsSync(join(cacheDir, 'utils', 'path.ts')));
+    ok(existsSync(join(cacheDir, 'utils', 'websocket-backpressure.ts')));
+    const bunWebSocket = readFileSync(join(cacheDir, 'bun', 'serve-websocket.ts'), 'utf8');
+    ok(bunWebSocket.includes('../utils/websocket-backpressure'));
+    ok(!bunWebSocket.includes('../webapi/websocket'));
     assertOnlyTypeScriptSources(join(cacheDir, 'node'), true);
     assertOnlyTypeScriptSources(join(cacheDir, 'bun'));
     assertOnlyTypeScriptSources(join(cacheDir, 'utils'));

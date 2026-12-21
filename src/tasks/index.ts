@@ -992,13 +992,14 @@ export class TaskRunner {
     private readonly done = new Set<string>();
     private readonly running = new Set<string>();  // cycle detection
 
-    constructor(tasks: Record<string, TaskDef>, cwd: string, lockStore: LockStore, options?: { forwardedArgs?: string[]; cacheDir?: string; taskSources?: Record<string, TaskSource>; initCwd?: string; packageMetadata?: TaskPackageMetadata }) {
+    constructor(tasks: Record<string, TaskDef>, cwd: string, lockStore: LockStore, options?: { forwardedArgs?: string[]; configPath?: string; cacheDir?: string; taskSources?: Record<string, TaskSource>; initCwd?: string; packageMetadata?: TaskPackageMetadata }) {
         this.tasks = tasks;
         this.cwd   = cwd;
         this.initCwd = options?.initCwd ?? cwd;
         this.resolver = new BinResolver(lockStore, { cacheDir: options?.cacheDir });
         this.forwardedArgs = options?.forwardedArgs?.slice() ?? [];
         if (options?.cacheDir) this.forwardedArgs.push(`--cache-dir=${options.cacheDir}`);
+        if (options?.configPath) this.forwardedArgs.push(`--config=${options.configPath}`);
         this.taskSources = options?.taskSources ?? {};
         this.packageMetadata = options?.packageMetadata;
     }
@@ -1188,9 +1189,12 @@ function taskRunnerForConfigs(
     if (!configPath || (options.configPath && !Object.keys(merged.tasks).length)) return null;
     const runCwd = options.runCwd ?? dirname(configPath);
     const initCwd = options.initCwd ?? toPosixPath(startDir);
+    const runtimeConfigPath = options.configPath ??
+        configPaths.find(path => /^deno\.jsonc?$/.test(basename(path)) && fs.exists(path)) ??
+        configPaths.find(path => basename(path) === 'package.json' && fs.exists(path));
     return {
         runner: new TaskRunner(merged.tasks, runCwd, lockStore, {
-            ...options, initCwd, taskSources: merged.taskSources, packageMetadata: merged.packageMetadata,
+            ...options, configPath: runtimeConfigPath, initCwd, taskSources: merged.taskSources, packageMetadata: merged.packageMetadata,
         }),
         configPath,
     };

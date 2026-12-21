@@ -5,7 +5,7 @@ import { loadPack } from '../../cts/src/pack/reader';
 import { BinResolver } from '../tasks';
 import { log } from '../../cts/src/utils/log';
 import { errMsg } from '../../cts/src/utils/misc';
-import { extname, fileUrlToPath, schemeId, toFileUrl } from '../../cts/src/utils/path';
+import { dirname, extname, fileUrlToPath, resolvePath, schemeId, toFileUrl } from '../../cts/src/utils/path';
 import type { ConfigOptions } from '../../cts/src/types';
 import { dispatchLoadEvent } from '../../cts/src/runtime/event-mux';
 import { canonicalEntryAndDir, entryUrl, hasUrlScheme, sourceExtension } from '../utils';
@@ -29,6 +29,7 @@ interface RunOpts {
     rawArgs: Args;
     kernel: KernelContext;
     config?: Partial<ConfigOptions>;
+    configPath?: string;
     /** When false, import.meta.main stays false (Deno.test modules). Default true. */
     asMain?: boolean;
     /** Called after the entry has evaluated, while its module namespace is live. */
@@ -92,7 +93,8 @@ export async function runFile(opts: RunOpts): Promise<void> {
     const entryPath = schemeId(entry) === 'file' ? fileUrlToPath(entry) : entry;
     const isPack = !isStdin && extname(entryPath).toLowerCase() === '.jspack';
     // Packs contain their own graph and must not inherit project settings.
-    const fileCfg = isPack ? {} : loadConfigFile(dir);
+    const configPath = opts.configPath ?? (typeof flags.config === 'string' ? resolvePath(flags.config) : undefined);
+    const fileCfg = isPack ? {} : loadConfigFile(configPath ? dirname(configPath) : dir, configPath);
     const cliCfg  = flagsToConfig(flags);
     cliCfg.ignoreScripts = true;
 

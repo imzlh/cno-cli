@@ -117,6 +117,108 @@ Deno.test('cts node protocol: registered resolver bypasses cache filesystem look
 });
 
 for (const method of ['resolve', 'resolveAsync'] as const) {
+    Deno.test(`cts node protocol: ${method} refreshes successful resolution after resolver registration`, async () => {
+        const root = makePosixTempDir('node-protocol-registration-refresh');
+        const cacheDir = joinPaths(root, 'cache');
+        const cachedPath = writePolyfill(cacheDir, 'fs');
+        const resolver = new ModuleResolver(createConfig({
+            cacheDir, disableLock: true,
+        }), root);
+        try {
+            const externalPath = joinPaths(root, 'virtual', 'fs.ts');
+            const externalChild = joinPaths(root, 'virtual', 'child.ts');
+            mkdirSync(join(root, 'virtual'), { recursive: true });
+            writeFileSync(externalPath, 'export const external = true;\n');
+            writeFileSync(externalChild, 'export const child = true;\n');
+            strictEqual((await resolver[method]('node:fs', '/entry.ts')).localPath, cachedPath);
+            resolver.registerNodeResolver(bare => bare === 'fs' ? externalPath : null);
+            strictEqual((await resolver[method]('node:fs', '/entry.ts')).localPath, externalPath);
+            strictEqual(resolver.getInfo('node:fs').localPath, externalPath);
+            strictEqual((await resolver[method]('./child', 'node:fs')).localPath, externalChild);
+        } finally {
+            resolver.close();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    Deno.test(`cts node protocol: ${method} invalidates aliased and node-parent requests`, async () => {
+        const root = makePosixTempDir('node-protocol-registration-alias');
+        const cacheDir = joinPaths(root, 'cache');
+        const cachedPath = writePolyfill(cacheDir, 'fs');
+        const cachedChild = writePolyfill(cacheDir, 'fs/child');
+        const resolver = new ModuleResolver(createConfig({
+            cacheDir, disableLock: true, importMap: { 'fs-alias': 'node:fs' },
+        }), root);
+        try {
+            const externalDir = join(root, 'virtual');
+            const externalPath = join(externalDir, 'fs.ts');
+            const externalChild = join(externalDir, 'child.ts');
+            mkdirSync(externalDir, { recursive: true });
+            writeFileSync(externalPath, 'export const external = true;\n');
+            writeFileSync(externalChild, 'export const child = true;\n');
+
+            strictEqual((await resolver[method]('fs-alias', '/entry.ts')).localPath, cachedPath);
+            strictEqual((await resolver[method]('./child', 'node:fs')).localPath, cachedChild);
+            resolver.registerNodeResolver(bare => bare === 'fs' ? externalPath : null);
+            strictEqual((await resolver[method]('fs-alias', '/entry.ts')).localPath, externalPath);
+            strictEqual((await resolver[method]('./child', 'node:fs')).localPath, externalChild);
+            const cachedParentChild = method === 'resolve'
+                ? resolver.resolve('./child', 'node:fs', undefined, cachedPath).localPath
+                : (await resolver.resolveAsync('./child', 'node:fs', undefined, undefined, cachedPath)).localPath;
+            strictEqual(cachedParentChild, cachedChild);
+            const newExternalDir = join(root, 'new-virtual');
+            const newExternalPath = join(newExternalDir, 'fs.ts');
+            const newExternalChild = join(newExternalDir, 'child.ts');
+            const oldParentChild = join(externalDir, 'old-child.ts');
+            mkdirSync(newExternalDir);
+            writeFileSync(newExternalPath, 'export const external = "new";\n');
+            writeFileSync(newExternalChild, 'export const child = "new";\n');
+            writeFileSync(oldParentChild, 'export const child = true;\n');
+            resolver.registerNodeResolver(bare => bare === 'fs' ? newExternalPath : null);
+            strictEqual((await resolver[method]('./child', 'node:fs')).localPath, newExternalChild);
+            const staleChild = method === 'resolve'
+                ? resolver.resolve('./old-child', 'node:fs', undefined, externalPath).localPath
+                : (await resolver.resolveAsync('./old-child', 'node:fs', undefined, undefined, externalPath)).localPath;
+            strictEqual(staleChild, oldParentChild);
+            resolver.registerRuntimeModule({
+                specPath: 'node:fs',
+                localPath: externalPath,
+                fileKind: 'source',
+                moduleId: 'node:fs:view',
+            });
+            strictEqual((await resolver[method]('./child', 'node:fs:view')).localPath, newExternalChild);
+        } finally {
+            resolver.close();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    Deno.test(`cts node protocol: ${method} keeps in-flight results in their resolver epoch`, async () => {
+        const root = makePosixTempDir('node-protocol-registration-race');
+        const cacheDir = joinPaths(root, 'cache');
+        const cachedPath = writePolyfill(cacheDir, 'fs');
+        const externalPath = join(root, 'virtual', 'fs.ts');
+        mkdirSync(join(root, 'virtual'), { recursive: true });
+        writeFileSync(externalPath, 'export const external = true;\n');
+        const resolver = new ModuleResolver(createConfig({ cacheDir, disableLock: true }), root);
+        let swapped = false;
+        try {
+            resolver.registerNodeResolver(bare => {
+                if (bare === 'fs' && !swapped) {
+                    swapped = true;
+                    resolver.registerNodeResolver(name => name === 'fs' ? externalPath : null);
+                }
+                return null;
+            });
+
+            strictEqual((await resolver[method]('node:fs', '/entry.ts')).localPath, cachedPath);
+            strictEqual((await resolver[method]('node:fs', '/entry.ts')).localPath, externalPath);
+        } finally {
+            resolver.close();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     Deno.test(`cts node protocol: ${method} retries a builtin after resolver registration`, async () => {
         const root = makePosixTempDir('node-protocol-registration-retry');
         const resolver = new ModuleResolver(createConfig({
@@ -156,6 +258,7 @@ Deno.test('cts node protocol: trusts locked paths without cache-dir revalidation
         store.close();
 
         const resolver = new ModuleResolver(createConfig({ cacheDir: newCache }), root, true);
+        resolver.registerNodeResolver(bare => bare === 'fs/utils' ? joinPaths(root, 'external.ts') : null);
         strictEqual(resolver.resolve('node:fs/utils', '/entry.ts').localPath, oldPath);
         resolver.close();
     } finally {

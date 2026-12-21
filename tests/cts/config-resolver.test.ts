@@ -111,6 +111,67 @@ Deno.test('cts config: loadConfigFile merges tsconfig deno import maps and packa
     strictEqual(cfg.nodeModulesMode, 'soft');
 }));
 
+Deno.test('cts config: explicit config path is loaded without nearest-file fallback', () => withPosixTempDir('explicit-config', root => {
+    const configDir = joinPaths(root, 'config');
+    const sourceDir = joinPaths(root, 'source');
+    mkdirSync(configDir, { recursive: true });
+    mkdirSync(sourceDir, { recursive: true });
+    writeFileSync(join(configDir, 'custom.json'), JSON.stringify({
+        imports: { custom: './custom.ts' },
+        compilerOptions: { jsx: 'react-jsx', jsxImportSource: 'preact' },
+    }));
+    writeFileSync(join(configDir, 'custom.ts'), 'export const value = 1;\n');
+    writeFileSync(join(sourceDir, 'deno.json'), JSON.stringify({ imports: { nearest: './nearest.ts' } }));
+
+    const cfg = loadConfigFile(sourceDir, join(configDir, 'custom.json'));
+    strictEqual(cfg.importMap?.custom, join(configDir, 'custom.ts'));
+    strictEqual(cfg.importMap?.nearest, undefined);
+    strictEqual(cfg.jsx, 'react-jsx');
+    strictEqual(cfg.jsxImportSource, 'preact');
+}));
+
+Deno.test('cts config: explicit config read and parse failures are reported', () => withPosixTempDir('explicit-config-errors', root => {
+    const missingPath = join(root, 'missing.json');
+    throws(() => loadConfigFile(root, missingPath), /Failed to read config file/);
+
+    const malformedPath = join(root, 'malformed.json');
+    writeFileSync(malformedPath, '{ invalid json');
+    throws(() => loadConfigFile(root, malformedPath), /Failed to parse config file/);
+}));
+
+Deno.test('cts config: explicit config overrides Deno settings but retains TypeScript and package settings', () => withPosixTempDir('explicit-config-merge', root => {
+    writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({
+        compilerOptions: {
+            baseUrl: './src',
+            paths: { '@ts/*': ['./types/*'] },
+            jsx: 'preserve',
+        },
+    }));
+    writeFileSync(join(root, 'package.json'), JSON.stringify({
+        imports: { 'package-only': './package.ts', override: './package.ts' },
+        cts: { nodeModulesMode: 'hard' },
+    }));
+    writeFileSync(join(root, 'deno.json'), JSON.stringify({
+        imports: { 'deno-only': './deno.ts', override: './deno.ts' },
+    }));
+    writeFileSync(join(root, 'custom.json'), JSON.stringify({
+        imports: { 'explicit-only': './explicit.ts', override: './explicit.ts' },
+        compilerOptions: { jsx: 'react-jsx', jsxImportSource: 'preact' },
+    }));
+
+    const cfg = loadConfigFile(root, join(root, 'custom.json'));
+    strictEqual(cfg.jsx, 'react-jsx');
+    strictEqual(cfg.jsxImportSource, 'preact');
+    strictEqual(cfg.baseUrl, joinPaths(root, './src'));
+    deepStrictEqual(cfg.pathAliases, { '@ts/*': ['./types/*'] });
+    deepStrictEqual(cfg.importMap, {
+        'package-only': joinPaths(root, 'package.ts'),
+        'explicit-only': joinPaths(root, 'explicit.ts'),
+        override: joinPaths(root, 'explicit.ts'),
+    });
+    strictEqual(cfg.nodeModulesMode, 'hard');
+}));
+
 Deno.test('cts config: preserves special-key import maps, scopes, and path aliases', () => withPosixTempDir('config-special-keys', root => {
     mkdirSync(join(root, 'src'), { recursive: true });
     writeFileSync(join(root, 'global.ts'), 'export const source = "global";\n');

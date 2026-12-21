@@ -612,12 +612,13 @@ Deno.test({
             const nested = joinPaths(root, 'nested');
             const toolName = `cno-task-cache-tool-${Deno.pid}`;
             mkdirSync(nested);
+            writeFileSync(join(root, 'task-alias.ts'), 'export const taskAliasMarker = \"project-config\";\n');
             mkdirSync(join(cacheDir, 'node', 'path'), { recursive: true });
             writeFileSync(join(cacheDir, 'node', 'path', 'index.ts'), 'export const taskCacheMarker = "selected-cache";\n');
             await writeCachedNpmPackage(cacheDir, toolName, '1.0.0', {
                 bin: { [toolName]: './cli.js' },
             }, {
-                'cli.js': 'import { taskCacheMarker } from "node:path"; console.log(taskCacheMarker);\n',
+                'cli.js': 'import { taskCacheMarker } from "node:path"; import { taskAliasMarker } from "task-config-alias"; console.log(JSON.stringify({ taskCacheMarker, taskAliasMarker }));\n',
             });
             writeFileSync(join(root, 'package.json'), JSON.stringify({
                 devDependencies: { 'aliased-task-tool': `npm:${toolName}@^1.0.0` },
@@ -632,7 +633,7 @@ Deno.test({
             writeFileSync(join(root, 'deno.json'), JSON.stringify({ tasks: {
                 cacheTool: toolName,
                 cacheSession: `cd nested && ${toolName} && node cache-probe.mjs node && deno run cache-probe.mjs deno`,
-            } }));
+            }, imports: { 'task-config-alias': './task-alias.ts' } }));
             const taskName = Deno.build.os === 'windows' ? 'cacheTool' : 'cacheSession';
             for (const args of [
                 ['--no-lock', '--cached-only', '--cache-dir=../tool-cache', 'task', taskName],
@@ -643,8 +644,8 @@ Deno.test({
                     NODE_OPTIONS: '',
                 });
                 strictEqual(result.code, 0, result.stderr);
-                const [marker, ...sessionLines] = result.stdout.trim().split(/\r?\n/);
-                strictEqual(marker, 'selected-cache');
+                const [binLine, ...sessionLines] = result.stdout.trim().split(/\r?\n/);
+                deepStrictEqual(JSON.parse(binLine!), { taskCacheMarker: 'selected-cache', taskAliasMarker: 'project-config' });
                 const sessionEvents = sessionLines.map(line => JSON.parse(line));
                 deepStrictEqual(sessionEvents.map(event => event.tag), Deno.build.os === 'windows' ? [] : ['node', 'deno']);
                 for (const event of sessionEvents) {
@@ -1013,6 +1014,13 @@ Deno.test({
                 },
             }));
 
+            const configFile = join(specDir, 'deno.json');
+            const config = JSON.parse(readFileSync(configFile, 'utf8'));
+            config.imports = { 'run-config-alias': './run-config.ts' };
+            writeFileSync(configFile, JSON.stringify(config));
+            writeFileSync(join(specDir, 'run-config.ts'), 'export const value = "invocation-config";\n');
+            writeFileSync(join(root, 'run-entry.ts'), 'import { value } from "run-config-alias"; console.log(value);\n');
+
             const pwd = await runCnoTask(['task', '-q', '--config', 'deno.json', '--cwd', '..', 'pwd'], specDir);
             strictEqual(pwd.code, 0, pwd.stderr);
             strictEqual(normalizePath(pwd.stdout.trim()), root);
@@ -1020,6 +1028,10 @@ Deno.test({
             const runPwd = await runCnoTask(['run', '-q', '--config', 'deno.json', '--cwd', '..', 'pwd'], specDir);
             strictEqual(runPwd.code, 0, runPwd.stderr);
             strictEqual(normalizePath(runPwd.stdout.trim()), root);
+
+            const runConfig = await runCnoTask(['run', '-q', '--config=deno.json', '--cwd=..', 'run-entry.ts'], specDir);
+            strictEqual(runConfig.code, 0, runConfig.stderr);
+            strictEqual(runConfig.stdout.trim(), 'invocation-config');
 
             const init = await runCnoTask(['task', '-q', '--config', 'deno.json', '--cwd', '..', 'init'], specDir);
             strictEqual(init.code, 0, init.stderr);

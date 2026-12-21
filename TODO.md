@@ -1,6 +1,264 @@
 # TODO
 
-## Heimdall compatibility report (2026-12-14)
+## Maintenance update (2026-12-21)
+
+- Follow-up Node 24/26 parity work now covers fs.copyFile mode truncation and
+  range validation, lazy Stats date accessors, and HTTP headersTimeout. The
+  HTTP core starts an absolute header deadline on first request bytes, clears
+  it after headers complete, preserves request-body timeouts, handles idle
+  keep-alive sockets, and emits ERR_HTTP_REQUEST_TIMEOUT through Node's
+  clientError path. Defaults follow Node's min(requestTimeout, 60s) rule.
+- Bun 1.5 compatibility now covers Bun.inspect layout, sorted, colors, and
+  compact options; Bun.serve binding, environment port precedence, status text,
+  and non-enumerable server state; and WebSocket backpressure/drain behavior.
+  The pinned Bun 1.4.4 metadata and Bun.file().stat shape remain the baseline.
+- Explicit runtime configuration now retains independent tsconfig.json and
+  package.json settings while replacing only the selected Deno config. A
+  relative --config path is normalized before --cwd changes the process
+  directory. The unused task runtime config option was removed.
+- Node resolver epoch invalidation now covers getInfo, relative imports from
+  externally resolved Node modules, and lock precedence. Linked runtime module
+  identities remain stable after a late resolver registration.
+- Node HTTP/2 idle timers now reset on activity, survive graceful session drain,
+  and expose stream setTimeout plus informational headers, trailers, final
+  response flags, and raw headers. Focused protocol tests cover these paths.
+- Bun.serve status normalization preserves the handler response and body stream.
+  Response initiator call frames now use a non-enumerable symbol with a WeakMap
+  fallback, so status proxies and frozen responses retain safe metadata access.
+- The native WASM sidecar warning for @deno/loader is understood: WAMR's
+  unconditional multi-module preflight lacks a module reader, while CTS host
+  bindings still instantiate all 119 imports successfully. It remains a
+  non-fatal performance/noise issue; do not add a JS module reader without a
+  safe non-reentrant design.
+- WAMR externref ownership now uses dense owner slots, deferred JS frees outside
+  the WAMR lock, owner-scoped pending reclamation, and safe guest-call, start,
+  table/global mutation, and deinstantiate boundaries. Focused low-level WASM
+  regressions cover temporary refs, global replacement, shared provider tables,
+  reentrant calls, and boxed-instance finalizer release. The owner-scoped API
+  requires module instances to be quiescent; CNO currently enforces that for its
+  host-call paths and does not share these instances across threads.
+
+- Fixed task-launched cached binaries losing the project runtime config. The
+  task runner now forwards the actual deno.json, deno.jsonc, package.json or
+  explicit --config path to the child CNO invocation. runFile() loads an
+  explicit config file from that path without falling back to the cached entry
+  directory. This preserves project import maps, JSX settings, path aliases,
+  base URLs and npm mode for package binaries.
+- Added the Deno compatibility marker to process.versions.deno, sharing the
+  Deno surface's version constant. Vite's Deno-aware config path can now keep
+  mapped JSR imports when it runs inside CNO.
+- cno/example/simpleblog no longer fails with an npm 404 for
+  @fresh/plugin-vite; after setup and a fresh staged build, task dev reached
+  Vite 7.3.8 ready in 17.7 seconds. A cold Fresh dependency graph is expensive,
+  so keep a warm isolated cache for repeat HTTP startup checks.
+- Added Node util.parseArgs argv defaults and option getter-order coverage,
+  Bun 1.4.4 baseline version/revision, Bun file().stat() shape parity,
+  fractional numeric stat milliseconds, and the Windows libuv environment-test
+  signature fix. Focused Node, Bun, CTS config/task, and filesystem suites
+  passed; root, CTS and CNO type checks passed.
+- CTS now epochs Node builtin request cache keys when a public Node resolver is
+  registered late. Sync and async successful-before-registration regressions
+  pass without clearing unrelated module caches or lock state.
+- Explicit --config reads now fail with the config path when the file is missing,
+  malformed, or not a JSON object. Relative imports from an already-resolved
+  external node: module retain their original source path after a later resolver
+  registration, preserving published graph identity in both sync and async paths.
+
+## Server migration handoff (2026-12-15)
+
+Development paused for the server move. All agents have stopped. This section
+summarizes the session so work can resume without the chat. Read `AGENTS.md`
+and the Heimdall report immediately below before picking up a task.
+
+### Preserve the workspace
+
+Copy the working trees **and the root `.git/` directory**, including
+`.git/modules/`, the nested `.git` files and untracked sources. A fresh clone,
+a root patch or an archive of HEAD alone would lose work. In particular, the
+three local `cno` commits are on a detached HEAD and the root still points to
+`8222720`. Verify the copy before retiring the old server. Avoid resetting,
+cleaning or updating submodules over the transferred worktrees.
+
+| Repository | HEAD at pause | Local state |
+| --- | --- | --- |
+| Root `master` | `6f4102a5` | Task runner, JSX wiring, tests, this TODO and the advanced `cno` checkout. Preserve unrelated untracked `cno.json` and `cno.jsonl` separately from commits. |
+| `cno` | `9c7d83f` detached | Uncommitted `src/deno/03_fopen.ts`, `src/node/util/mod.ts`, `src/bun/file.ts` and `src/bun/opened-file.ts`. |
+| `cts` | `15f9a50` | JSX changes in config, types, standalone runtime, compiler options and transformer. |
+| `cts/deps/sucrase` | `1107b6c` | Uncommitted `src/cno.ts` and `src/cnoCapture.ts`. |
+| `circu.js` | `bbb6c07` | Existing changes in `deps/libuv` at `840404ce`, including untracked `include/uv/embedder.h`. Preserve independently. |
+| `ext-oxc`, `http` | `0a3a6ce`, `8b94baa` | Clean at inspection. |
+
+The inspected indexes were empty of staged changes. No root commit or push
+was made for this batch. On the destination, compare the following output
+with this snapshot and inspect any differences before continuing.
+
+```sh
+for repo in . cno cts cts/deps/sucrase circu.js circu.js/deps/libuv ext-oxc http; do
+    echo "$repo"
+    git -C "$repo" log -1 --oneline
+    git -C "$repo" status --short --branch
+    git -C "$repo" diff --cached --stat
+done
+git -C cno log --oneline 8222720..HEAD
+```
+
+### Maintenance direction
+
+- Keep CNO focused on real library workloads and observable behavior. Leave
+  type checking, formatting and linting to development tools. Skip legacy API
+  coverage for its own sake and KV data migration. Use Node 24/26, Bun 1.4.x
+  and Deno as behavioral references where relevant.
+- Keep CTS v4 small and independently usable. Its unified QuickJS module graph
+  supports `import`, `require`, static exports and lexical `module.exports`
+  together. Avoid format detection and wrapper execution. Keep project cache,
+  package installation, tasks and JSPACK construction in the CLI. See
+  `docs/cts-v4.md` for graph, export and lifecycle invariants.
+- Prioritize root causes, compact code and numeric internal enums. Use agents
+  for separate tasks and independent review before landing a batch. Keep
+  syntax and lowering tests in Sucrase or `ext-oxc`, and loader integration
+  tests in `tests/cts`. Stage-3 decorators have independent implementations.
+  Parser support alone does not establish runtime parity.
+- Keep TODO and handoffs in English. Commit focused changes from dependencies
+  outward, including the matching gitlinks and tests. Include these notes with
+  related work. Check that nested commits are available upstream before pushing
+  parent references. The previous host's optional proxy used port `7897`.
+
+### Resume queue
+
+1. **Automatic JSX for Heimdall.** The original failure and expected output
+   are recorded below. The working trees now pass `jsx` and `jsxImportSource`
+   through project config, CLI, standalone CTS, Worker snapshots, artifact
+   keys and Sucrase. The current native OXC interface lacks custom runtime
+   selection. Keep the default production fast path and check Sucrase for
+   development and custom sources. The patch has never been built or tested.
+   Review positional arguments to `runSucrase` around `sucraseInput` and
+   production defaults when only `jsxImportSource` is present. Compare string,
+   byte and capture paths. Run `config-resolver`, `transform-fallback` and
+   `worker-runtime-config` under `tests/cts`, then repeat the real TSX case
+   with and without `--no-oxc`. The accidental root `deno.json` was removed.
+2. **Node `util.parseArgs`.** The pending rewrite covers validation and dynamic
+   short aliases. Three reviewed differences remain. Read the current
+   `process.argv` lazily when `args` is omitted, slicing from 2 normally or 1
+   in eval mode using `cno.args/surface`. Read own options in Node order
+   `args → strict → allowPositionals → tokens → allowNegative → options`.
+   In `-v-f`, a boolean `v` precedes a terminator, then `-f` and later args
+   are positional. A string option can consume the suffix as its value.
+   A later source-level probe also found the current short-group rewrite fails
+   `-vfGROUP` and `-xy`; repair and verify group parsing before trusting the
+   earlier dynamic-alias checks. Compare `{ ...values }` in assertions because
+   the result has a null prototype. Recheck `tests/node/util.test.ts`.
+3. **Bun FIFO read cancellation.** The pending path stream cancels through
+   the reader when present and directly through `cancelRead()` during size
+   measurement. Check late open cleanup and descriptor ownership. An earlier
+   probe and seven unit cases passed. The stronger integration case keeps a
+   writer open, reads one byte, then cancels a pending read. It failed before
+   the latest refresh and still needs a clean rerun. This covers an already
+   opened descriptor. Blocking FIFO **open** during Worker teardown remains a
+   separate limitation described below.
+4. **Finish reviewed changes.** Local `cno` commits `0d29754` (async open),
+   `034edb9` (watchFs) and `9c7d83f` (storage retry) still need their root
+   tests and gitlink published. Review the remaining `appendPathPart` cleanup
+   separately. Root `src/tasks/index.ts` and the task-shell regression cover
+   direct SIGTERM forwarding, but one older task-shell assertion still expects
+   the prior parent-termination behavior and conflicts with child status 143.
+   Fix that assertion and ensure timeout cleanup cannot block on orphan stderr
+   before accepting the signal batch. General shell process trees remain out
+   of scope.
+5. **Follow-up findings.** A Deno 2.9.8 comparison found `Deno.inspect()`
+   invokes getters during width estimation and rendering in CNO. Check
+   `circu.js/src/console.c` for descriptor-based inspection and evaluate only
+   eligible getters once when requested. No fix yet. The Dec 11 Playwright
+   `coreBundle.js` profiling note remains open. The page-realm and snapshot
+   issues below belong to eview.
+
+### Validation on the new host
+
+The new host has 16 GB RAM. Start with one local build and serial focused
+tests. Use a fresh build directory if the previous CMake cache embeds old
+paths. Keep disposable caches under the workspace. Reinstall dependencies
+with `pnpm install` as needed. The old host used Node 24.22.3, Node 26.15.0,
+Bun 1.4.5 and Deno 2.9.8. Local oracle binaries under `build/` are replaceable.
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target cno -j1
+cache="$PWD/build/migration-check/cache"
+build/stage/cno --cache-dir="$cache" setup
+build/stage/cno --cache-dir="$cache" --no-lock --disable-cache test --concurrency=1 \
+  tests/cts/config-resolver.test.ts tests/cts/transform-fallback.test.ts \
+  tests/cts/worker-runtime-config.test.ts tests/node/util.test.ts
+build/stage/cno --cache-dir="$cache" --no-lock --disable-cache test --concurrency=1 \
+  tests/bun/file.test.ts --filter='path FIFO stream cancellation'
+node --test tests/bun/opened-file-unit.test.mjs
+```
+
+Check that the OXC extension actually loads for the native comparison.
+Refresh `setup` after Node/Bun edits and rebuild after CLI, CTS, Web, Deno or
+native edits. Earlier staged runs passed task-shell, fs-file, fs-watch upstream
+compatibility, Deno surface parity, Node util and Web Storage. Root and `cno`
+type checks passed at that earlier point. Those results predate the final
+working trees. Recheck affected packages, including CTS, before committing.
+No build or tests ran during the migration handoff.
+
+## Heimdall compatibility report (2026-12-15)
+
+Compatibility scope: follow Deno library APIs and observable behavior needed by
+supported workloads. Do not chase full-surface or legacy parity as an end in
+itself; keep unsupported boundaries explicit.
+
+- [ ] Honor automatic JSX with `--no-oxc`. On staged Linux CNO 1.1.0
+  (CTS `d361cf772c17`), set `jsx` to `react-jsx` and `jsxImportSource` to
+  `react` in `deno.json` compiler options. Map `react/jsx-runtime` and
+  `react/jsx-dev-runtime` to `./runtime.ts` exporting
+  `const jsx = (tag, props) => tag + "=" + props.id` and aliases `jsxs` and
+  `jsxDEV`. With `console.log(<div id="foo" />)` in `main.tsx`, running
+  `cno --no-lock --disable-cache --cached-only run main.tsx` prints `div=foo`.
+  Adding `--no-oxc` before `run` exits 1 with `React is not defined`.
+  The same fallback makes Heimdall's `/admin/chat` return HTTP 500.
+
+- [x] Retry Web Storage initialization after a transient failure. Failed
+  initialization now finalizes partial state and closes the database before
+  propagating the original error. The existing isolated storage test verifies
+  that the same instance succeeds after the cause is removed.
+
+- [ ] Let Worker teardown cancel a pending POSIX FIFO open without changing
+  rendezvous behavior. `Deno.open()` now awaits `asyncfs.open()`, so it no longer
+  blocks the JavaScript thread; however, libuv's shared worker pool can remain
+  blocked in the real FIFO `open()` until a peer arrives. Nonblocking retry
+  changes observable reader/writer handshakes, and `pthread_cancel(open)` can
+  lose a successfully opened descriptor on glibc 2.36, still relevant to
+  Debian 12 builds. Do not claim cancellation is fixed until a design preserves
+  peer handshakes, closes every descriptor, and works on the supported libc
+  baseline.
+
+- [x] Forward direct `SIGTERM` from `cno task` to its spawned runtime.
+  `runTaskChild()` installs a SIGTERM guard, forwards to the direct child, and
+  waits for the child status. A real staged `cno task` regression verifies that
+  a leaf handles SIGTERM and the task exits cleanly; the direct-signal test
+  verifies default termination reports status 143 rather than killing the task
+  parent. Simple `cno` commands now bypass shell fallback so the task signal
+  guard reaches the runtime directly. General shell pipelines still own their
+  process trees, and process-group double delivery remains possible. A fresh
+  staged build passed the focused task-shell regression and related checks.
+
+- [x] Forward SIGTERM from Heimdall-style tasks to a CNO runtime. A real staged
+  regression has `cno task serve` launch `cno --no-lock --cached-only run`
+  directly; SIGTERM reaches the leaf, its handler runs, and the task waits for
+  its clean exit. Nested general shell pipelines and non-CNO process trees
+  remain outside this guarantee.
+
+- [x] Preserve the call-time working directory for asynchronous `Deno.open()`.
+  Resolve relative paths before submitting `asyncfs.open()` to libuv, avoiding
+  a later `Deno.chdir()` changing which file a queued worker opens. A serial
+  worker-pool regression queues a FIFO open, changes cwd, and confirms the
+  following relative open still reads from the original directory.
+
+- [x] Map `Deno.watchFs()` events for files and directories. Single-file
+  watchers now retain the watched pathname, deletion events report `remove`,
+  and recursive registration ignores symlinks to directories. Native rename
+  notifications do not identify the old/new path pair, so same-path file
+  replacement may report either `remove` or `rename`; tests follow observed
+  Deno behavior without claiming full rename-pair parity.
 
 Heimdall targets under 100 MB of resident memory for the gateway and eview
 desktop together. Track library compatibility and observable runtime behavior here.

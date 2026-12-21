@@ -112,6 +112,7 @@ async function runEntry(
     rawArgs: Args,
     kernel: KernelContext,
     config?: Partial<ConfigOptions>,
+    configPath?: string,
 ): Promise<void> {
     if (entry.startsWith('eval:')) {
         const { runEval } = await import('./commands/eval');
@@ -130,6 +131,7 @@ async function runEntry(
         rawArgs,
         kernel,
         config,
+        configPath,
     });
 }
 
@@ -321,7 +323,12 @@ async function dispatch(): Promise<void> {
             const { runTask } = await import('./commands/task');
             return runTask(args, flags, cli.kernelArgs);
         }
-        const runCwd = typeof flags.cwd === 'string' ? resolvePath(flags.cwd) : cwd();
+        const invocationCwd = cwd();
+        const runCwd = typeof flags.cwd === 'string' ? resolvePath(flags.cwd) : invocationCwd;
+        const configPath = typeof flags.config === 'string' ? resolvePath(flags.config) : undefined;
+        const runFlags = typeof flags['import-map'] === 'string'
+            ? { ...cli.flags, 'import-map': resolvePath(flags['import-map']) }
+            : cli.flags;
         if (cli.cmd === 'run' && !looksLikeFileTarget(file, runCwd)) {
             const { runTaskIfMatched } = await import('./commands/task');
             if (await runTaskIfMatched(file, args, flags, cli.kernelArgs)) return;
@@ -329,7 +336,7 @@ async function dispatch(): Promise<void> {
         // Task lookup keeps the invocation cwd for --config and INIT_CWD.
         // File execution changes the real cwd before resolving the entry.
         if (typeof flags.cwd === 'string') os.chdir(runCwd);
-        return runEntry(file, cli.flags, cli.rawArgs, kernel);
+        return runEntry(file, runFlags, cli.rawArgs, kernel, undefined, configPath);
     }
     default:
         showHelp();
