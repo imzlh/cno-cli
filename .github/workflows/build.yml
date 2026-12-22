@@ -47,6 +47,10 @@ jobs:
     needs: javascript
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    concurrency:
+      # Keep the two macOS architectures from competing for the hosted runner slot.
+      group: cno-native-${{ github.run_id }}-${{ startsWith(matrix.target, 'macos-') && 'macos' || matrix.target }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
