@@ -44,8 +44,8 @@ linkage and shared dependency bundles match the selected variant.
 Release verifies and publishes all 34 archives and `SHA256SUMS.txt` after every build
 succeeds. No extra repository secrets are required; publication uses
 the job's `GITHUB_TOKEN` with `contents: write`.
-The two macOS native targets share a run-scoped concurrency group so they do not
-compete for hosted macOS capacity while the other platform builds run in parallel.
+The macOS build and runtime jobs share run-scoped concurrency groups so their two
+architectures do not compete for hosted macOS capacity. Other platform jobs run in parallel.
 
 CI files are grouped by responsibility:
 

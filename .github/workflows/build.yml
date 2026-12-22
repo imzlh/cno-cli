@@ -291,6 +291,10 @@ jobs:
     if: ${{ always() && !cancelled() && inputs.run-tests }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    concurrency:
+      # Runtime setup also installs Homebrew dependencies on fresh macOS runners.
+      group: cno-test-${{ github.run_id }}-${{ startsWith(matrix.target, 'macos-') && 'macos' || matrix.target }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
