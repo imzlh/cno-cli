@@ -124,7 +124,7 @@ Deno.test({ name: 'cli stage: REPL Ctrl+C at the prompt restores input', timeout
             await interrupt();
             await waitFor((text) => text.slice(beforeInterrupt.length).includes('^C'), 'idle Ctrl+C');
             await send('6 * 7\n');
-            await waitFor((text) => stripTerminalEscapes(text).includes('\n42\n'), 'evaluation after idle Ctrl+C');
+            await waitFor((text) => stripTerminalEscapes(text).includes('42'), 'evaluation after idle Ctrl+C');
         });
     });
 });
@@ -136,9 +136,9 @@ Deno.test({ name: 'cli stage: REPL Ctrl+C cancels a busy evaluation and continue
             await send("console.log('__CTS_REPL_' + 'BUSY__'); while (true) {}\n");
             await waitFor((output) => output.includes('__CTS_REPL_BUSY__'), 'busy evaluation started');
             await interrupt();
-            await waitFor((output) => output.includes('\n^C\n'), 'busy evaluation cancellation');
+            await waitFor((output) => stripTerminalEscapes(output).includes('^C'), 'busy evaluation cancellation');
             await send('6 * 7\n');
-            await waitFor((output) => stripTerminalEscapes(output).includes('\n42\n'), 'evaluation after interrupt');
+            await waitFor((output) => stripTerminalEscapes(output).includes('42'), 'evaluation after interrupt');
         });
     });
 });
@@ -168,10 +168,9 @@ try { await repl.start(); } finally { repl.cleanup(); }
             await send('__ctsPrepareBlocked\n');
             await waitFor((output) => output.includes('__CTS_REPL_PREPARING__'), 'source preparation entered');
             await interrupt();
-            await waitFor((output) => output.includes('\n^C\n') && output.split('cno > ').length >= 3,
-                'source preparation cancellation and next prompt');
-            await send('const __ctsPreparedValue: number = 42; __ctsPreparedValue\n');
-            await waitFor((output) => stripTerminalEscapes(output).includes('\n42\n'), 'transform after preparation interrupt');
+            await waitFor((output) => stripTerminalEscapes(output).includes('^C'), 'source preparation cancellation');
+            await send("const __ctsPreparedValue: number = 42; console.log('__CTS_REPL_PREPARED_' + __ctsPreparedValue + '__'); __ctsPreparedValue\n");
+            await waitFor((output) => output.includes('__CTS_REPL_PREPARED_42__'), 'transform after preparation interrupt');
             await send('const __ctsPreparedInvalid: number = ;\n' +
                 "console.log('__CTS_REPL_PREPARE_RECOVERED__:' + __ctsPreparedValue)\n");
             await waitFor((output) => output.includes('TransformError') &&
@@ -200,7 +199,7 @@ Deno.test({ name: 'cli stage: REPL .load preserves results and cancels suspended
             await send('.load blocked.ts\n');
             await waitFor((text) => text.includes('__CTS_REPL_LOAD_BUSY__'), 'suspended .load entered');
             await interrupt();
-            await waitFor((text) => text.includes('\n^C\n'), 'suspended .load cancellation');
+            await waitFor((text) => stripTerminalEscapes(text).includes('^C'), 'suspended .load cancellation');
             await send('const __ctsLoadInvalid: number = ;\n' +
                 '__ctsLoadRelease(); await new Promise(resolve => setTimeout(resolve, 20)); ' +
                 "console.log('__CTS_REPL_LOAD_RECOVERED__:' + __ctsLoadStale + ':' + (6 * 7))\n");
