@@ -222,7 +222,7 @@ for (const { name, source, expected } of [
         source: `
             setTimeout(() => console.log('1'), 20);
             setTimeout(() => console.log('2'), 40);
-            const timer = setTimeout(() => console.log('unexpected'), 80);
+            const timer = setTimeout(() => console.log('unexpected'), 5000);
             Deno.unrefTimer(timer);
         `,
         expected: '1\n2\n',

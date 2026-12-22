@@ -191,7 +191,7 @@ Deno.test({
             const stream = child.readable;
             const report = value => Deno.stdout.writeSync(
                 new TextEncoder().encode('PTY_SYNC_STAGE:' + value + '\\n'));
-            report('spawned');
+            report('spawned:' + child.pid);
             const status = child.waitSync();
             report('waited:' + status.exit_status + ':' + status.term_signal);
             const buffer = new Uint8Array(16);
@@ -227,15 +227,31 @@ Deno.test({
         try {
             const result = await Promise.race([completed, timeout]);
             if (result === null) {
+                const pid = Number(stdout.match(/PTY_SYNC_STAGE:spawned:(\d+)/)?.[1]);
+                let childState = 'unavailable';
+                if (Number.isInteger(pid) && pid > 1) {
+                    try {
+                        const state = await new Deno.Command('/bin/ps', {
+                            args: ['-o', 'pid,ppid,stat,command', '-p', String(pid)],
+                            stdout: 'piped', stderr: 'piped',
+                        }).output();
+                        childState = decoder.decode(state.stdout).trim() ||
+                            decoder.decode(state.stderr).trim();
+                    } catch (error) {
+                        childState = String(error);
+                    }
+                    try { process.kill(pid, 'SIGKILL'); } catch {}
+                }
                 try { child.kill('SIGKILL'); } catch {}
                 await Promise.race([Promise.allSettled([completed]), new Promise(resolve => setTimeout(resolve, 1000))]);
                 const stage = stdout.match(/PTY_SYNC_STAGE:[^\r\n]*/g)?.at(-1) ?? 'no stage reported';
-                throw new Error(`sync PTY probe timed out at ${stage}; stdout=${stdout}; stderr=${stderr}`);
+                throw new Error(`sync PTY probe timed out at ${stage}; child=${childState}; stdout=${stdout}; stderr=${stderr}`);
             }
             strictEqual(result[0].code, 0, stderr);
             strictEqual(result[0].signal, null);
-            deepStrictEqual(stdout.split(/\r?\n/).filter(line => line.startsWith('PTY_SYNC_STAGE:')), [
-                'PTY_SYNC_STAGE:spawned',
+            const stages = stdout.split(/\r?\n/).filter(line => line.startsWith('PTY_SYNC_STAGE:'));
+            ok(/^PTY_SYNC_STAGE:spawned:\d+$/.test(stages[0] ?? ''), stdout);
+            deepStrictEqual(stages.slice(1), [
                 'PTY_SYNC_STAGE:waited:0:null',
                 'PTY_SYNC_STAGE:before-read',
                 'PTY_SYNC_STAGE:read:1',
