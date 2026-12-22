@@ -131,6 +131,7 @@ export class CnoRepl implements LineEditorHost {
             }
             this.ctrlC();
         }, true);
+        if (Deno.build.os === 'windows' && this.#isatty) this.#editor.reapplyCbreak();
 
         // Cleanup on exit (TTY restore + close history DB)
         this.#exitCallback = () => {

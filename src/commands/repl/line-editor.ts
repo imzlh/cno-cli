@@ -116,6 +116,11 @@ export class LineEditor {
         (this.#stdin as CModuleStreams.TTY).mode = mode;
     }
 
+    /** Re-apply cbreak after the REPL installs its evaluation signal handler. */
+    reapplyCbreak(): void {
+        (this.#stdin as CModuleStreams.TTY).setRaw(true, true);
+    }
+
     /** Erase the current input, then write `message` in its place. */
     cancelInput(message: string): void {
         const rowsToStart = Math.max(this.#cursorRow, this.#inputRows);
