@@ -3,6 +3,14 @@ import { join } from 'node:path';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
+const os = import.meta.use('os');
+
+function stripTerminalEscapes(text: string): string {
+    return text
+        .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '')
+        .replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '');
+}
+
 interface ReplSession {
     send(input: string): Promise<void>;
     waitFor(condition: (stdout: string) => boolean, phase: string): Promise<void>;
@@ -20,7 +28,10 @@ async function withRepl(root: string, run: (session: ReplSession) => Promise<voi
             cwd: root,
             cols: 100,
             rows: 30,
-            env: { CTS_SILENT: 'true', HOME: root, USERPROFILE: root },
+            // Keep diagnostic and runtime flags from the parent test process.
+            // The explicit env object otherwise hides CNO_DEBUG_SIGNAL_INGRESS
+            // from the REPL child on Windows.
+            env: { ...os.environ(), CTS_SILENT: 'true', HOME: root, USERPROFILE: root },
         })
         : undefined;
     const child = pty ? undefined : new Deno.Command(executable, {
@@ -115,7 +126,7 @@ Deno.test({ name: 'cli stage: REPL Ctrl+C at the prompt restores input', timeout
             await waitFor((text) => text.slice(beforeInterrupt.length).includes('^C') &&
                 text.split('cno > ').length > promptCount, 'idle Ctrl+C and next prompt');
             await send('6 * 7\n');
-            await waitFor((text) => text.includes('\n42\n'), 'evaluation after idle Ctrl+C');
+            await waitFor((text) => stripTerminalEscapes(text).includes('\n42\n'), 'evaluation after idle Ctrl+C');
         });
     });
 });
@@ -129,7 +140,7 @@ Deno.test({ name: 'cli stage: REPL Ctrl+C cancels a busy evaluation and continue
             await waitFor((output) => output.includes('\n^C\n') && output.split('cno > ').length >= 3,
                 'busy evaluation cancellation and next prompt');
             await send('6 * 7\n');
-            await waitFor((output) => output.includes('\n42\n'), 'evaluation after interrupt');
+            await waitFor((output) => stripTerminalEscapes(output).includes('\n42\n'), 'evaluation after interrupt');
         });
     });
 });
@@ -162,7 +173,7 @@ try { await repl.start(); } finally { repl.cleanup(); }
             await waitFor((output) => output.includes('\n^C\n') && output.split('cno > ').length >= 3,
                 'source preparation cancellation and next prompt');
             await send('const __ctsPreparedValue: number = 42; __ctsPreparedValue\n');
-            await waitFor((output) => output.includes('\n42\n'), 'transform after preparation interrupt');
+            await waitFor((output) => stripTerminalEscapes(output).includes('\n42\n'), 'transform after preparation interrupt');
             await send('const __ctsPreparedInvalid: number = ;\n' +
                 "console.log('__CTS_REPL_PREPARE_RECOVERED__:' + __ctsPreparedValue)\n");
             await waitFor((output) => output.includes('TransformError') &&
