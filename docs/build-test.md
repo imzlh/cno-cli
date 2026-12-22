@@ -23,7 +23,7 @@ The root build requires:
 - OpenSSL and recursive `ext-quic` submodules when Unix QUIC support is enabled
 
 Install nghttp2 with `libnghttp2-dev` on Debian/Ubuntu, `nghttp2-dev` on Alpine,
-or `nghttp2` with Homebrew. Windows' vcpkg manifest supplies it automatically.
+or `libnghttp2` with Homebrew. Windows' vcpkg manifest supplies it automatically.
 The optional OXC extension additionally requires Rust.
 
 ## GitHub Actions
@@ -81,7 +81,7 @@ The glibc release archives target Debian 12 or compatible distributions. Standar
 archives bundle external shared dependencies as described below. Default CI's
 Linux artifacts use Ubuntu 24.04 instead; release builds preserve the Debian
 baseline. macOS packages depend on Homebrew's libffi, sqlite, openssl@3, zlib,
-expat, curl, brotli, and nghttp2. Install
+expat, curl, brotli, and libnghttp2. Install
 these dependencies before running an archive on a different machine.
 
 Every CI/release archive includes OXC in `ext/` (`oxc.dll`, `oxc.dylib`, or

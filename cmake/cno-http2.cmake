@@ -15,7 +15,7 @@ function(_cno_find_nghttp2)
     endif()
     if(NOT CNO_NGHTTP2_INCLUDE_DIR OR NOT CNO_NGHTTP2_LIBRARY_RELEASE)
         message(FATAL_ERROR "HTTP/2 requires nghttp2 development headers and library. "
-            "Install libnghttp2-dev (Debian/Ubuntu), nghttp2-dev (Alpine), nghttp2 (Homebrew/vcpkg), "
+            "Install libnghttp2-dev (Debian/Ubuntu), nghttp2-dev (Alpine), libnghttp2 (Homebrew), or nghttp2 (vcpkg), "
             "or configure with -DCNO_EMBED_EXT_H2=OFF.")
     endif()
     add_library(cno_nghttp2 UNKNOWN IMPORTED)

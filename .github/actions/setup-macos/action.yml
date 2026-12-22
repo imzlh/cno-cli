@@ -7,7 +7,7 @@ runs:
       env:
         HOMEBREW_NO_AUTO_UPDATE: '1'
       run: |
-        formulas=(cmake ninja pkgconf libffi sqlite openssl@3 zlib expat curl brotli nghttp2)
+        formulas=(cmake ninja pkgconf libffi sqlite openssl@3 zlib expat curl brotli libnghttp2)
         missing_formulas=()
         for formula in "${formulas[@]}"; do
           if ! brew list --versions "$formula" >/dev/null 2>&1; then
@@ -19,7 +19,7 @@ runs:
         fi
         openssl_prefix="$(brew --prefix openssl@3)"
         prefixes="$openssl_prefix"
-        for formula in libffi sqlite zlib expat curl brotli nghttp2; do
+        for formula in libffi sqlite zlib expat curl brotli libnghttp2; do
           prefixes="${prefixes:+$prefixes;}$(brew --prefix "$formula")"
         done
         cno_cflags="-I$openssl_prefix/include"
