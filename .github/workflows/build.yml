@@ -344,6 +344,7 @@ jobs:
           CTS_CACHE_DIR: ${{ runner.temp }}/cno-test-cache
           CNO_TEST_FORCE_PTY_FORK: ${{ runner.os == 'macOS' && '1' || '' }}
           CNO_DEBUG_PTY_WAIT: ${{ runner.os == 'macOS' && '1' || '' }}
+          CNO_DEBUG_SIGNAL_INGRESS: ${{ runner.os == 'Windows' && '1' || '' }}
         run: node scripts/ci/run-tests.mjs --stage=build/stage --shards=core,node,web,compat 2>&1 | tee runtime-tests.log
 
       - name: Report runtime test failures
