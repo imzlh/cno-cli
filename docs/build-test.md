@@ -69,7 +69,7 @@ serve target containers without Node.js; native runners use `smoke.mjs`.
 | `cno-linux-musl-<arch>.tar.gz` | mips, mipsel, mips64, riscv64, armv5 | Cross toolchains, vcpkg, and QEMU; static musl |
 | `cno-linux-musl-dynamic-<arch>.tar.gz` | x86_64, i386, arm64, armv7, armv6 | Alpine 3.21; dynamic musl, external shared libraries in `lib/` |
 | `cno-linux-musl-dynamic-<arch>.tar.gz` | mips, mipsel, mips64, riscv64, armv5 | Cross toolchains, vcpkg, and QEMU; dynamic musl, external shared libraries in `lib/` |
-| `cno-macos-arm64.tar.gz` | arm64 | `macos-15`; Homebrew libraries |
+| `cno-macos-arm64.tar.gz` | arm64 | `macos-26`; Homebrew libraries; minimum macOS 15.0 |
 | `cno-macos-x86_64.tar.gz` | x86_64 | `macos-15-intel`; Homebrew libraries |
 | `cno-windows-x64.zip` | x64 | `windows-2022`; vcpkg runtime DLLs included |
 | `cno-windows-arm64.zip` | arm64 | `windows-11-arm`; vcpkg runtime DLLs included |

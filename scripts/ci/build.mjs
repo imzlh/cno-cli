@@ -40,6 +40,8 @@ if (windows) {
     }
 }
 if (macos) {
+    // Keep the release minimum stable when the hosted runner image changes.
+    configure.push('-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0');
     configure.push(`-DCMAKE_OSX_ARCHITECTURES=${architecture === 'x64' ? 'x86_64' : architecture}`);
     if (process.env.CNO_CMAKE_PREFIX_PATH) {
         configure.push(`-DCMAKE_PREFIX_PATH=${process.env.CNO_CMAKE_PREFIX_PATH}`);

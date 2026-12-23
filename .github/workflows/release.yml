@@ -36,7 +36,7 @@ jobs:
       run-tests: false
       native-matrix: >-
         [{"target":"macos-x86_64","runner":"macos-15-intel"},
-         {"target":"macos-arm64","runner":"macos-15"},
+         {"target":"macos-arm64","runner":"macos-26"},
          {"target":"windows-x64","runner":"windows-2022"},
          {"target":"windows-arm64","runner":"windows-11-arm"}]
 

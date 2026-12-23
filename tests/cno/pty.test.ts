@@ -232,7 +232,10 @@ Deno.test({
                 if (Number.isInteger(pid) && pid > 1) {
                     try {
                         const state = await new Deno.Command('/bin/ps', {
-                            args: ['-o', 'pid,ppid,stat,command', '-p', String(pid)],
+                            args: [
+                                '-ww', '-o', 'pid,ppid,pgid,stat,etime,command',
+                                '-p', String(pid),
+                            ],
                             stdout: 'piped', stderr: 'piped',
                         }).output();
                         childState = decoder.decode(state.stdout).trim() ||
