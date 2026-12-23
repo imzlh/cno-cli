@@ -64,7 +64,7 @@ Deno.test({
     ignore: Deno.build.os !== 'darwin',
     timeout: 10000,
     fn: async () => {
-        for (const command of ['exit 0', 'test -t 0; exit 0']) {
+        for (const command of ['exit 0', 'test -t 0; exit 0', ': </dev/tty; exit 0']) {
             const child = process.spawn(['/bin/sh'], {
                 pty: true, name: '/bin/sh', argv: ['/bin/sh', '-c', command], env: {},
             });
