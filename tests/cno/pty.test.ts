@@ -231,9 +231,12 @@ Deno.test({
                 let childState = 'unavailable';
                 if (Number.isInteger(pid) && pid > 1) {
                     try {
+                        const psFields = Deno.build.os === 'darwin'
+                            ? 'pid,ppid,pgid,state,wchan,etime,command'
+                            : 'pid,ppid,pgid,stat,etime,command';
                         const state = await new Deno.Command('/bin/ps', {
                             args: [
-                                '-ww', '-o', 'pid,ppid,pgid,stat,etime,command',
+                                '-ww', '-o', psFields,
                                 '-p', String(pid),
                             ],
                             stdout: 'piped', stderr: 'piped',
