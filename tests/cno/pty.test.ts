@@ -40,6 +40,25 @@ function closeStream(stream: CModuleStreams.Pipe): void {
     } catch {}
 }
 
+Deno.test({
+    name: 'CNO PTY diagnostic: Darwin true exits after closing its slave',
+    ignore: Deno.build.os !== 'darwin',
+    timeout: 10000,
+    fn: async () => {
+        const child = process.spawn(['/usr/bin/true'], {
+            pty: true, name: '/usr/bin/true', argv: ['/usr/bin/true'], env: {},
+        });
+        try {
+            const status = await withTimeout(child.wait(), 5000, 'Darwin true PTY exit');
+            strictEqual(status.exit_status, 0);
+            strictEqual(status.term_signal, null);
+        } finally {
+            try { child.kill('SIGKILL'); } catch {}
+            closeStream(child.readable);
+        }
+    },
+});
+
 async function readAll(stream: ReadableStream<Uint8Array>, append: (text: string) => void): Promise<void> {
     const reader = stream.getReader();
     try {
