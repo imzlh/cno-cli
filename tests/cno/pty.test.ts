@@ -59,6 +59,27 @@ Deno.test({
     },
 });
 
+Deno.test({
+    name: 'CNO PTY diagnostic: Darwin sh exit variants',
+    ignore: Deno.build.os !== 'darwin',
+    timeout: 10000,
+    fn: async () => {
+        for (const command of ['exit 0', 'test -t 0; exit 0']) {
+            const child = process.spawn(['/bin/sh'], {
+                pty: true, name: '/bin/sh', argv: ['/bin/sh', '-c', command], env: {},
+            });
+            try {
+                const status = await withTimeout(child.wait(), 3000, `Darwin sh PTY exit: ${command}`);
+                strictEqual(status.exit_status, 0, command);
+                strictEqual(status.term_signal, null, command);
+            } finally {
+                try { child.kill('SIGKILL'); } catch {}
+                closeStream(child.readable);
+            }
+        }
+    },
+});
+
 async function readAll(stream: ReadableStream<Uint8Array>, append: (text: string) => void): Promise<void> {
     const reader = stream.getReader();
     try {
