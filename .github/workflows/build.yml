@@ -171,6 +171,10 @@ jobs:
         shell: bash
         run: node scripts/ci/build.mjs 2>&1 | tee native-build.log
 
+      - name: Configure explicit native test targets
+        if: inputs.run-tests
+        run: cmake -S . -B build -DBUILD_TESTING=ON
+
       - name: Report native build diagnostics
         if: failure() && steps.native-build.outcome == 'failure'
         run: node scripts/ci/report-build-errors.mjs native-build.log
@@ -207,6 +211,7 @@ jobs:
         run: node --test tests/cts/module-id-cycle-guard.test.mjs tests/cts/pack-command.test.mjs 2>&1 | tee cycle-pack.log
 
       - name: Check native protocol runtime ownership
+        if: inputs.run-tests
         shell: bash
         run: |
           cmake --build build --config Release --target protocol_runtime_test 2>&1 | tee protocol-build.log
@@ -342,7 +347,6 @@ jobs:
         shell: bash
         env:
           CTS_CACHE_DIR: ${{ runner.temp }}/cno-test-cache
-          CNO_TEST_FORCE_PTY_FORK: ${{ runner.os == 'macOS' && '1' || '' }}
           CNO_DEBUG_PTY_WAIT: ${{ runner.os == 'macOS' && '1' || '' }}
           CNO_DEBUG_SIGNAL_INGRESS: ${{ runner.os == 'Windows' && '1' || '' }}
         run: node scripts/ci/run-tests.mjs --stage=build/stage --shards=core,node,web,compat 2>&1 | tee runtime-tests.log
