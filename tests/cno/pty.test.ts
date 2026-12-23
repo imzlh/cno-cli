@@ -243,6 +243,23 @@ Deno.test({
                         }).output();
                         childState = decoder.decode(state.stdout).trim() ||
                             decoder.decode(state.stderr).trim();
+                        if (Deno.build.os === 'darwin') {
+                            const sampleDir = Deno.makeTempDirSync({ prefix: 'cno-pty-sample-' });
+                            const sampleFile = join(sampleDir, 'sample.txt');
+                            try {
+                                const sample = await new Deno.Command('/usr/bin/sample', {
+                                    args: [String(pid), '1', '10', '-mayDie', '-file', sampleFile],
+                                    stdout: 'null', stderr: 'piped',
+                                }).output();
+                                let report = '';
+                                try { report = Deno.readTextFileSync(sampleFile); } catch {}
+                                childState += `\nsample exit ${sample.code}:\n${report.slice(0, 4000)}`;
+                            } catch (error) {
+                                childState += `\nsample failed: ${String(error)}`;
+                            } finally {
+                                try { Deno.removeSync(sampleDir, { recursive: true }); } catch {}
+                            }
+                        }
                     } catch (error) {
                         childState = String(error);
                     }
