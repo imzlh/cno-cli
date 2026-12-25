@@ -243,13 +243,29 @@ Deno.test({
     await withTempDir('cli-repl-pty', async (root) => {
         const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
         const harness = [
-            'import json, os, pty, subprocess, sys, time',
+            'import json, os, pty, select, subprocess, sys, time',
             'master, slave = pty.openpty()',
             'child = subprocess.Popen([sys.argv[1], "repl"], stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, "CTS_SILENT": "true", "HOME": sys.argv[2]})',
             'os.close(slave)',
-            'time.sleep(0.2)',
-            'os.close(master)',
-            'stdout, stderr = child.communicate(timeout=5)',
+            'try:',
+            '    deadline = time.monotonic() + 4',
+            '    ready = bytearray()',
+            '    while b"\\x1b[?2004h" not in ready:',
+            '        remaining = deadline - time.monotonic()',
+            '        if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:',
+            '            raise TimeoutError("REPL did not enable terminal input")',
+            '        chunk = os.read(child.stdout.fileno(), 4096)',
+            '        if not chunk:',
+            '            raise RuntimeError("REPL exited before terminal setup")',
+            '        ready.extend(chunk)',
+            '    os.close(master)',
+            '    master = None',
+            '    stdout, stderr = child.communicate(timeout=4)',
+            'finally:',
+            '    if master is not None: os.close(master)',
+            '    if child.poll() is None:',
+            '        child.kill()',
+            '        child.wait()',
             'print(json.dumps({"code": child.returncode, "stdout": stdout.decode(errors="replace"), "stderr": stderr.decode(errors="replace")}))',
         ].join('\n');
 

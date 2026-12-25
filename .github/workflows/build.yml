@@ -46,7 +46,7 @@ jobs:
     name: ${{ matrix.target }}
     needs: javascript
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 210
     strategy:
       fail-fast: false
       matrix:
@@ -278,78 +278,35 @@ jobs:
           path: artifacts/*
           if-no-files-found: error
 
-      - name: Upload failure diagnostics
-        if: failure() && !cancelled()
-        uses: actions/upload-artifact@v4
-        with:
-          name: diagnostics-${{ matrix.target }}
-          path: '*.log'
-          if-no-files-found: ignore
-
-  test:
-    name: test ${{ matrix.target }}
-    needs: native
-    if: ${{ always() && !cancelled() && inputs.run-tests }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(inputs.native-matrix) }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - name: Download staged native runtime
-        id: runtime-artifact
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: cno-${{ matrix.target }}
-          path: build/stage
-      - name: Download native test fixtures
-        id: test-fixtures
-        if: steps.runtime-artifact.outcome == 'success'
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: cno-test-fixtures-${{ matrix.target }}
-          path: build/circu.js
-      - name: Fail clearly when the native job did not publish artifacts
-        if: always() && (steps.runtime-artifact.outcome != 'success' || steps.test-fixtures.outcome != 'success')
-        shell: bash
-        run: |
-          echo "Native runtime or test fixtures are unavailable; see the matching native build job." | tee -a "$GITHUB_STEP_SUMMARY"
-          exit 1
-      - uses: ./.github/actions/setup-js
-        if: steps.test-fixtures.outcome == 'success'
-      - uses: ./.github/actions/setup-macos
-        if: steps.test-fixtures.outcome == 'success' && runner.os == 'macOS'
       - name: Unpack staged runtime
-        if: steps.test-fixtures.outcome == 'success' && runner.os != 'Windows'
-        run: tar -xzf "build/stage/cno-${{ matrix.target }}.tar.gz" -C build/stage
+        if: inputs.run-tests && runner.os != 'Windows'
+        run: |
+          mkdir build/test-stage
+          tar -xzf "artifacts/cno-${{ matrix.target }}.tar.gz" -C build/test-stage
       - name: Unpack staged runtime (Windows)
-        if: steps.test-fixtures.outcome == 'success' && runner.os == 'Windows'
+        if: inputs.run-tests && runner.os == 'Windows'
         shell: pwsh
         run: |
-          Expand-Archive -Path "build/stage/cno-${{ matrix.target }}.zip" -DestinationPath build/stage -Force
-          if (-not (Test-Path build/stage/lib/cno/node.exe -PathType Leaf)) {
+          Expand-Archive -Path "artifacts/cno-${{ matrix.target }}.zip" -DestinationPath build/test-stage
+          if (-not (Test-Path build/test-stage/lib/cno/node.exe -PathType Leaf)) {
             throw 'Windows package is missing lib/cno/node.exe Node-API host shim'
           }
       - name: Record Node platform expectations
-        if: steps.test-fixtures.outcome == 'success'
+        if: inputs.run-tests
         timeout-minutes: 1
         shell: bash
         run: node scripts/ci/platform-oracle.mjs 2>&1 | tee platform-oracle.log
       - name: Run runtime test suite
         id: runtime-tests
-        if: steps.test-fixtures.outcome == 'success'
+        if: inputs.run-tests
+        timeout-minutes: 90
         shell: bash
         env:
           CTS_CACHE_DIR: ${{ runner.temp }}/cno-test-cache
-          CNO_DEBUG_PTY_WAIT: ${{ runner.os == 'macOS' && '1' || '' }}
           CNO_DEBUG_SIGNAL_INGRESS: ${{ runner.os == 'Windows' && '1' || '' }}
-        run: node scripts/ci/run-tests.mjs --stage=build/stage --shards=core,node,web,compat 2>&1 | tee runtime-tests.log
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then export CNO_TEST_FORCE_PTY_FORK=1; fi
+          node scripts/ci/run-tests.mjs --stage=build/test-stage --shards=core,node,web,compat 2>&1 | tee runtime-tests.log
 
       - name: Report runtime test failures
         if: failure() && steps.runtime-tests.outcome == 'failure'
@@ -361,13 +318,13 @@ jobs:
         shell: bash
         env:
           CTS_CACHE_DIR: ${{ runner.temp }}/cno-test-cache
-          CNO_TEST_BINARY: ${{ runner.os == 'Windows' && 'build/stage/cno.exe' || 'build/stage/cno' }}
+          CNO_TEST_BINARY: ${{ runner.os == 'Windows' && 'build/test-stage/cno.exe' || 'build/test-stage/cno' }}
         run: '"$CNO_TEST_BINARY" run --no-lock scripts/ci/platform-oracle.mjs 2>&1 | tee runtime-platform.log'
 
       - name: Upload failure diagnostics
         if: failure() && !cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: diagnostics-test-${{ matrix.target }}
+          name: diagnostics-${{ matrix.target }}
           path: '*.log'
           if-no-files-found: ignore
