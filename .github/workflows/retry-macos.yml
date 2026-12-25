@@ -1,0 +1,47 @@
+name: Retry unassigned macOS runner
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      github.event.workflow_run.run_attempt < 3 &&
+      contains(fromJSON('["cancelled","failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const { data: { jobs } } = await github.rest.actions.listJobsForWorkflowRun({
+              ...context.repo, run_id: run.id, filter: 'latest', per_page: 100,
+            });
+            const job = jobs.find(item => item.name === 'build / macos-arm64');
+            if (!job || job.run_attempt !== run.run_attempt || job.conclusion !== 'cancelled' ||
+                job.runner_id || job.steps.length || jobs.some(item => item.conclusion === 'failure')) return;
+
+            const { data: annotations } = await github.rest.checks.listAnnotations({
+              ...context.repo, check_run_id: job.id,
+            });
+            if (!annotations.some(item => item.message.includes('The job was not acquired by Runner of type hosted'))) return;
+
+            const { data: branch } = await github.rest.repos.getBranch({
+              ...context.repo, branch: run.head_branch,
+            });
+            if (branch.commit.sha !== run.head_sha) return;
+            core.info(`Retrying unassigned macOS ARM job ${job.id} (attempt ${run.run_attempt + 1}/3)`);
+            await github.request('POST /repos/{owner}/{repo}/actions/jobs/{job_id}/rerun', {
+              ...context.repo, job_id: job.id,
+            });

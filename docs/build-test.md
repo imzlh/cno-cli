@@ -30,7 +30,9 @@ The optional OXC extension additionally requires Rust.
 
 `CI` runs on branch pushes, pull requests, and manual **Run workflow** requests.
 The default CI covers Linux x64/ARM64, macOS x64/ARM64, and Windows x64/ARM64
-with OXC.
+with OXC. If GitHub cannot assign a hosted macOS ARM64 runner on a push,
+`retry-macos.yml` retries only that job, at most twice, while the commit is
+still the branch tip. Build and test failures are not retried.
 Enable **all-linux-targets** when starting CI manually to also run the complete
 Linux release matrix. `Release` runs when a stable version tag such as `v2.0.0`
 is pushed. It reuses `build.yml` for macOS/Windows and `build-linux.yml` for
