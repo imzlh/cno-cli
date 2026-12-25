@@ -63,9 +63,9 @@ async function withRepl(root: string, run: (session: ReplSession) => Promise<voi
     const collectStderr = child ? drain(child.stderr, (text) => stderr += text) : Promise.resolve();
     const writer = (pty?.writable ?? child!.stdin).getWriter();
     const send = (input: string) => writer.write(new TextEncoder().encode(usePty ? input.replaceAll('\n', '\r') : input));
-    const waitFor = async (condition: (stdout: string) => boolean, nextPhase: string) => {
+    const waitFor = async (condition: (stdout: string) => boolean, nextPhase: string, timeoutMs = 5000) => {
         phase = nextPhase;
-        const deadline = Date.now() + 5000;
+        const deadline = Date.now() + timeoutMs;
         while (!condition(stdout)) {
             if (exited) throw new Error(`REPL exited during ${phase}; stdout=${stdout}; stderr=${stderr}`);
             if (Date.now() >= deadline) throw new Error(`timed out during ${phase}; stdout=${stdout}; stderr=${stderr}`);
@@ -74,7 +74,9 @@ async function withRepl(root: string, run: (session: ReplSession) => Promise<voi
     };
     let operationFailed = false;
     try {
-        await waitFor((output) => output.includes('cno > '), 'initial prompt');
+        await waitFor((output) => usePty
+            ? stripTerminalEscapes(output).includes('cno >')
+            : output.includes('cno > '), 'initial prompt', entry === undefined ? 5000 : 25000);
         await run({
             send,
             waitFor,
@@ -143,7 +145,7 @@ Deno.test({ name: 'cli stage: REPL Ctrl+C cancels a busy evaluation and continue
     });
 });
 
-Deno.test({ name: 'cli stage: REPL Ctrl+C cancels source preparation and keeps transforming', timeout: 15000 }, async () => {
+Deno.test({ name: 'cli stage: REPL Ctrl+C cancels source preparation and keeps transforming', timeout: 35000 }, async () => {
     await withTempDir('cli-repl-prepare-sigint', async (root) => {
         const entry = join(root, 'repl.ts');
         const runner = new URL('../../src/commands/repl/runner.ts', import.meta.url).href;

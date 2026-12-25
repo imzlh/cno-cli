@@ -172,11 +172,15 @@ function registryProxyEnabled(): boolean {
 const REGISTRY_PROXY = registryProxyEnabled();
 
 /** Drive the raw-connection hook the way EventSource and WebSocket do. */
-async function connectThroughHook(url: string): Promise<void> {
+async function connectThroughHook(url: string, expectedSink: Sink): Promise<void> {
     const hook = getRawConnectionHook();
     ok(hook, 'startProxy() must install a raw-connection hook');
     const connection = await hook(new URL(url));
-    try { connection.socket.close(); } catch { /* already closed */ }
+    try {
+        await waitForSinkArrivals(expectedSink, 1);
+    } finally {
+        try { connection.socket.close(); } catch {}
+    }
 }
 
 function settle(client: { close(): void }, label: string, timeoutMs = 4000): Promise<string> {
@@ -251,7 +255,7 @@ Deno.test({ name: 'raw connections reach the env-named proxy', timeout: 20000 },
     const sink = await startSink();
     try {
         await withProxyEnv({ HTTP_PROXY: `http://127.0.0.1:${sink.port}` });
-        await connectThroughHook('http://example.invalid/x');
+        await connectThroughHook('http://example.invalid/x', sink);
         strictEqual(sink.arrivals, 1, 'the proxy must receive the connection');
     } finally { clearProxyEnv(); stopNetwork(); setRawConnectionHook(null); await closeSink(sink); }
 });
@@ -390,8 +394,7 @@ Deno.test({ name: 'NO_PROXY bypasses the proxy and reaches the matching origin',
     const origin = await startSink();
     try {
         await withProxyEnv({ HTTP_PROXY: `http://127.0.0.1:${sink.port}`, NO_PROXY: '127.0.0.1' });
-        await connectThroughHook(`http://127.0.0.1:${origin.port}/x`);
-        await waitForSinkArrivals(origin, 1);
+        await connectThroughHook(`http://127.0.0.1:${origin.port}/x`, origin);
         strictEqual(sink.arrivals, 0, 'a NO_PROXY host must not reach the proxy');
         strictEqual(origin.arrivals, 1, 'a NO_PROXY host must connect directly to the origin');
     } finally { clearProxyEnv(); stopNetwork(); setRawConnectionHook(null); await Promise.all([closeSink(sink), closeSink(origin)]); }
@@ -402,8 +405,7 @@ Deno.test({ name: 'no_proxy lowercase also bypasses and reaches the matching ori
     const origin = await startSink();
     try {
         await withProxyEnv({ http_proxy: `http://127.0.0.1:${sink.port}`, no_proxy: '127.0.0.1' });
-        await connectThroughHook(`http://127.0.0.1:${origin.port}/x`);
-        await waitForSinkArrivals(origin, 1);
+        await connectThroughHook(`http://127.0.0.1:${origin.port}/x`, origin);
         strictEqual(sink.arrivals, 0, 'lowercase no_proxy must be honoured');
         strictEqual(origin.arrivals, 1, 'a lowercase no_proxy host must connect directly to the origin');
     } finally { clearProxyEnv(); stopNetwork(); setRawConnectionHook(null); await Promise.all([closeSink(sink), closeSink(origin)]); }
@@ -413,7 +415,7 @@ Deno.test({ name: 'NO_PROXY that does not match still proxies', timeout: 20000 }
     const sink = await startSink();
     try {
         await withProxyEnv({ HTTP_PROXY: `http://127.0.0.1:${sink.port}`, NO_PROXY: 'other.invalid' });
-        await connectThroughHook('http://example.invalid/x');
+        await connectThroughHook('http://example.invalid/x', sink);
         strictEqual(sink.arrivals, 1, 'a non-matching NO_PROXY must not disable the proxy');
     } finally { clearProxyEnv(); stopNetwork(); setRawConnectionHook(null); await closeSink(sink); }
 });
