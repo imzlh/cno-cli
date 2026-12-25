@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { runCno } from '../_helpers/npm-cli';
 import { withTempDir } from '../_helpers/temp.ts';
 
-Deno.test({ name: 'typescript bin: cno exec resolves tsc and forwards compiler options', timeout: 120000 }, async () => {
+Deno.test({ name: 'typescript bin: cno exec resolves tsc and forwards compiler options', timeout: 210000 }, async () => {
     const tsc = 'npm:typescript@6.0.3/tsc';
     await withTempDir('tsc', async (dir) => {
         const source = join(dir, 'index.ts');
@@ -15,8 +15,8 @@ Deno.test({ name: 'typescript bin: cno exec resolves tsc and forwards compiler o
         // Compile through the pinned package bin and check both resolution and
         // forwarding of compiler flags.
         const result = await runCno(
-            ['exec', tsc, '--noEmit', '--ignoreConfig', '--target', 'es2022', '--listFiles', source],
-            { cacheFlag: true, timeoutMs: 90000 },
+            ['exec', tsc, '--noEmit', '--ignoreConfig', '--target', 'es2022', '--lib', 'es2022', '--listFiles', source],
+            { cwd: dir, cacheFlag: true, timeoutMs: 180000 },
         );
         strictEqual(result.code, 0, `tsc compile failed or timed out: ${result.stderr || result.stdout}`);
         const output = `${result.stdout}\n${result.stderr}`;

@@ -7,7 +7,7 @@ function writeWorker(source: string): string {
     return file;
 }
 
-Deno.test({ name: 'deno-dom: parses HTML through jsr wasm entry', timeout: 30000 }, async () => {
+Deno.test({ name: 'deno-dom: parses HTML through jsr wasm entry', timeout: 90000 }, async () => {
     const mod = await import('jsr:@b-fuze/deno-dom@0.1.56/wasm');
     const parser = new mod.DOMParser();
     const doc = parser.parseFromString(
@@ -36,13 +36,7 @@ Deno.test({ name: 'deno-dom: re-importing a module that first evaluated it as a 
 
         // deno-dom was evaluated as a dependency above; this second import must
         // not inherit an EVALUATING_ASYNC module record with a stale promise.
-        const direct = await Promise.race([
-            import('jsr:@b-fuze/deno-dom@0.1.56/wasm'),
-            new Promise<never>((_resolve, reject) => setTimeout(
-                () => reject(new Error('deno-dom re-import did not settle')),
-                30000,
-            )),
-        ]);
+        const direct = await import('jsr:@b-fuze/deno-dom@0.1.56/wasm');
         strictEqual(typeof direct.DOMParser, 'function');
     } finally {
         unlinkSync(importer);

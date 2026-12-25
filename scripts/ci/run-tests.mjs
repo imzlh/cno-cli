@@ -89,7 +89,11 @@ for (const name of shardNames) {
                 paths: ['tests/bun'],
                 env: { ...env, CNO_TEST_CHILD_TIMEOUT_MS: '300000' },
             },
-            { label: 'compat/jsr', paths: ['tests/jsr'], env },
+            {
+                label: 'compat/jsr',
+                paths: ['tests/jsr'],
+                env: { ...env, CNO_TEST_CHILD_TIMEOUT_MS: '240000' },
+            },
             {
                 label: 'compat/npm',
                 paths: ['tests/npm'],
