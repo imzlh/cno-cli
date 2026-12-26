@@ -12,7 +12,7 @@ jobs:
     if: >-
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.id == github.event.repository.id &&
-      github.event.workflow_run.run_attempt < 3 &&
+      github.event.workflow_run.run_attempt < 5 &&
       contains(fromJSON('["cancelled","failure"]'), github.event.workflow_run.conclusion)
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -43,7 +43,7 @@ jobs:
               ...context.repo, ref: `refs/${release ? 'tags' : 'heads'}/${run.head_branch}`,
             });
             if (commit.sha !== run.head_sha) return;
-            core.info(`Retrying unassigned macOS ARM job ${job.id} (attempt ${run.run_attempt + 1}/3)`);
+            core.info(`Retrying unassigned macOS ARM job ${job.id} (attempt ${run.run_attempt + 1}/5)`);
             await github.request('POST /repos/{owner}/{repo}/actions/jobs/{job_id}/rerun', {
               ...context.repo, job_id: job.id,
             });
