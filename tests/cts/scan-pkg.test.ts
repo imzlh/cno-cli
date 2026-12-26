@@ -192,6 +192,7 @@ Deno.test('cts pkg: resolveExports honors import/require conditions and wildcard
         write(root, 'cjs.cjs');
         write(root, 'fallback.js');
         write(root, 'custom.js');
+        write(root, 'source.mts');
         write(root, 'features/a.js');
         write(root, 'features/b.js');
         writeFileSync(joinPaths(root, 'package.json'), JSON.stringify({
@@ -204,6 +205,7 @@ Deno.test('cts pkg: resolveExports honors import/require conditions and wildcard
                 },
                 './features/*': './features/*.js',
                 './conditional': { custom: './custom.js', default: './fallback.js' },
+                './source': './source.mjs',
             },
         }));
 
@@ -221,6 +223,9 @@ Deno.test('cts pkg: resolveExports honors import/require conditions and wildcard
         strictEqual(resolveExports(customCtx, './conditional')?.path, joinPaths(root, 'custom.js'));
         strictEqual(resolveExports(importCtx, './conditional')?.path, joinPaths(root, 'fallback.js'));
         strictEqual(resolveExports(importCtx, './missing'), null);
+        const bun = { ...importCtx, bun: true };
+        strictEqual(resolveExports(bun, './source')?.path, joinPaths(root, 'source.mts'));
+        strictEqual(resolveExports({ ...bun, packageSource: true }, './source')?.path, joinPaths(root, 'source.mjs'));
     } finally {
         clearPkgCache();
         rmSync(root, { recursive: true, force: true });

@@ -29,12 +29,13 @@ Deno.test('cts: fallback still rejects bun:bundle imports', () => {
     }
 });
 
-Deno.test('cts: automatic JSX config selects Sucrase only when OXC cannot express it', () => {
+Deno.test('cts: configured JSX selects Sucrase only when OXC cannot express it', () => {
     const source = 'export const node = <div id="foo" />;';
     let nativeCalls = 0;
     const native: OxcModule = {
         version: 'jsx-runtime-config-test',
         transpile(code) { nativeCalls++; return { code: `native:${code}`, deps: [] }; },
+        transpileBytes(bytes) { nativeCalls++; return { code: engine.decodeString(bytes) }; },
         scanImports() { return []; },
     };
 
@@ -58,6 +59,20 @@ Deno.test('cts: automatic JSX config selects Sucrase only when OXC cannot expres
     const sourceOnlyOutput = sourceOnly.transform(source, 'automatic-source-only.tsx');
     ok(sourceOnlyOutput.includes('from "preact/jsx-runtime"'), sourceOnlyOutput);
     strictEqual(nativeCalls, 0, 'a custom JSX import source also selects Sucrase');
+
+    const classic = new Transformer({
+        jsx: 'react', jsxPragma: 'ui.h', jsxFragmentPragma: 'ui.Fragment', jsxImportSource: 'unused',
+    });
+    classic.setOxc(new OxcTranspiler(native));
+    const fragment = 'export const tree = <><div /></>;';
+    for (const output of [
+        classic.transformCapture(fragment, 'fragment.jsx').code,
+        classic.transformBytes(engine.encodeString(fragment), 'fragment.tsx'),
+    ]) {
+        ok(String(output).includes('ui.h(ui.Fragment'), String(output));
+        ok(!String(output).includes('unused/jsx-'), String(output));
+    }
+    strictEqual(nativeCalls, 0, 'explicit classic JSX honors the configured factory and fragment');
 
     const nativeDefault = new Transformer({ jsx: 'react-jsx' });
     nativeDefault.setOxc(new OxcTranspiler(native));

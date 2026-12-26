@@ -67,6 +67,8 @@ Deno.test('cts config: loadConfigFile merges tsconfig deno import maps and packa
             paths: { '@ts/*': ['./ts/*'] },
             jsx: 'react-jsxdev',
             jsxImportSource: 'preact',
+            jsxFactory: 'h',
+            jsxFragmentFactory: 'Fragment',
         },
     }));
     writeFileSync(join(root, 'import_map.json'), JSON.stringify({
@@ -99,6 +101,8 @@ Deno.test('cts config: loadConfigFile merges tsconfig deno import maps and packa
     strictEqual(cfg.baseUrl, joinPaths(root, './src'));
     strictEqual(cfg.jsx, 'react-jsxdev');
     strictEqual(cfg.jsxImportSource, 'preact');
+    strictEqual(cfg.jsxPragma, 'h');
+    strictEqual(cfg.jsxFragmentPragma, 'Fragment');
     deepStrictEqual(cfg.pathAliases, {
         '@ts/*': ['./ts/*'],
         '@deno/*': ['./deno/*'],
@@ -545,6 +549,49 @@ Deno.test('cts resolver: tsconfig paths resolve relative to baseUrl', () => with
     strictEqual(info.localPath, joinPaths(root, 'src', 'aliases', 'dep.ts'));
     strictEqual(info.specPath, toFileUrl(info.localPath));
     strictEqual(info.fileKind, 'source');
+}));
+
+Deno.test('cts resolver: Bun tsconfig paths and baseUrl precede packages but never locked edges', () => withPosixTempDir('tsconfig-chain', async root => {
+    const tsconfig = joinPaths(root, 'tsconfig.json');
+    const base = joinPaths(root, 'config', 'base.json');
+    const lib = joinPaths(root, 'config', 'lib');
+    const parent = joinPaths(root, 'entry.ts');
+    mkdirSync(lib, { recursive: true });
+    for (const name of ['alias', 'direct', 'fallback']) {
+        const dir = joinPaths(root, 'node_modules', name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0' }));
+        writeFileSync(join(dir, 'index.js'), '');
+    }
+    for (const name of ['alias', 'direct', 'mapped']) writeFileSync(join(lib, name + '.ts'), '');
+    writeFileSync(tsconfig, '{"extends":"./config/base.json"}');
+    writeFileSync(base, JSON.stringify({ compilerOptions: {
+        baseUrl: './lib',
+        paths: { alias: ['missing.ts', 'mapped.ts'], fallback: ['missing.ts'], '@*': ['./*.ts'] },
+    } }));
+    const read = () => loadConfigFile(root, undefined, { deno: false });
+    strictEqual(loadConfigFile(root).baseUrl, undefined);
+    const config = { ...read(), cacheDir: joinPaths(root, 'cache'), cachedOnly: true, silent: true, disableLock: true };
+    const resolver = new ModuleResolver(createConfig({ ...config, bun: true }), root, true);
+    const ordinary = new ModuleResolver(createConfig(config), root, true);
+    const frozen = new ModuleResolver(createConfig({ ...config, bun: true, frozen: true }), root, true);
+    try {
+        strictEqual(resolver.resolve('alias', parent).localPath, joinPaths(lib, 'mapped.ts'));
+        strictEqual((await resolver.resolveAsync('direct', parent)).localPath, joinPaths(lib, 'direct.ts'));
+        strictEqual(resolver.resolve('@alias', parent).localPath, joinPaths(lib, 'alias.ts'));
+        strictEqual(resolver.resolve('fallback', parent).specPath, toFileUrl(joinPaths(root, 'node_modules/fallback/index.js')));
+        strictEqual(ordinary.resolve('alias', parent).specPath, 'npm:alias@1.0.0/index.js');
+        strictEqual(ordinary.resolve('direct', parent).specPath, 'npm:direct@1.0.0/index.js');
+        throws(() => frozen.resolve('direct', parent), (error: Error) => error.kind === ErrorKind.LockFrozen);
+    } finally {
+        resolver.close();
+        ordinary.close();
+        frozen.close();
+    }
+    writeFileSync(tsconfig, '{"extends":"./config/base.json","compilerOptions":{"paths":{}}}');
+    strictEqual(read().pathAliases, undefined);
+    writeFileSync(base, '{"extends":"../tsconfig.json","compilerOptions":{"baseUrl":"./lib"}}');
+    strictEqual(read().baseUrl, undefined);
 }));
 
 Deno.test('cts resolver: package imports use default condition from local package parent', () => withPosixTempDir('pkg-imports-default', root => {
