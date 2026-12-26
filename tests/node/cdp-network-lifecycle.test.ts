@@ -23,9 +23,6 @@ const TEST_TIMEOUT_MS = 90_000;
 
 const TARGET = fileURLToPath(new URL('./targets/cdp-network-lifecycle.target.ts', import.meta.url));
 
-function randomPort(): number {
-    return 41000 + Math.floor(Math.random() * 18000);
-}
 interface CdpMsg {
     id?: number;
     method?: string;
@@ -47,8 +44,8 @@ interface Session {
  * every Network event. Latches spawn failure/early exit so a crash is reported
  * as itself instead of as the outer timeout.
  */
-async function attach(inspectPort: number): Promise<Session> {
-    const target = startCdpProcess(TARGET, inspectPort);
+async function attach(): Promise<Session> {
+    const target = startCdpProcess(TARGET, 0);
     let connectingSocket: WebSocket | null = null;
     try {
         const wsUrl = await target.discoverWsUrl();
@@ -118,7 +115,7 @@ async function attach(inspectPort: number): Promise<Session> {
 
 function networkTest(name: string, run: (session: Session) => Promise<void>): void {
     Deno.test({ name, timeout: TEST_TIMEOUT_MS }, async () => {
-        const session = await attach(randomPort());
+        const session = await attach();
         try {
             await run(session);
         } finally {

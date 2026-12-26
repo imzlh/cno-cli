@@ -84,9 +84,30 @@ export function startCdpProcess(script: string, port: number, mode: 'inspect' | 
         },
         getJson,
         async discoverWsUrl(): Promise<string> {
-            const version = await getJson('/json/version') as { webSocketDebuggerUrl?: string };
+            const deadline = Date.now() + CDP_START_BUDGET_MS;
+            let requestPort = port;
+            let announcedUrl: string | null = null;
+            if (port === 0) {
+                while (Date.now() < deadline) {
+                    if (failure) throw failure;
+                    announcedUrl = this.inspectorUrl;
+                    if (announcedUrl) break;
+                    await sleep(20);
+                }
+                if (!announcedUrl) {
+                    throw new Error(`inspector did not announce a bound URL within ${CDP_START_BUDGET_MS}ms`);
+                }
+                requestPort = Number(new URL(announcedUrl).port);
+                if (!Number.isSafeInteger(requestPort) || requestPort <= 0 || requestPort > 65535) {
+                    throw new Error(`inspector announced an invalid port in ${announcedUrl}`);
+                }
+            }
+            const version = await getJson('/json/version', requestPort, deadline) as { webSocketDebuggerUrl?: string };
             const wsUrl = version.webSocketDebuggerUrl;
             if (!wsUrl) throw new Error('/json/version carried no webSocketDebuggerUrl');
+            if (announcedUrl && wsUrl !== announcedUrl) {
+                throw new Error(`inspector URL mismatch: announced ${announcedUrl}, discovered ${wsUrl}`);
+            }
             return wsUrl;
         },
         async stop(): Promise<void> {

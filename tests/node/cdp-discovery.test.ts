@@ -1,6 +1,6 @@
 import { ok, strictEqual } from 'node:assert';
 import { fileURLToPath } from 'node:url';
-import { CDP_START_BUDGET_MS, type CdpProcess, sendCdpCommand, sleep, startCdpProcess } from '../_helpers/cdp-process';
+import { CDP_START_BUDGET_MS, type CdpProcess, sendCdpCommand, startCdpProcess } from '../_helpers/cdp-process';
 
 const PORT = 9239;
 const TEST_TIMEOUT_MS = 60_000;
@@ -20,11 +20,7 @@ function discoveryTest(name: string, run: (target: CdpProcess) => Promise<void>,
 
 discoveryTest('cdp: port 0 advertises the bound port in discovery and DevTools URLs', async (target) => {
     const deadline = Date.now() + CDP_START_BUDGET_MS;
-    while (!target.inspectorUrl && Date.now() < deadline) {
-        if (target.failure) throw target.failure;
-        await sleep(20);
-    }
-    const wsUrl = target.inspectorUrl;
+    const wsUrl = await target.discoverWsUrl();
     ok(wsUrl, 'target must announce its inspector URL');
     const port = Number(new URL(wsUrl).port);
     ok(port > 0 && port <= 65535, `expected a bound port, got ${port}`);
