@@ -29,22 +29,20 @@ async function closeWatcher(watcher: Deno.FsWatcher): Promise<void> {
 
 async function withWatcher(
     watcher: Deno.FsWatcher,
-    prepareReadinessEvent: (attempt: number) => string,
+    readinessFile: string,
     run: (watcher: Deno.FsWatcher) => Promise<void>,
 ): Promise<void> {
     try {
-        const readinessNames = new Set<string>();
         let ready = false;
         const readiness = nextMatchingEvent(
             watcher,
-            event => event.paths.some(path => readinessNames.has(basename(path))),
+            event => event.paths.includes(readinessFile),
             3000,
             'watcher did not acknowledge a readiness event',
         ).then(() => { ready = true; });
         let attempt = 0;
         while (!ready) {
-            const path = prepareReadinessEvent(attempt++);
-            readinessNames.add(basename(path));
+            Deno.writeTextFileSync(readinessFile, `ready-${attempt++}`);
             await Promise.race([readiness, sleep(25)]);
         }
         await readiness;
@@ -134,11 +132,7 @@ Deno.test({ name: 'deno fs upstream: watchFs ignore filters contained paths', ti
     await withTempDir('deno-watchfs', async (root) => {
         const ignored = join(root, 'ignored');
         Deno.mkdirSync(ignored);
-        await withWatcher(Deno.watchFs(root, { ignore: ignored }), (attempt) => {
-            const ready = join(root, `watch-ready-${attempt}`);
-            Deno.mkdirSync(ready);
-            return ready;
-        }, async (watcher) => {
+        await withWatcher(Deno.watchFs(root, { ignore: ignored }), join(root, 'watch-ready'), async (watcher) => {
             Deno.writeTextFileSync(join(ignored, 'hidden.txt'), 'hidden');
             const visible = join(root, 'visible.txt');
             Deno.writeTextFileSync(visible, 'visible');
@@ -163,23 +157,21 @@ Deno.test({ name: 'deno fs upstream: watchFs supports multiple roots and iterato
 
         const watcher = Deno.watchFs([file, directory]);
         const iterator = watcher[Symbol.asyncIterator]();
-        await withWatcher(watcher, (attempt) => {
-            const ready = join(directory, `watch-ready-${attempt}`);
-            Deno.mkdirSync(ready);
-            return ready;
-        }, async () => {
+        await withWatcher(watcher, join(directory, 'watch-ready'), async () => {
             const created = join(directory, 'created.txt');
             Deno.writeTextFileSync(created, 'created');
 
-            const createdEvents = await eventsThrough(watcher, 'created.txt');
-            const createdEvent = createdEvents.find(event => event.paths.includes(created));
-            ok(createdEvent, `watcher should report ${created}`);
+            const createdEvent = await nextMatchingEvent(
+                watcher, event => event.paths.includes(created), 3000, 'directory watcher did not report creation',
+            );
             strictEqual(createdEvent.kind, 'create');
 
             Deno.removeSync(file);
-            const removed = (await eventsThrough(watcher, 'watched.txt')).at(-1);
-            strictEqual(removed?.kind, 'remove');
-            strictEqual(removed?.paths[0], file);
+            const removed = await nextMatchingEvent(
+                watcher, event => event.paths.includes(file), 3000, 'file watcher did not report removal',
+            );
+            strictEqual(removed.kind, 'remove');
+            strictEqual(removed.paths[0], file);
 
             const returned = await iterator.return?.();
             strictEqual(returned?.done, true);
@@ -308,11 +300,7 @@ Deno.test({ name: 'deno fs upstream: watchFs is recursive by default', timeout: 
     await withTempDir('deno-watchfs-recursive', async (root) => {
         const nested = join(root, 'nested');
         Deno.mkdirSync(nested);
-        await withWatcher(Deno.watchFs(root), (attempt) => {
-            const ready = join(nested, `watch-ready-${attempt}`);
-            Deno.mkdirSync(ready);
-            return ready;
-        }, async (watcher) => {
+        await withWatcher(Deno.watchFs(root), join(nested, 'watch-ready'), async (watcher) => {
             Deno.writeTextFileSync(join(nested, 'deep.txt'), 'deep');
 
             const events = await eventsThrough(watcher, 'deep.txt');
@@ -328,11 +316,7 @@ Deno.test({ name: 'deno fs upstream: watchFs recursive false excludes nested fil
     await withTempDir('deno-watchfs-nonrecursive', async (root) => {
         const nested = join(root, 'nested');
         Deno.mkdirSync(nested);
-        await withWatcher(Deno.watchFs(root, { recursive: false }), (attempt) => {
-            const ready = join(root, `watch-ready-${attempt}`);
-            Deno.mkdirSync(ready);
-            return ready;
-        }, async (watcher) => {
+        await withWatcher(Deno.watchFs(root, { recursive: false }), join(root, 'watch-ready'), async (watcher) => {
             Deno.writeTextFileSync(join(nested, 'hidden.txt'), 'hidden');
             Deno.writeTextFileSync(join(root, 'visible.txt'), 'visible');
 
@@ -348,10 +332,7 @@ Deno.test({ name: 'deno fs upstream: watchFs maps single-file replacement and sy
         const file = join(root, 'file.txt');
         const replacement = join(root, 'replacement.txt');
         Deno.writeTextFileSync(file, 'before');
-        await withWatcher(Deno.watchFs(file), (attempt) => {
-            Deno.writeTextFileSync(file, `ready-${attempt}`);
-            return file;
-        }, async (watcher) => {
+        await withWatcher(Deno.watchFs(file), file, async (watcher) => {
             Deno.renameSync(file, replacement);
             Deno.writeTextFileSync(file, 'after');
             const event = await nextMatchingEvent(
@@ -365,11 +346,7 @@ Deno.test({ name: 'deno fs upstream: watchFs maps single-file replacement and sy
         const target = join(root, 'target');
         const link = join(root, 'link');
         Deno.mkdirSync(target);
-        await withWatcher(Deno.watchFs(root), (attempt) => {
-            const ready = join(root, `watch-ready-${attempt}`);
-            Deno.mkdirSync(ready);
-            return ready;
-        }, async (watcher) => {
+        await withWatcher(Deno.watchFs(root), join(root, 'watch-ready'), async (watcher) => {
             Deno.symlinkSync(target, link);
             const created = await nextMatchingEvent(
                 watcher,
