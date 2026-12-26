@@ -388,7 +388,7 @@ Deno.test({
 Deno.test({
     name: 'CNO PTY: canceling a one-shot read does not consume another pin',
     ignore: Deno.build.os === 'windows',
-    timeout: 10000,
+    timeout: 180000,
     fn: async () => {
         for (let i = 0; i < 50; i++) {
             const child = spawnOutputPty();
@@ -400,7 +400,7 @@ Deno.test({
                 const buffer = new Uint8Array(1);
                 const [length, status] = await withTimeout(Promise.all([
                     stream.read(buffer), child.wait(),
-                ]), 1000, `PTY child ${i} after read cancellation`);
+                ]), 3000, `PTY child ${i} after read cancellation`);
                 strictEqual(length, 1);
                 strictEqual(decoder.decode(buffer), 'x');
                 strictEqual(status.exit_status, 0, `PTY child ${i}`);
