@@ -82,6 +82,8 @@ jobs:
         with:
           platforms: arm,arm64,386
       - name: Build inside the target platform
+        id: target-build
+        shell: bash
         env:
           LIBC: ${{ matrix.libc }}
           TARGET: ${{ matrix.target }}
@@ -94,7 +96,11 @@ jobs:
             -v "$RUNNER_TEMP/cno-smoke-cache:/cache" \
             -e CTS_CACHE_DIR=/cache -e CMAKE_BUILD_PARALLEL_LEVEL=4 \
             -e CNO_OXC_RUST_ARCHIVE=/work/build-oxc-rust/libcjs_oxc_core.a \
-            "$IMAGE" sh scripts/ci/linux/build.sh "$LIBC" "$TARGET" "$RUN_TESTS"
+            "$IMAGE" sh scripts/ci/linux/build.sh "$LIBC" "$TARGET" "$RUN_TESTS" \
+            2>&1 | tee "$RUNNER_TEMP/linux-build.log"
+      - name: Report Linux target build failure
+        if: failure() && steps.target-build.outcome == 'failure'
+        run: node scripts/ci/report-build-errors.mjs "$RUNNER_TEMP/linux-build.log"
       - uses: actions/upload-artifact@v4
         with:
           name: cno-linux-${{ matrix.libc }}-${{ matrix.target }}
@@ -157,12 +163,17 @@ jobs:
       - name: Create native dependency cache directory
         run: mkdir -p "$RUNNER_TEMP/cno-vcpkg-binaries"
       - name: Cross-compile and package runtime and OXC
+        id: cross-build
+        shell: bash
         env:
           VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/cno-vcpkg-binaries,readwrite
           CMAKE_BUILD_PARALLEL_LEVEL: '4'
           CNO_RUN_TESTS: ${{ inputs.run-tests }}
           CNO_STATIC_LINK: ${{ matrix.linkage == 'static' && 'true' || 'false' }}
-        run: bash scripts/ci/linux/cross.sh '${{ matrix.target }}'
+        run: bash scripts/ci/linux/cross.sh '${{ matrix.target }}' 2>&1 | tee "$RUNNER_TEMP/linux-build.log"
+      - name: Report Linux cross build failure
+        if: failure() && steps.cross-build.outcome == 'failure'
+        run: node scripts/ci/report-build-errors.mjs "$RUNNER_TEMP/linux-build.log"
       - name: Upload cross build failure logs
         if: failure()
         uses: actions/upload-artifact@v4
