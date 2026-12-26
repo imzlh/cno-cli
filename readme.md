@@ -38,6 +38,7 @@ contribute fixes and documentation. PR for new features are also warmly welcomed
 - Provides many Deno APIs and Node.js built-in modules.
 - Includes commands for tests, tasks, dependency caching, a REPL, debugging,
   servers, and portable `.jspack` bundles.
+- Runs Bun-style scripts and tests with `bunfig.toml`, `bun:test` and `bunx`.
 - Ships as a native executable; a Node.js or Deno installation is not required
   to run it.
 
@@ -91,6 +92,20 @@ cno eval 'console.log(6 * 7)'
 cno repl
 ```
 
+Run the same file in Bun mode or inspect the compatibility target:
+
+```sh
+cno bun run hello.ts Bun
+cno bun -p 'Bun.version'
+```
+
+`Bun.version` reports the compatibility target (1.4.4), not a native Bun
+installation. `cno bun run` and `cno bun test` read `bunfig.toml` from the
+working directory. Use `--config=path/to/bunfig.toml` to select another file.
+Bun mode uses `BUN_OPTIONS` instead of `NODE_OPTIONS` for startup flags.
+See the [CLI guide](docs/cli.md#bun-commands) for scripts, tests, environment
+files, preloads, tsconfig inheritance, JSX, defines and loaders.
+
 ## Imports And Dependencies
 
 Imports can use familiar Deno- and Node-style specifiers:
@@ -119,6 +134,14 @@ cno cache app.ts
 Running `cno cache` without a file reads dependencies from `deno.json` and
 `package.json`. If a tool requires a physical `node_modules` tree, use
 `--npm-mode=soft` or `--npm-mode=hard` with the cache command.
+
+`cno bun install` (or `cno bun i`) installs dependencies already declared in
+`package.json` into `node_modules`. It uses `cts.lock`, skips lifecycle scripts
+and does not edit the manifest or use Bun lockfiles. Use `--lockfile-only`
+to prepare the lock without changing the tree, or `cno bun ci --offline`
+to replay it from cached packages. Bun tests disable
+[automatic installation](docs/cli.md#automatic-installation); install
+project dependencies before running them.
 
 ## Run A Server
 
@@ -156,6 +179,9 @@ cno test tests/
 cno test --filter=addition
 ```
 
+For `bun:test` suites, `cno bun test` also discovers `.spec` and `_spec` files.
+Use `cno bun test -t addition` to match test names by regular expression.
+
 Tasks can come from `deno.json`, `deno.jsonc`, or `package.json`:
 
 ```sh
@@ -177,12 +203,17 @@ cno task dev
 | `cno cache [file]` | Prepare dependencies and update `cts.lock` |
 | `cno exec <bin> [args...]` | Run an npm package binary, similar to `pnpx` |
 | `cno pack <file>` | Package an entry and its dependencies as `.jspack` |
+| `cno bun [command] ...` | Run files, scripts, tests, eval, a REPL or shell commands in Bun mode |
+| `cno bun install` | Install declared npm dependencies using CTS |
+| `cno bun ci` | Install exact versions recorded in `cts.lock` |
+| `cno bunx <package> ...` | Run a package binary (alias of `cno bun x`) |
 | `cno setup` | Install or refresh raw TypeScript sources for Node.js, Bun, and shared utilities |
 
 Useful options include:
 
 | Option | Purpose |
 | --- | --- |
+| `--bun` | Use Bun configuration with `run`, `eval`, `repl`, `test`, `cache` or `pack` |
 | `--reload` / `--precache` | Prepare the dependency graph before running |
 | `--cached-only` | Refuse network downloads |
 | `--frozen` | Fail when an import is missing from `cts.lock` |
@@ -195,7 +226,7 @@ Run `cno --help` for the complete command and option reference.
 
 ## Compatibility And Security
 
-cno aims to run useful Deno, Node.js, and Web-platform code, but it is not a
+cno aims to run useful Deno, Node.js, Bun and Web-platform code, but it is not a
 complete replacement for any of those runtimes. In particular:
 
 - Some APIs and Node.js built-in modules are only partially implemented.

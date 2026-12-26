@@ -1,5 +1,21 @@
 # Bunni: Incremental Bun Compatibility Plan
 
+## CLI Status (2026-12-25)
+
+The executable remains `cno`. `Bun.version` reports the compatibility target
+(1.4.4), not the presence of Bun or JavaScriptCore. [Bun mode](cli.md#bun-commands)
+adds `bunfig.toml`, `BUN_OPTIONS`, local tsconfig inheritance, package scripts,
+eval, REPL, binary and shell commands, automatic serving of default `fetch`
+exports, and a partial `bun:test` adapter.
+These extend the original milestones below. Ordinary cno commands do not
+opt into Bun project settings by default.
+
+`cno bun install` handles declared npm dependencies using CTS; `cno bun ci`
+replays `cts.lock`. Neither uses Bun lockfiles or runs lifecycle scripts.
+Automatic installation is disabled in tests. `cno pack --bun` produces a cno
+`.jspack`, not a Bun bundle. Full package management, `bun build`, snapshots,
+fake timers and `mock.module` remain outside this subset.
+
 ## Maintainer Direction Update (2026-10-30)
 
 The maintainer superseded the extraction boundary below: implement the Bun
@@ -162,12 +178,14 @@ acceptance bar is a working, tested vertical slice, not the longest API list.
 - Plan the Bunni project rename with explicit migration and publication steps;
   preserve compatibility for existing users until the transition is agreed.
 
-### Non-Goals
+### Original Non-Goals
 
-No Bun package manager/lockfile emulation, `bun build`/bundler, `bun:test`, tagged
+The CLI now supports a subset of installation and `bun:test` (see CLI Status).
+Full Bun package manager/lockfile emulation, `bun build`/bundler, tagged
 shell `$`, Bun plugins/transpiler, JSC internals, full FFI, all export conditions,
-or claims that Elysia/Drizzle/all Bun packages already work. No deletion of Deno
-code, command renaming, CLI impersonation, or broad README/website redesign.
+and claims that Elysia/Drizzle/all Bun packages already work remain out of scope.
+No deletion of Deno code, command renaming, CLI impersonation, or broad
+README/website redesign.
 
 ## Validation And Acceptance
 
