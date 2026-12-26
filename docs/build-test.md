@@ -30,9 +30,10 @@ The optional OXC extension additionally requires Rust.
 
 `CI` runs on branch pushes, pull requests, and manual **Run workflow** requests.
 The default CI covers Linux x64/ARM64, macOS x64/ARM64, and Windows x64/ARM64
-with OXC. If GitHub cannot assign a hosted macOS ARM64 runner on a push,
-`retry-macos.yml` retries only that job, at most twice, while the commit is
-still the branch tip. Build and test failures are not retried.
+with OXC. If GitHub cannot assign a hosted macOS ARM64 runner on a CI or
+Release push, `retry-macos.yml` retries that job at most twice, only while
+the branch or release tag still points to the same commit. Build and test
+failures are not retried.
 Enable **all-linux-targets** when starting CI manually to also run the complete
 Linux release matrix. `Release` runs when a stable version tag such as `v2.0.0`
 is pushed. It reuses `build.yml` for macOS/Windows and `build-linux.yml` for
@@ -71,7 +72,7 @@ serve target containers without Node.js; native runners use `smoke.mjs`.
 | `cno-linux-musl-<arch>.tar.gz` | mips, mipsel, mips64, riscv64, armv5 | Cross toolchains, vcpkg, and QEMU; static musl |
 | `cno-linux-musl-dynamic-<arch>.tar.gz` | x86_64, i386, arm64, armv7, armv6 | Alpine 3.21; dynamic musl, external shared libraries in `lib/` |
 | `cno-linux-musl-dynamic-<arch>.tar.gz` | mips, mipsel, mips64, riscv64, armv5 | Cross toolchains, vcpkg, and QEMU; dynamic musl, external shared libraries in `lib/` |
-| `cno-macos-arm64.tar.gz` | arm64 | `macos-26`; Homebrew libraries; minimum macOS 15.0 |
+| `cno-macos-arm64.tar.gz` | arm64 | `macos-15`; Homebrew libraries; minimum macOS 15.0 |
 | `cno-macos-x86_64.tar.gz` | x86_64 | `macos-15-intel`; Homebrew libraries |
 | `cno-windows-x64.zip` | x64 | `windows-2022`; vcpkg runtime DLLs included |
 | `cno-windows-arm64.zip` | arm64 | `windows-11-arm`; vcpkg runtime DLLs included |
