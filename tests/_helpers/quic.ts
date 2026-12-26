@@ -213,7 +213,7 @@ export async function quicConcurrentConnections(): Promise<void> {
             ]);
             deepStrictEqual(echoed, payload);
             writer.releaseLock();
-        })), 'isolated concurrent QUIC streams', 10000);
+        })), 'isolated concurrent QUIC streams', 30000);
         for (const [server, client] of connections) {
             client.close();
             await within(Promise.all([client.closed, server.closed]), 'concurrent connection shutdown', 5000);

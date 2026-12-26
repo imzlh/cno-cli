@@ -1,6 +1,6 @@
 {
   "name": "cno-cli",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Deno-compatible TypeScript runtime CLI on circu.js (cno binary)",
   "main": "src/main.ts",
   "type": "module",

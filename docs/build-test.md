@@ -37,7 +37,7 @@ failures are not retried.
 Enable **all-linux-targets** when starting CI manually, or include
 `[all-linux-targets]` in the tip commit message of a push to `master`, to run
 the complete Linux release matrix without publishing a tag.
-`Release` runs when a stable version tag such as `v2.0.1`
+`Release` runs when a stable version tag such as `v2.0.2`
 is pushed. It reuses `build.yml` for macOS/Windows and `build-linux.yml` for
 both Linux container and cross builds. CI checks types,
 bundles JavaScript, tests the staged runtime, and uploads its archive. Release
