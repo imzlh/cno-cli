@@ -8,7 +8,9 @@ Deno.test({ name: 'bun repl: transform each input with the project config and pr
     await withTempDir('bun-cli-repl', async root => {
         const cache = join(root, 'cache');
         prepareCache(cache);
-        const env = commandEnv(cache, { HOME: root, USERPROFILE: root, BUN_ENV: 'development' });
+        const env = commandEnv(cache, {
+            HOME: root, USERPROFILE: root, BUN_ENV: 'development', REPL_PS1: '', REPL_PS2: '',
+        });
         const evaluate = async (args: string[], input: string[]) => {
             const result = await runCnoWithInput(
                 [...args, '--cached-only', '--no-lock'], [...input, '.q', ''].join('\n'), root, env, 35000,

@@ -55,11 +55,13 @@ async function withRegistry(check: (fixture: RegistryFixture) => Promise<void>) 
             archives.set(path, tarball);
             metadata.set(name, { ...pkg, dist: { tarball: base + path, shasum } });
         };
+        const systemRoot = Deno.env.get('SystemRoot');
         const invoke = async (args: string[], env: Record<string, string> = {}) => {
             requests.length = 0;
             const result = await new Deno.Command(Deno.execPath().replace(/ \(deleted\)$/, ''), {
                 cwd: project, args: ['bun', ...args], clearEnv: true,
                 env: {
+                    ...(systemRoot ? { SystemRoot: systemRoot } : {}),
                     HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, NPM_CONFIG_USERCONFIG: userConfig,
                     TMPDIR: root, TEMP: root, TMP: root,
                     CTS_CACHE_DIR: cache, CTS_SILENT: 'true', CTS_REQUEST_TIMEOUT: '2000', NPM_TOKEN: 'private-fixture',
