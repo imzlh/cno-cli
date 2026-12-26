@@ -296,7 +296,7 @@ Deno.test({ name: 'bun.serve lifecycle: upgrade retires the HTTP address and req
     strictEqual(server.pendingWebSockets, 0);
 });
 
-Deno.test({ name: 'bun.serve lifecycle: ref and unref control listener ownership', timeout: 7000 }, async () => {
+Deno.test({ name: 'bun.serve lifecycle: ref and unref control listener ownership', timeout: 40000 }, async () => {
     for (const refAgain of [false, true]) {
         const source = `
             import { serve } from 'bun';
@@ -310,14 +310,26 @@ Deno.test({ name: 'bun.serve lifecycle: ref and unref control listener ownership
         const child = new Deno.Command(Deno.execPath().replace(/ \(deleted\)$/, ''), {
             args: ['eval', '--no-lock', source], stdout: 'piped', stderr: 'piped',
         }).spawn();
-        const deadline = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 2500);
+        const label = refAgain ? 'server.ref()' : 'server.unref()';
+        const ready = Promise.withResolvers<void>();
+        async function readStdout(): Promise<string> {
+            let stdout = '';
+            for await (const chunk of child.stdout) {
+                stdout += decodeUtf8(chunk);
+                if (stdout.startsWith('ready\n')) ready.resolve();
+            }
+            return stdout;
+        }
+        const completed = Promise.all([child.status, readStdout(), child.stderr.text()]);
         try {
-            const output = await child.output();
-            strictEqual(output.code, 0, decodeUtf8(output.stderr));
-            strictEqual(decodeUtf8(output.stdout), refAgain ? 'ready\ntimer\n' : 'ready\n');
-        } finally {
-            clearTimeout(deadline);
+            await withTimeout(Promise.race([ready.promise, completed]), 15000, `${label} child startup`);
+            const [status, stdout, stderr] = await withTimeout(completed, 2500, `${label} child exit after ready`);
+            strictEqual(status.code, 0, stderr || `${label} exited with ${status.signal ?? status.code}`);
+            strictEqual(stdout, refAgain ? 'ready\ntimer\n' : 'ready\n');
+        } catch (error) {
             try { child.kill('SIGKILL'); } catch {}
+            await withTimeout(child.status, 2000, `${label} child cleanup`);
+            throw error;
         }
     }
 });
