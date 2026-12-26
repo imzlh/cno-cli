@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withPosixTempDir } from '../_helpers/temp';
 import { withTaskLock } from '../_helpers/task';
-import { parseShellCommand, resolveUnixBinEntry, resolveWinBinEntry, scanShellCommand } from '../../src/tasks/shell.ts';
+import { createWinBinShim, parseShellCommand, resolveUnixBinEntry, resolveWinBinEntry, scanShellCommand } from '../../src/tasks/shell.ts';
 import { applyShellBuiltin, type ShellSession as LifecycleSession } from '../../src/tasks/shell-session.ts';
 import {
     planLifecycleScript,
@@ -11,7 +11,7 @@ import {
     runLifecyclePlan,
     type LifecycleCommand,
 } from '../../src/loader/lifecycle-plan.ts';
-import { loadTasks, runTaskChild, taskShellArgv } from '../../src/tasks/index.ts';
+import { BinResolver, loadTasks, runTaskChild, taskShellArgv } from '../../src/tasks/index.ts';
 import { expandArgv, expandRedirectTarget, parseTaskScript } from '../../src/tasks/task-shell.ts';
 import { joinPaths, normalizePath } from '../../cts/src/utils/path.ts';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
@@ -433,6 +433,60 @@ Deno.test('cts shell: bin resolvers distinguish direct scripts, native binaries 
         writeFileSync(winShim, '@ECHO off\r\n"%dp0%\\..\\tool\\bin\\tool.js" %*\r\n');
         strictEqual(resolveUnixBinEntry(unixShim), normalizePath(entry));
         strictEqual(resolveWinBinEntry(winShim), normalizePath(entry));
+
+        const resolver = new BinResolver();
+        const interpreter = joinPaths(root, 'node_modules', '.bin', 'node');
+        writeFileSync(interpreter, '#!/usr/bin/env bun\n');
+        writeFileSync(unixShim, '#!/bin/sh\nexec "$basedir/node" "$basedir/../tool/bin/tool.js" "$@"\n');
+        const nodeTool = resolver.resolveEntry(unixShim);
+        strictEqual(nodeTool.entry, entry);
+        strictEqual(nodeTool.bun, undefined);
+
+        const relative = '../tool/bin/entry 100%.tsx';
+        const tsx = joinPaths(root, 'node_modules', 'tool', 'bin', 'entry 100%.tsx');
+        writeFileSync(tsx, '#!/usr/bin/env -S bun\nexport {};\n');
+        for (const target of [`"$basedir/${relative}"`, `"$basedir_abs"/'${relative}'`]) {
+            writeFileSync(unixShim, `#!/bin/sh\nexec "$basedir/node" ${target} "$@"\n`);
+            const resolved = resolver.resolveEntry(unixShim);
+            strictEqual(resolved.entry, tsx);
+            strictEqual(resolved.bun, true);
+        }
+        const generated = createWinBinShim(tsx, relative);
+        ok(generated.includes(' bun run "%~dp0..\\tool\\bin\\entry 100%%.tsx" %*'));
+        for (const shim of [
+            generated,
+            '"%_prog%" "%dp0%\\..\\tool\\bin\\entry 100%%.tsx" %*',
+            'node "%_basedir%\\..\\tool\\bin\\entry 100%%.tsx" %*',
+            '@"%~dp0node" "%~dp0"..\\tool\\bin\\"entry 100%%.tsx" %*',
+        ]) {
+            writeFileSync(winShim, shim);
+            const resolved = resolver.resolveEntry(winShim);
+            strictEqual(resolved.entry, tsx);
+            strictEqual(resolved.bun, true);
+            strictEqual(resolved.fallback, false);
+        }
+        writeFileSync(winShim, 'node "%~dp0..\\tool\\bin\\tool.js.map" %*');
+        strictEqual(resolveWinBinEntry(winShim), null);
+        const extensionless = joinPaths(root, 'node_modules', 'tool', 'bin', 'node');
+        writeFileSync(extensionless, '#!/usr/bin/env node\n');
+        writeFileSync(unixShim, `#!/bin/sh\nexec "$basedir/node" "$basedir_win"/'../tool/bin/node' "$@"\n`);
+        strictEqual(resolveUnixBinEntry(unixShim), extensionless);
+        const nodeShim = createWinBinShim(extensionless, '../tool/bin/node');
+        ok(nodeShim.includes(' --ext=js run "%~dp0..\\tool\\bin\\node" %*'));
+        writeFileSync(winShim, nodeShim);
+        strictEqual(resolveWinBinEntry(winShim), extensionless);
+
+        writeFileSync(winShim, createWinBinShim(elf, '../../opencode.exe'));
+        strictEqual(resolver.resolveEntry(winShim).fallback, true);
+        const native = joinPaths(root, 'node_modules', 'tool', 'bin', 'native tool.exe');
+        writeFileSync(native, 'MZ"$basedir/../tool/bin/tool.js"');
+        const nativeShim = createWinBinShim(native, '../tool/bin/native tool.exe');
+        ok(nativeShim.endsWith('\r\n"%~dp0..\\tool\\bin\\native tool.exe" %*\r\n'));
+        writeFileSync(winShim, nativeShim);
+        writeFileSync(unixShim, '#!/bin/sh\nexec "$basedir/node" "$basedir/../tool/bin/native tool.exe" "$@"\n');
+        strictEqual(resolveUnixBinEntry(unixShim), null);
+        strictEqual(resolver.resolveEntry(winShim).fallback, true);
+        strictEqual(resolver.resolveEntry(native).fallback, true);
     });
 });
 

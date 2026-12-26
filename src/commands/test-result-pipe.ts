@@ -9,6 +9,7 @@ const MAX_RESULT_BYTES = 64 * 1024 * 1024;
 
 export interface TestChildMessage {
     passed?: boolean;
+    matches?: number;
     error?: unknown;
     failedTests?: unknown;
 }

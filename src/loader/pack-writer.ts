@@ -1,13 +1,15 @@
-import type { FileKind } from '../../cts/src/types';
+import { ModuleOperation, type FileKind } from '../../cts/src/types';
 import { PayloadKind } from '../../cts/src/model/module';
-import { DepScanner, type ScanResult } from './dependencies';
+import { DepScanner, type DepScannerOptions, type ScanResult } from './dependencies';
 import { guessFileKind } from '../../cts/src/resolve/protocols/base';
 import { isBunSpecifier } from '../../cts/src/resolve/bun-specifier';
 import { relativePath, dirname, basename, moduleExtension, canonicalizePath, ensureDir, isMissingFileError, PrecacheProgress, log, schemeId } from '../../cts/src/utils';
 import { err, ErrorKind } from '../../cts/src/errors';
-import { encodePackHeader, completePackManifest, type PackBlobSource, type PackManifest, type PackModuleEntry } from '../../cts/src/pack/format';
+import { encodePackHeader, completePackManifest, type PackBlobSource, type PackEdge, type PackManifest, type PackModuleEntry } from '../../cts/src/pack/format';
 import { writeAll, writeAtomicallyStreamed } from '../../cts/src/pack/integrity';
 import type { LoaderApplication } from './application';
+import { transformBunJsx } from './bun-loaders';
+import { createBunPackEntry } from './pack-bun';
 import { stripSourceMappingURLBytes } from './pack-sourcemap';
 
 const fs = import.meta.use('fs');
@@ -22,7 +24,7 @@ interface SourceSnapshot {
 
 interface FileSnapshot {
     raw: SourceSnapshot;
-    sources: Map<string, SourceSnapshot>;
+    sources: Map<string, { snapshot: SourceSnapshot; lang?: string }>;
     /** Digest of the ON-DISK bytes, for the pack-time change check. */
     onDiskDigest: string;
 }
@@ -120,9 +122,10 @@ function rejectUnknownPackRequests(
 export interface WritePackOptions {
     /** Language override for an extensionless entry. */
     entryLang?: string;
+    preloads?: DepScannerOptions['preloads'];
 }
 
-export type PackBuildContext = Pick<LoaderApplication, 'config' | 'resolver' | 'oxc'>;
+export type PackBuildContext = Pick<LoaderApplication, 'config' | 'resolver' | 'loader' | 'transformer' | 'oxc'>;
 
 /** Stable pack id: pack:/rel, pack:<scheme>/…, or pack:local/<hash>/base. */
 function classifyModules(modules: ScanModule[], workspaceRoots: string[]): ClassifiedModule[] {
@@ -194,7 +197,7 @@ export async function writePack(
             const onDisk = new Uint8Array(fs.readFile(localPath));
             const snapshot = {
                 raw: { bytes: onDisk },
-                sources: new Map<string, SourceSnapshot>(),
+                sources: new Map<string, { snapshot: SourceSnapshot; lang?: string }>(),
                 onDiskDigest: contentDigest(onDisk),
             };
             fileSnapshots.set(localPath, snapshot);
@@ -206,17 +209,33 @@ export async function writePack(
                 ?? (moduleExtension(localPath).slice(1) || undefined);
             return lang?.toLowerCase();
         };
-        const captureSource = (localPath: string, lang: string | undefined): SourceSnapshot => {
+        const captureSource = (specPath: string, localPath: string) => {
             const file = captureFile(localPath);
-            const cached = file.sources.get(lang ?? '');
+            let lang = sourceLanguage(specPath, localPath);
+            const jsx = context.config.bun && (lang === 'tsx' || lang === 'jsx');
+            const generated = lang === 'toml' || lang === 'file' || jsx;
+            const transform = (generated || context.config.defines !== undefined) &&
+                (specPath.startsWith('file:') || specPath.startsWith('npm:'));
+            const key = transform ? specPath : lang ?? '';
+            const cached = file.sources.get(key);
             if (cached) return cached;
-            const stripped = stripSourceMappingURLBytes(file.raw.bytes, lang ?? '', localPath);
+            let bytes = file.raw.bytes;
+            if (transform) {
+                const source = jsx && (lang === 'tsx' || lang === 'jsx')
+                    ? transformBunJsx(context, bytes.slice(), specPath, localPath, lang)
+                    : context.loader.transform({ source: lang === 'file' ? bytes : bytes.slice() }, {
+                        specPath, localPath, payloadKind: PayloadKind.JavaScript, lang,
+                    }).source;
+                bytes = typeof source === 'string' ? engine.encodeString(source) : source;
+                if (generated) lang = 'js';
+            }
+            const stripped = stripSourceMappingURLBytes(bytes, lang ?? '', localPath);
             if (stripped.removed > 0) {
                 log.debug('pack', () => `stripped ${stripped.removed} sourceMappingURL annotation(s) from ${localPath}`);
             }
-            const snapshot = stripped.removed > 0 ? { bytes: stripped.bytes } : file.raw;
-            file.sources.set(lang ?? '', snapshot);
-            return snapshot;
+            const captured = { snapshot: stripped.bytes === file.raw.bytes ? file.raw : { bytes: stripped.bytes }, lang };
+            file.sources.set(key, captured);
+            return captured;
         };
         const blobRange = (snapshot: SourceSnapshot): BlobRange => {
             snapshot.range ??= blob.push(snapshot.bytes);
@@ -226,12 +245,13 @@ export async function writePack(
         // occurrences aligned with sanitized source snapshots.
         const readSource = (specPath: string, localPath: string, resolvedKind?: FileKind): { bytes: Uint8Array; lang?: string } => {
             const fileKind = resolvedKind ?? guessFileKind(localPath);
-            const lang = fileKind === 'source' ? sourceLanguage(specPath, localPath) : undefined;
-            const snapshot = fileKind === 'source' ? captureSource(localPath, lang) : captureFile(localPath).raw;
+            if (fileKind !== 'source') return captureFile(localPath).raw;
+            const { snapshot, lang } = captureSource(specPath, localPath);
             return { bytes: snapshot.bytes, lang };
         };
         const scanner = new DepScanner(context.resolver, context.config, prog, oxc, {
             readSource,
+            preloads: options.preloads,
             fullGraph: true,
             reportSummary: false,
             fileKindOverrides: options.entryLang
@@ -264,7 +284,10 @@ export async function writePack(
         if (!entryId) throw new Error(`Pack entry "${entryInfo.specPath}" was not found by the scan`);
 
         // Edges = scan resolutions only; never re-parse (would drop non-source).
-        const edges: Record<string, import('../../cts/src/pack/format').PackEdge[]> = Object.create(null);
+        const edges: Record<string, PackEdge[]> = Object.create(null);
+        const preloadTargets: string[] = [];
+        const bunProfile = context.config.bun
+            ? context.resolver.profileForRequest({ operation: ModuleOperation.DynamicImport }, true) : undefined;
         for (const edge of scanResult.resolutions) {
             // Synthetic BFS parents are not packed modules.
             if (edge.parentSpecPath.endsWith('/<cache>') ||
@@ -273,25 +296,28 @@ export async function writePack(
                 continue;
             }
             const parentId = realToSynthetic.get(edge.parentSpecPath);
-            if (!parentId) continue;
+            const preload = edge.parentSpecPath === options.preloads?.parent;
+            if (!parentId && !preload) continue;
             const childId = realToSynthetic.get(edge.childSpecPath) ?? edge.childSpecPath;
-            if (childId && (realToSynthetic.has(edge.childSpecPath) || edge.childSpecPath.startsWith('node:') || isBunSpecifier(edge.childSpecPath))) {
-                let bucket = edges[parentId];
-                if (!bucket) edges[parentId] = bucket = [];
+            if (!realToSynthetic.has(edge.childSpecPath) && !childId.startsWith('node:') && !isBunSpecifier(childId)) {
+                throw err(ErrorKind.Generic,
+                    `pack: resolved edge target was not included: "${edge.specifier}" from "${edge.parentSpecPath}" -> "${edge.childSpecPath}"`);
+            }
+            if (preload) {
+                preloadTargets.push(childId);
+            } else if (parentId) {
+                const bucket = edges[parentId] ??= [];
                 bucket.push({
                     occurrence: edge.occurrence,
                     operation: edge.operation,
                     specifier: edge.specifier,
                     attributes: edge.attributes,
                     conditions: edge.conditions,
-                    policyVersion: edge.policyVersion,
+                    policyVersion: bunProfile?.policyVersion ?? edge.policyVersion,
                     target: childId,
                     ...(edge.specifierStart === undefined ? {} : { specifierStart: edge.specifierStart }),
                     ...(edge.specifierEnd === undefined ? {} : { specifierEnd: edge.specifierEnd }),
                 });
-            } else if (!edge.childSpecPath.startsWith('node:') && !isBunSpecifier(edge.childSpecPath)) {
-                throw err(ErrorKind.Generic,
-                    `pack: resolved edge target was not included: "${edge.specifier}" from "${edge.parentSpecPath}" -> "${edge.childSpecPath}"`);
             }
         }
 
@@ -301,8 +327,9 @@ export async function writePack(
             const fileKind = m.specPath === entryInfo.specPath && options.entryLang
                 ? 'source'
                 : m.fileKind ?? guessFileKind(m.localPath);
-            const lang = fileKind === 'source' ? sourceLanguage(m.specPath, m.localPath) : undefined;
-            const snapshot = fileKind === 'source' ? captureSource(m.localPath, lang) : captureFile(m.localPath).raw;
+            const { snapshot, lang } = fileKind === 'source'
+                ? captureSource(m.specPath, m.localPath)
+                : { snapshot: captureFile(m.localPath).raw, lang: undefined };
             modules[id] = {
                 payloadKind: payloadKind(fileKind),
                 source: blobRange(snapshot),
@@ -327,7 +354,7 @@ export async function writePack(
         }
 
         // Modules already follow classified order; give edge buckets the same stable order.
-        const orderedEdges: Record<string, import('../../cts/src/pack/format').PackEdge[]> = Object.create(null);
+        const orderedEdges: Record<string, PackEdge[]> = Object.create(null);
         for (const { id } of classified) {
             const bucket = edges[id];
             if (bucket) orderedEdges[id] = bucket;
@@ -338,6 +365,17 @@ export async function writePack(
             modules,
             edges: orderedEdges,
         };
+        if (bunProfile) {
+            const wrapper = createBunPackEntry(preloadTargets, entryId, bunProfile, context.config.conditions);
+            if (modules[wrapper.entry]) throw err(ErrorKind.Generic, `pack: id collision for "${wrapper.entry}"`);
+            manifest.entry = wrapper.entry;
+            modules[wrapper.entry] = {
+                payloadKind: PayloadKind.JavaScript,
+                source: blob.push(engine.encodeString(wrapper.source)),
+                lang: 'js',
+            };
+            orderedEdges[wrapper.entry] = wrapper.edges;
+        }
         // Return what actually went on disk, digests included, rather than the
         // pre-digest draft: callers report on this object (the `cno pack` size
         // table) and it should not disagree with the artifact.

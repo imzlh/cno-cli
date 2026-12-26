@@ -1,12 +1,12 @@
-import { loadConfigFile } from '../../../cts/src/config';
-import { Transformer } from '../../../cts/src/source/transform';
+import type { ConfigOptions } from '../../../cts/src/types';
 import { cwd, joinPaths } from '../../../cts/src/utils/path';
 import { uname } from '../../../cts/src/utils/platform';
 import { installEventReceiver, PRIORITY_FALLBACK, EV } from '../../../cts/src/runtime/event-mux';
 import { version } from '../../version';
 import { CnoRepl } from './runner';
+import { createReplTransform } from './transform';
 import { HISTORY_DB_NAME, HISTORY_TEXT_NAME } from './history';
-import { flagsToConfig } from '../../config';
+import { flagsToConfig, projectConfig } from '../../config';
 import type { Args } from '../../../cno/src/utils/args';
 import { applyLocationFlag, effectiveRuntimeFlags, openKernelRuntime, type KernelContext, type KernelRuntime } from '../../kernel';
 import { readEnv } from '../../env';
@@ -28,6 +28,7 @@ export async function runRepl(
     commandFlags: Record<string, string | boolean>,
     kernel: KernelContext,
     rawArgs: Args,
+    config?: Partial<ConfigOptions>,
 ): Promise<void> {
     const flags = effectiveRuntimeFlags(kernel, commandFlags);
     let session: KernelRuntime | undefined;
@@ -39,7 +40,8 @@ export async function runRepl(
         const cwdPath = cwd();
         const cliCfg = flagsToConfig(flags);
         cliCfg.ignoreScripts = true;
-        session = await openKernelRuntime(kernel, 'repl', { ...loadConfigFile(cwdPath), ...kernel.config, ...cliCfg }, cwdPath, { repl: true });
+        const project = projectConfig(cwdPath, flags, config);
+        session = await openKernelRuntime(kernel, 'repl', { ...project, ...kernel.config, ...cliCfg }, cwdPath, { repl: true });
         await session.initialize(rawArgs);
 
         removeReplReceiver = installEventReceiver(
@@ -48,12 +50,11 @@ export async function runRepl(
             PRIORITY_FALLBACK,
         );
 
-        const transformer = new Transformer({ sourceMaps: false });
         const home = homeDir();
         const histPath = home ? joinPaths(home, HISTORY_DB_NAME) : undefined;
         const legacyText = home ? joinPaths(home, HISTORY_TEXT_NAME) : null;
         repl = new CnoRepl({
-            transform: (code) => transformer.transform(code, '<repl>.ts'),
+            transform: createReplTransform(session.application, cwdPath),
             banner: `cno REPL v${version}. ".help" for help, ".q" to quit.\n`,
             historyPath: histPath,
         });

@@ -1,17 +1,16 @@
-import { loadConfigFile } from '../../cts/src/config';
 import type { PackManifest } from '../../cts/src/pack/format';
 import type { ConfigOptions } from '../../cts/src/types';
 import { summarizePackSizes } from '../loader/pack-size';
 import { writePack } from '../loader/pack-writer';
-import { basename, cwd, extname, fileUrlToPath, isAbsolute, resolvePath, schemeId } from '../../cts/src/utils/path';
+import { basename, cwd, extname, fileUrlToPath, isAbsolute, joinPaths, resolvePath, schemeId } from '../../cts/src/utils/path';
 import { fmtBytes } from '../../cts/src/utils/misc';
 import { C } from '../help';
 import { createLoaderApplication } from '../loader/application';
-import { canonicalEntryAndDir, sourceExtension } from '../utils';
+import { canonicalEntryAndDir, resolveBunEntry, sourceExtension } from '../utils';
 import { CliExit } from '../command-error';
-import { flagsToConfig } from '../config';
+import { flagsToConfig, projectConfig } from '../config';
 import { findProjectConfigDir } from './cache-utils';
-import { effectiveRuntimeFlags, type KernelContext } from '../kernel';
+import { effectiveRuntimeFlags, PRELOAD_PARENT, type KernelContext } from '../kernel';
 
 const console = import.meta.use('console');
 const fs = import.meta.use('fs');
@@ -49,6 +48,7 @@ export async function runPack(
     files: string[],
     commandFlags: Record<string, string | boolean>,
     kernel?: KernelContext,
+    config?: Partial<ConfigOptions>,
 ): Promise<void> {
     const flags = kernel ? effectiveRuntimeFlags(kernel, commandFlags) : commandFlags;
     if (flags['help'] === true || flags['h'] === true) {
@@ -67,9 +67,9 @@ export async function runPack(
     }
 
     const outputDir = cwd();
-    const { entry, dir: entryDir } = canonicalEntryAndDir(file);
-    const projectDir = findProjectConfigDir(entryDir) ?? entryDir;
-    const fileCfg = loadConfigFile(projectDir);
+    const { entry, dir: entryDir } = canonicalEntryAndDir(config?.bun ? resolveBunEntry(file) : file);
+    const projectDir = findProjectConfigDir(entryDir, config?.bun, typeof flags['tsconfig-override'] === 'string') ?? entryDir;
+    const fileCfg = projectConfig(projectDir, flags, config);
     // Precache may populate the shared cache, but lock persistence and
     // lifecycle scripts belong to `cno cache` alone.
     const cfg: Partial<ConfigOptions> = {
@@ -114,10 +114,14 @@ export async function runPack(
         console.error(`${C.warn('⚠')} Pack failed: --ext must be one of ${[...PACK_LANGS].join(', ')}`);
         throw new CliExit(1);
     }
-    const entryLang = explicitExt ?? (extname(entry) === '' ? 'ts' : undefined);
+    const defaultLang = config?.bun ? 'tsx' : 'ts';
+    const entryLang = explicitExt ?? (extname(localEntry) === '' ? defaultLang : undefined);
+    const preloads = config?.bun && kernel
+        ? { parent: joinPaths(outputDir, PRELOAD_PARENT), specifiers: kernel.preloads }
+        : undefined;
     const app = createLoaderApplication(cfg, projectDir, { execution: false });
     try {
-        const manifest = await writePack(app, entry, projectDir, outPath, { entryLang });
+        const manifest = await writePack(app, entry, projectDir, outPath, { entryLang, preloads });
         if (flags['silent'] !== true) {
             const size = fs.stat(outPath).size;
             console.log(`${C.green('✔')} Packed ${Object.keys(manifest.modules).length} modules (${fmtBytes(size)})`);
@@ -150,14 +154,25 @@ function showPackHelp(): void {
     console.log(`
 ${C.bold('USAGE')}
   ${C.cyan('cno pack')} ${C.cyan('<entry>')} [${C.cyan('-o')} ${C.dim('<file.jspack>')}]
+  ${C.cyan('cno pack --bun')} [Bun options] ${C.cyan('<entry>')} [${C.cyan('-o')} ${C.dim('<file.jspack>')}]
 
 ${C.bold('OPTIONS')}
-  ${C.cyan('-o')}, ${C.cyan('--out')} ${C.dim('<path>')}      Output path (default: <entry>.jspack in the current directory)
+  ${C.cyan('-o')}, ${C.cyan('--out')} ${C.dim('<path>')}          Output path (default: <entry>.jspack in the current directory)
   ${C.cyan('--cached-only')}             Refuse dependency downloads
-  ${C.cyan('--cache-dir')} ${C.dim('<path>')}         Override the CTS dependency cache
-  ${C.cyan('--ext')} ${C.dim('<ts|js|tsx|jsx>')}       Language for an extensionless entry (default: ts)
+  ${C.cyan('--cache-dir')} ${C.dim('<path>')}        Override the CTS dependency cache
+  ${C.cyan('--ext')} ${C.dim('<ts|js|tsx|jsx>')}     Language for an extensionless entry (default: ts; Bun: tsx)
   ${C.cyan('--no-oxc')}                  Disable OXC acceleration
   ${C.cyan('--silent')}, ${C.cyan('-q')}              Suppress progress and success output
+
+${C.bold('BUN MODE')}
+  ${C.cyan('--bun')}                     Use bunfig.toml and capture Bun transforms and preloads
+  ${C.cyan('--config')}, ${C.cyan('-c')} ${C.dim('<file.toml>')}  Use a specific bunfig file instead of automatic discovery
+  ${C.cyan('--no-config')}               Skip bunfig loading
+  ${C.cyan('--preload')}, ${C.cyan('-r')} ${C.dim('<module>')}    Append a preload after configured preloads (repeatable)
+
+Place ${C.cyan('--bun')} before Bun options. Start the pack with ${C.cyan('cno run <file.jspack>')}.
+Launch-time ${C.cyan('--preload')} modules run before captured preloads and the entry.
+Run ${C.cyan('cno setup')} on the destination host for Bun builtins.
 
 Only statically discoverable module edges are included. A computed import that
 is absent from the manifest fails at runtime instead of reading the source tree.

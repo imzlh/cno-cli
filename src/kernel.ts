@@ -6,6 +6,8 @@ import setArgs, { type Args } from '../cno/src/utils/args';
 import { flagsFromOptions, optionValues, OPTION_REGISTRY, parseNodeOptions, type Flags, type ParsedCli } from './cli';
 import { CliCommandError } from './command-error';
 import { flagsToConfig, publishWorkerRuntimeConfig } from './config';
+import { CHANNEL_BUN_PORT, publishChannel } from './channels';
+import { setConsoleDepth } from '../cno/src/webapi/console';
 import { loadEnvFiles, readEnv } from './env';
 import { inspectOptions, type InspectOptions } from './inspector/options';
 
@@ -16,12 +18,15 @@ type BridgeModule = Pick<typeof import('./inspector/bridge'), 'installInspectorB
 
 type NodePreload = { kind: 'require' | 'import' | 'loader'; specifier: string };
 
+export const PRELOAD_PARENT = '__cno_preload__.js';
+
 export interface KernelContext {
     readonly config: Partial<ConfigOptions>;
     readonly inspect: InspectOptions | null;
     /** Prefix defaults available to commands. */
     readonly runtimeFlags: Flags;
     readonly preloads: readonly string[];
+    readonly cliPreloads: readonly string[];
     readonly nodePreloads: readonly NodePreload[];
     /** Install globals before constructing the Inspector or compiler. */
     readonly initializeGlobals: () => Promise<void>;
@@ -36,21 +41,27 @@ type KernelCli = Pick<ParsedCli, 'kernelOptions' | 'commandOptions'>;
 /** Prepare common runtime settings exactly once, before dispatching a command. */
 export async function prepareKernel(
     cli: KernelCli,
-    options: { inheritNodeOptions?: boolean } = {},
+    options: { inheritNodeOptions?: boolean; bun?: boolean; bunPreloads?: readonly string[] } = {},
 ): Promise<KernelContext> {
     const runtimeOptions = [...cli.kernelOptions, ...cli.commandOptions].filter(option =>
         OPTION_REGISTRY.get(option.name)?.consumer === 'runtime',
     );
-    loadEnvFiles(optionValues(runtimeOptions, ['env', 'env-file']), message => console.error(`Warning ${message}`));
+    if (options.bun !== true) {
+        loadEnvFiles(optionValues(runtimeOptions, ['env', 'env-file']), message => console.error(`Warning ${message}`));
+    }
 
     // An env file can supply NODE_OPTIONS; validate it before any runtime or
     // Inspector has been started. The CLI registry owns its option grammar too.
-    const nodeOptions = options.inheritNodeOptions === false ? [] : parseNodeOptions(readEnv('NODE_OPTIONS') ?? undefined);
+    const nodeOptions = options.bun || options.inheritNodeOptions === false ? [] : parseNodeOptions(readEnv('NODE_OPTIONS'));
     const commandControls = new Set(cli.commandOptions.map(option => OPTION_REGISTRY.get(option.name)?.consumer));
     const prefixOptions = cli.kernelOptions.filter(option =>
         OPTION_REGISTRY.get(option.name)?.consumer === 'kernel' ||
         (commandControls.has('runtime') && OPTION_REGISTRY.get(option.name)?.prefix),
     );
+    if (options.bun) {
+        prefixOptions.push(...cli.commandOptions.filter(option =>
+            option.name !== 'loader' && OPTION_REGISTRY.get(option.name)?.consumer === 'kernel'));
+    }
     const kernelOptions = [...nodeOptions, ...prefixOptions];
     const kernelFlags = flagsFromOptions(kernelOptions);
     const nodePreloads: NodePreload[] = [];
@@ -60,6 +71,7 @@ export async function prepareKernel(
         }
     }
     const config = flagsToConfig(flagsFromOptions(prefixOptions), flagsFromOptions(nodeOptions));
+    const cliPreloads = optionValues(runtimeOptions, ['preload']);
     return {
         config,
         inspect: inspectOptions(kernelFlags),
@@ -71,7 +83,8 @@ export async function prepareKernel(
             const definition = OPTION_REGISTRY.get(option.name);
             return definition?.consumer === 'runtime' || (definition?.consumer === 'command' && definition.prefix);
         })),
-        preloads: optionValues(runtimeOptions, ['preload']),
+        preloads: options.bunPreloads?.length ? [...options.bunPreloads, ...cliPreloads] : cliPreloads,
+        cliPreloads,
         nodePreloads,
     };
 }
@@ -179,8 +192,12 @@ export async function openKernelRuntime(
                 if (closed) throw new Error('Kernel runtime is closed');
                 try {
                     publishWorkerRuntimeConfig(activeApplication.config);
+                    if (activeApplication.config.bun) {
+                        publishChannel(CHANNEL_BUN_PORT, activeApplication.config.bunPort);
+                        setConsoleDepth(activeApplication.config.consoleDepth);
+                    }
                     if (rawArgs) setArgs(rawArgs);
-                    const parent = joinPaths(cwd(), '__cno_preload__.js');
+                    const parent = joinPaths(cwd(), PRELOAD_PARENT);
                     if (activeApplication.config.polyfill) {
                         try {
                             await runtime.import(resolveFile(resolvePath(activeApplication.config.polyfill)), parent);

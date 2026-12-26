@@ -1,14 +1,27 @@
-import { basename, dirname, extname, joinPaths, normalizePath, pathRoot, toPosixPath, readText, stripJsonc, safeParse, errMsg, matchLatestVersion, latestVersion, compareVersions, log, findLocalBin, WIN_BIN_EXTS, isWindows, hashString, isValidNpmPackageName, isOpaqueNpmDependencyRange, npmDepTarget } from '../../cts/src/utils';
-import { nodeCommandArgv, scanShellCommand, resolveWinBinEntry, resolveUnixBinEntry, taskBinPaths, type CommandSegment } from './shell';
+import {
+    basename, dirname, extname, joinPaths, normalizePath, pathRoot, toPosixPath, readText, stripJsonc, safeParse,
+    errMsg, matchLatestVersion, latestVersion, compareVersions, log, findLocalBin, isWindows, hashString,
+    isValidNpmPackageName, isOpaqueNpmDependencyRange, npmDepTarget,
+} from '../../cts/src/utils';
+import {
+    inspectBinScript, JS_ENTRY_EXT, nodeCommandArgv, scanShellCommand, resolveWinBinEntry, resolveUnixBinScript,
+    taskBinPaths, type CommandSegment,
+} from './shell';
 import { expandArgv, expandRedirectTarget, parseTaskScript, type TaskCommand, type TaskPipeline } from './task-shell';
 import { applyShellBuiltin, shellBuiltinNeedsShell, type ShellSession } from './shell-session';
+import { findProjectRoot, PACKAGE_MANIFESTS } from '../../cts/src/config';
 import { LockStore } from '../../cts/src/lock';
+import { supportsOptionalPackage } from '../../cts/src/resolve/dependencies';
 import { getBinMap, getLookupBinMap, readPkgFresh, resolvePackageBinPath } from '../../cts/src/resolve/pkg';
 import { readEnv } from '../../cts/src/utils/env';
+import type { BunfigRunOptions } from '../bunfig';
+import { tokenizeOptions } from '../cli';
+import { readProjectManifest } from '../loader/project-manifest';
 
 const os = import.meta.use('os');
 const console = import.meta.use('console');
 const fs = import.meta.use('fs');
+const asyncfs = import.meta.use('asyncfs');
 const process = import.meta.use('process');
 const signals = import.meta.use('signals');
 const engine = import.meta.use('engine');
@@ -18,7 +31,6 @@ import.meta.use('streams');     // prerequires
 const taskTerminalSignalNames = [
     'SIGINT', 'SIGQUIT', 'SIGTSTP', 'SIGTTIN', 'SIGTTOU',
 ] as const;
-const JS_ENTRY_EXT = /\.(?:m|c)?js$/i;
 
 interface TaskPackageMetadata {
     path: string;
@@ -52,6 +64,12 @@ interface LoadTasksOptions {
     cacheDir?: string;
     runCwd?: string;
     initCwd?: string;
+    bun?: BunfigRunOptions;
+}
+
+interface TaskRunnerOptions extends LoadTasksOptions {
+    taskSources?: Record<string, TaskSource>;
+    packageMetadata?: TaskPackageMetadata;
 }
 
 // Bin resolver — resolves command names to executable paths
@@ -63,25 +81,32 @@ export interface ResolvedBin {
     binPath: string;
     /** True if we had to fall back to cmd.exe / sh because the wrapper couldn't be parsed */
     fallback: boolean;
+    bun?: boolean;
     /** Short explanation useful for debugging resolver decisions */
     reason?: string;
 }
 
 export function binRunArgv(
-    entry: string,
+    bin: ResolvedBin,
     args: string[],
-    forwardedArgs: string[] = [],
+    forwardedArgs: string[],
+    forceBun = false,
     runOptions: string[] = [],
 ): string[] {
-    const defaults = extname(entry) === '' ? ['--ext=js'] : [];
-    return [os.exePath, ...defaults, ...forwardedArgs, 'run', ...runOptions, entry, ...args];
+    const defaults = extname(bin.entry) === '' ? ['--ext=js'] : [];
+    const bun = forceBun || bin.bun;
+    const prefix = bun ? [...bunRuntimeArgs(forwardedArgs), 'bun'] : forwardedArgs;
+    const options = bun ? bunRuntimeArgs(runOptions) : runOptions;
+    return [os.exePath, ...defaults, ...prefix, 'run', ...options, bin.entry, ...args];
 }
 
 export class BinResolver {
     private readonly cacheDir?: string;
+    private readonly bun: boolean;
 
-    constructor(private lockStore?: LockStore, opts: { cacheDir?: string } = {}) {
+    constructor(private lockStore?: LockStore, opts: { cacheDir?: string; bun?: boolean } = {}) {
         this.cacheDir = opts.cacheDir;
+        this.bun = opts.bun === true;
     }
 
     /** Bin → JS entry; opts.global uses only ~/.cts/npm (no cwd). */
@@ -98,12 +123,15 @@ export class BinResolver {
         const local = findLocalBin(name, cwd);
         if (local) return this.resolveEntry(local);
 
+        const project = this.bun ? findProjectRoot(cwd, PACKAGE_MANIFESTS) : undefined;
+        if (project && readProjectManifest(project).storeRoot) return null;
+
         // 2. Lock bin index
         const lockPath = this.lockStore?.getBin(name);
         if (lockPath) return this.resolveEntry(lockPath.path);
 
         // 3. Cache fallback from direct project deps/devDeps when node_modules is absent.
-        const cached = this.resolveCachedProjectBin(name, cwd);
+        const cached = this.resolveCachedProjectBin(name, this.bun ? project : findProjectRoot(cwd, PACKAGE_MANIFESTS));
         if (cached) return this.resolveEntry(cached);
 
         return null;
@@ -140,12 +168,24 @@ export class BinResolver {
     }
 
     npmPackageSpecifier(name: string): string | null {
-        if (!name.startsWith('npm:') && !isSafeBinCommandName(name)) {
-            return null;
-        }
-        const parsed = parseNpmExecSpec(name);
+        const parsed = parseNpmExecCommand(name);
         if (!parsed) return null;
         return `npm:${parsed.name}@${parsed.version}`;
+    }
+
+    resolveInstalledPackageBin(spec: string, cwd: string): ResolvedBin | null {
+        const parsed = parseNpmExecSpec(spec, false);
+        if (!parsed) return null;
+        let dir = toPosixPath(cwd);
+        const root = pathRoot(dir);
+        for (;;) {
+            const installedDir = joinPaths(dir, 'node_modules', parsed.name);
+            const pkg = readPkgFresh(installedDir);
+            if (pkg) return this.resolvePackageEntry(parsed, installedDir, pkg);
+            const parent = dirname(dir);
+            if (dir === root || parent === dir) return null;
+            dir = parent;
+        }
     }
 
     private resolveNpmSpecifierBin(spec: string): ResolvedBin | null {
@@ -153,11 +193,11 @@ export class BinResolver {
         if (!parsed) return null;
 
         const installedDir = findCachedPackageDir(resolveCacheDir(this.cacheDir), parsed.name, parsed.version);
-        if (!installedDir) return null;
+        return installedDir ? this.resolvePackageEntry(parsed, installedDir) : null;
+    }
 
-        const pkg = readPkgFresh(installedDir);
+    resolvePackageEntry(parsed: NpmExecSpec, installedDir: string, pkg = readPkgFresh(installedDir)): ResolvedBin | null {
         if (!pkg) return null;
-
         const binMap = getLookupBinMap(pkg);
         const binName = parsed.binName ?? defaultBinName(pkg.name ?? parsed.name, binMap);
         if (!binName) return null;
@@ -169,8 +209,7 @@ export class BinResolver {
         return absPath ? this.resolveEntry(absPath) : null;
     }
 
-    private resolveCachedProjectBin(name: string, cwd: string): string | null {
-        const pkgDir = findNearestPackageDir(cwd);
+    private resolveCachedProjectBin(name: string, pkgDir?: string): string | null {
         if (!pkgDir) return null;
         const pkg = readPkgFresh(pkgDir);
         if (!pkg) return null;
@@ -179,14 +218,14 @@ export class BinResolver {
         const cacheDir = resolveCacheDir(this.cacheDir);
         for (const directOnly of [true, false]) {
             for (const deps of [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies]) {
-                const bin = findCachedBinInDeps(name, cacheDir, deps, directOnly);
+                const bin = findCachedBinInDeps(name, cacheDir, deps, directOnly, this.bun && deps === pkg.optionalDependencies);
                 if (bin) return bin;
             }
         }
         return null;
     }
 
-    private resolveCachedGlobalBin(name: string): ResolvedBin | null {
+    resolveCachedGlobalBin(name: string): ResolvedBin | null {
         const npmDir = joinPaths(resolveCacheDir(this.cacheDir), 'npm');
         let entries: string[] = [];
         try {
@@ -224,38 +263,24 @@ export class BinResolver {
     }
 
     /** Unwrap .cmd/sh bin to JS entry; else run via shell. */
-    private resolveEntry(binPath: string): ResolvedBin {
+    resolveEntry(binPath: string): ResolvedBin {
         // Symlinked bins (soft store / node_modules/.bin → ~/.cts/npm/…) must
         // resolve relative requires against the real package dir, not the link.
         const realBin = realpathQuiet(binPath);
         const isNodeModulesBin = toPosixPath(binPath).includes('/node_modules/.bin/');
 
+        if (/\.(?:cmd|bat)$/i.test(realBin)) {
+            const entry = resolveWinBinEntry(realBin);
+            if (entry) return { ...inspectBinScript(realpathQuiet(entry)), binPath, fallback: false, reason: 'win-cmd-entry' };
+            return { entry: realBin, binPath, fallback: true, reason: 'unparsed-win-cmd' };
+        }
         if (isNodeModulesBin) {
-            if (isWindows) {
-                // Find the .cmd/.bat file
-                let cmdPath: string | null = null;
-                if (realBin.toLowerCase().endsWith('.cmd') || realBin.toLowerCase().endsWith('.bat')) {
-                    cmdPath = binPath;
-                } else {
-                    for (const ext of WIN_BIN_EXTS) {
-                        const c = binPath + ext;
-                        if (fs.exists(c)) { cmdPath = c; break; }
-                    }
-                }
-                if (cmdPath) {
-                    const entry = resolveWinBinEntry(cmdPath);
-                    if (entry) return { entry: realpathQuiet(entry), binPath: cmdPath, fallback: false, reason: 'win-cmd-entry' };
-                    // Can't parse the .cmd — fall back to cmd.exe
-                    return { entry: cmdPath, binPath: cmdPath, fallback: true, reason: 'unparsed-win-cmd' };
-                }
-                // No .cmd/.bat found for this node_modules/.bin entry —
-                // the extensionless file might be a raw JS script with a shebang
-                const entry = resolveUnixBinEntry(binPath);
-                if (entry) return { entry: realpathQuiet(entry), binPath, fallback: false, reason: 'win-posix-shim-entry' };
-            } else {
-                // Unix: parse shebang / wrapper for real JS entry
-                const entry = resolveUnixBinEntry(binPath);
-                if (entry) return { entry: realpathQuiet(entry), binPath, fallback: false, reason: 'unix-shim-entry' };
+            const script = resolveUnixBinScript(binPath);
+            if (script) {
+                const reason = isWindows ? 'win-posix-shim-entry' : 'unix-shim-entry';
+                return { ...script, entry: realpathQuiet(script.entry), binPath, fallback: false, reason };
+            }
+            if (!isWindows) {
                 // Direct symlink to package bin (no wrapper text) — use realpath.
                 if (JS_ENTRY_EXT.test(realBin)) {
                     return { entry: realBin, binPath, fallback: false, reason: 'unix-symlink-js' };
@@ -268,12 +293,12 @@ export class BinResolver {
         // Lock/cache bin path (not in node_modules/.bin) — try to resolve JS entry
         // from the path itself (it might be a direct JS file or node shebang).
         if (JS_ENTRY_EXT.test(realBin)) {
-            return { entry: realBin, binPath, fallback: false, reason: 'direct-js' };
+            return { ...inspectBinScript(realBin), binPath, fallback: false, reason: 'direct-js' };
         }
         // Shebang parsing is pure text work; run it on every platform — Windows
         // cannot exec these and the cmd /c fallback reports "not recognized".
-        const entry = resolveUnixBinEntry(binPath);
-        if (entry) return { entry: realpathQuiet(entry), binPath, fallback: false, reason: 'direct-node-shebang' };
+        const script = resolveUnixBinScript(binPath);
+        if (script) return { ...script, entry: realpathQuiet(script.entry), binPath, fallback: false, reason: 'direct-shebang' };
 
         // Unknown — run as-is, likely will fallback to cmd.exe or chmod
         return { entry: realBin, binPath, fallback: true, reason: 'unknown-non-js' };
@@ -293,7 +318,12 @@ interface NpmExecSpec {
     binName?: string;
 }
 
-function parseNpmExecSpec(raw: string): NpmExecSpec | null {
+export function parseNpmExecCommand(name: string): NpmExecSpec | null {
+    if (!name.startsWith('npm:') && !isSafeBinCommandName(name)) return null;
+    return parseNpmExecSpec(name);
+}
+
+function parseNpmExecSpec(raw: string, allowVersion = true): NpmExecSpec | null {
     let rest = raw.startsWith('npm:') ? raw.slice(4) : raw;
     while (rest.startsWith('/')) rest = rest.slice(1);
     if (!rest) return null;
@@ -310,6 +340,7 @@ function parseNpmExecSpec(raw: string): NpmExecSpec | null {
     let version = 'latest';
     let binName: string | undefined;
     if (at !== -1 && (slash === -1 || at < slash)) {
+        if (!allowVersion) return null;
         name = rest.slice(0, at);
         const after = rest.slice(at + 1);
         const binStart = after.indexOf('/');
@@ -364,20 +395,6 @@ function resolveCacheDir(override?: string): string {
     return joinPaths(home, '.cts');
 }
 
-function findNearestPackageDir(start: string): string | null {
-    let dir = toPosixPath(start);
-    const root = pathRoot(dir);
-    while (true) {
-        const pkgPath = joinPaths(dir, 'package.json');
-        if (fs.exists(pkgPath)) return dir;
-        if (dir === root) break;
-        const up = dirname(dir);
-        if (up === dir) break;
-        dir = up;
-    }
-    return null;
-}
-
 /** Warm pin written by NpmHandler for opaque URL/github installs. */
 function readUrlRangePin(npmDir: string, name: string, url: string): string | null {
     try {
@@ -389,7 +406,7 @@ function readUrlRangePin(npmDir: string, name: string, url: string): string | nu
     }
 }
 
-function findCachedPackageDir(cacheDir: string, pkgName: string, range: string): string | null {
+export function findCachedPackageDir(cacheDir: string, pkgName: string, range: string): string | null {
     const npmDir = joinPaths(cacheDir, 'npm');
     const slash = pkgName.indexOf('/');
     const scoped = pkgName.startsWith('@') && slash !== -1;
@@ -440,6 +457,7 @@ function findCachedBinInDeps(
     cacheDir: string,
     deps: Record<string, string> | undefined,
     directOnly: boolean,
+    optional: boolean,
 ): string | null {
     if (!deps) return null;
     for (const pkgName in deps) {
@@ -450,7 +468,7 @@ function findCachedBinInDeps(
         const installedDir = findCachedPackageDir(cacheDir, dependency.name, dependency.range);
         if (!installedDir) continue;
         const cachedPkg = readPkgFresh(installedDir);
-        if (!cachedPkg) continue;
+        if (!cachedPkg || (optional && !supportsOptionalPackage(dependency.name, cachedPkg))) continue;
         const relPath = getLookupBinMap(cachedPkg)[binName];
         if (!relPath) continue;
         const absPath = resolvePackageBinPath(installedDir, relPath);
@@ -547,20 +565,44 @@ export function taskShellEnv(env: Record<string, string>, cwd: string): Record<s
     return merged;
 }
 
-/**
- * Shell fallback argv. The POSIX wrappers keep `node`/`deno` task commands on this
- * cno executable, so `forwardedArgs` apply to grandchildren too.
- */
-export function taskShellArgv(script: string, forwardedArgs: string[] = []): string[] {
+function bunRuntimeArgs(forwardedArgs: string[]): string[] {
+    if (!forwardedArgs.some(token => token === '--config' || token.startsWith('--config='))) return forwardedArgs;
+    return tokenizeOptions(forwardedArgs).flatMap(option => option.name === 'config' ? [] : option.tokens);
+}
+
+export function taskShellArgv(script: string, forwardedArgs: string[] = [], bun?: BunfigRunOptions): string[] {
     if (isWindows) return [readEnv('ComSpec') ?? readEnv('COMSPEC') ?? 'cmd.exe', '/c', script];
     // Keep the foreground shell alive until the leaf decides whether a
     // terminal signal was handled or should become exit 128 + signal.
     const signalNumbers = availableTaskSignalNumbers(taskTerminalSignalNames);
     const trapSignals = signalNumbers.length ? signalNumbers.join(' ') : 'INT QUIT TSTP';
-    const runtime = quoteShellArg(os.exePath);
-    const runtimeArgs = joinQuotedArgs(forwardedArgs);
-    const invoke = runtimeArgs.length > 0 ? `${runtime} ${runtimeArgs}` : runtime;
-    return ['sh', '-c', `trap ':' ${trapSignals}\nnode() { ${invoke} "$@"; }\ndeno() { ${invoke} "$@"; }\n${script}`];
+    const invoke = joinQuotedArgs([os.exePath, ...forwardedArgs]);
+    const node = bun?.bun ? 'bun' : invoke;
+    return ['sh', '-c', `trap ':' ${trapSignals}\nnode() { ${node} "$@"; }\ndeno() { ${invoke} "$@"; }\n${script}`];
+}
+
+async function runSystemShell(script: string, session: ShellSession, forwardedArgs: string[], bun?: BunfigRunOptions): Promise<number> {
+    const argv = taskShellArgv(script, forwardedArgs, bun);
+    if (!bun || isWindows) return rawExec(argv, session.env, session.cwd);
+
+    const dir = await asyncfs.makeTempDir(joinPaths(os.tmpDir, 'cno-bun-run-XXXXXX'));
+    const names = bun.bun ? ['bun', 'bunx', 'node'] : ['bun', 'bunx'];
+    try {
+        const invoke = joinQuotedArgs([os.exePath, ...bunRuntimeArgs(forwardedArgs), 'bun']);
+        for (const name of names) {
+            const shim = `#!/bin/sh\nexec ${invoke}${name === 'bunx' ? ' x' : ''} "$@"\n`;
+            fs.writeFile(joinPaths(dir, name), engine.encodeString(shim), 0o700);
+        }
+        const env = { ...session.env, PATH: dir + ':' + session.env.PATH };
+        return await rawExec(argv, env, session.cwd);
+    } finally {
+        for (const name of names) {
+            try { fs.unlink(joinPaths(dir, name)); } catch {}
+        }
+        try { fs.rmdir(dir); } catch (error) {
+            log.warn('task', () => `Bun PATH cleanup failed: ${errMsg(error)}`);
+        }
+    }
 }
 
 interface InternalCommandResult {
@@ -597,23 +639,28 @@ function splitTaskAssignments(argv: string[]): { assignments: Record<string, str
     return { assignments, argv: argv.slice(index) };
 }
 
+function runtimeTaskArgv(bin: string, args: string[], forwardedArgs: string[], bun?: BunfigRunOptions): string[] | null {
+    if (bin === 'node') return nodeCommandArgv(args, os.exePath, bun?.bun ? [...bunRuntimeArgs(forwardedArgs), 'bun'] : forwardedArgs);
+    if (bin === 'bun') return [os.exePath, ...bunRuntimeArgs(forwardedArgs), 'bun', ...args];
+    if (bin === 'bunx') return [os.exePath, ...bunRuntimeArgs(forwardedArgs), 'bun', 'x', ...args];
+    if (bin === 'deno' && args[0] === 'run') {
+        return [os.exePath, ...forwardedArgs, 'run', ...stripDenoRunFlags(args.slice(1))];
+    }
+    if (bin === 'deno' || bin === 'cno') return [os.exePath, ...forwardedArgs, ...args];
+    return null;
+}
+
 function resolveInternalTaskArgv(
     argv: string[],
     resolver: BinResolver,
     session: ShellSession,
     forwardedArgs: string[],
+    bun?: BunfigRunOptions,
 ): string[] {
     const bin = argv[0] ?? '';
     const args = argv.slice(1);
-    if (bin === 'node') return nodeCommandArgv(args, os.exePath, forwardedArgs);
-    if (bin === 'deno' && args[0] === 'run') {
-        const stripped = stripDenoRunFlags(args.slice(1));
-        return [os.exePath, ...forwardedArgs, 'run', ...stripped];
-    }
-    // Other Deno subcommands (for example `deno serve`) are runtime CLI
-    // commands too. Resolve the command name directly instead of letting the
-    // child search PATH, where it could select a host Deno or a shim.
-    if (bin === 'deno' || bin === 'cno') return [os.exePath, ...forwardedArgs, ...args];
+    const runtime = runtimeTaskArgv(bin, args, forwardedArgs, bun);
+    if (runtime) return runtime;
     const resolved = resolver.resolve(bin, session.cwd);
     if (!resolved) return argv;
     if (resolved.fallback) {
@@ -621,7 +668,7 @@ function resolveInternalTaskArgv(
             ? [readEnv('ComSpec') ?? readEnv('COMSPEC') ?? 'cmd.exe', '/d', '/s', '/c', resolved.binPath, ...args]
             : [resolved.binPath, ...args];
     }
-    return binRunArgv(resolved.entry, args, [`--lock-dir=${session.cwd}`, ...forwardedArgs]);
+    return binRunArgv(resolved, args, [`--lock-dir=${session.cwd}`, ...forwardedArgs], bun?.bun);
 }
 
 async function readTaskPipe(pipe: CModuleProcess.Pipe): Promise<Uint8Array> {
@@ -658,6 +705,7 @@ async function executeInternalTaskCommand(
     session: ShellSession,
     resolver: BinResolver,
     forwardedArgs: string[],
+    bun?: BunfigRunOptions,
 ): Promise<InternalCommandResult> {
     const expanded = expandArgv(command, session.env);
     const { assignments, argv } = splitTaskAssignments(expanded);
@@ -679,7 +727,7 @@ async function executeInternalTaskCommand(
             }
 
             const childEnv = { ...session.env, ...assignments };
-            const concrete = resolveInternalTaskArgv(argv, resolver, session, forwardedArgs);
+            const concrete = resolveInternalTaskArgv(argv, resolver, session, forwardedArgs, bun);
             const child = process.spawn(concrete, {
                 stdin: input === undefined ? 'inherit' : 'pipe',
                 stdout: captureOutput ? 'pipe' : redirectFd ?? 'inherit',
@@ -709,6 +757,7 @@ async function executeInternalTaskPipeline(
     session: ShellSession,
     resolver: BinResolver,
     forwardedArgs: string[],
+    bun?: BunfigRunOptions,
 ): Promise<number> {
     let input: Uint8Array | undefined;
     let code = 0;
@@ -723,7 +772,7 @@ async function executeInternalTaskPipeline(
             }
             : session;
         const result = await executeInternalTaskCommand(
-            pipeline.commands[i]!, input, capture, stageSession, resolver, forwardedArgs,
+            pipeline.commands[i]!, input, capture, stageSession, resolver, forwardedArgs, bun,
         );
         stageSession.status = code = result.code;
         if (stageSession.exitCode !== undefined) {
@@ -742,6 +791,7 @@ async function executeInternalTaskShell(
     cwd: string,
     resolver: BinResolver,
     forwardedArgs: string[],
+    bun?: BunfigRunOptions,
 ): Promise<number> {
     const session: ShellSession = {
         cwd,
@@ -753,7 +803,7 @@ async function executeInternalTaskShell(
         const shouldRun = previousOp === undefined || previousOp === ';'
             || (previousOp === '&&' && code === 0)
             || (previousOp === '||' && code !== 0);
-        if (shouldRun) code = await executeInternalTaskPipeline(pipeline, session, resolver, forwardedArgs);
+        if (shouldRun) code = await executeInternalTaskPipeline(pipeline, session, resolver, forwardedArgs, bun);
         if (session.exitCode !== undefined) return session.exitCode;
         previousOp = pipeline.op;
     }
@@ -788,22 +838,23 @@ async function execCommand(
     extraArgs: string[],
     resolver: BinResolver,
     forwardedArgs: string[] = [],
+    bun?: BunfigRunOptions,
 ): Promise<number> {
     const fullScript = shellCommand(cmd, extraArgs);
     // cmd.exe expands %NAME% even inside quotes. Our internal subset supports
     // the portable $NAME syntax only, so keep percent-based task scripts on
     // the real platform shell instead of treating the marker as plain text.
     const requiresWindowsShell = isWindows && fullScript.includes('%');
-    if (isWindows && !requiresWindowsShell) {
+    if ((isWindows || bun?.shell === 'bun') && !requiresWindowsShell) {
         const internal = parseTaskScript(fullScript);
-        if (internal) return executeInternalTaskShell(internal, env, cwd, resolver, forwardedArgs);
+        if (internal) return executeInternalTaskShell(internal, env, cwd, resolver, forwardedArgs, bun);
     }
     const { segments, needsShell } = scanShellCommand(cmd);
     const session: ShellSession = { cwd, env: taskShellEnv(env, cwd) };
     const last = segments[segments.length - 1];
     if (last) last.args.push(...extraArgs);
     if (needsShell || requiresWindowsShell || hasShellOnlySyntax(segments, session.env)) {
-        return rawExec(taskShellArgv(fullScript, forwardedArgs), session.env, session.cwd);
+        return runSystemShell(fullScript, session, forwardedArgs, bun);
     }
     if (!segments.length) return 0;
 
@@ -814,21 +865,12 @@ async function execCommand(
         const allArgs = seg.args;
         const applied = applyShellBuiltin([seg.bin, ...allArgs], session);
         if (applied !== null) return applied;
-        if (seg.bin === 'deno' || seg.bin === 'cno') {
-            const command = seg.args[0];
-            if (seg.bin === 'deno' && command === 'run') {
-                const args = stripDenoRunFlags(seg.args.slice(1));
-                if (!args.length) {
-                    console.error('[task] `deno run` with no entry file');
-                    return 1;
-                }
-                return rawExec([os.exePath, ...forwardedArgs, command, ...args], session.env, session.cwd);
+        const argv = runtimeTaskArgv(seg.bin, allArgs, forwardedArgs, bun);
+        if (argv) {
+            if (seg.bin === 'deno' && allArgs[0] === 'run' && argv.length === forwardedArgs.length + 2) {
+                console.error('[task] `deno run` with no entry file');
+                return 1;
             }
-            return rawExec([os.exePath, ...forwardedArgs, ...allArgs], session.env, session.cwd);
-        }
-
-        if (seg.bin === 'node') {
-            const argv = nodeCommandArgv(allArgs, os.exePath, forwardedArgs);
             return rawExec(argv, session.env, session.cwd);
         }
 
@@ -846,10 +888,11 @@ async function execCommand(
                 }
                 return rawExec([resolved.binPath, ...allArgs], session.env, session.cwd);
             }
-            return rawExec(binRunArgv(resolved.entry, allArgs, [`--lock-dir=${session.cwd}`, ...forwardedArgs]), session.env, session.cwd);
+            const binArgs = binRunArgv(resolved, allArgs, [`--lock-dir=${session.cwd}`, ...forwardedArgs], bun?.bun);
+            return rawExec(binArgs, session.env, session.cwd);
         }
 
-        return rawExec(taskShellArgv(fallbackScript, forwardedArgs), session.env, session.cwd);
+        return runSystemShell(fallbackScript, session, forwardedArgs, bun);
     };
 
     // Pipeline: && / || / ; on previous segment (unsupported ops already rejected).
@@ -989,23 +1032,30 @@ export class TaskRunner {
     private readonly forwardedArgs: string[];
     private readonly taskSources: Record<string, TaskSource>;
     private readonly packageMetadata?: TaskPackageMetadata;
+    private readonly bun?: BunfigRunOptions;
     private readonly done = new Set<string>();
     private readonly running = new Set<string>();  // cycle detection
 
-    constructor(tasks: Record<string, TaskDef>, cwd: string, lockStore: LockStore, options?: { forwardedArgs?: string[]; configPath?: string; cacheDir?: string; taskSources?: Record<string, TaskSource>; initCwd?: string; packageMetadata?: TaskPackageMetadata }) {
+    constructor(tasks: Record<string, TaskDef>, cwd: string, lockStore: LockStore, options?: TaskRunnerOptions) {
         this.tasks = tasks;
         this.cwd   = cwd;
         this.initCwd = options?.initCwd ?? cwd;
-        this.resolver = new BinResolver(lockStore, { cacheDir: options?.cacheDir });
+        this.resolver = new BinResolver(lockStore, { cacheDir: options?.cacheDir, bun: !!options?.bun });
         this.forwardedArgs = options?.forwardedArgs?.slice() ?? [];
         if (options?.cacheDir) this.forwardedArgs.push(`--cache-dir=${options.cacheDir}`);
-        if (options?.configPath) this.forwardedArgs.push(`--config=${options.configPath}`);
+        this.bun = options?.bun;
+        if (options?.configPath && !this.bun) this.forwardedArgs.push(`--config=${options.configPath}`);
         this.taskSources = options?.taskSources ?? {};
         this.packageMetadata = options?.packageMetadata;
     }
 
     list(): void {
         const names = Object.keys(this.tasks);
+        if (this.bun) {
+            console.log(`package.json scripts (${names.length} found):`);
+            for (const name of names) console.log(`  $ bun run ${name}\n    ${this.tasks[name]}\n`);
+            return;
+        }
         if (!names.length) {
             console.log('  \x1b[2mNo tasks defined in this config.\x1b[0m');
             return;
@@ -1030,7 +1080,7 @@ export class TaskRunner {
 
     /** Exact name or Deno-style task globs (`*` → `.*`, anchored). */
     matchNames(pattern: string): string[] {
-        if (!pattern.includes('*')) {
+        if (this.bun || !pattern.includes('*')) {
             return Object.hasOwn(this.tasks, pattern) ? [pattern] : [];
         }
         const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, character => character === '*' ? '.*' : `\\${character}`);
@@ -1063,10 +1113,9 @@ export class TaskRunner {
 
         const command = typeof def === 'string' ? def : def.command;
         const deps    = typeof def === 'string' ? [] : (def.dependencies ?? []);
-        const inheritedInitCwd = os.environ().INIT_CWD;
         const isPackageTask = Object.hasOwn(this.taskSources, name) && this.taskSources[name] === 'package';
         const env     = {
-            INIT_CWD: inheritedInitCwd ?? this.initCwd,
+            ...(this.bun ? { npm_config_local_prefix: os.cwd } : { INIT_CWD: readEnv('INIT_CWD') ?? this.initCwd }),
             ...(isPackageTask && this.packageMetadata
                 ? packageTaskEnv(this.packageMetadata, name, command)
                 : {}),
@@ -1074,7 +1123,7 @@ export class TaskRunner {
         };
 
         // Validate: empty command string
-        if (!command || !command.trim()) {
+        if (!command || (!this.bun && !command.trim())) {
             console.error(`\x1b[31m✖ Task \x1b[36m${name}\x1b[0m\x1b[31m has an empty command\x1b[0m`);
             return 1;
         }
@@ -1104,12 +1153,16 @@ export class TaskRunner {
             }
         }
 
-        log.debug('task', () => `\n\x1b[32m$ ${command}\x1b[0m`);
+        if (!this.bun) log.debug('task', () => `\n\x1b[32m$ ${command}\x1b[0m`);
+        else if (!this.bun.silent) console.error(`$ ${shellCommand(command, extraArgs)}`);
         // Only pass extra args to the leaf task, not to dependencies
-        const code = await execCommand(command, env, this.cwd, extraArgs, this.resolver, this.forwardedArgs);
+        const code = await execCommand(command, env, this.cwd, extraArgs, this.resolver, this.forwardedArgs, this.bun);
         if (code === 0) this.done.add(name);
-        if (code !== 0) console.error(`\x1b[31m✖ Task \x1b[36m${name}\x1b[0m\x1b[31m exited with code ${code}\x1b[0m`);
-        if (code !== 0) return code;
+        if (code !== 0) {
+            if (!this.bun) console.error(`\x1b[31m✖ Task \x1b[36m${name}\x1b[0m\x1b[31m exited with code ${code}\x1b[0m`);
+            else if (!this.bun.silent) console.error(`error: script "${name}" exited with code ${code}`);
+            return code;
+        }
 
         if (includeLifecycle && isPackageTask) {
             const postName = `post${name}`;
@@ -1129,6 +1182,7 @@ export class TaskRunner {
 
     /** Ad-hoc shell for `cno task --eval <script>` (specs/task/eval). */
     async runEval(script: string, extraArgs: string[] = []): Promise<number> {
+        if (this.bun) return execCommand(script, {}, this.cwd, extraArgs, this.resolver, this.forwardedArgs, this.bun);
         if (!script || !String(script).trim()) {
             console.error('error: [TASK] must be specified when using --eval');
             return 1;
@@ -1146,7 +1200,7 @@ interface TaskConfig {
     packageMetadata?: TaskPackageMetadata;
 }
 
-function mergeTaskConfig(configPath: string, merged: TaskConfig, explicit: boolean): boolean {
+function mergeTaskConfig(configPath: string, merged: TaskConfig, explicit: boolean, bun?: BunfigRunOptions): boolean {
     if (!fs.exists(configPath)) return false;
     try {
         const source: TaskSource = basename(configPath) === 'package.json' ? 'package' : 'deno';
@@ -1161,10 +1215,12 @@ function mergeTaskConfig(configPath: string, merged: TaskConfig, explicit: boole
             };
         }
         const tasks = source === 'package' ? config?.scripts : config.tasks;
+        if (bun && (!tasks || typeof tasks !== 'object' || Array.isArray(tasks))) return false;
         // Discovery stops at an object field, including an empty one. An explicit
         // config retains Object.entries coercion and must produce tasks below.
         if (!explicit && (!tasks || typeof tasks !== 'object')) return false;
         for (const [name, command] of Object.entries(tasks ?? {})) {
+            if (bun && (typeof command !== 'string' || !command)) continue;
             merged.tasks[name] = source === 'package' ? String(command) : command;
             merged.taskSources[name] = source;
         }
@@ -1184,7 +1240,7 @@ function taskRunnerForConfigs(
     const merged: TaskConfig = { tasks: Object.create(null), taskSources: Object.create(null) };
     let configPath = '';
     for (const path of configPaths) {
-        if (mergeTaskConfig(path, merged, !!options.configPath)) configPath = path;
+        if (mergeTaskConfig(path, merged, !!options.configPath, options.bun)) configPath = path;
     }
     if (!configPath || (options.configPath && !Object.keys(merged.tasks).length)) return null;
     const runCwd = options.runCwd ?? dirname(configPath);

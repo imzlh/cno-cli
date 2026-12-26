@@ -1,21 +1,22 @@
-import { loadConfigFile } from '../../cts/src/config';
 import { formatError } from '../../cts/src/errors';
 import { PayloadKind } from '../../cts/src/model/module';
-import { loadPack } from '../../cts/src/pack/reader';
+import { PackSession } from '../../cts/src/pack/reader';
 import { BinResolver } from '../tasks';
 import { log } from '../../cts/src/utils/log';
 import { errMsg } from '../../cts/src/utils/misc';
-import { dirname, extname, fileUrlToPath, resolvePath, schemeId, toFileUrl } from '../../cts/src/utils/path';
-import type { ConfigOptions } from '../../cts/src/types';
+import { extname, fileUrlToPath, isAbsolute, joinPaths, resolvePath, schemeId, toFileUrl, toHostPath } from '../../cts/src/utils/path';
+import { ModuleOperation, type ConfigOptions } from '../../cts/src/types';
 import { dispatchLoadEvent } from '../../cts/src/runtime/event-mux';
 import { canonicalEntryAndDir, entryUrl, hasUrlScheme, sourceExtension } from '../utils';
 import { CliCommandError } from '../command-error';
 import type { Args } from '../../cno/src/utils/args';
-import { flagsToConfig } from '../config';
+import { flagsToConfig, projectConfig } from '../config';
 import { publishChannel, CHANNEL_MAIN_SCRIPT } from '../channels';
 import { applyLocationFlag, effectiveRuntimeFlags, openKernelRuntime, type KernelContext, type KernelRuntime } from '../kernel';
 import type { LoaderApplication } from '../loader/application';
 import { CacheWorkflow } from '../loader/cache-workflow';
+import { BUN_PACK_MAIN, bunPackConditions } from '../loader/pack-bun';
+import { createBunEntryHandler } from './bun-entry';
 
 const os = import.meta.use('os');
 const console = import.meta.use('console');
@@ -30,8 +31,7 @@ interface RunOpts {
     kernel: KernelContext;
     config?: Partial<ConfigOptions>;
     configPath?: string;
-    /** When false, import.meta.main stays false (Deno.test modules). Default true. */
-    asMain?: boolean;
+    test?: boolean;
     /** Called after the entry has evaluated, while its module namespace is live. */
     onEvaluated?: (namespace: Record<string, unknown>) => void | Promise<void>;
 }
@@ -85,22 +85,21 @@ export async function runFile(opts: RunOpts): Promise<void> {
     const isStdin = opts.file === '-';
     const flags = effectiveRuntimeFlags(opts.kernel, opts.flags);
     const explicitExt = sourceExtension(flags.ext);
-    const sourceLang = explicitExt ?? 'ts';
+    const sourceLang = explicitExt ?? (opts.config?.bun ? 'tsx' : 'ts');
     applyLocationFlag(flags);
     const { entry, dir } = isStdin
-        ? { entry: `${os.cwd}/$deno$stdin.${sourceLang}`, dir: os.cwd }
+        ? { entry: joinPaths(os.cwd, opts.config?.bun ? '[stdin]' : `$deno$stdin.${sourceLang}`), dir: os.cwd }
         : canonicalEntryAndDir(opts.file);
     const entryPath = schemeId(entry) === 'file' ? fileUrlToPath(entry) : entry;
     const isPack = !isStdin && extname(entryPath).toLowerCase() === '.jspack';
     // Packs contain their own graph and must not inherit project settings.
     const configPath = opts.configPath ?? (typeof flags.config === 'string' ? resolvePath(flags.config) : undefined);
-    const fileCfg = isPack ? {} : loadConfigFile(configPath ? dirname(configPath) : dir, configPath);
+    const fileCfg = isPack ? opts.config : projectConfig(dir, flags, opts.config, configPath);
     const cliCfg  = flagsToConfig(flags);
     cliCfg.ignoreScripts = true;
 
     const cfg: Partial<ConfigOptions> = {
         ...fileCfg,
-        ...opts.config,
         ...opts.kernel.config,
         ...cliCfg,
     };
@@ -109,10 +108,28 @@ export async function runFile(opts: RunOpts): Promise<void> {
 
     let session: KernelRuntime | undefined;
     try {
-        session = await openKernelRuntime(opts.kernel, entry, cfg, dir);
+        const pack = isPack ? PackSession.open(entryPath) : undefined;
+        const packedConditions = pack && bunPackConditions(pack.manifest.entry);
+        if (packedConditions) {
+            cfg.bun = true;
+            cfg.conditions ??= packedConditions;
+        }
+        const kernel = packedConditions ? { ...opts.kernel, preloads: opts.kernel.cliPreloads } : opts.kernel;
+        session = await openKernelRuntime(kernel, entry, cfg, dir);
         const { application } = session;
         const { runtime, resolver } = application;
-        await session.initialize(opts.rawArgs);
+        const asMain = !opts.test || !!opts.config?.bun;
+        const handleEntry = opts.onEvaluated ?? (cfg.bun && !opts.test ? createBunEntryHandler() : undefined);
+        const parent = `${os.cwd}/<entry>`;
+        pack?.install(resolver);
+        const main = pack && packedConditions ? await runtime.resolveAsync(BUN_PACK_MAIN, pack.manifest.entry, {
+            operation: ModuleOperation.DynamicImport,
+        }) : undefined;
+        publishChannel(CHANNEL_MAIN_SCRIPT, entryUrl(main?.specPath ?? pack?.manifest.entry ?? entry));
+        if (main && asMain) runtime.setEntry(main);
+        const rawArgs = cfg.bun && !isStdin && isAbsolute(entryPath)
+            ? { ...opts.rawArgs, entry: toHostPath(entryPath) } : opts.rawArgs;
+        await session.initialize(rawArgs);
         if (!isPack && (flags['precache'] || flags['reload'])) {
             try {
                 await new CacheWorkflow(application).scan([entry], dir);
@@ -121,24 +138,18 @@ export async function runFile(opts: RunOpts): Promise<void> {
             }
         }
 
-        const asMain = opts.asMain !== false;
-        const parent = `${os.cwd}/<entry>`;
         let namespace: Record<string, unknown>;
-        if (isPack) {
-            const packStarted = Date.now();
-            const { manifest } = loadPack(entryPath, resolver);
+        if (pack) {
             const preparedAt = Date.now();
-            publishChannel(CHANNEL_MAIN_SCRIPT, entryUrl(manifest.entry));
-            namespace = asMain
-                ? await runtime.evaluateEntry(manifest.entry, parent)
-                : await runtime.evaluate(await runtime.resolveAsync(manifest.entry, parent));
-            log.debug('pack', () => `prepare=${preparedAt - packStarted}ms evaluate=${Date.now() - preparedAt}ms`);
+            const start = await runtime.resolveAsync(pack.manifest.entry, parent);
+            if (asMain && !main) runtime.setEntry(start);
+            namespace = await runtime.evaluate(start);
+            if (main) namespace = await runtime.evaluate(main);
+            log.debug('pack', () => `prepare=${pack.stats.totalMs}ms evaluate=${Date.now() - preparedAt}ms`);
         } else {
-            publishChannel(CHANNEL_MAIN_SCRIPT, entryUrl(entry));
             const resolved = isStdin ? { entry, npmBin: false } : resolveNpmRunEntry(application, entry, dir);
             const runEntry = resolved.entry;
             const npmBinSourceEntry = resolved.npmBin && extname(runEntry) === '';
-            // Extensionless local files default to TypeScript; URL-like entries use the normal loader.
             if (isStdin) {
                 const source = await readStdinSource();
                 const options = { lang: sourceLang, localPath: runEntry };
@@ -157,7 +168,7 @@ export async function runFile(opts: RunOpts): Promise<void> {
         }
         // Native EV_LOAD covers the C bootstrap rather than the user entry.
         // Dispatch after successful evaluation; this is idempotent for cno test.
-        await opts.onEvaluated?.(namespace);
+        await handleEntry?.(namespace);
         dispatchLoadEvent();
         resolver.flushLock();
     } catch (e) {

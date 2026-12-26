@@ -3,14 +3,14 @@ import type { SourceLocation } from '../../cts/src/load/providers';
 import type { SourceAnalysisHint } from '../../cts/src/import-scanner';
 import { PayloadKind } from '../../cts/src/model/module';
 import type { ModuleResolver } from '../../cts/src/resolve';
-import { materializeNodeModules } from './linker';
+import { bunCacheProjection, materializeNodeModules } from './linker';
 import { isTypeDecl } from '../../cts/src/resolve/protocols/base';
 import { ModuleOperation, type FileKind } from '../../cts/src/types';
 import { errMsg, log, npmNameVersion, PrecacheProgress, yieldEventLoop } from '../../cts/src/utils';
 import type { LoaderApplication } from './application';
 import { runInstallScripts } from './lifecycle';
 
-export type CacheWorkflowOptions = Pick<LoaderApplication, 'config' | 'resolver' | 'runtime' | 'oxc'>;
+export type CacheWorkflowOptions = Pick<LoaderApplication, 'config' | 'resolver' | 'runtime' | 'loader' | 'transformer' | 'oxc'>;
 
 export interface CacheScanOptions extends DepScannerOptions {
     /** Pack scans can defer compilation until canonical pack identities exist. */
@@ -74,9 +74,10 @@ export class CacheWorkflow {
             config,
             progress,
             config.enableOxc ? this.options.oxc : null,
-            options.prepare === false ? options : {
+            {
                 ...options,
-                onSourceAnalysis: (specPath, analysis) => {
+                jsx: config.bun ? this.options : undefined,
+                onSourceAnalysis: options.prepare === false ? options.onSourceAnalysis : (specPath, analysis) => {
                     analyses.set(specPath, analysis);
                     options.onSourceAnalysis?.(specPath, analysis);
                 },
@@ -84,48 +85,58 @@ export class CacheWorkflow {
         );
         let failed = false;
         try {
-            let result = await scanner.scanFromSpecifiers([...specifiers], projectDir);
-            progress?.pause();
             const changedPackages = new Set<string>();
+            let mode = config.bun && (!config.persistLock || config.frozen) ? 'normal' : config.nodeModulesMode;
+            let result: ScanResult;
             for (;;) {
-                if (config.nodeModulesMode !== 'normal') {
-                    await resolver.ensureInstallGraph(installGraphSeeds(result.edges));
-                }
-                if (config.ignoreScripts) break;
-                const changed = await runInstallScripts(resolver, config, progress);
-                if (changed.length === 0) break;
-                for (const dir of changed) changedPackages.add(dir);
-                resolver.clearFileResolutionCaches();
                 analyses.clear();
-                result = await scanner.scanFromSpecifiers([...specifiers], projectDir);
+                const packagesOnly = mode !== 'normal' && !!options.packages?.size;
+                result = await scanner.scanFromSpecifiers(specifiers, projectDir, packagesOnly);
                 progress?.pause();
-            }
-            let fatal = 0;
-            for (const item of result.errors) {
-                const message = `"${item.spec ?? '<runtime request>'}" from "${item.parent}": ${item.error}`;
-                if (options.fullGraph === true || config.frozen === true ||
-                    item.operation === ModuleOperation.StaticImport) {
-                    fatal++;
-                    progress?.clearForOutput();
-                    log.warn('deps', () => message);
-                } else {
-                    log.debug('deps', () => `deferred ${message}`);
+                let projection: ReturnType<typeof bunCacheProjection> | undefined;
+                if (mode !== 'normal') {
+                    if (config.bun) {
+                        projection = bunCacheProjection(config.cacheDir, projectDir, options.packages, result);
+                    }
+                    await resolver.ensureInstallGraph(installGraphSeeds(projection?.roots ?? result.edges));
                 }
-            }
-            if (fatal) {
-                throw new Error(`Dependency scan failed with ${fatal} error(s)`);
-            }
-            if (config.nodeModulesMode !== 'normal') {
-                progress?.setActivity(`materialize node_modules (${config.nodeModulesMode})`);
-                await materializeNodeModules(
-                    result.edges,
-                    config.nodeModulesMode,
+                if (!config.ignoreScripts) {
+                    const changed = await runInstallScripts(resolver, config, progress);
+                    if (changed.length) {
+                        for (const dir of changed) changedPackages.add(dir);
+                        resolver.clearFileResolutionCaches();
+                        continue;
+                    }
+                }
+                let fatal = 0;
+                for (const item of result.errors) {
+                    const message = `"${item.spec ?? '<runtime request>'}" from "${item.parent}": ${item.error}`;
+                    if (options.fullGraph === true || config.frozen === true || item.parent === options.preloads?.parent ||
+                        item.operation === ModuleOperation.StaticImport) {
+                        fatal++;
+                        progress?.clearForOutput();
+                        log.warn('deps', () => message);
+                    } else {
+                        log.debug('deps', () => `deferred ${message}`);
+                    }
+                }
+                if (fatal) throw new Error(`Dependency scan failed with ${fatal} error(s)`);
+                if (mode === 'normal') break;
+                progress?.setActivity(`materialize node_modules (${mode})`);
+                const layout = await materializeNodeModules(
+                    projection ?? result.edges,
+                    mode,
                     config.cacheDir,
                     projectDir,
                     (done, total) => progress?.setLinkProgress(done, total),
                     changedPackages,
                 );
                 progress?.pause();
+                if (!projection || (layout === undefined && !packagesOnly)) break;
+                config.npmInstallLayout = layout;
+                mode = 'normal';
+                resolver.clearRuntimeCaches();
+                resolver.clearFileResolutionCaches();
             }
             rememberScan(resolver, result);
             if (options.prepare !== false) await this.prepare(result, progress, analyses);

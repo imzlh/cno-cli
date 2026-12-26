@@ -20,6 +20,7 @@ const kernel: KernelContext = {
     inspect: null,
     runtimeFlags: {},
     preloads: [],
+    cliPreloads: [],
     nodePreloads: [],
     initializeGlobals: async () => {},
     modules: { installInspectorBridge },

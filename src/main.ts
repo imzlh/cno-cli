@@ -47,9 +47,10 @@ import { missingFlagValues, parseArgv, unknownFlags, type ParsedCli } from './cl
 import { effectiveRuntimeFlags, prepareKernel, type KernelContext } from './kernel';
 import { decodeWorkerRuntimeConfig } from './config';
 import { readEnv } from './env';
-import { C, showHelp, showVersion } from './help';
-import { publishChannel, CHANNEL_BLOB_URL_RESOLVER, CHANNEL_REQUEST_EXIT_CODE } from './channels';
+import { C, showBunHelp, showHelp, showVersion } from './help';
+import { publishChannel, CHANNEL_BLOB_URL_RESOLVER, CHANNEL_REQUEST_EXIT_CODE, CHANNEL_BUN_TEST_OPTIONS } from './channels';
 import type { TestChildMessage } from './commands/test-result-pipe';
+import type { TestChildArgs } from './commands/test';
 
 const fs = import.meta.use('fs');
 const console = import.meta.use('console');
@@ -224,24 +225,37 @@ async function applyNetworkFlags(flags: Record<string, string | boolean>): Promi
 }
 
 async function dispatch(): Promise<void> {
-    const cli = parseArgv(os.args.slice(1));
+    const cli = parseArgv(os.args.slice(1), readEnv);
 
     // Help/version complete before runtime preparation or other side effects.
+    if (cli.flags.help === true && cli.bunCommand && cli.bunCommand !== 'pack') {
+        return showBunHelp(cli.bunImplicitRun ? undefined : cli.bunCommand);
+    }
     if (cli.cmd === 'help' || (cli.cmd !== 'pack' && cli.flags.help === true)) return showHelp();
-    if (cli.cmd === 'version' || cli.flags.version === true) return showVersion();
+    if (cli.cmd === 'version' || cli.flags.version === true) return showVersion(!!cli.bunCommand);
     if (cli.cmd === 'pack' && cli.flags.help === true) {
         const { runPack } = await import('./commands/pack');
         return runPack(cli.positional, cli.flags);
     }
     validateInvocation(cli);
 
-    // Every command shares the same Deno.args/process.argv source.
+    const bun = cli.bunCommand ? (await import('./bun-runtime')).loadBunRuntimeContext(cli) : undefined;
+    if (bun && bun.cwd !== os.cwd) os.chdir(bun.cwd);
     setArgs(cli.rawArgs);
-    const kernel = await prepareKernel(cli);
+    const kernel = await prepareKernel(cli, { bun: !!bun, bunPreloads: bun?.preloads });
     const flags = effectiveRuntimeFlags(kernel, cli.flags);
+    if (bun?.config.cachedOnly) flags['cached-only'] = true;
     await applyNetworkFlags(flags);
 
-    switch (cli.cmd) {
+    switch (cli.bunCommand ?? cli.cmd) {
+    case 'x': {
+        const { runBunX } = await import('./commands/bun-run');
+        return runBunX(cli, flags, bun?.run, { ...kernel.config, ...bun?.config });
+    }
+    case 'install': {
+        const { runBunInstall } = await import('./commands/bun-install');
+        return runBunInstall(cli, flags, kernel, bun!.config, bun!.install);
+    }
     case 'eval': {
         const code = cli.positional[0];
         if (code === undefined) {
@@ -249,21 +263,25 @@ async function dispatch(): Promise<void> {
             exitWithCode(1);
         }
         const { runEval } = await import('./commands/eval');
-        return runEval({ code, flags: cli.flags, kernel, rawArgs: cli.rawArgs });
+        return runEval({ code, flags: cli.flags, kernel, rawArgs: cli.rawArgs, config: bun?.config });
     }
     case 'cache': {
         const { runCache } = await import('./commands/cache');
-        return runCache(cli.positional, cli.flags, kernel);
+        return runCache(cli.positional, cli.flags, kernel, bun?.config);
     }
     case 'pack': {
         const { runPack } = await import('./commands/pack');
-        return runPack(cli.positional, cli.flags, kernel);
+        return runPack(cli.positional, cli.flags, kernel, bun?.config);
     }
     case 'task': {
         const { runTask } = await import('./commands/task');
         return runTask(cli.positional, flags, cli.kernelArgs);
     }
     case 'exec': {
+        if (bun) {
+            const { runBunExec } = await import('./commands/bun-run');
+            return runBunExec(cli, flags, bun.run);
+        }
         // `rawArgs.entry` defaults to `repl` for commands without an
         // entry, so validate the actual exec positional explicitly.
         const [bin, ...args] = cli.positional;
@@ -281,14 +299,17 @@ async function dispatch(): Promise<void> {
     }
     case 'repl': {
         const { runRepl } = await import('./commands/repl');
-        return runRepl(cli.flags, kernel, cli.rawArgs);
+        return runRepl(cli.flags, kernel, cli.rawArgs, bun?.config);
     }
     case 'test': {
         const { runTest } = await import('./commands/test');
         return runTest(
             cli.positional,
             flags,
-            { kernelArgs: cli.kernelArgs, commandArgs: cli.commandArgs },
+            {
+                kernelArgs: cli.kernelArgs, commandArgs: cli.commandArgs,
+                bun: bun?.test && { ...bun.test, config: bun.config, preloads: bun.preloads },
+            },
             kernel.inspect !== null,
             cli.commandOptions.flatMap(option => option.name === 'ignore' && typeof option.value === 'string'
                 ? option.value.split(',').filter(Boolean)
@@ -310,6 +331,13 @@ async function dispatch(): Promise<void> {
     }
     case 'run':
     case null: {
+        if (bun) {
+            const { runBunTarget } = await import('./commands/bun-run');
+            const entry = await runBunTarget(cli, flags, bun.run);
+            if (entry === undefined) return;
+            bun.prepareEntry?.();
+            return runEntry(entry, flags, cli.rawArgs, kernel, bun.config);
+        }
         // Bare cno opens the REPL; cno run without a target lists tasks.
         const [file, ...args] = cli.positional;
         if (!file) {
@@ -358,6 +386,7 @@ async function runTestChild(
     file: string,
     cli: ParsedCli,
     scriptArgs: string[],
+    bunInvocation?: TestChildArgs['bun'],
 ): Promise<void> {
     // `process` below is the Node-bridge global installed by the polyfill.
     await import('../cno/src/main');
@@ -374,24 +403,39 @@ async function runTestChild(
     process.on('unhandledRejection', onRejection);
     try {
         validateInvocation(cli);
-        const kernel = await prepareKernel(cli);
+        const kernel = await prepareKernel(cli, {
+            bun: bunInvocation !== undefined,
+            bunPreloads: bunInvocation ? ['bun:test', ...bunInvocation.preloads] : undefined,
+        });
         const flags = effectiveRuntimeFlags(kernel, cli.flags);
+        publishChannel(CHANNEL_BUN_TEST_OPTIONS, {
+            globals: false,
+            ...bunInvocation?.options,
+        });
         await applyNetworkFlags(flags);
-        // Deno test modules are not "main"; import.meta.main is false under `deno test`.
         const rawArgs = makeRunArgs(file, scriptArgs, cli);
         const { runFile } = await import('./commands/run');
-        await runFile({ file, flags: cli.flags, rawArgs, kernel, asMain: false });
+        await runFile({
+            file, flags: cli.flags, rawArgs, kernel, test: true,
+            config: bunInvocation?.config,
+        });
         // Use the module-level startTest / getFailedTests exports directly
         const { startTest, getFailedTests } = await import('../cno/src/deno/index');
+        let matches: number | undefined;
+        const filter = typeof flags.filter === 'string' ? flags.filter : undefined;
         const passed = await startTest(file, true, true, {
-            filter: typeof flags.filter === 'string' ? flags.filter : undefined,
+            filter: bunInvocation && filter ? new RegExp(filter) : filter,
             failFast: flags['fail-fast'] === true,
+            maxFailures: bunInvocation?.options.bail,
+            onlyFailures: bunInvocation?.options.onlyFailures,
+            onMatch: bunInvocation && filter ? accepted => { matches = (matches ?? 0) + Number(accepted); } : undefined,
         });
         // Error does not survive the JSON result frame ({} → "[object Object]"); flatten first.
         // Deduplicate: one Error reported again cannot add information.
         const unhandled = [...new Set(rejections)];
         message = {
             passed: passed && unhandled.length === 0,
+            matches,
             failedTests: [
                 ...getFailedTests().map((t) => ({ name: t.name, error: errorDetail(t.error) })),
                 ...unhandled.map((error) => ({ name: 'unhandled promise rejection', error })),
@@ -468,7 +512,7 @@ async function mainEntry(): Promise<void> {
         // A test worker reports every rejection (see below), so its exit code
         // comes only from the suite result.
         publishChannel(CHANNEL_REQUEST_EXIT_CODE, () => {});
-        return runTestChild(os.args[1], invocation.cli, invocation.scriptArgs);
+        return runTestChild(os.args[1], invocation.cli, invocation.scriptArgs, invocation.bun);
     }
     publishChannel(CHANNEL_REQUEST_EXIT_CODE, requestExitCode);
     await dispatch();

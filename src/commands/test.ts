@@ -1,11 +1,15 @@
-import { cwd, isAbsolute, joinPaths, normalizePath, toPosixPath } from '../../cts/src/utils/path';
+import { compileGlobPattern } from '../../cno/src/utils/glob-pattern';
+import { cwd, isAbsolute, joinPaths, moduleExtension, normalizePath, relativePath, resolvePath, toPosixPath } from '../../cts/src/utils/path';
 import { isWindows } from '../../cts/src/utils/platform';
+import { isRecord } from '../../cts/src/utils/misc';
+import type { ConfigOptions } from '../../cts/src/types';
+import type { BunTestContext, BunTestRuntimeOptions } from '../bun-runtime';
 import { parseArgv, type ParsedCli } from '../cli';
+import { decodeWorkerRuntimeConfig } from '../config';
 import { CliExit } from '../command-error';
 import { C } from '../help';
 import { readTestChildResult, type TestChildMessage } from './test-result-pipe';
 import { readEnv } from '../env';
-import { isRecord } from '../../cts/src/utils/misc';
 
 const os = import.meta.use('os');
 const console = import.meta.use('console');
@@ -21,8 +25,8 @@ const signals = import.meta.use('signals');
 const DEFAULT_CHILD_TIMEOUT_MS = 60_000;
 
 /** --timeout wins over the env override; `null` marks an invalid flag value. */
-function resolveChildTimeoutMs(flags: Record<string, string | boolean>): number | null {
-    const raw = flags['timeout'];
+function resolveChildTimeoutMs(flags: Record<string, string | boolean>, bun: boolean): number | null {
+    const raw = bun ? undefined : flags['timeout'];
     if (raw !== undefined) {
         if (typeof raw !== 'string') return null;
         const value = Number(raw);
@@ -43,7 +47,8 @@ function resolveChildTimeoutMs(flags: Record<string, string | boolean>): number 
 export const TEST_CHILD_ENV = '__CNO_TEST_CHILD';
 
 // Matches: foo.test.ts, foo_test.ts, foo.test.js, foo_test.js (and .tsx/.jsx)
-const TEST_RE = /[._]test\.[jt]sx?$/;
+const DENO_TEST_RE = /[._]test\.[jt]sx?$/;
+const BUN_TEST_RE = /[._](?:test|spec)\.[^./]+$/i;
 const CNO_HOST_FALSE_RE = /^[ \t]*\/\/[ \t]*@cno-host:[ \t]*false[ \t]*\r?$/m;
 const HOST_MARKER_BYTES = 1024;
 // Directories to skip while walking
@@ -263,45 +268,69 @@ function isExcluded(path: string, matchers: ExcludeMatcher[]): boolean {
     }
 }
 
-function* walkSync(dir: string, matchers: ExcludeMatcher[], visited = new Set<string>()): Generator<string> {
-    if (isExcluded(dir, matchers)) return;
-    // stat() follows symlinks/junctions. Without an identity set a project
-    // containing `test/loop -> .` recurses until the native stack is exhausted.
-    const identity = pathKey(dir);
-    if (visited.has(identity)) return;
-    visited.add(identity);
+function isBunTestSource(path: string, config: Partial<ConfigOptions>): boolean {
+    const extension = moduleExtension(path);
+    const language = config.loaders?.[extension] ?? extension.slice(1);
+    return /^(?:[cm]?[jt]s|[jt]sx)$/.test(language);
+}
 
-    const entries = readDirOrNull(dir);
-    if (!entries) return;
-    for (const e of entries.sort()) {
-        if (SKIP_DIRS.has(e)) continue;
-        const full = joinPaths(dir, e);
-        const s = statOrNull(full);
-        if (!s) continue;
-        if (s.isDirectory) {
-            yield* walkSync(full, matchers, visited);
-        } else if (s.isFile && TEST_RE.test(e)) {
-            yield full;
+function* walkSync(root: string, excluded: ExcludeMatcher, bun: boolean, visited = new Set<string>()): Generator<string> {
+    const directories = [root];
+    for (const dir of directories) {
+        // stat() follows symlinks/junctions. Without an identity set a project
+        // containing `test/loop -> .` recurses until the native stack is exhausted.
+        const identity = pathKey(dir);
+        if (visited.has(identity)) continue;
+        visited.add(identity);
+        const entries = readDirOrNull(dir);
+        if (!entries) continue;
+        for (const name of entries.sort()) {
+            if (!bun && SKIP_DIRS.has(name)) continue;
+            const full = joinPaths(dir, name);
+            const stat = statOrNull(full);
+            if (stat?.isDirectory) {
+                if (bun && (name.startsWith('.') || name.toLowerCase() === 'node_modules')) continue;
+                if (excluded(full)) continue;
+                if (bun) directories.push(full);
+                else yield* walkSync(full, excluded, false, visited);
+            } else if (stat?.isFile && (bun ? BUN_TEST_RE : DENO_TEST_RE).test(name)) {
+                yield full;
+            }
         }
     }
 }
 
-export function collectTests(rawPaths: string[], excludePatterns: string[] = []): string[] {
+export function collectTests(rawPaths: string[], excludePatterns: string[] = [], bun?: TestInvocation['bun']): string[] {
     const posixCwd = cwd();
     const excludeMatchers = compileExcludeMatchers(excludePatterns, posixCwd);
-    const roots = rawPaths.length
-        ? rawPaths.map(p => {
-            const norm = toPosixPath(p);
+    const ignores = bun?.exclude.map(compileGlobPattern);
+    const excluded = (path: string) => {
+        if (isExcluded(path, excludeMatchers)) return true;
+        if (!ignores?.length) return false;
+        const relative = relativePath(posixCwd, path) ?? path;
+        return ignores.some(pattern => pattern.match(relative, true));
+    };
+    const explicit = !bun || rawPaths.some(path => isAbsolute(path) || /^\.{1,2}[/\\]/.test(path));
+    const filters = explicit ? [] : rawPaths.map(toPosixPath);
+    const roots = explicit && rawPaths.length
+        ? rawPaths.map(path => {
+            if (bun) return resolvePath(path);
+            const norm = toPosixPath(path);
             return isAbsolute(norm) ? norm : joinPaths(posixCwd, norm);
         })
-        : [posixCwd];
+        : [bun?.root ?? posixCwd];
 
     // Overlapping roots (`cno test . a_test.ts`, or the same path twice) must
     // not run a file twice and inflate the tally — deno dedupes too.
     const seen = new Set<string>();
     const out: string[] = [];
     const push = (file: string, explicit: boolean): void => {
-        if (isExcluded(file, excludeMatchers)) return;
+        if (bun && !isBunTestSource(file, bun.config)) return;
+        if (filters.length) {
+            const relative = relativePath(posixCwd, file) ?? file;
+            if (!filters.some(pattern => relative.includes(pattern))) return;
+        }
+        if (excluded(file)) return;
         const identity = pathKey(file);
         if (seen.has(identity)) return;
         // Explicit paths are an escape hatch for diagnostics; the marker only
@@ -310,13 +339,18 @@ export function collectTests(rawPaths: string[], excludePatterns: string[] = [])
         seen.add(identity);
         out.push(file);
     };
-    for (const r of roots) {
-        const s = statOrNull(r);
-        if (!s) continue;
-        if (s.isFile) {
-            push(r, true);
-        } else if (s.isDirectory) {
-            for (const file of walkSync(r, excludeMatchers)) push(file, false);
+    for (const root of roots) {
+        const stat = statOrNull(root);
+        if (!stat && bun && roots.length === 1) {
+            console.error(explicit
+                ? `error: Test filter "${rawPaths[0]}" had no matches`
+                : `error: Failed to scan non-existent root directory for tests: "${root}"`);
+            throw new CliExit(1);
+        }
+        if (stat?.isFile) {
+            push(root, true);
+        } else if (stat?.isDirectory && !isExcluded(root, excludeMatchers)) {
+            for (const file of walkSync(root, excluded, !!bun)) push(file, false);
         }
     }
     return out;
@@ -335,7 +369,7 @@ function mulberry32(seed: number): () => number {
     };
 }
 
-export function shuffleFiles(files: string[], seed: number): string[] {
+export function shuffleFiles<T>(files: T[], seed: number): T[] {
     const random = mulberry32(seed);
     const out = files.slice();
     for (let i = out.length - 1; i > 0; i--) {
@@ -378,6 +412,7 @@ interface FailedTest {
 interface TestResult {
     file:         string;
     passed:       boolean;
+    matches?:     number;
     duration:     number;
     error?:       unknown;
     failedTests:  FailedTest[];
@@ -417,18 +452,28 @@ function errorText(value: unknown): string | undefined {
     return failureText(value);
 }
 
+interface BunTestModule {
+    readonly config: Partial<ConfigOptions>;
+    readonly preloads: readonly string[];
+}
+
 export interface TestInvocation {
     kernelArgs: string[];
     commandArgs: string[];
+    bun?: BunTestContext & BunTestModule & { readonly seed?: number };
 }
 
 export interface TestChildArgs {
     cli: ParsedCli;
     /** User arguments exposed to the test module through Deno.args. */
     scriptArgs: string[];
+    bun?: BunTestModule & {
+        options: BunTestRuntimeOptions & { shuffle?: <T>(items: T[]) => T[] };
+    };
 }
 
 function childEnv(flags: Record<string, string | boolean>, invocation: TestInvocation): Record<string, string> {
+    const bun = invocation.bun;
     // spawn's env replaces rather than merges; carry the full parent env.
     const env: Record<string, string> = {
         ...os.environ(),
@@ -436,6 +481,7 @@ function childEnv(flags: Record<string, string | boolean>, invocation: TestInvoc
             version: 1,
             kernelArgs: invocation.kernelArgs,
             commandArgs: invocation.commandArgs,
+            bun: bun && { config: bun.config, preloads: bun.preloads, options: bun.options, seed: bun.seed },
         }),
     };
     const cacheDir = flags['cache-dir'];
@@ -456,13 +502,38 @@ export function parseTestChildArgs(scriptArgs: string[], serializedInvocation: s
         !stringArray(data.kernelArgs) || !stringArray(data.commandArgs)) {
         throw new Error('Invalid test child argument protocol');
     }
-    const cli = parseArgv([...data.kernelArgs, 'test', ...data.commandArgs]);
-    if (cli.cmd !== 'test' || cli.positional.length !== 0 ||
+    let bun: TestChildArgs['bun'];
+    if (data.bun !== undefined) {
+        const raw = data.bun;
+        const config = isRecord(raw) ? decodeWorkerRuntimeConfig(raw.config) : undefined;
+        if (!isRecord(raw) || !config?.bun || !stringArray(raw.preloads) || !isRecord(raw.options)) {
+            throw new Error('Invalid Bun test child argument protocol');
+        }
+        const { globals, only, todo, onlyFailures, timeout, retry, bail } = raw.options;
+        const seed = raw.seed;
+        const numericOption = (value: unknown): value is number | undefined => value === undefined ||
+            (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffffff);
+        if (typeof globals !== 'boolean' || typeof only !== 'boolean' || typeof todo !== 'boolean' ||
+            typeof onlyFailures !== 'boolean' || !numericOption(timeout) || !numericOption(retry) ||
+            !numericOption(bail) || bail === 0 || !numericOption(seed)) {
+            throw new Error('Invalid Bun test child options');
+        }
+        bun = {
+            config, preloads: raw.preloads,
+            options: {
+                globals, only, todo, onlyFailures, timeout, retry, bail,
+                shuffle: seed === undefined ? undefined : items => shuffleFiles(items, seed),
+            },
+        };
+    }
+    const command = bun ? ['bun', 'test'] : ['test'];
+    const cli = parseArgv([...data.kernelArgs, ...command, ...data.commandArgs]);
+    if ((bun ? !(cli.cmd === 'bun' && cli.bunCommand === 'test') : cli.cmd !== 'test') || cli.positional.length !== 0 ||
         cli.kernelArgs.length !== data.kernelArgs.length ||
         cli.commandArgs.length !== data.commandArgs.length) {
         throw new Error('Invalid test child argument regions');
     }
-    return { cli, scriptArgs: scriptArgs.slice() };
+    return { cli, scriptArgs: scriptArgs.slice(), bun };
 }
 
 function parseConcurrency(value: string | boolean | undefined): number | null {
@@ -537,6 +608,7 @@ async function runOne(
             return {
                 file,
                 passed: received.passed === true && lifecycleError === undefined,
+                matches: received.matches,
                 duration: performance.now() - start,
                 error: lifecycleError === undefined ? received.error
                     : reportedError ? `${reportedError}\n${lifecycleError}` : lifecycleError,
@@ -615,16 +687,25 @@ async function runAll(
     const results: TestResult[] = [];
     let nextIndex = 0;
     const workers: Promise<void>[] = [];
-    const failFast = flags['fail-fast'] === true;
+    const bun = invocation.bun;
+    const runs = bun?.rerunEach ?? 1;
+    const bail = flags['fail-fast'] === true ? 1 : bun?.options.bail;
+    let failures = 0;
 
     async function worker(): Promise<void> {
         while (nextIndex < files.length) {
             const index = nextIndex++;
-            const result = await runOne(files[index]!, timeoutMs, flags, invocation, scriptArgs);
-            results[index] = result;
-            if (failFast && !result.passed) {
-                nextIndex = files.length;
-                return;
+            for (let attempt = 0; attempt < runs; attempt++) {
+                const child = bun && bail && failures > 0
+                    ? { ...invocation, bun: { ...bun, options: { ...bun.options, bail: bail - failures } } }
+                    : invocation;
+                const result = await runOne(files[index]!, timeoutMs, flags, child, scriptArgs);
+                results[index * runs + attempt] = result;
+                if (!result.passed) failures += Math.max(1, result.failedTests.length);
+                if (bail && failures >= bail) {
+                    nextIndex = files.length;
+                    return;
+                }
             }
         }
     }
@@ -645,10 +726,11 @@ export async function runTest(
     inspectorEnabled = false,
     excludePatterns: string[] = [],
 ): Promise<void> {
-    const separator = rawPaths.indexOf('--');
+    const bun = invocation.bun;
+    const separator = bun ? -1 : rawPaths.indexOf('--');
     const paths = separator < 0 ? rawPaths : rawPaths.slice(0, separator);
     const scriptArgs = separator < 0 ? [] : rawPaths.slice(separator + 1);
-    let files = collectTests(paths, excludePatterns);
+    let files = collectTests(paths, excludePatterns, bun);
 
     if (!files.length) {
         if (flags['permit-no-files'] === true) {
@@ -666,7 +748,7 @@ export async function runTest(
         return;
     }
 
-    const shuffleRaw = flags['shuffle'];
+    const shuffleRaw = bun?.shuffle ?? flags['shuffle'];
     // An inline `--shuffle=false` reads as "not requested" for this
     // optional-value flag; only a real seed string needs validation.
     if (shuffleRaw !== undefined && shuffleRaw !== false) {
@@ -678,22 +760,24 @@ export async function runTest(
         // Print the effective seed so a failing order can be replayed exactly.
         console.error(`cno test: shuffling test file order (seed ${seed})`);
         files = shuffleFiles(files, seed);
+        if (bun) invocation = { ...invocation, bun: { ...bun, seed } };
     }
 
     const [concurrencyName, concurrencyRaw] = concurrencyFamily(flags);
-    const requestedConcurrency = parseConcurrency(concurrencyRaw);
+    const requestedConcurrency = concurrencyName === 'parallel' && bun?.parallel !== undefined ? bun.parallel
+        : parseConcurrency(concurrencyRaw ?? (bun && !flags.parallel ? '1' : undefined));
     if (requestedConcurrency === null) {
         console.error(`error: --${concurrencyName} must be a positive integer, got ${String(concurrencyRaw)}`);
         throw new CliExit(1);
     }
-    const timeoutMs = resolveChildTimeoutMs(flags);
+    const timeoutMs = resolveChildTimeoutMs(flags, !!bun);
     if (timeoutMs === null) {
         console.error(`error: --timeout must be a positive integer (milliseconds), got ${String(flags['timeout'])}`);
         throw new CliExit(1);
     }
     // Each file is a child and `--inspect*` is forwarded to all of them, so
     // concurrency > 1 would make every child but the first hit EADDRINUSE.
-    const serial = flags['fail-fast'] === true || inspectorEnabled;
+    const serial = flags['fail-fast'] === true || !!bun?.options.bail || inspectorEnabled;
     const concurrency = serial ? 1 : Math.min(files.length, requestedConcurrency);
 
     console.log(`${C.dim('Running')} ${files.length} test file${files.length === 1 ? '' : 's'} (concurrency=${concurrency})`);
@@ -711,7 +795,7 @@ export async function runTest(
         const ms = C.dim(`${r.duration.toFixed(2)}ms`);
         const cwdPrefix = cwd() + '/';
         const rel = r.file.startsWith(cwdPrefix) ? r.file.slice(cwdPrefix.length) : r.file;
-        console.log(`  ${label}  ${rel}  ${ms}`);
+        if (!r.passed || !bun?.options.onlyFailures) console.log(`  ${label}  ${rel}  ${ms}`);
         if (r.passed) passed++; else failed++;
         const fileError = errorText(r.error);
         const failures = fileError
@@ -734,6 +818,11 @@ export async function runTest(
 
     console.log('');
     const total = results.length;
+    if (bun && !failed && flags.filter && flags['permit-no-files'] !== true &&
+        results.some(result => result.matches === 0) && !results.some(result => result.matches)) {
+        console.error(`error: No tests matched the pattern "${flags.filter}"`);
+        throw new CliExit(1);
+    }
     const summary = `${passed}/${total}`;
     if (failed > 0) {
         console.log(C.red(`✖ ${summary}`));

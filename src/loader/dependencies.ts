@@ -1,12 +1,16 @@
 import { ModuleOperation, moduleRef, type RuntimeConfig, type FileKind, type ImportRequest, type StaticImportRequest, type ResolvedImportEdge } from '../../cts/src/types';
 import { ModuleResolver } from '../../cts/src/resolve/index';
+import type { PackageSeed } from '../../cts/src/resolve/dependencies';
 import type { ScanEdge } from './linker';
-import { errMsg, log, getMemoryTier, PrecacheProgress, npmPackageName, isRelative, isAbsolute, yieldEventLoop, schemeId, readBytes } from '../../cts/src/utils';
+import { errMsg, log, getMemoryTier, PrecacheProgress, npmPackageName, isRelative, isAbsolute, joinPaths, yieldEventLoop, schemeId, readBytes, moduleExtension } from '../../cts/src/utils';
 import type { OxcTranspiler } from '../../cts/src/oxc';
 import { ImportScanner, type SourceAnalysisHint } from '../../cts/src/import-scanner';
+import { canScanJsxAsJavaScript } from '../../cts/src/source/transform';
 import { isCompileTimeOnlyImport, isScannablePath, isWasmPath } from '../../cts/src/scan';
 import { isBunSpecifier } from '../../cts/src/resolve/bun-specifier';
 import { err, ErrorKind } from '../../cts/src/errors';
+import type { LoaderApplication } from './application';
+import { transformBunJsx } from './bun-loaders';
 
 const crypto = import.meta.use('crypto');
 
@@ -45,6 +49,9 @@ export interface ScanResult {
 }
 
 export interface DepScannerOptions {
+    readonly packages?: ReadonlyMap<string, PackageSeed>;
+    readonly jsx?: Pick<LoaderApplication, 'loader' | 'transformer'>;
+    readonly preloads?: { readonly parent: string; readonly specifiers: readonly string[] };
     /** Traverse cross-package npm imports and retain every resolved edge. */
     fullGraph?: boolean;
     /** Print the generic scan module-count summary. */
@@ -67,7 +74,7 @@ function isImportScannable(localPath: string, fileKind?: FileKind): boolean {
         : fileKind === 'source' || fileKind === 'wasm';
 }
 
-type ScanQueueItem = { request: StaticImportRequest; parent: string; occurrence: number };
+type ScanQueueItem = { request: StaticImportRequest; parent: string; occurrence: number; seed?: PackageSeed };
 
 export class DepScanner {
     private readonly seen = new Set<string>();
@@ -91,7 +98,7 @@ export class DepScanner {
     }
 
     /** Concurrent BFS from an explicit specifier set, without batch barriers. */
-    async scanFromSpecifiers(specifiers: string[], parentDir: string): Promise<ScanResult> {
+    async scanFromSpecifiers(specifiers: readonly string[], parentDir: string, packagesOnly = false): Promise<ScanResult> {
         this.seen.clear();
         this.errs.length = 0;
         this.found.length = 0;
@@ -99,10 +106,12 @@ export class DepScanner {
         this.resolutions.length = 0;
         this.scannedParents.clear();
         this.scannedRequests.clear();
-        if (!specifiers.length) {
+        const { packages } = this.options;
+        const preloads = packagesOnly ? undefined : this.options.preloads;
+        if (!specifiers.length && !preloads?.specifiers.length && !packages?.size) {
             return { visited: 0, errors: [], modules: [], edges: [], resolutions: [], scannedParents: [], scannedRequests: [] };
         }
-        const parent = `${parentDir}/<cache>`;
+        const parent = joinPaths(parentDir, '<cache>');
         // Queue holds requests to resolve, retaining source occurrence metadata.
         const queue: Array<ScanQueueItem | undefined> = [];
         let queueHead = 0;
@@ -114,16 +123,31 @@ export class DepScanner {
             for (const fn of waiters) fn();
         };
 
-        const enqueue = (request: StaticImportRequest, parent: string, occurrence: number) => {
-            queue.push({ request, parent, occurrence });
+        const enqueue = (request: StaticImportRequest, parent: string, occurrence: number, seed?: PackageSeed) => {
+            queue.push({ request, parent, occurrence, seed });
             pending++;
             wake();
         };
 
         let occurrence = 0;
         for (const specifier of specifiers) {
+            if (packagesOnly && !specifier.startsWith('npm:')) continue;
             enqueue({ specifier, operation: ModuleOperation.StaticImport }, parent, occurrence++);
             this.scannedParents.add(parent);
+        }
+        if (packages?.size) {
+            const manifest = joinPaths(parentDir, '<package.json>');
+            this.scannedParents.add(manifest);
+            let index = 0;
+            for (const [specifier, seed] of packages) {
+                enqueue({ specifier, operation: ModuleOperation.StaticImport }, manifest, index++, seed);
+            }
+        }
+        if (preloads) {
+            this.scannedParents.add(preloads.parent);
+            for (const [index, specifier] of preloads.specifiers.entries()) {
+                enqueue({ specifier, operation: ModuleOperation.DynamicImport }, preloads.parent, index);
+            }
         }
 
         // Local scanning is synchronous; a small pool overlaps remote resolution.
@@ -173,12 +197,15 @@ export class DepScanner {
                 // Relative/absolute local edges never download — keep them sync.
                 const attr = { ...request.attributes, operation: request.operation, occurrence: item.occurrence };
                 const profile = this.resolver.profileForRequest(attr);
-                const info = (isRelative(spec) || isAbsolute(spec) || schemeId(spec) === 'file')
-                    ? this.resolver.resolve(spec, item.parent, attr)
-                    : await this.resolver.resolveAsync(spec, item.parent, attr, onProgress);
-                const identity = moduleRef(info);
+                const info = item.seed
+                    ? await this.resolver.preparePackageRoot(spec, item.parent, item.seed, onProgress)
+                    : isRelative(spec) || isAbsolute(spec) || schemeId(spec) === 'file'
+                        ? this.resolver.resolve(spec, item.parent, attr)
+                        : await this.resolver.resolveAsync(spec, item.parent, attr, onProgress);
                 resolvedMs = Date.now() - startedMs;
                 prog?.bumpResolved();
+                if (!info) return;
+                const identity = moduleRef(info);
                 this.resolutions.push({
                     parentSpecPath: item.parent,
                     specifier: spec,
@@ -197,7 +224,7 @@ export class DepScanner {
                 const fileKind = this.options.fileKindOverrides?.get(identity) ?? info.fileKind;
 
                 // Always record edge (per-parent node_modules link). Use resolved npm: path.
-                if (info.specPath.startsWith('npm:') && isEligibleParent(item.parent)) {
+                if (info.specPath.startsWith('npm:') && (isEligibleParent(item.parent) || item.parent === preloads?.parent)) {
                     const name = npmPackageName(info.specPath);
                     const parentName = item.parent.startsWith('npm:') ? npmPackageName(item.parent) : null;
                     // Skip self-deps (pkg → pkg/...) — soft mode would self-link forever.
@@ -219,7 +246,7 @@ export class DepScanner {
                         fileKind,
                     });
 
-                    const children = this.parseOne(identity, info.localPath, fileKind);
+                    const children = this.parseOne(identity, info.localPath, fileKind, info.lang);
                     for (const child of children) enqueue(child.request, child.parent, child.occurrence);
                 }
             } catch (e) {
@@ -323,10 +350,11 @@ export class DepScanner {
         specPath: string,
         localPath: string,
         fileKind?: FileKind,
+        language?: string,
     ): readonly ImportRequest[] {
         const fullGraph = this.options.fullGraph === true;
         const strict = fullGraph || this.cfg.frozen === true || this.cfg.persistLock === true;
-        if (!isImportScannable(localPath, fileKind)) {
+        if (!isImportScannable(localPath, fileKind) || (!this.options.readSource && (language === 'toml' || language === 'file'))) {
             this.scannedRequests.set(specPath, Object.freeze([]));
             return [];
         }
@@ -343,12 +371,39 @@ export class DepScanner {
             }
         }
         const source = this.options.readSource?.(specPath, localPath, fileKind);
+        const lang = fileKind === 'wasm' ? 'wasm' : source?.lang ?? language;
         const onSourceAnalysis = this.options.onSourceAnalysis;
         let imports: readonly ImportRequest[] | null;
+        let bytes = source?.bytes;
+        let scanLang = lang;
+        const jsx = this.options.jsx;
+        const languageHint = jsx ? lang ?? moduleExtension(localPath).slice(1) : undefined;
+        if (jsx && (languageHint === 'tsx' || languageHint === 'jsx') &&
+            (specPath.startsWith('file:') || specPath.startsWith('npm:'))) {
+            bytes ??= readBytes(localPath);
+            if (languageHint === 'jsx' && canScanJsxAsJavaScript(bytes, localPath)) {
+                scanLang = 'js';
+            } else {
+                const original = this.importScanner.scanRequestsBytes(bytes, localPath, languageHint, strict);
+                const output = transformBunJsx(jsx, bytes, specPath, localPath, languageHint);
+                const generated = typeof output === 'string'
+                    ? this.importScanner.scanRequests(output, localPath, 'js', strict)
+                    : this.importScanner.scanRequestsBytes(output, localPath, 'js', strict);
+                const additional: StaticImportRequest[] = [];
+                for (const { operation, specifier } of generated) {
+                    if (operation === ModuleOperation.StaticImport && specifier !== null &&
+                        !original.some(request => request.operation === operation && request.specifier === specifier)) {
+                        additional.push({ specifier, operation });
+                    }
+                }
+                imports = additional.length ? [...original, ...additional] : original;
+                this.scannedRequests.set(specPath, imports);
+                return imports;
+            }
+        }
         if (onSourceAnalysis) {
-            const bytes = source?.bytes ?? readBytes(localPath);
-            const lang = source?.lang ?? this.resolver.getInfo(specPath).lang;
-            const analysis = this.importScanner.analyzeRequestsBytes(bytes, localPath, lang, strict);
+            bytes ??= readBytes(localPath);
+            const analysis = this.importScanner.analyzeRequestsBytes(bytes, localPath, scanLang, strict);
             imports = analysis.requests;
             if (analysis.featureFlags === 0) {
                 onSourceAnalysis(specPath, {
@@ -356,9 +411,9 @@ export class DepScanner {
                 });
             }
         } else {
-            imports = source
-                ? this.importScanner.scanRequestsBytes(source.bytes, localPath, source.lang, strict)
-                : this.importScanner.scanRequestsFileResult(localPath, undefined, strict);
+            imports = bytes
+                ? this.importScanner.scanRequestsBytes(bytes, localPath, scanLang, strict)
+                : this.importScanner.scanRequestsFileResult(localPath, scanLang, strict);
         }
         if (imports === null) {
             if (strict) throw new Error(`Could not read source for full dependency scan: ${localPath}`);
@@ -372,9 +427,10 @@ export class DepScanner {
         specPath: string,
         localPath: string,
         fileKind?: FileKind,
+        language?: string,
     ): ScanQueueItem[] {
         try {
-            const imports = this.loadImports(specPath, localPath, fileKind);
+            const imports = this.loadImports(specPath, localPath, fileKind, language);
             this.scannedParents.add(specPath);
             return this.filterImports(specPath, imports);
         } catch (e) {

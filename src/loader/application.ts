@@ -1,12 +1,12 @@
 import { createModuleRequire, installModuleLoader } from '../../cno/src/node/_internal/module-loader';
 import { createModuleLoaderHost } from '../../cno/src/node/_internal/module-loader-host';
-import { createConfig, findProjectRoot } from '../../cts/src/config';
+import { createConfig, findProjectRoot, PACKAGE_MANIFESTS } from '../../cts/src/config';
 import { formatError } from '../../cts/src/errors';
 import { LoaderExtensions } from '../../cts/src/extensions/registry';
 import { ImportScanner } from '../../cts/src/import-scanner';
 import { ResolverSourceLoader } from '../../cts/src/load/adapter';
 import { sourceLocationUrl } from '../../cts/src/load/location';
-import type { SourceLocation } from '../../cts/src/load/providers';
+import type { SourceLoader, SourceLocation } from '../../cts/src/load/providers';
 import { LockStore } from '../../cts/src/lock';
 import { registerModuleHooks } from '../../cts/src/module-hooks';
 import { tryLoadOxc, type OxcTranspiler } from '../../cts/src/oxc';
@@ -20,9 +20,12 @@ import { V4Runtime } from '../../cts/src/runtime/v4';
 import { Transformer } from '../../cts/src/source/transform';
 import { createCompilerCache } from '../../cts/src/source/compiler-options';
 import { ModuleOperation, type ConfigOptions, type RuntimeConfig } from '../../cts/src/types';
-import { dirname, isAbsolute, normalizePath, toFileUrl } from '../../cts/src/utils/path';
+import { basename, dirname, isAbsolute, normalizePath, toFileUrl, toHostPath } from '../../cts/src/utils/path';
 import { log } from '../../cts/src/utils/log';
-import { CHANNEL_REQUEST_EXIT_CODE, RUNTIME_CHANNEL_NAMESPACE } from '../channels';
+import { CHANNEL_BUN_TEST_OPTIONS, CHANNEL_REQUEST_EXIT_CODE, RUNTIME_CHANNEL_NAMESPACE } from '../channels';
+import { bunDefineTransform, bunTestImports } from './bun-define';
+import { BunSourceLoader } from './bun-loaders';
+import { PROJECT_MANIFEST, readProjectManifest } from './project-manifest';
 
 const engine = import.meta.use('engine');
 const evbus = import.meta.use('evbus');
@@ -33,6 +36,8 @@ export interface LoaderApplication {
     readonly config: RuntimeConfig;
     readonly resolver: ModuleResolver;
     readonly extensions: LoaderExtensions;
+    readonly loader: SourceLoader;
+    readonly transformer: Transformer;
     readonly runtime: V4Runtime;
     readonly oxc: OxcTranspiler | null;
     cleanup(): void;
@@ -42,12 +47,11 @@ export interface LoaderApplicationOptions {
     readonly execution?: boolean;
 }
 
-function lockTarget(config: RuntimeConfig, entryDir: string): { directory: string; readOnly: boolean } {
-    const readOnly = config.persistLock !== true;
+function lockTarget(config: RuntimeConfig, projectRoot?: string): { directory: string; readOnly: boolean } {
+    const readOnly = config.persistLock !== true || (config.bun === true && config.frozen === true);
     if (config.disableLock) return { directory: config.cacheDir, readOnly: true };
     if (config.lockDir) return { directory: config.lockDir, readOnly };
-    const projectRoot = findProjectRoot(entryDir);
-    const directory = projectRoot && (!readOnly || LockStore.existsAt(projectRoot))
+    const directory = projectRoot && (config.persistLock || LockStore.existsAt(projectRoot))
         ? projectRoot : config.cacheDir;
     return { directory, readOnly };
 }
@@ -122,13 +126,26 @@ export function createLoaderApplication(
     entryDir = os.cwd,
     options: LoaderApplicationOptions = {},
 ): LoaderApplication {
+    const projectRoot = findProjectRoot(entryDir, partial.bun ? PACKAGE_MANIFESTS : undefined);
     const config = createConfig({
         ...partial,
-        npmConfigDir: partial.npmConfigDir ?? findProjectRoot(entryDir) ?? entryDir,
+        npmConfigDir: partial.npmConfigDir ?? projectRoot ?? entryDir,
     });
     const resources = new ResourceManager();
     try {
-        const target = lockTarget(config, entryDir);
+        const target = lockTarget(config, projectRoot);
+        if (config.bun && !config.disableLock) {
+            const root = projectRoot ?? findProjectRoot(entryDir, [PROJECT_MANIFEST]);
+            const manifest = root && readProjectManifest(root);
+            if (manifest && manifest.links && manifest.layout === undefined) {
+                const retry = !manifest.install && config.persistLock && !config.frozen && config.nodeModulesMode !== 'normal';
+                if (!retry) {
+                    const command = manifest.install ? 'cno bun install' : 'cno cache --bun --npm-mode=soft';
+                    throw new Error('Incomplete node_modules layout. Retry ' + command + ' before using the project lock.');
+                }
+            }
+            if (manifest) config.npmInstallLayout = manifest.layout;
+        }
         const resolver = new ModuleResolver(config, target.directory, target.readOnly);
         resources.register(() => resolver.close());
         resources.register(() => resolver.clearHandlerCaches());
@@ -136,7 +153,17 @@ export function createLoaderApplication(
 
         const extensions = new LoaderExtensions();
         resources.register(() => extensions.dispose());
-        const loader = new ResolverSourceLoader(resolver, extensions);
+        if (config.bun && evbus.get<{ globals: boolean }>(RUNTIME_CHANNEL_NAMESPACE, CHANNEL_BUN_TEST_OPTIONS)?.globals) {
+            const registration = extensions.registerTransformer(bunTestImports);
+            resources.register(() => registration.dispose());
+        }
+        if (config.defines !== undefined && Object.keys(config.defines).length > 0) {
+            const defineRegistration = extensions.registerTransformer(bunDefineTransform(config.defines));
+            resources.register(() => defineRegistration.dispose());
+        }
+        const loader = config.loaders === undefined
+            ? new ResolverSourceLoader(resolver, extensions)
+            : new BunSourceLoader(resolver, extensions);
         const transformer = new Transformer({
             sourceMaps: true,
             inlineSourceMaps: config.enableInlineSourceMap,
@@ -159,6 +186,24 @@ export function createLoaderApplication(
                     ? location.localPath : undefined,
             createRequire: createModuleRequire,
             hiddenNamespaceExports: location => location.specPath === 'bun' ? ['default'] : [],
+            initializeImportMeta: config.bun ? (location, meta, require) => {
+                meta.path = meta.filename;
+                meta.dir = meta.dirname;
+                meta.file = basename(location.localPath ?? location.specPath);
+                meta.require = require;
+                Object.defineProperty(meta, 'env', { configurable: true, get: () => process.env });
+                meta.resolveSync = (specifier: string, parent = location.specPath) => {
+                    runtime.assertOpen();
+                    const child = loader.resolveForInspection(specifier, parent, {
+                        operation: ModuleOperation.StaticImport,
+                        parentLocation: parent === location.specPath ? location : undefined,
+                        conditions: config.conditions,
+                    });
+                    const { specPath, localPath } = child;
+                    return !localPath || specPath.startsWith('node:') || specPath === 'bun' || specPath.startsWith('bun:')
+                        ? specPath : toHostPath(localPath);
+                };
+            } : undefined,
         });
         resources.register(() => runtime.dispose());
         if (options.execution !== false) {
@@ -182,7 +227,7 @@ export function createLoaderApplication(
                 },
                 require: (specifier, parent) => runtime.require(specifier, nodeParentRef(parent)),
                 requireLocation: location => runtime.requireLocation(runtime.location(location.specPath)),
-                requireSource: (source, filename, inlineOptions) => {
+                requireSource: (source, filename, inlineOptions?: { readonly moduleId?: string }) => {
                     const localPath = normalizePath(filename);
                     const sourceUrl = toFileUrl(localPath);
                     return runtime.requireSource(source, sourceUrl, {
@@ -194,6 +239,7 @@ export function createLoaderApplication(
                 getModule: specifier => runtime.getModule(specifier),
             }, {
                 builtinModules: [...builtinModuleNames(), ...BUN_MODULES],
+                preferNamespaceExports: config.bun,
                 host: createModuleLoaderHost(),
                 moduleHooks: { registerModuleHooks },
                 resolveForInspection: (specifier, parent, inspectOptions) => {
@@ -218,6 +264,8 @@ export function createLoaderApplication(
             config,
             resolver,
             extensions,
+            loader,
+            transformer,
             runtime,
             oxc,
             cleanup: () => resources.release(),

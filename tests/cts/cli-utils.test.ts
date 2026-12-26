@@ -532,6 +532,7 @@ Deno.test('cli: command flags remain command-scoped when placed in the prefix', 
 });
 
 Deno.test('cli: eval aliases collect code as entry', () => {
+    deepStrictEqual(parseArgv(['-e']).positional, []);
     for (const { args, source, flag, inline, print } of [
         { args: ['-e', 'console.log(1)'], source: 'console.log(1)', flag: '-e', inline: false, print: false },
         { args: ['--eval', 'console.log(2)'], source: 'console.log(2)', flag: '--eval', inline: false, print: false },
@@ -548,6 +549,77 @@ Deno.test('cli: eval aliases collect code as entry', () => {
         deepStrictEqual(cli.flags, print ? { print: true } : {});
         deepStrictEqual(cli.rawArgs.evalToken, { flag, inline });
     }
+});
+
+Deno.test('cli: bun mode switches aliases only in the runtime option region', () => {
+    const args = ['--loader', 'not-a-loader', '--', '-r', 'user'];
+    for (const command of [['bun', 'run'], ['--bun', 'run'], ['run', '--bun'], ['bun'], ['--bun']]) {
+        const result = parseArgv([
+            ...command, '-r', 'one', '--import=two', '--require', 'three', '-l', '.x:ts', '--loader=.ini:text',
+            'main.ts', '--', ...args,
+        ]);
+        strictEqual(result.bunCommand, 'run');
+        strictEqual(result.rawArgs.entry, 'main.ts');
+        deepStrictEqual(result.scriptArgs, args);
+        deepStrictEqual(optionValues(result.commandOptions, ['preload']), ['one', 'two', 'three']);
+        deepStrictEqual(optionValues(result.commandOptions, ['loader']), ['.x:ts', '.ini:text']);
+        deepStrictEqual(unknownFlags(result), []);
+        deepStrictEqual(missingFlagValues(result), []);
+    }
+    const ordinary = parseArgv(['run', '-r', 'main.ts', '--', ...args]);
+    strictEqual(ordinary.flags.reload, true);
+    deepStrictEqual(ordinary.scriptArgs, ['--', ...args]);
+    deepStrictEqual(parseNodeOptions('-r one').map(option => option.name), ['require']);
+    deepStrictEqual(parseArgv(['bun', 'run', '--', '-file.ts', '--', 'value']).scriptArgs, ['value']);
+    const terminated = parseArgv(['bun', '--', 'run', '-p', '--', '--help']);
+    strictEqual(terminated.bunCommand, 'run');
+    deepStrictEqual(terminated.flags, {});
+    deepStrictEqual(terminated.positional, ['-p', '--help']);
+    deepStrictEqual(parseArgv(['bun', '--', 'test', '--help']).positional, ['--help']);
+    deepStrictEqual(parseArgv(['bun', '--', 'x', 'tool', '--', '--help']).scriptArgs, ['--', '--help']);
+    deepStrictEqual(unknownFlags(parseArgv(['run', '--define=X:1', 'main.ts'])), ['--define']);
+    deepStrictEqual(missingFlagValues(parseArgv(['bun', '-r', '-l', '--'])), ['preload', 'loader']);
+    throws(() => parseArgv(['bun', 'test', '--isolate=maybe']), /--isolate/);
+});
+
+Deno.test('cli: bun print, package, production and test options keep their command meanings', () => {
+    for (const command of [['bun', '-pe', '42'], ['--bun', '-p42'], ['bun', 'run', '--print=42']]) {
+        const parsed = parseArgv([...command, '--define=VERSION:3', '--', '--user', 'arg']);
+        strictEqual(parsed.bunCommand, 'eval');
+        strictEqual(parsed.flags.print, true);
+        strictEqual(parsed.flags.define, 'VERSION:3');
+        strictEqual(parsed.rawArgs.entry, '42');
+        deepStrictEqual(parsed.scriptArgs, ['--user', 'arg']);
+    }
+    deepStrictEqual(parseArgv(['bun', '-e', '42', 'user', '--help', '--']).scriptArgs, ['user', '--help', '--']);
+    for (const prefix of [[], ['--']]) {
+        const args = parseArgv(['bun', '-p', '42', ...prefix, 'first', '--', '--flag']).scriptArgs;
+        deepStrictEqual(args, ['first', '--flag']);
+    }
+    for (const prefix of [['bun', 'x'], ['bunx']]) {
+        const parsed = parseArgv([...prefix, '-y', '--ignore-scripts', '-p', 'typescript', 'tsc', '--', '--version']);
+        deepStrictEqual(unknownFlags(parsed), []);
+        strictEqual(parsed.flags.package, 'typescript');
+        deepStrictEqual(parsed.positional, ['tsc', '--', '--version']);
+    }
+    strictEqual(parseArgv(['bun', 'i', '-p']).flags.production, true);
+    const install = parseArgv(['bun', 'ci', '--no-save', '--registry', 'https://registry.example.org']);
+    strictEqual(install.bunCommand, 'install');
+    deepStrictEqual(install.flags, { 'frozen-lockfile': true, 'no-save': true, registry: 'https://registry.example.org' });
+    deepStrictEqual(unknownFlags(install), []);
+    const runtime = parseArgv(['bun', '-i', './entry.ts', '--install=disable']);
+    strictEqual(runtime.bunCommand, 'run');
+    strictEqual(runtime.flags.i, true);
+    deepStrictEqual(runtime.scriptArgs, ['--install=disable']);
+    deepStrictEqual(missingFlagValues(parseArgv(['bun', 'run', '--install'])), ['install']);
+    deepStrictEqual(unknownFlags(parseArgv(['run', '-i', '--install=force', '--no-save', './entry.ts'])), ['-i', '--install', '--no-save']);
+    const test = parseArgv(['bun', 'test', '--parallel', '2', '--bail', '3', '-t', 'sample', '--', 'value']);
+    deepStrictEqual(test.flags, { parallel: true, bail: true, filter: 'sample' });
+    deepStrictEqual(test.positional, ['2', '3', 'value']);
+    deepStrictEqual(test.scriptArgs, []);
+    deepStrictEqual(parseArgv(['bun', 'test', '--parallel=2', '--bail=3']).flags, { parallel: '2', bail: '3' });
+    strictEqual(parseArgv(['bun', 'help']).flags.help, true);
+    strictEqual(parseArgv(['bun', 'run', 'help']).rawArgs.entry, 'help');
 });
 
 Deno.test('cli: option terminator is never consumed as a value-flag value', () => {
@@ -736,6 +808,38 @@ Deno.test('cli: NODE_OPTIONS accepts core options and rejects commands and malfo
         '--require', '--require=', '--conditions --no-warnings',
     ]) {
         throws(() => parseNodeOptions(value), /NODE_OPTIONS/, value);
+    }
+});
+
+Deno.test('cli: BUN_OPTIONS defaults stay in the command region and cross the test child boundary once', () => {
+    const defaults = `-r "./env setup.ts" --define=MODE:"dev" --env-file=defaults.env --test-name-pattern=selected`;
+    const readDefaults = (name: string) => {
+        strictEqual(name, 'BUN_OPTIONS');
+        return defaults;
+    };
+    const args = ['--preload=./user.ts', '--help'];
+    const cli = parseArgv(['--bun', 'test', '-r', './cli.ts', './file.test.ts', '--', ...args], readDefaults);
+    deepStrictEqual(cli.kernelArgs, ['--bun']);
+    deepStrictEqual(cli.commandArgs, [
+        '-r', './env setup.ts', '--define=MODE:"dev"', '--env-file=defaults.env', '--test-name-pattern=selected',
+        '-r', './cli.ts',
+    ]);
+    deepStrictEqual(cli.positional, ['./file.test.ts', ...args]);
+    deepStrictEqual(cli.scriptArgs, []);
+    const child = parseTestChildArgs(cli.scriptArgs, JSON.stringify({
+        version: 1, kernelArgs: cli.kernelArgs, commandArgs: cli.commandArgs,
+        bun: { config: { bun: true }, preloads: [], options: { globals: true, only: false, todo: false, onlyFailures: false } },
+    }));
+    deepStrictEqual(optionValues(child.cli.commandOptions, ['preload']), ['./env setup.ts', './cli.ts']);
+    strictEqual(child.cli.flags.filter, 'selected');
+    for (const command of [['bun', 'x'], ['bunx'], ['bun', 'exec'], ['bun', 'i']]) {
+        deepStrictEqual(parseArgv(command, readDefaults).commandArgs, ['--env-file=defaults.env']);
+    }
+    for (const command of [['run', 'main.ts'], ['bun', '--version'], ['bun', 'run', '--help']]) {
+        parseArgv(command, () => { throw new Error('Unexpected environment read'); });
+    }
+    for (const value of ['run', './other.ts', '--', '-e 1', '--print=1', '--preload', '--unknown']) {
+        throws(() => parseArgv(['bun', './entry.ts'], () => value), /BUN_OPTIONS/, value);
     }
 });
 
