@@ -178,7 +178,20 @@ if [[ $static_link == false ]]; then
         "$triple-readelf" "$triple-gcc" "$vcpkg_installed/$target-linux-musl/lib" \
         "$build/bin/protocol_runtime_test"
 fi
-timeout --kill-after=10s 60s "$emulator" -L "$qemu_sysroot" "$build/bin/protocol_runtime_test"
+protocol_test="$build/bin/protocol_runtime_test"
+printf '[smoke] native protocol lifecycle (%s, %s)\n' "$target" "$linkage"
+timeout --kill-after=10s 60s "$emulator" -L "$qemu_sysroot" "$protocol_test" || {
+    result=$?
+    if (( result == 139 )); then
+        trace="$build/protocol-crash.log"
+        timeout --kill-after=5s 30s "$emulator" -L "$qemu_sysroot" -strace -d in_asm,exec,cpu,nochain \
+            "$protocol_test" 2>&1 | tail -n 240 > "$trace" || true
+        cat "$trace"
+        awk '/^Trace [0-9]+:/ {split($0, fields, "/"); print fields[2]}' "$trace" \
+            | tail -n 16 | "$triple-addr2line" -a -f -e "$protocol_test" || true
+    fi
+    exit "$result"
+}
 export CTS_CACHE_DIR="$build/smoke-cache"
 export CTS_EXT_PATH="$build/stage/ext"
 export NO_COLOR=1
@@ -186,6 +199,7 @@ export NO_COLOR=1
 smoke() {
     local name=$1 pattern=$2
     shift 2
+    printf '[smoke] %s (%s, %s)\n' "$name" "$target" "$linkage"
     timeout --kill-after=10s 180s "$emulator" -L "$qemu_sysroot" "$binary" "$@" \
         2>&1 | tee "$build/smoke-$name.log"
     grep -Eq "$pattern" "$build/smoke-$name.log"
