@@ -281,42 +281,45 @@ Deno.test('cts jsr protocol: rejects metadata paths outside the package cache', 
     });
 });
 
-Deno.test('cts jsr protocol: localPath rejects escaping specifier paths', () => {
-    const handler = new JsrHandler(createConfig({ cacheDir: '/tmp/cts-jsr-local-path', silent: true }));
-    throws(() => handler.localPath('jsr:@scope/pkg@1.0.0/../../outside.ts'), /Unsafe JSR module path/);
+Deno.test('cts jsr protocol: localPath rejects escaping specifier paths', async () => {
+    await withTempDir('cts-jsr-local-path', (cacheDir) => {
+        const handler = new JsrHandler(createConfig({ cacheDir, silent: true }));
+        throws(() => handler.localPath('jsr:@scope/pkg@1.0.0/../../outside.ts'), /Unsafe JSR module path/);
+    });
 });
 
-Deno.test('cts jsr protocol: refreshes invalid cached metadata but preserves cache read errors', () => {
-    const cacheDir = '/tmp/cts-jsr-cache-errors';
-    const source = engine.encodeString('export const value = 1;\n');
-    const metadata = engine.encodeString(JSON.stringify({
-        manifest: { '/mod.ts': { checksum: `sha256-${crypto.hexEncode(crypto.sha256(source))}` } },
-    }));
-    const requests: string[] = [];
-    let existsCalls = 0;
-    const refreshed = drive(new JsrHandler(createConfig({ cacheDir, silent: true }))
-        .resolve('jsr:@scope/pkg@1.0.0/mod.ts', '/entry.ts'), (step) => {
-        if (step.type === StepType.FS_EXISTS) return ++existsCalls === 1;
-        if (step.type === StepType.FS_READ_TEXT) return '{ not json';
-        if (step.type === StepType.NET_FETCH) {
-            requests.push(step.url);
-            return { status: 200, headers: [], body: step.url.endsWith('_meta.json') ? metadata : source };
-        }
-        if (step.type === StepType.FS_ENSURE_DIR || step.type === StepType.FS_WRITE_TEXT ||
-            step.type === StepType.FS_WRITE_BYTES) return undefined;
-        throw new Error(`unexpected step ${step.type}`);
+Deno.test('cts jsr protocol: refreshes invalid cached metadata but preserves cache read errors', async () => {
+    await withTempDir('cts-jsr-cache-errors', (cacheDir) => {
+        const source = engine.encodeString('export const value = 1;\n');
+        const metadata = engine.encodeString(JSON.stringify({
+            manifest: { '/mod.ts': { checksum: `sha256-${crypto.hexEncode(crypto.sha256(source))}` } },
+        }));
+        const requests: string[] = [];
+        let existsCalls = 0;
+        const refreshed = drive(new JsrHandler(createConfig({ cacheDir, silent: true }))
+            .resolve('jsr:@scope/pkg@1.0.0/mod.ts', '/entry.ts'), (step) => {
+            if (step.type === StepType.FS_EXISTS) return ++existsCalls === 1;
+            if (step.type === StepType.FS_READ_TEXT) return '{ not json';
+            if (step.type === StepType.NET_FETCH) {
+                requests.push(step.url);
+                return { status: 200, headers: [], body: step.url.endsWith('_meta.json') ? metadata : source };
+            }
+            if (step.type === StepType.FS_ENSURE_DIR || step.type === StepType.FS_WRITE_TEXT ||
+                step.type === StepType.FS_WRITE_BYTES) return undefined;
+            throw new Error(`unexpected step ${step.type}`);
+        });
+        strictEqual(refreshed.fileKind, 'source');
+        strictEqual(requests.length, 2);
+        ok(requests[0]!.endsWith('/1.0.0_meta.json'));
+        const failure = err(ErrorKind.PermissionError, 'cache read denied');
+        let requestedNetwork = false;
+        throws(() => drive(new JsrHandler(createConfig({ cacheDir, silent: true }))
+            .resolve('jsr:@scope/pkg@1.0.0/mod.ts', '/entry.ts'), (step) => {
+            if (step.type === StepType.FS_EXISTS) return true;
+            if (step.type === StepType.FS_READ_TEXT) throw failure;
+            if (step.type === StepType.NET_FETCH) requestedNetwork = true;
+            throw new Error(`unexpected step ${step.type}`);
+        }), (error: unknown) => error === failure);
+        strictEqual(requestedNetwork, false);
     });
-    strictEqual(refreshed.fileKind, 'source');
-    strictEqual(requests.length, 2);
-    ok(requests[0]!.endsWith('/1.0.0_meta.json'));
-    const failure = err(ErrorKind.PermissionError, 'cache read denied');
-    let requestedNetwork = false;
-    throws(() => drive(new JsrHandler(createConfig({ cacheDir, silent: true }))
-        .resolve('jsr:@scope/pkg@1.0.0/mod.ts', '/entry.ts'), (step) => {
-        if (step.type === StepType.FS_EXISTS) return true;
-        if (step.type === StepType.FS_READ_TEXT) throw failure;
-        if (step.type === StepType.NET_FETCH) requestedNetwork = true;
-        throw new Error(`unexpected step ${step.type}`);
-    }), (error: unknown) => error === failure);
-    strictEqual(requestedNetwork, false);
 });
