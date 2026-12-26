@@ -46,6 +46,14 @@ list(REMOVE_DUPLICATES CMAKE_TRY_COMPILE_PLATFORM_VARIABLES)
 
 if(CNO_STATIC_LINK)
     set(CMAKE_EXE_LINKER_FLAGS_INIT "-static")
+    # musl.cc's RISC-V GCC defaults static executables to PIE.  The old
+    # QEMU/libc combination used by the release runner mis-relocates the
+    # native function pointers in a static PIE, while the same binary is
+    # correct as a regular static executable.  Keep the workaround scoped to
+    # this target and preserve PIE for every other cross build.
+    if("$ENV{CNO_CROSS_TRIPLE}" STREQUAL "riscv64-linux-musl")
+        set(CMAKE_EXE_LINKER_FLAGS_INIT "-static -no-pie")
+    endif()
     set(_cno_atomic "-Wl,--push-state,-Bstatic -latomic -Wl,--pop-state")
 else()
     # External dependencies, including compiler runtimes, stay shared. This
