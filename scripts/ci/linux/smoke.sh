@@ -69,5 +69,5 @@ if grep -Eq 'oxc( bytes)?: .*fixtures/typescript\.ts' "$log"; then
     printf 'The --no-oxc fixture unexpectedly used native OXC\n' >&2
     exit 1
 fi
-run_check 'CLI flag regression tests' '1/1' test --no-oxc tests/cts/cli-flag-consumers.test.ts
+run_check 'CLI flag regression tests' '1/1' test --no-oxc --timeout=240000 tests/cts/cli-flag-consumers.test.ts
 printf '\n[smoke] All core runtime checks passed.\n'

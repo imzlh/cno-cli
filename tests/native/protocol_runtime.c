@@ -99,7 +99,8 @@ static void check_network_capabilities(TJSRuntime *runtime) {
 }
 #endif
 
-int main(void) {
+int main(int argc, char **argv) {
+    TJS_Initialize(argc, argv);
     TJSRuntime *first = TJS_NewRuntime();
     TJSRuntime *second = TJS_NewRuntime();
     CHECK(first && second);
