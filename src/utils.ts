@@ -1,4 +1,5 @@
-import { dirname, cwd, fileUrlToPath, hasSchemeId, resolvePath, schemeId, toFileUrl } from '../cts/src/utils';
+import { FileLookup, resolveLocalFilePath } from '../cts/src/resolve/pkg';
+import { cwd, dirname, fileUrlToPath, hasSchemeId, isAbsolute, joinPaths, resolvePath, schemeId, toFileUrl } from '../cts/src/utils/path';
 
 const fs = import.meta.use('fs');
 
@@ -21,6 +22,16 @@ export function entryAndDir(raw: string): { entry: string; dir: string } {
     const hasProto = hasUrlScheme(raw);
     const entry = hasProto ? raw : resolvePath(raw);
     return { entry, dir: schemeId(entry) === 'file' ? dirname(fileUrlToPath(entry)) : hasProto ? cwd() : dirname(entry) };
+}
+
+export function resolveBunEntry(raw: string): string {
+    const scheme = schemeId(raw);
+    if (scheme && scheme !== 'file') return raw;
+    const path = scheme ? fileUrlToPath(raw) : isAbsolute(raw) ? raw : joinPaths(cwd(), raw);
+    const resolved = resolveLocalFilePath(path, FileLookup.BunEntry);
+    if (!scheme) return resolved;
+    const suffix = raw.search(/[?#]/);
+    return toFileUrl(resolved) + (suffix === -1 ? '' : raw.slice(suffix));
 }
 
 export function canonicalEntryAndDir(raw: string): { entry: string; dir: string } {

@@ -6,7 +6,7 @@ import { flagsFromOptions, missingFlagValues, parseArgv, unknownFlags } from '..
 import { buildCacheConfig } from '../../src/commands/cache-utils.ts';
 import { applyMaxOldSpaceSize, decodeWorkerRuntimeConfig, flagsToConfig, publishWorkerRuntimeConfig, WORKER_RUNTIME_CONFIG_KEYS } from '../../src/config.ts';
 import { effectiveRuntimeFlags, prepareKernel } from '../../src/kernel.ts';
-import type { ConfigOptions } from '../../cts/src/types.ts';
+import { NpmInstallPolicy, type ConfigOptions } from '../../cts/src/types.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
 // applyMaxOldSpaceSize defers to CTS_MEMORY_LIMIT, so the tests must control it.
@@ -202,10 +202,17 @@ Deno.test('flagsToConfig: unsafe resource sizes fail before reaching the native 
 Deno.test('worker runtime config: decodes only the bootstrap schema', () => {
     const cfg = decodeWorkerRuntimeConfig({
         cacheDir: '/cache',
+        npmInstallPolicy: NpmInstallPolicy.Auto,
+        npmRegistry: {
+            registry: 'https://registry.example.org/',
+            scopeRegistries: { '@test': 'https://example.org/npm/', '@ignored': 1 },
+            authToken: 'unused',
+        },
         enableHttp: false,
         memoryLimit: 64 * MB,
         maxStackSize: 512 * 1024,
         silent: true,
+        jsx: 'react',
         jsxPragma: 'h',
         jsxFragmentPragma: 'Fragment',
         requestTimeout: 2500,
@@ -222,10 +229,16 @@ Deno.test('worker runtime config: decodes only the bootstrap schema', () => {
 
     deepStrictEqual(cfg, {
         cacheDir: '/cache',
+        npmInstallPolicy: NpmInstallPolicy.Auto,
+        npmRegistry: {
+            registry: 'https://registry.example.org',
+            scopeRegistries: { '@test': 'https://example.org/npm' },
+        },
         enableHttp: false,
         memoryLimit: 64 * MB,
         maxStackSize: 512 * 1024,
         silent: true,
+        jsx: 'react',
         jsxPragma: 'h',
         jsxFragmentPragma: 'Fragment',
         requestTimeout: 2500,
@@ -237,10 +250,13 @@ Deno.test('worker runtime config: decodes only the bootstrap schema', () => {
     });
     strictEqual(decodeWorkerRuntimeConfig({
         enableHttp: 'false',
+        npmInstallPolicy: 0.5,
         memoryLimit: -1,
         maxStackSize: Infinity,
         conditions: ['node', 1],
     }), undefined);
+    strictEqual(decodeWorkerRuntimeConfig({ npmInstallPolicy: 4 }), undefined);
+    throws(() => decodeWorkerRuntimeConfig({ npmRegistry: { registry: 'https://user@example.org' } }), /registry/);
     strictEqual(decodeWorkerRuntimeConfig({
         importMap: ['/map.ts'],
         importMapScopes: [['/scope.ts']],
@@ -255,6 +271,10 @@ Deno.test('worker runtime config: resource caps require safe bytes while timeout
     deepStrictEqual(decodeWorkerRuntimeConfig({ memoryLimit: 0, maxStackSize: 0, requestTimeout: 0.5, jsrCacheTTL: 0 }),
         { memoryLimit: 0, maxStackSize: 0, requestTimeout: 0.5, jsrCacheTTL: 0 });
     strictEqual(decodeWorkerRuntimeConfig({ requestTimeout: Infinity, jsrCacheTTL: -1 }), undefined);
+    for (const value of [0.5, -1, 65536, Infinity]) {
+        strictEqual(decodeWorkerRuntimeConfig({ bunPort: value, consoleDepth: value }), undefined);
+    }
+    deepStrictEqual(decodeWorkerRuntimeConfig({ bunPort: 0, consoleDepth: 65535 }), { bunPort: 0, consoleDepth: 65535 });
 });
 
 Deno.test('worker runtime config: published snapshots detach nested state and preserve all schema keys', () => {

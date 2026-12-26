@@ -14,6 +14,8 @@ export const RUNTIME_CHANNEL_NAMESPACE = 'cno.runtime';
 
 export const CHANNEL_REQUEST_EXIT_CODE = 'requestExitCode';
 export const CHANNEL_MAIN_SCRIPT = 'mainScript';
+export const CHANNEL_BUN_TEST_OPTIONS = 'bunTestOptions';
+export const CHANNEL_BUN_PORT = 'bunPort';
 export const CHANNEL_WORKER_RUNTIME_CONFIG = 'workerRuntimeConfig';
 export const CHANNEL_BLOB_URL_RESOLVER = 'blobUrlResolver';
 

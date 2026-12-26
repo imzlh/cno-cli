@@ -1,25 +1,48 @@
-import { importMapFromFile, parseSize } from '../cts/src/config';
-import type { ConfigOptions } from '../cts/src/types';
+import { importMapFromFile, loadConfigFile, parseSize } from '../cts/src/config';
+import { normalizePublicRegistry, type NpmRegistryOptions } from '../cts/src/resolve/npm-config';
+import { NpmInstallPolicy, type ConfigOptions } from '../cts/src/types';
 import { isRecord } from '../cts/src/utils/misc';
+import { cwd, resolvePath } from '../cts/src/utils/path';
 import { publishChannel, CHANNEL_WORKER_RUNTIME_CONFIG } from './channels';
 import { flagsFromOptions, tokenizeOptions, type Flags } from './cli';
 import { readEnv } from './env';
+
+const worker = import.meta.use('worker');
 
 const MIN_USABLE_STACK_SIZE = 512 * 1024;
 
 const WORKER_RUNTIME_STRING_KEYS = ['cacheDir', 'npmConfigDir', 'lockDir', 'polyfill', 'baseUrl', 'jsxImportSource', 'jsxPragma', 'jsxFragmentPragma'] as const satisfies readonly (keyof ConfigOptions)[];
 const WORKER_RUNTIME_BOOLEAN_KEYS = [
     'enableHttp', 'enableJsr', 'enableNode', 'enableCache', 'cachedOnly',
-    'enableOxc', 'enableInlineSourceMap', 'frozen', 'disableLock', 'ignoreScripts', 'silent',
+    'enableOxc', 'enableInlineSourceMap', 'frozen', 'disableLock', 'ignoreScripts', 'silent', 'bun', 'discoverTsconfig',
 ] as const satisfies readonly (keyof ConfigOptions)[];
-const WORKER_RUNTIME_NUMBER_KEYS = ['memoryLimit', 'maxStackSize', 'requestTimeout', 'jsrCacheTTL'] as const satisfies readonly (keyof ConfigOptions)[];
+const WORKER_RUNTIME_NUMBER_KEYS = ['memoryLimit', 'maxStackSize', 'requestTimeout', 'jsrCacheTTL', 'bunPort', 'consoleDepth'] as const satisfies readonly (keyof ConfigOptions)[];
 
 export const WORKER_RUNTIME_CONFIG_KEYS = [
     ...WORKER_RUNTIME_STRING_KEYS,
     ...WORKER_RUNTIME_BOOLEAN_KEYS,
     ...WORKER_RUNTIME_NUMBER_KEYS,
-    'jsx', 'conditions', 'importMap', 'importMapScopes', 'pathAliases',
+    'jsx', 'conditions', 'importMap', 'importMapScopes', 'pathAliases', 'loaders', 'defines',
+    'npmInstallPolicy', 'npmRegistry',
 ] as const satisfies readonly (keyof ConfigOptions)[];
+
+export function projectConfig(
+    directory: string, flags: Flags, runtime?: Partial<ConfigOptions>, configPath?: string,
+): Partial<ConfigOptions> {
+    if (!runtime?.bun) return { ...loadConfigFile(directory, configPath), ...runtime };
+    if (worker.isWorker) return runtime;
+    const tsconfig = flags['tsconfig-override'];
+    const project = loadConfigFile(directory, undefined, {
+        deno: false,
+        tsconfigDir: cwd(),
+        tsconfigPath: typeof tsconfig === 'string' ? resolvePath(tsconfig) : undefined,
+    });
+    const config = { ...runtime, ...project, discoverTsconfig: typeof tsconfig !== 'string' };
+    if (config.jsx === 'react-jsxdev' && (readEnv('BUN_ENV') ?? readEnv('NODE_ENV')) === 'production') {
+        config.jsx = 'react-jsx';
+    }
+    return config;
+}
 
 function validateStackSize(bytes: number | undefined): number | undefined {
     if (bytes === undefined || bytes === 0) return bytes;
@@ -65,6 +88,7 @@ export function flagsToConfig(flags: Flags, defaults: Flags = {}): Partial<Confi
     }
     const polyfill = stringFlag('polyfill');
     if (polyfill) cfg.polyfill = polyfill;
+    if (flags.bun === true || flags.bun === 'true') cfg.bun = true;
     const positiveSafeIntegerFlag = (name: string, unit: string): number | undefined => {
         const value = flags[name];
         if (value === undefined) return undefined;
@@ -155,23 +179,40 @@ export function decodeWorkerRuntimeConfig(value: unknown): Partial<ConfigOptions
     for (const key of WORKER_RUNTIME_STRING_KEYS) {
         if (typeof value[key] === 'string') cfg[key] = value[key];
     }
-    if (value.jsx === 'react-jsx' || value.jsx === 'react-jsxdev') cfg.jsx = value.jsx;
+    if (value.jsx === 'react' || value.jsx === 'react-jsx' || value.jsx === 'react-jsxdev') cfg.jsx = value.jsx;
+    const policy = value.npmInstallPolicy;
+    if (policy === NpmInstallPolicy.Auto || policy === NpmInstallPolicy.Disable ||
+        policy === NpmInstallPolicy.Fallback || policy === NpmInstallPolicy.Force) cfg.npmInstallPolicy = policy;
+    if (isRecord(value.npmRegistry)) {
+        const options: NpmRegistryOptions = {};
+        const { registry, scopeRegistries, userOnly } = value.npmRegistry;
+        if (typeof registry === 'string') options.registry = normalizePublicRegistry(registry);
+        if (userOnly === true) options.userOnly = true;
+        const scopes = decodeRecord(scopeRegistries, ([key, url]): Array<[string, string]> =>
+            key.startsWith('@') && typeof url === 'string' ? [[key, normalizePublicRegistry(url)]] : []);
+        if (scopes) options.scopeRegistries = scopes;
+        cfg.npmRegistry = options;
+    }
     for (const key of WORKER_RUNTIME_BOOLEAN_KEYS) {
         if (typeof value[key] === 'boolean') cfg[key] = value[key];
     }
     for (const key of WORKER_RUNTIME_NUMBER_KEYS) {
         const number = value[key];
         if (typeof number !== 'number' || number < 0) continue;
-        const valid = key === 'memoryLimit' || key === 'maxStackSize'
-            ? Number.isSafeInteger(number) : Number.isFinite(number);
-        if (valid) cfg[key] = number;
+        if (key === 'bunPort' || key === 'consoleDepth') {
+            if (Number.isInteger(number) && number <= 65535) cfg[key] = number;
+        } else if (key === 'memoryLimit' || key === 'maxStackSize') {
+            if (Number.isSafeInteger(number)) cfg[key] = number;
+        } else if (Number.isFinite(number)) cfg[key] = number;
     }
     if (Array.isArray(value.conditions) && value.conditions.every((item) => typeof item === 'string')) {
         cfg.conditions = value.conditions.slice();
     }
 
-    const importMap = stringRecord(value.importMap);
-    if (importMap) cfg.importMap = importMap;
+    for (const key of ['importMap', 'loaders', 'defines'] as const) {
+        const map = stringRecord(value[key]);
+        if (map) cfg[key] = map;
+    }
     const importMapScopes = decodeRecord(value.importMapScopes, ([key, entry]): Array<[string, Record<string, string>]> => {
         const nested = stringRecord(entry);
         return nested ? [[key, nested]] : [];
