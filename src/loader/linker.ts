@@ -1,18 +1,21 @@
-import type { NodeModulesMode } from '../../cts/src/types';
+import type { NodeModulesMode, ResolvedImportEdge } from '../../cts/src/types';
 import {
-    joinPaths, dirname, ensureDir, errMsg, npmNameVersion, isWindows,
+    joinPaths, dirname, ensureDir, errMsg, fileUrlToPath, npmNameVersion, isWindows,
     hardlinkOrCopyDirRecursive, matchLatestVersion, isValidNpmPackageName, npmDepTarget,
-    yieldEventLoop, toPosixPath, relativePath, isOpaqueNpmDependencyRange, isNpmUrlStoreVersion,
+    yieldEventLoop, toPosixPath, relativePath, isOpaqueNpmDependencyRange, isNpmUrlStoreVersion, isMissingFileError,
 } from '../../cts/src/utils';
 import { err, ErrorKind } from '../../cts/src/errors';
-import { getBinMap, readPkgFresh, resolvePackageBinPath } from '../../cts/src/resolve/pkg';
-import { collectDeclaredDeps } from '../../cts/src/resolve/dependencies';
+import { createCtx, readPkgFresh, resolveMain } from '../../cts/src/resolve/pkg';
+import { collectDeclaredDeps, supportsOptionalPackage, type PackageSeed } from '../../cts/src/resolve/dependencies';
+import { materializeProjectBins } from './project-bins';
+import {
+    projectLayout, readProjectManifest, writeProjectManifest, type ManagedManifest, type ManagedRoots, type ProjectLink,
+} from './project-manifest';
 
 const fs = import.meta.use('fs');
 const asyncfs = import.meta.use('asyncfs');
 const engine = import.meta.use('engine');
 
-const MANIFEST = '.cts-node-modules.json';
 /** Project-local virtual store (pnpm-style); bodies hardlinked once per id. */
 const VIRTUAL_STORE = '.cts';
 /** Sidecar next to virtual body: store package.json size+mtime for skip. */
@@ -25,35 +28,91 @@ export interface ScanEdge {
     childSpecPath: string;
 }
 
-/**
- * Materialize a project-local node_modules tree (never writes the store: install
- * owns store-internal soft links). soft — project-root links into the flat store;
- * hard — pnpm-style virtual store under `node_modules/.cts/`.
- * Fails closed on missing required store packages / link errors.
- */
+export interface InstallPackage {
+    name: string;
+    version: string;
+    storeDir: string;
+    hasDependencies?: boolean;
+    dependencies: Map<string, { name: string; version: string; optional: boolean }>;
+}
+
+export interface InstallPlan {
+    roots: ScanEdge[];
+    packages: InstallPackage[];
+}
+
+interface CacheProjection {
+    roots: ScanEdge[];
+    managed: ManagedRoots;
+}
+
+export function installedBunEntries(projectDir: string, roots: readonly string[], conditions?: readonly string[]): string[] {
+    const entries: string[] = [];
+    for (const name of roots) {
+        const dir = joinPaths(projectDir, 'node_modules', name);
+        const context = createCtx(dir, { bun: true, conditions });
+        if (!context) throw err(ErrorKind.ModuleNotFound, 'Missing installed package: ' + name + '. Run cno bun install again.');
+        const main = resolveMain(context);
+        entries.push(main ? main.path + (main.specifierSuffix ?? '') : joinPaths(dir, 'package.json'));
+    }
+    return entries;
+}
+
+export function bunCacheProjection(
+    cacheDir: string, projectDir: string, packages: ReadonlyMap<string, PackageSeed> | undefined,
+    scan: { edges: ScanEdge[]; resolutions: ResolvedImportEdge[] },
+): CacheProjection {
+    const storeRoot = joinPaths(cacheDir, 'npm');
+    const managed = managedProjectRoots(projectDir, storeRoot);
+    const parent = joinPaths(projectDir, '<cache>');
+    const manifest = joinPaths(projectDir, '<package.json>');
+    const modules = joinPaths(projectDir, 'node_modules');
+    const roots = scan.edges.filter(edge => edge.parentSpecPath !== parent);
+    for (const edge of scan.resolutions) {
+        if (edge.parentSpecPath !== parent && edge.parentSpecPath !== manifest) continue;
+        const seed = edge.parentSpecPath === manifest ? packages?.get(edge.specifier) : undefined;
+        let childSpecPath = edge.childSpecPath;
+        if (childSpecPath.startsWith('file:') && edge.specifier.startsWith('npm:')) {
+            const path = fileUrlToPath(childSpecPath);
+            const local = relativePath(modules, path);
+            if (local) {
+                const name = local.split('/', local.startsWith('@') ? 2 : 1).join('/');
+                const link = managed.links.get(name);
+                if (!link) continue;
+                childSpecPath = link.spec;
+            } else {
+                const stored = relativePath(storeRoot, path);
+                if (!seed || !stored) continue;
+                childSpecPath = 'npm:' + stored;
+            }
+        }
+        const pkg = npmNameVersion(childSpecPath);
+        if (!pkg) continue;
+        for (const name of seed?.names ?? [pkg.name]) {
+            roots.push({ name, childSpecPath, parentSpecPath: parent });
+        }
+    }
+    return { roots, managed };
+}
+
 export async function materializeNodeModules(
-    edges: ScanEdge[],
+    input: ScanEdge[] | InstallPlan | CacheProjection,
     mode: Exclude<NodeModulesMode, 'normal'>,
     cacheDir: string,
     projectDir: string,
     onLinked?: (done: number, total: number) => void,
     refreshBodies?: ReadonlySet<string>,
-): Promise<void> {
+): Promise<number | undefined> {
     storeListings.clear();
     const storeRoot = joinPaths(cacheDir, 'npm');
-    const rootEdges = partitionRootEdges(edges);
-
-    const pendingRoots: ScanEdge[] = [];
-    for (const edge of rootEdges) {
-        if (resolveRootTargetDir(edge, projectDir) && npmNameVersion(edge.childSpecPath)) {
-            pendingRoots.push(edge);
-        }
-    }
-
-    // Read-only completeness check (no store writes). Hard mode also keeps the
-    // reachable package list from this traversal for its virtual store bodies.
-    const graph = collectHardPackages(pendingRoots, storeRoot, mode === 'hard');
-    const graphMissing = graph.missing;
+    const install = 'packages' in input;
+    const previous = Array.isArray(input) ? readProjectManifest(projectDir) : undefined;
+    const managed = 'managed' in input ? input.managed : install || previous?.links
+        ? managedProjectRoots(projectDir, storeRoot, previous) : undefined;
+    const pendingRoots = partitionRootEdges(Array.isArray(input) ? input : input.roots);
+    if (!install && !pendingRoots.length && managed?.legacy && !managed.links.size) return undefined;
+    const graph = install ? input : collectStoreGraph(pendingRoots, storeRoot, mode === 'hard' || !!managed);
+    const graphMissing = 'missing' in graph ? graph.missing : [];
     if (graphMissing.length) {
         const head = graphMissing.slice(0, 5).join('; ');
         const more = graphMissing.length > 5 ? ` (+${graphMissing.length - 5} more)` : '';
@@ -62,28 +121,51 @@ export async function materializeNodeModules(
         );
     }
 
-    // Only project-level roots are pruned against the previous manifest.
-    resetProjectRoots(projectDir, rootEdges);
+    const virtual = install || mode === 'hard';
+    const locations = new Map<string, string>();
+    const bodies: InstallPackage[] = [];
+    if (virtual) {
+        for (const pkg of graph.packages) {
+            const key = virtualStoreKey(pkg.name, pkg.version);
+            if (mode === 'soft' && !pkg.hasDependencies && !pkg.dependencies.size) {
+                locations.set(key, pkg.storeDir);
+            } else {
+                locations.set(key, virtualBodyDir(projectDir, pkg.name, pkg.version));
+                bodies.push(pkg);
+            }
+        }
+    }
+    const links: ProjectLink[] = [];
+    for (const edge of pendingRoots) {
+        const pkg = npmNameVersion(edge.childSpecPath)!;
+        const id = pkg.name + '@' + pkg.version;
+        const source = virtual ? locations.get(virtualStoreKey(pkg.name, pkg.version)) : joinPaths(storeRoot, id);
+        if (!source) throw err(ErrorKind.FileNotFound, 'Missing root package: ' + id);
+        links.push({ name: edge.name, spec: 'npm:' + id, source });
+    }
+    const manifest = { links, storeRoot, install };
+    resetProjectRoots(projectDir, manifest, managed, previous?.roots);
 
     const failures: string[] = [];
-    if (mode === 'soft') {
-        const total = pendingRoots.length;
+    if (!virtual) {
+        const total = links.length;
         let linked = 0;
         onLinked?.(0, total);
-        await mapPool(pendingRoots, LINK_CONCURRENCY, async (edge) => {
+        await mapPool(links, LINK_CONCURRENCY, async ({ name, source }) => {
+            const target = joinPaths(projectDir, 'node_modules', name);
             try {
-                await linkProjectRootSoft(edge, storeRoot, projectDir);
-            } catch (e) {
-                failures.push(errMsg(e));
+                if (!pkgJsonExists(source)) throw err(ErrorKind.FileNotFound, 'store package missing: ' + source);
+                await placeSoftLink(source, target);
+            } catch (error) {
+                failures.push('failed to link ' + name + ' into ' + target + ': ' + errMsg(error));
             }
             linked++;
             onLinked?.(linked, total);
         });
     } else {
         try {
-            await materializeHardVirtual(
-                pendingRoots, graph.packages, storeRoot, projectDir, onLinked,
-                refreshBodies,
+            await materializeVirtualStore(
+                links, bodies, locations, projectDir, install ? mode : undefined, onLinked, refreshBodies,
             );
         } catch (e) {
             failures.push(errMsg(e));
@@ -98,10 +180,14 @@ export async function materializeNodeModules(
         );
     }
 
-    // Project .bin is not part of the install graph (bin maps live in package.json).
-    materializeProjectBins(rootEdges, storeRoot, projectDir);
-
-    writeProjectManifest(projectDir, rootEdges.map((edge) => edge.name));
+    materializeProjectBins(pendingRoots, projectDir, storeRoot, managed);
+    if (!managed) {
+        writeProjectManifest(projectDir, links.map(link => link.name));
+        return undefined;
+    }
+    const layout = projectLayout(manifest, graph.packages, mode);
+    writeProjectManifest(projectDir, { ...manifest, layout });
+    return layout;
 }
 
 /** Bounded concurrent map. Yields occasionally so the event loop stays responsive. */
@@ -127,27 +213,15 @@ async function mapPool<T>(
     await Promise.all(workers);
 }
 
-interface HardPkg {
-    name: string;
-    version: string;
-    storeDir: string;
-}
-
-interface InstallGraph {
-    packages: HardPkg[];
-    missing: string[];
-}
-
-/** Read-only graph check; retain packages only for hard materialization. */
-function collectHardPackages(
+function collectStoreGraph(
     roots: ScanEdge[],
     storeRoot: string,
     includeOptional: boolean,
-): InstallGraph {
-    const out: HardPkg[] = [];
+): { packages: InstallPackage[]; missing: string[] } {
+    const out: InstallPackage[] = [];
     const missing: string[] = [];
     const seen = new Set<string>();
-    const queue: HardPkg[] = [];
+    const queue: InstallPackage[] = [];
 
     for (const edge of roots) {
         const cv = npmNameVersion(edge.childSpecPath);
@@ -160,13 +234,12 @@ function collectHardPackages(
         const id = `${cv.name}@${cv.version}`;
         if (seen.has(id)) continue;
         seen.add(id);
-        const pkg = { name: cv.name, version: cv.version, storeDir: dir };
+        const pkg = { ...cv, storeDir: dir, dependencies: new Map() };
         if (includeOptional) out.push(pkg);
         queue.push(pkg);
     }
 
-    while (queue.length > 0) {
-        const pkg = queue.shift()!;
+    for (const pkg of queue) {
         const manifest = readPkgFresh(pkg.storeDir);
         if (!manifest) continue;
         for (const dep of collectDeclaredDeps(manifest)) {
@@ -177,11 +250,16 @@ function collectHardPackages(
                 continue;
             }
             const cv = packageIdFromDir(storeRoot, depDir, dep.name);
-            if (!cv) continue;
+            if (!cv) {
+                if (!dep.optional) missing.push(`${dep.name} (required by ${pkg.name}@${pkg.version})`);
+                continue;
+            }
+            if (dep.optional && !supportsOptionalPackage(cv.name, readPkgFresh(depDir))) continue;
+            if (includeOptional) pkg.dependencies.set(dep.name, { ...cv, optional: dep.optional });
             const id = `${cv.name}@${cv.version}`;
             if (seen.has(id)) continue;
             seen.add(id);
-            const child = { name: cv.name, version: cv.version, storeDir: depDir };
+            const child = { ...cv, storeDir: depDir, dependencies: new Map() };
             if (includeOptional) out.push(child);
             queue.push(child);
         }
@@ -203,62 +281,45 @@ function virtualBodyDir(projectDir: string, name: string, version: string): stri
     return joinPaths(virtualPkgRoot(projectDir, name, version), 'node_modules', name);
 }
 
-/**
- * Hard materialize (incremental): prune stale `.cts` keys, skip bodies whose stamp
- * matches, then soft-link deps and project roots into the virtual bodies.
- */
-async function materializeHardVirtual(
-    roots: ScanEdge[],
-    packages: HardPkg[],
-    storeRoot: string,
+async function materializeVirtualStore(
+    links: ProjectLink[],
+    bodies: InstallPackage[],
+    locations: ReadonlyMap<string, string>,
     projectDir: string,
+    installMode: 'soft' | 'hard' | undefined,
     onLinked?: (done: number, total: number) => void,
     refreshBodies?: ReadonlySet<string>,
 ): Promise<void> {
-    const desiredKeys = new Set<string>();
-    for (const pkg of packages) desiredKeys.add(virtualStoreKey(pkg.name, pkg.version));
-
     const virtualRoot = joinPaths(projectDir, 'node_modules', VIRTUAL_STORE);
-    ensureDir(virtualRoot);
-    pruneVirtualOrphans(virtualRoot, desiredKeys);
+    if (bodies.length) ensureDir(virtualRoot);
+    pruneVirtualOrphans(virtualRoot, new Set(bodies.map(pkg => virtualStoreKey(pkg.name, pkg.version))));
 
     // Soft jobs: one unit per edge + one per project root (progress must cover tail).
     type SoftJob = { source: string; target: string; label: string; optional: boolean };
     const softJobs: SoftJob[] = [];
-    for (const pkg of packages) {
-        const manifest = readPkgFresh(pkg.storeDir);
-        if (!manifest) continue;
-        const nm = joinPaths(virtualPkgRoot(projectDir, pkg.name, pkg.version), 'node_modules');
-        for (const dep of collectDeclaredDeps(manifest)) {
-            const depDir = resolveStorePackage(storeRoot, dep.name, dep.range, pkg.storeDir);
-            const cv = depDir && packageIdFromDir(storeRoot, depDir, dep.name);
-            if (!cv) {
-                if (dep.optional) continue;
-                throw err(ErrorKind.FileNotFound,
-                    `store package missing for ${dep.name} (required by ${pkg.name}@${pkg.version}) in ${storeRoot}`,
-                );
-            }
+    for (const pkg of bodies) {
+        const body = virtualBodyDir(projectDir, pkg.name, pkg.version);
+        const siblings = joinPaths(virtualPkgRoot(projectDir, pkg.name, pkg.version), 'node_modules');
+        for (const [linkName, dep] of pkg.dependencies) {
+            const nested = installMode === 'soft' || linkName === pkg.name;
             softJobs.push({
-                source: virtualBodyDir(projectDir, cv.name, cv.version),
-                target: joinPaths(nm, dep.name),
-                label: `${dep.name} under ${pkg.name}@${pkg.version}`,
+                source: locations.get(virtualStoreKey(dep.name, dep.version))!,
+                target: joinPaths(nested ? joinPaths(body, 'node_modules') : siblings, linkName),
+                label: `${linkName} under ${pkg.name}@${pkg.version}`,
                 optional: dep.optional,
             });
         }
     }
-    for (const edge of roots) {
-        const targetDir = resolveRootTargetDir(edge, projectDir);
-        const cv = npmNameVersion(edge.childSpecPath);
-        if (!targetDir || !cv) continue;
+    for (const { name, source, spec } of links) {
         softJobs.push({
-            source: virtualBodyDir(projectDir, cv.name, cv.version),
-            target: targetDir,
-            label: `root ${cv.name}@${cv.version}`,
+            source,
+            target: joinPaths(projectDir, 'node_modules', name),
+            label: 'root ' + spec,
             optional: false,
         });
     }
 
-    const total = Math.max(1, packages.length + softJobs.length);
+    const total = Math.max(1, bodies.length + softJobs.length);
     onLinked?.(0, total);
 
     let linked = 0;
@@ -268,19 +329,19 @@ async function materializeHardVirtual(
         onLinked?.(linked, total);
     };
 
-    // Phase 1: bodies — skip when stamp matches store package.json size+mtime.
-    await mapPool(packages, LINK_CONCURRENCY, async (pkg) => {
+    await mapPool(bodies, LINK_CONCURRENCY, async (pkg) => {
         try {
             const body = virtualBodyDir(projectDir, pkg.name, pkg.version);
-            const stampPath = joinPaths(virtualPkgRoot(projectDir, pkg.name, pkg.version), BODY_STAMP);
-            if (!refreshBodies?.has(pkg.storeDir) && canSkipHardBody(pkg.storeDir, body, stampPath)) {
+            const slot = virtualPkgRoot(projectDir, pkg.name, pkg.version);
+            const stampPath = joinPaths(slot, BODY_STAMP);
+            const layout = JSON.stringify([installMode, pkg.storeDir, [...pkg.dependencies.keys()].sort()]);
+            if (!refreshBodies?.has(pkg.storeDir) && canSkipHardBody(pkg.storeDir, body, stampPath, layout)) {
                 bump();
                 return;
             }
             // Rebuild: invalidate the stamp BEFORE dropping the body so an
             // interrupted rebuild can't leave a partial body with a matching stamp.
-            removeIfExists(stampPath);
-            removeIfExists(body);
+            removeIfExists(slot);
             ensureDir(dirname(body));
             await hardlinkOrCopyDirRecursive(pkg.storeDir, body, {
                 skipNames: ['node_modules'],
@@ -288,7 +349,7 @@ async function materializeHardVirtual(
                 yieldMs: 50,
             });
             // Write the stamp only after the copy has completed successfully.
-            writeBodyStamp(stampPath, pkg.storeDir);
+            writeBodyStamp(stampPath, pkg.storeDir, layout);
             bump();
         } catch (e) {
             failures.push(`${pkg.name}@${pkg.version}: ${errMsg(e)}`);
@@ -338,8 +399,7 @@ function storePkgFingerprint(storeDir: string): { size: number; mtimeMs: number 
     }
 }
 
-/** Skip when body package.json exists and stamp matches current store package.json. */
-function canSkipHardBody(storeDir: string, bodyDir: string, stampPath: string): boolean {
+function canSkipHardBody(storeDir: string, bodyDir: string, stampPath: string, layout: string): boolean {
     if (!fs.exists(joinPaths(bodyDir, 'package.json'))) return false;
     const fp = storePkgFingerprint(storeDir);
     if (!fp) return false;
@@ -348,17 +408,17 @@ function canSkipHardBody(storeDir: string, bodyDir: string, stampPath: string): 
         const lines = raw.split('\n');
         const size = Number(lines[0]);
         const mtimeMs = Number(lines[1]);
-        return size === fp.size && mtimeMs === fp.mtimeMs;
+        return size === fp.size && mtimeMs === fp.mtimeMs && lines[2] === layout;
     } catch {
         return false;
     }
 }
 
-function writeBodyStamp(stampPath: string, storeDir: string): void {
+function writeBodyStamp(stampPath: string, storeDir: string, layout: string): void {
     const fp = storePkgFingerprint(storeDir);
     if (!fp) return;
     ensureDir(dirname(stampPath));
-    fs.writeFile(stampPath, engine.encodeString(`${fp.size}\n${fp.mtimeMs}\n`));
+    fs.writeFile(stampPath, engine.encodeString(`${fp.size}\n${fp.mtimeMs}\n${layout}`));
 }
 
 /** Drop virtual-store keys not in the desired install graph. */
@@ -557,77 +617,6 @@ function isExactVersion(range: string): boolean {
     return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(range);
 }
 
-/** Symlink each root package's bin entries into <project>/node_modules/.bin. */
-function materializeProjectBins(
-    rootEdges: ScanEdge[],
-    storeRoot: string,
-    projectDir: string,
-): void {
-    const binDir = joinPaths(projectDir, 'node_modules', '.bin');
-    for (const edge of rootEdges) {
-        const cv = npmNameVersion(edge.childSpecPath);
-        if (!cv) continue;
-        const pkgDir = joinPaths(storeRoot, `${cv.name}@${cv.version}`);
-        const pkg = readPkgFresh(pkgDir);
-        if (!pkg) continue;
-        const binMap = getBinMap(pkg);
-        for (const binName in binMap) {
-            const rel = binMap[binName];
-            if (!rel) continue;
-            const source = resolvePackageBinPath(pkgDir, rel);
-            if (!source) continue;
-            const target = joinPaths(binDir, binName);
-            try {
-                let same = false;
-                try {
-                    same = fs.realpath(target) === fs.realpath(source);
-                } catch {
-                    same = false;
-                }
-                if (same) continue;
-                // Stale/wrong bin from a prior root version — replace soft links.
-                try {
-                    const st = fs.lstat(target);
-                    if (st.isSymbolicLink || !st.isDirectory) fs.unlink(target);
-                } catch {}
-                if (fs.exists(target)) continue;
-                ensureDir(binDir);
-                // Project .bin entries are files (Windows needs type=file).
-                if (isWindows) fs.symlink(source, target, 'file');
-                else fs.symlink(source, target);
-                // Bin is a symlink into the read-only store — never chmod the store source.
-            } catch {
-                // Best-effort: missing bin must not fail the whole materialize.
-            }
-        }
-    }
-}
-
-function resolveRootTargetDir(edge: ScanEdge, projectDir: string): string | null {
-    if (edge.parentSpecPath.startsWith('npm:') || !isValidNpmPackageName(edge.name)) return null;
-    return joinPaths(projectDir, 'node_modules', edge.name);
-}
-
-/** Soft: project root → store package (store itself is never written). */
-async function linkProjectRootSoft(
-    edge: ScanEdge,
-    storeRoot: string,
-    projectDir: string,
-): Promise<void> {
-    const targetDir = resolveRootTargetDir(edge, projectDir);
-    const cv = npmNameVersion(edge.childSpecPath);
-    if (!targetDir || !cv) return;
-    const linkSource = joinPaths(storeRoot, `${cv.name}@${cv.version}`);
-    try {
-        if (!fs.exists(joinPaths(linkSource, 'package.json'))) {
-            throw err(ErrorKind.FileNotFound, `store package missing: ${linkSource}`);
-        }
-        await placeSoftLink(linkSource, targetDir);
-    } catch (e) {
-        throw err(ErrorKind.FileNotFound, `failed to link ${edge.name} into ${targetDir}: ${errMsg(e)}`, e);
-    }
-}
-
 async function placeSoftLink(linkSource: string, targetDir: string): Promise<void> {
     ensureDir(dirname(targetDir));
     let existing: ReturnType<typeof fs.lstat> | null = null;
@@ -653,39 +642,77 @@ async function placeSoftLink(linkSource: string, targetDir: string): Promise<voi
 function partitionRootEdges(edges: ScanEdge[]): ScanEdge[] {
     const root = new Map<string, ScanEdge>();
     for (const edge of edges) {
-        if (edge.parentSpecPath.startsWith('npm:')) continue;
+        if (edge.parentSpecPath.startsWith('npm:') || !isValidNpmPackageName(edge.name) || !npmNameVersion(edge.childSpecPath)) continue;
         root.set(edge.name, edge);
     }
     return [...root.values()];
 }
 
-function resetProjectRoots(projectDir: string, rootEdges: ScanEdge[]): void {
+function managedProjectRoots(projectDir: string, storeRoot: string, previous = readProjectManifest(projectDir)): ManagedRoots {
+    const links = new Map<string, ProjectLink>();
+    const modules = joinPaths(projectDir, 'node_modules');
+    const virtualRoot = joinPaths(modules, VIRTUAL_STORE);
+    const candidates = previous.links ?? previous.roots;
+    for (const candidate of candidates) {
+        const name = typeof candidate === 'string' ? candidate : candidate.name;
+        const link = joinPaths(modules, name);
+        let target: string;
+        try {
+            if (!fs.lstat(link).isSymbolicLink) continue;
+            target = toPosixPath(fs.readlink(link));
+            if (isWindows && target.startsWith('//?/')) {
+                target = target.startsWith('//?/UNC/') ? '//' + target.slice(8) : target.slice(4);
+            }
+        } catch (error) {
+            if (isMissingFileError(error)) continue;
+            throw error;
+        }
+        if (typeof candidate !== 'string') {
+            if (relativePath(candidate.source, target) === '') links.set(name, candidate);
+            continue;
+        }
+        const store = relativePath(storeRoot, target);
+        let id = store;
+        if (!id) {
+            const slot = relativePath(virtualRoot, target)?.split('/', 1)[0];
+            if (!slot) continue;
+            id = slot.startsWith('@') ? slot.replace('+', '/') : slot;
+        }
+        const spec = 'npm:' + id;
+        const pkg = npmNameVersion(spec);
+        if (!pkg) continue;
+        const expected = store ? joinPaths(storeRoot, pkg.name + '@' + pkg.version)
+            : virtualBodyDir(projectDir, pkg.name, pkg.version);
+        if (relativePath(expected, target) === '') links.set(name, { name, spec, source: target });
+    }
+    return { links, legacy: !previous.links };
+}
+
+function resetProjectRoots(projectDir: string, manifest: ManagedManifest, managed?: ManagedRoots, legacy: string[] = []): void {
     const nodeModulesDir = joinPaths(projectDir, 'node_modules');
-    const previous = readProjectManifest(projectDir);
-    const next = new Set<string>();
-    for (const edge of rootEdges) next.add(edge.name);
+    const previous = managed?.links.keys() ?? legacy;
+    const next = new Map(manifest.links.map(link => [link.name, link.source]));
+    for (const name of next.keys()) {
+        if (!managed || managed.links.has(name)) continue;
+        const path = joinPaths(nodeModulesDir, name);
+        try {
+            fs.lstat(path);
+        } catch (error) {
+            if (isMissingFileError(error)) continue;
+            throw error;
+        }
+        throw err(ErrorKind.Generic, 'Refusing to replace unmanaged package: ' + path);
+    }
+    if (managed) {
+        const retained = [...managed.links.values()].filter(link => next.get(link.name) !== link.source);
+        writeProjectManifest(projectDir, { ...manifest, links: [...manifest.links, ...retained] });
+    }
     for (const name of previous) {
-        if (!next.has(name)) removeIfExists(joinPaths(nodeModulesDir, name));
+        if (next.has(name)) continue;
+        const path = joinPaths(nodeModulesDir, name);
+        if (managed) fs.unlink(path);
+        else removeIfExists(path);
     }
-}
-
-function readProjectManifest(projectDir: string): string[] {
-    const p = joinPaths(projectDir, 'node_modules', MANIFEST);
-    try {
-        const parsed: unknown = JSON.parse(engine.decodeString(fs.readFile(p)));
-        if (!Array.isArray(parsed)) return [];
-        return parsed.filter((value): value is string => typeof value === 'string' && isValidNpmPackageName(value));
-    } catch {
-        return [];
-    }
-}
-
-function writeProjectManifest(projectDir: string, names: string[]): void {
-    const nodeModulesDir = joinPaths(projectDir, 'node_modules');
-    if (!names.length && !fs.exists(nodeModulesDir)) return;
-    ensureDir(nodeModulesDir);
-    const sorted = [...new Set(names.filter(isValidNpmPackageName))].sort();
-    fs.writeFile(joinPaths(nodeModulesDir, MANIFEST), engine.encodeString(JSON.stringify(sorted)));
 }
 
 function removeIfExists(p: string): void {

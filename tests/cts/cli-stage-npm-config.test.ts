@@ -1,11 +1,10 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
-import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { gzipSync } from 'node:zlib';
 import { withServer } from '../_helpers/network.ts';
+import { makeNpmTarball } from '../_helpers/npm-tarball.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 import { runCno } from '../_helpers/cli-stage-run.ts';
 
@@ -22,23 +21,7 @@ Deno.test({ name: 'cli stage: npm configuration expands project values independe
             'cli.js': 'console.log("EXEC:" + JSON.stringify({ cwd: process.cwd(), cache: process.env.CTS_CACHE_DIR }));\n',
             'index.js': 'export const marker = "PROJECT";\n',
         };
-        const blocks: Buffer[] = [];
-        for (const [name, source] of Object.entries(files)) {
-            const body = Buffer.from(source);
-            const header = Buffer.alloc(512);
-            header.write(`package/${name}`);
-            header.write('0000755\0', 100);
-            header.write(body.length.toString(8).padStart(11, '0') + '\0', 124);
-            header.fill(0x20, 148, 156);
-            header[156] = 0x30;
-            header.write('ustar\0', 257);
-            header.write('00', 263);
-            const checksum = header.reduce((sum, byte) => sum + byte, 0);
-            header.write(checksum.toString(8).padStart(6, '0') + '\0 ', 148);
-            blocks.push(header, body, Buffer.alloc((512 - body.length % 512) % 512));
-        }
-        const tarball = gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
-        const shasum = createHash('sha1').update(tarball).digest('hex');
+        const { tarball, shasum } = makeNpmTarball(files);
         const requests: string[] = [];
         const server = createServer((req, res) => {
             const requestPath = decodeURIComponent(req.url ?? '');

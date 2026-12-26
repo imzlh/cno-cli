@@ -1,14 +1,18 @@
+import { findProjectRoot, PACKAGE_MANIFESTS } from '../../cts/src/config';
+import type { PackageSeed } from '../../cts/src/resolve/dependencies';
+import { readPkgFresh } from '../../cts/src/resolve/pkg';
 import { isRecord } from '../../cts/src/utils/misc';
-import { dirname, joinPaths, stripJsonc } from '../../cts/src/utils';
+import { joinPaths, stripJsonc } from '../../cts/src/utils';
 import type { ConfigOptions } from '../../cts/src/types';
 import { flagsToConfig } from '../config';
+import { projectDependencies } from '../loader/install';
 
 const fs = import.meta.use('fs');
 const engine = import.meta.use('engine');
 
 type JsonObject = Record<string, unknown>;
-const PROJECT_MANIFESTS = ['deno.json', 'deno.jsonc', 'tsconfig.json', 'package.json'] as const;
-
+const PROJECT_MANIFESTS = ['deno.json', 'deno.jsonc', 'tsconfig.json', ...PACKAGE_MANIFESTS];
+const BUN_CONFIGS = ['tsconfig.json', 'jsconfig.json'];
 
 function readJsonObject(path: string): JsonObject | null {
     try {
@@ -19,14 +23,9 @@ function readJsonObject(path: string): JsonObject | null {
     }
 }
 
-export function findProjectConfigDir(start: string): string | null {
-    let dir = start;
-    for (;;) {
-        if (PROJECT_MANIFESTS.some(name => fs.exists(joinPaths(dir, name)))) return dir;
-        const parent = dirname(dir);
-        if (parent === dir) return null;
-        dir = parent;
-    }
+export function findProjectConfigDir(start: string, bun = false, tsconfigOverride = false): string | undefined {
+    if (!bun) return findProjectRoot(start, PROJECT_MANIFESTS);
+    return findProjectRoot(start, PACKAGE_MANIFESTS) ?? (tsconfigOverride ? undefined : findProjectRoot(start, BUN_CONFIGS));
 }
 
 export function buildCacheConfig(
@@ -87,6 +86,24 @@ export function collectSpecifiers(dir: string, opts: CollectSpecifiersOptions = 
     return specs;
 }
 
+export function bunPackageSeeds(dir: string): Map<string, PackageSeed> {
+    const seeds = new Map<string, PackageSeed>();
+    const manifest = readPkgFresh(dir);
+    if (!manifest) return seeds;
+    for (const { name, linkName, range, optional } of projectDependencies(manifest)) {
+        const specifier = dependencySpecifier(name, range);
+        if (!specifier) continue;
+        const seed = seeds.get(specifier);
+        if (seed) {
+            seed.names.push(linkName);
+            seed.optional &&= optional;
+        } else {
+            seeds.set(specifier, { names: [linkName], optional });
+        }
+    }
+    return seeds;
+}
+
 const REGISTRY_PROTOCOLS = ['workspace:', 'file:', 'link:', 'portal:', 'git:', 'github:', 'gitlab:', 'bitbucket:'];
 
 /** http(s) archive URLs npm accepts as dependency versions (not git remotes). */
@@ -100,7 +117,7 @@ function isTarballUrlRange(value: string): boolean {
         || path.endsWith('.tar.bz2');
 }
 
-function dependencySpecifier(name: string, value: string): string | null {
+export function dependencySpecifier(name: string, value: string): string | null {
     const range = value.trim();
     if (!range) return null;
     if (range.startsWith('.') || range.startsWith('/') || range.startsWith('~/')) return null;

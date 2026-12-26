@@ -1,7 +1,8 @@
-import { dirname, joinPaths, normalizePath, pathRoot, toPosixPath } from '../../cts/src/utils';
+import { dirname, extname, joinPaths, normalizePath, pathRoot, toPosixPath } from '../../cts/src/utils/path';
 
 const engine = import.meta.use('engine');
 const fs = import.meta.use('fs');
+const os = import.meta.use('os');
 
 export interface CommandSegment {
     bin: string;
@@ -162,39 +163,8 @@ export function parseShellCommand(input: string): CommandSegment[] {
 // Bin-wrapper script parsing — extract the real JS entry so we can run it
 // directly through the cno runtime instead of spawning cmd.exe / sh.
 
-const JS_EXT = /\.(?:m|c)?jsx?$/i;
-
-/** Windows npm .cmd/.bat → absolute JS entry (via %dp0%), or null. */
-export function resolveWinBinEntry(cmdPath: string): string | null {
-    try {
-        const content = engine.decodeString(fs.readFile(cmdPath));
-        const dir = dirname(cmdPath);   // dirname already normalizes backslashes internally
-
-        // Match %dp0% / %~dp0 relative JS targets in npm/pnpm/yarn wrappers.
-        const dp0Re = /%(?:dp0%|~dp0)([/\\]?[^"'\s%\r\n]+?\.(?:m|c)?jsx?)/ig;
-        // Some wrappers assign a basedir/progdir variable first and use that
-        // variable later.  Accept the common variable names as a second pass.
-        const varRe = /%(?:_?basedir|_?progdir)%([/\\][^"'\s%\r\n]+?\.(?:m|c)?jsx?)/ig;
-        for (const pattern of [dp0Re, varRe]) {
-            let match: RegExpExecArray | null;
-            while ((match = pattern.exec(content)) !== null) {
-                const raw = match[1];
-                if (!raw) continue;
-                const rel = toPosixPath(raw).replace(/^[/\\]+/, '');
-                const abs = normalizePath(joinPaths(dir, rel));
-                if (fs.exists(abs)) return abs;
-                for (const ext of ['.js', '.mjs', '.cjs']) {
-                    const withExt = abs + ext;
-                    if (fs.exists(withExt)) return withExt;
-                }
-            }
-        }
-
-        return null;
-    } catch {
-        return null;
-    }
-}
+export const JS_ENTRY_EXT = /\.[cm]?[jt]sx?$/i;
+export const WIN_BIN_HEADER = '@rem cno package bin\r\n@echo off\r\nsetlocal DisableDelayedExpansion\r\n';
 
 // npm wrappers are tiny; native bins (e.g. opencode.exe ELF ~180MB) must not
 // be fully read — that hung `cno exec` for tens of seconds decoding garbage.
@@ -225,31 +195,66 @@ function readTextHead(path: string, max = BIN_HEAD_BYTES): string | null {
     }
 }
 
-/** Unix npm shim → JS entry (or shebang node script path), or null. */
+interface BinScript {
+    entry: string;
+    bun?: true;
+}
+
+function scriptInterpreter(content: string | null): string | undefined {
+    return content?.match(/^#![ \t]*(?:[^\s]*\/)?(?:env[ \t]+(?:-S[ \t]+)?(?:[^\s]*\/)?)?(node|bun)(?:\s|$)/)?.[1];
+}
+
+export function inspectBinScript(path: string, interpreter = scriptInterpreter(readTextHead(path))): BinScript {
+    return interpreter === 'bun' ? { entry: path, bun: true } : { entry: path };
+}
+
+export function createWinBinShim(entry: string, relative: string): string {
+    const interpreter = scriptInterpreter(readTextHead(entry, 512));
+    const escapePath = (path: string) => path.replaceAll('/', '\\').replaceAll('%', '%%');
+    let command = '';
+    if (interpreter || JS_ENTRY_EXT.test(entry)) {
+        command = '"' + escapePath(os.exePath) + '" ';
+        if (!extname(entry)) command += '--ext=js ';
+        if (interpreter === 'bun') command += 'bun ';
+        command += 'run ';
+    }
+    return WIN_BIN_HEADER + command + '"%~dp0' + escapePath(relative) + '" %*\r\n';
+}
+
+function wrapperEntry(path: string, content: string, windows: boolean): string | null {
+    const prefix = windows ? /^@?%(?:dp0%|~dp0|_?(?:base|prog)dir%)[/\\]*/i : /^\$basedir(?:_abs|_win)?[/\\]+/;
+    const dir = dirname(path);
+    for (const [raw] of content.matchAll(/(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'])+/g)) {
+        if (!raw.includes(windows ? '%' : '$basedir')) continue;
+        const word = raw.replace(/"([^"]*)"|'([^']*)'/g, '$1$2');
+        const relative = word.replace(prefix, '');
+        if (!relative || relative === word || /^(?:node|bun)$/i.test(relative)) continue;
+        const entry = normalizePath(joinPaths(dir, windows ? relative.replaceAll('%%', '%') : relative));
+        const script = JS_ENTRY_EXT.test(entry);
+        if (!script && extname(entry)) continue;
+        try {
+            if (!fs.stat(entry).isFile) continue;
+            if (script || scriptInterpreter(readTextHead(entry, 512))) return entry;
+        } catch {}
+    }
+    return null;
+}
+
+export function resolveWinBinEntry(cmdPath: string): string | null {
+    const content = readTextHead(cmdPath);
+    return content === null ? null : wrapperEntry(cmdPath, content, true);
+}
+
+export function resolveUnixBinScript(shPath: string): BinScript | null {
+    const content = readTextHead(shPath);
+    if (content === null) return null;
+    const interpreter = scriptInterpreter(content);
+    if (interpreter) return inspectBinScript(shPath, interpreter);
+    if (!content.includes('$basedir')) return null;
+    const entry = wrapperEntry(shPath, content, false);
+    return entry ? inspectBinScript(entry) : null;
+}
+
 export function resolveUnixBinEntry(shPath: string): string | null {
-    try {
-        const content = readTextHead(shPath);
-        if (content == null) return null;
-        const lines = content.split('\n');
-        const first = lines[0] || '';
-        if (first.startsWith('#!')) {
-            const shebang = first.slice(2).trim();
-            // #!/usr/bin/env node  or  #!/usr/bin/node  or  #!/usr/local/bin/node
-            if (shebang.endsWith('/node') || shebang.endsWith(' node') || shebang === 'node')
-                return shPath;
-        }
-        const dir = dirname(shPath);
-        // npm/pnpm wrappers may reference $basedir/node first, then the real JS entry.
-        // Scan all $basedir-relative targets and return the first existing JS file.
-        const re = /["']?\$basedir[/\\]([^"' \t\n\r]+)/g;
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(content)) !== null) {
-            const rel = m[1];
-            if (!rel) continue;
-            if (!JS_EXT.test(rel)) continue;
-            const abs = normalizePath(joinPaths(dir, rel));
-            if (fs.exists(abs)) return abs;
-        }
-        return null;
-    } catch { return null; }
+    return resolveUnixBinScript(shPath)?.entry ?? null;
 }

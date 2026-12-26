@@ -8,11 +8,14 @@ import {
     readlinkSync,
     realpathSync,
     symlinkSync,
+    unlinkSync,
     writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { withPosixTempDir } from '../_helpers/temp.ts';
 import { materializeNodeModules } from '../../src/loader/linker.ts';
+import { BIN_MANIFEST, materializeProjectBins } from '../../src/loader/project-bins.ts';
+import { createWinBinShim } from '../../src/tasks/shell.ts';
 import { readPkg } from '../../cts/src/resolve/pkg.ts';
 import type { ScanResult } from '../../src/loader/dependencies.ts';
 import { joinPaths, toPosixPath } from '../../cts/src/utils/path.ts';
@@ -66,6 +69,94 @@ Deno.test('cts linker: invalid package names, bins, and stale manifests cannot e
 
         strictEqual(readFileSync(join(victimDir, 'keep.txt'), 'utf8'), 'keep\n');
         ok(!existsSync(join(projectDir, 'node_modules', '.bin', 'tool')));
+    });
+});
+
+Deno.test('cts linker: prune only unchanged generated Windows package shims', () => {
+    return withPosixTempDir('linker-shims', root => {
+        const modules = join(root, 'node_modules');
+        const bins = join(modules, '.bin');
+        mkdirSync(bins, { recursive: true });
+        const shim = createWinBinShim(join(modules, 'tool.js'), '../tool.js');
+        const modified = shim.replace('tool.js', 'user.js');
+        const foreign = '@echo user\r\n';
+        writeFileSync(join(bins, 'stale.cmd'), shim);
+        writeFileSync(join(bins, 'edited.cmd'), modified);
+        writeFileSync(join(bins, 'user.cmd'), foreign);
+        writeFileSync(join(modules, BIN_MANIFEST), JSON.stringify({
+            'stale.cmd': shim, 'edited.cmd': shim, 'user.cmd': foreign,
+        }));
+
+        materializeProjectBins([], root, join(root, 'store'), { links: new Map(), legacy: false });
+        ok(!existsSync(join(bins, 'stale.cmd')));
+        strictEqual(readFileSync(join(bins, 'edited.cmd'), 'utf8'), modified);
+        strictEqual(readFileSync(join(bins, 'user.cmd'), 'utf8'), foreign);
+        deepStrictEqual(JSON.parse(readFileSync(join(modules, BIN_MANIFEST), 'utf8')), {});
+    });
+});
+
+Deno.test('cts linker: retry a failed bin projection and upgrade legacy store links', async () => {
+    await withPosixTempDir('linker-bin-retry', async root => {
+        const cache = joinPaths(root, 'cache');
+        const project = joinPaths(root, 'project');
+        const modules = join(project, 'node_modules');
+        const bins = join(modules, '.bin');
+        const tool = join(bins, 'tool');
+        const files = { 'cli.js': 'console.log("installed");' };
+        const metadata = { bin: './cli.js' };
+        const first = seedPkg(cache, 'tool', '1.0.0', files, metadata);
+        const second = seedPkg(cache, 'tool', '2.0.0', files, metadata);
+        const roots = [edge(project + '/<cache>', 'tool', 'npm:tool@1.0.0/cli.js')];
+        const plan = {
+            roots: [edge('package.json', 'tool', 'npm:tool@2.0.0')],
+            packages: [{ name: 'tool', version: '2.0.0', storeDir: second, dependencies: new Map() }],
+        };
+        mkdirSync(modules, { recursive: true });
+        writeFileSync(bins, 'user file');
+        await rejects(() => materializeNodeModules(plan, 'soft', cache, project));
+        strictEqual(readFileSync(bins, 'utf8'), 'user file');
+        unlinkSync(bins);
+        await materializeNodeModules(plan, 'soft', cache, project);
+        const command = Deno.build.os === 'windows' ? tool + '.cmd' : tool;
+        ok(existsSync(command));
+        const manifest = join(modules, '.cts-node-modules.json');
+        writeFileSync(manifest, JSON.stringify(['tool']));
+        await materializeNodeModules(roots, 'soft', cache, project);
+        if (!existsSync(tool) && Deno.build.os === 'windows') return;
+        strictEqual(realpathSync(tool), realpathSync(join(first, 'cli.js')));
+        unlinkSync(join(modules, BIN_MANIFEST));
+        await materializeNodeModules(plan, 'soft', cache, project);
+        if (Deno.build.os === 'windows') {
+            ok(existsSync(command) && !existsSync(tool));
+        } else {
+            strictEqual(realpathSync(command), realpathSync(join(second, 'cli.js')));
+        }
+
+        const rootLink = join(modules, 'tool');
+        unlinkSync(rootLink);
+        symlinkSync(first, rootLink, Deno.build.os === 'windows' ? 'junction' : 'dir');
+        await rejects(() => materializeNodeModules(plan, 'soft', cache, project), /unmanaged package/);
+        const empty = { roots: [], packages: [] };
+        await materializeNodeModules(empty, 'soft', cache, project);
+        strictEqual(realpathSync(rootLink), realpathSync(first));
+        unlinkSync(rootLink);
+
+        const extra = seedPkg(cache, 'extra', '1.0.0', files, { bin: { ['x'.repeat(512)]: './cli.js' } });
+        const invalid = {
+            roots: [...plan.roots, edge('package.json', 'extra', 'npm:extra@1.0.0')],
+            packages: [...plan.packages, { name: 'extra', version: '1.0.0', storeDir: extra, dependencies: new Map() }],
+        };
+        unlinkSync(join(modules, BIN_MANIFEST));
+        await rejects(() => materializeNodeModules(invalid, 'soft', cache, project));
+        await materializeNodeModules(plan, 'soft', cache, project);
+        ok(existsSync(command));
+        unlinkSync(rootLink);
+        mkdirSync(rootLink);
+        writeFileSync(join(rootLink, 'marker'), 'user');
+        await rejects(() => materializeNodeModules(roots, 'soft', cache, project), /unmanaged package/);
+        await materializeNodeModules([], 'soft', cache, project);
+        strictEqual(readFileSync(join(rootLink, 'marker'), 'utf8'), 'user');
+        ok(!readdirSync(bins).includes(Deno.build.os === 'windows' ? 'tool.cmd' : 'tool'));
     });
 });
 
