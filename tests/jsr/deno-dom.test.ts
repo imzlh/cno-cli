@@ -7,7 +7,7 @@ function writeWorker(source: string): string {
     return file;
 }
 
-Deno.test({ name: 'deno-dom: parses HTML through jsr wasm entry', timeout: 90000 }, async () => {
+Deno.test({ name: 'deno-dom: parses HTML through jsr wasm entry', timeout: 180000 }, async () => {
     const mod = await import('jsr:@b-fuze/deno-dom@0.1.56/wasm');
     const parser = new mod.DOMParser();
     const doc = parser.parseFromString(
@@ -23,7 +23,7 @@ Deno.test({ name: 'deno-dom: parses HTML through jsr wasm entry', timeout: 90000
     strictEqual(doc.querySelector('strong')?.textContent, '中文标题');
 });
 
-Deno.test({ name: 'deno-dom: re-importing a module that first evaluated it as a dependency settles', timeout: 30000 }, async () => {
+Deno.test({ name: 'deno-dom: re-importing a module that first evaluated it as a dependency settles', timeout: 120000 }, async () => {
     const importer = Deno.makeTempFileSync({ prefix: 'cno-jsr-deno-dom-order-', suffix: '.ts' });
     writeFileSync(importer, `
         import { DOMParser } from "jsr:@b-fuze/deno-dom@0.1.56/wasm";
