@@ -20,6 +20,9 @@ export function commandEnv(cacheDir: string, extra: Record<string, string> = {})
     env.CTS_LOCK_DIR = '';
     env.CTS_SILENT = 'true';
     env.NODE_OPTIONS = '';
+    env.BUN_OPTIONS = '';
+    env.BUN_CONFIG_REGISTRY = '';
+    env.npm_config_registry = '';
     delete env.__CNO_TEST_CHILD;
     env.ALL_PROXY = '';
     env.HTTP_PROXY = '';

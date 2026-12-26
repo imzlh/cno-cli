@@ -1,0 +1,321 @@
+import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { join } from 'node:path';
+import { parseArgv } from '../../src/cli.ts';
+import { jsonLine, normalizedPath, outputOf, prepareCache, runCno } from '../_helpers/bun-cli.ts';
+import { writeCachedNpmPackage } from '../_helpers/npm-fixture.ts';
+import { withTempDir } from '../_helpers/temp.ts';
+
+Deno.test({ name: 'bun run: package-only discovery, lifecycle, cwd, argv and script/file precedence', timeout: 60000 }, async () => {
+    await withTempDir('bun-run-scripts', async root => {
+        const cache = join(root, 'cache');
+        const nested = join(root, 'sub');
+        prepareCache(cache);
+        await Deno.mkdir(nested);
+        await Deno.writeTextFile(join(root, 'package.json'), JSON.stringify({
+            name: 'test-project', version: '2.0.0', scripts: {
+                test: 'bun ./record.ts',
+                'prebuild:dev': 'bun ./record.ts',
+                'build:dev': 'bun run ./record.ts',
+                'postbuild:dev': 'bun ./record.ts',
+                'entry.ts': 'echo from-script',
+                entry: 'echo from-script',
+                'entry.js': 'echo from-script',
+                'entry.json': 'echo from-script',
+                '--help': 'echo from-script',
+                './entry': 'echo wrong-relative-target',
+                './entry.ts': 'echo wrong-relative-target',
+                fail: 'exit 17',
+                postfail: 'echo should-not-run',
+            },
+        }));
+        await Deno.writeTextFile(join(root, 'deno.json'), JSON.stringify({
+            tasks: { 'build:dev': 'echo from-deno', denoOnly: 'echo deno-only' },
+        }));
+        await Deno.writeTextFile(join(root, 'record.ts'), `
+            const env = Deno.env.toObject();
+            console.log('RECORD:' + JSON.stringify({
+                cwd: Deno.cwd(), args: Deno.args, event: env.npm_lifecycle_event,
+                name: env.npm_package_name, version: env.npm_package_version, prefix: env.npm_config_local_prefix,
+            }));
+        `);
+        await Deno.writeTextFile(join(root, 'entry.ts'), 'console.log("from-file");');
+        await Deno.writeTextFile(join(root, 'entry.json'), '{}');
+        const args = ['hello world', '', '--cwd', 'child', '--', 'literal $HOME', 'x"y'];
+        for (const name of ['run', 'test', 'exec', 'eval', 'x', 'cache', 'pack', 'install', 'repl']) {
+            const parsed = parseArgv(['bun', '--cwd=sub', 'run', name, ...args]);
+            strictEqual(parsed.bunCommand, 'run');
+            strictEqual(parsed.rawArgs.entry, name);
+            deepStrictEqual(parsed.scriptArgs, args);
+        }
+        const invoked = await runCno(['bun', '--cwd=sub', 'run', 'test', ...args], root, cache);
+        strictEqual(invoked.code, 0, outputOf(invoked));
+        const script = jsonLine(invoked, 'RECORD:');
+        strictEqual(script.event, 'test');
+        strictEqual(normalizedPath(script.cwd), normalizedPath(root));
+        deepStrictEqual(script.args, args);
+        const result = await runCno(['bun', 'run', '--cwd', 'sub', 'build:dev', ...args], root, cache);
+        strictEqual(result.code, 0, outputOf(result));
+        ok(result.stderr.includes('$ bun run ./record.ts'), outputOf(result));
+        const records = result.stdout.split(/\r?\n/).filter(line => line.startsWith('RECORD:'))
+            .map(line => JSON.parse(line.slice('RECORD:'.length)));
+        deepStrictEqual(records.map(record => record.event), ['prebuild:dev', 'build:dev', 'postbuild:dev']);
+        deepStrictEqual(records.map(record => record.args), [[], args, []]);
+        for (const record of records) {
+            strictEqual(normalizedPath(record.cwd), normalizedPath(root));
+            strictEqual(normalizedPath(record.prefix), normalizedPath(nested));
+            strictEqual(record.name, 'test-project');
+            strictEqual(record.version, '2.0.0');
+        }
+        for (const [target, expected] of [
+            [['bun', 'run', 'entry.ts'], 'from-script'],
+            [['bun', '--', 'run', '--help'], 'from-script'],
+            [['bun', 'run', 'entry'], 'from-script'],
+            [['bun', 'entry'], 'from-script'],
+            [['bun', 'entry.js'], 'from-script'],
+            [['bun', 'entry.json'], 'from-script'],
+            [['bun', 'entry.ts'], 'from-file'],
+            [['bun', './entry'], 'from-file'],
+            [['bun', 'run', './entry'], 'from-file'],
+            [['bun', 'run', './entry.ts'], 'from-file'],
+            [['bun', 'build:dev'], 'RECORD:'],
+            [['task', 'build:dev'], 'from-deno'],
+        ] as const) {
+            const output = await runCno([...target], root, cache);
+            strictEqual(output.code, 0, outputOf(output));
+            ok(output.stdout.includes(expected), outputOf(output));
+        }
+        const listed = await runCno(['bun', 'run'], root, cache);
+        strictEqual(listed.code, 0, outputOf(listed));
+        ok(listed.stdout.includes('bun run build:dev') && !listed.stdout.includes('denoOnly'), outputOf(listed));
+        const invalidPort = await runCno(['bun', 'run', '--port=65536', 'entry'], root, cache);
+        ok(invalidPort.code !== 0 && invalidPort.stderr.includes('--port'), outputOf(invalidPort));
+        strictEqual(invalidPort.stdout, '');
+        for (const name of ['denoOnly', './missing.ts', 'build:*']) {
+            const missing = await runCno(['bun', 'run', '--if-present', name], root, cache);
+            strictEqual(missing.code, 0, outputOf(missing));
+            strictEqual(missing.stdout, '', outputOf(missing));
+        }
+        const failed = await runCno(['bun', 'run', '--if-present', '--silent', 'fail'], root, cache);
+        strictEqual(failed.code, 17, outputOf(failed));
+        ok(!outputOf(failed).includes('should-not-run') && !failed.stderr.includes('$ exit'), outputOf(failed));
+        await Deno.writeTextFile(join(nested, 'package.json'), '{}');
+        const miss = await runCno(['bun', 'run', 'build:dev'], nested, cache);
+        strictEqual(miss.code, 1, outputOf(miss));
+        ok(miss.stderr.includes('build:dev'), outputOf(miss));
+    });
+});
+
+Deno.test({ name: 'bun run: bin interpreters select project configuration without forwarding parent preloads', timeout: 60000 }, async () => {
+    await withTempDir('bun-bin-shebang', async root => {
+        const cache = join(root, 'cache');
+        const bins = join(root, 'node_modules', '.bin');
+        prepareCache(cache);
+        await Deno.mkdir(bins, { recursive: true });
+        await Deno.writeTextFile(join(root, 'bunfig.toml'), 'preload = ["./project.ts"]');
+        await Deno.writeTextFile(join(root, 'project.ts'), 'globalThis.projectPreload = true;');
+        await Deno.writeTextFile(join(root, 'parent.ts'), 'throw new Error("parent preload leaked into the bin");');
+        await Deno.writeTextFile(join(root, 'package.json'), JSON.stringify({ scripts: {
+            runBun: 'local-bun', runNode: 'local-node',
+            withBunEnv: 'BUN_CLI_BIN=assigned local-bun "$npm_lifecycle_event"',
+            withNodeEnv: 'BUN_CLI_BIN=assigned local-node "$npm_lifecycle_event"',
+        } }));
+        await Deno.writeTextFile(join(root, 'deno.json'), JSON.stringify({ tasks: { local: 'local-bun' } }));
+        const probe = `console.log('BIN_CONFIG:' + JSON.stringify({
+            configured: !!globalThis.projectPreload, args: Deno.args, cwd: Deno.cwd(),
+            assigned: Deno.env.get('BUN_CLI_BIN'), path: Deno.env.get('PATH'),
+        }));`;
+        await Deno.writeTextFile(join(bins, 'local-bun'), '#!/usr/bin/env bun\n' + probe);
+        await Deno.writeTextFile(join(bins, 'local-node'), '#!/usr/bin/env node\n' + probe);
+        if (Deno.build.os !== 'windows') {
+            await Deno.chmod(join(bins, 'local-bun'), 0o755);
+            await Deno.chmod(join(bins, 'local-node'), 0o755);
+        }
+        await writeCachedNpmPackage(cache, '@fixture/bun-tool', '1.0.0', { bin: './cli.js' }, {
+            'cli.js': '#!/usr/local/bin/bun\n' + probe,
+        });
+        const args = ['--bun', '--cwd', 'child', '', 'two words'];
+        const cases: [string[], boolean][] = [
+            [['bun', 'run', '-r', './parent.ts', 'local-bun'], true],
+            [['bun', 'x', '--no-install', 'local-bun'], true],
+            [['bunx', '--no-install', '@fixture/bun-tool@1.0.0'], true],
+            [['bun', 'run', 'local-node'], false],
+            [['run', '--bun', 'local-node'], false],
+            [['bun', 'run', '--bun', 'local-node'], true],
+            [['bunx', '--no-install', '-b', 'local-node'], true],
+            [['task', '--config=deno.json', 'local'], true],
+        ];
+        for (const options of [[], ['--shell=bun'], ['--shell=system']]) {
+            cases.push(
+                [['bun', 'run', ...options, '-r', './parent.ts', 'runBun'], true],
+                [['bun', 'run', ...options, 'runNode'], false],
+                [['bun', 'run', ...options, '--bun', 'runNode'], true],
+            );
+        }
+        for (const [command, expected] of cases) {
+            const result = await runCno([...command, ...args], root, cache);
+            const diagnostic = command.join(' ') + ': ' + outputOf(result);
+            strictEqual(result.code, 0, diagnostic);
+            const record = jsonLine(result, 'BIN_CONFIG:');
+            strictEqual(record.configured, expected, diagnostic);
+            strictEqual(normalizedPath(record.cwd), normalizedPath(root));
+            deepStrictEqual(record.args, args, diagnostic);
+        }
+        for (const command of [['bun', '--bun', 'node'], ['bun', 'run', 'node'], ['bunx', '--no-install', '-b', 'node']]) {
+            const result = await runCno([...command, '-p', 'globalThis.projectPreload'], root, cache, { PATH: bins });
+            strictEqual(result.code, 0, command.join(' ') + ': ' + outputOf(result));
+            strictEqual(result.stdout.trim(), 'true', outputOf(result));
+        }
+        if (Deno.build.os !== 'windows') {
+            for (const [script, flags] of [['withBunEnv', []], ['withNodeEnv', ['--shell=system', '--bun']]] as const) {
+                const result = await runCno(['bun', 'run', ...flags, script, 'end arg'], root, cache, { PATH: '/usr/bin:/bin' });
+                strictEqual(result.code, 0, outputOf(result));
+                const record = jsonLine(result, 'BIN_CONFIG:');
+                strictEqual(record.configured, true, outputOf(result));
+                strictEqual(record.assigned, 'assigned');
+                deepStrictEqual(record.args, [script, 'end arg']);
+                const shim = String(record.path).split(':')[0];
+                if (shim.includes('cno-bun-run-')) {
+                    let removed = false;
+                    try { Deno.statSync(shim); } catch (error) { removed = error instanceof Deno.errors.NotFound; }
+                    ok(removed, shim);
+                }
+            }
+            const path = join(root, 'bin path');
+            await Deno.mkdir(path);
+            const env = { PATH: path };
+            for (const runtime of ['bun', 'node']) {
+                const name = 'system-' + runtime;
+                const file = join(path, name);
+                await Deno.writeTextFile(file, '#!/usr/bin/env ' + runtime + '\n' + probe);
+                await Deno.chmod(file, 0o755);
+                const flags = runtime === 'bun' ? [] : ['--bun'];
+                const result = await runCno(['bun', 'run', ...flags, name, ...args], root, cache, env);
+                strictEqual(result.code, 0, outputOf(result));
+                const record = jsonLine(result, 'BIN_CONFIG:');
+                strictEqual(record.configured, true, outputOf(result));
+                deepStrictEqual(record.args, args);
+            }
+        }
+    });
+});
+
+Deno.test({ name: 'bun run and exec: nested runtimes, inline shell, run config and exit handling', timeout: 45000 }, async () => {
+    await withTempDir('bun-shell', async root => {
+        const cache = join(root, 'cache');
+        prepareCache(cache);
+        await Deno.writeTextFile(join(root, 'bunfig.toml'), '[run]\nshell = "bun"\nsilent = true\nbun = true');
+        await Deno.writeTextFile(join(root, 'package.json'), JSON.stringify({ scripts: {
+            parent: 'bun run leaf && bun ./main.ts', leaf: 'echo nested',
+            vars: 'FROM_PARENT=ok bun ./main.ts "$npm_lifecycle_event"',
+            child: 'cd sub && bun ./env.ts "$CNO_BUN_SCRIPT_DOT"',
+        } }));
+        await Deno.mkdir(join(root, 'sub'));
+        await Deno.writeTextFile(join(root, '.env'), 'CNO_BUN_SCRIPT_DOT=root');
+        await Deno.writeTextFile(join(root, 'explicit.env'), 'CNO_BUN_SCRIPT_DOT=explicit');
+        await Deno.writeTextFile(join(root, 'sub', '.env'), 'CNO_BUN_SCRIPT_DOT=child');
+        await Deno.writeTextFile(join(root, 'sub', 'env.ts'), `
+            console.log('ENV:' + JSON.stringify({
+                shell: Deno.args[0], child: Bun.env.CNO_BUN_SCRIPT_DOT, init: Bun.env.INIT_CWD ?? null,
+            }));
+        `);
+        await Deno.writeTextFile(join(root, 'main.ts'), `
+            console.log('INNER:' + JSON.stringify({env: Deno.env.get('FROM_PARENT'), args: Deno.args}));
+        `);
+        const nested = await runCno(['bun', 'parent'], root, cache);
+        strictEqual(nested.code, 0, outputOf(nested));
+        ok(nested.stdout.includes('nested') && nested.stdout.includes('INNER:'), outputOf(nested));
+        ok(!nested.stderr.includes('$ '), outputOf(nested));
+        for (const shell of ['bun', 'system']) {
+            const result = await runCno(['bun', 'run', '--shell', shell, 'vars', 'two words', '--shell=ignored'], root, cache);
+            strictEqual(result.code, 0, outputOf(result));
+            deepStrictEqual(jsonLine(result, 'INNER:'), { env: 'ok', args: ['vars', 'two words', '--shell=ignored'] });
+            const child = await runCno(['bun', 'run', '--shell', shell, 'child'], root, cache);
+            strictEqual(child.code, 0, outputOf(child));
+            deepStrictEqual(jsonLine(child, 'ENV:'), { shell: '', child: 'child', init: Deno.env.get('INIT_CWD') ?? null });
+        }
+        const explicit = await runCno(['bun', '--env-file=explicit.env', 'child'], root, cache, { INIT_CWD: 'outside' });
+        strictEqual(explicit.code, 0, outputOf(explicit));
+        deepStrictEqual(jsonLine(explicit, 'ENV:'), { shell: 'explicit', child: 'explicit', init: 'outside' });
+        const direct = await runCno(['bun', 'exec', 'echo "$CNO_BUN_SCRIPT_DOT"'], root, cache);
+        strictEqual(direct.code, 0, outputOf(direct));
+        strictEqual(direct.stdout.trim(), 'root');
+        const inline = await runCno(['bun', 'exec', 'export FROM_PARENT=inline && bun ./main.ts "one two"; exit 23'], root, cache);
+        strictEqual(inline.code, 23, outputOf(inline));
+        deepStrictEqual(jsonLine(inline, 'INNER:'), { env: 'inline', args: ['one two'] });
+        for (const command of ['run', 'exec']) {
+            const result = await runCno(['bun', command, '--shell=invalid', 'echo blocked'], root, cache);
+            strictEqual(result.code, 1, outputOf(result));
+            ok(result.stderr.includes('--shell'), outputOf(result));
+            ok(!result.stdout.includes('blocked'), outputOf(result));
+        }
+    });
+});
+
+Deno.test({ name: 'bun x: prefer local bins, select package aliases, preserve bin argv and keep --no-install offline', timeout: 45000 }, async () => {
+    await withTempDir('bun-bins', async root => {
+        const cache = join(root, 'cache');
+        prepareCache(cache);
+        const binDir = join(root, 'node_modules', '.bin');
+        await Deno.mkdir(binDir, { recursive: true });
+        const name = 'cno-bun-tool';
+        const probe = 'console.log("BIN:" + JSON.stringify({ source, args: process.argv.slice(2) }));';
+        await Deno.writeTextFile(join(binDir, name), '#!/usr/bin/env bun\nconst source = "local"; ' + probe);
+        await Deno.writeTextFile(join(root, 'package.json'), JSON.stringify({ scripts: {
+            nested: 'BUN_CLI_SHELL=assigned bunx',
+            direct: `bunx --no-install ${name}`,
+            chained: `export VALUE=ok && bun x --no-install ${name}`,
+        } }));
+        const bin = { [name]: './cli.js' };
+        for (const packageName of [name, '@fixture/tool']) {
+            const installed = join(root, 'node_modules', packageName);
+            await Deno.mkdir(installed, { recursive: true });
+            await Deno.writeTextFile(join(installed, 'package.json'), JSON.stringify({ name: packageName, version: '1.0.0', bin }));
+            await Deno.writeTextFile(join(installed, 'cli.js'), 'const source = "installed"; ' + probe);
+            await writeCachedNpmPackage(cache, packageName, '2.1.0', { bin }, {
+                'cli.js': 'const source = "cached"; ' + probe,
+            });
+        }
+        await Deno.writeTextFile(join(binDir, name + '@2.1.0'), '#!/usr/bin/env bun\nthrow new Error("literal bin");');
+        const args = ['--no-install', '--cwd', '--', '', 'two words'];
+        for (const command of [
+            ['bun', 'run', name], ['bun', name], ['bun', 'x', '--no-install', name],
+            ['bunx', '--no-install', name], ['bun', 'direct'], ['bun', 'chained'],
+        ]) {
+            const result = await runCno([...command, ...args], root, cache);
+            strictEqual(result.code, 0, outputOf(result));
+            deepStrictEqual(jsonLine(result, 'BIN:'), { source: 'local', args });
+        }
+        for (const [source, ...target] of [
+            ['installed', '@fixture/tool'], ['installed', '-p', name, name],
+            ['cached', name + '@latest'], ['cached', name + '@2.1.0'], ['cached', '@fixture/tool@latest'],
+            ['cached', '--package', '@fixture/tool@2.1.0', name], ['cached', '-p', '@fixture/tool@latest', name],
+        ]) {
+            const result = await runCno(['bun', 'x', '--no-install', ...target, ...args], root, cache);
+            const diagnostic = target.join(' ') + ': ' + outputOf(result);
+            strictEqual(result.code, 0, diagnostic);
+            deepStrictEqual(jsonLine(result, 'BIN:'), { source, args }, diagnostic);
+        }
+        const env = { XDG_CONFIG_HOME: root, NPM_CONFIG_REGISTRY: 'http://127.0.0.1:1' };
+        const missing = 'cno-bun-missing-xyz';
+        const blocked = async (command: string[]) => {
+            const result = await runCno(command, root, cache, env);
+            const diagnostic = command.join(' ') + ': ' + outputOf(result);
+            strictEqual(result.code, 1, diagnostic);
+            ok(result.stderr.includes(missing) && result.stderr.includes('without installation'), diagnostic);
+        };
+        await blocked(['bun', 'x', '--no-install', missing]);
+        for (const shell of ['bun', 'system']) {
+            const parent = ['bun', 'run', '--shell', shell, '--no-install', 'nested'];
+            const local = await runCno([...parent, name, ...args], root, cache, env);
+            strictEqual(local.code, 0, outputOf(local));
+            deepStrictEqual(jsonLine(local, 'BIN:'), { source: 'local', args });
+            await blocked([...parent, missing]);
+        }
+        for (const setting of ['auto = false', 'offline = true']) {
+            await Deno.writeTextFile(join(root, 'bunfig.toml'), '[install]\n' + setting);
+            for (const shell of ['bun', 'system']) {
+                await blocked(['bun', 'exec', '--shell', shell, 'BUN_CLI_SHELL=assigned bun x ' + missing]);
+            }
+        }
+    });
+});
