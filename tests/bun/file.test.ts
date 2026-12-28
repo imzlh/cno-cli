@@ -529,6 +529,67 @@ Deno.test({
 });
 
 Deno.test({
+    name: 'bun: path FIFO cancellation closes an open handle returned late',
+    ignore: Deno.build.os === 'windows',
+    timeout: 10000,
+}, async () => {
+    await withTempPath('bun-file-path-fifo-late-open', async path => {
+        const created = await new Deno.Command('mkfifo', { args: [path] }).output();
+        strictEqual(created.code, 0);
+
+        const asyncfs = import.meta.use('asyncfs');
+        const openDescriptor = Object.getOwnPropertyDescriptor(asyncfs, 'open');
+        ok(openDescriptor);
+        const originalOpen = asyncfs.open;
+        let markOpened!: () => void;
+        let releaseOpen!: () => void;
+        const opened = new Promise<void>(resolve => { markOpened = resolve; });
+        const released = new Promise<void>(resolve => { releaseOpen = resolve; });
+        let closeCalls = 0;
+        const delayedOpen: typeof asyncfs.open = async (...args) => {
+            const handle = await Reflect.apply(originalOpen, asyncfs, args);
+            markOpened();
+            await released;
+            return new Proxy(handle, {
+                get(target, property) {
+                    const value = Reflect.get(target, property, target);
+                    if (property === 'close' && typeof value === 'function') {
+                        return async () => {
+                            closeCalls++;
+                            return Reflect.apply(value, target, []);
+                        };
+                    }
+                    return typeof value === 'function' ? value.bind(target) : value;
+                },
+            });
+        };
+
+        Object.defineProperty(asyncfs, 'open', { ...openDescriptor, value: delayedOpen });
+        const reader = file(path).stream().getReader();
+        const pendingRead = reader.read();
+        let cancellation: Promise<void> | undefined;
+        try {
+            await withTimeout(opened, 2000, 'path FIFO did not open');
+            cancellation = reader.cancel();
+            releaseOpen();
+            await withTimeout(cancellation, 2000, 'late path FIFO open did not close');
+            strictEqual((await withTimeout(pendingRead, 1000, 'cancelled path FIFO read remained pending')).done, true);
+            strictEqual(closeCalls, 1);
+        } finally {
+            releaseOpen();
+            Object.defineProperty(asyncfs, 'open', openDescriptor);
+            try {
+                await withTimeout(cancellation ?? reader.cancel(), 1000, 'late open cleanup remained pending');
+            } catch {}
+            try {
+                await withTimeout(pendingRead.catch(() => {}), 1000, 'late read cleanup remained pending');
+            } catch {}
+            try { reader.releaseLock(); } catch {}
+        }
+    });
+});
+
+Deno.test({
     name: 'bun: path FIFO stream stays pending until a writer arrives',
     ignore: Deno.build.os !== 'linux' && Deno.build.os !== 'darwin',
     timeout: 10000,

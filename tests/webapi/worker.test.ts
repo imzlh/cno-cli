@@ -1,8 +1,10 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { writeFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ADD_WASM } from '../_helpers/wasm.ts';
 import { withTempDir } from '../_helpers/temp';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 async function assertNoMessage(port: MessagePort, send: () => void, label: string): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -68,6 +70,21 @@ function closeMessageChannels(channels: MessageChannel[]): void {
         channel.port2.close();
     }
 }
+
+Deno.test({ name: 'Worker: terminate cancels a pending FIFO open', timeout: 10000 }, async () => {
+    if (Deno.build.os === 'windows') return;
+    await withTempDir('worker-fifo-open-teardown', async root => {
+        for (const write of [false, true]) {
+            const fifo = join(root, write ? 'pending-writer.fifo' : 'pending-reader.fifo');
+            strictEqual(new Deno.Command('mkfifo', { args: [fifo] }).outputSync().code, 0);
+            await withWorkerFile('self.onmessage = async ({ data }) => { const pending = Deno.open(data.path, { read: !data.write, write: data.write }); self.postMessage("started"); await pending; };', async worker => {
+                const started = nextWorkerMessage<string>(worker, () => worker.postMessage({ path: fifo, write }));
+                strictEqual(await withTimeout(started, 2000), 'started');
+                await withTimeout(worker.terminate(), 3000, 'Worker.terminate() hung on FIFO open');
+            });
+        }
+    });
+});
 
 async function waitForQueuedMessages(worker: Worker): Promise<void> {
     const channel = new MessageChannel();
