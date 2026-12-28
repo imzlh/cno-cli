@@ -71,17 +71,58 @@ function closeMessageChannels(channels: MessageChannel[]): void {
     }
 }
 
-Deno.test({ name: 'Worker: terminate cancels a pending FIFO open', timeout: 10000 }, async () => {
-    if (Deno.build.os === 'windows') return;
+Deno.test({
+    name: 'Worker: terminate cancels a pending FIFO open',
+    ignore: Deno.build.os !== 'linux',
+    timeout: 10000,
+}, async () => {
     await withTempDir('worker-fifo-open-teardown', async root => {
         for (const write of [false, true]) {
             const fifo = join(root, write ? 'pending-writer.fifo' : 'pending-reader.fifo');
             strictEqual(new Deno.Command('mkfifo', { args: [fifo] }).outputSync().code, 0);
-            await withWorkerFile('self.onmessage = async ({ data }) => { const pending = Deno.open(data.path, { read: !data.write, write: data.write }); self.postMessage("started"); await pending; };', async worker => {
-                const started = nextWorkerMessage<string>(worker, () => worker.postMessage({ path: fifo, write }));
-                strictEqual(await withTimeout(started, 2000), 'started');
-                await withTimeout(worker.terminate(), 3000, 'Worker.terminate() hung on FIFO open');
-            });
+            const workerSource = `
+                self.onmessage = ({ data }) => {
+                    const pending = Deno.open(data.path, { read: !data.write, write: data.write });
+                    self.postMessage('queued');
+                    pending.catch(() => {});
+                };
+            `;
+            const source = `
+                const openatNumbers = {
+                    x86_64: [257, 2],
+                    x86: [295, 5],
+                    arm: [322, 5],
+                    aarch64: [56],
+                }[Deno.build.arch];
+                if (!openatNumbers) throw new Error('Unsupported syscall table: ' + Deno.build.arch);
+                const worker = new Worker('data:application/typescript;base64,' + btoa(${JSON.stringify(workerSource)}));
+                await new Promise((resolve, reject) => {
+                    worker.onmessage = event => event.data === 'queued' ? resolve() : reject(new Error('Unexpected Worker message'));
+                    worker.onerror = reject;
+                    worker.postMessage({ path: ${JSON.stringify(fifo)}, write: ${write} });
+                });
+                let blocked = false;
+                const deadline = Date.now() + 2000;
+                while (Date.now() < deadline && !blocked) {
+                    for (const task of Deno.readDirSync('/proc/self/task')) {
+                        const taskPath = '/proc/self/task/' + task.name;
+                        if (Deno.readTextFileSync(taskPath + '/comm').trim() !== 'libuv-worker') continue;
+                        const syscallNumber = Number(Deno.readTextFileSync(taskPath + '/syscall').trim().split(/\\s+/, 1)[0]);
+                        if (openatNumbers.includes(syscallNumber)) {
+                            blocked = true;
+                            break;
+                        }
+                    }
+                    if (!blocked) await new Promise(resolve => setTimeout(resolve, 5));
+                }
+                if (!blocked) throw new Error('libuv worker never entered the blocking FIFO open');
+                worker.terminate();
+                console.log('fifo-open-terminated');
+            `;
+            const result = await runWorkerProcess(source, 3000, { UV_THREADPOOL_SIZE: '1' }, 'SIGKILL');
+            strictEqual(result.timedOut, false, `Worker.terminate() hung: ${result.stderr}`);
+            strictEqual(result.code, 0, result.stderr);
+            strictEqual(result.stdout.trim(), 'fifo-open-terminated');
         }
     });
 });
@@ -128,7 +169,12 @@ async function waitForWorkerExit(worker: Worker): Promise<void> {
     throw new Error('Worker did not exit');
 }
 
-async function runWorkerProcess(source: string, timeoutMs = 10000): Promise<{
+async function runWorkerProcess(
+    source: string,
+    timeoutMs = 10000,
+    env: Record<string, string> = {},
+    killSignal: Deno.Signal = 'SIGTERM',
+): Promise<{
     code: number;
     stdout: string;
     stderr: string;
@@ -141,12 +187,12 @@ async function runWorkerProcess(source: string, timeoutMs = 10000): Promise<{
         args: ['run', '--no-lock', file],
         stdout: 'piped',
         stderr: 'piped',
-        env: { CTS_SILENT: 'true' },
+        env: { CTS_SILENT: 'true', ...env },
     }).spawn();
     let timedOut = false;
     const timer = setTimeout(() => {
         timedOut = true;
-        try { child.kill(); } catch {}
+        try { child.kill(killSignal); } catch {}
     }, timeoutMs);
 
     try {

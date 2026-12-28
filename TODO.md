@@ -88,24 +88,24 @@
   regression. It holds a native handle after open completes but before the
   path stream receives it, cancels the stream, then verifies the late handle is
   closed exactly once. The staged test passed.
-- The Worker FIFO regression now starts `Deno.open()` before signaling that the
-  worker is ready and explicitly requests read access for the reader case.
-  After rebuilding, the two-direction test passed five serial runs. Cancellation
-  skips the wake endpoint when `uv_cancel()` removes a queued request and uses
-  an atomic close-on-exec flag. The helper also rejects an endpoint whose
-  `fstat()` identity differs from the FIFO observed by `stat()`. The earlier
-  unlink/replacement race and glibc validation remain unresolved; this is not
-  a complete fix. For thread-pool requests, teardown now checks libuv's work
-  state under `wq_mutex` and skips the wake retry once the worker has completed
-  but its callback has not run. io_uring does not expose the same work-state
-  signal here.
-- A bounded staged probe confirms normal-mode reader and writer opens can
-  complete during teardown, but the Worker test's
-  `withTimeout(worker.terminate())` cannot guard a synchronous `terminate()`.
-  Single-threaded probes for a read-only `0400` reader, a write-only `0200`
-  writer, and a reader whose FIFO is unlinked still hang until an external
-  process kills the child. Keep this open; any teardown regression must run
-  under a parent-process watchdog.
+- The Worker FIFO regression now runs under `runWorkerProcess()` with a
+  one-thread libuv pool and a hard child-process watchdog. It polls
+  `/proc/self/task/<tid>/comm` and `syscall` to verify a `libuv-worker` has
+  entered `openat` before calling synchronous `Worker.terminate()`. The
+  normal-mode reader and writer cases passed five serial runs, and the complete
+  staged `tests/webapi/worker.test.ts` file passed. The watchdog uses
+  `SIGKILL` because synchronous `terminate()` cannot be bounded inside the
+  child. The teardown helper still attempts its opposite endpoint only after
+  `uv_cancel()` reports a running request, uses a close-on-exec descriptor,
+  compares `fstat()` identity with the initial `stat()`, and checks thread-pool
+  work state under `wq_mutex`. The path replacement/unlink race and glibc
+  behavior remain unresolved; io_uring still lacks the thread-pool work-state
+  signal.
+- Single-threaded staged probes for a read-only `0400` reader, a write-only
+  `0200` writer, and a reader whose FIFO was unlinked still hang until an
+  external process kills the child. The bounded regression prevents these
+  hangs from wedging the test runner but does not close those cases. Keep this
+  open until rendezvous and teardown are both correct.
 - A no-OXC full-graph profile of a synthetic 500-module, 1,990-edge DAG ran
   three samples at 636, 731, and 642 ms (median 642 ms). Median `prepareSource`
   time was 342 ms, graph stage/commit 195 ms, and native evaluation 1.05 ms;
@@ -361,17 +361,19 @@ itself; keep unsupported boundaries explicit.
 - [ ] Let Worker teardown cancel a pending POSIX FIFO open without changing
   rendezvous behavior. `Deno.open()` awaits `asyncfs.open()` so it does not
   block the JavaScript thread, but libuv can still block a worker in FIFO
-  `open()`. Teardown first tries `uv_cancel()` and supplies a temporary
-  close-on-exec opposite endpoint only when cancellation reports a running
-  request. Reader/writer Worker tests pass on the current Alpine/musl host, but
-  unlinking the FIFO while the kernel open is blocked leaves it blocked; the
+  `open()`. The Worker regression verifies a reader/writer request reached the
+  blocked `openat` syscall and bounds teardown inside a child process. Teardown
+  first tries `uv_cancel()` and supplies a temporary close-on-exec opposite
+  endpoint only when cancellation reports a running request. Unlinking the FIFO
+  while the kernel open is blocked leaves it blocked; the
   pathname-based wake then cannot find the FIFO. Modes `0444` and `0222` can
   also deny the required opposite endpoint, and `UV_EBUSY` does not distinguish
   running from completion for io_uring requests; the synchronous wake retry can
   therefore delay teardown by up to two seconds on that path. Thread-pool
   requests inspect their work state under `wq_mutex` before waking. The Worker
-  test proves submission, not that the request reached libuv's uncancelable
-  state.
+  regression verifies the thread-pool request has reached the blocking syscall;
+  permission-denied and unlinked-path cases remain unresolved. It does not prove
+  the io_uring path reaches the same uncancelable state.
   The wake now compares `fstat()` identity with its preceding `stat()` to reject
   a replacement in that window, but cannot pin the original inode before the
   check. No supported glibc run has been performed. Keep this open until
