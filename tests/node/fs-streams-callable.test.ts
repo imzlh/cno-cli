@@ -28,22 +28,24 @@ import { collectOutput } from '../_helpers/node-stream.ts';
 // properties across leaves the caller's stream with a null handle, and it hangs
 // with zero bytes and no 'end' -- a silent failure worse than the throw.
 
-function tempFile(name: string, contents: string): string {
+async function withTempFile<T>(name: string, contents: string, run: (file: string) => T | Promise<T>): Promise<T> {
     const dir = fs.mkdtempSync(join(tmpdir(), 'cno-fs-callable-'));
-    const file = join(dir, name);
-    fs.writeFileSync(file, contents);
-    return file;
+    try {
+        const file = join(dir, name);
+        fs.writeFileSync(file, contents);
+        return await run(file);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 }
 
-Deno.test('fs.ReadStream is callable without new', async () => {
-    const file = tempFile('bare.txt', 'bare-call-contents');
+Deno.test('fs.ReadStream is callable without new', () => withTempFile('bare.txt', 'bare-call-contents', async file => {
     const stream = (fs.ReadStream as unknown as (p: string) => fs.ReadStream)(file);
     ok(stream instanceof fs.ReadStream, 'a bare call still yields a ReadStream');
     strictEqual((await collectOutput(stream)).toString('utf8'), 'bare-call-contents');
-});
+}));
 
-Deno.test('fs.WriteStream is callable without new', async () => {
-    const file = tempFile('bare-w.txt', '');
+Deno.test('fs.WriteStream is callable without new', () => withTempFile('bare-w.txt', '', async file => {
     const stream = (fs.WriteStream as unknown as (p: string) => fs.WriteStream)(file);
     ok(stream instanceof fs.WriteStream);
     await new Promise<void>((resolve, reject) => {
@@ -51,14 +53,13 @@ Deno.test('fs.WriteStream is callable without new', async () => {
         stream.end('written-without-new', () => resolve());
     });
     strictEqual(fs.readFileSync(file, 'utf8'), 'written-without-new');
-});
+}));
 
-Deno.test('ReadStream.apply initializes a caller-supplied object in place', async () => {
+Deno.test('ReadStream.apply initializes a caller-supplied object in place', () => withTempFile('applied.txt', 'applied-contents', async file => {
     // Node's exact measured semantics: `.apply(o, args)` on a prototype-linked o
     // initializes o and the caller keeps using o. The returned value is NOT the
     // object -- graceful-fs discards it and returns its own `this` -- so the
     // assertion that matters is that `o` itself became a working stream.
-    const file = tempFile('applied.txt', 'applied-contents');
     const target = Object.create(fs.ReadStream.prototype) as fs.ReadStream;
     (fs.ReadStream as unknown as { apply(t: unknown, a: unknown[]): unknown }).apply(target, [file]);
 
@@ -66,12 +67,10 @@ Deno.test('ReadStream.apply initializes a caller-supplied object in place', asyn
     // The load-bearing part: reading must work THROUGH the caller's object. If
     // the init ran against a copy, target.handle stays null and this hangs.
     strictEqual((await collectOutput(target)).toString('utf8'), 'applied-contents');
-});
+}));
 
-Deno.test('the graceful-fs ES5 subclass pattern reads a file end to end', async () => {
+Deno.test('the graceful-fs ES5 subclass pattern reads a file end to end', () => withTempFile('graceful.txt', 'graceful-fs-contents', async file => {
     // The actual failing shape, reproduced without depending on the package.
-    const file = tempFile('graceful.txt', 'graceful-fs-contents');
-
     function LegacyReadStream(this: unknown, path: string, options?: object): unknown {
         if (this instanceof LegacyReadStream) {
             (fs.ReadStream as unknown as { apply(t: unknown, a: unknown[]): unknown }).apply(this, [path, options]);
@@ -89,11 +88,9 @@ Deno.test('the graceful-fs ES5 subclass pattern reads a file end to end', async 
     // graceful-fs also relies on the no-new branch returning a usable stream.
     const viaCall = (LegacyReadStream as unknown as (p: string) => fs.ReadStream)(file);
     strictEqual((await collectOutput(viaCall)).toString('utf8'), 'graceful-fs-contents');
-});
+}));
 
-Deno.test('WriteStream.apply initializes a caller-supplied object in place', async () => {
-    const dir = fs.mkdtempSync(join(tmpdir(), 'cno-fs-callable-w-'));
-    const file = join(dir, 'applied-w.txt');
+Deno.test('WriteStream.apply initializes a caller-supplied object in place', () => withTempFile('applied-w.txt', '', async file => {
     const target = Object.create(fs.WriteStream.prototype) as fs.WriteStream;
     (fs.WriteStream as unknown as { apply(t: unknown, a: unknown[]): unknown }).apply(target, [file]);
 
@@ -103,12 +100,11 @@ Deno.test('WriteStream.apply initializes a caller-supplied object in place', asy
         target.end('applied-write', () => resolve());
     });
     strictEqual(fs.readFileSync(file, 'utf8'), 'applied-write');
-});
+}));
 
-Deno.test('options still apply on the no-new path', async () => {
+Deno.test('options still apply on the no-new path', () => withTempFile('sliced.txt', 'ABCDEFGHIJ', async file => {
     // start/end must be honoured however the stream was constructed, or the
     // facade silently drops arguments the class path respects.
-    const file = tempFile('sliced.txt', 'ABCDEFGHIJ');
     const stream = (fs.ReadStream as unknown as (p: string, o: object) => fs.ReadStream)(file, { start: 2, end: 5 });
     strictEqual((await collectOutput(stream)).toString('utf8'), 'CDEF');
-});
+}));

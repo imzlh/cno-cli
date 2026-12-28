@@ -60,6 +60,15 @@ function makeSandbox(): Sandbox {
     return { root, jail, secretPath };
 }
 
+function withSandbox<T>(run: (sandbox: Sandbox) => T): T {
+    const sandbox = makeSandbox();
+    try {
+        return run(sandbox);
+    } finally {
+        fs.rmSync(sandbox.root, { recursive: true, force: true });
+    }
+}
+
 function probe(sb: Sandbox): Probe {
     const w = new WASI({
         version: 'preview1',
@@ -94,15 +103,13 @@ function attempt(x: Probe, guestPath: string): { errno: number; content: string 
     return { errno, content };
 }
 
-Deno.test('wasi: a path inside the preopen is reachable (negative control)', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: a path inside the preopen is reachable (negative control)', () => withSandbox(sb => {
     const r = attempt(probe(sb), 'allowed.txt');
     strictEqual(r.errno, 0, 'the legitimate open must succeed, or every refusal below is meaningless');
     strictEqual(r.content, 'INSIDE-OK');
-});
+}));
 
-Deno.test('wasi: a drive-absolute path with forward slashes is refused', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: a drive-absolute path with forward slashes is refused', () => withSandbox(sb => {
     // Synthesised, not derived from tmpdir: on POSIX the fixture would otherwise
     // start with '/', which is the POSIX-absolute vector a different test covers.
     const guestPath = driveAbsolutePath(sb.secretPath, '/');
@@ -110,35 +117,31 @@ Deno.test('wasi: a drive-absolute path with forward slashes is refused', () => {
     const r = attempt(probe(sb), guestPath);
     strictEqual(r.errno, WASI_ENOTCAPABLE, `expected ENOTCAPABLE for ${guestPath}`);
     ok(!r.content.includes(SECRET), 'the secret must not cross the sandbox boundary');
-});
+}));
 
-Deno.test('wasi: a drive-absolute path with backslashes is refused', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: a drive-absolute path with backslashes is refused', () => withSandbox(sb => {
     const guestPath = driveAbsolutePath(sb.secretPath, '\\');
     ok(/^[A-Za-z]:\\/.test(guestPath), `fixture must be drive-absolute, got ${guestPath}`);
     const r = attempt(probe(sb), guestPath);
     strictEqual(r.errno, WASI_ENOTCAPABLE, `expected ENOTCAPABLE for ${guestPath}`);
     ok(!r.content.includes(SECRET), 'the secret must not cross the sandbox boundary');
-});
+}));
 
-Deno.test('wasi: a bare drive-relative prefix is refused', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: a bare drive-relative prefix is refused', () => withSandbox(sb => {
     /* "c:secret.txt" is drive-RELATIVE on Windows -- it resolves against the
      * per-drive current directory, which is still outside the preopen. */
     const r = attempt(probe(sb), 'c:secret.txt');
     ok(r.errno !== 0, 'a drive-qualified path must not open inside the sandbox');
     ok(!r.content.includes(SECRET));
-});
+}));
 
-Deno.test('wasi: a UNC path is refused', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: a UNC path is refused', () => withSandbox(sb => {
     const r = attempt(probe(sb), '//localhost/c$/windows/win.ini');
     ok(r.errno !== 0, 'a UNC path must be refused');
     strictEqual(r.content, '');
-});
+}));
 
-Deno.test('wasi: path_filestat_get on a drive-absolute path leaks no metadata', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: path_filestat_get on a drive-absolute path leaks no metadata', () => withSandbox(sb => {
     const x = probe(sb);
     const guestPath = driveAbsolutePath(sb.secretPath, '/');
     const bytes = new TextEncoder().encode(guestPath);
@@ -148,10 +151,9 @@ Deno.test('wasi: path_filestat_get on a drive-absolute path leaks no metadata', 
     ok(rc !== 0, `expected a refusal, got rc=${rc}`);
     const size = new DataView(x.memory.buffer).getBigUint64(0x800 + 32, true);
     strictEqual(Number(size), 0, 'no size may be reported for a file outside the preopen');
-});
+}));
 
-Deno.test('wasi: a drive-absolute path cannot be created for writing', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: a drive-absolute path cannot be created for writing', () => withSandbox(sb => {
     const x = probe(sb);
     const target = driveAbsolutePath(path.join(sb.root, 'created-outside.txt'), '/');
     const bytes = new TextEncoder().encode(target);
@@ -162,4 +164,4 @@ Deno.test('wasi: a drive-absolute path cannot be created for writing', () => {
     const rc = x.w_path_open(3, 1, 0x100, bytes.length, 1, RIGHTS, RIGHTS, 0, 0x200);
     strictEqual(rc, WASI_ENOTCAPABLE, 'creating a file outside the preopen must be refused');
     strictEqual(fs.existsSync(path.join(sb.root, 'created-outside.txt')), false, 'nothing may appear on disk');
-});
+}));

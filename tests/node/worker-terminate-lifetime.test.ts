@@ -135,25 +135,31 @@ async function runScript(source: string, timeoutMs = NATURAL_EXIT_TIMEOUT_MS): P
     const file = `${dir}/m.mjs`;
     Deno.writeTextFileSync(file, source);
     const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
-    const child = new Deno.Command(execPath, {
-        args: ['run', file],
-        stdout: 'piped',
-        stderr: 'piped',
-        env: { CTS_SILENT: 'true' },
-    }).spawn();
-
     let timedOut = false;
-    const killer = setTimeout(() => {
-        timedOut = true;
-        try { child.kill(); } catch { /* already gone */ }
-    }, timeoutMs);
-
-    let output;
-    try {
-        output = await child.output();
-    } finally {
-        clearTimeout(killer);
-    }
+    const output = await (async () => {
+        let child: ReturnType<typeof Deno.Command.prototype.spawn> | undefined;
+        let killer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            child = new Deno.Command(execPath, {
+                args: ['run', file],
+                stdout: 'piped',
+                stderr: 'piped',
+                env: { CTS_SILENT: 'true' },
+            }).spawn();
+            killer = setTimeout(() => {
+                timedOut = true;
+                try { child?.kill(); } catch { /* already gone */ }
+            }, timeoutMs);
+            return await child.output();
+        } finally {
+            if (killer !== undefined) clearTimeout(killer);
+            if (child) {
+                try { child.kill(); } catch {}
+                try { await child.status; } catch {}
+            }
+            Deno.removeSync(dir, { recursive: true });
+        }
+    })();
     return {
         code: output.code,
         stdout: new TextDecoder().decode(output.stdout),

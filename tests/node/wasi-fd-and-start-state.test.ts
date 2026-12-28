@@ -59,6 +59,15 @@ function makeSandbox(): Sandbox {
     return { root, jail };
 }
 
+function withSandbox<T>(run: (sandbox: Sandbox) => T): T {
+    const sandbox = makeSandbox();
+    try {
+        return run(sandbox);
+    } finally {
+        fs.rmSync(sandbox.root, { recursive: true, force: true });
+    }
+}
+
 function startProbe(sb: Sandbox, opts: Record<string, unknown> = {}): { w: WASI; x: Probe } {
     const w = new WASI({
         version: 'preview1',
@@ -82,8 +91,7 @@ const writeStr = (x: Probe, at: number, s: string): number => {
 // filetype reporting
 // ============================================================================
 
-Deno.test('wasi: path_filestat_get reports directory as 3 and a regular file as 4', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: path_filestat_get reports directory as 3 and a regular file as 4', () => withSandbox(sb => {
     const { x } = startProbe(sb);
     const dv = new DataView(x.memory.buffer);
 
@@ -95,17 +103,15 @@ Deno.test('wasi: path_filestat_get reports directory as 3 and a regular file as 
     strictEqual(x.w_path_filestat_get(3, 1, 0x100, flen, 0x840), 0);
     strictEqual(dv.getUint8(0x840 + 16), 4, 'WASI filetype for a regular file is 4');
     strictEqual(Number(dv.getBigUint64(0x840 + 32, true)), 12, 'size must be the real byte count');
-});
+}));
 
-Deno.test('wasi: fd_fdstat_get reports a preopen dirfd as a directory', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: fd_fdstat_get reports a preopen dirfd as a directory', () => withSandbox(sb => {
     const { x } = startProbe(sb);
     strictEqual(x.w_fd_fdstat_get(3, 0x900), 0);
     strictEqual(new DataView(x.memory.buffer).getUint8(0x900), 3, 'a preopen dirfd is filetype 3 (directory)');
-});
+}));
 
-Deno.test('wasi: fd_fdstat_get reports an opened regular file as filetype 4', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: fd_fdstat_get reports an opened regular file as filetype 4', () => withSandbox(sb => {
     const { x } = startProbe(sb);
     const dv = new DataView(x.memory.buffer);
     const len = writeStr(x, 0x100, 'file.txt');
@@ -115,7 +121,7 @@ Deno.test('wasi: fd_fdstat_get reports an opened regular file as filetype 4', ()
     strictEqual(x.w_fd_fdstat_get(fd, 0x900), 0);
     strictEqual(dv.getUint8(0x900), 4, 'an opened regular file is filetype 4');
     x.w_fd_close(fd);
-});
+}));
 
 // ============================================================================
 // fd bookkeeping: an ungranted fd is EBADF, and never reaches the host CRT
@@ -123,31 +129,27 @@ Deno.test('wasi: fd_fdstat_get reports an opened regular file as filetype 4', ()
 
 const WASI_EBADF = 8;
 
-Deno.test('wasi: fd_fdstat_get on an fd that was never granted is EBADF', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: fd_fdstat_get on an fd that was never granted is EBADF', () => withSandbox(sb => {
     const { x } = startProbe(sb);
     strictEqual(x.w_fd_fdstat_get(9999, 0x900), WASI_EBADF);
     strictEqual(x.w_fd_fdstat_get(4242, 0x900), WASI_EBADF);
     /* Negative control: a granted fd still works. */
     strictEqual(x.w_fd_fdstat_get(3, 0x900), 0);
-});
+}));
 
-Deno.test('wasi: fd_close on an fd that was never granted is EBADF', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: fd_close on an fd that was never granted is EBADF', () => withSandbox(sb => {
     const { x } = startProbe(sb);
     strictEqual(x.w_fd_close(9999), WASI_EBADF);
     strictEqual(x.w_fd_close(31337), WASI_EBADF);
     strictEqual(x.w_fd_close(-1), WASI_EBADF);
-});
+}));
 
-Deno.test('wasi: fd_read on an fd that was never granted is EBADF', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: fd_read on an fd that was never granted is EBADF', () => withSandbox(sb => {
     const { x } = startProbe(sb);
     strictEqual(x.w_fd_read(9999, 0, 0, 0), WASI_EBADF);
-});
+}));
 
-Deno.test('wasi: a real fd closes once, then reports EBADF', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: a real fd closes once, then reports EBADF', () => withSandbox(sb => {
     const { x } = startProbe(sb);
     const dv = new DataView(x.memory.buffer);
     const len = writeStr(x, 0x100, 'file.txt');
@@ -155,14 +157,13 @@ Deno.test('wasi: a real fd closes once, then reports EBADF', () => {
     const fd = dv.getUint32(0x200, true);
     strictEqual(x.w_fd_close(fd), 0, 'the first close succeeds');
     strictEqual(x.w_fd_close(fd), WASI_EBADF, 'a second close must be refused, not passed to the host');
-});
+}));
 
 // ============================================================================
 // stdio redirection
 // ============================================================================
 
-Deno.test('wasi: fd_read on fd 0 honours options.stdin', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: fd_read on fd 0 honours options.stdin', () => withSandbox(sb => {
     const stdinPath = path.join(sb.root, 'stdin.txt');
     fs.writeFileSync(stdinPath, 'HELLO-STDIN');
     const fd = fs.openSync(stdinPath, 'r');
@@ -181,10 +182,9 @@ Deno.test('wasi: fd_read on fd 0 honours options.stdin', () => {
     } finally {
         try { fs.closeSync(fd); } catch { /* already closed */ }
     }
-});
+}));
 
-Deno.test('wasi: fd_write on fd 1 honours options.stdout', () => {
-    const sb = makeSandbox();
+Deno.test('wasi: fd_write on fd 1 honours options.stdout', () => withSandbox(sb => {
     const outPath = path.join(sb.root, 'stdout.txt');
     const fd = fs.openSync(outPath, 'w');
     /* Module that writes "MARK\n" to fd 1 and returns. */
@@ -212,7 +212,7 @@ Deno.test('wasi: fd_write on fd 1 honours options.stdout', () => {
         try { fs.closeSync(fd); } catch { /* ignore */ }
     }
     strictEqual(fs.readFileSync(outPath, 'utf8'), 'MARK\n', 'the guest write must land in the redirected file');
-});
+}));
 
 // ============================================================================
 // start() / initialize() state machine
