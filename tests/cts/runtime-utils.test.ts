@@ -285,6 +285,16 @@ Deno.test('cno utils path: malformed file URL escapes keep Deno error semantics'
     strictEqual(toSystemPath('a\\b'), 'a\\b');
 });
 
+Deno.test('cno utils path: POSIX colon path segments keep their separator', () => {
+    if (!isPosixCompatible) return;
+
+    deepStrictEqual([...pathParents('A:/nested/leaf')], [
+        'A:',
+        'A:/nested',
+        'A:/nested/leaf',
+    ]);
+});
+
 Deno.test('cno utils path: resolve and containment handle Windows path classes', () => {
     if (isPosixCompatible) {
         strictEqual(resolvePath('child/file', '/work'), '/work/child/file');
