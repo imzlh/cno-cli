@@ -1,5 +1,168 @@
 # TODO
 
+## Heimdall Migration Compatibility (2026-12-28)
+
+- Historical report for staged Linux CNO 2.0.2 / CTS `4c28331ae2ad`: an old run
+  created a project lock with `CTS_CACHE_DIR` pointing at cache A, then used an
+  empty cache B with `--cached-only --no-lock cache`. The old run could report
+  success even though `run` failed to resolve `marked@15.0.12`. A current
+  regression with the correct project cwd confirms that both `cache` and `run`
+  return 1 and report the missing package. Keep the boundary test when changing
+  CTS cache or lock behavior.
+- The earlier automatic JSX fallback reproducer is no longer failing on this
+  staging: `cno --no-oxc --no-lock --disable-cache --cached-only run main.tsx`
+  with `jsx: react-jsx`, `jsxImportSource: react` and local `react/jsx-runtime`
+  mappings prints `div=foo`. Heimdall's no-OXC smoke also passes. Keep this
+  marked resolved for CTS `4c28331ae2ad`; it predates current compatibility.
+
+## Maintenance update (2026-12-28)
+
+- Node util.parseArgs now derives omitted args from the runtime argument
+  surface, handles eval/print argv offsets, and preserves the documented option
+  getter order. Short option groups were compared with Node 26 and needed no
+  further rewrite.
+- Transferred MessagePort clones no longer inherit the source endpoint's started
+  state. The receiving side starts dispatch after installing a handler,
+  preserving queued messages without flushing them before ownership is ready.
+- POSIX fs.glob treats backslashes as path separators, matching Node 26 for
+  literal, wildcard, and globstar patterns. The regression covers both sync and
+  async glob paths.
+- A 500-module, 1,990-edge CTS DAG profile found Sucrase import/runtime analysis
+  at roughly half of evaluation time; graph commit, native compile, and native
+  evaluation were minor. Unchanged JavaScript fallback scans now defer syntax
+  validation for plain sources, while candidate-bearing sources retain strict
+  parsing and runtime-export analysis.
+- Cached-only scans now have a cross-cache regression: a project lock produced
+  with cache A cannot make a cache B scan succeed when the package is absent.
+- Fresh serial staged validation passed the complete Node, CTS, and Bun buckets:
+  Node 201/201, CTS 104/104, and Bun 83/83. CTS used a 120-second child
+  timeout to avoid the earlier load-sensitive CLI timeout false negative.
+
+- `Deno.inspect()` now avoids invoking nested own `length` getters during width
+  estimation. Same- and cross-realm tests cover default suppression and one call
+  when `{ getters: true }` is requested.
+- A controlled scan-only profile of Playwright `coreBundle.js` (3,626,940
+  bytes) measured OXC cold/warm scans at 150.86/142.35 ms and Sucrase fallback
+  at 9.39/9.45 s; capture transform took about 4.14 ms. A decomposed fallback
+  run spent 7.95-9.56 s parsing, 0.68-0.75 s extracting imports, and
+  0.76-0.78 s analyzing runtime exports. The bundle was not executed because it
+  references missing external packages; its full graph link and evaluation
+  remain unprofiled.
+- Candidate-bearing fallback sources still use Sucrase full parsing with token
+  roles and scopes required for ordered imports, shadowed `require`, runtime-export
+  analysis, and strict syntax validation. Plain unchanged JavaScript can defer
+  scanner validation to native module compilation when no candidate is present;
+  a broader dedicated scanner mode still needs differential coverage.
+- Parsed JavaScript with no `module`/`exports`/`eval` or escaped-identifier
+  candidate now skips the separate runtime-export scope pass. Candidate-bearing
+  sources retain full import discovery and syntax validation; plain unchanged
+  sources can defer scanner validation to native module compilation.
+- Plain JavaScript cold compilation now reuses import analysis for runtime
+  export openness. The Sucrase path parses a module-export candidate once
+  instead of twice; OXC reports it from the dependency scan so no second
+  Sucrase parse is needed. Collision-sensitive cases retain the full scope
+  analysis. The isolated parser-count test covers both paths. A 3.63 MB
+  `V4Runtime.prepare()` replay dropped instrumented Sucrase parses from one to
+  zero; one-shot prepare samples were 8.79s before and 2.59s after. These are
+  single runs; resolver and full graph linking/evaluation for the Playwright
+  bundle remain unprofiled.
+- An experimental POSIX FIFO-open cancellation path passed the worker teardown
+  regression on Alpine/musl 1.2.6 and preserved the existing FIFO rendezvous
+  test, but it created one native thread per `Deno.open()` (about 50 µs extra per
+  regular-file open in a local 1,000-open sample). I withdrew it: this host has
+  no glibc runtime, so the known glibc 2.36 successful-open cancellation race
+  remains unverified and can leak a descriptor. The replacement teardown path
+  below does not cancel a thread or add a thread to normal opens.
+- Runtime teardown now tries `uv_cancel()` before holding an opposite
+  nonblocking FIFO endpoint for an uncancelable open. The wake descriptor is
+  close-on-exec. The corrected Worker regression explicitly requests read
+  access in its reader case and passed five serial runs in each direction on
+  the current Alpine/musl host; FIFO cwd and active-read tests also pass. This
+  does not pin the FIFO inode: unlinking the path while `open()` is blocked
+  leaves the syscall blocked, so keep the Worker-teardown item below open
+  pending a safe design and supported-libc validation.
+
+## Maintenance update (2026-12-29)
+
+- Bun path FIFO cancellation now has a controlled late-open ownership
+  regression. It holds a native handle after open completes but before the
+  path stream receives it, cancels the stream, then verifies the late handle is
+  closed exactly once. The staged test passed.
+- The Worker FIFO regression now starts `Deno.open()` before signaling that the
+  worker is ready and explicitly requests read access for the reader case.
+  After rebuilding, the two-direction test passed five serial runs. Cancellation
+  skips the wake endpoint when `uv_cancel()` removes a queued request and uses
+  an atomic close-on-exec flag. The helper also rejects an endpoint whose
+  `fstat()` identity differs from the FIFO observed by `stat()`. The earlier
+  unlink/replacement race and glibc validation remain unresolved; this is not
+  a complete fix. For thread-pool requests, teardown now checks libuv's work
+  state under `wq_mutex` and skips the wake retry once the worker has completed
+  but its callback has not run. io_uring does not expose the same work-state
+  signal here.
+- A bounded staged probe confirms normal-mode reader and writer opens can
+  complete during teardown, but the Worker test's
+  `withTimeout(worker.terminate())` cannot guard a synchronous `terminate()`.
+  Single-threaded probes for a read-only `0400` reader, a write-only `0200`
+  writer, and a reader whose FIFO is unlinked still hang until an external
+  process kills the child. Keep this open; any teardown regression must run
+  under a parent-process watchdog.
+- A no-OXC full-graph profile of a synthetic 500-module, 1,990-edge DAG ran
+  three samples at 636, 731, and 642 ms (median 642 ms). Median `prepareSource`
+  time was 342 ms, graph stage/commit 195 ms, and native evaluation 1.05 ms;
+  `prefetchAsync` took 449 ms inclusive of preparation and dependency work.
+  This measures the fallback path and is not a prediction for the unexecuted
+  Playwright bundle.
+- The same OXC DAG's prefetch median dropped from 171.1 ms to 142.7 ms after
+  removing one promise microtask per static edge (samples: 165.6/171.1/183.1 ms
+  before, 142.7/127.4/142.7 ms after). Total OXC graph median moved from about
+  365 ms to 342 ms. A regression verifies synchronous resolver throws retain
+  their identity while all static requests are still visited. The full CTS
+  bucket passed 104/104 after the source change.
+- On an alternating five-sample OXC comparison, transaction commit now binds
+  native slots directly rather than constructing the public frozen edge
+  snapshot. For a 500-module, 1,990-static-edge DAG, median commit fell from
+  39.04 to 31.91 ms and full graph time from 356.61 to 342.28 ms. With 6,000
+  deferred edges added, commit fell from 60.53 to 36.44 ms and graph time from
+  612.02 to 576.50 ms. An isolated graph probe covered rollback and retry,
+  repeated occurrences, shared targets, and unknown/deferred requests.
+- ASCII and US-ASCII encoding now uses a code-point fallback when platform
+  iconv does not report unrepresentable output consistently. The rebuilt
+  staged runtime passed focused encode, UTF-16-counting `encodeInto`, and
+  `text.convert` probes, including literal asterisks and surrogate inputs.
+  The native compatibility file still cannot pass end-to-end on this Alpine
+  runtime: its separate GBK encoder case remains unsupported by built-in iconv;
+  do not conflate that gap with the ASCII fix.
+- A fresh three-sample comparison of the same DAG with the staged `oxc.so`
+  measured fallback totals at 650/760/796 ms and OXC totals at 352/365/428 ms
+  (medians 760 ms and 365 ms). Median `prepareSource` was about 371 ms fallback
+  versus 44 ms with OXC; native evaluation stayed near 1 ms. In the OXC graph
+  edge breakdown, staged-target connects issued 1,990 `graph.get()` calls.
+  Skipping that lookup only when the transaction already owns the identical
+  staged target reduced calls to 4,992 total and connect median from 49.3 ms to
+  42.0 ms across three samples. The committed-target ownership check remains.
+- `appendPathPart()` now applies its drive-root join rule only on Windows.
+  POSIX recursive parents previously transformed `A:/nested` into `A:nested`;
+  the new regression failed before the change and the complete
+  `tests/cts/runtime-utils.test.ts` file passes after it. Bun `which`'s isolated
+  13-case unit suite also passes against the shared path helper.
+- Fresh staged `fs-file`, `fs-watch-upstream-compat`, and Web Storage runs pass
+  3/3 files, confirming the async-open, watchFs, and initialization-retry
+  behavior in the current binary.
+- The cached global-bin fallback now has a direct resolver regression across
+  unscoped and scoped packages, verifying semantic-version selection without
+  being short-circuited by `npm:<bin>` lookup. The full `lock-bin` file passes.
+- After `build/stage/cno setup` refreshed setup-managed sources, the complete
+  serial Node (201 files), CTS (104 files), and Bun (83 files) buckets all
+  passed. The first Node run was invalid because it used stale polyfills; do not
+  treat its failures as current regressions.
+- A fresh root, CNO, and CTS type check passed after the staged rebuild. The
+  updated staged binary then passed all 105 CTS test files in five serial
+  batches, the task-shell file, and three Inspector evaluation/lifetime files.
+- Node stream, WASI, and worker-lifetime test fixtures now remove temp roots in
+  `finally`. Cleaned 56 stale fixture directories and 20 older CNO test/experiment
+  temp entries from `/tmp`; the four focused files pass together and leave no
+  matching directories.
+
 ## Maintenance update (2026-12-21)
 
 - Follow-up Node 24/26 parity work now covers fs.copyFile mode truncation and
@@ -125,51 +288,30 @@ git -C cno log --oneline 8222720..HEAD
 
 ### Resume queue
 
-1. **Automatic JSX for Heimdall.** The original failure and expected output
-   are recorded below. The working trees now pass `jsx` and `jsxImportSource`
-   through project config, CLI, standalone CTS, Worker snapshots, artifact
-   keys and Sucrase. The current native OXC interface lacks custom runtime
-   selection. Keep the default production fast path and check Sucrase for
-   development and custom sources. The patch has never been built or tested.
-   Review positional arguments to `runSucrase` around `sucraseInput` and
-   production defaults when only `jsxImportSource` is present. Compare string,
-   byte and capture paths. Run `config-resolver`, `transform-fallback` and
-   `worker-runtime-config` under `tests/cts`, then repeat the real TSX case
-   with and without `--no-oxc`. The accidental root `deno.json` was removed.
-2. **Node `util.parseArgs`.** The pending rewrite covers validation and dynamic
-   short aliases. Three reviewed differences remain. Read the current
-   `process.argv` lazily when `args` is omitted, slicing from 2 normally or 1
-   in eval mode using `cno.args/surface`. Read own options in Node order
-   `args → strict → allowPositionals → tokens → allowNegative → options`.
-   In `-v-f`, a boolean `v` precedes a terminator, then `-f` and later args
-   are positional. A string option can consume the suffix as its value.
-   A later source-level probe also found the current short-group rewrite fails
-   `-vfGROUP` and `-xy`; repair and verify group parsing before trusting the
-   earlier dynamic-alias checks. Compare `{ ...values }` in assertions because
-   the result has a null prototype. Recheck `tests/node/util.test.ts`.
-3. **Bun FIFO read cancellation.** The pending path stream cancels through
-   the reader when present and directly through `cancelRead()` during size
-   measurement. Check late open cleanup and descriptor ownership. An earlier
-   probe and seven unit cases passed. The stronger integration case keeps a
-   writer open, reads one byte, then cancels a pending read. It failed before
-   the latest refresh and still needs a clean rerun. This covers an already
-   opened descriptor. Blocking FIFO **open** during Worker teardown remains a
-   separate limitation described below.
-4. **Finish reviewed changes.** Local `cno` commits `0d29754` (async open),
-   `034edb9` (watchFs) and `9c7d83f` (storage retry) still need their root
-   tests and gitlink published. Review the remaining `appendPathPart` cleanup
-   separately. Root `src/tasks/index.ts` and the task-shell regression cover
-   direct SIGTERM forwarding, but one older task-shell assertion still expects
-   the prior parent-termination behavior and conflicts with child status 143.
-   Fix that assertion and ensure timeout cleanup cannot block on orphan stderr
-   before accepting the signal batch. General shell process trees remain out
-   of scope.
-5. **Follow-up findings.** A Deno 2.9.8 comparison found `Deno.inspect()`
-   invokes getters during width estimation and rendering in CNO. Check
-   `circu.js/src/console.c` for descriptor-based inspection and evaluate only
-   eligible getters once when requested. No fix yet. The Dec 11 Playwright
-   `coreBundle.js` profiling note remains open. The page-realm and snapshot
-   issues below belong to eview.
+1. **Automatic JSX for Heimdall — resolved.** The Dec 28 staged no-OXC
+   automatic-runtime case, worker/config coverage, and Heimdall smoke are
+   recorded above. Reopen only for a new failing case.
+2. **Node `util.parseArgs` — resolved.** Defaults, eval/print argv offsets,
+   getter order, and short-option groups were compared with Node 26 and covered
+   by `tests/node/util.test.ts`; see the Dec 28 maintenance update above.
+3. **Bun FIFO read cancellation — resolved for the path-stream contract.** The
+   active-read cancellation and controlled late-open close-once regression now
+   pass in the staged runtime. This does not cover the separate Deno Worker
+   FIFO-open teardown limitation below.
+4. **Historical review queue — superseded.** The old `cno` commits `0d29754`,
+   `034edb9`, and `9c7d83f` match the current-history successors `72ee3f9`,
+   `78aeda8`, and `fe6fcb6` in their respective files; all three successors
+   are ancestors of the checked-out `e52907c`, which is also the root gitlink.
+   Do not cherry-pick the old commits. The POSIX `appendPathPart` defect and
+   direct task SIGTERM assertion are fixed and tested above. General shell
+   process trees remain out of scope; current dirty edits still need a focused
+   review before publication.
+5. **Follow-up findings.** `Deno.inspect()` accessor ownership now has
+   same- and cross-realm regressions (see the Dec 28 update). Full graph link
+   and evaluation profiling exists for the synthetic DAG; the Playwright
+   bundle's full graph remains unprofiled because its external packages are
+   missing. The page-owned ESM and nested-scroll snapshot issues below belong
+   to eview, not this repository.
 
 ### Validation on the new host
 
@@ -206,15 +348,10 @@ Compatibility scope: follow Deno library APIs and observable behavior needed by
 supported workloads. Do not chase full-surface or legacy parity as an end in
 itself; keep unsupported boundaries explicit.
 
-- [ ] Honor automatic JSX with `--no-oxc`. On staged Linux CNO 1.1.0
-  (CTS `d361cf772c17`), set `jsx` to `react-jsx` and `jsxImportSource` to
-  `react` in `deno.json` compiler options. Map `react/jsx-runtime` and
-  `react/jsx-dev-runtime` to `./runtime.ts` exporting
-  `const jsx = (tag, props) => tag + "=" + props.id` and aliases `jsxs` and
-  `jsxDEV`. With `console.log(<div id="foo" />)` in `main.tsx`, running
-  `cno --no-lock --disable-cache --cached-only run main.tsx` prints `div=foo`.
-  Adding `--no-oxc` before `run` exits 1 with `React is not defined`.
-  The same fallback makes Heimdall's `/admin/chat` return HTTP 500.
+- [x] Honor automatic JSX with `--no-oxc`. The current staged CNO and Bun JSX
+  suites pass automatic runtime lowering with
+  `--no-oxc`, including local runtime mappings, workers, cache replay, and pack
+  relocation. The prior `React is not defined` failure is no longer reproducible.
 
 - [x] Retry Web Storage initialization after a transient failure. Failed
   initialization now finalizes partial state and closes the database before
@@ -222,14 +359,24 @@ itself; keep unsupported boundaries explicit.
   that the same instance succeeds after the cause is removed.
 
 - [ ] Let Worker teardown cancel a pending POSIX FIFO open without changing
-  rendezvous behavior. `Deno.open()` now awaits `asyncfs.open()`, so it no longer
-  blocks the JavaScript thread; however, libuv's shared worker pool can remain
-  blocked in the real FIFO `open()` until a peer arrives. Nonblocking retry
-  changes observable reader/writer handshakes, and `pthread_cancel(open)` can
-  lose a successfully opened descriptor on glibc 2.36, still relevant to
-  Debian 12 builds. Do not claim cancellation is fixed until a design preserves
-  peer handshakes, closes every descriptor, and works on the supported libc
-  baseline.
+  rendezvous behavior. `Deno.open()` awaits `asyncfs.open()` so it does not
+  block the JavaScript thread, but libuv can still block a worker in FIFO
+  `open()`. Teardown first tries `uv_cancel()` and supplies a temporary
+  close-on-exec opposite endpoint only when cancellation reports a running
+  request. Reader/writer Worker tests pass on the current Alpine/musl host, but
+  unlinking the FIFO while the kernel open is blocked leaves it blocked; the
+  pathname-based wake then cannot find the FIFO. Modes `0444` and `0222` can
+  also deny the required opposite endpoint, and `UV_EBUSY` does not distinguish
+  running from completion for io_uring requests; the synchronous wake retry can
+  therefore delay teardown by up to two seconds on that path. Thread-pool
+  requests inspect their work state under `wq_mutex` before waking. The Worker
+  test proves submission, not that the request reached libuv's uncancelable
+  state.
+  The wake now compares `fstat()` identity with its preceding `stat()` to reject
+  a replacement in that window, but cannot pin the original inode before the
+  check. No supported glibc run has been performed. Keep this open until
+  pathname lifetime, permissions, and supported-libc behavior are addressed;
+  do not claim general cancellation.
 
 - [x] Forward direct `SIGTERM` from `cno task` to its spawned runtime.
   `runTaskChild()` installs a SIGTERM guard, forwards to the direct child, and
@@ -271,6 +418,21 @@ desktop together. Track library compatibility and observable runtime behavior he
   browser assets need a page-owned module graph. The eview script runner must
   await dependency preparation, bind each request in the page context and cancel
   pending loads on close. Keep the QuickJS context ownership check intact.
+- 2026-12-28 Heimdall reproduced the same gap with CNO 2.0.2 / CTS
+  `4c28331ae2ad`: a desktop page's `import(moduleUrl)` failed with
+  `Cannot resolve "/admin/assets/plugins/newapi-setup.js"`, and the
+  `ResourceProvider` saw only the initial console module. A dynamically inserted
+  classic external script requested through the same provider succeeded. Heimdall
+  now ships exact host-approved IIFE companions for native pages as a temporary
+  compatibility path; this does not remove the need for page-owned ESM dependency
+  loading in eview.
+- 2026-12-29 Heimdall also verified the file-picker boundary on the same
+  eview host: `HTMLInputElement.showPicker()` accepts only the trusted native
+  click scope bound to that input. Synthetic `keydown` events do not create the
+  scope, and calling `showPicker()` from a page keydown listener while canceling
+  the native default prevents the keyboard activation click. Heimdall therefore
+  keeps the real click path and documents keyboard/OS-picker acceptance as an
+  eview platform gap instead of emulating it in page JavaScript.
 - [x] Preserve the permission error when a Worker cannot import a file. An
   earlier staged CNO 1.1.0 build wrapped `Requires read access` in
   `Cannot resolve ...` for `import(fileURL)`. Rechecked with the current staged
@@ -395,8 +557,8 @@ unrelated local artifact; no lock files were regenerated.
 
 - Keep the staged binary refreshed when validating nested cno source changes;
   setup is required for Node/Bun polyfill-only edits.
-- The large `coreBundle.js` probe still needs a cold/warm benchmark after this
-  optimization before claiming a complete performance fix.
+- The `coreBundle.js` scanner now has controlled OXC/fallback cold/warm data;
+  separate native linking/evaluation profiling remains pending.
 
 ## Handoff Update (2026-12-09, Loader Build Fingerprint)
 

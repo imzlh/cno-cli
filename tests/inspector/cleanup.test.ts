@@ -170,6 +170,10 @@ Deno.test('inspector evaluator: a hostile thrown value is still an evaluation re
         expression: `(() => { const error = new Error('bad'); Object.defineProperty(error, 'message', { get() { throw 'unreadable message'; } }); throw error; })()`,
     });
     ok(result.exceptionDetails);
+    strictEqual(result.exceptionDetails.text, '<unprintable>');
     ok(result.result.objectId);
-    strictEqual(serializer.has(result.result.objectId), true);
+    strictEqual(result.exceptionDetails.exception?.objectId, result.result.objectId);
+    const thrown = serializer.resolve(result.result.objectId);
+    ok(Error.isError(thrown));
+    strictEqual(typeof Object.getOwnPropertyDescriptor(thrown, 'message')?.get, 'function');
 });

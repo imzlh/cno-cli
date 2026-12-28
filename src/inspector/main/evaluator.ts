@@ -2,7 +2,7 @@
 
 import { FrameOffset, native } from '../shared/native'
 import { containsAwait } from '../domains/side-effect'
-import { primitiveRemoteObject } from '../shared/cdp'
+import { primitiveRemoteObject, safeString } from '../shared/cdp'
 import type {
 	CompileScriptResponse,
 	EvaluateResponse,
@@ -324,8 +324,8 @@ export class Evaluator {
 	}
 
 	private errorResult(e: unknown): EvaluateResponse {
-		const thrown = e instanceof Error ? e : new Error(String(e))
-		const message = thrown.message || String(e)
+		const message = exceptionMessage(e)
+		const thrown = Error.isError(e) ? e : new Error(message)
 		const exception = this.serializer.serialize(thrown, 'runtime', { preview: true })
 		return {
 			result: exception,
@@ -376,11 +376,20 @@ function jsonSafeValue(value: unknown): unknown {
 	return convert(value)
 }
 
-
+function exceptionMessage(value: unknown): string {
+	if (value !== null && (typeof value === 'object' || typeof value === 'function')) {
+		try {
+			const message = Reflect.get(value, 'message')
+			if (typeof message === 'string' && message) return message
+		} catch {
+			return '<unprintable>'
+		}
+	}
+	return safeString(value)
+}
 
 function compileError(e: unknown): ExceptionDetails {
-	const rawMessage = e && (typeof e === 'object' || typeof e === 'function') ? Reflect.get(e, 'message') : undefined
-	const message = typeof rawMessage === 'string' ? rawMessage : String(e)
+	const message = exceptionMessage(e)
 	// Match common error formats: "at line:col", "SyntaxError at :line:col", "file:line:col"
 	const m = message.match(/:(\d+)(?::\d+)?(?:\s|$)/)
 	const lineNumber = m ? Number(m[1]) : 0

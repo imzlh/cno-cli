@@ -132,7 +132,12 @@ Deno.test('CNO native text: iconv encoder decoder streaming and conversion seman
     const utf32 = new text.Encoder('UTF-32LE').encode('a'.repeat(300));
     strictEqual(utf32.length, 1200);
     deepStrictEqual([...utf32.subarray(0, 8)], [0x61, 0, 0, 0, 0x61, 0, 0, 0]);
-    deepStrictEqual([...new text.Encoder('ASCII').encode('A\u00e9B')], [0x41, 0x3f, 0x42]);
+    const ascii = new text.Encoder('ASCII');
+    deepStrictEqual([...ascii.encode('A\u00e9B')], [0x41, 0x3f, 0x42]);
+    const partial = bytes(0, 0, 0, 0xff);
+    deepStrictEqual(ascii.encodeInto('*😀\ud800B', partial.subarray(0, 3)), { read: 4, written: 3 });
+    deepStrictEqual([...partial], [0x2a, 0x3f, 0x3f, 0xff]);
+    deepStrictEqual(text.convert('UTF-16LE', 'us-ascii', bytes(0x2a, 0, 0xe9, 0, 0x41)), bytes(0x2a, 0x3f, 0x3f));
 
     const target = new Uint8Array(8);
     const into = utf8.encodeInto('Hello', target);
