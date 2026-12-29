@@ -240,12 +240,6 @@ Deno.test('cts bin resolver: prefers local node_modules bin over lock index', ()
         ok(resolved);
         strictEqual(resolved!.entry, localEntry);
         strictEqual(resolved!.fallback, false);
-        // `reason` is platform-specific by design. The fixture writes a POSIX
-        // `#!/bin/sh` shim into node_modules/.bin with no .cmd/.bat sibling.
-        // On Windows resolveEntry() takes the documented fallback at
-        // src/tasks/index.ts:276 ('win-posix-shim-entry'); on POSIX it takes the
-        // branch at :280 ('unix-shim-entry'). `entry` and `fallback` — the
-        // parts that actually matter — are identical on both.
         strictEqual(
             resolved!.reason,
             Deno.build.os === 'windows' ? 'win-posix-shim-entry' : 'unix-shim-entry',
@@ -366,6 +360,28 @@ Deno.test('cts bin resolver: global lookup ignores local bins and lock bins', ()
     }
 }));
 
+Deno.test('cts bin resolver: cached global fallback selects the highest version across package names', () =>
+    withPosixTempDir('bin-global-cache-fallback', root => {
+        const cacheDir = joinPaths(root, 'cache');
+        const packages = [
+            { name: 'older-provider', version: '1.9.0', path: joinPaths(cacheDir, 'npm', 'older-provider@1.9.0'), entry: 'older.js' },
+            { name: '@fixture/newer-provider', version: '1.10.0', path: joinPaths(cacheDir, 'npm', '@fixture', 'newer-provider@1.10.0'), entry: 'newer.js' },
+        ];
+        for (const pkg of packages) {
+            mkdirSync(pkg.path, { recursive: true });
+            writeFileSync(join(pkg.path, 'package.json'), JSON.stringify({
+                name: pkg.name,
+                version: pkg.version,
+                bin: { 'shared-tool': `./${pkg.entry}` },
+            }));
+            writeFileSync(join(pkg.path, pkg.entry), 'console.log("cached global bin");\n');
+        }
+
+        const resolved = new BinResolver(undefined, { cacheDir }).resolveCachedGlobalBin('shared-tool');
+        strictEqual(resolved?.entry, join(packages[1]!.path, packages[1]!.entry));
+    })
+);
+
 Deno.test('cts bin resolver: direct package bins beat earlier custom bin matches and honor aliases', () => withPosixTempDir('bin-cache-priority', root => {
     const cacheDir = joinPaths(root, 'cache');
     const customDir = joinPaths(cacheDir, 'npm', 'custom-package@1.0.0');
@@ -403,6 +419,17 @@ Deno.test('cts bin resolver: direct package bins beat earlier custom bin matches
             dependencies: { alias: 'npm:chosen-tool@^2.0.0' },
         }));
         strictEqual(resolver.resolve('chosen-tool', root), null);
+        const update = joinPaths(cacheDir, 'npm', 'chosen-tool@2.0.0');
+        const incomplete = joinPaths(cacheDir, 'npm', 'chosen-tool@2.1.0');
+        mkdirSync(update);
+        mkdirSync(incomplete);
+        for (const [dir, version] of [[update, '2.0.0'], [incomplete, '2.1.0']] as const) {
+            writeFileSync(join(dir, 'cli.js'), '');
+            writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'chosen-tool', version, bin: './cli.js' }));
+            strictEqual(resolver.resolve('chosen-tool', root)?.entry, joinPaths(dir, 'cli.js'));
+        }
+        rmSync(incomplete, { recursive: true });
+        strictEqual(resolver.resolve('chosen-tool', root)?.entry, joinPaths(update, 'cli.js'));
     } finally {
         lock.close();
     }

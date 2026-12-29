@@ -1,9 +1,7 @@
 import { ok, rejects, strictEqual, throws } from 'node:assert';
 import { createConfig } from '../../cts/src/config.ts';
 import { codeForKind, err, ErrorKind, isResolutionMiss } from '../../cts/src/errors.ts';
-import { StepType } from '../../cts/src/flow.ts';
 import { sourceLocationUrl } from '../../cts/src/load/location.ts';
-import { HttpHandler } from '../../cts/src/resolve/protocols/http.ts';
 import { registerModuleHooks } from '../../cts/src/module-hooks.ts';
 import { createStandaloneLoader } from '../../cts/src/runtime/standalone.ts';
 import { ModuleOperation } from '../../cts/src/types.ts';
@@ -158,30 +156,4 @@ Deno.test('cts err: error codes distinguish source errors, resolution misses and
     }
     strictEqual(codeForKind(ErrorKind.ModuleNotFound), 'MODULE_NOT_FOUND');
     strictEqual(codeForKind(ErrorKind.FileNotFound), 'ENOENT');
-});
-
-function httpStatusOutcome(status: number, handler: HttpHandler): unknown {
-    const flow = handler.resolve('https://example.invalid/mod.js', '/entry.js');
-    let step = flow.next();
-    while (!step.done && step.value.type !== StepType.NET_FETCH) step = flow.next(undefined);
-    ok(!step.done, 'expected a transport request');
-    try {
-        flow.next({ status, headers: [], body: new Uint8Array(0) });
-    } catch (error) {
-        return error;
-    }
-    throw new Error('status unexpectedly resolved');
-}
-
-Deno.test('cts HTTP: only missing statuses are resolution misses', async () => {
-    await withTempDir('import-http-errors', root => {
-        const handler = new HttpHandler(createConfig({ cacheDir: `${root}/cache`, silent: true }));
-        for (const status of [404, 410, 429, 500, 503]) {
-            const error = httpStatusOutcome(status, handler);
-            ok(error instanceof Error);
-            const missing = status === 404 || status === 410;
-            strictEqual(error.kind, missing ? ErrorKind.ModuleNotFound : ErrorKind.NetworkError);
-            strictEqual(isResolutionMiss(error), missing);
-        }
-    });
 });

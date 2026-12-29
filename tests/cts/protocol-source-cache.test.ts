@@ -3,14 +3,15 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createConfig } from '../../cts/src/config.ts';
-import { err, ErrorKind } from '../../cts/src/errors.ts';
-import { runSync, StepType, type Flow, type Step } from '../../cts/src/flow.ts';
+import { err, ErrorKind, isResolutionMiss } from '../../cts/src/errors.ts';
+import { runAsync, runSync, StepType, type Flow, type Step } from '../../cts/src/flow.ts';
 import { DataHandler } from '../../cts/src/resolve/protocols/data.ts';
 import { FileHandler } from '../../cts/src/resolve/protocols/file.ts';
 import { HttpHandler } from '../../cts/src/resolve/protocols/http.ts';
 import { JsrHandler } from '../../cts/src/resolve/protocols/jsr.ts';
 import { joinPaths, normalizePath } from '../../cts/src/utils/path.ts';
 import { withTempDir } from '../_helpers/temp.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 const engine = import.meta.use('engine');
 const crypto = import.meta.use('crypto');
@@ -19,7 +20,13 @@ function drive<T>(flow: Flow<T>, handler: (step: Step) => unknown): T {
     let state = flow.next();
     while (!state.done) {
         try {
-            state = flow.next(handler(state.value as Step));
+            const step = state.value as Step;
+            if (step.type === StepType.FLOW) {
+                drive(step.flow, handler);
+                state = flow.next(undefined);
+            } else {
+                state = flow.next(handler(step));
+            }
         } catch (error) {
             state = flow.throw(error);
         }
@@ -188,14 +195,52 @@ Deno.test('cts http protocol: normalizes relative URLs and caches successful fet
     });
 });
 
-Deno.test('cts http protocol: non-2xx responses throw module not found errors', async () => {
+Deno.test('cts http protocol: coalesces concurrent downloads and retries after failure', async () => {
+    await withTempDir('cts-http-protocol-concurrent', async root => {
+        let requests = 0;
+        const server = Deno.serve({ hostname: '127.0.0.1', port: 0 }, () => ++requests === 1
+            ? new Response('temporary failure', { status: 503 })
+            : new Response('export const value = 1;'));
+        const handler = new HttpHandler(createConfig({
+            cacheDir: joinPaths(root, 'cache'), requestTimeout: 2000, silent: true,
+        }));
+        const url = 'http://127.0.0.1:' + server.addr.port + '/shared.ts';
+        try {
+            const first = await Promise.allSettled([
+                runAsync(handler.resolve(url, '/entry-a.ts')),
+                runAsync(handler.resolve(url, '/entry-b.ts')),
+            ]);
+            for (const result of first) {
+                ok(result.status === 'rejected');
+                strictEqual(result.reason.kind, ErrorKind.NetworkError);
+                strictEqual(result.reason.message, 'HTTP 503 fetching ' + url);
+            }
+            strictEqual(requests, 1);
+            const resolved = await runAsync(handler.resolve(url, '/entry-c.ts'));
+            strictEqual(resolved.specPath, url);
+            strictEqual(readFileSync(resolved.localPath, 'utf8'), 'export const value = 1;');
+            strictEqual(requests, 2);
+        } finally {
+            await withTimeout(server.shutdown(), 3000, 'HTTP source server shutdown');
+        }
+    });
+});
+
+Deno.test('cts http protocol: response statuses preserve errors and classify only misses', async () => {
     await withTempDir('cts-http-protocol-error', (root) => {
         const handler = new HttpHandler(createConfig({ cacheDir: joinPaths(root, 'cache'), silent: true }));
-        throws(() => drive(handler.resolve('https://example.test/missing.ts', '/entry.ts'), (step) => {
-            if (step.type === StepType.FS_EXISTS) return false;
-            if (step.type === StepType.NET_FETCH) return { status: 404, headers: [], body: new Uint8Array(0) };
-            throw new Error(`unexpected step ${step.type}`);
-        }), /HTTP 404 fetching https:\/\/example\.test\/missing\.ts/);
+        for (const status of [404, 410, 429, 500, 503]) {
+            const url = `https://example.test/status-${status}.ts`;
+            const missing = status === 404 || status === 410;
+            throws(() => drive(handler.resolve(url, '/entry.ts'), (step) => {
+                if (step.type === StepType.FS_EXISTS) return false;
+                if (step.type === StepType.NET_FETCH) return { status, headers: [], body: new Uint8Array(0) };
+                throw new Error(`unexpected step ${step.type}`);
+            }), error => error instanceof Error &&
+                error.kind === (missing ? ErrorKind.ModuleNotFound : ErrorKind.NetworkError) &&
+                error.message === `HTTP ${status} fetching ${url}` &&
+                isResolutionMiss(error) === missing);
+        }
     });
 });
 
