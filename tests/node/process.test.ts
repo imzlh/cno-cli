@@ -297,6 +297,9 @@ Deno.test('process upstream: process.exitCode controls normal subprocess exit', 
 // --- 17. process.stdin/stdout/stderr are nullable streams -----------------
 
 Deno.test('process upstream: stdio exposes fd, writable tty fields and non-TTY size defaults', () => {
+    strictEqual(process.stdin, processDefault.stdin);
+    strictEqual(process.stdout, processDefault.stdout);
+    strictEqual(process.stderr, processDefault.stderr);
     strictEqual(process.stdin.fd, 0);
     strictEqual(process.stdout.fd, 1);
     strictEqual(process.stderr.fd, 2);
@@ -328,6 +331,35 @@ Deno.test('process upstream: stdio exposes fd, writable tty fields and non-TTY s
         process.stdout.columns = originalColumns;
         process.stdout.rows = originalRows;
     }
+});
+
+Deno.test('process: pipe leaves stdio writable and pipeline completes its output', () => {
+    const result = spawnSync(process.execPath, ['eval', `
+        import { once } from 'node:events';
+        import { stdout, stderr } from 'node:process';
+        import { Readable } from 'node:stream';
+        import { pipeline } from 'node:stream/promises';
+
+        for (const output of [stdout, stderr]) {
+            const source = Readable.from(['piped']);
+            const unpiped = once(output, 'unpipe');
+            source.pipe(output, { end: true });
+            await unpiped;
+            output.write(':after');
+        }
+        stderr.cork();
+        const cancelled = new Promise(resolve => stderr.write(':cancelled', resolve));
+        stderr.destroy();
+        const error = await cancelled;
+        stderr.uncork();
+        if (error?.code !== 'ERR_STREAM_DESTROYED') throw new Error('unexpected write result');
+        await pipeline(Readable.from([':pipeline']), process.stdout);
+        process.stderr.write(':done');
+    `], { encoding: 'utf8', timeout: 10000 });
+    strictEqual(result.error, undefined);
+    strictEqual(result.status, 0, result.stderr);
+    strictEqual(result.stdout, 'piped:after:pipeline');
+    strictEqual(result.stderr, 'piped:after:done');
 });
 
 // Windows stdio must be in CRT *binary* mode. Inherited descriptors default to
