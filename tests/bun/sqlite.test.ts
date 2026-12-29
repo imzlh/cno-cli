@@ -79,6 +79,89 @@ Deno.test('bun:sqlite runs statements and preserves binding types', () => withDa
     ).get(99), null);
 }));
 
+Deno.test('bun:sqlite values and raw keep column order, SQLite storage classes and original bytes', () => withDatabase(db => {
+    const query = db.query(
+        "SELECT $value AS duplicate, 1.0 AS duplicate, -1.25 AS [0], NULL, '', X'', X'00FF', CAST(X'FF61' AS TEXT), 'é' || char(0)",
+    );
+    const value = 9007199254740993n;
+    const raw = query.raw({ value });
+    deepStrictEqual(raw, [[
+        Uint8Array.of(1, 0, 0, 0, 0, 0, 32, 0),
+        Uint8Array.of(0, 0, 0, 0, 0, 0, 240, 63),
+        Uint8Array.of(0, 0, 0, 0, 0, 0, 244, 191),
+        null, new Uint8Array(), new Uint8Array(), Uint8Array.of(0, 255), Uint8Array.of(255, 97), Uint8Array.of(195, 169, 0),
+    ]]);
+    deepStrictEqual(query.columnTypes, ['INTEGER', 'FLOAT', 'FLOAT', 'NULL', 'TEXT', 'BLOB', 'BLOB', 'TEXT', 'TEXT']);
+    deepStrictEqual(query.values()[0].slice(0, 4), [Number(value), 1, -1.25, null]);
+    deepStrictEqual(query.safeIntegers(true).values()[0].slice(0, 4), [value, 1, -1.25, null]);
+    raw[0][0]!.fill(0);
+    strictEqual(query.raw()[0][0]![0], 1);
+    query.raw({ value: 'new' });
+    strictEqual(query.columnTypes[0], 'TEXT');
+    deepStrictEqual(raw[0][6], Uint8Array.of(0, 255));
+}));
+
+Deno.test('bun:sqlite runtime types never run writes and inspect only the first row', () => withDatabase(db => {
+    db.run('CREATE TABLE items (id INTEGER PRIMARY KEY, value UNIQUE)');
+    const insert = db.query('WITH source AS (SELECT ? AS value) INSERT INTO items(value) SELECT value FROM source RETURNING id');
+    strictEqual(insert.readonly, false);
+    strictEqual(insert.reader, true);
+    throws(() => insert.columnTypes, /non-read-only/);
+    const rows = db.query('SELECT * FROM items');
+    deepStrictEqual(rows.columnTypes, ['NULL', 'NULL']);
+    deepStrictEqual(rows.raw(), []);
+    deepStrictEqual(insert.raw('first'), [[Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 0)]]);
+    throws(() => insert.raw('first'), { code: 'SQLITE_CONSTRAINT_UNIQUE' });
+    deepStrictEqual(insert.values('second'), [[2]]);
+    const select = db.query('SELECT value AS value FROM items UNION ALL SELECT abs(-9223372036854775808)');
+    deepStrictEqual(select.columnTypes, ['TEXT']);
+    deepStrictEqual(select.get(), { value: 'first' });
+    throws(() => select.raw(), /integer overflow/);
+    deepStrictEqual(select.columnTypes, ['TEXT']);
+}));
+
+Deno.test('bun:sqlite iterators step lazily and relinquish the cursor to a newer execution', () => withDatabase(db => {
+    const seen: unknown[] = [];
+    db.function('visit', value => { seen.push(value); return value; });
+    const query = db.query('SELECT visit(?) AS value UNION ALL SELECT visit(2) UNION ALL SELECT visit(3)');
+    const first = query.iterate('first');
+    deepStrictEqual(first.next().value, { value: 'first' });
+    deepStrictEqual(seen, ['first']);
+    const second = query.iterate('second');
+    deepStrictEqual(first.next().value, { value: 2 });
+    deepStrictEqual(second.next().value, { value: 'second' });
+    throws(() => first.next(), /iterator was invalidated/);
+    deepStrictEqual(second.next().value, { value: 2 });
+    deepStrictEqual(query.columnTypes, ['TEXT']);
+    throws(() => second.next(), /iterator was invalidated/);
+    deepStrictEqual(seen, ['first', 2, 'second', 2, 'second']);
+    const third = query.iterate('third');
+    deepStrictEqual(third.next().value, { value: 'third' });
+    deepStrictEqual(query.raw()[0][0], new TextEncoder().encode('third'));
+    throws(() => third.next(), /iterator was invalidated/);
+
+    const failure = new Error('type probe failed');
+    let probes = 0;
+    db.function('probe', () => {
+        if (++probes === 2) throw failure;
+        return probes;
+    });
+    const probe = db.query('SELECT probe() AS value UNION ALL SELECT 2');
+    const pending = probe.iterate();
+    deepStrictEqual(pending.next().value, { value: 1 });
+    throws(() => probe.columnTypes, error => error === failure);
+    throws(() => pending.next(), /iterator was invalidated/);
+    strictEqual(probes, 2);
+    db.run('CREATE TABLE outputs(value)');
+    const write = db.query('INSERT INTO outputs VALUES (1), (2) RETURNING value');
+    const returning = write.iterate();
+    deepStrictEqual(returning.next().value, { value: 1 });
+    throws(() => write.columnTypes, /non-read-only/);
+    deepStrictEqual(returning.next().value, { value: 2 });
+    strictEqual(returning.next().done, true);
+    deepStrictEqual(db.query('SELECT * FROM outputs').values(), [[1], [2]]);
+}));
+
 Deno.test('bun:sqlite recognizes BLOBs by binary internal slots', () => withDatabase(db => {
     const statement = db.query<{ hex: string }>('SELECT hex(?) AS hex');
     const blobHex = (value: unknown) => statement.get([value])?.hex;
@@ -156,8 +239,19 @@ Deno.test('bun:sqlite matches Bun named and positional binding rules', () => wit
     strictEqual(db.query('SELECT $name AS value').get({ $name: 'prefixed' })?.value, 'prefixed');
     strictEqual(db.query('SELECT $name AS value').get({ name: 'bare', $name: 'prefixed' })?.value, 'prefixed');
     strictEqual(db.query('SELECT $name AS value').get({ typo: 'ignored' })?.value, null);
+    const mixed = db.prepare('SELECT ?1, ?1, ?, :名称, $group::member');
+    const bindings = { 0: 1, 1: 2, '?1': 10, 名称: '三', 'group::member': 4 };
+    strictEqual(mixed.paramsCount, 4);
+    deepStrictEqual(mixed.values(bindings), [[10, 10, 2, '三', 4]]);
+    deepStrictEqual(mixed.raw()[0][3], Uint8Array.of(228, 184, 137));
+    mixed.finalize();
 
     withDatabase(strictDb => {
+        deepStrictEqual(strictDb.query('SELECT ?1, ?1, ?, :名称, $group::member').values(bindings), [[1, 1, 2, '三', 4]]);
+        throws(() => strictDb.query('SELECT ?01, :name').get({ 0: 'bound' }), { message: 'Missing parameter ":name"' });
+        throws(() => strictDb.run('SELECT ?01, :name', {}), { message: 'Missing parameter "?01"' });
+        throws(() => strictDb.query('SELECT :name, $4294967294').get({}), { message: 'Missing parameter ":name"' });
+        throws(() => strictDb.query('SELECT :name, $4294967295').get({}), { message: 'Missing parameter "name"' });
         strictEqual(strictDb.query('SELECT $name AS value').get({ name: 'present' })?.value, 'present');
         strictEqual(strictDb.query('SELECT $name AS value').get({ name: 'bare', $name: 'prefixed' })?.value, 'bare');
         strictEqual(strictDb.query('SELECT $name AS value').get({ name: 'present', typo: 'ignored' })?.value, 'present');
@@ -170,6 +264,33 @@ Deno.test('bun:sqlite matches Bun named and positional binding rules', () => wit
             /Missing parameter "\?1"/,
         );
     }, { strict: true });
+}));
+
+Deno.test('bun:sqlite scalar and aggregate callbacks keep integer modes, exceptions and connection ownership', () => withDatabase(db => {
+    const marker = { message: 'failed' };
+    const other = db.query('SELECT 1');
+    db.function('echo', { safeIntegers: true }, value => {
+        throws(() => other.get(), /busy executing/);
+        throws(() => db.close(), /busy executing/);
+        if (value === 0n) throw marker;
+        return value;
+    });
+    const echo = db.query('SELECT echo(?)');
+    throws(() => echo.raw(0), error => error === marker);
+    throws(() => echo.columnTypes, error => error === marker);
+    deepStrictEqual(echo.raw(9007199254740993n), [[Uint8Array.of(1, 0, 0, 0, 0, 0, 32, 0)]]);
+    deepStrictEqual(echo.columnTypes, ['INTEGER']);
+    db.aggregate('collect', {
+        start: () => [],
+        step(values: unknown[], value: number) { values.push(value); },
+        result(values: number[]) { return new Uint8Array(values); },
+    });
+    deepStrictEqual(db.query('WITH data(value) AS (VALUES (7), (8)) SELECT collect(value) FROM data').raw(), [
+        [Uint8Array.of(7, 8)],
+    ]);
+    db.aggregate('broken', { start: 1, step() { throw marker; } });
+    throws(() => db.query('SELECT broken()').values(), error => error === marker);
+    deepStrictEqual(other.values(), [[1]]);
 }));
 
 Deno.test('bun:sqlite safeIntegers controls rows, results, and overflow binding', () => {
@@ -388,6 +509,39 @@ Deno.test('bun:sqlite keeps CREATE TRIGGER bodies intact in multi-statement run'
     ]);
 }));
 
+Deno.test('bun:sqlite batch execution binds only the first statement and stops at the failing UTF-8 token', () => withDatabase(db => {
+    db.run('CREATE TABLE items(value)');
+    const insert = ';; -- bind here\n INSERT INTO items VALUES ($group::value(a;b));';
+    deepStrictEqual(db.run(insert + ' INSERT INTO items VALUES (?); /* trailing', { 'group::value(a;b)': '界' }), {
+        changes: 2, lastInsertRowid: 2,
+    });
+    const prefix = "INSERT INTO items VALUES ('🌏'); SELECT 1 AS value ";
+    throws(() => db.run(prefix + 'INVALID; INSERT INTO items VALUES (999)'), {
+        name: 'SQLiteError', code: 'SQLITE_ERROR', byteOffset: new TextEncoder().encode(prefix).byteLength,
+    });
+    db.run('INSERT INTO items VALUES (4);\0INSERT INTO items VALUES (5)');
+    deepStrictEqual(db.query('SELECT * FROM items').values(), [['界'], [null], ['🌏'], [4]]);
+    throws(() => db.prepare('SELECT 1 AS a INVALID'), { name: 'SQLiteError', byteOffset: 14 });
+    throws(() => db.run('/* unterminated'), /no valid SQL statement/);
+}));
+
+Deno.test('bun:sqlite binding getters cannot redirect a pending execution to a new cursor or closed database', () => {
+    const db = new Database();
+    try {
+        db.run('CREATE TABLE items(value)');
+        const insert = db.prepare('INSERT INTO items VALUES (:value), (2) RETURNING value');
+        const reader = insert.iterate(1);
+        const values = db.prepare('SELECT value FROM items');
+        throws(() => insert.run({ get value() { reader.next(); return 3; } }), { code: 'SQLITE_MISUSE' });
+        deepStrictEqual(reader.next().value, { value: 2 });
+        strictEqual(reader.next().done, true);
+        throws(() => db.run('INSERT INTO items VALUES (:value)', { get value() { db.close(); return 4; } }), /Database has closed/);
+        deepStrictEqual(values.values(), [[1], [2]]);
+    } finally {
+        db.close(true);
+    }
+});
+
 Deno.test('bun:sqlite rejects blank prepare and query without leaking native statements', () => {
     const db = new Database(':memory:');
     for (const sql of [' ', '-- only a comment', '/* only a block comment */', ';;']) {
@@ -457,6 +611,31 @@ Deno.test('bun:sqlite close keeps prepared statements alive and finalizes querie
     strictEqual(forcePrepared.isFinalized, true);
     throws(() => forcePrepared.get(), /Database has closed/);
     forceClosed.close();
+});
+
+Deno.test('bun:sqlite only cached statements are retained, and surviving native handles respect close modes', async () => {
+    const db = new Database();
+    const gc = import.meta.use('engine').gc;
+    function weakStatements() {
+        const prepared = db.prepare('SELECT ? AS value');
+        const cached = db.query('SELECT 2');
+        return [new WeakRef(prepared), new WeakRef(prepared.native), new WeakRef(cached)];
+    }
+    try {
+        const [prepared, handle, cached] = weakStatements();
+        const native = db.prepare('SELECT 3 AS value').native;
+        await new Promise(resolve => setTimeout(resolve, 5));
+        gc.run();
+        strictEqual(prepared.deref(), undefined);
+        strictEqual(handle.deref(), undefined);
+        strictEqual(cached.deref(), db.query('SELECT 2'));
+        db.close();
+        strictEqual(native.get()?.value, 3);
+        db.close(true);
+        strictEqual(native.expand(), '');
+    } finally {
+        db.close(true);
+    }
 });
 
 Deno.test('bun:sqlite reports SQLite errors with Bun fields', () => withDatabase(db => {
