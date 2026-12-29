@@ -551,45 +551,53 @@ Deno.test({ name: 'http: client emits upgrade for 101 response with head', timeo
 
 Deno.test({ name: 'http: client emits connect for CONNECT response with head', timeout: 10000 }, async () => {
     let requestHead = '';
+    let responseStatus = 200;
     const server = net.createServer((socket) => {
         const readHead = (data: Buffer) => {
             requestHead += data.toString();
             if (!requestHead.includes('\r\n\r\n')) return;
             socket.off('data', readHead);
-            socket.write('HTTP/1.1 200 Connection');
-            setTimeout(() => {
-                socket.write(' Established\r\nProxy-Agent: cno\r\n\r');
-                setTimeout(() => {
-                    socket.write('\nTUNNEL');
-                    socket.once('data', (data) => {
-                        socket.end(`echo:${data.toString()}`);
-                    });
-                }, 10);
-            }, 10);
+            const header = `HTTP/1.1 ${responseStatus} Tunnel\r\nProxy-Agent: cno\r\nX-Padding: ${'x'.repeat(1024)}\r\n`;
+            const parts: string[] = [];
+            for (let offset = 0; offset < header.length; offset += 17) parts.push(header.slice(offset, offset + 17));
+            parts.push('\r', '\nTUNNEL');
+            let nextPart = 0;
+            const writePart = () => {
+                socket.write(parts[nextPart++]);
+                if (nextPart < parts.length) setTimeout(writePart, 0);
+            };
+            socket.once('data', (data) => {
+                socket.end(`echo:${data.toString()}`);
+            });
+            writePart();
         };
         socket.on('data', readHead);
     });
     await withTcpServer(server, async (port) => {
         const url = new URL(`http://127.0.0.1:${port}/example.com:443`);
-        const cases: [http.RequestOptions, string, string | undefined][] = [
-            [{}, 'example.com:443', 'example.com:443'],
-            [{ path: '/explicit', headers: { Host: 'custom' } }, '/explicit', 'custom'],
-            [{ setHost: false }, 'example.com:443', undefined],
-            [{ path: '', defaultPort: String(port) }, '/', `127.0.0.1:${port}`],
+        const cases: [http.RequestOptions, string, string | undefined, number][] = [
+            [{}, 'example.com:443', 'example.com:443', 200],
+            [{ path: '/explicit', headers: { Host: 'custom' } }, '/explicit', 'custom', 403],
+            [{ setHost: false }, 'example.com:443', undefined, 204],
+            [{ path: '', defaultPort: String(port) }, '/', `127.0.0.1:${port}`, 401],
         ];
-        for (const [options, target, host] of cases) {
+        for (const [options, target, host, status] of cases) {
             requestHead = '';
+            responseStatus = status;
             const req = http.request(url, { method: 'connect', ...options });
             strictEqual(req.path, target);
             strictEqual(req.getHeader('host'), host);
+            let retainedHead: Buffer | undefined;
+            req.once('connect', (_res, _socket, head) => { retainedHead = head; });
             const result = await requestTunnel(req, 'connect', { header: 'proxy-agent' });
 
             ok(requestHead.startsWith(`CONNECT ${target} HTTP/1.1\r\n`));
             strictEqual(/^Host: (.*)$/im.exec(requestHead)?.[1], host);
-            strictEqual(result.status, 200);
+            strictEqual(result.status, status);
             strictEqual(result.header, 'cno');
             strictEqual(result.head, 'TUNNEL');
             strictEqual(result.echo, 'echo:ping');
+            strictEqual(retainedHead?.toString(), 'TUNNEL');
         }
     });
 });
