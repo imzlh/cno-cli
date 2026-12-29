@@ -1,6 +1,6 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
-import { Duplex, isDisturbed, Readable, Writable } from 'node:stream';
+import { Duplex, isDisturbed, Readable, Writable, type DuplexOptions } from 'node:stream';
 import * as web from 'node:stream/web';
 import { setImmediate } from 'node:timers';
 import { brotliDecompressSync } from 'node:zlib';
@@ -107,9 +107,136 @@ Deno.test('stream.web: readableFromWeb converts Web ReadableStream to Node Reada
     strictEqual(Buffer.concat(chunks).toString(), 'ab');
 });
 
-Deno.test('stream.web: readableToWeb converts Node Readable to Web ReadableStream', async () => {
+Deno.test('stream.web: readableToWeb owns Node lifecycle independently of iterator overrides', async () => {
     const webReadable = streamWeb.readableToWeb(Readable.from([Buffer.from('x'), Buffer.from('y')]));
     strictEqual(await new Response(webReadable).text(), 'xy');
+    const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+    const listenerCounts = (source: Readable) => ['data', 'readable', 'end', 'close'].map(event => source.listenerCount(event));
+    for (const boundary of ['missing', 'number', 'getter', 'custom'] as const) {
+        const source = Readable.from(['real-a', 'real-b']);
+        let calls = 0;
+        Object.defineProperty(source, Symbol.asyncIterator, boundary === 'getter' ? {
+            get() { calls++; throw new Error('toWeb inspected the iterator hook'); },
+        } : { value: boundary === 'missing' ? undefined : boundary === 'number' ? 17 : async function* () { calls++; yield 'fake'; } });
+        const reader = Readable.toWeb(source).getReader();
+        const values: unknown[] = [];
+        for (;;) {
+            const result = await withTimeout(reader.read(), 1000, boundary);
+            if (result.done) break;
+            values.push(result.value);
+        }
+        deepStrictEqual(values, ['real-a', 'real-b']);
+        strictEqual(calls, 0);
+        await turn();
+        deepStrictEqual(listenerCounts(source), [0, 0, 0, 0]);
+    }
+    const completed = Readable.from([]);
+    for (let index = 0; index < 3; index++) {
+        const reader = Readable.toWeb(completed).getReader();
+        strictEqual((await withTimeout(reader.read(), 1000, 'repeat completed conversion')).done, true);
+        await turn();
+        strictEqual(completed.listenerCount('error'), 1);
+    }
+    for (const terminal of ['error', 'close', 'silent-close'] as const) {
+        const reason = new Error('readable bridge failed');
+        const source = new Readable({ read() {}, emitClose: terminal !== 'silent-close' });
+        const reader = Readable.toWeb(source).getReader();
+        const pending = reader.read();
+        const failed = rejects(withTimeout(pending, 1000, terminal), terminal === 'error'
+            ? (error: unknown) => error === reason
+            : (error: unknown) => {
+                strictEqual(Reflect.get(error as object, 'code'), 'ABORT_ERR');
+                strictEqual(Reflect.get(Reflect.get(error as object, 'cause'), 'code'), 'ERR_STREAM_PREMATURE_CLOSE');
+                return true;
+            });
+        source.destroy(terminal === 'error' ? reason : undefined);
+        await failed;
+        await turn();
+        deepStrictEqual(listenerCounts(source), [0, 0, 0, 0]);
+    }
+    const immediateFailure = new Error('failure before acquiring the Web reader');
+    const unobserved = new Readable({ read() {} });
+    const unobservedWeb = Readable.toWeb(unobserved);
+    unobserved.emit('error', immediateFailure);
+    await rejects(unobservedWeb.getReader().read(), error => error === immediateFailure);
+    for (const invalid of [null, {}, { read() {}, on() {}, destroy() {} }]) {
+        throws(() => Readable.toWeb(invalid as unknown as Readable), { code: 'ERR_INVALID_ARG_TYPE' });
+    }
+    for (const pendingRead of [false, true]) {
+        const reason = new Error('cancel readable bridge');
+        let received: unknown;
+        let finishDestroy!: (error?: Error | null) => void;
+        const source = new Readable({
+            read() {},
+            destroy(error, callback) { received = error; finishDestroy = callback; },
+        });
+        const reader = Readable.toWeb(source).getReader();
+        const pending = pendingRead ? reader.read() : undefined;
+        await withTimeout(reader.cancel(reason), 1000, 'cancel before delayed destroy');
+        strictEqual(received, reason);
+        strictEqual(source.closed, false);
+        if (pending) strictEqual((await pending).done, true);
+        finishDestroy(reason);
+        await turn();
+        deepStrictEqual(listenerCounts(source), [0, 0, 0, 0]);
+    }
+    const halfOpen = new Duplex({
+        objectMode: true,
+        read() { this.push('last'); this.push(null); },
+        write(_chunk, _encoding, callback) { callback(); },
+    });
+    const halfReader = Duplex.toWeb(halfOpen).readable.getReader();
+    strictEqual((await halfReader.read()).value, 'last');
+    strictEqual((await withTimeout(halfReader.read(), 1000, 'readable half closed')).done, true);
+    strictEqual(halfOpen.destroyed, false);
+    strictEqual(halfOpen.writable, true);
+    halfOpen.destroy();
+    const disabledOptions: DuplexOptions & { readable: false } = {
+        readable: false,
+        write(_chunk, _encoding, callback) { callback(); },
+    };
+    const disabled = new Duplex(disabledOptions);
+    strictEqual((await withTimeout(Duplex.toWeb(disabled).readable.getReader().read(), 1000, 'disabled readable')).done, true);
+    strictEqual(disabled.destroyed, false);
+    disabled.destroy();
+
+    const backing = Buffer.from('input');
+    const binary = new Readable({ read() {} });
+    const binaryReader = Readable.toWeb(binary).getReader();
+    const next = binaryReader.read();
+    binary.push(backing);
+    const copied = (await next).value!;
+    backing.fill(0);
+    strictEqual(decodeUtf8(copied), 'input');
+    strictEqual(Buffer.isBuffer(copied), false);
+    await binaryReader.cancel();
+
+    const encoded = Readable.from([Buffer.from('ab'), Buffer.from('cd')], { objectMode: false, highWaterMark: 2 });
+    encoded.setEncoding('utf8');
+    const encodedReader = Readable.toWeb(encoded).getReader();
+    await turn();
+    let decoded = '';
+    for (;;) {
+        const result = await withTimeout(encodedReader.read(), 1000, 'encoded readable');
+        if (result.done) break;
+        decoded += result.value;
+    }
+    strictEqual(decoded, 'abcd');
+    let produced = 0;
+    const bounded = new Readable({ objectMode: true, highWaterMark: 2, read() { this.push(++produced); } });
+    const boundedReader = Readable.toWeb(bounded).getReader();
+    strictEqual((await boundedReader.read()).value, 1);
+    await turn();
+    await turn();
+    strictEqual(bounded.isPaused(), true);
+    ok(produced <= 5);
+    const before = produced;
+    strictEqual((await boundedReader.read()).value, 2);
+    await turn();
+    ok(produced <= before + 1);
+    await boundedReader.cancel();
+    await turn();
+    deepStrictEqual(listenerCounts(bounded), [0, 0, 0, 0]);
 });
 
 Deno.test('stream.web: writableFromWeb preserves lifecycle ownership and destroy reasons', async () => {
