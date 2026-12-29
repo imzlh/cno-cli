@@ -21,7 +21,7 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { createAsyncDir } from '../../cno/src/node/fs/utils-dir.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
@@ -275,33 +275,105 @@ Deno.test({
     },
 });
 
-Deno.test({
-    name: 'fs links: opendir read past exhaustion keeps returning null',
-    ignore: !isWindows,
-    async fn() {
-        await withTempDir('fs-links-opendir-end', async (root) => {
-            const { walk } = build(root);
-            for (const options of [undefined, { recursive: true }]) {
-                const dir = options === undefined ? await fsp.opendir(walk) : await fsp.opendir(walk, options);
-                let count = 0;
-                while (await dir.read() !== null) count++;
-                ok(count > 0);
-                // A second and third read must not throw (the native handle yields
-                // undefined here, which used to surface as a TypeError).
-                strictEqual(await dir.read(), null);
-                strictEqual(await dir.read(), null);
-                await dir.close();
+Deno.test('fs opendir: sync recursion defers descendants and exhaustion stays null', async () => {
+    await withTempDir('fs-links-opendir-end', async root => {
+        const walk = join(root, 'walk');
+        const child = join(walk, 'child');
+        fs.mkdirSync(child, { recursive: true });
+        fs.mkdirSync(join(walk, 'empty'));
+        fs.writeFileSync(join(walk, 'root-file'), 'root');
+        fs.writeFileSync(join(child, 'early'), 'early');
+        for (const [target, code] of [[join(root, 'missing'), 'ENOENT'], [join(walk, 'root-file'), 'ENOTDIR']]) {
+            throws(() => fs.opendirSync(target, { recursive: true }), { code, syscall: 'opendir' });
+        }
+
+        const readers = [
+            { name: 'sync', read: (dir: fs.Dir) => dir.readSync() },
+            { name: 'promise', read: (dir: fs.Dir) => dir.read() },
+            { name: 'callback', read: (dir: fs.Dir) => new Promise<fs.Dirent | null>((resolve, reject) => {
+                dir.read((error, entry) => error ? reject(error) : resolve(entry));
+            }) },
+        ];
+        for (const reader of readers) {
+            const walkPath = reader.name === 'sync' ? walk : relative(process.cwd(), walk);
+            const dir = fs.opendirSync(walkPath, { recursive: true });
+            try {
+                fs.writeFileSync(join(child, 'late'), 'late');
+                const entries: fs.Dirent[] = [];
+                for (let count = 0; count < 5; count++) {
+                    const entry = await reader.read(dir);
+                    ok(entry !== null);
+                    entries.push(entry);
+                }
+                strictEqual(dir.path, walkPath);
+                deepStrictEqual(entries.slice(0, 3).map(entry => slash(entry.parentPath)), Array(3).fill(slash(walkPath)));
+                deepStrictEqual(entries.map(entry => relOf(walkPath, entry)).sort(), ['child', 'child/early', 'child/late', 'empty', 'root-file']);
+                for (const entry of entries) {
+                    strictEqual(slash(entry.parentPath), slash(join(walkPath, entry.name === 'early' || entry.name === 'late' ? 'child' : '.')));
+                }
+                strictEqual(await reader.read(dir), null);
+                strictEqual(await reader.read(dir), null);
+            } finally {
+                await dir[Symbol.asyncDispose]();
+                fs.unlinkSync(join(child, 'late'));
             }
-        });
-    },
+        }
+
+        for (const options of [undefined, { recursive: true }]) {
+            const dir = await fsp.opendir(walk, options);
+            try {
+                for (let count = 0; count < (options?.recursive ? 4 : 3); count++) ok(await dir.read() !== null);
+                strictEqual(await dir.read(), null);
+                strictEqual(await dir.read(), null);
+            } finally {
+                await dir[Symbol.asyncDispose]();
+            }
+        }
+
+        const emptyDir = fs.opendirSync(join(walk, 'empty'), { recursive: true });
+        try {
+            strictEqual(emptyDir.readSync(), null);
+            strictEqual(emptyDir.readSync(), null);
+        } finally {
+            emptyDir.closeSync();
+        }
+
+        if (!isWindows) {
+            fs.chmodSync(child, 0);
+            try {
+                let blocked = false;
+                try { fs.readdirSync(child); } catch (error) {
+                    blocked = (error as NodeJS.ErrnoException).code === 'EACCES';
+                    if (!blocked) throw error;
+                }
+                if (blocked) {
+                    for (const reader of readers) {
+                        const dir = fs.opendirSync(walk, { recursive: true });
+                        try {
+                            await rejects(async () => {
+                                for (let count = 0; count < 4; count++) await reader.read(dir);
+                            }, { code: 'EACCES', syscall: 'opendir', path: child });
+                        } finally {
+                            await dir[Symbol.asyncDispose]();
+                        }
+                    }
+                    fs.opendirSync(walk, { recursive: true }).closeSync();
+                }
+            } finally {
+                fs.chmodSync(child, 0o700);
+            }
+        }
+    });
 });
 
 Deno.test('fs opendir: disposal is idempotent after disposal, explicit close, and iterator return', async () => {
     await withTempDir('fs-dir-dispose', async root => {
-        fs.writeFileSync(join(root, 'entry'), 'entry');
+        fs.mkdirSync(join(root, 'entry'));
+        fs.writeFileSync(join(root, 'entry', 'nested'), 'entry');
         const closedError = { code: 'ERR_DIR_CLOSED' };
         const openDirectories = [
             () => fs.opendirSync(root),
+            () => fs.opendirSync(root, { recursive: true }),
             () => fsp.opendir(root),
             () => fsp.opendir(root, { recursive: true }),
             () => opendirCb(root),
