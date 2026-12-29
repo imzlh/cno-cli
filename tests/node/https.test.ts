@@ -487,6 +487,92 @@ Deno.test({ name: 'https: server emits clientError on malformed request', timeou
     });
 });
 
+Deno.test({ name: 'https: oversized request headers return 431 before dispatch', timeout: 10000 }, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
+    let handled = false;
+    let parseError: Error | undefined;
+    const server = https.createServer({ cert, key, maxHeaderSize: 96 }, (_req, res) => {
+        handled = true;
+        res.end('unexpected');
+    });
+    server.once('clientError', (error: Error) => { parseError = error; });
+    strictEqual(server.maxHeaderSize, 96);
+
+    await withHttpsServer(server, async (port) => {
+        const response = await new Promise<string>((resolve, reject) => {
+            const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+                socket.write(
+                    'GET /oversized HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Large: '
+                    + 'x'.repeat(128) + '\r\n\r\n',
+                );
+            });
+            let received = '';
+            socket.setEncoding('utf8');
+            socket.on('data', (chunk: string) => { received += chunk; });
+            socket.once('end', () => resolve(received));
+            socket.once('error', reject);
+        });
+
+        ok(response.startsWith('HTTP/1.1 431 Request Header Fields Too Large'));
+        ok(parseError instanceof Error);
+        strictEqual((parseError as Error & { code?: string }).code, 'HPE_HEADER_OVERFLOW');
+        strictEqual(handled, false, 'oversized request must not reach the listener');
+    });
+});
+
+Deno.test({ name: 'https: maxHeadersCount rejects excess request headers', timeout: 10000 }, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
+    let handled = false;
+    const server = https.createServer({ cert, key }, (_req, res) => {
+        handled = true;
+        res.end('unexpected');
+    });
+    server.maxHeadersCount = 1;
+
+    await withHttpsServer(server, async (port) => {
+        const response = await new Promise<string>((resolve, reject) => {
+            const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+                socket.write('GET /many HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Extra: value\r\n\r\n');
+            });
+            let received = '';
+            socket.setEncoding('utf8');
+            socket.on('data', (chunk: string) => { received += chunk; });
+            socket.once('end', () => resolve(received));
+            socket.once('error', reject);
+        });
+
+        ok(response.startsWith('HTTP/1.1 431 Request Header Fields Too Large'));
+        strictEqual(handled, false, 'request with excess headers must not reach the listener');
+    });
+});
+
+Deno.test({ name: 'https: null maxHeadersCount leaves header count unlimited', timeout: 10000 }, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
+    let handled = false;
+    const server = https.createServer({ cert, key, maxHeaderSize: 65536 }, (_req, res) => {
+        handled = true;
+        res.end('ok');
+    });
+    strictEqual(server.maxHeadersCount, null);
+    const headers = Array.from({ length: 999 }, (_, index) => `X-${index}: a\r\n`).join('');
+
+    await withHttpsServer(server, async (port) => {
+        const response = await new Promise<string>((resolve, reject) => {
+            const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+                socket.write(`GET /many HTTP/1.1\r\nHost: 127.0.0.1\r\n${headers}\r\n`);
+            });
+            let received = '';
+            socket.setEncoding('utf8');
+            socket.on('data', (chunk: string) => { received += chunk; });
+            socket.once('end', () => resolve(received));
+            socket.once('error', reject);
+        });
+
+        ok(response.startsWith('HTTP/1.1 200'));
+        strictEqual(handled, true);
+    });
+});
+
 Deno.test({ name: 'https: listener error after headers closes TLS socket', timeout: 10000 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
     const server = https.createServer({ cert, key }, (_req, res) => {

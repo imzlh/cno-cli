@@ -58,6 +58,11 @@
   passes the native flow, truncation, server, transport-cleanup, backpressure,
   lifecycle, and HTTPS buckets; the large-response and unread-upload regressions
   exercise real sockets. H2 remains dependent on the embedded nghttp2 build.
+- HTTPS request parsing now returns 431 before dispatch when header bytes or
+  explicit header counts exceed limits, writes the status over TLS before
+  closing, and keeps Node's default null property with its ~1000-field parser
+  boundary. The focused HTTPS file passes after refreshing setup sources and
+  the cno type-check passes.
 - Console-format and TTY probe cleanup preserves the Node parity cases while
   removing redundant temporary subprocess fixtures; the focused pair passes
   2/2.
