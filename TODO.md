@@ -126,9 +126,8 @@
   file cost.
 - A direct-thread prototype confirmed that a no-`SA_RESTART` realtime signal
   sent with `pthread_kill()` interrupts a verified blocked FIFO `open()` with
-  `EINTR` on Alpine/musl. This avoids an active FIFO probe in the experiment;
-  reserving the signal, synchronizing libuv worker identity, glibc, and io_uring
-  behavior remain unverified.
+  `EINTR` on Alpine/musl. The integrated libuv path now reserves that signal and
+  synchronizes worker identity; glibc and io_uring behavior remain unverified.
 - The libuv thread-pool path now reserves one internal realtime signal through
   its signal registry, interrupts only the verified active `UV_FS_OPEN` worker,
   stops retrying that request's `EINTR`, and keeps ordinary queued cancellation
