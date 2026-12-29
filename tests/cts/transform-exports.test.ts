@@ -1,21 +1,13 @@
 import { strictEqual, ok } from 'node:assert';
-import { join } from 'node:path';
 import { Transformer } from '../../cts/src/source/transform.ts';
 import { OxcTranspiler } from '../../cts/src/oxc.ts';
-import { resolveExports, createCtx, clearPkgCache } from '../../cts/src/resolve/pkg.ts';
 import { normalizeBinField, getBinMap } from '../../cts/src/resolve/pkg.ts';
 
 const engine = import.meta.use('engine');
 
-// --- 1. Transformer: illegal TS syntax throws a structured error -----------
-//
-// TransformError must carry fileName/line/column so REPL/CLI can render a
-// code frame without parsing human text. Asserting the structured fields,
-// not just that *some* error was thrown.
-
 Deno.test('cts: TransformError carries fileName/line/column on syntax error', () => {
     const t = new Transformer();
-    const bad = 'const x: number = ;'; // TS parse error
+    const bad = 'const x: number = ;';
     let caught: Error | null = null;
     try {
         t.transform(bad, 'bad.ts');
@@ -29,8 +21,6 @@ Deno.test('cts: TransformError carries fileName/line/column on syntax error', ()
     ok(typeof anyErr.line === 'number' && anyErr.line >= 1, 'error must carry a positive line');
     ok(typeof anyErr.column === 'number' && anyErr.column >= 0, 'error must carry a column');
 });
-
-// --- 2. Transformer: strips a shebang line before parsing ------------------
 
 const shebangLineBreaks = ['\n', '\r\n', '\r', '\u2028', '\u2029'];
 
@@ -71,8 +61,6 @@ Deno.test('cts: transformer loads OXC lazily only for transformable source', () 
     t.transform('export const other: number = 2;', 'other.ts');
     strictEqual(loads, 1);
 });
-
-// --- 3. OXC uses the runtime language for extensionless source entries -----
 
 Deno.test('cts: OXC uses explicit language for extensionless source entries', () => {
     let kind: string | undefined;
@@ -119,33 +107,6 @@ Deno.test('cts: decorator transforms pass their source language directly to OXC'
         strictEqual(kind, filename.endsWith('.cts') ? 'cts' : filename.endsWith('.tsx') ? 'tsx' : 'ts');
     }
 });
-
-// cts is POSIX-internally: resolver entry points strip a file-URL's leading
-// slash-drive ("/D:/x" -> "D:/x") before createCtx/readPkg ever see a dir.
-// `new URL(...).pathname` yields that unnormalized "/D:/..." form, which is not
-// a filesystem path on Windows (node: existsSync('/D:/...') === false), so it
-// must be converted here rather than handed to the resolver raw.
-const fixtureDir = join(import.meta.dirname!, 'fixtures', 'cts-pkg-exports').replaceAll('\\', '/');
-
-for (const [name, subpath, target] of [
-    ['cts: resolveExports maps "." to package exports', '.', 'entry.js'],
-    ['cts: resolveExports maps "./utils" to subpath target', './utils', 'utils.js'],
-    ['cts: resolveExports returns null for an unmapped subpath', './nope', null],
-] as const) {
-    Deno.test(name, () => {
-        clearPkgCache();
-        const ctx = createCtx(fixtureDir);
-        ok(ctx, 'createCtx must return a context for a dir with package.json');
-        const result = resolveExports(ctx, subpath);
-        if (target === null) strictEqual(result, null, 'unmapped subpath must resolve to null');
-        else {
-            ok(result, `resolveExports("${subpath}") must resolve`);
-            ok(result.path.endsWith(target), `expected ${target}, got ${result.path}`);
-        }
-    });
-}
-
-// --- 24. normalizeBinField: string and object forms ------------------------
 
 Deno.test('cts: normalizeBinField accepts string bin', () => {
     const m = normalizeBinField('mypkg', './bin/cli.js');

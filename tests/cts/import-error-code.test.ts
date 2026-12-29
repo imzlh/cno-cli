@@ -156,4 +156,11 @@ Deno.test('cts err: error codes distinguish source errors, resolution misses and
     }
     strictEqual(codeForKind(ErrorKind.ModuleNotFound), 'MODULE_NOT_FOUND');
     strictEqual(codeForKind(ErrorKind.FileNotFound), 'ENOENT');
+    for (const code of ['MODULE_NOT_FOUND', 'ENOENT']) {
+        const error = new Error('missing');
+        Reflect.set(error, 'code', code);
+        strictEqual(isResolutionMiss(error), true);
+    }
+    strictEqual(isResolutionMiss(new Error('plain')), false);
+    strictEqual(isResolutionMiss('string'), false);
 });
