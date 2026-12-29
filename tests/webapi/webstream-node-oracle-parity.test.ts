@@ -1,19 +1,3 @@
-// Parity assertions measured two-column against node v24.18.0 on the same machine.
-// Every expectation below is node's OBSERVED behaviour, not a restatement of cno's.
-//
-// Tests marked `ignore: true` carry the node-correct expectation for a defect that is
-// still OPEN. Each is preceded by a comment naming the defect, the exact measurement
-// that established it, and the source location. They live in `cno/src/webapi/**`,
-// which is **baked into the binary** (confirmed by string-literal greps on
-// build/stage/cno.exe: `Cannot tee a locked stream`=1,
-// `Cannot get a BYOB reader for a non-byte stream`=1, `Already read`=1,
-// `----CNOFormBoundary`=1, while node's `Body is unusable: ...`=0 and a nonsense
-// marker=0; and `find $CTS_CACHE_DIR -type d -name webapi`=0). They are therefore
-// inert today and can only pass after the pending rebuild carries a fix.
-// Whoever lands each fix must un-ignore the corresponding test.
-//
-// The un-ignored tests interleaved below guard the behaviour that must NOT regress
-// while those defects are being fixed.
 import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
 import http from 'node:http';
 import { withTimeout } from '../_helpers/timeout';
@@ -21,26 +5,11 @@ import { withTimeout } from '../_helpers/timeout';
 const hex = (b: Uint8Array): string =>
     Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 
-// ============================================================================
-// F2 — Response/Request are plain mutable objects instead of prototype accessors
-//
-// Measured: for every one of `bodyUsed body status headers ok url statusText type
-// redirected`, node reports `own=none proto=getter` while cno reports
-// `own=data(w=true,e=true,c=true) proto=none`.
-// Consequence measured end to end: `r.bodyUsed = false` succeeds in cno and a second
-// `r.text()` then returns the FULL body again —
-//   cno:  first="secret-payload" | assigned, now=false | second=GOT:"secret-payload"
-//   node: assign throws TypeError (getter-only), second read still throws.
-// Source: cno/src/webapi/fetch/response.ts:61, cno/src/webapi/fetch/request.ts:76
-// ("public bodyUsed: boolean = false") and siblings.
-// ============================================================================
-
 Deno.test({
     name: 'node oracle: forging bodyUsed=false cannot re-read a consumed body',
 }, async () => {
     const r = new Response('secret-payload');
     strictEqual(await r.text(), 'secret-payload');
-    // node: assigning to a getter-only accessor throws in strict mode (ESM is strict).
     throws(() => { (r as unknown as { bodyUsed: boolean }).bodyUsed = false; }, TypeError,
         'bodyUsed must not be assignable');
     await rejects(() => r.text(), TypeError, 'the body must stay unusable');
@@ -61,8 +30,6 @@ Deno.test({
     name: 'node oracle: a Response exposes no enumerable own keys and stringifies to {}',
 }, () => {
     const r = new Response('x', { status: 201 });
-    // cno leaks `_bodyBuffer,body,bodyUsed,headers,ok,redirected,status,statusText,type,url`
-    // here, so JSON.stringify(res) emits internals instead of node's `{}`.
     deepStrictEqual(Object.keys(r), []);
     strictEqual(JSON.stringify(r), '{}');
 });
@@ -82,26 +49,6 @@ Deno.test('node oracle: Request body state and metadata are prototype accessors'
     deepStrictEqual(Object.keys(request), []);
     strictEqual(Object.prototype.toString.call(request), '[object Request]');
 });
-
-// ============================================================================
-// F5 — tee() leaks an unhandled rejection when the SOURCE errors
-//
-// cno/src/webapi/streams.ts:615 allocates
-//   const cancelResult = Promise.withResolvers<void>();
-// whose `.promise` is only ever returned from the branch cancel() sink (line 701).
-// When the source errors instead, line 679 `rejectCancel(err)` rejects it with no
-// handler attached. WHATWG ReadableStreamDefaultTee requires
-// "Set cancelPromise.[[PromiseIsHandled]] to true".
-//
-// Measured with BOTH branch rejections handled: node prints `rej:errC,rej:errC`, no
-// unhandledRejection, rc=0. cno prints the same stdout, then fires
-// `unhandledRejection: errC`; with no handler installed it aborts at rc=1.
-// Negative-controlled: 5 sibling error shapes (plain controller.error + handled read,
-// reader.closed handled, error-never-read, cancel-rejects, writable-write-rejects) are
-// byte-identical between runtimes — the tee path is the only leak.
-// Candidate fix (unverified, baked): `cancelResult.promise.catch(() => {});` at the
-// declaration — same promise object, so cancel()'s rejection still reaches real callers.
-// ============================================================================
 
 Deno.test({
     name: 'node oracle: a tee\'d source error with both branches handled raises no unhandledRejection',
@@ -165,12 +112,7 @@ Deno.test({
     }
 });
 
-// ============================================================================
-// F7 — duplex:'half' is not required when sending a stream body (follows from F6)
-// node: TypeError "RequestInit: duplex option is required when sending a body."
-// cno:  SUCCEEDS, len=5 hash=d460f4c0d012fb8a
-// ============================================================================
-
+// ReadableStream bodies do not yet require duplex: 'half'.
 Deno.test({
     name: 'node oracle: a stream body without duplex:half is rejected',
     ignore: true,
@@ -197,16 +139,6 @@ Deno.test({
         server.close();
     }
 });
-
-// ============================================================================
-// F8 — redirect:'manual' reports redirected=true and type='default'
-// Measured on a 302 with redirect:'manual':
-//   node: status=302 redirected=FALSE type=basic
-//   cno:  status=302 redirected=TRUE  type=default
-// Per spec `redirected` is true only if the response went through >=1 redirect; in
-// manual mode none was followed, so code branching on res.redirected gets a false
-// positive. `location` and the empty body already match.
-// ============================================================================
 
 Deno.test({
     name: 'node oracle: redirect manual, follow and error modes preserve their behavior',
@@ -238,24 +170,7 @@ Deno.test({
     }
 });
 
-// ============================================================================
-// F9 — type:'bytes' is accepted but silently degrades to a default stream
-// Measured:                        node v24.18.0             | cno
-//   controller ctor                ReadableByteStreamController | ReadableStreamController
-//   'byobRequest' in ctl           true (value null)            | FALSE
-//   getReader({mode:'byob'})       ReadableStreamBYOBReader     | throws TypeError
-//                                  read(view) -> 4 bytes 09080706 | "Cannot get a BYOB
-//                                                                 reader for a non-byte stream"
-//   enqueue('a-string')            throws TypeError             | ACCEPTED, yields a string
-//   autoAllocateChunkSize:16       got=5a                       | got=NONE (zero bytes)
-// The last two are silent-wrong: a byte stream that yields a string breaks every
-// consumer relying on `value instanceof Uint8Array`, and an autoAllocateChunkSize
-// source produces ZERO bytes rather than data. BYOB read(view) with a non-zero
-// byteOffset is unreachable in cno as a result.
-// Globals `ReadableStreamBYOBReader`, `ReadableByteStreamController` and
-// `TransformStreamDefaultController` are also undefined (node: function).
-// ============================================================================
-
+// Byte sources still use the default controller.
 Deno.test({
     name: 'node oracle: type:bytes yields a real ReadableByteStreamController',
     ignore: true,
@@ -269,11 +184,11 @@ Deno.test({
     ok('byobRequest' in (ctl as object), 'a byte controller must expose byobRequest');
 });
 
+// Byte sources do not yet validate chunk types.
 Deno.test({
     name: 'node oracle: a bytes stream rejects a non-ArrayBufferView chunk',
     ignore: true,
 }, async () => {
-    // cno accepts the string and read() hands back "a-string".
     const rs = new ReadableStream({
         type: 'bytes',
         start(c) { (c as ReadableStreamDefaultController).enqueue('a-string' as never); c.close(); },
@@ -282,6 +197,7 @@ Deno.test({
         'enqueueing a string on a byte stream must throw');
 });
 
+// BYOB readers are not implemented.
 Deno.test({
     name: 'node oracle: BYOB read(view) fills a view at a non-zero byteOffset',
     ignore: true,
@@ -293,7 +209,7 @@ Deno.test({
     const reader = (rs as ReadableStream<Uint8Array>).getReader({ mode: 'byob' } as never) as
         ReadableStreamBYOBReader;
     strictEqual(reader.constructor.name, 'ReadableStreamBYOBReader');
-    const view = new Uint8Array(new ArrayBuffer(16), 5, 8);   // byteOffset 5
+    const view = new Uint8Array(new ArrayBuffer(16), 5, 8);
     const { value } = await reader.read(view);
     ok(value, 'BYOB read must yield a view');
     strictEqual(value!.byteOffset, 5, 'the returned view must keep the requested byteOffset');
@@ -301,11 +217,11 @@ Deno.test({
     strictEqual(hex(new Uint8Array(value!.buffer, value!.byteOffset, value!.byteLength)), 'aabbcc');
 });
 
+// Byte-source auto-allocation is not implemented.
 Deno.test({
     name: 'node oracle: autoAllocateChunkSize delivers bytes through byobRequest',
     ignore: true,
 }, async () => {
-    // cno's byobRequest is undefined, so such a source yields NO data at all.
     const rs = new ReadableStream<Uint8Array>({
         type: 'bytes',
         autoAllocateChunkSize: 16,
@@ -321,8 +237,6 @@ Deno.test({
     strictEqual(hex(value!), '5a');
 });
 
-// GUARD (not ignored): a type:'bytes' stream must keep delivering its bytes through a
-// default reader while F9 is fixed — this already works and must not regress.
 Deno.test('guard: a type:bytes stream still reads through a default reader', async () => {
     const rs = new ReadableStream<Uint8Array>({
         type: 'bytes',
@@ -332,32 +246,7 @@ Deno.test('guard: a type:bytes stream still reads through a default reader', asy
     strictEqual(hex(value!), '010203');
 });
 
-// ============================================================================
-// F10 — multipart/form-data: field names and filenames are interpolated raw
-//
-// cno/src/webapi/fetch/helpers.ts:483 and :486 (in serializeFormData, line 475):
-//   let header = `--${boundary}\r\nContent-Disposition: form-data; name="${key}"`;
-//   header += `; filename="${filename}"\r\nContent-Type: ${value.type || '...'}`;
-// No escaping at all. WHATWG requires " -> %22, CR -> %0D, LF -> %0A.
-//
-// Measured wire bytes (boundary normalised), and the value after parsing back:
-//   name `has"quote`     node name="has%22quote"      -> has"quote
-//                        cno  name="has"quote"        -> `has`         (DATA LOSS)
-//   filename `na"me.txt` node filename="na%22me.txt"  -> na"me.txt
-//                        cno  filename="na"me.txt"    -> `na`          (DATA LOSS)
-//   name `cr\rlf\n`      node name="cr%0D%0Alf%0D%0A" -> exact
-//                        cno  raw CR/LF inside the header block
-//   filename `a"\r\nX-Injected: yes\r\nContent-Type: text/html`
-//                        node fully percent-encoded, one header
-//                        cno  emits a literal extra header line `X-Injected: yes`
-// Attacker-controlled CRLF therefore reaches the multipart header block verbatim — a
-// part/header-injection primitive against any recipient parser.
-// NOT demonstrated: field forgery through cno's own parser. createMultipartBoundary
-// (helpers.ts:395) regenerates per serialization, so a payload cannot embed the live
-// boundary; boundaryReused=false and the forged field did NOT appear in either runtime.
-// Blob.type is not a third vector: both runtimes empty a non-ASCII type.
-// ============================================================================
-
+// The multipart parser leaves percent-encoded disposition parameters unchanged.
 Deno.test({
     name: 'node oracle: quotes in FormData field names and filenames survive a round-trip',
     ignore: true,
@@ -377,6 +266,7 @@ Deno.test({
     strictEqual((back.get('f') as File).name, 'na"me.txt');
 });
 
+// Multipart escaping has changed; this skipped contract still needs revalidation.
 Deno.test({
     name: 'node oracle: CRLF in a FormData name or filename cannot reach the header block',
     ignore: true,
@@ -388,8 +278,6 @@ Deno.test({
     ok(!/\r\nX-Injected: yes/.test(raw),
         'a filename must not be able to inject a header line');
     ok(raw.includes('%0D%0A'), 'CR and LF must be percent-encoded');
-    // Count the header lines belonging to the first part: exactly Content-Disposition
-    // and Content-Type, nothing injected between them.
     const firstPart = raw.split('\r\n\r\n')[0]!;
     const headerLines = firstPart.split('\r\n').filter((l) => /^[A-Za-z-]+:/.test(l));
     deepStrictEqual(headerLines.map((l) => l.split(':')[0]),
@@ -397,8 +285,7 @@ Deno.test({
         'the part must carry exactly two headers');
 });
 
-// GUARD (not ignored): the multipart wire format and payload integrity must not
-// regress while F10's escaping is added. Boundary is normalised because it is random.
+// Normalize the random boundary before comparing wire bytes.
 Deno.test('guard: multipart wire format stays byte-identical to node', async () => {
     const fd = new FormData();
     fd.append('field1', 'value1');
@@ -416,7 +303,6 @@ Deno.test('guard: multipart wire format stays byte-identical to node', async () 
 });
 
 Deno.test('guard: FormData preserves CRLF, unicode and binary payloads in a round-trip', async () => {
-    // Values are already correct in both runtimes; only names/filenames are affected.
     const bin = new Uint8Array(1024);
     for (let i = 0; i < bin.length; i++) bin[i] = (i * 7 + 13) & 0xff;
     const expected = bin.slice();
