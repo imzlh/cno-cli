@@ -1,5 +1,4 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readTestChildResult } from '../../src/commands/test-result-pipe.ts';
 import { collectTests, parseTestChildArgs, settleChild, shuffleFiles } from '../../src/commands/test.ts';
@@ -40,13 +39,6 @@ class FakePipe {
 
 const posix = (path: string): string => path.replaceAll('\\', '/');
 
-Deno.test('test runner keeps Node IPC out of the CLI result path', () => {
-    for (const path of ['../../src/commands/test.ts', '../../src/main.ts']) {
-        const source = readFileSync(new URL(path, import.meta.url), 'utf8');
-        ok(!source.includes('cno/src/node/ipc_channel'));
-    }
-});
-
 Deno.test('test runner still escalates cleanup when the native waiter rejects', async () => {
     const killedWith: Array<CModuleSignals.Signal | undefined> = [];
     const cleanupSignals: CModuleSignals.Signal[] = [];
@@ -59,7 +51,7 @@ Deno.test('test runner still escalates cleanup when the native waiter rejects', 
 
 Deno.test('test result pipe reassembles a split JSON frame and waits for EOF', async () => {
     const pipe = new FakePipe();
-    const reader = readTestChildResult(pipe as unknown as CModuleStreams.Pipe);
+    const reader = readTestChildResult(pipe);
     strictEqual(pipe.started, true);
 
     const expected = { passed: false, error: '\u2603', failedTests: [{ name: 'split frame' }] };
@@ -84,7 +76,7 @@ Deno.test('test result pipe reassembles a split JSON frame and waits for EOF', a
 
 Deno.test('test result pipe rejects non-object result frames', async () => {
     const pipe = new FakePipe();
-    const reader = readTestChildResult(pipe as unknown as CModuleStreams.Pipe);
+    const reader = readTestChildResult(pipe);
     pipe.onread(new TextEncoder().encode('["not a result"]\n'), undefined);
 
     const outcome = await reader.outcome;

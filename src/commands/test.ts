@@ -1,4 +1,5 @@
 import { compileGlobPattern } from '../../cno/src/utils/glob-pattern';
+import { Queue } from '../../cno/src/utils/queue';
 import { cwd, isAbsolute, joinPaths, moduleExtension, normalizePath, relativePath, resolvePath, toPosixPath } from '../../cts/src/utils/path';
 import { isWindows } from '../../cts/src/utils/platform';
 import { isRecord } from '../../cts/src/utils/misc';
@@ -20,18 +21,14 @@ const engine = import.meta.use('engine');
 const sysError = import.meta.use('error');
 const signals = import.meta.use('signals');
 
-// A child that exits before its result pipe opens (or leaks fd 3 into a daemon)
-// must not hang `cno test` forever.
 const DEFAULT_CHILD_TIMEOUT_MS = 60_000;
 
-/** --timeout wins over the env override; `null` marks an invalid flag value. */
 function resolveChildTimeoutMs(flags: Record<string, string | boolean>, bun: boolean): number | null {
     const raw = bun ? undefined : flags['timeout'];
     if (raw !== undefined) {
         if (typeof raw !== 'string') return null;
         const value = Number(raw);
-        // A bad budget silently falling back to 60s hides a typo in CI configs.
-        if (raw.length === 0 || !Number.isSafeInteger(value) || value <= 0) return null;
+        if (!Number.isSafeInteger(value) || value <= 0) return null;
         return value;
     }
     const envRaw = readEnv('CNO_TEST_CHILD_TIMEOUT_MS');
@@ -42,33 +39,18 @@ function resolveChildTimeoutMs(flags: Record<string, string | boolean>, bun: boo
     return DEFAULT_CHILD_TIMEOUT_MS;
 }
 
-// Env sentinel selecting testChildEntry() in src/main.ts; it is unset before
-// entry so a grandchild spawned by the test file never inherits it.
 export const TEST_CHILD_ENV = '__CNO_TEST_CHILD';
 
-// Matches: foo.test.ts, foo_test.ts, foo.test.js, foo_test.js (and .tsx/.jsx)
 const DENO_TEST_RE = /[._]test\.[jt]sx?$/;
 const BUN_TEST_RE = /[._](?:test|spec)\.[^./]+$/i;
 const CNO_HOST_FALSE_RE = /^[ \t]*\/\/[ \t]*@cno-host:[ \t]*false[ \t]*\r?$/m;
 const HOST_MARKER_BYTES = 1024;
-// Directories to skip while walking
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'build_release']);
-
-// ─── File discovery ──────────────────────────────────────────────────────────
 
 function isNotFound(error: unknown): boolean {
     if (error === null || typeof error !== 'object') return false;
     const code = (error as { code?: unknown }).code;
     return code === sysError.errno.ENOENT || code === 'ENOENT';
-}
-
-function readDirOrNull(dir: string): string[] | null {
-    try {
-        return fs.readdir(dir);
-    } catch (error) {
-        if (isNotFound(error)) return null;
-        throw error;
-    }
 }
 
 function statOrNull(path: string): CModuleFS.Stats | null {
@@ -80,11 +62,10 @@ function statOrNull(path: string): CModuleFS.Stats | null {
     }
 }
 
-function isCnoHostTest(path: string): boolean {
+function isCnoHostTest(path: string, bytes: Uint8Array): boolean {
     let fd: number | undefined;
     try {
         fd = fs.open(path, 'r');
-        const bytes = new Uint8Array(HOST_MARKER_BYTES + 1);
         let count = 0;
         while (count < bytes.byteLength) {
             const read = fs.read(fd, bytes.subarray(count));
@@ -119,58 +100,42 @@ function killChildQuietly(child: KillableChild, signal?: CModuleSignals.Signal):
     }
 }
 
+async function waitWithin<T>(pending: Promise<T> | undefined, ms: number): Promise<T | undefined> {
+    let timer: number;
+    const timeout = new Promise<undefined>(resolve => {
+        timer = timers.setTimeout(() => resolve(undefined), ms);
+    });
+    if (!pending) return timeout;
+    try {
+        return await Promise.race([pending, timeout]);
+    } finally {
+        timers.clearTimeout(timer!);
+    }
+}
+
 export async function settleChild(
     child: KillableChild,
     waitPromise: Promise<CModuleProcess.ExitInfo>,
     delays: readonly [initial: number, term: number, kill: number] = [500, 1000, 1000],
     onKill?: (signal: CModuleSignals.Signal) => void,
 ): Promise<CModuleProcess.ExitInfo | undefined> {
-    let info: CModuleProcess.ExitInfo | undefined;
-    const state: { value: 'pending' | 'exited' | 'rejected' } = { value: 'pending' };
-    const waiterSettled = waitPromise.then(
-        value => {
-            info = value;
-            state.value = 'exited';
-        },
-        () => { state.value = 'rejected'; },
-    );
-    const sleep = (ms: number): Promise<void> => new Promise(resolve => timers.setTimeout(resolve, ms));
-    const hasExited = (): boolean => state.value === 'exited';
-    const waitForExit = async (ms: number): Promise<boolean> => {
-        if (hasExited()) return true;
-        if (state.value === 'rejected') {
-            await sleep(ms);
-            return false;
-        }
-        let timer: number | undefined;
-        await Promise.race([
-            waiterSettled,
-            new Promise<void>((resolve) => {
-                timer = timers.setTimeout(resolve, ms);
-            }),
-        ]);
-        if (timer !== undefined) timers.clearTimeout(timer);
-        return hasExited();
-    };
-    // SIGTERM with a short grace, then SIGKILL. If the native waiter is lost,
-    // stop waiting after the final grace rather than hanging the whole suite.
-    const exited = await waitForExit(delays[0]);
-    if (exited) return info;
+    let exit: Promise<CModuleProcess.ExitInfo | undefined> | undefined = waitPromise.catch(() => {
+        exit = undefined;
+        return undefined;
+    });
+    const initial = await waitWithin(exit, delays[0]);
+    if (initial) return initial;
     onKill?.(signals.signals.SIGTERM);
     killChildQuietly(child);
-    const reaped = await waitForExit(delays[1]);
-    if (reaped) return info;
+    const terminated = await waitWithin(exit, delays[1]);
+    if (terminated) return terminated;
     onKill?.(signals.signals.SIGKILL);
     killChildQuietly(child, signals.signals.SIGKILL);
-    await waitForExit(delays[2]);
-    return info;
+    return waitWithin(exit, delays[2]);
 }
 
-function pathKey(path: string): string {
-    let value = path;
-    try { value = fs.realpath(path); } catch { /* use the lexical path */ }
-    value = normalizePath(toPosixPath(value));
-    return isWindows ? value.toLowerCase() : value;
+function realPath(path: string): string {
+    try { return normalizePath(fs.realpath(path)); } catch { return normalizePath(path); }
 }
 
 function globSource(pattern: string): string {
@@ -205,67 +170,26 @@ function escapeRegExp(value: string): string {
     return value.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
 }
 
-type ExcludeMatcher = (path: string) => boolean;
-
-function compileExcludeMatchers(patterns: string[], base: string): ExcludeMatcher[] {
-    return patterns.map(rawPattern => {
-        const posix = toPosixPath(rawPattern);
-        const absolutePattern = isAbsolute(posix);
-        const normalized = normalizePath(absolutePattern ? posix : posix.replace(/^\.\//, ''));
-        if (!/[?*]/.test(normalized)) {
-            const targetPath = normalizePath(absolutePattern ? normalized : joinPaths(base, normalized));
-            const targets = [targetPath];
-            try {
-                const real = normalizePath(toPosixPath(fs.realpath(targetPath)));
-                if (real !== targetPath) targets.push(real);
-            } catch { /* a missing exclusion can still match lexically */ }
-            const keys = targets.map(target => isWindows ? target.toLowerCase() : target);
-            return (path: string) => {
-                const candidate = isWindows ? path.toLowerCase() : path;
-                return keys.some(target => candidate === target ||
-                    candidate.startsWith(target.endsWith('/') ? target : `${target}/`));
-            };
-        }
+function compileExclusions(patterns: string[], base: string): RegExp[] {
+    const matchers: RegExp[] = [];
+    for (const raw of patterns) {
+        const normalized = normalizePath(raw);
         const wildcard = normalized.search(/[?*]/);
-        const slash = normalized.lastIndexOf('/', wildcard);
-        let literalPrefix = slash <= 0
-            ? (absolutePattern ? '/' : '')
-            : normalized.slice(0, slash);
-        if (absolutePattern && /^[A-Za-z]:$/.test(literalPrefix)) literalPrefix += '/';
-        const globSuffix = slash < 0 ? normalized : normalized.slice(slash + 1);
-        const resolvedPrefix = absolutePattern
-            ? literalPrefix
-            : normalizePath(joinPaths(base, literalPrefix));
-        const prefixes = new Set([resolvedPrefix]);
-        try {
-            prefixes.add(normalizePath(toPosixPath(fs.realpath(resolvedPrefix))));
-        } catch { /* retain lexical matching when the literal prefix is missing */ }
-        const patterns = [...prefixes].map(prefix => new RegExp(
-            `^${escapeRegExp(prefix.replace(/\/$/, ''))}/${globSource(globSuffix)}$`,
-            isWindows ? 'i' : '',
-        ));
-        return (path: string) => {
-            let candidate = path;
-            while (true) {
-                if (patterns.some(pattern => pattern.test(candidate))) return true;
-                const slash = candidate.lastIndexOf('/');
-                if (slash < 0) return false;
-                candidate = candidate.slice(0, slash);
-            }
-        };
-    });
-}
-
-function isExcluded(path: string, matchers: ExcludeMatcher[]): boolean {
-    if (!matchers.length) return false;
-    const lexical = normalizePath(toPosixPath(path));
-    if (matchers.some(matcher => matcher(lexical))) return true;
-    try {
-        const real = normalizePath(toPosixPath(fs.realpath(path)));
-        return real !== lexical && matchers.some(matcher => matcher(real));
-    } catch {
-        return false;
+        const split = wildcard < 0 ? normalized.length : normalized.lastIndexOf('/', wildcard);
+        let prefix = split < 0 ? '' : normalized.slice(0, split);
+        if (isAbsolute(normalized)) {
+            if (prefix === '' || /^[A-Za-z]:$/.test(prefix)) prefix += '/';
+        } else {
+            prefix = normalizePath(joinPaths(base, prefix));
+        }
+        const suffix = wildcard < 0 ? '' : globSource(normalized.slice(split + 1));
+        for (const target of new Set([prefix, realPath(prefix)])) {
+            const source = suffix ? escapeRegExp(joinPaths(target, '/')) + suffix : escapeRegExp(target);
+            const boundary = !suffix && target.endsWith('/') ? '' : '(?:/|$)';
+            matchers.push(new RegExp('^' + source + boundary, isWindows ? 'i' : ''));
+        }
     }
+    return matchers;
 }
 
 function isBunTestSource(path: string, config: Partial<ConfigOptions>): boolean {
@@ -274,41 +198,21 @@ function isBunTestSource(path: string, config: Partial<ConfigOptions>): boolean 
     return /^(?:[cm]?[jt]s|[jt]sx)$/.test(language);
 }
 
-function* walkSync(root: string, excluded: ExcludeMatcher, bun: boolean, visited = new Set<string>()): Generator<string> {
-    const directories = [root];
-    for (const dir of directories) {
-        // stat() follows symlinks/junctions. Without an identity set a project
-        // containing `test/loop -> .` recurses until the native stack is exhausted.
-        const identity = pathKey(dir);
-        if (visited.has(identity)) continue;
-        visited.add(identity);
-        const entries = readDirOrNull(dir);
-        if (!entries) continue;
-        for (const name of entries.sort()) {
-            if (!bun && SKIP_DIRS.has(name)) continue;
-            const full = joinPaths(dir, name);
-            const stat = statOrNull(full);
-            if (stat?.isDirectory) {
-                if (bun && (name.startsWith('.') || name.toLowerCase() === 'node_modules')) continue;
-                if (excluded(full)) continue;
-                if (bun) directories.push(full);
-                else yield* walkSync(full, excluded, false, visited);
-            } else if (stat?.isFile && (bun ? BUN_TEST_RE : DENO_TEST_RE).test(name)) {
-                yield full;
-            }
-        }
-    }
-}
-
 export function collectTests(rawPaths: string[], excludePatterns: string[] = [], bun?: TestInvocation['bun']): string[] {
     const posixCwd = cwd();
-    const excludeMatchers = compileExcludeMatchers(excludePatterns, posixCwd);
+    const exclusions = compileExclusions(excludePatterns, posixCwd);
     const ignores = bun?.exclude.map(compileGlobPattern);
-    const excluded = (path: string) => {
-        if (isExcluded(path, excludeMatchers)) return true;
-        if (!ignores?.length) return false;
-        const relative = relativePath(posixCwd, path) ?? path;
-        return ignores.some(pattern => pattern.match(relative, true));
+    const identity = (path: string, root = false): string | undefined => {
+        if (!root && ignores?.length) {
+            const relative = relativePath(posixCwd, path) ?? path;
+            if (ignores.some(pattern => pattern.match(relative, true))) return;
+        }
+        const real = realPath(path);
+        if (exclusions.length) {
+            const lexical = normalizePath(path);
+            if (exclusions.some(pattern => pattern.test(lexical) || (real !== lexical && pattern.test(real)))) return;
+        }
+        return isWindows ? real.toLowerCase() : real;
     };
     const explicit = !bun || rawPaths.some(path => isAbsolute(path) || /^\.{1,2}[/\\]/.test(path));
     const filters = explicit ? [] : rawPaths.map(toPosixPath);
@@ -320,8 +224,8 @@ export function collectTests(rawPaths: string[], excludePatterns: string[] = [],
         })
         : [bun?.root ?? posixCwd];
 
-    // Overlapping roots (`cno test . a_test.ts`, or the same path twice) must
-    // not run a file twice and inflate the tally — deno dedupes too.
+    const header = new Uint8Array(HOST_MARKER_BYTES + 1);
+    const testFile = bun ? BUN_TEST_RE : DENO_TEST_RE;
     const seen = new Set<string>();
     const out: string[] = [];
     const push = (file: string, explicit: boolean): void => {
@@ -330,14 +234,49 @@ export function collectTests(rawPaths: string[], excludePatterns: string[] = [],
             const relative = relativePath(posixCwd, file) ?? file;
             if (!filters.some(pattern => relative.includes(pattern))) return;
         }
-        if (excluded(file)) return;
-        const identity = pathKey(file);
-        if (seen.has(identity)) return;
-        // Explicit paths are an escape hatch for diagnostics; the marker only
-        // keeps incompatible files out of recursive discovery.
-        if (!explicit && !isCnoHostTest(file)) return;
-        seen.add(identity);
+        const key = identity(file);
+        if (key === undefined || seen.has(key)) return;
+        if (!explicit && !isCnoHostTest(file, header)) return;
+        seen.add(key);
         out.push(file);
+    };
+    const walk = (root: string): void => {
+        const visited = new Set<string>();
+        type Entry = { path: string; directory: boolean };
+        const pending: Queue<Entry> | Entry[] = bun ? new Queue() : [];
+        pending.push({ path: root, directory: true });
+        while (pending.length) {
+            const item = pending instanceof Queue ? pending.shift()! : pending.pop()!;
+            if (!item.directory) {
+                push(item.path, false);
+                continue;
+            }
+            const key = identity(item.path, item.path === root);
+            if (key === undefined || visited.has(key)) continue;
+            visited.add(key);
+            let entries: CModuleFS.DirEnt[];
+            try {
+                entries = fs.readdir(item.path, true);
+            } catch (error) {
+                if (isNotFound(error)) continue;
+                throw error;
+            }
+            entries.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
+            if (!bun) entries.reverse();
+            for (const entry of entries) {
+                const { name } = entry;
+                if (!bun && SKIP_DIRS.has(name)) continue;
+                if (entry.isFile && !testFile.test(name)) continue;
+                const path = joinPaths(item.path, name);
+                const stat = entry.isFile || entry.isDirectory ? entry : statOrNull(path);
+                if (stat?.isDirectory) {
+                    if (bun && (name.startsWith('.') || name.toLowerCase() === 'node_modules')) continue;
+                    pending.push({ path, directory: true });
+                } else if (stat?.isFile && testFile.test(name)) {
+                    pending.push({ path, directory: false });
+                }
+            }
+        }
     };
     for (const root of roots) {
         const stat = statOrNull(root);
@@ -349,14 +288,12 @@ export function collectTests(rawPaths: string[], excludePatterns: string[] = [],
         }
         if (stat?.isFile) {
             push(root, true);
-        } else if (stat?.isDirectory && !isExcluded(root, excludeMatchers)) {
-            for (const file of walkSync(root, excluded, !!bun)) push(file, false);
+        } else if (stat?.isDirectory) {
+            walk(root);
         }
     }
     return out;
 }
-
-// ─── Runner ─────────────────────────────────────────────────────────────────
 
 // Small seeded PRNG so a failing shuffled order can be replayed from the seed.
 function mulberry32(seed: number): () => number {
@@ -388,16 +325,10 @@ function shuffleSeed(raw: string | boolean): number | null {
         : null;
 }
 
-/**
- * --jobs/-j and --parallel are Deno spellings of --concurrency; when mixed,
- * the documented precedence is concurrency > jobs > parallel.
- */
 function concurrencyFamily(flags: Record<string, string | boolean>): [string, string | boolean | undefined] {
     for (const name of ['concurrency', 'jobs', 'parallel'] as const) {
         const value = flags[name];
         if (value === undefined) continue;
-        // Bare `--parallel` just means "run in parallel" at the default width;
-        // an inline `--parallel=false` reads as "not requested".
         if (name === 'parallel' && typeof value === 'boolean') return [name, undefined];
         return [name, value];
     }
@@ -538,7 +469,6 @@ export function parseTestChildArgs(scriptArgs: string[], serializedInvocation: s
 
 function parseConcurrency(value: string | boolean | undefined): number | null {
     if (value === undefined) return 4;
-    // A garbage value silently falling back to 4 hides a typo in CI configs.
     if (typeof value !== 'string') return null;
     const parsed = Number(value);
     if (!Number.isInteger(parsed) || parsed < 1) return null;
@@ -548,8 +478,7 @@ function parseConcurrency(value: string | boolean | undefined): number | null {
 async function runOne(
     file: string,
     timeoutMs: number,
-    flags: Record<string, string | boolean>,
-    invocation: TestInvocation,
+    env: Record<string, string>,
     scriptArgs: string[],
 ): Promise<TestResult> {
     const start = performance.now();
@@ -557,7 +486,7 @@ async function runOne(
     try {
         child = process.spawn([os.exePath, file, ...scriptArgs], {
             stdin: 'ignore', stdout: 'inherit', stderr: 'inherit', ipc: true,
-            env: childEnv(flags, invocation),
+            env,
         });
     } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -591,12 +520,11 @@ async function runOne(
     }
     const resultReader = readTestChildResult(child.ipc);
     try {
-        const report = resultReader.outcome.then((value) => ({ kind: 'report' as const, value }));
         const toResult = async (received: TestChildMessage): Promise<TestResult> => {
             const info = await settle();
             let lifecycleError: string | undefined;
             if (waitFailure) {
-                lifecycleError = `test worker wait failed: ${errorText(waitFailure.error) ?? String(waitFailure.error)}`;
+                lifecycleError = `test worker wait failed: ${failureText(waitFailure.error)}`;
             } else if (info === undefined) {
                 lifecycleError = 'test worker did not exit after reporting a result';
             } else if ((info.exit_status !== 0 || info.term_signal !== null)
@@ -615,57 +543,34 @@ async function runOne(
                 failedTests,
             };
         };
-        let timeoutId: number | undefined;
-        const timeoutPromise = new Promise<{ kind: 'timeout' }>((resolve) => {
-            timeoutId = timers.setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs);
-        });
-        let outcome = await Promise.race([
-            report,
-            waitPromise.then((info) => ({ kind: 'exit' as const, info }), (error) => ({ kind: 'wait-error' as const, error })),
-            timeoutPromise,
-        ]);
-        if (timeoutId !== undefined) timers.clearTimeout(timeoutId);
-
-        if (outcome.kind === 'timeout') {
+        const exit = waitPromise.then(
+            info => ({ kind: 'exit' as const, info }),
+            error => ({ kind: 'wait-error' as const, error }),
+        );
+        let outcome = await waitWithin(Promise.race([resultReader.outcome, exit]), timeoutMs);
+        if (!outcome) {
             killChildQuietly(child);
             return {
                 file,
                 passed: false,
-                // Cleanup runs in finally; the timeout itself remains the
-                // useful duration rather than signal/reap grace time.
                 duration: performance.now() - start,
                 error: `test worker timed out after ${timeoutMs}ms without reporting a result`,
                 failedTests: [],
             };
         }
-        // A child can exit before already-buffered result bytes are dispatched;
-        // give the reader a short grace turn before calling the report missing.
+        // A child can exit before its buffered result bytes arrive.
         if (outcome.kind === 'exit' || outcome.kind === 'wait-error') {
-            let graceTimer: number | undefined;
-            const grace = await Promise.race([
-                report,
-                new Promise<{ kind: 'grace' }>((resolve) => {
-                    graceTimer = timers.setTimeout(() => resolve({ kind: 'grace' }), 100);
-                }),
-            ]);
-            if (graceTimer !== undefined) timers.clearTimeout(graceTimer);
-            if (grace.kind === 'report') outcome = grace;
+            outcome = await waitWithin(resultReader.outcome, 100) ?? outcome;
         }
-
-        if (outcome.kind === 'report') {
-            if (outcome.value.kind === 'result') {
-                return await toResult(outcome.value.message);
-            }
-            if (outcome.value.kind === 'error') {
-                throw new Error(`test worker result pipe failed: ${errorText(outcome.value.error) ?? String(outcome.value.error)}`);
-            }
+        if (outcome.kind === 'result') return await toResult(outcome.message);
+        if (outcome.kind === 'error') throw new Error(`test worker result pipe failed: ${failureText(outcome.error)}`);
+        if (outcome.kind === 'closed') {
             const info = await settle();
             throw new Error(`test worker exited (code=${info?.exit_status ?? 'unknown'}, signal=${info?.term_signal ?? 'none'}) without reporting a result`);
         }
-
         if (resultReader.message !== undefined) return await toResult(resultReader.message);
         if (outcome.kind === 'wait-error') {
-            throw new Error(`test worker wait failed: ${errorText(outcome.error) ?? String(outcome.error)}`);
+            throw new Error(`test worker wait failed: ${failureText(outcome.error)}`);
         }
         throw new Error(`test worker exited (code=${outcome.info.exit_status}, signal=${outcome.info.term_signal ?? 'none'}) without reporting a result`);
     } catch (e) {
@@ -691,15 +596,16 @@ async function runAll(
     const runs = bun?.rerunEach ?? 1;
     const bail = flags['fail-fast'] === true ? 1 : bun?.options.bail;
     let failures = 0;
+    const baseEnv = childEnv(flags, invocation);
 
     async function worker(): Promise<void> {
         while (nextIndex < files.length) {
             const index = nextIndex++;
             for (let attempt = 0; attempt < runs; attempt++) {
-                const child = bun && bail && failures > 0
-                    ? { ...invocation, bun: { ...bun, options: { ...bun.options, bail: bail - failures } } }
-                    : invocation;
-                const result = await runOne(files[index]!, timeoutMs, flags, child, scriptArgs);
+                const env = bun && bail && failures > 0
+                    ? childEnv(flags, { ...invocation, bun: { ...bun, options: { ...bun.options, bail: bail - failures } } })
+                    : baseEnv;
+                const result = await runOne(files[index]!, timeoutMs, env, scriptArgs);
                 results[index * runs + attempt] = result;
                 if (!result.passed) failures += Math.max(1, result.failedTests.length);
                 if (bail && failures >= bail) {
@@ -716,8 +622,6 @@ async function runAll(
     await Promise.all(workers);
     return results;
 }
-
-// ─── Entry point ─────────────────────────────────────────────────────────────
 
 export async function runTest(
     rawPaths: string[],
@@ -749,15 +653,12 @@ export async function runTest(
     }
 
     const shuffleRaw = bun?.shuffle ?? flags['shuffle'];
-    // An inline `--shuffle=false` reads as "not requested" for this
-    // optional-value flag; only a real seed string needs validation.
     if (shuffleRaw !== undefined && shuffleRaw !== false) {
         const seed = shuffleSeed(shuffleRaw);
         if (seed === null) {
             console.error(`error: --shuffle seed must be an integer from 0 to 4294967295, got ${String(shuffleRaw)}`);
             throw new CliExit(1);
         }
-        // Print the effective seed so a failing order can be replayed exactly.
         console.error(`cno test: shuffling test file order (seed ${seed})`);
         files = shuffleFiles(files, seed);
         if (bun) invocation = { ...invocation, bun: { ...bun, seed } };
@@ -785,6 +686,7 @@ export async function runTest(
 
     const results = await runAll(files, concurrency, timeoutMs, flags, invocation, scriptArgs);
 
+    const cwdPrefix = cwd() + '/';
     let passed = 0, failed = 0;
     const allFailed: Array<{ file: string; tests: FailedTest[] }> = [];
 
@@ -793,7 +695,6 @@ export async function runTest(
             ? C.green('PASS')
             : C.red('FAIL');
         const ms = C.dim(`${r.duration.toFixed(2)}ms`);
-        const cwdPrefix = cwd() + '/';
         const rel = r.file.startsWith(cwdPrefix) ? r.file.slice(cwdPrefix.length) : r.file;
         if (!r.passed || !bun?.options.onlyFailures) console.log(`  ${label}  ${rel}  ${ms}`);
         if (r.passed) passed++; else failed++;
@@ -804,7 +705,6 @@ export async function runTest(
         if (failures.length) allFailed.push({ file: rel, tests: failures });
     }
 
-    // Aggregate failures on the main thread to match Deno's output style.
     if (allFailed.length) {
         console.log('');
         console.log(C.red('Failed tests:'));

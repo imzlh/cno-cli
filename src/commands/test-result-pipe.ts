@@ -26,12 +26,9 @@ export interface TestResultPipeReader {
 }
 
 // fd 3 carries one one-way JSON result frame, not a Node IPC channel.
-export function readTestChildResult(pipe: CModuleStreams.Pipe): TestResultPipeReader {
+export function readTestChildResult(pipe: Pick<CModuleStreams.Pipe, 'onread' | 'startRead' | 'stopRead' | 'close'>): TestResultPipeReader {
     let done = false;
-    let resolveOutcome!: (outcome: TestResultPipeOutcome) => void;
-    const outcome = new Promise<TestResultPipeOutcome>((resolve) => {
-        resolveOutcome = resolve;
-    });
+    const { promise: outcome, resolve } = Promise.withResolvers<TestResultPipeOutcome>();
     const chunks: Uint8Array[] = [];
     let length = 0;
     let message: TestChildMessage | undefined;
@@ -39,21 +36,21 @@ export function readTestChildResult(pipe: CModuleStreams.Pipe): TestResultPipeRe
     const finish = (value: TestResultPipeOutcome): void => {
         if (done) return;
         done = true;
-        resolveOutcome(value);
+        chunks.length = 0;
+        resolve(value);
     };
 
-    pipe.onread = (data: Uint8Array | null | undefined, error?: CModuleError.Error) => {
+    pipe.onread = (chunk: Uint8Array | null | undefined, error?: CModuleError.Error) => {
         if (done) return;
         if (error) {
             finish({ kind: 'error', error });
             return;
         }
-        if (data === null || data === undefined) {
+        if (chunk == null) {
             finish(message === undefined ? { kind: 'closed' } : { kind: 'result', message });
             return;
         }
 
-        const chunk = new Uint8Array(data);
         if (message !== undefined) {
             if (chunk.length > 0) {
                 finish({ kind: 'error', error: new Error('test worker wrote more than one result frame') });
@@ -71,7 +68,9 @@ export function readTestChildResult(pipe: CModuleStreams.Pipe): TestResultPipeRe
         if (delimiter < 0) return;
 
         try {
-            const value: unknown = JSON.parse(engine.decodeString(algorithm.bytesConcat(chunks)));
+            const bytes = chunks.length === 1 ? part : algorithm.bytesConcat(chunks);
+            chunks.length = 0;
+            const value: unknown = JSON.parse(engine.decodeString(bytes));
             if (!isRecord(value)) throw new TypeError('test worker result must be a JSON object');
             if (delimiter + 1 !== chunk.length) {
                 throw new TypeError('test worker wrote more than one result frame');
