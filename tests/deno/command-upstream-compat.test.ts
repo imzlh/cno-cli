@@ -27,35 +27,20 @@ Deno.test({ name: 'deno command upstream: piped stdout and stderr complete and k
     }).spawn();
     ok(Number.isInteger(child.pid) && child.pid > 0);
 
-    const stdoutReader = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
-    const stderrReader = child.stderr.pipeThrough(new TextDecoderStream()).getReader();
-    const drain = async (reader: ReadableStreamDefaultReader<string>) => {
-        let value = '';
-        let chunks = 0;
-        for (;;) {
-            const result = await reader.read();
-            if (result.done) return { value, chunks, done: result.done };
-            value += result.value;
-            chunks++;
-        }
+    const drain = async (pipe: ReadableStream<Uint8Array>) => {
+        let text = '';
+        for await (const chunk of pipe.pipeThrough(new TextDecoderStream())) text += chunk;
+        return text;
     };
-    const [stdout, stderr] = await Promise.all([drain(stdoutReader), drain(stderrReader)]);
-    stdoutReader.releaseLock();
-    stderrReader.releaseLock();
-
-    ok(stdout.chunks > 0);
-    strictEqual(stdout.value, 'out');
-    strictEqual(stdout.done, true);
-    ok(stderr.chunks > 0);
-    strictEqual(stderr.value, 'err');
-    strictEqual(stderr.done, true);
+    const [stdout, stderr] = await Promise.all([drain(child.stdout), drain(child.stderr)]);
+    strictEqual(stdout, 'out');
+    strictEqual(stderr, 'err');
 
     const status = await child.status;
     strictEqual(status.success, true);
     strictEqual(status.code, 0);
     strictEqual(status.signal, null);
 
-    // Same exited child proves kill-after-status is rejected.
     throws(() => child.kill(), /Child process has already terminated/);
 });
 
@@ -177,8 +162,7 @@ Deno.test({ name: 'deno command upstream: output honors non-piped stdio before r
     });
 });
 
-Deno.test('deno command upstream: invalid stdio variants throw before spawning', async () => {
-    // The single validation point in pipe() names the offending field.
+Deno.test('deno command upstream: invalid stdio variants throw before spawning', () => {
     for (const key of ['stdin', 'stdout', 'stderr'] as const) {
         const options = { args: ['eval', ''], [key]: 'bad' } as Deno.CommandOptions;
         const message = new RegExp(`unknown variant \`${key}: bad\``);
@@ -203,11 +187,16 @@ Deno.test({ name: 'deno command upstream: child output drains pipes while waitin
         stderr: 'piped',
     }).spawn();
 
+    const reader = child.stderr.getReader();
+    await rejects(child.output(), { name: 'TypeError', message: "Cannot collect output: 'stderr' is locked" });
+    strictEqual(child.stdout.locked, false);
+    reader.releaseLock();
     const output = await child.output();
     strictEqual(output.success, true);
     strictEqual(output.stdout.byteLength, chunkSize * chunks);
     ok(output.stdout.every(byte => byte === 65));
     strictEqual(decodeUtf8(output.stderr), 'child-output-done');
+    await rejects(child.output(), { name: 'TypeError', message: "Cannot collect output: 'stdout' is locked" });
 });
 
 Deno.test({ name: 'deno command upstream: non-piped stdio getters and invalid signals throw', timeout: 10000 }, async () => {
@@ -277,41 +266,24 @@ Deno.test({ name: 'deno command upstream: env inherits by default and clearEnv i
             }));
         `;
 
-        const cases: [
-            label: string,
-            method: 'output' | 'outputSync',
-            options: Deno.CommandOptions,
-            expected: string,
-        ][] = [
-            ['output inherits the parent environment', 'output', { args: ['eval', '--no-lock', code] },
-                JSON.stringify({ parent: 'from-parent', child: null })],
-            ['output merges explicit environment values', 'output', {
-                args: ['eval', '--no-lock', code], env: { [childKey]: 'from-child' },
-            }, JSON.stringify({ parent: 'from-parent', child: 'from-child' })],
-            ['output clearEnv keeps only explicit values', 'output', {
-                args: ['eval', '--no-lock', code], clearEnv: true, env: { [parentKey]: 'explicit', [childKey]: 'from-child' },
-            }, JSON.stringify({ parent: 'explicit', child: 'from-child' })],
-            ['output clearEnv omits inherited values when env is absent', 'output', {
-                args: ['eval', '--no-lock', `console.log(Deno.env.get('${parentKey}') ?? 'missing')`], clearEnv: true,
-            }, 'missing'],
-            ['outputSync inherits the parent environment', 'outputSync', { args: ['eval', '--no-lock', code] },
-                JSON.stringify({ parent: 'from-parent', child: null })],
-            ['outputSync merges explicit environment values', 'outputSync', {
-                args: ['eval', '--no-lock', code], env: { [childKey]: 'from-child-sync' },
-            }, JSON.stringify({ parent: 'from-parent', child: 'from-child-sync' })],
-            ['outputSync clearEnv keeps explicit values only', 'outputSync', {
-                args: ['eval', '--no-lock', code], clearEnv: true, env: { [childKey]: 'from-child-sync' },
-            }, JSON.stringify({ parent: null, child: 'from-child-sync' })],
-            ['outputSync clearEnv omits inherited values when env is absent', 'outputSync', {
-                args: ['eval', '--no-lock', `console.log(Deno.env.get('${parentKey}') ?? 'missing-sync')`], clearEnv: true,
-            }, 'missing-sync'],
-        ];
-        for (const [label, method, options, expected] of cases) {
-            const command = new Deno.Command(Deno.execPath(), options);
-            const output = method === 'output' ? await command.output() : command.outputSync();
-            strictEqual(output.success, true, `${label}: ${decodeUtf8(output.stderr)}`);
-            strictEqual(decodeUtf8(output.stderr), '', label);
-            strictEqual(decodeUtf8(output.stdout).trim(), expected, label);
+        for (const method of ['output', 'outputSync'] as const) {
+            const explicit = method === 'output' ? 'explicit' : null;
+            const env: Record<string, string> = { [childKey]: 'from-child' };
+            if (explicit) env[parentKey] = explicit;
+            const cases: [string, Deno.CommandOptions, string | null, string | null][] = [
+                ['inherit', {}, 'from-parent', null],
+                ['merge', { env: { [childKey]: 'from-child' } }, 'from-parent', 'from-child'],
+                ['clear', { clearEnv: true }, null, null],
+                ['clear and set', { clearEnv: true, env }, explicit, 'from-child'],
+            ];
+            for (const [label, options, parent, child] of cases) {
+                const command = new Deno.Command(Deno.execPath(), { args: ['eval', '--no-lock', code], ...options });
+                const output = await command[method]();
+                const context = method + ': ' + label;
+                strictEqual(output.success, true, context + ': ' + decodeUtf8(output.stderr));
+                strictEqual(decodeUtf8(output.stderr), '', context);
+                deepStrictEqual(JSON.parse(decodeUtf8(output.stdout)), { parent, child }, context);
+            }
         }
     } finally {
         if (previousParentValue === undefined) Deno.env.delete(parentKey);
@@ -359,12 +331,10 @@ Deno.test({ name: 'deno command upstream: URL command and cwd paths are accepted
     });
 });
 
-Deno.test({ name: 'deno command upstream: missing executables fail as NotFound on every entry point', timeout: 10000 }, async () => {
-    await withTempDir('command-missing', async (root) => {
+Deno.test({ name: 'deno command upstream: missing executables throw NotFound synchronously on every entry point', timeout: 10000 }, async () => {
+    await withTempDir('command-missing', root => {
         for (const missing of [`${root}/missing-command`, 'definitely-not-a-real-binary-cno-oracle']) {
-            await rejects(async () => {
-                await new Deno.Command(missing).output();
-            }, error => {
+            throws(() => new Deno.Command(missing).output(), error => {
                 ok(error instanceof Deno.errors.NotFound);
                 strictEqual(error.name, 'NotFound');
                 strictEqual(Reflect.get(error, 'code'), 'ENOENT');
