@@ -133,6 +133,11 @@ test('inspect: containment did not weaken normal rendering', () => {
     assert.strictEqual(util.inspect(function named() {}), '[Function: named]');
     assert.strictEqual(util.inspect(class K {}), '[class K]');
     assert.strictEqual(util.inspect(new Map([['k', 'v']])), "Map(1) { 'k' => 'v' }");
+    assert.strictEqual(util.inspect(new Set([1, 2])), 'Set(2) { 1, 2 }');
+    for (const [prototype, label] of [[Map.prototype, 'Map'], [Set.prototype, 'Set']] as const) {
+        const value = Object.assign(Object.create(prototype), { extra: 1 });
+        assert.strictEqual(util.inspect(value), `${label} { extra: 1 }`);
+    }
     assert.strictEqual(util.inspect({ a: { b: { c: { d: 1 } } } }), '{ a: { b: { c: [Object] } } }');
     const circular: Record<string, unknown> = { a: 1 };
     circular.self = circular;
