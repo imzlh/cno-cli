@@ -1,11 +1,15 @@
-import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
 import {
     deflateSync,
     gunzipSync,
     gzipSync,
     inflateSync,
-} from '../../cno/src/bun/compression/index.ts';
+    zstdCompress,
+    zstdCompressSync,
+    zstdDecompress,
+    zstdDecompressSync,
+} from 'bun';
 
 const decoder = new TextDecoder();
 
@@ -193,6 +197,7 @@ Deno.test('bun: compression option conversion uses captured numeric intrinsics',
     const mathMin = Math.min;
     const objectIs = Object.is;
     const packed = gzipSync('x');
+    const zstdAvailable = !!import.meta.use('zstd');
     let compressionWindowCalls = 0;
     let levelCalls = 0;
     let decompressionWindowCalls = 0;
@@ -221,6 +226,9 @@ Deno.test('bun: compression option conversion uses captured numeric intrinsics',
             get strategy() { events.push('get strategy'); return 0; },
         });
         if (decoder.decode(gunzipSync(compressed)) !== 'x') throw new Error('compressed result mismatch');
+        if (zstdAvailable && decoder.decode(zstdDecompressSync(zstdCompressSync('x', { level: 3.9 }))) !== 'x') {
+            throw new Error('zstd result mismatch');
+        }
         if (decoder.decode(gunzipSync(packed, {
             windowBits: { valueOf() { decompressionWindowCalls++; return 31.9; } } as never,
         })) !== 'x') throw new Error('decompressed result mismatch');
@@ -281,5 +289,74 @@ Deno.test('bun: decompression stops after the first stream and ignores trailing 
         joined.set(second, first.length);
         joined.set([1, 2, 3], first.length + second.length);
         strictEqual(decoder.decode(decompress(joined)), 'first');
+    }
+});
+
+Deno.test('bun: zstd validates input and level before starting asynchronous work', () => {
+    const invalid = { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE' };
+    for (const operation of [zstdCompress, zstdCompressSync, zstdDecompress, zstdDecompressSync]) {
+        throws(() => operation({} as never), {
+            ...invalid, message: 'data must be a string, ArrayBuffer or ArrayBufferView',
+        });
+    }
+    for (const compress of [zstdCompressSync, zstdCompress]) {
+        throws(() => compress('text', null as never), {
+            ...invalid, message: 'ZstdCompressionOptions must be an object',
+        });
+        for (const level of [0, 23, NaN, Infinity, 2 ** 32 + 1]) {
+            throws(() => compress('text', { level }), {
+                ...invalid, message: 'Compression level must be between 1 and 22',
+            });
+        }
+        throws(() => compress('text', { level: Object(Symbol('invalid')) }), {
+            name: 'TypeError', message: 'Cannot convert a symbol to a number',
+        });
+        const failure = new Error('option getter');
+        throws(() => compress('text', { get level(): number { throw failure; } }), error => error === failure);
+    }
+});
+
+Deno.test('bun: zstd sync and async APIs interoperate across frame and view boundaries', async () => {
+    if (!import.meta.use('zstd')) {
+        const unavailable = { code: 'ERR_ZSTD', message: /not supported/i };
+        for (const input of ['abc', new Uint8Array()]) {
+            throws(() => zstdCompressSync(input), unavailable);
+            throws(() => zstdDecompressSync(input), unavailable);
+            await rejects(zstdCompress(input), unavailable);
+            await rejects(zstdDecompress(input), unavailable);
+        }
+        return;
+    }
+    const backing = Buffer.from('!xyz?');
+    const view = new DataView(backing.buffer, backing.byteOffset + 1, 3);
+    const first = zstdCompressSync(view as never, {
+        get level() {
+            backing.write('abc', 1);
+            return 22.9;
+        },
+    });
+    ok(Buffer.isBuffer(first));
+    strictEqual(first.toString('hex'), '28b52ffd2003190000616263');
+    strictEqual((await zstdCompress('')).toString('hex'), '28b52ffd2000010000');
+    strictEqual(zstdDecompressSync('').length, 0);
+    strictEqual((await zstdDecompress(new ArrayBuffer(0))).length, 0);
+
+    const payload = '跨界🌐'.repeat(32768) + Array.from({ length: 512 }, (_, index) => index * index % 251).join('/');
+    const boxed = Object.assign(new String('unused'), { toString: () => payload });
+    const second = await zstdCompress(boxed as never, { level: '3' as never });
+    ok(Buffer.isBuffer(second));
+    deepStrictEqual(second, zstdCompressSync(payload));
+    ok(!second.equals(zstdCompressSync(payload, { level: 1 })));
+    const skipped = Buffer.from('502a4d1803000000aabbcc', 'hex');
+    const frames = Buffer.concat([first, skipped, second]);
+    const decoded = await zstdDecompress(frames);
+    ok(Buffer.isBuffer(decoded));
+    strictEqual(decoded.toString(), 'abc' + payload);
+    deepStrictEqual(zstdDecompressSync(frames), decoded);
+
+    const malformed = { name: 'Error', code: 'ERR_ZSTD', message: 'Decompression failed: InvalidZstdData' };
+    for (const input of [frames.subarray(0, -1), Buffer.concat([first, Buffer.of(0)]), 'bad']) {
+        throws(() => zstdDecompressSync(input), malformed);
+        await rejects(zstdDecompress(input), malformed);
     }
 });
