@@ -1,10 +1,11 @@
 import { deepStrictEqual, notStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 
-// ============================================================================
-// performance / storage / navigator
-// ============================================================================
+import type { NavigatorDirectSockets } from '../../cno/src/webapi/navigator/types.ts';
+import { writeAll } from '../_helpers/http-connection.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
-// --- performance -----------------------------------------------------------
+const algorithm = import.meta.use('algorithm');
+const { opensocket } = navigator as Navigator & NavigatorDirectSockets;
 
 Deno.test('performance upstream: mark returns entries and clones detail', () => {
     performance.clearMarks();
@@ -125,8 +126,6 @@ Deno.test('performance upstream: constructor guards and EventTarget inheritance'
     });
 });
 
-// --- storage (localStorage) ------------------------------------------------
-
 Deno.test('localStorage: overwriting stringifies and replaces the value', () => {
     const key = `cno-perf-storage-nav-${Deno.pid}-${Date.now()}-123`;
     localStorage.setItem(key, 'first');
@@ -136,7 +135,75 @@ Deno.test('localStorage: overwriting stringifies and replaces the value', () => 
     strictEqual(localStorage.getItem(key), null);
 });
 
-// --- navigator -------------------------------------------------------------
+Deno.test({ name: 'navigator TCP: delayed reads preserve bytes through EOF and settle closed', timeout: 10000 }, async () => {
+    const hostname = '127.0.0.1';
+    const listener = Deno.listen({ hostname, port: 0 });
+    const options = { remoteAddress: hostname, remotePort: listener.addr.port, noDelay: true, keepAlive: true };
+    try {
+        const socket = await opensocket.openTCPSocket(options);
+        const peer = await listener.accept();
+        try {
+            const writer = socket.writable.getWriter();
+            await writer.write(Uint8Array.of(42));
+            const byte = new Uint8Array(1);
+            strictEqual(await peer.read(byte), 1);
+            strictEqual(byte[0], 42);
+            const reader = socket.readable.getReader();
+            const expected = new Uint8Array(512 * 1024 + 73);
+            for (let index = 0; index < expected.length; index++) expected[index] = index % 251;
+            const send = writeAll(peer, expected).then(() => peer.closeWrite());
+            const receive = async () => {
+                const actual = new Uint8Array(expected.length);
+                let offset = 0;
+                for (;;) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    if (!offset) await new Promise(resolve => setTimeout(resolve, 0));
+                    actual.set(value, offset);
+                    offset += value.length;
+                }
+                strictEqual(offset, expected.length);
+                ok(algorithm.bytesEqual(actual, expected));
+            };
+            await withTimeout(Promise.all([send, receive(), socket.closed]), 5000, 'TCP drain');
+            await rejects(writer.write(byte));
+        } finally {
+            peer.close();
+            await socket.close();
+        }
+    } finally {
+        listener.close();
+    }
+    await rejects(opensocket.openTCPSocket(options));
+});
+
+Deno.test({ name: 'navigator UDP: empty and queued datagrams retain boundaries and cancellation ends a pending read', timeout: 10000 }, async () => {
+    const hostname = '127.0.0.1';
+    const peer = Deno.listenDatagram({ hostname, port: 0, transport: 'udp' });
+    const socket = await opensocket.openUDPSocket({ localAddress: hostname, localPort: 0 });
+    try {
+        const writer = socket.writable.getWriter();
+        await writer.write({ remoteAddress: hostname, remotePort: peer.addr.port, data: Uint8Array.of(42) });
+        const [sent, destination] = await withTimeout(peer.receive());
+        deepStrictEqual([...sent], [42]);
+        const reader = socket.readable.getReader();
+        const reads = Promise.all([reader.read(), reader.read(), reader.read()]);
+        for (const bytes of [[], [1, 2, 3], [4]]) await peer.send(Uint8Array.from(bytes), destination);
+        const messages = await withTimeout(reads);
+        deepStrictEqual(messages.map(({ value }) => [...value!.data]), [[], [1, 2, 3], [4]]);
+        for (const { value } of messages) {
+            strictEqual(value!.remoteAddress, hostname);
+            strictEqual(value!.remotePort, peer.addr.port);
+        }
+        const pending = reader.read();
+        await reader.cancel();
+        strictEqual((await pending).done, true);
+        await withTimeout(socket.closed);
+    } finally {
+        peer.close();
+        await socket.close();
+    }
+});
 
 Deno.test({ name: 'navigator: language falls back across locale env vars', timeout: 10000 }, async () => {
     const output = await new Deno.Command(Deno.execPath(), {
