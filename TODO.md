@@ -36,6 +36,9 @@
 - After rebuilding the staged binary for the bounded zlib changes, the zlib
   info/bytesWritten/maxOutputLength file and HTTP core framing/codec file pass
   2/2; the earlier stale-binary zlib failure is not reproducible.
+- SQLite lazy cursor lifecycle and invalidation coverage now passes the focused
+  `tests/node/sqlite.test.ts` file 1/1, including duplicate columns, reentrant
+  execution, BigInt mode transitions, reset, and outstanding iterator closure.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 
