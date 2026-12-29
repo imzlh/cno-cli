@@ -1,27 +1,17 @@
 import { deepStrictEqual, strictEqual } from 'node:assert';
+import { getEventListeners } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { createInterface } from '../../cno/src/node/readline/mod';
 
 Deno.test('readline: close detaches the constructor abort listener', () => {
     const controller = new AbortController();
     const { signal } = controller;
-    const listeners = new Set<EventListenerOrEventListenerObject | null>();
-    const add = signal.addEventListener.bind(signal);
-    const remove = signal.removeEventListener.bind(signal);
-    signal.addEventListener = (...[type, listener, options]: Parameters<AbortSignal['addEventListener']>) => {
-        if (type === 'abort') listeners.add(listener);
-        add(type, listener, options);
-    };
-    signal.removeEventListener = (...[type, listener, options]: Parameters<AbortSignal['removeEventListener']>) => {
-        if (type === 'abort') listeners.delete(listener);
-        remove(type, listener, options);
-    };
     const input = new PassThrough();
     const rl = createInterface({ input, signal });
     try {
-        strictEqual(listeners.size, 1);
+        strictEqual(getEventListeners(signal, 'abort').length, 1);
         rl.close();
-        strictEqual(listeners.size, 0);
+        strictEqual(getEventListeners(signal, 'abort').length, 0);
         strictEqual(input.listenerCount('data'), 0);
         controller.abort();
         strictEqual(rl.closed, true);

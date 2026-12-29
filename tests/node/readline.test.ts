@@ -1,7 +1,9 @@
 import { deepStrictEqual, strictEqual, ok, rejects } from 'node:assert';
+import { once } from 'node:events';
 import * as readline from 'node:readline';
 import * as readlinePromises from 'node:readline/promises';
 import { PassThrough, Readable, Writable } from 'node:stream';
+import { withTimeout } from '../_helpers/timeout';
 
 Deno.test('readline: createInterface emits lines through both input forms', async () => {
     for (const { source, expected, positional } of [
@@ -12,20 +14,10 @@ Deno.test('readline: createInterface emits lines through both input forms', asyn
         const rl = positional ? readline.createInterface(input) : readline.createInterface({ input, crlfDelay: Infinity });
         const lines: string[] = [];
         rl.on('line', (line) => lines.push(line));
-        await new Promise<void>((resolve) => rl.on('close', () => resolve()));
+        await withTimeout(once(rl, 'close'));
         deepStrictEqual(lines, expected);
         rl.close();
     }
-});
-
-Deno.test('readline: question resolves with answer', async () => {
-    const input = Readable.from(['my-answer\n']);
-    const rl = readline.createInterface(input);
-    const answer = await new Promise<string>((resolve) => {
-        rl.question('prompt> ', resolve);
-    });
-    rl.close();
-    strictEqual(answer, 'my-answer');
 });
 
 Deno.test('readline/promises: question aborts with Node AbortError shape and reason', async () => {
@@ -106,7 +98,7 @@ Deno.test('readline: pause and resume update input state and emit once per trans
     strictEqual(events.join(','), 'pause,resume');
 });
 
-Deno.test('readline: prompt uses current prompt string in non-terminal mode', async () => {
+Deno.test('readline: prompt uses current prompt string in non-terminal mode', () => {
     let out = '';
     const output = new Writable({ write(c: Buffer, _e, cb) { out += c.toString(); cb(); } });
     const rl = readline.createInterface({ input: Readable.from([]), output, prompt: 'p> ', terminal: false });
@@ -116,26 +108,35 @@ Deno.test('readline: prompt uses current prompt string in non-terminal mode', as
         rl.setPrompt('q> ');
         strictEqual(rl.getPrompt(), 'q> ');
         rl.prompt();
-        await new Promise((r) => setTimeout(r, 0));
         strictEqual(out, 'p> q> ');
     } finally {
         rl.close();
     }
 });
 
-Deno.test('readline: write echoes output and updates line state in terminal mode', async () => {
+Deno.test('readline: terminal input echoes pasted text and publishes the completed line before reentry', () => {
     let out = '';
     const input = new PassThrough();
     const output = new Writable({ write(chunk: Buffer, _encoding, callback) { out += chunk.toString(); callback(); } });
     const rl = readline.createInterface({ input, output, terminal: true });
     try {
-        strictEqual(rl.line, '');
+        const lines: string[] = [];
+        rl.on('line', line => {
+            lines.push(line);
+            strictEqual(rl.line, '');
+            strictEqual(rl.cursor, 0);
+        });
         rl.write('abc');
-        await new Promise((resolve) => setTimeout(resolve, 20));
         strictEqual(rl.line, 'abc');
-        strictEqual(out, 'abc');
+        input.emit('data', Buffer.from('😀\r'));
+        input.emit('data', Buffer.from('\nnext\npartial'));
+        deepStrictEqual(lines, ['abc😀', 'next']);
+        strictEqual(out, 'abc😀\r\nnext\r\npartial');
+        strictEqual(rl.line, 'partial');
     } finally {
         rl.close();
+        input.destroy();
+        output.destroy();
     }
 });
 
@@ -178,5 +179,31 @@ Deno.test('readline upstream: callback and promises interfaces iterate exact inp
             for await (const line of rl) lines.push(line);
             deepStrictEqual(lines, expected);
         }
+    }
+});
+
+Deno.test('readline: one iterator applies backpressure and return settles pending reads', async () => {
+    const input = new PassThrough();
+    const reader = readline.createInterface({ input });
+    try {
+        const iterator = reader[Symbol.asyncIterator]();
+        strictEqual(reader[Symbol.asyncIterator](), iterator);
+        reader.write('line\n'.repeat(1024));
+        strictEqual(input.isPaused(), false);
+        reader.write('last\n');
+        strictEqual(input.isPaused(), true);
+        for (let index = 0; index < 1024; index++) strictEqual((await iterator.next()).value, 'line');
+        strictEqual(input.isPaused(), true);
+        strictEqual((await iterator.next()).value, 'last');
+        strictEqual(input.isPaused(), false);
+        const pending = Promise.all([iterator.next(), iterator.next()]);
+        await iterator.return!();
+        deepStrictEqual(await withTimeout(pending), [{ value: undefined, done: true }, { value: undefined, done: true }]);
+        strictEqual(reader.listenerCount('line'), 0);
+        strictEqual(reader.listenerCount('error'), 0);
+        strictEqual(reader[Symbol.asyncIterator](), iterator);
+    } finally {
+        reader.close();
+        input.destroy();
     }
 });

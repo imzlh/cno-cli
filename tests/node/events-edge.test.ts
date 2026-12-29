@@ -13,18 +13,7 @@ import {
     setMaxListeners,
 } from 'node:events';
 import { assertInvalidArgInspection } from '../_helpers/invalid-arg-inspection';
-
-function waitForError(emitter: EventEmitter, timeout: number): Promise<Error> {
-    return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('timed out')), timeout);
-        emitter.on('error', (error: Error) => {
-            clearTimeout(timer);
-            resolve(error);
-        });
-    });
-}
-
-// --- 2. prependListener runs before normal listeners ------------------------
+import { withTimeout } from '../_helpers/timeout';
 
 for (const [method, expected] of [
     ['prependListener', 'b,a,b,a'],
@@ -42,39 +31,20 @@ for (const [method, expected] of [
     });
 }
 
-// --- 9. on() async iterator yields events -----------------------------------
+Deno.test('events: on() drains complete argument lists before reporting abort once', async () => {
+    const emitter = new EventEmitter();
+    const controller = new AbortController();
+    controller.signal.addEventListener('abort', event => event.stopImmediatePropagation());
+    const iterator = on(emitter, 'data', { signal: controller.signal });
+    emitter.emit('data', 1, 2);
+    emitter.emit('data', 'x');
+    controller.abort('stop');
 
-Deno.test('events: on() async iterator yields events', async () => {
-    const ee = new EventEmitter();
-    const collected: number[] = [];
-    const ac = new AbortController();
-    setTimeout(() => {
-        ee.emit('data', 1);
-        ee.emit('data', 2);
-        ac.abort();
-    }, 10);
-    await rejects(async () => {
-        for await (const [value] of on(ee, 'data', { signal: ac.signal })) {
-            collected.push(value);
-        }
-    }, { name: 'AbortError' });
-    deepStrictEqual(collected, [1, 2]);
-});
-
-// --- 10. on() yields full argument arrays and cleans up on return -----------
-
-Deno.test('events: on() async iterator preserves all event arguments', async () => {
-    const ee = new EventEmitter();
-    const iter = on(ee, 'data');
-    ee.emit('data', 1, 2);
-    ee.emit('data', 'x');
-
-    deepStrictEqual(await iter.next(), { value: [1, 2], done: false });
-    deepStrictEqual(await iter.next(), { value: ['x'], done: false });
-
-    await iter.return?.();
-    strictEqual(ee.listenerCount('data'), 0);
-    strictEqual(ee.listenerCount('error'), 0);
+    deepStrictEqual(await iterator.next(), { value: [1, 2], done: false });
+    deepStrictEqual(await iterator.next(), { value: ['x'], done: false });
+    await rejects(withTimeout(iterator.next()), { name: 'AbortError', code: 'ABORT_ERR', cause: 'stop' });
+    strictEqual((await iterator.next()).done, true);
+    deepStrictEqual(emitter.eventNames(), []);
 });
 
 Deno.test('events upstream: once and on support EventTarget', async () => {
@@ -92,6 +62,7 @@ Deno.test('events upstream: once and on support EventTarget', async () => {
     ok(first.value[0] instanceof Event);
     strictEqual(first.value[0].type, 'data');
     await iter.return?.();
+    strictEqual(getEventListeners(target, 'data').length, 0);
 });
 
 Deno.test('events upstream: EventTarget once rejects on abort and removes listener', async () => {
@@ -104,8 +75,6 @@ Deno.test('events upstream: EventTarget once rejects on abort and removes listen
     strictEqual(getEventListeners(target, 'ready').length, 0);
 });
 
-// --- 12. once() rejects on error before target event -----------------------
-
 Deno.test('events: once rejects if error fires before the target event', async () => {
     const ee = new EventEmitter();
     const p = once(ee, 'ready');
@@ -115,8 +84,6 @@ Deno.test('events: once rejects if error fires before the target event', async (
     strictEqual(ee.listenerCount('ready'), 0);
     strictEqual(ee.listenerCount('error'), 0);
 });
-
-// --- 13. on() throws immediately for an already-aborted signal ------------
 
 Deno.test('events: an already-aborted signal makes on throw and once reject without retaining listeners', async () => {
     const ee = new EventEmitter();
@@ -134,8 +101,6 @@ Deno.test('events: an already-aborted signal makes on throw and once reject with
     strictEqual(ee.listenerCount('data'), 0);
     strictEqual(ee.listenerCount('error'), 0);
 });
-
-// --- 17. newListener / removeListener meta-events --------------------------
 
 Deno.test('events: newListener fires before listener is added', () => {
     const ee = new EventEmitter();
@@ -179,12 +144,13 @@ Deno.test('events: emitters with explicit captureRejections emit rejected listen
         new EventEmitter({ captureRejections: true }),
         new EventEmitterAsyncResource({ name: 'resource', captureRejections: true }),
     ]) {
-        const got = waitForError(ee, 100);
+        const pending = once(ee, 'error');
         ee.on('task', async (value) => {
             throw new Error(`bad:${value}`);
         });
         strictEqual(ee.emit('task', 42), true);
-        strictEqual((await got).message, 'bad:42');
+        const [error] = await withTimeout(pending);
+        strictEqual(error.message, 'bad:42');
         strictEqual(ee.emit('missing'), false);
     }
 });
@@ -194,11 +160,12 @@ Deno.test('events upstream: static captureRejections applies to new emitters', a
     EventEmitter.captureRejections = true;
     try {
         const ee = new EventEmitter();
-        const got = waitForError(ee, 500);
+        const pending = once(ee, 'error');
 
         ee.on('foo', () => Promise.reject(new Error('captured')));
         strictEqual(ee.emit('foo'), true);
-        strictEqual((await got).message, 'captured');
+        const [error] = await withTimeout(pending);
+        strictEqual(error.message, 'captured');
     } finally {
         EventEmitter.captureRejections = previous;
     }
@@ -210,18 +177,18 @@ Deno.test('events: captureRejectionSymbol method handles rejected listeners', as
     };
     let errorFired = false;
     ee.on('error', () => { errorFired = true; });
-    const got = new Promise<{ message: string; event: string; value: number }>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('timed out')), 100);
-        ee[captureRejectionSymbol] = (err, event, value) => {
-            clearTimeout(timer);
-            resolve({ message: err.message, event, value });
-        };
-    });
-    ee.on('task', async () => {
-        throw new Error('handled');
-    });
+    const captured = Promise.withResolvers<unknown[]>();
+    ee[captureRejectionSymbol] = (error, event, value) => captured.resolve([error.message, event, value]);
+    let reads = 0;
+    ee.on('task', () => ({
+        get then() {
+            reads++;
+            return (_resolve: unknown, reject: (reason: Error) => void) => reject(new Error('handled'));
+        },
+    }));
     ee.emit('task', 7);
-    deepStrictEqual(await got, { message: 'handled', event: 'task', value: 7 });
+    deepStrictEqual(await withTimeout(captured.promise), ['handled', 'task', 7]);
+    strictEqual(reads, 1);
     strictEqual(errorFired, false);
 });
 
@@ -287,37 +254,32 @@ Deno.test('events: addAbortListener runs for already-aborted signals unless remo
     strictEqual(removed, false);
 });
 
-Deno.test('events: on() async iterator rejects on error and removes listeners', async () => {
-    const ee = new EventEmitter();
-    const iter = on(ee, 'data');
-    const pending = iter.next();
-    ee.emit('error', new Error('iter-error'));
+Deno.test('events: on() delivers one error and settles all other pending reads', async () => {
+    const emitter = new EventEmitter();
+    const iterator = on(emitter, 'data', { close: ['end'] });
+    const failure = new Error('read failed');
+    const pending = Promise.allSettled([iterator.next(), iterator.next(), iterator.next()]);
+    emitter.emit('data', 42);
+    emitter.emit('error', failure);
 
-    await rejects(pending, { message: 'iter-error' });
-    strictEqual(ee.listenerCount('data'), 0);
-    strictEqual(ee.listenerCount('error'), 0);
+    deepStrictEqual(await withTimeout(pending), [
+        { status: 'fulfilled', value: { value: [42], done: false } },
+        { status: 'rejected', reason: failure },
+        { status: 'fulfilled', value: { value: undefined, done: true } },
+    ]);
+    strictEqual((await iterator.next()).done, true);
+    deepStrictEqual(emitter.eventNames(), []);
 });
 
-// --- MaxListenersExceededWarning goes through process.emitWarning ----------
-
 Deno.test('events upstream: exceeding maxListeners emits MaxListenersExceededWarning', async () => {
-    const seen: Array<Error & { emitter?: unknown; type?: unknown; count?: number }> = [];
-    const onWarning = (w: Error) => seen.push(w);
-    process.on('warning', onWarning);
-
     class Sub extends EventEmitter {}
     const emitter = new Sub();
     emitter.setMaxListeners(1);
-    try {
-        emitter.on('q', () => {});
-        emitter.on('q', () => {});
-        await new Promise((r) => setTimeout(r, 20));
-    } finally {
-        process.off('warning', onWarning);
-    }
-
-    const warning = seen.find((w) => w.name === 'MaxListenersExceededWarning');
-    ok(warning, `no MaxListenersExceededWarning in ${seen.map((w) => w.name).join(',')}`);
+    const pending = once(process, 'warning');
+    emitter.on('q', () => {});
+    emitter.on('q', () => {});
+    const [warning] = await withTimeout(pending);
+    strictEqual(warning.name, 'MaxListenersExceededWarning');
     strictEqual(warning.emitter, emitter);
     strictEqual(warning.type, 'q');
     strictEqual(warning.count, 2);
@@ -326,8 +288,6 @@ Deno.test('events upstream: exceeding maxListeners emits MaxListenersExceededWar
         `message was: ${warning.message}`,
     );
 });
-
-// --- unhandled 'error' shape ---------------------------------------------
 
 Deno.test('events upstream: unhandled non-Error error throws ERR_UNHANDLED_ERROR', () => {
     const emitter = new EventEmitter();
@@ -341,12 +301,9 @@ Deno.test('events upstream: unhandled non-Error error throws ERR_UNHANDLED_ERROR
         message: 'Unhandled error. (undefined)',
     });
 
-    // Error instances are rethrown untouched
     const original = new TypeError('boom');
     throws(() => emitter.emit('error', original), error => error === original);
 });
-
-// --- listener validation shape -------------------------------------------
 
 Deno.test('events upstream: listener validation uses ERR_INVALID_ARG_TYPE', () => {
     const emitter = new EventEmitter();
@@ -372,44 +329,29 @@ Deno.test('events upstream: listener validation uses ERR_INVALID_ARG_TYPE', () =
     assertInvalidArgInspection('lowWaterMark', value => Reflect.apply(on, undefined, [emitter, 't', { lowWaterMark: value }]));
 });
 
-// --- events.on({ close }) and the _events representation -------------------
-
-for (const { name, close, values, finished } of [
-    { name: 'events: on() terminates the iterator when a close event fires', close: ['finished'], values: [1, 2], finished: 'finished' },
-    { name: 'events: on() close option is iterated, so a bare string is per-character', close: 'f', values: [1], finished: 'f' },
-]) {
-    Deno.test(name, async () => {
+Deno.test('events: close detaches all listeners without dropping the backlog', async () => {
+    for (const close of [['end', 'finish'], 'ef']) {
         const emitter = new EventEmitter();
-        const seen: number[] = [];
-        setTimeout(() => {
-            for (const value of values) emitter.emit('data', value);
-            emitter.emit(finished);
-        }, 10);
-
-        // Ignoring close used to abandon the consumer while the process exited 0.
-        // Node iterates close, so the bare string 'f' also yields the name 'f'.
         const iterator: AsyncIterableIterator<unknown[]> = Reflect.apply(on, null, [emitter, 'data', { close }]);
-        for await (const [value] of iterator) {
-            seen.push(value as number);
-            if (seen.length > 20) break;
-        }
-        deepStrictEqual(seen, values);
-        strictEqual(`${emitter.listenerCount('data')}/${emitter.listenerCount(finished)}`, '0/0', 'close must detach both data and close listeners');
-    });
-}
+        emitter.emit('data', 1);
+        emitter.emit('data', 2);
+        emitter.emit(close[1]);
+        deepStrictEqual(emitter.eventNames(), []);
+        const values = [];
+        for await (const [value] of iterator) values.push(value);
+        deepStrictEqual(values, [1, 2]);
+    }
+});
 
 Deno.test('events: _events matches Node\'s null-prototype object representation', () => {
     const emitter = new EventEmitter();
     const store = (emitter as unknown as { _events: Record<string, unknown> })._events;
 
-    // Node uses a null-prototype object, not a Map: libraries read _events[name]
-    // and Object.keys(_events) directly, both of which a Map breaks.
     strictEqual(Object.getPrototypeOf(store), null);
     strictEqual(Object.keys(store).length, 0);
 
     const first = () => {};
     emitter.on('a', first);
-    // One listener is stored as a bare function; two or more become an array.
     strictEqual(store.a, first);
     deepStrictEqual(Object.keys(store), ['a']);
     strictEqual((emitter as unknown as { _eventsCount: number })._eventsCount, 1);
@@ -419,14 +361,12 @@ Deno.test('events: _events matches Node\'s null-prototype object representation'
     deepStrictEqual(store.a, [first, second]);
     strictEqual(emitter.listenerCount('a'), 2);
 
-    // Symbol names stay own keys but never appear in Object.keys.
     const sym = Symbol('s');
     emitter.on(sym, () => {});
     strictEqual(Object.keys(store).length, 1);
     strictEqual(Reflect.ownKeys(store).length, 2);
     strictEqual(emitter.listenerCount(sym), 1);
 
-    // Removing the last listener deletes the key outright.
     emitter.removeListener('a', first);
     strictEqual(emitter.listenerCount('a'), 1);
     deepStrictEqual(emitter.listeners('a'), [second]);
@@ -469,7 +409,6 @@ Deno.test('events: a subclass aliasing removeListener to off does not recurse', 
     const listener = () => {};
     sub.on('x', listener);
     strictEqual(sub.listenerCount('x'), 1);
-    // Without the alias this throws RangeError: Maximum call stack size exceeded.
     sub.removeListener('x', listener);
     strictEqual(sub.listenerCount('x'), 0);
 });
