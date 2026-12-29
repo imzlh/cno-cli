@@ -1,5 +1,7 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import * as perfHooks from 'node:perf_hooks';
+import type { PerformanceObserverInit } from 'node:perf_hooks';
+import { setTimeout } from 'node:timers';
 
 const {
     performance,
@@ -8,13 +10,67 @@ const {
     monitorEventLoopDelay,
 } = perfHooks;
 
-Deno.test({ name: 'perf_hooks: createHistogram records count min and max', timeout: 10000 }, () => {
-    const h = createHistogram();
-    h.record(5);
-    h.record(10);
-    strictEqual(h.count, 2);
-    strictEqual(h.min, 5);
-    strictEqual(h.max, 10);
+Deno.test({ name: 'perf_hooks: histogram aggregates own sample snapshots across record add and reset', timeout: 10000 }, () => {
+    const histogram = createHistogram();
+    strictEqual(histogram.count, 0);
+    strictEqual(histogram.min, 9223372036854775807);
+    strictEqual(histogram.minBigInt, 9223372036854775807n);
+    strictEqual(histogram.max, 0);
+    ok(Number.isNaN(histogram.mean));
+    ok(Number.isNaN(histogram.stddev));
+    deepStrictEqual([...histogram.percentiles], [[100, 0]]);
+
+    for (const value of [5, 10n, 1, 9, 5]) histogram.record(value);
+    strictEqual(histogram.count, 5);
+    strictEqual(histogram.min, 1);
+    strictEqual(histogram.max, 10);
+    strictEqual(histogram.mean, 6);
+    strictEqual(histogram.stddev, Math.sqrt(10.4));
+    const expected = [[0, 1], [25, 5], [50, 5], [75, 9], [90, 10], [99, 10], [99.9, 10], [100, 10]];
+    const snapshot = histogram.percentiles;
+    deepStrictEqual([...snapshot], expected);
+    deepStrictEqual([...histogram.percentilesBigInt], expected.map(([key, value]) => [key, BigInt(value)]));
+    for (const [percentile, value] of expected.slice(1)) strictEqual(histogram.percentile(percentile), value);
+    snapshot.clear();
+    deepStrictEqual([...histogram.percentiles], expected);
+
+    const source = createHistogram();
+    source.record(2);
+    source.record(8);
+    histogram.add(source);
+    source.reset();
+    strictEqual(source.count, 0);
+    strictEqual(histogram.count, 7);
+    const beforeSelfAdd = [...histogram.percentiles];
+    histogram.add(histogram);
+    strictEqual(histogram.count, 14);
+    deepStrictEqual([...histogram.percentiles], beforeSelfAdd);
+    histogram.reset();
+    strictEqual(histogram.min, 9223372036854775807);
+    strictEqual(histogram.max, 0);
+    deepStrictEqual([...histogram.percentiles], [[100, 0]]);
+
+    for (let index = 0; index < 70000; index++) source.record(index % 1024 + 1);
+    histogram.add(source);
+    source.add(source);
+    strictEqual(source.count, 140000);
+    strictEqual(histogram.count, 70000);
+    for (const samples of [source, histogram]) {
+        strictEqual(samples.min, 1);
+        strictEqual(samples.max, 1024);
+        strictEqual(samples.minBigInt, 1n);
+        strictEqual(samples.maxBigInt, 1024n);
+        strictEqual(samples.percentiles.get(100), 1024);
+    }
+
+    const aggregate = [...histogram.percentiles];
+    histogram.percentile = () => { throw new Error('aggregate called the public percentile method'); };
+    Object.defineProperty(histogram, 'min', { value: 77 });
+    deepStrictEqual([...histogram.percentiles], aggregate);
+    deepStrictEqual([...histogram.percentilesBigInt], aggregate.map(([key, value]) => [key, BigInt(value)]));
+    const projection = JSON.parse(JSON.stringify(histogram));
+    strictEqual(projection.min, 77);
+    deepStrictEqual(projection.percentiles, Object.fromEntries(aggregate));
 });
 
 Deno.test({ name: 'perf_hooks upstream: monitorEventLoopDelay records samples while enabled', timeout: 10000 }, async () => {
@@ -43,12 +99,6 @@ Deno.test({ name: 'perf_hooks upstream: PerformanceObserver validates observe op
         throws(() => obs.observe(undefined as unknown as PerformanceObserverInit), TypeError);
         throws(() => obs.observe({ entryTypes: ['mark'], type: 'mark' }), TypeError);
         throws(() => obs.observe({ entryTypes: 'mark' } as unknown as PerformanceObserverInit), TypeError);
-        // Verified against real Node v24.18.0: the ERR_INVALID_ARG_TYPE throw above
-        // happens *after* observe() has already latched the observer into
-        // multiple-observation mode, so a following `{ type }` call throws
-        // DOMException 'InvalidModificationError' ("can not change to single
-        // observation") rather than succeeding. Node's disconnect() clears that
-        // latched mode, so reset before exercising the single-type path.
         obs.disconnect();
         obs.observe({ type: 'mark', buffered: true });
     } finally {
@@ -63,9 +113,6 @@ Deno.test('perf_hooks: performance is the shared global instance', () => {
 Deno.test({ name: 'perf_hooks: measure throws for missing marks', timeout: 10000 }, () => {
     performance.clearMarks();
     performance.clearMeasures();
-    // Real Node v24.18 throws a DOMException whose `.name` is 'SyntaxError' and
-    // whose `.code` is 12 — it is NOT an instanceof SyntaxError, so
-    // `throws(fn, SyntaxError)` fails there too.
     throws(() => performance.measure('missing-measure', 'does-not-exist'), (error: unknown) => {
         const actual = error as Error & { code?: number };
         return actual.name === 'SyntaxError' && !(error instanceof SyntaxError) && actual.code === 12;
@@ -110,10 +157,6 @@ Deno.test({ name: 'perf_hooks upstream: observer takeRecords and disconnect sema
     obs.disconnect();
     performance.mark('take-record-c');
     deepStrictEqual(obs.takeRecords(), []);
-    // Verified against real Node v24.18: takeRecords() *drains* the queue, so the
-    // callback never receives those entries. `seen` stays empty both
-    // synchronously and after a tick. Asserting otherwise only holds for a
-    // synchronous-dispatch observer, which Node is not.
     deepStrictEqual(seen, []);
     performance.clearMarks();
 });
