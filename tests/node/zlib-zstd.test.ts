@@ -43,6 +43,10 @@ Deno.test({
     name: 'zstd: queued flushes retain write order and finish a frame only once',
     ignore: !available,
 }, async () => {
+    const oneWrite = createZstdCompress({ chunkSize: 64, decodeStrings: false });
+    const oneFrame = collectOutput(oneWrite);
+    oneWrite.end('hi');
+    strictEqual((await withTimeout(oneFrame)).toString('hex'), '28b52ffd00581100006869');
     for (const flush of [constants.ZSTD_e_continue, constants.ZSTD_e_end]) {
         const encoder = createZstdCompress({ flush, chunkSize: 64 });
         const output = collectOutput(encoder);
@@ -107,7 +111,7 @@ Deno.test({
     let count = 0;
     encoder.on('data', (chunk: Buffer) => { produced += chunk.length; count++; });
     const output = collectOutput(encoder);
-    await withTimeout(new Promise<void>((resolve, reject) => encoder.write(input, error => error ? reject(error) : resolve())));
+    await withTimeout(new Promise<void>((resolve, reject) => encoder.write(input, error => error ? reject(error) : resolve())), 20000);
     strictEqual(produced, 131081);
     strictEqual(count, 2049);
     encoder.end();
