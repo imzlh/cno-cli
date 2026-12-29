@@ -16,6 +16,7 @@ const inspectors: { name: string; inspect: Inspector }[] = [
                 depth: options.depth,
                 compact: options.compact,
                 maxArrayLength: options.iterableLimit,
+                getters: options.getters,
             };
             return nativeConsole.inspect(value, nativeOptions);
         },
@@ -78,6 +79,10 @@ for (const { name, inspect } of inspectors) {
                 const date = new Date('2020-01-02T03:04:05.000Z');
                 const map = new Map([['key', 7]]);
                 const set = new Set([1, 2]);
+                const view = new DataView(Uint8Array.of(0, 42, 43, 0).buffer, 1, 2);
+                for (const key of ['buffer', 'byteOffset', 'byteLength']) {
+                    Object.defineProperty(view, key, trap(key));
+                }
                 for (const key of ['getTime', 'toISOString', 'toString', Symbol.toPrimitive, Symbol.toStringTag]) {
                     Object.defineProperty(date, key, trap(key));
                 }
@@ -88,12 +93,13 @@ for (const { name, inspect } of inspectors) {
                     Object.setPrototypeOf(value, null);
                 }
                 Object.setPrototypeOf(date, null);
-                return { date, map, set, reads };
-            })()`) as { date: unknown; map: unknown; set: unknown; reads: string[] };
+                return { date, map, set, view, reads };
+            })()`) as { date: unknown; map: unknown; set: unknown; view: unknown; reads: string[] };
 
             strictEqual(inspect(fixture.date), '2020-01-02T03:04:05.000Z');
             strictEqual(inspect(fixture.map), "Map(1) { 'key' => 7 }");
             strictEqual(inspect(fixture.set), 'Set(2) { 1, 2 }');
+            strictEqual(inspect(fixture.view), 'DataView(2) {2a 2b }');
             ok(inspect({ value: fixture.map }, { depth: 0 }).includes('[Map(1)]'));
             ok(inspect({ value: fixture.set }, { depth: 0 }).includes('[Set(2)]'));
             strictEqual(fixture.reads.length, 0);
@@ -226,7 +232,12 @@ for (const { name, inspect } of inspectors) {
 
     Deno.test(`${name}: forged tags never select collection methods`, () => {
         let calls = 0;
-        for (const tag of ['Map', 'Set', 'Date']) {
+        const middle = Object.create({ [Symbol.toStringTag]: 'Ancestor' });
+        const child = Object.create(middle);
+        strictEqual(inspect(child), 'Ancestor {}');
+        Object.defineProperty(middle, Symbol.toStringTag, { get() { calls++; return 'Override'; } });
+        strictEqual(inspect(child), '{}');
+        for (const tag of ['Map', 'Set', 'Date', '']) {
             const fake = Object.create(null);
             Object.defineProperty(fake, Symbol.toStringTag, { value: tag });
             for (const key of ['size', 'entries', 'values', 'getTime', 'toISOString']) {
@@ -237,6 +248,7 @@ for (const { name, inspect } of inspectors) {
             strictEqual(output.includes('Invalid Date'), false, output);
             const collapsed = inspect({ fake }, { depth: 0 });
             strictEqual(collapsed.includes(`${tag}(`), false, collapsed);
+            strictEqual(fake[Symbol.toStringTag], tag);
         }
         strictEqual(calls, 0);
     });
@@ -261,12 +273,105 @@ for (const { name, inspect } of inspectors) {
         self.stack = '';
         Object.defineProperty(self, 'cause', { enumerable: true, value: self });
         Object.assign(self, { code: 'OWN_CODE', self });
-        const selfOutput = inspect(self, { depth: Infinity });
-        ok(selfOutput.includes('[cause]: [Circular]'), selfOutput);
+        Object.defineProperty(self, 'receiver', {
+            enumerable: true,
+            get() { reads++; return this === self; },
+        });
+        const selfOutput = inspect(self, { depth: Infinity, getters: true });
+        const prefix = name === 'Deno.inspect' ? 'Caused by ' : '[cause]: ';
+        ok(selfOutput.includes(prefix + '[Circular]'), selfOutput);
         ok(selfOutput.includes('self: [Circular]'), selfOutput);
         ok(selfOutput.includes("code: 'OWN_CODE'"), selfOutput);
-        strictEqual(selfOutput.split('[cause]:').length - 1, 1);
+        ok(selfOutput.includes('receiver: [Getter: true]'), selfOutput);
+        strictEqual(selfOutput.split('Error: self').length - 1, 1, selfOutput);
+        strictEqual(reads, 1);
     });
+
+    for (const realm of realms) {
+        Deno.test(`${name}: ${realm.name} accessor descriptors are not evaluated during width estimation`, () => {
+            type Fixture = {
+                object: object;
+                array: unknown[];
+                callback: Function;
+                nested: object;
+                nestedLength: object;
+                both: object;
+                setter: object;
+                prototypeOnly: object;
+                throwing: object;
+                calls(): Record<string, number>;
+            };
+            const fixture = realm.create(`(() => {
+                const reads = {
+                    object: 0, array: 0, callback: 0, nested: 0, nestedLength: 0,
+                    both: 0, setter: 0, prototype: 0, throwing: 0,
+                };
+                const object = { get value() { return ++reads.object; } };
+                const array = [];
+                Object.defineProperty(array, 0, {
+                    enumerable: true,
+                    get() { return ++reads.array; },
+                });
+                const callback = function callback() {};
+                Object.defineProperty(callback, 'value', {
+                    enumerable: true,
+                    get() { return ++reads.callback; },
+                });
+                const nested = { child: { get value() { return ++reads.nested; } } };
+                const nestedLength = { child: { get length() { return ++reads.nestedLength; } } };
+                const both = {
+                    get value() { return ++reads.both; },
+                    set value(_value) {},
+                };
+                const setter = { set value(_value) { reads.setter++; } };
+                class PrototypeOnly {
+                    get value() { return ++reads.prototype; }
+                }
+                const throwing = {
+                    get value() {
+                        reads.throwing++;
+                        throw new Error('getter failed');
+                    },
+                };
+                return {
+                    object, array, callback, nested, nestedLength, both, setter,
+                    prototypeOnly: new PrototypeOnly(), throwing,
+                    calls: () => ({ ...reads }),
+                };
+            })()`) as Fixture;
+
+            const defaults = [
+                fixture.object, fixture.array, fixture.callback, fixture.nested, fixture.nestedLength,
+                fixture.both, fixture.setter, fixture.prototypeOnly, fixture.throwing,
+            ];
+            for (const value of defaults) {
+                const output = inspect(value);
+                if (value === fixture.setter || value === fixture.prototypeOnly) continue;
+                ok(output.includes('[Getter'), output);
+                strictEqual(output.includes('[Getter:'), false, output);
+            }
+            strictEqual(Object.values(fixture.calls()).every(count => count === 0), true);
+
+            for (const [value, key] of [
+                [fixture.object, 'object'],
+                [fixture.array, 'array'],
+                [fixture.callback, 'callback'],
+                [fixture.nested, 'nested'],
+                [fixture.nestedLength, 'nestedLength'],
+                [fixture.both, 'both'],
+            ] as const) {
+                const output = inspect(value, { getters: true });
+                ok(output.includes('[Getter/Setter: 1]') || output.includes('[Getter: 1]'), output);
+                strictEqual(fixture.calls()[key], 1);
+            }
+            const failed = inspect(fixture.throwing, { getters: true });
+            ok(failed.includes('[Getter: <Inspection threw (getter failed)>]'), failed);
+            strictEqual(fixture.calls().throwing, 1);
+            inspect(fixture.prototypeOnly, { getters: true });
+            strictEqual(fixture.calls().setter, 0);
+            strictEqual(fixture.calls().prototype, 0);
+        });
+    }
 
     Deno.test(`${name}: unlimited requested depth still has a native safety bound`, () => {
         let value: unknown = new Error('leaf');
@@ -275,6 +380,10 @@ for (const { name, inspect } of inspectors) {
         }
         const output = inspect(value, { depth: Infinity });
         ok(output.includes('[Inspection depth limit]'), output);
+        let cause = new Error('root');
+        for (let index = 0; index < 100; index++) cause = new Error('child', { cause });
+        const chain = inspect(cause, { depth: Infinity });
+        ok(chain.includes('[Inspection depth limit]'), chain);
         strictEqual(inspect(new Set([1])), 'Set(1) { 1 }');
     });
 }

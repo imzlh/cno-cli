@@ -1,4 +1,5 @@
 import { strictEqual, ok, deepStrictEqual, throws, rejects } from 'node:assert';
+import { join } from 'node:path';
 import { withTempDir, withTempPath } from '../_helpers/temp.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
 
@@ -49,7 +50,7 @@ Deno.test({ name: 'deno: KV openKv handles absolute paths and creates missing pa
     // ordinary segment and call mkdir("C:"), which fails EACCES. That made
     // every absolute path unopenable. Both separator styles must work, and a
     // missing parent chain must be created.
-    const backslash = `${dir}\\back\\data`;
+    const backslash = join(dir, 'back\\data');
     const forward = `${dir.replaceAll('\\', '/')}/fwd/data`;
 
     for (const path of [backslash, forward]) {
