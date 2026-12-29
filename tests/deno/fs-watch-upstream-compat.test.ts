@@ -1,4 +1,4 @@
-import { ok, strictEqual, throws } from 'node:assert';
+import { ok, rejects, strictEqual, throws } from 'node:assert';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
@@ -78,20 +78,13 @@ async function nextMatchingEvent(
 
 async function eventsThrough(watcher: Deno.FsWatcher, name: string): Promise<Deno.FsEvent[]> {
     const seen: Deno.FsEvent[] = [];
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
-        const event = await nextEvent(watcher, Math.max(200, deadline - Date.now()));
+    await nextMatchingEvent(watcher, event => {
         seen.push(event);
-        if (event.paths.some(path => basename(path) === name)) break;
-    }
+        return event.paths.some(path => basename(path) === name);
+    }, 3000, 'watcher did not report ' + name);
     return seen;
 }
 
-/**
- * A barrier event orders the writes that happened before it, but a separate
- * native watcher notification can still arrive afterwards. Collect events
- * until a bounded quiet window so the ignore assertion also covers that tail.
- */
 async function drainAfterBarrier(
     watcher: Deno.FsWatcher,
     quietMs = 500,
@@ -102,27 +95,17 @@ async function drainAfterBarrier(
     const deadline = Date.now() + budgetMs;
     while (Date.now() < deadline) {
         const waitMs = Math.min(quietMs, deadline - Date.now());
-        const result = await new Promise<
-            { kind: 'event'; value: IteratorResult<Deno.FsEvent> } | { kind: 'quiet' }
-        >((resolve, reject) => {
-            const timer = setTimeout(() => resolve({ kind: 'quiet' }), waitMs);
-            iterator.next().then(
-                value => {
-                    clearTimeout(timer);
-                    resolve({ kind: 'event', value });
-                },
-                error => {
-                    clearTimeout(timer);
-                    reject(error);
-                },
-            );
+        let timer: ReturnType<typeof setTimeout>;
+        const quiet = new Promise<undefined>(resolve => {
+            timer = setTimeout(() => resolve(undefined), waitMs);
         });
-        if (result.kind === 'quiet') {
+        const result = await Promise.race([iterator.next(), quiet]).finally(() => clearTimeout(timer));
+        if (!result) {
             await iterator.return?.();
             return events;
         }
-        if (result.value.done) return events;
-        events.push(result.value.value);
+        if (result.done) return events;
+        events.push(result.value);
     }
     await iterator.return?.();
     throw new Error('watcher did not stay quiet within the bounded post-barrier drain');
@@ -142,8 +125,19 @@ Deno.test({ name: 'deno fs upstream: watchFs ignore filters contained paths', ti
             const throughBarrier = await eventsThrough(watcher, 'watch-barrier.txt');
             const seen = throughBarrier.concat(await drainAfterBarrier(watcher));
             ok(seen.some(event => event.paths.some(path => basename(path) === 'visible.txt')));
-            ok(seen.some(event => event.paths.some(path => basename(path) === 'watch-barrier.txt')));
             ok(seen.every(event => event.paths.every(path => !isWithinPath(ignored, path))));
+        });
+    });
+});
+
+Deno.test({ name: 'deno fs upstream: watchFs reports create and remove kinds', timeout: 12000 }, async () => {
+    await withTempDir('deno-watchfs-create-remove', async root => {
+        const file = join(root, 'made.txt');
+        await withWatcher(Deno.watchFs(root), join(root, 'watch-ready'), async watcher => {
+            await Deno.writeTextFile(file, 'a');
+            await nextMatchingEvent(watcher, event => event.kind === 'create' && event.paths.includes(file));
+            await Deno.remove(file);
+            await nextMatchingEvent(watcher, event => event.kind === 'remove' && event.paths.includes(file));
         });
     });
 });
@@ -230,16 +224,30 @@ Deno.test({ name: 'deno fs upstream: watchFs handles delayed events and terminal
             Object.defineProperty(fswatch, 'watch', { ...originalWatch, value: watchStub });
 
             const transient = join(root, 'transient.txt');
+            const nested = join(root, 'nested');
+            Deno.mkdirSync(nested);
             const delayed = Deno.watchFs(root);
             try {
                 Deno.writeTextFileSync(transient, 'transient');
                 Deno.removeSync(transient);
                 nativeWatchers[0]!.emit('transient.txt', 'rename');
                 nativeWatchers[0]!.emit(transient, 'change');
+                nativeWatchers[1]!.emit(null, 'change');
                 for (const event of [await nextEvent(delayed), await nextEvent(delayed)]) {
                     strictEqual(event.kind, 'remove');
                     strictEqual(event.paths[0], transient);
                 }
+                strictEqual((await nextEvent(delayed)).paths[0], nested);
+
+                Deno.removeSync(nested);
+                nativeWatchers[0]!.emit('nested', 'rename');
+                strictEqual((await nextEvent(delayed)).kind, 'remove');
+                strictEqual(nativeWatchers[1]!.closeCalls, 1);
+                Deno.mkdirSync(nested);
+                nativeWatchers[0]!.emit('nested', 'rename');
+                strictEqual((await nextEvent(delayed)).kind, 'create');
+                nativeWatchers[2]!.emit('child.txt', 'change');
+                strictEqual((await nextEvent(delayed)).paths[0], join(nested, 'child.txt'));
             } finally {
                 delayed.close();
             }
@@ -253,30 +261,17 @@ Deno.test({ name: 'deno fs upstream: watchFs handles delayed events and terminal
                 const pair = nativeWatchers.slice(start);
                 strictEqual(pair.length, 2);
 
-                let errorResult: Promise<{ error: unknown } | { result: IteratorResult<Deno.FsEvent> }>;
-                if (deliverWhilePending) {
-                    errorResult = iterator.next().then(
-                        result => ({ result }),
-                        error => ({ error }),
-                    );
-                    pair[0]!.fail(nativeError.Error(nativeError.errno.ENOENT));
-                } else {
-                    pair[0]!.fail(nativeError.Error(nativeError.errno.ENOENT));
+                const pending = deliverWhilePending ? iterator.next() : undefined;
+                pair[0]!.fail(nativeError.Error(nativeError.errno.ENOENT));
+                if (!pending) {
                     await sleep(0);
                     strictEqual(pair.every(nativeWatcher => nativeWatcher.closeCalls === 1), true);
-                    errorResult = iterator.next().then(
-                        result => ({ result }),
-                        error => ({ error }),
-                    );
                 }
-
-                const [first, second, third] = await withTimeout(Promise.all([
-                    errorResult,
+                const [, second, third] = await withTimeout(Promise.all([
+                    rejects(pending ?? iterator.next(), Deno.errors.NotFound),
                     iterator.next(),
                     iterator.next(),
                 ]), 2000, 'terminal watcher error did not settle iteration');
-                ok('error' in first, 'the terminal error must reject exactly one next call');
-                ok(first.error instanceof Deno.errors.NotFound);
                 strictEqual(second.done, true);
                 strictEqual(third.done, true);
                 strictEqual(pair.every(nativeWatcher => nativeWatcher.closeCalls === 1), true);
@@ -303,9 +298,7 @@ Deno.test({ name: 'deno fs upstream: watchFs is recursive by default', timeout: 
         await withWatcher(Deno.watchFs(root), join(nested, 'watch-ready'), async (watcher) => {
             Deno.writeTextFileSync(join(nested, 'deep.txt'), 'deep');
 
-            const events = await eventsThrough(watcher, 'deep.txt');
-            const event = events.find(event => event.paths.some(path => basename(path) === 'deep.txt'));
-            ok(event, 'recursive watcher should report the nested file');
+            const event = await nextMatchingEvent(watcher, event => event.paths.some(path => basename(path) === 'deep.txt'));
             ok(['any', 'rename', 'modify', 'create', 'remove', 'other'].includes(event.kind));
             ok(event.paths.every(path => typeof path === 'string' && path.length > 0));
         });
@@ -321,7 +314,6 @@ Deno.test({ name: 'deno fs upstream: watchFs recursive false excludes nested fil
             Deno.writeTextFileSync(join(root, 'visible.txt'), 'visible');
 
             const seen = await eventsThrough(watcher, 'visible.txt');
-            ok(seen.some(event => event.paths.some(path => basename(path) === 'visible.txt')));
             ok(seen.every(event => event.paths.every(path => basename(path) !== 'hidden.txt')));
         });
     });
@@ -339,7 +331,6 @@ Deno.test({ name: 'deno fs upstream: watchFs maps single-file replacement and sy
                 watcher,
                 event => event.paths.includes(file) && (event.kind === 'remove' || event.kind === 'rename'),
             );
-            ok(event.kind === 'remove' || event.kind === 'rename', `unexpected replacement event: ${event.kind}`);
             strictEqual(event.paths[0], file);
         });
 
@@ -352,14 +343,12 @@ Deno.test({ name: 'deno fs upstream: watchFs maps single-file replacement and sy
                 watcher,
                 event => event.paths.includes(link) && event.kind === 'create',
             );
-            strictEqual(created.kind, 'create');
             strictEqual(created.paths[0], link);
             Deno.removeSync(link);
             const event = await nextMatchingEvent(
                 watcher,
                 event => event.paths.includes(link) && event.kind === 'remove',
             );
-            strictEqual(event.kind, 'remove');
             strictEqual(event.paths[0], link);
         });
     });
