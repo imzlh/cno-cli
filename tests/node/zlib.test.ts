@@ -1,4 +1,4 @@
-import { strictEqual, ok, throws } from 'node:assert';
+import { strictEqual, ok, rejects, throws } from 'node:assert';
 import { Readable, pipeline } from 'node:stream';
 import { promisify } from 'node:util';
 import * as zlib from 'node:zlib';
@@ -27,18 +27,30 @@ Deno.test('zlib: empty and large buffers round-trip', () => {
     }
 });
 
-function brotliNativeAvailable(): boolean {
-    try {
-        const probe = zlib.brotliCompressSync(Buffer.from('probe'));
-        ok(Buffer.isBuffer(probe) && probe.length > 0);
-        return true;
-    } catch (e: any) {
-        if (/not supported/i.test(String(e?.message ?? e))) return false;
-        throw e;
-    }
-}
+const BROTLI_AVAILABLE = !!import.meta.use('brotli');
 
-const BROTLI_AVAILABLE = brotliNativeAvailable();
+Deno.test('zlib: optional codecs report actual capabilities without disabling gzip', async () => {
+    const versions = import.meta.use('engine').versions;
+    const codecs = [
+        ['brotli', zlib.brotliCompressSync, zlib.brotliDecompressSync, zlib.brotliCompress, zlib.brotliDecompress,
+            zlib.createBrotliCompress, zlib.createBrotliDecompress],
+        ['zstd', zlib.zstdCompressSync, zlib.zstdDecompressSync, zlib.zstdCompress, zlib.zstdDecompress,
+            zlib.createZstdCompress, zlib.createZstdDecompress],
+    ] as const;
+    for (const [name, compress, decompress, encode, decode, encoder, decoder] of codecs) {
+        strictEqual(process.versions[name], versions[name]);
+        strictEqual(Object.hasOwn(process.versions, name), !!import.meta.use(name));
+        if (import.meta.use(name)) continue;
+        const unavailable = { code: 'ERR_METHOD_NOT_IMPLEMENTED', message: /not supported/i };
+        throws(() => compress('input'), unavailable);
+        throws(() => decompress(Buffer.alloc(0)), unavailable);
+        throws(() => encoder(), unavailable);
+        throws(() => decoder(), unavailable);
+        await rejects(promisify(encode)('input'), unavailable);
+        await rejects(promisify(decode)(Buffer.alloc(0)), unavailable);
+    }
+    strictEqual(zlib.gunzipSync(await gzipAsync('still available')).toString(), 'still available');
+});
 
 Deno.test({
     name: 'zlib: brotli compress then decompress round-trips',
@@ -203,7 +215,7 @@ Deno.test('zlib upstream: callback is required, validates options synchronously 
     });
 });
 
-Deno.test('zlib upstream: advanced options apply or fail explicitly', () => {
+Deno.test('zlib upstream: presets survive split input, reject incorrect dictionaries and respect window sizes', async () => {
     const payload = Buffer.from('strategy-check '.repeat(100));
     const filtered = zlib.deflateSync(payload, {
         level: 4,
@@ -211,15 +223,29 @@ Deno.test('zlib upstream: advanced options apply or fail explicitly', () => {
         memLevel: 4,
     });
     strictEqual(zlib.inflateSync(filtered).toString(), payload.toString());
-    throws(() => zlib.deflateSync(payload, { dictionary: Buffer.from('dict') }), /not supported/);
-    throws(() => zlib.createInflate({ windowBits: 12 }), /windowBits/);
+    const dictionary = Buffer.from('!strategy-check ?').subarray(1, -1);
+    const options = { dictionary, windowBits: 12 };
+    const compressed = zlib.deflateSync(payload, options);
+    strictEqual(compressed[0] >> 4, 4);
+    ok(compressed[1] & 0x20);
+    throws(() => zlib.inflateSync(compressed), { code: 'Z_NEED_DICT', errno: 2, message: 'Missing dictionary' });
+    throws(() => zlib.inflateSync(compressed, { dictionary: Buffer.from('other') }), { code: 'Z_NEED_DICT', message: 'Bad dictionary' });
+    throws(() => zlib.inflateSync(compressed, { dictionary, windowBits: 11 }), { code: 'Z_DATA_ERROR' });
+    throws(() => zlib.createGzip({ windowBits: 8 }), { code: 'ERR_OUT_OF_RANGE' });
+    const decoder = zlib.createUnzip({ dictionary, windowBits: 0 });
+    const output = collectOutput(decoder);
+    decoder.write(compressed.subarray(0, 4));
+    decoder.end(compressed.subarray(4));
+    ok((await output).equals(payload));
+    const raw = zlib.deflateRawSync(payload, options);
+    ok(zlib.inflateRawSync(raw, options).equals(payload));
 });
 
 Deno.test({
     name: 'zlib upstream: Brotli validates operations and passes large-window params',
     ignore: !BROTLI_AVAILABLE,
 }, () => {
-    throws(() => zlib.createBrotliCompress({ flush: zlib.constants.Z_FULL_FLUSH }), RangeError);
+    throws(() => zlib.createBrotliCompress({ flush: zlib.constants.BROTLI_OPERATION_EMIT_METADATA + 1 }), RangeError);
     throws(() => zlib.brotliCompressSync('x', { finishFlush: 9 }), RangeError);
 
     const compressed = zlib.brotliCompressSync('large-window', {
@@ -233,4 +259,13 @@ Deno.test({
         params: { [zlib.constants.BROTLI_DECODER_PARAM_LARGE_WINDOW]: 1 },
     });
     strictEqual(decompressed.toString(), 'large-window');
+    throws(() => zlib.brotliCompressSync('invalid', { params: {
+        [zlib.constants.BROTLI_PARAM_DISABLE_LITERAL_CONTEXT_MODELING]: 2,
+    } }), { code: 'ERR_ZLIB_INITIALIZATION_FAILED' });
+    if (import.meta.use('brotli')?.sharedDictionary) {
+        const dictionary = Buffer.from('This is a very long dictionary.'.repeat(10));
+        const encoded = zlib.brotliCompressSync(dictionary, { dictionary });
+        throws(() => zlib.brotliDecompressSync(encoded), { code: 'ERR__ERROR_FORMAT_DICTIONARY' });
+        ok(zlib.brotliDecompressSync(encoded, { dictionary }).equals(dictionary));
+    }
 });

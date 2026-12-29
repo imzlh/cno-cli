@@ -32,6 +32,9 @@ or `-DCNO_WITH_ZSTD=OFF` (standalone circu.js uses `CJS_WITH_BROTLI` and
 `CJS_WITH_ZSTD`). With vcpkg, request the corresponding manifest features,
 for example `-DVCPKG_MANIFEST_FEATURES="brotli;zstd"`. Disabling the runtime
 bindings does not change the dependencies of a system-provided libcurl.
+Node codec factories and helpers report `ERR_METHOD_NOT_IMPLEMENTED` when
+their backend is absent; Web Brotli construction uses the same code, and Bun
+Zstandard reports `ERR_ZSTD`. Imports and gzip/DEFLATE remain available.
 
 ## GitHub Actions
 
