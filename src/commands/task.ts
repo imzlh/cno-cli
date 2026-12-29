@@ -72,7 +72,7 @@ export async function runTask(
             const runner = result?.runner ?? new TaskRunner({}, runCwd ?? startDir, lockStore, {
                 forwardedArgs: kernelArgs, cacheDir, initCwd: invocationCwd,
             });
-            const code = await runner.runEval(evalFlag, args);
+            const code = await runner.runEval(evalFlag, args, runCwd ?? invocationCwd);
             if (code !== 0) throw new CliExit(code);
             return;
         }

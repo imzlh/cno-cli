@@ -1153,8 +1153,8 @@ export class TaskRunner {
     }
 
     /** Ad-hoc shell for `cno task --eval <script>` (specs/task/eval). */
-    async runEval(script: string, extraArgs: string[] = []): Promise<number> {
-        if (this.bun) return execCommand(script, {}, this.cwd, extraArgs, this.resolver, this.forwardedArgs, this.bun);
+    async runEval(script: string, extraArgs: string[] = [], cwd = this.cwd): Promise<number> {
+        if (this.bun) return execCommand(script, {}, cwd, extraArgs, this.resolver, this.forwardedArgs, this.bun);
         if (!script || !String(script).trim()) {
             console.error('error: [TASK] must be specified when using --eval');
             return 1;
@@ -1162,7 +1162,7 @@ export class TaskRunner {
         const inheritedInitCwd = os.environ().INIT_CWD;
         const env = { INIT_CWD: inheritedInitCwd ?? this.initCwd };
         console.log(`Task  ${script}`);
-        return execCommand(script, env, this.cwd, extraArgs, this.resolver, this.forwardedArgs);
+        return execCommand(script, env, cwd, extraArgs, this.resolver, this.forwardedArgs);
     }
 }
 

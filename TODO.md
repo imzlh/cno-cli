@@ -18,6 +18,10 @@
   closures remain process-lifetime because native consumers have no unregister
   signal. A fresh standalone native build passes the complete `ffi.js` suite
   and the isolated delayed-call regression on Linux x86_64.
+- `cno task --eval` now executes in the invocation directory (or explicit
+  `--cwd`) even when task discovery finds a parent project configuration. The
+  focused `tests/cts/task-shell.test.ts` file passes 1/1 with nested-directory
+  and explicit-cwd regressions.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 

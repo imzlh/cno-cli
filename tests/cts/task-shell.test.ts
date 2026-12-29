@@ -1698,6 +1698,20 @@ Deno.test({
             const pwd = await runCnoTask(['task', '--eval', Deno.build.os === 'windows' ? 'cd' : 'echo $(pwd)'], root);
             strictEqual(pwd.code, 0, pwd.stderr + pwd.stdout);
             ok(pwd.stdout.includes(root) || pwd.stdout.trim().length > 0, pwd.stdout);
+
+            if (Deno.build.os !== 'windows') {
+                const nested = join(root, 'nested');
+                mkdirSync(nested);
+                const nestedPwd = await runCnoTask(['task', '--eval', 'echo $(pwd)'], nested);
+                strictEqual(nestedPwd.code, 0, nestedPwd.stderr + nestedPwd.stdout);
+                strictEqual(nestedPwd.stdout.trimEnd().split(/\r?\n/).at(-1), nested);
+
+                const explicitCwd = await runCnoTask(
+                    ['task', '--cwd=..', '--eval', 'echo $(pwd)'], nested,
+                );
+                strictEqual(explicitCwd.code, 0, explicitCwd.stderr + explicitCwd.stdout);
+                strictEqual(explicitCwd.stdout.trimEnd().split(/\r?\n/).at(-1), root);
+            }
         });
     },
 });
