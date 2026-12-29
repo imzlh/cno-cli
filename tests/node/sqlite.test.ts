@@ -1,4 +1,5 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
+import { pathToFileURL } from 'node:url';
 import { withDatabase } from '../_helpers/sqlite';
 
 const { DatabaseSync, Session, backup } = require('node:sqlite');
@@ -28,8 +29,9 @@ Deno.test('sqlite upstream: DatabaseSync accepts Buffer and file URL paths', () 
 Deno.test('sqlite: DatabaseSync.location is a prototype method matching Node', () => {
     const dir = Deno.makeTempDirSync({ prefix: 'cno-sqlite-location-' });
     const dbPath = `${dir}/u.db`;
+    let db: InstanceType<typeof DatabaseSync> | undefined;
     try {
-        const db = new DatabaseSync(dbPath);
+        db = new DatabaseSync(dbPath);
         // Prototype method, not an own string property.
         strictEqual(Object.prototype.hasOwnProperty.call(db, 'location'), false);
 
@@ -38,9 +40,21 @@ Deno.test('sqlite: DatabaseSync.location is a prototype method matching Node', (
         ok(typeof loc === 'string');
         strictEqual(db.location('main'), loc);
         strictEqual(db.location(undefined), loc);
-        // Only 'main' is tracked; 'temp' and unknown schemas are null.
         strictEqual(db.location('temp'), null);
         strictEqual(db.location('nope'), null);
+        strictEqual(db.location('MAIN'), loc);
+        strictEqual(db.location('main\0ignored'), loc);
+        strictEqual(db.location('\0main'), null);
+        const attached = `${dir}/attached space.db`;
+        db.prepare('ATTACH DATABASE ? AS attached').run(attached);
+        const attachedLocation = db.location('AtTaChEd');
+        strictEqual(attachedLocation, Deno.realPathSync(attached));
+        db.exec("ATTACH DATABASE ':memory:' AS memory; CREATE TEMP TABLE ephemeral(value)");
+        strictEqual(db.location('memory'), null);
+        strictEqual(db.location('temp'), null);
+        db.exec('DETACH DATABASE attached');
+        strictEqual(db.location('attached'), null);
+        strictEqual(attachedLocation, Deno.realPathSync(attached));
 
         for (const bad of [123, {}, null]) {
             throws(() => db.location(bad as never), (e: Error) => {
@@ -62,13 +76,14 @@ Deno.test('sqlite: DatabaseSync.location is a prototype method matching Node', (
             return true;
         });
     } finally {
+        if (db?.isOpen) db.close();
         Deno.removeSync(dir, { recursive: true });
     }
 });
 
 Deno.test('sqlite: location is null without a backing file and fixed at open time', () => {
     // '' is a SQLite private temp database — also no reportable path.
-    for (const source of [':memory:', '']) {
+    for (const source of [':memory:', '', 'file::memory:', 'file:cno-location-memory?mode=memory&cache=shared']) {
         withDatabase(new DatabaseSync(source), db => {
             strictEqual(db.location(), null);
         });
@@ -85,6 +100,10 @@ Deno.test('sqlite: location is null without a backing file and fixed at open tim
             // SQLite captures the path at open time, so a later chdir must not move it.
             Deno.chdir(cwd);
             strictEqual(db.location(), resolved);
+        });
+        const uri = pathToFileURL(`${dir}/uri database.db`);
+        withDatabase(new DatabaseSync(uri.href), db => {
+            strictEqual(db.location(), Deno.realPathSync(`${dir}/uri database.db`));
         });
     } finally {
         Deno.chdir(cwd);
