@@ -87,6 +87,54 @@ Deno.test('bun: CryptoHasher known vectors cover aliases, state transitions and 
     );
 });
 
+Deno.test('bun: MD4 hashes and HMAC preserve padding boundaries and cloned state', () => {
+    const vectors: Array<[number, string, string]> = [
+        [55, 'f86ea5181d880959eff65e5d326814cb', 'dfc51c239b8409f98b4e279c20706f94'],
+        [56, 'd1e97a2e7f37140d0bd5ef36a006fe96', '1505b6ce7a49862a3fcdc7bdb906efbc'],
+        [63, 'af94f96fbe5d42dd13a174dafd0d1f03', '69a0354ed23e3520d88cc3548abe6420'],
+        [64, '5d72ce1779d951b4d8a4478584361d3e', 'ee4a510cbd62ce3345d25b14f185a5e7'],
+        [65, '9aa47708562ebd26b717de56d678a467', 'cfc54f42c6beecea10a6dd0b0fd24e33'],
+        [127, '996a9b0565e23d6e0792670ff165d31a', '48a42acc77814fedf098e651b45fc5fd'],
+        [128, '871f36c1cffdd6e757e7553726778ed0', 'c87eb7a9bffe9b93b2b54bba85efd952'],
+        [129, '079c7d0544b511c425ef8e96cd5bb53d', '4b6f16eb7d9ccd78589e059465b704bd'],
+    ];
+    for (const [length, digest, hmac] of vectors) {
+        const input = Uint8Array.from({ length }, (_, index) => (index * 29 + 7) & 255);
+        strictEqual(CryptoHasher.hash('md4', input, 'hex'), digest, `md4/${length}`);
+        const key = Uint8Array.from({ length: 83 }, (_, index) => (index * 11 + 5) & 255);
+        const hasher = new CryptoHasher('md4', new DataView(key.buffer, 0, 81));
+        key.fill(0);
+        hasher.update(input.subarray(0, 55));
+        const branch = hasher.copy();
+        hasher.update(input.subarray(55));
+        branch.update(input.subarray(55, 64)).update(input.subarray(64));
+        strictEqual(hasher.digest('hex'), hmac, `hmac-md4/${length}`);
+        strictEqual(branch.digest('hex'), hmac, `hmac-md4/${length} copy`);
+        throws(() => hasher.update('tail'), /HMAC has been consumed/);
+        throws(() => branch.copy(), /HMAC has been consumed/);
+    }
+});
+
+Deno.test('bun: SHAKE hashes preserve their sponge rate boundaries and reset length', () => {
+    const vectors: Array<[string, number, string]> = [
+        ['shake128', 167, 'f753936e7c90323047092b575e69e661'],
+        ['shake128', 168, '1e8c2560e5900043afe6b28643c1b4c8'],
+        ['shake128', 169, 'cf329f7bc0e299770e181c3a64046f40'],
+        ['shake256', 135, '722366b1354b14c991481520719d4dc23458acb425060ab8c7b708e6e4b0d1db'],
+        ['shake256', 136, '1d813c60c3053540df2a63be475f5bbe64553cc4cad99174a7f22d1fe7cd99b6'],
+        ['shake256', 137, '519d54f1e0052896b7cd88124c1c8b797c1fe938ca097f8abf07d7cec50f16c6'],
+    ];
+    for (const [algorithm, length, expected] of vectors) {
+        const input = Uint8Array.from({ length }, (_, index) => (index * 29 + 7) & 255);
+        const hasher = new CryptoHasher(algorithm).update(input.subarray(0, length - 1));
+        const branch = hasher.copy();
+        strictEqual(CryptoHasher.hash(algorithm, input, 'hex'), expected, `${algorithm}/${length} static`);
+        strictEqual(hasher.update(input.subarray(length - 1)).digest('hex'), expected, `${algorithm}/${length}`);
+        strictEqual(branch.update(input.subarray(length - 1)).digest('hex'), expected, `${algorithm}/${length} copy`);
+        strictEqual(hasher.digest('hex'), CryptoHasher.hash(algorithm, '', 'hex'), `${algorithm} reset`);
+    }
+});
+
 Deno.test('bun: CryptoHasher handles HMAC, input views, and output buffers', () => {
     const input = new Uint8Array([0, 97, 98, 99, 0]).subarray(1, 4);
     const h = new CryptoHasher('sha256', 'key').update(input);

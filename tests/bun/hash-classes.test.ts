@@ -2,7 +2,6 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import { runInNewContext } from 'node:vm';
 import { MD4, MD5, SHA1, SHA224, SHA256, SHA384, SHA512, SHA512_256, sha } from '../../cno/src/bun/crypto/hash-classes.ts';
-import { md4 } from '../../cno/src/bun/crypto/md4.ts';
 
 // Expected values below were generated with Bun 1.3.14 (the oracle for
 // behavior), and cross-checked against bun-types 1.4.4 for the API surface.
@@ -232,7 +231,6 @@ Deno.test('bun hash classes: vectors across block boundaries', () => {
 
 Deno.test('bun hash classes: MD4 matches RFC 1320', () => {
     for (const [input, expected] of md4Rfc) {
-        strictEqual(hex(md4(new TextEncoder().encode(input))), expected);
         strictEqual(MD4.hash(input, 'hex'), expected);
     }
 });
