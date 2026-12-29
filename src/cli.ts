@@ -4,7 +4,7 @@ const os = import.meta.use('os');
 
 export type Subcommand = CnoSubcommand | null;
 export type Flags = Record<string, string | boolean>;
-export type BunSubcommand = 'run' | 'test' | 'eval' | 'x' | 'exec' | 'cache' | 'pack' | 'repl' | 'install';
+export type BunSubcommand = typeof BUN_RUNTIME_COMMANDS[number] | 'x' | 'exec' | 'install';
 
 export interface ParsedOption {
     name: string;
@@ -14,14 +14,14 @@ export interface ParsedOption {
 }
 
 export interface OptionDefinition {
-    name: string;
-    value: 'none' | 'required' | 'optional' | 'inspect';
-    aliases: readonly string[];
-    consumer: 'kernel' | 'runtime' | 'command' | 'noop';
-    prefix: boolean;
-    commands: readonly CnoSubcommand[];
-    bunCommands?: readonly BunSubcommand[];
-    bunAliases?: readonly string[];
+    readonly name: string;
+    readonly value: 'none' | 'required' | 'optional' | 'inspect';
+    readonly aliases: readonly string[];
+    readonly consumer: 'kernel' | 'runtime' | 'command' | 'noop';
+    readonly prefix: boolean;
+    readonly commands: readonly CnoSubcommand[];
+    readonly bunCommands?: readonly BunSubcommand[];
+    readonly bunAliases?: readonly string[];
 }
 
 export interface ParsedCli {
@@ -39,68 +39,81 @@ export interface ParsedCli {
     readonly scriptArgs: string[];
 }
 
-const ALL_COMMANDS: readonly CnoSubcommand[] = SUBCOMMANDS;
 const RUNTIMES: readonly CnoSubcommand[] = ['run', 'serve', 'eval', 'test', 'cache', 'pack', 'repl'];
 const PROGRAMS: readonly CnoSubcommand[] = ['run', 'serve', 'test'];
-const BUN_RUNTIME_COMMANDS: readonly BunSubcommand[] = ['run', 'eval', 'test', 'cache', 'pack', 'repl'];
+const BUN_RUNTIME_COMMANDS = ['run', 'eval', 'test', 'cache', 'pack', 'repl'] as const;
 const BUN_COMMANDS: readonly BunSubcommand[] = [...BUN_RUNTIME_COMMANDS, 'x', 'exec', 'install'];
 const registry = new Map<string, OptionDefinition>();
+const aliases = new Map<string, OptionDefinition>();
+const bunAliases = new Map<string, OptionDefinition>();
 
 function define(names: string[], options: Partial<Omit<OptionDefinition, 'name'>>): void {
     for (const name of names) {
-        registry.set(name, {
-            name, value: 'none', aliases: [],
-            consumer: 'command', prefix: false, commands: [], ...options,
-        });
+        const definition: OptionDefinition = {
+            name, value: 'none', aliases: [], consumer: 'command', prefix: false, commands: [], ...options,
+        };
+        registry.set(name, definition);
+        options.aliases?.forEach(alias => aliases.set(alias, definition));
+        options.bunAliases?.forEach(alias => bunAliases.set(alias, definition));
     }
 }
 
-// This is the sole CLI option vocabulary. Tokenization, validation, forwarding
-// and runtime preparation all use these definitions.
 define(['inspect', 'inspect-brk', 'inspect-wait'], { value: 'inspect', consumer: 'kernel', prefix: true });
-define(['require', 'import', 'loader', 'conditions'], { value: 'required', consumer: 'kernel', prefix: true });
+define(['require', 'import'], { value: 'required', consumer: 'kernel', prefix: true });
+define(['loader'], { value: 'required', consumer: 'kernel', prefix: true, bunCommands: BUN_RUNTIME_COMMANDS, bunAliases: ['-l'] });
+define(['conditions'], { value: 'required', consumer: 'kernel', prefix: true, aliases: ['-C'] });
 define(['memory-limit', 'max-stack-size', 'max-old-space-size'], { value: 'required', consumer: 'kernel', prefix: true });
 define(['v8-flags'], { value: 'optional', consumer: 'kernel', prefix: true });
-define(['cache-dir', 'lock-dir'], { value: 'required', consumer: 'runtime', prefix: true, commands: RUNTIMES });
+define(['cache-dir'], { value: 'required', consumer: 'runtime', prefix: true, commands: [...RUNTIMES, 'setup', 'exec'] });
+define(['lock-dir'], { value: 'required', consumer: 'runtime', prefix: true, commands: RUNTIMES });
 define(['frozen', 'disable-cache', 'cached-only', 'no-http', 'no-jsr', 'no-node', 'no-oxc'], { consumer: 'runtime', prefix: true, commands: RUNTIMES });
 define(['no-lock'], { consumer: 'runtime', prefix: true, commands: ['run', 'serve', 'eval', 'test', 'pack', 'repl'] });
 define(['polyfill'], { value: 'required', consumer: 'runtime', prefix: true, commands: ['run', 'serve', 'eval', 'test'] });
 define(['ext'], { value: 'required', consumer: 'runtime', prefix: true, commands: ['run', 'serve', 'eval', 'test', 'pack'] });
 define(['location'], { value: 'required', consumer: 'runtime', prefix: true, commands: ['run', 'serve', 'eval', 'test'] });
-define(['env', 'env-file'], { value: 'required', consumer: 'runtime', prefix: true, commands: [...PROGRAMS, 'eval', 'task'] });
-define(['preload'], { value: 'required', consumer: 'runtime', prefix: true, commands: [...PROGRAMS, 'eval'] });
-define(['precache', 'reload'], { consumer: 'runtime', prefix: true, commands: PROGRAMS });
-define(['system-proxy', 'skip-cert-verify', 'silent'], { consumer: 'runtime', prefix: true, commands: ALL_COMMANDS });
-define(['help', 'version'], { prefix: true, commands: ALL_COMMANDS });
-define(['port', 'host', 'key', 'unix'], { value: 'required', commands: ['serve'] });
-define(['concurrency', 'filter', 'exclude', 'ignore'], { value: 'required', commands: ['test'] });
-define(['timeout', 'jobs'], { value: 'required', commands: ['test'] });
-// Optional values are inline-only (`--shuffle=7`). Bare forms must not consume
-// the following test path.
-define(['shuffle', 'parallel'], { commands: ['test'] });
-define(['fail-fast', 'no-run', 'permit-no-files'], { commands: ['test'] });
-define(['out'], { value: 'optional', commands: ['pack'] });
-// `run` applies cwd to file execution as well as its task fallback.
-define(['cwd'], { value: 'required', commands: ['task', 'run'] });
+define(['env', 'env-file'], {
+    value: 'required', consumer: 'runtime', prefix: true, commands: [...PROGRAMS, 'eval', 'task'], bunCommands: BUN_COMMANDS,
+});
+define(['preload'], {
+    value: 'required', consumer: 'runtime', prefix: true, commands: [...PROGRAMS, 'eval'],
+    bunCommands: BUN_RUNTIME_COMMANDS, bunAliases: ['-r', '--require', '--import'],
+});
+define(['precache'], { consumer: 'runtime', prefix: true, commands: PROGRAMS });
+define(['reload'], { consumer: 'runtime', prefix: true, commands: PROGRAMS, aliases: ['-r'] });
+define(['system-proxy', 'skip-cert-verify'], { consumer: 'runtime', prefix: true, commands: SUBCOMMANDS });
+define(['silent'], { consumer: 'runtime', prefix: true, commands: SUBCOMMANDS, aliases: ['-q'] });
+define(['help'], { prefix: true, commands: SUBCOMMANDS, aliases: ['-h'] });
+define(['version'], { prefix: true, commands: SUBCOMMANDS, aliases: ['-v'] });
+define(['port'], { value: 'required', commands: ['serve'], bunCommands: ['run', 'eval', 'test', 'repl'] });
+define(['host', 'key', 'unix'], { value: 'required', commands: ['serve'] });
+define(['concurrency'], { value: 'required', commands: ['test'] });
+define(['filter'], { value: 'required', commands: ['test'], bunAliases: ['-t', '--test-name-pattern'] });
+define(['exclude', 'ignore', 'timeout'], { value: 'required', commands: ['test'] });
+define(['jobs'], { value: 'required', commands: ['test'], aliases: ['-j'] });
+// Bare --shuffle and --parallel must not consume the next test path.
+define(['shuffle', 'parallel', 'fail-fast', 'no-run'], { commands: ['test'] });
+define(['permit-no-files'], { commands: ['test'], bunAliases: ['--pass-with-no-tests'] });
+define(['out'], { value: 'optional', commands: ['pack'], aliases: ['-o'] });
+define(['cwd'], { value: 'required', commands: ['task', 'run'], bunCommands: BUN_COMMANDS });
 define(['eval'], { value: 'optional', commands: ['task', 'eval'] });
-define(['print'], { commands: ['eval'] });
+define(['print'], { commands: ['eval'], aliases: ['-p'] });
 define(['npm-mode'], { value: 'required', commands: ['cache'] });
 define(['ignore-scripts'], { commands: ['cache'], bunCommands: ['cache', 'install', 'x'] });
 define(['polyfill-revision'], { value: 'required', commands: ['setup'] });
+define(['allow-all'], { consumer: 'noop', prefix: true, commands: SUBCOMMANDS, aliases: ['-A'] });
 define([
-    'allow-all', 'allow-net', 'allow-read', 'allow-write', 'allow-env', 'allow-run', 'allow-ffi', 'allow-sys', 'allow-import',
+    'allow-net', 'allow-read', 'allow-write', 'allow-env', 'allow-run', 'allow-ffi', 'allow-sys', 'allow-import',
     'deny-net', 'deny-read', 'deny-write', 'deny-env', 'deny-run', 'deny-ffi', 'deny-sys', 'deny-import', 'no-prompt',
     'unstable', 'unstable-bare-node-builtins', 'unstable-byonm', 'unstable-sloppy-imports', 'unstable-workspaces', 'unstable-detect-cjs',
     'check', 'no-check', 'doc', 'trace-ops', 'quiet', 'no-config', 'no-remote', 'lock-write', 'no-npm', 'no-warnings',
-], { consumer: 'noop', prefix: true, commands: ALL_COMMANDS });
-define(['cert', 'lock', 'log-level', 'seed'], { value: 'required', consumer: 'noop', prefix: true, commands: ALL_COMMANDS });
+], { consumer: 'noop', prefix: true, commands: SUBCOMMANDS });
+define(['cert', 'lock', 'log-level', 'seed'], { value: 'required', consumer: 'noop', prefix: true, commands: SUBCOMMANDS });
 define(['import-map', 'request-timeout', 'jsr-cache-ttl', 'jsx-pragma', 'jsx-fragment-pragma'],
     { value: 'required', consumer: 'runtime', prefix: true, commands: RUNTIMES });
 define(['enable-inline-sourcemap'], { consumer: 'runtime', prefix: true, commands: RUNTIMES });
-// Task consumes config; other commands accept the Deno compatibility spelling.
-define(['config'], { value: 'required', consumer: 'command', prefix: true, commands: ALL_COMMANDS });
+define(['config'], { value: 'required', prefix: true, commands: SUBCOMMANDS, bunAliases: ['-c'] });
 
-define(['bun'], { prefix: true, commands: ['run', 'eval', 'test', 'cache', 'pack', 'repl'], bunCommands: BUN_COMMANDS });
+define(['bun'], { prefix: true, commands: BUN_RUNTIME_COMMANDS, bunCommands: BUN_COMMANDS, bunAliases: ['-b'] });
 define(['no-env-file', 'no-install'], { bunCommands: BUN_COMMANDS });
 define(['install'], { value: 'required', bunCommands: BUN_RUNTIME_COMMANDS });
 define(['i'], { bunCommands: BUN_RUNTIME_COMMANDS });
@@ -111,33 +124,14 @@ define(['production', 'dry-run', 'frozen-lockfile', 'offline', 'lockfile-only', 
 define(['registry'], { value: 'required', bunCommands: ['install', 'x'] });
 define(['yes'], { consumer: 'noop', bunAliases: ['-y'], bunCommands: ['install', 'x'] });
 define(['omit'], { value: 'required', bunCommands: ['install'] });
-define(['define', 'jsx-factory', 'jsx-fragment', 'jsx-import-source', 'jsx-runtime', 'tsconfig-override'],
+define(['define'], { value: 'required', bunCommands: BUN_RUNTIME_COMMANDS, bunAliases: ['-d'] });
+define(['jsx-factory', 'jsx-fragment', 'jsx-import-source', 'jsx-runtime', 'tsconfig-override'],
     { value: 'required', bunCommands: BUN_RUNTIME_COMMANDS });
 define(['console-depth'], { value: 'required', bunCommands: ['run', 'eval', 'test', 'repl'] });
 define(['only', 'todo', 'globals', 'randomize', 'only-failures', 'bail', 'isolate'], { bunCommands: ['test'] });
 define(['retry', 'path-ignore-patterns', 'rerun-each'], { value: 'required', bunCommands: ['test'] });
-registry.get('port')!.bunCommands = ['run', 'eval', 'test', 'repl'];
-registry.get('cwd')!.bunCommands = BUN_COMMANDS;
-registry.get('env')!.bunCommands = BUN_COMMANDS;
-registry.get('env-file')!.bunCommands = BUN_COMMANDS;
-registry.get('preload')!.bunCommands = BUN_RUNTIME_COMMANDS;
-registry.get('loader')!.bunCommands = BUN_RUNTIME_COMMANDS;
-
-for (const [name, shortNames] of [
-    ['reload', ['-r']], ['silent', ['-q']], ['allow-all', ['-A']],
-    ['print', ['-p']], ['out', ['-o']], ['conditions', ['-C']],
-    ['jobs', ['-j']], ['help', ['-h']], ['version', ['-v']],
-] as const) registry.get(name)!.aliases = shortNames;
-for (const [name, shortNames] of [
-    ['preload', ['-r', '--require', '--import']], ['config', ['-c']],
-    ['bun', ['-b']], ['define', ['-d']], ['loader', ['-l']],
-    ['filter', ['-t', '--test-name-pattern']], ['permit-no-files', ['--pass-with-no-tests']],
-] as const) registry.get(name)!.bunAliases = shortNames;
-registry.get('cache-dir')!.commands = [...RUNTIMES, 'setup', 'exec'];
 
 export const OPTION_REGISTRY: ReadonlyMap<string, OptionDefinition> = registry;
-const aliases = new Map([...registry.values()].flatMap(def => def.aliases.map(alias => [alias, def.name] as const)));
-const bunAliases = new Map([...registry.values()].flatMap(def => def.bunAliases?.map(alias => [alias, def.name] as const) ?? []));
 const subcommands = new Set<string>(SUBCOMMANDS);
 
 function isNoopFamily(name: string): boolean {
@@ -150,37 +144,37 @@ interface TokenizerOptions {
     command?: BunSubcommand;
 }
 
-function optionAlias(head: string, mode: TokenizerOptions): string | undefined {
-    if (mode.nodeOptions && head === '-r') return 'require';
+function optionAlias(head: string, mode: TokenizerOptions): OptionDefinition | undefined {
+    if (mode.nodeOptions && head === '-r') return registry.get('require');
     if (mode.bun) {
-        if (head === '-p' && mode.command === 'x') return 'package';
-        if (head === '-p' && mode.command === 'install') return 'production';
-        const alias = bunAliases.get(head);
-        if (alias) return alias;
+        if (head === '-p' && mode.command === 'x') return registry.get('package');
+        if (head === '-p' && mode.command === 'install') return registry.get('production');
+        return bunAliases.get(head) ?? aliases.get(head);
     }
     return aliases.get(head);
 }
 
-function optionHead(token: string, mode: TokenizerOptions): { name: string; inline?: string } {
+function optionHead(token: string, mode: TokenizerOptions) {
     const equals = token.indexOf('=');
     const head = equals < 0 ? token : token.slice(0, equals);
     const inline = equals < 0 ? undefined : token.slice(equals + 1);
-    const alias = optionAlias(head, mode);
-    if (alias) return { name: alias, inline };
-    if (!token.startsWith('--') && token.length > 2) {
-        const name = optionAlias(token.slice(0, 2), mode);
-        if (name && registry.get(name)?.value !== 'none') return { name, inline: token.slice(2).replace(/^=/, '') };
+    const long = head.startsWith('--');
+    const alias = long ? mode.bun && bunAliases.get(head) : optionAlias(head, mode);
+    if (alias) return { name: alias.name, definition: alias, inline };
+    if (!long && head.length > 2) {
+        const short = optionAlias(head.slice(0, 2), mode);
+        if (short && short.value !== 'none') return { name: short.name, definition: short, inline: token.slice(2) };
     }
-    const name = head.startsWith('--') ? head.slice(2) : head.length === 2 ? head.slice(1) : head;
-    return { name, inline };
+    const name = long ? head.slice(2) : head.length === 2 ? head.slice(1) : head;
+    return { name, definition: registry.get(name), inline };
 }
 
 function canConsumeValue(token: string | undefined, mode: TokenizerOptions): token is string {
     if (token === undefined || token === '--') return false;
     if (!token.startsWith('-') || token === '-') return true;
     if (token.startsWith('--')) return false;
-    const name = optionHead(token, mode).name;
-    return !registry.has(name) && !isNoopFamily(name) && token !== '-e';
+    const { name, definition } = optionHead(token, mode);
+    return !definition && !isNoopFamily(name) && token !== '-e';
 }
 
 function isInspectAddress(token: string | undefined): token is string {
@@ -189,8 +183,7 @@ function isInspectAddress(token: string | undefined): token is string {
 
 function readOption(tokens: string[], index: number, mode: TokenizerOptions, environment?: string): ParsedOption {
     const token = tokens[index]!;
-    const { name, inline } = optionHead(token, mode);
-    const definition = registry.get(name);
+    const { name, inline, definition } = optionHead(token, mode);
     if (environment === 'BUN_OPTIONS' && (!definition || name === 'eval' || name === 'print')) {
         throw new Error(`Unexpected option in BUN_OPTIONS: ${token}`);
     }
@@ -289,12 +282,16 @@ function parseBunOptions(value: string, command: BunSubcommand): ParsedOption[] 
     const options = tokenizeOptions(tokens, { bun: true, command });
     const missing = missingOptionValues(options);
     if (missing.length) throw new Error(`Missing value for --${missing[0]} in BUN_OPTIONS`);
-    return options.filter(option => bunCommandAllows(option.name, command));
+    return options.filter(option => commandAllows(option.name, 'bun', command));
 }
 
 /** Repeated values stay ordered, even across aliases and option regions. */
 export function optionValues(options: readonly ParsedOption[], names: readonly string[]): string[] {
-    return options.flatMap(option => names.includes(option.name) && typeof option.value === 'string' ? [option.value] : []);
+    const values: string[] = [];
+    for (const { name, value } of options) {
+        if (typeof value === 'string' && names.includes(name)) values.push(value);
+    }
+    return values;
 }
 
 export function flagsFromOptions(options: readonly ParsedOption[]): Flags {
@@ -308,23 +305,26 @@ export function flagsFromOptions(options: readonly ParsedOption[]): Flags {
     return flags;
 }
 
-function commandAllows(name: string, command: CnoSubcommand): boolean {
+function commandAllows(name: string, command: CnoSubcommand, bun?: BunSubcommand): boolean {
     const definition = registry.get(name);
-    return definition?.consumer === 'kernel' || definition?.commands.includes(command) === true || isNoopFamily(name);
-}
-
-function bunCommandAllows(name: string, command: BunSubcommand): boolean {
-    const owner = command === 'x' || command === 'exec' ? 'run' : command === 'install' ? 'cache' : command;
-    return registry.get(name)?.bunCommands?.includes(command) ?? commandAllows(name, owner);
+    if (!definition) return isNoopFamily(name);
+    if (bun && definition.bunCommands) return definition.bunCommands.includes(bun);
+    const owner = bun === 'x' || bun === 'exec' ? 'run' : bun === 'install' ? 'cache' : bun ?? command;
+    return definition.consumer === 'kernel' || definition.commands.includes(owner);
 }
 
 export function commandOptionTokensFor(cli: Pick<ParsedCli, 'commandOptions'>, command: CnoSubcommand): string[] {
-    return cli.commandOptions.filter(option => registry.get(option.name)?.consumer !== 'kernel' && commandAllows(option.name, command))
-        .flatMap(option => option.tokens);
+    const tokens: string[] = [];
+    for (const option of cli.commandOptions) {
+        const definition = registry.get(option.name);
+        if (definition?.consumer === 'kernel') continue;
+        if (definition?.commands.includes(command) ?? isNoopFamily(option.name)) tokens.push(...option.tokens);
+    }
+    return tokens;
 }
 
-function bunRuntimeCommand(command: Subcommand): command is 'run' | 'eval' | 'test' | 'cache' | 'pack' | 'repl' {
-    return command !== null && BUN_RUNTIME_COMMANDS.some(name => name === command);
+function bunRuntimeCommand(command: Subcommand): command is typeof BUN_RUNTIME_COMMANDS[number] {
+    return BUN_RUNTIME_COMMANDS.some(name => name === command);
 }
 
 function nestedBunCommand(token: string): token is 'run' | 'test' | 'eval' | 'x' | 'exec' | 'repl' | 'install' {
@@ -475,9 +475,7 @@ export function unknownKernelFlags(cli: ParsedCli): string[] {
 }
 
 export function unknownCommandFlags(cli: ParsedCli): string[] {
-    const command = cli.bunCommand;
-    if (!command) return unknownOptionTokens(cli.commandOptions, name => commandAllows(name, cli.cmd ?? 'run'));
-    return unknownOptionTokens(cli.commandOptions, name => bunCommandAllows(name, command));
+    return unknownOptionTokens(cli.commandOptions, name => commandAllows(name, cli.cmd ?? 'run', cli.bunCommand));
 }
 
 export function unknownFlags(cli: ParsedCli): string[] {
