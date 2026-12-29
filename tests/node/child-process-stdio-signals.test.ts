@@ -207,32 +207,50 @@ Deno.test({ name: 'child_process: an unrecognised stdio entry is rejected, not t
         () => spawn(process.execPath, ['-e', '0'], { stdio: 'nonsense' as never }),
         (err: NodeJS.ErrnoException) => err.code === 'ERR_INVALID_ARG_VALUE',
     );
+    throws(() => spawnSync(process.execPath, ['-e', '0'], { stdio: ['ignore', 'ipc', 'ignore'] }), {
+        code: 'ERR_IPC_SYNC_FORK',
+    });
 });
 
-Deno.test({ name: 'child_process: redirecting stdio 0/1/2 to another fd is refused, not silently misdirected', timeout: 20000 }, async () => {
-    if (!isWindows) return;
+Deno.test({ name: 'child_process: redirects share caller-owned offsets across sync and async children', timeout: 20000 }, async () => {
     await withTempDir('cp-fd', async (dir) => {
+        const inputPath = join(dir, 'input.txt');
         const logPath = join(dir, 'log.txt');
+        fs.writeFileSync(inputPath, '0abc');
+        const input = fs.openSync(inputPath, 'r');
         const fd = fs.openSync(logPath, 'w');
         try {
-            // The native SETUP_STDIO macro stringifies the value, so a number misses
-            // the pipe/ignore comparisons and inherits the SLOT's default fd: the
-            // measured result was that the child's output went to the parent's
-            // console and this file stayed empty. Refusing is the honest behaviour
-            // until the C side can take a real fd (reported).
-            throws(
-                () => spawn(process.execPath, ['-e', 'process.stdout.write("x")'], { stdio: ['ignore', fd, fd] }),
-                (err: NodeJS.ErrnoException) => err.code === 'ERR_INVALID_ARG_VALUE',
-            );
+            fs.readSync(input, Buffer.alloc(1), 0, 1, null);
+            fs.writeSync(fd, '<');
+            const args = ['-e', 'const fs = require("node:fs"); fs.writeSync(1, fs.readFileSync(0)); fs.writeSync(2, "!")'];
+            const sync = spawnSync(process.execPath, args, { stdio: [input, fd, { fd }] as never });
+            strictEqual(sync.status, 0, sync.error?.message);
+            deepStrictEqual(sync.output, [null, null, null]);
+            strictEqual(fs.readFileSync(logPath, 'utf8'), '<abc!');
+
+            const child = spawn(process.execPath, args, { stdio: [{ fd: input }, { fd }, fd] as never });
+            const closed = new Promise<number | null>((resolve, reject) => {
+                child.once('error', reject);
+                child.once('close', resolve);
+            });
+            deepStrictEqual(child.stdio, [null, null, null]);
+            strictEqual(await closed, 0);
+            fs.writeSync(fd, '>');
+            strictEqual(fs.readFileSync(logPath, 'utf8'), '<abc!!>');
+
+            const invalid = { stdio: ['ignore', 0x7ffffffe, 'ignore'] as ['ignore', number, 'ignore'] };
+            throws(() => spawn(process.execPath, args, invalid), { code: 'EBADF', syscall: 'spawn' });
+            const failed = spawnSync(process.execPath, args, invalid);
+            strictEqual(failed.status, null);
+            strictEqual((failed.error as NodeJS.ErrnoException)?.code, 'EBADF');
         } finally {
             fs.closeSync(fd);
+            fs.closeSync(input);
         }
     });
 });
 
 Deno.test({ name: 'child_process: stdio [0,1,2] still means inherit the parent fds', timeout: 20000 }, async () => {
-    // A number equal to its own slot index is the one numeric form that is
-    // genuinely correct, so it must keep working.
     const code = await new Promise<number | null>((resolve, reject) => {
         const child = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: [0, 1, 2] });
         strictEqual(child.stdout, null);
@@ -244,7 +262,7 @@ Deno.test({ name: 'child_process: stdio [0,1,2] still means inherit the parent f
 });
 
 Deno.test({ name: 'child_process: partial stdio arrays and overlapped keep stdout piped', timeout: 20000 }, async () => {
-    for (const stdio of [[], ['pipe'], ['pipe', 'pipe'], [null, null, null], [undefined, undefined, undefined], 'overlapped'] as never[]) {
+    for (const stdio of [[], ['pipe'], ['pipe', 'pipe'], [null, null, null], [undefined, undefined, undefined], [-1, -1, -1], 'overlapped'] as never[]) {
         const out = await new Promise<string>((resolve, reject) => {
             const child = spawn(process.execPath, ['-e', 'process.stdout.write("O")'], { stdio });
             ok(child.stdout, `stdout missing for stdio ${JSON.stringify(stdio)}`);
@@ -277,6 +295,22 @@ Deno.test({ name: 'child_process: extra fds beyond stderr are exposed by fd inde
 });
 
 // ── signals / lifetime ──────────────────────────────────────────────────────
+
+Deno.test({ name: 'child_process: unref allows beforeExit to ref and terminate a live child', ignore: isWindows, timeout: 15000 }, () => {
+    const result = spawnSync(process.execPath, ['-e', `
+        const child = require('node:child_process').spawn('/bin/sleep', ['3'], { stdio: 'ignore' });
+        child.once('error', error => { throw error; });
+        child.once('close', (code, signal) => console.log('close:' + (signal ?? code)));
+        process.once('beforeExit', () => {
+            console.log('before:' + child.exitCode);
+            child.ref();
+            child.kill('SIGTERM');
+        });
+        child.unref();
+    `], { encoding: 'utf8' });
+    strictEqual(result.status, 0, String(result.stderr));
+    strictEqual(result.stdout, 'before:null\nclose:SIGTERM\n');
+});
 
 // Windows supports only SIGQUIT/SIGTERM/SIGKILL/SIGINT in libuv's uv__kill;
 // everything else returns UV_ENOSYS. Node hides that by falling back to an
@@ -590,7 +624,7 @@ Deno.test({ name: 'child_process: env null becomes the string "null" and undefin
     strictEqual(r.stdout, 'false:true:null:ok');
 });
 
-Deno.test({ name: 'child_process: argv0 is honoured by the async spawn', timeout: 20000 }, async () => {
+Deno.test({ name: 'child_process: argv0 is honoured by both spawn paths', timeout: 20000 }, async () => {
     // The native async spawn reads "argv0" but the option was never forwarded,
     // so the child always reported the real exePath.
     const out = await new Promise<string>((resolve, reject) => {
@@ -601,4 +635,9 @@ Deno.test({ name: 'child_process: argv0 is honoured by the async spawn', timeout
         child.on('close', () => resolve(acc));
     });
     strictEqual(out, 'MYARGV0');
+    const sync = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.argv0))'], {
+        argv0: 'MYARGV0', encoding: 'utf8',
+    });
+    strictEqual(sync.status, 0, sync.error?.message);
+    strictEqual(sync.stdout, 'MYARGV0');
 });
