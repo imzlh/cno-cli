@@ -1,8 +1,10 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
 import { parseArgv } from '../../src/cli.ts';
+import { TaskRunner } from '../../src/tasks/index.ts';
 import { jsonLine, normalizedPath, outputOf, prepareCache, runCno } from '../_helpers/bun-cli.ts';
 import { writeCachedNpmPackage } from '../_helpers/npm-fixture.ts';
+import { withTaskLock } from '../_helpers/task.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
 Deno.test({ name: 'bun run: package-only discovery, lifecycle, cwd, argv and script/file precedence', timeout: 60000 }, async () => {
@@ -204,6 +206,55 @@ Deno.test({ name: 'bun run and exec: nested runtimes, inline shell, run config a
         const cache = join(root, 'cache');
         prepareCache(cache);
         await Deno.writeTextFile(join(root, 'bunfig.toml'), '[run]\nshell = "bun"\nsilent = true\nbun = true');
+        await Deno.writeTextFile(join(root, 'pipeline.ts'), `
+            const mode = Deno.args[0];
+            const deadline = setTimeout(() => Deno.exit(91), 5000);
+            try {
+                if (mode === 'produce') {
+                    while (true) {
+                        try { await Deno.stat('consumer-ready'); break; } catch (error) {
+                            if (!(error instanceof Deno.errors.NotFound)) throw error;
+                        }
+                        await new Promise(resolve => setTimeout(resolve, 5));
+                    }
+                    const block = Uint8Array.from({ length: 65536 }, (_, index) => index % 251);
+                    for (let count = 0; count < 48; count++) {
+                        let offset = 0;
+                        while (offset < block.length) offset += await Deno.stdout.write(block.subarray(offset));
+                    }
+                } else if (mode === 'consume' || mode === 'relay') {
+                    if (mode === 'consume') await Deno.writeTextFile('consumer-ready', 'ready');
+                    let size = 0;
+                    const buffer = new Uint8Array(32768);
+                    for (;;) {
+                        const length = await Deno.stdin.read(buffer);
+                        if (length === null) break;
+                        for (let index = 0; index < length; index++) {
+                            if (buffer[index] !== (size + index) % 65536 % 251) throw new Error('pipeline order changed');
+                        }
+                        size += length;
+                        if (mode === 'relay') {
+                            let offset = 0;
+                            while (offset < length) offset += await Deno.stdout.write(buffer.subarray(offset, length));
+                        }
+                    }
+                    if (mode === 'consume') console.log('BYTES:' + size);
+                } else if (mode === 'early') {
+                    try {
+                        const block = new Uint8Array(65536);
+                        for (;;) await Deno.stdout.write(block);
+                    } catch {
+                        await Deno.writeTextFile('producer-closed', 'closed');
+                    }
+                } else if (mode === 'empty') {
+                    console.log('EMPTY:' + await Deno.stdin.read(new Uint8Array(1)));
+                } else if (mode === 'state') {
+                    console.log('PIPE_STATE:' + JSON.stringify({ cwd: Deno.cwd(), keep: Deno.env.get('PIPE_KEEP') ?? null }));
+                }
+            } finally {
+                clearTimeout(deadline);
+            }
+        `);
         await Deno.writeTextFile(join(root, 'package.json'), JSON.stringify({ scripts: {
             parent: 'bun run leaf && bun ./main.ts', leaf: 'echo nested',
             vars: 'FROM_PARENT=ok bun ./main.ts "$npm_lifecycle_event"',
@@ -233,6 +284,38 @@ Deno.test({ name: 'bun run and exec: nested runtimes, inline shell, run config a
             strictEqual(child.code, 0, outputOf(child));
             deepStrictEqual(jsonLine(child, 'ENV:'), { shell: '', child: 'child', init: Deno.env.get('INIT_CWD') ?? null });
         }
+        const stream = 'bun ./pipeline.ts produce | bun ./pipeline.ts relay | bun ./pipeline.ts consume';
+        for (const shell of ['bun', 'system']) {
+            const streamed = await runCno(['bun', 'exec', '--shell', shell, stream], root, cache);
+            strictEqual(streamed.code, 0, outputOf(streamed));
+            strictEqual(streamed.stdout, 'BYTES:3145728\n', outputOf(streamed));
+            await Deno.remove(join(root, 'consumer-ready'));
+        }
+        const early = await runCno(['bun', 'exec', '--shell=bun', 'bun ./pipeline.ts early | exit 0'], root, cache);
+        strictEqual(early.code, 0, outputOf(early));
+        strictEqual(await Deno.readTextFile(join(root, 'producer-closed')), 'closed');
+        const failedTarget = await runCno(['bun', 'exec', '--shell=bun', 'bun ./pipeline.ts early | missing-cno-pipeline-command-12345 ; echo AFTER'], root, cache);
+        strictEqual(failedTarget.code, 0, outputOf(failedTarget));
+        strictEqual(failedTarget.stdout, 'AFTER\n', outputOf(failedTarget));
+        const redirected = await runCno(['bun', 'exec', '--shell=bun', 'echo hidden > hidden.txt | bun ./pipeline.ts empty'], root, cache);
+        strictEqual(redirected.code, 0, outputOf(redirected));
+        strictEqual(redirected.stdout, 'EMPTY:null\n', outputOf(redirected));
+        strictEqual(await Deno.readTextFile(join(root, 'hidden.txt')), 'hidden\n');
+        const isolated = await runCno(['bun', 'exec', '--shell=bun', 'cd sub | bun ./pipeline.ts state ; export PIPE_KEEP=changed | echo value ; bun ./pipeline.ts state'], root, cache, { PIPE_KEEP: 'original' });
+        strictEqual(isolated.code, 0, outputOf(isolated));
+        const states = isolated.stdout.split(/\r?\n/).filter(line => line.startsWith('PIPE_STATE:'))
+            .map(line => JSON.parse(line.slice('PIPE_STATE:'.length)));
+        deepStrictEqual(states.map(state => ({ cwd: normalizedPath(state.cwd), keep: state.keep })), [
+            { cwd: normalizedPath(root), keep: 'original' },
+            { cwd: normalizedPath(root), keep: 'original' },
+        ]);
+        const lastStatus = await runCno(['bun', 'exec', '--shell=bun', 'false | true ; true | exit 7'], root, cache);
+        strictEqual(lastStatus.code, 7, outputOf(lastStatus));
+        await withTaskLock('bun-pipeline-source', async (directory, lock) => {
+            const runner = new TaskRunner({}, directory, lock, { bun: { shell: 'bun', silent: true }, cacheDir: cache });
+            strictEqual(await runner.runEval(stream + ' > direct-pipeline.txt', [], root), 0);
+            strictEqual(await Deno.readTextFile(join(root, 'direct-pipeline.txt')), 'BYTES:3145728\n');
+        });
         const explicit = await runCno(['bun', '--env-file=explicit.env', 'child'], root, cache, { INIT_CWD: 'outside' });
         strictEqual(explicit.code, 0, outputOf(explicit));
         deepStrictEqual(jsonLine(explicit, 'ENV:'), { shell: 'explicit', child: 'explicit', init: 'outside' });

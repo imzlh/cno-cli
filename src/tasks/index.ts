@@ -26,7 +26,7 @@ const asyncfs = import.meta.use('asyncfs');
 const process = import.meta.use('process');
 const signals = import.meta.use('signals');
 const engine = import.meta.use('engine');
-const algorithm = import.meta.use('algorithm');
+const { errno } = import.meta.use('error');
 import.meta.use('streams');     // prerequires
 
 const taskTerminalSignalNames = [
@@ -577,9 +577,13 @@ async function runSystemShell(script: string, session: ShellSession, forwardedAr
     }
 }
 
-interface InternalCommandResult {
-    code: number;
-    stdout?: Uint8Array;
+interface InternalTaskCommand {
+    result: Promise<number>;
+    child?: CModuleProcess.ChildProcess;
+    stdin?: CModuleProcess.Pipe;
+    stdout?: CModuleProcess.Pipe | Uint8Array;
+    upstream?: CModuleProcess.Pipe;
+    exited: boolean;
 }
 
 function taskRedirectPath(cwd: string, target: string): string {
@@ -643,17 +647,6 @@ function resolveInternalTaskArgv(
     return binRunArgv(resolved, args, [`--lock-dir=${session.cwd}`, ...forwardedArgs], bun?.bun);
 }
 
-async function readTaskPipe(pipe: CModuleProcess.Pipe): Promise<Uint8Array> {
-    const chunks: Uint8Array[] = [];
-    const buffer = new Uint8Array(64 * 1024);
-    for (;;) {
-        const count = await pipe.read(buffer);
-        if (count === 0) break;
-        chunks.push(buffer.slice(0, count));
-    }
-    return chunks.length === 1 ? chunks[0] : algorithm.bytesConcat(chunks);
-}
-
 function runInternalTaskBuiltin(
     argv: string[],
     session: ShellSession,
@@ -670,57 +663,88 @@ function runInternalTaskBuiltin(
     return null;
 }
 
-async function executeInternalTaskCommand(
+function startInternalTaskCommand(
     command: TaskCommand,
-    input: Uint8Array | undefined,
+    pipedInput: boolean,
     capture: boolean,
     session: ShellSession,
     resolver: BinResolver,
     forwardedArgs: string[],
     bun?: BunfigRunOptions,
-): Promise<InternalCommandResult> {
+): InternalTaskCommand {
     const expanded = expandArgv(command, session.env);
     const { assignments, argv } = splitTaskAssignments(expanded);
+    const stage: InternalTaskCommand = { result: Promise.resolve(1), exited: false };
     try {
         const redirectFd = openTaskRedirect(command, session);
         try {
             if (argv.length === 0) {
                 Object.assign(session.env, assignments);
-                return { code: 0, stdout: capture ? new Uint8Array(0) : undefined };
+                stage.result = Promise.resolve(0);
+                return stage;
             }
 
-            // Redirected pipeline stages send EOF to the next command.
             const captureOutput = capture && redirectFd === undefined;
             const builtin = runInternalTaskBuiltin(argv, session);
             if (builtin) {
-                if (captureOutput) return { code: builtin.code, stdout: builtin.output };
-                if (builtin.output.byteLength > 0) fs.write(redirectFd ?? os.STDOUT_FILENO, builtin.output);
-                return { code: builtin.code, stdout: capture ? new Uint8Array(0) : undefined };
+                if (captureOutput) stage.stdout = builtin.output;
+                else if (builtin.output.byteLength > 0) fs.write(redirectFd ?? os.STDOUT_FILENO, builtin.output);
+                stage.result = Promise.resolve(builtin.code);
+                return stage;
             }
 
             const childEnv = { ...session.env, ...assignments };
             const concrete = resolveInternalTaskArgv(argv, resolver, session, forwardedArgs, bun);
             const child = process.spawn(concrete, {
-                stdin: input === undefined ? 'inherit' : 'pipe',
+                stdin: pipedInput ? 'pipe' : 'inherit',
                 stdout: captureOutput ? 'pipe' : redirectFd ?? 'inherit',
                 stderr: 'inherit',
                 env: childEnv,
                 cwd: session.cwd,
             });
-            const inputDone = input === undefined
-                ? Promise.resolve()
-                : child.stdin.write(input).then(() => child.stdin.shutdown());
-            const output = captureOutput
-                ? readTaskPipe(child.stdout)
-                : Promise.resolve(capture ? new Uint8Array(0) : undefined);
-            const [info, stdout] = await Promise.all([child.wait(), output, inputDone]);
-            return { code: taskExitCode(info), stdout };
+            stage.child = child;
+            if (pipedInput) stage.stdin = child.stdin;
+            if (captureOutput) stage.stdout = child.stdout;
+            stage.result = Promise.resolve().then(async () => {
+                const info = await child.wait();
+                stage.exited = true;
+                return taskExitCode(info);
+            }).finally(() => {
+                stage.stdin?.close();
+                stage.upstream?.close();
+            });
+            return stage;
         } finally {
             if (redirectFd !== undefined) fs.close(redirectFd);
         }
     } catch (e) {
         console.error(`[task] Command failed: ${expanded.join(' ') || '<redirection>'}\n  ${errMsg(e)}`);
-        return { code: 1, stdout: capture ? new Uint8Array(0) : undefined };
+        if (stage.child) stage.result = stage.result.then(() => 1);
+        return stage;
+    }
+}
+
+async function pumpTaskOutput(source: InternalTaskCommand['stdout'], target: InternalTaskCommand): Promise<void> {
+    const sink = target.stdin!;
+    try {
+        if (source instanceof Uint8Array) {
+            if (source.byteLength) await sink.write(source);
+        } else if (source) {
+            const buffer = new Uint8Array(64 * 1024);
+            for (;;) {
+                const count = await source.read(buffer);
+                if (count === 0) break;
+                await sink.write(buffer.subarray(0, count));
+            }
+        }
+        if (!target.exited) await sink.shutdown();
+    } catch (error) {
+        const code = error instanceof Error && 'code' in error ? error.code : undefined;
+        if (!target.exited && code !== errno.EPIPE && code !== errno.ECONNRESET &&
+            code !== errno.ENOTCONN && code !== errno.ESHUTDOWN) throw error;
+    } finally {
+        if (source && !(source instanceof Uint8Array)) source.close();
+        sink.close();
     }
 }
 
@@ -731,30 +755,51 @@ async function executeInternalTaskPipeline(
     forwardedArgs: string[],
     bun?: BunfigRunOptions,
 ): Promise<number> {
-    let input: Uint8Array | undefined;
-    let code = 0;
+    const stages: InternalTaskCommand[] = [];
+    const pumps: Promise<void>[] = [];
+    const reaping: Promise<unknown>[] = [];
     const isolatedStages = pipeline.commands.length > 1;
-    for (let i = 0; i < pipeline.commands.length; i++) {
-        const capture = i + 1 < pipeline.commands.length;
-        const stageSession: ShellSession = isolatedStages
-            ? {
-                cwd: session.cwd,
-                env: Object.assign(Object.create(null), session.env),
-                status: session.status,
-            }
-            : session;
-        const result = await executeInternalTaskCommand(
-            pipeline.commands[i]!, input, capture, stageSession, resolver, forwardedArgs, bun,
-        );
-        stageSession.status = code = result.code;
-        if (stageSession.exitCode !== undefined) {
-            if (!isolatedStages) return stageSession.exitCode;
-            delete stageSession.exitCode;
+    try {
+        for (let i = 0; i < pipeline.commands.length; i++) {
+            const capture = i + 1 < pipeline.commands.length;
+            const stageSession: ShellSession = isolatedStages
+                ? {
+                    cwd: session.cwd,
+                    env: Object.assign(Object.create(null), session.env),
+                    status: session.status,
+                }
+                : session;
+            stages.push(startInternalTaskCommand(
+                pipeline.commands[i]!, i > 0, capture, stageSession, resolver, forwardedArgs, bun,
+            ));
         }
-        input = result.stdout;
+        for (let index = 1; index < stages.length; index++) {
+            const source = stages[index - 1]!.stdout;
+            const target = stages[index]!;
+            if (source && !(source instanceof Uint8Array)) {
+                if (target.stdin) target.upstream = source;
+                else source.close();
+            }
+            if (target.stdin) pumps.push(pumpTaskOutput(source, target));
+        }
+        const [codes] = await Promise.all([Promise.all(stages.map(stage => stage.result)), ...pumps]);
+        session.status = codes[codes.length - 1] ?? 0;
+        return isolatedStages ? session.status : session.exitCode ?? session.status;
+    } catch (error) {
+        console.error('[task] Pipeline failed: ' + errMsg(error));
+        for (const stage of stages) {
+            if (stage.exited) continue;
+            try { stage.child?.kill(signals.signals.SIGKILL); } catch {}
+            if (stage.child) reaping.push(Promise.resolve().then(() => stage.child!.wait()));
+        }
+        return session.status = 1;
+    } finally {
+        for (const stage of stages) {
+            stage.stdin?.close();
+            if (stage.stdout && !(stage.stdout instanceof Uint8Array)) stage.stdout.close();
+        }
+        await Promise.allSettled([...stages.map(stage => stage.result), ...pumps, ...reaping]);
     }
-    session.status = code;
-    return code;
 }
 
 async function executeInternalTaskShell(
