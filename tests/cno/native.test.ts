@@ -156,6 +156,9 @@ Deno.test('CNO native text: iconv encoder decoder streaming and conversion seman
     deepStrictEqual([...gbk], [0xc4, 0xe3, 0xba, 0xc3]);
     strictEqual(new text.Decoder('GBK').decode(gbk), '\u4f60\u597d');
     strictEqual(text.convert('GBK', 'UTF-8', gbk), '\u4f60\u597d');
+    deepStrictEqual(new text.Encoder('x-gbk').encode('　你好'), bytes(0xa1, 0xa1, ...gbk));
+    deepStrictEqual(text.convert('UTF-16LE', 'GBK', bytes(0x60, 0x4f, 0x7d, 0x59, 0x41)), bytes(...gbk, 0x3f));
+    deepStrictEqual(text.convert('utf-8', 'cp936', bytes(0xe2, 0x82, 0x41, 0xf0, 0x9f)), bytes(0x3f, 0x41, 0x3f));
 
     const shiftJis = new text.Decoder('Shift_JIS');
     strictEqual(shiftJis.decode(bytes(0x82), { stream: true }), '');
