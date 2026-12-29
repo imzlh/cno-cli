@@ -30,6 +30,9 @@
 - Recent HTTP/HTTPS response cleanup, Bun MIME generation, and worker endpoint
   lifecycle commits pass the refreshed staged focused suite: Bun MIME,
   Node HTTP client/pending-response/framing, HTTPS, and worker files pass 7/7.
+- REPL raw input now feeds bytes directly to the editor instead of allocating a
+  one-byte subarray for each character; the Node-hosted lifecycle file passes
+  13/13.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 
