@@ -94,6 +94,51 @@ Deno.test('util: isDeepStrictEqual compares nested built-in values', () => {
     strictEqual(isDeepStrictEqual({ a: 1 }, { a: 2 }), false);
     strictEqual(isDeepStrictEqual(new Set([1, 2]), new Set([2, 1])), true);
     strictEqual(isDeepStrictEqual(new Map([[1, 'a']]), new Map([[1, 'b']])), false);
+
+    for (const createValue of [() => ({}), () => new Uint8Array([1, 2])]) {
+        const symbol = Symbol('enumerable key');
+        const actual = Object.assign(createValue(), { first: 1, [symbol]: { value: 2 }, last: 3 });
+        const expected = Object.assign(createValue(), { last: 3, [symbol]: { value: 2 }, first: 1 });
+        strictEqual(isDeepStrictEqual(actual, expected), true);
+        expected[symbol].value = 4;
+        strictEqual(isDeepStrictEqual(actual, expected), false);
+        Reflect.deleteProperty(expected, symbol);
+        Object.defineProperty(expected, Symbol('enumerable key'), { value: { value: 2 }, enumerable: true });
+        strictEqual(isDeepStrictEqual(actual, expected), false);
+
+        const reads: string[] = [];
+        const left = createValue();
+        const right = createValue();
+        Object.defineProperties(left, {
+            first: { enumerable: true, get() { reads.push('left.first'); Reflect.deleteProperty(right, 'last'); return 1; } },
+            last: { enumerable: true, get() { reads.push('left.last'); return undefined; } },
+        });
+        Object.defineProperties(right, {
+            first: { enumerable: true, get() { reads.push('right.first'); return 1; } },
+            last: { configurable: true, enumerable: true, get() { reads.push('right.last'); return undefined; } },
+        });
+        strictEqual(isDeepStrictEqual(left, right), true);
+        deepStrictEqual(reads, ['left.first', 'right.first', 'left.last']);
+
+        const sentinel = new Error('property read failed');
+        const throwing = Object.defineProperty(createValue(), 'value', { enumerable: true, get() { throw sentinel; } });
+        throws(() => isDeepStrictEqual(throwing, Object.assign(createValue(), { value: 1 })), error => error === sentinel);
+    }
+
+    const actualCycle: Record<string, unknown> = {};
+    const expectedCycle: Record<string, unknown> = {};
+    actualCycle.self = actualCycle;
+    expectedCycle.self = expectedCycle;
+    strictEqual(isDeepStrictEqual(actualCycle, expectedCycle), true);
+    expectedCycle.self = { self: expectedCycle };
+    strictEqual(isDeepStrictEqual(actualCycle, expectedCycle), false);
+
+    const entries = Array.from({ length: 2048 }, (_, index) => [`key_${index}`, { value: index }] as const);
+    const actualWide = Object.fromEntries(entries);
+    const expectedWide = Object.fromEntries(entries.toReversed().map(([key, value]) => [key, { ...value }]));
+    strictEqual(isDeepStrictEqual(actualWide, expectedWide), true);
+    expectedWide.key_2047.value = -1;
+    strictEqual(isDeepStrictEqual(actualWide, expectedWide), false);
 });
 
 Deno.test('util: inherits wires prototype chain and super_ marker', () => {
