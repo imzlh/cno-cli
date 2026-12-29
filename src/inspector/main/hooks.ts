@@ -62,6 +62,13 @@ const { inspectorPreviewBodyBytes, maxPendingBodyBytes } = getTierLimits()
 const MAX_COMPLETED_BODIES = 50
 const CONSOLE_HOOK_OFFSET = 4
 
+interface ScriptRecord {
+	sourcePath: string
+	normalizedSpecPath: string
+	normalizedSourcePath: string
+	url?: string
+}
+
 interface BodyBufferState {
 	chunks: Uint8Array[]
 	total: number
@@ -102,7 +109,7 @@ type ConsoleMethod = (...args: never[]) => void
 export class Hooks {
 	private readonly pendingIntercepts = new Map<string, (result: InterceptResult | null) => void>()
 	private readonly installedBindings = new Set<string>()
-	private readonly scriptSourcePaths = new Map<string, string>()
+	private readonly scripts = new Map<string, ScriptRecord>()
 	// Chunks accumulate here until the Done event, which carries the whole body;
 	// per-chunk pipe writes saturate the socket buffer.
 	private readonly bodySources = {
@@ -116,8 +123,13 @@ export class Hooks {
 
 	readonly scriptInitHook = (specPath: string, info: ModuleInfo): void => {
 		const sourcePath = info.localPath || specPath
-		this.scriptSourcePaths.set(specPath, sourcePath)
-		const url = devtoolsScriptUrl(specPath, sourcePath)
+		const script: ScriptRecord = {
+			sourcePath,
+			normalizedSpecPath: normalizeScriptPath(specPath),
+			normalizedSourcePath: normalizeScriptPath(sourcePath),
+		}
+		this.scripts.set(specPath, script)
+		const url = script.url = devtoolsScriptUrl(specPath, sourcePath)
 		const str = readScriptText(sourcePath)
 		const length = str.length
 		const endLine = (str.match(/\n/g) ?? []).length
@@ -153,12 +165,13 @@ export class Hooks {
 
 	// ── script ──────────────────────────────────────────────────────
 	getScriptSource(scriptId: string): string {
-		const direct = this.scriptSourcePaths.get(scriptId)
-		if (direct) return readScriptText(direct)
+		const direct = this.scripts.get(scriptId)
+		if (direct?.sourcePath) return readScriptText(direct.sourcePath)
 		const normalized = normalizeScriptPath(scriptId)
-		for (const [specPath, sourcePath] of this.scriptSourcePaths) {
-			if (sameScriptPath(specPath, normalized) || sameScriptPath(sourcePath, normalized)) {
-				return readScriptText(sourcePath)
+		for (const [specPath, script] of this.scripts) {
+			if (specPath === normalized || script.sourcePath === normalized ||
+				script.normalizedSpecPath === normalized || script.normalizedSourcePath === normalized) {
+				return readScriptText(script.sourcePath)
 			}
 		}
 		return readScriptText(scriptId)
@@ -166,9 +179,11 @@ export class Hooks {
 
 	/** Map a physical file to the scriptId/url announced via scriptParsed. */
 	frameLocationFor(file: string): { scriptId: string; url: string } {
-		for (const [specPath, sourcePath] of this.scriptSourcePaths) {
-			if (sameScriptPath(file, specPath) || sameScriptPath(file, sourcePath)) {
-				return { scriptId: specPath, url: devtoolsScriptUrl(specPath, sourcePath) }
+		const normalized = normalizeScriptPath(file)
+		for (const [specPath, script] of this.scripts) {
+			if (file === specPath || file === script.sourcePath ||
+				script.normalizedSpecPath === normalized || script.normalizedSourcePath === normalized) {
+				return { scriptId: specPath, url: script.url ?? devtoolsScriptUrl(specPath, script.sourcePath) }
 			}
 		}
 		return { scriptId: file, url: devtoolsScriptUrl(file, file) }
@@ -455,7 +470,7 @@ export class Hooks {
 			try { this.removeBinding(name) } catch (error) { errors.push(error) }
 		}
 		this.installedBindings.clear()
-		this.scriptSourcePaths.clear()
+		this.scripts.clear()
 		for (const state of Object.values(this.bodySources)) {
 			state.buffers.clear()
 			state.totals.clear()
@@ -666,10 +681,6 @@ function jsrDevtoolsUrl(specPath: string): string {
 function npmDevtoolsUrl(specPath: string): string {
 	const rest = specPath.slice(4).replace(/^\/+/, '')
 	return `npm://registry/${encodePath(rest)}`
-}
-
-function sameScriptPath(a: string, b: string): boolean {
-	return a === b || normalizeScriptPath(a) === normalizeScriptPath(b)
 }
 
 function encodePath(path: string): string {

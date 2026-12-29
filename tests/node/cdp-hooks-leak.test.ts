@@ -1,9 +1,13 @@
-import { ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Hooks } from '../../src/inspector/main/hooks';
 import { getFetchInterceptHook } from '../../cno/src/utils/network-hooks';
-import { WorkerEvent } from '../../src/inspector/shared/wire';
+import { WorkerEvent, type ScriptParsedPayload } from '../../src/inspector/shared/wire';
 import type { MainEndpoint } from '../../src/inspector/transport/main-endpoint';
 import type { Serializer } from '../../src/inspector/main/remote-object';
+import { withTempDir } from '../_helpers/temp.ts';
 
 interface BodySourceState {
     live: Set<string>;
@@ -143,14 +147,76 @@ Deno.test('hooks: a double console install still tears down cleanly', () => {
         'teardown must restore the REAL console.log, not a surviving wrapper');
 });
 
-Deno.test('hooks: side maps are cleared by teardown', () => {
-    const { hooks, priv } = newHooks();
-    for (let i = 0; i < 100; i++) hooks.enableStreamingForRequest(`d-${i}`, 'fetch');
-    const before = priv.bodySources.fetch.live.size;
-    hooks.teardown();
-    strictEqual(before, 100);
-    strictEqual(priv.bodySources.fetch.live.size, 0, 'teardown clears the side maps');
-    strictEqual(priv.streamRegisteredAt.size, 0, 'and the timestamp map');
+Deno.test('hooks: script aliases retain source ownership and teardown clears owned state', async () => {
+    await withTempDir('inspector-scripts', root => {
+        const { hooks, priv } = newHooks();
+        const emitted: ScriptParsedPayload[] = [];
+        const endpoint = Reflect.get(hooks, 'endpoint') as MainEndpoint;
+        endpoint.emit = (event, payload) => {
+            if (event === WorkerEvent.ScriptParsed) emitted.push(payload as ScriptParsedPayload);
+            return true;
+        };
+        const first = join(root, 'first source.ts');
+        const second = join(root, 'second.ts');
+        const replacement = join(root, 'replacement.ts');
+        const unknown = join(root, 'unknown.ts');
+        const missing = join(root, 'missing.ts');
+        for (const [source, text] of [[first, 'first'], [second, 'second'], [replacement, 'replacement'], [unknown, 'unknown']]) {
+            writeFileSync(source, text);
+        }
+        const register = (specPath: string, localPath: string) => {
+            hooks.scriptInitHook(specPath, { specPath, localPath, fileKind: 'source' });
+        };
+        try {
+            const canonical = 'npm:pkg@1/entry.ts';
+            register(canonical, first);
+            register(first, second);
+            strictEqual(hooks.getScriptSource(first), 'second');
+            deepStrictEqual(hooks.frameLocationFor(first), { scriptId: canonical, url: 'npm://registry/pkg%401/entry.ts' });
+            const firstUrl = pathToFileURL(first).href;
+            strictEqual(hooks.getScriptSource(firstUrl), 'first');
+            strictEqual(hooks.frameLocationFor(firstUrl).scriptId, canonical);
+            const packageId = 'jsr:@scope/pkg@1.2.3/mod.ts';
+            register(packageId, replacement);
+            deepStrictEqual(hooks.frameLocationFor(replacement), { scriptId: packageId, url: 'https://jsr.io/@scope/pkg/1.2.3/mod.ts' });
+            register(canonical, replacement);
+            strictEqual(hooks.getScriptSource(canonical), 'replacement');
+            strictEqual(hooks.frameLocationFor(replacement).scriptId, canonical);
+            strictEqual(hooks.frameLocationFor(first).scriptId, first);
+            strictEqual(hooks.getScriptSource(firstUrl), 'second');
+            register(first, replacement);
+            deepStrictEqual(hooks.frameLocationFor(first), { scriptId: first, url: pathToFileURL(replacement).href });
+            writeFileSync(replacement, 'updated');
+            strictEqual(hooks.getScriptSource(canonical), 'updated');
+            strictEqual(hooks.getScriptSource(unknown), 'unknown');
+            strictEqual(hooks.getScriptSource(missing), '');
+            const driveId = 'npm:pkg@1/drive.ts';
+            register(driveId, ['c:', 'work', 'source.ts'].join(String.fromCharCode(92)));
+            strictEqual(hooks.frameLocationFor('C:/work/source.ts').scriptId, driveId);
+            register('', '');
+            deepStrictEqual(hooks.frameLocationFor(''), { scriptId: '', url: '' });
+            strictEqual(hooks.getScriptSource(''), '');
+            strictEqual(emitted[0].scriptId, canonical);
+            strictEqual(emitted[0].sourcePath, first);
+            strictEqual(emitted[0].length, 5);
+            const invalidId = 'npm:pkg@1/\ud800.ts';
+            throws(() => register(invalidId, first), URIError);
+            strictEqual(hooks.getScriptSource(invalidId), 'first');
+            throws(() => hooks.frameLocationFor(invalidId), URIError);
+            for (let index = 0; index < 100; index++) hooks.enableStreamingForRequest(`d-${index}`, 'fetch');
+            strictEqual(priv.bodySources.fetch.live.size, 100);
+            hooks.teardown();
+            strictEqual(priv.bodySources.fetch.live.size, 0);
+            strictEqual(priv.streamRegisteredAt.size, 0);
+            strictEqual(hooks.getScriptSource(canonical), '');
+            strictEqual(hooks.getScriptSource(first), 'first');
+            deepStrictEqual(hooks.frameLocationFor(replacement), { scriptId: replacement, url: pathToFileURL(replacement).href });
+            strictEqual(hooks.getScriptSource(invalidId), '');
+            throws(() => hooks.frameLocationFor(invalidId), URIError);
+        } finally {
+            hooks.teardown();
+        }
+    });
 });
 
 Deno.test('hooks: releasing pending interceptions resumes every request exactly once', () => {
