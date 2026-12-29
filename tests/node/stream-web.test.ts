@@ -440,7 +440,7 @@ Deno.test('stream.web: writableFromWeb preserves lifecycle ownership and destroy
     }
 });
 
-Deno.test('stream.web: writableToWeb forwards byte inputs and drains delayed Node writes', async () => {
+Deno.test('stream.web: writableToWeb owns Node lifecycle and backpressure', async () => {
     strictEqual(Writable.toWeb, streamWeb.writableToWeb);
     const chunks: string[] = [];
     const nodeWritable = new Writable({
@@ -463,6 +463,161 @@ Deno.test('stream.web: writableToWeb forwards byte inputs and drains delayed Nod
         .pipeTo(webWritable);
 
     deepStrictEqual(chunks, ['A', 'b', 'line1', 'line2', 'line3']);
+
+    const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+    const listenerCounts = (source: Writable) => ['drain', 'finish', 'close'].map(event => source.listenerCount(event));
+    const isAbort = (error: unknown): boolean => error instanceof Error && error.name === 'AbortError';
+    const completed = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+    const attached: unknown[] = [];
+    completed.on('newListener', event => attached.push(event));
+    const repeatedWriter = Writable.toWeb(completed).getWriter();
+    const listeners = attached.length;
+    for (let index = 0; index < 64; index++) await repeatedWriter.write('x');
+    strictEqual(attached.length, listeners);
+    deepStrictEqual(listenerCounts(completed), [1, 1, 1]);
+    await withTimeout(repeatedWriter.close(), 1000, 'repeated writes complete');
+    await repeatedWriter.closed;
+    deepStrictEqual(listenerCounts(completed), [0, 0, 0]);
+    strictEqual(completed.listenerCount('error'), 1);
+    repeatedWriter.releaseLock();
+
+    for (const reason of [new Error('idle writable failed'), 'string failure', 0, false]) {
+        const source = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+        const adapted = Writable.toWeb(source);
+        source.emit('error', reason);
+        const idleWriter = adapted.getWriter();
+        await rejects(withTimeout(idleWriter.closed, 1000, 'idle writable error'), error => error === reason);
+        deepStrictEqual(listenerCounts(source), [0, 0, 0]);
+        idleWriter.releaseLock();
+        source.destroy();
+    }
+
+    {
+        let finishWrite!: (error?: Error | null) => void;
+        const source = new Writable({ write(_chunk, _encoding, callback) { finishWrite = callback; } });
+        const acceptedWriter = Writable.toWeb(source).getWriter();
+        const reason = new Error('accepted write later failed');
+        const closed = rejects(acceptedWriter.closed, error => error === reason);
+        await withTimeout(acceptedWriter.write('accepted'), 1000, 'write acceptance before callback');
+        finishWrite(reason);
+        await withTimeout(closed, 1000, 'accepted write failure');
+        deepStrictEqual(listenerCounts(source), [0, 0, 0]);
+        acceptedWriter.releaseLock();
+    }
+
+    for (const terminal of ['drain', 'error', 'close', 'silent-close', 'external-end'] as const) {
+        const entered = Promise.withResolvers<void>();
+        let finishWrite!: (error?: Error | null) => void;
+        const source = new Writable({
+            highWaterMark: 1,
+            emitClose: terminal !== 'silent-close',
+            write(_chunk, _encoding, callback) { finishWrite = callback; entered.resolve(); },
+        });
+        const blockedWriter = Writable.toWeb(source).getWriter();
+        const reason = new Error('blocked write failed');
+        const expected = terminal === 'error' ? (error: unknown) => error === reason : isAbort;
+        const closed = terminal === 'drain' ? blockedWriter.closed : rejects(blockedWriter.closed, expected);
+        let settled = false;
+        const writing = blockedWriter.write('blocked');
+        void writing.then(() => { settled = true; }, () => { settled = true; });
+        const outcome = terminal === 'drain' ? writing : rejects(writing, expected);
+        await withTimeout(entered.promise, 1000, terminal);
+        await turn();
+        strictEqual(settled, false);
+        if (terminal === 'drain') finishWrite();
+        else if (terminal === 'external-end') { source.end(); finishWrite(); }
+        else source.destroy(terminal === 'error' ? reason : undefined);
+        await withTimeout(outcome, 1000, terminal);
+        if (terminal === 'drain') await blockedWriter.close();
+        await withTimeout(closed, 1000, terminal + ' closed');
+        deepStrictEqual(listenerCounts(source), [0, 0, 0]);
+        blockedWriter.releaseLock();
+    }
+
+    for (const phase of ['final', 'destroy-success', 'destroy-error'] as const) {
+        const entered = Promise.withResolvers<void>();
+        let finishDestroy!: (error?: Error | null) => void;
+        const reason = new Error(phase);
+        const source = new Writable({
+            write(_chunk, _encoding, callback) { callback(); },
+            final(callback) { callback(phase === 'final' ? reason : undefined); },
+            destroy(error, callback) {
+                if (phase === 'final') callback(error);
+                else { finishDestroy = callback; entered.resolve(); }
+            },
+        });
+        const closingWriter = Writable.toWeb(source).getWriter();
+        const closed = phase === 'destroy-success' ? closingWriter.closed : rejects(closingWriter.closed, error => error === reason);
+        let settled = false;
+        const closing = closingWriter.close();
+        void closing.then(() => { settled = true; }, () => { settled = true; });
+        const outcome = phase === 'destroy-success' ? closing : rejects(closing, error => error === reason);
+        if (phase !== 'final') {
+            await withTimeout(entered.promise, 1000, phase);
+            await turn();
+            strictEqual(settled, false);
+            finishDestroy(phase === 'destroy-error' ? reason : undefined);
+        }
+        await withTimeout(outcome, 1000, phase);
+        await withTimeout(closed, 1000, phase + ' closed');
+        deepStrictEqual(listenerCounts(source), [0, 0, 0]);
+        closingWriter.releaseLock();
+    }
+
+    const external = new Writable({ autoDestroy: false, write(_chunk, _encoding, callback) { callback(); } });
+    const externalWriter = Writable.toWeb(external).getWriter();
+    const externalClosed = rejects(externalWriter.closed, isAbort);
+    external.end();
+    await withTimeout(externalClosed, 1000, 'unsolicited finish');
+    externalWriter.releaseLock();
+    external.destroy();
+
+    const disabledOptions = { writable: false, read() {} };
+    const disabled = new Duplex(disabledOptions);
+    const destroyed = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+    destroyed.destroy();
+    for (const source of [completed, destroyed, disabled]) {
+        const before = listenerCounts(source);
+        for (let index = 0; index < 3; index++) {
+            const closedWriter = Writable.toWeb(source).getWriter();
+            await withTimeout(closedWriter.closed, 1000, 'already unwritable');
+            await rejects(closedWriter.write('unwritable'), TypeError);
+            closedWriter.releaseLock();
+        }
+        deepStrictEqual(listenerCounts(source), before);
+    }
+    disabled.destroy();
+    for (const invalid of [null, {}, { write() {}, on() {} }]) {
+        throws(() => Writable.toWeb(invalid as unknown as Writable), { code: 'ERR_INVALID_ARG_TYPE' });
+    }
+
+    const halfOpen = new Duplex({ read() {}, write(_chunk, _encoding, callback) { callback(); } });
+    const halfWriter = Duplex.toWeb(halfOpen).writable.getWriter();
+    await withTimeout(halfWriter.close(), 1000, 'writable half completion');
+    strictEqual(halfOpen.destroyed, false);
+    strictEqual(halfOpen.readable, true);
+    halfWriter.releaseLock();
+    halfOpen.destroy();
+
+    {
+        const reason = new Error('abort writable bridge');
+        let received: unknown;
+        let finishDestroy!: (error?: Error | null) => void;
+        const source = new Writable({
+            write(_chunk, _encoding, callback) { callback(); },
+            destroy(error, callback) { received = error; finishDestroy = callback; },
+        });
+        const abortWriter = Writable.toWeb(source).getWriter();
+        const closed = rejects(abortWriter.closed, error => error === reason);
+        await withTimeout(abortWriter.abort(reason), 1000, 'abort before delayed destroy');
+        strictEqual(received, reason);
+        strictEqual(source.closed, false);
+        finishDestroy(reason);
+        await withTimeout(closed, 1000, 'aborted writer');
+        await turn();
+        deepStrictEqual(listenerCounts(source), [0, 0, 0]);
+        abortWriter.releaseLock();
+    }
 });
 
 Deno.test('stream.web: duplexFromWeb bridges a TransformStream', async () => {
