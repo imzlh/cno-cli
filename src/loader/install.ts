@@ -74,7 +74,7 @@ function* resolvePlan(
 ): Flow<InstallPlan> {
     const { frozen, groups, mode } = options;
     const packages = new Map<string, PackageNode>();
-    const queue: InstallNode[] = [root];
+    let queue: InstallNode[] = [root];
     const failed: InstallNode[] = [];
 
     function* resolve(parent: InstallNode, edge: InstallEdge): Flow<void> {
@@ -116,8 +116,10 @@ function* resolvePlan(
     }
 
     while (queue.length) {
+        const layer = queue;
+        queue = [];
         const flows: Flow<void>[] = [];
-        for (const parent of queue.splice(0)) {
+        for (const parent of layer) {
             for (const edge of parent.edges) flows.push(resolve(parent, edge));
         }
         yield { type: StepType.FLOW_ALL, flows, concurrency: npm.packageInstallConcurrency() };

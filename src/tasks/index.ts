@@ -12,6 +12,7 @@ import { applyShellBuiltin, shellBuiltinNeedsShell, type ShellSession } from './
 import { findProjectRoot, PACKAGE_MANIFESTS } from '../../cts/src/config';
 import { LockStore } from '../../cts/src/lock';
 import { supportsOptionalPackage } from '../../cts/src/resolve/dependencies';
+import { registryStoreVersions, type StoreListings } from '../../cts/src/resolve/npm-store';
 import { getBinMap, getLookupBinMap, readPkgFresh, resolvePackageBinPath } from '../../cts/src/resolve/pkg';
 import { readEnv } from '../../cts/src/utils/env';
 import type { BunfigRunOptions } from '../bunfig';
@@ -103,6 +104,7 @@ export function binRunArgv(
 export class BinResolver {
     private readonly cacheDir?: string;
     private readonly bun: boolean;
+    private readonly globalBinPackages = new Map<string, ReturnType<typeof readPkgFresh>>();
 
     constructor(private lockStore?: LockStore, opts: { cacheDir?: string; bun?: boolean } = {}) {
         this.cacheDir = opts.cacheDir;
@@ -214,12 +216,25 @@ export class BinResolver {
         const pkg = readPkgFresh(pkgDir);
         if (!pkg) return null;
 
-        // Prefer a direct package-name match first, then scan the rest for custom bin names.
         const cacheDir = resolveCacheDir(this.cacheDir);
+        const listings: StoreListings = new Map();
+        const groups = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies];
         for (const directOnly of [true, false]) {
-            for (const deps of [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies]) {
-                const bin = findCachedBinInDeps(name, cacheDir, deps, directOnly, this.bun && deps === pkg.optionalDependencies);
-                if (bin) return bin;
+            for (const deps of groups) {
+                if (!deps) continue;
+                for (const key of directOnly ? [name] : Object.keys(deps)) {
+                    if (!directOnly && key === name) continue;
+                    const range = deps[key];
+                    if (typeof range !== 'string' || !range) continue;
+                    const target = npmDepTarget(key, range);
+                    const dir = findCachedPackageDir(cacheDir, target.name, target.range, listings);
+                    if (!dir) continue;
+                    const manifest = readPkgFresh(dir);
+                    if (!manifest || (this.bun && deps === pkg.optionalDependencies && !supportsOptionalPackage(target.name, manifest))) continue;
+                    const entry = getLookupBinMap(manifest)[name];
+                    const path = entry && resolvePackageBinPath(dir, entry);
+                    if (path) return path;
+                }
             }
         }
         return null;
@@ -227,39 +242,45 @@ export class BinResolver {
 
     resolveCachedGlobalBin(name: string): ResolvedBin | null {
         const npmDir = joinPaths(resolveCacheDir(this.cacheDir), 'npm');
-        let entries: string[] = [];
+        let bestVersion: string | undefined;
+        let bestPath: string | undefined;
+        const consider = (dir: string) => {
+            const pkg = this.globalBinPackages.has(dir)
+                ? this.globalBinPackages.get(dir)!
+                : readPkgFresh(dir);
+            if (!this.globalBinPackages.has(dir)) this.globalBinPackages.set(dir, pkg);
+            if (!pkg?.bin) return;
+            const target = getBinMap(pkg)[name];
+            if (!target) return;
+            const version = String(pkg.version ?? '0.0.0');
+            if (bestVersion !== undefined && compareVersions(version, bestVersion) < 0) return;
+            const entry = resolvePackageBinPath(dir, target);
+            if (!entry) return;
+            bestPath = entry;
+            bestVersion = version;
+        };
+
+        let entries: string[];
         try {
             entries = fs.readdir(npmDir);
         } catch {
             return null;
         }
-
-        const matches: Array<{ version: string; path: string }> = [];
         for (const entry of entries) {
-            if (entry.startsWith('@')) {
-                let scoped: string[] = [];
-                try {
-                    scoped = fs.readdir(joinPaths(npmDir, entry));
-                } catch {
-                    continue;
-                }
-                for (const child of scoped) this.collectCachedBinMatch(name, joinPaths(npmDir, entry, child), matches);
-            } else {
-                this.collectCachedBinMatch(name, joinPaths(npmDir, entry), matches);
+            const dir = joinPaths(npmDir, entry);
+            if (!entry.startsWith('@')) {
+                consider(dir);
+                continue;
             }
+            let scoped: string[];
+            try {
+                scoped = fs.readdir(dir);
+            } catch {
+                continue;
+            }
+            for (const child of scoped) consider(joinPaths(dir, child));
         }
-        if (!matches.length) return null;
-        matches.sort((a, b) => compareVersions(a.version, b.version));
-        return this.resolveEntry(matches[matches.length - 1]!.path);
-    }
-
-    private collectCachedBinMatch(name: string, dir: string, matches: Array<{ version: string; path: string }>): void {
-        const pkg = readPkgFresh(dir);
-        if (!pkg) return;
-        const relPath = getBinMap(pkg)[name];
-        if (!relPath) return;
-        const absPath = resolvePackageBinPath(dir, relPath);
-        if (absPath) matches.push({ version: String(pkg.version ?? '0.0.0'), path: absPath });
+        return bestPath ? this.resolveEntry(bestPath) : null;
     }
 
     /** Unwrap .cmd/sh bin to JS entry; else run via shell. */
@@ -406,75 +427,26 @@ function readUrlRangePin(npmDir: string, name: string, url: string): string | nu
     }
 }
 
-export function findCachedPackageDir(cacheDir: string, pkgName: string, range: string): string | null {
+export function findCachedPackageDir(cacheDir: string, pkgName: string, range: string, listings?: StoreListings): string | null {
+    if (!isValidNpmPackageName(pkgName)) return null;
     const npmDir = joinPaths(cacheDir, 'npm');
-    const slash = pkgName.indexOf('/');
-    const scoped = pkgName.startsWith('@') && slash !== -1;
-    const baseDir = scoped ? joinPaths(npmDir, pkgName.slice(0, slash)) : npmDir;
-    const leaf = scoped ? pkgName.slice(slash + 1) : pkgName;
-    // Opaque: only pin / exact store tag — never semver against a URL string.
-    if (isOpaqueNpmDependencyRange(range)) {
-        const pinned = readUrlRangePin(npmDir, pkgName, range);
-        if (pinned) {
-            const pinnedDir = joinPaths(baseDir, `${leaf}@${pinned}`);
-            if (fs.exists(joinPaths(pinnedDir, 'package.json'))) return pinnedDir;
-        }
-        return null;
-    }
-
-    const exactDir = joinPaths(baseDir, `${leaf}@${range}`);
+    const opaque = isOpaqueNpmDependencyRange(range);
+    const exact = opaque ? readUrlRangePin(npmDir, pkgName, range) : range;
+    if (exact === null) return null;
+    const prefix = joinPaths(npmDir, pkgName) + '@';
+    const exactDir = prefix + exact;
     if (fs.exists(joinPaths(exactDir, 'package.json'))) return exactDir;
+    if (opaque) return null;
 
-    let entries: string[] = [];
-    try {
-        entries = fs.readdir(baseDir);
-    } catch {
-        return null;
-    }
-    const prefix = `${leaf}@`;
-    const versions: string[] = [];
-    for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i];
-        if (entry !== undefined &&
-            entry.startsWith(prefix) &&
-            fs.exists(joinPaths(baseDir, entry, 'package.json'))) {
-            versions.push(entry.slice(prefix.length));
-        }
-    }
-    if (!versions.length) return null;
+    const versions = registryStoreVersions(npmDir, pkgName, listings ?? new Map());
+    const select = !range || range === 'latest' || range === '*' ? latestVersion : matchLatestVersion;
+    const best = select(versions, range);
+    if (!best) return null;
+    if (fs.exists(joinPaths(prefix + best, 'package.json'))) return prefix + best;
 
-    const resolved = (!range || range === 'latest' || range === '*')
-        ? latestVersion(versions)
-        : matchLatestVersion(versions, range) ?? (versions.includes(range) ? range : null);
-    if (!resolved) return null;
-
-    const resolvedDir = joinPaths(baseDir, `${leaf}@${resolved}`);
-    return fs.exists(joinPaths(resolvedDir, 'package.json')) ? resolvedDir : null;
-}
-
-function findCachedBinInDeps(
-    binName: string,
-    cacheDir: string,
-    deps: Record<string, string> | undefined,
-    directOnly: boolean,
-    optional: boolean,
-): string | null {
-    if (!deps) return null;
-    for (const pkgName in deps) {
-        if (directOnly !== (pkgName === binName)) continue;
-        const range = deps[pkgName];
-        if (typeof range !== 'string' || !range) continue;
-        const dependency = npmDepTarget(pkgName, range);
-        const installedDir = findCachedPackageDir(cacheDir, dependency.name, dependency.range);
-        if (!installedDir) continue;
-        const cachedPkg = readPkgFresh(installedDir);
-        if (!cachedPkg || (optional && !supportsOptionalPackage(dependency.name, cachedPkg))) continue;
-        const relPath = getLookupBinMap(cachedPkg)[binName];
-        if (!relPath) continue;
-        const absPath = resolvePackageBinPath(installedDir, relPath);
-        if (absPath) return absPath;
-    }
-    return null;
+    const installed = versions.filter(version => version !== best && fs.exists(joinPaths(prefix + version, 'package.json')));
+    const fallback = select(installed, range);
+    return fallback ? prefix + fallback : null;
 }
 
 // All deno-specific flags that have no cts equivalent are dropped.

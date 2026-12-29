@@ -39,7 +39,7 @@ export async function spawnBinary(
     const requestedCacheDir = cacheDir ?? (typeof flags['cache-dir'] === 'string' ? flags['cache-dir'] : undefined);
     // --lock-dir controls lock persistence only; the executable resolves from cwd.
     const lockDir = typeof flags['lock-dir'] === 'string' ? flags['lock-dir'] : cwd;
-    const resolver = new BinResolver(undefined, { cacheDir: requestedCacheDir });
+    let resolver = new BinResolver(undefined, { cacheDir: requestedCacheDir });
     let resolved = options.resolved === undefined ? resolver.resolve(binName, cwd, { global: true }) : options.resolved;
     if (!resolved) {
         if (options.noInstall) {
@@ -64,6 +64,7 @@ export async function spawnBinary(
         const cacheCode = await rawExec(cacheArgs, cacheEnv, cwd);
         if (cacheCode !== 0) return cacheCode;
 
+        resolver = new BinResolver(undefined, { cacheDir: requestedCacheDir });
         resolved = resolver.resolve(binName, cwd, { global: true });
         if (!resolved) {
             console.error(resolver.explain(binName) ?? `Command '${binName}' could not be resolved.`);
