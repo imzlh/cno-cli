@@ -8,6 +8,7 @@ import * as http2 from 'node:http2';
 import { createServer } from '@cnojs/http/server';
 import { h2Available } from '@cnojs/http/h2-native';
 import { getCurlInitHook, setCurlInitHook } from '../../cno/src/utils/network-hooks.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 const curl = import.meta.use('curl');
 const ssl = import.meta.use('ssl');
@@ -17,6 +18,49 @@ function curlBuildInfo(): string {
     const version = curl.version;
     return `libcurl=${version.curl}, features=0x${version.features.toString(16)} (${version.features}), protocols=${version.protocols}`;
 }
+
+Deno.test({
+    name: 'Deno.serve: an unsent prepared head permits error recovery with a locked response body',
+    ignore: !h2Available(),
+    timeout: 15000,
+}, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
+    const body = new ReadableStream<Uint8Array>();
+    const response = new Response(body);
+    const reader = response.body!.getReader();
+    let failures = 0;
+    const server = Deno.serve({
+        hostname: '127.0.0.1', port: 0, cert, key, onListen() {},
+        onError(error) {
+            ok(error instanceof TypeError);
+            failures++;
+            return new Response('recovered', { status: 503 });
+        },
+    }, () => response);
+    const session = http2.connect('https://127.0.0.1:' + (server.addr as Deno.NetAddr).port, { rejectUnauthorized: false });
+    const failed = Promise.withResolvers<never>();
+    session.on('error', failed.reject);
+    try {
+        await withTimeout(Promise.race([once(session, 'connect'), failed.promise]), 3000, 'h2 connect');
+        const request = session.request({ ':path': '/' });
+        const output = Promise.withResolvers<void>();
+        const chunks: Buffer[] = [];
+        let status: string | number | string[] | undefined;
+        request.on('response', headers => { status = headers[':status']; });
+        request.on('data', chunk => { chunks.push(Buffer.from(chunk)); });
+        request.on('error', output.reject);
+        request.on('end', () => output.resolve());
+        await withTimeout(Promise.race([output.promise, failed.promise]), 3000, 'h2 recovery');
+        strictEqual(String(status), '503');
+        strictEqual(Buffer.concat(chunks).toString(), 'recovered');
+        strictEqual(failures, 1);
+    } finally {
+        session.destroy();
+        await reader.cancel();
+        reader.releaseLock();
+        await server.shutdown();
+    }
+});
 
 Deno.test({
     name: 'Deno.serve: TLS ALPN h2 handler round-trip',

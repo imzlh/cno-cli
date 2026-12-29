@@ -1,12 +1,18 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { dnsCache, clearDnsCache } from '../../http/src/dns-cache.ts';
+import { BodyBuffer } from '../../http/src/body-buffer.ts';
 import { H1ServerConnection, HttpRequestBuilder, HttpResponseParser, h1 } from '../../http/src/h1.ts';
 import type { H1ServerResponse } from '../../http/src/h1.ts';
+import { h2 } from '../../http/src/h2.ts';
+import { h2Available } from '../../http/src/h2-native.ts';
 import { ALPN, HttpVersion, alpnToProtocol, defaultAlpnProtocols } from '../../http/src/protocol.ts';
 import type { ProtocolConnection, ProtocolStream, RawRequest } from '../../http/src/protocol.ts';
-import type { TcpSocket } from '../../http/src/socket.ts';
+import { Server } from '../../http/src/server.ts';
+import { ResponseFraming } from '../../http/src/response.ts';
+import { TcpSocket } from '../../http/src/socket.ts';
 import {
     StreamingCompressor,
+    StreamingDecompressor,
     createCompressor,
     createDecompressor,
     parseAcceptEncoding,
@@ -14,8 +20,10 @@ import {
     shouldCompress,
 } from '../../http/src/zlib.ts';
 import { concatBytes as concat } from '../_helpers/bytes';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 const engine = import.meta.use('engine');
+const streams = import.meta.use('streams');
 
 function enc(s: string): Uint8Array {
     return new Uint8Array(engine.encodeString(s));
@@ -24,6 +32,57 @@ function enc(s: string): Uint8Array {
 function dec(u8: Uint8Array): string {
     return engine.decodeString(u8);
 }
+
+Deno.test('http body buffer merges only unread bytes', () => {
+    const buffer = new BodyBuffer();
+    buffer.push(new Uint8Array([1]));
+    buffer.push(new Uint8Array([2]));
+    buffer.push(new Uint8Array([3]));
+    strictEqual(buffer.shift()?.[0], 1);
+    buffer.push(new Uint8Array([4]));
+    deepStrictEqual([...buffer.merge()!], [2, 3, 4]);
+    strictEqual(buffer.byteLength, 3);
+});
+
+Deno.test('http response framing filters HTTP2 hop headers without mutating caller fields', () => {
+    const headers: [string, string][] = [
+        ['Connection', 'keep-alive, X-Hop'], ['Keep-Alive', 'timeout=2'], ['X-Hop', 'removed'],
+        ['Transfer-Encoding', 'chunked'], ['Upgrade', 'echo'], ['Proxy-Connection', 'keep-alive'],
+        ['Content-Type', 'text/plain'],
+    ];
+    const framing = new ResponseFraming(200, headers, '2.0', false, { hasBody: true });
+    deepStrictEqual(framing.headers, [['content-type', 'text/plain']]);
+    strictEqual(headers.length, 7);
+    strictEqual(framing.chunked, false);
+    framing.close();
+    for (const transfer of ['gzip', 'chunked']) {
+        const fixed = new ResponseFraming(200, [['Transfer-Encoding', transfer], ['Content-Length', '2']],
+            '2.0', false, { hasBody: true });
+        deepStrictEqual(fixed.headers, [['content-length', '2']]);
+        fixed.close();
+    }
+});
+
+Deno.test('http prepared response framing reserves output only when its head is sent', async () => {
+    const { connection, writes } = fakeH1Server('GET / HTTP/1.1\r\nHost: local\r\n\r\n');
+    try {
+        strictEqual(await connection.handleRequest(async () => {
+            const response = connection.currentResponse;
+            response.prepareHead(200, 'Unused', [['content-length', '7']], { hasBody: true });
+            const interim = response.prepareHead(103, 'Early Hints', []);
+            await interim.send();
+            throws(() => interim.send(), /Headers already sent/);
+            await response.prepareHead(503, 'Recovered', [['content-length', '2']], { hasBody: true }).send();
+            await response.endResponse('ok');
+        }), true);
+        const wire = dec(concat(writes));
+        strictEqual(wire.includes('200 Unused'), false);
+        strictEqual(wire.split('103 Early Hints').length, 2);
+        ok(wire.endsWith('ok'));
+    } finally {
+        connection.close();
+    }
+});
 
 async function fakeH1Client(responseText = 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok'):
     Promise<{ socket: TcpSocket; connection: ProtocolConnection; writes: Uint8Array[] }> {
@@ -595,38 +654,129 @@ Deno.test('http h1: response parser handles informational response split across 
     strictEqual(parser.isCompleted, true);
 });
 
-Deno.test('http h1: gzip response validates and emits complete decoded body', () => {
-    const source = enc('compressed response payload');
-    const compressed = createCompressor('gzip')!(source);
-    const parser = new HttpResponseParser();
-    const body: Uint8Array[] = [];
-    parser.onData = (chunk) => body.push(chunk);
-    const head = enc(`HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${compressed.length}\r\n\r\n`);
-    parser.feed(concat([head, compressed]));
-    strictEqual(dec(concat(body)), dec(source));
-    strictEqual(parser.isCompleted, true);
+const codecs = [
+    ...(import.meta.use('zstd') ? ['zstd'] : []),
+    ...(import.meta.use('brotli') ? ['br'] : []),
+    'gzip', 'deflate',
+];
+
+for (const { version, client } of [h1, h2]) {
+    const isH2 = version === HttpVersion.HTTP2;
+    const httpVersion = isH2 ? '2.0' : '1.1';
+    Deno.test({
+        name: `http ${httpVersion}: server compression is opt-in and negotiated per response on one connection`,
+        ignore: isH2 && !h2Available(),
+        timeout: 15000,
+    }, async () => {
+        const hostname = '127.0.0.1';
+        const payload = 'streamed response ✓'.repeat(256);
+        const length = String(enc(payload).byteLength);
+        for (const compression of [undefined, true]) {
+            const server = new Server(async (request, response) => {
+                await response.writeHead(200, 'OK', [
+                    ['Content-Type', 'text/plain'], ['Content-Length', length], ['Vary', 'Origin'],
+                    ['Cache-Control', request.url === '/fixed' ? 'public, no-transform' : 'public'],
+                    ['Keep-Alive', 'timeout=2'],
+                ]);
+                await response.write(payload.slice(0, 512));
+                await response.end(payload.slice(512));
+            }, { hostname, port: 0, protocols: [version], compression });
+            const tcp = new streams.TCP();
+            let connection: ProtocolConnection | undefined;
+            try {
+                server.listen();
+                await server.acceptLoop();
+                const port = server.config.port;
+                await tcp.connect({ ip: hostname, port });
+                connection = await client.connect(new TcpSocket(tcp), { hostname, port, secure: false });
+                const check = async (accept: string, coding: string | null, url = '/') => {
+                    const response = await withTimeout(client.request(connection!, {
+                        method: 'GET', httpVersion, url, body: null,
+                        headers: [['host', hostname], ['accept-encoding', accept]],
+                    }), 3000, accept);
+                    const headers = new Headers(response.headers);
+                    strictEqual(response.status, 200);
+                    strictEqual(headers.get('content-encoding'), coding, accept);
+                    strictEqual(headers.get('content-length'), coding ? null : length);
+                    strictEqual(headers.get('transfer-encoding'), coding && !isH2 ? 'chunked' : null);
+                    strictEqual(headers.get('keep-alive'), isH2 ? null : 'timeout=2');
+                    strictEqual(headers.get('vary'), compression && url !== '/fixed' ? 'Origin, Accept-Encoding' : 'Origin');
+                    const body = coding && isH2 ? createDecompressor(coding)!(response.body!) : response.body!;
+                    strictEqual(dec(body), payload, accept);
+                };
+                if (!compression) {
+                    await check('gzip', null);
+                    continue;
+                }
+                await check('zstd, br, gzip;q=0.8, deflate;q=0.2', codecs[0]);
+                await check('gzip', null, '/fixed');
+                await check('identity, gzip;q=0.3', null);
+                for (const coding of codecs) await check(coding, coding);
+            } finally {
+                if (connection) connection.destroy();
+                else tcp.close();
+                await server.shutdown();
+            }
+        }
+    });
+}
+
+Deno.test('http h1: split coded responses validate their frame before reporting completion', () => {
+    const source = enc('compressed response payload'.repeat(500));
+    for (const coding of codecs) {
+        const compressed = createCompressor(coding)!(source);
+        const parser = new HttpResponseParser();
+        const body: Uint8Array[] = [];
+        parser.onData = chunk => body.push(chunk);
+        const head = `HTTP/1.1 200 OK\r\nContent-Encoding: ${coding}\r\nContent-Length: `;
+        parser.feed(concat([enc(head + compressed.length + '\r\n\r\n'), compressed.subarray(0, 1)]));
+        parser.feed(compressed.subarray(1));
+        strictEqual(dec(concat(body)), dec(source), coding);
+        strictEqual(parser.isCompleted, true);
+
+        const truncated = compressed.subarray(0, -1);
+        const invalid = concat([enc(head + truncated.length + '\r\n\r\n'), truncated]);
+        throws(() => new HttpResponseParser().feed(invalid));
+        parser.reset();
+        const failures: Error[] = [];
+        parser.onError = error => failures.push(error);
+        parser.feed(invalid);
+        strictEqual(failures.length, 1, coding);
+        strictEqual(parser.isCompleted, false);
+    }
 });
 
-Deno.test('http h1: truncated gzip response fails completion', () => {
-    const source = enc('truncated compressed response');
-    const compressed = createCompressor('gzip')!;
-    const truncated = compressed(source).slice(0, -8);
-    const parser = new HttpResponseParser();
-    parser.feed(concat([
-        enc(`HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${truncated.length}\r\n\r\n`),
-        truncated,
-    ]));
-    parser.finishOnEof();
-    strictEqual(parser.isCompleted, false);
-});
-
-Deno.test('http zlib: accept-encoding ignores q=0 and picks supported codecs', () => {
-    deepStrictEqual(parseAcceptEncoding('br, gzip;q=0.8, deflate, gzip'), ['gzip', 'deflate']);
-    deepStrictEqual(parseAcceptEncoding('gzip;q=0, deflate;q=0.5'), ['deflate']);
+Deno.test('http: negotiate available content codings by weight before server preference', () => {
+    deepStrictEqual(parseAcceptEncoding('deflate, gzip;q=0.8, BR, gzip, ZsTd'), codecs);
+    deepStrictEqual(parseAcceptEncoding('*;q=0.5, br;q=0, gzip;q=0'), codecs.filter(name => name !== 'br' && name !== 'gzip'));
+    deepStrictEqual(parseAcceptEncoding('deflate;q=0.3, identity;q=0.7, gzip;q=0.8'), ['gzip']);
+    deepStrictEqual(parseAcceptEncoding('gzip;q=1.01, deflate;q=0.1234, br;q=NaN, zstd;q=-1'), []);
     deepStrictEqual(parseAcceptEncoding('gzip;q=0, deflate;q=0'), []);
-    strictEqual(pickEncoding(['deflate', 'gzip']), 'gzip');
-    strictEqual(pickEncoding(['deflate']), 'deflate');
+    strictEqual(pickEncoding(parseAcceptEncoding('gzip;q=0.8, deflate;q=0.9')), 'deflate');
+    strictEqual(pickEncoding(parseAcceptEncoding('deflate, gzip')), 'gzip');
     strictEqual(pickEncoding([]), null);
+    for (const coding of ['br', 'zstd', 'unknown']) {
+        if (codecs.includes(coding)) continue;
+        strictEqual(createCompressor(coding), null);
+        strictEqual(createDecompressor(coding), null);
+        const encoder = new StreamingCompressor(coding);
+        const decoder = new StreamingDecompressor(coding);
+        const unsupported = { code: 'ERR_UNSUPPORTED_CONTENT_ENCODING', message: /not supported by this build/ };
+        strictEqual(encoder.isActive, false);
+        strictEqual(decoder.isActive, false);
+        for (const input of [enc('payload'), new Uint8Array(0)]) {
+            throws(() => encoder.compress(input), unsupported);
+            throws(() => decoder.decompress(input), unsupported);
+        }
+        throws(() => encoder.finish(), unsupported);
+        throws(() => decoder.finish(), unsupported);
+        encoder.close();
+        decoder.close();
+        const parser = new HttpResponseParser();
+        parser.feed(enc(`HTTP/1.1 200 OK\r\nContent-Encoding: ${coding}\r\nContent-Length: 7\r\n\r\npayload`));
+        strictEqual(dec(concat(parser.getBodyChunks())), 'payload');
+        strictEqual(parser.isCompleted, true);
+    }
 });
 
 Deno.test('http zlib: compression predicates cover text and structured types', () => {
@@ -637,16 +787,30 @@ Deno.test('http zlib: compression predicates cover text and structured types', (
     strictEqual(shouldCompress(null), false);
 });
 
-Deno.test('http zlib: one-shot and streaming gzip round-trip bytes', () => {
-    const gzip = createCompressor('gzip')!;
-    const gunzip = createDecompressor('gzip')!;
-    strictEqual(dec(gunzip(gzip(enc('payload')))), 'payload');
-    strictEqual(createCompressor('br'), null);
-    strictEqual(createDecompressor('br'), null);
+Deno.test('http: streaming and one-shot content codings share output limit and completion semantics', () => {
+    for (const coding of codecs) {
+        const stream = new StreamingCompressor(coding);
+        const wire = concat([stream.compress(enc('pay')), stream.compress(enc('load')), stream.finish()]);
+        const decode = createDecompressor(coding, 7)!;
+        strictEqual(dec(decode(wire)), 'payload', coding);
+        throws(() => decode(wire), /exceeds/);
+        const reader = new StreamingDecompressor(coding, 6);
+        throws(() => {
+            reader.decompress(wire.subarray(0, -2));
+            reader.decompress(wire.subarray(-2));
+            reader.finish();
+        }, /exceeds/);
+        strictEqual(reader.isActive, false);
+        const empty = new StreamingCompressor(coding).finish();
+        strictEqual(decode(empty).length, 0);
+        throws(() => createDecompressor(coding)!(wire.subarray(0, -1)));
+    }
 
-    const streaming = new StreamingCompressor('gzip');
-    const compressed = concat([streaming.compress(enc('pay')), streaming.compress(enc('load')), streaming.finish()]);
-    strictEqual(dec(gunzip(compressed)), 'payload');
+    const raw = import.meta.use('zlib').deflateRaw(enc('payload'));
+    const reader = new StreamingDecompressor('deflate');
+    const decoded = concat([reader.decompress(raw.subarray(0, 1)), reader.decompress(raw.subarray(1)), reader.finish()]);
+    strictEqual(dec(decoded), 'payload');
+    strictEqual(dec(createDecompressor('deflate')!(raw)), 'payload');
 });
 
 Deno.test('http protocol: ALPN helpers map supported protocol versions', () => {
