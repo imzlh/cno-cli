@@ -278,6 +278,27 @@ Deno.test('cli: repeated Node conditions are preserved and -C requires a value',
     const missing = parseArgv(['run', '-C', '--no-lock', 'main.ts']);
     strictEqual(missing.commandOptions[0]?.value, true);
     deepStrictEqual(missingFlagValues(missing), ['conditions']);
+
+    const cases: Array<[Array<string | boolean>, string | boolean]> = [
+        [['one', '', 'two,three'], 'one,,two,three'],
+        [['one', false, '', 'two'], ',two'],
+        [['one', 'two', true], true],
+        [[false, 'final'], 'final'],
+        [[''], ''],
+    ];
+    for (const [values, expected] of cases) {
+        const flags = flagsFromOptions(values.flatMap(value => [
+            { name: 'conditions', value, tokens: [] },
+            { name: '__proto__', value: 'owned', tokens: [] },
+        ]));
+        strictEqual(flags.conditions, expected);
+        deepStrictEqual(Object.keys(flags), ['conditions', '__proto__']);
+        deepStrictEqual(Object.getOwnPropertyDescriptor(flags, 'conditions'), {
+            value: expected, enumerable: true, configurable: true, writable: true,
+        });
+        strictEqual(Object.getPrototypeOf(flags), Object.prototype);
+        strictEqual(flags.__proto__, 'owned');
+    }
 });
 
 Deno.test('cli: pack output flags work before and after the entry', () => {

@@ -296,12 +296,15 @@ export function optionValues(options: readonly ParsedOption[], names: readonly s
 
 export function flagsFromOptions(options: readonly ParsedOption[]): Flags {
     const flags: Flags = {};
+    let conditions: string[] | null = null;
     for (const option of options) {
-        const previous = Object.hasOwn(flags, option.name) ? flags[option.name] : undefined;
-        const value = option.name === 'conditions' && typeof previous === 'string' && typeof option.value === 'string'
-            ? `${previous},${option.value}` : option.value;
-        Object.defineProperty(flags, option.name, { value, enumerable: true, configurable: true, writable: true });
+        if (option.name === 'conditions') {
+            if (typeof option.value === 'string') (conditions ??= []).push(option.value);
+            else conditions = null;
+        }
+        Object.defineProperty(flags, option.name, { value: option.value, enumerable: true, configurable: true, writable: true });
     }
+    if (conditions && conditions.length > 1) flags.conditions = conditions.join(',');
     return flags;
 }
 
