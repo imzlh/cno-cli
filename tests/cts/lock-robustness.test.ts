@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { makePosixTempDir, withPosixTempDir } from '../_helpers/temp';
 import { LockStore } from '../../cts/src/lock.ts';
+import { ModuleOperation, type ResolvedImportEdge } from '../../cts/src/types.ts';
 import { joinPaths } from '../../cts/src/utils/path.ts';
 import { isWindows } from '../../cts/src/utils/platform.ts';
 import { log } from '../../cts/src/utils/log.ts';
@@ -381,6 +382,84 @@ Deno.test('cts lock: deleting an open lock reports persistence failure and close
         rmSync(root, { recursive: true, force: true });
     }
 });
+
+Deno.test('cts lock: replacing one parent preserves other targets and merges repeated occurrences', () => withPosixTempDir('lock-edges', root => {
+    const first: ResolvedImportEdge = {
+        parentSpecPath: 'file:///first.ts', specifier: './dep.js', occurrence: 0,
+        operation: ModuleOperation.StaticImport, conditions: ['node', 'import'], attributes: {},
+        policyVersion: 1, childSpecPath: 'file:///old.js',
+    };
+    const repeated = { ...first, occurrence: 1 };
+    const other = { ...first, parentSpecPath: 'file:///other.ts', childSpecPath: 'file:///other.js' };
+    const changed = { ...first, childSpecPath: 'file:///new.js' };
+    const store = new LockStore(root, false);
+    try {
+        store.replaceResolvedImportEdges(first.parentSpecPath, [first, repeated]);
+        store.setResolvedImportEdge(other);
+        store.flush();
+        strictEqual(store.getResolvedImportEdge(repeated)?.childSpecPath, first.childSpecPath);
+        strictEqual(store.getUniqueResolvedImportTarget(first), first.childSpecPath);
+        strictEqual(store.getUniqueResolvedImportTarget(other), other.childSpecPath);
+
+        store.setResolvedImportEdge(changed);
+        strictEqual(store.getUniqueResolvedImportTarget(first), null);
+        store.flush();
+        strictEqual(store.getUniqueResolvedImportTarget(first), null);
+        store.setResolvedImportEdge(repeated);
+        store.setResolvedImportEdge(other);
+        store.replaceResolvedImportEdges(first.parentSpecPath, [changed]);
+        throws(() => store.replaceResolvedImportEdges(first.parentSpecPath, [first, changed]), /Duplicate/);
+        strictEqual(store.dirtyCount, 2);
+        strictEqual(store.getResolvedImportEdge(repeated), undefined);
+        strictEqual(store.getUniqueResolvedImportTarget(first), changed.childSpecPath);
+        strictEqual(store.getUniqueResolvedImportTarget(other), other.childSpecPath);
+        store.flush();
+        strictEqual(store.getResolvedImportEdge(repeated), undefined);
+        strictEqual(store.getUniqueResolvedImportTarget(first), changed.childSpecPath);
+        store.replaceResolvedImportEdges(other.parentSpecPath, []);
+        store.flush();
+    } finally {
+        store.closeFast();
+    }
+    const reader = new LockStore(root, true);
+    try {
+        reader.replaceResolvedImportEdges(first.parentSpecPath, []);
+        strictEqual(reader.getUniqueResolvedImportTarget(first), changed.childSpecPath);
+        strictEqual(reader.getUniqueResolvedImportTarget(other), undefined);
+    } finally {
+        reader.close();
+    }
+}));
+
+Deno.test('cts lock: malformed committed edges remain fail-closed with pending edges', () => withPosixTempDir('lock-malformed-edge', root => {
+    const edge: ResolvedImportEdge = {
+        parentSpecPath: 'file:///entry.ts', specifier: './dep.js', occurrence: 0,
+        operation: ModuleOperation.StaticImport, conditions: ['node', 'import'], attributes: {},
+        policyVersion: 1, childSpecPath: 'file:///old.js',
+    };
+    const seed = new LockStore(root, false);
+    seed.setResolvedImportEdge(edge);
+    seed.flush();
+    seed.close();
+
+    const database = sqlite3.open(join(root, DB), sqlite3.O_READWRITE);
+    try {
+        database.exec("UPDATE resolved_edges SET target = '' WHERE parent = 'file:///entry.ts'");
+    } finally {
+        database.close();
+    }
+
+    const store = new LockStore(root, false);
+    try {
+        strictEqual(store.getUniqueResolvedImportTarget(edge), undefined);
+        store.setResolvedImportEdge({ ...edge, occurrence: 1, childSpecPath: 'file:///new.js' });
+        strictEqual(store.getUniqueResolvedImportTarget(edge), undefined);
+        store.flush();
+        strictEqual(store.getUniqueResolvedImportTarget(edge), undefined);
+    } finally {
+        store.closeFast();
+    }
+}));
 
 Deno.test('cts lock: failed transactions retain pending writes for a complete retry', () => {
     const root = makePosixTempDir('lock-transaction-retry');

@@ -6,9 +6,11 @@ import {
     completePackManifest,
     decodePack,
     encodePack,
+    encodePackHeaderAndManifest,
     readBlob,
     readSourceBlob,
     type PackBlobRange,
+    type PackBlobSource,
     type PackContainer,
     type PackManifest,
 } from '../../cts/src/pack/format.ts';
@@ -134,6 +136,26 @@ Deno.test('pack v5 integrity: writer emits digests for source and artifacts', ()
     strictEqual(entry.artifact!.digest, sha256hex(
         fx.blob.subarray(entry.artifact!.offset, entry.artifact!.offset + entry.artifact!.length)));
     strictEqual(Object.keys(loadAll(fx.bytes).manifest.modules).length, 3);
+});
+
+Deno.test('pack v5 integrity: header preparation hashes each blob range once', () => {
+    const fx = fixture();
+    const reads: string[] = [];
+    const source: PackBlobSource = {
+        byteLength: fx.blob.byteLength,
+        range(offset, length) {
+            reads.push(`${offset}+${length}`);
+            return fx.blob.subarray(offset, offset + length);
+        },
+    };
+    const expectedReads = Object.values(fx.manifest.modules).reduce(
+        (total, module) => total + 1 + (module.artifact ? 1 : 0), 0,
+    );
+    const prepared = encodePackHeaderAndManifest(fx.manifest, source);
+    strictEqual(reads.length, expectedReads);
+    strictEqual(prepared.manifest.blobLength, fx.blob.byteLength);
+    strictEqual(decodePack(concatBytes([prepared.header, fx.blob])).manifest.modules['pack:/a.ts']!.artifact!.digest,
+        prepared.manifest.modules['pack:/a.ts']!.artifact!.digest);
 });
 
 Deno.test('pack v5 integrity: source, artifact, and manifest tampering fail', () => {

@@ -142,6 +142,40 @@ for (const method of ['resolve', 'resolveAsync'] as const) {
     });
 }
 
+Deno.test('cts resolver: inspection bypasses prior execution request cache hits', async () => {
+    for (const method of ['resolve', 'resolveAsync'] as const) {
+        const root = makePosixTempDir(`resolver-inspection-exact-${method}`);
+        const config = createConfig({
+            cacheDir: joinPaths(root, 'cache'), cachedOnly: true, ignoreScripts: true,
+        });
+        const resolver = new ModuleResolver(config, root);
+        try {
+            const pkgDir = joinPaths(root, 'node_modules', 'inspection-fixture');
+            const parent = canonicalizePath(joinPaths(root, 'entry.ts'));
+            const request = 'npm:inspection-fixture';
+            mkdirSync(pkgDir, { recursive: true });
+            writeFileSync(joinPaths(pkgDir, 'package.json'), JSON.stringify({
+                name: 'inspection-fixture', version: '1.0.0', main: 'first.js',
+            }));
+            writeFileSync(joinPaths(pkgDir, 'first.js'), 'export default "first";');
+            writeFileSync(joinPaths(pkgDir, 'second.js'), 'export default "second";');
+
+            strictEqual((await resolver[method](request, parent)).localPath, joinPaths(pkgDir, 'first.js'));
+            writeFileSync(joinPaths(pkgDir, 'package.json'), JSON.stringify({
+                name: 'inspection-fixture', version: '1.0.0', main: 'second.js',
+            }));
+            resolver.clearFileResolutionCaches();
+            const inspected = method === 'resolve'
+                ? resolver.resolveForInspection(request, parent)
+                : await resolver.resolveAsync(request, parent, { inspect: true });
+            strictEqual(inspected.localPath, joinPaths(pkgDir, 'second.js'));
+        } finally {
+            resolver.close();
+            rmSync(root, { recursive: true, force: true });
+        }
+    }
+});
+
 Deno.test('cts data lock targets restore source locations without rewriting pins', async () => {
     for (const method of ['resolve', 'resolveAsync'] as const) {
         const root = makePosixTempDir(`resolver-data-lock-${method}`);

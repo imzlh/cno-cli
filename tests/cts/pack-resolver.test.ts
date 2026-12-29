@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createConfig } from '../../cts/src/config.ts';
 import { ErrorKind } from '../../cts/src/errors.ts';
-import { encodePack, type PackEdge, type PackManifest, type PackModuleEntry } from '../../cts/src/pack/format.ts';
+import { decodePack, encodePack, findPackEdge, type PackEdge, type PackManifest, type PackModuleEntry } from '../../cts/src/pack/format.ts';
 import { loadPack } from '../../cts/src/pack/reader.ts';
 import { PayloadKind } from '../../cts/src/model/module.ts';
 import { PackHandler } from '../../cts/src/resolve/protocols/pack.ts';
@@ -31,6 +31,74 @@ function edge(occurrence: number, specifier: string, target: string, profile: {
         target,
     };
 }
+
+Deno.test('pack edge lookup: sparse occurrences use exact metadata matching', () => {
+    const parent = 'pack:/sparse-entry.ts';
+    const first = 'pack:/first.ts';
+    const second = 'pack:/second.ts';
+    const profile = { conditions: ['default'], policyVersion: 7 };
+    const manifest: PackManifest = {
+        entry: parent,
+        modules: {
+            [parent]: source(),
+            [first]: source(),
+            [second]: source(),
+        },
+        edges: {
+            [parent]: [
+                edge(3, './first.ts', first, profile),
+                edge(1000000, './same.ts', second, profile),
+                edge(2000000, './same.ts', first, profile),
+            ],
+        },
+    };
+    const decoded = decodePack(encodePack(manifest, new Uint8Array())).manifest;
+    const query = {
+        specifier: './same.ts',
+        operation: 0,
+        attributes: Object.freeze({}),
+        conditions: profile.conditions,
+        policyVersion: profile.policyVersion,
+    };
+    strictEqual(findPackEdge(decoded, parent, query, 1000000)?.target, second);
+    strictEqual(findPackEdge(decoded, parent, { ...query, specifier: './missing.ts' }, 1000000), null);
+    strictEqual(findPackEdge(decoded, parent, { ...query, policyVersion: 8 }, 1000000), null);
+    throws(() => (decoded.edges[parent] as PackEdge[]).reverse(), TypeError);
+    throws(() => Object.assign(decoded.modules[parent]!.source, { offset: 1 }), TypeError);
+    throws(() => Object.assign(decoded.modules, { 'pack:/late.ts': source() }), TypeError);
+    throws(() => Object.assign(decoded, { blobLength: 1 }), TypeError);
+    throws(() => findPackEdge(decoded, parent, query), /ambiguous typed edge/);
+    strictEqual(decodePack(encodePack(decoded, new Uint8Array())).manifest.entry, parent);
+});
+
+Deno.test('pack edge lookup: unvalidated buckets retain safe fallback semantics', () => {
+    const parent = 'pack:/unvalidated-entry.ts';
+    const first = 'pack:/first.ts';
+    const second = 'pack:/second.ts';
+    const profile = { conditions: ['default'], policyVersion: 1 };
+    const manifest: PackManifest = {
+        entry: parent,
+        modules: {
+            [parent]: source(),
+            [first]: source(),
+            [second]: source(),
+        },
+        edges: {
+            [parent]: [
+                edge(10, './same.ts', first, profile),
+                edge(2, './same.ts', second, profile),
+            ],
+        },
+    };
+    const query = {
+        specifier: './same.ts',
+        operation: 0,
+        attributes: Object.freeze({}),
+        conditions: profile.conditions,
+        policyVersion: profile.policyVersion,
+    };
+    strictEqual(findPackEdge(manifest, parent, query, 2)?.target, second);
+});
 
 Deno.test('pack resolver: manifest edges precede import maps and external protocols', async () => {
     const root = makePosixTempDir('pack-resolver-authority');

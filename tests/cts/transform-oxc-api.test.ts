@@ -162,6 +162,7 @@ Deno.test('cts: structured OXC requests preserve order and ranges', () => {
 
     rejectBytes = true;
     deepStrictEqual(scanner.scanRequestsBytes(bytes, 'subject.js', 'js', true, fallbackRequests), requests);
+    deepStrictEqual(scanner.analyzeRequestsBytes(bytes, 'subject.js', 'js', true), { requests });
     rejectStrings = true;
     strictEqual(scanner.scanRequests(source, 'subject.js', 'js', true, fallbackRequests), fallbackRequests);
     strictEqual(scanner.scanRequestsBytes(bytes, 'subject.js', 'js', true, fallbackRequests), fallbackRequests);

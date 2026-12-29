@@ -17,6 +17,11 @@ Deno.test('cts: fallback still rejects bun:bundle imports', () => {
         "import type * as Bundle from 'bun:bundle';",
         "import { type feature } from 'bun:bundle';",
         "import type { feature } from 'bun:\\x62undle';",
+        "import type Feature = require('bun:bundle');",
+        "type Feature = import('bun:bundle').feature;",
+        "export type { Feature } from 'bun:bundle';",
+        "export { type Feature } from 'bun:bundle';",
+        "export type * from 'bun:\\x62undle';",
     ]) {
         for (const extension of ['ts', 'tsx', 'cts']) {
             const filename = `bundle.${extension}`;
@@ -91,14 +96,22 @@ Deno.test('cts: fallback does not classify an escaped ordinary string as bun:bun
     ok(output.includes('line') && output.includes('continuation'), output);
 });
 
-Deno.test('cts: fallback rejects an escaped bun:bundle import', () => {
+Deno.test('cts: fallback detects escaped bun:bundle uses in JavaScript strings and bytes', () => {
     const transformer = new Transformer({ sourceMaps: false });
     transformer.setOxcLoader(() => null);
 
-    throws(() => transformer.transform(
+    const diagnostic = /bun:bundle requires native OXC transformation/;
+    for (const source of [
         "import { feature } from 'bun:\\x62undle'; feature('FLAG');",
-        'escaped-bundle.ts',
-    ), /bun:bundle requires native OXC transformation/);
+        "const unrelated = 'begin\\t'; import '\\u0062un:bundle';",
+        "/* @__PURE__ */ import 'bun:bundl\\u{65}';",
+        "import 'bun:\\\nbundle';",
+        "import(('bun:\\x62undle'));",
+        "(require)((`bun:\\x62undle`));",
+    ]) {
+        throws(() => transformer.transform(source, 'escaped.js'), diagnostic, source);
+        throws(() => transformer.transformBytes(engine.encodeString(source), 'escaped.js'), diagnostic, source);
+    }
 });
 
 Deno.test('cts: JS passthrough reuses parsed requests without lowering annotations or strings', () => {
