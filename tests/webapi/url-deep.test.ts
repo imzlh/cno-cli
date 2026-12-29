@@ -1,13 +1,5 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 
-// Verified against Node v24 — see the `file:` / opaque-path cases at the end.
-
-// ============================================================================
-// URL — WHATWG URL Standard edge cases
-// ============================================================================
-
-// --- 1. basic parsing: special scheme (http) -------------------------------
-
 Deno.test('URL: parses http URL completely', () => {
     const u = new URL('http://user:pass@Example.com:8080/a/b/c?x=1&y=2#frag');
     strictEqual(u.protocol, 'http:');
@@ -116,16 +108,12 @@ for (const [name, input, port, host, origin] of [
     });
 }
 
-// --- 4. file URL origin is "null" per WHATWG -------------------------------
-
 Deno.test('URL: file URL origin is null', () => {
     const u = new URL('file:///tmp/x.txt');
     strictEqual(u.protocol, 'file:');
     strictEqual(u.pathname, '/tmp/x.txt');
     strictEqual(u.origin, 'null');
 });
-
-// --- 9. set hash with/without leading # -----------------------------------
 
 Deno.test('URL: setting hash normalizes leading #', () => {
     const u = new URL('http://x/');
@@ -135,8 +123,6 @@ Deno.test('URL: setting hash normalizes leading #', () => {
     strictEqual(u.hash, '#other');
 });
 
-// --- 12. URLSearchParams: has with value ----------------------------------
-
 Deno.test('URL: searchParams.has with value check', () => {
     const sp = new URLSearchParams('a=1&b=2');
     ok(sp.has('a'));
@@ -145,15 +131,11 @@ Deno.test('URL: searchParams.has with value check', () => {
     ok(!sp.has('z'));
 });
 
-// --- 13. URLSearchParams: delete specific value ---------------------------
-
 Deno.test('URL: searchParams.delete removes specific value', () => {
     const sp = new URLSearchParams('a=1&a=2&a=3');
     sp.delete('a', '2');
     deepStrictEqual(sp.getAll('a'), ['1', '3']);
 });
-
-// --- 14. URLSearchParams: size reflects count ------------------------------
 
 Deno.test('URL: searchParams.size reflects entry count', () => {
     const sp = new URLSearchParams('a=1&b=2&a=3');
@@ -161,8 +143,6 @@ Deno.test('URL: searchParams.size reflects entry count', () => {
     sp.delete('a');
     strictEqual(sp.size, 1);
 });
-
-// --- 17. URLSearchParams: constructor from another URLSearchParams ---------
 
 Deno.test('URL: URLSearchParams from another instance clones', () => {
     const sp1 = new URLSearchParams('a=1');
@@ -172,16 +152,12 @@ Deno.test('URL: URLSearchParams from another instance clones', () => {
     strictEqual(sp2.get('a'), '99');
 });
 
-// --- 19. URL canParse static -----------------------------------------------
-
 Deno.test('URL.canParse validates URL strings', () => {
     ok(URL.canParse('http://x.com/'));
     ok(URL.canParse('https://x.com:443/p?q=1'));
     ok(!URL.canParse('not a url'));
     ok(!URL.canParse('http://[')); // invalid host
 });
-
-// --- 20. URL.parse static returns null on invalid -------------------------
 
 Deno.test('URL.parse returns null on invalid, URL on valid', () => {
     ok(URL.parse('http://x.com/') instanceof URL);
@@ -250,15 +226,6 @@ Deno.test('URL upstream: URL object input is copied and port changes affect only
     strictEqual(nested.href, 'https://foo:bar@baz.qat:8000/qux/quux?foo=bar&baz=12#qat');
 });
 
-// --- 27. URL: toJSON returns href ----------------------------------------
-
-Deno.test('URL: toJSON returns href', () => {
-    const u = new URL('http://x.com/p?q=1');
-    strictEqual(u.toJSON(), u.href);
-});
-
-// --- 28. URL: href setter re-parses --------------------------------------
-
 Deno.test('URL: href setter reparses components and pathname retains query and fragment', () => {
     const u = new URL('http://x.com/a');
     u.href = 'https://y.com:8443/b?c=3#d';
@@ -270,6 +237,7 @@ Deno.test('URL: href setter reparses components and pathname retains query and f
     u.pathname = '/new/path';
     strictEqual(u.pathname, '/new/path');
     strictEqual(u.href, 'https://y.com:8443/new/path?c=3#d');
+    strictEqual(u.toJSON(), u.href);
 });
 
 Deno.test('URL: href setter stringifies non-string inputs', () => {
@@ -304,8 +272,6 @@ Deno.test('URL upstream: Deno.inspect preserves explicit empty query without exp
     url.searchParams.delete('remove');
     strictEqual(url.href, 'http://example.com/');
 });
-
-// --- helper ---------------------------------------------------------------
 
 Deno.test('URL: file host state handles Windows drive letters and localhost', () => {
     // A drive letter in host position is a path, not a host.

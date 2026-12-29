@@ -168,4 +168,24 @@ Deno.test('webapi upstream: URL searchParams object stays bound after search and
     strictEqual(params.size, 0);
     params.append('after', 'clear');
     strictEqual(url.search, '?after=clear');
+
+    url.search = '?a=%20&b=~&a=3';
+    strictEqual(params.get('a'), ' ');
+    strictEqual(url.search, '?a=%20&b=~&a=3');
+    const entries = params.entries();
+    deepStrictEqual(entries.next().value, ['a', ' ']);
+    params.set('a', 'a b');
+    params.append('end', '+');
+    deepStrictEqual([...entries], [['b', '~'], ['end', '+']]);
+    strictEqual(new URL('#anchor', url).search, '?a=a+b&b=%7E&end=%2B');
+    params.delete('b');
+    url.href = 'https://example.test/reset?raw=%20';
+    strictEqual(params.get('raw'), ' ');
+    strictEqual(url.search, '?raw=%20');
+    url.search = '?first=x&x=y&x=x&last=x';
+    strictEqual(params.has('x', 'last'), false);
+    params.delete('x', 'x');
+    deepStrictEqual(params.getAll('x'), ['y']);
+    params.set('x', 'z');
+    strictEqual(url.search, '?first=x&x=z&last=x');
 });
