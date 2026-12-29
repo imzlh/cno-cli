@@ -1,27 +1,8 @@
 import { strictEqual } from 'node:assert';
-import { join } from 'node:path';
 import { runCno } from '../_helpers/cli-run';
-import { withTempDir } from '../_helpers/temp.ts';
 
-// Run global console formatting in a subprocess to exercise the native facade
-// separately from node:console's util.inspect path. Expectations were measured
-// on Node v24.18.0; the final test also compares both public entry points.
-
-interface RunResult { code: number; stdout: string; stderr: string }
-
-async function runScript(dir: string, source: string): Promise<RunResult> {
-    const file = join(dir, `probe-${Math.random().toString(36).slice(2)}.js`);
-    Deno.writeTextFileSync(file, source);
-    const output = await runCno(['run', file], undefined, { NO_COLOR: '1' });
-    return {
-        code: output.code,
-        stdout: output.stdout.replace(/\r\n/g, '\n').trimEnd(),
-        stderr: output.stderr.replace(/\r\n/g, '\n').trimEnd(),
-    };
-}
-
-const globalCases: [name: string, prefix: string, cases: [expression: string, expected: string, compareNode?: boolean][]][] = [
-    ['global console: typed arrays report the element count, not byteLength', 'gconsole-ta', [
+const globalCases: [name: string, cases: [expression: string, expected: string, compareNode?: boolean][]][] = [
+    ['global console: typed arrays report the element count, not byteLength', [
         ['new Float64Array([1.5])', 'Float64Array(1) [ 1.5 ]', true],
         ['new Float64Array([1.5, 2.5])', 'Float64Array(2) [ 1.5, 2.5 ]'],
         ['new Int32Array([7, 8])', 'Int32Array(2) [ 7, 8 ]', true],
@@ -33,7 +14,7 @@ const globalCases: [name: string, prefix: string, cases: [expression: string, ex
         ['new Float64Array([1, 2, 3, 4]).subarray(1, 3)', 'Float64Array(2) [ 2, 3 ]'],
         ['new Uint8Array(0)', 'Uint8Array(0) [  ]'],
     ]],
-    ['global console: function kinds match node', 'gconsole-fn', [
+    ['global console: function kinds match node', [
         ['function named(){}', '[Function: named]', true],
         ['async function af(){}', '[AsyncFunction: af]', true],
         ['function* gf(){}', '[GeneratorFunction: gf]', true],
@@ -52,100 +33,77 @@ const globalCases: [name: string, prefix: string, cases: [expression: string, ex
             '[Function: ev]',
         ],
     ]],
-    ['global console: null-prototype marker is preserved', 'gconsole-np', [
+    ['global console: null-prototype marker is preserved', [
         ['Object.create(null)', '[Object: null prototype] {}', true],
         ['Object.assign(Object.create(null), {a: 1})', '[Object: null prototype] { a: 1 }', true],
         ['({a: Object.create(null)})', '{ a: [Object: null prototype] {} }'],
         ['({a: 1})', '{ a: 1 }'],
     ]],
-    ['global console: a bare object does not leak __proto__', 'gconsole-proto', [
+    ['global console: a bare object does not leak __proto__', [
         ['({})', '{}', true],
         ['({a: {}})', '{ a: {} }'],
     ]],
-    ['global console: depth cutoff matches node console.log', 'gconsole-depth', [
+    ['global console: depth cutoff matches node console.log', [
         ['({a: {b: {c: {d: 1}}}})', '{ a: { b: { c: [Object] } } }', true],
         ['({a: {b: {c: {d: {e: 1}}}}})', '{ a: { b: { c: [Object] } } }'],
         ['({a: {b: {c: 1}}})', '{ a: { b: { c: 1 } } }'],
         ['({a: {b: {c: function foo(){}}}})', '{ a: { b: { c: [Function: foo] } } }'],
     ]],
-    ['global console: Date renders as ISO, independent of host timezone', 'gconsole-date', [
+    ['global console: Date renders as ISO, independent of host timezone', [
         ['new Date(0)', '1970-01-01T00:00:00.000Z', true],
         ['new Date(NaN)', 'Invalid Date'],
         ['({a: {b: {c: new Date(0)}}})', '{ a: { b: { c: 1970-01-01T00:00:00.000Z } } }'],
     ]],
-    ['global console: Promise uses node spelling and shows rejection', 'gconsole-promise', [
+    ['global console: Promise uses node spelling and shows rejection', [
         ['Promise.resolve(1)', 'Promise { 1 }', true],
         ['new Promise(() => {})', 'Promise { <pending> }'],
     ]],
-    ['global console: Infinity carries no plus sign', 'gconsole-inf', [
+    ['global console: Infinity carries no plus sign', [
         ['[NaN, Infinity, -Infinity]', '[ NaN, Infinity, -Infinity ]', true],
     ]],
-    ['global console: string quoting picks the quote needing fewest escapes', 'gconsole-quote', [
+    ['global console: string quoting picks the quote needing fewest escapes', [
         [`({a: "it's"})`, `{ a: "it's" }`, true],
         [`({a: 'plain'})`, `{ a: 'plain' }`],
     ]],
 ];
 
-for (const [name, prefix, cases] of globalCases) {
+for (const [name, cases] of globalCases) {
     Deno.test(name, async () => {
-        await withTempDir(prefix, async (dir) => {
-            const source = cases.map(([expression]) => `console.log(${expression});`).join('\n');
-            const result = await runScript(dir, source);
-            strictEqual(result.code, 0, `probe exited ${result.code}: ${result.stderr}`);
-            strictEqual(result.stdout, cases.map(([, expected]) => expected).join('\n'));
-        });
+        const source = cases.map(([expression]) => `console.log(${expression});`).join('\n');
+        const result = await runCno(['eval', source], undefined, { NO_COLOR: '1' });
+        strictEqual(result.code, 0, result.stderr);
+        strictEqual(result.stdout.replace(/\r\n/g, '\n'), cases.map(([, expected]) => expected).join('\n') + '\n');
     });
 }
 
 Deno.test('global console: %O and console.dir honour node semantics', async () => {
-    await withTempDir('gconsole-dir', async (dir) => {
-        // node's %O is inspect(arg) with DEFAULT options, i.e. depth 2.
-        const o = await runScript(dir,
-            `console.log('%O', {a:{b:{c:{d:1}}}});\n`);
-        strictEqual(o.code, 0, o.stderr);
-        strictEqual(o.stdout, '{ a: { b: { c: [Object] } } }');
-
-        // console.dir previously discarded a caller-supplied depth outright, so
-        // `{depth: 1}` behaved exactly like no options at all. Only `depth` was
-        // made conditional; `dir`'s expanded (compact: false) default is
-        // retained deliberately, so compare against the multi-line form.
-        const d1 = await runScript(dir, `console.dir({a:{b:{c:{d:1}}}}, {depth: 1});\n`);
-        strictEqual(d1.code, 0, d1.stderr);
-        strictEqual(d1.stdout, '{\n  a: {\n    b: [Object]\n  }\n}');
-
-        // The negative control: without an explicit depth, `dir` still expands
-        // deeply, so the assertion above is testing the option and not just the
-        // default.
-        const d2 = await runScript(dir, `console.dir({a:{b:{c:{d:1}}}});\n`);
-        strictEqual(d2.code, 0, d2.stderr);
-        strictEqual(d2.stdout, '{\n  a: {\n    b: {\n      c: {\n        d: 1\n      }\n    }\n  }\n}');
-
-        // An explicit `compact` is honoured too.
-        const d3 = await runScript(dir,
-            `console.dir({a:{b:{c:{d:1}}}}, {depth: 1, compact: true});\n`);
-        strictEqual(d3.code, 0, d3.stderr);
-        strictEqual(d3.stdout, '{ a: { b: [Object] } }');
-    });
+    const result = await runCno(['eval', `
+        console.log('%O', {a:{b:{c:{d:1}}}});
+        console.dir({a:{b:{c:{d:1}}}}, {depth: 1});
+        console.dir({a:{b:{c:{d:1}}}});
+        console.dir({a:{b:{c:{d:1}}}}, {depth: 1, compact: true});
+    `], undefined, { NO_COLOR: '1' });
+    strictEqual(result.code, 0, result.stderr);
+    strictEqual(result.stdout.replace(/\r\n/g, '\n'), [
+        '{ a: { b: { c: [Object] } } }',
+        '{\n  a: {\n    b: [Object]\n  }\n}',
+        '{\n  a: {\n    b: {\n      c: {\n        d: 1\n      }\n    }\n  }\n}',
+        '{ a: { b: [Object] } }',
+        '',
+    ].join('\n'));
 });
 
 Deno.test('global console: agrees with node:console on these shapes', async () => {
-    await withTempDir('gconsole-parity', async (dir) => {
-        // The point of the whole exercise: the two implementations must not
-        // disagree, so formatting work verified against one reaches the other.
-        const exprs = globalCases.flatMap(([, , cases]) =>
-            cases.filter(([, , compareNode]) => compareNode).map(([expression]) => expression));
-        const src = `import nodeConsole from 'node:console';\n`
-            + exprs.map((e) =>
-                `{ const v = (${e}); console.log(v); nodeConsole.log(v); }`).join('\n')
-            + '\n';
-        const res = await runScript(dir, src);
-        strictEqual(res.code, 0, `parity probe exited ${res.code}: ${res.stderr}`);
-        const lines = res.stdout.split('\n');
-        strictEqual(lines.length, exprs.length * 2,
-            `expected ${exprs.length * 2} lines, got ${lines.length}:\n${res.stdout}`);
-        for (let i = 0; i < exprs.length; i++) {
-            strictEqual(lines[i * 2], lines[i * 2 + 1],
-                `global console and node:console disagree on \`${exprs[i]}\``);
-        }
-    });
+    const expressions = globalCases.flatMap(([, cases]) =>
+        cases.filter(([, , compareNode]) => compareNode).map(([expression]) => expression));
+    const source = `import nodeConsole from 'node:console';\n`
+        + expressions.map(expression =>
+            `{ const value = (${expression}); console.log(value); nodeConsole.log(value); }`).join('\n');
+    const result = await runCno(['eval', source], undefined, { NO_COLOR: '1' });
+    strictEqual(result.code, 0, result.stderr);
+    const lines = result.stdout.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    strictEqual(lines.length, expressions.length * 2, result.stdout);
+    for (let index = 0; index < expressions.length; index++) {
+        strictEqual(lines[index * 2], lines[index * 2 + 1], expressions[index]);
+    }
 });

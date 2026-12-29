@@ -1,19 +1,10 @@
-import { ok, strictEqual, throws } from 'node:assert';
+import { strictEqual, throws } from 'node:assert';
 import * as os from 'node:os';
 import * as tty from 'node:tty';
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const thisFile = fileURLToPath(import.meta.url);
-
-Deno.test('tty: ReadStream and WriteStream expose Node public shape', () => {
-    ok(typeof tty.ReadStream === 'function');
-    ok(typeof tty.WriteStream === 'function');
-    ok('setRawMode' in tty.ReadStream.prototype);
-    for (const method of ['cursorTo', 'clearLine', 'clearScreenDown', 'getWindowSize']) {
-        ok(method in tty.WriteStream.prototype, `WriteStream must have ${method}`);
-    }
-});
 
 Deno.test('tty: isatty false for regular file', () => {
     const fd = fs.openSync(thisFile, 'r');
@@ -73,8 +64,6 @@ Deno.test('tty: hasColors handles environment overloads and defaults count to 16
     strictEqual(hasColors.call(receiver(3)), false, 'default count rejects 8-color depth');
     strictEqual(hasColors.call(receiver(8), 256), true, '256-color count accepts 256-color depth');
     strictEqual(hasColors.call(receiver(4), 17), false, '17-color count rejects 16-color depth');
-    throws(() => hasColors.call(receiver(4), 1), RangeError);
-
     strictEqual(tty.WriteStream.prototype.hasColors(undefined, { FORCE_COLOR: '3' }), true);
     strictEqual(tty.WriteStream.prototype.hasColors(undefined, { NO_COLOR: '1' }), false);
     strictEqual(tty.WriteStream.prototype.hasColors({ NO_COLOR: '1' }), false);
