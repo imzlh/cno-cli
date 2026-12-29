@@ -16,9 +16,8 @@
   after the JS callback is collected, preventing delayed calls from entering
   freed QuickJS state. Unexposed callbacks still release their closure; exposed
   closures remain process-lifetime because native consumers have no unregister
-  signal. The native rebuild and isolated delayed-call test pass; the remaining
-  `ffi.js` cases pass through the eval harness, with its worker-exit case not
-  run there.
+  signal. A fresh standalone native build passes the complete `ffi.js` suite
+  and the isolated delayed-call regression on Linux x86_64.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 
