@@ -113,18 +113,18 @@ for (const failure of ['eof', 'close-timeout', 'read-error', 'read-error-before-
         if (failure !== 'read-error-before-open') await opened.promise;
         else deepStrictEqual(events, []);
         try {
-            receive(maskedFrame(1, new Uint8Array([0x6f, 0x6b])));
-            receive(maskedFrame(2, new Uint8Array(16).fill(0x61), false));
+            const text = maskedFrame(1, new Uint8Array([0x6f, 0x6b]));
+            const start = maskedFrame(2, new Uint8Array(16).fill(0x61), false);
+            receive(text);
+            receive(start);
             const continuation = maskedFrame(0, new Uint8Array(64).fill(0x62));
             const partial = continuation.subarray(0, continuation.length - 8);
             receive(partial);
-            if (failure === 'read-error-before-open') {
-                strictEqual(Reflect.get(socket, '_rxChunks').length, 3);
-            } else {
-                strictEqual(Reflect.get(socket, '_rxTotal'), partial.length);
-                strictEqual(Reflect.get(socket, 'fragments').length, 1);
-                strictEqual(Reflect.get(socket, '_fragmentBytes'), 16);
-            }
+            const input = Reflect.get(socket, 'input');
+            const fragments = Reflect.get(socket, 'fragments');
+            const deferred = failure === 'read-error-before-open';
+            deepStrictEqual([...input.bytes], deferred ? [...text, ...start, ...partial] : [...partial]);
+            strictEqual(fragments.bytes.length, deferred ? 0 : 16);
 
             if (failure === 'eof') receive(null);
             else if (failure === 'close-timeout') socket.close(3001, 'requested');
@@ -147,18 +147,14 @@ for (const failure of ['eof', 'close-timeout', 'read-error', 'read-error-before-
             deepStrictEqual(events, ['open', 'message:ok', 'error', 'close']);
             deepStrictEqual(writes, failure === 'close-timeout' ? [8] : []);
             strictEqual(transportCloses, 1);
-            deepStrictEqual(Reflect.get(socket, '_rxChunks'), []);
-            strictEqual(Reflect.get(socket, '_rxTotal'), 0);
-            deepStrictEqual(Reflect.get(socket, 'fragments'), []);
-            strictEqual(Reflect.get(socket, 'fragmentOpcode'), null);
-            strictEqual(Reflect.get(socket, '_fragmentBytes'), 0);
+            strictEqual(input.bytes.buffer.byteLength, 0);
+            strictEqual(fragments.bytes.buffer.byteLength, 0);
             strictEqual(Reflect.get(socket, '_deferredReadFailure'), null);
 
             receive(partial);
             receive(null);
             readError?.(new Error('late read failure'));
-            deepStrictEqual(Reflect.get(socket, '_rxChunks'), []);
-            strictEqual(Reflect.get(socket, '_rxTotal'), 0);
+            strictEqual(input.bytes.buffer.byteLength, 0);
             strictEqual(transportCloses, 1);
             deepStrictEqual(events, ['open', 'message:ok', 'error', 'close']);
         } finally {
