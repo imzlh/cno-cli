@@ -139,6 +139,31 @@ Deno.test('h2 stream: queued DATA waits for its own frames before advancing', as
     await largeWrite;
 });
 
+Deno.test('h2 stream: queued DATA waits for physical frame completion', async () => {
+    const submitted: number[] = [];
+    const Stream = h2.Stream as unknown as new (conn: unknown, id: number, isServer: boolean) => InstanceType<typeof h2.Stream>;
+    const stream = new Stream({
+        session: {
+            write(_id: number, data: Uint8Array) {
+                submitted.push(data.byteLength);
+            },
+        },
+    }, 5, false);
+    stream.markHeadSent(false);
+
+    const first = stream.writeData(new Uint8Array(2));
+    const second = stream.writeData(new Uint8Array(3));
+    const physical = Promise.withResolvers<void>();
+    stream.acceptDataFrameSent(2, 0, physical.promise);
+    deepStrictEqual(submitted, [2]);
+
+    physical.resolve();
+    await first;
+    deepStrictEqual(submitted, [2, 3]);
+    stream.acceptDataFrameSent(3, 0);
+    await second;
+});
+
 Deno.test({
     name: 'native h2: connection-only consumption does not release the stream window',
     ignore: !h2Available(),

@@ -63,6 +63,23 @@ Deno.test('http response framing filters HTTP2 hop headers without mutating call
     }
 });
 
+Deno.test('http h1: 205 chunked responses send the required empty terminator', async () => {
+    const { connection, writes } = fakeH1Server('GET / HTTP/1.1\r\nHost: local\r\n\r\n');
+    try {
+        await connection.handleRequest(async () => {
+            const response = connection.currentResponse;
+            await response.writeHead(205, 'Reset Content', [['Transfer-Encoding', 'chunked']]);
+            await response.endResponse();
+        });
+        const wire = dec(concat(writes));
+        ok(wire.includes('transfer-encoding: chunked\r\n'));
+        ok(!wire.includes('content-length: 0\r\n'));
+        ok(wire.endsWith('\r\n\r\n0\r\n\r\n'));
+    } finally {
+        connection.close();
+    }
+});
+
 Deno.test('http prepared response framing reserves output only when its head is sent', async () => {
     const { connection, writes } = fakeH1Server('GET / HTTP/1.1\r\nHost: local\r\n\r\n');
     try {
@@ -560,6 +577,18 @@ Deno.test('http h1: request builder treats header names case-insensitively', () 
     strictEqual((text.match(/^connection:/gim) ?? []).length, 1);
     ok(text.includes('Host: override.test\r\n'));
     ok(text.endsWith('\r\n\r\nhello'));
+});
+
+Deno.test('http h1: request builder preserves empty header values', () => {
+    const builder = new HttpRequestBuilder({
+        method: 'GET',
+        path: '/',
+        host: 'example.test',
+        headers: [['x-empty', '']],
+    });
+
+    const text = dec(builder.build());
+    ok(text.includes('x-empty: \r\n'));
 });
 
 Deno.test('http h1: request builder supports full URL request-target and HTTP/1.0 close', () => {
