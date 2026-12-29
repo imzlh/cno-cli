@@ -31,22 +31,6 @@ for (const [method, expected] of [
     });
 }
 
-Deno.test('events: on() drains complete argument lists before reporting abort once', async () => {
-    const emitter = new EventEmitter();
-    const controller = new AbortController();
-    controller.signal.addEventListener('abort', event => event.stopImmediatePropagation());
-    const iterator = on(emitter, 'data', { signal: controller.signal });
-    emitter.emit('data', 1, 2);
-    emitter.emit('data', 'x');
-    controller.abort('stop');
-
-    deepStrictEqual(await iterator.next(), { value: [1, 2], done: false });
-    deepStrictEqual(await iterator.next(), { value: ['x'], done: false });
-    await rejects(withTimeout(iterator.next()), { name: 'AbortError', code: 'ABORT_ERR', cause: 'stop' });
-    strictEqual((await iterator.next()).done, true);
-    deepStrictEqual(emitter.eventNames(), []);
-});
-
 Deno.test('events upstream: once and on support EventTarget', async () => {
     const target = new EventTarget();
     const ready = once(target, 'ready');
@@ -329,17 +313,54 @@ Deno.test('events upstream: listener validation uses ERR_INVALID_ARG_TYPE', () =
     assertInvalidArgInspection('lowWaterMark', value => Reflect.apply(on, undefined, [emitter, 't', { lowWaterMark: value }]));
 });
 
-Deno.test('events: close detaches all listeners without dropping the backlog', async () => {
-    for (const close of [['end', 'finish'], 'ef']) {
-        const emitter = new EventEmitter();
-        const iterator: AsyncIterableIterator<unknown[]> = Reflect.apply(on, null, [emitter, 'data', { close }]);
-        emitter.emit('data', 1);
-        emitter.emit('data', 2);
-        emitter.emit(close[1]);
+Deno.test('events: termination clears backpressure and detaches listeners without dropping the backlog', async () => {
+    class Source extends EventEmitter {
+        pauses = 0;
+        resumes = 0;
+        pause() { this.pauses++; }
+        resume() { this.resumes++; }
+    }
+    for (const termination of ['return', 'array-close', 'string-close', 'error', 'abort', 'throw']) {
+        const emitter = new Source();
+        const controller = new AbortController();
+        if (termination === 'abort') {
+            controller.signal.addEventListener('abort', event => event.stopImmediatePropagation(), { once: true });
+        }
+        const close = termination === 'string-close' ? 'ef' : ['end', 'finish'];
+        const iterator: AsyncIterableIterator<unknown[]> = Reflect.apply(on, undefined, [emitter, 'data', {
+            close, signal: controller.signal, highWaterMark: 1, lowWaterMark: 1,
+        }]);
+        const state = Reflect.get(iterator, Symbol.for('nodejs.watermarkData'));
+        const failure = new Error('read failed');
+        emitter.emit('data', 1, 2);
+        emitter.emit('data', 'x');
+        strictEqual(state.size, 2, termination);
+        strictEqual(state.isPaused, true, termination);
+        strictEqual(emitter.pauses, 1, termination);
+
+        if (termination === 'return') await iterator.return?.();
+        else if (termination === 'error') emitter.emit('error', failure);
+        else if (termination === 'abort') controller.abort('stop');
+        else if (termination === 'throw') iterator.throw?.(failure);
+        else emitter.emit(close[1]);
+
+        strictEqual(state.isPaused, false, termination);
+        strictEqual(state.size, 2, termination);
         deepStrictEqual(emitter.eventNames(), []);
-        const values = [];
-        for await (const [value] of iterator) values.push(value);
-        deepStrictEqual(values, [1, 2]);
+        strictEqual(getEventListeners(controller.signal, 'abort').length, 0, termination);
+        emitter.emit('data', 'ignored');
+        deepStrictEqual(await iterator.next(), { value: [1, 2], done: false });
+        deepStrictEqual(await iterator.next(), { value: ['x'], done: false });
+        if (termination === 'abort') {
+            await rejects(withTimeout(iterator.next()), { name: 'AbortError', code: 'ABORT_ERR', cause: 'stop' });
+        } else if (termination === 'error' || termination === 'throw') {
+            await rejects(withTimeout(iterator.next()), error => error === failure);
+        }
+        strictEqual((await iterator.next()).done, true, termination);
+        strictEqual((await iterator.next()).done, true, termination);
+        strictEqual(state.size, 0, termination);
+        strictEqual(state.isPaused, false, termination);
+        strictEqual(emitter.resumes, 0, termination);
     }
 });
 
