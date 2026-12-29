@@ -1,5 +1,6 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 import { pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { withDatabase } from '../_helpers/sqlite';
 
 const { DatabaseSync, Session, backup } = require('node:sqlite');
@@ -506,11 +507,34 @@ Deno.test('sqlite: backup copies rows to destination path', async () => {
         db.exec("CREATE TABLE t(x TEXT, n INT); INSERT INTO t VALUES ('hi', 1), ('yo', 2)");
         for (const explicitOptions of [false, true]) {
             const destPath = `${dir}/${explicitOptions ? 'explicit' : 'default'}.db`;
-            const pages = explicitOptions
-                ? await backup(db, destPath, { source: 'main', target: 'main' })
-                : await backup(db, destPath);
+            const reads: string[] = [];
+            const updates: { totalPages: number; remainingPages: number }[] = [];
+            let returned = false;
+            const options = {
+                get rate() { reads.push('rate'); return 1; },
+                get source() { reads.push('source'); return 'main'; },
+                get target() { reads.push('target'); return 'main'; },
+                get progress() {
+                    reads.push('progress');
+                    return function(this: unknown, info: { totalPages: number; remainingPages: number }) {
+                        strictEqual(this, null);
+                        strictEqual(returned, true);
+                        deepStrictEqual(Object.keys(info), ['totalPages', 'remainingPages']);
+                        ok(info.remainingPages > 0 && info.remainingPages < info.totalPages);
+                        updates.push(info);
+                    };
+                },
+            };
+            const pending = explicitOptions ? backup(db, destPath, options) : backup(db, destPath);
+            returned = true;
+            const pages = await pending;
             ok(typeof pages === 'number');
             ok(pages > 0);
+            if (explicitOptions) {
+                deepStrictEqual(reads, ['rate', 'source', 'target', 'progress']);
+                strictEqual(updates.length, pages - 1);
+                strictEqual(updates.at(-1)?.remainingPages, 1);
+            }
             withDatabase(new DatabaseSync(destPath), dest => {
                 deepStrictEqual(
                     dest.prepare('SELECT * FROM t ORDER BY n').all(),
@@ -518,18 +542,117 @@ Deno.test('sqlite: backup copies rows to destination path', async () => {
                 );
             });
         }
+        const bytePath = runInNewContext('new Uint8Array(bytes)', { bytes: [...Buffer.from(`${dir}/realm.db`)] });
+        ok(await backup(db, bytePath) > 0);
+        const functionOptions = Object.assign(() => {}, { rate: 1 });
+        ok(await backup(db, `${dir}/function-options.db`, functionOptions) > 0);
+        const url = pathToFileURL(`${dir}/url.db`);
+        url.pathname += '%00ignored';
+        ok(await backup(db, url) > 0);
+        withDatabase(new DatabaseSync(`${dir}/url.db`), copy => {
+            strictEqual(copy.prepare('SELECT count(*) AS total FROM t').get().total, 2);
+        });
     } finally {
         db.close();
         Deno.removeSync(dir, { recursive: true });
     }
 });
 
-Deno.test('sqlite: backup rejects missing path', async () => {
+Deno.test('sqlite: backup validates arguments before returning its promise', () => {
     const db = new DatabaseSync(':memory:');
     try {
-        await rejects(async () => (backup as any)(db), TypeError);
-    } finally {
+        const invalidType = { code: 'ERR_INVALID_ARG_TYPE' };
+        throws(() => backup({}, 'unused.db'), invalidType);
+        for (const path of [undefined, null, {}, 'nul\0path', new Uint8Array([0])]) {
+            throws(() => backup(db, path), invalidType);
+        }
+        for (const options of [null, 1, { rate: null }, { rate: -0 }, { rate: 1.5 }, { rate: 2 ** 31 }, { source: null }, { target: 3 }, { progress: null }]) {
+            throws(() => backup(db, 'unused.db', options), invalidType);
+        }
+        for (const rate of [-1, 0]) throws(() => backup(db, 'unused.db', { rate }), { code: 'ERR_OUT_OF_RANGE' });
         db.close();
+        throws(() => backup(db, 'unused.db', null), { code: 'ERR_INVALID_STATE' });
+    } finally {
+        if (db.isOpen) db.close();
+    }
+});
+
+Deno.test({ name: 'sqlite: backup yields through source and target locks and releases failed copies', timeout: 10000 }, async () => {
+    const dir = Deno.makeTempDirSync({ prefix: 'cno-sqlite-online-backup-' });
+    const db = new DatabaseSync(':memory:');
+    let target: InstanceType<typeof DatabaseSync> | undefined;
+    let release: ReturnType<typeof setTimeout> | undefined;
+    try {
+        db.exec('PRAGMA page_size=512; CREATE TABLE item(value); INSERT INTO item VALUES (randomblob(6000))');
+        for (const mode of ['source', 'target'] as const) {
+            const path = `${dir}/${mode}.db`;
+            if (mode === 'source') db.exec('BEGIN; INSERT INTO item VALUES (1)');
+            else {
+                target = new DatabaseSync(path);
+                target.exec('CREATE TABLE previous(value); BEGIN EXCLUSIVE; INSERT INTO previous VALUES (1)');
+            }
+            let released = false;
+            release = setTimeout(() => {
+                (mode === 'source' ? db : target).exec('ROLLBACK');
+                released = true;
+            }, 20);
+            const pages = await backup(db, path, { rate: 1 });
+            strictEqual(released, true);
+            ok(pages > 1);
+            clearTimeout(release);
+            target?.close();
+            target = undefined;
+            withDatabase(new DatabaseSync(path), copy => {
+                strictEqual(copy.prepare('SELECT count(*) AS total FROM item').get().total, 1);
+            });
+        }
+
+        const path = `${dir}/cancelled.db`;
+        const marker = Object.assign(new Error('progress failure'), { errno: 19 });
+        await rejects(backup(db, path, { rate: 1, progress() { throw marker; } }), error => error === marker);
+        withDatabase(new DatabaseSync(path), copy => {
+            copy.exec('CREATE TABLE after_failure(value)');
+        });
+        strictEqual(db.prepare('SELECT count(*) AS total FROM item').get().total, 1);
+        for (const options of [{ source: 'missing' }, { target: 'missing' }]) {
+            await rejects(backup(db, `${dir}/missing.db`, options), {
+                code: 'ERR_SQLITE_ERROR',
+                message: 'unknown database missing',
+            });
+        }
+    } finally {
+        clearTimeout(release);
+        target?.close();
+        db.close();
+        Deno.removeSync(dir, { recursive: true });
+    }
+});
+
+Deno.test('sqlite: backup retains its original connection across close and reopen', async () => {
+    const dir = Deno.makeTempDirSync({ prefix: 'cno-sqlite-backup-lifetime-' });
+    const db = new DatabaseSync(':memory:');
+    try {
+        db.exec('PRAGMA page_size=512; CREATE TABLE original(value); INSERT INTO original VALUES (randomblob(6000))');
+        let visits = 0;
+        const path = `${dir}/retained.db`;
+        const pending = backup(db, path, { rate: 1, progress() {
+            if (visits++ === 0) {
+                db.close();
+                db.open();
+                db.exec('CREATE TABLE replacement(value)');
+            }
+        } });
+        const pages = await pending;
+        strictEqual(visits, pages - 1);
+        withDatabase(new DatabaseSync(path), copy => {
+            strictEqual(copy.prepare('SELECT count(*) AS total FROM original').get().total, 1);
+            throws(() => copy.prepare('SELECT * FROM replacement'));
+        });
+        db.prepare('SELECT * FROM replacement').all();
+        throws(() => db.prepare('SELECT * FROM original'));
+    } finally {
+        if (db.isOpen) db.close();
+        Deno.removeSync(dir, { recursive: true });
     }
 });
 
