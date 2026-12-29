@@ -57,6 +57,10 @@
 - CTS now exposes module result slots as an interface and removes the obsolete
   mutable implementation; CTS type-check passes after the refactor. The sync
   timeout fixture also avoids cold-module startup noise and passes 1/1.
+- `node:url` now overlays the pinned Unicode 18 UTS #46 delta used by the Node
+  Ada baseline, while Web `URL` keeps the existing Unicode 17 table. Node edge
+  and Web URL regression files pass 2/2; broader full-surface IDNA parity is
+  not claimed from these focused cases.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 

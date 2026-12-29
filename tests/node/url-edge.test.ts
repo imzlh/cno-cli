@@ -284,6 +284,27 @@ Deno.test('url: domainToASCII handles international domains and separators', () 
     throws(() => url.domainToUnicode(Symbol('x') as unknown as string), TypeError);
 });
 
+Deno.test('url: Node IDNA matches the pinned Ada Unicode 18 table without changing Web URL', () => {
+    for (const [codePoint, ascii, unicode] of [
+        [0x0558, 'xn--49a.com', '\u0567.com'],
+        [0x058b, 'xn--89a.com', '\u056b.com'],
+        [0x058c, 'xn--jbb.com', '\u0575.com'],
+        [0x209d, 'w.com', 'w.com'],
+        [0x209e, 'y.com', 'y.com'],
+        [0x209f, 'z.com', 'z.com'],
+        [0x10ec9, 'xn--7q0d.com', `${String.fromCodePoint(0x10ec9)}.com`],
+    ] as const) {
+        const domain = `${String.fromCodePoint(codePoint)}.com`;
+        strictEqual(url.domainToASCII(domain), ascii, domain);
+        strictEqual(url.domainToUnicode(domain), unicode, domain);
+    }
+
+    const stillDisallowed = `${String.fromCodePoint(0x0378)}.com`;
+    strictEqual(url.domainToASCII(stillDisallowed), '');
+    strictEqual(url.domainToUnicode(stillDisallowed), '');
+    throws(() => new URL(`http://${String.fromCodePoint(0x0558)}.com/`), TypeError);
+});
+
 Deno.test('url: domain conversion canonicalizes numeric IPv4 hosts', () => {
     for (const [input, expected] of [
         ['127.1', '127.0.0.1'],
