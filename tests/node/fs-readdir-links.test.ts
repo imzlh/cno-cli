@@ -22,7 +22,7 @@ import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { createAsyncDir } from '../../cno/src/node/fs/utils-dir.ts';
+import { AsyncDir } from '../../cno/src/node/fs/utils-dir.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
 const isWindows = Deno.build.os === 'windows';
@@ -275,7 +275,7 @@ Deno.test({
     },
 });
 
-Deno.test('fs opendir: sync recursion defers descendants and exhaustion stays null', async () => {
+Deno.test('fs opendir: recursion defers descendants and exhaustion stays null', async () => {
     await withTempDir('fs-links-opendir-end', async root => {
         const walk = join(root, 'walk');
         const child = join(walk, 'child');
@@ -283,20 +283,23 @@ Deno.test('fs opendir: sync recursion defers descendants and exhaustion stays nu
         fs.mkdirSync(join(walk, 'empty'));
         fs.writeFileSync(join(walk, 'root-file'), 'root');
         fs.writeFileSync(join(child, 'early'), 'early');
-        for (const [target, code] of [[join(root, 'missing'), 'ENOENT'], [join(walk, 'root-file'), 'ENOTDIR']]) {
-            throws(() => fs.opendirSync(target, { recursive: true }), { code, syscall: 'opendir' });
-        }
-
         const readers = [
-            { name: 'sync', read: (dir: fs.Dir) => dir.readSync() },
-            { name: 'promise', read: (dir: fs.Dir) => dir.read() },
-            { name: 'callback', read: (dir: fs.Dir) => new Promise<fs.Dirent | null>((resolve, reject) => {
+            { name: 'sync', open: (target: string) => fs.opendirSync(target, { recursive: true }), read: (dir: fs.Dir) => dir.readSync() },
+            { name: 'promise', open: (target: string) => fsp.opendir(target, { recursive: true }), read: (dir: fs.Dir) => dir.read() },
+            { name: 'callback', open: (target: string) => opendirCb(target, { recursive: true }), read: (dir: fs.Dir) => new Promise<fs.Dirent | null>((resolve, reject) => {
+                dir.read((error, entry) => error ? reject(error) : resolve(entry));
+            }) },
+            { name: 'sync-promise', open: (target: string) => fs.opendirSync(target, { recursive: true }), read: (dir: fs.Dir) => dir.read() },
+            { name: 'sync-callback', open: (target: string) => fs.opendirSync(target, { recursive: true }), read: (dir: fs.Dir) => new Promise<fs.Dirent | null>((resolve, reject) => {
                 dir.read((error, entry) => error ? reject(error) : resolve(entry));
             }) },
         ];
         for (const reader of readers) {
             const walkPath = reader.name === 'sync' ? walk : relative(process.cwd(), walk);
-            const dir = fs.opendirSync(walkPath, { recursive: true });
+            for (const [target, code] of [[join(root, 'missing'), 'ENOENT'], [join(walk, 'root-file'), 'ENOTDIR']]) {
+                await rejects(async () => { await reader.open(target); }, { code, syscall: 'opendir' });
+            }
+            const dir = await reader.open(walkPath);
             try {
                 fs.writeFileSync(join(child, 'late'), 'late');
                 const entries: fs.Dirent[] = [];
@@ -318,14 +321,62 @@ Deno.test('fs opendir: sync recursion defers descendants and exhaustion stays nu
                 fs.unlinkSync(join(child, 'late'));
             }
         }
-
-        for (const options of [undefined, { recursive: true }]) {
-            const dir = await fsp.opendir(walk, options);
+        for (const recursive of [false, true]) {
+            for (const open of [() => fsp.opendir(walk, { recursive }), () => opendirCb(walk, { recursive })]) {
+                const dir = await open();
+                try {
+                    const count = recursive ? 4 : 3;
+                    const entries = await Promise.all(Array.from({ length: count + 2 }, () => dir.read()));
+                    const actual = entries.slice(0, count);
+                    ok(actual.every(entry => entry !== null));
+                    deepStrictEqual(actual.map(entry => relOf(walk, entry!)).sort(), recursive ? ['child', 'child/early', 'empty', 'root-file'] : ['child', 'empty', 'root-file']);
+                    deepStrictEqual(entries.slice(count), [null, null]);
+                } finally {
+                    await dir[Symbol.asyncDispose]();
+                }
+            }
+        }
+        const engine = import.meta.use('engine');
+        for (const boundary of ['init-read', 'init-close', 'settled-close'] as const) {
+            const dir = await fsp.opendir(walk, { recursive: true });
+            const previous = engine.promiseHook();
+            let armed = true;
+            let reentered = false;
+            let nested: Promise<fs.Dirent | null> | undefined;
+            let closing: Promise<void> | undefined;
+            let reading: Promise<fs.Dirent | null> | undefined;
+            let reservedRead: Promise<unknown> | undefined;
+            let hookError: unknown;
             try {
-                for (let count = 0; count < (options?.recursive ? 4 : 3); count++) ok(await dir.read() !== null);
-                strictEqual(await dir.read(), null);
-                strictEqual(await dir.read(), null);
+                engine.promiseHook((state, promise, parent) => {
+                    try {
+                        previous?.(state, promise, parent);
+                        if (!armed) return;
+                        if (boundary === 'settled-close' && state === engine.PromiseState.CONSTRUCT && reservedRead === undefined) {
+                            reservedRead = promise;
+                            return;
+                        }
+                        if (boundary === 'settled-close' ? state !== engine.PromiseState.FULFILLED || promise !== reservedRead : state !== engine.PromiseState.CONSTRUCT) return;
+                        armed = false;
+                        reentered = true;
+                        throws(() => dir.closeSync(), { code: 'ERR_DIR_CONCURRENT_OPERATION' });
+                        if (boundary === 'init-read') nested = dir.read();
+                        else closing = dir.close();
+                    } catch (error) { hookError = error; }
+                });
+                reading = dir.read();
+                const first = await reading;
+                ok(first !== null);
+                if (nested) {
+                    const second = await nested;
+                    ok(second !== null);
+                    ok(first.name !== second.name);
+                }
+                if (closing) await Promise.all([closing, dir[Symbol.asyncDispose]()]);
+                strictEqual(hookError, undefined);
+                strictEqual(reentered, true);
             } finally {
+                engine.promiseHook(previous);
                 await dir[Symbol.asyncDispose]();
             }
         }
@@ -348,7 +399,7 @@ Deno.test('fs opendir: sync recursion defers descendants and exhaustion stays nu
                 }
                 if (blocked) {
                     for (const reader of readers) {
-                        const dir = fs.opendirSync(walk, { recursive: true });
+                        const dir = await reader.open(walk);
                         try {
                             await rejects(async () => {
                                 for (let count = 0; count < 4; count++) await reader.read(dir);
@@ -357,7 +408,7 @@ Deno.test('fs opendir: sync recursion defers descendants and exhaustion stays nu
                             await dir[Symbol.asyncDispose]();
                         }
                     }
-                    fs.opendirSync(walk, { recursive: true }).closeSync();
+                    for (const reader of readers) (await reader.open(walk)).closeSync();
                 }
             } finally {
                 fs.chmodSync(child, 0o700);
@@ -381,7 +432,7 @@ Deno.test('fs opendir: disposal is idempotent after disposal, explicit close, an
         ];
 
         for (const open of openDirectories) {
-            for (const boundary of ['dispose', 'sync-dispose', 'sync-close', 'close', 'iterator'] as const) {
+            for (const boundary of ['dispose', 'sync-dispose', 'sync-close', 'close', 'iterator', 'unstarted-iterator'] as const) {
                 const dir = await open();
                 try {
                     if (boundary === 'dispose') {
@@ -394,6 +445,9 @@ Deno.test('fs opendir: disposal is idempotent after disposal, explicit close, an
                     } else if (boundary === 'close') {
                         const closing = dir.close();
                         await Promise.all([closing, dir[Symbol.asyncDispose]()]);
+                    } else if (boundary === 'unstarted-iterator') {
+                        const iterator = dir[Symbol.asyncIterator]();
+                        await iterator.return?.();
                     } else {
                         let entries = 0;
                         for await (const entry of dir) {
@@ -416,24 +470,35 @@ Deno.test('fs opendir: disposal is idempotent after disposal, explicit close, an
         }
 
         const handle = await import.meta.use('asyncfs').readDir(root);
-        const nativeDir = createAsyncDir(root, handle);
+        const nativeDir = new AsyncDir(root, handle);
         nativeDir[Symbol.dispose]();
         strictEqual(handle.path, undefined, 'sync disposal releases the native directory before returning');
         await nativeDir[Symbol.asyncDispose]();
 
-        for (const open of [() => fsp.opendir(root), () => opendirCb(root)]) {
-            for (const operation of ['closeSync', Symbol.dispose] as const) {
-                const dir = await open();
-                try {
-                    const reading = dir.read();
-                    throws(() => dir[operation](), { code: 'ERR_DIR_CONCURRENT_OPERATION' });
-                    strictEqual((await reading)?.name, 'entry');
-                    strictEqual(await dir.read(), null);
-                    dir[operation]();
-                    await rejects(dir.read(), closedError);
-                } finally {
-                    await dir[Symbol.asyncDispose]();
+        for (const recursive of [false, true]) {
+            for (const open of [() => fsp.opendir(root, { recursive }), () => opendirCb(root, { recursive })]) {
+                for (const operation of ['closeSync', Symbol.dispose] as const) {
+                    const dir = await open();
+                    try {
+                        const reading = dir.read();
+                        throws(() => dir[operation](), { code: 'ERR_DIR_CONCURRENT_OPERATION' });
+                        strictEqual((await reading)?.name, 'entry');
+                        if (recursive) strictEqual((await dir.read())?.name, 'nested');
+                        strictEqual(await dir.read(), null);
+                        dir[operation]();
+                        await rejects(dir.read(), closedError);
+                    } finally {
+                        await dir[Symbol.asyncDispose]();
+                    }
                 }
+                const dir = await open();
+                const first = dir.read();
+                const second = dir.read();
+                const closing = dir.close();
+                await rejects(dir.read(), closedError);
+                strictEqual((await first)?.name, 'entry');
+                strictEqual((await second)?.name, recursive ? 'nested' : undefined);
+                await Promise.all([closing, dir[Symbol.asyncDispose]()]);
             }
         }
 
@@ -453,9 +518,45 @@ Deno.test('fs opendir: disposal is idempotent after disposal, explicit close, an
 });
 
 Deno.test('fs opendir: concurrent disposal waits for the shared native close result', async () => {
+    const nativeError = import.meta.use('error');
+    for (const closeFails of [false, true]) {
+        const readFailure = nativeError.Error(nativeError.errno.EIO);
+        const closeFailure = new Error('close after failed read');
+        let closeCalls = 0;
+        const handle: CModuleAsyncFS.DirHandle = {
+            path: 'failed-read-dir',
+            closeSync() {},
+            async close() {
+                closeCalls++;
+                if (closeFails) throw closeFailure;
+            },
+            async next() { throw readFailure; },
+            async *[Symbol.asyncIterator]() {},
+            [Symbol.toStringTag]: 'DirHandle',
+        };
+        const dir = new AsyncDir(handle.path, handle);
+        await rejects(dir.read(), error => {
+            if (closeFails) {
+                ok(error instanceof AggregateError);
+                strictEqual(error.errors[1], closeFailure);
+                error = error.errors[0];
+            }
+            strictEqual((error as NodeJS.ErrnoException).code, 'EIO');
+            strictEqual((error as NodeJS.ErrnoException).syscall, 'readdir');
+            strictEqual((error as NodeJS.ErrnoException).path, handle.path);
+            return true;
+        });
+        if (closeFails) await rejects(dir[Symbol.asyncDispose](), error => error === closeFailure);
+        else await dir[Symbol.asyncDispose]();
+        strictEqual(closeCalls, 1);
+    }
     for (const initiator of ['close', 'callback', 'dispose'] as const) {
         for (const failClose of [false, true]) {
             const failure = new Error('deferred directory close failed');
+            let releaseRead!: () => void;
+            const nativeRead = new Promise<void>(resolve => {
+                releaseRead = resolve;
+            });
             let releaseClose!: () => void;
             const nativeClose = new Promise<void>(resolve => {
                 releaseClose = resolve;
@@ -479,12 +580,12 @@ Deno.test('fs opendir: concurrent disposal waits for the shared native close res
                     });
                 },
                 next() {
-                    return nativeClose.then(() => ({ done: true as const, value: undefined }));
+                    return nativeRead.then(() => ({ done: true as const, value: undefined }));
                 },
                 async *[Symbol.asyncIterator]() {},
                 [Symbol.toStringTag]: 'DirHandle',
             };
-            const dir = createAsyncDir(handle.path, handle);
+            const dir = new AsyncDir(handle.path, handle);
             const reading = dir.read().then(entry => {
                 strictEqual(entry, null);
                 completionOrder.push('read');
@@ -503,11 +604,15 @@ Deno.test('fs opendir: concurrent disposal waits for the shared native close res
                     error => { settled.push(index); completionOrder.push('close'); return error; },
                 )));
             try {
+                await new Promise<void>(resolve => setTimeout(resolve, 0));
+                strictEqual(closeCalls, 0);
+                deepStrictEqual(completionOrder, []);
+                releaseRead();
                 await closeStarted;
                 await new Promise<void>(resolve => setTimeout(resolve, 0));
                 strictEqual(closeCalls, 1);
                 deepStrictEqual(settled, []);
-                deepStrictEqual(completionOrder, []);
+                deepStrictEqual(completionOrder, ['read']);
                 await rejects(dir.close(), { code: 'ERR_DIR_CLOSED' });
                 const duplicateError = await new Promise<NodeJS.ErrnoException | null>(resolve => dir.close(resolve));
                 strictEqual(duplicateError?.code, 'ERR_DIR_CLOSED');
@@ -523,6 +628,7 @@ Deno.test('fs opendir: concurrent disposal waits for the shared native close res
                     await dir[Symbol.asyncDispose]();
                 }
             } finally {
+                releaseRead();
                 releaseClose();
                 await results;
                 await reading;
