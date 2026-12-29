@@ -54,7 +54,7 @@ Deno.test({ name: 'https: request to a closed port emits error', timeout: 10000 
 Deno.test({ name: 'https: createServer serves a real TLS response', timeout: 10000 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
     const server = https.createServer({ cert, key }, (req, res) => {
-        strictEqual(req.method, 'GET');
+        strictEqual(req.method, req.url?.slice(1));
         strictEqual(typeof req.socket?.remotePort, 'number');
         strictEqual(res.socket, req.socket);
         res.end('secure-ok');
@@ -62,19 +62,21 @@ Deno.test({ name: 'https: createServer serves a real TLS response', timeout: 100
     strictEqual(server.address(), null);
 
     await withHttpsServer(server, async (port) => {
-        const result = await new Promise<{ status: number; body: string }>((resolve, reject) => {
-            const req = https.request(`https://127.0.0.1:${port}/`, { rejectUnauthorized: false }, (res) => {
-                let body = '';
-                res.setEncoding('utf8');
-                res.on('data', (chunk: string) => { body += chunk; });
-                res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+        for (const method of ['GET', 'PROPFIND', 'M-SEARCH']) {
+            const result = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+                const req = https.request(`https://127.0.0.1:${port}/${method}`, { method, rejectUnauthorized: false }, (res) => {
+                    let body = '';
+                    res.setEncoding('utf8');
+                    res.on('data', (chunk: string) => { body += chunk; });
+                    res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+                });
+                req.once('error', reject);
+                req.end();
             });
-            req.once('error', reject);
-            req.end();
-        });
 
-        strictEqual(result.status, 200);
-        strictEqual(result.body, 'secure-ok');
+            strictEqual(result.status, 200);
+            strictEqual(result.body, 'secure-ok');
+        }
     });
 });
 
