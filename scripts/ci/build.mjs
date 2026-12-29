@@ -29,6 +29,7 @@ if (windows) {
     // dependency's Debug configuration. Keep those for developer builds.
     const triplet = `${architecture}-windows-release`;
     native.push(`-DCMAKE_TOOLCHAIN_FILE=${root}/cmake/vcpkg-toolchain.cmake`,
+        '-DVCPKG_MANIFEST_FEATURES=brotli;zstd',
         `-DVCPKG_OVERLAY_TRIPLETS=${root}/cmake/triplets`,
         `-DVCPKG_TARGET_TRIPLET=${triplet}`,
         `-DVCPKG_HOST_TRIPLET=${triplet}`,

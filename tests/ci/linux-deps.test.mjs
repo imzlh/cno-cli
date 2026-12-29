@@ -105,21 +105,23 @@ test('copies SONAME symlinks as standalone files', t => {
     assert.deepEqual(readFileSync(staged), expected);
 });
 
-test('disabled Brotli rejects a transitive curl dependency instead of omitting a required library', t => {
-    const f = fixture(t);
-    f.elf(join(f.libs, 'libcurl.so.4'), ['libbrotlidec.so.1', 'libc.so']);
-    f.elf(join(f.libs, 'libbrotlidec.so.1'), ['libc.so']);
-    const disabled = f.stageDeps('musl', [f.binary], {
-        env: { ...process.env, CNO_WITH_BROTLI: 'false' },
-    });
-    assertProcessFailed(disabled, 'Brotli-disabled dependency');
-    assert.match(disabled.stderr, /Brotli is disabled.*libbrotlidec\.so\.1/);
-    assert.equal(existsSync(join(f.destination, 'libbrotlidec.so.1')), false);
-    const enabled = f.stageDeps('musl', [f.binary], {
-        env: { ...process.env, CNO_WITH_BROTLI: 'true' },
-    });
-    assert.equal(enabled.status, 0, enabled.stderr);
-    assert.equal(existsSync(join(f.destination, 'libbrotlidec.so.1')), true);
+test('disabled codecs reject transitive curl dependencies instead of omitting required libraries', t => {
+    for (const [flag, name, library] of [
+        ['CNO_WITH_BROTLI', 'Brotli', 'libbrotlidec.so.1'],
+        ['CNO_WITH_ZSTD', 'Zstandard', 'libzstd.so.1'],
+    ]) {
+        const f = fixture(t);
+        f.elf(join(f.libs, 'libcurl.so.4'), [library, 'libc.so']);
+        f.elf(join(f.libs, library), ['libc.so']);
+        const env = { ...process.env, CNO_WITH_BROTLI: 'false', CNO_WITH_ZSTD: 'false' };
+        const disabled = f.stageDeps('musl', [f.binary], { env });
+        assertProcessFailed(disabled, name + '-disabled dependency');
+        assert.ok(disabled.stderr.includes(name + ' is disabled') && disabled.stderr.includes(library), disabled.stderr);
+        assert.equal(existsSync(join(f.destination, library)), false);
+        const enabled = f.stageDeps('musl', [f.binary], { env: { ...env, [flag]: 'true' } });
+        assert.equal(enabled.status, 0, enabled.stderr);
+        assert.equal(existsSync(join(f.destination, library)), true);
+    }
 });
 
 test('keeps glibc components paired with the system loader', t => {
@@ -215,7 +217,11 @@ test('real ELF dependency bundle runs after relocation and falls back when lib/ 
     ok('cmake', ['-S', source, '-B', build, `-DCMAKE_PROJECT_cjs_INCLUDE=${join(repository, 'cmake/ci/shared-linux.cmake')}`]);
     ok('cmake', ['--build', build]);
     renameSync(join(build, 'cno'), join(stage, 'cno'));
-    ok(bash, [helper, 'glibc', join(stage, 'lib'), 'readelf', 'cc', build, join(stage, 'cno')]);
+    const program = join(stage, 'cno');
+    const headers = run('readelf', ['-lW', program]);
+    assert.equal(headers.status, 0, headers.stderr);
+    const libc = headers.stdout.includes('ld-musl-') ? 'musl' : 'glibc';
+    ok(bash, [helper, libc, join(stage, 'lib'), 'readelf', 'cc', build, program]);
     const moved = join(directory, 'relocated package');
     renameSync(stage, moved);
     // Hide the build tree: absolute build RPATHs cannot make this test pass.

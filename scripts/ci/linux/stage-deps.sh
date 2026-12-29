@@ -47,6 +47,9 @@ for ((index=0; index<${#queue[@]}; index++)); do
         if [[ ${CNO_WITH_BROTLI:-true} == false && "$soname" == libbrotli*.so* ]]; then
             fail "Brotli is disabled but $binary requires $soname; rebuild that dependency without Brotli"
         fi
+        if [[ ${CNO_WITH_ZSTD:-true} == false && "$soname" == libzstd.so* ]]; then
+            fail "Zstandard is disabled but $binary requires $soname; rebuild that dependency without Zstandard"
+        fi
         [[ -z ${seen[$soname]:-} ]] || continue
         seen[$soname]=1
         case "$libc/$soname" in

@@ -26,6 +26,13 @@ Install nghttp2 with `libnghttp2-dev` on Debian/Ubuntu, `nghttp2-dev` on Alpine,
 or `libnghttp2` with Homebrew. Windows' vcpkg manifest supplies it automatically.
 The optional OXC extension additionally requires Rust.
 
+Brotli and Zstandard are independent optional native codecs. CMake checks
+for usable libraries by default. Disable either with `-DCNO_WITH_BROTLI=OFF`
+or `-DCNO_WITH_ZSTD=OFF` (standalone circu.js uses `CJS_WITH_BROTLI` and
+`CJS_WITH_ZSTD`). With vcpkg, request the corresponding manifest features,
+for example `-DVCPKG_MANIFEST_FEATURES="brotli;zstd"`. Disabling the runtime
+bindings does not change the dependencies of a system-provided libcurl.
+
 ## GitHub Actions
 
 `CI` runs on branch pushes, pull requests, and manual **Run workflow** requests.
@@ -84,7 +91,7 @@ The glibc release archives target Debian 12 or compatible distributions. Standar
 archives bundle external shared dependencies as described below. Default CI's
 Linux artifacts use Ubuntu 24.04 instead; release builds preserve the Debian
 baseline. macOS packages depend on Homebrew's libffi, sqlite, openssl@3, zlib,
-expat, curl, brotli, and libnghttp2. Install
+expat, curl, brotli, zstd, and libnghttp2. Install
 these dependencies before running an archive on a different machine.
 
 Every CI/release archive includes OXC in `ext/` (`oxc.dll`, `oxc.dylib`, or
@@ -95,12 +102,11 @@ companion for the matching dynamic musl runtime. Keeping OXC separate avoids
 increasing the core executable's size.
 
 Static musl archives statically link native dependencies and compiler runtimes.
-Only standard releases retain native Brotli support. `glibc-minimal`, `musl`
-and `musl-dynamic` disable it, including libcurl's Brotli decoder. Container
-builds use a private libcurl built without Brotli; cross builds use vcpkg's
-curl without its optional `brotli` feature. HTTPS, gzip/deflate and the other
-configured compression libraries remain available. Shared dependency staging
-rejects any transitive Brotli library in these variants.
+Standard releases request Brotli and Zstandard. `glibc-minimal`, `musl` and
+`musl-dynamic` omit both, including their libcurl decoders. Container builds
+use a private libcurl; cross builds omit the corresponding vcpkg features.
+HTTPS and gzip/deflate remain available. Shared dependency staging rejects
+transitive Brotli and Zstandard libraries in these variants.
 
 The `musl-dynamic` and `glibc-minimal` variants dynamically link external
 libraries such as curl, OpenSSL, SQLite, libffi, expat and zlib, and ship those

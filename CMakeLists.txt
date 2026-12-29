@@ -12,7 +12,8 @@ else()
     set(_MINIFY_DEFAULT OFF)
 endif()
 option(CNO_BUNDLE_MINIFY  "Minify the JS bundle"                   ${_MINIFY_DEFAULT})
-option(CNO_WITH_BROTLI    "Enable native Brotli compression"      ON)
+option(CNO_WITH_BROTLI    "Enable native Brotli when available"   ON)
+option(CNO_WITH_ZSTD      "Enable native Zstandard when available" ON)
 option(CNO_EMBED_EXT_H2 "Build the native HTTP/2 module into cno" OFF)
 option(CNO_EMBED_EXT_QUIC "Build the native QUIC module into cno" OFF)
 set(CJSC_PATH      "" CACHE FILEPATH "Pre-built host cjsc executable")
@@ -87,12 +88,10 @@ set(CJS_BLOB_C "${_BLOB_C}" CACHE INTERNAL
 set(CJS_USE_SYMBOL_INTERNAL ON CACHE BOOL "" FORCE)
 set(ENABLE_ASAN OFF CACHE BOOL "" FORCE)
 if(NOT CNO_WITH_BROTLI)
-    # circu.js discovers Brotli automatically. Normal empty variables suppress
-    # its find_* calls, even when a previous configure cached system libraries.
-    # Do not overwrite that cache: switching the option back on can reuse it.
-    set(BROTLI_INCLUDE_DIR "")
-    set(BROTLIENC_LIBRARY "")
-    set(BROTLIDEC_LIBRARY "")
+    set(CJS_WITH_BROTLI OFF)
+endif()
+if(NOT CNO_WITH_ZSTD)
+    set(CJS_WITH_ZSTD OFF)
 endif()
 add_subdirectory(circu.js)
 

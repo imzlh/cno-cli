@@ -12,9 +12,6 @@ function(_cno_link_static_dependency_closure)
     if(CNO_EMBED_EXT_H2)
         list(APPEND _modules libnghttp2)
     endif()
-    if(CNO_WITH_BROTLI)
-        list(APPEND _modules libbrotlidec libbrotlienc)
-    endif()
     execute_process(
         COMMAND "${PKG_CONFIG_EXECUTABLE}" --static --libs ${_modules}
         RESULT_VARIABLE _result

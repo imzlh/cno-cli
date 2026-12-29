@@ -14,5 +14,15 @@
         "openssl",
         "sqlite3",
         "zlib"
-    ]
+    ],
+    "features": {
+        "brotli": {
+            "description": "Provide native Brotli compression",
+            "dependencies": ["brotli"]
+        },
+        "zstd": {
+            "description": "Provide native Zstandard compression",
+            "dependencies": ["zstd"]
+        }
+    }
 }

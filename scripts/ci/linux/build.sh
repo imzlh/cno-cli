@@ -27,6 +27,7 @@ cd "$repository"
 build="$repository/build-linux-$libc-$target"
 native_lib_dir=/usr/lib
 export CNO_WITH_BROTLI=false
+export CNO_WITH_ZSTD=false
 
 case "$libc" in
     glibc|glibc-minimal)
@@ -37,11 +38,11 @@ case "$libc" in
             binutils coreutils file libltdl-dev \
             libffi-dev libsqlite3-dev libssl-dev zlib1g-dev libexpat1-dev libnghttp2-dev
         if [ "$libc" = glibc ]; then
-            apt-get install -y --no-install-recommends libcurl4-openssl-dev libbrotli-dev
+            apt-get install -y --no-install-recommends libcurl4-openssl-dev libbrotli-dev libzstd-dev
             export CNO_WITH_BROTLI=true
+            export CNO_WITH_ZSTD=true
         else
-            apt-get install -y --no-install-recommends curl \
-                libzstd-dev libpsl-dev libidn2-dev
+            apt-get install -y --no-install-recommends curl libpsl-dev libidn2-dev
         fi
         archive="cno-linux-$target"
         oxc_libc=glibc
@@ -54,11 +55,11 @@ case "$libc" in
     musl|musl-dynamic)
         apk add --no-cache ca-certificates bash build-base cmake samurai pkgconf \
             binutils coreutils file sqlite-dev openssl-dev zlib-dev expat-dev \
-            libffi-dev libtool curl nghttp2-dev zstd-dev libpsl-dev libidn2-dev
+            libffi-dev libtool curl nghttp2-dev libpsl-dev libidn2-dev
         if [ "$libc" = musl ]; then
             # --static pkg-config needs the complete archive dependency closure.
             apk add --no-cache sqlite-static openssl-libs-static zlib-static \
-                expat-static nghttp2-static zstd-static \
+                expat-static nghttp2-static \
                 libpsl-static libidn2-static libunistring-static
         fi
         archive="cno-linux-$libc-$target"
@@ -67,8 +68,6 @@ case "$libc" in
         ;;
 esac
 
-# Distro libcurl itself links Brotli. Build only libcurl in a private prefix
-# for nonstandard releases so their dependency closure can omit Brotli too.
 # Match the source and checksum already pinned by vcpkg for cross builds.
 if [ "$CNO_WITH_BROTLI" = false ]; then
     curl_version=8.21.0
@@ -91,7 +90,7 @@ if [ "$CNO_WITH_BROTLI" = false ]; then
         -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS="$curl_shared" \
         -DBUILD_STATIC_LIBS="$curl_static" -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF \
         -DBUILD_LIBCURL_DOCS=OFF -DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF \
-        -DCURL_BROTLI=OFF -DCURL_USE_OPENSSL=ON -DCURL_ZLIB=ON -DCURL_ZSTD=ON \
+        -DCURL_BROTLI=OFF -DCURL_USE_OPENSSL=ON -DCURL_ZLIB=ON -DCURL_ZSTD=OFF \
         -DUSE_NGHTTP2=ON -DUSE_LIBIDN2=ON -DCURL_USE_LIBPSL=ON \
         -DCURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt -DCURL_CA_PATH=/etc/ssl/certs \
         -DCMAKE_SHARED_LINKER_FLAGS=-shared-libgcc
@@ -99,8 +98,8 @@ if [ "$CNO_WITH_BROTLI" = false ]; then
     cmake --install "$build/curl-build" --strip
     export PKG_CONFIG_PATH="$native_lib_dir/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
     curl_link_flags=$(pkg-config --static --libs libcurl)
-    if printf '%s\n' "$curl_link_flags" | grep -qi brotli; then
-        printf 'The private libcurl still depends on Brotli\n' >&2
+    if printf '%s\n' "$curl_link_flags" | grep -Eqi 'brotli|zstd'; then
+        printf 'The private libcurl still depends on Brotli or Zstandard: %s\n' "$curl_link_flags" >&2
         exit 1
     fi
 fi
@@ -108,7 +107,7 @@ fi
 set -- -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCNO_RELEASE=ON -DBUILD_SHARED_LIBS=OFF \
     -DCNO_EMBED_EXT_H2=ON -DCNO_EMBED_EXT_QUIC=ON \
-    -DCNO_WITH_BROTLI="$CNO_WITH_BROTLI" \
+    -DCNO_WITH_BROTLI="$CNO_WITH_BROTLI" -DCNO_WITH_ZSTD="$CNO_WITH_ZSTD" \
     -DCNO_PREBUILT_BUNDLE="$repository/dist/cno-cli.min.js" \
     -DWAMR_BUILD_TARGET="$wamr"
 if [ "$CNO_WITH_BROTLI" = false ]; then
@@ -202,6 +201,7 @@ cat > "$build/stage/BUILD-INFO.txt" <<EOF
 Target: linux-$libc-$target
 Linkage: $linkage
 Brotli: $CNO_WITH_BROTLI
+Zstandard: $CNO_WITH_ZSTD
 HTTP/2: built in
 QUIC: built in
 WebAssembly: ON ($wamr)
