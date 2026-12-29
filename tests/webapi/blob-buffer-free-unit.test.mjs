@@ -27,13 +27,21 @@ function fixture(platform = 'linux') {
     const modules = {
         os: { platform, getenv: () => null },
         text: { Decoder: TextDecoder },
+        fs: {},
         asyncfs: {},
-        algorithm: {},
         engine: {
             encodeString(input) {
                 assert.ok(input.isWellFormed(), 'the native encoder must receive sanitized text');
                 encodedStrings.push(input);
                 return new TextEncoder().encode(input);
+            },
+            isArrayBuffer: value => value instanceof ArrayBuffer,
+        },
+        algorithm: {
+            bytesConcat(chunks) {
+                const result = new Uint8Array(Buffer.concat(chunks));
+                allocations.push(result.byteLength);
+                return result;
             },
         },
         crypto: {
@@ -53,7 +61,7 @@ function fixture(platform = 'linux') {
         performance,
         Uint8Array: new Proxy(Uint8Array, {
             construct(target, args) {
-                allocations.push(args[0]);
+                if (!(args[0] instanceof ArrayBuffer)) allocations.push(args[0]?.byteLength ?? args[0]);
                 return Reflect.construct(target, args);
             },
         }),
@@ -113,7 +121,8 @@ test('Blob snapshots ArrayBuffer and view byte windows before their inputs chang
 
 test('Blob readers allocate one aggregate and return independently owned bytes', async () => {
     const api = fixture();
-    const blob = new api.Blob(['ab', '中']);
+    let blob = new api.Blob(['ab', '中']);
+    for (let depth = 0; depth < 2048; depth++) blob = new api.Blob([blob]);
     const expected = new TextEncoder().encode('ab中');
     const readers = [
         () => blob.bytes(),
@@ -136,7 +145,7 @@ test('Blob readers allocate one aggregate and return independently owned bytes',
 });
 
 test('nested lazy Blob storage uses its actual payload length and does not leak ownership', async () => {
-    const { Blob, blobBytesSymbol } = fixture();
+    const { Blob, blobBytesSymbol, allocations } = fixture();
     const source = new Uint8Array([7, 8, 9]);
     let reads = 0;
     class LazyBlob extends Blob {
@@ -152,6 +161,22 @@ test('nested lazy Blob storage uses its actual payload length and does not leak 
     assert.deepEqual(await blob.bytes(), new Uint8Array([7, 8, 9, 120]));
     assert.deepEqual(source, new Uint8Array([7, 8, 9]));
     assert.equal(reads, 2);
+
+    const mixed = new Blob([new Uint8Array(65536), blob]);
+    allocations.length = 0;
+    const head = mixed.slice(0, 7);
+    assert.deepEqual(allocations, [7]);
+    assert.equal(reads, 2, 'slicing an earlier part must not read later files');
+    const tail = mixed.slice(-1);
+    source.fill(0);
+    assert.deepEqual(await head.bytes(), new Uint8Array(7));
+    assert.deepEqual(await tail.bytes(), new Uint8Array([7]));
+
+    class ShortBlob extends Blob {
+        get size() { return 4; }
+        [blobBytesSymbol]() { return new Uint8Array([97]); }
+    }
+    assert.throws(() => new Blob([new ShortBlob()]).slice(2, 4), { name: 'RangeError' });
 });
 
 test('Blob native endings, File metadata, and FormData payloads retain their behavior', async () => {

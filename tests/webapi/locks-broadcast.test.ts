@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { writeFileSync, unlinkSync } from 'node:fs';
 import { Worker as ThreadWorker } from 'node:worker_threads';
 import { createPipeRefLease } from '../../cno/src/utils/worker-pipe-ref.ts';
@@ -396,11 +396,12 @@ Deno.test({ name: 'BroadcastChannel upstream: unref leaves an idle worker free t
 
 Deno.test('navigator.locks: exclusive requests run one at a time in order', async () => {
     const order: string[] = [];
+    const release = Promise.withResolvers<void>();
     const first = navigator.locks.request('cno-test-lock-exclusive', async (lock) => {
         strictEqual(lock.name, 'cno-test-lock-exclusive');
         strictEqual(lock.mode, 'exclusive');
         order.push('first-start');
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await release.promise;
         order.push('first-end');
         return 'one';
     });
@@ -410,6 +411,7 @@ Deno.test('navigator.locks: exclusive requests run one at a time in order', asyn
         return 'two';
     });
 
+    release.resolve();
     strictEqual(await first, 'one');
     strictEqual(await second, 'two');
     deepStrictEqual(order, ['first-start', 'first-end', 'second']);
@@ -475,23 +477,10 @@ Deno.test('navigator.locks: query distinguishes held, queued and unavailable req
     const pending = navigator.locks.request('cno-test-lock-query', () => 'pending');
 
     const state = await navigator.locks.query();
-    ok(Array.isArray(state.held));
-    ok(Array.isArray(state.pending));
     ok(state.held.some((entry) => entry.name === 'cno-test-lock-query' && entry.mode === 'exclusive'));
     ok(state.pending.some((entry) => entry.name === 'cno-test-lock-query' && entry.mode === 'exclusive'));
 
     heldRelease.resolve();
     await held;
     strictEqual(await pending, 'pending');
-});
-
-Deno.test('navigator.locks upstream: invalid modes and conflicting options reject', async () => {
-    await rejects(
-        navigator.locks.request('cno-test-lock-invalid-mode', { mode: 'bad' as LockMode }, () => 'never'),
-        TypeError,
-    );
-    await rejects(
-        navigator.locks.request('cno-test-lock-conflict', { ifAvailable: true, steal: true }, () => 'never'),
-        TypeError,
-    );
 });

@@ -290,6 +290,17 @@ Deno.test('Cache upstream: matchAll delete and keys share query option semantics
 
         ok(await c.delete('https://example.com/list?missing', { ignoreSearch: true }));
         strictEqual((await c.matchAll()).length, 0);
+
+        const path = 'https://example.com/list';
+        await c.put(path + '?one#first', new Response('one'));
+        await c.put(path + '/nested', new Response('nested'));
+        await c.put(path + '?two', new Response(null, { status: 204 }));
+        await c.put(path + '?one#second', new Response('updated'));
+        deepStrictEqual((await c.keys()).map((key: Request) => key.url), [path + '?one', path + '/nested', path + '?two']);
+        strictEqual(await (await c.match(path + '?one#third'))?.text(), 'updated');
+        strictEqual((await c.match(path + '?two'))?.body, null);
+        strictEqual(await c.delete(path, { ignoreSearch: true }), true);
+        deepStrictEqual((await c.keys()).map((key: Request) => key.url), [path + '/nested']);
     });
 });
 
