@@ -5,14 +5,6 @@ import { writeCachedNpmMeta, writeCachedNpmPackage } from '../_helpers/npm-fixtu
 import { withTempDir } from '../_helpers/temp.ts';
 import { runCno, runCnoWithInput } from '../_helpers/cli-stage-run.ts';
 
-/**
- * Env that redirects the REPL's history DB into a temp dir.
- *
- * `HOME` alone is not enough: src/commands/repl/index.ts:24 picks
- * `USERPROFILE` on Windows, so a HOME-only env let these tests write to the
- * developer's real ~/.cno_history.sqlite and then fail reading the temp path
- * with "unable to open database file".
- */
 function replHistoryEnv(root: string): Record<string, string> {
     return { CTS_SILENT: 'true', HOME: root, USERPROFILE: root };
 }
@@ -38,7 +30,6 @@ function python3UnavailableReason(): string | undefined {
 
 const python3SkipReason = Deno.build.os === 'windows' ? undefined : python3UnavailableReason();
 
-/** Read lines from the REPL SQLite history DB (oldest → newest). */
 function readReplHistoryDb(home: string): string[] {
     const sqlite3 = import.meta.use('sqlite3');
     const path = join(home, '.cno_history.sqlite');
@@ -63,7 +54,6 @@ Deno.test({ name: 'cli stage: repl .q persists SQLite history across sessions', 
             expected.push(line);
             deepStrictEqual(readReplHistoryDb(root), expected);
         }
-        // Primary store is SQLite, not the legacy text file.
         let textExists = false;
         try {
             await Deno.stat(join(root, '.cno_history'));
@@ -123,10 +113,6 @@ Deno.test({ name: 'cli stage: repl persists history immediately after each line'
 });
 
 Deno.test({
-    // FAILS UNTIL REBUILD: the guard is in src/commands/repl/runner.ts
-    // (`#update()` returns early when stdin is not a TTY) and src/** is baked
-    // into build/stage/cno.exe. Verified failing on the 2026-08-02 21:53
-    // binary with 593 escapes; expected to pass once cno.exe is rebuilt.
     name: 'cli stage: repl does not echo or repaint when stdin is not a TTY',
     timeout: 20000,
 }, async () => {
@@ -142,18 +128,10 @@ Deno.test({
         strictEqual(output.code, 0, output.stderr);
         const stdout = output.stdout;
 
-        // The line editor used to run its full repaint for every printable
-        // character even on a pipe: this input produced 3764 bytes and 506
-        // escape sequences, where `node --interactive` produces 78 bytes and
-        // zero escapes. Assert the escape storm specifically, since it is what
-        // corrupts programmatic readers of REPL stdout.
         const escapes = stdout.split('\x1b').length - 1;
         ok(escapes === 0, `non-TTY stdout must carry no ANSI escapes, saw ${escapes}: ${JSON.stringify(stdout.slice(0, 400))}`);
-        // Each character must not be echoed back: one occurrence per submitted
-        // line at most, never one per keystroke.
         const echoes = stdout.split(line).length - 1;
         ok(echoes <= 1, `input echoed ${echoes} times: ${JSON.stringify(stdout.slice(0, 400))}`);
-        // The session must still work — the value has to come back.
         ok(stdout.includes('2222222211'), stdout);
     });
 });
@@ -163,9 +141,6 @@ Deno.test({
     timeout: 20000,
 }, async () => {
     await withTempDir('cli-repl-timer-throw', async (root) => {
-        // The REPL's runtime-evbus listener must use the per-event safe value.
-        // `false` is fatal for EV_JOB_EXCEPTION (circu.js/src/utils.c:180 calls
-        // TJS_Stop), so a timer throw must not tear down the session.
         const output = await runCnoWithInput(
             ['repl'],
             'setTimeout(() => { throw new Error("BOOM"); }, 5)\n'
@@ -178,7 +153,6 @@ Deno.test({
         );
         strictEqual(output.code, 0, output.stderr);
         const stdout = output.stdout;
-        // The expression AFTER the async throw must still evaluate.
         ok(stdout.includes('42'), `REPL died on the timer throw: ${stdout}`);
     });
 });
@@ -199,8 +173,6 @@ Deno.test({
             15_000,
         );
         strictEqual(output.code, 0, output.stderr);
-        // REPL and diagnostics are independent runtime-evbus subscriptions;
-        // the REPL fallback must not prevent diagnostics from seeing rejection.
         const combined = output.stdout + output.stderr;
         ok(combined.includes('REJECTED_MARKER'), `rejection was silent: ${combined}`);
         ok(combined.includes('2'), combined);
@@ -208,9 +180,6 @@ Deno.test({
 });
 
 Deno.test({
-    // FAILS UNTIL REBUILD: `.exit`/`.save` are added in
-    // src/commands/repl/runner.ts and src/** is baked into build/stage/cno.exe.
-    // On the 2026-08-02 21:53 binary all three print "Unknown directive".
     name: 'cli stage: repl supports .exit and .save like node',
     timeout: 20000,
 }, async () => {
@@ -227,7 +196,6 @@ Deno.test({
         const stdout = output.stdout;
         ok(!stdout.includes('Unknown directive'), stdout);
 
-        // `.save` writes the session's code, not the directives themselves.
         const saved = await Deno.readTextFile(savePath);
         ok(saved.includes('const saved = 5'), saved);
         ok(!saved.includes('.save'), saved);
