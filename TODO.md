@@ -54,6 +54,9 @@
   pumps instead of buffering complete outputs. Bun streaming/backpressure and
   early-consumer-close cases pass in `cli-scripts.test.ts` 1/1; the shared
   ordinary task-shell file also passes 1/1.
+- CTS now exposes module result slots as an interface and removes the obsolete
+  mutable implementation; CTS type-check passes after the refactor. The sync
+  timeout fixture also avoids cold-module startup noise and passes 1/1.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 
