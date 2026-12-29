@@ -152,6 +152,77 @@ Deno.test('sqlite: object rows, array rows and ordered iteration', () => {
         const rows = Array.from(iter);
         deepStrictEqual(rows, [{ val: 'x', __proto__: null }, { val: 'y', __proto__: null }]);
         deepStrictEqual(iter.next(), { done: true, value: null });
+        const duplicates = db.prepare('SELECT 1 AS x, 2 AS x, 3 AS [1], 4 AS [0]');
+        duplicates.setReturnArrays(true);
+        deepStrictEqual(duplicates.get(), [1, 2, 3, 4]);
+        deepStrictEqual(duplicates.all(), [[1, 2, 3, 4]]);
+        deepStrictEqual([...duplicates.iterate()], [[1, 2, 3, 4]]);
+    });
+});
+
+Deno.test('sqlite: cursors advance lazily, invalidate on execution and reset on return', () => {
+    withDatabase(new DatabaseSync(':memory:'), db => {
+        let calls = 0;
+        db.function('visit_row', (value: number) => { calls++; return value; });
+        const statement = db.prepare('SELECT visit_row(:value) AS value UNION ALL SELECT visit_row(2)');
+        strictEqual(statement.get({ value: 7 }).value, 7);
+        strictEqual(calls, 1);
+        strictEqual(statement.get().value, null);
+        const iterator = statement.iterate({ value: 9 });
+        const before = calls;
+        strictEqual(iterator[Symbol.iterator](), iterator);
+        strictEqual(calls, before);
+        deepStrictEqual(iterator.next(), { done: false, value: { value: 9, __proto__: null } });
+        strictEqual(calls, before + 1);
+        statement.setReturnArrays(true);
+        statement.columns();
+        deepStrictEqual(iterator.next(), { done: false, value: [2] });
+        deepStrictEqual(iterator.return(), { done: true, value: null });
+        deepStrictEqual(iterator.next(), { done: true, value: null });
+        strictEqual(calls, before + 2);
+
+        const invalidated = statement.iterate();
+        const active = statement.iterate({ value: 11 });
+        const invalid = { code: 'ERR_INVALID_STATE', message: 'iterator was invalidated' };
+        throws(() => invalidated.next(), invalid);
+        deepStrictEqual(invalidated.return(), { done: true, value: null });
+        deepStrictEqual(active.next(), { done: false, value: [11] });
+        throws(() => statement.get({ value: {} }), TypeError);
+        throws(() => active.next(), invalid);
+        deepStrictEqual(active.return(), { done: true, value: null });
+        deepStrictEqual(active.next(), { done: true, value: null });
+
+        const wide = db.prepare('SELECT 1 AS value UNION ALL SELECT 9007199254740993');
+        const numbers = wide.iterate();
+        deepStrictEqual(numbers.next().value, { value: 1, __proto__: null });
+        wide.setReadBigInts(true);
+        deepStrictEqual(numbers.next().value, { value: 9007199254740993n, __proto__: null });
+        deepStrictEqual(numbers.next(), { done: true, value: null });
+        wide.get();
+        deepStrictEqual(numbers.next(), { done: true, value: null });
+        wide.setReadBigInts(false);
+        const tooWide = wide.iterate();
+        tooWide.next();
+        throws(() => tooWide.next(), { code: 'ERR_OUT_OF_RANGE' });
+        deepStrictEqual(tooWide.next(), { done: true, value: null });
+
+        const reentrant = db.prepare('SELECT :value AS value');
+        strictEqual(reentrant.get({ get value() {
+            throws(() => reentrant.get(), { code: 'ERR_INVALID_STATE', message: 'statement is already being executed' });
+            return 5;
+        } }).value, 5);
+        db.function('change_row_flags', () => {
+            callbackRows.setReturnArrays(true);
+            callbackRows.setReadBigInts(true);
+            return 3;
+        });
+        const callbackRows = db.prepare('SELECT change_row_flags() AS value');
+        deepStrictEqual(callbackRows.get(), { value: 3, __proto__: null });
+        callbackRows.setReturnArrays(false);
+        callbackRows.setReadBigInts(false);
+        const callbackIterator = callbackRows.iterate();
+        deepStrictEqual(callbackIterator.next(), { done: false, value: [3] });
+        callbackIterator.return();
     });
 });
 
@@ -518,6 +589,7 @@ Deno.test('sqlite: closing invalidates the database and outstanding statements',
     strictEqual(db.isOpen, true);
     db.exec('CREATE TABLE t(a INTEGER); INSERT INTO t VALUES(11); INSERT INTO t VALUES(22);');
     const stmt = db.prepare('SELECT a FROM t ORDER BY a');
+    const outstanding = stmt.iterate();
 
     // Sanity: the statement works while the database is open. Rows have a null
     // prototype in Node too, so compare values rather than shape.
@@ -538,6 +610,15 @@ Deno.test('sqlite: closing invalidates the database and outstanding statements',
     throws(() => stmt.run(), invalidState);
     throws(() => stmt.iterate(), invalidState);
     throws(() => stmt.columns(), invalidState);
+    throws(() => outstanding.next(), invalidState);
+    throws(() => outstanding.return(), invalidState);
+    db.open();
+    try {
+        throws(() => stmt.get(), invalidState);
+        throws(() => outstanding.next(), invalidState);
+    } finally {
+        db.close();
+    }
 
     // sourceSQL is a cached string in Node too, so it stays readable.
     strictEqual(stmt.sourceSQL, 'SELECT a FROM t ORDER BY a');
