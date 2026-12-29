@@ -241,8 +241,6 @@ Deno.test({
 
         const r = {
             deepestLen: deepest.length,
-            // mkdir{recursive} given an ALREADY-namespaced path: splitMkdirPath
-            // rewrites separators, so `\\?\` must survive that rewrite.
             nsInput: (() => {
                 const t = `\\\\?\\${path.join(tmp, 'nsin', 'a'.repeat(150), 'b'.repeat(120))}`;
                 fs.mkdirSync(t, { recursive: true });

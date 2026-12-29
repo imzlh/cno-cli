@@ -1,7 +1,7 @@
 import { deepStrictEqual, strictEqual, ok, rejects } from 'node:assert';
-import { constants, Dirent, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { constants, Dirent, mkdir, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, toNamespacedPath } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
 
 Deno.test('fsp: read/write/append and truncate round-trip', async () => {
@@ -61,8 +61,106 @@ Deno.test('fs: sync and promise readdir preserve names and entry types', async (
     });
 });
 
-Deno.test('fsp: recursive mkdir and rm manage trees and force ignores missing paths', async () => {
+Deno.test('fs: recursive mkdir preserves path traversal and rm owns its tree', async () => {
     await withTempDir('fsp-rm', async (root) => {
+        const creators = [
+            {
+                name: 'sync',
+                create: (target: string, mode = 0o777) => Promise.resolve().then(() => mkdirSync(target, { recursive: true, mode })),
+            },
+            {
+                name: 'promise',
+                create: (target: string, mode = 0o777) => fsp.mkdir(target, { recursive: true, mode }),
+            },
+            {
+                name: 'callback',
+                create: (target: string, mode = 0o777) => new Promise<string | undefined>((resolve, reject) => {
+                    mkdir(target, { recursive: true, mode }, (error, first) => error ? reject(error) : resolve(first));
+                }),
+            },
+        ];
+        for (const { name, create } of creators) {
+            const base = join(root, name);
+            await fsp.mkdir(base);
+            const tree = join(base, 'first', 'nested');
+            strictEqual(await create(tree), toNamespacedPath(join(base, 'first')));
+            strictEqual(await create(tree), undefined);
+            const race = join(base, 'race');
+            const results = await Promise.all([create(race), create(race)]);
+            deepStrictEqual(results.filter(result => result !== undefined), [toNamespacedPath(race)]);
+            const file = join(base, 'file');
+            await fsp.writeFile(file, 'file');
+            await rejects(create(file), { code: 'EEXIST', path: file, syscall: 'mkdir' });
+            await rejects(create(''), { code: 'ENOENT', path: '', syscall: 'mkdir' });
+            if (Deno.build.os === 'windows') continue;
+            const fileChild = file + '/leaf';
+            await rejects(create(fileChild), { code: 'ENOTDIR', path: fileChild, syscall: 'mkdir' });
+            const missing = join(base, 'missing');
+            strictEqual(await create(missing + '/../leaf'), missing);
+            ok((await fsp.stat(missing)).isDirectory());
+            ok((await fsp.stat(join(base, 'leaf'))).isDirectory());
+            const actual = join(base, 'actual');
+            await fsp.mkdir(join(actual, 'deep'), { recursive: true });
+            const link = join(base, 'link');
+            await fsp.symlink(join(actual, 'deep'), link);
+            strictEqual(await create(link + '/../leaf'), link + '/../leaf');
+            ok((await fsp.stat(join(actual, 'leaf'))).isDirectory());
+            const broken = join(base, 'broken');
+            await fsp.symlink(join(base, 'absent'), broken);
+            await rejects(create(broken), { code: 'ENOENT', path: broken, syscall: 'mkdir' });
+            await rejects(create(broken + '/child'), {
+                code: name === 'sync' ? 'ENOENT' : 'ENOTDIR',
+                path: name === 'sync' ? broken + '/child' : broken,
+                syscall: 'mkdir',
+            });
+            const loop = join(base, 'loop');
+            await fsp.symlink(loop, loop);
+            await rejects(create(loop), { code: 'ELOOP', path: loop, syscall: 'mkdir' });
+            if (Deno.uid() === 0) continue;
+            const restricted = join(base, 'restricted');
+            try {
+                await rejects(create(restricted + '/deep/leaf', 0), {
+                    code: 'EACCES',
+                    path: restricted + (name === 'sync' ? '/deep/leaf' : '/deep'),
+                    syscall: 'mkdir',
+                });
+            } finally {
+                await fsp.chmod(restricted, 0o700);
+            }
+        }
+        const deletedCwd = Deno.build.os === 'windows' ? null : `
+            const { mkdtempSync, rmdirSync, mkdirSync } = await import('node:fs');
+            const { mkdir } = await import('node:fs/promises');
+            const root = mkdtempSync('/tmp/cno-mkdir-deleted-cwd-');
+            process.chdir(root);
+            rmdirSync(root);
+            for (const mode of ['sync', 'async']) {
+                try {
+                    const result = mode === 'sync'
+                        ? mkdirSync('x', { recursive: true })
+                        : await mkdir('x', { recursive: true });
+                    console.log(mode + ':ok:' + (result ?? ''));
+                } catch (error) {
+                    console.log(mode + ':' + error.code + ':' + error.path);
+                }
+            }
+        `;
+        if (deletedCwd) {
+            const controller = new AbortController();
+            const deadline = setTimeout(() => controller.abort(), 3000);
+            try {
+                const output = await new Deno.Command(Deno.execPath().replace(/ \(deleted\)$/, ''), {
+                    args: ['eval', '--no-lock', deletedCwd],
+                    signal: controller.signal,
+                    stdout: 'piped',
+                    stderr: 'piped',
+                }).output();
+                strictEqual(output.code, 0, new TextDecoder().decode(output.stderr));
+                strictEqual(new TextDecoder().decode(output.stdout), 'sync:ENOENT:x\nasync:ENOENT:x\n');
+            } finally {
+                clearTimeout(deadline);
+            }
+        }
         const nested = join(root, 'x', 'y');
         await fsp.mkdir(nested, { recursive: true });
         ok((await fsp.stat(nested)).isDirectory());
