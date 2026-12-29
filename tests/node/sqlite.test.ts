@@ -242,6 +242,40 @@ Deno.test('sqlite: cursors advance lazily, invalidate on execution and reset on 
         const callbackIterator = callbackRows.iterate();
         deepStrictEqual(callbackIterator.next(), { done: false, value: [3n] });
         callbackIterator.return();
+
+        for (const method of ['get', 'all'] as const) {
+            for (const returnInvalidated of [false, true]) {
+                let firstCall = true;
+                db.function('change_row_flags_once', () => {
+                    if (firstCall) {
+                        firstCall = false;
+                        transientRows.setReturnArrays(true);
+                        transientRows.setReadBigInts(true);
+                    }
+                    return 3n;
+                });
+                const transientRows = db.prepare('SELECT change_row_flags_once() AS value');
+                const expected = { value: 3, __proto__: null };
+                deepStrictEqual(transientRows[method](), method === 'get' ? expected : [expected]);
+                transientRows.setReturnArrays(false);
+                transientRows.setReadBigInts(false);
+                const stale = transientRows.iterate();
+                const current = transientRows.iterate();
+                if (returnInvalidated) {
+                    transientRows.setReturnArrays(true);
+                    transientRows.setReadBigInts(true);
+                    const returned = stale.return();
+                    strictEqual(returned.done, true);
+                    strictEqual(returned.value, null);
+                    transientRows.setReturnArrays(false);
+                    transientRows.setReadBigInts(false);
+                }
+                const next = current.next();
+                strictEqual(next.done, false);
+                deepStrictEqual(next.value, expected);
+                current.return();
+            }
+        }
     });
 });
 
