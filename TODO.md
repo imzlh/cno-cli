@@ -27,6 +27,9 @@
   Sucrase, CTS, and OXC were committed in dependency order; OXC Rust tests pass
   91/91, a clean staged native rebuild completed, the focused CNO group passed
   7/7, and the Node-hosted cache-analysis test passed 1/1.
+- Recent HTTP/HTTPS response cleanup, Bun MIME generation, and worker endpoint
+  lifecycle commits pass the refreshed staged focused suite: Bun MIME,
+  Node HTTP client/pending-response/framing, HTTPS, and worker files pass 7/7.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 
