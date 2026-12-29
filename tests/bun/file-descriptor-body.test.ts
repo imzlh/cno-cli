@@ -76,6 +76,7 @@ Deno.test('bun: sliced descriptor bodies seek, bound reads, and keep the descrip
             ['bytes', async source => Buffer.from(await source.bytes()).toString()],
             ['arrayBuffer', async source => Buffer.from(await source.arrayBuffer()).toString()],
             ['Response', source => new Response(source).text()],
+            ['Request', source => new Request('http://localhost', { method: 'POST', body: source }).text()],
             ['structuredClone', source => structuredClone(source).text()],
         ];
         for (const [name, consume] of consumers) {
@@ -99,8 +100,8 @@ Deno.test('bun: descriptor body slices preserve zero-start cursors and compose n
         await withDescriptor(path, 'r', async fd => {
             strictEqual(readCurrent(fd, 4).toString(), '0123');
             const source = file(fd).slice(0, 3);
-            strictEqual(await source.text(), '456');
-            strictEqual(await source.text(), '789');
+            strictEqual(await new Response(source).text(), '456');
+            strictEqual(await new Request('http://localhost', { method: 'POST', body: source }).text(), '789');
             strictEqual(readCurrent(fd, 1).length, 0);
             strictEqual(fstatSync(fd).size, 10);
         });
