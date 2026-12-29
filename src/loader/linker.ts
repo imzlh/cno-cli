@@ -2,10 +2,11 @@ import type { NodeModulesMode, ResolvedImportEdge } from '../../cts/src/types';
 import {
     joinPaths, dirname, ensureDir, errMsg, fileUrlToPath, npmNameVersion, isWindows,
     hardlinkOrCopyDirRecursive, matchLatestVersion, isValidNpmPackageName, npmDepTarget,
-    yieldEventLoop, toPosixPath, relativePath, isOpaqueNpmDependencyRange, isNpmUrlStoreVersion, isMissingFileError,
+    yieldEventLoop, toPosixPath, relativePath, isOpaqueNpmDependencyRange, isMissingFileError,
 } from '../../cts/src/utils';
 import { err, ErrorKind } from '../../cts/src/errors';
 import { createCtx, readPkgFresh, resolveMain } from '../../cts/src/resolve/pkg';
+import { registryStoreVersions, type StoreListings } from '../../cts/src/resolve/npm-store';
 import { collectDeclaredDeps, supportsOptionalPackage, type PackageSeed } from '../../cts/src/resolve/dependencies';
 import { materializeProjectBins } from './project-bins';
 import {
@@ -103,7 +104,6 @@ export async function materializeNodeModules(
     onLinked?: (done: number, total: number) => void,
     refreshBodies?: ReadonlySet<string>,
 ): Promise<number | undefined> {
-    storeListings.clear();
     const storeRoot = joinPaths(cacheDir, 'npm');
     const install = 'packages' in input;
     const previous = Array.isArray(input) ? readProjectManifest(projectDir) : undefined;
@@ -222,6 +222,12 @@ function collectStoreGraph(
     const missing: string[] = [];
     const seen = new Set<string>();
     const queue: InstallPackage[] = [];
+    const listings: StoreListings = new Map();
+    const manifests = new Map<string, ReturnType<typeof readPkgFresh>>();
+    const readManifest = (dir: string): ReturnType<typeof readPkgFresh> => {
+        if (!manifests.has(dir)) manifests.set(dir, readPkgFresh(dir));
+        return manifests.get(dir)!;
+    };
 
     for (const edge of roots) {
         const cv = npmNameVersion(edge.childSpecPath);
@@ -240,11 +246,11 @@ function collectStoreGraph(
     }
 
     for (const pkg of queue) {
-        const manifest = readPkgFresh(pkg.storeDir);
+        const manifest = readManifest(pkg.storeDir);
         if (!manifest) continue;
         for (const dep of collectDeclaredDeps(manifest)) {
             if (dep.optional && !includeOptional) continue;
-            const depDir = resolveStorePackage(storeRoot, dep.name, dep.range, pkg.storeDir);
+            const depDir = resolveStorePackage(storeRoot, dep.name, dep.range, pkg.storeDir, listings);
             if (!depDir) {
                 if (!dep.optional) missing.push(`${dep.name} (required by ${pkg.name}@${pkg.version})`);
                 continue;
@@ -254,7 +260,7 @@ function collectStoreGraph(
                 if (!dep.optional) missing.push(`${dep.name} (required by ${pkg.name}@${pkg.version})`);
                 continue;
             }
-            if (dep.optional && !supportsOptionalPackage(cv.name, readPkgFresh(depDir))) continue;
+            if (dep.optional && !supportsOptionalPackage(cv.name, readManifest(depDir))) continue;
             if (includeOptional) pkg.dependencies.set(dep.name, { ...cv, optional: dep.optional });
             const id = `${cv.name}@${cv.version}`;
             if (seen.has(id)) continue;
@@ -444,6 +450,7 @@ export function resolveStorePackage(
     name: string,
     range: string,
     parentDir?: string,
+    listings: StoreListings = new Map(),
 ): string | null {
     if (!isValidNpmPackageName(name)) return null;
     const dependency = npmDepTarget(name, range);
@@ -468,8 +475,7 @@ export function resolveStorePackage(
         if (pkgJsonExists(dir)) return dir;
     }
 
-    // Semver ranges must not pick URL/github store keys (`1.2.3+u` + 8 hex).
-    const versions = listStoreVersions(storeRoot, packageName).filter(v => !isNpmUrlStoreVersion(v));
+    const versions = registryStoreVersions(storeRoot, packageName, listings);
     if (versions.length > 0) {
         const matched = matchLatestVersion(versions, normalizedRange)
             ?? (versions.includes(norm) ? norm : null);
@@ -539,40 +545,7 @@ function packageSatisfiesRange(pkgDir: string, range: string): boolean {
     const ver = pkg?.version != null ? String(pkg.version) : null;
     if (!ver) return false;
     if (isExactVersion(r)) return ver === r;
-    // matchLatestVersion([ver], range) === ver ⇔ satisfies
     return matchLatestVersion([ver], r) === ver || ver === r;
-}
-
-/** Readdir results for the read-only store, keyed by dir. Cleared at each
- *  materialize/view entry point so a listing never outlives one run. */
-const storeListings = new Map<string, string[]>();
-
-function listStoreDir(dir: string): string[] {
-    const hit = storeListings.get(dir);
-    // [] is a valid negative listing — do not re-readdir every miss.
-    if (hit !== undefined) return hit;
-    let listing: string[];
-    try {
-        listing = fs.readdir(dir);
-    } catch {
-        listing = [];
-    }
-    storeListings.set(dir, listing);
-    return listing;
-}
-
-function listStoreVersions(storeRoot: string, name: string): string[] {
-    if (!isValidNpmPackageName(name)) return [];
-    const versions: string[] = [];
-    const slash = name.indexOf('/');
-    const dir = slash === -1 ? storeRoot : joinPaths(storeRoot, name.slice(0, slash));
-    const prefix = `${name.slice(slash + 1)}@`;
-    for (const entry of listStoreDir(dir)) {
-        if (!entry.startsWith(prefix)) continue;
-        const version = entry.slice(prefix.length);
-        if (version && !version.includes('/')) versions.push(version);
-    }
-    return versions;
 }
 
 function packageIdFromDir(
