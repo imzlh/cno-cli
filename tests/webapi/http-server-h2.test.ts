@@ -1,12 +1,76 @@
 /** Shared @cnojs/http Server HTTP/2 requests and feature-disabled behavior. */
-import { strictEqual, ok } from 'node:assert';
+import { deepStrictEqual, rejects, strictEqual, ok } from 'node:assert';
 import { createServer } from '@cnojs/http/server';
 import { HttpVersion } from '@cnojs/http/protocol';
 import { h2Available, tryLoadH2 } from '@cnojs/http/h2-native';
 import * as http2 from 'node:http2';
+import { H2Connection } from '../../http/src/h2.ts';
 import { Server as SourceServer } from '../../http/src/server.ts';
+import { TcpSocket } from '../../http/src/socket.ts';
 
 const ssl = import.meta.use('ssl');
+const streams = import.meta.use('streams');
+
+Deno.test({
+    name: 'http h2: bodyless responses end in HEADERS and length errors reset only the affected streams',
+    ignore: !h2Available(),
+    timeout: 10000,
+}, async () => {
+    const errors: string[] = [];
+    const server = new SourceServer(async (request, response) => {
+        if (request.url === '/next') {
+            await Promise.all([response.write('one'), response.write('two'), response.end('three')]);
+            return;
+        }
+        await response.writeHead(request.url === '/cached' ? 304 : 200, '', [
+            ['Content-Length', '4'], ['X-Private', 'hidden'],
+            ['Connection', 'keep-alive, x-private'], ['Keep-Alive', 'timeout=5'],
+        ]);
+        await response.write('bo');
+        await response.end(request.url === '/short' ? 'd' : request.url === '/long' ? 'dyy' : 'dy');
+    }, { hostname: '127.0.0.1', port: 0, protocols: [HttpVersion.HTTP2] });
+    server.onRequestError = error => errors.push(error.message);
+    const tcp = new streams.TCP();
+    let client: H2Connection | undefined;
+    try {
+        server.listen();
+        await server.acceptLoop();
+        const address = server.address();
+        ok(address && 'port' in address);
+        await tcp.connect({ ip: '127.0.0.1', port: address.port });
+        const session = new H2Connection(new TcpSocket(tcp), false, false);
+        client = session;
+        const endedInHeaders = new Set<number>();
+        session.onClientHeaders = (stream, _headers, ended) => {
+            if (ended) endedInHeaders.add(stream.id);
+        };
+        const request = (path: string, method = 'GET') => session.request([
+            [':method', method], [':path', path], [':scheme', 'http'], [':authority', 'localhost'],
+        ], true);
+        const reset = { code: 'ERR_HTTP2_STREAM_ERROR', errno: http2.constants.NGHTTP2_INTERNAL_ERROR };
+        const headStream = request('/', 'HEAD');
+        const cachedStream = request('/cached');
+        const [head, cached] = await Promise.all([
+            headStream.readMessage(), cachedStream.readMessage(),
+            rejects(request('/short').readMessage(), reset), rejects(request('/long').readMessage(), reset),
+        ]);
+        deepStrictEqual(endedInHeaders, new Set([headStream.id, cachedStream.id]));
+        for (const [message, status] of [[head, 200], [cached, 304]] as const) {
+            ok('status' in message);
+            strictEqual(message.status, status);
+            strictEqual(message.body, null);
+            deepStrictEqual(message.headers, [['content-length', '4']]);
+        }
+        const valid = await request('/next').readMessage();
+        ok('status' in valid && valid.body);
+        strictEqual(new TextDecoder().decode(valid.body), 'onetwothree');
+        deepStrictEqual(errors.sort(), ['response body does not match Content-Length', 'response body exceeds Content-Length']);
+    } finally {
+        if (client) client.destroy();
+        else tcp.close();
+        await server.shutdown();
+    }
+});
 
 for (const cancelUpload of [false, true]) {
     Deno.test({ name: `http h2: graceful shutdown preserves the last response (${cancelUpload ? 'cancelled upload' : 'GET'})`, ignore: !h2Available(), timeout: 10000 }, async () => {

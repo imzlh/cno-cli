@@ -1115,3 +1115,24 @@ Deno.test({ name: 'http client: req.res holds the response through end and close
         await tcpClose(server);
     }
 });
+
+Deno.test({ name: 'http client: request close does not wait for an unread response body', timeout: 15000 }, async () => {
+    const server = http.createServer((_req, res) => res.end('unread response'));
+    const port = await tcpListen(server);
+    try {
+        const result = await new Promise<{ complete: boolean; readableEnded: boolean; readableLength: number }>((resolve, reject) => {
+            const req = http.get({ host: '127.0.0.1', port });
+            req.once('error', reject);
+            req.once('close', () => resolve({
+                complete: req.res?.complete === true,
+                readableEnded: req.res?.readableEnded === true,
+                readableLength: req.res?.readableLength ?? 0,
+            }));
+        });
+        strictEqual(result.complete, true);
+        strictEqual(result.readableEnded, false);
+        ok(result.readableLength > 0);
+    } finally {
+        await tcpClose(server);
+    }
+});

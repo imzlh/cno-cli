@@ -1,21 +1,11 @@
 import { strictEqual, ok } from 'node:assert';
+import { once } from 'node:events';
 import * as http from 'node:http';
 import type { OutgoingHttpHeaders, ServerResponse } from 'node:http';
 import * as net from 'node:net';
 import { emitNodeServerUpgrade } from '../../cno/src/node/_internal/server-upgrade';
 import { listen, close, withServer } from '../_helpers/network.ts';
-
-function requestAndDrain(url: string, options: http.RequestOptions = {}, body?: string): Promise<void> {
-    return new Promise((resolve, reject) => {
-        const req = http.request(url, options, (res) => {
-            res.on('data', () => {});
-            res.on('end', () => resolve());
-        });
-        req.once('error', reject);
-        if (body !== undefined) req.write(body);
-        req.end();
-    });
-}
+import { withTimeout } from '../_helpers/timeout';
 
 function sendRawHttpRequest(port: number, lines: string[]): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -52,8 +42,6 @@ function sendRawHttpSegments(port: number, segments: string[]): Promise<string> 
         sock.once('close', () => resolve(body));
     });
 }
-
-// --- 1. rawHeaders preserves original casing and order -----------------------
 
 Deno.test({ name: 'http: incoming headers preserve casing, order, distinct values and version', timeout: 10000 }, async () => {
     const server = http.createServer((req, res) => {
@@ -153,48 +141,26 @@ Deno.test({ name: 'http: keep-alive response adapters remove socket close listen
     });
 });
 
-// --- 5. server emits 'upgrade' for Connection: Upgrade -----------------------
-
 Deno.test({ name: 'http: server emits upgrade event on Connection: Upgrade', timeout: 10000 }, async () => {
     const server = http.createServer();
-    let upgraded = false;
-    let upgradedSocket: import('node:net').Socket | null = null;
+    let upgradedSocket: net.Socket | undefined;
     let closing: Promise<void> | undefined;
     let closed = false;
-    server.on('upgrade', (req, socket, head) => {
-        upgraded = true;
-        upgradedSocket = socket;
-        ok(typeof req.url === 'string');
-        ok(socket);
-        ok(head instanceof Uint8Array);
-        socket.pipe(socket);
-    });
     await listen(server);
     try {
         const addr = server.address();
         if (!addr || typeof addr === 'string') throw new Error('no port');
         const client = net.connect(addr.port, '127.0.0.1');
         try {
-            await new Promise<void>((resolve, reject) => {
-                client.once('connect', () => {
-                    client.write([
-                        'GET / HTTP/1.1',
-                        'Host: 127.0.0.1',
-                        'Connection: Upgrade',
-                        'Upgrade: websocket',
-                        '',
-                        '',
-                    ].join('\r\n'));
-                });
-                client.once('error', reject);
-                const wait = () => {
-                    if (upgradedSocket) resolve();
-                    else setTimeout(wait, 5);
-                };
-                wait();
-            });
-            ok(upgraded, 'server must emit upgrade event');
-            ok(upgradedSocket, 'server must expose the upgraded socket');
+            await once(client, 'connect');
+            const upgraded = once(server, 'upgrade');
+            client.write('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+            const [request, socket, head] = await withTimeout(upgraded, 3000, 'server upgrade');
+            upgradedSocket = socket;
+            strictEqual(request.url, '/');
+            ok(head instanceof Uint8Array);
+            socket.pipe(socket);
+            ok(upgradedSocket);
             strictEqual(upgradedSocket.destroyed, false, 'ordinary H1 completion must not close an upgraded socket');
             server.closeAllConnections();
             server.closeIdleConnections();
@@ -208,12 +174,9 @@ Deno.test({ name: 'http: server emits upgrade event on Connection: Upgrade', tim
             });
             strictEqual(server.listening, false);
             strictEqual(upgradedSocket.destroyed, false, 'server.close must preserve an upgraded socket');
-            const echoed = new Promise<string>((resolve, reject) => {
-                client.once('data', chunk => resolve(chunk.toString()));
-                client.once('error', reject);
-            });
+            const echoed = once(client, 'data');
             client.write('after-close');
-            strictEqual(await echoed, 'after-close', 'upgraded socket must remain usable after server.close');
+            strictEqual(String((await echoed)[0]), 'after-close', 'upgraded socket must remain usable after server.close');
             strictEqual(closed, false, 'server.close callback must wait for the upgraded socket');
         } finally {
             client.destroy();
@@ -270,8 +233,6 @@ Deno.test({ name: 'http internal: upgrade failure emits error', timeout: 10000 }
     strictEqual(emittedError, failure);
 });
 
-// --- 5b. server emits 'connect' for CONNECT tunnel ---------------------------
-
 Deno.test({ name: 'http: server emits connect event on CONNECT request', timeout: 10000 }, async () => {
     const server = http.createServer();
     let connected = false;
@@ -295,45 +256,45 @@ Deno.test({ name: 'http: server emits connect event on CONNECT request', timeout
     });
 });
 
-// --- 7. POST body is readable via data/end events ----------------------------
-
-Deno.test({ name: 'http: POST preserves method, URL and complete body via data/end events', timeout: 10000 }, async () => {
+Deno.test({ name: 'http: POST preserves method, URL and bytes with an incoming decoder', timeout: 10000 }, async () => {
+    const payload = Buffer.from([0x80, 0x81, 0xe2, 0x82, 0xac, 0xff]);
     const server = http.createServer((req, res) => {
         strictEqual(req.method, 'POST');
         strictEqual(req.url, '/path?q=1');
         let body = '';
-        req.setEncoding('utf8');
+        req.setEncoding('latin1');
         req.on('data', (c) => (body += c));
         req.on('end', () => {
             ok(req.complete, 'req.complete must be true after body ends');
-            strictEqual(body, 'request-body');
+            strictEqual(body, payload.toString('latin1'));
             res.end('ok');
         });
     });
     await withServer(server, async (port) => {
-        await requestAndDrain(`http://127.0.0.1:${port}/path?q=1`, { method: 'POST' }, 'request-body');
+        const request = http.request(`http://127.0.0.1:${port}/path?q=1`, { method: 'POST' });
+        const received = once(request, 'response');
+        request.end(payload);
+        const [response] = await received;
+        response.resume();
+        await once(response, 'end');
     });
 });
 
-// --- 8. server 'clientError' emits on malformed request ---------------------
-
 Deno.test({ name: 'http: server emits clientError on malformed request', timeout: 10000 }, async () => {
     const server = http.createServer((_req, res) => res.end('ok'));
-    let sawClientError = false;
-    server.on('clientError', () => {
-        sawClientError = true;
-    });
     await withServer(server, async (port) => {
-        await new Promise<void>((resolve) => {
-            const sock = (require('node:net') as typeof import('node:net')).connect(port, '127.0.0.1', () => {
-                sock.write('THIS IS NOT HTTP\r\n\r\n');
-            });
-            sock.on('error', () => {});
-            sock.on('close', () => resolve());
-            setTimeout(() => { sock.destroy(); resolve(); }, 1500);
-        });
-        await new Promise((r) => setTimeout(r, 50));
-        ok(sawClientError, 'malformed request must trigger clientError');
+        const client = net.connect(port, '127.0.0.1');
+        try {
+            await once(client, 'connect');
+            const failure = once(server, 'clientError');
+            client.on('error', () => {});
+            client.write('THIS IS NOT HTTP\r\n\r\n');
+            const [error] = await withTimeout(failure, 3000, 'malformed HTTP');
+            ok(error instanceof Error);
+            ok(error.message.startsWith('Parse error:'));
+        } finally {
+            client.destroy();
+        }
     });
 });
 

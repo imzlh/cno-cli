@@ -23,7 +23,7 @@ async function upload(conn: Deno.TcpConn, size: number): Promise<void> {
 function assertBufferedBody(request: IncomingMessage): void {
     const length = request.readableLength;
     ok(length > 0 && length <= 128 * 1024);
-    const bytes = request.read() as Uint8Array;
+    const bytes = request.read(length) as Uint8Array;
     strictEqual(bytes.byteLength, length);
     ok(bytes.every(byte => byte === 65));
     strictEqual(request.readableLength, 0);

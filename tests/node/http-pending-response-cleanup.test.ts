@@ -1,4 +1,5 @@
 import { ok, strictEqual } from 'node:assert';
+import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { close, listen, readUntil, writeAll } from '../_helpers/http-connection';
 import { withTimeout } from '../_helpers/timeout';
@@ -92,6 +93,37 @@ Deno.test({ name: 'http: request timeouts follow the active exchange and survive
         strictEqual(events.join(','), '/first:5000,/second:5000,request,response,server');
     } finally {
         conn.close();
+        await close(server);
+    }
+});
+
+Deno.test({ name: 'http: Upgrade and CONNECT transfer buffered bytes to head exactly once', timeout: 10000 }, async () => {
+    const server = createServer();
+    const port = await listen(server);
+    try {
+        for (const [event, request] of [
+            ['upgrade', 'GET / HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: echo'],
+            ['connect', 'CONNECT local:443 HTTP/1.1'],
+        ]) {
+            const client = await Deno.connect({ hostname: '127.0.0.1', port });
+            const accepted = once(server, event);
+            try {
+                await writeAll(client, encode(request + '\r\nHost: local\r\n\r\n\0first'));
+                const [, socket, head] = await withTimeout(accepted, 2000, event);
+                try {
+                    ok(Buffer.isBuffer(head));
+                    strictEqual(head.toString(), '\0first');
+                    const next = once(socket, 'data');
+                    await writeAll(client, encode('second'));
+                    strictEqual(String((await withTimeout(next, 2000, event))[0]), 'second');
+                } finally {
+                    socket.destroy();
+                }
+            } finally {
+                client.close();
+            }
+        }
+    } finally {
         await close(server);
     }
 });
