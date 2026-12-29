@@ -128,9 +128,6 @@ Deno.test({ name: 'cli stage: run and implicit run pass script arguments after e
     });
 });
 
-// A clean source-only cache can spend over 20 seconds in the first runtime
-// startup and transform; the second run is warm. Keep the test below the
-// outer worker deadline while allowing the measured cold path to complete.
 Deno.test({ name: 'cli stage: run --cwd resolves files, config, preloads and argv from the execution directory', timeout: 45000 }, async () => {
     await withTempDir('cli-run-cwd', async (root) => {
         const cacheDir = join(root, 'cache');
@@ -219,15 +216,28 @@ Deno.test({ name: 'cli stage: run --cwd detects extensionless files before task 
         const app = join(root, 'app');
         await Deno.mkdir(app);
         await Deno.writeTextFile(join(app, 'deno.json'), JSON.stringify({ tasks: { probe: 'echo WRONG_TASK' } }));
-        await Deno.writeTextFile(join(root, 'probe'), 'throw new Error("WRONG_FILE");');
+        await Deno.writeTextFile(join(root, 'probe'), 'console.log("INVOCATION_FILE");');
         await Deno.writeTextFile(join(app, 'probe'), 'console.log("CWD_FILE");');
         const file = await runCno(['run', '--no-lock', `--cache-dir=${cacheDir}`, '--cwd=app', 'probe'], root);
         strictEqual(file.code, 0, file.stderr);
         strictEqual(file.stdout.trim(), 'CWD_FILE');
 
+        await Deno.rename(join(app, 'probe'), join(app, 'probe.js'));
+        await Deno.writeTextFile(join(root, 'deno.json'), JSON.stringify({ tasks: { probe: 'echo CONFIG_TASK' } }));
+        await Deno.writeTextFile(join(app, 'deno.json'), JSON.stringify({ tasks: { other: 'echo WRONG_TASK' } }));
+        for (const [args, expected] of [
+            [[], 'INVOCATION_FILE'],
+            [['--config=deno.json', '--cwd=app'], 'CONFIG_TASK'],
+            [['--cwd=app'], 'CWD_FILE'],
+        ] as const) {
+            const result = await runCno(['run', '-q', '--no-lock', `--cache-dir=${cacheDir}`, ...args, 'probe'], root);
+            strictEqual(result.code, 0, result.stderr);
+            strictEqual(result.stdout.trim(), expected);
+        }
+
         await Deno.writeTextFile(join(app, 'not-a-directory'), '');
         for (const dir of ['missing', join(app, 'not-a-directory')]) {
-            const failed = await runCno(['run', '--no-lock', `--cache-dir=${cacheDir}`, '--cwd', dir, join(app, 'probe')], root);
+            const failed = await runCno(['run', '--no-lock', `--cache-dir=${cacheDir}`, '--cwd', dir, join(app, 'probe.js')], root);
             strictEqual(failed.code, 1, failed.stdout + failed.stderr);
             ok(!failed.stdout.includes('CWD_FILE'), failed.stdout);
             ok(failed.stderr.trim().length > 0, 'invalid cwd must report an error');
