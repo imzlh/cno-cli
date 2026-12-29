@@ -822,8 +822,20 @@ Deno.test('fs upstream: glob supports sync callback and async iterator forms', (
     deepStrictEqual(fs.globSync('src/!(a).js', { cwd: root }), [join('src', 'b.js')]);
     deepStrictEqual(fs.globSync('src/nested/../*.js', { cwd: root }), [join('src', 'b.js')]);
     deepStrictEqual(
+        fs.globSync('src\\*.js', { cwd: root }),
+        [join('src', 'b.js')],
+    );
+    deepStrictEqual(
+        fs.globSync('src\\b.js', { cwd: root }),
+        [join('src', 'b.js')],
+    );
+    deepStrictEqual(
         fs.globSync('**/*', { cwd: root, exclude: ['src/nested/**'] }).sort(),
         ['src', join('src', 'a.ts'), join('src', 'b.js'), join('src', 'nested')].sort(),
+    );
+    deepStrictEqual(
+        fs.globSync('src/**', { cwd: root }).sort(),
+        ['src', join('src', 'a.ts'), join('src', 'b.js'), join('src', 'nested'), join('src', 'nested', 'c.ts')].sort(),
     );
 
     if (Deno.build.os !== 'windows') {
@@ -855,6 +867,17 @@ Deno.test('fs upstream: glob supports sync callback and async iterator forms', (
         iteratorMatches.push(match as string);
     }
     deepStrictEqual(iteratorMatches.sort(), callbackMatches.sort());
+
+    const visited: string[] = [];
+    for await (const match of fsp.glob(['src/nested/*.ts', 'src/b.js'], {
+        cwd: root,
+        exclude(entry) { visited.push(entry); return false; },
+    })) {
+        strictEqual(match, join('src', 'nested', 'c.ts'));
+        break;
+    }
+    ok(visited.includes(join('src', 'nested', 'c.ts')));
+    ok(!visited.includes(join('src', 'b.js')));
 
     const typedMatches = fs.globSync('src/**/*', { cwd: root, withFileTypes: true });
     ok(typedMatches.every(entry => entry instanceof fs.Dirent));
