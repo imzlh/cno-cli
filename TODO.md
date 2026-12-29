@@ -12,6 +12,13 @@
   source view. The focused `tests/deno/ffi-pointer.test.ts` file passes 17/17;
   its new regression verifies GC cannot detach a buffer while the native result
   pointer remains live.
+- Exposed native FFI callback pointers now keep a native-only zero-return thunk
+  after the JS callback is collected, preventing delayed calls from entering
+  freed QuickJS state. Unexposed callbacks still release their closure; exposed
+  closures remain process-lifetime because native consumers have no unregister
+  signal. The native rebuild and isolated delayed-call test pass; the remaining
+  `ffi.js` cases pass through the eval harness, with its worker-exit case not
+  run there.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 
