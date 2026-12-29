@@ -75,7 +75,7 @@ function commandEnv(session: ShellSession, shimDir: string | null): Record<strin
     return env;
 }
 
-async function drainPipe(pipe: CModuleProcess.Pipe | null, capture = false): Promise<string> {
+async function collectStderr(pipe: CModuleProcess.Pipe | null): Promise<string> {
     if (!pipe) return '';
     const buffer = new Uint8Array(64 * 1024);
     const chunks: Uint8Array[] = [];
@@ -84,7 +84,7 @@ async function drainPipe(pipe: CModuleProcess.Pipe | null, capture = false): Pro
         for (;;) {
             const length = await pipe.read(buffer);
             if (length === 0) break;
-            if (!capture || total >= STDERR_CAP) continue;
+            if (total >= STDERR_CAP) continue;
             const take = Math.min(length, STDERR_CAP - total);
             chunks.push(buffer.slice(0, take));
             total += take;
@@ -116,7 +116,7 @@ async function spawnCommand(
         child = process.spawn(argv, {
             cwd: session.cwd,
             stdin: 'inherit',
-            stdout: 'pipe',
+            stdout: 'ignore',
             stderr: 'pipe',
             env: commandEnv(session, shimDir),
             windowsVerbatimArguments: command.windowsVerbatimArguments,
@@ -130,17 +130,15 @@ async function spawnCommand(
         throw error;
     }
     const exited = child.wait();
-    const stdout = drainPipe(child.stdout);
-    const stderr = drainPipe(child.stderr, true);
+    const stderr = collectStderr(child.stderr);
     try {
-        const [info, , output] = await Promise.all([exited, stdout, stderr]);
+        const [info, output] = await Promise.all([exited, stderr]);
         const code = info.term_signal === null ? info.exit_status : 128 + info.term_signal;
         return code === 0 ? { code } : { code, diag: commandDiagnostic(argv, code, output) };
     } catch (error) {
-        child.stdout?.close();
         child.stderr?.close();
         try { child.kill(signals.SIGKILL); } catch {}
-        await Promise.allSettled([exited, stdout, stderr]);
+        await Promise.allSettled([exited, stderr]);
         throw error;
     }
 }
