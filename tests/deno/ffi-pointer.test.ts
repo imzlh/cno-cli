@@ -154,6 +154,28 @@ Deno.test('deno ffi: UnsafeCallback raw addresses remain valid until close', asy
     strictEqual(callbackRef.deref(), undefined, 'closing releases the callback keepalive');
 });
 
+Deno.test('deno ffi: UnsafeCallback buffer results retain backing stores', async () => {
+    const bytes = new Uint8Array([41, 42, 43]);
+    const callback = new UnsafeCallback(
+        { parameters: [], result: 'buffer' },
+        () => bytes,
+    );
+    try {
+        const fnPointer = new UnsafeFnPointer(
+            callback.pointer,
+            { parameters: [], result: 'pointer' },
+        );
+        const pointer = fnPointer.call();
+        ok(pointer);
+        strictEqual(new UnsafePointerView(pointer).getUint8(1), 42);
+        await collect();
+        throws(() => engine.detachArrayBuffer(bytes.buffer), /pinned|detach/i);
+    } finally {
+        callback.close();
+    }
+    engine.detachArrayBuffer(bytes.buffer);
+});
+
 Deno.test('deno ffi: UnsafeFnPointer calls UnsafeCallback pointers and propagates errors', () => {
     const callback = new UnsafeCallback({ parameters: ['u32'], result: 'u32' }, (value: number) => value + 1);
     try {

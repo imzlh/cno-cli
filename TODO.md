@@ -7,6 +7,11 @@
   evaluation has ended. The staged `tests/cts/cli-repl-sigint.test.ts` file
   passes 4/4, including a regression where the first idle Ctrl+C after a busy
   evaluation must not exit the process.
+- Deno `UnsafeCallback` buffer results now retain the temporary native pointer
+  owner created by `ffi.unsafe.pointerOf()`, rather than only retaining the
+  source view. The focused `tests/deno/ffi-pointer.test.ts` file passes 17/17;
+  its new regression verifies GC cannot detach a buffer while the native result
+  pointer remains live.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 
