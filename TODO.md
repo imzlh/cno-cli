@@ -136,8 +136,13 @@
   regular-file worker reuse, and reserved-signal rejection; the four native
   asyncfs/worker runtime tests pass. The staged Worker regression now covers
   `0666` reader/writer plus `0400`/`0200` unlink cases in three serial runs.
-  This is validated on Alpine/musl; glibc and a confirmed io_uring open lane
-  remain unverified.
+- This is validated on Alpine/musl; glibc remains unverified. A dedicated
+  io_uring probe confirmed the filesystem ring only with explicit SQPOLL
+  configuration, but FIFO `openat` completed immediately there (reader got an
+  fd and writer got `ENXIO`), so no blocking io_uring FIFO cancellation state
+  exists to exercise on this kernel. CNO does not configure that SQPOLL lane;
+  keep io_uring blocking-FIFO cancellation unverified rather than counting the
+  thread-pool result as coverage.
 - A no-OXC full-graph profile of a synthetic 500-module, 1,990-edge DAG ran
   three samples at 636, 731, and 642 ms (median 642 ms). Median `prepareSource`
   time was 342 ms, graph stage/commit 195 ms, and native evaluation 1.05 ms;
