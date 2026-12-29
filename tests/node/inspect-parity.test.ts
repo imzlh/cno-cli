@@ -197,12 +197,21 @@ test('util.diff: reports Myers line operations', () => {
     const d = (util as unknown as {
         diff: (a: string | string[], b: string | string[]) => [number, string][];
     }).diff;
-    assert.strictEqual(typeof d, 'function');
     // Node short-circuits only on reference equality, so two equal arrays still
     // produce a no-op entry, while two equal strings return [].
     assert.deepStrictEqual(d('a', 'a'), []);
     assert.deepStrictEqual(d(['a'], ['a']), [[0, 'a']]);
     assert.deepStrictEqual(d(['a', 'b'], ['a', 'c']), [[0, 'a'], [1, 'b'], [-1, 'c']]);
+    assert.deepStrictEqual(d(['a', 'b', 'a'], ['b', 'a', 'b']), [[1, 'a'], [0, 'b'], [0, 'a'], [-1, 'b']]);
+    assert.deepStrictEqual(d([], ['a', 'b']), [[-1, 'a'], [-1, 'b']]);
+    assert.deepStrictEqual(d(['a', 'b'], []), [[1, 'a'], [1, 'b']]);
+
+    const actual = Array.from({ length: 4096 }, (_, index) => String(index));
+    const expected = actual.slice();
+    expected[2048] = 'changed';
+    const operations = actual.map(line => [0, line] as [number, string]);
+    operations.splice(2048, 1, [1, actual[2048]], [-1, 'changed']);
+    assert.deepStrictEqual(d(actual, expected), operations);
 });
 
 test('util.inspectDiff: produces Node-shaped + actual / - expected bodies', (t) => {
