@@ -210,12 +210,13 @@ export class NetworkDomain {
 			}
 			const text = engine.decodeString(entry.data)
 			const result: Array<{ lineNumber: number; lineContent: string }> = []
-			const lines = text.split('\n')
-			for (let i = 0; i < lines.length; i++) {
-				if (result.length >= MAX_SEARCH_MATCHES) break
-				let line = lines[i] ?? ''
+			for (let start = 0, lineNumber = 0; start <= text.length && result.length < MAX_SEARCH_MATCHES; lineNumber++) {
+				const end = text.indexOf('\n', start)
+				let line = text.slice(start, end < 0 ? text.length : end)
 				if (line.endsWith('\r')) line = line.slice(0, -1)
-				if (matches(line)) result.push({ lineNumber: i, lineContent: line })
+				if (matches(line)) result.push({ lineNumber, lineContent: line })
+				if (end < 0) break
+				start = end + 1
 			}
 			return { result }
 		})

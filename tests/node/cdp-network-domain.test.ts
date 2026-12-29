@@ -259,26 +259,51 @@ for (const { name, params } of [
 
 Deno.test('network: cached bodies round-trip and support string and regex searches', async () => {
     const { net, dispatcher } = await enabledDomain();
-    const body = 'first line\nNEEDLE is present in this body\nthird line\nneedle again lowercase\n';
-    fetchReq(net, 'srch');
-    fetchRes(net, 'srch');
-    fetchDone(net, 'srch', true, 4, undefined, [new TextEncoder().encode(body)]);
-
-    deepStrictEqual(await dispatcher.dispatch('Network.getResponseBody', { requestId: 'srch' }),
-        { body, base64Encoded: false });
-    const cases: Array<[Record<string, unknown>, number[]]> = [
-        [{ query: 'needle' }, [1, 3]],
-        [{ query: 'NEEDLE', caseSensitive: true }, [1]],
-        [{ query: '^needle', isRegex: true, caseSensitive: true }, [3]],
-        [{ query: '^needle', isRegex: true }, [1, 3]],
-        [{ query: '^lower', isRegex: true }, []],
-        [{ query: 'ABSENT-FROM-BODY' }, []],
+    const fixtures: Array<[string, Array<[Record<string, unknown>, number[]]>]> = [
+        ['first line\nNEEDLE is present in this body\nthird line\nneedle again lowercase\n', [
+            [{ query: 'needle' }, [1, 3]],
+            [{ query: 'NEEDLE', caseSensitive: true }, [1]],
+            [{ query: '^needle', isRegex: true, caseSensitive: true }, [3]],
+            [{ query: '^needle', isRegex: true }, [1, 3]],
+            [{ query: '^lower', isRegex: true }, []],
+            [{ query: 'ABSENT-FROM-BODY' }, []],
+        ]],
+        ['', [
+            [{ query: '' }, [0]],
+            [{ query: '^$', isRegex: true }, [0]],
+            [{ query: 'needle' }, []],
+        ]],
+        ['last\r', [
+            [{ query: '^last$', isRegex: true }, [0]],
+            [{ query: '\r' }, []],
+        ]],
+        ['\r\nNEEDLE\r\n\r\r\nneedle\rinside\nlast\r\n', [
+            [{ query: '' }, [0, 1, 2, 3, 4, 5]],
+            [{ query: '^$', isRegex: true }, [0, 5]],
+            [{ query: '^needle$', isRegex: true }, [1]],
+            [{ query: '^needle$', isRegex: true, caseSensitive: true }, []],
+            [{ query: '^needle', isRegex: true, caseSensitive: true }, [3]],
+            [{ query: '\r' }, [2, 3]],
+        ]],
+        ['no\n'.repeat(1100) + 'needle\n', [
+            [{ query: '' }, Array.from({ length: 1000 }, (_, index) => index)],
+            [{ query: '^no$', isRegex: true }, Array.from({ length: 1000 }, (_, index) => index)],
+            [{ query: 'needle' }, [1100]],
+            [{ query: '^$', isRegex: true }, [1101]],
+        ]],
     ];
-    const lines = body.split('\n');
-    for (const [params, matchingLines] of cases) {
-        deepStrictEqual(await dispatcher.dispatch('Network.searchInResponseBody', { requestId: 'srch', ...params }), {
-            result: matchingLines.map(lineNumber => ({ lineNumber, lineContent: lines[lineNumber] })),
-        }, JSON.stringify(params));
+    for (const [body, searches] of fixtures) {
+        fetchReq(net, 'srch');
+        fetchRes(net, 'srch');
+        fetchDone(net, 'srch', true, 4, undefined, [new TextEncoder().encode(body)]);
+        deepStrictEqual(await dispatcher.dispatch('Network.getResponseBody', { requestId: 'srch' }),
+            { body, base64Encoded: false });
+        const lines = body.split('\n').map(line => line.endsWith('\r') ? line.slice(0, -1) : line);
+        for (const [params, matchingLines] of searches) {
+            deepStrictEqual(await dispatcher.dispatch('Network.searchInResponseBody', { requestId: 'srch', ...params }), {
+                result: matchingLines.map(lineNumber => ({ lineNumber, lineContent: lines[lineNumber] })),
+            }, JSON.stringify(params));
+        }
     }
     await expectError(() => dispatcher.dispatch('Network.searchInResponseBody',
         { requestId: 'srch', query: '([unclosed', isRegex: true }), CdpErrorCode.InvalidParams, 'invalid regex');
