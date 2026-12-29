@@ -310,6 +310,69 @@ Deno.test('worker_threads: postMessage can transfer a MessagePort', async () => 
     }
 });
 
+Deno.test('worker_threads: MessagePort transfer moves pending queues without inheriting dispatch state', async () => {
+    for (const started of [false, true]) {
+        const main = new MessageChannel();
+        const queued = new MessageChannel();
+        let transferred: MessagePort | undefined;
+        try {
+            if (started) {
+                queued.port2.start();
+                queued.port2.ref();
+            }
+            queued.port1.postMessage('queued-before-transfer');
+            const received = new Promise<MessagePort>((resolve) => {
+                main.port1.onmessage = (event) => resolve((event.data as { port: MessagePort }).port);
+            });
+            main.port2.postMessage({ port: queued.port2 }, [queued.port2]);
+            transferred = await withTimeout(received, 1000, 'transferred port was not delivered');
+            strictEqual(transferred.hasRef(), false);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            const got = new Promise<string>((resolve) => {
+                transferred!.onmessage = (message) => resolve(message.data as string);
+            });
+            strictEqual(await withTimeout(got, 1000, 'transferred port lost its queued message'),
+                'queued-before-transfer');
+        } finally {
+            transferred?.close();
+            main.port1.close();
+            main.port2.close();
+            queued.port1.close();
+            queued.port2.close();
+        }
+    }
+    const main = new MessageChannel();
+    const source = new MessageChannel();
+    const messages: string[] = [];
+    let transferred: MessagePort | undefined;
+    try {
+        const moved = new Promise<MessagePort>((resolve) => {
+            main.port1.onmessage = (event) => resolve((event.data as { port: MessagePort }).port);
+        });
+        source.port2.onmessage = (event) => {
+            messages.push('source:' + event.data);
+            if (event.data === 'first') main.port2.postMessage({ port: source.port2 }, [source.port2]);
+        };
+        source.port1.postMessage('first');
+        source.port1.postMessage('second');
+        transferred = await withTimeout(moved, 1000, 'draining port was not transferred');
+        const drained = new Promise<void>((resolve) => {
+            transferred!.onmessage = (event) => {
+                messages.push('receiver:' + event.data);
+                resolve();
+            };
+        });
+        await withTimeout(drained, 1000, 'transferred drain did not resume');
+        deepStrictEqual(messages, ['source:first', 'receiver:second']);
+    } finally {
+        transferred?.close();
+        main.port1.close();
+        main.port2.close();
+        source.port1.close();
+        source.port2.close();
+    }
+});
+
 Deno.test('worker_threads: transfer list MessagePort appears in event.ports without payload reference', async () => {
     const main = new MessageChannel();
     const extra = new MessageChannel();
