@@ -1,4 +1,5 @@
-import { strictEqual, throws } from 'node:assert';
+import { doesNotThrow, strictEqual, throws } from 'node:assert';
+import { types as utilTypes } from 'node:util';
 import typesDefault, * as types from 'node:util/types';
 import { createRequire } from 'node:module';
 
@@ -10,7 +11,7 @@ Deno.test('util.types: default and CommonJS entries expose the builtin object', 
     strictEqual(require('util/types'), typesDefault);
 });
 
-Deno.test('util.types: ArrayBuffer and view predicates distinguish DataView', () => {
+Deno.test('util.types: ArrayBuffer and view predicates distinguish view kinds', () => {
     const buffer = new ArrayBuffer(8);
     const view = new Uint16Array(buffer);
     const dataView = new DataView(buffer);
@@ -23,6 +24,10 @@ Deno.test('util.types: ArrayBuffer and view predicates distinguish DataView', ()
     strictEqual(types.isTypedArray(dataView), false);
     strictEqual(types.isUint16Array(view), true);
     strictEqual(types.isUint8Array(view), false);
+    strictEqual(utilTypes.isFloat16Array(new Float16Array(1)), true);
+    for (const value of [new Float32Array(1), new Float64Array(1), {}]) {
+        strictEqual(utilTypes.isFloat16Array(value), false);
+    }
 });
 
 Deno.test('util.types: boxed primitive predicates only match boxed values', () => {
@@ -30,12 +35,34 @@ Deno.test('util.types: boxed primitive predicates only match boxed values', () =
     strictEqual(types.isNumberObject(new Number(1)), true);
     strictEqual(types.isStringObject(new String('x')), true);
     strictEqual(types.isSymbolObject(Object(Symbol('s'))), true);
+    strictEqual(utilTypes.isBigIntObject(Object(1n)), true);
+    for (const value of [1n, new Number(1), new String('a'), {}, null]) {
+        strictEqual(utilTypes.isBigIntObject(value), false);
+    }
     strictEqual(types.isBoxedPrimitive(Object(1n)), true);
     strictEqual(types.isBoxedPrimitive(new Number(1)), true);
     strictEqual(types.isBoxedPrimitive(Object(Symbol('x'))), true);
     strictEqual(types.isBoxedPrimitive(Symbol('x')), false);
     strictEqual(types.isBoxedPrimitive(1), false);
     strictEqual(types.isBoxedPrimitive({ valueOf: () => 1n }), false);
+});
+
+Deno.test('util.types: no predicate throws on a revoked proxy', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    for (const [name, fn] of Object.entries(utilTypes)) {
+        if (typeof fn !== 'function') continue;
+        doesNotThrow(() => Reflect.apply(fn, undefined, [proxy]), name);
+    }
+    strictEqual(utilTypes.isProxy(proxy), true);
+});
+
+Deno.test('util.types: predicates answer for a live proxy without unwrapping', () => {
+    strictEqual(utilTypes.isDate(new Proxy(new Date(0), {})), false);
+    strictEqual(utilTypes.isMap(new Proxy(new Map(), {})), false);
+    strictEqual(utilTypes.isRegExp(new Proxy(/a/, {})), false);
+    strictEqual(utilTypes.isProxy(new Proxy({}, {})), true);
+    strictEqual(utilTypes.isProxy({}), false);
 });
 
 Deno.test('util.types: collection and iterator predicates reject plain iterators', () => {

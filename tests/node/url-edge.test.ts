@@ -1,9 +1,6 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import * as url from 'node:url';
-import * as nodeUrl from 'node:url';
 import * as path from 'node:path';
-
-// --- 1. url.parse splits components ------------------------------------------
 
 Deno.test('url: parse splits host, path, query, hash', () => {
     const u = url.parse('https://user:pass@host.com:8080/p?a=1#frag', false);
@@ -31,8 +28,6 @@ Deno.test('url: parse with parseQueryString returns parsed query', () => {
     strictEqual(q.b, '2');
 });
 
-// --- 2. url.resolve resolves relative paths ----------------------------------
-
 Deno.test('url: resolve handles URL and bare-path bases', () => {
     strictEqual(url.resolve('http://a/b/c/d', '../g'), 'http://a/b/g');
     strictEqual(url.resolve('http://a/b/c/d', '/g'), 'http://a/g');
@@ -40,32 +35,23 @@ Deno.test('url: resolve handles URL and bare-path bases', () => {
     strictEqual(url.resolve('/a/b/c', 'd'), '/a/b/d');
 });
 
-// --- 4. fileURLToPath / pathToFileURL round-trip -----------------------------
-
-// pathToFileURL runs the input through path.resolve, so a driveless "/tmp/x"
-// gains the cwd's drive on Windows. Real Node: file:///D:/tmp/foo.txt.
 Deno.test('url: fileURLToPath and pathToFileURL round-trip', () => {
-    const p = path.resolve('/tmp/foo.txt');
-    const u = url.pathToFileURL(p);
-    ok(u instanceof URL);
-    strictEqual(u.protocol, 'file:');
-    strictEqual(url.fileURLToPath(u), p);
+    const filename = path.resolve('/tmp/foo.txt');
+    const file = url.pathToFileURL(filename);
+    strictEqual(url.URL, globalThis.URL);
+    ok(file instanceof url.URL);
+    strictEqual(file.protocol, 'file:');
+    strictEqual(url.fileURLToPath(file), filename);
+    strictEqual(url.pathToFileURL(url.fileURLToPath(import.meta.url)).href, import.meta.url);
 });
 
 Deno.test('url: pathToFileURL resolves driveless and drive-relative Windows paths', () => {
     if (Deno.build.os === 'windows') {
-        // On Windows the win32 resolve supplies the current drive letter.
         const drive = path.win32.resolve('/').slice(0, 2);
         strictEqual(url.pathToFileURL('/tmp/x', { windows: true }).href, `file:///${drive}/tmp/x`);
     } else {
-        // POSIX has no cwd drive; win32.resolve('/') is driveless (measured
-        // v24.22.3: pathToFileURL('/tmp/x', {windows:true}) keeps /tmp/x).
         strictEqual(url.pathToFileURL('/tmp/x', { windows: true }).href, 'file:///tmp/x');
     }
-    // Drive-relative 'C:a' resolves against the process cwd's position on the
-    // C: drive — the current directory, wherever the test runs (measured
-    // v24.22.3 on POSIX: file:///C:/<encoded-cwd>/a). Note the drive prefix is
-    // added here even though pathToFileURL(cwd) has none on POSIX.
     const cwdHref = url.pathToFileURL(process.cwd(), { windows: true }).href;
     const driveRelative = url.pathToFileURL('C:a', { windows: true }).href;
     if (Deno.build.os === 'windows') {
@@ -107,21 +93,6 @@ Deno.test('url: fileURLToPath maps UNC hosts and rejects invalid Windows and POS
     throws(() => url.fileURLToPath('file:///tmp/a%2Fb'), TypeError);
 });
 
-// Regression: subclassing globalThis.URL broke super() on QuickJS ("not a function").
-Deno.test('url: fileURLToPath accepts import.meta.url string', () => {
-    const p = url.fileURLToPath(import.meta.url);
-    ok(typeof p === 'string' && p.length > 0);
-    ok(p.includes('url-edge') || p.endsWith('.ts') || p.endsWith('.js'));
-});
-
-Deno.test('url: node:url URL constructs like globalThis.URL', () => {
-    const u = new nodeUrl.URL('file:///tmp/x');
-    strictEqual(u.href, 'file:///tmp/x');
-    strictEqual(nodeUrl.URL, globalThis.URL);
-});
-
-// --- 6. URLSearchParams constructors ----------------------------------------
-
 Deno.test('url: URLSearchParams string and sequence constructors preserve duplicates and replace values', () => {
     const inputs: (string | [string, string][])[] = [
         'a=1&a=2&b=3',
@@ -139,8 +110,6 @@ Deno.test('url: URLSearchParams string and sequence constructors preserve duplic
         strictEqual(params.toString(), 'a=4&b=3');
     }
 });
-
-// --- 8. URL serialization ---------------------------------------------------
 
 Deno.test('url: URL serializes spaces and setters remain writable after node:url patching', () => {
     const u = new URL('https://example.com/a b?x=a b');
@@ -167,11 +136,6 @@ Deno.test('url: URL serializes spaces and setters remain writable after node:url
     strictEqual(params.get('z'), '9');
 });
 
-// --- 9. domainToASCII / domainToUnicode --------------------------------------
-
-// Legacy url.parse has a "simple path" fast path: with no protocol, no `#` and
-// no `@`, `//foo/bar` is a PATH, not a host. It also only defaults pathname to
-// "/" for slashed protocols, and only emits "//" when slashes is set.
 Deno.test('url upstream: parse treats protocol-relative input as a simple path', () => {
     const u = url.parse('//foo/bar');
     strictEqual(u.protocol, null);
@@ -245,21 +209,57 @@ Deno.test('url upstream: legacy parse normalizes Unicode hostnames and preserves
     ]) throws(() => url.parse(`http://${input}/p`), { code: 'ERR_INVALID_URL' }, input);
 });
 
-Deno.test('url upstream: format only adds // for slashes or a slashed protocol', () => {
-    strictEqual(nodeUrl.format({ host: 'h', pathname: '/p' }), 'h/p');
-    strictEqual(nodeUrl.format({ protocol: 'foo:', host: 'h' }), 'foo:h');
-    strictEqual(nodeUrl.format({ protocol: 'http:', host: 'h' }), 'http://h');
-    strictEqual(nodeUrl.format({ protocol: 'foo:', host: 'h', slashes: true }), 'foo://h');
+Deno.test('url: format handles authority, protocol slashes and auth', () => {
+    for (const [input, expected] of [
+        [{ host: 'h', pathname: '/p' }, 'h/p'],
+        [{ protocol: 'foo:', host: 'h' }, 'foo:h'],
+        [{ protocol: 'http:', host: 'h' }, 'http://h'],
+        [{ protocol: 'foo:', host: 'h', slashes: true }, 'foo://h'],
+        [{ protocol: 'http:' }, 'http:'],
+        [{ protocol: 'http:', slashes: false }, 'http:'],
+        [{ protocol: 'http:', pathname: 'b' }, 'http:b'],
+        [{ protocol: 'http:', pathname: '/b' }, 'http:/b'],
+        [{ protocol: 'ws:', pathname: 'b' }, 'ws:b'],
+        [{ protocol: 'http:', host: '', pathname: 'b' }, 'http:b'],
+        [{ protocol: 'http:', hostname: '', pathname: 'b' }, 'http:b'],
+        [{ protocol: 'http:', pathname: 'b', slashes: true }, 'http:///b'],
+        [{ protocol: 'foo:', pathname: 'b', slashes: true }, 'foo:///b'],
+        [{ pathname: 'b', slashes: true }, '///b'],
+        [{ slashes: true }, '//'],
+        [{ slashes: true, host: 'a' }, '//a'],
+        [{ host: 'a', pathname: 'b' }, 'ab'],
+        [{ protocol: 'foo:', host: 'a', pathname: 'b' }, 'foo:ab'],
+        [{ protocol: 'foo', host: 'a', pathname: 'b' }, 'foo:ab'],
+        [{ protocol: 'mailto:', host: 'a', pathname: 'b' }, 'mailto:ab'],
+        [{ protocol: 'foo:', host: 'a', pathname: 'b', slashes: true }, 'foo://a/b'],
+        [{ protocol: 'http:', auth: 'u:p', pathname: 'b' }, 'http:b'],
+        [{ protocol: 'http:', auth: 'u:p' }, 'http:'],
+        [{ protocol: 'foo:', auth: 'u:p', pathname: 'b' }, 'foo:b'],
+        [{ auth: 'u:p', pathname: 'b' }, 'b'],
+        [{ protocol: 'foo:', auth: 'u:p', pathname: 'b', slashes: true }, 'foo:///b'],
+        [{ protocol: 'http:', host: 'a', auth: 'u:p', pathname: 'b' }, 'http://u:p@a/b'],
+        [{ protocol: 'file' }, 'file://'],
+        [{ protocol: 'file:' }, 'file://'],
+        [{ protocol: 'file:', pathname: 'b' }, 'file://b'],
+        [{ protocol: 'file:', pathname: '/b' }, 'file:///b'],
+        [{ protocol: 'filex:' }, 'filex:'],
+        [{ protocol: 'http:', host: 'a', pathname: '/b' }, 'http://a/b'],
+        [{ protocol: 'http:', hostname: 'a', pathname: 'b' }, 'http://a/b'],
+        [{ protocol: 'http:', hostname: 'a', port: 81 }, 'http://a:81'],
+        [{ protocol: 'http:', hostname: '::1', port: 81 }, 'http://[::1]:81'],
+        [{ protocol: 'http:', hostname: 'a', pathname: '/b', search: '?c=1', hash: '#d' }, 'http://a/b?c=1#d'],
+        [{ protocol: 'http:', hostname: 'a', query: { c: 1, d: 2 } }, 'http://a?c=1&d=2'],
+    ] as const) strictEqual(url.format(input), expected, JSON.stringify(input));
 });
 
 Deno.test('url upstream: format strings retain explicit default ports', () => {
-    strictEqual(nodeUrl.format('http://EXAMPLE.COM:80/a'), 'http://example.com:80/a');
-    strictEqual(nodeUrl.format('https://EXAMPLE.COM:443/a'), 'https://example.com:443/a');
+    strictEqual(url.format('http://EXAMPLE.COM:80/a'), 'http://example.com:80/a');
+    strictEqual(url.format('https://EXAMPLE.COM:443/a'), 'https://example.com:443/a');
     strictEqual(
-        nodeUrl.format('http://EXAMPLE.COM:80/a?q=1#frag', { search: false, fragment: false }),
+        url.format('http://EXAMPLE.COM:80/a?q=1#frag', { search: false, fragment: false }),
         'http://example.com:80/a?q=1#frag',
     );
-    strictEqual(nodeUrl.format(new URL('HTTP://EXAMPLE.COM:80/a')), 'http://example.com/a');
+    strictEqual(url.format(new URL('HTTP://EXAMPLE.COM:80/a')), 'http://example.com/a');
 });
 
 Deno.test('url: domainToASCII handles international domains and separators', () => {
@@ -275,17 +275,13 @@ Deno.test('url: domainToASCII handles international domains and separators', () 
         ['a%2eb.com', 'a.b.com'],
         ['xn--a', 'xn--a'],
         ['xn--a.com', 'xn--a.com'],
-    ]) strictEqual(nodeUrl.domainToASCII(input), expected, input);
-    for (const input of ['a%2fb.com', 'a%zz.com']) {
-        strictEqual(nodeUrl.domainToASCII(input), '', input);
-        strictEqual(nodeUrl.domainToUnicode(input), '', input);
+    ]) strictEqual(url.domainToASCII(input), expected, input);
+    for (const input of ['a%2fb.com', 'a%zz.com', 'a\u00a0b.com', 'a\uff05b.com', 'a\uff0fb.com', 'a\uff1fb.com', 'a\uff20b.com']) {
+        strictEqual(url.domainToASCII(input), '', input);
+        strictEqual(url.domainToUnicode(input), '', input);
     }
-    for (const input of ['a\u00a0b.com', 'a\uff05b.com', 'a\uff0fb.com', 'a\uff1fb.com', 'a\uff20b.com']) {
-        strictEqual(nodeUrl.domainToASCII(input), '', input);
-        strictEqual(nodeUrl.domainToUnicode(input), '', input);
-    }
-    throws(() => nodeUrl.domainToASCII(Symbol('x') as unknown as string), TypeError);
-    throws(() => nodeUrl.domainToUnicode(Symbol('x') as unknown as string), TypeError);
+    throws(() => url.domainToASCII(Symbol('x') as unknown as string), TypeError);
+    throws(() => url.domainToUnicode(Symbol('x') as unknown as string), TypeError);
 });
 
 Deno.test('url: domain conversion canonicalizes numeric IPv4 hosts', () => {
@@ -295,30 +291,36 @@ Deno.test('url: domain conversion canonicalizes numeric IPv4 hosts', () => {
         ['0177.1', '127.0.0.1'],
         ['0xffffffff', '255.255.255.255'],
     ]) {
-        strictEqual(nodeUrl.domainToASCII(input), expected, input);
-        strictEqual(nodeUrl.domainToUnicode(input), expected, input);
+        strictEqual(url.domainToASCII(input), expected, input);
+        strictEqual(url.domainToUnicode(input), expected, input);
     }
     for (const input of ['1.2.3.256', '08', 'foo.123', '1..2']) {
-        strictEqual(nodeUrl.domainToASCII(input), '', input);
-        strictEqual(nodeUrl.domainToUnicode(input), '', input);
+        strictEqual(url.domainToASCII(input), '', input);
+        strictEqual(url.domainToUnicode(input), '', input);
     }
 });
 
-Deno.test('url: domainToASCII normalizes bracketed IPv6 literals', () => {
-    strictEqual(nodeUrl.domainToASCII('example.com'), 'example.com');
-    strictEqual(nodeUrl.domainToASCII('[::1]'), '[::1]');
-    strictEqual(nodeUrl.domainToASCII('[2001:DB8:0:0:1:0:0:1]'), '[2001:db8::1:0:0:1]');
-    strictEqual(nodeUrl.domainToASCII('[1:0:0:2:0:0:0:4]'), '[1:0:0:2::4]');
-    strictEqual(nodeUrl.domainToASCII('[2001:0DB8:0000:0000:0000:0000:0000:0001]'), '[2001:db8::1]');
-    strictEqual(nodeUrl.domainToASCII('[::ffff:192.0.2.128]'), '[::ffff:c000:280]');
-    strictEqual(nodeUrl.domainToASCII('[::192.0.2.128]'), '[::c000:280]');
-    strictEqual(nodeUrl.domainToASCII('[1:2:3:4:5:6:192.0.2.1]'), '[1:2:3:4:5:6:c000:201]');
-    strictEqual(nodeUrl.domainToASCII('[::1]/path'), '[::1]');
-    strictEqual(nodeUrl.domainToASCII('[::1]?q'), '[::1]');
-    strictEqual(nodeUrl.domainToASCII('[::1]#fragment'), '[::1]');
-    strictEqual(nodeUrl.domainToASCII('[::1]\\tail'), '[::1]');
-    strictEqual(nodeUrl.domainToASCII('\t[::1]\r\n'), '[::1]');
-    strictEqual(nodeUrl.domainToASCII('[::\t1]'), '[::1]');
+Deno.test('url: domain conversions normalize bracketed IPv6 literals', () => {
+    for (const [input, expected] of [
+        ['[::1]', '[::1]'],
+        ['[2001:DB8:0:0:1:0:0:1]', '[2001:db8::1:0:0:1]'],
+        ['[1:0:0:2:0:0:0:4]', '[1:0:0:2::4]'],
+        ['[2001:0DB8:0000:0000:0000:0000:0000:0001]', '[2001:db8::1]'],
+        ['[::ffff:192.0.2.128]', '[::ffff:c000:280]'],
+        ['[::192.0.2.128]', '[::c000:280]'],
+        ['[1:2:3:4:5:6:192.0.2.1]', '[1:2:3:4:5:6:c000:201]'],
+        ['[::\t1]', '[::1]'],
+        ['[2001:db8::1]', '[2001:db8::1]'],
+    ]) {
+        strictEqual(url.domainToASCII(input), expected, input);
+        strictEqual(url.domainToUnicode(input), expected, input);
+    }
+    strictEqual(url.domainToASCII('example.com'), 'example.com');
+    strictEqual(url.domainToASCII('[::1]/path'), '[::1]');
+    strictEqual(url.domainToASCII('[::1]?q'), '[::1]');
+    strictEqual(url.domainToASCII('[::1]#fragment'), '[::1]');
+    strictEqual(url.domainToASCII('[::1]\\tail'), '[::1]');
+    strictEqual(url.domainToASCII('\t[::1]\r\n'), '[::1]');
 });
 
 Deno.test('url: domain conversions reject malformed bracketed IPv6 literals', () => {
@@ -335,14 +337,14 @@ Deno.test('url: domain conversions reject malformed bracketed IPv6 literals', ()
         '[::ffff:256.0.2.1]',
         '[[::1]]',
     ]) {
-        strictEqual(nodeUrl.domainToASCII(address), '', address);
-        strictEqual(nodeUrl.domainToUnicode(address), '', address);
+        strictEqual(url.domainToASCII(address), '', address);
+        strictEqual(url.domainToUnicode(address), '', address);
     }
     for (const address of ['[::1]:80', '[::1].example', '[::1]extra']) {
-        strictEqual(nodeUrl.domainToASCII(address), '', address);
+        strictEqual(url.domainToASCII(address), '', address);
     }
 
-    strictEqual(nodeUrl.domainToASCII('xn--iñvalid.com'), '');
+    strictEqual(url.domainToASCII('xn--iñvalid.com'), '');
 });
 
 Deno.test('url: domainToUnicode decodes punycode and preserves ASCII', () => {
@@ -352,59 +354,48 @@ Deno.test('url: domainToUnicode decodes punycode and preserves ASCII', () => {
         ['123.xn--4db', '123.א'],
         ['１２３.א', '123.א'],
         ['xn--1-bga.xn--4db', '1é.א'],
-    ]) strictEqual(nodeUrl.domainToUnicode(input), expected, input);
-});
-
-Deno.test('url: domainToUnicode preserves bracketed IPv6 literals', () => {
-    strictEqual(nodeUrl.domainToUnicode('[::1]'), '[::1]');
-    strictEqual(nodeUrl.domainToUnicode('[2001:db8::1]'), '[2001:db8::1]');
-    strictEqual(nodeUrl.domainToUnicode('[2001:DB8:0:0:1:0:0:1]'), '[2001:db8::1:0:0:1]');
-    strictEqual(nodeUrl.domainToUnicode('[1:0:0:2:0:0:0:4]'), '[1:0:0:2::4]');
-    strictEqual(nodeUrl.domainToUnicode('[::ffff:192.0.2.128]'), '[::ffff:c000:280]');
-    strictEqual(nodeUrl.domainToUnicode('[::192.0.2.128]'), '[::c000:280]');
-    strictEqual(nodeUrl.domainToUnicode('[2001:0DB8:0000:0000:0000:0000:0000:0001]'), '[2001:db8::1]');
+    ]) strictEqual(url.domainToUnicode(input), expected, input);
 });
 
 // UTS-46 runs with VerifyDnsLength=false and UseSTD3ASCIIRules=false, so a long
 // ASCII label and `!$&'()*+,;=~` are legal. Node preserves malformed ASCII
 // A-labels rather than failing the conversion.
 Deno.test('url upstream: domainToASCII follows the UTS-46 ASCII rules', () => {
-    strictEqual(nodeUrl.domainToASCII('xn--'), 'xn--');
-    strictEqual(nodeUrl.domainToASCII('xn--a'), 'xn--a');
-    strictEqual(nodeUrl.domainToASCII('xn--aa'), 'xn--aa');
-    strictEqual(nodeUrl.domainToASCII('a!b'), 'a!b');
-    strictEqual(nodeUrl.domainToASCII('a~b'), 'a~b');
-    strictEqual(nodeUrl.domainToASCII("a'b"), "a'b");
-    strictEqual(nodeUrl.domainToASCII('a;b'), 'a;b');
-    strictEqual(nodeUrl.domainToASCII('a{b}'), 'a{b}');
+    strictEqual(url.domainToASCII('xn--'), 'xn--');
+    strictEqual(url.domainToASCII('xn--aa'), 'xn--aa');
+    strictEqual(url.domainToASCII('a!b'), 'a!b');
+    strictEqual(url.domainToASCII('a~b'), 'a~b');
+    strictEqual(url.domainToASCII("a'b"), "a'b");
+    strictEqual(url.domainToASCII('a;b'), 'a;b');
+    strictEqual(url.domainToASCII('a{b}'), 'a{b}');
     // A 70-char ASCII label is accepted (no DNS length check).
-    strictEqual(nodeUrl.domainToASCII(`${'x'.repeat(70)}.com`), `${'x'.repeat(70)}.com`);
+    strictEqual(url.domainToASCII(`${'x'.repeat(70)}.com`), `${'x'.repeat(70)}.com`);
     // Tab/LF/CR are stripped; `#/?\` truncate the domain rather than failing.
-    strictEqual(nodeUrl.domainToASCII('a/b'), 'a');
-    strictEqual(nodeUrl.domainToASCII('a?b'), 'a');
-    strictEqual(nodeUrl.domainToASCII('a\tb'), 'ab');
+    strictEqual(url.domainToASCII('a/b'), 'a');
+    strictEqual(url.domainToASCII('a?b'), 'a');
+    strictEqual(url.domainToASCII('a\tb'), 'ab');
     // Other disallowed ASCII still fails.
-    strictEqual(nodeUrl.domainToASCII('a:b'), '');
-    strictEqual(nodeUrl.domainToASCII('a b'), '');
-    strictEqual(nodeUrl.domainToASCII('a|b'), '');
+    strictEqual(url.domainToASCII('a:b'), '');
+    strictEqual(url.domainToASCII('a b'), '');
+    strictEqual(url.domainToASCII('a|b'), '');
 });
 
 Deno.test('url upstream: domainToUnicode preserves ASCII and malformed A-labels', () => {
-    strictEqual(nodeUrl.domainToUnicode('EXAMPLE.COM'), 'example.com');
-    strictEqual(nodeUrl.domainToUnicode('XN--FIQ228C.COM'), '中文.com');
-    strictEqual(nodeUrl.domainToUnicode('xn--a'), 'xn--a');
-    strictEqual(nodeUrl.domainToUnicode('xn--a.com'), 'xn--a.com');
-    strictEqual(nodeUrl.domainToUnicode('xn--bcher-kva.xn--a'), 'bücher.xn--a');
+    strictEqual(url.domainToUnicode('EXAMPLE.COM'), 'example.com');
+    strictEqual(url.domainToUnicode('XN--FIQ228C.COM'), '中文.com');
+    strictEqual(url.domainToUnicode('xn--a'), 'xn--a');
+    strictEqual(url.domainToUnicode('xn--a.com'), 'xn--a.com');
+    strictEqual(url.domainToUnicode('xn--bcher-kva.xn--a'), 'bücher.xn--a');
 });
 
 Deno.test('url: format URL object can drop auth, search, and fragment', () => {
     const u = new URL('https://user:pass@example.com/path?q=1#frag');
-    strictEqual(nodeUrl.format(u, { auth: false, search: false, fragment: false }), 'https://example.com/path');
+    strictEqual(url.format(u, { auth: false, search: false, fragment: false }), 'https://example.com/path');
 });
 
 Deno.test('url: format object query preserves nullish and non-finite values as empty', () => {
     strictEqual(
-        nodeUrl.format({
+        url.format({
             protocol: 'https:',
             host: 'example.com',
             pathname: '/search',
@@ -416,14 +407,14 @@ Deno.test('url: format object query preserves nullish and non-finite values as e
 
 Deno.test('url: format object search takes precedence over query object', () => {
     strictEqual(
-        nodeUrl.format({ protocol: 'https:', host: 'example.com', pathname: '/search', search: '?q=1', query: { q: 2 } }),
+        url.format({ protocol: 'https:', host: 'example.com', pathname: '/search', search: '?q=1', query: { q: 2 } }),
         'https://example.com/search?q=1',
     );
 });
 
 Deno.test('url: format object brackets IPv6 hostname', () => {
     strictEqual(
-        nodeUrl.format({ protocol: 'http:', hostname: '::1', pathname: 'a' }),
+        url.format({ protocol: 'http:', hostname: '::1', pathname: 'a' }),
         'http://[::1]/a',
     );
 
@@ -433,7 +424,7 @@ Deno.test('url: format object brackets IPv6 hostname', () => {
         String.prototype.charCodeAt = () => {
             throw new Error('Ordinary hostnames do not require bracket inspection');
         };
-        ordinaryHost = nodeUrl.format({ protocol: 'http:', hostname: 'example.com', pathname: 'a' });
+        ordinaryHost = url.format({ protocol: 'http:', hostname: 'example.com', pathname: 'a' });
     } finally {
         String.prototype.charCodeAt = originalCharCodeAt;
     }
@@ -442,16 +433,14 @@ Deno.test('url: format object brackets IPv6 hostname', () => {
 
 Deno.test('url: format object escapes URL delimiters in pathname', () => {
     strictEqual(
-        nodeUrl.format({ protocol: 'http:', host: 'example.com', pathname: '/a?b#c' }),
+        url.format({ protocol: 'http:', host: 'example.com', pathname: '/a?b#c' }),
         'http://example.com/a%3Fb%23c',
     );
 });
 
 Deno.test('url: urlToHttpOptions exposes request options from URL', () => {
     const u = new URL('https://user:pass@example.com:8080/a b?x=1#frag');
-    // Node returns a NULL-PROTOTYPE object here, and deepStrictEqual compares
-    // prototypes — asserting against a plain `{}` literal fails on real Node.
-    deepStrictEqual(nodeUrl.urlToHttpOptions(u), {
+    deepStrictEqual(url.urlToHttpOptions(u), {
         __proto__: null,
         protocol: 'https:',
         hostname: 'example.com',
@@ -465,7 +454,23 @@ Deno.test('url: urlToHttpOptions exposes request options from URL', () => {
     });
 });
 
-// --- 10. URLSearchParams from object dedups via append ---------------------
+Deno.test('url: urlToHttpOptions strips IPv6 brackets from hostname', () => {
+    const options = url.urlToHttpOptions(new URL('http://[::1]:8/x'));
+    strictEqual(options.hostname, '::1');
+    strictEqual(url.urlToHttpOptions(new URL('http://[2001:db8::1]/x')).hostname, '2001:db8::1');
+    strictEqual(options.href, 'http://[::1]:8/x');
+    strictEqual(url.urlToHttpOptions(new URL('http://example.com/')).hostname, 'example.com');
+    strictEqual(options.port, 8);
+});
+
+Deno.test('url: urlToHttpOptions preserves a subclass own property', () => {
+    class Tagged extends URL {
+        tag = 'kept';
+    }
+    const options = url.urlToHttpOptions(new Tagged('http://example.com/a'));
+    strictEqual(Reflect.get(options, 'tag'), 'kept');
+    strictEqual(options.hostname, 'example.com');
+});
 
 Deno.test('url: URLSearchParams object constructor stringifies values', () => {
     for (const [value, expected] of [['1', '1'], [['1', '2'], '1,2']] as const) {

@@ -21,6 +21,44 @@ Deno.test('path: parse preserves POSIX, drive and UNC roots and trailing directo
     ] as const) deepStrictEqual(flavor.parse(input), expected, input);
 });
 
+Deno.test('path: only posix.parse treats root /.. as a dot extension', () => {
+    const rootParent = { root: '/', dir: '/', base: '..', ext: '', name: '..' };
+    for (const input of ['/..', '/../', '/..//']) {
+        deepStrictEqual(posix.parse(input), { ...rootParent, ext: '.', name: '.' }, input);
+    }
+    for (const input of ['//..', '//../']) deepStrictEqual(posix.parse(input), rootParent, input);
+    deepStrictEqual(posix.parse('///..'), { ...rootParent, dir: '//' });
+    for (const input of ['/a/..', '/./..', '/../../', '/x/../..', '..', '../', 'a/..']) {
+        const parsed = posix.parse(input);
+        strictEqual(parsed.ext, '', input);
+        strictEqual(parsed.name, '..', input);
+    }
+    deepStrictEqual(posix.parse('/.'), { ...rootParent, base: '.', name: '.' });
+    deepStrictEqual(posix.parse('/...'), { ...rootParent, base: '...', ext: '.' });
+    deepStrictEqual(win32.parse('/..'), rootParent);
+    deepStrictEqual(win32.parse('\\..'), { ...rootParent, root: '\\', dir: '\\' });
+    deepStrictEqual(posix.parse('\\..'), { root: '', dir: '', base: '\\..', ext: '.', name: '\\.' });
+    for (const flavor of [posix, win32]) {
+        for (const input of ['/..', '..', '/.']) strictEqual(flavor.extname(input), '', input);
+        strictEqual(flavor.extname('/...'), '.');
+        strictEqual(flavor.format(flavor.parse('/..')), '/..');
+    }
+    const { root, name, ext } = posix.parse('/..');
+    strictEqual(posix.format({ root, name, ext }), '/..');
+});
+
+Deno.test('path.win32.resolve normalizes separators without dot segments', () => {
+    for (const [input, expected] of [
+        ['C:/foo/', 'C:\\foo'],
+        ['C:/foo//bar', 'C:\\foo\\bar'],
+        ['C:\\foo\\\\bar\\', 'C:\\foo\\bar'],
+        ['//server/share/dir/', '\\\\server\\share\\dir'],
+        ['C:/', 'C:\\'],
+    ]) strictEqual(win32.resolve(input), expected, input);
+    strictEqual(win32.resolve('C:/foo/', 'bar/'), 'C:\\foo\\bar');
+    strictEqual(win32.relative('C:/foo/', 'C:/foo/bar/'), 'bar');
+});
+
 Deno.test('path: win32 dirname preserves drive, UNC and device root boundaries', () => {
     for (const [input, expected] of [
         ['', '.'],
@@ -64,14 +102,12 @@ Deno.test('path: win32 drive-relative and cross-drive relative edges', () => {
 });
 
 Deno.test('path: public methods reject non-string path arguments', () => {
-    throws(() => path.posix.join('a', 1 as unknown as string), TypeError);
-    throws(() => path.posix.normalize(1 as unknown as string), TypeError);
-    throws(() => path.posix.resolve(1 as unknown as string), TypeError);
-    throws(() => path.posix.relative('/a', 1 as unknown as string), TypeError);
-    throws(() => path.posix.basename(1 as unknown as string), TypeError);
-    throws(() => path.posix.dirname(1 as unknown as string), TypeError);
-    throws(() => path.posix.extname(1 as unknown as string), TypeError);
-    throws(() => path.posix.parse(1 as unknown as string), TypeError);
+    const invalid = 1 as unknown as string;
+    throws(() => posix.join('a', invalid), TypeError);
+    throws(() => posix.relative('/a', invalid), TypeError);
+    for (const method of ['normalize', 'resolve', 'basename', 'dirname', 'extname', 'parse'] as const) {
+        throws(() => posix[method](invalid), TypeError, method);
+    }
     throws(() => path.posix.format(null as unknown as path.FormatInputPathObject), TypeError);
 });
 
@@ -84,6 +120,22 @@ Deno.test('path: matchesGlob handles common patterns without runtime dependencie
     strictEqual(path.posix.matchesGlob('src/a.ts', 'src/[ab].ts'), true);
     strictEqual(path.posix.matchesGlob('.env', '*'), false);
     strictEqual(path.win32.matchesGlob('src\\lib\\main.ts', 'src\\**\\*.ts'), true);
+    const longNegation = '!(a)'.repeat(40) + '.ts';
+    for (const [value, pattern, expected] of [
+        ['', '', true], ['/', '', false], ['', '**', true], ['', '*', false], ['', '**/*', false],
+        ['a/', 'a/**', true], ['a', 'a/**', false], ['a/', 'a/*', false],
+        ['ab.ts', '!(a)!(b).ts', true], ['a.ts', '!(a)!(b).ts', false],
+        ['b.ts', '!(a)!(b).ts', false], ['b.ts', '*!(b).ts', true],
+        ['bb.ts', '!(a)!(b).ts', true], ['ab', '!(a)?', false],
+        ['a.ts', '!(!(a)).ts', false], ['a.ts.ts', '!(!(a)).ts', true],
+        ['a.ts', 'a@(!(b)).ts', true], ['ab.ts', 'a@(!(b)).ts', false],
+        ['abb', '+(!(a)b)', true], ['b.ts', '@(!(b)*).ts', true],
+        ['b.ts', '!(a)!(!(?))?', false], ['a.ts', '+(a|!(*))', false],
+        ['.ts', '@(?(a)).ts', true], ['', '@(?(a))', false],
+        ['😀', '?', false], ['😀', '[😀]', false],
+        ['😀', '!(?)', true], ['😀', '!([😀])', true],
+        ['b.ts', longNegation, true], ['a', '!(!(a))'.repeat(40), false],
+    ] as const) strictEqual(path.posix.matchesGlob(value, pattern), expected, value + ' / ' + pattern);
     throws(() => path.matchesGlob(1 as unknown as string, '*'), TypeError);
 });
 

@@ -35,6 +35,9 @@ Deno.test('string_decoder: incremental writes and incomplete byte sequences matc
         ['utf8', [['\ufffd', Buffer.from('\ufffd')]], ''],
         ['utf8', [['\ufffd', Buffer.from('EFBFBDE2', 'hex')]], '\ufffd'],
         ['utf8', [['', Buffer.from('F1', 'hex')], ['\ufffdA', Buffer.from('41F2', 'hex')]], '\ufffd'],
+        ['utf8', [['', Buffer.from('C0', 'hex')], ['\ufffd\ufffd', Buffer.from('80', 'hex')]], ''],
+        ['utf8', [['', Buffer.from('EDA0', 'hex')], ['\ufffd\ufffdA', Buffer.from('41', 'hex')]], ''],
+        ['utf8', [['', Buffer.from('F5', 'hex')], ['', Buffer.from('8080', 'hex')]], '\ufffd\ufffd\ufffd'],
         ['base64', [['', Buffer.from('hi')]], 'aGk='],
         ['base64', [['', Buffer.from('E18B', 'hex')]], '4Ys='],
         ['base64', [['77+9', Buffer.from('EFBFBDE2', 'hex')]], '4g=='],
@@ -70,11 +73,31 @@ Deno.test('string_decoder: pending bytes survive reuse of the input buffer', () 
 });
 
 Deno.test('string_decoder: utf16le split code units are reassembled across writes', () => {
-    const d = new StringDecoder('utf16le');
+    const decoder = new StringDecoder('utf16le');
     const bytes = Buffer.from('A🙂B', 'utf16le');
-    strictEqual(d.write(bytes.subarray(0, 3)), 'A');
-    strictEqual(d.write(bytes.subarray(3, 7)), '🙂');
-    strictEqual(d.end(bytes.subarray(7)), 'B');
+    strictEqual(decoder.write(bytes.subarray(0, 3)), 'A');
+    strictEqual(decoder.write(bytes.subarray(3, 7)), '🙂');
+    strictEqual(decoder.end(bytes.subarray(7)), 'B');
+
+    strictEqual(decoder.write(bytes.subarray(0, 5)), 'A\ud83d');
+    strictEqual(decoder.lastTotal, 2);
+    strictEqual(decoder.end(bytes.subarray(5)), '\ude42B');
+
+    const pending = decoder.lastChar;
+    strictEqual(decoder.write(bytes.subarray(0, 4)), 'A');
+    strictEqual(decoder.write(bytes.subarray(4, 5)), '');
+    strictEqual(decoder.lastTotal, 4);
+    strictEqual(decoder.lastNeed, 1);
+    strictEqual(pending.toString('hex', 0, 3), '3dd842');
+    strictEqual(decoder.end(bytes.subarray(5)), '🙂B');
+});
+
+Deno.test('string_decoder: text resets pending state and honors offsets', () => {
+    const decoder = new StringDecoder('utf8');
+    decoder.write(Buffer.from([0xc3]));
+    strictEqual(decoder.text(Buffer.from([0xa9])), '�');
+    strictEqual(decoder.lastNeed, 0);
+    strictEqual(decoder.text('abc', 1), 'bc');
 });
 
 Deno.test('string_decoder: constructor can initialize subclass-style instances', () => {

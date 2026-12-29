@@ -7,6 +7,9 @@ import { withTempDir } from '../_helpers/temp.ts';
 Deno.test('module: builtinModules and isBuiltin expose bare builtin names', () => {
     const builtins = module.builtinModules;
     strictEqual(Module.builtinModules, builtins);
+    strictEqual(Module.isBuiltin, module.isBuiltin);
+    strictEqual(Module.createRequire, module.createRequire);
+    strictEqual(Module._cache, module._cache);
     ok(Object.isFrozen(builtins));
     deepStrictEqual(Object.keys(builtins), Array.from(builtins.keys(), String));
     deepStrictEqual(Object.getOwnPropertyDescriptor(builtins, 'length'), {
@@ -16,39 +19,17 @@ Deno.test('module: builtinModules and isBuiltin expose bare builtin names', () =
         configurable: false,
     });
     throws(() => builtins.push('not-real'), TypeError);
-    ok(module.builtinModules.includes('fs'));
-    ok(module.builtinModules.includes('module'));
-    ok(!module.builtinModules.includes('node:fs'));
-    ok(module.isBuiltin('fs'));
-    ok(module.isBuiltin('node:fs'));
-    ok(!module.isBuiltin('node:not-real'));
-    ok(!module.isBuiltin('internal/errors'));
-    // Prefix-only builtins must not shadow same-named user packages.
-    ok(!module.isBuiltin('test'), 'bare test is not a builtin');
-    ok(!module.isBuiltin('ffi'), 'bare ffi is not a builtin');
-    ok(module.isBuiltin('node:ffi'), 'node:ffi is a builtin');
-    ok(module.isBuiltin('node:test'), 'node:test is a builtin');
-    ok(module.isBuiltin('node:sqlite'), 'node:sqlite is a builtin');
-    ok(module.isBuiltin('node:stream/iter'), 'node:stream/iter is a builtin');
-    ok(module.isBuiltin('zlib/iter'), 'zlib/iter is a builtin');
-    ok(module.builtinModules.includes('node:test'), 'builtinModules lists node:test verbatim');
-    ok(module.builtinModules.includes('node:ffi'), 'builtinModules lists node:ffi verbatim');
-    ok(module.builtinModules.includes('stream/iter'), 'builtinModules lists stream/iter');
-    ok(module.builtinModules.includes('zlib/iter'), 'builtinModules lists zlib/iter');
-    ok(!module.builtinModules.includes('test'), 'builtinModules omits bare test');
-    ok(!module.builtinModules.includes('ffi'), 'builtinModules omits bare ffi');
-    ok(!module.isBuiltin('node:sea'), 'unsupported node:sea is not advertised');
-    ok(!module.isBuiltin('node:test/reporters'), 'unsupported reporters are not advertised');
-    ok(!module.isBuiltin(''));
+    for (const name of ['fs', 'module', 'node:test', 'node:ffi', 'node:sqlite', 'stream/iter', 'zlib/iter']) {
+        ok(builtins.includes(name), name);
+    }
+    for (const name of ['node:fs', 'test', 'ffi']) ok(!builtins.includes(name), name);
+    for (const name of ['fs', 'node:fs', 'node:ffi', 'node:test', 'node:sqlite', 'node:stream/iter', 'zlib/iter']) {
+        ok(module.isBuiltin(name), name);
+    }
+    for (const name of ['node:not-real', 'internal/errors', 'test', 'ffi', 'node:sea', 'node:test/reporters', '']) {
+        ok(!module.isBuiltin(name), name);
+    }
     ok(!module.isBuiltin(undefined as unknown as string));
-});
-
-Deno.test('module: default export exposes Module static helpers', () => {
-    strictEqual(Module.isBuiltin, module.isBuiltin);
-    strictEqual(Module.createRequire, module.createRequire);
-    strictEqual(Module._cache, module._cache);
-    strictEqual(Module.builtinModules, module.builtinModules);
-    ok(Module.builtinModules.includes('node:sqlite'));
 });
 
 Deno.test('module: runtime builtins are advertised and resolve without lookup paths', () => {

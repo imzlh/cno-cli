@@ -3,11 +3,7 @@ import * as path from 'node:path';
 import * as buffer from 'node:buffer';
 import { Buffer } from 'node:buffer';
 
-// --- path: join collapses and normalizes -----------------------------------
-
 Deno.test('path: join collapses separators and dots and defaults empty paths to dot', () => {
-    // Bare `path` is win32 here, and real Node returns '\a\c' / 'a\b\c' for
-    // these inputs, so pin the flavour rather than the separator.
     strictEqual(path.posix.join('/a', 'b', '..', 'c'), '/a/c');
     strictEqual(path.posix.join('a', 'b', 'c'), 'a/b/c');
     strictEqual(path.win32.join('/a', 'b', '..', 'c'), '\\a\\c');
@@ -16,16 +12,12 @@ Deno.test('path: join collapses separators and dots and defaults empty paths to 
     strictEqual(path.win32.join('', ''), '.');
 });
 
-// --- path: resolve makes absolute -------------------------------------------
-
 Deno.test('path: resolve and isAbsolute handle absolute and relative paths', () => {
     const r = path.resolve('a', 'b');
     ok(path.isAbsolute(r), 'resolve must return an absolute path');
     ok(path.isAbsolute('/a'));
     ok(!path.isAbsolute('a'));
 });
-
-// --- path: dirname / basename / extname ------------------------------------
 
 Deno.test('path: parse, dirname, basename and extname preserve components and suffixes', () => {
     strictEqual(path.dirname('/a/b/c.js'), '/a/b');
@@ -43,17 +35,12 @@ Deno.test('path: parse, dirname, basename and extname preserve components and su
     strictEqual(path.basename('/tmp/file.html', '.html'), 'file');
 });
 
-// --- path: normalize removes redundant separators --------------------------
-
 Deno.test('path: normalize removes redundant separators', () => {
-    // Pinned per flavour: real Node's win32 normalize returns '\a\c' here.
     strictEqual(path.posix.normalize('/a//b/../c'), '/a/c');
     strictEqual(path.win32.normalize('/a//b/../c'), '\\a\\c');
     strictEqual(path.posix.normalize('/foo//bar/../baz/'), '/foo/baz/');
     strictEqual(path.win32.normalize('C:\\temp\\\\foo\\..\\bar'), 'C:\\temp\\bar');
 });
-
-// --- path: format and relative behavior ------------------------------------
 
 Deno.test('path: format uses name/ext without base and otherwise gives base precedence', () => {
     strictEqual(path.posix.format({ dir: '/a/b', name: 'c', ext: '.js' }), '/a/b/c.js');
@@ -74,8 +61,6 @@ Deno.test('buffer: Buffer.from base64 uses Node-compatible loose decoding', () =
     strictEqual(Buffer.from('A===', 'base64').length, 0);
 });
 
-// --- Buffer: alloc with fill ------------------------------------------------
-
 Deno.test('buffer upstream: Buffer.alloc validates sizes and repeats decoded string and byte fills', () => {
     for (const size of [{}, '1', 'foo', []]) {
         throws(() => Buffer.alloc(size as unknown as number), TypeError);
@@ -92,10 +77,6 @@ Deno.test('buffer upstream: Buffer.alloc validates sizes and repeats decoded str
 });
 
 Deno.test('buffer: ascii and latin1 encode code units like Node', () => {
-    // Node documents 'ascii' *encoding* as equivalent to latin1 — it keeps the low
-    // byte and does not mask to 7 bits. Measured on v24.18.0:
-    // Buffer.from('AéĀ','ascii').toString('hex') === '41e900'. Only decoding masks
-    // (Buffer.from([0xe9]).toString('ascii') === 'i'), which is asserted below.
     strictEqual(Buffer.from('AéĀ', 'ascii').toString('hex'), '41e900');
     strictEqual(Buffer.from('AéĀ', 'latin1').toString('hex'), '41e900');
     strictEqual(Buffer.from([0xe9]).toString('ascii'), 'i');
@@ -133,8 +114,6 @@ Deno.test('buffer upstream: Buffer.from invalid encoding throws but empty-ish en
     throws(() => Buffer.from('yes', 'base645' as BufferEncoding), TypeError);
 });
 
-// --- Buffer: compare / equals ----------------------------------------------
-
 Deno.test('buffer: compare and equals', () => {
     const a = Buffer.from('a');
     const b = Buffer.from('b');
@@ -144,8 +123,6 @@ Deno.test('buffer: compare and equals', () => {
     ok(a.equals(a2));
     ok(!a.equals(b));
 });
-
-// --- Buffer: concat ---------------------------------------------------------
 
 Deno.test('buffer: Buffer.concat validates totalLength and joins, truncates or pads buffers', () => {
     strictEqual(Buffer.concat([Buffer.from('a'), Buffer.from('b'), Buffer.from('c')]).toString(), 'abc');
@@ -165,8 +142,6 @@ Deno.test('buffer upstream: Buffer.copyBytesFrom copies typed array backing byte
     throws(() => Buffer.copyBytesFrom(view, '1' as unknown as number), TypeError);
     throws(() => Buffer.copyBytesFrom(view, 0, '1' as unknown as number), TypeError);
 });
-
-// --- Buffer: write ---------------------------------------------------------
 
 Deno.test('buffer: Buffer.write writes at offset', () => {
     const b = Buffer.alloc(5);
@@ -210,8 +185,6 @@ Deno.test('buffer: slice and subarray support positive/negative indexes and shar
 Deno.test('buffer upstream: Buffer.toJSON exposes type and byte data', () => {
     strictEqual(JSON.stringify(Buffer.from('deno')), '{"type":"Buffer","data":[100,101,110,111]}');
 });
-
-// --- Buffer: swap16 / swap32 / swap64 --------------------------------------
 
 Deno.test('buffer: swap methods swap bytes and reject incompatible lengths', () => {
     const b = Buffer.from([0x01, 0x02]);
@@ -352,23 +325,14 @@ Deno.test('buffer upstream: isUtf8 isAscii atob and btoa follow Node helper sema
     throws(() => buffer.btoa('\u0100'), DOMException);
 });
 
-// --- Buffer.from: valueOf must be consulted before the array-like length ----
-
 Deno.test('buffer: Buffer.from unwraps boxed strings instead of reading .length', () => {
-    // A boxed String has BOTH a numeric `length` and a string `valueOf`. Taking
-    // the array-like branch first coerced the CHARACTERS to numbers, so this
-    // silently produced zero bytes rather than the string's bytes, and did the
-    // same to an explicit encoding. Node consults `valueOf` first.
     strictEqual(Buffer.from(new String('abc')).toString('hex'), '616263');
     strictEqual(Buffer.from(new String('é☃')).toString('hex'), 'c3a9e29883');
     strictEqual(Buffer.from(new String('6162'), 'hex').toString('hex'), '6162');
     strictEqual(Buffer.from(new String('YWJj'), 'base64').toString(), 'abc');
 
-    // An explicit valueOf outranks a numeric length for a plain object too.
     strictEqual(Buffer.from({ length: 3, valueOf: () => 'ab' }).toString('hex'), '6162');
 
-    // ...but only when it yields a *different* string or object. A number-valued
-    // valueOf, or one returning `this`, must still fall through to array-like.
     throws(() => Buffer.from({ valueOf: () => 5 } as unknown as string), TypeError);
     const selfValueOf = { length: 2, valueOf(): unknown { return this; } };
     strictEqual(Buffer.from(selfValueOf).toString('hex'), '0000');
@@ -382,24 +346,18 @@ Deno.test('buffer: Buffer.from unwraps boxed strings instead of reading .length'
 });
 
 Deno.test('buffer: Buffer.from rejects a function instead of using its arity', () => {
-    // A function's `.length` is its ARITY and is a number, so the array-like
-    // branch used to accept it and hand back an arity-sized zero-filled Buffer.
-    // `Buffer.from(getKey)` — forgetting `()` on a secret getter — silently
-    // yielded an all-zero key instead of throwing.
     for (const fn of [
-        function () { /* arity 0 */ },
-        function (_a: unknown, _b: unknown) { /* arity 2 */ },
+        function () {},
+        function (_a: unknown, _b: unknown) {},
         (_a: unknown, _b: unknown, _c: unknown) => 0,
         class { },
-        class { constructor(_a: unknown, _b: unknown) { /* arity 2 */ } },
-        function (_a: unknown, _b: unknown) { /* bound below */ }.bind(null, 1),
-        async function (_a: unknown, _b: unknown) { /* arity 2 */ },
-        function* (_a: unknown) { /* arity 1 */ },
+        class { constructor(_a: unknown, _b: unknown) {} },
+        function (_a: unknown, _b: unknown) {}.bind(null, 1),
+        async function (_a: unknown, _b: unknown) {},
+        function* (_a: unknown) {},
     ]) {
         throws(() => Buffer.from(fn as unknown as string), TypeError, `Buffer.from(${typeof fn}) must throw`);
     }
-    // A function carrying a string valueOf is still rejected: Node requires an
-    // object before it will look at valueOf at all.
     throws(
         () => Buffer.from(Object.assign(function (_a: unknown, _b: unknown) { }, { valueOf: () => 'zz' }) as unknown as string),
         TypeError,
@@ -407,9 +365,6 @@ Deno.test('buffer: Buffer.from rejects a function instead of using its arity', (
 });
 
 Deno.test('buffer: Buffer.isEncoding agrees with the encodings that actually work', () => {
-    // isEncoding reported '' as valid while toString('')/indexOf('') threw
-    // ERR_UNKNOWN_ENCODING, so `if (Buffer.isEncoding(e)) buf.toString(e)` threw
-    // on the very input it had just approved.
     strictEqual(Buffer.isEncoding(''), false);
     throws(() => Buffer.from('abc').toString('' as BufferEncoding), TypeError);
 
@@ -423,7 +378,6 @@ Deno.test('buffer: Buffer.isEncoding agrees with the encodings that actually wor
     strictEqual(Buffer.from('abc', '' as BufferEncoding).toString('hex'), '616263');
     strictEqual(Buffer.byteLength('abc', '' as BufferEncoding), 3);
 
-    // Every name isEncoding approves must survive a real toString round-trip.
     for (const name of [
         'utf8', 'utf-8', 'utf16le', 'utf-16le', 'ucs2', 'ucs-2', 'latin1', 'binary',
         'ascii', 'hex', 'HEX', 'HeX', 'base64', 'BASE64', 'BASe64', 'base64url',

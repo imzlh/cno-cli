@@ -1,4 +1,5 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
+import process from 'node:process';
 import {
     MIMEParams,
     MIMEType,
@@ -349,6 +350,20 @@ Deno.test('util: parseArgs handles strings booleans defaults negation and tokens
     });
     deepStrictEqual({ ...parseArgs({ options: hiddenOptions }).values }, {});
     deepStrictEqual({ ...parseArgs({ args: ['--hidden'], options: hiddenOptions }).values }, { hidden: true });
+});
+
+Deno.test('util: parseArgs defaults to the current script arguments and preserves getter order', () => {
+    const reads: string[] = [];
+    const config = {
+        get args() { reads.push('args'); return undefined; },
+        get strict() { reads.push('strict'); return false; },
+        get allowPositionals() { reads.push('allowPositionals'); return true; },
+        get tokens() { reads.push('tokens'); return false; },
+        get allowNegative() { reads.push('allowNegative'); return false; },
+        get options() { reads.push('options'); return {}; },
+    };
+    deepStrictEqual(parseArgs(config).positionals, process.argv.slice(2));
+    deepStrictEqual(reads, ['args', 'strict', 'allowPositionals', 'tokens', 'allowNegative', 'options']);
 });
 
 Deno.test('util: system error helpers expose errno map and validate arguments', () => {
