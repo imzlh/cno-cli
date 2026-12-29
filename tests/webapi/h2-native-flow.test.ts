@@ -90,6 +90,55 @@ Deno.test({
     }
 });
 
+Deno.test('h2 stream: queued DATA waits for its own frames before advancing', async () => {
+    const submitted: Array<{ length: number; endStream: boolean }> = [];
+    const Stream = h2.Stream as unknown as new (conn: unknown, id: number, isServer: boolean) => InstanceType<typeof h2.Stream>;
+    const stream = new Stream({
+        session: {
+            write(_id: number, data: Uint8Array, endStream: boolean) {
+                submitted.push({ length: data.byteLength, endStream });
+            },
+        },
+    }, 1, false);
+    stream.markHeadSent(false);
+
+    const first = stream.writeData(new Uint8Array(2));
+    const second = stream.writeData(new Uint8Array(3));
+    deepStrictEqual(submitted, [{ length: 2, endStream: false }]);
+
+    stream.acceptDataFrameSent(2, 0);
+    await first;
+    await Promise.resolve();
+    deepStrictEqual(submitted, [
+        { length: 2, endStream: false },
+        { length: 3, endStream: false },
+    ]);
+
+    stream.acceptDataFrameSent(3, 0);
+    await second;
+    const ending = stream.sendData(new Uint8Array(0), true);
+    deepStrictEqual(submitted.at(-1), { length: 0, endStream: true });
+    stream.acceptDataFrameSent(0, 1);
+    await ending;
+
+    const largeSubmitted: Array<{ length: number; endStream: boolean }> = [];
+    const largeStream = new Stream({
+        session: {
+            write(_id: number, data: Uint8Array, endStream: boolean) {
+                largeSubmitted.push({ length: data.byteLength, endStream });
+            },
+        },
+    }, 3, false);
+    largeStream.markHeadSent(false);
+    const largeWrite = largeStream.sendData(new Uint8Array((1 << 20) + 7), true);
+    deepStrictEqual(largeSubmitted, [{ length: 1 << 20, endStream: false }]);
+    largeStream.acceptDataFrameSent(1 << 20, 0);
+    for (let turn = 0; turn < 10 && largeSubmitted.length === 1; turn++) await Promise.resolve();
+    deepStrictEqual(largeSubmitted.at(-1), { length: 7, endStream: true });
+    largeStream.acceptDataFrameSent(7, 0);
+    await largeWrite;
+});
+
 Deno.test({
     name: 'native h2: connection-only consumption does not release the stream window',
     ignore: !h2Available(),

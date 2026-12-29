@@ -46,6 +46,20 @@ Deno.test('http server: failed startup releases its listener and preserves retry
     }
 });
 
+Deno.test('http server: relisten after a completed drain resets acceptance state', async () => {
+    const server = new Server(() => {}, { hostname: '127.0.0.1', port: 0 });
+    try {
+        server.listen();
+        await server.closeGracefully();
+        strictEqual(Reflect.get(server, 'draining'), false);
+
+        server.listen();
+        strictEqual(server.address()?.ip, '127.0.0.1');
+    } finally {
+        server.close();
+    }
+});
+
 for (const fail of [false, true]) {
     Deno.test({ name: `http h2: output ${fail ? 'failure rejects completion after native close' : 'completion and graceful drain wait for transport writes'}`, ignore: !h2Available() }, async () => {
         const gate = Promise.withResolvers<void>();
@@ -72,7 +86,8 @@ for (const fail of [false, true]) {
         connection.onStreamOpen = stream => {
             stream.whenClosed(() => { if (!stream.localComplete) terminal++; });
             stream.respond([[':status', '200']]);
-            stream.sendData(new TextEncoder().encode('tail-response'), true);
+            const data = stream.sendData(new TextEncoder().encode('tail-response'), true);
+            void data.catch(() => {});
             output = stream.waitForLocalEnd();
             void output.then(() => { settled = true; }, () => { settled = true; });
             submitted.resolve();

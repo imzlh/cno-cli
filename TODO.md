@@ -52,6 +52,12 @@
   path-based wakeup only after worker completion is confirmed. The native race
   test passes 20 serial runs and the full Worker file passes; glibc, io_uring,
   non-Linux POSIX, and the one-second fallback timeout remain unverified.
+- HTTP/2 now applies manual inbound window credit only as request bytes are
+  consumed, serializes outbound DATA with frame-length acknowledgements, and
+  bounds each stream's queued output at 1 MiB. H2-enabled Release validation
+  passes the native flow, truncation, server, transport-cleanup, backpressure,
+  lifecycle, and HTTPS buckets; the large-response and unread-upload regressions
+  exercise real sockets. H2 remains dependent on the embedded nghttp2 build.
 - Console-format and TTY probe cleanup preserves the Node parity cases while
   removing redundant temporary subprocess fixtures; the focused pair passes
   2/2.

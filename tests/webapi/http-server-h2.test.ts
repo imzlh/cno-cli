@@ -72,6 +72,111 @@ Deno.test({
     }
 });
 
+Deno.test({
+    name: 'http h2: unread upload is flow-controlled without blocking sibling streams',
+    ignore: !h2Available(),
+    timeout: 30000,
+}, async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const payload = Buffer.alloc(16 * 1024 * 1024 + 1, 0x61);
+    const server = new SourceServer(async (request, response) => {
+        if (request.url === '/slow') {
+            started.resolve();
+            await release.promise;
+            let received = 0;
+            while (request.body) {
+                const chunk = await request.body();
+                if (chunk === null) break;
+                received += chunk.byteLength;
+            }
+            await response.end(String(received));
+            return;
+        }
+        await response.end('sibling');
+    }, { hostname: '127.0.0.1', port: 0, protocols: [HttpVersion.HTTP2] });
+    let session: ReturnType<typeof http2.connect> | undefined;
+    try {
+        server.listen();
+        await server.acceptLoop();
+        const address = server.address();
+        ok(address && 'port' in address);
+        const activeSession = http2.connect(`http://127.0.0.1:${address.port}`);
+        session = activeSession;
+        await once(activeSession, 'connect');
+
+        const collect = (stream: ReturnType<typeof activeSession.request>) => new Promise<string>((resolve, reject) => {
+            const chunks: Buffer[] = [];
+            stream.on('data', chunk => chunks.push(Buffer.from(chunk)));
+            stream.once('end', () => resolve(Buffer.concat(chunks).toString()));
+            stream.once('error', reject);
+        });
+        const upload = activeSession.request({ ':method': 'POST', ':path': '/slow' });
+        const uploaded = collect(upload);
+        let sendingFinished = false;
+        const sending = (async () => {
+            for (let offset = 0; offset < payload.byteLength; offset += 64 * 1024) {
+                if (!upload.write(payload.subarray(offset, Math.min(offset + 64 * 1024, payload.byteLength)))) {
+                    await once(upload, 'drain');
+                }
+            }
+            upload.end();
+            sendingFinished = true;
+        })();
+        await started.promise;
+        await new Promise(resolve => setTimeout(resolve, 50));
+        strictEqual(sendingFinished, false, 'unread upload must exhaust its stream window');
+
+        const sibling = activeSession.request({ ':method': 'GET', ':path': '/sibling' });
+        const siblingBody = collect(sibling);
+        sibling.end();
+        strictEqual(await siblingBody, 'sibling');
+
+        release.resolve();
+        await sending;
+        strictEqual(await uploaded, String(payload.byteLength));
+    } finally {
+        release.resolve();
+        session?.destroy();
+        await server.shutdown();
+    }
+});
+
+Deno.test({
+    name: 'http h2: large response crosses the bounded DATA queue in order',
+    ignore: !h2Available(),
+    timeout: 15000,
+}, async () => {
+    const payload = new Uint8Array((2 << 20) + 257).fill(0x5a);
+    const server = new SourceServer(async (_request, response) => {
+        await response.end(payload);
+    }, { hostname: '127.0.0.1', port: 0, protocols: [HttpVersion.HTTP2] });
+    let session: ReturnType<typeof http2.connect> | undefined;
+    try {
+        server.listen();
+        await server.acceptLoop();
+        const address = server.address();
+        ok(address && 'port' in address);
+        const activeSession = http2.connect(`http://127.0.0.1:${address.port}`);
+        session = activeSession;
+        await once(activeSession, 'connect');
+
+        const response = await new Promise<Buffer>((resolve, reject) => {
+            const request = activeSession.request({ ':method': 'GET', ':path': '/large' });
+            const chunks: Buffer[] = [];
+            request.on('data', chunk => chunks.push(Buffer.from(chunk)));
+            request.once('end', () => resolve(Buffer.concat(chunks)));
+            request.once('error', reject);
+            request.end();
+        });
+        strictEqual(response.byteLength, payload.byteLength);
+        deepStrictEqual(response, Buffer.from(payload));
+    } finally {
+        session?.destroy();
+        await server.shutdown();
+    }
+});
+
 for (const cancelUpload of [false, true]) {
     Deno.test({ name: `http h2: graceful shutdown preserves the last response (${cancelUpload ? 'cancelled upload' : 'GET'})`, ignore: !h2Available(), timeout: 10000 }, async () => {
         const payload = 'tail-response'.repeat(16384);

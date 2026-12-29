@@ -28,10 +28,11 @@ import * as http2 from 'node:http2';
 
 type Reset = { id: number; code: number | string };
 
-function stubConn(resets: Reset[] = []): unknown {
+function stubConn(resets: Reset[] = [], consumed: number[] = []): unknown {
     return {
         secure: false,
         resetStream(id: number, code: string) { resets.push({ id, code }); },
+        consumeInput(_id: number, length: number) { consumed.push(length); },
         session: {
             respond() {}, write() {}, goaway() {}, destroy() {},
             reset(id: number, code: number) { resets.push({ id, code }); },
@@ -39,13 +40,45 @@ function stubConn(resets: Reset[] = []): unknown {
     };
 }
 
-function rawStream(isServer: boolean, resets: Reset[] = [], id = 1): H2Stream {
+function rawStream(isServer: boolean, resets: Reset[] = [], id = 1, consumed: number[] = []): H2Stream {
     const C = H2Stream as unknown as new (c: unknown, i: number, s: boolean) => H2Stream;
-    return new C(stubConn(resets), id, isServer);
+    return new C(stubConn(resets, consumed), id, isServer);
 }
 
 const enc = new TextEncoder();
 const POST = [[':method', 'POST'], [':path', '/u'], ['content-length', '10']] as Array<[string, string]>;
+
+Deno.test('h2 flow: whole-message reads return window credit exactly once', async () => {
+    const consumed: number[] = [];
+    const stream = rawStream(true, [], 1, consumed);
+    stream.acceptHeaders(POST, 0);
+    stream.acceptData(enc.encode('1234'), false);
+    const message = stream.readMessage();
+    stream.acceptData(enc.encode('567890'), true);
+    const request = await message;
+    strictEqual(consumed.reduce((sum, length) => sum + length, 0), 10);
+    strictEqual(new TextDecoder().decode(await request.body!()), '1234567890');
+    strictEqual(consumed.reduce((sum, length) => sum + length, 0), 10);
+});
+
+Deno.test('h2 flow: streaming reads return credit only as chunks are consumed', async () => {
+    const consumed: number[] = [];
+    const stream = rawStream(true, [], 1, consumed);
+    stream.acceptHeaders(POST, 0);
+    stream.acceptData(enc.encode('1234'), false);
+    const body = stream.bodyChunks();
+    strictEqual(consumed.length, 0);
+    const first = await body.next();
+    ok(!first.done);
+    strictEqual(new TextDecoder().decode(first.value), '1234');
+    strictEqual(consumed.reduce((sum, length) => sum + length, 0), 4);
+    stream.acceptData(enc.encode('567890'), true);
+    const second = await body.next();
+    ok(!second.done);
+    strictEqual(new TextDecoder().decode(second.value), '567890');
+    strictEqual(consumed.reduce((sum, length) => sum + length, 0), 10);
+    strictEqual((await body.next()).done, true);
+});
 
 /** Drain a stream's body and report bytes plus the error code, if any. */
 async function drain(s: H2Stream): Promise<{ bytes: number; code: string | null; message: string | null }> {
@@ -91,12 +124,14 @@ Deno.test('h2 cancellation: input cancellation waits for sent response frames an
     // Cancelled uploads must not accumulate bytes while the response is blocked.
     for (let index = 0; index < 20; index++) stream.acceptData(new Uint8Array(1024 * 1024), false);
     stream.respond([[':status', '200']]);
-    stream.sendData(enc.encode('accepted'), true);
+    const dataWritten = stream.sendData(enc.encode('accepted'), true);
     let complete = false;
     const sent = stream.waitForLocalEnd().then(() => { complete = true; });
     await Promise.resolve();
     strictEqual(complete, false, 'submitting END_STREAM is not completion');
     strictEqual(resets.length, 0);
+    stream.acceptDataFrameSent(enc.encode('accepted').byteLength, 1);
+    await dataWritten;
     stream.acceptLocalEnd(Promise.resolve());
     await sent;
     strictEqual(resets.length, 1);

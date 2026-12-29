@@ -37,6 +37,10 @@ function responseTransport() {
             strictEqual(this.localEnded, false);
             this.localEnded = endStream;
         },
+        end() {
+            this.localEnded = true;
+            return written.promise;
+        },
         waitForLocalEnd() {
             strictEqual(this.localEnded, true);
             return written.promise;
@@ -184,15 +188,17 @@ Deno.test('http2: normal stream autoDestroy waits for physical response output w
     const responseClosed = new Promise<void>(resolve => response.once('close', resolve));
     stream.resume();
     response.end(error => { callbacks.push(error); events.push('callback'); });
-    await streamClosed;
-    strictEqual(stream.writableFinished, true);
+    await Promise.resolve();
+    strictEqual(stream.writableFinished, false);
     strictEqual(response.finished, true, 'finished reflects end() while protocol output is draining');
     strictEqual(response.writableFinished, false);
     deepStrictEqual(callbacks, []);
     deepStrictEqual(events, []);
     deepStrictEqual(resets, []);
     finishOutput();
+    await streamClosed;
     await responseClosed;
+    strictEqual(stream.writableFinished, true);
     strictEqual(callbacks.length, 1);
     strictEqual(callbacks[0] == null, true);
     strictEqual(response.writableFinished, true);

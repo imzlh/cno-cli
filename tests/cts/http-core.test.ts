@@ -545,6 +545,23 @@ Deno.test('http h1: request builder emits defaults without overriding explicit h
     ok(text.endsWith('\r\n\r\nhello'));
 });
 
+Deno.test('http h1: request builder treats header names case-insensitively', () => {
+    const builder = new HttpRequestBuilder({
+        method: 'POST',
+        path: '/submit',
+        host: 'example.test',
+        headers: [['Host', 'override.test'], ['Content-Length', '5'], ['Connection', 'close']],
+        body: enc('hello'),
+    });
+
+    const text = dec(builder.build());
+    strictEqual((text.match(/^host:/gim) ?? []).length, 1);
+    strictEqual((text.match(/^content-length:/gim) ?? []).length, 1);
+    strictEqual((text.match(/^connection:/gim) ?? []).length, 1);
+    ok(text.includes('Host: override.test\r\n'));
+    ok(text.endsWith('\r\n\r\nhello'));
+});
+
 Deno.test('http h1: request builder supports full URL request-target and HTTP/1.0 close', () => {
     const builder = new HttpRequestBuilder({
         method: 'GET',
@@ -748,6 +765,7 @@ Deno.test('http h1: split coded responses validate their frame before reporting 
 
 Deno.test('http: negotiate available content codings by weight before server preference', () => {
     deepStrictEqual(parseAcceptEncoding('deflate, gzip;q=0.8, BR, gzip, ZsTd'), codecs);
+    deepStrictEqual(parseAcceptEncoding('gzip ; q=0.4, deflate\t; q=0.8'), ['deflate', 'gzip']);
     deepStrictEqual(parseAcceptEncoding('*;q=0.5, br;q=0, gzip;q=0'), codecs.filter(name => name !== 'br' && name !== 'gzip'));
     deepStrictEqual(parseAcceptEncoding('deflate;q=0.3, identity;q=0.7, gzip;q=0.8'), ['gzip']);
     deepStrictEqual(parseAcceptEncoding('gzip;q=1.01, deflate;q=0.1234, br;q=NaN, zstd;q=-1'), []);
