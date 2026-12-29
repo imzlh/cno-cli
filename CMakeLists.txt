@@ -200,19 +200,6 @@ else()
     endif()
 endif()
 
-# pnpm install
-# here we comment out due to some unexpected warnings
-# set(_NM_STAMP "${CMAKE_CURRENT_BINARY_DIR}/.pnpm-installed")
-# add_custom_command(
-#     OUTPUT  "${_NM_STAMP}"
-#     COMMAND "${PNPM_EXE}" install --frozen-lockfile=false
-#     COMMAND "${CMAKE_COMMAND}" -E touch "${_NM_STAMP}"
-#     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/package.json"
-#     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-#     COMMENT "pnpm install"
-#     VERBATIM)
-# add_custom_target(cno-pnpm-install DEPENDS "${_NM_STAMP}")
-
 # esbuild bundle
 if(CNO_PREBUILT_BUNDLE)
     get_filename_component(_CLI_BUNDLE "${CNO_PREBUILT_BUNDLE}" ABSOLUTE
