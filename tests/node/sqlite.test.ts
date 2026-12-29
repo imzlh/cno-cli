@@ -214,14 +214,14 @@ Deno.test('sqlite: cursors advance lazily, invalidate on execution and reset on 
         db.function('change_row_flags', () => {
             callbackRows.setReturnArrays(true);
             callbackRows.setReadBigInts(true);
-            return 3;
+            return 3n;
         });
         const callbackRows = db.prepare('SELECT change_row_flags() AS value');
         deepStrictEqual(callbackRows.get(), { value: 3, __proto__: null });
         callbackRows.setReturnArrays(false);
         callbackRows.setReadBigInts(false);
         const callbackIterator = callbackRows.iterate();
-        deepStrictEqual(callbackIterator.next(), { done: false, value: [3] });
+        deepStrictEqual(callbackIterator.next(), { done: false, value: [3n] });
         callbackIterator.return();
     });
 });
