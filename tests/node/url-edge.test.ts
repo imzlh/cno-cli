@@ -284,7 +284,7 @@ Deno.test('url: domainToASCII handles international domains and separators', () 
     throws(() => url.domainToUnicode(Symbol('x') as unknown as string), TypeError);
 });
 
-Deno.test('url: Node IDNA matches the pinned Ada Unicode 18 table without changing Web URL', () => {
+Deno.test('url: Node IDNA follows the pinned Ada Unicode 18 delta without changing Web URL', () => {
     for (const [codePoint, ascii, unicode] of [
         [0x0558, 'xn--49a.com', '\u0567.com'],
         [0x058b, 'xn--89a.com', '\u056b.com'],
