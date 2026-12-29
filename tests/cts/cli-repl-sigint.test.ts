@@ -133,12 +133,16 @@ Deno.test({ name: 'cli stage: REPL Ctrl+C at the prompt restores input', timeout
 
 Deno.test({ name: 'cli stage: REPL Ctrl+C cancels a busy evaluation and continues', timeout: 15000 }, async () => {
     await withTempDir('cli-repl-sigint', async (root) => {
-        await withRepl(root, async ({ send, waitFor, interrupt }) => {
+        await withRepl(root, async ({ send, waitFor, interrupt, output }) => {
             // Avoid matching the source echoed by ConPTY before evaluation starts.
             await send("console.log('__CTS_REPL_' + 'BUSY__'); while (true) {}\n");
             await waitFor((output) => output.includes('__CTS_REPL_BUSY__'), 'busy evaluation started');
             await interrupt();
             await waitFor((output) => stripTerminalEscapes(output).includes('^C'), 'busy evaluation cancellation');
+            const beforeIdleInterrupt = output();
+            await interrupt();
+            await waitFor((output) => stripTerminalEscapes(output.slice(beforeIdleInterrupt.length)).includes('^C (again to exit)'),
+                'first idle Ctrl+C after busy cancellation');
             await send('6 * 7\n');
             await waitFor((output) => stripTerminalEscapes(output).includes('42'), 'evaluation after interrupt');
         });

@@ -115,9 +115,20 @@ export class CnoRepl implements LineEditorHost {
         // Keep Ctrl+C under REPL control while a read is active.
         const sig = import.meta.use('signals');
         let debounce = 0;
+        let targetedDebounce = 0;
         this.#sigintHandle = sig.signal(sig.signals.SIGINT, (targeted) => {
+            if (targeted && !this.#evaluating) return;
             if (!targeted && this.#evaluating) return;
             const now = Date.now();
+            if (targeted) {
+                if (now - targetedDebounce < 300) {
+                    this.cleanup();
+                    os.exit(130);
+                    return;
+                }
+                targetedDebounce = now;
+                return;
+            }
             if (now - debounce < 300) {
                 // Double-press within 300ms: force exit
                 this.cleanup();
@@ -125,7 +136,6 @@ export class CnoRepl implements LineEditorHost {
                 return;
             }
             debounce = now;
-            if (targeted) return;
             if (this.#running && !this.#evaluating) {
                 this.#stopReadingQuietly();
             }

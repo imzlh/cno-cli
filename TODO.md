@@ -1,5 +1,13 @@
 # TODO
 
+## Maintenance update (2026-12-29)
+
+- REPL SIGINT now keeps targeted evaluation cancellation debounce separate from
+  idle double-press handling and ignores stale targeted delivery after an
+  evaluation has ended. The staged `tests/cts/cli-repl-sigint.test.ts` file
+  passes 4/4, including a regression where the first idle Ctrl+C after a busy
+  evaluation must not exit the process.
+
 ## Heimdall Migration Compatibility (2026-12-28)
 
 - Historical report for staged Linux CNO 2.0.2 / CTS `4c28331ae2ad`: an old run
