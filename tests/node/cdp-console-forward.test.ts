@@ -1,23 +1,3 @@
-/**
- * In-process tests for Runtime.consoleAPICalled forwarding.
- *
- * `Runtime.consoleAPICalled` used to be emitted straight from `event-router.ts`,
- * ungated and unbuffered. Both halves were wrong, and both are MEASURED against
- * real node v24.18.0 driving its own --inspect socket against a target that logged
- * every 300ms:
- *
- *   A) attached, Runtime.enable NEVER called, 1.5s  -> 0 consoleAPICalled
- *   B) attached, waited 1.5s, THEN Runtime.enable   -> 11 at once, "tick 1".."tick 11"
- *   C) Console.enable only                          -> 0 consoleAPICalled, 15 messageAdded
- *   D) Runtime.enable immediately                   -> 20, live
- *
- * So node gates the event on Runtime.enable AND replays what was missed. cno did
- * neither: it emitted to clients that never subscribed, and anything logged before
- * the enable (or while detached) was lost — modern DevTools reads
- * Runtime.consoleAPICalled and treats the Console domain as deprecated, so
- * ConsoleDomain's separate backlog never surfaced it.
- */
-
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { RuntimeDomain } from '../../src/inspector/domains/runtime';
 import { ConsoleDomain } from '../../src/inspector/domains/console';
@@ -32,20 +12,26 @@ type Harness = ReturnType<typeof newRuntime>;
 function newRuntime() {
     const dispatcher = new CDPDispatcher();
     const events: Emitted[] = [];
+    const calls: Array<{ method: string; params: unknown }> = [];
+    const emit = (method: string, params: unknown) => {
+        events.push({ method, params: params as Record<string, unknown> });
+    };
     const rpc = {
-        call: () => Promise.resolve({}),
+        call: (method: string, params: unknown) => {
+            calls.push({ method, params });
+            return Promise.resolve({});
+        },
         notify: () => {},
         isPaused: () => false,
     } as unknown as WorkerEndpoint;
-    const domain = new RuntimeDomain(
-        dispatcher,
-        (method: string, params: unknown) => { events.push({ method, params: params as Record<string, unknown> }); },
-        rpc,
-    );
+    const consoleDomain = new ConsoleDomain(dispatcher, emit);
+    const domain = new RuntimeDomain(dispatcher, emit, rpc, consoleDomain.clearMessages);
     return {
         domain,
+        consoleDomain,
         dispatcher,
         events,
+        calls,
         consoleApi: () => events.filter((e) => e.method === 'Runtime.consoleAPICalled'),
     };
 }
@@ -141,23 +127,19 @@ Deno.test('console forward: the level mapping is preserved', async () => {
     deepStrictEqual(types, ['log', 'warning', 'error', 'info', 'debug']);
 });
 
-Deno.test('console forward: Console and Runtime domains buffer independently', async () => {
-    // Both domains keep their own backlog and their own enable flag, exactly as CDP
-    // defines them. MEASURED case C: Console.enable alone yielded 15
-    // Console.messageAdded and 0 Runtime.consoleAPICalled, so the two are genuinely
-    // separate subscriptions and neither may be driven off the other's flag.
-    const { domain: runtime, dispatcher, events } = newRuntime();
-    const consoleDomain = new ConsoleDomain(dispatcher, (method, params) => {
-        events.push({ method, params: params as Record<string, unknown> });
-    });
-
+Deno.test('console forward: independent subscriptions discard shared history without disabling live output', async () => {
+    const { domain: runtime, consoleDomain, dispatcher, events, calls } = newRuntime();
+    const publish = (payload: ConsolePayload) => {
+        consoleDomain.onConsole(payload.method, payload.args, payload.timestamp, payload.callFrames);
+        runtime.onConsole(payload);
+    };
+    publish({ method: 'log', args: [{ type: 'object', objectId: 'obj:discarded' }], timestamp: 0 });
+    await dispatcher.dispatch('Runtime.discardConsoleEntries', {});
+    strictEqual(events.length, 0);
     const payload: ConsolePayload = {
         method: 'log', args: [{ type: 'string', value: 'x' }], timestamp: 1, callFrames: [],
     };
-    consoleDomain.onConsole(payload.method, payload.args, payload.timestamp, payload.callFrames);
-    runtime.onConsole(payload);
-
-    // Console.enable only: messageAdded flows, consoleAPICalled does not.
+    publish(payload);
     await dispatcher.dispatch('Console.enable', {});
     strictEqual(events.filter((e) => e.method === 'Console.messageAdded').length, 1);
     strictEqual(events.filter((e) => e.method === 'Runtime.consoleAPICalled').length, 0,
@@ -166,4 +148,12 @@ Deno.test('console forward: Console and Runtime domains buffer independently', a
     await dispatcher.dispatch('Runtime.enable', {});
     strictEqual(events.filter((e) => e.method === 'Runtime.consoleAPICalled').length, 1,
         'Runtime.enable must replay its own backlog');
+    await dispatcher.dispatch('Runtime.discardConsoleEntries', {});
+    publish({ ...payload, args: [{ type: 'string', value: 'live' }] });
+    for (const method of ['Runtime.consoleAPICalled', 'Console.messageAdded']) {
+        strictEqual(events.filter(event => event.method === method).length, 2);
+    }
+    deepStrictEqual(calls, Array.from({ length: 2 }, () => ({
+        method: 'releaseObjectGroup', params: { objectGroup: 'console' },
+    })));
 });

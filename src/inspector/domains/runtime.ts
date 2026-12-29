@@ -25,6 +25,7 @@ export class RuntimeDomain {
 		dispatcher: CDPDispatcher,
 		private readonly event: EmitEvent,
 		private readonly rpc: WorkerEndpoint,
+		clearConsoleEntries?: () => void,
 	) {
 		dispatcher.register('Runtime.enable', () => {
 			this.enabled = true
@@ -45,10 +46,11 @@ export class RuntimeDomain {
 			return this.rpc.call('releaseObjectGroup', { objectGroup: 'runtime' })
 		})
 		dispatcher.register('Runtime.runIfWaitingForDebugger', () => this.rpc.call('runtimeReady', {}))
-		// CDP: discards collected console entries. Console arguments are interned
-		// into the 'console' object group, which nothing else ever releases.
-		dispatcher.register('Runtime.discardConsoleEntries', () =>
-			this.rpc.call('releaseObjectGroup', { objectGroup: 'console' }))
+		dispatcher.register('Runtime.discardConsoleEntries', () => {
+			this.consoleBacklog.length = 0
+			clearConsoleEntries?.()
+			return this.rpc.call('releaseObjectGroup', { objectGroup: 'console' })
+		})
 
 		dispatcher.register('Runtime.evaluate', (p) => {
 			const q = p as RpcParams['evaluate']

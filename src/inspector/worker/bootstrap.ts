@@ -102,8 +102,8 @@ export function bootstrapDebugWorker(): void {
 	const emit = channel.emit
 
 	const debuggerDomain = new DebuggerDomain(dispatcher, emit, endpoint)
-	const runtimeDomain = new RuntimeDomain(dispatcher, emit, endpoint)
 	const consoleDomain = new ConsoleDomain(dispatcher, emit)
+	const runtimeDomain = new RuntimeDomain(dispatcher, emit, endpoint, consoleDomain.clearMessages)
 	const networkDomain = new NetworkDomain(dispatcher, emit, endpoint)
 	const fetchDomain = new FetchDomain(dispatcher, emit, endpoint)
 	const targetDomain = new TargetDomain(dispatcher, emit)

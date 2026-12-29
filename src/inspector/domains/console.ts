@@ -18,6 +18,10 @@ const MAX_BACKLOG = { low: 100, normal: 300, high: 500 }[getMemoryTier()] ?? 300
 export class ConsoleDomain {
 	private enabled = false
 	private backlog: ConsolePayload[] = []
+	readonly clearMessages = () => {
+		this.backlog.length = 0
+		return {}
+	}
 
 	constructor(dispatcher: CDPDispatcher, private readonly event: EmitEvent) {
 		dispatcher.register('Console.enable', () => {
@@ -31,10 +35,7 @@ export class ConsoleDomain {
 			this.enabled = false
 			return {}
 		})
-		dispatcher.register('Console.clearMessages', () => {
-			this.backlog.length = 0
-			return {}
-		})
+		dispatcher.register('Console.clearMessages', this.clearMessages)
 	}
 
 	/** Detach: `enabled` is per-session, so resume buffering rather than drop. */
