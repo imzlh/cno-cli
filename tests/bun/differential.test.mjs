@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -21,10 +21,11 @@ test('supported Bun file and global behavior matches the selected Bun oracle', {
             CTS_CACHE_DIR: join(directory, 'cache'),
             NO_COLOR: '1',
         };
+        const options = { cwd: directory, env, encoding: 'utf8', timeout: 30000 };
+        execFileSync(cno, ['setup'], { ...options, cwd: root });
         function run(binary, args) {
-            const result = spawnSync(binary, args, { cwd: directory, env, encoding: 'utf8', timeout: 30000 });
-            assert.equal(result.status, 0, `${binary}: ${result.error || result.stderr || result.stdout}`);
-            return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
+            const output = execFileSync(binary, args, options);
+            return JSON.parse(output.trim().split(/\r?\n/).at(-1));
         }
         const expected = run(bun, ['run', fixture, 'arg']);
         const actual = run(cno, ['run', '--cached-only', '--no-http', '--no-jsr', '--no-lock', '--no-oxc', fixture, 'arg']);
