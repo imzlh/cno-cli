@@ -161,6 +161,7 @@ export async function runInstallScripts(
             if (!config.silent) {
                 progress?.clearForOutput();
                 console.log(`  ${lifecycle}: ${name}@${version}`);
+                progress?.setActivity(`${lifecycle}: ${name}@${version}`);
             }
             let failure: string | undefined;
             try {

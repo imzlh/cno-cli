@@ -8,14 +8,13 @@ import { ImportScanner, type SourceAnalysisHint } from '../../cts/src/import-sca
 import { canScanJsxAsJavaScript } from '../../cts/src/source/transform';
 import { isCompileTimeOnlyImport, isScannablePath, isWasmPath } from '../../cts/src/scan';
 import { isBunSpecifier } from '../../cts/src/resolve/bun-specifier';
+import { isTypeDecl } from '../../cts/src/resolve/protocols/base';
 import { err, ErrorKind } from '../../cts/src/errors';
 import type { LoaderApplication } from './application';
-import { transformBunJsx } from './bun-loaders';
+import { transformJsxCapture } from './bun-loaders';
 
 const crypto = import.meta.use('crypto');
 
-// Batch size / wall budget before flush+yield (UI needs macrotasks to paint).
-const SCAN_BATCH_ITEMS = 32;
 const SCAN_BATCH_MS = 16;
 
 // Parallel BFS — full scan, no lock deps shortcut
@@ -60,6 +59,7 @@ export interface DepScannerOptions {
     fileKindOverrides?: ReadonlyMap<string, FileKind>;
     /** Scan caller-owned source snapshots instead of reading the file again. */
     readSource?: (specPath: string, localPath: string, fileKind?: FileKind) => { bytes: Uint8Array; lang?: string };
+    readonly deferSyntaxValidation?: boolean;
     readonly onSourceAnalysis?: (specPath: string, analysis: SourceAnalysisHint) => void;
 }
 
@@ -118,15 +118,14 @@ export class DepScanner {
         let pending = 0;
         const wakeWaiters: Array<() => void> = [];
 
-        const wake = () => {
-            const waiters = wakeWaiters.splice(0);
-            for (const fn of waiters) fn();
-        };
-
         const enqueue = (request: StaticImportRequest, parent: string, occurrence: number, seed?: PackageSeed) => {
+            if (queueHead === queue.length) {
+                queue.length = 0;
+                queueHead = 0;
+            }
             queue.push({ request, parent, occurrence, seed });
             pending++;
-            wake();
+            wakeWaiters.pop()?.();
         };
 
         let occurrence = 0;
@@ -152,58 +151,39 @@ export class DepScanner {
 
         // Local scanning is synchronous; a small pool overlaps remote resolution.
         const concurrency = { low: 1, normal: 2, high: 4 }[getMemoryTier()] ?? 2;
-        const nextItem = async (): Promise<ScanQueueItem | null> => {
-            while (queueHead >= queue.length) {
-                if (pending === 0) return null;
-                await new Promise<void>(resolve => { wakeWaiters.push(resolve); });
-            }
-            const item = queue[queueHead];
-            queue[queueHead++] = undefined;
-            return item ?? null;
-        };
-
-        // Yield the event loop so timers (progress paint, etc.) can run.
-        // Progress only receives state updates — never paint calls from here.
         const prog = this.prog;
-        let batchItems = 0;
+        let yielding: Promise<void> | undefined;
         let batchStartedMs = Date.now();
-        const maybeYieldBatch = (): Promise<void> | undefined => {
-            batchItems++;
-            if (batchItems < SCAN_BATCH_ITEMS && Date.now() - batchStartedMs < SCAN_BATCH_MS) {
-                return undefined;
-            }
-            batchItems = 0;
-            batchStartedMs = Date.now();
-            return yieldEventLoop();
-        };
 
         const processEdge = async (item: ScanQueueItem): Promise<void> => {
             const { request } = item;
             const spec = request.specifier;
-            // Always update the light activity label (incl. relatives). Only bare
-            // / remote specs use the heavier startResolve Map for download rows.
-            prog?.setActivity(spec);
-            const trackProgress = prog !== null && !isRelative(spec);
-            const onProgress = trackProgress ? prog.onDownloadProgress(spec) : undefined;
+            const relative = isRelative(spec);
+            const remoteParent = relative && (item.parent.startsWith('jsr:') ||
+                item.parent.startsWith('https:') || item.parent.startsWith('http:') ||
+                item.parent.startsWith('npm:'));
+            const local = relative ? !remoteParent : isAbsolute(spec) || schemeId(spec) === 'file';
+            const task = remoteParent && prog ? `${item.parent} → ${spec}` : spec;
+            prog?.setActivity(task);
+            const trackProgress = prog !== null && !local;
+            const onProgress = trackProgress ? prog.onDownloadProgress(task) : undefined;
             const startedMs = Date.now();
             let resolvedMs = 0;
-            if (trackProgress) prog.startResolve(spec);
+            if (trackProgress) prog.startResolve(task);
 
             try {
                 if (request.attributesKnown === false) {
                     throw err(this.cfg.frozen ? ErrorKind.LockFrozen : ErrorKind.InvalidSpecifier,
                         `Cannot resolve dependency with non-literal import options: "${spec}" from "${item.parent}"`);
                 }
-                // Relative/absolute local edges never download — keep them sync.
                 const attr = { ...request.attributes, operation: request.operation, occurrence: item.occurrence };
                 const profile = this.resolver.profileForRequest(attr);
                 const info = item.seed
                     ? await this.resolver.preparePackageRoot(spec, item.parent, item.seed, onProgress)
-                    : isRelative(spec) || isAbsolute(spec) || schemeId(spec) === 'file'
+                    : local
                         ? this.resolver.resolve(spec, item.parent, attr)
                         : await this.resolver.resolveAsync(spec, item.parent, attr, onProgress);
                 resolvedMs = Date.now() - startedMs;
-                prog?.bumpResolved();
                 if (!info) return;
                 const identity = moduleRef(info);
                 this.resolutions.push({
@@ -250,7 +230,6 @@ export class DepScanner {
                     for (const child of children) enqueue(child.request, child.parent, child.occurrence);
                 }
             } catch (e) {
-                prog?.bumpResolved();
                 this.errs.push({
                     spec,
                     parent: item.parent,
@@ -264,7 +243,8 @@ export class DepScanner {
                 });
             } finally {
                 // Clear tracked row even on resolve-only (never downloaded) work.
-                if (trackProgress) prog.finishTask(spec);
+                if (trackProgress) prog.finishTask(task);
+                prog?.bumpResolved();
                 const age = Date.now() - startedMs;
                 if (age >= 5000) {
                     log.debug('deps', () =>
@@ -273,18 +253,30 @@ export class DepScanner {
                 }
                 this.maybeLogStall(pending, queue.length - queueHead);
                 pending--;
-                // Wake only when pending===0; enqueue() already wakes new work.
-                if (pending === 0) wake();
+                if (pending === 0) {
+                    for (const wake of wakeWaiters) wake();
+                    wakeWaiters.length = 0;
+                }
             }
         };
 
         const rootedWorker = async () => {
-            while (true) {
-                const item = await nextItem();
-                if (!item) return;
+            while (pending > 0) {
+                if (queueHead >= queue.length) {
+                    await new Promise<void>(resolve => { wakeWaiters.push(resolve); });
+                    continue;
+                }
+                if (yielding || Date.now() - batchStartedMs >= SCAN_BATCH_MS) {
+                    yielding ??= yieldEventLoop().then(() => {
+                        batchStartedMs = Date.now();
+                        yielding = undefined;
+                    });
+                    await yielding;
+                    continue;
+                }
+                const item = queue[queueHead]!;
+                queue[queueHead++] = undefined;
                 await processEdge(item);
-                const yieldP = maybeYieldBatch();
-                if (yieldP) await yieldP;
             }
         };
 
@@ -293,6 +285,7 @@ export class DepScanner {
         prog?.setActivity(null);
 
         if (!this.cfg.silent && this.options.reportSummary !== false) {
+            prog?.clearForOutput();
             const e = this.errs.length ? `, ${this.errs.length} error(s)` : '';
             log.info(`✅ ${this.seen.size} modules${e}`);
         }
@@ -359,7 +352,7 @@ export class DepScanner {
             return [];
         }
         // Warm precache may reuse structured lock requests; pack/fullGraph always rescans.
-        if (!fullGraph || this.cfg.frozen) {
+        if (this.cfg.frozen || (!fullGraph && !this.cfg.persistLock)) {
             const cached = this.resolver.lockStore.getImportRequests(specPath);
             if (cached === undefined && this.cfg.frozen) {
                 throw err(ErrorKind.LockFrozen,
@@ -378,14 +371,15 @@ export class DepScanner {
         let scanLang = lang;
         const jsx = this.options.jsx;
         const languageHint = jsx ? lang ?? moduleExtension(localPath).slice(1) : undefined;
+        const localJsxSource = specPath.startsWith('file:') || specPath.startsWith('npm:');
         if (jsx && (languageHint === 'tsx' || languageHint === 'jsx') &&
-            (specPath.startsWith('file:') || specPath.startsWith('npm:'))) {
+            (!this.cfg.bun || localJsxSource)) {
             bytes ??= readBytes(localPath);
             if (languageHint === 'jsx' && canScanJsxAsJavaScript(bytes, localPath)) {
                 scanLang = 'js';
             } else {
                 const original = this.importScanner.scanRequestsBytes(bytes, localPath, languageHint, strict);
-                const output = transformBunJsx(jsx, bytes, specPath, localPath, languageHint);
+                const output = transformJsxCapture(jsx, bytes, specPath, localPath, languageHint);
                 const generated = typeof output === 'string'
                     ? this.importScanner.scanRequests(output, localPath, 'js', strict)
                     : this.importScanner.scanRequestsBytes(output, localPath, 'js', strict);
@@ -403,7 +397,8 @@ export class DepScanner {
         }
         if (onSourceAnalysis) {
             bytes ??= readBytes(localPath);
-            const analysis = this.importScanner.analyzeRequestsBytes(bytes, localPath, scanLang, strict);
+            const deferValidation = this.options.deferSyntaxValidation === true && !isTypeDecl(localPath);
+            const analysis = this.importScanner.analyzeRequestsBytes(bytes, localPath, scanLang, strict, deferValidation);
             imports = analysis.requests;
             if (analysis.featureFlags === 0) {
                 onSourceAnalysis(specPath, {

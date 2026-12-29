@@ -5,10 +5,10 @@ import { guessFileKind } from '../../cts/src/resolve/protocols/base';
 import { isBunSpecifier } from '../../cts/src/resolve/bun-specifier';
 import { relativePath, dirname, basename, moduleExtension, canonicalizePath, ensureDir, isMissingFileError, PrecacheProgress, log, schemeId } from '../../cts/src/utils';
 import { err, ErrorKind } from '../../cts/src/errors';
-import { encodePackHeader, completePackManifest, type PackBlobSource, type PackEdge, type PackManifest, type PackModuleEntry } from '../../cts/src/pack/format';
+import { encodePackHeaderAndManifest, type PackBlobSource, type PackEdge, type PackManifest, type PackModuleEntry } from '../../cts/src/pack/format';
 import { writeAll, writeAtomicallyStreamed } from '../../cts/src/pack/integrity';
 import type { LoaderApplication } from './application';
-import { transformBunJsx } from './bun-loaders';
+import { transformJsxCapture } from './bun-loaders';
 import { createBunPackEntry } from './pack-bun';
 import { stripSourceMappingURLBytes } from './pack-sourcemap';
 
@@ -212,17 +212,23 @@ export async function writePack(
         const captureSource = (specPath: string, localPath: string) => {
             const file = captureFile(localPath);
             let lang = sourceLanguage(specPath, localPath);
-            const jsx = context.config.bun && (lang === 'tsx' || lang === 'jsx');
-            const generated = lang === 'toml' || lang === 'file' || jsx;
-            const transform = (generated || context.config.defines !== undefined) &&
-                (specPath.startsWith('file:') || specPath.startsWith('npm:'));
+            const jsxSource = lang === 'tsx' || lang === 'jsx';
+            const localSource = specPath.startsWith('file:') || specPath.startsWith('npm:');
+            const jsxConfigured = context.config.bun || context.config.jsx !== undefined ||
+                context.config.jsxImportSource !== undefined || context.config.jsxPragma !== undefined ||
+                context.config.jsxFragmentPragma !== undefined;
+            const jsx = jsxSource && (context.config.bun
+                ? localSource
+                : jsxConfigured || context.config.defines !== undefined);
+            const generated = jsx || localSource && (lang === 'toml' || lang === 'file');
+            const transform = generated || context.config.defines !== undefined;
             const key = transform ? specPath : lang ?? '';
             const cached = file.sources.get(key);
             if (cached) return cached;
             let bytes = file.raw.bytes;
             if (transform) {
                 const source = jsx && (lang === 'tsx' || lang === 'jsx')
-                    ? transformBunJsx(context, bytes.slice(), specPath, localPath, lang)
+                    ? transformJsxCapture(context, bytes.slice(), specPath, localPath, lang)
                     : context.loader.transform({ source: lang === 'file' ? bytes : bytes.slice() }, {
                         specPath, localPath, payloadKind: PayloadKind.JavaScript, lang,
                     }).source;
@@ -250,6 +256,7 @@ export async function writePack(
             return { bytes: snapshot.bytes, lang };
         };
         const scanner = new DepScanner(context.resolver, context.config, prog, oxc, {
+            jsx: context,
             readSource,
             preloads: options.preloads,
             fullGraph: true,
@@ -390,8 +397,7 @@ export async function writePack(
  *  All blob digests must exist before the first byte is written (the header carries
  *  the manifest digest); the pre-pass hashes buffers already held, so no extra I/O. */
 function writeAtomically(outPath: string, manifest: PackManifest, blob: BlobBuilder): PackManifest {
-    const completed = completePackManifest(manifest, blob);
-    const header = encodePackHeader(completed, blob);
+    const { header, manifest: completed } = encodePackHeaderAndManifest(manifest, blob);
     writeAtomicallyStreamed(outPath, (fd) => {
         writeAll(fd, header);
         blob.writeTo(fd);

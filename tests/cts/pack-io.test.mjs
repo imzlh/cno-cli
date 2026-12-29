@@ -1,5 +1,6 @@
 // @cno-host: false
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -85,7 +86,10 @@ function fixture(context, fault, identical = false) {
             calls.push({ type: 'unlink', path });
             fs.unlinkSync(path);
         },
-        stat: fs.statSync,
+        lstat(path) {
+            const stat = fs.lstatSync(path);
+            return { size: stat.size, isFile: stat.isFile() };
+        },
         readFile: fs.readFileSync,
     };
     const module = { exports: {} };
@@ -95,7 +99,8 @@ function fixture(context, fault, identical = false) {
         __test_dirname__: dirname,
         __test_use__(name) {
             if (name === 'fs') return native;
-            if (name === 'os') return { pid: process.pid };
+            if (name === 'crypto') return { randomUUID };
+            if (name === 'algorithm') return { bytesEqual: (left, right) => Buffer.from(left).equals(right) };
             throw new Error(`Unexpected native module: ${name}`);
         },
     }, { filename: 'pack-integrity.cjs' });

@@ -9,7 +9,7 @@ import { getStringValue } from '../../cts/deps/sucrase/src/util/getLiteralName';
 import type { TransformHook } from '../../cts/src/load/providers';
 import { PayloadKind } from '../../cts/src/model/module';
 import { isBunSpecifier } from '../../cts/src/resolve/bun-specifier';
-import { extractImportRequestsFromFile } from '../../cts/src/scan';
+import { analyzeImportsFromFile } from '../../cts/src/scan';
 import { composeSourceMaps } from '../../cts/src/source/source-map';
 import { moduleExtension } from '../../cts/src/utils/path';
 
@@ -100,7 +100,7 @@ export const bunTestImports: TransformHook = (input, location, next) => {
     if (!/\b(?:x?(?:test|it|describe)|(?:before|after)(?:Each|All)|expect(?:TypeOf)?|jest|vi)\b/.test(source)) return next();
     const language = lang ?? moduleExtension(location.localPath ?? specPath).slice(1);
     const file = parse(source, language === 'tsx' || language === 'jsx', /^(?:[cm]?ts|tsx)$/.test(language), false);
-    if (extractImportRequestsFromFile(source, file).some(request => request.specifier === 'bun:test')) return next();
+    if (analyzeImportsFromFile(source, file).requests.some(request => request.specifier === 'bun:test')) return next();
     const bindings = findBindings(source, file.tokens);
     const names = new Set<string>();
     for (const token of file.tokens) {

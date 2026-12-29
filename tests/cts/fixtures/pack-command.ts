@@ -192,20 +192,30 @@ Deno.test({ name: 'pack command: packs a mixed ESM/CJS/JSON project and runs fro
             strictEqual(module.artifact, undefined, `${id}: pack writer must retain source without compiler artifacts`);
             strictEqual(readSourceBlob(decoded, module, id).byteLength, module.source.length);
         }
-        const entryModule = decoded.manifest.modules[decoded.manifest.entry]!;
+        const entryId = decoded.manifest.entry;
+        const entryModule = decoded.manifest.modules[entryId]!;
         throws(() => readBlob(decoded, entryModule, decoded.manifest.entry), /has no compiler artifact/);
         const incompatibleArtifact = new TextEncoder().encode('incompatible compiler artifact');
         const fallbackBlob = new Uint8Array(decoded.blob.byteLength + incompatibleArtifact.byteLength);
         fallbackBlob.set(decoded.blob);
         fallbackBlob.set(incompatibleArtifact, decoded.blob.byteLength);
-        entryModule.artifact = {
-            offset: decoded.blob.byteLength,
-            length: incompatibleArtifact.byteLength,
-            fingerprint: 'incompatible-review-abi',
+        const fallbackManifest = {
+            ...decoded.manifest,
+            modules: {
+                ...decoded.manifest.modules,
+                [entryId]: {
+                    ...entryModule,
+                    artifact: {
+                        offset: decoded.blob.byteLength,
+                        length: incompatibleArtifact.byteLength,
+                        fingerprint: 'incompatible-review-abi',
+                    },
+                },
+            },
+            blobLength: fallbackBlob.byteLength,
         };
-        decoded.manifest.blobLength = fallbackBlob.byteLength;
         const sourceFallbackPath = join(runDir, 'source-fallback.jspack');
-        writeFileSync(sourceFallbackPath, encodePack(decoded.manifest, fallbackBlob));
+        writeFileSync(sourceFallbackPath, encodePack(fallbackManifest, fallbackBlob));
         const fallbackResult = await runCno([sourceFallbackPath], runDir);
         strictEqual(fallbackResult.code, 0, fallbackResult.output);
         strictEqual(fallbackResult.output.includes('hello from json, world (via esm)'), true, fallbackResult.output);

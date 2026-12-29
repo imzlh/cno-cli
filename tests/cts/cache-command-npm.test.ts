@@ -29,6 +29,24 @@ Deno.test({ name: 'cache command: remote entry targets do not seed project packa
         }
     }));
 
+Deno.test({ name: 'cache command: cached-only scans do not trust packages from another cache', timeout: 30000 }, () =>
+    withPosixTempDir('cache-cross-cache-boundary', async root => {
+        const firstCache = joinPaths(root, 'cache-a');
+        const emptyCache = joinPaths(root, 'cache-b');
+        await seedCachedPackage(firstCache, 'marked', '15.0.12');
+        writeFileSync(join(root, 'package.json'), JSON.stringify({
+            dependencies: { marked: '15.0.12' },
+        }));
+        writeFileSync(join(root, 'main.js'), 'import marked from "marked"; console.log(marked);\n');
+
+        const seeded = await runCacheCommand(root, firstCache, ['main.js']);
+        strictEqual(seeded.code, 0, seeded.output);
+
+        const result = await runCacheCommand(root, emptyCache, [], root, {}, ['--cached-only']);
+        strictEqual(result.code, 1, result.output);
+        strictEqual(result.output.includes('package not found in cache'), true, result.output);
+    }));
+
 Deno.test({ name: 'cache command: executes lifecycle scripts for cached npm packages', timeout: 30000 }, () =>
     withPosixTempDir('cache-lifecycle-run', async root => {
         const cacheDir = joinPaths(root, 'cache');

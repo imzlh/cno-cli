@@ -4,11 +4,21 @@ import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 import { createConfig } from '../../cts/src/config.ts';
 import { DepScanner } from '../../src/loader/dependencies.ts';
-import { analyzeRuntimeExports, hasImportAttributes, extractImports, mayCreateRuntimeExports } from '../../cts/src/scan.ts';
+import {
+    analyzeRuntimeExports, DEFAULT_RUNTIME_EXPORT_COMPLETION_BINDING, hasImportAttributes,
+    extractImports, mayCreateRuntimeExports,
+} from '../../cts/src/scan.ts';
 import { ImportScanner } from '../../cts/src/import-scanner.ts';
 import { LockStore } from '../../cts/src/lock.ts';
 import { tryLoadOxc } from '../../cts/src/oxc.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
+import { createLoaderApplication } from '../../src/loader/application.ts';
+import { CacheWorkflow } from '../../src/loader/cache-workflow.ts';
+import { writePack } from '../../src/loader/pack-writer.ts';
+import { loadPack } from '../../cts/src/pack/reader.ts';
+import { cacheFilename } from '../../cts/src/utils/misc.ts';
+
+const engine = import.meta.use('engine');
 
 Deno.test('hasImportAttributes: cheap scan finds with/assert without full TS parse', () => {
     ok(hasImportAttributes(`import data from './x.json' with { type: 'json' };\n`));
@@ -105,7 +115,32 @@ Deno.test('runtime export capability follows lexical module and exports referenc
     strictEqual(mayCreateRuntimeExports('function read() { const module = {}; } module.id;'), true);
     strictEqual(mayCreateRuntimeExports('const exports = {}; export const answer = exports.answer;'), false);
     strictEqual(mayCreateRuntimeExports('const value = eval("exports.answer = 42");'), true);
+    strictEqual(mayCreateRuntimeExports('(eval)("exports.answer = 42");'), true);
+    strictEqual(mayCreateRuntimeExports('((eval))("exports.answer = 42");'), true);
+    strictEqual(mayCreateRuntimeExports('new (eval)("exports.answer = 42");'), false);
+    strictEqual(mayCreateRuntimeExports('new ((eval))("exports.answer = 42");'), false);
+    strictEqual(mayCreateRuntimeExports('(0, eval)("exports.answer = 42");'), false);
+    strictEqual(mayCreateRuntimeExports('eval?.("exports.answer = 42");'), false);
+    strictEqual(mayCreateRuntimeExports('function read(eval) { eval("exports.x = 1"); } const indirect = eval;'), false);
     strictEqual(mayCreateRuntimeExports('const value = object.exports; export { value };'), false);
+});
+
+Deno.test('runtime export capability decodes escaped host and binding identifiers', () => {
+    strictEqual(mayCreateRuntimeExports('\\u0065xports.answer = 42;'), true);
+    strictEqual(mayCreateRuntimeExports('const \\u0065xports = {}; \\u0065xports.answer = 42;'), false);
+    strictEqual(mayCreateRuntimeExports('const \\u006dodule = {}; module.exports = 42;'), false);
+    strictEqual(mayCreateRuntimeExports('\\u0065val(\'exports.answer = 42\');'), true);
+    strictEqual(mayCreateRuntimeExports('const \\u0065val = () => {}; \\u0065val(\'exports.answer = 42\');'), false);
+    strictEqual(mayCreateRuntimeExports('exp\\u006frts.answer = 42;'), true);
+    strictEqual(mayCreateRuntimeExports('mod\\u0075le.exports = 42;'), true);
+    strictEqual(mayCreateRuntimeExports('const exp\\u006frts = {}; exp\\u006frts.answer = 42;'), false);
+    strictEqual(mayCreateRuntimeExports('const mod\\u0075le = {}; mod\\u0075le.exports = 42;'), false);
+});
+
+Deno.test('runtime export capability respects declaration scopes for repeated names', () => {
+    strictEqual(mayCreateRuntimeExports('function read() { { let module = {}; module.exports = 1; } }'), false);
+    strictEqual(mayCreateRuntimeExports('function read() { { let module = {}; } module.exports = 1; }'), true);
+    strictEqual(mayCreateRuntimeExports('function read() { var exports = {}; } exports.answer = 42;'), true);
 });
 
 Deno.test('runtime export analysis chooses a binding clear of original and emitted names', () => {
@@ -116,6 +151,29 @@ Deno.test('runtime export analysis chooses a binding clear of original and emitt
     strictEqual(analysis.openExports, true);
     strictEqual(analysis.completionBinding, '__ctsModuleExportsComplete1');
     strictEqual(analyzeRuntimeExports('export const value = 42;').openExports, false);
+    const escapedCollision = '__\\u0063tsModuleExportsComplete0 = 0; exports.answer = 42;';
+    strictEqual(analyzeRuntimeExports('exports.answer = 42;', escapedCollision).completionBinding,
+        '__ctsModuleExportsComplete1');
+});
+
+Deno.test('ImportScanner retains OXC runtime export facts when the completion name is safe', () => {
+    const oxc = tryLoadOxc();
+    ok(oxc, 'oxc extension required for runtime-export analysis');
+    const scanner = new ImportScanner(oxc);
+    const cases = [
+        ['exports.answer = 42;', { openExports: true, completionBinding: DEFAULT_RUNTIME_EXPORT_COMPLETION_BINDING }],
+        ['export const answer = 42;', { openExports: false }],
+        ['function read(module) { return module.exports; }', { openExports: false }],
+        ['function read(eval) { eval("code"); } const indirect = eval;', { openExports: false }],
+        ['((eval))("exports.answer = 42");', { openExports: true, completionBinding: DEFAULT_RUNTIME_EXPORT_COMPLETION_BINDING }],
+        ['const __ctsModuleExportsComplete0 = 1; exports.answer = 42;', undefined],
+        ['@sealed class Subject {}', undefined],
+    ] as const;
+    for (const [source, expected] of cases) {
+        const bytes = engine.encodeString(source);
+        deepStrictEqual(scanner.analyzeRequests(source, 'subject.js', 'js', true).runtimeExports, expected, source);
+        deepStrictEqual(scanner.analyzeRequestsBytes(bytes, 'subject.js', 'js', true).runtimeExports, expected, source);
+    }
 });
 
 Deno.test('runtime export capability indexes scopes in large generated JavaScript', () => {
@@ -159,6 +217,92 @@ Deno.test('DepScanner: full graph reports malformed source instead of caching an
         ok((result.errors[0]?.error.length ?? 0) > 0);
     } finally {
         resolver?.lockStore.close();
+        Deno.removeSync(root, { recursive: true });
+    }
+});
+
+Deno.test('CacheWorkflow: automatic JSX freezes and packs local and remote runtime edges', async () => {
+    const root = makePosixTempDir('dep-jsx-runtime-edge');
+    try {
+        for (const remote of [false, true]) {
+            const directory = join(root, remote ? 'remote' : 'local');
+            const cacheDir = join(directory, 'cache');
+            const main = remote ? 'https://jsx.example.test/project/main.tsx' : join(directory, 'main.tsx');
+            const sourcePath = remote ? join(cacheDir, 'http', 'https', 'jsx.example.test',
+                cacheFilename(main).slice(0, 2), cacheFilename(main)) : main;
+            const runtime = join(directory, remote ? 'widget/jsx-runtime.ts' : 'jsx-runtime.ts');
+            mkdirSync(join(sourcePath, '..'), { recursive: true });
+            mkdirSync(join(runtime, '..'), { recursive: true });
+            writeFileSync(runtime, 'export const jsx = (tag, props) => [tag, props];\n');
+            if (remote) {
+                const dependency = 'https://jsx.example.test/project/suffix.js';
+                const dependencyPath = join(cacheDir, 'http', 'https', 'jsx.example.test',
+                    cacheFilename(dependency).slice(0, 2), cacheFilename(dependency));
+                mkdirSync(join(dependencyPath, '..'), { recursive: true });
+                writeFileSync(dependencyPath, 'export const suffix = BUILD_SUFFIX;\n');
+                writeFileSync(sourcePath, 'import { suffix } from "./suffix.js"; export const view = <div id={"remote-" + suffix} />;\n');
+            } else {
+                writeFileSync(sourcePath, 'export const view = <div id="jsx" />;\n');
+            }
+            const expected = ['div', { id: remote ? 'remote-jsx' : 'jsx' }];
+            const config = {
+                cacheDir, cachedOnly: true, enableHttp: remote, enableJsr: false,
+                enableNode: false, enableOxc: false, silent: true,
+                jsx: 'react-jsx', jsxImportSource: 'widget',
+                importMap: { 'widget/jsx-runtime': runtime },
+                ...(remote ? { defines: { BUILD_SUFFIX: '"jsx"' } } : {}),
+            } as const;
+            const application = createLoaderApplication({
+                ...config, persistLock: true, lockDir: directory,
+            }, directory, { execution: false });
+            try {
+                const result = await new CacheWorkflow(application).scan([main], directory);
+                strictEqual(result.errors.length, 0, result.errors.map(item => item.error).join('\n'));
+                const mainModule = result.modules.find(module => module.localPath === sourcePath);
+                ok(mainModule, 'entry source was not scanned');
+                const requests = result.scannedRequests.find(item => item.parentSpecPath === mainModule.specPath);
+                ok(requests?.requests.some(request => request.specifier === 'widget/jsx-runtime'),
+                    'generated JSX runtime request was not retained');
+                ok(result.modules.some(module => module.localPath === runtime), 'generated JSX runtime was not scanned');
+            } finally {
+                application.cleanup();
+            }
+            const frozen = createLoaderApplication({
+                ...config, frozen: true, lockDir: directory,
+            }, directory, { execution: false });
+            try {
+                const namespace = await frozen.runtime.evaluateEntry(main, join(directory, '<entry>'));
+                deepStrictEqual(namespace.view, expected);
+            } finally {
+                frozen.cleanup();
+            }
+            const packPath = join(directory, 'jsx.jspack');
+            const packer = createLoaderApplication({ ...config, disableLock: true }, directory, { execution: false });
+            let manifest;
+            try {
+                manifest = await writePack(packer, main, directory, packPath);
+            } finally {
+                packer.cleanup();
+            }
+            const runtimeId = remote ? 'pack:/widget/jsx-runtime.ts' : 'pack:/jsx-runtime.ts';
+            ok(manifest.modules[runtimeId], 'pack omitted generated JSX runtime module');
+            ok(manifest.edges[manifest.entry]?.some(edge =>
+                edge.specifier === 'widget/jsx-runtime' && edge.target === runtimeId),
+            'pack omitted generated JSX runtime edge');
+            ok(manifest.modules[manifest.entry]?.lang === 'js', 'pack did not lower its JSX entry');
+            const packed = createLoaderApplication({
+                cacheDir, disableLock: true, enableHttp: false, enableJsr: false, enableNode: false,
+                enableOxc: false, silent: true,
+            }, directory, { execution: false });
+            try {
+                loadPack(packPath, packed.resolver);
+                const namespace = await packed.runtime.evaluateEntry(manifest.entry, join(directory, '<entry>'));
+                deepStrictEqual(namespace.view, expected);
+            } finally {
+                packed.cleanup();
+            }
+        }
+    } finally {
         Deno.removeSync(root, { recursive: true });
     }
 });

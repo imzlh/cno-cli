@@ -18,6 +18,11 @@ export interface CacheScanOptions extends DepScannerOptions {
     readonly progress?: PrecacheProgress | null;
 }
 
+function scansGeneratedJsx(config: CacheWorkflowOptions['config']): boolean {
+    return config.bun === true || config.jsx === 'react-jsx' || config.jsx === 'react-jsxdev' ||
+        (config.jsx === undefined && config.jsxImportSource !== undefined);
+}
+
 function payloadKind(fileKind: FileKind): PayloadKind {
     switch (fileKind) {
         case 'source': return PayloadKind.JavaScript;
@@ -76,7 +81,8 @@ export class CacheWorkflow {
             config.enableOxc ? this.options.oxc : null,
             {
                 ...options,
-                jsx: config.bun ? this.options : undefined,
+                deferSyntaxValidation: options.prepare !== false && !options.readSource && !options.fullGraph,
+                jsx: scansGeneratedJsx(config) ? this.options : undefined,
                 onSourceAnalysis: options.prepare === false ? options.onSourceAnalysis : (specPath, analysis) => {
                     analyses.set(specPath, analysis);
                     options.onSourceAnalysis?.(specPath, analysis);
@@ -95,6 +101,7 @@ export class CacheWorkflow {
                 progress?.pause();
                 let projection: ReturnType<typeof bunCacheProjection> | undefined;
                 if (mode !== 'normal') {
+                    progress?.setActivity('resolve install dependencies');
                     if (config.bun) {
                         projection = bunCacheProjection(config.cacheDir, projectDir, options.packages, result);
                     }
@@ -138,8 +145,8 @@ export class CacheWorkflow {
                 resolver.clearRuntimeCaches();
                 resolver.clearFileResolutionCaches();
             }
-            rememberScan(resolver, result);
             if (options.prepare !== false) await this.prepare(result, progress, analyses);
+            if (resolver.lockStore.writable) rememberScan(resolver, result);
             return result;
         } catch (error) {
             failed = true;

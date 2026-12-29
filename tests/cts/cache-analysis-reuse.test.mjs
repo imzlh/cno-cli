@@ -60,6 +60,7 @@ export const result = value + duplicate;`;
                 import { SourceCacheMode } from './cts/src/load/providers.ts';
                 import { Transformer } from './cts/src/source/transform.ts';
                 import { V4Runtime } from './cts/src/runtime/v4.ts';
+                import { tryLoadOxc } from './cts/src/oxc.ts';
                 const engine = import.meta.use('engine');
                 const crypto = import.meta.use('crypto');
                 let hits = 0;
@@ -109,9 +110,70 @@ export const result = value + duplicate;`;
                     warm = { ...metrics(), value: namespace.result };
                 } finally { application.cleanup(); }
 
+                const digest = bytes => crypto.hexEncode(crypto.sha256(bytes));
+                async function prepareCold(source, oxc, lang = 'js') {
+                    const coldLocation = {
+                        specPath: 'analysis:cold-' + lang, localPath: '/virtual/cold.' + lang, lang,
+                        payloadKind: PayloadKind.JavaScript,
+                    };
+                    const transformer = new Transformer({ sourceMaps: false });
+                    if (oxc) transformer.setOxc(oxc);
+                    const sourceDigest = digest(typeof source === 'string' ? engine.encodeString(source) : source);
+                    let artifact;
+                    const runtime = new V4Runtime({
+                        loader: {
+                            cacheKey: 'cold-analysis-test',
+                            async load() {
+                                return {
+                                    source, cacheMode: SourceCacheMode.Persistent,
+                                    descriptor: { lang, payloadKind: PayloadKind.JavaScript, sourceDigest },
+                                };
+                            },
+                            transform(input) { return input; },
+                        },
+                        transformer,
+                        importScanner: new ImportScanner(oxc),
+                        transformKey: 'cold-analysis-test',
+                        artifactCache: {
+                            load() {},
+                            store(_key, value) { artifact = value; },
+                            invalidate() {},
+                        },
+                    });
+                    try {
+                        reset();
+                        await runtime.compiler.prepareAsync(coldLocation);
+                        return {
+                            parses: __cacheParseCount, openExports: artifact?.openExports,
+                            completionBinding: artifact?.completionBinding,
+                        };
+                    } finally { runtime.dispose(); }
+                }
+                const oxc = tryLoadOxc();
+                const coldCompiles = [];
+                for (const prefix of ['', '/* @__PURE__ */ ']) {
+                    const text = prefix + 'module.exports = { answer: 42 };';
+                    for (const input of [text, engine.encodeString(text)]) {
+                        coldCompiles.push({
+                            annotated: !!prefix, bytes: typeof input !== 'string',
+                            fallback: await prepareCold(input, null),
+                            native: oxc ? await prepareCold(input, oxc) : undefined,
+                        });
+                    }
+                }
+                const shadowed = engine.encodeString("import './dependency.js'; export function read(module: {value:number}) { return module.value; }");
+                const collision = 'type __ctsModuleExportsComplete0 = number; module.exports = 42;';
+                const transformed = [];
+                for (const backend of oxc ? [null, oxc] : [null]) {
+                    transformed.push({
+                        native: !!backend,
+                        shadowed: await prepareCold(shadowed, backend, 'ts'),
+                        collision: await prepareCold(collision, backend, 'ts'),
+                    });
+                }
+
                 const before = engine.encodeString('/* @__PURE__ */ import "./old.js"; export const value = 1;');
                 const after = engine.encodeString('/* @__PURE__ */ import "./new.js"; export const value = 1;');
-                const digest = bytes => crypto.hexEncode(crypto.sha256(bytes));
                 const analysis = new ImportScanner(null).analyzeRequestsBytes(before, 'subject.js', 'js', true);
                 const hint = { ...analysis, lang: 'js', sourceDigest: digest(before) };
                 const invalidated = [];
@@ -147,7 +209,7 @@ export const result = value + duplicate;`;
                         invalidated.push(stored?.requests.map(request => request.specifier));
                     } finally { runtime.dispose(); }
                 }
-                console.log('CACHE_ANALYSIS_REUSE=' + JSON.stringify({ cold, cached, warm, invalidated }));
+                console.log('CACHE_ANALYSIS_REUSE=' + JSON.stringify({ cold, cached, warm, invalidated, coldCompiles, transformed }));
             `,
         },
     });
@@ -163,13 +225,24 @@ export const result = value + duplicate;`;
     const output = run(['run', `--cache-dir=${cliCache}`, '--no-lock', '--no-oxc', driver]);
     const match = /CACHE_ANALYSIS_REUSE=(.+)/.exec(output);
     assert.ok(match, output);
-    const { cold, cached, warm, invalidated } = JSON.parse(match[1]);
+    const { cold, cached, warm, invalidated, coldCompiles, transformed } = JSON.parse(match[1]);
     assert.deepEqual([cold.parses, cold.modules, cold.hits, cold.misses, cold.restores], [2, 2, 0, 2, 0]);
-    assert.deepEqual([cached.parses, cached.modules, cached.hits, cached.misses, cached.restores], [2, 2, 2, 0, 2]);
+    assert.deepEqual([cached.parses, cached.modules, cached.hits, cached.misses, cached.restores], [1, 2, 2, 0, 2]);
     assert.deepEqual(warm, { parses: 0, hits: 2, misses: 0, restores: 2, value: 42 });
     assert.deepEqual(cold.requests.map(request => [request.operation, source.slice(request.specifierStart, request.specifierEnd)]), [
         [0, "'./dependency.js'"], [0, "'./dependency.js'"],
         [2, "'./dependency.js'"], [2, "'./dependency.js'"],
     ]);
     assert.deepEqual(invalidated, [['./new.js'], ['./new.js']]);
+    for (const { annotated, bytes, fallback, native } of coldCompiles) {
+        const label = `annotated=${annotated}, bytes=${bytes}`;
+        const expected = { openExports: true, completionBinding: '__ctsModuleExportsComplete0' };
+        assert.deepEqual(fallback, { parses: 1, ...expected }, label);
+        if (native) assert.deepEqual(native, { parses: 0, ...expected }, label);
+    }
+    for (const { native, shadowed, collision } of transformed) {
+        assert.deepEqual(shadowed, { parses: native ? 0 : 2, openExports: false });
+        assert.equal(collision.openExports, true);
+        assert.equal(collision.completionBinding, '__ctsModuleExportsComplete1');
+    }
 });

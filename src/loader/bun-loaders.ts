@@ -7,7 +7,7 @@ import type { LoaderApplication } from './application';
 const engine = import.meta.use('engine');
 const algorithm = import.meta.use('algorithm');
 
-export function transformBunJsx(
+export function transformJsxCapture(
     context: Pick<LoaderApplication, 'loader' | 'transformer'>,
     bytes: Uint8Array,
     specPath: string,

@@ -115,23 +115,20 @@ Deno.test({ name: 'cli stage upstream npm: workers can import npm while another 
 Deno.test({ name: 'cli stage upstream npm: package json import attributes read npm package metadata', timeout: 20000 }, async () => {
     await withTempDir('cli-npm-json-import-attribute', async (root) => {
         const cacheDir = join(root, 'cache');
-        await writeCachedNpmPackage(cacheDir, '@denotest/binary-package', '1.0.0', {
-            main: 'index.js',
-            optionalDependencies: {
-                '@denotest/binary-package-linux': '1.0.0',
-                '@denotest/binary-package-mac': '1.0.0',
-                '@denotest/binary-package-windows': '1.0.0',
-            },
-        }, {
-            'index.js': 'module.exports = 1;\n',
-        });
+        const optionalDependencies: Record<string, string> = {};
+        for (const platform of ['linux', 'mac', 'windows']) {
+            const name = '@denotest/binary-package-' + platform;
+            optionalDependencies[name] = '1.0.0';
+            await writeCachedNpmPackage(cacheDir, name, '1.0.0', {}, {});
+        }
+        await writeCachedNpmPackage(cacheDir, '@denotest/binary-package', '1.0.0', { optionalDependencies }, {});
         await Deno.writeTextFile(join(root, 'main.js'), `
             import json from "npm:@denotest/binary-package@1.0.0/package.json" with { type: "json" };
             console.log(json.name);
             console.log(json.optionalDependencies["@denotest/binary-package-linux"]);
         `);
 
-        const result = await runCno(['run', `--cache-dir=${cacheDir}`, 'main.js'], root);
+        const result = await runCno(['run', '--cached-only', `--cache-dir=${cacheDir}`, 'main.js'], root);
         strictEqual(result.code, 0, result.stderr);
         deepStrictEqual(result.stdout.trim().split(/\r?\n/), ['@denotest/binary-package', '1.0.0']);
     });
