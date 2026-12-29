@@ -2,7 +2,7 @@ import { ok, strictEqual, throws } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { CryptoHasher } from '../../cno/src/bun/crypto';
 
-const { blake2b } = import.meta.use('crypto');
+const { blake2b } = import.meta.use('algorithm');
 
 // RFC 7693 appendix vectors for the unkeyed digest.
 const ABC_512 = 'ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d1'
