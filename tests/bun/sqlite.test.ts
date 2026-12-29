@@ -649,6 +649,29 @@ Deno.test('bun:sqlite reports SQLite errors with Bun fields', () => withDatabase
         strictEqual(error.byteOffset, -1);
         return true;
     });
+    db.run('PRAGMA foreign_keys = ON');
+    db.run('CREATE TABLE parent (id INTEGER PRIMARY KEY)');
+    db.run('CREATE TABLE constrained (id INTEGER PRIMARY KEY, required TEXT NOT NULL, checked INTEGER CHECK (checked > 0), parent INTEGER REFERENCES parent(id))');
+    db.run('CREATE TABLE strict_values (value INTEGER) STRICT');
+    db.run('CREATE TABLE triggered (value INTEGER)');
+    db.run("CREATE TRIGGER prevent_insert BEFORE INSERT ON triggered BEGIN SELECT RAISE(ABORT, 'blocked'); END");
+    db.run("INSERT INTO constrained VALUES (1, 'present', 1, NULL)");
+    for (const [sql, errno, code] of [
+        ["INSERT INTO constrained VALUES (1, 'present', 1, NULL)", 1555, 'SQLITE_CONSTRAINT_PRIMARYKEY'],
+        ['INSERT INTO constrained VALUES (2, NULL, 1, NULL)', 1299, 'SQLITE_CONSTRAINT_NOTNULL'],
+        ["INSERT INTO constrained VALUES (2, 'present', 0, NULL)", 275, 'SQLITE_CONSTRAINT_CHECK'],
+        ["INSERT INTO constrained VALUES (2, 'present', 1, 99)", 787, 'SQLITE_CONSTRAINT_FOREIGNKEY'],
+        ['INSERT INTO triggered VALUES (1)', 1811, 'SQLITE_CONSTRAINT_TRIGGER'],
+        ["INSERT INTO strict_values VALUES ('not an integer')", 3091, 'SQLITE_CONSTRAINT_DATATYPE'],
+    ] as const) {
+        throws(() => db.run(sql), (error: unknown) => {
+            ok(error instanceof SQLiteError);
+            strictEqual(error.errno, errno);
+            strictEqual(error.code, code);
+            strictEqual(error.byteOffset, -1);
+            return true;
+        });
+    }
 }));
 
 Deno.test('bun:sqlite ignores whitespace-separated trailing comments in run', () => withDatabase(db => {
@@ -660,7 +683,6 @@ Deno.test('bun:sqlite ignores whitespace-separated trailing comments in run', ()
 }));
 
 Deno.test('bun:sqlite maps extended SQLite errnos to the matching code names', () => {
-    // Values from sqlite3.h: primary code | (extension << 8).
     const expected: Array<[number, string]> = [
         [261, 'SQLITE_BUSY_RECOVERY'],
         [517, 'SQLITE_BUSY_SNAPSHOT'],
@@ -668,8 +690,17 @@ Deno.test('bun:sqlite maps extended SQLite errnos to the matching code names', (
         [262, 'SQLITE_LOCKED_SHAREDCACHE'],
         [264, 'SQLITE_READONLY_RECOVERY'],
         [270, 'SQLITE_CANTOPEN_NOTEMPDIR'],
+        [1032, 'SQLITE_READONLY_DBMOVED'],
+        [779, 'SQLITE_CORRUPT_INDEX'],
+        [522, 'SQLITE_IOERR_SHORT_READ'],
+        [3091, 'SQLITE_CONSTRAINT_DATATYPE'],
     ];
     for (const [errno, code] of expected) {
         strictEqual(new SQLiteError('x', errno).code, code);
     }
+    strictEqual(new SQLiteError('x', 0).code, 'SQLITE_OK');
+    for (const errno of [999999, 2 ** 32, 1.5, NaN, Infinity]) {
+        strictEqual(new SQLiteError('x', errno).code, undefined);
+    }
+    strictEqual(new SQLiteError('x', 999999, 'custom').code, 'custom');
 });
