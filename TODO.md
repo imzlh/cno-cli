@@ -58,9 +58,12 @@
   mutable implementation; CTS type-check passes after the refactor. The sync
   timeout fixture also avoids cold-module startup noise and passes 1/1.
 - `node:url` now overlays the pinned Unicode 18 UTS #46 delta used by the Node
-  Ada baseline, while Web `URL` keeps the existing Unicode 17 table. Node edge
-  and Web URL regression files pass 2/2; broader full-surface IDNA parity is
-  not claimed from these focused cases.
+  Ada baseline, filtered through Node 26.15.0 / Ada 4.1.1 so Unicode 18 `valid`
+  entries that Ada rejects are not admitted. Web `URL` keeps the existing
+  Unicode 17 table. The generated overlay matches Node's ASCII and Unicode
+  outputs for all 12,970 code points in the Unicode 18 delta; Node edge and
+  Web URL regression files pass 2/2. This does not claim parity for every
+  multi-code-point/contextual IDNA case.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 
