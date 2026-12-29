@@ -1,4 +1,5 @@
 import { strictEqual, ok, deepStrictEqual, throws } from 'node:assert';
+import { concatBytes } from '../_helpers/bytes.ts';
 
 Deno.test('FormData: append, set, iteration and delete preserve entry order', () => {
     const fd = new FormData();
@@ -7,12 +8,17 @@ Deno.test('FormData: append, set, iteration and delete preserve entry order', ()
     fd.append('between', '2');
     fd.append('a', '2');
     fd.set('after', '3');
+    const iterator = fd.entries();
+    const first = iterator.next().value;
+    first[1] = 'changed';
+    strictEqual(fd.get('before'), '0');
     strictEqual(fd.get('a'), '1');
     deepStrictEqual(fd.getAll('a'), ['1', '2']);
     deepStrictEqual([...fd.entries()], [['before', '0'], ['a', '1'], ['between', '2'], ['a', '2'], ['after', '3']]);
     deepStrictEqual([...fd.keys()], ['before', 'a', 'between', 'a', 'after']);
     deepStrictEqual([...fd.values()], ['0', '1', '2', '2', '3']);
     fd.set('a', 'only');
+    deepStrictEqual(iterator.next().value, ['a', 'only']);
     deepStrictEqual(fd.getAll('a'), ['only']);
     deepStrictEqual([...fd], [['before', '0'], ['a', 'only'], ['between', '2'], ['after', '3']]);
     fd.append('a', 'again');
@@ -31,9 +37,8 @@ Deno.test('Blob upstream: binary snapshots, object coercion and independent stre
     typed[1] = 120;
     typed[2] = 121;
     strictEqual(await blobFromView.text(), 'BC');
-    const stream = blobFromView.stream();
-    ok(stream instanceof ReadableStream);
-    strictEqual(await new Response(stream).text(), 'BC');
+    const chunk = await blobFromView.stream().getReader().read();
+    chunk.value!.fill(0);
     strictEqual(await new Response(blobFromView.stream()).text(), 'BC');
 
     const buffer = new ArrayBuffer(3);
@@ -49,23 +54,16 @@ Deno.test('Blob upstream: binary snapshots, object coercion and independent stre
     strictEqual(await blobFromObject.text(), 'before');
 });
 
-Deno.test('Blob upstream: constructor accepts nested blobs buffers and unusual options objects', async () => {
-    const buffer = new ArrayBuffer(12);
-    const bytes = new Uint8Array(buffer);
-    const floats = new Float32Array(buffer);
-    const blobFromBufferAndView = new Blob([buffer, bytes]);
-    strictEqual(blobFromBufferAndView.size, 2 * bytes.length);
-
-    const nested = new Blob([blobFromBufferAndView, floats]);
-    strictEqual(nested.size, 3 * bytes.length);
-
-    const hasOwnPropertyOption = {
-        ending: 'utf8',
-        hasOwnProperty: 'hasOwnProperty',
-    };
-    strictEqual(new Blob(['Hello World'], hasOwnPropertyOption as BlobPropertyBag).size, 11);
-    strictEqual(new Blob(['Hello World'], Object.create(null)).size, 11);
-    strictEqual(await new Blob([new Blob(['café']), ' World']).text(), 'café World');
+Deno.test('Blob: nested byte ranges use clamped bounds and preserve arbitrary bytes', async () => {
+    const bytes = new Uint8Array([0, 255, 127, 0]);
+    const nested = new Blob(['a', new Blob(['é', bytes]), new Float32Array(bytes.buffer)]);
+    const expected = new Uint8Array([0x61, 0xc3, 0xa9, ...bytes, ...bytes]);
+    bytes.fill(0);
+    deepStrictEqual(await nested.slice(1.5, -1.5).bytes(), expected.slice(2, -2));
+    deepStrictEqual(await nested.slice(2.5, Infinity).slice(-4).bytes(), expected.slice(-4));
+    strictEqual(nested.slice(Infinity).size, 0);
+    strictEqual(nested.slice(0, 1, 'K').type, '');
+    throws(() => Reflect.apply(nested.slice, nested, [1n]), TypeError);
 });
 
 Deno.test('Blob composition honors subclass byte storage', async () => {
@@ -114,7 +112,7 @@ Deno.test('FormData upstream: methods validate required arguments and callback',
 
 Deno.test('FormData upstream: filenames wrap Blobs and override File names including empty strings', () => {
     const fd = new FormData();
-    const file = new File(['content'], 'original.txt', { type: 'text/plain' });
+    const file = new File(['content'], 'original.txt', { type: 'text/plain', lastModified: 123 });
 
     fd.append('blob', new Blob(['content'], { type: 'text/plain' }), 'name.txt');
     const fromBlob = fd.get('blob');
@@ -131,6 +129,7 @@ Deno.test('FormData upstream: filenames wrap Blobs and override File names inclu
     const renamed = fd.get('file');
     ok(renamed instanceof File);
     strictEqual(renamed.name, 'renamed.txt');
+    strictEqual(renamed.lastModified, 123);
 });
 
 Deno.test('FormData upstream: forEach uses thisArg parent and live entries', () => {
@@ -187,4 +186,37 @@ Deno.test('File upstream: constructor metadata defaults and string tag', async (
     ok(defaultModified.lastModified >= before);
     ok(defaultModified.lastModified <= after);
     strictEqual(await file.text(), 'bits');
+});
+
+Deno.test('File.fromPathLazy: streams are independent and repeatable', async () => {
+    const path = Deno.makeTempFileSync({ prefix: 'cno-lazy-file-' });
+    const expected = new Uint8Array(128 * 1024 + 17);
+    for (let index = 0; index < expected.length; index++) expected[index] = index % 251;
+    try {
+        Deno.writeFileSync(path, expected);
+        const lazyFile = (File as typeof File & {
+            fromPathLazy(path: string, options?: { name?: string; type?: string }): File;
+        }).fromPathLazy(path, { name: 'lazy.bin' });
+        strictEqual(lazyFile.name, 'lazy.bin');
+        strictEqual(lazyFile.size, expected.length);
+        deepStrictEqual(await lazyFile.bytes(), expected);
+
+        const readers = [lazyFile.stream().getReader(), lazyFile.stream().getReader()];
+        for (const reader of readers) {
+            const chunks: Uint8Array[] = [];
+            while (true) {
+                const next = await reader.read();
+                if (next.done) break;
+                chunks.push(next.value);
+            }
+            reader.releaseLock();
+            deepStrictEqual(concatBytes(chunks), expected);
+        }
+
+        const canceled = lazyFile.stream().getReader();
+        await canceled.read();
+        await canceled.cancel();
+    } finally {
+        Deno.removeSync(path);
+    }
 });

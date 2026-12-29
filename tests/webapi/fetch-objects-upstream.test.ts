@@ -337,25 +337,20 @@ Deno.test('webapi fetch upstream: Request applies header overrides and keeps rep
     strictEqual(replacement.headers.get('x-original'), 'yes');
 });
 
-Deno.test('webapi fetch upstream: Request and Response preserve typed-array view ranges', async () => {
+Deno.test('webapi fetch upstream: Request and Response snapshot the supplied byte range', async () => {
     const bytes = new Uint8Array([1, 2, 3, 4, 5]);
-    deepStrictEqual(
-        await new Request('https://example.com', {
-            method: 'POST',
-            body: bytes.subarray(1, 4),
-        }).bytes(),
-        new Uint8Array([2, 3, 4]),
-    );
-    deepStrictEqual(await new Response(bytes.subarray(2)).bytes(), new Uint8Array([3, 4, 5]));
-
-    const dataView = new DataView(bytes.buffer, 1, 3);
-    deepStrictEqual(
-        await new Request('https://example.com', {
-            method: 'POST',
-            body: dataView as BodyInit,
-        }).bytes(),
-        new Uint8Array([2, 3, 4]),
-    );
+    const request = new Request('https://example.com', { method: 'POST', body: bytes.subarray(1, 4) });
+    const response = new Response(bytes.subarray(2));
+    const view = new Request('https://example.com', { method: 'POST', body: new DataView(bytes.buffer, 1, 3) });
+    const full = new Response(bytes.buffer);
+    bytes.fill(0);
+    const copy = await request.clone().bytes();
+    deepStrictEqual(copy, new Uint8Array([2, 3, 4]));
+    copy.fill(9);
+    deepStrictEqual(await request.bytes(), new Uint8Array([2, 3, 4]));
+    deepStrictEqual(await response.bytes(), new Uint8Array([3, 4, 5]));
+    deepStrictEqual(await view.bytes(), new Uint8Array([2, 3, 4]));
+    deepStrictEqual(await full.bytes(), new Uint8Array([1, 2, 3, 4, 5]));
 });
 
 Deno.test('webapi fetch upstream: Body tracks direct reader use', async () => {
