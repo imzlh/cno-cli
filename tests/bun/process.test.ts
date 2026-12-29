@@ -1,5 +1,6 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import Bun, { spawn, spawnSync } from 'bun';
+import { closeSync, openSync, readSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { shadowBufferGetters } from '../_helpers/bun-parser';
@@ -44,14 +45,14 @@ Deno.test({ name: 'bun: spawnSync returns Buffer output and Bun result state', t
 });
 
 Deno.test({ name: 'bun: spawn exposes stable lifecycle state and drains output', timeout: 10000 }, async () => {
-    let callback: unknown[] | undefined;
+    const callback = Promise.withResolvers<unknown[]>();
     const child = spawn(isWindows
         ? ['cmd.exe', '/d', '/s', '/c', 'echo async-out& exit /b 3']
         : ['/bin/sh', '-c', 'printf async-out; printf async-err >&2; exit 3'], {
         stdout: 'pipe',
         stderr: 'pipe',
         onExit(subprocess, code, signal, error) {
-            callback = [this === child, subprocess === child, code, signal, error];
+            callback.resolve([this === child, subprocess === child, code, signal, error]);
         },
     });
 
@@ -68,14 +69,68 @@ Deno.test({ name: 'bun: spawn exposes stable lifecycle state and drains output',
     strictEqual(await child.exited, 3);
     strictEqual(child.exitCode, 3);
     strictEqual(child.signalCode, null);
-    strictEqual(child.killed, false);
+    strictEqual(child.killed, true);
     // Partial: libuv reaps async children internally, so no per-child rusage
     // exists. undefined is reported rather than a fabricated or shared snapshot.
     strictEqual(child.resourceUsage(), undefined);
-    deepStrictEqual(callback, [true, true, 3, null, undefined]);
+    deepStrictEqual(await callback.promise, [true, true, 3, null, undefined]);
     strictEqual(child.kill(), undefined);
     strictEqual(child.ref(), undefined);
     strictEqual(child.unref(), undefined);
+});
+
+Deno.test({ name: 'bun: exit cancels pending stdin without waiting for the source or onExit', ignore: isWindows, timeout: 10000 }, async () => {
+    for (const status of [0, 3]) {
+        const order: string[] = [];
+        const callback = Promise.withResolvers<void>();
+        let cancelled: unknown;
+        const input = new ReadableStream<Uint8Array>({
+            pull() { return new Promise<void>(() => {}); },
+            cancel(reason) {
+                cancelled = reason;
+                order.push('cancel');
+                return new Promise<void>(() => {});
+            },
+        });
+        const child = spawn(['/bin/sh', '-c', 'exit ' + status], {
+            stdin: input,
+            stdout: 'ignore',
+            stderr: 'ignore',
+            onExit() {
+                order.push('onExit');
+                callback.resolve();
+            },
+        });
+        strictEqual(child.stdin, input);
+        strictEqual(input.locked, true);
+        strictEqual(await child.exited, status);
+        order.push('exited');
+        await Promise.resolve();
+        order.push('reaction');
+        await callback.promise;
+        deepStrictEqual(order, ['cancel', 'exited', 'reaction', 'onExit']);
+        strictEqual(input.locked, true);
+        if (status === 0) strictEqual(cancelled, undefined);
+        else {
+            ok(cancelled instanceof DOMException);
+            strictEqual(cancelled.name, 'AbortError');
+        }
+    }
+});
+
+Deno.test({ name: 'bun: unref releases child and output pipe references until ref', ignore: isWindows, timeout: 15000 }, () => {
+    const result = spawnSync([Deno.execPath(), 'eval', `
+        const child = Bun.spawn(['/bin/sleep', '3'], { stdout: 'pipe', stderr: 'ignore' });
+        child.exited.then(status => console.log('close:' + status));
+        process.once('beforeExit', () => {
+            console.log('before:' + child.exitCode);
+            child.ref();
+            child.kill('SIGTERM');
+        });
+        child.unref();
+    `], { timeout: 8000 });
+    strictEqual(result.exitCode, 0, result.stderr.toString());
+    strictEqual(result.stdout.toString(), 'before:null\nclose:143\n');
 });
 
 Deno.test({ name: 'bun: spawn FileSink serializes stdin writes and closes with EOF', timeout: 10000 }, async () => {
@@ -197,6 +252,9 @@ Deno.test({ name: 'bun: lazy process pipes start independently on access and pre
         }
 
         const controller = new AbortController();
+        for (const name of ['aborted', 'addEventListener', 'removeEventListener']) {
+            Object.defineProperty(controller.signal, name, { get() { throw new Error('shadowed ' + name); } });
+        }
         const cancelled = spawn(['/bin/sh', '-c', 'exec cat /dev/zero'], {
             lazy: true, signal: controller.signal, stdout: 'pipe', stderr: 'ignore',
         });
@@ -304,6 +362,89 @@ Deno.test({ name: 'bun: spawn and spawnSync replace explicit env and preserve ty
     }
 });
 
+Deno.test({ name: 'bun: child stdio uses borrowed descriptors at their current offsets', timeout: 15000 }, async () => {
+    await withTempDir('bun-fd', async (root) => {
+        const source = join(root, 'source');
+        const target = join(root, 'target');
+        Deno.writeTextFileSync(source, '0input');
+        const input = openSync(source, 'r');
+        const output = openSync(target, 'w');
+        try {
+            strictEqual(readSync(input, new Uint8Array(1), 0, 1, null), 1);
+            writeSync(output, '<');
+            const command = [Deno.execPath(), 'eval', 'const fs = require("node:fs"); fs.writeSync(1, fs.readFileSync(0)); fs.writeSync(2, "!")'];
+            const sync = spawnSync(command, { stdin: input, stdout: output, stderr: output });
+            strictEqual(sync.exitCode, 0);
+            strictEqual(sync.stdout, output);
+            strictEqual(sync.stderr, output);
+            strictEqual(Deno.readTextFileSync(target), '<input!');
+            const child = spawn(command, { stdio: [input, output, output] });
+            strictEqual(child.stdin, input);
+            strictEqual(child.stdout, output);
+            strictEqual(child.stderr, output);
+            strictEqual(await child.exited, 0);
+            const fileChild = spawn(command, { stdin: Bun.file(input), stdout: Bun.file(output), stderr: Bun.file(output) });
+            strictEqual(fileChild.stdin, input);
+            strictEqual(fileChild.stdout, output);
+            strictEqual(fileChild.stderr, output);
+            strictEqual(await fileChild.exited, 0);
+            writeSync(output, '>');
+            strictEqual(Deno.readTextFileSync(target), '<input!!!>');
+            for (const launch of [spawnSync, spawn]) {
+                throws(() => launch(command, { stdout: 0x7ffffffe }), { code: 'EBADF', syscall: 'posix_spawn' });
+                throws(() => launch(command, { stdout: 2 ** 32 + 1 }), { code: 'ERR_INVALID_ARG_TYPE' });
+            }
+        } finally {
+            closeSync(output);
+            closeSync(input);
+        }
+    });
+});
+
+Deno.test({ name: 'bun: child path stdio resolves against cwd without truncating outputs', timeout: 15000 }, async () => {
+    await withTempDir('bun-spawn-file', async (root) => {
+        const target = join(root, 'target');
+        Deno.writeTextFileSync(join(root, 'input'), 'data');
+        const source = Bun.file('input').slice(1, 2);
+        const output = Bun.file('target');
+        Object.defineProperty(output, 'name', { get() { throw new Error('shadowed path'); } });
+        const command = [Deno.execPath(), 'eval', 'const fs = require("node:fs"); fs.writeSync(1, fs.readFileSync(0)); fs.writeSync(2, "!")'];
+        const sync = spawnSync(command, { cwd: root, stdin: source, stdout: output, stderr: Bun.file('err') });
+        strictEqual(sync.exitCode, 0);
+        strictEqual(sync.stdout, undefined);
+        strictEqual(sync.stderr, undefined);
+        strictEqual(Deno.readTextFileSync(target), 'data');
+        strictEqual(Deno.readTextFileSync(join(root, 'err')), '!');
+
+        const child = spawn(command, { cwd: root, stdio: [Bun.file('empty'), output, output] });
+        strictEqual(child.stdin, undefined);
+        strictEqual(child.stdout, undefined);
+        strictEqual(child.stderr, undefined);
+        strictEqual(await child.exited, 0);
+        strictEqual(Deno.readTextFileSync(join(root, 'empty')), '');
+        strictEqual(Deno.readTextFileSync(target), '!ata');
+
+        for (const launch of [spawnSync, spawn]) {
+            throws(() => launch(command, { cwd: root, stdout: Bun.file('missing/output') }), {
+                code: 'ENOENT', syscall: 'posix_spawn', path: command[0],
+            });
+            throws(() => launch(command, { cwd: root, stdout: Bun.file('not-created'), stderr: new Blob() as never }), {
+                code: 'ERR_INVALID_ARG_TYPE',
+            });
+            throws(() => Deno.statSync(join(root, 'not-created')), Deno.errors.NotFound);
+            throws(() => launch(['missing-command-with-no-path'], {
+                cwd: root, env: { PATH: root }, stdout: Bun.file('not-launched'),
+            }), { code: 'ENOENT', path: 'missing-command-with-no-path' });
+            throws(() => Deno.statSync(join(root, 'not-launched')), Deno.errors.NotFound);
+        }
+        const inherited = spawn([Deno.execPath(), 'eval', '0'], { stdio: [Bun.stdin, Bun.stdout, Bun.stderr] });
+        strictEqual(await inherited.exited, 0);
+        strictEqual(inherited.stdin, undefined);
+        strictEqual(inherited.stdout, undefined);
+        strictEqual(inherited.stderr, undefined);
+    });
+});
+
 Deno.test({ name: 'bun: static Blob stdin uses intrinsic slots and constructors', ignore: isWindows, timeout: 10000 }, async () => {
     const output = async (value: Blob) => {
         const child = spawn(['/bin/cat'], { stdin: value, stdout: 'pipe', stderr: 'pipe' });
@@ -339,6 +480,14 @@ Deno.test({ name: 'bun: static Blob stdin uses intrinsic slots and constructors'
     strictEqual(syncOutput(getterBlob), 'intrinsic');
     strictEqual(getterCalls, 0);
 
+    const response = new Response('body');
+    Object.defineProperty(response, 'body', { get() { throw new Error('shadowed response'); } });
+    const requestChild = spawn(['/bin/cat'], { stdin: response, stdout: 'pipe' });
+    strictEqual(requestChild.stdin, undefined);
+    strictEqual(await requestChild.stdout.text(), 'body');
+    strictEqual(await requestChild.exited, 0);
+    throws(() => spawn(['/bin/cat'], { stdin: response }), { code: 'ERR_BODY_ALREADY_USED' });
+
     const blobDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Blob')!;
     const fileDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'File')!;
     const oldBlob = new Blob(['old-blob']);
@@ -362,6 +511,7 @@ Deno.test({ name: 'bun: spawn reports signal termination with Bun exit semantics
     child.kill(0);
     strictEqual(child.killed, false);
     child.kill('SIGTERM');
+    strictEqual(child.killed, false);
     strictEqual(await child.exited, 143);
     strictEqual(child.exitCode, null);
     strictEqual(child.signalCode, 'SIGTERM');
@@ -394,12 +544,16 @@ Deno.test({ name: 'bun: process validation throws synchronously without launchin
         throws(() => spawnSync(['/bin/sh'], { cwd: missing }), (error: Error & { code?: string }) => error.code === 'ENOENT');
     });
 
-    const controller = new AbortController();
-    controller.abort('cancelled');
-    throws(
-        () => spawn(isWindows ? [Deno.execPath(), 'eval', ''] : ['/bin/sh'], { signal: controller.signal }),
-        (error: Error) => error.name === 'AbortError',
-    );
+    const reason = new Error('cancelled');
+    const signal = AbortSignal.abort(reason);
+    const cancelled = (error: Error & { code?: string }) =>
+        error.name === 'AbortError' && error.code === 'ABORT_ERR' && error.cause === reason;
+    const command = [Deno.execPath(), 'eval', ''];
+    throws(() => spawn(command, { signal }), cancelled);
+    throws(() => spawnSync(command, { signal }), cancelled);
+    throws(() => spawnSync(command, { timeout: -1 }), { code: 'ERR_OUT_OF_RANGE' });
+    throws(() => spawnSync(command, { timeout: 1.5 }), { code: 'ERR_INVALID_ARG_TYPE' });
+    throws(() => spawnSync(command, { signal: {} as AbortSignal }), { code: 'ERR_INVALID_ARG_TYPE' });
     const child = spawn(isWindows
         ? ['cmd.exe', '/d', '/s', '/c', 'ping -n 6 127.0.0.1 >NUL']
         : ['/bin/sh', '-c', 'sleep 5'], { timeout: 5, stdout: 'ignore', stderr: 'ignore' });
@@ -407,15 +561,51 @@ Deno.test({ name: 'bun: process validation throws synchronously without launchin
     strictEqual(child.killed, true);
 });
 
-Deno.test({ name: 'bun: process rejects NUL bytes, unknown killSignal, and sync-only unsupported argv0', ignore: isWindows, timeout: 10000 }, () => {
+Deno.test({ name: 'bun: process validates argv0 and killSignal before launch and preserves exec failures', ignore: isWindows, timeout: 10000 }, () => {
     const code = (name: string) => (error: Error & { code?: string }) => error.code === name;
     throws(() => spawnSync(['/bin/echo', 'a\0b']), code('ERR_INVALID_ARG_VALUE'));
     throws(() => spawn(['/bin/echo', 'a\0b']), code('ERR_INVALID_ARG_VALUE'));
     throws(() => spawnSync(['/bin/echo'], { env: { X: 'a\0b' } }), code('ERR_INVALID_ARG_VALUE'));
     throws(() => spawnSync(['/bin/echo'], { cwd: '/tmp\0x' }), code('ERR_INVALID_ARG_VALUE'));
-    // A bad name must fail at spawn, not later from a timer or abort callback.
-    throws(() => spawn(['/bin/echo'], { killSignal: 'SIGFOO' as never }), code('ERR_UNKNOWN_SIGNAL'));
-    throws(() => spawnSync(['/bin/echo'], { argv0: 'x' } as never), /argv0/);
+    throws(() => spawn(['/bin/echo'], { killSignal: 'SIGFOO' }), code('ERR_INVALID_ARG_TYPE'));
+    throws(() => spawnSync(['/bin/echo'], { killSignal: 'SIGFOO' }), code('ERR_INVALID_ARG_TYPE'));
+    throws(() => spawnSync(['/bin/echo'], { killSignal: 0 }), code('ERR_UNKNOWN_SIGNAL'));
+    throws(() => spawnSync(['/bin/echo'], { argv0: 'a\0b' }), code('ERR_INVALID_ARG_VALUE'));
+    throws(() => spawnSync(['/']), code('EACCES'));
+    const result = spawnSync(['/bin/sh', '-c', 'printf %s "$0"; exit 127'], { argv0: 'sh' });
+    strictEqual(result.exitCode, 127);
+    strictEqual(result.stdout.toString(), 'sh');
+});
+
+Deno.test({ name: 'bun: spawnSync enforces deadlines with and without pipe activity', timeout: 10000 }, () => {
+    const command = isWindows ? [Deno.execPath(), 'eval', 'await Bun.sleep(2500)'] : ['/bin/sleep', '2'];
+    const result = spawnSync(command, { stdout: 'ignore', stderr: 'ignore', timeout: 50, killSignal: 'SIGKILL' });
+    strictEqual(result.success, false);
+    strictEqual(result.exitCode, null);
+    strictEqual(result.signalCode, 'SIGKILL');
+
+    if (!isWindows) {
+        const input = new Uint8Array(1024 * 1024);
+        const blocked = spawnSync(['/bin/sh', '-c', 'printf ready; exec sleep 2'], { stdin: input, timeout: 350 });
+        strictEqual(blocked.signalCode, 'SIGTERM');
+        strictEqual(blocked.stdout.toString(), 'ready');
+    }
+});
+
+Deno.test({ name: 'bun: spawnSync limits each output pipe independently while preserving the triggering bytes', ignore: isWindows, timeout: 10000 }, () => {
+    const result = spawnSync(['/bin/sh', '-c', 'printf abcd; printf efgh >&2'], {
+        signal: new AbortController().signal, maxBuffer: 4, timeout: 2 ** 31 + 5,
+    });
+    strictEqual(result.success, true);
+    strictEqual(result.stdout.toString(), 'abcd');
+    strictEqual(result.stderr.toString(), 'efgh');
+    for (const pipe of ['stdout', 'stderr'] as const) {
+        const script = pipe === 'stdout' ? 'printf 12345678' : 'printf 12345678 >&2';
+        const limited = spawnSync(['/bin/sh', '-c', script + '; exec sleep 2'], { maxBuffer: 2, killSignal: 9 });
+        strictEqual(limited[pipe].toString(), '12345678');
+        strictEqual(limited.exitCode, null);
+        strictEqual(limited.signalCode, 'SIGKILL');
+    }
 });
 
 Deno.test({ name: 'bun: spawn timeout above the timer limit does not fire immediately', ignore: isWindows, timeout: 10000 }, async () => {

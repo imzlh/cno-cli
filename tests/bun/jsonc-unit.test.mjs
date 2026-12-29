@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { JSONC, parseJSONC } from '../../cno/src/bun/utils/jsonc.ts';
+import { bundleTest } from '../_helpers/bundle.mjs';
+
+const bundled = await bundleTest('cno/src/bun/utils/jsonc.ts');
+const { JSONC, parseJSONC } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
 
 test('JSONC parses standard JSON values using JSON semantics', () => {
     assert.throws(() => Reflect.construct(parseJSONC, ['1']), TypeError);
@@ -28,7 +31,8 @@ test('JSONC.parse follows Bun ToString coercion without decoding binary views', 
     assert.deepEqual(hints, ['string']);
     assert.deepEqual(JSONC.parse(Buffer.from('[1,]')), [1]);
 
-    for (const input of [new Uint8Array([91, 49, 93]), new DataView(new ArrayBuffer(1)), new ArrayBuffer(1)]) {
+    assert.equal(JSONC.parse(new Uint8Array([91, 49, 93])), 91);
+    for (const input of [new DataView(new ArrayBuffer(1)), new ArrayBuffer(1)]) {
         assert.throws(() => JSONC.parse(input), SyntaxError);
     }
     for (const input of [undefined, null]) {
@@ -70,16 +74,36 @@ test('JSONC preserves comment markers, delimiters, and escaped quotes inside str
     assert.deepEqual(JSONC.parse('{"escaped\\\"/*key*/":"value,]",}'), { 'escaped"/*key*/': 'value,]' });
 });
 
-test('JSONC rejects malformed JSON and does not broaden into JSON5', () => {
+test('JSONC accepts Bun configuration literals while keeping object keys quoted', () => {
+    const source = "{'paths': ['//server', '/*literal*/', '\\x61\\v'], "
+        + "'values': [0x1f, 0b1010, 0o17, 010, 08, .5, 1., 1_200.0_5e+1, - /* sign */ 0x2], 'n': -0,}";
+    assert.deepEqual(JSONC.parse(source), {
+        paths: ['//server', '/*literal*/', 'a\v'],
+        values: [31, 10, 15, 8, 8, 0.5, 1, 12000.5, -2],
+        n: -0,
+    });
+    assert.deepEqual(JSONC.parse('["\ud800", "\\ud800"]'), ['\ufffd', '\ud800']);
+    assert.throws(() => JSONC.parse('{unquoted:1}'), {
+        name: 'SyntaxError', message: 'JSONC Parse error: Expected string but found "unquoted"',
+    });
+});
+
+test('JSONC returns the first top-level value but still validates comments', () => {
+    assert.deepEqual(JSONC.parse('{"a":1} {"b":2}'), { a: 1 });
+    assert.equal(JSONC.parse('1/* gap */2'), 1);
+    assert.deepEqual(JSONC.parse('[1,]\u0085'), [1]);
+    assert.throws(() => JSONC.parse('1 2 /*'), /terminate multi-line comment/);
+});
+
+test('JSONC rejects invalid configuration syntax and JSON5-only constructs', () => {
     const invalid = [
         '', '// comment only', '{} /* unterminated',
         '[,]', '{,}', '[1,,]', '{"x":1,,}', '[1,/* gap */,]',
-        '[1 2]', '[1/* gap */2]', 'tr/* gap */ue', '1/* gap */2',
+        '[1 2]', '[1/* gap */2]', 'tr/* gap */ue',
         '{"x":,}', '{"x",}', '{"x":true, "y":}',
-        '{unquoted:1}', "{'single':1}", '[undefined]', '[NaN]', '[Infinity]',
-        '[0x10]', '[+1]', '[01]', '"unterminated', '"raw\nnewline"',
-        '[1,]\u0085', '[1,]\u180e', '[1,]\u2060', '\u00851', '\u180e1',
-        '{} {}', '1/* comment */2', '/* nested /* */ */ {}',
+        '{unquoted:1}', '[undefined]', '[NaN]', '[Infinity]',
+        '[0x]', '[+1]', '[01.2]', '[0_1]', '[1__2]', '[1e+]', '"unterminated', '"raw\nnewline"',
+        '"\\0"', '"\\a"', '"raw\ttab"', '\u00851', '\u180e1', '/* nested /* */ */ {}',
     ];
     for (const source of invalid) {
         assert.throws(() => JSONC.parse(source), error => {

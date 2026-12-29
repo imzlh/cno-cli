@@ -1,6 +1,6 @@
 import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
 import { join } from 'node:path';
-import { Glob } from '../../cno/src/bun/glob/index.ts';
+import { Glob, type GlobScanOptions } from '../../cno/src/bun/glob/index.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
 const sorted = (values: Iterable<string>): string[] => [...values].sort();
@@ -32,6 +32,15 @@ Deno.test('bun Glob: lexical matching, escaped separators and validation', () =>
         ['@(foo|bar).ts', 'bar.ts', true], ['+(a|b).ts', 'abba.ts', true],
         ['?(a).ts', '.ts', true], ['*(a|b).ts', 'abab.ts', true],
         ['!(foo).ts', 'bar.ts', true], ['!(foo).ts', 'foo.ts', false],
+        ['!(a)!(b).ts', 'b.ts', true], ['!(a)!(b).ts', 'a.ts', false],
+        ['*!(b).ts', 'b.ts', true], ['!(a)?', 'ab', false],
+        ['!(!(a)).ts', 'a.ts', true], ['!(!(a)).ts', 'a.ts.ts', false],
+        ['a/**/**', 'a', false], ['*/**', 'a/', true], ['*/**', 'a', false],
+        ['!(a)[!b]', '/', true], ['!([\\d]).ts', 'd.ts', false],
+        ['+(!(a)).ts', 'ab.ts', false], ['*(!(a)).ts', 'ab.ts', false],
+        ['+(!(a)).ts', 'aa.ts', true], ['+(!(a)).ts', 'aaa.ts', false],
+        ['?', '😀', true], ['[😀]', '😀', true],
+        ['!(?)', '😀', false], ['!([😀])', '😀', false],
         ['file\\*.ts', 'file*.ts', true], ['file\\?.ts', 'file1.ts', false],
         ['!*.ts', 'a.js', true], ['!*.ts', 'a.ts', false],
         ['*.ts', '.hidden.ts', true], ['./*.ts', './a.ts', true],
@@ -64,6 +73,8 @@ Deno.test('bun Glob: lexical matching, escaped separators and validation', () =>
     for (const [pattern, value, expected] of cases) {
         strictEqual(new Glob(pattern).match(value), expected, `${pattern} / ${value}`);
     }
+    strictEqual(new Glob('!(a)'.repeat(40) + '.ts').match('b.ts'), true);
+    strictEqual(new Glob('*a'.repeat(40) + 'b').match('a'.repeat(80)), false);
     throws(() => new Glob(1 as unknown as string), TypeError);
     throws(() => new Glob('*').match(null as unknown as string), TypeError);
     throws(() => new Glob(new Proxy(new String('*.ts'), {}) as unknown as string), TypeError);

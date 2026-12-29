@@ -1,11 +1,11 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { runInNewContext } from 'node:vm';
-import hash from '../../cno/src/bun/hash/index.ts';
+import { hash } from 'bun';
 import { shadowBufferGetters } from '../_helpers/bun-parser';
 
 const hashNames = [
     'hash', 'wyhash', 'adler32', 'crc32', 'cityHash32', 'cityHash64',
-    'xxHash32', 'xxHash64', 'murmur32v2', 'murmur32v3', 'murmur64v2',
+    'xxHash32', 'xxHash64', 'xxHash3', 'murmur32v2', 'murmur32v3', 'murmur64v2', 'rapidhash',
 ] as const;
 
 function hashFunction(name: typeof hashNames[number]): (data: unknown, seed?: unknown) => number | bigint {
@@ -14,7 +14,6 @@ function hashFunction(name: typeof hashNames[number]): (data: unknown, seed?: un
         : (hash as unknown as Record<string, (data: unknown, seed?: unknown) => number | bigint>)[name];
 }
 
-// Generated independently with Bun 1.3.14; lengths cover short and block paths.
 const vectors: Record<string, Array<[number, string, string]>> = {
     wyhash: [
         [0, "290873116282709081", "10554359555411758265"],
@@ -72,6 +71,19 @@ const vectors: Record<string, Array<[number, string, string]>> = {
         [65, "6991706220707514124", "6119308130017849179"],
         [129, "10494544716208942210", "41805090847122910"],
     ],
+    xxHash3: [
+        [0, "3244421341483603138", "13199119555255906111"],
+        [3, "12690074971202346896", "9996115278821260410"],
+        [4, "3655015996513432278", "7521077807408321497"],
+        [9, "15062314338817856886", "2698392296521107519"],
+        [17, "706009976152237749", "2720116724175028024"],
+        [128, "16424706568946857634", "2766422533549746305"],
+        [129, "10361220399684726137", "10968831504900065496"],
+        [240, "8764252415803554342", "12935238976372406455"],
+        [241, "11211704422010494642", "8032610563883704750"],
+        [1024, "3203036871705699864", "5917564970776102201"],
+        [1025, "11330440530074714295", "17585755595793312550"],
+    ],
     murmur32v2: [
         [0, "0", "2408612312"],
         [3, "3716362986", "1860291060"],
@@ -95,6 +107,18 @@ const vectors: Record<string, Array<[number, string, string]>> = {
         [33, "7550158365771679695", "8888551547903656390"],
         [65, "18069011209404581744", "2281336119240230585"],
         [129, "2085529410406000967", "9638922630744481846"],
+    ],
+    rapidhash: [
+        [0, "10602188539874428322", "3459602962244078831"],
+        [3, "17628434498953354029", "7207620826846676802"],
+        [4, "1415726233024963065", "10459627872313424920"],
+        [16, "8140417842704433035", "8656171411722186684"],
+        [17, "3770386121618645922", "2734783644762541042"],
+        [33, "3126302538890121348", "3709529363964236753"],
+        [48, "14684283522905376189", "8983376613717580328"],
+        [49, "9791309156043942069", "166818726519465768"],
+        [96, "7976890878945543644", "5661789252571069466"],
+        [1025, "210460244874487443", "6871081663055608018"],
     ],
 };
 
@@ -144,6 +168,10 @@ Deno.test('bun: hash input and seed coercion', () => {
     strictEqual(fn('abc', -Infinity), fn('abc'));
     strictEqual(fn('abc', -1n), fn('abc', 0xffff_ffff_ffff_ffffn));
     strictEqual(fn('abc', (1n << 64n) + 1n), fn('abc', 1n));
+    strictEqual(hash.xxHash3('abc', 0xfedcba9876543210n), 6679844758006917434n);
+    strictEqual(hash.xxHash3('abc', 0x76543210n), 6679844758006917434n);
+    strictEqual(hash.rapidhash('abc', 0xfedcba9876543210n), 5030400791873469311n);
+    strictEqual(hash.rapidhash('abc', 0x76543210n), 6301365522717544462n);
     const fn32 = hash.xxHash32 as unknown as (data: unknown, seed?: unknown) => number;
     strictEqual(fn32('abc', 2 ** 40 + 3.9), fn32('abc', 3n));
     strictEqual(fn32('abc', -1.5), fn32('abc', -1n));

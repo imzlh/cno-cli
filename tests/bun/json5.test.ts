@@ -24,6 +24,22 @@ Deno.test('bun: JSON5 rejects invalid syntax and nullish input', () => {
     throws(() => JSON5.parse(Symbol()), TypeError);
 });
 
+Deno.test('bun: JSON5 distinguishes identifiers, 64-bit hexadecimal literals, and malformed tokens', () => {
+    deepStrictEqual(JSON5.parse('{a\\u0031: \\u0049nfinity, \\u0062: N\\u0061N, c: -0x0}'), {
+        a1: Infinity, b: NaN, c: -0,
+    });
+    deepStrictEqual(JSON5.parse('["\ud800", "\\ud800"]'), ['\ufffd', '\ud800']);
+    strictEqual(JSON5.parse('0x0000ffffffffffffffff'), Number(0xffffffffffffffffn));
+    for (const [source, message] of [
+        ['0x10000000000000000', 'Invalid hex number'], ['1e+', 'Invalid number'],
+        ['{\\u0031:0}', 'Invalid identifier start character'], ['[1 2]', "Expected ','"],
+        ['{x 2}', "Expected ':' after object key"], ['{x:2', 'Unterminated object'],
+        ['/*', 'Unterminated multi-line comment'], ['"\\xZZ"', 'Invalid hex escape'],
+    ]) {
+        throws(() => JSON5.parse(source), { name: 'SyntaxError', message: 'JSON5 Parse error: ' + message });
+    }
+});
+
 Deno.test('bun: JSON5.stringify uses JSON5 formatting and ignores toJSON', () => {
     const value = { foo: 'a', 'a-b': "x'y", numbers: [undefined, NaN, Infinity], missing: undefined };
     strictEqual(JSON5.stringify(value), "{foo:'a','a-b':'x\\'y',numbers:[null,NaN,Infinity]}");
@@ -31,11 +47,27 @@ Deno.test('bun: JSON5.stringify uses JSON5 formatting and ignores toJSON', () =>
     strictEqual(JSON5.stringify([1], null, 'abcdefghijk'), '[\nabcdefghij1,\n]');
     strictEqual(JSON5.stringify({ toJSON() { return 1; } }), '{}');
     strictEqual(JSON5.stringify('\0\v\x01\u2028'), "'\\0\\v\\x01\\u2028'");
-    strictEqual(JSON5.stringify(undefined), undefined);
+    for (const omitted of [undefined, Symbol('value'), () => 1]) {
+        strictEqual(JSON5.stringify(omitted, () => 1), undefined);
+    }
     throws(() => JSON5.stringify(1, () => 1), /does not support the replacer/);
     throws(() => JSON5.stringify(1n), /cannot serialize BigInt/);
     const circular: any = {}; circular.self = circular;
     throws(() => JSON5.stringify(circular), /circular structure to JSON5/);
+});
+
+Deno.test('bun: JSON5 snapshots array length before getters and serializes repeated references separately', () => {
+    const shorter = [1, 2, 3];
+    const longer = [1, 2];
+    Object.defineProperty(shorter, '0', { get() { shorter.length = 1; return 1; } });
+    Object.defineProperty(longer, '0', { get() { longer.push(3); return 1; } });
+    strictEqual(JSON5.stringify([shorter, longer, shorter]), '[[1,null,null],[1,2],[1]]');
+});
+
+Deno.test('bun: JSON5 traverses deeply nested configuration values without recursive stack growth', () => {
+    const depth = 6000;
+    const source = '[{x:'.repeat(depth) + "'value'" + '}]'.repeat(depth);
+    strictEqual(JSON5.stringify(JSON5.parse(source)), source);
 });
 
 Deno.test('bun: JSON5 handles object keys, byte offsets and control characters', () => {
@@ -88,7 +120,7 @@ Deno.test('bun: JSON5 uses binary brands and intrinsic view windows', () => {
     }
 });
 
-Deno.test('bun: JSON5 treats detached binary inputs as empty and rejects proxies and invalid UTF-8', () => {
+Deno.test('bun: JSON5 treats detached binary inputs as empty and distinguishes malformed token bytes from quoted data', () => {
     const arrayBuffer = new ArrayBuffer(2);
     const typed = new Uint8Array(arrayBuffer);
     const data = new DataView(arrayBuffer);
@@ -96,12 +128,12 @@ Deno.test('bun: JSON5 treats detached binary inputs as empty and rejects proxies
     for (const input of [arrayBuffer, typed, data]) throws(() => JSON5.parse(input), SyntaxError);
 
     throws(() => JSON5.parse(new Proxy(new Uint8Array([52, 50]), {})), TypeError);
-    for (const bytes of [
-        new Uint8Array([0xff]),
-        new Uint8Array([0xc0, 0xaf]),
-        new Uint8Array([0x22, 0xed, 0xa0, 0x80, 0x22]),
-    ]) {
-        throws(() => JSON5.parse(bytes), SyntaxError);
+    for (const bytes of [new Uint8Array([0xff]), new Uint8Array([0xc0, 0xaf])]) {
+        throws(() => JSON5.parse(bytes), { name: 'SyntaxError', message: 'JSON5 Parse error: Unexpected token' });
+    }
+    const raw = new Uint8Array([0x7b, 0xff, 0x3a, 0x22, 0xe2, 0x82, 0x22, 0x2c, 0x78, 0x3a, 0x22, 0xed, 0xa0, 0x80, 0x22, 0x7d]);
+    for (const input of [raw, raw.buffer, new DataView(raw.buffer), new Blob([raw])]) {
+        deepStrictEqual(JSON5.parse(input), { ÿ: '\ufffd\ufffd', x: '\ud800' });
     }
 });
 

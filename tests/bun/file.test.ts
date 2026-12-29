@@ -46,7 +46,7 @@ Deno.test('bun: file infers Bun 1.4.4 MIME types for common extensions', () => {
     const cases: Record<string, string[]> = {
         'image/avif': ['avif'],
         'image/x-ms-bmp': ['bmp'],
-        'text/javascript;charset=utf-8': ['cjs', 'cts', 'js', 'jsx', 'mjs', 'mts', 'ts', 'tsx'],
+        'text/javascript;charset=utf-8': ['cjs', 'cts', 'js', 'jsx', 'mjs', 'mts', 'mtsx', 'ts', 'tsx'],
         'text/css;charset=utf-8': ['css'],
         'text/csv': ['csv'],
         'application/vnd.ms-fontobject': ['eot'],
@@ -62,10 +62,10 @@ Deno.test('bun: file infers Bun 1.4.4 MIME types for common extensions', () => {
         'font/otf': ['otf'],
         'application/pdf': ['pdf'],
         'image/png': ['png'],
-        'image/svg+xml': ['svg'],
+        'image/svg+xml': ['svg', 'svgz'],
         'application/x-tar': ['tar'],
         'font/ttf': ['ttf'],
-        'text/plain;charset=utf-8': ['txt'],
+        'text/plain;charset=utf-8': ['conf', 'log', 'txt'],
         'application/wasm': ['wasm'],
         'audio/x-wav': ['wav'],
         'video/webm': ['webm'],
@@ -76,7 +76,10 @@ Deno.test('bun: file infers Bun 1.4.4 MIME types for common extensions', () => {
         'application/xml': ['xml'],
         'text/yaml': ['yaml', 'yml'],
         'application/zip': ['zip'],
-        'application/octet-stream': ['jsonc', 'constructor', 'unknown'],
+        'application/x-msdownload': ['dll', 'ExE'],
+        'application/x-7z-compressed': ['7Z'],
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['xlsx'],
+        'application/octet-stream': ['jsonc', 'constructor', '__proto__', 'unknown', 'Ktx'],
     };
     for (const [type, extensions] of Object.entries(cases)) {
         for (const extension of extensions) {
@@ -84,6 +87,9 @@ Deno.test('bun: file infers Bun 1.4.4 MIME types for common extensions', () => {
         }
     }
     strictEqual(file('ASSET.TXT').type, 'text/plain;charset=utf-8');
+    strictEqual(file('dir/.txt').type, 'application/octet-stream');
+    strictEqual(file('dir/.hidden.Ktx').slice().type, 'image/ktx');
+    strictEqual(file('dir/.hidden.tar.XZ').slice().type, 'application/x-xz');
     strictEqual(file('no-extension').type, 'application/octet-stream');
 });
 

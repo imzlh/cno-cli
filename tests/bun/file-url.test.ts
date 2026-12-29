@@ -36,12 +36,15 @@ Deno.test('bun: pathToFileURL coerces once across realms', () => {
     throws(() => pathToFileURL(runInNewContext('Object(Symbol("path"))') as never), TypeError);
 });
 
-Deno.test('bun: pathToFileURL follows host separator rules', () => {
+Deno.test('bun: POSIX relative paths resolve separators while absolute paths preserve literal segments', () => {
     if (Deno.build.os === 'windows') return;
-    const path = 'directory\\..\\file';
-    const url = pathToFileURL(path);
-    strictEqual(url.pathname.endsWith('/directory%5C..%5Cfile'), true);
-    strictEqual(fileURLToPath(url), `${Deno.cwd()}/${path}`);
+    for (const relative of ['directory\\..\\file', '\\file', 'file\\']) {
+        strictEqual(fileURLToPath(pathToFileURL(relative)), join(Deno.cwd(), 'file'));
+    }
+    strictEqual(pathToFileURL('/directory\\..\\file').href, 'file:///directory%5C..%5Cfile');
+    strictEqual(pathToFileURL('//host/a//b/..').href, 'file:////host/a//');
+    strictEqual(pathToFileURL('/dir//../x#y%2f?~').href, 'file:///dir/x%23y%252f%3F%7E');
+    strictEqual(fileURLToPath(pathToFileURL('/dir//%2e%2e')), '/dir//%2e%2e');
 });
 
 Deno.test('bun: fileURLToPath applies URL string preprocessing', () => {
@@ -105,6 +108,14 @@ Deno.test('bun: fileURLToPath percent decoding uses intrinsic URL and error bran
 });
 
 Deno.test('bun: file URL conversions reject invalid inputs and encoded separators', () => {
+    for (const url of ['file://localhost:80/a', 'file://user@localhost/a', 'file://bad host/a', 'file://[broken/a']) {
+        throws(() => fileURLToPath(url), { name: 'TypeError', code: 'ERR_INVALID_URL_SCHEME' });
+    }
+    if (Deno.build.os !== 'windows') {
+        for (const url of ['file://host/a%2f', 'file://host/%ff', 'file:\\\\host\\a']) {
+            throws(() => fileURLToPath(url), { name: 'TypeError', code: 'ERR_INVALID_FILE_URL_HOST' });
+        }
+    }
     throws(() => fileURLToPath('https://example.com/a'), { name: 'TypeError', code: 'ERR_INVALID_URL_SCHEME' });
     throws(() => fileURLToPath('npm:package'), TypeError);
     throws(() => fileURLToPath('relative/path'), TypeError);

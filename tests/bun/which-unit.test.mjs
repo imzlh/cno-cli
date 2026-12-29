@@ -25,13 +25,16 @@ const native = {
         platform: process.platform,
     },
 };
-const module = { exports: {} };
-runInNewContext(source, {
-    module,
-    exports: module.exports,
-    __test_use__: name => native[name],
-});
-const { which } = module.exports;
+function loadWhich(bindings = native) {
+    const module = { exports: {} };
+    runInNewContext(source, {
+        module,
+        exports: module.exports,
+        __test_use__: name => bindings[name],
+    });
+    return module.exports.which;
+}
+const which = loadWhich();
 
 const posix = process.platform !== 'win32';
 function fixture(t) {
@@ -137,6 +140,28 @@ test('which uses the first matching PATH entry', { skip: !posix }, t => {
     writeExecutable(join(bin, 'dup'));
     writeExecutable(join(second, 'dup'));
     assert.equal(which('dup', { PATH: `${bin}:${second}` }), join(bin, 'dup'));
+});
+
+test('which captures the default PATH but reads cwd and explicit overrides per call', { skip: !posix }, t => {
+    const { root, bin } = fixture(t);
+    const env = { PATH: 'bin', Path: root };
+    const os = { ...native.os, cwd: root, getenv: name => env[name] };
+    const lookup = loadWhich({ ...native, os });
+    writeExecutable(join(bin, 'tool'));
+    writeExecutable(join(root, 'tool'));
+    mkdirSync(join(root, 'null'));
+    writeExecutable(join(root, 'null', 'tool'));
+    env.PATH = root;
+    assert.equal(lookup('tool'), join(bin, 'tool'));
+    assert.equal(lookup('tool', { PATH: undefined }), join(bin, 'tool'));
+    assert.equal(lookup('tool', { PATH: env.PATH }), join(root, 'tool'));
+    assert.equal(lookup('tool', { PATH: null }), join(root, 'null', 'tool'));
+    assert.equal(lookup('./tool', { cwd: null }), null);
+    os.cwd = bin;
+    assert.equal(lookup('tool'), null);
+    assert.equal(lookup('./tool'), join(bin, 'tool'));
+    delete env.PATH;
+    assert.equal(loadWhich({ ...native, os })('tool'), null);
 });
 
 test('which validates its command argument', () => {

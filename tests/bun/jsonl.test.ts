@@ -165,15 +165,41 @@ Deno.test('bun: JSONL.parseChunk reads byte input with byte offsets', () => {
     deepStrictEqual(parseJSONLChunk(buffer.subarray(2)), { values: [[1]], read: 3, done: true, error: null });
 });
 
-Deno.test('bun: JSONL.parseChunk rejects DataView and ArrayBuffer through the error field', () => {
+Deno.test('bun: JSONL.parseChunk coerces non-typed views before selecting a character window', () => {
     for (const input of [new DataView(enc('[1]\n').buffer), enc('[1]\n').buffer]) {
         const result = parseJSONLChunk(input);
         deepStrictEqual(result.values, []);
         strictEqual(result.read, 0);
         strictEqual(result.error instanceof SyntaxError, true);
+
+        const hints: string[] = [];
+        Object.defineProperty(input, Symbol.toPrimitive, {
+            value(hint: string) {
+                hints.push(hint);
+                return '"中"\n42\n';
+            },
+        });
+        deepStrictEqual(parseJSONL(input), ['中', 42]);
+        deepStrictEqual(parseJSONLChunk(input, 4), { values: [42], read: 6, done: true, error: null });
+        deepStrictEqual(hints, ['string', 'string']);
     }
     throws(() => parseJSONLChunk(null as never), TypeError);
     throws(() => parseJSONLChunk(undefined as never), TypeError);
+});
+
+Deno.test('bun: JSONL keeps a complete prefix across deeply nested record boundaries', () => {
+    const depth = 6000;
+    const prefix = '1\n' + '[{"a":'.repeat(depth) + 'true' + '}]'.repeat(depth - 1);
+    for (const input of [prefix, enc(prefix)]) {
+        deepStrictEqual(parseJSONLChunk(input), { values: [1], read: 1, done: false, error: null });
+    }
+    const complete = prefix + '}]';
+    const result = parseJSONLChunk(complete + '\n!');
+    strictEqual(result.read, complete.length);
+    strictEqual(result.error instanceof SyntaxError, true);
+    let value = result.values[1];
+    for (let index = 0; index < depth; index++) value = (value as [{ a: unknown }])[0].a;
+    strictEqual(value, true);
 });
 
 Deno.test('bun: JSONL keeps detached DataView rejection separate from detached typed arrays', () => {

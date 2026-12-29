@@ -96,12 +96,24 @@ test('bun: ArrayBufferSink copies intrinsic view windows without using ArrayBuff
 
 test('bun: ArrayBufferSink write() rejects unsupported chunks with TypeError', () => {
     const sink = started();
+    assert.throws(() => Reflect.apply(sink.write, sink, []), { code: 'ERR_MISSING_ARGS' });
     for (const value of [undefined, null, 1, true, {}, [1, 2], Symbol('x'), 1n, new Blob(['a'])]) {
-        assert.throws(() => sink.write(value as never), TypeError);
+        assert.throws(() => sink.write(value as never), {
+            name: 'TypeError',
+            code: value == null ? 'ERR_STREAM_NULL_VALUES' : 'ERR_INVALID_ARG_TYPE',
+        });
     }
-    // Rejected chunks leave the sink usable and unchanged.
-    sink.write('ok');
-    assert.deepEqual(bytes(sink.end()), [111, 107]);
+    let conversions = 0;
+    const boxed = Object.assign(new String('ignored'), {
+        [Symbol.toPrimitive](hint: string) {
+            assert.equal(hint, 'string');
+            conversions++;
+            return 'é';
+        },
+    });
+    assert.equal(sink.write(boxed as never), 2);
+    assert.equal(conversions, 1);
+    assert.deepEqual(bytes(sink.end()), [195, 169]);
 });
 
 test('bun: ArrayBufferSink grows across many small and large writes', () => {
@@ -256,6 +268,28 @@ test('bun: ArrayBufferSink streaming writes after end() remain available only to
     assert.ok(sink.end() instanceof ArrayBuffer);
 });
 
+test('bun: ArrayBufferSink close releases pending bytes and cannot be reversed by start or coercion', () => {
+    const sink = started(Object.assign(() => {}, { stream: true, asUint8Array: true }));
+    sink.write('abc');
+    const flushed = asView(sink.flush());
+    sink.write('pending');
+    const closed = /ArrayBufferSink has already been closed/;
+    const chunk = Object.assign(new String('ignored'), {
+        toString() { sink.close(); return 'late write'; },
+    });
+    assert.throws(() => sink.write(chunk as never), closed);
+    sink.close();
+    assert.throws(() => sink.start(), closed);
+    assert.throws(() => sink.write(''), closed);
+    assert.throws(() => sink.flush(), closed);
+    assert.throws(() => sink.end(), closed);
+    assert.deepEqual(bytes(flushed), [97, 98, 99]);
+
+    const other = started();
+    assert.throws(() => other.start({ get stream() { other.close(); return true; } }), closed);
+    assert.throws(() => other.end(), closed);
+});
+
 test('bun: ArrayBufferSink instances are independent and methods reject foreign receivers', () => {
     const a = started();
     const b = started();
@@ -264,7 +298,9 @@ test('bun: ArrayBufferSink instances are independent and methods reject foreign 
     assert.deepEqual(bytes(a.end()), [97]);
     assert.deepEqual(bytes(b.end()), [98]);
     for (const method of ['start', 'write', 'flush', 'end'] as const) {
-        assert.throws(() => (ArrayBufferSink.prototype[method] as (...args: unknown[]) => unknown).call({}, 'x'), TypeError, method);
+        assert.throws(() => Reflect.apply(Object.getPrototypeOf(a)[method], {}, ['x']), {
+            name: 'TypeError', code: 'ERR_INVALID_THIS',
+        }, method);
     }
 
     const poisoned = new Uint8Array(1);
