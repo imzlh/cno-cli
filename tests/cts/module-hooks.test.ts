@@ -222,6 +222,8 @@ Deno.test('module hooks: adapter preserves resolution identity and forwarded sou
                     requestContexts.push({
                         url, conditions: [...(context.conditions ?? [])], attributes: { ...context.importAttributes },
                     });
+                    context.conditions?.push('hook-mutated');
+                    if (context.importAttributes) context.importAttributes.purpose = 'hook-mutated';
                     if (context.conditions?.includes('require')) {
                         if (url === 'hook-context:retry-load') throw new Error('require source unavailable');
                         if (url === 'hook-context:retry-parse') return { source: 'export const = ;', shortCircuit: true };
@@ -345,24 +347,33 @@ Deno.test('module hooks: adapter preserves resolution identity and forwarded sou
             }
 
             const sharedUrl = 'hook-context:shared';
+            const firstOptions = {
+                operation: ModuleOperation.Require,
+                conditions: ['request-first'],
+                attributes: { purpose: 'first' },
+            };
+            const secondOptions = {
+                operation: ModuleOperation.DynamicImport,
+                conditions: ['request-second'],
+                attributes: { purpose: 'second' },
+            };
+            const finalOptions = { conditions: ['request-final'], attributes: { purpose: 'final' } };
             const [firstRequest, secondRequest] = await Promise.all([
-                runtime.resolveAsync(sharedUrl, parent, {
-                    operation: ModuleOperation.Require, conditions: ['request-first'], attributes: { purpose: 'first' },
-                }),
-                runtime.resolveAsync(sharedUrl, parent, {
-                    operation: ModuleOperation.DynamicImport, conditions: ['request-second'], attributes: { purpose: 'second' },
-                }),
+                runtime.resolveAsync(sharedUrl, parent, firstOptions),
+                runtime.resolveAsync(sharedUrl, parent, secondOptions),
             ]);
-            const finalRequest = loader.resolveFinalTarget(sharedUrl, parent, {
-                conditions: ['request-final'], attributes: { purpose: 'final' },
-            });
+            const finalRequest = loader.resolveFinalTarget(sharedUrl, parent, finalOptions);
             strictEqual(loader.resolveForInspection(sharedUrl, parent, {
                 conditions: ['request-inspection'], attributes: { purpose: 'inspection' },
             }).specPath, sharedUrl);
+            for (const requestOptions of [firstOptions, secondOptions, finalOptions]) {
+                requestOptions.conditions.push('caller-mutated');
+                requestOptions.attributes.purpose = 'caller-mutated';
+            }
             await Promise.all([
                 runtime.loader.load(secondRequest), runtime.loader.load(firstRequest), runtime.loader.load(finalRequest),
             ]);
-            deepStrictEqual(requestContexts.filter(context => context.url === sharedUrl), [
+            const expectedContexts = [
                 {
                     url: sharedUrl,
                     conditions: ['default', 'import', 'module-sync', 'node', 'node-addons', 'request-second'],
@@ -378,7 +389,45 @@ Deno.test('module hooks: adapter preserves resolution identity and forwarded sou
                     conditions: ['default', 'import', 'module-sync', 'node', 'node-addons', 'request-final'],
                     attributes: { purpose: 'final' },
                 },
+            ];
+            deepStrictEqual(requestContexts.filter(context => context.url === sharedUrl), expectedContexts);
+            await Promise.all([
+                runtime.loader.load(finalRequest), runtime.loader.load(firstRequest), runtime.loader.load(secondRequest),
             ]);
+            deepStrictEqual(requestContexts.filter(context => context.url === sharedUrl).slice(3),
+                [expectedContexts[2], expectedContexts[1], expectedContexts[0]]);
+            controller.deregister();
+            const lateOptions = {
+                operation: ModuleOperation.Require,
+                conditions: ['request-late'],
+                attributes: { purpose: 'late' },
+            };
+            const lateRequest = await loader.resolveAsync('lang-test:lower', parent, lateOptions);
+            lateOptions.conditions.push('caller-mutated');
+            lateOptions.attributes.purpose = 'caller-mutated';
+            const lateContexts: Array<{ conditions?: string[]; importAttributes?: Record<string, unknown> }> = [];
+            const lateController = registerModuleHooks({
+                load(url, context, nextLoad) {
+                    if (url !== lateRequest.specPath) return nextLoad(url, context);
+                    lateContexts.push({
+                        conditions: [...(context.conditions ?? [])],
+                        importAttributes: { ...context.importAttributes },
+                    });
+                    context.conditions?.push('hook-mutated');
+                    if (context.importAttributes) context.importAttributes.purpose = 'hook-mutated';
+                    return nextLoad(url, context);
+                },
+            });
+            try {
+                await loader.load(lateRequest);
+                await loader.load(lateRequest);
+                deepStrictEqual(lateContexts, Array.from({ length: 2 }, () => ({
+                    conditions: ['default', 'module-sync', 'node', 'node-addons', 'request-late', 'require'],
+                    importAttributes: { purpose: 'late' },
+                })));
+            } finally {
+                lateController.deregister();
+            }
         } finally {
             controller.deregister();
             runtime.dispose();
