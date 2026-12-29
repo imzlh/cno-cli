@@ -291,9 +291,9 @@ export class CnoRepl implements LineEditorHost {
             this.#stopReadingQuietly();
             this.#processingInput = true;
             this.#cmdQueue = this.#cmdQueue.then(async () => {
-                for (let i = 0; i < bytes.length && this.#running; i++) {
-                    const byte = bytes[i];
-                    if (byte !== undefined) this.#editor.readBytes(bytes.subarray(i, i + 1));
+                for (const byte of bytes) {
+                    if (!this.#running) break;
+                    this.#editor.readByte(byte);
                     // Flush key commands before the next byte so a piped
                     // "line\\n.q\\n" chunk does not glue into one #cmd.
                     while (this.#syncKeyCmds.length > 0 && this.#running) {

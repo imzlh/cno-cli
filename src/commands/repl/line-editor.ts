@@ -135,11 +135,7 @@ export class LineEditor {
 
     // ==================== Raw Input ====================
 
-    readBytes(bytes: Uint8Array): void {
-        for (const byte of bytes) this.#handleByte(byte);
-    }
-
-    #handleByte(byte: number): void {
+    readByte(byte: number): void {
         // UTF-8 decode
         if ((byte & 0x80) === 0) {
             this.#handleChar(byte);

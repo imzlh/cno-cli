@@ -190,7 +190,7 @@ test('REPL editor tracks shared output width and retains its fallback', async ()
     };
     const { LineEditor } = await fixture('src/commands/repl/line-editor.ts', { __test_use__: name => native[name] });
     const editor = new LineEditor(host, { tty: true, output });
-    editor.readBytes(new TextEncoder().encode('abcdef'));
+    for (const byte of new TextEncoder().encode('abcdef')) editor.readByte(byte);
     assert.ok(printed.endsWith('\x1b[3G'));
     width = 5;
     editor.render();
@@ -200,7 +200,7 @@ test('REPL editor tracks shared output width and retains its fallback', async ()
         assert.ok(printed.endsWith('\x1b[2G'));
     }
     const redirected = new LineEditor(host, { tty: true });
-    redirected.readBytes(new TextEncoder().encode('abcdef'));
+    for (const byte of new TextEncoder().encode('abcdef')) redirected.readByte(byte);
     assert.ok(printed.endsWith('\x1b[7G'));
     const reads = sizeReads;
     new LineEditor(host, { tty: false, output }).beginLine();
