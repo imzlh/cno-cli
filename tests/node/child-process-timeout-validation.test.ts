@@ -59,7 +59,7 @@ Deno.test({ name: 'child_process: sync timeouts enforce deadlines without captur
 Deno.test({ name: 'child_process: sync timeout failures retain partial output and exec error ownership', timeout: 15000 }, async () => {
     await withTempDir('sync-timeout', async dir => {
         const script = scriptIn(dir, 'waiting.js',
-            'const fs=require("fs");fs.writeSync(1,"ready");fs.writeSync(2,"waiting");'
+            'console.log("ready");console.error("waiting");'
             + 'setTimeout(()=>process.exit(41),2500);');
         let timeoutReads = 0;
         let killSignalReads = 0;
@@ -73,8 +73,8 @@ Deno.test({ name: 'child_process: sync timeout failures retain partial output an
         strictEqual((result.error as NodeJS.ErrnoException)?.code, 'ETIMEDOUT');
         strictEqual(result.status, null);
         strictEqual(result.signal, 'SIGKILL');
-        strictEqual(result.stdout, 'ready');
-        strictEqual(result.stderr, 'waiting');
+        strictEqual(result.stdout, 'ready\n');
+        strictEqual(result.stderr, 'waiting\n');
         strictEqual(result.output[1], result.stdout);
         strictEqual(result.output[2], result.stderr);
 
@@ -91,8 +91,8 @@ Deno.test({ name: 'child_process: sync timeout failures retain partial output an
                 strictEqual(error.error, error);
                 strictEqual(error.status, null);
                 strictEqual(error.signal, 'SIGKILL');
-                strictEqual(error.stdout, 'ready');
-                strictEqual(error.stderr, 'waiting');
+                strictEqual(error.stdout, 'ready\n');
+                strictEqual(error.stderr, 'waiting\n');
                 strictEqual(error.output[1], error.stdout);
                 strictEqual(error.output[2], error.stderr);
                 ok(error.pid > 0);
