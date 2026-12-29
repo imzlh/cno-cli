@@ -22,6 +22,11 @@
   `--cwd`) even when task discovery finds a parent project configuration. The
   focused `tests/cts/task-shell.test.ts` file passes 1/1 with nested-directory
   and explicit-cwd regressions.
+- CTS loader scans now reuse source analysis safely, preserve generated JSX
+  edges in packs, and expose OXC runtime-export facts with collision fallback.
+  Sucrase, CTS, and OXC were committed in dependency order; OXC Rust tests pass
+  91/91, a clean staged native rebuild completed, the focused CNO group passed
+  7/7, and the Node-hosted cache-analysis test passed 1/1.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 
