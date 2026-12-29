@@ -50,6 +50,10 @@
 - CTS prepared-module commits now share one transactional build path and the
   obsolete internal/node interop bridge files are removed; `pnpm --dir cts run
   type-check` passes after the cleanup.
+- Internal task pipelines now start stages together and stream through bounded
+  pumps instead of buffering complete outputs. Bun streaming/backpressure and
+  early-consumer-close cases pass in `cli-scripts.test.ts` 1/1; the shared
+  ordinary task-shell file also passes 1/1.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 
