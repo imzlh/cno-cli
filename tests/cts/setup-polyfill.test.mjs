@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { build } from 'esbuild';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
@@ -34,6 +34,7 @@ async function compile(revision) {
                         '../../cno/src/webapi/fetch': ['fetchAsync'],
                         '../../cno/src/utils/fs-path': ['ensureDirectorySync'],
                         '../../cno/src/utils/path': ['normalize', 'resolvePath', 'pathParents', 'dirname', 'join', 'toPosixPath'],
+                        '../utils/path': ['dirname'],
                         '../../cts/src/utils/log': ['log'],
                         '../../cts/src/utils/misc': ['isRecord'],
                         '../../cts/src/utils/yield': ['yieldEventLoop'],
@@ -142,6 +143,7 @@ async function fixture(t, revision = REVISION_A, root, options = {}) {
         engine: { decodeString: value => new TextDecoder().decode(value), encodeString: value => Buffer.from(value) },
         algorithm: { bytesEqual: (actual, expected) => Buffer.from(actual).equals(Buffer.from(expected)) },
         crypto: {
+            randomUUID,
             sha256: value => new Uint8Array(createHash('sha256').update(value).digest()),
             createSha256() {
                 const hash = createHash('sha256');

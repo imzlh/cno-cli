@@ -1,18 +1,17 @@
 import { ensureDirectorySync } from '../../cno/src/utils/fs-path';
 import { normalize, resolvePath, pathParents, dirname, join, toPosixPath } from '../../cno/src/utils/path';
+import { hasExpectedContent } from '../../cts/src/pack/integrity';
 import { log } from '../../cts/src/utils/log';
+import { isRecord } from '../../cts/src/utils/misc';
 import { yieldEventLoop } from '../../cts/src/utils/yield';
 import { readEnv } from '../env';
-import { isRecord } from '../../cts/src/utils/misc';
 import { bundledPolyfillRevision, requirePolyfillRevision } from '../polyfill-version';
 
 const os = import.meta.use('os');
 const console = import.meta.use('console');
-
-const fs     = import.meta.use('fs');
+const fs = import.meta.use('fs');
 const engine = import.meta.use('engine');
 const crypto = import.meta.use('crypto');
-const algorithm = import.meta.use('algorithm');
 const sysError = import.meta.use('error');
 
 type GitHubTreeNode = { path: string; type: string };
@@ -24,6 +23,11 @@ export interface SetupReporter {
     finishTask(key: string, error?: string, detail?: string): void;
     collapseRetained?(label: string, detail: string): void;
     clearForOutput(): void;
+}
+
+async function loadRemoteFetch(): Promise<FetchAsync> {
+    await import('../../cno/src/main');
+    return (await import('../../cno/src/webapi/fetch')).fetchAsync;
 }
 
 async function setupTask<T>(
@@ -46,32 +50,10 @@ async function setupTask<T>(
     }
 }
 
-/**
- * Remote setup is itself a consumer of the Web runtime it helps provision.
- * Non-runtime CLI commands deliberately defer the main polyfill bootstrap, so
- * fetch must not be evaluated or called until its global dependencies exist.
- */
-async function loadRemoteFetch(): Promise<FetchAsync> {
-    await import('../../cno/src/main');
-    return (await import('../../cno/src/webapi/fetch')).fetchAsync;
-}
-
-function hasErrorCode(value: unknown, code: number, name: string): boolean {
-    if (value === null || typeof value !== 'object') return false;
-    const actual = (value as { code?: unknown }).code;
-    return actual === code || actual === name;
-}
-
-function isNotFound(value: unknown): boolean {
-    return hasErrorCode(value, sysError.errno.ENOENT, 'ENOENT');
-}
-
-function isMissingDirectoryCandidate(value: unknown): boolean {
-    return isNotFound(value) || hasErrorCode(value, sysError.errno.ENOTDIR, 'ENOTDIR');
-}
-
-function isAlreadyExists(value: unknown): boolean {
-    return hasErrorCode(value, sysError.errno.EEXIST, 'EEXIST');
+function hasErrorCode(value: unknown, name: CModuleError.ErrnoName): boolean {
+    if (!isRecord(value)) return false;
+    const code = value.code;
+    return code === name || typeof code === 'number' && code === sysError.errno[name];
 }
 
 function symlinkRefused(path: string): Error {
@@ -83,15 +65,16 @@ function isDarwinSystemAlias(path: string): boolean {
         && (path === '/var' || path === '/tmp' || path === '/etc');
 }
 
-/** Reject symlinks in every existing component, including the final target. */
-function assertNoSymlinkPath(path: string): void {
+function assertNoSymlinkPath(path: string): CModuleFS.Stats | undefined {
+    let stat: CModuleFS.Stats | undefined;
     for (const current of pathParents(path)) {
-        const stat = lstatIfPresent(current);
-        if (!stat) break;
+        stat = lstatIfPresent(current);
+        if (!stat) return undefined;
         if (stat.isSymbolicLink && !isDarwinSystemAlias(current)) {
             throw symlinkRefused(current);
         }
     }
+    return stat;
 }
 
 function assertNoSymlinksInTree(path: string): void {
@@ -109,16 +92,16 @@ function unlinkIfPresent(path: string): boolean {
         fs.unlink(path);
         return true;
     } catch (error) {
-        if (isNotFound(error)) return false;
+        if (hasErrorCode(error, 'ENOENT')) return false;
         throw error;
     }
 }
 
-function lstatIfPresent(path: string): ReturnType<typeof fs.lstat> | undefined {
+function lstatIfPresent(path: string): CModuleFS.Stats | undefined {
     try {
         return fs.lstat(path);
     } catch (error) {
-        if (isNotFound(error)) return undefined;
+        if (hasErrorCode(error, 'ENOENT')) return undefined;
         throw error;
     }
 }
@@ -185,22 +168,18 @@ function resolveCacheDir(flags: Record<string, string | boolean>): string {
     const raw = typeof flag === 'string' && flag
         ? flag
         : (readEnv('CTS_CACHE_DIR') || join(HOME, '.cts'));
-    const resolved = normalize(resolvePath(raw, os.cwd));
-    // `normalize` preserves a trailing separator, but it is not part of the
-    // cache identity and would create a second in-process lock queue.
+    const resolved = resolvePath(raw, os.cwd);
     if (resolved.length > 1 && !/^[A-Za-z]:[\\/]$/.test(resolved)) {
         return resolved.replace(/[\\/]+$/, '');
     }
     return resolved;
 }
 
-
 const setupLockQueue = new Map<string, Promise<void>>();
 
-async function withSetupLock<T>(cacheDir: string, fn: () => Promise<T>): Promise<T> {
+async function withSetupLock<T>(cacheDir: string, fn: () => T | Promise<T>): Promise<T> {
     const previous = setupLockQueue.get(cacheDir);
-    let release = () => {};
-    const turn = new Promise<void>(resolve => { release = resolve; });
+    const { promise: turn, resolve: release } = Promise.withResolvers<void>();
     setupLockQueue.set(cacheDir, turn);
     if (previous) await previous;
 
@@ -213,21 +192,21 @@ async function withSetupLock<T>(cacheDir: string, fn: () => Promise<T>): Promise
         try {
             fd = fs.open(path, 'wx', 0o600);
         } catch (error) {
-            if (!isAlreadyExists(error)) throw error;
+            if (!hasErrorCode(error, 'EEXIST')) throw error;
             assertNoSymlinkPath(path);
             fd = fs.open(path, 'r+');
         }
-        let locked = false;
         try {
             fs.flock(fd, fs.LOCK_EX);
-            locked = true;
-            return await fn();
-        } finally {
             try {
-                if (locked) fs.flock(fd, fs.LOCK_UN);
+                cleanupRemoteDownloads(cacheDir);
+                recoverRemotePublish(cacheDir);
+                return await fn();
             } finally {
-                fs.close(fd);
+                fs.flock(fd, fs.LOCK_UN);
             }
+        } finally {
+            fs.close(fd);
         }
     } finally {
         release();
@@ -235,80 +214,31 @@ async function withSetupLock<T>(cacheDir: string, fn: () => Promise<T>): Promise
     }
 }
 
-let tempSequence = 0;
-
-function hasContent(path: string, expected: Uint8Array): boolean {
-    try {
-        const stat = fs.lstat(path);
-        if (!stat.isFile || stat.size !== expected.byteLength) return false;
-        const actual = new Uint8Array(fs.readFile(path));
-        return algorithm.bytesEqual(actual, expected);
-    } catch {
-        return false;
-    }
-}
-
 function commitFileTransaction(dst: string, bytes: Uint8Array): void {
-    assertNoSymlinkPath(dst);
-    let isDirectory = false;
-    try { isDirectory = fs.stat(dst).isDirectory; } catch {}
-    if (isDirectory) throw new Error(`Cannot replace directory with file: ${dst}`);
-    assertNoSymlinkPath(dirname(dst));
-    ensureDirectorySync(dirname(dst), 0o755);
-    assertNoSymlinkPath(dirname(dst));
-    const temp = `${dst}.tmp-${os.pid ?? 'runtime'}-${Date.now()}-${tempSequence++}`;
-    const backup = `${dst}.old-${tempSequence++}`;
-    let parked = false;
-    let committed = false;
-
+    const parent = dirname(dst);
+    if (!assertNoSymlinkPath(parent)?.isDirectory) {
+        ensureDirectorySync(parent, 0o755);
+        assertNoSymlinkPath(parent);
+    }
+    const target = lstatIfPresent(dst);
+    if (target?.isSymbolicLink) throw symlinkRefused(dst);
+    if (target?.isDirectory) throw new Error(`Cannot replace directory with file: ${dst}`);
+    const temp = `${dst}.tmp-${crypto.randomUUID()}`;
+    let written = false;
     try {
         fs.writeFile(temp, bytes);
-        try {
-            fs.rename(temp, dst);
-            committed = true;
-            return;
-        } catch {
-            if (hasContent(dst, bytes)) return;
-        }
-
-        try {
-            fs.rename(dst, backup);
-            parked = true;
-        } catch {
-            // The destination may not exist. Commit still proceeds atomically.
-        }
-
-        try {
-            fs.rename(temp, dst);
-            committed = true;
-        } catch (commitError) {
-            if (parked) {
-                try {
-                    fs.rename(backup, dst);
-                    parked = false;
-                } catch (rollbackError) {
-                    throw new AggregateError(
-                        [commitError, rollbackError],
-                        `Failed to commit ${dst} and restore the previous file`,
-                    );
-                }
-            }
-            throw commitError;
-        }
-    } finally {
-        if (!committed) {
-            try { fs.unlink(temp); } catch { /* absent or already moved */ }
-        }
-        if (committed && parked) {
-            try { fs.unlink(backup); } catch { /* stale backup is safer than losing the commit */ }
-        }
+        written = true;
+        fs.rename(temp, dst);
+    } catch (error) {
+        try { fs.unlink(temp); } catch {}
+        if (!written || !hasExpectedContent(dst, bytes)) throw error;
     }
 }
 
 function walkManagedSourceFiles(
     dir: string,
-    isManagedSource: (path: string) => boolean,
-    skipDirectory: (name: string) => boolean = () => false,
+    managed: RegExp,
+    skipDirectories?: ReadonlySet<string>,
 ): string[] {
     const out: string[] = [];
     const visit = (currentDir: string, prefix: string): void => {
@@ -318,8 +248,8 @@ function walkManagedSourceFiles(
             const stat = fs.lstat(full);
             if (stat.isSymbolicLink) continue;
             if (stat.isDirectory) {
-                if (!skipDirectory(name)) visit(full, rel);
-            } else if (stat.isFile && isManagedSource(rel)) {
+                if (!skipDirectories?.has(name)) visit(full, rel);
+            } else if (stat.isFile && managed.test(rel)) {
                 out.push(rel);
             }
         }
@@ -328,28 +258,10 @@ function walkManagedSourceFiles(
     return out;
 }
 
-function copyTreeIfChanged(srcBase: string, dstBase: string, files: string[]): { copied: number; skip: number } {
-    let copied = 0, skip = 0;
-    for (const rel of files) {
-        const src = join(srcBase, rel);
-        const dst = join(dstBase, rel);
-        const bytes = new Uint8Array(fs.readFile(src));
-        if (hasContent(dst, bytes)) {
-            skip++;
-            continue;
-        }
-        commitFileTransaction(dst, bytes);
-        clearSourceBytecode(dst);
-        log.debug('oxc', () => `  COPY  ${rel}`);
-        copied++;
-    }
-    return { copied, skip };
-}
-
 function pruneStaleManagedFiles(
     dstBase: string,
     sourceFiles: readonly string[],
-    isManagedSource: (path: string) => boolean,
+    managed: RegExp,
 ): number {
     const expected = new Set(sourceFiles.map(toPosixPath));
     let count = 0;
@@ -364,11 +276,11 @@ function pruneStaleManagedFiles(
                 if (st.isSymbolicLink) throw symlinkRefused(full);
                 if (st.isDirectory) {
                     visit(full, rel);
-                } else if (st.isFile && isManagedSource(source) && !expected.has(source)) {
+                } else if (st.isFile && managed.test(source) && !expected.has(source)) {
                     if (unlinkIfPresent(full)) count++;
                 }
             } catch (error) {
-                if (isNotFound(error)) continue;
+                if (hasErrorCode(error, 'ENOENT')) continue;
                 throw error;
             }
         }
@@ -377,15 +289,9 @@ function pruneStaleManagedFiles(
     return count;
 }
 
-function isPolyfillSourceFile(path: string): boolean {
-    return path.endsWith('.ts');
-}
-
-function isHttpPackageSourceFile(path: string): boolean {
-    return path.endsWith('.ts')
-        || path.endsWith('.json')
-        || path.endsWith('.js');
-}
+const POLYFILL_SOURCE = /[.]ts$/;
+const HTTP_SOURCE = /[.](?:ts|js|json)$/;
+const HTTP_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build']);
 
 interface LocalPolyfillSource {
     root: string;
@@ -417,7 +323,7 @@ function findLocalPolyfillSource(start: string): LocalPolyfillSource | null {
                     };
                 }
             } catch (error) {
-                if (!isMissingDirectoryCandidate(error)) throw error;
+                if (!hasErrorCode(error, 'ENOENT') && !hasErrorCode(error, 'ENOTDIR')) throw error;
             }
         }
 
@@ -432,30 +338,16 @@ function findRuntimePolyfillSource(): LocalPolyfillSource | null {
     const fromCwd = findLocalPolyfillSource(os.cwd);
     if (fromCwd?.bun && fromCwd.utils) return fromCwd;
 
-    // A staged development binary is commonly invoked from another project.
-    // Walk from the executable as well so its checkout sources remain usable
-    // even when the current directory has no cno tree of its own.
     const executable = typeof os.exePath === 'string' ? os.exePath.replace(/ \(deleted\)$/, '') : '';
     if (!executable) return fromCwd;
     const fromExecutable = findLocalPolyfillSource(dirname(executable));
     if (fromExecutable?.bun && fromExecutable.utils) return fromExecutable;
-    // Preserve the original diagnostic for an explicitly selected but
-    // incomplete current-directory source tree.
     return fromCwd;
 }
 
-/**
- * Locate a workspace `http/` next to the cno polyfills.
- * source root: <root>/cno/src or <root>/src -> http at <root>/http or sibling.
- */
 function findLocalHttpPackage(sourceRoot: string): { dir: string; version: string } | null {
-    const candidates = [
-        join(sourceRoot, '../../http'),   // cno/src -> repo/http
-        join(sourceRoot, '../http'),      // src -> repo/http
-        join(sourceRoot, '../../../http'),
-    ];
-    for (const candidate of candidates) {
-        const dir = normalize(candidate);
+    for (const relative of ['../../http', '../http', '../../../http']) {
+        const dir = join(sourceRoot, relative);
         try {
             const raw = engine.decodeString(fs.readFile(join(dir, 'package.json')));
             const pkg = JSON.parse(raw) as { name?: string; version?: string };
@@ -466,72 +358,80 @@ function findLocalHttpPackage(sourceRoot: string): { dir: string; version: strin
                 };
             }
         } catch (error) {
-            // Candidate paths include layouts that may not exist. But once a package
-            // file is present, a read or parse failure must not make setup claim a
-            // complete local install.
-            if (isNotFound(error)) continue;
+            if (hasErrorCode(error, 'ENOENT')) continue;
             throw new Error(`Cannot read local @cnojs/http package at ${dir}: ${error}`);
         }
     }
     return null;
 }
 
-/** Keep the npm store package in lockstep with workspace http. */
-interface LocalInstallSummary {
+interface InstallCounts {
     copied: number;
     upToDate: number;
     stale: number;
-    destination: string;
 }
 
-function shortCachePath(path: string): string {
-    return toPosixPath(path).split('/').filter(Boolean).slice(-1)[0] ?? path;
+function formatCounts(counts: InstallCounts): string {
+    return `${counts.copied} copied, ${counts.upToDate} up-to-date, ${counts.stale} stale removed`;
 }
 
-function localInstallDetail(summary: LocalInstallSummary): string {
-    const destination = toPosixPath(summary.destination).split('/').filter(Boolean).slice(-2).join('/');
-    return `${summary.copied} copied, ${summary.upToDate} up-to-date, ${summary.stale} stale removed → …/${destination}`;
+function shortCachePath(path: string, depth = 1): string {
+    return toPosixPath(path).split('/').filter(Boolean).slice(-depth).join('/') || path;
 }
 
-function localInstallOverview(summaries: readonly LocalInstallSummary[], cacheDir: string): string {
-    const total = summaries.reduce((result, summary) => ({
-        copied: result.copied + summary.copied,
-        upToDate: result.upToDate + summary.upToDate,
-        stale: result.stale + summary.stale,
-    }), { copied: 0, upToDate: 0, stale: 0 });
-    return `${summaries.length} phases, ${total.copied} copied, ${total.upToDate} up-to-date, ${total.stale} stale removed → …/${shortCachePath(cacheDir)}`;
-}
+function installLocalTree(srcBase: string, dstBase: string, http: boolean): InstallCounts {
+    const managed = http ? HTTP_SOURCE : POLYFILL_SOURCE;
+    const files = walkManagedSourceFiles(srcBase, managed, http ? HTTP_SKIP_DIRS : undefined);
+    if (!files.length) throw new Error(http ? `@cnojs/http: no files under ${srcBase}` : `No .ts files found in ${srcBase}`);
 
-function installLocalHttpToStore(httpSrc: string, version: string, cacheDir: string, verbose: boolean): LocalInstallSummary {
-    const dstBase = join(cacheDir, 'npm', `@cnojs/http@${version}`);
-    ensureDirectorySync(dstBase, 0o755);
-    const files = walkManagedSourceFiles(
-        httpSrc,
-        isHttpPackageSourceFile,
-        (name) => name === 'node_modules' || name === '.git' || name === 'dist' || name === 'build',
-    );
-    if (files.length === 0) {
-        throw new Error(`@cnojs/http: no files under ${httpSrc}`);
+    let copied = 0;
+    for (const rel of files) {
+        const dst = join(dstBase, rel);
+        const bytes = new Uint8Array(fs.readFile(join(srcBase, rel)));
+        if (hasExpectedContent(dst, bytes)) continue;
+        commitFileTransaction(dst, bytes);
+        clearSourceBytecode(dst);
+        log.debug('setup', () => `  COPY  ${rel}`);
+        copied++;
     }
-    const { copied, skip } = copyTreeIfChanged(httpSrc, dstBase, files);
-    const removed = pruneStaleManagedFiles(dstBase, files, isHttpPackageSourceFile);
-    if (verbose) console.log(`@cnojs/http@${version} store: ${copied} copied, ${skip} up-to-date, ${removed} stale removed → ${dstBase}`);
-    return { copied, upToDate: skip, stale: removed, destination: dstBase };
+    const stale = pruneStaleManagedFiles(dstBase, files, managed);
+    return { copied, upToDate: files.length - copied, stale };
 }
 
-// ── Local: copy .ts files from srcBase → dstBase ────────────────────────────
+async function installLocalSources(source: LocalPolyfillSource, cacheDir: string, reporter?: SetupReporter | null): Promise<string> {
+    unlinkIfPresent(nodePolyfillMarker(cacheDir));
+    const { node, bun, utils } = source;
+    if (!bun) throw new Error(`No Bun polyfill sources found beside ${node}`);
+    if (!utils) throw new Error(`No shared polyfill sources found beside ${node}`);
+    log.debug('setup', () => `Installing from local source: ${source.root}`);
 
-function installLocal(srcBase: string, dstBase: string, label: string, verbose: boolean): LocalInstallSummary {
-    const files = walkManagedSourceFiles(srcBase, isPolyfillSourceFile);
-    if (files.length === 0) throw new Error(`No .ts files found in ${srcBase}`);
-
-    const { copied, skip } = copyTreeIfChanged(srcBase, dstBase, files);
-    const removed = pruneStaleManagedFiles(dstBase, files, isPolyfillSourceFile);
-    if (verbose) console.log(`${label} polyfills: ${copied} copied, ${skip} up-to-date, ${removed} stale removed`);
-    return { copied, upToDate: skip, stale: removed, destination: dstBase };
+    const total = { copied: 0, upToDate: 0, stale: 0 };
+    let phases = 0;
+    const sync = async (label: string, src: string, dst: string, httpVersion?: string) => {
+        const counts = await setupTask(reporter, label, () => installLocalTree(src, dst, httpVersion !== undefined),
+            result => `${formatCounts(result)} → …/${shortCachePath(dst, 2)}`);
+        if (reporter === undefined) {
+            if (httpVersion) console.log(`@cnojs/http@${httpVersion} store: ${formatCounts(counts)} → ${dst}`);
+            else console.log(`${label} polyfills: ${formatCounts(counts)}`);
+        }
+        total.copied += counts.copied;
+        total.upToDate += counts.upToDate;
+        total.stale += counts.stale;
+        phases++;
+    };
+    await sync('Node', node, join(cacheDir, 'node'));
+    await sync('Bun', bun, join(cacheDir, 'bun'));
+    await sync('Shared', utils, join(cacheDir, 'utils'));
+    const http = findLocalHttpPackage(source.root);
+    if (http) {
+        const dst = join(cacheDir, 'npm', `@cnojs/http@${http.version}`);
+        assertNoSymlinkPath(dst);
+        ensureDirectorySync(dst, 0o755);
+        await sync('http store', http.dir, dst, http.version);
+    }
+    writeNodePolyfillMarker(cacheDir, null);
+    return `${phases} phases, ${formatCounts(total)} → …/${shortCachePath(cacheDir)}`;
 }
-
-// ── Remote: fetch .ts files from GitHub into an unpublished tree ────────────
 
 interface RemoteInstall {
     stageRoot: string;
@@ -582,7 +482,7 @@ async function installRemote(cacheDir: string, revision: string, fetchAsync: Fet
     const files = polyfillFiles.map(entry => entry.path.slice('src/'.length));
     log.debug('oxc', () => `Found ${files.length} polyfill files, downloading in batches of 8...`);
 
-    const stageRoot = join(cacheDir, `${SETUP_DOWNLOAD_PREFIX}${revision}-${os.pid ?? 'runtime'}-${Date.now()}-${tempSequence++}`);
+    const stageRoot = join(cacheDir, `${SETUP_DOWNLOAD_PREFIX}${revision}-${crypto.randomUUID()}`);
     assertNoSymlinkPath(stageRoot);
     ensureDirectorySync(stageRoot, 0o755);
     let ok = 0, fail = 0;
@@ -754,7 +654,7 @@ function publishRemoteInstall(cacheDir: string, revision: string, install: Remot
             const files = install.files
                 .filter(path => path.startsWith(prefix))
                 .map(path => path.slice(prefix.length));
-            pruneStaleManagedFiles(join(nextRoot, name), files, isPolyfillSourceFile);
+            pruneStaleManagedFiles(join(nextRoot, name), files, POLYFILL_SOURCE);
         }
         writeNodePolyfillMarker(nextRoot, revision, install.files, install.digest);
 
@@ -816,15 +716,6 @@ function nodePolyfillMarker(cacheDir: string): string {
     return join(cacheDir, 'node', NODE_POLYFILL_MARKER);
 }
 
-function isRegularFile(path: string): boolean {
-    try {
-        assertNoSymlinkPath(path);
-        return fs.lstat(path).isFile;
-    } catch {
-        return false;
-    }
-}
-
 function writeNodePolyfillMarker(cacheDir: string, revision: string | null, files?: readonly string[], digest?: string): void {
     const metadata = {
         version: 3,
@@ -841,8 +732,7 @@ function nodePolyfillsPresent(cacheDir: string): boolean {
         assertNoSymlinkPath(cacheDir);
         if (lstatIfPresent(join(cacheDir, SETUP_PUBLISH_DIR))) return false;
         const marker = nodePolyfillMarker(cacheDir);
-        assertNoSymlinkPath(marker);
-        if (!fs.lstat(marker).isFile) return false;
+        if (!assertNoSymlinkPath(marker)?.isFile) return false;
         const metadata: unknown = JSON.parse(engine.decodeString(fs.readFile(marker)));
         if (!(isRecord(metadata)
             && metadata.version === 3
@@ -856,89 +746,56 @@ function nodePolyfillsPresent(cacheDir: string): boolean {
                 && typeof metadata.digest === 'string'
                 && /^[0-9a-f]{64}$/.test(metadata.digest)
             ))
-            && isRegularFile(join(cacheDir, 'node', 'fs', 'index.ts'))
-            && isRegularFile(join(cacheDir, 'bun', 'index.ts'))
-            && isRegularFile(join(cacheDir, 'bun', 'sqlite', 'index.ts'))
-            && isRegularFile(join(cacheDir, 'utils', 'path.ts')))) return false;
+            && assertNoSymlinkPath(join(cacheDir, 'node', 'fs', 'index.ts'))?.isFile
+            && assertNoSymlinkPath(join(cacheDir, 'bun', 'index.ts'))?.isFile
+            && assertNoSymlinkPath(join(cacheDir, 'bun', 'sqlite', 'index.ts'))?.isFile
+            && assertNoSymlinkPath(join(cacheDir, 'utils', 'path.ts'))?.isFile)) return false;
         if (metadata.source !== 'github') return true;
         const files = metadata.files as string[];
         return files.length > 0
-            && files.every(path => validateRemoteSourcePath(path) && isRegularFile(join(cacheDir, path)))
+            && files.every(path => validateRemoteSourcePath(path) && assertNoSymlinkPath(join(cacheDir, path))?.isFile)
             && sourceTreeDigest(cacheDir, files) === metadata.digest;
     } catch {
         return false;
     }
 }
 
-// ── Entry point ──────────────────────────────────────────────────────────────
+function prepareDestinations(cacheDir: string): void {
+    const destinations = POLYFILL_TREE_NAMES.map(name => join(cacheDir, name));
+    for (const destination of destinations) {
+        assertNoSymlinkPath(destination);
+        assertNoSymlinksInTree(destination);
+    }
+    for (const destination of destinations) ensureDirectorySync(destination, 0o755);
+}
 
 export async function runSetup(flags: Record<string, string | boolean>, reporter?: SetupReporter | null): Promise<void> {
     const cacheDir = resolveCacheDir(flags);
-    const verbose = reporter === undefined;
-    const localSummaries: LocalInstallSummary[] = [];
-    // An explicit revision selects remote installation even inside a checkout.
-    const requestedRevision = flags['polyfill-revision'];
-    const localSrc = requestedRevision === undefined ? findRuntimePolyfillSource() : null;
-    const revision = localSrc ? null : requirePolyfillRevision(requestedRevision ?? bundledPolyfillRevision);
-    const installSources = async (): Promise<number> => {
-        const fetchAsync = localSrc ? null : await loadRemoteFetch();
-        return withSetupLock(cacheDir, async () => {
-            cleanupRemoteDownloads(cacheDir);
-            recoverRemotePublish(cacheDir);
-            const nodeDst = join(cacheDir, 'node');
-            const bunDst = join(cacheDir, 'bun');
-            const utilsDst = join(cacheDir, 'utils');
-            const destinations = [nodeDst, bunDst, utilsDst];
-            for (const destination of destinations) assertNoSymlinkPath(destination);
-            for (const destination of destinations) assertNoSymlinksInTree(destination);
-            for (const destination of destinations) ensureDirectorySync(destination, 0o755);
-
-            let sourceCount = 0;
-            if (localSrc) {
-                // Local workspace refreshes keep the existing per-file transaction
-                // semantics; invalidate readiness before their first live mutation.
-                unlinkIfPresent(nodePolyfillMarker(cacheDir));
-                const { node, bun, utils } = localSrc;
-                if (!bun) throw new Error(`No Bun polyfill sources found beside ${node}`);
-                if (!utils) throw new Error(`No shared polyfill sources found beside ${node}`);
-                log.debug('setup', () => `Installing from local source: ${localSrc.root}`);
-                localSummaries.push(await setupTask(reporter, 'Node', () => installLocal(node, nodeDst, 'Node', verbose), localInstallDetail));
-                localSummaries.push(await setupTask(reporter, 'Bun', () => installLocal(bun, bunDst, 'Bun', verbose), localInstallDetail));
-                localSummaries.push(await setupTask(reporter, 'Shared', () => installLocal(utils, utilsDst, 'Shared', verbose), localInstallDetail));
-                const httpPackage = findLocalHttpPackage(localSrc.root);
-                if (httpPackage) {
-                    log.debug('setup', () => `Syncing @cnojs/http from ${httpPackage.dir}`);
-                    localSummaries.push(await setupTask(reporter, 'http store', () =>
-                        installLocalHttpToStore(httpPackage.dir, httpPackage.version, cacheDir, verbose), localInstallDetail));
-                } else {
-                    log.debug('setup', () => 'Local @cnojs/http package not found beside node source');
-                }
-                writeNodePolyfillMarker(cacheDir, revision);
-            } else {
-                if (verbose) console.log(`Installing Node and Bun polyfills from imzlh/cno@${revision}`);
-                const install = await installRemote(cacheDir, revision!, fetchAsync!, reporter);
-                publishRemoteInstall(cacheDir, revision!, install);
-                sourceCount = install.files.length;
-            }
-
-            if (verbose) {
-                console.log(`Node polyfills ready at: ${nodeDst}`);
-                console.log(`Bun polyfills ready at: ${bunDst}`);
-            }
-            return sourceCount;
+    const requested = flags['polyfill-revision'];
+    const source = requested === undefined ? findRuntimePolyfillSource() : null;
+    if (source) {
+        const overview = await withSetupLock(cacheDir, () => {
+            prepareDestinations(cacheDir);
+            return installLocalSources(source, cacheDir, reporter);
         });
-    };
-    if (localSrc) {
-        await installSources();
-        if (localSummaries.length > 0) {
-            reporter?.collapseRetained?.('Polyfills', localInstallOverview(localSummaries, cacheDir));
-        }
+        reporter?.collapseRetained?.('Polyfills', overview);
+    } else {
+        const revision = requirePolyfillRevision(requested ?? bundledPolyfillRevision);
+        await setupTask(reporter, 'Remote polyfills', async () => {
+            const fetchAsync = await loadRemoteFetch();
+            return withSetupLock(cacheDir, async () => {
+                prepareDestinations(cacheDir);
+                if (reporter === undefined) console.log(`Installing Node and Bun polyfills from imzlh/cno@${revision}`);
+                const install = await installRemote(cacheDir, revision, fetchAsync, reporter);
+                publishRemoteInstall(cacheDir, revision, install);
+                return install.files.length;
+            });
+        }, count => `${count} sources @${revision.slice(0, 12)} → …/${shortCachePath(cacheDir)}/{node,bun,utils}`);
     }
-    else await setupTask(reporter, 'Remote polyfills', async () => {
-        const files = await installSources();
-        return { cacheDir, revision: revision!, files };
-    }, ({ cacheDir: installedCache, revision: installedRevision, files }) =>
-        `${files} sources @${installedRevision.slice(0, 12)} → …/${shortCachePath(installedCache)}/{node,bun,utils}`);
+    if (reporter === undefined) {
+        console.log(`Node polyfills ready at: ${join(cacheDir, 'node')}`);
+        console.log(`Bun polyfills ready at: ${join(cacheDir, 'bun')}`);
+    }
 }
 
 /** Install missing polyfills and refresh caches created for a different build. */
@@ -950,11 +807,7 @@ export async function ensureNodePolyfills(cacheDir?: string, reporter?: SetupRep
     // Symlinks are rejected, not treated as a cache miss that setup may repair.
     assertNoSymlinkPath(nodePolyfillMarker(dir));
     for (const name of POLYFILL_TREE_NAMES) assertNoSymlinkPath(join(dir, name));
-    await withSetupLock(dir, async () => {
-        cleanupRemoteDownloads(dir);
-        recoverRemotePublish(dir);
-    });
-    if (nodePolyfillsPresent(dir)) return;
+    if (await withSetupLock(dir, () => nodePolyfillsPresent(dir))) return;
     log.debug('setup', () => `node polyfills missing or outdated under ${dir}; running setup`);
     await runSetup(flags, reporter);
 }
