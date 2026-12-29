@@ -44,6 +44,9 @@
 - Console-format and TTY probe cleanup preserves the Node parity cases while
   removing redundant temporary subprocess fixtures; the focused pair passes
   2/2.
+- Native child-process sync budgets and timeout ownership now pass the focused
+  Node files together with Bun script/exec coverage, 3/3 after refreshing
+  setup-managed sources.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 
