@@ -240,11 +240,18 @@ Deno.test('CacheWorkflow: automatic JSX freezes and packs local and remote runti
                     cacheFilename(dependency).slice(0, 2), cacheFilename(dependency));
                 mkdirSync(join(dependencyPath, '..'), { recursive: true });
                 writeFileSync(dependencyPath, 'export const suffix = BUILD_SUFFIX;\n');
-                writeFileSync(sourcePath, 'import { suffix } from "./suffix.js"; export const view = <div id={"remote-" + suffix} />;\n');
-            } else {
-                writeFileSync(sourcePath, 'export const view = <div id="jsx" />;\n');
             }
+            const source = remote
+                ? 'import { suffix } from "./suffix.js"; export const view = <div id={"remote-" + suffix} />;\n'
+                : [
+                    'import { jsx as first } from "widget/jsx-runtime";',
+                    'import { jsx as second } from "widget/jsx-runtime";',
+                    'export const view = <div id="jsx" />;',
+                    'export const original = [first("span", { id: "first" }), second("span", { id: "second" })];',
+                ].join('\n');
+            writeFileSync(sourcePath, source);
             const expected = ['div', { id: remote ? 'remote-jsx' : 'jsx' }];
+            const expectedOriginal = remote ? undefined : [['span', { id: 'first' }], ['span', { id: 'second' }]];
             const config = {
                 cacheDir, cachedOnly: true, enableHttp: remote, enableJsr: false,
                 enableNode: false, enableOxc: false, silent: true,
@@ -261,8 +268,14 @@ Deno.test('CacheWorkflow: automatic JSX freezes and packs local and remote runti
                 const mainModule = result.modules.find(module => module.localPath === sourcePath);
                 ok(mainModule, 'entry source was not scanned');
                 const requests = result.scannedRequests.find(item => item.parentSpecPath === mainModule.specPath);
-                ok(requests?.requests.some(request => request.specifier === 'widget/jsx-runtime'),
-                    'generated JSX runtime request was not retained');
+                const runtimeRequests = requests?.requests.filter(request => request.specifier === 'widget/jsx-runtime');
+                strictEqual(runtimeRequests?.length, remote ? 1 : 2);
+                if (!remote) {
+                    deepStrictEqual(runtimeRequests?.map(request => source.slice(request.specifierStart, request.specifierEnd)),
+                        ['"widget/jsx-runtime"', '"widget/jsx-runtime"']);
+                }
+                deepStrictEqual(result.resolutions.filter(edge => edge.parentSpecPath === mainModule.specPath &&
+                    edge.specifier === 'widget/jsx-runtime').map(edge => edge.occurrence), remote ? [1] : [0, 1]);
                 ok(result.modules.some(module => module.localPath === runtime), 'generated JSX runtime was not scanned');
             } finally {
                 application.cleanup();
@@ -273,6 +286,7 @@ Deno.test('CacheWorkflow: automatic JSX freezes and packs local and remote runti
             try {
                 const namespace = await frozen.runtime.evaluateEntry(main, join(directory, '<entry>'));
                 deepStrictEqual(namespace.view, expected);
+                deepStrictEqual(namespace.original, expectedOriginal);
             } finally {
                 frozen.cleanup();
             }
@@ -298,6 +312,7 @@ Deno.test('CacheWorkflow: automatic JSX freezes and packs local and remote runti
                 loadPack(packPath, packed.resolver);
                 const namespace = await packed.runtime.evaluateEntry(manifest.entry, join(directory, '<entry>'));
                 deepStrictEqual(namespace.view, expected);
+                deepStrictEqual(namespace.original, expectedOriginal);
             } finally {
                 packed.cleanup();
             }

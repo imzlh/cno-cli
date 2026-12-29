@@ -383,10 +383,16 @@ export class DepScanner {
                 const generated = typeof output === 'string'
                     ? this.importScanner.scanRequests(output, localPath, 'js', strict)
                     : this.importScanner.scanRequestsBytes(output, localPath, 'js', strict);
+                const staticSpecifiers = new Set<string>();
+                for (const request of original) {
+                    if (request.operation === ModuleOperation.StaticImport && request.specifier !== null) {
+                        staticSpecifiers.add(request.specifier);
+                    }
+                }
                 const additional: StaticImportRequest[] = [];
                 for (const { operation, specifier } of generated) {
                     if (operation === ModuleOperation.StaticImport && specifier !== null &&
-                        !original.some(request => request.operation === operation && request.specifier === specifier)) {
+                        !staticSpecifiers.has(specifier)) {
                         additional.push({ specifier, operation });
                     }
                 }
