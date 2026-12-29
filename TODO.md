@@ -41,6 +41,9 @@
   staged setup sources. Coverage includes duplicate columns, reentrant
   execution, BigInt/return-array mutations, reset, filename lookup, and
   outstanding iterator closure.
+- Console-format and TTY probe cleanup preserves the Node parity cases while
+  removing redundant temporary subprocess fixtures; the focused pair passes
+  2/2.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 
