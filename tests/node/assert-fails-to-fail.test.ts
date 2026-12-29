@@ -1,14 +1,8 @@
-// The load-bearing property of node:assert: an assertion given a failing input
-// MUST throw. An assertion that returns silently converts a red test to green
-// across the whole suite, so this file pins the must-fail behaviour of every
-// assertion function, plus the deepStrictEqual discrimination cases that decide
-// whether two look-alike values are told apart.
-//
-// Every expectation below was measured against real Node v24.18.0.
+// An assertion that returns silently on a failing input converts a red test to
+// green across the whole suite.
 import assert, { strictEqual } from 'node:assert';
 import * as assertNS from 'node:assert';
 
-/** Asserts that `fn` throws an AssertionError. */
 function mustFail(label: string, fn: () => unknown): assert.AssertionError {
     try {
         fn();
@@ -90,8 +84,6 @@ Deno.test({ name: 'assert: 0 and -0 are never conflated', timeout: 10000 }, () =
     mustFail('Float64Array -0 vs 0', () =>
         assert.deepStrictEqual(new Float64Array([-0]), new Float64Array([0])));
 
-    // A -0/0 mismatch must not render as two identical-looking values: the
-    // message is the only thing the developer has to go on.
     if (!zeroMismatch.message.includes('-0')) {
         throw new Error(`-0 must be visible in the message, got: ${JSON.stringify(zeroMismatch.message)}`);
     }
@@ -101,14 +93,12 @@ Deno.test({ name: 'assert: 0 and -0 are never conflated', timeout: 10000 }, () =
 });
 
 Deno.test({ name: 'assert: deepStrictEqual discriminates look-alike values', timeout: 10000 }, () => {
-    // Boxed primitives are never equal to bare ones.
     mustFail('new Number(1) vs 1', () => assert.deepStrictEqual(new Number(1), 1));
     mustFail("new String('a') vs 'a'", () => assert.deepStrictEqual(new String('a'), 'a'));
     mustFail('new Number(1) vs new Number(2)', () =>
         assert.deepStrictEqual(new Number(1), new Number(2)));
     assert.deepStrictEqual(new Number(1), new Number(1));
 
-    // Same content, different prototype.
     mustFail('{} vs null-prototype', () => assert.deepStrictEqual({}, Object.create(null)));
     mustFail('class instance vs plain object', () => {
         class A { x = 1; }
@@ -121,7 +111,6 @@ Deno.test({ name: 'assert: deepStrictEqual discriminates look-alike values', tim
         assert.deepStrictEqual(m, [1]);
     });
 
-    // Typed arrays of different types with identical bytes.
     mustFail('Uint8Array vs Int8Array', () =>
         assert.deepStrictEqual(new Uint8Array([1, 2]), new Int8Array([1, 2])));
     mustFail('Uint8Array vs Uint16Array', () =>
@@ -132,7 +121,6 @@ Deno.test({ name: 'assert: deepStrictEqual discriminates look-alike values', tim
         const buf = new Uint8Array([1]).buffer;
         assert.deepStrictEqual(buf, new DataView(buf));
     });
-    // Bytes matching is necessary but not sufficient — extra own props count.
     mustFail('typed array with an extra own property', () => {
         const a = new Uint8Array([1]);
         const b = new Uint8Array([1]) as Uint8Array & { tag?: number };
@@ -140,12 +128,10 @@ Deno.test({ name: 'assert: deepStrictEqual discriminates look-alike values', tim
         assert.deepStrictEqual(a, b);
     });
 
-    // Date vs number, and differing dates.
     mustFail('Date(0) vs 0', () => assert.deepStrictEqual(new Date(0), 0));
     mustFail('Date(0) vs Date(1)', () => assert.deepStrictEqual(new Date(0), new Date(1)));
     mustFail('Date(0) vs Invalid Date', () => assert.deepStrictEqual(new Date(0), new Date(NaN)));
 
-    // RegExp flags, source and lastIndex.
     mustFail('/a/g vs /a/i', () => assert.deepStrictEqual(/a/g, /a/i));
     mustFail('/a/ vs /b/', () => assert.deepStrictEqual(/a/, /b/));
     mustFail('lastIndex differs', () => {
@@ -155,7 +141,6 @@ Deno.test({ name: 'assert: deepStrictEqual discriminates look-alike values', tim
         assert.deepStrictEqual(r1, r2);
     });
 
-    // Own symbol keys.
     mustFail('own symbol values differ', () => {
         const s = Symbol('s');
         assert.deepStrictEqual({ [s]: 1 }, { [s]: 2 });
@@ -165,14 +150,12 @@ Deno.test({ name: 'assert: deepStrictEqual discriminates look-alike values', tim
         assert.deepStrictEqual({ [s]: 1 }, {});
     });
 
-    // Errors.
     mustFail('Error messages differ', () => assert.deepStrictEqual(new Error('a'), new Error('b')));
     mustFail('TypeError vs RangeError', () =>
         assert.deepStrictEqual(new TypeError('a'), new RangeError('a')));
     mustFail('Error cause differs', () =>
         assert.deepStrictEqual(new Error('x', { cause: 1 }), new Error('x', { cause: 2 })));
 
-    // Types Node can only compare by reference.
     mustFail('two distinct WeakMaps', () => assert.deepStrictEqual(new WeakMap(), new WeakMap()));
     mustFail('two distinct Promises', () =>
         assert.deepStrictEqual(new Promise(() => {}), new Promise(() => {})));
@@ -189,7 +172,6 @@ Deno.test({ name: 'assert: deepStrictEqual compares array length, not just indic
         b.length = 5;
         assert.deepStrictEqual([1, 2, 3], b);
     });
-    // Sparse vs dense: a hole is not an undefined element.
     mustFail('sparse vs dense', () => {
         const sparse = [1];
         sparse[2] = 3;
@@ -207,9 +189,7 @@ Deno.test({ name: 'assert: deepStrictEqual compares array length, not just indic
 });
 
 Deno.test({ name: 'assert: Map and Set entries are matched as multisets', timeout: 10000 }, () => {
-    // The hazard: every left element finds *some* structurally equal right
-    // element, but one right element is reused to satisfy two left elements.
-    // Node reports these unequal.
+    // A matched right element must not be reused for two left elements.
     mustFail('Set{ {x:1}, {x:1} } vs Set{ {x:1}, {x:2} }', () =>
         assert.deepStrictEqual(new Set([{ x: 1 }, { x: 1 }]), new Set([{ x: 1 }, { x: 2 }])));
     mustFail('Set 3-element multiset', () =>
@@ -230,7 +210,6 @@ Deno.test({ name: 'assert: Map and Set entries are matched as multisets', timeou
     mustFail('Set primitives differ', () =>
         assert.deepStrictEqual(new Set([1, 2]), new Set([1, 3])));
 
-    // Equal-but-not-identical object keys still match.
     assert.deepStrictEqual(new Map([[{ a: 1 }, 'v']]), new Map([[{ a: 1 }, 'v']]));
     assert.deepStrictEqual(new Set([{ a: 1 }]), new Set([{ a: 1 }]));
     assert.deepStrictEqual(new Set([NaN]), new Set([NaN]));
@@ -247,9 +226,7 @@ Deno.test({ name: 'assert: cyclic structures compare by cycle shape, without ove
         return first;
     }
 
-    // Back-edges must land at the same depth on both sides. Getting this wrong
-    // either reports differently-shaped cycles as equal or recurses until the
-    // stack overflows — a RangeError in place of the AssertionError.
+    // Back-edges must land at the same depth on both sides.
     mustFail('a.self=a vs b.self={self:b}', () => {
         assert.deepStrictEqual(cycle('self', {}), cycle('self', {}, {}));
     });
@@ -276,7 +253,6 @@ Deno.test({ name: 'assert: cyclic structures compare by cycle shape, without ove
 });
 
 Deno.test({ name: 'assert: deepStrictEqual ignores what Node ignores', timeout: 10000 }, () => {
-    // Non-enumerable properties never make two objects unequal.
     {
         const a = {};
         Object.defineProperty(a, 'hidden', { value: 1, enumerable: false });
@@ -285,18 +261,15 @@ Deno.test({ name: 'assert: deepStrictEqual ignores what Node ignores', timeout: 
         Object.defineProperty(b, 'hidden', { value: 2, enumerable: false });
         assert.deepStrictEqual(a, b);
     }
-    // Property order is not significant.
     assert.deepStrictEqual({ a: 1, b: 2 }, { b: 2, a: 1 });
     mustFail('notDeepStrictEqual on order-only difference', () =>
         assert.notDeepStrictEqual({ a: 1, b: 2 }, { b: 2, a: 1 }));
 
-    // NaN is equal to itself under deepStrictEqual.
     assert.deepStrictEqual(NaN, NaN);
     assert.deepStrictEqual({ a: NaN }, { a: NaN });
     mustFail('notDeepStrictEqual(NaN,NaN)', () => assert.notDeepStrictEqual(NaN, NaN));
     assert.deepStrictEqual(new Float64Array([NaN]), new Float64Array([NaN]));
 
-    // Two Invalid Dates are equal (getTime() is NaN on both).
     assert.deepStrictEqual(new Date(NaN), new Date(NaN));
 });
 
@@ -313,7 +286,6 @@ Deno.test({ name: 'assert: throw-family and remaining assertions fail when they 
         assert.throws(() => { throw new Error('b'); }, () => false));
     mustFail('throws() predicate returns a truthy string', () =>
         assert.throws(() => { throw new Error('boom'); }, () => 'truthy'));
-    // A predicate must return exactly true; undefined is a failure.
     mustFail('throws() predicate returns undefined', () =>
         assert.throws(() => { throw new Error('b'); }, (() => undefined) as unknown as () => boolean));
 
@@ -332,7 +304,6 @@ Deno.test({ name: 'assert: throw-family and remaining assertions fail when they 
     mustFail('fail()', () => assert.fail());
     mustFail("fail('msg')", () => assert.fail('msg'));
 
-    // The strict namespace must use the strict comparisons.
     strictEqual(assert.strict.deepEqual, assert.strict.deepStrictEqual);
     strictEqual(assert.strict.notDeepEqual, assert.strict.notDeepStrictEqual);
     mustFail("strict.equal(1,'1')", () => assert.strict.equal(1, '1'));
@@ -357,7 +328,6 @@ Deno.test({ name: 'assert: rejects and doesNotReject fail when they must', timeo
     await mustFailAsync('doesNotReject() on a rejected promise', () =>
         assert.doesNotReject(Promise.reject(new Error('x'))));
 
-    // These must not throw.
     await assert.rejects(Promise.reject(new TypeError('x')), TypeError);
     await assert.doesNotReject(Promise.resolve(1));
 });
@@ -365,8 +335,6 @@ Deno.test({ name: 'assert: rejects and doesNotReject fail when they must', timeo
 Deno.test({ name: 'assert: CallTracker requires an exact call count', timeout: 10000 }, () => {
     strictEqual(assertNS.CallTracker, assertNS.default.CallTracker);
     strictEqual(Reflect.get(assertNS.strict, 'CallTracker'), assertNS.CallTracker);
-    // Node fails verify() when the wrapper is called *more* often than declared,
-    // not only when it is called too few times.
     const verifyCalls = (expected: number, actual: number): void => {
         const tracker = new assert.CallTracker();
         const wrapped = tracker.calls(() => {}, expected);
@@ -378,7 +346,6 @@ Deno.test({ name: 'assert: CallTracker requires an exact call count', timeout: 1
     mustFail('never called', () => verifyCalls(1, 0));
     verifyCalls(2, 2);
 
-    // report() lists the mismatches without throwing.
     const tracker = new assert.CallTracker();
     tracker.calls(function named() {}, 2);
     const report = tracker.report();
@@ -387,7 +354,6 @@ Deno.test({ name: 'assert: CallTracker requires an exact call count', timeout: 1
     strictEqual(report[0].expected, 2);
     strictEqual(report[0].message,
         'Expected the named function to be executed 2 time(s) but was executed 0 time(s).');
-    // An anonymous callback is reported as 'calls', which is Node's fallback.
     const anon = new assert.CallTracker();
     anon.calls(2);
     strictEqual(anon.report()[0].operator, 'calls');
@@ -403,29 +369,22 @@ Deno.test({ name: 'assert: CallTracker.getCalls records real receivers and argum
 
     const calls = tracker.getCalls(wrapped);
     strictEqual(calls.length, 2);
-    // Placeholder entries would still have the right length, so the arguments
-    // themselves are what matters here.
     assert.deepStrictEqual(calls[0].arguments, [1, 'x']);
     strictEqual(calls[0].thisArg, undefined);
     assert.deepStrictEqual(calls[1].arguments, [2, { deep: true }]);
     assert.deepStrictEqual(calls[1].thisArg, { ctx: 1 });
 
-    // Node freezes the array, each entry, and each arguments list.
     strictEqual(Object.isFrozen(calls), true);
     strictEqual(Object.isFrozen(calls[0]), true);
     strictEqual(Object.isFrozen(calls[0].arguments), true);
 
-    // An untracked function is a TypeError, not an empty array.
     expectType('getCalls on an untracked function', 'ERR_INVALID_ARG_VALUE', () => tracker.getCalls(() => {}));
 
-    // reset(fn) clears only that function's records.
     tracker.reset(wrapped);
     strictEqual(tracker.getCalls(wrapped).length, 0);
 });
 
 Deno.test({ name: 'assert: an Error passed as the message is thrown unchanged', timeout: 10000 }, () => {
-    // Node throws the caller's Error instance rather than wrapping it, so
-    // `catch (e) { e instanceof MyError }` keeps working.
     class MyError extends Error {}
     const sentinel = new MyError('sentinel');
 
@@ -449,8 +408,6 @@ Deno.test({ name: 'assert: an Error passed as the message is thrown unchanged', 
 });
 
 Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', timeout: 10000 }, () => {
-    // The diff block is what a developer reads to locate the difference, so its
-    // shape is worth pinning. Every expected string was measured on Node v24.18.0.
     const diffHeader = 'Expected values to be strictly deep-equal:\n+ actual - expected\n\n';
     strictEqual(
         mustFail('deepStrictEqual differing property', () => assert.deepStrictEqual({ a: 1, b: 2 }, { a: 1, b: 3 })).message,
@@ -462,7 +419,6 @@ Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', tim
         + '  }\n',
     );
 
-    // A key present on only one side is marked without a paired line.
     strictEqual(
         mustFail('deepStrictEqual missing property', () => assert.deepStrictEqual({ a: 1 }, { a: 1, b: 2 })).message,
         diffHeader
@@ -472,7 +428,6 @@ Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', tim
         + '  }\n',
     );
 
-    // Nesting is expanded one property per line, so the diff points at the leaf.
     strictEqual(
         mustFail('deepStrictEqual differing array item', () => assert.deepStrictEqual([1, 2, 3, 4, 5, 6, 7], [1, 2, 3, 9, 5, 6, 7])).message,
         diffHeader
@@ -488,13 +443,11 @@ Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', tim
         + '  ]\n',
     );
 
-    // Short primitives use the terse form rather than a diff block.
     strictEqual(
         mustFail('deepStrictEqual differing primitives', () => assert.deepStrictEqual(1, 2)).message,
         'Expected values to be strictly deep-equal:\n\n1 !== 2\n',
     );
 
-    // Typed arrays and Maps keep their constructor prefix.
     strictEqual(
         mustFail('deepStrictEqual differing typed array bytes', () => assert.deepStrictEqual(new Uint8Array([1, 2]), new Uint8Array([1, 3]))).message,
         diffHeader
@@ -505,13 +458,11 @@ Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', tim
         + '  ]\n',
     );
 
-    // strictEqual on two structurally equal objects says so explicitly.
     strictEqual(
         mustFail('strictEqual distinct objects', () => assert.strictEqual({ a: 1 }, { a: 1 })).message,
         'Values have same structure but are not reference-equal:\n\n{\n  a: 1\n}\n',
     );
 
-    // notDeepStrictEqual shows the single offending value, not a diff.
     strictEqual(
         mustFail('notDeepStrictEqual equal objects', () => assert.notDeepStrictEqual({ a: 1 }, { a: 1 })).message,
         'Expected "actual" not to be strictly deep-equal to:\n\n{\n  a: 1\n}\n',
@@ -519,8 +470,6 @@ Deno.test({ name: 'assert: failed deepStrictEqual prints a structured diff', tim
 });
 
 Deno.test({ name: 'assert: bad arguments raise TypeErrors, not AssertionErrors', timeout: 10000 }, () => {
-    // Measured on Node v24.18.0: a missing operand or a non-function/non-RegExp
-    // argument is a TypeError with a code, which callers branch on.
     expectType('equal with one argument', 'ERR_MISSING_ARGS',
         () => (assert.equal as (a: unknown) => void)(1));
     expectType('deepStrictEqual with one argument', 'ERR_MISSING_ARGS',
