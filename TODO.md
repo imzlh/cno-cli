@@ -47,6 +47,9 @@
 - Native child-process sync budgets and timeout ownership now pass the focused
   Node files together with Bun script/exec coverage, 3/3 after refreshing
   setup-managed sources.
+- CTS prepared-module commits now share one transactional build path and the
+  obsolete internal/node interop bridge files are removed; `pnpm --dir cts run
+  type-check` passes after the cleanup.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 
