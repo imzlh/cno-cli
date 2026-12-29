@@ -77,9 +77,16 @@ Deno.test({
     timeout: 10000,
 }, async () => {
     await withTempDir('worker-fifo-open-teardown', async root => {
-        for (const write of [false, true]) {
-            const fifo = join(root, write ? 'pending-writer.fifo' : 'pending-reader.fifo');
+        for (const testCase of [
+            { name: 'reader', write: false, mode: 0o666, unlink: false },
+            { name: 'writer', write: true, mode: 0o666, unlink: false },
+            { name: 'reader-0400-unlink', write: false, mode: 0o400, unlink: true },
+            { name: 'writer-0200-unlink', write: true, mode: 0o200, unlink: true },
+        ]) {
+            const { write } = testCase;
+            const fifo = join(root, `pending-${testCase.name}.fifo`);
             strictEqual(new Deno.Command('mkfifo', { args: [fifo] }).outputSync().code, 0);
+            Deno.chmodSync(fifo, testCase.mode);
             const workerSource = `
                 self.onmessage = ({ data }) => {
                     const pending = Deno.open(data.path, { read: !data.write, write: data.write });
@@ -116,6 +123,7 @@ Deno.test({
                     if (!blocked) await new Promise(resolve => setTimeout(resolve, 5));
                 }
                 if (!blocked) throw new Error('libuv worker never entered the blocking FIFO open');
+                if (${testCase.unlink ? 'true' : 'false'}) Deno.removeSync(${JSON.stringify(fifo)});
                 worker.terminate();
                 console.log('fifo-open-terminated');
             `;

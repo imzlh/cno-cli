@@ -45,9 +45,9 @@
   bytes) measured OXC cold/warm scans at 150.86/142.35 ms and Sucrase fallback
   at 9.39/9.45 s; capture transform took about 4.14 ms. A decomposed fallback
   run spent 7.95-9.56 s parsing, 0.68-0.75 s extracting imports, and
-  0.76-0.78 s analyzing runtime exports. The bundle was not executed because it
-  references missing external packages; its full graph link and evaluation
-  remain unprofiled.
+  0.76-0.78 s analyzing runtime exports. That checkpoint could not execute the
+  bundle because external packages were missing; a later staged graph run is
+  recorded in the Dec 29 update.
 - Candidate-bearing fallback sources still use Sucrase full parsing with token
   roles and scopes required for ordered imports, shadowed `require`, runtime-export
   analysis, and strict syntax validation. Plain unchanged JavaScript can defer
@@ -64,8 +64,7 @@
   analysis. The isolated parser-count test covers both paths. A 3.63 MB
   `V4Runtime.prepare()` replay dropped instrumented Sucrase parses from one to
   zero; one-shot prepare samples were 8.79s before and 2.59s after. These are
-  single runs; resolver and full graph linking/evaluation for the Playwright
-  bundle remain unprofiled.
+  single runs; that checkpoint did not profile Playwright's full graph.
 - An experimental POSIX FIFO-open cancellation path passed the worker teardown
   regression on Alpine/musl 1.2.6 and preserved the existing FIFO rendezvous
   test, but it created one native thread per `Deno.open()` (about 50 µs extra per
@@ -106,12 +105,45 @@
   external process kills the child. The bounded regression prevents these
   hangs from wedging the test runner but does not close those cases. Keep this
   open until rendezvous and teardown are both correct.
+- A disposable native proof confirmed this Alpine/musl host permits a helper
+  pthread to isolate its fd table with `unshare(CLONE_FILES)`, block in FIFO
+  `open()`, then cancel and join; a successful reader/writer rendezvous also
+  transferred its opened fd with `SCM_RIGHTS` after cancellation, with no parent
+  fd-count increase. The `0400` reader and `0200` writer unlink cases canceled
+  too. This is design evidence only, not a runtime fix; glibc, io_uring, path
+  classification races, and ordinary-open overhead remain unverified.
+- A second disposable POSIX self-exec proof used `posix_spawn`, verified the
+  child entered the blocking `open`, then killed and reaped it. Read-only
+  `0400` and write-only `0200` children remained cancellable after unlink; a
+  successful reader/writer rendezvous transferred its fd through queued
+  `SCM_RIGHTS` after child death. The parent fd count returned to baseline in
+  all cases. This ran only on Alpine/musl and is not integrated into CNO.
+- A disposable `/dev/null` C microbenchmark ran 200,000 open/close iterations
+  across five samples. The guarded `stat` + nonblocking `open` + `fstat` + flag
+  restore path measured 2.02x direct open/close, while `O_PATH` + `fstat` +
+  proc-fd reopen measured 3.06x. These are local syscall-level ratios, not an
+  end-to-end CNO profile, but show that inode pinning has a material ordinary
+  file cost.
+- A direct-thread prototype confirmed that a no-`SA_RESTART` realtime signal
+  sent with `pthread_kill()` interrupts a verified blocked FIFO `open()` with
+  `EINTR` on Alpine/musl. This avoids an active FIFO probe in the experiment;
+  reserving the signal, synchronizing libuv worker identity, glibc, and io_uring
+  behavior remain unverified.
+- The libuv thread-pool path now reserves one internal realtime signal through
+  its signal registry, interrupts only the verified active `UV_FS_OPEN` worker,
+  stops retrying that request's `EINTR`, and keeps ordinary queued cancellation
+  unchanged. A focused native regression covers a blocked FIFO, queued cancel,
+  regular-file worker reuse, and reserved-signal rejection; the four native
+  asyncfs/worker runtime tests pass. The staged Worker regression now covers
+  `0666` reader/writer plus `0400`/`0200` unlink cases in three serial runs.
+  This is validated on Alpine/musl; glibc and a confirmed io_uring open lane
+  remain unverified.
 - A no-OXC full-graph profile of a synthetic 500-module, 1,990-edge DAG ran
   three samples at 636, 731, and 642 ms (median 642 ms). Median `prepareSource`
   time was 342 ms, graph stage/commit 195 ms, and native evaluation 1.05 ms;
   `prefetchAsync` took 449 ms inclusive of preparation and dependency work.
-  This measures the fallback path and is not a prediction for the unexecuted
-  Playwright bundle.
+  This measures the fallback path and is not a prediction for Playwright; the
+  separate staged OXC run is recorded below.
 - The same OXC DAG's prefetch median dropped from 171.1 ms to 142.7 ms after
   removing one promise microtask per static edge (samples: 165.6/171.1/183.1 ms
   before, 142.7/127.4/142.7 ms after). Total OXC graph median moved from about
@@ -126,12 +158,11 @@
   612.02 to 576.50 ms. An isolated graph probe covered rollback and retry,
   repeated occurrences, shared targets, and unknown/deferred requests.
 - ASCII and US-ASCII encoding now uses a code-point fallback when platform
-  iconv does not report unrepresentable output consistently. The rebuilt
-  staged runtime passed focused encode, UTF-16-counting `encodeInto`, and
-  `text.convert` probes, including literal asterisks and surrogate inputs.
-  The native compatibility file still cannot pass end-to-end on this Alpine
-  runtime: its separate GBK encoder case remains unsupported by built-in iconv;
-  do not conflate that gap with the ASCII fix.
+  iconv does not report unrepresentable output consistently. GBK and CP936
+  retain native conversion where available, with a checked GBK mapping fallback
+  and whole-code-point `encodeInto()` writes. The staged circu.js text suite
+  passes all 35 cases, including CP936 Euro mappings and short-buffer boundaries;
+  Windows execution remains unverified.
 - A fresh three-sample comparison of the same DAG with the staged `oxc.so`
   measured fallback totals at 650/760/796 ms and OXC totals at 352/365/428 ms
   (medians 760 ms and 365 ms). Median `prepareSource` was about 371 ms fallback
@@ -158,6 +189,21 @@
 - A fresh root, CNO, and CTS type check passed after the staged rebuild. The
   updated staged binary then passed all 105 CTS test files in five serial
   batches, the task-shell file, and three Inspector evaluation/lifetime files.
+- Sucrase import analysis now preserves ordered requests, `bun:bundle` feature
+  detection, and runtime-export scope facts from one parsed file. The fallback
+  scanner recognizes parenthesized literals and erased TypeScript assertion,
+  `satisfies`, and non-null wrappers; OXC parity covers call spans and unknown
+  expressions. Focused request, transform, and Bun feature tests pass.
+- A staged OXC run loaded the real Playwright package entry and evaluated its
+  browser exports in 2.749 s. It linked 215 graph records and 1,187 edges;
+  instrumented capture took 147 ms for `coreBundle.js` and 155 ms for
+  `utilsBundle.js`, and all 32 graph transactions were collected. This is one
+  cached-worktree sample, not an uncached resolver benchmark.
+- A combined staged run passed 113 of 116 requested files. Its three failures
+  came from placing test `TMPDIR` under the checkout, which made temporary
+  projects inherit the repository manifest. Rerunning the three affected files
+  with an owned `/home/iz/.cache` temp directory passed 3/3; no code change was
+  needed for those results.
 - Node stream, WASI, and worker-lifetime test fixtures now remove temp roots in
   `finally`. Cleaned 56 stale fixture directories and 20 older CNO test/experiment
   temp entries from `/tmp`; the four focused files pass together and leave no
@@ -308,10 +354,10 @@ git -C cno log --oneline 8222720..HEAD
    review before publication.
 5. **Follow-up findings.** `Deno.inspect()` accessor ownership now has
    same- and cross-realm regressions (see the Dec 28 update). Full graph link
-   and evaluation profiling exists for the synthetic DAG; the Playwright
-   bundle's full graph remains unprofiled because its external packages are
-   missing. The page-owned ESM and nested-scroll snapshot issues below belong
-   to eview, not this repository.
+   and evaluation profiling exists for the synthetic DAG and a real Playwright
+   package run (see the Dec 29 update); uncached resolver performance remains
+   unmeasured. The page-owned ESM and nested-scroll snapshot issues below
+   belong to eview, not this repository.
 
 ### Validation on the new host
 
