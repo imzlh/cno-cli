@@ -9,6 +9,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { withTempDir } from '../_helpers/temp.ts';
 
+const nativeAsyncFs = import.meta.use('asyncfs');
+
 const readFile = promisify(fs.readFile);
 const writeFile = promisify(fs.writeFile);
 const appendFile = promisify(fs.appendFile);
@@ -878,6 +880,79 @@ Deno.test('fs upstream: glob supports sync callback and async iterator forms', (
     }
     ok(visited.includes(join('src', 'nested', 'c.ts')));
     ok(!visited.includes(join('src', 'b.js')));
+
+    const readDirDescriptor = Object.getOwnPropertyDescriptor(nativeAsyncFs, 'readDir')!;
+    const originalReadDir = nativeAsyncFs.readDir;
+    try {
+        for (const boundary of ['return', 'throw', 'exhaust', 'exclude', 'read', 'close', 'unstarted', 'finite', 'recursive'] as const) {
+            let reads = 0;
+            let closes = 0;
+            let active = 0;
+            const failure = new Error(`glob ${boundary}`);
+            Object.defineProperty(nativeAsyncFs, 'readDir', {
+                ...readDirDescriptor,
+                async value(target: string) {
+                    strictEqual(active++, 0);
+                    const handle = await originalReadDir(target);
+                    const next = handle.next.bind(handle);
+                    const close = handle.close.bind(handle);
+                    handle.next = () => {
+                        if (++reads === 2 && boundary === 'read') throw failure;
+                        return next();
+                    };
+                    handle.close = async () => {
+                        closes++;
+                        await close();
+                        active--;
+                        if (boundary === 'close') throw failure;
+                    };
+                    return handle;
+                },
+            });
+            const pattern = boundary === 'finite' ? ['*/*', '*/*'] : boundary === 'recursive' ? '**/*' : '*';
+            const iterator = fsp.glob(pattern, {
+                cwd: join(root, 'src'),
+                withFileTypes: true,
+                exclude: boundary === 'exclude' ? () => { throw failure; } : undefined,
+            });
+            try {
+                if (boundary === 'unstarted') {
+                    await iterator.return();
+                    strictEqual(reads, 0);
+                } else if (boundary === 'finite' || boundary === 'recursive') {
+                    const names: string[] = [];
+                    for await (const entry of iterator) names.push(entry.name);
+                    deepStrictEqual(names.sort(), boundary === 'finite' ? ['c.ts'] : ['a.ts', 'b.js', 'c.ts', 'nested']);
+                } else if (boundary === 'exclude') {
+                    await rejects(iterator.next(), error => error === failure);
+                } else {
+                    const first = await iterator.next();
+                    ok(!first.done);
+                    strictEqual(reads, 1);
+                    strictEqual(active, 1);
+                    strictEqual(closes, 0);
+                    const name = first.value.name;
+                    if (boundary === 'throw') await rejects(iterator.throw(failure), error => error === failure);
+                    else if (boundary === 'read') await rejects(iterator.next(), error => error === failure);
+                    else if (boundary === 'close') await rejects(iterator.return(), error => error === failure);
+                    else if (boundary === 'exhaust') {
+                        const names = [name];
+                        for await (const entry of iterator) names.push(entry.name);
+                        deepStrictEqual(names.sort(), ['a.ts', 'b.js', 'nested']);
+                        strictEqual(reads, 4);
+                    } else await iterator.return();
+                    strictEqual(first.value.name, name);
+                    strictEqual(first.value.parentPath, join(root, 'src'));
+                }
+                strictEqual(active, 0);
+                strictEqual(closes, boundary === 'unstarted' ? 0 : boundary === 'finite' ? 4 : boundary === 'recursive' ? 2 : 1);
+            } finally {
+                await iterator.return();
+            }
+        }
+    } finally {
+        Object.defineProperty(nativeAsyncFs, 'readDir', readDirDescriptor);
+    }
 
     const typedMatches = fs.globSync('src/**/*', { cwd: root, withFileTypes: true });
     ok(typedMatches.every(entry => entry instanceof fs.Dirent));
