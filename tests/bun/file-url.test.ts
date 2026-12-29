@@ -111,6 +111,11 @@ Deno.test('bun: file URL conversions reject invalid inputs and encoded separator
     for (const url of ['file://localhost:80/a', 'file://user@localhost/a', 'file://bad host/a', 'file://[broken/a']) {
         throws(() => fileURLToPath(url), { name: 'TypeError', code: 'ERR_INVALID_URL_SCHEME' });
     }
+    const credentials = new URL('https://:credential@localhost/a');
+    credentials.protocol = 'file:';
+    if (credentials.protocol === 'file:') {
+        throws(() => fileURLToPath(credentials), { name: 'TypeError', code: 'ERR_INVALID_URL_SCHEME' });
+    }
     if (Deno.build.os !== 'windows') {
         for (const url of ['file://host/a%2f', 'file://host/%ff', 'file:\\\\host\\a']) {
             throws(() => fileURLToPath(url), { name: 'TypeError', code: 'ERR_INVALID_FILE_URL_HOST' });
