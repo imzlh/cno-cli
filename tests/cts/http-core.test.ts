@@ -794,6 +794,15 @@ Deno.test('http: streaming and one-shot content codings share output limit and c
         const decode = createDecompressor(coding, 7)!;
         strictEqual(dec(decode(wire)), 'payload', coding);
         throws(() => decode(wire), /exceeds/);
+        const exact = new StreamingDecompressor(coding, 7);
+        strictEqual(dec(concat([exact.decompress(wire.subarray(0, -2)),
+            exact.decompress(wire.subarray(-2)), exact.finish()])), 'payload', coding);
+        if (coding === 'br') {
+            const complete = new StreamingDecompressor(coding, 7);
+            strictEqual(dec(complete.decompress(wire)), 'payload');
+            throws(() => complete.decompress(enc('trailing')), /Brotli decompress stream already finished/);
+            strictEqual(complete.isActive, false);
+        }
         const reader = new StreamingDecompressor(coding, 6);
         throws(() => {
             reader.decompress(wire.subarray(0, -2));
@@ -803,6 +812,8 @@ Deno.test('http: streaming and one-shot content codings share output limit and c
         strictEqual(reader.isActive, false);
         const empty = new StreamingCompressor(coding).finish();
         strictEqual(decode(empty).length, 0);
+        strictEqual(createDecompressor(coding, 0)!(empty).length, 0);
+        throws(() => createDecompressor(coding, 0)!(wire), /exceeds/);
         throws(() => createDecompressor(coding)!(wire.subarray(0, -1)));
     }
 

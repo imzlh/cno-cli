@@ -1,4 +1,4 @@
-import { ok, strictEqual, throws } from 'node:assert';
+import { ok, rejects, strictEqual, throws } from 'node:assert';
 import * as zlib from 'node:zlib';
 import { collectOutput } from '../_helpers/node-stream';
 
@@ -77,7 +77,7 @@ Deno.test('zlib: decompressor bytesWritten counts compressed input bytes', async
 
 const BIG = zlib.gzipSync(Buffer.alloc(100000, 0x61));
 
-Deno.test('zlib: maxOutputLength applies to convenience methods', () => {
+Deno.test('zlib: maxOutputLength applies to convenience methods', async () => {
     // Under the limit: fine.
     strictEqual(zlib.gunzipSync(BIG, { maxOutputLength: 100000 }).length, 100000);
     strictEqual(zlib.gunzipSync(BIG, { maxOutputLength: 100001 }).length, 100000);
@@ -88,5 +88,30 @@ Deno.test('zlib: maxOutputLength applies to convenience methods', () => {
             code: 'ERR_BUFFER_TOO_LARGE',
             message: `Cannot create a Buffer larger than ${max} bytes`,
         });
+    }
+    for (const [encode, decode, decodeAsync] of [
+        [zlib.gzipSync, zlib.gunzipSync, zlib.gunzip],
+        [zlib.deflateSync, zlib.inflateSync, zlib.inflate],
+        [zlib.deflateRawSync, zlib.inflateRawSync, zlib.inflateRaw],
+    ] as const) {
+        const wire = encode(Buffer.from('payload'));
+        strictEqual(decode(wire, { maxOutputLength: NaN }).toString(), 'payload');
+        strictEqual(decode(wire, { maxOutputLength: 7.5 }).toString(), 'payload');
+        const limited = { code: 'ERR_BUFFER_TOO_LARGE', message: 'Cannot create a Buffer larger than 6.5 bytes' };
+        throws(() => decode(wire, { maxOutputLength: 6.5 }), limited);
+        await rejects(new Promise((resolve, reject) => {
+            decodeAsync(wire, { maxOutputLength: 6.5 }, (error, output) => error ? reject(error) : resolve(output));
+        }), limited);
+    }
+    const members = Buffer.concat([zlib.gzipSync('first'), zlib.gzipSync('second'), zlib.gzipSync('')]);
+    for (const [decode, decodeAsync] of [[zlib.gunzipSync, zlib.gunzip], [zlib.unzipSync, zlib.unzip]] as const) {
+        const exact = decode(members, { maxOutputLength: 11, info: true });
+        strictEqual(exact.buffer.toString(), 'firstsecond');
+        strictEqual(exact.engine.bytesWritten, members.byteLength);
+        const limited = { code: 'ERR_BUFFER_TOO_LARGE', message: 'Cannot create a Buffer larger than 10 bytes' };
+        throws(() => decode(members, { maxOutputLength: 10 }), limited);
+        await rejects(new Promise((resolve, reject) => {
+            decodeAsync(members, { maxOutputLength: 10 }, (error, output) => error ? reject(error) : resolve(output));
+        }), limited);
     }
 });
