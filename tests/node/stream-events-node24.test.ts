@@ -134,23 +134,34 @@ Deno.test('node24 stream: isErrored distinguishes normal completion from failure
     strictEqual(isErrored(failed), true);
 });
 
-Deno.test('node24 stream: synchronous write callbacks run after write returns', async () => {
-    const order: string[] = [];
-    const writable = new Writable({
-        write(_chunk, _encoding, callback) {
-            order.push('write');
-            callback();
-        },
-    });
-
-    order.push('before');
-    writable.write('x', () => order.push('callback'));
-    order.push('after');
-    deepStrictEqual(order, ['before', 'write', 'after']);
-    // Node defers the write callback via process.nextTick, which is not drained
-    // by a single microtask turn; assert on the macrotask boundary instead.
-    await new Promise((resolve) => setImmediate(resolve));
-    deepStrictEqual(order, ['before', 'write', 'after', 'callback']);
+Deno.test('node24 stream: synchronous reentrant writes preserve error and completion order', async () => {
+    for (const failure of [null, new Error('outer write failed')]) {
+        const order: string[] = [];
+        const record = (name: string) => (error?: Error | null) => {
+            strictEqual(error, failure);
+            order.push(name);
+        };
+        const sink = new Writable({
+            write(chunk, _encoding, callback) {
+                order.push(`write:${chunk}`);
+                if (String(chunk) === 'outer') sink.write('inner', record('inner'));
+                callback(failure);
+            },
+        });
+        sink.on('error', record('error'));
+        sink.on('finish', () => order.push('finish'));
+        sink.on('close', () => order.push('close'));
+        sink.write('outer', record('outer'));
+        order.push('returned');
+        strictEqual(sink.end(record('end')), sink);
+        process.nextTick(() => order.push('tick'));
+        await new Promise(resolve => setImmediate(resolve));
+        deepStrictEqual(order, failure
+            ? ['write:outer', 'returned', 'outer', 'inner', 'end', 'tick', 'error', 'close']
+            : ['write:outer', 'write:inner', 'returned', 'inner', 'outer', 'tick', 'end', 'finish', 'close']);
+        strictEqual(sink.writableLength, 0);
+        strictEqual(sink.destroyed, true);
+    }
 });
 
 Deno.test('node24 stream: destroying an active write separates I/O and queued callback errors', async () => {
@@ -211,41 +222,32 @@ Deno.test('node24 stream: destroying an active write separates I/O and queued ca
     }
 });
 
-Deno.test('node24 stream: autoDestroy closes a completed Writable by default', async () => {
+Deno.test('node24 stream: corked writev counts undecoded strings and byte views before drain', async () => {
     const order: string[] = [];
-    const writable = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
-    writable.on('finish', () => order.push('finish'));
-    writable.on('close', () => order.push('close'));
-    strictEqual(writable.end('done'), writable, 'end must return this');
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    deepStrictEqual(order, ['finish', 'close']);
-    strictEqual(writable.destroyed, true);
-});
-
-Deno.test('node24 stream: corked writes use writev and drain before callbacks', async () => {
-    const order: string[] = [];
-    const writable = new Writable({
-        highWaterMark: 1,
-        write(_chunk, _encoding, callback) { callback(); },
+    const sink = new Writable({
+        highWaterMark: 3,
+        decodeStrings: false,
         writev(chunks, callback) {
-            order.push(`writev:${chunks.length}`);
+            order.push('writev');
+            deepStrictEqual(chunks.map(({ chunk, encoding }) => [String(chunk), encoding]), [
+                ['💡', 'latin1'], ['b', 'buffer'],
+            ]);
             callback();
         },
     });
-    writable.on('drain', () => order.push('drain'));
-    writable.cork();
-    strictEqual(writable.write('a', () => order.push('a')), false);
-    strictEqual(writable.write('b', () => order.push('b')), false);
-    strictEqual(writable.writableNeedDrain, true);
-    writable.uncork();
-    deepStrictEqual(order, ['writev:2']);
-    // 'drain' and the per-write callbacks are nextTick-deferred in Node, so they
-    // are not visible after a single microtask turn.
-    await new Promise((resolve) => setImmediate(resolve));
-
-    deepStrictEqual(order, ['writev:2', 'drain', 'a', 'b']);
-    strictEqual(writable.writableLength, 0);
-    strictEqual(writable.writableNeedDrain, false);
+    sink.setDefaultEncoding('latin1');
+    sink.on('drain', () => order.push('drain'));
+    sink.cork();
+    strictEqual(sink.write('💡', () => order.push('text')), true);
+    strictEqual(sink.write(Uint8Array.of(98), () => order.push('bytes')), false);
+    strictEqual(sink.writableLength, 3);
+    strictEqual(sink.writableNeedDrain, true);
+    sink.uncork();
+    deepStrictEqual(order, ['writev']);
+    await new Promise(resolve => setImmediate(resolve));
+    deepStrictEqual(order, ['writev', 'drain', 'text', 'bytes']);
+    strictEqual(sink.writableLength, 0);
+    strictEqual(sink.writableNeedDrain, false);
 });
 
 Deno.test('node24 stream: ending a corked stream respects destruction and synchronous write failures', async () => {

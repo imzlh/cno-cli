@@ -1,28 +1,20 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 import { once } from 'node:events';
-import { Readable, Writable, Duplex, Transform, PassThrough, pipeline, compose, getDefaultHighWaterMark, setDefaultHighWaterMark, isDisturbed, isReadable } from 'node:stream';
+import { Stream, Readable, Writable, Duplex, Transform, PassThrough, pipeline, compose, getDefaultHighWaterMark, setDefaultHighWaterMark, isDisturbed, isReadable } from 'node:stream';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { collectOutput } from '../_helpers/node-stream';
+import { withTimeout } from '../_helpers/timeout';
 
-// --- 1. isDisturbed reflects consumption state --------------------------------
-
-Deno.test('stream: isDisturbed false before consumption, true after data', async () => {
-    const r = new Readable({ read() { this.push('x'); this.push(null); } });
-    ok(!isDisturbed(r), 'fresh readable is not disturbed');
-    await new Promise<void>((resolve) => r.on('data', () => resolve()));
-    ok(isDisturbed(r), 'readable is disturbed after data event');
+Deno.test('stream: consumption disturbs a readable and EOF ends it', async () => {
+    const source = new Readable({ read() { this.push('x'); this.push(null); } });
+    ok(isReadable(source));
+    ok(!isDisturbed(source));
+    const ended = once(source, 'end');
+    await once(source, 'data');
+    ok(isDisturbed(source));
+    await ended;
+    ok(!isReadable(source));
 });
-
-// --- 2. isReadable true only while not ended --------------------------------
-
-Deno.test('stream: isReadable true while open, false after null push', async () => {
-    const r = new Readable({ read() { this.push('a'); this.push(null); } });
-    ok(isReadable(r), 'readable before end');
-    r.resume();
-    await new Promise<void>((resolve) => r.on('end', () => resolve()));
-    ok(!isReadable(r), 'readable after end is not readable');
-});
-
-// --- 3. compose chains two transforms --------------------------------------
 
 Deno.test('stream: compose chains transforms and preserves their trailing flush output', async () => {
     const upper = new Transform({
@@ -42,8 +34,6 @@ Deno.test('stream: compose chains transforms and preserves their trailing flush 
 Deno.test('stream: compose requires at least two streams', () => {
     throws(() => compose(new PassThrough()));
 });
-
-// --- 4. pipeline with async callback rejects on dest error -----------------
 
 Deno.test('stream: pipeline callback receives error on transform failure', async () => {
     const src = Readable.from(['x']);
@@ -142,7 +132,7 @@ Deno.test('stream: teardown keeps the original failure and emits at most one err
                 events.push('end');
             });
             completeWrite?.();
-            await new Promise(resolve => setImmediate(resolve));
+            await nextTurn();
             strictEqual(stream.errored, failure);
             deepStrictEqual(events, pending
                 ? ['write', 'final', 'end', 'destroy:stream failed', 'error', 'close']
@@ -150,8 +140,6 @@ Deno.test('stream: teardown keeps the original failure and emits at most one err
         }
     }
 });
-
-// --- 5. Readable.from yields chunks ----------------------------------------
 
 Deno.test('stream: Readable.from emits Buffer as one binary chunk', async () => {
     const r = Readable.from(Buffer.from('abc'));
@@ -190,16 +178,11 @@ Deno.test('stream: Readable.from unwraps only sync iterator values and closes th
 });
 
 Deno.test('stream: Writable.end callback fires when already ended', async () => {
-    const calls: string[] = [];
-    const w = new Writable({ write(_c, _e, cb) { cb(); } });
-    w.end('data', () => calls.push('first'));
-    await new Promise((r) => setTimeout(r, 20));
-    w.end(() => calls.push('second'));
-    await new Promise((r) => setTimeout(r, 20));
-    strictEqual(calls.join(','), 'first,second');
+    const target = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+    await new Promise<void>(resolve => target.end('data', resolve));
+    const failure = await new Promise<NodeJS.ErrnoException>(resolve => target.end(resolve));
+    strictEqual(failure.code, 'ERR_STREAM_ALREADY_FINISHED');
 });
-
-// --- 9. getDefaultHighWaterMark follows upstream defaults -----------------
 
 Deno.test('stream: default highWaterMark matches byte and object mode defaults', () => {
     const expectedByteMode = process.platform === 'win32' ? 16 * 1024 : 64 * 1024;
@@ -226,8 +209,6 @@ Deno.test('stream: setDefaultHighWaterMark affects newly constructed streams', (
     }
 });
 
-// --- 11. Readable.from async iterable surfaces iterator errors -------------
-
 Deno.test('stream: Readable.from propagates async iterable errors after yielded chunks', async () => {
     const r = Readable.from((async function* () {
         yield 'a';
@@ -247,7 +228,7 @@ Deno.test('stream: Readable.from propagates async iterable errors after yielded 
     strictEqual(chunks.join(''), 'a');
     ok(err, 'iterator error must surface to the consumer');
     strictEqual(err!.message, 'boom');
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await nextTurn();
     strictEqual(errorEvents, 1, 'iterator error must be emitted exactly once');
 });
 
@@ -319,10 +300,7 @@ for (const [name, outcome] of [
             readable.destroy(new Error('stop'));
         }
         if (outcome === 'late-rejected') next.reject(new Error('late-next-failure'));
-        await Promise.race([
-            closed,
-            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('destroy timed out')), 1000)),
-        ]);
+        await withTimeout(closed, 1000, 'destroy');
         deepStrictEqual(calls, ['next', outcome === 'rejected' ? 'throw:next-failure' : 'throw:stop']);
     });
 }
@@ -399,19 +377,408 @@ Deno.test('stream: Readable.from preserves destroy hooks and combines cleanup er
     deepStrictEqual(events, ['hook:destroy-reason', 'cleanup-start', 'cleanup-end', 'error', 'close']);
 });
 
-// --- 12. unpipe emits on the destination with the original source ---------
+Deno.test('stream: unpipe releases one connection at a time on a shared destination', async () => {
+    const first = new Readable({ read() {} });
+    const second = new Readable({ read() {} });
+    const output: string[] = [];
+    const sink = new Writable({
+        highWaterMark: 1,
+        write(chunk, _encoding, callback) {
+            output.push(String(chunk));
+            callback();
+        },
+    });
+    const events: string[] = [];
+    const observe = (phase: string) => (source: Readable) => {
+        const name = source === first ? 'first' : 'second';
+        events.push(`${phase}:${name}:${source.listenerCount('data')}`);
+    };
+    sink.cork();
+    sink.on('unpipe', observe('before'));
+    first.pipe(sink);
+    first.pipe(sink);
+    second.pipe(sink);
+    sink.on('unpipe', observe('after'));
+    first.push('a');
+    second.push('b');
+    await nextTurn();
+    first.unpipe(sink);
+    strictEqual(sink.listenerCount('drain'), 2);
+    first.unpipe();
+    strictEqual(sink.listenerCount('drain'), 1);
+    second.push('c');
+    sink.uncork();
+    await nextTurn();
+    second.unpipe(sink);
+    strictEqual(sink.listenerCount('drain'), 0);
+    strictEqual(sink.listenerCount('error'), 0);
+    deepStrictEqual(output, ['a', 'a', 'b', 'c']);
+    deepStrictEqual(events, [
+        'before:first:2', 'after:first:1',
+        'before:first:1', 'after:first:0',
+        'before:second:1', 'after:second:0',
+    ]);
+    first.destroy();
+    second.destroy();
+    sink.destroy();
+});
 
-Deno.test('stream: unpipe emits on the destination with the original source', () => {
-    const src = Readable.from(['x']);
-    const dst = new PassThrough();
-    const seen: unknown[] = [];
+Deno.test('stream: legacy pipe resumes on drain and releases both sides on premature close', async () => {
+    const events: string[] = [];
+    const source = Object.assign(new Stream(), {
+        readable: true,
+        pause() { events.push('pause'); },
+        resume() { events.push('resume'); },
+    });
+    const sink = new Writable({
+        highWaterMark: 1,
+        writev(entries, callback) {
+            for (const entry of entries) events.push(String(entry.chunk));
+            callback();
+        },
+    });
+    Object.defineProperty(sink, 'prependListener', { value: undefined });
+    sink.on('finish', () => events.push('finish'));
+    sink.on('close', () => events.push('close'));
+    sink.cork();
+    source.pipe(sink);
+    source.emit('data', 'payload');
+    sink.uncork();
+    await nextTurn();
+    source.emit('close');
+    await nextTurn();
+    deepStrictEqual(events, ['pause', 'payload', 'resume', 'close']);
+    strictEqual(source.listenerCount('data'), 0);
+    strictEqual(source.listenerCount('error'), 0);
+    strictEqual(sink.listenerCount('drain'), 0);
+    strictEqual(sink.listenerCount('error'), 0);
+});
 
-    dst.on('unpipe', stream => seen.push(stream));
-    src.pipe(dst);
-    src.unpipe(dst);
+Deno.test('stream: each blocked pipe must drain or disconnect before reading resumes', async () => {
+    for (const [release, expected] of [
+        ['drain', []],
+        ['unpipe', ['unpipe']],
+        ['finish', ['finish', 'unpipe']],
+        ['close', ['close', 'unpipe']],
+        ['error', ['unpipe', 'error']],
+    ] as const) {
+        const source = new Readable({ objectMode: true, read() {} });
+        const received: number[] = [];
+        const events: string[] = [];
+        const failure = new Error('write failed');
+        const first = new Writable({
+            objectMode: true,
+            highWaterMark: 1,
+            write(value, _encoding, callback) {
+                received.push(value);
+                callback();
+            },
+        });
+        const second = new Writable({
+            objectMode: true,
+            highWaterMark: 1,
+            autoDestroy: false,
+            write(_value, _encoding, callback) {
+                callback(release === 'error' ? failure : null);
+            },
+        });
+        for (const name of ['finish', 'close', 'unpipe']) second.on(name, () => events.push(name));
+        second.on('error', error => {
+            strictEqual(error, failure);
+            events.push('error');
+        });
+        first.cork();
+        second.cork();
+        source.pipe(first);
+        source.pipe(second);
+        source.push(1);
+        source.push(2);
+        await nextTurn();
+        strictEqual(first.writableLength, 1);
+        strictEqual(second.writableLength, 1);
 
-    strictEqual(seen.length, 1);
-    strictEqual(seen[0], src);
+        first.uncork();
+        await nextTurn();
+        deepStrictEqual(received, [1], release);
+        strictEqual(second.writableLength, 1);
+        strictEqual(source.readableLength, 1);
+
+        if (release === 'unpipe') source.unpipe(second);
+        else if (release === 'finish') second.end();
+        else if (release === 'close') second.destroy();
+        else second.uncork();
+        await nextTurn();
+        deepStrictEqual(received, [1, 2], release);
+        deepStrictEqual(events, expected, release);
+        source.destroy();
+        first.destroy();
+        second.destroy();
+    }
+});
+
+Deno.test('stream: a new chunk replaces the previous set of blocked pipes', async () => {
+    const source = new Readable({ read() {} });
+    const pending: Array<() => void> = [];
+    const first = new Writable({
+        highWaterMark: 4,
+        write(_chunk, _encoding, callback) { pending.push(callback); },
+    });
+    const second = new PassThrough({ highWaterMark: 1 });
+    let output = '';
+    second.on('data', chunk => { output += chunk; });
+    first.write('pre');
+    source.pipe(first);
+    source.pipe(second);
+    source.push('a');
+    source.push('b');
+    source.push('c');
+    await nextTurn();
+    strictEqual(output, 'a');
+    strictEqual(first.writableLength, 4);
+
+    pending.shift()!();
+    second.cork();
+    source.read(1);
+    strictEqual(first.writableLength, 2);
+    strictEqual(second.writableLength, 1);
+    second.uncork();
+    await nextTurn();
+    strictEqual(output, 'abc');
+    strictEqual(first.writableLength, 3);
+    source.unpipe();
+    while (pending.length) pending.shift()!();
+    source.destroy();
+    first.destroy();
+    second.destroy();
+});
+
+Deno.test('stream: unpipe during write cannot block a surviving pipe or discard later data', async () => {
+    const source = new PassThrough({ objectMode: true });
+    const received: number[] = [];
+    const removed = new Writable({
+        objectMode: true,
+        highWaterMark: 1,
+        write(_value, _encoding, callback) {
+            source.unpipe(this);
+            setImmediate(callback);
+        },
+    });
+    const remaining = new Writable({
+        objectMode: true,
+        write(value, _encoding, callback) {
+            received.push(value);
+            callback();
+        },
+    });
+    source.pipe(removed);
+    source.pipe(remaining);
+    source.write(1);
+    source.write(2);
+    await nextTurn();
+    deepStrictEqual(received, [1, 2]);
+    remaining.end();
+    await nextTurn();
+    source.write(3);
+    strictEqual(source.isPaused(), true);
+    strictEqual(source.read(), 3);
+    removed.destroy();
+    source.destroy();
+});
+
+Deno.test('stream: synchronous destination write errors destroy only that pipe', async () => {
+    const source = new Readable({ objectMode: true, read() {} });
+    const bytes = new Writable();
+    const events: string[] = [];
+    bytes.on('unpipe', () => events.push('unpipe'));
+    bytes.on('error', (error: NodeJS.ErrnoException) => {
+        strictEqual(error.code, 'ERR_INVALID_ARG_TYPE');
+        events.push('error');
+    });
+    bytes.on('close', () => events.push('close'));
+    const failure = new Error('destination rejected object');
+    const errors: Error[] = [];
+    const rejected = new Writable({
+        objectMode: true,
+        autoDestroy: false,
+        write() { throw failure; },
+    });
+    rejected.on('error', error => errors.push(error));
+    const values: number[] = [];
+    const surviving = new Writable({
+        objectMode: true,
+        highWaterMark: 1,
+        write(value: number, _encoding, callback) {
+            values.push(value);
+            callback();
+        },
+    });
+
+    surviving.cork();
+    source.pipe(bytes);
+    source.pipe(rejected);
+    source.pipe(surviving);
+    source.push(1);
+    source.push(2);
+    await nextTurn();
+
+    deepStrictEqual(events, ['unpipe', 'error', 'close']);
+    strictEqual(bytes.destroyed, true);
+    strictEqual(errors.length, 1);
+    strictEqual(errors[0], failure);
+    strictEqual(rejected.destroyed, true);
+    strictEqual(source.listenerCount('data'), 1);
+    strictEqual(surviving.writableLength, 1);
+    strictEqual(source.readableLength, 1);
+    surviving.uncork();
+    await nextTurn();
+    deepStrictEqual(values, [1, 2]);
+
+    source.destroy();
+    surviving.destroy();
+});
+
+Deno.test('stream: destination errors unpipe across the process stream boundary', () => {
+    const source = new Readable({ read() {} });
+    const failure = new Error('destination failed');
+    const errors: Error[] = [];
+    const destination = process.stderr;
+    const onError = (error: Error) => {
+        strictEqual(source.listenerCount('data'), 0);
+        errors.push(error);
+    };
+    destination.on('error', onError);
+    try {
+        source.pipe(destination, { end: false });
+        destination.emit('error', failure);
+        strictEqual(errors.length, 1);
+        strictEqual(errors[0], failure);
+    } finally {
+        destination.removeListener('error', onError);
+        source.destroy();
+    }
+});
+
+Deno.test('stream: pipe does not swallow unhandled destination errors', async () => {
+    for (const autoDestroy of [true, false]) {
+        const source = new Readable({ read() {} });
+        const destination = new Writable({ autoDestroy });
+        const failure = new Error('unhandled destination error');
+        source.pipe(destination);
+        if (autoDestroy) {
+            destination.emit('error', failure);
+        } else {
+            throws(() => destination.emit('error', failure), (error: unknown) => error === failure);
+        }
+        strictEqual(source.listenerCount('data'), 0);
+        strictEqual(destination.listenerCount('error'), 0);
+        strictEqual(destination.errored, failure);
+        strictEqual(destination.destroyed, autoDestroy);
+        strictEqual(destination.writable, false);
+        const errors: Error[] = [];
+        destination.on('error', error => errors.push(error));
+        await nextTurn();
+        deepStrictEqual(errors, autoDestroy ? [failure] : []);
+        source.destroy();
+        destination.destroy();
+    }
+});
+
+Deno.test('stream: EOF can finish a corked pipe without waiting for drain', async () => {
+    const source = new Readable({ objectMode: true, read() {} });
+    const events: string[] = [];
+    const sink = new Writable({
+        objectMode: true,
+        highWaterMark: 1,
+        write(value, _encoding, callback) {
+            events.push(value);
+            callback();
+        },
+    });
+    sink.cork();
+    source.on('resume', () => events.push('resume'));
+    sink.on('pipe', () => events.push('pipe'));
+    sink.on('finish', () => events.push('finish'));
+    sink.on('unpipe', () => events.push('unpipe'));
+    sink.on('drain', () => events.push('drain'));
+    source.pipe(sink);
+    source.push('last');
+    source.push(null);
+    deepStrictEqual(events, ['pipe']);
+    await nextTurn();
+    deepStrictEqual(events, ['pipe', 'resume', 'last', 'finish', 'unpipe']);
+    strictEqual(source.readableEnded, true);
+    strictEqual(sink.listenerCount('drain'), 1);
+});
+
+Deno.test('stream: piping after EOF honors the end option even when close is pending', async () => {
+    const source = new Readable({ read() { this.push(null); } });
+    const sink = new Writable();
+    const detached = new Writable();
+    const open = new Writable();
+    const events: string[] = [];
+    for (const name of ['pipe', 'finish', 'unpipe']) sink.on(name, () => events.push(name));
+
+    source.once('end', () => {
+        process.nextTick(() => {
+            source.pipe(sink);
+            source.pipe(open, { end: false });
+            source.pipe(detached);
+            source.unpipe(detached);
+        });
+    });
+    source.resume();
+    await nextTurn();
+
+    deepStrictEqual(events, ['pipe', 'finish', 'unpipe']);
+    strictEqual(detached.writableFinished, true);
+    strictEqual(open.writable, true);
+    strictEqual(source.listenerCount('data'), 0);
+    open.destroy();
+});
+
+Deno.test('stream: paused reads stop prefetching when the decoder needs more bytes', async () => {
+    const chunks = [Buffer.from([0xe4]), Buffer.from([0xbd, 0xa0]), null];
+    const source = new Readable({
+        encoding: 'utf8',
+        read() { this.push(chunks.shift()); },
+    });
+    source.pause();
+    source.push('a');
+    await nextTurn();
+    strictEqual(chunks.length, 2);
+    strictEqual(source.readableLength, 1);
+
+    const sink = new PassThrough();
+    let output = '';
+    sink.on('data', chunk => { output += chunk; });
+    source.pipe(sink);
+    await nextTurn();
+    strictEqual(sink.writableFinished, true);
+    strictEqual(output, 'a你');
+});
+
+Deno.test('stream: paused flowing reads prefetch to the high water mark', async () => {
+    let next = 1;
+    const values: number[] = [];
+    const source = new Readable({
+        objectMode: true,
+        highWaterMark: 4,
+        read() {
+            this.push(next <= 3 ? next++ : null);
+        },
+    });
+    source.on('data', value => {
+        values.push(value);
+        if (value === 1) source.pause();
+    });
+
+    await nextTurn();
+    strictEqual(source.readableLength, 2);
+    strictEqual(source.readableFlowing, false);
+    const ended = new Promise<void>(resolve => source.once('end', resolve));
+    source.resume();
+    await ended;
+    deepStrictEqual(values, [1, 2, 3]);
 });
 
 Deno.test('stream: resume keeps readable-mode streams readable without data listeners', async () => {
@@ -436,30 +803,23 @@ Deno.test('stream: resume keeps readable-mode streams readable without data list
     strictEqual(chunks.join(''), 'abc');
 });
 
-Deno.test('stream: unshift prepends data for readable and duplex streams', () => {
-    for (const source of [
-        new Readable({ read() {} }),
-        new Duplex({ read() {}, write(_chunk, _encoding, callback) { callback(); } }),
-    ]) {
-        source.push(Buffer.from('b'));
-        source.unshift(Buffer.from('a'));
-        strictEqual(String(source.read(1)), 'a');
-        strictEqual(String(source.read(1)), 'b');
+Deno.test('stream: sized reads cross chunks and unshift preserves unread bytes', () => {
+    for (const Constructor of [Readable, Duplex]) {
+        const source = new Constructor({ highWaterMark: 1, read() {} });
+        const first = Buffer.from('ab');
+        source.push(first);
+        source.push(Buffer.from('cd'));
+        source.push(Buffer.from('ef'));
+        strictEqual(source.readableLength, 6);
+        strictEqual(source.read(), first);
+        strictEqual(source.readableLength, 4);
+        source.unshift(first.subarray(1));
+        strictEqual(String(source.read(2)), 'bc');
+        strictEqual(source.readableLength, 3);
+        strictEqual(String(source.read(3)), 'def');
+        strictEqual(source.readableHighWaterMark, 4);
+        strictEqual(source.readableLength, 0);
     }
-});
-
-Deno.test('stream upstream: read size and readableLength use bytes, not chunk count', () => {
-    const readable = new Readable({ read() {} });
-    readable.push(Buffer.from('abc'));
-    readable.push(Buffer.from('def'));
-    readable.push(null);
-
-    strictEqual(readable.readableLength, 6);
-    strictEqual(String(readable.read(2)), 'ab');
-    strictEqual(readable.readableLength, 4);
-    strictEqual(String(readable.read(3)), 'cde');
-    strictEqual(readable.readableLength, 1);
-    strictEqual(String(readable.read()), 'f');
 });
 
 Deno.test('stream upstream: encoding counts characters and flushes trailing input at EOF', () => {
@@ -469,20 +829,18 @@ Deno.test('stream upstream: encoding counts characters and flushes trailing inpu
     strictEqual(readable.readableLength, 2);
     strictEqual(readable.read(1), '你');
 
-    const trailing = new Readable({ read() {} });
-    trailing.setEncoding('utf8');
-    trailing.push(Buffer.from([0xe2]));
-    trailing.push(null);
-    strictEqual(trailing.readableLength, 1);
-    strictEqual(trailing.read(), '�');
-    strictEqual(trailing.read(), null);
-
-    const lateEncoding = new Readable({ read() {} });
-    lateEncoding.push(Buffer.from([0xe2]));
-    lateEncoding.push(null);
-    lateEncoding.setEncoding('utf8');
-    strictEqual(lateEncoding.read(), '�');
-    strictEqual(lateEncoding.read(), null);
+    for (const late of [true, false]) {
+        const source = new Readable({ read() {} });
+        if (!late) source.setEncoding('utf8');
+        source.push(Buffer.from('ab'));
+        source.push(Buffer.from([0xe2]));
+        strictEqual(String(source.read(2)), 'ab');
+        source.push(null);
+        if (late) source.setEncoding('utf8');
+        strictEqual(source.readableLength, 1);
+        strictEqual(source.read(), '�');
+        strictEqual(source.read(), null);
+    }
 });
 
 Deno.test('stream upstream: Writable validates chunks and counts queued bytes', () => {
@@ -510,83 +868,38 @@ Deno.test('stream upstream: Writable validates chunks and counts queued bytes', 
     );
 });
 
-// --- 'readable' + read() scheduling ----------------------------------------
-
-Deno.test("stream: setEncoding + 'readable' listener still reaches 'end'", async () => {
-    // push(null) on a decoder-backed stream skipped the EOF 'readable' emit, so
-    // nothing re-entered read() to drain the buffer and 'end' never fired.
-    const r = new Readable({ read() {} });
-    r.setEncoding('utf8');
-    let body = '';
-    r.on('readable', () => {
-        let chunk: unknown;
-        while ((chunk = r.read()) !== null) body += chunk as string;
-    });
-
-    const euro = Buffer.from('€');
-    const ended = new Promise<void>((resolve, reject) => {
-        r.on('end', () => resolve());
-        setTimeout(() => reject(new Error(`'end' never fired; body=${JSON.stringify(body)}`)), 3000);
-    });
-    // Split a multi-byte character across two pushes so the decoder holds a
-    // partial sequence and decoder.end() yields no trailing chunk.
-    setTimeout(() => r.push(euro.subarray(0, 1)), 5);
-    setTimeout(() => r.push(euro.subarray(1)), 10);
-    setTimeout(() => r.push(null), 15);
-
-    await ended;
-    strictEqual(body, '€');
-    strictEqual(r.readableEnded, true);
-    strictEqual(r.readableLength, 0);
-});
-
-Deno.test("stream: unshift() from a 'readable' handler preserves chunk order", async () => {
-    // A synchronous 'readable' emit from unshift() re-entered the handler, which
-    // appended the unshifted bytes before the ones the outer loop already held.
-    const r = new Readable({ read() {} });
-    let body = '';
-    let pushedBack = false;
-    r.on('readable', () => {
-        let chunk: unknown;
-        while ((chunk = r.read()) !== null) {
-            const buf = chunk as Buffer;
-            if (!pushedBack && buf.toString() === 'abcd') {
-                pushedBack = true;
-                r.unshift(buf.subarray(2));
-                body += 'ab';
-                continue;
+Deno.test("stream: 'readable' can prepend text without disturbing a split UTF-8 sequence", async () => {
+    const source = new Readable({ encoding: 'utf8', read() {} });
+    const chunks: string[] = [];
+    const ended = once(source, 'end');
+    source.on('readable', () => {
+        let chunk: string | null;
+        while ((chunk = source.read()) !== null) {
+            if (chunk === 'abcd') {
+                source.unshift(chunk.slice(2));
+                chunk = chunk.slice(0, 2);
             }
-            body += buf.toString();
+            chunks.push(chunk);
         }
     });
-
-    const ended = new Promise<void>((resolve) => r.on('end', () => resolve()));
-    setTimeout(() => r.push('abcd'), 5);
-    setTimeout(() => r.push('ef'), 10);
-    setTimeout(() => r.push(null), 15);
-
-    await ended;
-    strictEqual(body, 'abcdef');
+    source.push('abcd');
+    source.push(Buffer.from([0xe2]));
+    await nextTurn();
+    source.push(Buffer.from([0x82, 0xac]));
+    await nextTurn();
+    source.push(null);
+    await withTimeout(ended, 3000, 'decoder EOF');
+    deepStrictEqual(chunks, ['ab', 'cd', '€']);
+    strictEqual(source.readableEnded, true);
+    strictEqual(source.readableLength, 0);
 });
 
-Deno.test("stream: Duplex read() still drains buffered data after 'readable' returns", async () => {
-    // Duplex.read() must not gate on the public `readable` flag: net's EOF
-    // handler clears it right after push(null) while chunks are still buffered,
-    // so a consumer reading on a later macrotask got null and lost the body.
-    const d = new Duplex({ read() {}, write(_c, _e, cb) { cb(); } });
-    d.push('buffered-payload');
-    d.push(null);
-    // Reproduce what net.Socket does at EOF.
-    d.readable = false;
-
-    let seen = '';
-    await new Promise<void>((resolve) => {
-        setTimeout(() => {
-            let chunk: unknown;
-            while ((chunk = d.read()) !== null) seen += (chunk as Buffer).toString();
-            resolve();
-        }, 20);
-    });
-    strictEqual(seen, 'buffered-payload');
-    strictEqual(d.readableLength, 0);
+Deno.test('stream: Duplex drains queued bytes after transport EOF', async () => {
+    const source = new Duplex({ read() {} });
+    source.push('buffered-payload');
+    source.push(null);
+    source.readable = false;
+    await nextTurn();
+    strictEqual(String(source.read()), 'buffered-payload');
+    strictEqual(source.readableLength, 0);
 });

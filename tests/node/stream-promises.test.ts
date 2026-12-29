@@ -168,7 +168,7 @@ Deno.test('stream.promises: end:false finishes intermediate streams and keeps th
     strictEqual(destination.writableFinished, true);
 });
 
-Deno.test('stream.promises: end:false preserves the destination on cleanup, write and abort errors', async () => {
+Deno.test('stream.promises: end:false preserves the destination on cleanup and abort errors', async () => {
     const failure = new Error('cleanup failed');
     const destination = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
     const source = new Readable({
@@ -181,11 +181,6 @@ Deno.test('stream.promises: end:false preserves the destination on cleanup, writ
 
     const controller = new AbortController();
     const options = { end: false, signal: controller.signal };
-    await rejects(withTimeout(pipeline([1, 2, 3], destination, options), 1000), { code: 'ERR_INVALID_ARG_TYPE' });
-    strictEqual(destination.writable, true);
-    strictEqual(destination.listenerCount('drain'), 0);
-    strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
-
     const pending = new Readable({
         emitClose: false,
         read() {},
@@ -199,6 +194,23 @@ Deno.test('stream.promises: end:false preserves the destination on cleanup, writ
     strictEqual(destination.listenerCount('drain'), 0);
     strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
     destination.end();
+});
+
+Deno.test('stream.promises: end:false distinguishes iterable write errors from a failed pipe', async () => {
+    const destination = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+    const controller = new AbortController();
+    const options = { end: false, signal: controller.signal };
+    await rejects(withTimeout(pipeline([1, 2, 3], destination, options), 1000), { code: 'ERR_INVALID_ARG_TYPE' });
+    strictEqual(destination.writable, true);
+    strictEqual(destination.listenerCount('drain'), 0);
+    strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
+
+    const input = Readable.from([1, 2, 3]);
+    await rejects(withTimeout(pipeline(input, destination, options), 1000), { code: 'ERR_INVALID_ARG_TYPE' });
+    strictEqual(destination.destroyed, true);
+    strictEqual(destination.writable, false);
+    strictEqual(input.listenerCount('data'), 0);
+    strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
 });
 
 Deno.test('stream.promises: pipeline and finished wait for writable cleanup after finish', async () => {

@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import { Duplex, isDisturbed, Readable, Writable } from 'node:stream';
 import * as web from 'node:stream/web';
 import { setImmediate } from 'node:timers';
+import { brotliDecompressSync } from 'node:zlib';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
 
@@ -15,6 +16,36 @@ type StreamWebExtensions = typeof web & {
 };
 
 const streamWeb = web as StreamWebExtensions;
+
+Deno.test('stream.web: Brotli handles split frames and rejects incomplete or trailing data', async () => {
+    const payload = 'streamed Brotli input ✓'.repeat(8);
+    if (!import.meta.use('brotli')) {
+        const unavailable = { code: 'ERR_METHOD_NOT_IMPLEMENTED', message: /Brotli/ };
+        throws(() => new web.CompressionStream('brotli'), unavailable);
+        throws(() => new web.DecompressionStream('brotli'), unavailable);
+        const gzip = new Blob([payload]).stream()
+            .pipeThrough(new web.CompressionStream('gzip'))
+            .pipeThrough(new web.DecompressionStream('gzip'));
+        strictEqual(await new Response(gzip).text(), payload);
+        return;
+    }
+
+    const source = Buffer.from('!' + payload + '?');
+    const compressed = web.ReadableStream.from([
+        new DataView(source.buffer, source.byteOffset + 1, 7),
+        source.subarray(8, -1),
+    ]).pipeThrough(new web.CompressionStream('brotli'));
+    strictEqual(brotliDecompressSync(await new Response(compressed).bytes()).toString(), payload);
+
+    const packed = Buffer.from('1bc700f81d09362e72bb8632a796a39be45442e299c6f69684cca259a2104e5026a860d37efa00', 'hex');
+    const decode = (...chunks: Uint8Array<ArrayBuffer>[]) => new Response(
+        web.ReadableStream.from(chunks).pipeThrough(new web.DecompressionStream('brotli')),
+    ).text();
+    strictEqual(await decode(packed.subarray(0, 1), packed.subarray(1), new Uint8Array()), payload);
+    await rejects(decode(packed.subarray(0, -1)), TypeError);
+    await rejects(decode(Buffer.concat([packed, Buffer.of(0)])), TypeError);
+    await rejects(decode(packed, Buffer.of(0)), TypeError);
+});
 
 Deno.test('stream.web: disturbed records read, cancel and pipe independently of stream state', async () => {
     for (const state of ['readable', 'closed', 'errored'] as const) {
