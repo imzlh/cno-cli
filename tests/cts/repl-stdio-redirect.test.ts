@@ -1,25 +1,6 @@
-/**
- * REPL stdio redirection: all four {pipe,file} x {pipe,file} combinations.
- *
- * `streams` has no file-backed handle class, so the REPL used to treat
- * "not a tty" as "must be a pipe" and called `Pipe.open(fd)` unconditionally.
- * libuv rejects a regular-file handle in `uv_pipe_open()`, so redirecting
- * either end of the REPL to a plain file killed the process before the banner:
- *
- *   cno repl > out.txt   ->  rc=1  ENOTSOCK: socket operation on non-socket
- *   cno repl < in.txt    ->  rc=1  EINVAL: invalid argument
- *
- * `node --interactive` runs and exits 0 in all four combinations, which is the
- * contract pinned here. The wrong part was not just the crash: every REPL EOF
- * path returned a clean, plausible, wrong rc=1 whenever stdout was a file, so
- * anything measuring REPL exit codes with `> out.txt` got a false answer.
- *
- * Redirection is done by a generated script rather than by `Deno.Command`,
- * because this runtime has no way to hand a child a file-backed stdio slot:
- * `stdout` accepts only piped/inherit/null, and numeric-fd stdio is explicitly
- * refused (`node:child_process` assertRedirectableFd).
- */
 import { strictEqual, ok } from 'node:assert';
+import { spawn } from 'node:child_process';
+import { closeSync, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
 
@@ -29,26 +10,18 @@ function stripAnsi(value: string): string {
     return value.replace(/\x1b\[[0-9;?]*[a-zA-Z~]/g, '');
 }
 
-/** Collapse \r overwrites the way a terminal would, so text is assertable. */
 function flattenCarriageReturns(value: string): string {
     return value.split('\n').map((line) => line.replace(/.*\r/, '')).join('\n');
 }
 
 interface ReplRun {
-    code: number;
+    code: number | null;
     stdout: string;
     stderr: string;
     rawStdoutBytes: number;
     rawEscapeSequences: number;
 }
 
-/**
- * Run `cno repl` with stdin and stdout each either a pipe or a plain file.
- *
- * The generated script redirects only the slots that must be files; the rest
- * are inherited from the spawned shell, whose own slots are the pipes that
- * `Deno.Command` set up.
- */
 async function runRepl(
     dir: string,
     stdinKind: 'pipe' | 'file',
@@ -57,48 +30,48 @@ async function runRepl(
     const exe = Deno.execPath().replace(/ \(deleted\)$/, '');
     const inPath = join(dir, `in-${stdinKind}-${stdoutKind}.txt`);
     const outPath = join(dir, `out-${stdinKind}-${stdoutKind}.txt`);
-    Deno.writeTextFileSync(inPath, SESSION);
-
-    const redirIn = stdinKind === 'file' ? ` < "${inPath}"` : '';
-    const redirOut = stdoutKind === 'file' ? ` > "${outPath}"` : '';
-    const win = Deno.build.os === 'windows';
-
-    let argv: string[];
-    if (win) {
-        const bat = join(dir, `run-${stdinKind}-${stdoutKind}.bat`);
-        Deno.writeTextFileSync(bat, `@echo off\r\n"${exe}" repl${redirIn}${redirOut}\r\n`);
-        argv = ['cmd.exe', '/d', '/s', '/c', bat];
-    } else {
-        const sh = join(dir, `run-${stdinKind}-${stdoutKind}.sh`);
-        Deno.writeTextFileSync(sh, `#!/bin/sh\n"${exe}" repl${redirIn}${redirOut}\n`);
-        argv = ['sh', sh];
+    writeFileSync(inPath, SESSION);
+    const descriptors: number[] = [];
+    try {
+        const stdin = stdinKind === 'file' ? openSync(inPath, 'r') : 'pipe';
+        if (typeof stdin === 'number') descriptors.push(stdin);
+        const stdout = stdoutKind === 'file' ? openSync(outPath, 'w') : 'pipe';
+        if (typeof stdout === 'number') descriptors.push(stdout);
+        const child = spawn(exe, ['repl'], {
+            stdio: [stdin, stdout, 'pipe'],
+            env: { ...Deno.env.toObject(), CTS_SILENT: 'true', HOME: dir, USERPROFILE: dir },
+            timeout: 15_000,
+            killSignal: 'SIGKILL',
+        });
+        const exited = new Promise<void>(resolve => child.once('close', () => resolve()));
+        try {
+            let output = '';
+            let stderr = '';
+            const completed = new Promise<number | null>((resolve, reject) => {
+                child.once('error', reject);
+                child.once('close', resolve);
+                child.stdout?.setEncoding('utf8').on('data', chunk => { output += chunk; }).once('error', reject);
+                child.stderr?.setEncoding('utf8').on('data', chunk => { stderr += chunk; }).once('error', reject);
+                child.stdin?.once('error', reject);
+                child.stdin?.end(SESSION);
+            });
+            const code = await completed;
+            for (const descriptor of descriptors) fstatSync(descriptor);
+            const raw = stdoutKind === 'file' ? readFileSync(outPath, 'utf8') : output;
+            return {
+                code,
+                stdout: stripAnsi(flattenCarriageReturns(raw)),
+                stderr: stripAnsi(flattenCarriageReturns(stderr)),
+                rawStdoutBytes: raw.length,
+                rawEscapeSequences: (raw.match(/\x1b\[/g) ?? []).length,
+            };
+        } finally {
+            if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+            await exited;
+        }
+    } finally {
+        for (const descriptor of descriptors) closeSync(descriptor);
     }
-
-    const child = new Deno.Command(argv[0]!, {
-        args: argv.slice(1),
-        stdin: stdinKind === 'pipe' ? 'piped' : 'null',
-        stdout: 'piped',
-        stderr: 'piped',
-        env: { CTS_SILENT: 'true' },
-    }).spawn();
-
-    if (stdinKind === 'pipe') {
-        const writer = child.stdin.getWriter();
-        await writer.write(new TextEncoder().encode(SESSION));
-        await writer.close();
-    }
-
-    const output = await child.output();
-    const piped = new TextDecoder().decode(output.stdout);
-    const raw = stdoutKind === 'file' ? Deno.readTextFileSync(outPath) : piped;
-
-    return {
-        code: output.code,
-        stdout: stripAnsi(flattenCarriageReturns(raw)),
-        stderr: stripAnsi(flattenCarriageReturns(new TextDecoder().decode(output.stderr))),
-        rawStdoutBytes: raw.length,
-        rawEscapeSequences: (raw.match(/\x1b\[/g) ?? []).length,
-    };
 }
 
 const COMBOS: Array<{ stdin: 'pipe' | 'file'; stdout: 'pipe' | 'file' }> = [
@@ -117,7 +90,6 @@ for (const combo of COMBOS) {
             const run = await runRepl(dir, combo.stdin, combo.stdout);
             const all = `${run.stdout}\n${run.stderr}`;
 
-            // The two crashes this test exists for.
             ok(
                 !all.includes('ENOTSOCK'),
                 `stdout=${combo.stdout} regressed to Pipe.open on a file handle (ENOTSOCK): ${all.slice(0, 300)}`,
@@ -133,7 +105,6 @@ for (const combo of COMBOS) {
 
             strictEqual(run.code, 0, `expected rc=0 like node --interactive, got ${run.code}: ${all.slice(0, 300)}`);
             ok(run.stdout.includes('cno REPL'), `banner missing from stdout: ${JSON.stringify(run.stdout.slice(0, 200))}`);
-            // `1+1` must actually have been read, evaluated and printed.
             ok(/(^|\W)2(\W|$)/.test(run.stdout), `evaluated result missing: ${JSON.stringify(run.stdout.slice(0, 200))}`);
             ok(run.rawStdoutBytes < 1500, `${run.rawStdoutBytes} bytes for a 2-line session — echo storm is back`);
             ok(run.rawEscapeSequences < 150, `${run.rawEscapeSequences} escape sequences — echo storm is back`);
