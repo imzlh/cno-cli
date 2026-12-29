@@ -1,62 +1,71 @@
-// Parity regressions for Buffer encoding/validation defects found against
-// node v24.18.0 on 2026-08-09. Every expectation below is a MEASURED node
-// output, not a spec reading; the comment on each block names the divergence it
-// pins so a future refactor cannot quietly undo it.
 import { strictEqual, throws, deepStrictEqual } from 'node:assert';
 import { Buffer, isUtf8 } from 'node:buffer';
 
-// ── DEFECT 1: hex/base64 decode must narrow each UTF-16 code unit to 8 bits ──
-// Node masks before decoding, so U+3C3D acts as '=' and U+0644 as 'D'. Verified
-// against node over 986470 injected-codepoint cases (direct vs pre-masked decode
-// agreed everywhere), so masking is the rule and not an approximation.
-// Before the fix cno SKIPPED such characters instead, decoding more (base64) or
-// fewer (hex) bytes than node — silently, with no throw on either side.
-
-Deno.test('buffer: base64 decode narrows code units to 8 bits (lone surrogate acts as "=")', () => {
-    // 'SGVsbG8=' ("Hello") with a lone high surrogate spliced in. 0xd83d & 0xff
-    // is 0x3d, i.e. '=', which terminates the base64 stream in node.
-    strictEqual(Buffer.from('SGVs\ud83dbG8=', 'base64').toString('hex'), '48656c');
-    // U+3C3D masks to '=' the same way.
-    strictEqual(Buffer.from('SGVs㰽bG8=', 'base64').toString('hex'), '48656c');
-    // A lone surrogate mid-string truncates rather than being skipped.
-    strictEqual(Buffer.from('a\ud83dz', 'base64').toString('hex'), '');
-    strictEqual(Buffer.from('YWJj\ud83dZGVm', 'base64').toString('hex'), '616263');
-    // base64url takes the identical path.
-    strictEqual(Buffer.from('SGVs\ud83dbG8=', 'base64url').toString('hex'), '48656c');
-});
-
-Deno.test('buffer: hex decode narrows code units to 8 bits (U+0644 acts as "D")', () => {
-    // 0x0644 & 0xff == 0x44 == 'D', a valid hex digit, so node reads "aabDb"
-    // as aa,bd and stops on the leftover nibble.
-    strictEqual(Buffer.from('aabلb', 'hex').toString('hex'), 'aabd');
-    // At the front: "Daabb" -> da,ab then a leftover 'b'.
-    strictEqual(Buffer.from('لaabb', 'hex').toString('hex'), 'daab');
-    // U+1761 masks to 0x61 == 'a'.
-    strictEqual(Buffer.from('ᝡaabb', 'hex').toString('hex'), 'aaab');
-});
-
-Deno.test('buffer: ordinary base64/hex leniency is unchanged by the narrowing', () => {
-    // Non-alphabet ASCII is SKIPPED, but '=' TERMINATES. These agreed with node
-    // on all 7942 in-range cases and must keep doing so.
-    strictEqual(Buffer.from('QUJ*D', 'base64').toString('hex'), '414243');
-    strictEqual(Buffer.from('Q UJD', 'base64').toString('hex'), '414243');
-    strictEqual(Buffer.from('Q\nUJD', 'base64').toString('hex'), '414243');
-    strictEqual(Buffer.from('QU=JD', 'base64').toString('hex'), '41');
-    strictEqual(Buffer.from('=QQ', 'base64').toString('hex'), '');
-    strictEqual(Buffer.from('QUJD=', 'base64').toString('hex'), '414243');
-    // hex stops at the first invalid pair.
-    strictEqual(Buffer.from('00gg', 'hex').toString('hex'), '00');
-    strictEqual(Buffer.from('deadBEEF', 'hex').toString('hex'), 'deadbeef');
-    // byteLength deliberately does NOT mask (it is node's upper-bound estimate).
+Deno.test('buffer: base64 and hex decode low bytes, skipping garbage or stopping at padding', () => {
+    for (const [encoding, input, expected] of [
+        ['base64', 'SGVs\ud83dbG8=', '48656c'],
+        ['base64', 'SGVs㰽bG8=', '48656c'],
+        ['base64', 'a\ud83dz', ''],
+        ['base64', 'YWJj\ud83dZGVm', '616263'],
+        ['base64url', 'SGVs\ud83dbG8=', '48656c'],
+        ['hex', 'aabلb', 'aabd'],
+        ['hex', 'لaabb', 'daab'],
+        ['hex', 'ᝡaabb', 'aaab'],
+        ['base64', 'QUJ*D', '414243'],
+        ['base64', 'Q UJD', '414243'],
+        ['base64', 'Q\nUJD', '414243'],
+        ['base64', 'QU=JD', '41'],
+        ['base64', '=QQ', ''],
+        ['base64', 'QUJD=', '414243'],
+        ['hex', '00gg', '00'],
+        ['hex', 'deadBEEF', 'deadbeef'],
+    ] as const) strictEqual(Buffer.from(input, encoding).toString('hex'), expected, encoding + ': ' + JSON.stringify(input));
     strictEqual(Buffer.byteLength('QUJD㰽', 'base64'), 3);
 });
 
-// ── DEFECT 2: utf16le/ucs2 write must never emit half a code unit ───────────
-// The generic write tail was a bare Math.min(), so an odd clamp left a dangling
-// low byte in the buffer AND reported it as written. utf8 already had
-// utf8PrefixLength for exactly this reason.
+Deno.test('buffer: toString clamps negative and excessive byte offsets', () => {
+    const buffer = Buffer.from('abcdef');
+    const cases: [number, number, string][] = [
+        [-1, 6, 'abcdef'], [0, 100, 'abcdef'], [100, 101, ''],
+        [0, -1, ''], [-Infinity, Infinity, 'abcdef'], [Infinity, Infinity, ''],
+        [1.9, 4.9, 'bcd'], [NaN, 3, 'abc'], [1, NaN, ''],
+        [0, 2 ** 32 + 1, 'abcdef'], [2 ** 32, Infinity, ''],
+    ];
+    for (const [start, end, expected] of cases) {
+        strictEqual(buffer.toString('utf8', start, end), expected, `${start}:${end}`);
+    }
+});
 
-Deno.test('buffer: utf16le writes preserve whole code units across lengths, capacities and offsets', () => {
+Deno.test('buffer: UTF-8 replacement handles invalid prefixes and preserves valid boundaries', () => {
+    const cases: [number[], string][] = [
+        [[0xff], '\ufffd'],
+        [[0x80, 0x81, 0xbf], '\ufffd\ufffd\ufffd'],
+        [[0xc0, 0x80], '\ufffd\ufffd'],
+        [[0xe4, 0xbd], '\ufffd'],
+        [[0xf0, 0x9f, 0x98], '\ufffd'],
+        [[0x41, 0xe4, 0xbd, 0x42], 'A\ufffdB'],
+        [[0xe0, 0x80, 0x80], '\ufffd\ufffd\ufffd'],
+        [[0xe0, 0x9f, 0xbf], '\ufffd\ufffd\ufffd'],
+        [[0xf0, 0x80, 0x80, 0x80], '\ufffd\ufffd\ufffd\ufffd'],
+        [[0xf0, 0x8f, 0xbf, 0xbf], '\ufffd\ufffd\ufffd\ufffd'],
+        [[0xe0, 0x80, 0x41], '\ufffd\ufffdA'],
+        [[0xed, 0xa0, 0x80], '\ufffd\ufffd\ufffd'],
+        [[0xf4, 0x90, 0x80, 0x80], '\ufffd\ufffd\ufffd\ufffd'],
+        [[0xe0, 0xa0], '\ufffd'],
+        [[0xf0, 0x90, 0x80], '\ufffd'],
+        [[0xe4, 0xbd, 0x41], '\ufffdA'],
+        [[0xe0, 0xa0, 0x80], '\u0800'],
+        [[0xf0, 0x90, 0x80, 0x80], '\u{10000}'],
+    ];
+    for (const [bytes, expected] of cases) {
+        const buffer = Buffer.from(bytes);
+        strictEqual(buffer.toString('utf8'), expected, bytes.join(','));
+        strictEqual(buffer.toString(), expected, bytes.join(','));
+        strictEqual(Buffer.from([0x41, ...bytes, 0x42]).toString(), `A${expected}B`, bytes.join(','));
+    }
+});
+
+Deno.test('buffer: writes clamp to capacity and preserve complete characters', () => {
     const cases: Array<[number, (buffer: Buffer) => number, number, string]> = [
         [12, buffer => buffer.write('ab', 0, 3, 'utf16le'), 2, '610055555555555555555555'],
         [12, buffer => buffer.write('abcd', 0, 7, 'utf16le'), 6, '610062006300555555555555'],
@@ -64,6 +73,9 @@ Deno.test('buffer: utf16le writes preserve whole code units across lengths, capa
         [1, buffer => buffer.write('a', 'utf16le'), 0, '55'],
         [3, buffer => buffer.write('ab', 0, 'utf16le'), 2, '610055'],
         [2, buffer => buffer.write('a', 1, 'utf16le'), 0, '5555'],
+        [10, buffer => buffer.write('你好', 0, 4, 'utf8'), 3, 'e4bda055555555555555'],
+        [10, buffer => buffer.write('你好', 0, 2, 'utf8'), 0, '55555555555555555555'],
+        [8, buffer => buffer.write('aabbcc', 0, 2, 'hex'), 2, 'aabb555555555555'],
     ];
     for (const [capacity, write, written, hex] of cases) {
         const buffer = Buffer.alloc(capacity, 0x55);
@@ -72,21 +84,7 @@ Deno.test('buffer: utf16le writes preserve whole code units across lengths, capa
     }
 });
 
-Deno.test('buffer: utf8/hex/base64 write clamping is unaffected', () => {
-    const b = Buffer.alloc(10, 0x55);
-    // utf8 truncates on a character boundary, never mid-sequence.
-    strictEqual(b.write('你好', 0, 4, 'utf8'), 3);
-    strictEqual(Buffer.alloc(10, 0x55).write('你好', 0, 2, 'utf8'), 0);
-    const h = Buffer.alloc(8, 0x55);
-    strictEqual(h.write('aabbcc', 0, 2, 'hex'), 2);
-});
-
-// ── DEFECT 3: the BigInt writers must reject a non-BigInt ───────────────────
-// QuickJS's setBigUint64 coerces, so writeBigUInt64LE('1', 0) silently wrote 8
-// bytes and returned 8. Node throws — but only AFTER validating the offset,
-// because `'1' > 0n` is a legal comparison that simply returns false.
-
-Deno.test('buffer: writeBigUInt64LE rejects a non-BigInt value', () => {
+Deno.test('buffer: BigInt writers reject other types without writing', () => {
     for (const method of ['writeBigUInt64LE', 'writeBigUInt64BE',
                           'writeBigInt64LE', 'writeBigInt64BE'] as const) {
         const b = Buffer.alloc(16);
@@ -97,18 +95,15 @@ Deno.test('buffer: writeBigUInt64LE rejects a non-BigInt value', () => {
             throws(() => (b[method] as (v: unknown, o: number) => number)(value, 0), expected,
                 `${method} must reject a ${label}`);
         }
-        // Nothing may have been written.
         strictEqual(b.toString('hex'), '0'.repeat(32), `${method} must not write`);
     }
 });
 
 Deno.test('buffer: BigInt writers validate the offset before the value type', () => {
     const b = Buffer.alloc(16);
-    // Bad offset wins over the bad value type.
     throws(() => (b.writeBigUInt64LE as (v: unknown, o: unknown) => number)('1', null), {
         code: 'ERR_INVALID_ARG_TYPE',
     });
-    // A real BigInt out of range is still a range error.
     throws(() => b.writeBigUInt64LE(18446744073709551616n, 0), {
         code: 'ERR_OUT_OF_RANGE',
         message: 'The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received 18_446_744_073_709_551_616n',
@@ -117,16 +112,11 @@ Deno.test('buffer: BigInt writers validate the offset before the value type', ()
         code: 'ERR_OUT_OF_RANGE',
         message: 'The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received -4_294_967_297n',
     });
-    // The valid case still works.
     strictEqual(b.writeBigUInt64LE(1n, 0), 8);
     strictEqual(b.readBigUInt64LE(0), 1n);
 });
 
-// ── DEFECT 4: argument-validation precedence (3 irregular orders) ───────────
-// Node is not uniform here. Each assertion below is a measured cell; an
-// "obvious" uniform ordering was wrong on hundreds of cases.
-
-Deno.test('buffer: integer writers retain their measured offset/value validation order', () => {
+Deno.test('buffer: integer writers preserve offset/value validation order', () => {
     const b = Buffer.alloc(8);
     const cases: Array<[string, number, string, string]> = [
         ['writeUInt8', 256, 'ERR_INVALID_ARG_TYPE', 'offset type wins'],
@@ -139,7 +129,6 @@ Deno.test('buffer: integer writers retain their measured offset/value validation
         throws(() => (b[method as keyof Buffer] as (v: number, o: unknown) => number)(value, null),
             { code }, `${method}: ${precedence}`);
     }
-    // The 8-bit value range still wins when its offset is valid.
     throws(() => b.writeUInt8(256, 0), { code: 'ERR_OUT_OF_RANGE' });
 });
 
@@ -159,8 +148,6 @@ Deno.test('buffer: variable-width reads — undefined offset outranks a bad byte
     }
 });
 
-// ── DEFECT 5: isUtf8/isAscii must tag ERR_INVALID_ARG_TYPE ─────────────────
-
 Deno.test('buffer: isUtf8 rejects a non-buffer with ERR_INVALID_ARG_TYPE', () => {
     throws(() => (isUtf8 as (i: unknown) => boolean)('abc'), {
         name: 'TypeError',
@@ -168,28 +155,17 @@ Deno.test('buffer: isUtf8 rejects a non-buffer with ERR_INVALID_ARG_TYPE', () =>
     });
 });
 
-// ── Guard rails: things that were already correct and must stay so ──────────
-
 Deno.test('buffer: lone surrogates in a JS string encode as U+FFFD', () => {
     strictEqual(Buffer.from('\ud83d', 'utf8').toString('hex'), 'efbfbd');
     strictEqual(Buffer.from('a\ud83db', 'utf8').toString('hex'), '61efbfbd62');
-    // A valid pair is preserved.
     strictEqual(Buffer.from('\u{1f600}', 'utf8').toString('hex'), 'f09f9880');
 });
 
 Deno.test('buffer: small allocations do not alias each other', () => {
-    const bufs: Buffer[] = [];
-    for (let i = 0; i < 200; i++) {
-        const b = Buffer.allocUnsafe(8);
-        b.fill(i & 0xff);
-        bufs.push(b);
+    const buffers = Array.from({ length: 200 }, (_, index) => Buffer.allocUnsafe(8).fill(index));
+    for (const [index, buffer] of buffers.entries()) {
+        strictEqual(buffer.every(byte => byte === index), true, 'overlap at buffer ' + index);
     }
-    for (let i = 0; i < bufs.length; i++) {
-        for (let j = 0; j < 8; j++) {
-            strictEqual(bufs[i][j], i & 0xff, `buffer ${i} byte ${j} was clobbered`);
-        }
-    }
-    // subarray cannot grow past its own length into neighbouring memory.
     strictEqual(Buffer.allocUnsafe(8).subarray(0, 999).length, 8);
 });
 
