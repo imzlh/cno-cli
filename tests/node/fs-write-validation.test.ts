@@ -1,5 +1,5 @@
 /** Invalid data and flags must reject before truncating an existing file. */
-import { rejects, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -101,29 +101,39 @@ Deno.test('fs: compound writes validate signals and preserve files when cancelle
             await writing;
             strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL');
 
-            const drainAbort = new AbortController();
-            async function* cancelledAtEnd() {
-                yield 'ABCD';
-                drainAbort.abort(reason);
+            for (const hasNextChunk of [false, true]) {
+                fs.writeFileSync(file, 'ORIGINAL');
+                const chunkAbort = new AbortController();
+                let returns = 0;
+                async function* cancelAfterWrite() {
+                    try {
+                        yield 'ABCD';
+                        chunkAbort.abort(reason);
+                        if (hasNextChunk) yield 'LATE';
+                    } finally { returns++; }
+                }
+                const chunkWriting = fsp[method](file, cancelAfterWrite(), { signal: chunkAbort.signal });
+                if (hasNextChunk) {
+                    await rejects(chunkWriting, { name: 'AbortError', code: 'ABORT_ERR', cause: reason });
+                } else await chunkWriting;
+                strictEqual(returns, 1);
+                strictEqual(fs.readFileSync(file, 'utf8'), method === 'writeFile' ? 'ABCD' : 'ORIGINALABCD');
             }
-            await rejects(
-                fsp[method](file, cancelledAtEnd(), { signal: drainAbort.signal }),
-                { name: 'AbortError', code: 'ABORT_ERR', cause: reason },
-            );
-            strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL');
+            fs.writeFileSync(file, 'ORIGINAL');
 
             const nativeHandle = await nativeAsyncFs.open(file, 'r+');
             const prototype = Object.getPrototypeOf(nativeHandle);
             await nativeHandle.close();
             const nativeWrite = Object.getOwnPropertyDescriptor(prototype, 'write')!;
             const nativeClose = Object.getOwnPropertyDescriptor(prototype, 'close')!;
-            const shortWriteAbort = new AbortController();
+            let shortWriteAbort = new AbortController();
+            let finalWrite = false;
             let writes = 0;
             let closes = 0;
             Object.defineProperty(prototype, 'write', {
                 ...nativeWrite,
                 async value(this: CModuleAsyncFS.FileHandle, buffer: Uint8Array, position?: number) {
-                    const written = await Reflect.apply(nativeWrite.value, this, [buffer.subarray(0, 1), position]);
+                    const written = await Reflect.apply(nativeWrite.value, this, [finalWrite ? buffer : buffer.subarray(0, 1), position]);
                     if (++writes === 1) shortWriteAbort.abort(reason);
                     return written;
                 },
@@ -146,6 +156,25 @@ Deno.test('fs: compound writes validate signals and preserve files when cancelle
                 strictEqual(writes, 1);
                 strictEqual(closes, 1);
                 strictEqual(fs.readFileSync(file, 'utf8'), method === 'writeFile' ? 'ARIGINAL' : 'ORIGINALA');
+                for (const complete of [false, true]) {
+                    fs.writeFileSync(file, 'ORIGINAL');
+                    shortWriteAbort = new AbortController();
+                    finalWrite = complete;
+                    writes = closes = 0;
+                    let returns = 0;
+                    async function* abortedWhileWriting() {
+                        try { yield 'ABCD'; yield 'LATE'; } finally { returns++; }
+                    }
+                    await rejects(
+                        fsp[method](file, abortedWhileWriting(), { signal: shortWriteAbort.signal }),
+                        { name: 'AbortError', code: 'ABORT_ERR', cause: reason },
+                    );
+                    strictEqual(writes, 1);
+                    strictEqual(closes, 1);
+                    strictEqual(returns, 1);
+                    const content = complete ? 'ABCD' : 'A';
+                    strictEqual(fs.readFileSync(file, 'utf8'), method === 'writeFile' ? content : 'ORIGINAL' + content);
+                }
             } finally {
                 Object.defineProperty(prototype, 'write', nativeWrite);
                 Object.defineProperty(prototype, 'close', nativeClose);
@@ -168,18 +197,101 @@ Deno.test('fs: promises writeFile accepts byte data, iterables and streams with 
             ['bufs', () => [Buffer.from('p'), Buffer.from('q')], 'pq'],
             ['none', () => (async function* () { })(), ''],
         ];
-        for (const [name, input, expected] of cases) {
-            const file = path.join(dir, name);
-            await fsp.writeFile(file, input());
-            strictEqual(fs.readFileSync(file, 'utf8'), expected, `${name} content lost`);
-        }
-
         const arrayBufferFile = path.join(dir, 'ab');
         await fsp.writeFile(arrayBufferFile, new Uint8Array([69]).buffer);
         strictEqual(fs.readFileSync(arrayBufferFile, 'utf8'), 'E');
         const hexFile = path.join(dir, 'hex');
         await fsp.writeFile(hexFile, '4142', 'hex');
         strictEqual(fs.readFileSync(hexFile, 'utf8'), 'AB');
+
+        for (const method of ['writeFile', 'appendFile'] as const) {
+            for (const [name, input, expected] of cases) {
+                const file = path.join(dir, name);
+                fs.writeFileSync(file, '');
+                await fsp[method](file, input());
+                strictEqual(fs.readFileSync(file, 'utf8'), expected, `${method} ${name} content lost`);
+            }
+            const file = path.join(dir, method);
+            const initial = method === 'writeFile' ? '' : 'ORIGINAL';
+            fs.writeFileSync(file, 'ORIGINAL');
+            const shared = Buffer.alloc(64 * 1024);
+            let written = 0;
+            async function* reusedChunks() {
+                for (let index = 0; index < 24; index++) {
+                    shared.fill(index);
+                    yield shared;
+                    written += shared.length;
+                    strictEqual(fs.statSync(file).size, initial.length + written);
+                }
+            }
+            await fsp[method](file, reusedChunks());
+            const output = fs.readFileSync(file);
+            strictEqual(output.subarray(0, initial.length).toString(), initial);
+            strictEqual(output.length, initial.length + 24 * shared.length);
+            for (let index = 0; index < 24; index++) {
+                const start = initial.length + index * shared.length;
+                deepStrictEqual(output.subarray(start, start + shared.length), Buffer.alloc(shared.length, index));
+            }
+
+            fs.writeFileSync(file, 'ORIGINAL');
+            let nextCalls = 0;
+            const source = {
+                *[Symbol.iterator]() { nextCalls++; yield 'changed'; },
+            };
+            await rejects(fsp[method](file, source, { flag: 'wx' }), { code: 'EEXIST' });
+            strictEqual(nextCalls, 0);
+            strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL');
+
+            const reason = new Error('iterator failed');
+            for (const failure of ['invalid', reason, undefined, null, 0]) {
+                fs.writeFileSync(file, 'ORIGINAL');
+                let returns = 0;
+                async function* rejectedChunks() {
+                    try {
+                        yield 'A';
+                        if (failure !== 'invalid') throw failure;
+                        yield 42 as unknown as string;
+                        yield 'LATE';
+                    } finally { returns++; }
+                }
+                let rejected = false;
+                try { await fsp[method](file, rejectedChunks()); } catch (error) {
+                    rejected = true;
+                    if (failure === 'invalid') strictEqual((error as NodeJS.ErrnoException).code, 'ERR_INVALID_ARG_TYPE');
+                    else strictEqual(error, failure);
+                }
+                strictEqual(rejected, true);
+                strictEqual(returns, 1);
+                strictEqual(fs.readFileSync(file, 'utf8'), initial + 'A');
+            }
+
+            fs.writeFileSync(file, 'ORIGINAL');
+            const descriptor = fs.openSync(file, 'r+');
+            try {
+                fs.readSync(descriptor, Buffer.alloc(1));
+                const shared = Buffer.from('A');
+                await fsp[method](descriptor as never, (async function* () {
+                    yield shared;
+                    shared[0] = 66;
+                    yield shared;
+                })());
+                fs.writeSync(descriptor, '!');
+                strictEqual(fs.readFileSync(file, 'utf8'), 'OAB!INAL');
+                strictEqual(fs.fstatSync(descriptor).isFile(), true);
+            } finally { fs.closeSync(descriptor); }
+
+            const readonly = fs.openSync(file, 'r');
+            let returns = 0;
+            try {
+                async function* unwritableChunks() {
+                    try { yield 'A'; yield 'LATE'; } finally { returns++; }
+                }
+                await rejects(fsp[method](readonly as never, unwritableChunks()), { code: 'EBADF' });
+                strictEqual(returns, 1);
+                strictEqual(fs.fstatSync(readonly).isFile(), true);
+                strictEqual(fs.readFileSync(file, 'utf8'), 'OAB!INAL');
+            } finally { fs.closeSync(readonly); }
+        }
     });
 });
 

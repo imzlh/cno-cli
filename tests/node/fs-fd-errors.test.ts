@@ -1,5 +1,6 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import * as fs from 'node:fs';
+import * as fsp from 'node:fs/promises';
 import { join } from 'node:path';
 import { correctSyncErrno, fixSyncError, toSyncErrnoException, wrapSync } from '../../cno/src/node/fs/errno-fix.ts';
 import { flockSync } from '../../cno/src/node/fs/sync.ts';
@@ -299,7 +300,7 @@ Deno.test('native fs fd errors: nonblocking lock contention remains EAGAIN and t
     });
 });
 
-Deno.test('fs callbacks finish closing owned handles before reporting results', async () => {
+Deno.test('fs compound writers finish closing owned handles before reporting results', async () => {
     const asyncfs = import.meta.use('asyncfs');
     const descriptor = Object.getOwnPropertyDescriptor(asyncfs, 'open')!;
     const calls: Array<[string, (callback: Callback) => void]> = [
@@ -307,6 +308,14 @@ Deno.test('fs callbacks finish closing owned handles before reporting results', 
         ['appendFile', callback => fs.appendFile('owned-path', 'data', callback)],
         ['truncate', callback => fs.truncate('owned-path', 0, callback)],
     ];
+    for (const method of ['writeFile', 'appendFile'] as const) {
+        for (const iterable of [false, true]) {
+            calls.push([`${method} promise iterable=${iterable}`, callback => {
+                const data = iterable ? (async function* () { yield 'data'; })() : 'data';
+                fsp[method]('owned-path', data).then(() => callback(null), callback);
+            }]);
+        }
+    }
     try {
         for (const [name, invoke] of calls) {
             for (const operationFails of [false, true]) {
