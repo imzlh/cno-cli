@@ -1,413 +1,214 @@
-/**
- * Built-in diagnostics channel coverage.
- *
- * The `node:diagnostics_channel` machinery (subscribe / publish / bindStore /
- * tracingChannel) is covered by diagnostics-channel.test.ts. This file covers
- * the separate question of whether *core modules actually publish* to the
- * built-in channels an APM agent attaches to.
- *
- * Every expected payload key set below was measured on real Node v24.18.0 by
- * subscribing and performing the same loopback operation, and cross-checked
- * against the publish sites in Node's own `_http_client.js`, `_http_server.js`
- * and `net.js`. Asserting only "the event fired" would pass against a publish
- * of `undefined`, so each test asserts the key set too.
- */
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import * as dc from 'node:diagnostics_channel';
 import http from 'node:http';
 import * as https from 'node:https';
 import net from 'node:net';
-import { withServer } from '../_helpers/network';
+import { withServer } from '../_helpers/network.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 const ssl = import.meta.use('ssl');
+const streams = import.meta.use('streams');
 
 type Captured = { name: string; keys: string[]; message: unknown };
 
-/**
- * Subscribes to `names`, runs `fn`, then always unsubscribes.
- *
- * Unsubscribing matters beyond hygiene: these are process-wide singleton
- * channels, so a leaked subscriber would keep the instrumentation installed and
- * let a later test observe another test's traffic.
- */
-async function capture(names: string[], fn: (seen: Captured[]) => Promise<void>): Promise<Captured[]> {
+async function capture(
+    names: string[],
+    run: (seen: Captured[]) => Promise<void>,
+    onPublish?: (name: string, message: unknown) => void,
+): Promise<Captured[]> {
     const seen: Captured[] = [];
-    const handlers = names.map((name) => {
-        const handler = (message: unknown, channelName: string | symbol): void => {
-            seen.push({
-                name: String(channelName),
-                keys: message && typeof message === 'object' ? Object.keys(message).sort() : [],
-                message,
-            });
-        };
-        dc.subscribe(name, handler);
-        return { name, handler };
-    });
+    const handler = (message: unknown, channelName: string | symbol) => {
+        const name = String(channelName);
+        const keys = message && typeof message === 'object' ? Object.keys(message).sort() : [];
+        seen.push({ name, keys, message });
+        onPublish?.(name, message);
+    };
+    for (const name of names) dc.subscribe(name, handler);
     try {
-        await fn(seen);
+        await run(seen);
     } finally {
-        for (const { name, handler } of handlers) dc.unsubscribe(name, handler);
+        for (const name of names) dc.unsubscribe(name, handler);
     }
     return seen;
 }
 
-function only(seen: Captured[], name: string): Captured[] {
-    return seen.filter((entry) => entry.name === name);
+function publication(seen: Captured[], name: string, keys: string[]) {
+    const matches = seen.filter(entry => entry.name === name);
+    strictEqual(matches.length, 1, name);
+    deepStrictEqual(matches[0].keys, keys, name);
+    return matches[0].message as Record<string, unknown>;
 }
 
-function firstOf(seen: Captured[], name: string): Captured {
-    const found = only(seen, name)[0];
-    ok(found, `channel ${name} never published`);
-    return found;
-}
-
-function get(port: number, path = '/'): Promise<{ status: number; body: string }> {
-    return new Promise((resolve, reject) => {
-        const req = http.get({ host: '127.0.0.1', port, path }, (res) => {
-            let body = '';
-            res.setEncoding('utf8');
-            res.on('data', (chunk: string) => { body += chunk; });
-            res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
-        });
-        req.on('error', reject);
-    });
-}
-
-// --- 1-2. http.client request and response lifecycle ----------------------
-
-Deno.test('dc builtins: http.client channels carry the request, response and underlying socket', async () => {
-    await withServer(http.createServer((_req, res) => {
-        res.statusCode = 201;
-        res.setHeader('x-probe', 'yes');
-        res.end('payload');
-    }), async (port) => {
-        const seen = await capture(
-            ['http.client.request.created', 'http.client.request.start', 'http.client.response.finish', 'net.client.socket'],
-            async () => {
-                const { status, body } = await get(port);
-                strictEqual(status, 201);
-                strictEqual(body, 'payload');
-            },
-        );
-
-        // Node payload for both: { request } — measured on v24.18.0.
-        const created = firstOf(seen, 'http.client.request.created');
-        deepStrictEqual(created.keys, ['request']);
-        const start = firstOf(seen, 'http.client.request.start');
-        deepStrictEqual(start.keys, ['request']);
-
-        // The request must be the real ClientRequest, not a stand-in.
-        const request = (created.message as { request: http.ClientRequest }).request;
-        strictEqual(typeof request.getHeader, 'function');
-        strictEqual(request.method, 'GET');
-        strictEqual(request.path, '/');
-        ok(only(seen, 'net.client.socket').length >= 1, 'http request must publish net.client.socket');
-        deepStrictEqual(firstOf(seen, 'net.client.socket').keys, ['socket']);
-        strictEqual(
-            (start.message as { request: unknown }).request,
-            request,
-            'created and start must carry the same ClientRequest',
-        );
-
-        // Exactly once each per request, as Node does (created from the
-        // constructor, start from _finish()).
-        strictEqual(only(seen, 'http.client.request.created').length, 1);
-        strictEqual(only(seen, 'http.client.request.start').length, 1);
-
-        const finish = firstOf(seen, 'http.client.response.finish');
-        deepStrictEqual(finish.keys, ['request', 'response']);
-        const finished = finish.message as {
-            request: http.ClientRequest;
-            response: http.IncomingMessage;
-        };
-        strictEqual(finished.request, request);
-        strictEqual(finished.response.statusCode, 201);
-        strictEqual(finished.response.headers['x-probe'], 'yes');
-        strictEqual(only(seen, 'http.client.response.finish').length, 1);
-    });
-});
-
-// --- 3. http.client.request.error -----------------------------------------
-
-Deno.test('dc builtins: request.error preserves listener counts and publishes before the request error event', async () => {
-    // Port 1 on loopback refuses; no server involved.
-    const baselineReq = http.get({ host: '127.0.0.1', port: 1, path: '/' });
-    const baseline = baselineReq.listenerCount('error');
-    await new Promise<void>((resolve) => baselineReq.on('error', () => resolve()));
-    let publishedAtError: number | undefined;
-    const seen = await capture(['http.client.request.error'], async (seen) => {
-        await new Promise<void>((resolve) => {
-            const req = http.get({ host: '127.0.0.1', port: 1, path: '/' });
-            const instrumented = req.listenerCount('error');
-            req.on('error', () => {
-                publishedAtError ??= seen.length;
-                resolve();
-            });
-            strictEqual(instrumented, baseline, 'subscribing must not change the request error-listener count');
-        });
-        // Let any duplicate emit land before we assert on the payload.
-        await new Promise((resolve) => setTimeout(resolve, 50));
-    });
-
-    const failed = firstOf(seen, 'http.client.request.error');
-    deepStrictEqual(failed.keys, ['error', 'request']);
-
-    const { request, error } = failed.message as { request: http.ClientRequest; error: Error };
-    strictEqual(publishedAtError, 1, 'channel must publish once before the error event');
-    strictEqual(request.method, 'GET');
-    ok(error instanceof Error, 'error must be an Error instance');
-    strictEqual((error as Error & { code?: string }).code, 'ECONNREFUSED');
-});
-
-// --- 6/8. http.server response.created / request.start / response.finish ---
-
-Deno.test('dc builtins: http.server channels preserve request order and paired payloads', async () => {
-    let seen: Captured[] = [];
-    let publishedAtHandler: number | undefined;
-    await withServer(http.createServer((_req, res) => {
-        publishedAtHandler = only(seen, 'http.server.request.start').length;
-        res.end('served');
-    }), async (port) => {
-        seen = await capture(
-            ['http.server.response.created', 'http.server.request.start', 'http.server.response.finish'],
-            async (captured) => {
-                seen = captured;
-                const { body } = await get(port, '/srv');
-                strictEqual(body, 'served');
-                await new Promise((resolve) => setTimeout(resolve, 50));
-            },
-        );
-    });
-    strictEqual(publishedAtHandler, 1, 'request.start must publish once before the request listener');
-
-    // Node payload for both: { request, response, server, socket }.
-    const start = firstOf(seen, 'http.server.request.start');
-    deepStrictEqual(start.keys, ['request', 'response', 'server', 'socket']);
-    const finish = firstOf(seen, 'http.server.response.finish');
-    deepStrictEqual(finish.keys, ['request', 'response', 'server', 'socket']);
-
-    const startMsg = start.message as {
-        request: http.IncomingMessage;
-        response: http.ServerResponse;
-        server: http.Server;
-        socket: unknown;
+async function get(port: number, path = '/', secure = false) {
+    const { promise, resolve, reject } = Promise.withResolvers<{ request: http.ClientRequest; response: http.IncomingMessage; body: string }>();
+    const read = (response: http.IncomingMessage) => {
+        let body = '';
+        response.setEncoding('utf8');
+        response.on('data', chunk => { body += chunk; });
+        response.once('error', reject);
+        response.once('end', () => resolve({ request, response, body }));
     };
-    strictEqual(startMsg.request.url, '/srv');
-    strictEqual(startMsg.request.method, 'GET');
-    strictEqual(typeof startMsg.response.setHeader, 'function');
-    strictEqual(typeof startMsg.server.listen, 'function');
-
-    const created = firstOf(seen, 'http.server.response.created');
-    deepStrictEqual(created.keys, ['request', 'response']);
-    const createdMsg = created.message as { request: http.IncomingMessage; response: http.ServerResponse };
-    strictEqual(typeof createdMsg.response.writeHead, 'function');
-    strictEqual(createdMsg.response.req, createdMsg.request, 'response.req must be the paired request');
-    strictEqual(createdMsg.request, startMsg.request);
-    strictEqual(createdMsg.response, startMsg.response);
-
-    const finishMsg = finish.message as { request: http.IncomingMessage; response: http.ServerResponse };
-    strictEqual(finishMsg.request, startMsg.request, 'same IncomingMessage in both payloads');
-    strictEqual(finishMsg.response, startMsg.response, 'same ServerResponse in both payloads');
-    // response.finish must land after the response was actually completed.
-    strictEqual(finishMsg.response.writableEnded, true);
-});
-
-// --- 9-12. net.client.socket / net.server.socket -------------------------
-//
-// Use ONE net.Server: cno currently segfaults when a
-// net.Server accepts a connection after any earlier net.Server was closed
-// (minimal repro in the audit notes; `net.createServer` + listen + close, then
-// listen + dial a second one → 0xC0000005). That fault is unrelated to
-// diagnostics_channel — it reproduces with no subscriber and no dc import — but
-// creating a server per test would trip it and take the worker down before these
-// assertions could run.
-Deno.test('dc builtins: net socket payloads preserve connect and accept publication order', async () => {
-    const connectionOrder: string[] = [];
-    const server = net.createServer((socket) => {
-        connectionOrder.push('connection');
-        // A half-close race on loopback surfaces as ECONNRESET from the pending
-        // write; it is not what these tests are measuring, so absorb it rather
-        // than let it reach the uncaught handler.
-        socket.on('error', () => {});
-        socket.end();
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
-    const address = server.address();
-    const port = typeof address === 'object' && address ? address.port : 0;
-    // Avoid the close/reopen host failure above; process teardown owns this
-    // unref'd server, which cannot keep the test worker alive.
-    server.unref();
-    const names = ['net.client.socket', 'net.server.socket'];
-    const seen: Captured[] = [];
-    let connectingAtPublish: boolean | undefined;
-    const handler = (message: unknown, name: string | symbol): void => {
-        seen.push({
-            name: String(name),
-            keys: message && typeof message === 'object' ? Object.keys(message).sort() : [],
-            message,
-        });
-        if (name === 'net.client.socket') {
-            connectingAtPublish = (message as { socket: net.Socket }).socket.connecting;
-        } else {
-            connectionOrder.push('channel');
-        }
-    };
-    for (const name of names) dc.subscribe(name, handler);
+    const request = secure
+        ? https.request('https://127.0.0.1:' + port + path, { rejectUnauthorized: false }, read)
+        : http.get({ host: '127.0.0.1', port, path }, read);
+    request.once('error', reject);
     try {
-        await new Promise<void>((resolve, reject) => {
-            const socket = net.connect(port, '127.0.0.1', () => { socket.end(); });
-            socket.on('close', () => resolve());
-            socket.on('error', (err: Error & { code?: string }) => {
-                // The server half-closes immediately; a reset here is benign.
-                if (err.code === 'ECONNRESET') return;
-                reject(err);
+        if (secure) request.end();
+        return await withTimeout(promise, 5000, 'HTTP response');
+    } catch (error) {
+        request.destroy();
+        throw error;
+    }
+}
+
+const clientChannels = ['http.client.request.created', 'http.client.request.start', 'http.client.response.finish'];
+const serverChannels = ['http.server.response.created', 'http.server.request.start', 'http.server.response.finish'];
+const socketChannels = ['net.client.socket', 'net.server.socket'];
+
+for (const secure of [false, true]) {
+    Deno.test({ name: 'dc builtins: ' + (secure ? 'https' : 'http') + ' channels carry the actual requests and responses in order', timeout: 20000 }, async () => {
+        const path = secure ? '/tls' : '/srv';
+        const status = secure ? 202 : 201;
+        const payload = secure ? 'tls-ok' : 'payload';
+        const channels = [...clientChannels, ...serverChannels];
+        if (!secure) channels.push('net.client.socket');
+        await capture(channels, async seen => {
+            const finished = Promise.withResolvers<{ incoming: http.IncomingMessage; outgoing: http.ServerResponse }>();
+            let publishedAtHandler = 0;
+            const serve = (incoming: http.IncomingMessage, outgoing: http.ServerResponse) => {
+                publishedAtHandler = seen.filter(entry => entry.name === 'http.server.request.start').length;
+                outgoing.once('finish', () => finished.resolve({ incoming, outgoing }));
+                outgoing.statusCode = status;
+                outgoing.setHeader('x-probe', 'yes');
+                outgoing.end(payload);
+            };
+            const server = secure
+                ? https.createServer(ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 }), serve)
+                : http.createServer(serve);
+            await withServer(server, async port => {
+                const { request, response, body } = await get(port, path, secure);
+                const { incoming, outgoing } = await withTimeout(finished.promise);
+                const published = seen.map(entry => entry.name);
+                deepStrictEqual(published.filter(name => name.startsWith('http.client.')), clientChannels);
+                deepStrictEqual(published.filter(name => name.startsWith('http.server.')), serverChannels);
+                strictEqual(body, payload);
+                strictEqual(request.method, 'GET');
+                strictEqual(request.path, path);
+                strictEqual(request.protocol, secure ? 'https:' : 'http:');
+                strictEqual(response.statusCode, status);
+                strictEqual(response.headers['x-probe'], 'yes');
+                strictEqual(publication(seen, 'http.client.request.created', ['request']).request, request);
+                strictEqual(publication(seen, 'http.client.request.start', ['request']).request, request);
+                const finish = publication(seen, 'http.client.response.finish', ['request', 'response']);
+                strictEqual(finish.request, request);
+                strictEqual(finish.response, response);
+                if (!secure) publication(seen, 'net.client.socket', ['socket']);
+
+                strictEqual(publishedAtHandler, 1, 'request.start must precede the request listener');
+                const created = publication(seen, 'http.server.response.created', ['request', 'response']);
+                strictEqual(created.request, incoming);
+                strictEqual(created.response, outgoing);
+                strictEqual(outgoing.req, incoming);
+                strictEqual(incoming.url, path);
+                strictEqual(incoming.method, 'GET');
+                strictEqual(outgoing.writableEnded, true);
+                for (const channel of ['http.server.request.start', 'http.server.response.finish']) {
+                    const published = publication(seen, channel, ['request', 'response', 'server', 'socket']);
+                    strictEqual(published.server, server);
+                    strictEqual(published.request, incoming);
+                    strictEqual(published.response, outgoing);
+                }
             });
         });
-        await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+}
+
+Deno.test({ name: 'dc builtins: request.error preserves listener counts and precedes the error event', timeout: 15000 }, async () => {
+    const reserved = new streams.TCP();
+    try {
+        reserved.bind({ ip: '127.0.0.1', port: 0 });
+        const options = { host: '127.0.0.1', port: reserved.sockname.port, path: '/' };
+        const baseline = http.get(options);
+        const listenerCount = baseline.listenerCount('error');
+        await withTimeout(new Promise<void>(resolve => baseline.once('error', () => resolve())), 5000);
+        await capture(['http.client.request.error'], async seen => {
+            const request = http.get(options);
+            const instrumented = request.listenerCount('error');
+            const closed = new Promise<void>(resolve => request.once('close', () => resolve()));
+            let publishedAtError = 0;
+            const failure = new Promise<NodeJS.ErrnoException>(resolve => request.once('error', error => {
+                publishedAtError = seen.length;
+                resolve(error);
+            }));
+            const [error] = await withTimeout(Promise.all([failure, closed]), 5000);
+            const failed = publication(seen, 'http.client.request.error', ['error', 'request']);
+            strictEqual(instrumented, listenerCount);
+            strictEqual(publishedAtError, 1);
+            strictEqual(failed.request, request);
+            strictEqual(failed.error, error);
+            strictEqual(request.method, 'GET');
+            ok(error instanceof Error);
+            strictEqual(error.code, 'ECONNREFUSED');
+        });
     } finally {
-        for (const name of names) dc.unsubscribe(name, handler);
+        reserved.close();
     }
-    strictEqual(connectingAtPublish, false, 'must publish before connect() starts dialling');
-
-    const client = firstOf(seen, 'net.client.socket');
-    deepStrictEqual(client.keys, ['socket']);
-    const clientSocket = (client.message as { socket: net.Socket }).socket;
-    strictEqual(typeof clientSocket.write, 'function');
-    strictEqual(typeof clientSocket.destroy, 'function');
-    strictEqual(only(seen, 'net.client.socket').length, 1);
-
-    const accepted = firstOf(seen, 'net.server.socket');
-    deepStrictEqual(accepted.keys, ['socket']);
-    const socket = (accepted.message as { socket: net.Socket }).socket;
-    // An accepted socket knows its peer; that is what distinguishes it from the
-    // client-side publish.
-    ok(socket.remoteAddress, 'accepted socket must expose remoteAddress');
-    strictEqual(only(seen, 'net.server.socket').length, 1);
-    // Node's onconnection() emits 'connection' first, then publishes.
-    strictEqual(connectionOrder[0], 'connection', "'connection' must be emitted before the publish");
-    strictEqual(connectionOrder[1], 'channel');
 });
 
-// --- 14. nothing publishes when nothing is subscribed -----------------
+Deno.test('dc builtins: net socket payloads preserve connect and accept publication order', async () => {
+    const order: string[] = [];
+    let connectingAtPublish: boolean | undefined;
+    let accepted: net.Socket | undefined;
+    const server = net.createServer(socket => {
+        order.push('connection');
+        accepted = socket;
+        socket.resume();
+    });
+    await withServer(server, async port => {
+        await capture(socketChannels, async seen => {
+            const client = net.connect(port, '127.0.0.1', () => client.end());
+            client.resume();
+            try {
+                await withTimeout(new Promise<void>((resolve, reject) => {
+                    client.once('close', () => resolve());
+                    client.once('error', reject);
+                }));
+            } finally {
+                client.destroy();
+            }
+            strictEqual(connectingAtPublish, false, 'publish before connect() starts dialling');
+            strictEqual(publication(seen, 'net.client.socket', ['socket']).socket, client);
+            strictEqual(publication(seen, 'net.server.socket', ['socket']).socket, accepted);
+            ok(accepted?.remoteAddress);
+            deepStrictEqual(order, ['connection', 'channel']);
+        }, (name, message) => {
+            if (name === 'net.client.socket') connectingAtPublish = (message as { socket: net.Socket }).socket.connecting;
+            else order.push('channel');
+        });
+    });
+});
 
 Deno.test('dc builtins: no publish reaches a channel after unsubscribe', async () => {
     let afterUnsubscribe = 0;
-    const names = [
-        'http.client.request.created', 'http.client.request.start',
-        'http.client.response.finish', 'http.server.request.start',
-        'http.server.response.created', 'http.server.response.finish',
-        'net.client.socket', 'net.server.socket',
-    ];
-    const handler = (): void => { afterUnsubscribe++; };
-
-    await withServer(http.createServer((_req, res) => res.end('u')), async (port) => {
-        // Subscribe, then unsubscribe before doing any work at all.
+    const names = [...clientChannels, ...serverChannels, ...socketChannels];
+    const handler = () => { afterUnsubscribe++; };
+    await withServer(http.createServer((_req, res) => res.end('u')), async port => {
         for (const name of names) dc.subscribe(name, handler);
-        for (const name of names) strictEqual(dc.unsubscribe(name, handler), true);
         for (const name of names) {
-            strictEqual(dc.hasSubscribers(name), false, `${name} must report no subscribers`);
+            strictEqual(dc.unsubscribe(name, handler), true, name);
+            strictEqual(dc.hasSubscribers(name), false, name);
         }
         await get(port);
-        await new Promise((resolve) => setTimeout(resolve, 50));
     });
-
-    strictEqual(afterUnsubscribe, 0, 'an unsubscribed handler must never be called');
+    strictEqual(afterUnsubscribe, 0);
 });
-
-// --- 15. https uses the same http.client.* / http.server.* channels ------
-
-Deno.test({ name: 'dc builtins: https publishes the same client and server channels', timeout: 20000 }, async () => {
-    // Node's https.request returns an http.ClientRequest and https.Server
-    // reuses the http server machinery, so the same channel names must fire with
-    // the same payload shapes over TLS. cno implements https separately, so this
-    // is the parity check for that second implementation.
-    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
-    const server = https.createServer({ cert, key }, (_req, res) => {
-        res.statusCode = 202;
-        res.end('tls-ok');
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
-    const address = server.address();
-    const port = typeof address === 'object' && address ? address.port : 0;
-
-    let seen: Captured[] = [];
-    try {
-        seen = await capture([
-            'http.client.request.created', 'http.client.request.start',
-            'http.client.response.finish',
-            'http.server.response.created', 'http.server.request.start',
-            'http.server.response.finish',
-        ], async () => {
-            const result = await new Promise<{ status: number; body: string }>((resolve, reject) => {
-                const req = https.request(
-                    `https://127.0.0.1:${port}/tls`,
-                    { rejectUnauthorized: false },
-                    (res) => {
-                        let body = '';
-                        res.setEncoding('utf8');
-                        res.on('data', (chunk: string) => { body += chunk; });
-                        res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
-                    },
-                );
-                req.once('error', reject);
-                req.end();
-            });
-            strictEqual(result.status, 202);
-            strictEqual(result.body, 'tls-ok');
-            await new Promise((resolve) => setTimeout(resolve, 80));
-        });
-    } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-
-    // Same key sets as the plaintext path.
-    for (const [names, keys] of [
-        [['http.client.request.created', 'http.client.request.start'], ['request']],
-        [['http.client.response.finish', 'http.server.response.created'], ['request', 'response']],
-        [['http.server.request.start', 'http.server.response.finish'], ['request', 'response', 'server', 'socket']],
-    ]) {
-        for (const name of names) deepStrictEqual(firstOf(seen, name).keys, keys);
-    }
-
-    // And the payloads describe the real TLS exchange, not placeholders.
-    const clientFinish = firstOf(seen, 'http.client.response.finish').message as {
-        request: { protocol?: string };
-        response: { statusCode?: number };
-    };
-    strictEqual(clientFinish.response.statusCode, 202);
-    strictEqual(clientFinish.request.protocol, 'https:');
-
-    const serverStart = firstOf(seen, 'http.server.request.start').message as {
-        request: { url?: string; method?: string };
-    };
-    strictEqual(serverStart.request.url, '/tls');
-    strictEqual(serverStart.request.method, 'GET');
-});
-
-// --- 17. dns.lookup.* channels do not exist in Node ----------------------
 
 Deno.test('dc builtins: node has no dns.lookup diagnostics channels', async () => {
-    // Measured against real Node v24.18.0: `dns.lookup.start` / `.end` /
-    // `.error` are NOT built-in channels. Node's full built-in set was
-    // enumerated by wrapping dc.channel() before loading any builtin, and by
-    // grepping the node binary for dc.channel(...) call sites — neither yields
-    // any `dns.*` name. Subscribing therefore creates a fresh user channel that
-    // nothing publishes to, in Node exactly as in cno.
-    //
-    // This test pins that as intended behaviour: publishing to these names would
-    // be a cno-only invention that no APM tool listens for, and would then have
-    // to be maintained as a divergence.
     const names = ['dns.lookup.start', 'dns.lookup.end', 'dns.lookup.error'];
     const seen = await capture(names, async () => {
-        // hasSubscribers is true because subscribe() created the channel — this
-        // is the exact trap: a truthy hasSubscribers does not imply a publisher.
         for (const name of names) strictEqual(dc.hasSubscribers(name), true);
-
         const dns = await import('node:dns');
-        await new Promise<void>((resolve) => {
-            dns.lookup('localhost', () => resolve());
-        });
-        await new Promise((resolve) => setTimeout(resolve, 80));
+        await new Promise<void>(resolve => dns.lookup('localhost', () => resolve()));
     });
-    strictEqual(seen.length, 0, 'no dns.* channel is published to, matching Node');
+    strictEqual(seen.length, 0);
 });

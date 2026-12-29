@@ -27,24 +27,21 @@ Deno.test({
     },
 });
 
-Deno.test({
-    name: '[known gap: async-context] concurrent async runs do not leak a store to the top level',
-    ignore: true,
-    fn: async () => {
-        const als = new AsyncLocalStorage<{ id: string }>();
-        const task = (id: string, delays: number[]) =>
-            als.run({ id }, async () => {
-                for (const d of delays) await sleep(d);
-            });
-        await Promise.all([
-            task('T1', [5, 5, 5]),
-            task('T2', [1, 12, 1]),
-            task('T3', [3, 3, 20]),
-        ]);
-        strictEqual(als.getStore(), undefined, 'async-context: no store may outlive its run()');
-        await sleep(50);
-        strictEqual(als.getStore(), undefined, 'async-context: store must not come back later');
-    },
+Deno.test('async_hooks: concurrent runs do not leak a store to the top level', async () => {
+    const storage = new AsyncLocalStorage<string>();
+    const gates = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+    const jobs = gates.map(({ promise }, index) => storage.run(String(index), async () => {
+        strictEqual(storage.getStore(), String(index));
+        await promise;
+    }));
+    strictEqual(storage.getStore(), undefined);
+    for (const index of [1, 0, 2]) {
+        gates[index].resolve();
+        await jobs[index];
+        strictEqual(storage.getStore(), undefined);
+    }
+    await sleep(0);
+    strictEqual(storage.getStore(), undefined);
 });
 
 Deno.test('async_hooks: sequential native callbacks retain each run store', async () => {
