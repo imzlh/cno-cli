@@ -47,6 +47,11 @@
   isolated native session case and refreshed `tests/node/sqlite.test.ts` pass,
   and root/cno type-checks pass. Unsupported builds remain fail-closed with
   `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`.
+- Linux libuv thread-pool FIFO interruption now waits for the work callback to
+  finish and re-sends the reserved signal across the pre-open race. CNO skips
+  path-based wakeup only after worker completion is confirmed. The native race
+  test passes 20 serial runs and the full Worker file passes; glibc, io_uring,
+  non-Linux POSIX, and the one-second fallback timeout remain unverified.
 - Console-format and TTY probe cleanup preserves the Node parity cases while
   removing redundant temporary subprocess fixtures; the focused pair passes
   2/2.
@@ -479,27 +484,17 @@ itself; keep unsupported boundaries explicit.
   propagating the original error. The existing isolated storage test verifies
   that the same instance succeeds after the cause is removed.
 
-- [ ] Let Worker teardown cancel a pending POSIX FIFO open without changing
-  rendezvous behavior. `Deno.open()` awaits `asyncfs.open()` so it does not
-  block the JavaScript thread, but libuv can still block a worker in FIFO
-  `open()`. The Worker regression verifies a reader/writer request reached the
-  blocked `openat` syscall and bounds teardown inside a child process. Teardown
-  first tries `uv_cancel()` and supplies a temporary close-on-exec opposite
-  endpoint only when cancellation reports a running request. Unlinking the FIFO
-  while the kernel open is blocked leaves it blocked; the
-  pathname-based wake then cannot find the FIFO. Modes `0444` and `0222` can
-  also deny the required opposite endpoint, and `UV_EBUSY` does not distinguish
-  running from completion for io_uring requests; the synchronous wake retry can
-  therefore delay teardown by up to two seconds on that path. Thread-pool
-  requests inspect their work state under `wq_mutex` before waking. The Worker
-  regression verifies the thread-pool request has reached the blocking syscall;
-  permission-denied and unlinked-path cases remain unresolved. It does not prove
-  the io_uring path reaches the same uncancelable state.
-  The wake now compares `fstat()` identity with its preceding `stat()` to reject
-  a replacement in that window, but cannot pin the original inode before the
-  check. No supported glibc run has been performed. Keep this open until
-  pathname lifetime, permissions, and supported-libc behavior are addressed;
-  do not claim general cancellation.
+- [ ] Let Worker teardown cancel POSIX FIFO opens across supported backends.
+  `Deno.open()` uses `asyncfs.open()`, whose Linux thread-pool path now retries
+  the reserved signal until the active callback returns; CNO skips pathname
+  wakeup only after that completion is confirmed. A native regression forces
+  the signal into the check-to-open window and passes 20 serial runs. The
+  staged Worker suite covers blocked reader/writer opens and 0400/0200 FIFOs
+  unlinked before termination; the native asyncfs/worker/FIFO tests pass 3/3
+  and `tests/webapi/worker.test.ts` passes 1/1 on Alpine/musl. Unsupported or
+  timed-out interrupts still use the pathname wake fallback. A one-second
+  interrupt deadline, glibc, non-Linux POSIX, and explicit io_uring execution
+  remain unverified, so this is not yet a general cancellation guarantee.
 
 - [x] Forward direct `SIGTERM` from `cno task` to its spawned runtime.
   `runTaskChild()` installs a SIGTERM guard, forwards to the direct child, and
