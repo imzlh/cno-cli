@@ -743,15 +743,157 @@ Deno.test('sqlite: aggregate inverse supports sliding windows', () => {
     });
 });
 
-Deno.test('sqlite: Session constructor throws runtime-specific not-implemented error', () => {
-    throws(() => new Session(), (error: unknown) => error instanceof Error
-        && error.message === 'node:sqlite Session is not implemented by this runtime');
+Deno.test('sqlite: Session rejects public construction', () => {
+    throws(() => new Session(), { code: 'ERR_ILLEGAL_CONSTRUCTOR', message: 'Illegal constructor' });
+    throws(() => Session(), { code: 'ERR_ILLEGAL_CONSTRUCTOR', message: 'Illegal constructor' });
 });
 
-Deno.test('sqlite: createSession remains fail-closed', () => {
+Deno.test('sqlite: sessions export independent changesets and patchsets and invalidate with their connection', () => {
     withDatabase(new DatabaseSync(':memory:'), db => {
-        throws(() => db.createSession(), /createSession is not implemented/);
+        let session;
+        try { session = db.createSession(); } catch (error) {
+            strictEqual(error.code, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM');
+            throws(() => db.applyChangeset(new Uint8Array()), { code: 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM' });
+            return;
+        }
+        const reads: string[] = [];
+        ok(session instanceof Session);
+        strictEqual(session.constructor, Session);
+        const scoped = db.createSession({
+            get table() { reads.push('table'); return 'tracked'; },
+            get db() { reads.push('db'); return 'main'; },
+        });
+        const target = new DatabaseSync(':memory:');
+        const patchTarget = new DatabaseSync(':memory:');
+        try {
+            deepStrictEqual(reads, ['table', 'db']);
+            strictEqual(db.createSession.length, 0);
+            const sql = "CREATE TABLE tracked(id INTEGER PRIMARY KEY, value TEXT); CREATE TABLE ignored(id INTEGER PRIMARY KEY); INSERT INTO tracked VALUES (1, 'before'), (2, 'delete')";
+            db.exec(sql);
+            target.exec(sql);
+            patchTarget.exec(sql);
+            session.close();
+            session = db.createSession();
+            db.exec("UPDATE tracked SET value = 'after' WHERE id = 1; DELETE FROM tracked WHERE id = 2; INSERT INTO tracked VALUES (3, 'added'); INSERT INTO ignored VALUES (9)");
+            const changeset = session.changeset();
+            const patchset = session.patchset();
+            ok(changeset instanceof Uint8Array);
+            strictEqual(Buffer.isBuffer(changeset), false);
+            ok(changeset.length > 0 && patchset.length > 0);
+            const intact = session.changeset();
+            changeset.fill(0);
+            deepStrictEqual(session.changeset(), intact);
+            strictEqual(target.applyChangeset(intact), true);
+            strictEqual(patchTarget.applyChangeset(patchset), true);
+            for (const destination of [target, patchTarget]) {
+                deepStrictEqual(destination.prepare('SELECT * FROM tracked ORDER BY id').all(), [
+                    { id: 1, value: 'after', __proto__: null },
+                    { id: 3, value: 'added', __proto__: null },
+                ]);
+                strictEqual(destination.prepare('SELECT id FROM ignored').get().id, 9);
+            }
+            const filtered = new DatabaseSync(':memory:');
+            try {
+                filtered.exec('CREATE TABLE tracked(id INTEGER PRIMARY KEY, value TEXT); CREATE TABLE ignored(id INTEGER PRIMARY KEY)');
+                strictEqual(filtered.applyChangeset(scoped.changeset()), true);
+                strictEqual(filtered.prepare('SELECT count(*) AS total FROM ignored').get().total, 0);
+            } finally { filtered.close(); }
+            session.close();
+            throws(() => session.close(), { code: 'ERR_INVALID_STATE', message: 'session is not open' });
+            throws(() => session.patchset(), { code: 'ERR_INVALID_STATE' });
+            session[Symbol.dispose]();
+            scoped.close();
+            session = db.createSession();
+            db.exec('BEGIN; INSERT INTO ignored VALUES (10); ROLLBACK');
+            strictEqual(session.changeset().length, 0);
+            db.close();
+            throws(() => session.changeset(), { code: 'ERR_INVALID_STATE', message: 'database is not open' });
+            db.open();
+            throws(() => session.changeset(), { code: 'ERR_INVALID_STATE', message: 'session is not open' });
+            session[Symbol.dispose]();
+        } finally {
+            session[Symbol.dispose]();
+            scoped[Symbol.dispose]();
+            target.close();
+            patchTarget.close();
+        }
     });
+});
+
+Deno.test('sqlite: changeset callbacks preserve bytes, conflicts and exception identity', () => {
+    const source = new DatabaseSync(':memory:');
+    const target = new DatabaseSync(':memory:');
+    let session;
+    try {
+        try { session = source.createSession(); } catch (error) {
+            strictEqual(error.code, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM');
+            return;
+        }
+        const sql = 'CREATE TABLE item(id INTEGER PRIMARY KEY, value TEXT); CREATE TABLE other(id INTEGER PRIMARY KEY)';
+        source.exec(sql);
+        target.exec(sql);
+        source.exec("INSERT INTO item VALUES (1, 'source'); INSERT INTO other VALUES (7)");
+        const bytes = session.changeset();
+        const reads: string[] = [];
+        const tables: string[] = [];
+        const filter = function(this: unknown, table: string) {
+            strictEqual(this, null);
+            tables.push(table);
+            bytes.fill(0);
+            throws(() => target.close(), { code: 'ERR_INVALID_STATE', message: 'database cannot be closed while in a callback' });
+            strictEqual(target.isOpen, true);
+            return true;
+        };
+        strictEqual(target.applyChangeset(bytes, {
+            get onConflict() { reads.push('onConflict'); return undefined; },
+            get filter() { reads.push('filter'); return filter; },
+        }), true);
+        deepStrictEqual(reads, ['onConflict', 'filter']);
+        deepStrictEqual(tables.sort(), ['item', 'other']);
+        const intact = session.changeset();
+        strictEqual(target.applyChangeset(intact), false);
+        let conflicts = 0;
+        strictEqual(target.applyChangeset(intact, { onConflict: function(this: unknown, reason: number) {
+            strictEqual(this, null);
+            strictEqual(reason, 3);
+            conflicts++;
+            return 0;
+        } }), true);
+        strictEqual(conflicts, 2);
+        for (const callback of ['filter', 'onConflict'] as const) {
+            for (const marker of [undefined, { marker: true }, Object.assign(new Error('callback'), { errno: 19 })]) {
+                let caught = false;
+                try { target.applyChangeset(intact, { [callback]() { throw marker; } }); } catch (error) {
+                    caught = true;
+                    strictEqual(error, marker);
+                    if (marker instanceof Error) strictEqual('code' in marker, false);
+                }
+                strictEqual(caught, true);
+            }
+        }
+        for (const decision of [undefined, null, -0, -1, 3, '0', true]) {
+            throws(() => target.applyChangeset(intact, { onConflict() { return decision; } }), { code: 'ERR_SQLITE_ERROR', errcode: 21 });
+        }
+        strictEqual(target.applyChangeset(intact, Object.create({ filter: 1, onConflict() { return 0; } })), true);
+        for (const options of [null, 1, { filter: undefined }, { filter: null }, { onConflict: null }]) {
+            throws(() => target.applyChangeset(new Uint8Array(), options), { code: 'ERR_INVALID_ARG_TYPE' });
+        }
+        for (const changeset of [null, [], new ArrayBuffer(0), new DataView(new ArrayBuffer(0)), new Uint16Array()]) {
+            throws(() => target.applyChangeset(changeset), { code: 'ERR_INVALID_ARG_TYPE' });
+        }
+        const crossRealm = runInNewContext('new Uint8Array()');
+        strictEqual(target.applyChangeset(crossRealm), true);
+        throws(() => target.applyChangeset(new Uint8Array([1])), error => {
+            strictEqual(error.code, 'ERR_SQLITE_ERROR');
+            strictEqual(error.errcode, 11);
+            deepStrictEqual(Object.keys(error).sort(), ['code', 'errcode']);
+            return true;
+        });
+    } finally {
+        session?.[Symbol.dispose]();
+        source.close();
+        target.close();
+    }
 });
 
 // Node finalizes outstanding statements when the database closes, so every

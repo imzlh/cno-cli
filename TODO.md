@@ -41,6 +41,12 @@
   staged setup sources. Coverage includes duplicate columns, reentrant
   execution, BigInt/return-array mutations, reset, filename lookup, and
   outstanding iterator closure.
+- Node SQLite sessions now export changesets and patchsets and apply them with
+  table filters and conflict callbacks when the linked SQLite build exposes
+  the session extension. The native feature probe is enabled on this host; the
+  isolated native session case and refreshed `tests/node/sqlite.test.ts` pass,
+  and root/cno type-checks pass. Unsupported builds remain fail-closed with
+  `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`.
 - Console-format and TTY probe cleanup preserves the Node parity cases while
   removing redundant temporary subprocess fixtures; the focused pair passes
   2/2.
