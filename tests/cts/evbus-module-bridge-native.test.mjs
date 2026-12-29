@@ -65,7 +65,7 @@ function install(loader, label) {
     return loader.installModuleLoader({
         entry: void 0,
         resolve: specPath => ({ specPath, localPath: '/local/' + specPath }),
-        require: () => label,
+        requireLocation: () => label,
         requireSource: () => label,
         getModule: () => void 0,
     }, { builtinModules: [] });
@@ -89,6 +89,7 @@ try {
     observer.call(loaderSource);
     install(observer.global.__loaderBridge, 'observer');
     assert(observer.global.__loaderBridge.getCtsBridge() === ownedBridge, 'sandbox reinstall identity');
+    assert(ownedBridge.mkRequire('/entry')('example') === 'observer', 'sandbox require uses the replacement loader');
     assert(ownedBridge.nodeModuleInterop === ownedInterop, 'sandbox interop identity');
     assert(observer.call("globalThis[Symbol.for('cts.internal')]") === 'sentinel', 'non-configurable slot preserved');
     observer = null;

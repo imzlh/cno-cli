@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
 import test from 'node:test';
+import { isModuleNamespaceObject } from 'node:util/types';
 import { build } from 'esbuild';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
@@ -64,6 +65,7 @@ function makeContext(evbus) {
     const native = {
         evbus,
         engine: {
+            isModuleNamespaceObject,
             decodeString: value => new TextDecoder().decode(value),
             encodeString: value => new TextEncoder().encode(value),
         },
@@ -98,7 +100,7 @@ function install(loader, marker = 'value') {
     const runtime = {
         entry: void 0,
         resolve: specPath => ({ specPath, localPath: `/local/${specPath}` }),
-        require(specifier) {
+        requireLocation({ specPath: specifier }) {
             records.set(specifier, { id: specifier, exports: marker, loaded: true });
             return marker;
         },
