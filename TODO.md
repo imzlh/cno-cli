@@ -33,6 +33,9 @@
 - REPL raw input now feeds bytes directly to the editor instead of allocating a
   one-byte subarray for each character; the Node-hosted lifecycle file passes
   13/13.
+- After rebuilding the staged binary for the bounded zlib changes, the zlib
+  info/bytesWritten/maxOutputLength file and HTTP core framing/codec file pass
+  2/2; the earlier stale-binary zlib failure is not reproducible.
 
 ## Heimdall Migration Compatibility (2026-12-28)
 
