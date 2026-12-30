@@ -90,6 +90,64 @@ Deno.test({
     }
 });
 
+Deno.test({
+    name: 'native h2: physical DATA credit gates the next frame',
+    ignore: !h2Available(),
+}, () => {
+    const native = requireH2();
+    const sender = new native.Session(false, undefined, { manualDataOutput: true });
+    const receiver = new native.Session(true);
+    const toReceiver: Uint8Array[] = [];
+    const toSender: Uint8Array[] = [];
+    const received: Uint8Array[] = [];
+    let dataFrames = 0;
+    let ended = false;
+    sender.onsend = chunk => toReceiver.push(new Uint8Array(chunk));
+    receiver.onsend = chunk => toSender.push(new Uint8Array(chunk));
+    receiver.ondata = (_streamId, chunk, endStream) => {
+        received.push(new Uint8Array(chunk));
+        ended ||= endStream;
+    };
+    sender.onframesent = (frameType, _streamId, _flags) => {
+        if (frameType === native.constants.DATA) dataFrames++;
+    };
+
+    const drain = () => {
+        for (let turn = 0; turn < 100; turn++) {
+            let progressed = false;
+            while (toReceiver.length > 0) {
+                progressed = true;
+                receiver.receive(toReceiver.shift()!);
+            }
+            while (toSender.length > 0) {
+                progressed = true;
+                sender.receive(toSender.shift()!);
+            }
+            if (!progressed) return;
+        }
+        throw new Error('HTTP/2 physical credit pump did not quiesce');
+    };
+
+    try {
+        drain();
+        const streamId = sender.request(requestHeaders('POST'), false);
+        drain();
+        sender.write(streamId, new Uint8Array([0x61]), false);
+        strictEqual(dataFrames, 1);
+        sender.write(streamId, new Uint8Array([0x62]), true);
+        strictEqual(dataFrames, 1, 'a second DATA frame must wait for physical credit');
+
+        sender.releaseDataCredit();
+        strictEqual(dataFrames, 2);
+        drain();
+        deepStrictEqual(joinBytes(received), new Uint8Array([0x61, 0x62]));
+        strictEqual(ended, true);
+    } finally {
+        sender.destroy();
+        receiver.destroy();
+    }
+});
+
 Deno.test('h2 stream: queued DATA waits for its own frames before advancing', async () => {
     const submitted: Array<{ length: number; endStream: boolean }> = [];
     const Stream = h2.Stream as unknown as new (conn: unknown, id: number, isServer: boolean) => InstanceType<typeof h2.Stream>;
