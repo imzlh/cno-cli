@@ -2,6 +2,16 @@
 
 ## Maintenance update (2026-12-30)
 
+- Linux asynchronous open now scopes the reserved interrupt signal to its
+  operation and restores the pool worker's prior mask. Earlier work callbacks
+  can no longer force FIFO teardown onto pathname wakeup by blocking that signal.
+  The native regression fails against the previous libuv archive and passes
+  restrictive reader/writer opens across unchanged, unlinked and replaced paths,
+  checking descriptor cleanup, mask restoration and successful/failed open reuse.
+  Native asyncfs/worker/FIFO/evaluation targets pass three serial runs each; the
+  rebuilt staged Worker/filesystem group passes 4/4 files (88 cases), and 10
+  focused CI checks pass. Validation is Linux/musl only; the broader POSIX/backend
+  cancellation item remains open.
 - POSIX PTY and raw-fork children now use fork-owned libuv process adoption
   instead of 10 ms exit polling. Deferred initial reaping preserves UV_RUN_ONCE
   responsiveness; cached status supports mixed ordinary/PTY waitSync reentry.
@@ -582,18 +592,16 @@ itself; keep unsupported boundaries explicit.
 - [ ] Let Worker teardown cancel POSIX FIFO opens across supported backends.
   `Deno.open()` uses `asyncfs.open()`, whose Linux thread-pool path now retries
   the reserved signal until the active callback returns; CNO skips pathname
-  wakeup only after that completion is confirmed. A native regression forces
-  the signal into the check-to-open window and passes 20 serial runs. The
-  staged Worker suite covers blocked reader/writer opens and 0400/0200 FIFOs
-  unlinked before termination; the native asyncfs/worker/FIFO tests pass 3/3
-  and `tests/webapi/worker.test.ts` passes 1/1 on Alpine/musl. The native
-  one-second interrupt deadline and subsequent pool reuse are covered. Unsupported
-  or timed-out interrupts still use the pathname wake fallback. Real teardown
-  now covers that fallback for unchanged permissive reader/writer paths,
-  including descriptor cleanup and pool reuse after a blocked interrupt signal.
-  Unlinked/replaced paths and restrictive permissions during fallback, glibc,
-  non-Linux POSIX, and explicit io_uring execution remain unverified, so this is
-  not yet a general cancellation guarantee.
+  wakeup only after that completion is confirmed. Async open temporarily
+  unblocks the reserved signal even if earlier work changed the worker mask.
+  Native coverage retains the check-to-open race and generic one-second
+  interrupt deadline, and verifies real teardown for 0400/0200 reader/writer
+  FIFOs with unchanged, unlinked or replaced paths. Descriptor cleanup, restored
+  signal masks and pool reuse pass without the rescue endpoint on Alpine/musl.
+  The rebuilt Worker/filesystem group passes 4/4 files (88 cases); four related
+  native targets pass three serial runs each. Reservation-failure/timed-out
+  pathname fallback, glibc, non-Linux POSIX and explicit io_uring execution
+  remain unverified, so this is not yet a general cancellation guarantee.
 
 - [x] Forward direct `SIGTERM` from `cno task` to its spawned runtime.
   `runTaskChild()` installs a SIGTERM guard, forwards to the direct child, and
