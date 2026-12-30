@@ -197,7 +197,7 @@ if [ "$run_tests" = true ]; then
                 asyncfs_fifo_interrupt_test --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
             LD_LIBRARY_PATH="$build/stage/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
                 ctest --test-dir "$build" --output-on-failure \
-                -R '^(threadpool_open_interrupt(_conflict|_watcher)?_test|asyncfs_runtime_test|worker_runtime_test|asyncfs_fifo_interrupt(_conflict|_exhaustion|_sqpoll)?_test)$'
+                -R '^(threadpool_open_interrupt(_conflict|_watcher)?_test|asyncfs_runtime_test|worker_runtime_test|asyncfs_fifo_interrupt(_conflict|_exhaustion|_sqpoll)?_test|asyncfs_fifo_open_cancel_sqpoll_test)$'
             ;;
     esac
 fi

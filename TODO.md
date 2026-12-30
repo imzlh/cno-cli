@@ -12,6 +12,15 @@
   cases) pass. Root/CNO type checks and 10 focused CI checks pass locally.
   Validation is Linux/musl only, with the deterministic socket-reset case
   Linux-only; remote CI and other platforms remain unverified.
+- Added a watchdog-backed Linux SQPOLL probe for a plain `uv_fs_open()` FIFO
+  request that stays on the io_uring path (`work_req.done == NULL`). On this
+  Alpine kernel (`7.3.8-0-lts`), the request remains in flight but
+  `uv_cancel()` returns `UV_EBUSY` from `IORING_REGISTER_SYNC_CANCEL` with an
+  `ENOENT` match result; the probe wakes the peer, cleans the request and is
+  reported as an explicit CTest skip rather than a false pass. This does not
+  claim direct io_uring FIFO cancellation; POSIX CNO asyncfs still deliberately
+  selects the interruptible thread pool. The watchdog lane is in Linux CI for
+  kernels where the cancellation contract is available.
 - FIFO cancellation now recovers its own interrupt reservation when another
   thread forks during signal-handler installation or before pool publication.
   Linux wraps the two native publication boundaries in the existing conflict
@@ -29,11 +38,12 @@
   handlers/watchers retain their delivery, and the selected reservation is
   reused during pool initialization. The old archive fails the native-handler
   conflict regression;
-  The seven-test Linux cancellation group passes two serial runs, including
-  real asyncfs teardown and SQPOLL; the exhaustion lane also passes three extra
-  serial runs. Rebuilt Worker/filesystem files pass 3/3 (105 cases), and 10
-  focused CI checks pass. Native workflows and Linux release gates include
-  conflict and exhaustion coverage. Linux now occupies every realtime signal
+  The eight-test Linux cancellation group passes two serial runs, including
+  real asyncfs teardown and SQPOLL; the direct ring lane is an explicit skip on
+  this kernel, and the exhaustion lane also passes three extra serial runs.
+  Rebuilt Worker/filesystem files pass 3/3 (105 cases), and 10 focused CI
+  checks pass. Native workflows and Linux release gates include conflict,
+  exhaustion and the watchdog ring probe. Linux now occupies every realtime signal
   before pool initialization and verifies reader/writer teardown through the
   unchanged-FIFO peer-open fallback. Signal-free fallback after unlink or
   replacement, glibc and macOS/BSD execution remain unverified; the general
@@ -697,10 +707,13 @@ itself; keep unsupported boundaries explicit.
   the child reclaims its inherited reservation and the parent remains usable.
   Complete Linux realtime-signal exhaustion now has a native regression for
   same-path reader/writer teardown through the opposite-end FIFO fallback.
-  Signal-free cancellation after path unlink/replacement, timed-out pathname
-  fallback, glibc, macOS/BSD execution and interruption of opens that remain on
-  io_uring are unverified locally, so this is not yet a general cancellation
-  guarantee. Release Linux CI now schedules this native group on x86_64 and
+  A watchdog-backed direct io_uring FIFO probe confirms the ring request state
+  but skips when this kernel's `SYNC_CANCEL` returns `UV_EBUSY`/`ENOENT`; it does
+  not establish direct ring cancellation. Signal-free cancellation after path
+  unlink/replacement, timed-out pathname fallback, glibc, macOS/BSD execution
+  and interruption of opens that remain on io_uring are still unverified
+  locally, so this is not yet a general cancellation guarantee. Release Linux
+  CI now schedules this native group on x86_64 and
   arm64 glibc/musl targets when runtime tests are enabled; those remote results
   are pending. QEMU cross targets remain protocol-only.
 
