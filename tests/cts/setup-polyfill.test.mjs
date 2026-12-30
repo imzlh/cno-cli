@@ -87,7 +87,10 @@ async function fixture(t, revision = REVISION_A, root, options = {}) {
         },
         console: {
             log: (...values) => logs.push(values.join(' ')),
-            error: (...values) => errors.push(values.join(' ')),
+            error: (...values) => {
+                options.onConsoleError?.(...values);
+                errors.push(values.join(' '));
+            },
         },
         fs: {
             stat: value => stat(fs.statSync(value)), lstat: value => stat(fs.lstatSync(value)),
@@ -192,16 +195,13 @@ async function fixture(t, revision = REVISION_A, root, options = {}) {
             requests.push(url);
             if (url.startsWith('https://api.github.com/')) {
                 return { ok: true, arrayBuffer: async () => Buffer.from(JSON.stringify({
-                    tree: [
-                        { type: 'blob', path: 'src/node/fs/index.ts' },
-                        { type: 'blob', path: 'src/node/path.ts' },
-                        { type: 'blob', path: 'src/bun/index.ts' },
-                        { type: 'blob', path: 'src/bun/sqlite/index.ts' },
-                        { type: 'blob', path: 'src/utils/path.ts' },
-                        { type: 'blob', path: 'src/webapi/ignored.ts' },
-                    ],
+                    tree: (options.files ?? [
+                        'src/node/fs/index.ts', 'src/node/path.ts', 'src/bun/index.ts',
+                        'src/bun/sqlite/index.ts', 'src/utils/path.ts', 'src/webapi/ignored.ts',
+                    ]).map(path => ({ type: 'blob', path })),
                 })) };
             }
+            if (options.fetchSource) return options.fetchSource(url);
             const failed = failDownload || (failRawPath !== null && url.endsWith(`/${failRawPath}`));
             return { ok: !failed, status: failed ? 503 : 200, arrayBuffer: async () => Buffer.from(`// ${url}\n`) };
         },
@@ -304,7 +304,44 @@ function setupProgress() {
     };
 }
 
-test('remote setup downloads the tree and all sources at the bundled commit', async t => {
+function controlledDownloads(files) {
+    const started = [];
+    const pending = new Map();
+    const arrivals = new Map();
+    let draining = false;
+    let peak = 0;
+    return {
+        files, started, pending,
+        get peak() { return peak; },
+        waitFor(count) {
+            return started.length >= count ? Promise.resolve() : new Promise(resolve => arrivals.set(count, resolve));
+        },
+        fetchSource(url) {
+            const gate = Promise.withResolvers();
+            pending.set(url, gate);
+            started.push(url);
+            peak = Math.max(peak, pending.size);
+            arrivals.get(started.length)?.();
+            return {
+                ok: true,
+                async arrayBuffer() {
+                    try {
+                        if (!draining) await gate.promise;
+                        return Buffer.from(`// ${url}\n`);
+                    } finally {
+                        pending.delete(url);
+                    }
+                },
+            };
+        },
+        drain() {
+            draining = true;
+            for (const gate of pending.values()) gate.resolve();
+        },
+    };
+}
+
+test('remote setup downloads the tree and all sources at the bundled commit', { timeout: 10000 }, async t => {
     const progress = setupProgress();
     const f = await fixture(t, REVISION_A, undefined, {
         onBootstrap() {
@@ -330,6 +367,30 @@ test('remote setup downloads the tree and all sources at the bundled commit', as
     assert.equal(f.requests.length, 6, 'same CLI reuses the complete installation');
     assert.equal(progress.completed.length, 1, 'ready cache does not restart setup tasks');
 
+    const downloads = controlledDownloads([
+        ...f.metadata().files.map(file => `src/${file}`),
+        ...Array.from({ length: 12 }, (_, index) => `src/node/extra-${index}.ts`),
+    ]);
+    const rolling = await fixture(t, REVISION_A, undefined, downloads);
+    const running = rolling.runSetup(rolling.flags, setupProgress());
+    t.after(async () => { downloads.drain(); await running.catch(() => {}); });
+    await downloads.waitFor(8);
+    const held = downloads.started[0];
+    downloads.pending.get(downloads.started[1]).resolve();
+    await downloads.waitFor(9);
+    assert.equal(downloads.pending.has(held), true, 'one slow source must not block the next download');
+    assert.equal(downloads.peak, 8);
+    assert.equal(fs.existsSync(path.join(rolling.cacheDir, 'node/.cno-setup-ready')), false);
+    downloads.drain();
+    await running;
+    const ordered = downloads.files.map(file => file.slice('src/'.length)).sort((left, right) => left.localeCompare(right));
+    assert.deepEqual(downloads.started.map(url => url.split('/src/')[1]), ordered);
+    assert.equal(downloads.pending.size, 0);
+    assert.equal(downloads.peak, 8);
+    assert.deepEqual(rolling.metadata().files, ordered);
+    assert.equal(rolling.metadata().digest, sourceDigest(rolling.cacheDir, ordered));
+    assertNoRemoteTransactionTrees(rolling.cacheDir);
+
     const before = snapshotPolyfillTree(f.cacheDir);
     const bootstrapError = '';
     const failedProgress = setupProgress();
@@ -352,7 +413,7 @@ for (const [name, fail, error, diagnostic] of [
     ['a failed raw download leaves the previous remote tree and marker byte-for-byte intact', f => f.failRaw('src/node/path.ts'), /Some files failed to download/, /FAIL.*node\/path\.ts: HTTP 503/],
     ['a publish rename failure rolls back all live trees and the old marker', f => f.failPublishRename(), /injected publish rename failure/],
 ]) {
-    test(name, async t => {
+    test(name, { timeout: 10000 }, async t => {
         const f = await fixture(t);
         await f.runSetup(f.flags);
         const before = snapshotPolyfillTree(f.cacheDir);
@@ -373,6 +434,53 @@ for (const [name, fail, error, diagnostic] of [
         if (diagnostic) assert.match(f.errors.join('\n'), diagnostic);
         assertSameSnapshot(snapshotPolyfillTree(f.cacheDir), before);
         assertNoRemoteTransactionTrees(f.cacheDir);
+
+        if (diagnostic) {
+            for (const [channel, reason] of [['console', undefined], ['console', null], ['reporter', Object.freeze({ failure: 'reporter' })]]) {
+                const downloads = controlledDownloads([
+                    ...f.metadata().files.map(file => `src/${file}`),
+                    ...Array.from({ length: 12 }, (_, index) => `src/node/extra-${index}.ts`),
+                ]);
+                const diagnosed = Promise.withResolvers();
+                let diagnostics = 0;
+                const escape = () => {
+                    if (diagnostics++ < 2) {
+                        diagnosed.resolve();
+                        throw diagnostics === 1 ? reason : 'later diagnostic failure';
+                    }
+                };
+                const aborted = await fixture(t, REVISION_A, f.root, {
+                    ...downloads, onConsoleError: channel === 'console' ? escape : undefined,
+                });
+                const abortedProgress = setupProgress();
+                if (channel === 'reporter') abortedProgress.clearForOutput = escape;
+                let settled = false;
+                const running = aborted.runSetup({ ...aborted.flags, 'polyfill-revision': REVISION_B }, abortedProgress);
+                const result = running.then(
+                    () => { settled = true; return { succeeded: true }; },
+                    error => { settled = true; return { error }; },
+                );
+                t.after(async () => { downloads.drain(); await result; });
+                await downloads.waitFor(8);
+                downloads.pending.get(downloads.started[0]).reject(new Error('source body failed'));
+                await diagnosed.promise;
+                downloads.pending.get(downloads.started[1]).reject(new Error('another body failed'));
+                assert.equal(downloads.started.length, 8, 'escaping diagnostics stop new claims');
+                assert.equal(settled, false, 'started bodies must settle before cleanup');
+                assert.equal(fs.readdirSync(f.cacheDir).filter(name => name.startsWith('.setup-download-')).length, 1);
+                assertSameSnapshot(snapshotPolyfillTree(f.cacheDir), before);
+                downloads.drain();
+                const outcome = await result;
+                assert.equal(Object.hasOwn(outcome, 'error'), true);
+                assert.equal(outcome.error, reason, 'preserve the first thrown value');
+                assert.equal(downloads.started.length, 8);
+                assert.equal(downloads.pending.size, 0);
+                assert.equal(downloads.peak, 8);
+                assert.equal(abortedProgress.pending.size, 0);
+                assertSameSnapshot(snapshotPolyfillTree(f.cacheDir), before);
+                assertNoRemoteTransactionTrees(f.cacheDir);
+            }
+        }
     });
 }
 

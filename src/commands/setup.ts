@@ -480,35 +480,44 @@ async function installRemote(cacheDir: string, revision: string, fetchAsync: Fet
     }
     polyfillFiles.sort((left, right) => left.path.localeCompare(right.path));
     const files = polyfillFiles.map(entry => entry.path.slice('src/'.length));
-    log.debug('oxc', () => `Found ${files.length} polyfill files, downloading in batches of 8...`);
+    log.debug('oxc', () => `Found ${files.length} polyfill files, downloading with 8 concurrent workers...`);
 
     const stageRoot = join(cacheDir, `${SETUP_DOWNLOAD_PREFIX}${revision}-${crypto.randomUUID()}`);
     assertNoSymlinkPath(stageRoot);
     ensureDirectorySync(stageRoot, 0o755);
     let ok = 0, fail = 0;
     try {
-        for (let offset = 0; offset < files.length; offset += 8) {
-            await Promise.all(files.slice(offset, offset + 8).map(async (relativeSource) => {
-                const dst = join(stageRoot, relativeSource);
-                try {
-                    log.debug('oxc', () => `  GET   ${relativeSource}`);
-                    const response = await fetchAsync(githubBase + '/src/' + relativeSource);
-                    if (!response.ok) {
-                        throw new Error(`HTTP ${response.status}`);
+        let next = 0;
+        let failure: { error: unknown } | undefined;
+        const worker = async () => {
+            try {
+                while (!failure && next < files.length) {
+                    const relativeSource = files[next++]!;
+                    const dst = join(stageRoot, relativeSource);
+                    try {
+                        log.debug('oxc', () => `  GET   ${relativeSource}`);
+                        const response = await fetchAsync(githubBase + '/src/' + relativeSource);
+                        if (!response.ok) {
+                            throw new Error(`HTTP ${response.status}`);
+                        }
+                        const bytes = new Uint8Array(await response.arrayBuffer());
+                        if (bytes.byteLength === 0) {
+                            throw new Error('empty response body');
+                        }
+                        commitFileTransaction(dst, bytes);
+                        ok++;
+                    } catch (e) {
+                        reporter?.clearForOutput();
+                        console.error(`  FAIL  ${relativeSource}: ${e instanceof Error ? e.message : e}`);
+                        fail++;
                     }
-                    const bytes = new Uint8Array(await response.arrayBuffer());
-                    if (bytes.byteLength === 0) {
-                        throw new Error('empty response body');
-                    }
-                    commitFileTransaction(dst, bytes);
-                    ok++;
-                } catch (e) {
-                    reporter?.clearForOutput();
-                    console.error(`  FAIL  ${relativeSource}: ${e instanceof Error ? e.message : e}`);
-                    fail++;
                 }
-            }));
-        }
+            } catch (error) {
+                failure ??= { error };
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(8, files.length) }, worker));
+        if (failure) throw failure.error;
         log.debug('oxc', () => `\nRemote install: ${ok} downloaded, ${fail} failed`);
         if (fail > 0) throw new Error('Some files failed to download');
         return { stageRoot, files, digest: sourceTreeDigest(stageRoot, files) };
