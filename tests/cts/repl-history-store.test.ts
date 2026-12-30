@@ -93,17 +93,48 @@ Deno.test('HistoryStore: prev/next navigate in-memory list', () => {
     store.close();
 });
 
-Deno.test('HistoryStore: limit prunes memory and DB', async () => {
+Deno.test('HistoryStore: indexed history reloads and prunes across reopen', async () => {
     await withTempDir('hist-store-limit', (root) => {
         const path = join(root, HISTORY_DB_NAME);
+        const database = sqlite3.open(path, sqlite3.O_CREATE | sqlite3.O_READWRITE);
+        try {
+            database.exec(`
+                CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, line TEXT NOT NULL, ts INTEGER NOT NULL);
+                CREATE INDEX history_id_desc ON history(id DESC);
+                INSERT INTO history(line, ts) VALUES('1', 1), ('2', 2), ('3', 3), ('4', 4);
+            `);
+        } finally {
+            database.close();
+        }
         const store = new HistoryStore({ path, limit: 3 });
-        store.append('1');
-        store.append('2');
-        store.append('3');
-        store.append('4');
-        deepStrictEqual(store.lines(), ['2', '3', '4']);
-        deepStrictEqual(readDbLines(path), ['2', '3', '4']);
-        store.close();
+        try {
+            deepStrictEqual(store.lines(), ['2', '3', '4']);
+            ok(store.append('5'));
+            deepStrictEqual(store.lines(), ['3', '4', '5']);
+            deepStrictEqual(readDbLines(path), ['3', '4', '5']);
+            const migrated = sqlite3.open(path, sqlite3.O_READONLY);
+            try {
+                const indexes = migrated.prepare('PRAGMA index_list(history)');
+                try {
+                    deepStrictEqual(indexes.all(), []);
+                } finally {
+                    indexes.finalize();
+                }
+            } finally {
+                migrated.close();
+            }
+        } finally {
+            store.close();
+        }
+        const reopened = new HistoryStore({ path, limit: 3 });
+        try {
+            deepStrictEqual(reopened.lines(), ['3', '4', '5']);
+            ok(reopened.append('6'));
+            deepStrictEqual(reopened.lines(), ['4', '5', '6']);
+            deepStrictEqual(readDbLines(path), ['4', '5', '6']);
+        } finally {
+            reopened.close();
+        }
     });
 });
 

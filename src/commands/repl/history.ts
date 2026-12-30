@@ -14,7 +14,6 @@ CREATE TABLE IF NOT EXISTS history (
     line TEXT NOT NULL,
     ts INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS history_id_desc ON history(id DESC);
 `;
 
 export interface HistoryStoreOptions {
@@ -53,6 +52,9 @@ export class HistoryStore {
             this.#db.exec('PRAGMA synchronous = FULL');
             this.#db.exec('PRAGMA busy_timeout = 3000');
             this.#db.exec(SCHEMA);
+            try {
+                this.#db.exec('DROP INDEX IF EXISTS history_id_desc');
+            } catch {}
             this.#insert = this.#db.prepare('INSERT INTO history(line, ts) VALUES(?, ?)');
             this.#loadFromDb();
         } catch {
