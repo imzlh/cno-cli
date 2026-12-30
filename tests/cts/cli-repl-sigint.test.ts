@@ -29,8 +29,6 @@ async function withRepl(root: string, run: (session: ReplSession) => Promise<voi
             cols: 100,
             rows: 30,
             // Keep diagnostic and runtime flags from the parent test process.
-            // The explicit env object otherwise hides CNO_DEBUG_SIGNAL_INGRESS
-            // from the REPL child on Windows.
             env: { ...os.environ(), CTS_SILENT: 'true', HOME: root, USERPROFILE: root },
         })
         : undefined;

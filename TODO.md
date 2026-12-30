@@ -1,5 +1,18 @@
 # TODO
 
+## Maintenance update (2026-12-30)
+
+- Fork-owned `uv_fs_interrupt_open()` and `uv_fs_open_is_pending()` now own
+  async-open/backend checks; circu.js no longer inspects libuv's private work
+  callbacks. Signal ingress no longer performs lazy environment lookup or stdio
+  tracing. Focused native evaluation/worker/asyncfs/FIFO tests pass 4/4; the FIFO
+  regression also exercises the one-second interrupt deadline and pool reuse.
+- Rebuilt staged REPL and Web writable bridge files pass 2/2 (13 cases), and
+  the blocked-FIFO Worker regression passes. CI now runs native Evaluation tests
+  on every native platform and Linux-only FIFO tests; Windows/macOS execution
+  is not established by this local Alpine/musl run. The complete CNO pathname
+  fallback after timeout, glibc, non-Linux POSIX, and io_uring remain unverified.
+
 ## Maintenance update (2026-12-29)
 
 - REPL SIGINT now keeps targeted evaluation cancellation debounce separate from
@@ -502,10 +515,11 @@ itself; keep unsupported boundaries explicit.
   the signal into the check-to-open window and passes 20 serial runs. The
   staged Worker suite covers blocked reader/writer opens and 0400/0200 FIFOs
   unlinked before termination; the native asyncfs/worker/FIFO tests pass 3/3
-  and `tests/webapi/worker.test.ts` passes 1/1 on Alpine/musl. Unsupported or
-  timed-out interrupts still use the pathname wake fallback. A one-second
-  interrupt deadline, glibc, non-Linux POSIX, and explicit io_uring execution
-  remain unverified, so this is not yet a general cancellation guarantee.
+  and `tests/webapi/worker.test.ts` passes 1/1 on Alpine/musl. The native
+  one-second interrupt deadline and subsequent pool reuse are covered. Unsupported
+  or timed-out interrupts still use the pathname wake fallback; that complete
+  CNO fallback, glibc, non-Linux POSIX, and explicit io_uring execution remain
+  unverified, so this is not yet a general cancellation guarantee.
 
 - [x] Forward direct `SIGTERM` from `cno task` to its spawned runtime.
   `runTaskChild()` installs a SIGTERM guard, forwards to the direct child, and
@@ -1033,7 +1047,7 @@ This turn continued maintenance across all of `cno-cli`, including the transform
 
 1. Continue covering root CLI/Inspector, CTS, Web/Deno/Node/Bun, HTTP, circu.js/native, OXC/QUIC, tests, and documentation. Identify ownership of dirty files first, commit each repository/batch separately, and commit nested repositories before updating root gitlinks.
 2. Continue aligning OXC/Sucrase Stage-3 parser and runtime semantics against the TypeScript oracle. Put boundary tests in the corresponding backend, and do not treat similar output as proof of matching evaluation order, receiver coercion, or exception behavior.
-3. REPL CPU busy loops still cannot be interrupted by SIGINT, and a suitable architectural fix has not been implemented. Before implementation, design libuv Unix/Windows signal integration and QuickJS-owned evaluation/cancellation, including cancellation across await and lifecycle isolation.
+3. Superseded by the Dec 4 REPL Evaluation Cancellation handoff: scoped SIGINT cancellation is implemented. Keep platform ingress and continuation-isolation validation separate from the historical blocker.
 4. Earlier maintenance records noted Node Unicode/UTS-46 differences in `domainToASCII`. Recheck the current code against the available Node version before assessing a complete mapper, dependencies, and setup/bundle boundaries. Do not substitute an isolated NFC/NFKC approximation for standard behavior.
 5. At the next pause, prepend a dated handoff to this file and retain this section and the historical record. Do not reset, clean, or overwrite another maintainer's work merely to obtain a clean status.
 
@@ -1054,7 +1068,7 @@ This turn continued project-wide maintenance, including the transformer. This re
 - Root HEAD was `acf1f65`, including Inspector network wiring, CLI stdin/result-pipe changes, and this handoff section; the root worktree was clean. Committed HEADs were `cno` `1f21424`, `ext-oxc` `4b176b9`, `http` `4409c01`, `cts` `65fca66`, and Sucrase `54c13f7`. The cno URL and CTS resolver changes from this turn were independently committed and their gitlinks synchronized.
 - The root and all initialized nested repositories were clean; later batches had incorporated the uncommitted parallel changes. Direct TypeScript checks passed in root and cno. The `pnpm run type-check` wrapper had failed because the registry had no retrievable `@pnpm/linux-x64@12.18.0`; follow-up was needed to inspect local pnpm selection and registry configuration.
 - Node assert/process and H1/H2 tests used the staged native binary from Dec 2 00:05 with refreshed setup/polyfills. This turn performed no native rebuild or repository-wide full suite. Direct TypeScript checks passed, but the pnpm wrapper did not. Process report default-filename/sequence boundaries and cross-platform execution still required follow-up validation.
-- The inability to interrupt a REPL CPU busy loop with SIGINT was reproduced in a PTY, but no fix was implemented. A temporary `sigaction` chain or separate `sigwait` would contend with libuv's process-wide signal ownership and is not an acceptable small patch. Before continuing, design a libuv Unix/Windows embedder signal hook and a QuickJS-owned eval/cancellation API. Across await boundaries, cancellation must prevent the underlying Promise from resuming the original coroutine; add native lifecycle/runtime isolation tests first. Do not claim this is supported.
+- Historical Dec 2 observation, superseded by the Dec 4 REPL Evaluation Cancellation handoff: CPU busy loops originally could not be interrupted safely. The implemented fork-owned ingress and Evaluation scope replace that blocker without a competing `sigaction` chain or `sigwait`; external I/O cancellation remains a separate contract.
 
 ### Resumption Order
 

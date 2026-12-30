@@ -175,6 +175,20 @@ jobs:
         if: inputs.run-tests
         run: cmake -S . -B build -DBUILD_TESTING=ON
 
+      - name: Check native evaluation cancellation
+        if: inputs.run-tests
+        shell: bash
+        run: |
+          cmake --build build --config Release --target evaluation_test 2>&1 | tee evaluation-build.log
+          ctest --test-dir build -C Release -R '^evaluation_test$' --no-tests=error --output-on-failure 2>&1 | tee evaluation-test.log
+
+      - name: Check native FIFO cancellation
+        if: inputs.run-tests && runner.os == 'Linux'
+        shell: bash
+        run: |
+          cmake --build build --config Release --target asyncfs_runtime_test worker_runtime_test asyncfs_fifo_interrupt_test 2>&1 | tee cancellation-build.log
+          ctest --test-dir build -C Release -R '^(asyncfs_runtime_test|worker_runtime_test|asyncfs_fifo_interrupt_test)$' --no-tests=error --output-on-failure 2>&1 | tee cancellation-test.log
+
       - name: Report native build diagnostics
         if: failure() && steps.native-build.outcome == 'failure'
         run: node scripts/ci/report-build-errors.mjs native-build.log
@@ -303,7 +317,6 @@ jobs:
         shell: bash
         env:
           CTS_CACHE_DIR: ${{ runner.temp }}/cno-test-cache
-          CNO_DEBUG_SIGNAL_INGRESS: ${{ runner.os == 'Windows' && '1' || '' }}
         run: |
           if [[ "$RUNNER_OS" == macOS ]]; then export CNO_TEST_FORCE_PTY_FORK=1; fi
           node scripts/ci/run-tests.mjs --stage=build/test-stage --shards=core,node,web,compat 2>&1 | tee runtime-tests.log
