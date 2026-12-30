@@ -24,7 +24,7 @@ export function createRpcHandlers(
 		},
 		evaluate: (q) => q.paused ? evaluator.evaluateSync(q) : evaluator.evaluate(q),
 		callFunctionOn: (q) => q.paused ? evaluator.callFunctionOnSync(q) : evaluator.callFunctionOn(q),
-		awaitPromise: (q) => q.paused ? evaluator.awaitPromiseSync(q) : evaluator.awaitPromise(q),
+		awaitPromise: (q) => q.paused ? evaluator.awaitPromiseSync() : evaluator.awaitPromise(q),
 		compileScript: (q) => evaluator.compileScript(q),
 		runScript: (q) => q.paused ? evaluator.runScriptSync(q) : evaluator.runScript(q),
 		globalLexicalScopeNames: () => ({ names: Object.keys(engine.getGlobalLexVar()) }),

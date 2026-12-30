@@ -20,7 +20,7 @@ import { V4Runtime } from '../../cts/src/runtime/v4';
 import { Transformer } from '../../cts/src/source/transform';
 import { createCompilerCache } from '../../cts/src/source/compiler-options';
 import { ModuleOperation, type ConfigOptions, type RuntimeConfig } from '../../cts/src/types';
-import { basename, dirname, isAbsolute, normalizePath, toFileUrl, toHostPath } from '../../cts/src/utils/path';
+import { basename, isAbsolute, normalizePath, toFileUrl, toHostPath } from '../../cts/src/utils/path';
 import { log } from '../../cts/src/utils/log';
 import { CHANNEL_BUN_TEST_OPTIONS, CHANNEL_REQUEST_EXIT_CODE, RUNTIME_CHANNEL_NAMESPACE } from '../channels';
 import { bunDefineTransform, bunTestImports } from './bun-define';

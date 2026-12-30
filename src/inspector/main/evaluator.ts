@@ -111,7 +111,7 @@ export class Evaluator {
 		}
 	}
 
-	awaitPromiseSync(q: RpcParams['awaitPromise']): EvaluateResponse {
+	awaitPromiseSync(): EvaluateResponse {
 		return this.errorResult(new Error('Cannot await promise while paused'))
 	}
 
