@@ -14,6 +14,7 @@ import {
     toPosixPath,
 } from '../../cts/src/utils/path.ts';
 import { LRU } from '../../cts/src/utils/lru.ts';
+import { URL as LoaderURL } from '../../cts/src/utils/url.ts';
 import {
     cacheFilename,
     compareVersions,
@@ -918,6 +919,31 @@ Deno.test('cts path: isRelative accepts only explicit relative specifiers', () =
     for (const spec of ['x', 'pkg/subpath', '/x', 'node:fs']) {
         ok(!isRelative(spec), `${spec} should not be relative`);
     }
+});
+
+Deno.test('cts URL: query mutations preserve snapshots, order and parent synchronization', () => {
+    const url = new LoaderURL('https://example.test/?a=1&b=2&a=3&c=4');
+    const params = url.searchParams;
+    const values = params.getAll('a');
+    deepStrictEqual(values, ['1', '3']);
+    values[0] = 'external';
+    strictEqual(params.get('a'), '1');
+    const entries = params.entries();
+    deepStrictEqual(entries.next().value, ['a', '1']);
+    const visited: string[] = [];
+    params.forEach((value, key) => {
+        visited.push(`${key}=${value}`);
+        if (visited.length === 1) params.set('a', 'new');
+    });
+    deepStrictEqual(visited, ['a=1', 'b=2', 'a=3', 'c=4']);
+    deepStrictEqual([...params], [['a', 'new'], ['b', '2'], ['c', '4']]);
+    deepStrictEqual(entries.next().value, ['b', '2']);
+    deepStrictEqual(entries.next().value, ['c', '4']);
+    strictEqual(entries.next().done, true);
+    strictEqual(url.href, 'https://example.test/?a=new&b=2&c=4');
+    params.set({ toString() { url.search = '?fresh=5'; return 'added'; } } as unknown as string, '6');
+    deepStrictEqual(params.getAll('added'), ['6']);
+    strictEqual(url.href, 'https://example.test/?fresh=5&added=6');
 });
 
 Deno.test('cts LRU: get updates recency and set evicts least-recently-used', () => {
