@@ -2,6 +2,12 @@
 
 ## Maintenance update (2026-12-30)
 
+- Nonrecursive Linux directory watchers now retire their subscription when the
+  watched root moves or is removed, preventing old-inode events from being
+  reported under a replaced pathname. Child changes and single-file inode
+  watching remain unchanged. The staged watcher pair passes 2/2 files (30
+  cases), the real-root regression fails before the fix, and root/cno type
+  checks pass. This does not add automatic root recreation or non-Linux parity.
 - Linux inotify queue overflow now notifies detailed subscriptions without
   changing legacy listeners or delivering old notices to restarted/new handles.
   Deno coalesces recovery, rebuilds configured roots and recursive descendants,

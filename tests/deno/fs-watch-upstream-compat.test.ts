@@ -219,6 +219,31 @@ Deno.test({ name: 'deno fs upstream: recursive watchFs replaces moved-out direct
     });
 });
 
+Deno.test({ name: 'deno fs: nonrecursive watchFs detaches moved directory roots', ignore: Deno.build.os !== 'linux', timeout: 10000 }, async () => {
+    await withTempDir('deno-watchfs-moved-roots', async temporary => {
+        const directory = join(temporary, 'watched');
+        const surviving = join(temporary, 'surviving');
+        const movedDirectory = join(temporary, 'moved-out');
+        Deno.mkdirSync(directory);
+        Deno.mkdirSync(surviving);
+        const watcher = Deno.watchFs([directory, surviving], { recursive: false });
+        await withWatcher(watcher, join(surviving, 'watch-ready'), async () => {
+            Deno.renameSync(directory, movedDirectory);
+            await nextMatchingEvent(watcher, event => event.paths.includes(directory)
+                && (event.kind === 'remove' || event.kind === 'rename'));
+
+            Deno.mkdirSync(directory);
+            Deno.writeTextFileSync(join(movedDirectory, 'detached-child.txt'), 'outside');
+            Deno.writeTextFileSync(join(directory, 'replacement-child.txt'), 'replacement');
+            const sentinel = join(surviving, 'surviving-barrier.txt');
+            Deno.writeTextFileSync(sentinel, 'barrier');
+            const seen = (await eventsThrough(watcher, basename(sentinel))).concat(await drainAfterBarrier(watcher));
+            ok(seen.some(event => event.kind === 'create' && event.paths.includes(sentinel)));
+            deepStrictEqual(seen.filter(event => event.paths.some(path => isWithinPath(directory, path))), []);
+        });
+    });
+});
+
 Deno.test({ name: 'deno fs upstream: watchFs supports multiple roots and iterator return', timeout: 10000 }, async () => {
     await withTempDir('deno-watchfs-multi', async (root) => {
         const file = join(root, 'watched.txt');
@@ -369,6 +394,53 @@ Deno.test({ name: 'deno fs upstream: watchFs handles delayed events and terminal
             } finally {
                 delayed.close();
             }
+
+            async function verifySelfRemoval(detail: number, suffix: string) {
+                const directory = join(root, `${suffix}-directory`);
+                const file = join(root, `${suffix}-file.txt`);
+                const surviving = join(root, `${suffix}-surviving`);
+                Deno.mkdirSync(directory);
+                Deno.mkdirSync(surviving);
+                Deno.writeTextFileSync(file, 'before');
+                const start = nativeWatchers.length;
+                const watcher = Deno.watchFs([directory, file, surviving], { recursive: false });
+                const [directoryWatcher, fileWatcher, survivingWatcher] = nativeWatchers.slice(start);
+                ok(directoryWatcher && fileWatcher && survivingWatcher);
+                strictEqual(nativeWatchers.length, start + 3);
+                try {
+                    for (const childDetail of [fswatch.MOVE_FROM, fswatch.REMOVE]) {
+                        directoryWatcher.emit('child.txt', 'rename', childDetail | fswatch.DIRECTORY);
+                        const child = await nextEvent(watcher);
+                        strictEqual(child.paths[0], join(directory, 'child.txt'));
+                        strictEqual(directoryWatcher.closeCalls, 0);
+                    }
+                    directoryWatcher.emit(basename(directory), 'rename', detail | fswatch.SELF);
+                    fileWatcher.emit(basename(file), 'rename', detail | fswatch.SELF);
+                    for (const path of [directory, file]) {
+                        const removed = await nextEvent(watcher);
+                        strictEqual(removed.kind, detail === fswatch.MOVE_SELF ? 'rename' : 'remove');
+                        deepStrictEqual(removed.paths, [path]);
+                    }
+                    strictEqual(directoryWatcher.closeCalls, 1);
+                    strictEqual(fileWatcher.closeCalls, 0);
+                    directoryWatcher.emit('detached-child.txt', 'change', fswatch.MODIFY);
+                    fileWatcher.emit(null, 'change', fswatch.MODIFY | fswatch.SELF);
+                    const fileChange = await nextEvent(watcher);
+                    strictEqual(fileChange.kind, 'modify');
+                    deepStrictEqual(fileChange.paths, [file]);
+                    survivingWatcher.emit('sentinel.txt', 'rename', fswatch.CREATE);
+                    const resumed = await nextEvent(watcher);
+                    strictEqual(resumed.kind, 'create');
+                    deepStrictEqual(resumed.paths, [join(surviving, 'sentinel.txt')]);
+                    strictEqual(survivingWatcher.closeCalls, 0);
+                } finally {
+                    watcher.close();
+                }
+                ok(nativeWatchers.slice(start).every(nativeWatcher => nativeWatcher.closeCalls === 1));
+            }
+
+            await verifySelfRemoval(fswatch.MOVE_SELF, 'self-move');
+            await verifySelfRemoval(fswatch.REMOVE, 'self-remove');
 
             async function verifyOverflow(deliverWhilePending: boolean, suffix: string) {
                 const roots = [join(root, `${suffix}-one`), join(root, `${suffix}-two`)];
