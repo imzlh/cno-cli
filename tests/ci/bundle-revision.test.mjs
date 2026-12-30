@@ -1,7 +1,7 @@
 // @cno-host: false
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -86,6 +86,19 @@ test('bundle tracks nested Git revisions and archive overrides without rebuildin
             assert.equal(readFileSync(join(source, 'bundles.log'), 'utf8').trim().split('\n').length, expectedBuilds, generator);
         };
         configure(build);
+        const stub = join(build, 'cno_cli_blob.c');
+        const stubSource = '#include "cno_cli_blob.h"\n';
+        assert.equal(readFileSync(stub, 'utf8'), stubSource, generator);
+        utimesSync(stub, 1_000_000_000, 1_000_000_000);
+        const unchangedMtime = statSync(stub).mtimeMs;
+        configure(build);
+        assert.equal(statSync(stub).mtimeMs, unchangedMtime, generator);
+        rmSync(stub);
+        configure(build);
+        assert.equal(readFileSync(stub, 'utf8'), stubSource, generator);
+        writeFileSync(stub, 'stale include stub\n');
+        configure(build);
+        assert.equal(readFileSync(stub, 'utf8'), stubSource, generator);
         expectBundle(first);
         expectBundle(first, false);
         const second = commit('symbolic HEAD advances without source changes');

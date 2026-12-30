@@ -280,7 +280,7 @@ add_custom_command(
     COMMENT "cjsc → ${_BLOB_H}"
     VERBATIM)
 
-file(WRITE "${_BLOB_C}" "#include \"cno_cli_blob.h\"\n")
+file(GENERATE OUTPUT "${_BLOB_C}" CONTENT "#include \"cno_cli_blob.h\"\n")
 add_custom_target(cno-blob DEPENDS "${_BLOB_H}")
 
 # libcjs must not compile the blob until cno-blob produces the real .c file
