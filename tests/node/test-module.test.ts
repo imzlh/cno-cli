@@ -40,6 +40,8 @@ Deno.test('node:test upstream: mock.fn tracks calls, results, errors and this', 
 Deno.test('node:test upstream: mock.fn implementation override honors times option', () => {
     const fn = mock.fn(() => 'original', () => 'mocked', { times: 2 });
     strictEqual(fn(), 'mocked');
+    fn.mock.resetCalls();
+    strictEqual(fn(), 'mocked');
     strictEqual(fn(), 'mocked');
     strictEqual(fn(), 'original');
     strictEqual(fn.mock.callCount(), 3);
@@ -54,6 +56,8 @@ Deno.test('node:test upstream: mock.method spies, restores and rejects non-funct
         value: 42,
     };
 
+    Object.defineProperty(obj, 'add', { writable: false });
+    const descriptor = Object.getOwnPropertyDescriptor(obj, 'add');
     const mocked = mock.method(obj, 'add', () => 42);
     strictEqual(obj.add(1, 2), 42);
     strictEqual(mocked.mock.callCount(), 1);
@@ -61,31 +65,34 @@ Deno.test('node:test upstream: mock.method spies, restores and rejects non-funct
 
     mocked.mock.restore();
     strictEqual(obj.add(1, 2), 3);
+    deepStrictEqual(Object.getOwnPropertyDescriptor(obj, 'add'), descriptor);
     throws(() => mock.method(obj, 'value'), {
         message: "Cannot mock property 'value' because it is not a function",
     });
     mock.restoreAll();
 });
 
-Deno.test('node:test upstream: mock reset clears calls and restoreAll restores methods', () => {
-    const fn1 = mock.fn();
-    const fn2 = mock.fn();
-    fn1();
-    fn1();
-    fn2();
-    strictEqual(fn1.mock.callCount(), 2);
-    strictEqual(fn2.mock.callCount(), 1);
+Deno.test('node:test: reset clears active calls; restoreAll preserves history and releases mocks', () => {
+    const fn = mock.fn(() => 'original', () => 'override');
+    const obj = { greet: () => 'hello' };
+    const method = mock.method(obj, 'greet', () => 'hi');
+    strictEqual(fn(), 'override');
+    strictEqual(obj.greet(), 'hi');
     mock.reset();
-    strictEqual(fn1.mock.callCount(), 0);
-    strictEqual(fn2.mock.callCount(), 0);
-
-    const obj = {
-        greet() {
-            return 'hello';
-        },
-    };
-    mock.method(obj, 'greet', () => 'mocked hello');
-    strictEqual(obj.greet(), 'mocked hello');
-    mock.restoreAll();
+    strictEqual(fn.mock.callCount(), 0);
+    strictEqual(method.mock.callCount(), 0);
     strictEqual(obj.greet(), 'hello');
+    strictEqual(fn(), 'override');
+
+    const original = Object.getOwnPropertyDescriptor(obj, 'greet');
+    mock.method(obj, 'greet', () => 'first');
+    const last = mock.method(obj, 'greet', () => 'last');
+    strictEqual(obj.greet(), 'last');
+    mock.restoreAll();
+    deepStrictEqual(Object.getOwnPropertyDescriptor(obj, 'greet'), original);
+    strictEqual(fn(), 'original');
+    strictEqual(last.mock.callCount(), 1);
+    mock.reset();
+    strictEqual(fn.mock.callCount(), 2);
+    strictEqual(last.mock.callCount(), 1);
 });
