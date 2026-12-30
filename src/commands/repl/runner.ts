@@ -20,8 +20,6 @@ const error = import.meta.use('error');
 // that the inspector console hook patches on globalThis.
 Reflect.set(globalThis, 'console', console);
 
-// ==================== REPL Core ====================
-
 enum EvaluationKind {
     Expression,
     Module,
@@ -167,8 +165,6 @@ export class CnoRepl implements LineEditorHost {
         this.#readInput();
         await this.#readLineLoop();
     }
-
-    // ==================== Async Input Handling ====================
 
     async #readLineLoop(): Promise<void> {
         while (this.#running) {
@@ -360,8 +356,6 @@ export class CnoRepl implements LineEditorHost {
         if (!/^\.[a-z]+(\s|$)/i.test(line)) this.#sessionLines.push(line);
     }
 
-    // ==================== Evaluation ====================
-
     async #handleCommand(line: string): Promise<void> {
         if (line === '?') {
             this.#showHelp();
@@ -531,8 +525,6 @@ export class CnoRepl implements LineEditorHost {
             `.q, .exit   exit`
         );
     }
-
-    // ==================== Utilities ====================
 
     // Accumulate output during an update cycle, flush once at the end.
     #outBuf = '';

@@ -6,8 +6,6 @@ import type { HistoryStore } from './history';
 import { openReplInput } from './file-stdio';
 import type { ReplInputHandle } from './file-stdio';
 
-// ==================== Types ====================
-
 export type KeyCommand = () => EditorCommandResult | void;
 
 export type EditorCommandResult =
@@ -42,8 +40,6 @@ export interface LineEditorOptions {
     tty: boolean;
     output?: CModuleStreams.TTY;
 }
-
-// ==================== Line Editor ====================
 
 export class LineEditor {
     #host: LineEditorHost;
@@ -90,8 +86,6 @@ export class LineEditor {
     get stdin(): RawInput { return this.#stdin; }
     get command(): string { return this.#cmd; }
 
-    // ==================== Line State ====================
-
     beginLine(): void {
         this.clearLine();
         this.#host.history.resetCursor();
@@ -132,8 +126,6 @@ export class LineEditor {
         this.#cursorRow = 0;
         this.#host.flush();
     }
-
-    // ==================== Raw Input ====================
 
     readByte(byte: number): void {
         // UTF-8 decode
@@ -254,8 +246,6 @@ export class LineEditor {
         this.#lastCommand = input === '\t' && this.#cmd !== previousValue ? '' : input;
         return result;
     }
-
-    // ==================== Key Commands ====================
 
     #createKeyMap(): Map<string, KeyCommand> {
         return new Map<string, KeyCommand>([
@@ -468,8 +458,6 @@ export class LineEditor {
         while (pos > 0 && this.#isWordChar(this.#cmd[pos - 1] ?? '')) pos--;
         return pos;
     }
-
-    // ==================== Display ====================
 
     #printPrompt(): void {
         this.#refreshTermWidth();
