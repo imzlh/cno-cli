@@ -14,10 +14,6 @@ import type { Serializer } from './remote-object'
 
 const engine = import.meta.use('engine')
 const nativeConsole = import.meta.use('console')
-const DEVTOOLS_EVAL_SLOT_PREFIX = '__cnoDevtoolsEvalResult__'
-/** Property name of the in-VM completion-value box. See `Captured`. */
-const CAPTURE_KEY = '__cnoCapturedCompletion__'
-let nextDevtoolsEvalSlot = 0
 let nextCompiledScriptId = 0
 
 function isThenable(v: unknown): v is PromiseLike<unknown> {
@@ -29,128 +25,16 @@ function unwrapEvalResult(v: unknown): unknown {
 	return v
 }
 
-/**
- * The async IIFE always adopts a returned thenable, so the completion value
- * must be boxed to survive until `q.awaitPromise` is consulted.
- */
-type Captured = { readonly v: unknown }
-
-async function evalWithCapturedCompletion(expression: string, sourceURL = '<devtools>'): Promise<Captured> {
-	const slot = `${DEVTOOLS_EVAL_SLOT_PREFIX}${++nextDevtoolsEvalSlot}`
+async function evalWithCompletion(expression: string, sourceURL = '<devtools>'): Promise<{ value: unknown }> {
 	const flags = engine.EVAL_ASYNC | engine.EVAL_NEW_BACKTRACE | engine.EVAL_COMPILE_ONLY
 	let compiled: unknown
-	let statementFallback = false
 	try {
-		try {
-			compiled = engine.eval(`globalThis[${JSON.stringify(slot)}] = (${expression})`, sourceURL, flags)
-		} catch (e) {
-			if (!(e instanceof SyntaxError)) throw e
-			// The fallback IIFE is async so the body may use top-level await; that
-			// makes its return value adopted too, so the box must be built INSIDE it.
-			compiled = engine.eval(`globalThis[${JSON.stringify(slot)}] = await (async () => {\n${returnifyLastStatement(expression)}\n})()`, sourceURL, flags)
-			statementFallback = true
-		}
-		await engine.evalCompiled(compiled)
-		const value = Reflect.get(globalThis, slot)
-		return { v: statementFallback ? unboxCaptured(value) : value }
-	} finally {
-		Reflect.deleteProperty(globalThis, slot)
+		compiled = engine.eval(`(${expression})`, sourceURL, flags)
+	} catch (error) {
+		if (!(error instanceof SyntaxError)) throw error
+		compiled = engine.eval(expression, sourceURL, flags)
 	}
-}
-
-/** A statement-only body yields no box, i.e. `undefined`, as node reports. */
-function unboxCaptured(boxed: unknown): unknown {
-	if (boxed && typeof boxed === 'object' && CAPTURE_KEY in boxed) return Reflect.get(boxed, CAPTURE_KEY)
-	return undefined
-}
-
-/** Wrap the return because the async IIFE would otherwise adopt a promise. */
-function returnifyLastStatement(source: string): string {
-	const trimmed = source.trim()
-	if (!trimmed) return ''
-	const split = lastTopLevelStatementStart(trimmed)
-	const head = trimmed.slice(0, split).trimEnd()
-	const tail = trimmed.slice(split).trim().replace(/;+\s*$/, '')
-	if (!tail || isStatementOnly(tail)) return trimmed
-	const returned = `{${JSON.stringify(CAPTURE_KEY)}: (${tail})}`
-	return `${head ? `${head}\n` : ''}return ${returned};`
-}
-
-function lastTopLevelStatementStart(source: string): number {
-	let depth = 0
-	let quote: '"' | "'" | '`' | null = null
-	let escaped = false
-	let last = 0
-	for (let i = 0; i < source.length; i++) {
-		const ch = source[i]
-		if (ch === undefined) continue
-		const next = source[i + 1]
-		if (quote) {
-			if (escaped) { escaped = false; continue }
-			if (ch === '\\') { escaped = true; continue }
-			if (ch === quote) { quote = null; continue }
-			continue
-		}
-		if (ch === '/' && next === '/') {
-			while (i < source.length && source[i] !== '\n') i++
-			continue
-		}
-		if (ch === '/' && next === '*') {
-			i += 2
-			while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++
-			i++
-			continue
-		}
-		if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue }
-		if (ch === '(' || ch === '[' || ch === '{') depth++
-		else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1)
-		else if (ch === ';' && depth === 0) last = i + 1
-		else if ((ch === '\n' || ch === '\r') && depth === 0) {
-			const nextStart = nextTopLevelStatementStart(source, i + 1)
-			if (nextStart > 0 && canSplitTopLevelStatement(source, i, nextStart)) last = nextStart
-		}
-	}
-	return last
-}
-
-function nextTopLevelStatementStart(source: string, index: number): number {
-	let i = index
-	while (i < source.length) {
-		const ch = source[i]
-		if (ch === undefined) break
-		if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
-			i++
-			continue
-		}
-		if (ch === '/' && source[i + 1] === '/') {
-			i += 2
-			while (i < source.length && source[i] !== '\n' && source[i] !== '\r') i++
-			continue
-		}
-		if (ch === '/' && source[i + 1] === '*') {
-			i += 2
-			while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++
-			i = Math.min(source.length, i + 2)
-			continue
-		}
-		return i
-	}
-	return -1
-}
-
-function canSplitTopLevelStatement(source: string, newlineIndex: number, nextStart: number): boolean {
-	const next = source[nextStart]
-	if (!next || '.,:;)]}?'.includes(next)) return false
-	for (let index = newlineIndex; index >= 0; index--) {
-		const previous = source[index]
-		if (previous === undefined || ' \t\n\r'.includes(previous)) continue
-		return !'.,:?+-*/%&|^=<>([{!'.includes(previous)
-	}
-	return false
-}
-
-function isStatementOnly(source: string): boolean {
-	return /^(?:var|let|const|function|class|if|for|while|do|switch|try|throw|return|break|continue|import|export)\b/.test(source)
+	return engine.evalCompiled<{ value: unknown }>(compiled)
 }
 
 export class Evaluator {
@@ -179,7 +63,7 @@ export class Evaluator {
 	async evaluate(q: RpcParams['evaluate']): Promise<EvaluateResponse> {
 		const group = q.objectGroup ?? 'runtime'
 		try {
-			let val = (await evalWithCapturedCompletion(q.expression)).v
+			let val = (await evalWithCompletion(q.expression)).value
 			if (q.awaitPromise && isThenable(val)) val = await val
 			return this.result(val, group, q)
 		} catch (e) {
@@ -192,7 +76,7 @@ export class Evaluator {
 		try {
 			const target = this.resolveReceiver(q.objectId)
 			const args = (q.arguments ?? []).map((a) => this.resolveArgument(a))
-			const fn = (await evalWithCapturedCompletion(`(${q.functionDeclaration})`)).v
+			const fn = (await evalWithCompletion(`(${q.functionDeclaration})`)).value
 			if (typeof fn !== 'function') throw new TypeError('callFunctionOn: declaration is not a function')
 			let val: unknown = Reflect.apply(fn, target, args)
 			if (q.awaitPromise && isThenable(val)) val = await val

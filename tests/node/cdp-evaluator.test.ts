@@ -197,28 +197,45 @@ Deno.test('evaluator: awaitPromise:true still resolves the Promise', async () =>
     strictEqual(r.result?.value, 99);
 });
 
-Deno.test('evaluator: a non-promise value is unaffected by the completion box', async () => {
+Deno.test('evaluator: native completions preserve primitives and object expressions', async () => {
     const { evaluator } = newEvaluator();
-    // Guard against the box leaking into the reply as a wrapper object.
     const num = await evaluator.evaluate({ expression: '1+1' });
     strictEqual(num.result?.type, 'number');
     strictEqual(num.result?.value, 2);
-    const obj = await evaluator.evaluate({ expression: '({a:1})', returnByValue: true });
-    // If the box leaked, this would be {__cnoCapturedCompletion__:{a:1}}.
-    strictEqual(JSON.stringify(obj.result?.value), '{"a":1}', `box leaked into the result: ${JSON.stringify(obj)}`);
+    for (const [expression, expected] of [
+        ['({a:1})', '{"a":1}'],
+        ['{a:1}', '{"a":1}'],
+        ['{value:{a:1}}', '{"value":{"a":1}}'],
+        ['{__cnoCapturedCompletion__:{a:1}}', '{"__cnoCapturedCompletion__":{"a":1}}'],
+    ]) {
+        const obj = await evaluator.evaluate({ expression, returnByValue: true });
+        strictEqual(JSON.stringify(obj.result?.value), expected, expression);
+    }
 });
 
 Deno.test('evaluator: compilation selects fallback without retrying runtime errors', async () => {
     const { evaluator } = newEvaluator();
-    // The multi-statement fallback builds its completion box inside the VM.
-    const r = await evaluator.evaluate({ expression: 'var __evStmt = 5; __evStmt * 2' });
-    strictEqual(r.result?.type, 'number', `statement fallback lost its value: ${JSON.stringify(r)}`);
-    strictEqual(r.result?.value, 10);
     try {
+        for (const [expression, expected] of [
+            ['var __evStmt = 5; __evStmt * 2', 10],
+            ['__evStmt += 1; __evStmt', 6],
+            ['let __cnoInspectorLexical = 7; __cnoInspectorLexical', 7],
+            ['__cnoInspectorLexical += 1; __cnoInspectorLexical', 8],
+            ['var __evStmt = 1;' + '\n'.repeat(8000) + '42', 42],
+            ['var __evStmt = /;/.test(";"); __evStmt ? 42 : 0', 42],
+            ['if (true) { 42 }', 42],
+            ['try { 42 } finally { 99 }', 42],
+            ['var __evStmt = 3; `answer ${__evStmt}`', 'answer 3'],
+        ] as const) {
+            const response = await evaluator.evaluate({ expression });
+            strictEqual(response.exceptionDetails, undefined, expression.slice(0, 100));
+            strictEqual(response.result?.value, expected, expression.slice(0, 100));
+        }
         for (const expression of [
             '(() => { globalThis.__cnoEvalAttempts++; throw new SyntaxError("runtime failure"); })()',
             '(() => { globalThis.__cnoEvalAttempts++; throw new Error("Unexpected runtime failure"); })()',
             'await (async () => { globalThis.__cnoEvalAttempts++; throw new SyntaxError("runtime failure"); })()',
+            'var __evStmt = 1; globalThis.__cnoEvalAttempts++; throw new SyntaxError("runtime failure")',
         ]) {
             Reflect.set(globalThis, '__cnoEvalAttempts', 0);
             const response = await evaluator.evaluate({ expression });
@@ -226,24 +243,74 @@ Deno.test('evaluator: compilation selects fallback without retrying runtime erro
             ok(response.exceptionDetails.text.includes('runtime failure'));
             strictEqual(Reflect.get(globalThis, '__cnoEvalAttempts'), 1, expression);
         }
+        Reflect.set(globalThis, '__cnoEvalAttempts', 0);
+        const invalid = await evaluator.evaluate({ expression: 'globalThis.__cnoEvalAttempts++; const =' });
+        ok(invalid.exceptionDetails);
+        strictEqual(Reflect.get(globalThis, '__cnoEvalAttempts'), 0);
     } finally {
         Reflect.deleteProperty(globalThis, '__cnoEvalAttempts');
+        Reflect.deleteProperty(globalThis, '__evStmt');
     }
 });
 
-Deno.test('evaluator: the statement fallback honours awaitPromise:false too', async () => {
-    const { evaluator } = newEvaluator();
-    // The fallback IIFE is async, so its return value is adopted as well -- which is
-    // why the box has to be constructed inside the IIFE rather than around it.
-    const r = await evaluator.evaluate({
-        expression: 'var __evP = 1; new Promise(r=>setTimeout(()=>r(7),150))',
-        awaitPromise: false,
-    });
-    strictEqual(r.result?.subtype, 'promise', `fallback resolved the Promise anyway: ${JSON.stringify(r)}`);
-    strictEqual(r.result?.value, undefined);
+Deno.test('evaluator: concurrent native completions preserve pending promise identities', async () => {
+    const { evaluator, serializer } = newEvaluator();
+    const first = Promise.withResolvers<number>();
+    const second = Promise.withResolvers<number>();
+    Reflect.set(globalThis, '__cnoInspectorPending', [first.promise, second.promise]);
+    const deadline = setTimeout(() => { first.resolve(-1); second.resolve(-1); }, 1000);
+    try {
+        let thenReads = 0;
+        let thenCalls = 0;
+        const thenable = { get then() {
+            thenReads++;
+            return (resolve: (value: number) => void) => { thenCalls++; resolve(9); };
+        } };
+        Reflect.set(globalThis, '__cnoInspectorThenable', thenable);
+        for (const expression of ['globalThis.__cnoInspectorThenable', 'void 0; globalThis.__cnoInspectorThenable']) {
+            for (const options of [{}, { awaitPromise: false }]) {
+                const response = await evaluator.evaluate({ expression, ...options });
+                strictEqual(response.exceptionDetails, undefined);
+                ok(response.result?.objectId);
+                strictEqual(serializer.resolve(response.result.objectId), thenable);
+                strictEqual(thenReads, 0);
+                strictEqual(thenCalls, 0);
+            }
+        }
+        const adopted = await evaluator.evaluate({ expression: 'globalThis.__cnoInspectorThenable', awaitPromise: true });
+        strictEqual(adopted.result?.value, 9);
+        strictEqual(thenCalls, 1);
+        const responses = await Promise.all([
+            evaluator.evaluate({ expression: 'globalThis.__cnoInspectorPending[0]', awaitPromise: false }),
+            evaluator.evaluate({ expression: 'void 0; globalThis.__cnoInspectorPending[1]', awaitPromise: false }),
+        ]);
+        for (const [index, response] of responses.entries()) {
+            strictEqual(response.exceptionDetails, undefined);
+            strictEqual(response.result?.subtype, 'promise');
+            ok(response.result?.objectId);
+            strictEqual(serializer.resolve(response.result.objectId), [first.promise, second.promise][index]);
+        }
+        let firstFinished = false;
+        const firstEvaluation = evaluator.evaluate({ expression: 'await globalThis.__cnoInspectorPending[0] + 10' })
+            .then(response => { firstFinished = true; return response; });
+        const secondEvaluation = evaluator.evaluate({ expression: 'void 0; await globalThis.__cnoInspectorPending[1] + 20' });
+        second.resolve(7);
+        strictEqual((await secondEvaluation).result?.value, 27);
+        strictEqual(firstFinished, false);
+        first.resolve(3);
+        strictEqual((await firstEvaluation).result?.value, 13);
+        const awaited = await evaluator.evaluate({ expression: 'void 0; globalThis.__cnoInspectorPending[1]', awaitPromise: true });
+        strictEqual(awaited.result?.value, 7);
+    } finally {
+        clearTimeout(deadline);
+        first.resolve(0);
+        second.resolve(0);
+        Reflect.deleteProperty(globalThis, '__cnoInspectorPending');
+        Reflect.deleteProperty(globalThis, '__cnoInspectorThenable');
+    }
 });
 
-Deno.test('evaluator: top-level await still works through the box', async () => {
+Deno.test('evaluator: top-level await retains its completion value', async () => {
     const { evaluator } = newEvaluator();
     // A top-level await expression is not a Promise once evaluated, so it must come
     // back as the awaited value regardless of awaitPromise.
@@ -278,14 +345,19 @@ Deno.test('evaluator: evaluation cannot abort on a re-entrant module shape', asy
     const { evaluator } = newEvaluator();
     // Re-entrant module evaluation must not abort the test process.
     const shapes = [
-        'globalThis.__abortReq = 1',
-        'import("node:os").then(m => typeof m.platform)',
-        'await Promise.resolve(1)',
-        '(async () => (await import("node:path")).join("a","b"))()',
-    ];
-    for (const expression of shapes) {
-        const r = await evaluator.evaluate({ expression, awaitPromise: true });
-        ok(r.result !== undefined, `no result for ${expression}: ${JSON.stringify(r)}`);
+        ['globalThis.__abortReq = 1', 1],
+        ['import("node:os").then(m => typeof m.platform)', 'function'],
+        ['await Promise.resolve(1)', 1],
+        ['(async () => (await import("node:path")).posix.join("a","b"))()', 'a/b'],
+    ] as const;
+    try {
+        for (const [expression, expected] of shapes) {
+            const response = await evaluator.evaluate({ expression, awaitPromise: true });
+            strictEqual(response.exceptionDetails, undefined, expression);
+            strictEqual(response.result?.value, expected, expression);
+        }
+    } finally {
+        Reflect.deleteProperty(globalThis, '__abortReq');
     }
     // Concurrent runScript on ONE persisted scriptId: both reach .eval() on the same
     // engine.Module, the second while the first may still be evaluating.
