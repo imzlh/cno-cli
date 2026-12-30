@@ -44,7 +44,6 @@ export function scanShellCommand(input: string): { segments: CommandSegment[]; n
     let current = '';
     let tokenStarted = false;
     let tokenProtected = false;
-    let wordStart = true;
     let needsShell = false;
     let i = 0;
 
@@ -76,7 +75,6 @@ export function scanShellCommand(input: string): { segments: CommandSegment[]; n
             const quote = ch;
             tokenStarted = true;
             tokenProtected = true;
-            wordStart = false;
             i++;
             while (i < input.length && input[i] !== quote) {
                 if (quote === '"' && input[i] === '\\' && i + 1 < input.length) {
@@ -109,7 +107,6 @@ export function scanShellCommand(input: string): { segments: CommandSegment[]; n
             }
             tokenStarted = true;
             tokenProtected = true;
-            wordStart = false;
             current += next;
             i += 2;
             continue;
@@ -119,32 +116,28 @@ export function scanShellCommand(input: string): { segments: CommandSegment[]; n
         if (ch === '$' || ch === '`' || ch === '<' || ch === '>' ||
             ch === '*' || ch === '?' || ch === '[' || ch === '\n' || ch === '\r' ||
             ch === '(' || ch === ')' || ch === '{' || ch === '}' ||
-            ((ch === '~' || ch === '#') && wordStart)) needsShell = true;
+            ((ch === '~' || ch === '#') && !tokenStarted)) needsShell = true;
 
         const two = input.slice(i, i + 2);
         if (two === '&&' || two === '||') {
             flush(two);
-            wordStart = true;
             i += 2;
             continue;
         }
 
         if (ch === ';' || ch === '|' || ch === '&') {
             flush(ch);
-            wordStart = true;
             i++;
             continue;
         }
 
         if (/\s/.test(ch)) {
             endWord();
-            wordStart = true;
             i++;
             continue;
         }
 
         tokenStarted = true;
-        wordStart = false;
         current += ch;
         i++;
     }
