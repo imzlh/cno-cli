@@ -7,7 +7,7 @@ const os = import.meta.use('os');
 export interface CommandSegment {
     bin: string;
     args: string[];
-    op?: ShellOperator;  // operator AFTER this segment (connecting it to the next one)
+    op?: ShellOperator;  // Connects this segment to the next.
 }
 
 export type ShellOperator = '&&' | '||' | ';' | '|' | '&';
@@ -38,7 +38,6 @@ export function nodeCommandArgv(args: string[], exePath: string, forwardedArgs: 
     return [exePath, ...forwardedArgs, ...command];
 }
 
-/** Split command by operators; respects quotes. op is between segments. */
 export function scanShellCommand(input: string): { segments: CommandSegment[]; needsShell: boolean } {
     const segments: CommandSegment[] = [];
     let parts: string[] = [];
@@ -122,7 +121,6 @@ export function scanShellCommand(input: string): { segments: CommandSegment[]; n
             ch === '(' || ch === ')' || ch === '{' || ch === '}' ||
             ((ch === '~' || ch === '#') && wordStart)) needsShell = true;
 
-        // Two-char operators first (only outside quotes)
         const two = input.slice(i, i + 2);
         if (two === '&&' || two === '||') {
             flush(two);
@@ -160,14 +158,10 @@ export function parseShellCommand(input: string): CommandSegment[] {
     return scanShellCommand(input).segments;
 }
 
-// Bin-wrapper script parsing — extract the real JS entry so we can run it
-// directly through the cno runtime instead of spawning cmd.exe / sh.
-
 export const JS_ENTRY_EXT = /\.[cm]?[jt]sx?$/i;
 export const WIN_BIN_HEADER = '@rem cno package bin\r\n@echo off\r\nsetlocal DisableDelayedExpansion\r\n';
 
-// npm wrappers are tiny; native bins (e.g. opencode.exe ELF ~180MB) must not
-// be fully read — that hung `cno exec` for tens of seconds decoding garbage.
+// Read only wrapper-sized prefixes; native executables can be large.
 const BIN_HEAD_BYTES = 8192;
 
 function readTextHead(path: string, max = BIN_HEAD_BYTES): string | null {
@@ -190,7 +184,7 @@ function readTextHead(path: string, max = BIN_HEAD_BYTES): string | null {
         return null;
     } finally {
         if (fd !== undefined) {
-            try { fs.close(fd); } catch { /* ignore */ }
+            try { fs.close(fd); } catch {}
         }
     }
 }

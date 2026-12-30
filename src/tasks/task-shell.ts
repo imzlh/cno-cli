@@ -1,5 +1,3 @@
-/** Supported task syntax; unsupported forms return null for platform-shell fallback. */
-
 export type TaskOperator = '&&' | '||' | ';';
 export type RedirectOp = '>' | '>>';
 
@@ -34,7 +32,6 @@ export interface Word {
 const VAR_START = /[A-Za-z_]/;
 const VAR_CHAR = /[A-Za-z0-9_]/;
 
-/** Characters that put a script outside the supported subset. */
 function isUnsupportedBare(ch: string): boolean {
     return ch === '`' || ch === '*' || ch === '?' || ch === '[' || ch === '<';
 }
@@ -44,10 +41,6 @@ type TaskToken =
     | { kind: 'op'; op: TaskOperator | '|' | RedirectOp }
     | { kind: 'newline' };
 
-/**
- * Lex a script into an ordered stream of words and operators.
- * Returns null when the script leaves the supported subset.
- */
 function lex(script: string): TaskToken[] | null {
     const tokens: TaskToken[] = [];
 
@@ -133,7 +126,6 @@ function lex(script: string): TaskToken[] | null {
                 continue;
             }
 
-            // Operators (only outside quotes).
             const two = script.slice(i, i + 2);
             if (two === '&&' || two === '||') { pushOp(two); i += 2; continue; }
             if (two === '>>') { pushOp('>>'); i += 2; continue; }
@@ -163,11 +155,7 @@ function lex(script: string): TaskToken[] | null {
     return tokens;
 }
 
-/**
- * Read a `$NAME` reference at `i`.
- * Returns the name and next index, `undefined` for a literal `$`
- * (including deno's literal `${...}`), or null for unsupported `$(`.
- */
+/** undefined preserves a literal '$'; null requests platform-shell fallback. */
 function readVar(script: string, i: number): { name: string; next: number } | undefined | null {
     const next = script.charAt(i + 1);
     if (next === '(') return null;          // command substitution
@@ -178,10 +166,7 @@ function readVar(script: string, i: number): { name: string; next: number } | un
     return { name: script.slice(i + 1, j), next: j };
 }
 
-/**
- * Parse a task script into pipelines. Returns null when the script uses
- * syntax outside the supported subset — the caller must then fall back.
- */
+/** Return null for unsupported syntax so the caller can use the platform shell. */
 export function parseTaskScript(script: string): TaskPipeline[] | null {
     const tokens = lex(script);
     if (!tokens) return null;
@@ -192,7 +177,7 @@ export function parseTaskScript(script: string): TaskPipeline[] | null {
     let pendingRedirect: RedirectOp | null = null;
 
     const endCommand = (): boolean => {
-        if (pendingRedirect) return false;         // dangling `>`
+        if (pendingRedirect) return false;
         if (!current.words.length && !current.redirect) return false;
         commands.push(current);
         current = { words: [] };
@@ -229,7 +214,7 @@ export function parseTaskScript(script: string): TaskPipeline[] | null {
         previousOperator = undefined;
         const word = token.word;
         if (pendingRedirect) {
-            if (current.redirect) return null;      // two redirects on one command
+            if (current.redirect) return null;
             current.redirect = { op: pendingRedirect, target: word };
             pendingRedirect = null;
             continue;
@@ -245,7 +230,6 @@ export function parseTaskScript(script: string): TaskPipeline[] | null {
     return pipelines;
 }
 
-/** Expand one word to zero or more arguments (unquoted `$VAR` word-splits). */
 export function expandWord(
     word: Word,
     env: Record<string, string | undefined>,
@@ -284,7 +268,6 @@ export function expandWord(
     return out;
 }
 
-/** Expand a command's words into a concrete argv. */
 export function expandArgv(cmd: TaskCommand, env: Record<string, string | undefined>): string[] {
     const argv: string[] = [];
     for (const word of cmd.words) expandWord(word, env, argv);
