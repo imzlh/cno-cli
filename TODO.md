@@ -2,6 +2,16 @@
 
 ## Maintenance update (2026-12-30)
 
+- Linux inotify queue overflow now notifies detailed subscriptions without
+  changing legacy listeners or delivering old notices to restarted/new handles.
+  Deno coalesces recovery, rebuilds configured roots and recursive descendants,
+  and yields `{ kind: 'other', paths: [], flag: 'rescan' }`; registration failures
+  reject iteration rather than silently claiming recovery. Native injection
+  coverage passes three serial runs, the staged watcher pair passes 2/2 files
+  (29 cases), and root/cno type-checks pass. A real local 16,384-event kernel
+  queue overflow also produces the notice and resumes discovered-descendant
+  events while suppressing stale moved-out subscriptions. This does not provide
+  lost-event replay, rename pairing or non-Linux overflow acceptance.
 - Linux file watchers now opt into fork-owned event details without changing
   legacy Node callbacks, handle size, or shared-inode listener behavior. Deno
   watchers retain historical create/modify/remove kinds after delayed dispatch,
@@ -11,7 +21,7 @@
   mapping and callback-driven close. Root/cno type-checks and 27 focused CI
   cases pass (one skip). CI now runs native watcher lifecycle on every native
   platform. Detailed events remain Linux-only; non-Linux execution, real child
-  fork acceptance, rename pairing and overflow/lossless delivery are unverified.
+  fork acceptance, rename pairing and lossless delivery are unverified.
 - Fork-owned child resource capture now retains per-process wait4 statistics
   before libuv exit callbacks, without changing the ordinary reaping owner.
   Native async/sync waits, PTY and raw-fork children expose stable fresh
@@ -588,7 +598,8 @@ itself; keep unsupported boundaries explicit.
   event details preserve queued create/modify/remove kinds independently of
   current path state; recursive replacement retires stale inode subscriptions.
   Move endpoints remain separate rename events rather than paired paths. Other
-  backends retain the existing heuristic; queue overflow/lossless delivery and
+  backends retain the existing heuristic. Linux queue overflow now yields a
+  rescan notice after rebuilding subscriptions; lossless delivery and
   cross-platform detailed-event parity are not established.
 
 Heimdall targets under 100 MB of resident memory for the gateway and eview

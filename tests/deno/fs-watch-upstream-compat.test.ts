@@ -1,4 +1,4 @@
-import { ok, rejects, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { watch as watchNodeFs } from 'node:fs';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
@@ -276,12 +276,14 @@ Deno.test({ name: 'deno fs upstream: watchFs handles delayed events and terminal
         ok(originalWatch?.configurable, 'the cached fswatch namespace must permit a scoped watch stub');
 
         const nativeWatchers: Array<{
+            path: string;
             emit: Parameters<typeof fswatch.watch>[1];
             fail(error: CModuleError.Error): void;
             closeCalls: number;
         }> = [];
+        let failWatchPath: string | undefined;
         const watchStub = (
-            _path: string,
+            path: string,
             emit: Parameters<typeof fswatch.watch>[1],
             _recursive?: boolean,
             errorCallback?: ErrorCallback,
@@ -289,7 +291,9 @@ Deno.test({ name: 'deno fs upstream: watchFs handles delayed events and terminal
         ): ReturnType<typeof fswatch.watch> => {
             if (!errorCallback) throw new Error('Deno.watchFs did not provide the native error callback');
             strictEqual(detailed, true);
+            if (path === failWatchPath) throw nativeError.Error(nativeError.errno.EACCES);
             const nativeWatcher = {
+                path,
                 emit,
                 closeCalls: 0,
                 fail(error: CModuleError.Error) { errorCallback(error); },
@@ -364,6 +368,98 @@ Deno.test({ name: 'deno fs upstream: watchFs handles delayed events and terminal
                 strictEqual(replacement.paths[0], join(nested, 'replacement.txt'));
             } finally {
                 delayed.close();
+            }
+
+            async function verifyOverflow(deliverWhilePending: boolean, suffix: string) {
+                const roots = [join(root, `${suffix}-one`), join(root, `${suffix}-two`)];
+                const nested = join(roots[0]!, 'nested');
+                const ignored = join(roots[0]!, 'ignored');
+                const discovered = join(roots[0]!, 'discovered', 'deep');
+                Deno.mkdirSync(nested, { recursive: true });
+                Deno.mkdirSync(ignored);
+                Deno.mkdirSync(roots[1]!);
+                const start = nativeWatchers.length;
+                const watcher = Deno.watchFs(roots, { ignore: ignored });
+                const original = nativeWatchers.slice(start);
+                const obsolete = original.find(nativeWatcher => nativeWatcher.path === nested);
+                ok(obsolete);
+                const active = (path: string) => {
+                    const matches = nativeWatchers.slice(start).filter(nativeWatcher =>
+                        nativeWatcher.path === path && nativeWatcher.closeCalls === 0);
+                    strictEqual(matches.length, 1, `active subscriptions for ${path}`);
+                    return matches[0]!;
+                };
+                try {
+                    Deno.renameSync(nested, join(root, `${suffix}-moved`));
+                    Deno.mkdirSync(nested);
+                    Deno.mkdirSync(discovered, { recursive: true });
+                    Deno.mkdirSync(join(ignored, 'hidden'));
+                    const pending = deliverWhilePending ? watcher.next() : undefined;
+                    const subsequent = deliverWhilePending ? watcher.next() : undefined;
+                    for (const nativeWatcher of original) nativeWatcher.emit(null, 'change', fswatch.OVERFLOW);
+                    const rescan = await withTimeout(pending ?? watcher.next(), 2000, 'watcher rescan notice');
+                    deepStrictEqual(rescan, {
+                        done: false, value: { kind: 'other', paths: [], flag: 'rescan' },
+                    });
+                    strictEqual(obsolete.closeCalls, 1);
+                    for (const path of [...roots, nested, join(roots[0]!, 'discovered'), discovered]) active(path);
+                    ok(nativeWatchers.slice(start).every(nativeWatcher => !isWithinPath(ignored, nativeWatcher.path)));
+                    obsolete.emit('detached.txt', 'change', fswatch.MODIFY);
+                    active(discovered).emit('resumed.txt', 'rename', fswatch.CREATE);
+                    const resumed = await withTimeout(subsequent ?? watcher.next(), 2000, 'watcher event after rescan');
+                    strictEqual(resumed.done, false);
+                    strictEqual(resumed.value.kind, 'create');
+                    deepStrictEqual(resumed.value.paths, [join(discovered, 'resumed.txt')]);
+                    const priorRecovery = nativeWatchers.slice(start).filter(nativeWatcher => nativeWatcher.closeCalls === 0);
+                    Deno.removeSync(roots[1]!);
+                    const nextRescan = watcher.next();
+                    for (const nativeWatcher of priorRecovery) nativeWatcher.emit(null, 'change', fswatch.OVERFLOW);
+                    deepStrictEqual(await withTimeout(nextRescan, 2000, 'repeated watcher rescan'), {
+                        done: false, value: { kind: 'other', paths: [], flag: 'rescan' },
+                    });
+                    ok(priorRecovery.every(nativeWatcher => nativeWatcher.closeCalls === 1));
+                    ok(nativeWatchers.slice(start).every(nativeWatcher =>
+                        nativeWatcher.path !== roots[1] || nativeWatcher.closeCalls === 1));
+                    active(discovered).emit('after-repeat.txt', 'change', fswatch.MODIFY);
+                    const afterRepeat = await nextEvent(watcher);
+                    strictEqual(afterRepeat.kind, 'modify');
+                    deepStrictEqual(afterRepeat.paths, [join(discovered, 'after-repeat.txt')]);
+                } finally {
+                    watcher.close();
+                }
+                ok(nativeWatchers.slice(start).every(nativeWatcher => nativeWatcher.closeCalls === 1));
+            }
+
+            await verifyOverflow(true, 'overflow-pending');
+            await verifyOverflow(false, 'overflow-future');
+
+            const closeRoot = join(root, 'overflow-close');
+            Deno.mkdirSync(closeRoot);
+            const closeStart = nativeWatchers.length;
+            const closed = Deno.watchFs(closeRoot);
+            nativeWatchers[closeStart]!.emit(null, 'change', fswatch.OVERFLOW);
+            closed.close();
+            await Promise.resolve();
+            strictEqual((await closed.next()).done, true);
+            strictEqual(nativeWatchers.length, closeStart + 1);
+            strictEqual(nativeWatchers[closeStart]!.closeCalls, 1);
+
+            const failureRoot = join(root, 'overflow-failure');
+            Deno.mkdirSync(failureRoot);
+            const failureStart = nativeWatchers.length;
+            const incomplete = Deno.watchFs(failureRoot);
+            const inaccessible = join(failureRoot, 'inaccessible');
+            Deno.mkdirSync(inaccessible);
+            failWatchPath = inaccessible;
+            try {
+                const failed = rejects(incomplete.next(), Deno.errors.PermissionDenied);
+                nativeWatchers[failureStart]!.emit(null, 'change', fswatch.OVERFLOW);
+                await withTimeout(failed, 2000, 'watcher recovery registration error');
+                strictEqual((await incomplete.next()).done, true);
+                ok(nativeWatchers.slice(failureStart).every(nativeWatcher => nativeWatcher.closeCalls === 1));
+            } finally {
+                failWatchPath = undefined;
+                incomplete.close();
             }
 
             async function verifyFailure(deliverWhilePending: boolean, suffix: string) {
