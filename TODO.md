@@ -2,6 +2,17 @@
 
 ## Maintenance update (2026-12-30)
 
+- POSIX thread-pool open interruption now reserves Linux's internal realtime
+  signal or `SIGUSR2` on other POSIX systems, subject to the existing signal
+  availability and lock-free requirements. A new Unix CTest interrupts FIFO
+  reader/writer opens and then verifies a normal rendezvous on the reused pool;
+  the non-Windows native workflow builds and runs it. Local Linux/musl CTest
+  passes five serial runs. That portable test exercises asynchronous open
+  cancellation but cannot prove the kernel syscall was entered before signal
+  delivery on every platform; the more specific `/proc` syscall-entry proof
+  remains Linux-only. Signal-reservation conflicts, glibc, macOS/BSD execution,
+  and broader pathname-replacement cancellation still need validation, so the
+  Worker teardown item below remains open.
 - Unix targeted signal ingress now retains a coalesced delivery when the loop
   signal pipe is full, keeping suspended Evaluation cancellation from losing
   its loop-side notification. Pending state uses existing private handle slots;
@@ -613,17 +624,20 @@ itself; keep unsupported boundaries explicit.
   that the same instance succeeds after the cause is removed.
 
 - [ ] Let Worker teardown cancel POSIX FIFO opens across supported backends.
-  `Deno.open()` uses `asyncfs.open()`, whose Linux thread-pool path now retries
-  the reserved signal until the active callback returns; CNO skips pathname
-  wakeup only after that completion is confirmed. Async open temporarily
-  unblocks the reserved signal even if earlier work changed the worker mask.
-  Native coverage retains the check-to-open race and generic one-second
-  interrupt deadline, and verifies real teardown for 0400/0200 reader/writer
-  FIFOs with unchanged, unlinked or replaced paths. Descriptor cleanup, restored
-  signal masks and pool reuse pass without the rescue endpoint on Alpine/musl.
+  `Deno.open()` uses `asyncfs.open()`, whose POSIX thread-pool path now chooses
+  Linux's internal realtime signal or `SIGUSR2` on other POSIX systems to
+  interrupt an active open. The loop-side teardown retries it until worker
+  completion is confirmed, and async open temporarily unblocks the reserved
+  signal even if earlier work changed the worker mask. A portable FIFO
+  reader/writer cancellation and pool-reuse CTest passes five local Linux/musl
+  runs; it does not prove that every platform entered the blocking syscall.
+  Linux native coverage retains the check-to-open race and verifies teardown
+  for 0400/0200 reader/writer FIFOs with unchanged, unlinked or replaced paths.
+  Descriptor cleanup, restored signal masks and pool reuse pass without the
+  rescue endpoint on Alpine/musl.
   The rebuilt Worker/filesystem group passes 4/4 files (88 cases); four related
   native targets pass three serial runs each. Reservation-failure/timed-out
-  pathname fallback, glibc, non-Linux POSIX and explicit io_uring execution
+  pathname fallback, glibc, macOS/BSD execution, and explicit io_uring behavior
   remain unverified, so this is not yet a general cancellation guarantee.
 
 - [x] Forward direct `SIGTERM` from `cno task` to its spawned runtime.

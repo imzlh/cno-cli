@@ -189,6 +189,13 @@ jobs:
           cmake --build build --config Release --target signal_ingress_overflow_test 2>&1 | tee signal-ingress-build.log
           ctest --test-dir build -C Release -R '^signal_ingress_overflow_test$' --no-tests=error --output-on-failure 2>&1 | tee signal-ingress-test.log
 
+      - name: Check native FIFO open interruption
+        if: inputs.run-tests && runner.os != 'Windows'
+        shell: bash
+        run: |
+          cmake --build build --config Release --target threadpool_open_interrupt_test 2>&1 | tee threadpool-open-interrupt-build.log
+          ctest --test-dir build -C Release -R '^threadpool_open_interrupt_test$' --no-tests=error --output-on-failure 2>&1 | tee threadpool-open-interrupt-test.log
+
       - name: Check native FIFO cancellation
         if: inputs.run-tests && runner.os == 'Linux'
         shell: bash
