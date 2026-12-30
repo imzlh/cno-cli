@@ -206,6 +206,10 @@ Deno.test('inspector serializer: collection previews bound entries, cycles and o
     strictEqual(remote.preview?.entries?.[0]?.key?.type, 'string');
     strictEqual(remote.preview?.entries?.[0]?.key?.description, 'k0');
     strictEqual(remote.preview?.entries?.[0]?.value?.description, 'Object');
+    const firstKey = remote.preview!.entries![0]!.key!;
+    const secondKey = remote.preview!.entries![1]!.key!;
+    firstKey.properties.push({ name: 'local', type: 'number', value: '1' });
+    deepStrictEqual(secondKey.properties, []);
 
     const selfMap = new Map<unknown, unknown>();
     selfMap.set(selfMap, selfMap);

@@ -101,23 +101,18 @@ export class Serializer {
 		return ro;
 	}
 
-	/** ObjectPreview for a non-object value, or null if `value` is an object. */
-	private primitivePreview(value: unknown): ObjectPreview | null {
-		const primitive = primitiveRemoteObject(value);
-		if (!primitive) return null;
-		const base = { overflow: false, properties: [] as ObjectPreview['properties'] };
-		return {
-			type: primitive.type,
-			description: primitive.description ?? String(value),
-			...base,
-		};
-	}
-
 	private buildPreview(value: unknown, subtype?: RemoteObjectSubtype, description?: string, includeEntries = true): ObjectPreview {
 		// Report the real primitive type, or Map/Set entries preview as
 		// `Number => String` rather than `1 => "a"`.
-		const primitive = this.primitivePreview(value);
-		if (primitive) return primitive;
+		const primitive = primitiveRemoteObject(value);
+		if (primitive) {
+			return {
+				type: primitive.type,
+				description: primitive.description ?? String(value),
+				overflow: false,
+				properties: [],
+			};
+		}
 
 		const sub = subtype ?? objectSubtype(value);
 		const desc = description ?? describeObject(value, sub, classNameOf(value));
