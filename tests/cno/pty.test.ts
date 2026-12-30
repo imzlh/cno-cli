@@ -459,16 +459,30 @@ Deno.test({
 
 Deno.test({
     name: 'CNO process: waitSync settles pending normal and PTY waits',
-    ignore: Deno.build.os === 'windows',
     timeout: 10000,
     fn: async () => {
+        const command = (status: number) => Deno.build.os === 'windows'
+            ? ['cmd.exe', '/d', '/s', '/c', 'exit /b ' + status]
+            : ['/bin/sh', '-c', 'sleep 0.02; exit ' + status];
         const source = `
             const process = import.meta.use('process');
             const report = value => Deno.stdout.writeSync(
                 new TextEncoder().encode('PTY_WAIT_SYNC_STAGE:' + value + '\\n'));
-            const child = process.spawn(['/bin/sh', '-c', 'sleep 0.02; exit 7'], {
+            const checkUsage = child => {
+                const usage = child.resourceUsage();
+                if (!usage || usage.maxRSS <= 0
+                    || typeof usage.cpuTime.total !== 'bigint'
+                    || usage.cpuTime.total !== usage.cpuTime.user + usage.cpuTime.system)
+                    throw new Error('missing child resource usage');
+                const snapshot = JSON.stringify(usage, (_, value) => typeof value === 'bigint' ? String(value) : value);
+                usage.maxRSS = -1;
+                if (JSON.stringify(child.resourceUsage(), (_, value) => typeof value === 'bigint' ? String(value) : value) !== snapshot)
+                    throw new Error('child resource snapshot was mutable');
+            };
+            const child = process.spawn(${JSON.stringify(command(7))}, {
                 stdin: 'ignore', stdout: 'ignore', stderr: 'ignore',
             });
+            if (child.resourceUsage() !== undefined) throw new Error('resource usage published before exit');
             const pending = child.wait();
             report('normal-spawned');
             report('child-pid:' + child.pid);
@@ -477,6 +491,7 @@ Deno.test({
             report('normal-waited:' + syncStatus.exit_status + ':' + syncStatus.term_signal);
             if (syncStatus.exit_status !== 7 || syncStatus.term_signal !== null)
                 throw new Error('unexpected normal sync status');
+            checkUsage(child);
             const asyncStatus = await pending;
             if (asyncStatus.exit_status !== 7 || asyncStatus.term_signal !== null)
                 throw new Error('unexpected normal async status');
@@ -484,9 +499,11 @@ Deno.test({
             if (cached.exit_status !== 7 || cached.term_signal !== null)
                 throw new Error('unexpected cached normal status');
 
-            const ptyChild = process.spawn(['/bin/sh'], {
-                pty: true, name: '/bin/sh', argv: ['/bin/sh', '-c', 'sleep 0.02; exit 6'], env: {},
+            const ptyArguments = ${JSON.stringify(command(6))};
+            const ptyChild = process.spawn([ptyArguments[0]], {
+                pty: true, name: ptyArguments[0], argv: ptyArguments, env: {},
             });
+            if (ptyChild.resourceUsage() !== undefined) throw new Error('PTY resource usage published before exit');
             const ptyPending = ptyChild.wait();
             report('pty-spawned');
             report('pty-child-pid:' + ptyChild.pid);
@@ -495,6 +512,7 @@ Deno.test({
             report('pty-waited:' + ptySyncStatus.exit_status + ':' + ptySyncStatus.term_signal);
             if (ptySyncStatus.exit_status !== 6 || ptySyncStatus.term_signal !== null)
                 throw new Error('unexpected PTY sync status');
+            checkUsage(ptyChild);
             const ptyAsyncStatus = await ptyPending;
             if (ptyAsyncStatus.exit_status !== 6 || ptyAsyncStatus.term_signal !== null)
                 throw new Error('unexpected PTY async status');

@@ -9,7 +9,7 @@ import { withTimeout } from '../_helpers/timeout';
 import type { BunProcessResourceUsage, BunSubprocess } from '../../cno/src/bun/process/types.ts';
 
 const isWindows = Deno.build.os === 'windows';
-const supportsAsyncResourceUsage = ['linux', 'darwin', 'freebsd', 'netbsd', 'openbsd', 'dragonfly'].includes(Deno.build.os);
+const supportsAsyncResourceUsage = ['windows', 'linux', 'darwin', 'freebsd', 'netbsd', 'openbsd', 'dragonfly'].includes(Deno.build.os);
 const reportLinuxPeakMemory = 'while read name value unit; do if [ "$name" = VmHWM: ]; then printf "%s" "$value"; break; fi; done < /proc/self/status';
 
 function assertResourceUsage(usage: BunProcessResourceUsage | undefined): asserts usage is BunProcessResourceUsage {
@@ -26,8 +26,7 @@ function assertResourceUsage(usage: BunProcessResourceUsage | undefined): assert
     ]) {
         ok(Number.isFinite(value) && value >= 0);
     }
-    // Linux reports the child's actual peak RSS; an all-zero object is not rusage.
-    if (Deno.build.os === 'linux') ok(usage.maxRSS > 0);
+    if (Deno.build.os === 'linux' || isWindows) ok(usage.maxRSS > 0);
 }
 
 Deno.test({ name: 'bun: spawnSync returns Buffer output and Bun result state', timeout: 10000 }, () => {
@@ -95,21 +94,49 @@ Deno.test({ name: 'bun: spawn exposes stable lifecycle state and drains output',
 
 Deno.test({ name: 'bun: async resource usage belongs to each reaped child', ignore: !supportsAsyncResourceUsage, timeout: 10000 }, async () => {
     const children: BunSubprocess<'pipe', 'pipe', 'ignore'>[] = [];
+    const drains: Promise<void>[] = [];
     try {
         for (let index = 0; index < 2; index++) {
-            children.push(spawn(['/bin/sh', '-c',
-                (Deno.build.os === 'linux' ? reportLinuxPeakMemory : 'printf ready')
-                    + '; exec 1>&-; read reply; exit 0'], {
+            children.push(spawn(isWindows
+                ? [Deno.execPath(), '--no-lock', 'eval',
+                    'console.log("ready"); await Deno.stdin.read(new Uint8Array(1));']
+                : ['/bin/sh', '-c',
+                    (Deno.build.os === 'linux' ? reportLinuxPeakMemory : 'printf ready')
+                        + '; printf "\\n"; read reply; exit 0'], {
                 stdin: 'pipe',
                 stdout: 'pipe',
                 stderr: 'ignore',
             }));
         }
-        const readiness = await withTimeout(Promise.all(children.map(child => child.stdout.text())), 3000, 'child readiness');
+        const readiness = await withTimeout(Promise.all(children.map(async child => {
+            const reader = child.stdout.getReader();
+            const decoder = new TextDecoder();
+            let output = '';
+            try {
+                while (!output.includes('\n')) {
+                    const result = await reader.read();
+                    ok(!result.done, 'child stdout ended before readiness');
+                    output += decoder.decode(result.value);
+                }
+            } catch (error) {
+                reader.releaseLock();
+                throw error;
+            }
+            const drain = (async () => {
+                try {
+                    while (!(await reader.read()).done) {}
+                } finally {
+                    reader.releaseLock();
+                }
+            })();
+            void drain.catch(() => {});
+            drains.push(drain);
+            return output;
+        })), 3000, 'child readiness');
         if (Deno.build.os === 'linux') {
             ok(readiness.every(value => Number(value) > 0));
         } else {
-            deepStrictEqual(readiness, ['ready', 'ready']);
+            deepStrictEqual(readiness.map(value => value.trim()), ['ready', 'ready']);
         }
         for (const child of children) strictEqual(child.resourceUsage(), undefined);
 
@@ -137,6 +164,7 @@ Deno.test({ name: 'bun: async resource usage belongs to each reaped child', igno
             if (!child.killed) child.kill('SIGKILL');
         }
         await Promise.all(children.map(child => child.exited));
+        await Promise.all(drains);
     }
 });
 

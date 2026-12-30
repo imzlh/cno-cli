@@ -189,6 +189,13 @@ jobs:
           cmake --build build --config Release --target asyncfs_runtime_test worker_runtime_test asyncfs_fifo_interrupt_test 2>&1 | tee cancellation-build.log
           ctest --test-dir build -C Release -R '^(asyncfs_runtime_test|worker_runtime_test|asyncfs_fifo_interrupt_test)$' --no-tests=error --output-on-failure 2>&1 | tee cancellation-test.log
 
+      - name: Check native child resource usage
+        if: inputs.run-tests
+        shell: bash
+        run: |
+          cmake --build build --config Release --target process_usage_test 2>&1 | tee process-usage-build.log
+          ctest --test-dir build -C Release -R '^process_usage_test$' --no-tests=error --output-on-failure 2>&1 | tee process-usage-test.log
+
       - name: Check native process lifecycle
         if: inputs.run-tests && runner.os == 'Linux'
         shell: bash

@@ -2,6 +2,16 @@
 
 ## Maintenance update (2026-12-30)
 
+- Windows child resource capture now runs before libuv closes the process
+  handle. Normal async exit, waitSync, ConPTY and sync spawn share the same
+  duration/RSS conversion; failed queries do not publish partial async usage.
+  A portable native usage gate now runs on every native CI platform and covers
+  independent child snapshots, callback-time availability and rejected capture
+  registration. Linux native usage/lifecycle tests pass three serial runs; the
+  staged process group passes 4/4 files, with the final Bun/PTY pair rerun after
+  extending Windows readiness and waitSync coverage. Root type-check and 12
+  focused CI checks pass. Windows execution, including ConPTY, remains unverified
+  locally; these results are not cross-platform acceptance or a remote CI run.
 - Nonrecursive Linux directory watchers now retire their subscription when the
   watched root moves or is removed, preventing old-inode events from being
   reported under a replaced pathname. Child changes and single-file inode
