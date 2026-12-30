@@ -642,13 +642,12 @@ itself; keep unsupported boundaries explicit.
   reuse each pass three serial local Linux/musl runs. CI includes the optional
   SQPOLL lane and skips it only when the ring backend is unavailable.
   All six related native targets pass three serial runs each. Rebuilt filesystem
-  files pass 2/2 (52 cases), and the blocked-FIFO Worker regression passes in
-  isolation. The full Worker file still fails busy-exit-listener termination,
-  also reproduced with the pre-policy executable. Its pending-TLA case failed
-  in the group but passes in isolation. Reservation-failure/timed-out
-  pathname fallback, glibc, macOS/BSD execution, and interruption of opens that
-  remain on io_uring are unverified, so this is not yet a general cancellation
-  guarantee.
+  files pass 2/2 (52 cases), and the full Worker file passes all 52 cases. The
+  termination regression separates startup from the join deadline and confirms
+  that the busy exit listener was entered; the TLA regression now gates each
+  timer behind explicit phase handshakes. Reservation-failure/timed-out pathname
+  fallback, glibc, macOS/BSD execution, and interruption of opens that remain on
+  io_uring are unverified, so this is not yet a general cancellation guarantee.
 
 - [x] Forward direct `SIGTERM` from `cno task` to its spawned runtime.
   `runTaskChild()` installs a SIGTERM guard, forwards to the direct child, and

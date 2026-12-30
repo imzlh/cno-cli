@@ -182,6 +182,7 @@ async function runWorkerProcess(
     timeoutMs = 10000,
     env: Record<string, string> = {},
     killSignal: Deno.Signal = 'SIGTERM',
+    watchdog?: { progressFile: string; startupTimeoutMs: number; terminationTimeoutMs: number },
 ): Promise<{
     code: number;
     stdout: string;
@@ -198,10 +199,35 @@ async function runWorkerProcess(
         env: { CTS_SILENT: 'true', ...env },
     }).spawn();
     let timedOut = false;
-    const timer = setTimeout(() => {
+    let watching = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const expire = () => {
         timedOut = true;
         try { child.kill(killSignal); } catch {}
-    }, timeoutMs);
+    };
+    const arm = (duration: number) => {
+        clearTimeout(timer);
+        timer = setTimeout(expire, duration);
+    };
+    arm(watchdog?.startupTimeoutMs ?? timeoutMs);
+    if (watchdog) {
+        void (async () => {
+            let phase = 'startup';
+            while (watching && phase !== 'terminated') {
+                try {
+                    const next = Deno.readTextFileSync(watchdog.progressFile);
+                    if (next === 'terminate-start' && phase === 'startup') {
+                        phase = 'terminating';
+                        arm(watchdog.terminationTimeoutMs);
+                    } else if (next === 'terminated') {
+                        phase = next;
+                        arm(watchdog.terminationTimeoutMs);
+                    }
+                } catch {}
+                if (watching && phase !== 'terminated') await new Promise(resolve => setTimeout(resolve, 10));
+            }
+        })();
+    }
 
     try {
         const output = await child.output();
@@ -212,6 +238,7 @@ async function runWorkerProcess(
             timedOut,
         };
     } finally {
+        watching = false;
         clearTimeout(timer);
         Deno.removeSync(dir, { recursive: true });
     }
@@ -829,7 +856,7 @@ Deno.test({ name: 'Worker upstream: handler can run while module top-level await
     });
 }, { type: 'module' }));
 
-Deno.test({ name: 'Worker: terminate interrupts blocked worker execution', timeout: 15000 }, async () => {
+Deno.test({ name: 'Worker: terminate interrupts blocked worker execution', timeout: 30000 }, async () => {
     const cases = [
         {
             name: 'Atomics.wait',
@@ -857,21 +884,36 @@ Deno.test({ name: 'Worker: terminate interrupts blocked worker execution', timeo
             name: 'busy exit listener',
             workerSource: `import process from 'node:process';
                 process.on('exit', () => {
+                    Deno.writeTextFileSync(__TERMINATION_LISTENER_FILE__, 'entered');
                     while (true) {}
                 });
                 self.onmessage = () => self.postMessage('ready');`,
             expected: 'terminated',
+            exitListenerMarker: true,
         },
     ];
 
     for (const testCase of cases) {
+        const progressFile = Deno.makeTempFileSync({ prefix: 'worker-termination-phase-' });
+        const exitListenerFile = `${progressFile}.exit-listener`;
+        const workerSource = testCase.workerSource.replace(
+            '__TERMINATION_LISTENER_FILE__',
+            JSON.stringify(exitListenerFile),
+        );
         const source = `
-            const workerSource = ${JSON.stringify(testCase.workerSource)};
+            const workerSource = ${JSON.stringify(workerSource)};
             const worker = new Worker('data:application/typescript;base64,' + btoa(workerSource), { type: 'module' });
             const state = new Int32Array(new SharedArrayBuffer(12));
+            worker.onerror = event => {
+                console.error('worker error:', event.message);
+                Deno.exit(1);
+            };
             worker.onmessage = () => {
+                Deno.writeTextFileSync(${JSON.stringify(progressFile)}, 'ready');
                 setTimeout(() => {
+                    Deno.writeTextFileSync(${JSON.stringify(progressFile)}, 'terminate-start');
                     worker.terminate();
+                    Deno.writeTextFileSync(${JSON.stringify(progressFile)}, 'terminated');
                     console.log('terminated' + (${JSON.stringify(testCase.name)} === 'Atomics.wait'
                         ? ' ' + Atomics.load(state, 1) + ' ' + Atomics.load(state, 2)
                         : ''));
@@ -879,11 +921,23 @@ Deno.test({ name: 'Worker: terminate interrupts blocked worker execution', timeo
             };
             worker.postMessage(${JSON.stringify(testCase.name)} === 'Atomics.wait' ? state.buffer : 'start');
         `;
-        const result = await runWorkerProcess(source, 3000);
-        strictEqual(result.timedOut, false, `${testCase.name}: termination did not hang`);
-        strictEqual(result.code, 0, `${testCase.name}: ${result.stderr}`);
-        strictEqual(result.stdout.trim(), testCase.expected, `${testCase.name}: ${result.stdout}`);
-        ok(!result.stderr.includes('InternalError: interrupted'), `${testCase.name}: ${result.stderr}`);
+        try {
+            const result = await runWorkerProcess(source, 3000, {}, 'SIGKILL', {
+                progressFile,
+                startupTimeoutMs: 15000,
+                terminationTimeoutMs: 3000,
+            });
+            strictEqual(result.timedOut, false, `${testCase.name}: termination did not finish by stage deadline`);
+            strictEqual(result.code, 0, `${testCase.name}: ${result.stderr}`);
+            strictEqual(result.stdout.trim(), testCase.expected, `${testCase.name}: ${result.stdout}`);
+            if (testCase.exitListenerMarker) {
+                strictEqual(Deno.readTextFileSync(exitListenerFile), 'entered', 'terminate must interrupt the exit listener');
+            }
+            ok(!result.stderr.includes('InternalError: interrupted'), `${testCase.name}: ${result.stderr}`);
+        } finally {
+            Deno.removeSync(progressFile);
+            if (testCase.exitListenerMarker) Deno.removeSync(exitListenerFile);
+        }
     }
 
     const isolation = await runWorkerProcess(`
@@ -1061,26 +1115,33 @@ Deno.test({ name: 'Worker upstream: message handler errors dispatch cancelable e
     strictEqual(event.defaultPrevented, true);
 }, { type: 'module', name: 'handler-error-worker' }));
 
-Deno.test({ name: 'Worker upstream: terminating pending TLA workers is stable', timeout: 10000 }, async () => {
-    const continuationDelay = 500;
+Deno.test({ name: 'Worker upstream: terminating pending TLA workers is stable', timeout: 15000 }, async () => {
+    const continuationDelay = 2000;
     const source = `
         self.postMessage('started');
         await new Promise((resolve) => {
             self.onmessage = (event) => {
-                if (event.data !== 'continue') return;
-                self.onmessage = null;
-                self.postMessage('pending');
-                setTimeout(resolve, ${continuationDelay});
+                if (event.data === 'continue') {
+                    self.onmessage = arm => {
+                        if (arm.data !== 'arm') return;
+                        self.onmessage = null;
+                        setTimeout(resolve, ${continuationDelay});
+                        self.postMessage('armed');
+                    };
+                    self.postMessage('pending');
+                }
             };
         });
         self.postMessage('late');
-        self.postMessage('exit');
     `;
     const url = `data:application/typescript;base64,${btoa(source)}`;
     const workers: Array<{ worker: Worker; messages: string[]; failure?: Error }> = [];
     try {
         const started: Promise<void>[] = [];
         const pending: Promise<void>[] = [];
+        const armed: Promise<void>[] = [];
+        const terminated: Promise<void>[] = [];
+        const failures: Promise<never>[] = [];
         for (let i = 0; i < 10; i++) {
             const worker = new Worker(url, { type: 'module' });
             const messages: string[] = [];
@@ -1096,45 +1157,50 @@ Deno.test({ name: 'Worker upstream: terminating pending TLA workers is stable', 
             // Late worker errors must remain observable even between the two
             // handshakes and during the post-termination quiet period.
             void failure.catch(() => {});
+            failures.push(failure);
             const startedSignal = Promise.withResolvers<void>();
             const pendingSignal = Promise.withResolvers<void>();
+            const armedSignal = Promise.withResolvers<void>();
+            const terminatedSignal = Promise.withResolvers<void>();
             worker.onmessage = (event) => {
                 const message = String(event.data);
                 messages.push(message);
                 if (message === 'started') startedSignal.resolve();
                 else if (message === 'pending') pendingSignal.resolve();
+                else if (message === 'armed') {
+                    armedSignal.resolve();
+                    worker.terminate();
+                    worker.terminate();
+                    terminatedSignal.resolve();
+                }
                 else fail(new Error(`unexpected worker message: ${message}`));
             };
             worker.onerror = (event) => fail(event.error instanceof Error ? event.error : new Error(event.message || 'worker error'));
             worker.onmessageerror = () => fail(new Error('worker message decode failed'));
 
-            const waitFor = (signal: Promise<void>, phase: string) => {
-                let timer: ReturnType<typeof setTimeout> | undefined;
-                const deadline = new Promise<void>((_resolve, reject) => {
-                    timer = setTimeout(() => reject(new Error(`worker did not reach ${phase}`)), 3000);
-                });
-                return Promise.race([signal, failure, deadline]).finally(() => {
-                    if (timer !== undefined) clearTimeout(timer);
-                });
-            };
-            started.push(waitFor(startedSignal.promise, 'module evaluation'));
-            pending.push(waitFor(pendingSignal.promise, 'pending top-level await'));
+            started.push(startedSignal.promise);
+            pending.push(pendingSignal.promise);
+            armed.push(armedSignal.promise);
+            terminated.push(terminatedSignal.promise);
         }
 
-        const allPending = Promise.all(pending);
-        void allPending.catch(() => {});
-        await Promise.all(started);
+        const waitForPhase = (signals: Promise<void>[], phase: string) => {
+            let timer: ReturnType<typeof setTimeout>;
+            const deadline = new Promise<void>((_resolve, reject) => {
+                timer = setTimeout(() => reject(new Error(`workers did not reach ${phase}`)), 5000);
+            });
+            return Promise.race([Promise.all(signals), ...failures, deadline]).finally(() => clearTimeout(timer));
+        };
+        await waitForPhase(started, 'module evaluation');
         for (const { worker } of workers) worker.postMessage('continue');
-        await allPending;
-
-        for (const { worker } of workers) {
-            worker.terminate();
-            worker.terminate();
-        }
+        await waitForPhase(pending, 'pending top-level await');
+        for (const { worker } of workers) worker.postMessage('arm');
+        await waitForPhase(armed, 'continuation timers');
+        await waitForPhase(terminated, 'termination');
         await new Promise((resolve) => setTimeout(resolve, continuationDelay + 100));
         for (const { messages, failure } of workers) {
             if (failure) throw failure;
-            deepStrictEqual(messages, ['started', 'pending']);
+            deepStrictEqual(messages, ['started', 'pending', 'armed']);
         }
     } finally {
         for (const { worker } of workers) worker.terminate();
