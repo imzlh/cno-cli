@@ -151,20 +151,83 @@ test('inspect: containment did not weaken normal rendering', () => {
     assert.strictEqual(util.inspect(hidden, { showHidden: true }), '{ [h]: 1 }');
 });
 
-test('inspect: a nested [util.inspect.custom] throw propagates, like a top-level one', () => {
-    // cno used to disagree with itself: a TOP-LEVEL throwing hook propagated (node's
-    // behaviour) but a NESTED one was stringified to "[inspect threw: ...]" by
-    // formatRaw's inner catch, which ran before the marker reached inspectImpl.
-    const hostileHook = { [util.inspect.custom]() { throw new Error('CUSTOM-NESTED'); } };
+test('inspect: custom hook exceptions preserve ownership and local containment', () => {
+    const reasons = [undefined, null, false, 0, -0, NaN, '', 'CUSTOM-NESTED', 7n, Symbol('reason'),
+        new Error('CUSTOM-NESTED'), Object.freeze(new Error('frozen')), Object.freeze({ frozen: true }),
+        function reason() {}];
+    const exactThrow = (callback: () => unknown, reason: unknown): void => {
+        let caught = false;
+        try { callback(); }
+        catch (error) { caught = true; assert.strictEqual(error, reason); }
+        assert.strictEqual(caught, true);
+    };
+    const wrap = [
+        (hook: object) => hook,
+        (hook: object) => ({ wrapped: hook }),
+        (hook: object) => [hook],
+        (hook: object) => new Map([['key', hook]]),
+        (hook: object) => new Set([hook]),
+        (hook: object) => Object.create({ inherited: hook }),
+        (hook: object) => new Error('outer', { cause: hook }),
+        (hook: object) => ({ [util.inspect.custom]() { return hook; } }),
+    ];
+    for (const reason of reasons) {
+        const before = reason !== null && (typeof reason === 'object' || typeof reason === 'function')
+            ? Reflect.ownKeys(reason) : undefined;
+        const hook = { [util.inspect.custom]() { throw reason; } };
+        for (const context of wrap) exactThrow(() => util.inspect(context(hook), { showHidden: true }), reason);
+        const recovered = { get value() { return hook; }, tail: 1 };
+        const output = util.inspect(recovered, { getters: true });
+        assert.ok(output.includes('Inspection threw'), output);
+        assert.ok(output.includes('tail: 1'), output);
+        exactThrow(() => util.inspect({ get value() { throw hook; } }, { getters: true }), reason);
+        const error = Object.assign(new Error('outer'), { stack: hook });
+        assert.strictEqual(util.inspect(error), '[object Error]');
+        assert.strictEqual(util.inspect({ [util.inspect.custom]() {
+            exactThrow(() => util.inspect(hook), reason);
+            return 'recovered';
+        } }), 'recovered');
+        const later = Object.freeze({ later: true });
+        exactThrow(() => util.inspect({ [util.inspect.custom]() {
+            exactThrow(() => util.inspect(hook), reason);
+            throw later;
+        } }), later);
+        assert.ok(!util.inspect({ a: 1, ...hook }, { customInspect: false }).includes('inspect threw'));
+        if (before) assert.deepStrictEqual(Reflect.ownKeys(reason as object), before);
+    }
 
-    assert.throws(() => util.inspect(hostileHook), /CUSTOM-NESTED/);
-    assert.throws(() => util.inspect({ wrapped: hostileHook }), /CUSTOM-NESTED/);
-    assert.throws(() => util.inspect([hostileHook]), /CUSTOM-NESTED/);
-    assert.throws(() => util.inspect(new Map([['k', hostileHook]])), /CUSTOM-NESTED/);
+    const traps: string[] = [];
+    const thrownProxy = new Proxy({}, {
+        get() { traps.push('get'); throw new Error('reason read'); },
+        set() { traps.push('set'); throw new Error('reason write'); },
+        getPrototypeOf() { traps.push('getPrototypeOf'); throw new Error('reason prototype'); },
+    });
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    for (const reason of [thrownProxy, revoked.proxy]) {
+        exactThrow(() => util.inspect({ hook: { [util.inspect.custom]() { throw reason; } } }), reason);
+    }
+    assert.deepStrictEqual(traps, []);
 
-    // customInspect:false must not consult the hook at all.
-    const out = util.inspect({ a: 1, ...hostileHook }, { customInspect: false });
-    assert.ok(!out.includes('inspect threw'), out);
+    let calls = 0;
+    const hook = { [util.inspect.custom]() { if (++calls === 1) throw 'contained'; return 'ready'; } };
+    const nested = { safe: 1, child: new Map([['key', Object.create({ hidden: hook })]]) };
+    const output = util.inspect({ get failure() { return nested; }, again: nested, tail: 2 }, {
+        showHidden: true, getters: true, depth: 8, compact: false,
+    });
+    assert.ok(output.includes("failure: [Getter: <Inspection threw ('contained')>]"), output);
+    assert.ok(output.includes('\n  again: {\n    safe: 1,\n    child: Map(1)'), output);
+    assert.ok(output.includes('\n  tail: 2\n}'), output);
+    assert.strictEqual(calls, 2);
+    assert.ok(!output.includes('Circular'), output);
+
+    const shared = { value: 1 };
+    const previous = new Error('previous hook failure');
+    exactThrow(() => util.inspect({ [util.inspect.custom]() { throw previous; } }), previous);
+    const reflection = new Proxy(shared, { ownKeys() { throw previous; } });
+    const retained = util.inspect({ reflection, shared, again: shared });
+    assert.ok(retained.includes('shared: { value: 1 }'), retained);
+    assert.ok(retained.includes('again: { value: 1 }'), retained);
 });
 
 test('inspect: a throwing Error .stack / .message / .name getter degrades like node', () => {
