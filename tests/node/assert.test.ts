@@ -31,9 +31,33 @@ Deno.test('assert: throws object matcher requires expected undefined properties 
     }, AssertionError);
 });
 
-Deno.test('assert: doesNotThrow rethrows exceptions that do not match predicate', () => {
+Deno.test('assert: negative assertions preserve nonmatches and matcher exceptions without inspection', async () => {
     const error = new TypeError('boom');
     throws(() => doesNotThrow(() => { throw error; }, RangeError), caught => caught === error);
+
+    let inspected = 0;
+    const original = Object.defineProperty({}, 'costly', {
+        enumerable: true,
+        get() { inspected++; return 'value'; },
+    });
+    let comparisons = 0;
+    const nonmatch = (caught: unknown) => {
+        comparisons++;
+        strictEqual(caught, original);
+        return false;
+    };
+    throws(() => doesNotThrow(() => { throw original; }, nonmatch), caught => caught === original);
+    await rejects(() => doesNotReject(Promise.reject(original), nonmatch), caught => caught === original);
+    strictEqual(comparisons, 2);
+    strictEqual(inspected, 0);
+
+    const reason = new AssertionError({ message: 'matcher failure' });
+    const failMatcher = (caught: unknown): boolean => {
+        strictEqual(caught, error);
+        throw reason;
+    };
+    throws(() => doesNotThrow(() => { throw error; }, failMatcher), caught => caught === reason);
+    await rejects(() => doesNotReject(Promise.reject(error), failMatcher), caught => caught === reason);
 });
 
 Deno.test('assert: rejects rejects when callback does not return a promise', async () => {
