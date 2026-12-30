@@ -171,7 +171,7 @@ test('REPL file input does not create a terminal or set its mode', async () => {
     assert.equal(terminals, 0);
 });
 
-test('REPL editor tracks shared output width and retains its fallback', async () => {
+test('REPL editor repaints full-source syntax with shared output width and its fallback', async () => {
     let width = 4, sizeReads = 0;
     const output = { get size() {
         sizeReads++;
@@ -205,6 +205,20 @@ test('REPL editor tracks shared output width and retains its fallback', async ()
     const reads = sizeReads;
     new LineEditor(host, { tty: false, output }).beginLine();
     assert.equal(sizeReads, reads);
+
+    const { JSColorizer } = await fixture('src/commands/repl/colorizer.ts');
+    const colored = new LineEditor({
+        ...host, colorizer: new JSColorizer(), multilineText: '(',
+        config: { ...host.config, colors: true },
+        pstate: '(', braceLevel: 1,
+    }, { tty: true });
+    for (const [input, expected] of [[') )', '\x1b[31m)'], [').help', '\x1b[90mhelp']]) {
+        colored.clearLine();
+        for (const byte of new TextEncoder().encode(input)) colored.readByte(byte);
+        printed = '';
+        colored.render();
+        assert.ok(printed.includes(expected), printed);
+    }
 });
 
 async function replFixture(t, { startRead, stopRead, evaluationFactory, now = () => Date.now(), onExit } = {}) {

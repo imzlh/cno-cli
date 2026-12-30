@@ -1,4 +1,3 @@
-/** Incremental JS/TS highlighter for incomplete REPL input. */
 import type { TokenStyle, HighlightResult } from './types';
 
 export class JSColorizer {
@@ -27,17 +26,15 @@ export class JSColorizer {
     #start = 0;
     #styles: TokenStyle[] = [];
     #stateStack = '';
-    #braceLevel = 0;
     #invalid = false;
     #canBeRegex = true;
     #currentStyle: TokenStyle | null = null;
 
-    colorize(input: string, state = '', level = 0): HighlightResult {
+    colorize(input: string): HighlightResult {
         this.#str = input;
         this.#index = 0;
         this.#length = input.length;
-        this.#stateStack = state;
-        this.#braceLevel = level;
+        this.#stateStack = '';
         this.#invalid = false;
         this.#canBeRegex = true;
         this.#styles = [];
@@ -70,13 +67,11 @@ export class JSColorizer {
                     break;
                 case '(': case '[': case '{':
                     this.#canBeRegex = true;
-                    this.#braceLevel++;
                     this.#pushState(char);
                     continue;
                 case ')': case ']': case '}':
                     this.#canBeRegex = false;
-                    if (this.#braceLevel > 0 && this.#isBalanced(this.#lastState(), char)) {
-                        this.#braceLevel--;
+                    if (this.#isBalanced(this.#lastState(), char)) {
                         this.#popState();
                         continue;
                     }
@@ -101,7 +96,6 @@ export class JSColorizer {
         this.#fillStyle(this.#length, this.#length);
         return {
             state: this.#stateStack,
-            level: this.#braceLevel,
             invalid: this.#invalid,
             styles: this.#styles,
         };
@@ -191,7 +185,7 @@ export class JSColorizer {
         while (this.#index < this.#length && this.#isWordChar(this.#str[this.#index] ?? '')) this.#index++;
 
         const word = this.#str.substring(this.#start, this.#index);
-        if (this.#start > 0 && this.#str[this.#start - 1] === '.' && this.#braceLevel === 0
+        if (this.#start > 0 && this.#str[this.#start - 1] === '.' && this.#stateStack.length === 0
             && JSColorizer.#DIRECTIVES.has(word)) {
             this.#currentStyle = 'directive';
             return;

@@ -56,8 +56,6 @@ export class CnoRepl implements LineEditorHost {
 
     // State
     #multilineExpr = '';
-    #braceLevel = 0;
-    #pstate = '';
     #running = true;
     #evaluating = false;
     #evaluation: CModuleEngine.Evaluation | undefined;
@@ -204,8 +202,6 @@ export class CnoRepl implements LineEditorHost {
     get colorizer() { return this.#colorizer; }
     get completer() { return this.#completer; }
     get multilineText() { return this.#multilineExpr; }
-    get braceLevel() { return this.#braceLevel; }
-    get pstate() { return this.#pstate; }
 
     get syncKeyCommands() {
         return this.#syncKeyCmds;
@@ -374,20 +370,13 @@ export class CnoRepl implements LineEditorHost {
             line = this.#multilineExpr + '\n' + line;
         }
 
-        // Colorizer state or open braces mark an expression still in progress.
-        // Always colorize from fresh state — `line` is the full accumulated expression,
-        // so seeding with accumulated pstate/braceLevel would double-count openers.
-        const highlight = this.#colorizer.colorize(line, '', 0);
-        if (!highlight.invalid && (highlight.state || highlight.level > 0)) {
+        const highlight = this.#colorizer.colorize(line);
+        if (!highlight.invalid && highlight.state) {
             this.#multilineExpr = line;
-            this.#pstate = highlight.state;
-            this.#braceLevel = highlight.level;
             return;
         }
 
         this.#multilineExpr = '';
-        this.#pstate = '';
-        this.#braceLevel = 0;
 
         await this.#evaluate(line);
     }
@@ -604,8 +593,6 @@ export class CnoRepl implements LineEditorHost {
     #cancelCurrentInput(message: string): void {
         this.#editor.cancelInput(message);
         this.#multilineExpr = '';
-        this.#pstate = '';
-        this.#braceLevel = 0;
     }
 
 }

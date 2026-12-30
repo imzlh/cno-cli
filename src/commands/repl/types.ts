@@ -6,7 +6,6 @@ export type TokenStyle =
 
 export interface HighlightResult {
     state: string;
-    level: number;
     invalid: boolean;
     styles: TokenStyle[];
 }

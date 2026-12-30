@@ -151,6 +151,18 @@ Deno.test('REPL colorizer: incomplete syntax and comment boundaries preserve lex
     deepStrictEqual(colorizer.colorize('//\r\n1').styles, ['comment', 'comment', 'comment', 'default', 'number']);
     deepStrictEqual(colorizer.colorize('//\u20281').styles, ['comment', 'comment', 'comment', 'comment']);
     strictEqual(colorizer.colorize('`unterminated').state, '`');
+    for (const source of ['({[', '({[1]}) /* unfinished', '({[1]}) `unfinished']) {
+        const result = colorizer.colorize(source);
+        strictEqual(result.invalid, false);
+        ok(result.state);
+    }
+    for (const source of ['({[1]})', '({[1]}) /* complete */', '({[1]}) `complete`']) {
+        const result = colorizer.colorize(source);
+        strictEqual(result.invalid, false);
+        strictEqual(result.state, '');
+    }
+    ok(colorizer.colorize('({[1)').invalid);
+    deepStrictEqual(colorizer.colorize('(\n).help').styles.slice(-4), Array(4).fill('directive'));
 });
 
 Deno.test('REPL completion: ordinary paths work and throwing accessors are contained', () => {

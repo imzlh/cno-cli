@@ -21,10 +21,7 @@ export interface LineEditorHost {
     readonly history: HistoryStore;
     readonly colorizer: JSColorizer;
     readonly completer: CompletionEngine;
-    /** Lines accumulated for an unfinished expression, and its lexer state. */
     readonly multilineText: string;
-    readonly braceLevel: number;
-    readonly pstate: string;
 
     readonly syncKeyCommands: Array<{ cmd: KeyCommand; input: string }>;
     ctrlC(): void;
@@ -486,7 +483,7 @@ export class LineEditor {
                 ? this.#host.multilineText + '\n' + this.#cmd
                 : this.#cmd;
             const startOffset = fullExpr.length - this.#cmd.length;
-            const { styles } = this.#host.colorizer.colorize(fullExpr, this.#host.pstate, this.#host.braceLevel);
+            const { styles } = this.#host.colorizer.colorize(fullExpr);
             this.#printHighlighted(fullExpr.slice(startOffset), styles.slice(startOffset));
         } else {
             this.#host.print(this.#cmd);
