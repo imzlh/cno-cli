@@ -54,9 +54,15 @@ Deno.test('path.win32.resolve normalizes separators without dot segments', () =>
         ['C:\\foo\\\\bar\\', 'C:\\foo\\bar'],
         ['//server/share/dir/', '\\\\server\\share\\dir'],
         ['C:/', 'C:\\'],
+        ['//srv/share/a/../b', '\\\\srv\\share\\b'],
+        ['//?/C:/foo/../bar', '\\\\?\\C:\\bar'],
+        ['//./pipe/foo/../bar', '\\\\.\\pipe\\bar'],
+        ['C:/first//nested/../last', 'C:\\first\\last'],
     ]) strictEqual(win32.resolve(input), expected, input);
     strictEqual(win32.resolve('C:/foo/', 'bar/'), 'C:\\foo\\bar');
     strictEqual(win32.relative('C:/foo/', 'C:/foo/bar/'), 'bar');
+    strictEqual(posix.resolve(), posix.resolve(''));
+    strictEqual(posix.resolve('ignored', '/root', '', 'child'), '/root/child');
 });
 
 Deno.test('path: win32 dirname preserves drive, UNC and device root boundaries', () => {
@@ -108,6 +114,9 @@ Deno.test('path: public methods reject non-string path arguments', () => {
     for (const method of ['normalize', 'resolve', 'basename', 'dirname', 'extname', 'parse'] as const) {
         throws(() => posix[method](invalid), TypeError, method);
     }
+    strictEqual(posix.resolve(invalid, '/root'), '/root');
+    throws(() => posix.resolve('/root', invalid), { code: 'ERR_INVALID_ARG_TYPE', message: /paths\[1\]/ });
+    throws(() => win32.resolve('C:/root', invalid), { code: 'ERR_INVALID_ARG_TYPE', message: /paths\[1\]/ });
     throws(() => path.posix.format(null as unknown as path.FormatInputPathObject), TypeError);
 });
 
