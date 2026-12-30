@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withPosixTempDir } from '../_helpers/temp';
 import { withTaskLock } from '../_helpers/task';
-import { createWinBinShim, parseShellCommand, resolveUnixBinEntry, resolveWinBinEntry, scanShellCommand } from '../../src/tasks/shell.ts';
+import { createWinBinShim, resolveUnixBinScript, resolveWinBinEntry, scanShellCommand } from '../../src/tasks/shell.ts';
 import { applyShellBuiltin, type ShellSession as LifecycleSession } from '../../src/tasks/shell-session.ts';
 import {
     planLifecycleScript,
@@ -95,7 +95,7 @@ Deno.test('cts task shell parser: rejects unsupported and malformed operator seq
 });
 
 Deno.test('cts shell: parser preserves quoted operators and segment operators', () => {
-    const segments = parseShellCommand(`echo "a && b" && deno run --allow-net main.ts "x y" || echo done; node script.js`);
+    const { segments } = scanShellCommand(`echo "a && b" && deno run --allow-net main.ts "x y" || echo done; node script.js`);
     deepStrictEqual(segments, [
         { bin: 'echo', args: ['a && b'], op: '&&' },
         { bin: 'deno', args: ['run', '--allow-net', 'main.ts', 'x y'], op: '||' },
@@ -116,7 +116,7 @@ Deno.test('cts shell: parser preserves quoted operators and segment operators', 
 });
 
 Deno.test('cts shell: parser handles escapes, pipes and background separators', () => {
-    const segments = parseShellCommand(String.raw`cmd a\ b 'c d' | tee out & cleanup`);
+    const { segments } = scanShellCommand(String.raw`cmd a\ b 'c d' | tee out & cleanup`);
     deepStrictEqual(segments, [
         { bin: 'cmd', args: ['a b', 'c d'], op: '|' },
         { bin: 'tee', args: ['out'], op: '&' },
@@ -125,7 +125,7 @@ Deno.test('cts shell: parser handles escapes, pipes and background separators', 
 });
 
 Deno.test('cts shell: parser preserves empty args and POSIX quote escapes', () => {
-    const segments = parseShellCommand(String.raw`deno run args.ts '' "" 'a\b' "c\d" escaped\ space trailing\ `);
+    const { segments } = scanShellCommand(String.raw`deno run args.ts '' "" 'a\b' "c\d" escaped\ space trailing\ `);
     deepStrictEqual(segments, [{
         bin: 'deno',
         args: ['run', 'args.ts', '', '', String.raw`a\b`, String.raw`c\d`, 'escaped space', 'trailing '],
@@ -417,14 +417,14 @@ Deno.test('cts shell: bin resolvers distinguish direct scripts, native binaries 
     return withPosixTempDir('bin-entry-resolution', (root) => {
         const script = joinPaths(root, 'cli.js');
         writeFileSync(script, '#!/usr/bin/env node\nconsole.log("ok");\n');
-        strictEqual(resolveUnixBinEntry(script), script);
+        deepStrictEqual(resolveUnixBinScript(script), { entry: script });
 
         const elf = joinPaths(root, 'opencode.exe');
         // Minimal ELF magic + padding (not a real executable).
         const buf = new Uint8Array(4096);
         buf[0] = 0x7f; buf[1] = 0x45; buf[2] = 0x4c; buf[3] = 0x46;
         writeFileSync(elf, buf);
-        strictEqual(resolveUnixBinEntry(elf), null);
+        strictEqual(resolveUnixBinScript(elf), null);
 
         const unixShim = joinPaths(root, 'node_modules', '.bin', 'tool');
         const winShim = joinPaths(root, 'node_modules', '.bin', 'tool.cmd');
@@ -439,7 +439,7 @@ Deno.test('cts shell: bin resolvers distinguish direct scripts, native binaries 
             '',
         ].join('\n'));
         writeFileSync(winShim, '@ECHO off\r\n"%dp0%\\..\\tool\\bin\\tool.js" %*\r\n');
-        strictEqual(resolveUnixBinEntry(unixShim), normalizePath(entry));
+        deepStrictEqual(resolveUnixBinScript(unixShim), { entry: normalizePath(entry) });
         strictEqual(resolveWinBinEntry(winShim), normalizePath(entry));
 
         const resolver = new BinResolver();
@@ -478,7 +478,7 @@ Deno.test('cts shell: bin resolvers distinguish direct scripts, native binaries 
         const extensionless = joinPaths(root, 'node_modules', 'tool', 'bin', 'node');
         writeFileSync(extensionless, '#!/usr/bin/env node\n');
         writeFileSync(unixShim, `#!/bin/sh\nexec "$basedir/node" "$basedir_win"/'../tool/bin/node' "$@"\n`);
-        strictEqual(resolveUnixBinEntry(unixShim), extensionless);
+        deepStrictEqual(resolveUnixBinScript(unixShim), { entry: extensionless });
         const nodeShim = createWinBinShim(extensionless, '../tool/bin/node');
         ok(nodeShim.includes(' --ext=js run "%~dp0..\\tool\\bin\\node" %*'));
         writeFileSync(winShim, nodeShim);
@@ -492,7 +492,7 @@ Deno.test('cts shell: bin resolvers distinguish direct scripts, native binaries 
         ok(nativeShim.endsWith('\r\n"%~dp0..\\tool\\bin\\native tool.exe" %*\r\n'));
         writeFileSync(winShim, nativeShim);
         writeFileSync(unixShim, '#!/bin/sh\nexec "$basedir/node" "$basedir/../tool/bin/native tool.exe" "$@"\n');
-        strictEqual(resolveUnixBinEntry(unixShim), null);
+        strictEqual(resolveUnixBinScript(unixShim), null);
         strictEqual(resolver.resolveEntry(winShim).fallback, true);
         strictEqual(resolver.resolveEntry(native).fallback, true);
     });

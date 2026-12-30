@@ -154,10 +154,6 @@ export function scanShellCommand(input: string): { segments: CommandSegment[]; n
     return { segments, needsShell };
 }
 
-export function parseShellCommand(input: string): CommandSegment[] {
-    return scanShellCommand(input).segments;
-}
-
 export const JS_ENTRY_EXT = /\.[cm]?[jt]sx?$/i;
 export const WIN_BIN_HEADER = '@rem cno package bin\r\n@echo off\r\nsetlocal DisableDelayedExpansion\r\n';
 
@@ -247,8 +243,4 @@ export function resolveUnixBinScript(shPath: string): BinScript | null {
     if (!content.includes('$basedir')) return null;
     const entry = wrapperEntry(shPath, content, false);
     return entry ? inspectBinScript(entry) : null;
-}
-
-export function resolveUnixBinEntry(shPath: string): string | null {
-    return resolveUnixBinScript(shPath)?.entry ?? null;
 }
