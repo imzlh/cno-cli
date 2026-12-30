@@ -58,6 +58,17 @@ test('composition traces changed lines and columns with the source-map greatest 
   assert.deepEqual(composed.sourcesContent, ['original.ts content']);
   assert.equal(composed.sourceRoot, '/sources');
   assert.equal(composed.file, 'lowered.js');
+
+  const duplicateColumns = {
+    version: 3, sources: ['original.ts'], names: [],
+    mappings: 'AAAA,AACA,C,CAAA,AAEA',
+  };
+  const copied = composeSourceMaps({
+    version: 3, sources: ['stripped.js'], names: [], mappings: 'AAAA,CAAC,CAAC',
+  }, duplicateColumns);
+  assert.deepEqual(toDecodedMap(fromMap(copied)).mappings, [
+    [[0, 0, 1, 0], [1], [2, 0, 3, 0]],
+  ]);
 });
 
 test('composition preserves outer names when the prepass has no name and follows backward original positions', () => {
@@ -130,6 +141,21 @@ test('composition rejects unsupported map shapes and malformed VLQ segments', ()
     assert.throws(() => composeSourceMaps(valid, invalid));
   }
   assert.throws(() => composeSourceMaps({ ...valid, sources: ['one', 'two'] }, valid));
+
+  for (const mappings of ['AAAAA,?', 'AAAAA;?']) {
+    let nameReads = 0;
+    const reason = new Error('late name getter');
+    const names = ['originalName'];
+    Object.defineProperty(names, 0, {
+      get() {
+        if (++nameReads === 1) return 'originalName';
+        throw reason;
+      },
+    });
+    assert.throws(() => composeSourceMaps({ ...valid, names, mappings }, valid),
+      error => error instanceof Error && error !== reason && error.message === 'Invalid source-map VLQ value.');
+    assert.equal(nameReads, 1);
+  }
 });
 
 test('position tracing uses zero-based coordinates and respects unmapped boundaries', () => {
