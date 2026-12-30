@@ -1,5 +1,6 @@
 import { strictEqual, ok, throws } from 'node:assert';
 import * as http from 'node:http';
+import * as https from 'node:https';
 import { runInNewContext } from 'node:vm';
 import { listen, close, withServer } from '../_helpers/network.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
@@ -87,6 +88,402 @@ Deno.test({ name: 'http: ClientRequest validates chunks before committing buffer
                     request.destroy();
                 }
             }
+        }
+    });
+});
+
+Deno.test({ name: 'http: Expect 100-continue preserves method-specific default framing', timeout: 10000 }, async () => {
+    const cases = [
+        { method: 'GET', headers: {}, transferEncoding: undefined, contentLength: undefined },
+        { method: 'POST', headers: {}, transferEncoding: 'chunked', contentLength: undefined },
+        { method: 'GET', headers: { 'Content-Length': 3 }, transferEncoding: undefined, contentLength: 3 },
+        { method: 'GET', headers: { 'Transfer-Encoding': 'chunked' }, transferEncoding: 'chunked', contentLength: undefined },
+        { method: 'POST', headers: { 'Transfer-Encoding': 'chunked' }, transferEncoding: 'chunked', contentLength: undefined },
+    ] as const;
+
+    for (const testCase of cases) {
+        const written = Promise.withResolvers<Uint8Array>();
+        const transport = {
+            write(chunk: Uint8Array, callback: (error?: Error | null) => void): boolean {
+                written.resolve(chunk);
+                callback(null);
+                return true;
+            },
+            destroy() {},
+        };
+        const request = http.request({
+            agent: false,
+            method: testCase.method,
+            headers: { Expect: '100-continue', ...testCase.headers },
+        });
+        request.on('error', () => {});
+        Reflect.set(request, '_responseReaderStarted', true);
+        Reflect.set(request, 'agent', {
+            addRequest(request: { onSocket(socket: unknown): void }) {
+                request.onSocket(transport);
+            },
+        });
+
+        try {
+            strictEqual(request.getHeader('transfer-encoding'), testCase.transferEncoding, `${testCase.method} prepared transfer-encoding`);
+            strictEqual(request.getHeader('content-length'), testCase.contentLength, `${testCase.method} prepared content-length`);
+            const head = Buffer.from(await withTimeout(written.promise, 1000, `${testCase.method} Expect head`)).toString('latin1');
+            strictEqual(/\r\nTransfer-Encoding:\s*chunked\r\n/i.test(head), testCase.transferEncoding === 'chunked', `${testCase.method} wire transfer-encoding`);
+            strictEqual(/\r\nContent-Length:\s*3\r\n/i.test(head), testCase.contentLength === 3, `${testCase.method} wire content-length`);
+        } finally {
+            request.destroy();
+        }
+    }
+});
+
+Deno.test({ name: 'http: ClientRequest tracks pending bytes and drains across HTTP and HTTPS', timeout: 10000 }, async () => {
+    const factories = [
+        ['http', () => http.request({ agent: false })],
+        ['https', () => https.request({ agent: false })],
+    ] as const;
+
+    for (const [protocol, createRequest] of factories) {
+        const request = createRequest();
+        const sendCallbacks: Array<(error?: Error | null) => void> = [];
+        const sendWaiters: Array<() => void> = [];
+        const transport = {
+            write(_chunk: Uint8Array, callback: (error?: Error | null) => void): boolean {
+                sendCallbacks.push(callback);
+                sendWaiters.shift()?.();
+                return true;
+            },
+            destroy() {},
+        };
+        let sendWaitIndex = 0;
+        const waitForSend = () => withTimeout(sendCallbacks.length
+            ? Promise.resolve()
+            : new Promise<void>(resolve => { sendWaiters.push(resolve); }), 1000, `${protocol} queued send ${++sendWaitIndex}`);
+        Reflect.set(request, '_responseReaderStarted', true);
+        Reflect.set(request, 'agent', {
+            addRequest(request: { onSocket(socket: unknown): void }) {
+                request.onSocket(transport);
+            },
+        });
+
+        const highWaterMark = request.writableHighWaterMark;
+        const firstLength = highWaterMark - 1;
+        const drained = Promise.withResolvers<void>();
+        let drainCount = 0;
+        let callbackCount = 0;
+        request.on('error', () => {});
+        request.on('drain', () => {
+            drainCount++;
+            drained.resolve();
+        });
+
+        try {
+            strictEqual(request.write(Buffer.alloc(firstLength), error => {
+                if (error) throw error;
+                callbackCount++;
+            }), false, `${protocol}: request head pushes a near-HWM body over the high-water mark`);
+            strictEqual(request.headersSent, true, `${protocol}: the prepared request head is synchronously visible`);
+            const firstPendingLength = request.writableLength;
+            const headerLength = firstPendingLength - firstLength;
+            ok(headerLength > 0, `${protocol}: queued request head contributes to writableLength`);
+            ok(firstPendingLength > highWaterMark, `${protocol}: request header bytes count toward the high-water mark`);
+            strictEqual(request.writableNeedDrain, true);
+
+            await waitForSend();
+            strictEqual(request.writableLength, firstPendingLength);
+            sendCallbacks.shift()!(null);
+            await waitForSend();
+            strictEqual(request.writableLength, firstLength);
+            strictEqual(drainCount, 0, `${protocol}: drain waits for every queued byte`);
+            sendCallbacks.shift()!(null);
+            await withTimeout(drained.promise, 1000, `${protocol} request drain`);
+            strictEqual(request.writableLength, 0);
+            strictEqual(request.writableNeedDrain, false);
+            strictEqual(drainCount, 1);
+            strictEqual(callbackCount, 1);
+
+            const emptyEnd = Promise.withResolvers<void>();
+            request.once('finish', emptyEnd.resolve);
+            request.end();
+            strictEqual(request.writableLength, 5, `${protocol}: streamed end reserves the chunk terminator`);
+            await waitForSend();
+            sendCallbacks.shift()!(null);
+            await withTimeout(emptyEnd.promise, 1000, `${protocol} empty request end`);
+            strictEqual(request.writableLength, 0);
+        } finally {
+            request.destroy();
+        }
+
+        const chunkedRequest = createRequest();
+        const chunkedCallbacks: Array<(error?: Error | null) => void> = [];
+        const chunkedWaiters: Array<() => void> = [];
+        const chunkedTransport = {
+            write(_chunk: Uint8Array, callback: (error?: Error | null) => void): boolean {
+                chunkedCallbacks.push(callback);
+                chunkedWaiters.shift()?.();
+                return true;
+            },
+            destroy() {},
+        };
+        let chunkedSendIndex = 0;
+        const waitForChunkedSend = () => withTimeout(chunkedCallbacks.length
+            ? Promise.resolve()
+            : new Promise<void>(resolve => { chunkedWaiters.push(resolve); }), 1000, `${protocol} chunked send ${++chunkedSendIndex}`);
+        Reflect.set(chunkedRequest, '_responseReaderStarted', true);
+        Reflect.set(chunkedRequest, 'agent', {
+            addRequest(request: { onSocket(socket: unknown): void }) {
+                request.onSocket(chunkedTransport);
+            },
+        });
+        chunkedRequest.on('error', () => {});
+        const chunkedFinished = Promise.withResolvers<void>();
+        chunkedRequest.once('finish', chunkedFinished.resolve);
+        try {
+            chunkedRequest.write('body');
+            await waitForChunkedSend();
+            const beforeChunkedEnd = chunkedRequest.writableLength;
+            chunkedRequest.end();
+            strictEqual(chunkedRequest.writableLength, beforeChunkedEnd + 5, `${protocol}: end reserves the terminator while an earlier write is pending`);
+            chunkedCallbacks.shift()!(null);
+            await waitForChunkedSend();
+            chunkedCallbacks.shift()!(null);
+            await waitForChunkedSend();
+            strictEqual(chunkedRequest.writableLength, 5, `${protocol}: the pending chunk terminator contributes to writableLength`);
+            chunkedCallbacks.shift()!(null);
+            await withTimeout(chunkedFinished.promise, 1000, `${protocol} chunked request end`);
+            strictEqual(chunkedRequest.writableLength, 0);
+        } finally {
+            chunkedRequest.destroy();
+        }
+
+        const bufferedChunkedRequest = createRequest();
+        const bufferedChunkedCallbacks: Array<(error?: Error | null) => void> = [];
+        const bufferedChunkedWaiters: Array<() => void> = [];
+        const bufferedChunkedTransport = {
+            write(_chunk: Uint8Array, callback: (error?: Error | null) => void): boolean {
+                bufferedChunkedCallbacks.push(callback);
+                bufferedChunkedWaiters.shift()?.();
+                return true;
+            },
+            destroy() {},
+        };
+        let bufferedChunkedSendIndex = 0;
+        const waitForBufferedChunkedSend = () => withTimeout(bufferedChunkedCallbacks.length
+            ? Promise.resolve()
+            : new Promise<void>(resolve => { bufferedChunkedWaiters.push(resolve); }), 1000, `${protocol} buffered chunked send ${++bufferedChunkedSendIndex}`);
+        Reflect.set(bufferedChunkedRequest, '_responseReaderStarted', true);
+        Reflect.set(bufferedChunkedRequest, 'agent', {
+            addRequest(request: { onSocket(socket: unknown): void }) {
+                request.onSocket(bufferedChunkedTransport);
+            },
+        });
+        bufferedChunkedRequest.on('error', () => {});
+        const bufferedChunkedFinished = Promise.withResolvers<void>();
+        bufferedChunkedRequest.once('finish', bufferedChunkedFinished.resolve);
+        try {
+            bufferedChunkedRequest.setHeader('Transfer-Encoding', 'chunked');
+            bufferedChunkedRequest.end('tail');
+            const bufferedChunkedLength = bufferedChunkedRequest.writableLength;
+            ok(bufferedChunkedLength > 9, `${protocol}: buffered chunked end reserves head, body, and terminator`);
+            await waitForBufferedChunkedSend();
+            strictEqual(bufferedChunkedRequest.writableLength, bufferedChunkedLength);
+            bufferedChunkedCallbacks.shift()!(null);
+            await waitForBufferedChunkedSend();
+            bufferedChunkedCallbacks.shift()!(null);
+            await waitForBufferedChunkedSend();
+            strictEqual(bufferedChunkedRequest.writableLength, 9, `${protocol}: buffered chunk and terminator remain pending together`);
+            bufferedChunkedCallbacks.shift()!(null);
+            await withTimeout(bufferedChunkedFinished.promise, 1000, `${protocol} buffered chunked request end`);
+            strictEqual(bufferedChunkedRequest.writableLength, 0);
+        } finally {
+            bufferedChunkedRequest.destroy();
+        }
+
+        const finalRequest = createRequest();
+        const finalCallbacks: Array<(error?: Error | null) => void> = [];
+        const finalWaiters: Array<() => void> = [];
+        const finalTransport = {
+            write(_chunk: Uint8Array, callback: (error?: Error | null) => void): boolean {
+                finalCallbacks.push(callback);
+                finalWaiters.shift()?.();
+                return true;
+            },
+            destroy() {},
+        };
+        const waitForFinalSend = () => withTimeout(finalCallbacks.length
+            ? Promise.resolve()
+            : new Promise<void>(resolve => { finalWaiters.push(resolve); }), 1000, `${protocol} final queued send`);
+        Reflect.set(finalRequest, '_responseReaderStarted', true);
+        Reflect.set(finalRequest, 'agent', {
+            addRequest(request: { onSocket(socket: unknown): void }) {
+                request.onSocket(finalTransport);
+            },
+        });
+
+        const finalFinished = Promise.withResolvers<void>();
+        finalRequest.on('error', () => {});
+        finalRequest.once('finish', finalFinished.resolve);
+        try {
+            finalRequest.end('tail');
+            strictEqual(finalRequest.headersSent, true, `${protocol}: buffered end prepares headers synchronously`);
+            const queuedEndLength = finalRequest.writableLength;
+            strictEqual(finalRequest.getHeader('content-length'), 4, `${protocol}: buffered end preserves content-length framing`);
+            ok(queuedEndLength > 4, `${protocol}: buffered end includes pending request head bytes`);
+            await waitForFinalSend();
+            const headerLength = finalRequest.writableLength - 4;
+            ok(headerLength > 0, `${protocol}: buffered end accounts for request head`);
+            finalCallbacks.shift()!(null);
+            await waitForFinalSend();
+            strictEqual(finalRequest.writableLength, 4);
+            finalCallbacks.shift()!(null);
+            await withTimeout(finalFinished.promise, 1000, `${protocol} final-chunk request end`);
+            strictEqual(finalRequest.writableLength, 0);
+            strictEqual(finalRequest.writableFinished, true);
+        } finally {
+            finalRequest.destroy();
+        }
+
+        const emptyRequest = createRequest();
+        const emptyCallbacks: Array<(error?: Error | null) => void> = [];
+        const emptyHeadStarted = Promise.withResolvers<void>();
+        const emptyTransport = {
+            write(_chunk: Uint8Array, callback: (error?: Error | null) => void): boolean {
+                emptyCallbacks.push(callback);
+                emptyHeadStarted.resolve();
+                return true;
+            },
+            destroy() {},
+        };
+        Reflect.set(emptyRequest, '_responseReaderStarted', true);
+        Reflect.set(emptyRequest, 'method', 'POST');
+        Reflect.set(emptyRequest, 'agent', {
+            addRequest(request: { onSocket(socket: unknown): void }) {
+                request.onSocket(emptyTransport);
+            },
+        });
+        const emptyFinished = Promise.withResolvers<void>();
+        emptyRequest.on('error', () => {});
+        emptyRequest.once('finish', emptyFinished.resolve);
+        try {
+            emptyRequest.end();
+            strictEqual(emptyRequest.getHeader('content-length'), 0, `${protocol}: empty POST retains Content-Length: 0`);
+            ok(emptyRequest.writableLength > 0, `${protocol}: empty buffered end reserves request-head bytes synchronously`);
+            await withTimeout(emptyHeadStarted.promise, 1000, `${protocol} empty request head write`);
+            strictEqual(emptyRequest.writableFinished, false, `${protocol}: empty end waits for head completion`);
+            strictEqual(emptyCallbacks.length, 1);
+            emptyCallbacks.shift()!(null);
+            await withTimeout(emptyFinished.promise, 1000, `${protocol} buffered empty request end`);
+            strictEqual(emptyRequest.writableLength, 0);
+        } finally {
+            emptyRequest.destroy();
+        }
+
+        const fixedLengthRequest = createRequest();
+        const fixedLengthWrites: Uint8Array[] = [];
+        const fixedLengthTransport = {
+            write(chunk: Uint8Array, callback: (error?: Error | null) => void): boolean {
+                fixedLengthWrites.push(chunk);
+                callback(null);
+                return true;
+            },
+            destroy() {},
+        };
+        Reflect.set(fixedLengthRequest, '_responseReaderStarted', true);
+        Reflect.set(fixedLengthRequest, 'agent', {
+            addRequest(request: { onSocket(socket: unknown): void }) {
+                request.onSocket(fixedLengthTransport);
+            },
+        });
+        const fixedLengthFinished = Promise.withResolvers<void>();
+        fixedLengthRequest.on('error', () => {});
+        fixedLengthRequest.once('finish', fixedLengthFinished.resolve);
+        try {
+            fixedLengthRequest.setHeader('Content-Length', 4);
+            strictEqual(fixedLengthRequest.write('tail'), true);
+            strictEqual(fixedLengthRequest.getHeader('transfer-encoding'), undefined, `${protocol}: Content-Length streaming stays unchunked`);
+            fixedLengthRequest.end();
+            await withTimeout(fixedLengthFinished.promise, 1000, `${protocol} fixed-length request end`);
+            strictEqual(Buffer.from(fixedLengthWrites[1]).toString(), 'tail');
+        } finally {
+            fixedLengthRequest.destroy();
+        }
+
+        const flushRequest = createRequest();
+        Reflect.set(flushRequest, '_responseReaderStarted', true);
+        Reflect.set(flushRequest, 'agent', {
+            addRequest(request: { onSocket(socket: unknown): void }) {
+                request.onSocket(fixedLengthTransport);
+            },
+        });
+        const flushFinished = Promise.withResolvers<void>();
+        flushRequest.on('error', () => {});
+        flushRequest.once('finish', flushFinished.resolve);
+        try {
+            flushRequest.flushHeaders();
+            strictEqual(flushRequest.headersSent, true, `${protocol}: flushHeaders prepares headers synchronously`);
+            flushRequest.end();
+            await withTimeout(flushFinished.promise, 1000, `${protocol} flushed request end`);
+        } finally {
+            flushRequest.destroy();
+        }
+
+        const unsupportedEncoding = createRequest();
+        unsupportedEncoding.setHeader('Transfer-Encoding', 'gzip');
+        throws(() => unsupportedEncoding.write('body'), { code: 'ERR_HTTP_INVALID_HEADER_VALUE' });
+        strictEqual(unsupportedEncoding.writableLength, 0, `${protocol}: unsupported transfer coding queues no bytes`);
+        strictEqual(Reflect.get(unsupportedEncoding, '_streamedBeforeEnd'), false, `${protocol}: rejected write does not commit streaming state`);
+        throws(() => unsupportedEncoding.end('body'), { code: 'ERR_HTTP_INVALID_HEADER_VALUE' });
+        strictEqual(unsupportedEncoding.writableEnded, false, `${protocol}: rejected end does not end the request`);
+        strictEqual(unsupportedEncoding.writableLength, 0, `${protocol}: rejected end does not reserve bytes`);
+        strictEqual((Reflect.get(unsupportedEncoding, '_requestBody') as Uint8Array[]).length, 0);
+        unsupportedEncoding.destroy();
+    }
+});
+
+Deno.test({ name: 'http: flushHeaders keeps later streamed POST data framed', timeout: 10000 }, async () => {
+    const headers = Promise.withResolvers<{
+        transferEncoding: string | string[] | undefined;
+        contentLength: string | string[] | undefined;
+    }>();
+    const received = Promise.withResolvers<{ body: string; complete: boolean }>();
+    const server = http.createServer((request, response) => {
+        headers.resolve({
+            transferEncoding: request.headers['transfer-encoding'],
+            contentLength: request.headers['content-length'],
+        });
+        request.setEncoding('utf8');
+        let body = '';
+        request.on('data', chunk => { body += chunk; });
+        request.once('end', () => {
+            received.resolve({ body, complete: request.complete });
+            response.end('ok');
+        });
+    });
+
+    await withServer(server, async port => {
+        const responseBody = Promise.withResolvers<string>();
+        const request = http.request({ hostname: '127.0.0.1', port, method: 'POST', agent: false }, response => {
+            response.setEncoding('utf8');
+            let body = '';
+            response.on('data', chunk => { body += chunk; });
+            response.once('end', () => { responseBody.resolve(body); });
+            response.once('error', responseBody.reject);
+        });
+        request.once('error', responseBody.reject);
+
+        try {
+            request.flushHeaders();
+            const parsedHeaders = await withTimeout(headers.promise, 1000, 'flushed POST headers');
+            strictEqual(parsedHeaders.transferEncoding, 'chunked');
+            strictEqual(parsedHeaders.contentLength, undefined);
+            request.write('first');
+            request.end('second');
+
+            const parsedRequest = await withTimeout(received.promise, 2000, 'flushed POST body');
+            strictEqual(parsedRequest.body, 'firstsecond');
+            strictEqual(parsedRequest.complete, true);
+            strictEqual(await withTimeout(responseBody.promise, 2000, 'flushed POST response'), 'ok');
+        } finally {
+            request.destroy();
         }
     });
 });

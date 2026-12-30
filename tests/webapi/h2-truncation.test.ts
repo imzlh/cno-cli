@@ -48,8 +48,64 @@ function rawStream(
     return new C(stubConn(resets, consumed, released), id, isServer);
 }
 
+Deno.test('h2 stream: reset paths tolerate a destroyed native session', async () => {
+    const resets: Reset[] = [];
+    const conn = {
+        secure: false,
+        resetStream(id: number, code: number | string) { resets.push({ id, code }); },
+        session: { reset() { throw new Error('session destroyed'); } },
+    };
+    const C = H2Stream as unknown as new (c: unknown, i: number, s: boolean) => H2Stream;
+
+    const aborted = new C(conn, 1, true);
+    aborted.abort(8);
+    const closed = new C(conn, 3, true);
+    closed.close();
+    const cancelled = new C(conn, 5, true);
+    cancelled.acceptHeaders([[':method', 'POST'], [':path', '/u']], 0);
+    cancelled.cancelBody();
+    cancelled.acceptLocalEnd(Promise.resolve());
+    await Promise.resolve();
+
+    strictEqual(resets.length, 3);
+    strictEqual(resets[0]!.code, 8);
+    strictEqual(resets[1]!.code, 0);
+    strictEqual(resets[2]!.code, 0);
+});
+
 const enc = new TextEncoder();
 const POST = [[':method', 'POST'], [':path', '/u'], ['content-length', '10']] as Array<[string, string]>;
+
+Deno.test('h2 stream: remote-end listeners are one-shot across end and reset paths', () => {
+    const headEnded = rawStream(true);
+    headEnded.acceptHeaders([[':method', 'GET'], [':path', '/']], 1);
+    let headEnds = 0;
+    headEnded.whenRemoteEnd(() => headEnds++);
+    strictEqual(headEnds, 1);
+
+    const dataEnded = rawStream(true);
+    let dataEnds = 0;
+    const removeDataEnd = dataEnded.whenRemoteEnd(() => dataEnds++);
+    dataEnded.acceptHeaders(POST, 0);
+    dataEnded.acceptData(enc.encode('1234'), true);
+    strictEqual(dataEnds, 1);
+    removeDataEnd();
+
+    const emptyEnded = rawStream(true);
+    let emptyEnds = 0;
+    emptyEnded.whenRemoteEnd(() => emptyEnds++);
+    emptyEnded.acceptHeaders(POST, 0);
+    emptyEnded.acceptEnd();
+    strictEqual(emptyEnds, 1);
+
+    const reset = rawStream(true);
+    let resets = 0;
+    reset.whenRemoteEnd(() => resets++);
+    reset.acceptHeaders(POST, 0);
+    reset.acceptClose(8);
+    reset.acceptClose(8);
+    strictEqual(resets, 1);
+});
 
 Deno.test('h2 flow: whole-message reads return window credit exactly once', async () => {
     const consumed: number[] = [];

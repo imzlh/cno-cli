@@ -1,12 +1,15 @@
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { Http2Session } from '../../cno/src/node/http2/session.ts';
 import { getDefaultSettings } from '../../cno/src/node/http2/settings.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 function attach(session: Http2Session, events: string[]) {
     const configured: unknown[] = [];
     const native = {
         localSettings: getDefaultSettings(),
         remoteSettings: getDefaultSettings(),
+        onsend: null as ((chunk: Uint8Array) => void) | null,
+        onbeginframe: null as ((frameType: number, streamId: number, flags: number) => void) | null,
         onsettings: (ack: boolean) => { events.push(`native:${ack}`); },
         configure(settings: object) {
             const names = ['headerTableSize', 'enablePush', 'maxConcurrentStreams', 'initialWindowSize', 'maxFrameSize', 'maxHeaderListSize'];
@@ -19,6 +22,32 @@ function attach(session: Http2Session, events: string[]) {
     session.on('remoteSettings', () => events.push('remote'));
     return { native, configured };
 }
+
+Deno.test({ name: 'http2: session timeout follows inbound and outbound activity', timeout: 5000 }, async () => {
+    const session = new Http2Session(0);
+    const { native } = attach(session, []);
+    const timedOut = Promise.withResolvers<void>();
+    let timeoutCount = 0;
+    session.on('timeout', () => {
+        timeoutCount++;
+        timedOut.resolve();
+    });
+    session.setTimeout(500);
+
+    try {
+        await new Promise(resolve => setTimeout(resolve, 300));
+        native.onbeginframe?.(0, 1, 0);
+        await new Promise(resolve => setTimeout(resolve, 300));
+        strictEqual(timeoutCount, 0, 'inbound frame resets the idle deadline');
+        native.onsend?.(new Uint8Array(0));
+        await new Promise(resolve => setTimeout(resolve, 300));
+        strictEqual(timeoutCount, 0, 'outbound frame resets the idle deadline');
+        await withTimeout(timedOut.promise, 500, 'HTTP/2 idle timeout');
+        strictEqual(timeoutCount, 1);
+    } finally {
+        session.destroy();
+    }
+});
 
 Deno.test('http2: initial settings and repeated acknowledgements preserve frame order', () => {
     const session = new Http2Session(0, { initialWindowSize: 131072 });

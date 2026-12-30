@@ -99,6 +99,131 @@ Deno.test({ name: 'http: server accumulates header field and value across TCP ch
     });
 });
 
+Deno.test({ name: 'http: maxHeadersCount zero disables the request header limit', timeout: 10000 }, async () => {
+    let headerCount = 0;
+    const server = http.createServer((request, response) => {
+        headerCount = request.rawHeaders.length / 2;
+        response.end('ok');
+    });
+    server.maxHeadersCount = 0;
+    await withServer(server, async port => {
+        const headers = Array.from({ length: 2001 }, () => 'X:a');
+        const response = await sendRawHttpRequest(port, [
+            'GET / HTTP/1.1',
+            'Host: local',
+            ...headers,
+            'Connection: close',
+            '',
+            '',
+        ]);
+        ok(response.startsWith('HTTP/1.1 200'), response.slice(0, 120));
+        ok(response.endsWith('ok'), response.slice(-120));
+        strictEqual(headerCount, 2003);
+    });
+});
+
+Deno.test({ name: 'http: headersTimeout returns 408 for an incomplete request head', timeout: 10000 }, async () => {
+    let dispatched = false;
+    const server = http.createServer({ headersTimeout: 150, requestTimeout: 1500 }, () => {
+        dispatched = true;
+    });
+    await withServer(server, async (port) => {
+        const socket = net.connect(port, '127.0.0.1');
+        let response = '';
+        socket.setEncoding('utf8');
+        socket.on('data', chunk => { response += chunk; });
+        try {
+            await withTimeout(once(socket, 'connect'), 3000, 'connect');
+            const closed = once(socket, 'close');
+            const started = Date.now();
+            socket.write('G');
+            await withTimeout(closed, 1000, 'incomplete request head close');
+            ok(Date.now() - started < 1000, 'headersTimeout must beat the longer requestTimeout');
+            strictEqual(dispatched, false);
+            ok(response.startsWith('HTTP/1.1 408 Request Timeout'), response);
+        } finally {
+            socket.destroy();
+        }
+    });
+});
+
+Deno.test({ name: 'http: headersTimeout clears after complete headers', timeout: 10000 }, async () => {
+    const server = http.createServer({ headersTimeout: 150, requestTimeout: 1500 }, (req, res) => {
+        req.resume();
+        req.once('end', () => res.end('BODY'));
+    });
+    await withServer(server, async (port) => {
+        const socket = net.connect(port, '127.0.0.1');
+        let response = '';
+        const received = new Promise<string>((resolve, reject) => {
+            socket.setEncoding('utf8');
+            socket.on('data', (chunk) => {
+                response += chunk;
+                if (response.includes('BODY')) resolve(response);
+            });
+            socket.once('error', reject);
+        });
+        try {
+            await withTimeout(once(socket, 'connect'), 3000, 'connect');
+            socket.write('POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nConnection: close\r\n\r\n');
+            await new Promise<void>(resolve => setTimeout(resolve, 250));
+            socket.write('data');
+            const rawResponse = await withTimeout(received, 3000, 'response after delayed body');
+            ok(rawResponse.startsWith('HTTP/1.1 200'), rawResponse);
+            ok(rawResponse.endsWith('BODY'), rawResponse);
+        } finally {
+            socket.destroy();
+        }
+    });
+});
+
+Deno.test({ name: 'http: headersTimeout mutation applies to new connections after listen', timeout: 10000 }, async () => {
+    const server = http.createServer({ headersTimeout: 1500 }, () => {});
+    await withServer(server, async port => {
+        server.headersTimeout = 120;
+        const socket = net.connect(port, '127.0.0.1');
+        let response = '';
+        socket.setEncoding('utf8');
+        socket.on('data', chunk => { response += chunk; });
+        try {
+            await withTimeout(once(socket, 'connect'), 3000, 'connect');
+            const closed = once(socket, 'close');
+            socket.write('G');
+            await withTimeout(closed, 1000, 'mutated headersTimeout');
+            ok(response.startsWith('HTTP/1.1 408 Request Timeout'), response);
+        } finally {
+            socket.destroy();
+        }
+    });
+});
+
+Deno.test({ name: 'http: requestTimeout mutation applies to new connections after listen', timeout: 10000 }, async () => {
+    let dispatched = false;
+    const server = http.createServer({ headersTimeout: 1500, requestTimeout: 1500 }, (request) => {
+        dispatched = true;
+        request.resume();
+    });
+    await withServer(server, async port => {
+        server.requestTimeout = 120;
+        const socket = net.connect(port, '127.0.0.1');
+        let response = '';
+        socket.setEncoding('utf8');
+        socket.on('data', chunk => { response += chunk; });
+        try {
+            await withTimeout(once(socket, 'connect'), 3000, 'connect');
+            const closed = once(socket, 'close');
+            const started = Date.now();
+            socket.write('POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nConnection: close\r\n\r\nhe');
+            await withTimeout(closed, 1000, 'mutated requestTimeout');
+            ok(Date.now() - started < 1000, 'requestTimeout must expire the incomplete body');
+            strictEqual(dispatched, true);
+            ok(response.startsWith('HTTP/1.1 408 Request Timeout'), response);
+        } finally {
+            socket.destroy();
+        }
+    });
+});
+
 Deno.test({ name: 'http: requestTimeout zero disables first request timeout', timeout: 10000 }, async () => {
     const server = http.createServer((_req, res) => {
         res.end('ok');

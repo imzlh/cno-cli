@@ -313,6 +313,37 @@ Deno.test('deno: Deno.serve rejects a non-function handler before listening', ()
     );
 });
 
+Deno.test('deno: Deno.serve forwards tcpBacklog to the core server', async () => {
+    const server = Deno.serve({ hostname: '127.0.0.1', port: 0, tcpBacklog: 37 }, () => new Response('ok'));
+    try {
+        const coreServer = Reflect.get(server, 'server') as { config: { backlog: number } };
+        strictEqual(coreServer.config.backlog, 37);
+    } finally {
+        await server.shutdown();
+    }
+});
+
+Deno.test({ name: 'deno: automaticCompression reaches the HTTP core', timeout: 10000 }, async () => {
+    const server = Deno.serve({ hostname: '127.0.0.1', port: 0, automaticCompression: true }, () => new Response(
+        'compressible response '.repeat(128),
+        { headers: { 'content-type': 'text/plain' } },
+    ));
+    let connection: Deno.Conn | undefined;
+    try {
+        connection = await Deno.connect({ hostname: '127.0.0.1', port: server.addr.port });
+        await connection.write(new TextEncoder().encode(
+            'GET / HTTP/1.1\r\nHost: local\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n',
+        ));
+        const responseHead = await withTimeout(readUntil(connection, '\r\n\r\n'), 2000, 'compressed response head');
+        const headers = responseHead.slice(0, responseHead.indexOf('\r\n\r\n')).toLowerCase();
+        ok(headers.includes('\r\ncontent-encoding: gzip\r\n'), headers);
+        ok(headers.includes('\r\nvary: accept-encoding\r\n'), headers);
+    } finally {
+        connection?.close();
+        await server.shutdown();
+    }
+});
+
 Deno.test({ name: 'deno: Deno.serve lifecycle exposes addr onListen finished abort and onError', timeout: 10000 }, async () => {
     const controller = new AbortController();
     const listened: Deno.NetAddr[] = [];

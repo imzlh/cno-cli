@@ -29,6 +29,18 @@ async function withHttpsServer(server: https.Server, run: (port: number) => Prom
     }
 }
 
+async function waitForHttpsConnectionsEmpty(server: https.Server): Promise<void> {
+    const deadline = Date.now() + 1000;
+    let observedConnection = false;
+    for (;;) {
+        const connections = Reflect.get(server, '_httpsConnections') as Map<unknown, unknown>;
+        if (connections.size > 0) observedConnection = true;
+        else if (observedConnection) return;
+        if (Date.now() >= deadline) throw new Error('HTTPS connection deadline did not close the socket');
+        await new Promise(resolve => setTimeout(resolve, 5));
+    }
+}
+
 Deno.test('https: Agent preserves defaults and explicit pool options', () => {
     strictEqual(new https.Agent().maxSockets, Infinity);
     const agent = new https.Agent({ keepAlive: true, maxSockets: 5 });
@@ -252,6 +264,128 @@ Deno.test({ name: 'https: server parser preserves split header fields and values
 
         ok(observed, 'server must receive the split-header request');
         ok(body.includes('ok'), 'client must receive the response body');
+    });
+});
+
+Deno.test({ name: 'https: headersTimeout closes an incomplete request head', timeout: 10000 }, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
+    let dispatched = false;
+    const server = https.createServer({ cert, key, headersTimeout: 120, requestTimeout: 1500 }, () => {
+        dispatched = true;
+    });
+    await withHttpsServer(server, async port => {
+        const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false });
+        socket.on('error', () => {});
+        let response = '';
+        socket.setEncoding('utf8');
+        socket.on('data', chunk => { response += chunk; });
+        try {
+            await withTimeout(new Promise<void>((resolve, reject) => {
+                socket.once('secureConnect', resolve);
+                socket.once('error', reject);
+            }), 3000, 'TLS connect');
+            socket.write('G');
+            await waitForHttpsConnectionsEmpty(server);
+            strictEqual(dispatched, false);
+            strictEqual(response.split('\r\n', 1)[0], 'HTTP/1.1 408 Request Timeout', `received ${JSON.stringify(response)}`);
+        } finally {
+            socket.destroy();
+        }
+    });
+});
+
+Deno.test({ name: 'https: headersTimeout clears after complete headers', timeout: 10000 }, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
+    const server = https.createServer({ cert, key, headersTimeout: 120, requestTimeout: 0 }, (req, res) => {
+        req.resume();
+        req.once('end', () => res.end('BODY'));
+    });
+    await withHttpsServer(server, async port => {
+        const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false });
+        socket.on('error', () => {});
+        let response = '';
+        socket.setEncoding('utf8');
+        socket.on('data', chunk => { response += chunk; });
+        try {
+            await withTimeout(new Promise<void>((resolve, reject) => {
+                socket.once('secureConnect', resolve);
+                socket.once('error', reject);
+            }), 3000, 'TLS connect');
+            socket.write('POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 4\r\nConnection: close\r\n\r\n');
+            await new Promise(resolve => setTimeout(resolve, 250));
+            socket.write('d');
+            await new Promise(resolve => setTimeout(resolve, 250));
+            socket.write('ata');
+            await withTimeout(new Promise<void>((resolve, reject) => {
+                if (response.includes('BODY')) return resolve();
+                socket.on('data', () => { if (response.includes('BODY')) resolve(); });
+                socket.once('error', reject);
+            }), 3000, 'HTTPS response after delayed body');
+            ok(response.startsWith('HTTP/1.1 200'), response);
+            ok(response.endsWith('BODY'), response);
+        } finally {
+            socket.destroy();
+        }
+    });
+});
+
+Deno.test({ name: 'https: requestTimeout closes an incomplete request body', timeout: 10000 }, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
+    let dispatched = false;
+    const server = https.createServer({ cert, key, headersTimeout: 0, requestTimeout: 120 }, req => {
+        dispatched = true;
+        req.resume();
+    });
+    await withHttpsServer(server, async port => {
+        const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false });
+        socket.on('error', () => {});
+        let response = '';
+        socket.setEncoding('utf8');
+        socket.on('data', chunk => { response += chunk; });
+        try {
+            await withTimeout(new Promise<void>((resolve, reject) => {
+                socket.once('secureConnect', resolve);
+                socket.once('error', reject);
+            }), 3000, 'TLS connect');
+            socket.write('POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 4\r\nConnection: close\r\n\r\nhe');
+            await withTimeout(new Promise<void>(resolve => {
+                const check = () => dispatched ? resolve() : setTimeout(check, 5);
+                check();
+            }), 500, 'HTTPS request dispatch');
+            await waitForHttpsConnectionsEmpty(server);
+            strictEqual(dispatched, true);
+            ok(response.startsWith('HTTP/1.1 408 Request Timeout'), response);
+        } finally {
+            socket.destroy();
+        }
+    });
+});
+
+Deno.test({ name: 'https: requestTimeout preserves an early completed response', timeout: 10000 }, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
+    const server = https.createServer({ cert, key, headersTimeout: 0, requestTimeout: 250 }, (req, res) => {
+        req.resume();
+        res.end('early');
+    });
+    await withHttpsServer(server, async port => {
+        const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false });
+        socket.on('error', () => {});
+        let response = '';
+        socket.setEncoding('utf8');
+        socket.on('data', chunk => { response += chunk; });
+        try {
+            await withTimeout(new Promise<void>((resolve, reject) => {
+                socket.once('secureConnect', resolve);
+                socket.once('error', reject);
+            }), 3000, 'TLS connect');
+            socket.write('POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 4\r\n\r\nhe');
+            await waitForHttpsConnectionsEmpty(server);
+            ok(response.startsWith('HTTP/1.1 200'), response);
+            ok(response.endsWith('early'), response);
+            strictEqual(response.split('HTTP/1.1 ').length - 1, 1, response);
+        } finally {
+            socket.destroy();
+        }
     });
 });
 

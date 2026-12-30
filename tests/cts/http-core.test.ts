@@ -3,7 +3,7 @@ import { dnsCache, clearDnsCache } from '../../http/src/dns-cache.ts';
 import { BodyBuffer } from '../../http/src/body-buffer.ts';
 import { H1ServerConnection, HttpRequestBuilder, HttpResponseParser, h1 } from '../../http/src/h1.ts';
 import type { H1ServerResponse } from '../../http/src/h1.ts';
-import { h2 } from '../../http/src/h2.ts';
+import { H2Stream, h2 } from '../../http/src/h2.ts';
 import { h2Available } from '../../http/src/h2-native.ts';
 import { ALPN, HttpVersion, alpnToProtocol, defaultAlpnProtocols } from '../../http/src/protocol.ts';
 import type { ProtocolConnection, ProtocolStream, RawRequest } from '../../http/src/protocol.ts';
@@ -33,6 +33,100 @@ function dec(u8: Uint8Array): string {
     return engine.decodeString(u8);
 }
 
+Deno.test('http h2: a segmented write stays ahead of concurrent writes', async () => {
+    const submitted: Uint8Array[] = [];
+    const connection = {
+        secure: false,
+        session: {
+            respond() {},
+            write(_id: number, data: Uint8Array) { submitted.push(data.slice()); },
+            reset() {},
+        },
+        resetStream() {},
+    } as never;
+    const stream = new H2Stream(connection, 1, true);
+    stream.respond([[':status', '200']], false);
+    const first = stream.writeData(new Uint8Array((1 << 20) + 3).fill(0x41));
+    const second = stream.writeData(new Uint8Array([0x42, 0x43]));
+
+    const waitForFrames = async (count: number) => {
+        for (let attempt = 0; attempt < 20 && submitted.length < count; attempt++) await Promise.resolve();
+        strictEqual(submitted.length, count);
+    };
+    const completeFrame = async (index: number) => {
+        const physical = Promise.withResolvers<void>();
+        stream.acceptDataFrameSent(submitted[index]!.byteLength, 0, physical.promise);
+        physical.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+    };
+
+    try {
+        await waitForFrames(1);
+        await completeFrame(0);
+        await waitForFrames(2);
+        deepStrictEqual(Array.from(submitted[1]!), [0x41, 0x41, 0x41]);
+        await completeFrame(1);
+        await withTimeout(first, 1000, 'segmented HTTP/2 write');
+        await waitForFrames(3);
+        deepStrictEqual(Array.from(submitted[2]!), [0x42, 0x43]);
+        await completeFrame(2);
+        await withTimeout(second, 1000, 'concurrent HTTP/2 write');
+    } finally {
+        stream.abort();
+    }
+});
+
+Deno.test('http h2: end preserves previously admitted writes', async () => {
+    const submitted: Array<{ data: Uint8Array; endStream: boolean }> = [];
+    const connection = {
+        secure: false,
+        session: {
+            respond() {},
+            write(_id: number, data: Uint8Array, endStream: boolean) {
+                submitted.push({ data: data.slice(), endStream });
+            },
+            reset() {},
+        },
+        resetStream() {},
+    } as never;
+    const stream = new H2Stream(connection, 1, true);
+    stream.respond([[':status', '200']], false);
+    const prior = stream.writeData(new Uint8Array([0x41]));
+    const ending = stream.end(new Uint8Array([0x42]));
+    await rejects(stream.writeData(new Uint8Array([0x43])), /HTTP\/2 stream already ended/);
+
+    const waitForFrames = async (count: number) => {
+        for (let attempt = 0; attempt < 20 && submitted.length < count; attempt++) await Promise.resolve();
+        strictEqual(submitted.length, count);
+    };
+    const completeFrame = async (index: number) => {
+        const physical = Promise.withResolvers<void>();
+        const frame = submitted[index]!;
+        const flags = frame.endStream ? 1 : 0;
+        stream.acceptDataFrameSent(frame.data.byteLength, flags, physical.promise);
+        if (frame.endStream) stream.acceptLocalEnd(physical.promise);
+        physical.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+    };
+
+    try {
+        await waitForFrames(1);
+        deepStrictEqual(Array.from(submitted[0]!.data), [0x41]);
+        strictEqual(submitted[0]!.endStream, false);
+        await completeFrame(0);
+        await withTimeout(prior, 1000, 'admitted HTTP/2 write');
+        await waitForFrames(2);
+        deepStrictEqual(Array.from(submitted[1]!.data), [0x42]);
+        strictEqual(submitted[1]!.endStream, true);
+        await completeFrame(1);
+        await withTimeout(ending, 1000, 'HTTP/2 end after write');
+    } finally {
+        stream.abort();
+    }
+});
+
 Deno.test('http body buffer merges only unread bytes', () => {
     const buffer = new BodyBuffer();
     buffer.push(new Uint8Array([1]));
@@ -60,6 +154,17 @@ Deno.test('http response framing filters HTTP2 hop headers without mutating call
             '2.0', false, { hasBody: true });
         deepStrictEqual(fixed.headers, [['content-length', '2']]);
         fixed.close();
+    }
+});
+
+Deno.test('http response framing rejects status values outside the wire grammar', () => {
+    for (const status of [-1, 0, 99, 1000, 200.5, NaN, Infinity]) {
+        throws(() => new ResponseFraming(status, [], '1.1', false), RangeError);
+    }
+    for (const status of [100, 200, 599, 600, 999]) {
+        const framing = new ResponseFraming(status, [], '1.1', false);
+        strictEqual(framing.status, status);
+        framing.close();
     }
 });
 
@@ -344,6 +449,22 @@ Deno.test('http h1: queued heads permit informational responses only before the 
         unblock.resolve();
         connection.close();
         await handling.catch(() => {});
+    }
+});
+
+Deno.test('http h1: implicit informational and switching responses fail before writing', async () => {
+    for (const status of [101, 103]) {
+        for (const operation of ['write', 'end'] as const) {
+            const { connection, writes } = fakeH1Server('GET / HTTP/1.1\r\nHost: local\r\n\r\n', async () => {});
+            await rejects(connection.handleRequest(async () => {
+                const response = connection.currentResponse;
+                response.status = status;
+                if (operation === 'write') await response.writeData('body');
+                else await response.endResponse();
+            }), /Informational and switching responses must be sent with writeHead/);
+            strictEqual(writes.length, 0, `${operation} must not implicitly send status ${status}`);
+            connection.close();
+        }
     }
 });
 

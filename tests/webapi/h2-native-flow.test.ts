@@ -148,6 +148,65 @@ Deno.test({
     }
 });
 
+Deno.test({
+    name: 'native h2: a retired tail DATA source leaves later writes linked',
+    ignore: !h2Available(),
+}, () => {
+    const h2 = requireH2();
+    const client = new h2.Session(false);
+    const server = new h2.Session(true, undefined, { manualDataOutput: true });
+    const { drain } = wirePair(client, server);
+    const received = new Map<number, Uint8Array[]>();
+    const ended = new Set<number>();
+    let responseCount = 0;
+    let firstStreamId = 0;
+    let firstBytes = 0;
+    const firstPayload = new Uint8Array(256 * 1024).fill(0x41);
+
+    server.onstream = streamId => {
+        server.respond(streamId, [[':status', '200']], false);
+        if (responseCount++ === 0) server.write(streamId, firstPayload, false);
+        else server.write(streamId, new Uint8Array([0x43]), true);
+    };
+    client.ondata = (streamId, chunk) => {
+        let body = received.get(streamId);
+        if (!body) received.set(streamId, body = []);
+        body.push(new Uint8Array(chunk));
+        if (streamId === firstStreamId) firstBytes += chunk.byteLength;
+    };
+    client.onframe = (frameType, streamId, flags) => {
+        if (frameType === h2.constants.DATA && (flags & h2.constants.FLAG_END_STREAM)) ended.add(streamId);
+    };
+
+    try {
+        drain();
+        const first = client.request(requestHeaders(), true);
+        firstStreamId = first;
+        drain();
+        const retired = client.request(requestHeaders(), true);
+        drain();
+        client.reset(retired);
+        drain();
+        const last = client.request(requestHeaders(), true);
+        drain();
+
+        for (let turn = 0; turn < 20 && (firstBytes < firstPayload.byteLength || !ended.has(last)); turn++) {
+            server.releaseDataCredit();
+            drain();
+        }
+
+        const firstBody = joinBytes(received.get(first) ?? []);
+        strictEqual(firstBody.byteLength, firstPayload.byteLength);
+        deepStrictEqual(firstBody, firstPayload);
+        deepStrictEqual(joinBytes(received.get(retired) ?? []), new Uint8Array(0));
+        deepStrictEqual(joinBytes(received.get(last) ?? []), new Uint8Array([0x43]));
+        strictEqual(ended.has(last), true);
+    } finally {
+        client.destroy();
+        server.destroy();
+    }
+});
+
 Deno.test('h2 stream: queued DATA waits for its own frames before advancing', async () => {
     const submitted: Array<{ length: number; endStream: boolean }> = [];
     const Stream = h2.Stream as unknown as new (conn: unknown, id: number, isServer: boolean) => InstanceType<typeof h2.Stream>;

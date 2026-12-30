@@ -342,12 +342,13 @@ Deno.test('http2: request method tokens remain case-sensitive', () => {
             requests.push({ headers, endStream });
             return {
                 id: requests.length,
-                localEnded: false,
+                localEnded: endStream,
                 headerList: [],
                 whenError() {},
                 whenClosed() {},
                 whenHeaders() {},
                 sendData() {},
+                waitForLocalEnd: () => Promise.resolve(),
                 abort() {},
             } as unknown as H2Stream;
         },
@@ -379,8 +380,17 @@ Deno.test('http2: ready listeners run after the connect dispatch for queued stre
     const second = session.request();
     let id = 1;
     const conn = {
-        request() {
-            const stream = new H2Stream(conn as unknown as ConstructorParameters<typeof H2Stream>[0], id, false);
+        request(_headers: unknown, endStream: boolean) {
+            const stream = {
+                id,
+                localEnded: endStream,
+                headerList: [],
+                whenError() {},
+                whenClosed() {},
+                whenHeaders() {},
+                waitForLocalEnd: () => Promise.resolve(),
+                abort() {},
+            } as unknown as H2Stream;
             id += 2;
             return stream;
         },
