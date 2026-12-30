@@ -105,12 +105,27 @@ Deno.test('process upstream: loadEnvFile preserves entries hidden by an ordinary
     const root = makePosixTempDir('process-load-env-proto');
     const file = `${root}/proto.env`;
     const previous = Object.hasOwn(process.env, '__proto__') ? process.env.__proto__ : undefined;
-    writeFileSync(file, '__proto__=from-file\n');
+    const setterName = 'CNO_LOAD_ENV_INHERITED_SETTER';
+    const previousSetter = Object.getOwnPropertyDescriptor(Object.prototype, setterName);
+    const previousValue = process.env[setterName];
+    let setterCalls = 0;
+    writeFileSync(file, `__proto__=from-file\n${setterName}=set-from-file\n`);
     try {
+        Object.defineProperty(Object.prototype, setterName, {
+            configurable: true,
+            set(_value: unknown) { setterCalls++; throw new Error('unexpected inherited setter'); },
+        });
         delete process.env.__proto__;
-        loadEnvFile(file);
+        delete process.env[setterName];
+        strictEqual(loadEnvFile(file), undefined);
         strictEqual(process.env.__proto__, 'from-file');
+        strictEqual(process.env[setterName], 'set-from-file');
+        strictEqual(setterCalls, 0);
     } finally {
+        if (previousSetter) Object.defineProperty(Object.prototype, setterName, previousSetter);
+        else Reflect.deleteProperty(Object.prototype, setterName);
+        if (previousValue === undefined) delete process.env[setterName];
+        else process.env[setterName] = previousValue;
         if (previous === undefined) delete process.env.__proto__;
         else process.env.__proto__ = previous;
         rmSync(root, { recursive: true, force: true });

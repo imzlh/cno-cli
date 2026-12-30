@@ -508,4 +508,8 @@ Deno.test('util: parseEnv follows Node dotenv quoting and comment rules', () => 
         E: 'multi\n  line',
     });
     strictEqual(Object.hasOwn(parseEnv('__proto__=hidden'), '__proto__'), false);
+    deepStrictEqual(parseEnv('invalid line without assignment\n'.repeat(4096) + 'NEXT=first\nNEXT=last\n中=文'), {
+        NEXT: 'last',
+        中: '文',
+    });
 });
