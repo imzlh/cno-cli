@@ -255,4 +255,23 @@ Deno.test('dgram: send() reports a bad buffer list under Node’s argument name'
     } finally {
         s.close();
     }
+
+    const closed = dgram.createSocket('udp4');
+    closed.close();
+    const reason = Object.freeze({ messageRead: true });
+    for (const [port, code] of [[0, 'ERR_SOCKET_BAD_PORT'], [1234, 'ERR_SOCKET_DGRAM_NOT_RUNNING']] as const) {
+        let reads = 0;
+        const message = Object.defineProperty(['first'], 0, {
+            get() {
+                if (++reads > 1) throw reason;
+                return 'first';
+            },
+        });
+        throws(() => closed.send(message, port, '127.0.0.1'), { code });
+        strictEqual(reads, 1);
+    }
+    let reads = 0;
+    const message = Object.defineProperty(['first'], 0, { get() { reads++; throw reason; } });
+    throws(() => closed.send(message, 0, '127.0.0.1'), error => error === reason);
+    strictEqual(reads, 1);
 });
