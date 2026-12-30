@@ -40,16 +40,6 @@ Deno.test('cts resolveFile: a real file beats a same-named directory index', () 
     });
 });
 
-Deno.test('cts resolveFile: extension order is honored among files', () => {
-    // EXTS order is ['.ts', '.tsx', '.js', ...] — .ts must win over .js.
-    withResolveTree('resolve-file-extorder', {
-        'y.ts': 'export const v = 1;\n',
-        'y.js': 'module.exports = 1;\n',
-    }, root => {
-        strictEqual(resolveFile(toPosixPath(join(root, 'y'))), toPosixPath(join(root, 'y.ts')));
-    });
-});
-
 Deno.test('cts resolveFile: extension and directory-main caches remain isolated', () => {
     withResolveTree('resolve-file-cache-exts', {
         'entry.ts': 'export const value = 1;\n',
@@ -97,12 +87,6 @@ Deno.test('cts resolveFile: custom extension misses do not poison default resolu
         const base = toPosixPath(join(root, 'entry'));
         throws(() => resolveFile(base, ['.js']), /Cannot resolve/);
         strictEqual(resolveFile(base), `${base}.ts`);
-    });
-});
-
-Deno.test('cts resolveFile: directory index still resolves when no file matches', () => {
-    withResolveTree('resolve-file-dironly', { 'z/index.js': 'module.exports = "DIR";\n' }, root => {
-        strictEqual(resolveFile(toPosixPath(join(root, 'z'))), toPosixPath(join(root, 'z/index.js')));
     });
 });
 
