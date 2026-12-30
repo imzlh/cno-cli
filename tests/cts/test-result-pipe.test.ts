@@ -1,7 +1,7 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { join } from 'node:path';
 import { readTestChildResult } from '../../src/commands/test-result-pipe.ts';
-import { collectTests, parseTestChildArgs, settleChild, shuffleFiles } from '../../src/commands/test.ts';
+import { collectTests, settleChild, shuffleFiles } from '../../src/commands/test.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 
 async function runTestCli(args: string[], cwd?: string, env?: Record<string, string>): Promise<{ code: number; text: string }> {
@@ -148,15 +148,6 @@ Deno.test({ name: 'test runner preserves child reports and validates natural exi
         const cleanedUp = await runTestCli(['test', passing, '--concurrency=1', '--timeout=2000']);
         strictEqual(cleanedUp.code, 0, cleanedUp.text);
     });
-});
-
-Deno.test('test child argument protocol rejects malformed regions', () => {
-    for (const data of ['1', '{}', '{', JSON.stringify({ version: 1, kernelArgs: [null], commandArgs: [] })]) {
-        throws(() => parseTestChildArgs([], data), /Invalid test child argument protocol/);
-    }
-    throws(() => parseTestChildArgs([], JSON.stringify({
-        version: 1, kernelArgs: ['run'], commandArgs: [],
-    })), /Invalid test child argument regions/);
 });
 
 Deno.test('test discovery preserves extension scope and honors cno-host false markers', async () => {
@@ -360,31 +351,38 @@ Deno.test({ name: 'test runner --timeout kills a stalled worker ahead of the env
 
 Deno.test({ name: 'test runner preserves kernel and command regions in every child', timeout: 15000 }, async () => {
     await withTempDir('test-result-pipe-argv', async (root) => {
+        const env = { CTS_CACHE_DIR: join(root, 'cache'), NODE_OPTIONS: '', CNO_TEST_CHILD_TIMEOUT_MS: '5000' };
+        const setup = await runTestCli(['setup'], root, env);
+        strictEqual(setup.code, 0, setup.text);
         const files = [join(root, 'first.test.ts'), join(root, 'second.test.ts')];
-        const kernelArgs = ['-C', 'test-condition', '--conditions=second-condition'];
-        const scriptArgs = ['--inspect', '--require', 'script-value', '--', ''];
+        await Deno.writeTextFile(join(root, 'preload.cjs'), 'globalThis.kernelPreloaded = (globalThis.kernelPreloaded ?? 0) + 1;\n');
+        const kernelArgs = ['-C', 'test-condition', '--conditions=second-condition', '--require=./preload.cjs'];
+        const scriptArgs = ['--filter=script-value', '--inspect', '--require', 'script-value', '--', ''];
         const source = `
             import process from 'node:process';
-            import { deepStrictEqual } from 'node:assert';
+            import { deepStrictEqual, strictEqual } from 'node:assert';
             Deno.test('selected', () => {
                 if (JSON.stringify(process.execArgv) !== ${JSON.stringify(JSON.stringify(kernelArgs))}) {
                     throw new Error('unexpected execArgv: ' + JSON.stringify(process.execArgv));
                 }
                 deepStrictEqual(Deno.args, ${JSON.stringify(scriptArgs)});
                 deepStrictEqual(process.argv.slice(2), Deno.args);
+                strictEqual(globalThis.kernelPreloaded, 1);
+                console.log('CHILD_ARGV_PROBE:' + import.meta.url);
             });
             Deno.test('excluded', () => { throw new Error('command filter was lost'); });
         `;
         for (const file of files) await Deno.writeTextFile(file, source);
 
         const output = await runTestCli([
-            ...kernelArgs, 'test', '--concurrency=2', '--filter=selected',
-            '--inspect-wait=127.0.0.1:0', '--conditions=ignored',
+            ...kernelArgs, 'test', '--concurrency=2', '--filter=/^selected$/',
+            '--inspect-wait=127.0.0.1:0', '--conditions=ignored', '--require=missing.cjs',
             ...files, '--', ...scriptArgs,
-        ], undefined, { NODE_OPTIONS: '', CNO_TEST_CHILD_TIMEOUT_MS: '5000' });
+        ], root, env);
         const text = output.text;
         strictEqual(output.code, 0, text);
         ok(text.includes('concurrency=2'), text);
         ok(!text.includes('Debugger listening'), text);
+        strictEqual(text.split(/\r?\n/).filter(line => line.startsWith('CHILD_ARGV_PROBE:')).length, files.length, text);
     });
 });

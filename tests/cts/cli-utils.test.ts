@@ -465,7 +465,11 @@ Deno.test('cli: test child preserves command-prefix runtime flags', () => {
 });
 
 Deno.test('cli: test child rejects malformed protocols and tokens crossing argument regions', () => {
-    for (const serialized of ['broken', 'null', JSON.stringify({ version: 1, kernelArgs: [], commandArgs: [1] })]) {
+    for (const serialized of [
+        'broken', 'null', '1', '{}', '{',
+        JSON.stringify({ version: 1, kernelArgs: [], commandArgs: [1] }),
+        JSON.stringify({ version: 1, kernelArgs: [null], commandArgs: [] }),
+    ]) {
         throws(() => parseTestChildArgs([], serialized), /Invalid test child argument protocol/);
     }
     for (const regions of [

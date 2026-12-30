@@ -92,31 +92,6 @@ Deno.test({ name: 'kernel options: eval preserves script argv and exact eval spe
     });
 });
 
-Deno.test({ name: 'kernel options: test children preserve core options and isolate runner arguments', timeout: 15000 }, async () => {
-    await withTempDir('kernel-test-child', async root => {
-        await Deno.writeTextFile(join(root, 'preload.cjs'), 'globalThis.kernelPreloaded = (globalThis.kernelPreloaded ?? 0) + 1;\n');
-        await Deno.writeTextFile(join(root, 'probe.test.ts'), `
-            Deno.test('selected', () => {
-                console.log('KERNEL_PROBE:' + JSON.stringify({
-                    argv: process.argv.slice(2), deno: Deno.args,
-                    execArgv: process.execArgv, preloaded: globalThis.kernelPreloaded,
-                }));
-            });
-            Deno.test('unselected', () => { throw new Error('filter was lost'); });
-        `);
-        const kernelArgs = ['--conditions=prefix', '--require=./preload.cjs'];
-        const scriptArgs = ['--filter=script-value', '--inspect', '--require', '--', ''];
-        const result = await runCno(root, [
-            ...kernelArgs, 'test', '--filter=/^selected$/', '--require=missing.cjs',
-            '--inspect-wait=127.0.0.1:0', 'probe.test.ts', '--', ...scriptArgs,
-        ]);
-        deepStrictEqual(probe(result), {
-            argv: scriptArgs, deno: scriptArgs, execArgv: kernelArgs, preloaded: 1,
-        });
-        ok(!result.stderr.includes('Debugger listening'), result.stderr);
-    });
-});
-
 Deno.test({ name: 'kernel options: invalid NODE_OPTIONS fail before Inspector or user code starts', timeout: 15000 }, async () => {
     await withTempDir('kernel-invalid-node-options', async root => {
         for (const value of ['--filter=selected', '--cache-dir=cache', '--require', '-- --no-warnings']) {
