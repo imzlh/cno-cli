@@ -6,11 +6,13 @@ import { runInNewContext } from 'node:vm';
 import { shadowBufferGetters } from '../_helpers/bun-parser';
 import { withTempDir } from '../_helpers/temp.ts';
 import { withTimeout } from '../_helpers/timeout';
-import type { BunProcessResourceUsage } from '../../cno/src/bun/process/types.ts';
+import type { BunProcessResourceUsage, BunSubprocess } from '../../cno/src/bun/process/types.ts';
 
 const isWindows = Deno.build.os === 'windows';
+const supportsAsyncResourceUsage = ['linux', 'darwin', 'freebsd', 'netbsd', 'openbsd', 'dragonfly'].includes(Deno.build.os);
+const reportLinuxPeakMemory = 'while read name value unit; do if [ "$name" = VmHWM: ]; then printf "%s" "$value"; break; fi; done < /proc/self/status';
 
-function assertResourceUsage(usage: BunProcessResourceUsage | undefined): void {
+function assertResourceUsage(usage: BunProcessResourceUsage | undefined): asserts usage is BunProcessResourceUsage {
     ok(usage);
     for (const value of [usage.cpuTime.user, usage.cpuTime.system, usage.cpuTime.total]) {
         strictEqual(typeof value, 'bigint');
@@ -40,18 +42,27 @@ Deno.test({ name: 'bun: spawnSync returns Buffer output and Bun result state', t
     ok(result.stdout.toString().includes('sync-out'));
     if (!isWindows) strictEqual(result.stderr.toString(), 'sync-err');
     assertResourceUsage(result.resourceUsage);
+    if (Deno.build.os === 'linux') {
+        const probe = spawnSync(['/bin/sh', '-c', reportLinuxPeakMemory]);
+        strictEqual(probe.exitCode, 0);
+        const reportedKiB = Number(probe.stdout.toString());
+        ok(reportedKiB > 0);
+        ok(probe.resourceUsage.maxRSS >= reportedKiB * 1024);
+    }
     ok(result.pid > 0);
     strictEqual('signalCode' in result, false);
 });
 
 Deno.test({ name: 'bun: spawn exposes stable lifecycle state and drains output', timeout: 10000 }, async () => {
     const callback = Promise.withResolvers<unknown[]>();
+    let callbackUsage: BunProcessResourceUsage | undefined;
     const child = spawn(isWindows
         ? ['cmd.exe', '/d', '/s', '/c', 'echo async-out& exit /b 3']
         : ['/bin/sh', '-c', 'printf async-out; printf async-err >&2; exit 3'], {
         stdout: 'pipe',
         stderr: 'pipe',
         onExit(subprocess, code, signal, error) {
+            callbackUsage = subprocess.resourceUsage();
             callback.resolve([this === child, subprocess === child, code, signal, error]);
         },
     });
@@ -60,6 +71,7 @@ Deno.test({ name: 'bun: spawn exposes stable lifecycle state and drains output',
     strictEqual(child.exitCode, null);
     strictEqual(child.signalCode, null);
     strictEqual(child.killed, false);
+    strictEqual(child.resourceUsage(), undefined);
     strictEqual('status' in child, false);
     strictEqual('success' in child, false);
     strictEqual(child.readable, child.stdout);
@@ -70,13 +82,62 @@ Deno.test({ name: 'bun: spawn exposes stable lifecycle state and drains output',
     strictEqual(child.exitCode, 3);
     strictEqual(child.signalCode, null);
     strictEqual(child.killed, true);
-    // Partial: libuv reaps async children internally, so no per-child rusage
-    // exists. undefined is reported rather than a fabricated or shared snapshot.
-    strictEqual(child.resourceUsage(), undefined);
+    const usage = child.resourceUsage();
+    if (supportsAsyncResourceUsage) assertResourceUsage(usage);
+    else strictEqual(usage, undefined);
+    deepStrictEqual(child.resourceUsage(), usage);
     deepStrictEqual(await callback.promise, [true, true, 3, null, undefined]);
+    deepStrictEqual(callbackUsage, usage);
     strictEqual(child.kill(), undefined);
     strictEqual(child.ref(), undefined);
     strictEqual(child.unref(), undefined);
+});
+
+Deno.test({ name: 'bun: async resource usage belongs to each reaped child', ignore: !supportsAsyncResourceUsage, timeout: 10000 }, async () => {
+    const children: BunSubprocess<'pipe', 'pipe', 'ignore'>[] = [];
+    try {
+        for (let index = 0; index < 2; index++) {
+            children.push(spawn(['/bin/sh', '-c',
+                (Deno.build.os === 'linux' ? reportLinuxPeakMemory : 'printf ready')
+                    + '; exec 1>&-; read reply; exit 0'], {
+                stdin: 'pipe',
+                stdout: 'pipe',
+                stderr: 'ignore',
+            }));
+        }
+        const readiness = await withTimeout(Promise.all(children.map(child => child.stdout.text())), 3000, 'child readiness');
+        if (Deno.build.os === 'linux') {
+            ok(readiness.every(value => Number(value) > 0));
+        } else {
+            deepStrictEqual(readiness, ['ready', 'ready']);
+        }
+        for (const child of children) strictEqual(child.resourceUsage(), undefined);
+
+        await children[0].stdin.end();
+        strictEqual(await withTimeout(children[0].exited, 3000, 'first child exit'), 0);
+        const firstUsage = children[0].resourceUsage();
+        assertResourceUsage(firstUsage);
+        if (Deno.build.os === 'linux') ok(firstUsage.maxRSS >= Number(readiness[0]) * 1024);
+        strictEqual(children[1].resourceUsage(), undefined);
+
+        const modified = children[0].resourceUsage();
+        assertResourceUsage(modified);
+        modified.cpuTime.user = -1n;
+        modified.contextSwitches.voluntary = -1;
+        deepStrictEqual(children[0].resourceUsage(), firstUsage);
+
+        await children[1].stdin.end();
+        strictEqual(await withTimeout(children[1].exited, 3000, 'second child exit'), 0);
+        const secondUsage = children[1].resourceUsage();
+        assertResourceUsage(secondUsage);
+        if (Deno.build.os === 'linux') ok(secondUsage.maxRSS >= Number(readiness[1]) * 1024);
+        deepStrictEqual(children[0].resourceUsage(), firstUsage);
+    } finally {
+        for (const child of children) {
+            if (!child.killed) child.kill('SIGKILL');
+        }
+        await Promise.all(children.map(child => child.exited));
+    }
 });
 
 Deno.test({ name: 'bun: exit cancels pending stdin without waiting for the source or onExit', ignore: isWindows, timeout: 10000 }, async () => {
@@ -516,6 +577,7 @@ Deno.test({ name: 'bun: spawn reports signal termination with Bun exit semantics
     strictEqual(child.exitCode, null);
     strictEqual(child.signalCode, 'SIGTERM');
     strictEqual(child.killed, true);
+    if (supportsAsyncResourceUsage) assertResourceUsage(child.resourceUsage());
 
     const sync = spawnSync(['/bin/sh', '-c', 'kill -TERM $$']);
     strictEqual(sync.exitCode, null as never);

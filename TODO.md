@@ -2,6 +2,17 @@
 
 ## Maintenance update (2026-12-30)
 
+- Fork-owned child resource capture now retains per-process wait4 statistics
+  before libuv exit callbacks, without changing the ordinary reaping owner.
+  Native async/sync waits, PTY and raw-fork children expose stable fresh
+  snapshots; Bun async resourceUsage no longer always returns undefined, and
+  Bun sync/async peak RSS is converted from native KiB to bytes. The native
+  process test passes three serial runs; Bun/process/PTY/Deno command files
+  pass 6/6 (104 cases), root/cno type-checks pass, and Linux CI now runs the
+  native process lifecycle target. Windows async usage remains unavailable;
+  macOS/BSD execution and exact Bun 1.4.4 differential acceptance are unverified.
+  The focused CI checks pass 27 cases with one skip; the broader CI unit group
+  is blocked locally by missing bash/zip tools, not established as passing.
 - HTTP request chunks now reject invalid values before committing output, accept
   foreign Uint8Array views, and treat null/undefined end chunks as empty. Early
   header flushing selects streaming synchronously, preventing immediate end
