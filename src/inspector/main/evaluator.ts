@@ -1,7 +1,6 @@
 /** Evaluation and script compilation for Runtime/Debugger CDP entry points. */
 
 import { FrameOffset, native } from '../shared/native'
-import { containsAwait } from '../domains/side-effect'
 import { primitiveRemoteObject, safeString } from '../shared/cdp'
 import type {
 	CompileScriptResponse,
@@ -48,9 +47,6 @@ export class Evaluator {
 	evaluateSync(q: RpcParams['evaluate']): EvaluateResponse {
 		const group = q.objectGroup ?? 'backtrace'
 		try {
-			if (containsAwait(q.expression)) {
-				return this.errorResult(new Error('Cannot evaluate `await` expression while paused'))
-			}
 			const level = Number(q.callFrameId ?? 0) || 0
 			// FrameOffset.PausedEval: service loop + evaluateSync (see shared/native).
 			const val = native.evalInFrame(level + FrameOffset.PausedEval, q.expression)

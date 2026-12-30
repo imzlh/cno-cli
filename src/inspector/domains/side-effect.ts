@@ -5,7 +5,6 @@
 
 import { parse } from '../../../cts/deps/sucrase/src/parser/index'
 import { TokenType } from '../../../cts/deps/sucrase/src/parser/tokenizer/types'
-import { ContextualKeyword } from '../../../cts/deps/sucrase/src/parser/tokenizer/keywords'
 
 type Token = ReturnType<typeof parse>['tokens'][number]
 
@@ -36,21 +35,6 @@ const DANGEROUS_CALLEES = new Set([
 	'setTimeout', 'setInterval', 'setImmediate', 'queueMicrotask',
 	'require',
 ])
-
-/** Scan a JS expression for a top-level `await` keyword (not inside a nested function). */
-export function containsAwait(expr: string): boolean {
-	try {
-		const source = `(${expr})`
-		if (!source.includes('await')) return false
-		const tokens = parse(source, false, false, false).tokens
-		for (const tok of tokens) {
-			if (tok.contextualKeyword === ContextualKeyword._await && tok.identifierRole == null) {
-				return true
-			}
-		}
-	} catch { /* syntax error → no await */ }
-	return false
-}
 
 export function isSideEffectFree(expr: string): boolean {
 	let tokens: ReturnType<typeof parse>['tokens']

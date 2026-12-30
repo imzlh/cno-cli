@@ -155,16 +155,32 @@ async function runPauseOnce(): Promise<PausedFrame> {
 		strictEqual(top.location?.scriptId, expected.filePath)
 		strictEqual((top.location?.lineNumber ?? -999) + 1, expected.line)
 
-		for (const expression of ['sentinel', 'sentinel + "await".length - 5', '/* await */ sentinel']) {
+		for (const expression of ['sentinel', '({ await: sentinel }).await', 'sentinel + "await".length - 5', '/* await */ sentinel']) {
 			const local = await session.command('Debugger.evaluateOnCallFrame', {
 				callFrameId: top.callFrameId, expression, returnByValue: true,
 			}) as { result?: { value?: unknown } }
 			strictEqual(local.result?.value, 42, expression + ': ' + JSON.stringify(local))
 		}
-		const rejected = await session.command('Debugger.evaluateOnCallFrame', {
-			callFrameId: top.callFrameId, expression: 'await Promise.resolve(sentinel)', returnByValue: true,
-		}) as { exceptionDetails?: { text?: string } }
-		ok(rejected.exceptionDetails?.text?.includes('Cannot evaluate `await` expression while paused'))
+		const nested = await session.command('Debugger.evaluateOnCallFrame', {
+			callFrameId: top.callFrameId, expression: '(async () => await sentinel)',
+		}) as { result?: { type?: string } }
+		strictEqual(nested.result?.type, 'function')
+		const pending = await session.command('Debugger.evaluateOnCallFrame', {
+			callFrameId: top.callFrameId, expression: '(async () => { await 0; sentinel = 99 })()',
+		}) as { result?: { subtype?: string; objectId?: string } }
+		strictEqual(pending.result?.subtype, 'promise')
+		ok(pending.result?.objectId)
+		for (const expression of ['sentinel = 99; await Promise.resolve(sentinel)', 'sentinel = 99; for await (const value of []) {}']) {
+			const rejected = await session.command('Debugger.evaluateOnCallFrame', {
+				callFrameId: top.callFrameId, expression, returnByValue: true,
+			}) as { result?: { value?: unknown; className?: string }; exceptionDetails?: { text?: string } }
+			ok(rejected.exceptionDetails, expression)
+			strictEqual(rejected.result?.className, 'SyntaxError')
+		}
+		const unchanged = await session.command('Debugger.evaluateOnCallFrame', {
+			callFrameId: top.callFrameId, expression: 'sentinel', returnByValue: true,
+		}) as { result?: { value?: unknown } }
+		strictEqual(unchanged.result?.value, 42, 'invalid asynchronous syntax must not run the prefix')
 		await session.command('Debugger.setVariableValue', {
 			callFrameId: top.callFrameId, scopeNumber: 0, variableName: 'sentinel', newValue: { value: 43 },
 		})
