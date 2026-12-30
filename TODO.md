@@ -10,8 +10,14 @@
 - Rebuilt staged REPL and Web writable bridge files pass 2/2 (13 cases), and
   the blocked-FIFO Worker regression passes. CI now runs native Evaluation tests
   on every native platform and Linux-only FIFO tests; Windows/macOS execution
-  is not established by this local Alpine/musl run. The complete CNO pathname
-  fallback after timeout, glibc, non-Linux POSIX, and io_uring remain unverified.
+  is not established by this local Alpine/musl run.
+- Real runtime teardown now covers the one-second interrupt timeout with the
+  reserved signal blocked on the sole pool thread. Reader/writer opens are
+  verified inside the syscall before teardown; unchanged permissive FIFO paths
+  rendezvous through the fallback, release both descriptors, and leave the
+  thread reusable. The native file passes three serial repetitions. Unlinked
+  or replaced paths, restrictive permissions during fallback, glibc, non-Linux
+  POSIX, and io_uring are not covered by this timeout result.
 
 ## Maintenance update (2026-12-29)
 
@@ -517,9 +523,12 @@ itself; keep unsupported boundaries explicit.
   unlinked before termination; the native asyncfs/worker/FIFO tests pass 3/3
   and `tests/webapi/worker.test.ts` passes 1/1 on Alpine/musl. The native
   one-second interrupt deadline and subsequent pool reuse are covered. Unsupported
-  or timed-out interrupts still use the pathname wake fallback; that complete
-  CNO fallback, glibc, non-Linux POSIX, and explicit io_uring execution remain
-  unverified, so this is not yet a general cancellation guarantee.
+  or timed-out interrupts still use the pathname wake fallback. Real teardown
+  now covers that fallback for unchanged permissive reader/writer paths,
+  including descriptor cleanup and pool reuse after a blocked interrupt signal.
+  Unlinked/replaced paths and restrictive permissions during fallback, glibc,
+  non-Linux POSIX, and explicit io_uring execution remain unverified, so this is
+  not yet a general cancellation guarantee.
 
 - [x] Forward direct `SIGTERM` from `cno task` to its spawned runtime.
   `runTaskChild()` installs a SIGTERM guard, forwards to the direct child, and
