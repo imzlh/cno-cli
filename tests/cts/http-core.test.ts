@@ -813,6 +813,159 @@ for (const { version, client } of [h1, h2]) {
     });
 }
 
+for (const { version, client } of [h1, h2]) {
+    const isH2 = version === HttpVersion.HTTP2;
+    const httpVersion = isH2 ? '2.0' : '1.1';
+    Deno.test({
+        name: `http ${httpVersion}: implicit response writes negotiate and decode compression`,
+        ignore: isH2 && !h2Available(),
+        timeout: 15000,
+    }, async () => {
+        const hostname = '127.0.0.1';
+        const payload = 'implicit response compression ✓'.repeat(96);
+        const server = new Server(async (_request, response) => {
+            response.headers.push(['content-type', 'text/plain']);
+            await response.write(payload.slice(0, 512));
+            await response.end(payload.slice(512));
+        }, { hostname, port: 0, protocols: [version], compression: true });
+        const tcp = new streams.TCP();
+        let connection: ProtocolConnection | undefined;
+        try {
+            server.listen();
+            await server.acceptLoop();
+            const port = server.config.port;
+            await tcp.connect({ ip: hostname, port });
+            connection = await client.connect(new TcpSocket(tcp), { hostname, port, secure: false });
+            const response = await client.request(connection, {
+                method: 'GET', httpVersion, url: '/', body: null,
+                headers: [['host', hostname], ['accept-encoding', 'gzip']],
+            });
+            const headers = new Headers(response.headers);
+            strictEqual(headers.get('content-encoding'), 'gzip');
+            strictEqual(headers.get('transfer-encoding'), isH2 ? null : 'chunked');
+            strictEqual(headers.get('content-length'), null);
+            strictEqual(headers.get('vary'), 'Accept-Encoding');
+            strictEqual(dec(isH2 ? createDecompressor('gzip')!(response.body!) : response.body!), payload);
+        } finally {
+            if (connection) connection.destroy();
+            else tcp.close();
+            await server.shutdown();
+        }
+    });
+
+    Deno.test({
+        name: `http ${httpVersion}: response head ownership survives informational, prepared and implicit output`,
+        ignore: isH2 && !h2Available(),
+        timeout: 15000,
+    }, async () => {
+        const hostname = '127.0.0.1';
+        const server = new Server(async (request, response) => {
+            switch (request.url) {
+                case '/hints':
+                    await response.writeHead(103, 'Early Hints', [['link', '</hint>; rel=preload']]);
+                    response.status = 202;
+                    response.statusText = 'Accepted Metadata';
+                    response.headers.push(['x-head', 'hints']);
+                    await response.end('hints');
+                    return;
+                case '/prepared': {
+                    response.status = 500;
+                    response.headers.push(['x-head', 'ignored']);
+                    const head = response.prepareHead(203, 'Prepared Metadata', [
+                        ['x-head', 'prepared'], ['content-length', '8'],
+                    ], { hasBody: true });
+                    await Promise.all([head.send(), response.end('prepared')]);
+                    return;
+                }
+                case '/explicit': {
+                    response.status = 500;
+                    response.headers.push(['x-head', 'ignored']);
+                    await Promise.all([
+                        response.writeHead(206, 'Explicit Metadata', [['x-head', 'explicit'], ['content-length', '8']]),
+                        response.end('explicit'),
+                    ]);
+                    return;
+                }
+                case '/return':
+                    response.status = 202;
+                    response.statusText = 'Returned Metadata';
+                    response.headers.push(['x-head', 'return']);
+                    return;
+                case '/bodyless':
+                    response.status = 204;
+                    response.statusText = 'Bodyless Metadata';
+                    response.headers.push(['x-head', 'bodyless']);
+                    return;
+                case '/snapshot-write': {
+                    response.status = 201;
+                    response.headers.push(['x-head', 'snapshot-write']);
+                    const writing = response.write('snap');
+                    response.status = 500;
+                    response.headers[0]![1] = 'changed';
+                    const ending = response.end('shot');
+                    await rejects(response.writeHead(500, 'Late', []), /Headers already sent|Response already ended/);
+                    await Promise.all([writing, ending]);
+                    return;
+                }
+                case '/snapshot-end': {
+                    response.status = 202;
+                    response.headers.push(['x-head', 'snapshot-end']);
+                    const ending = response.end('finished');
+                    response.status = 500;
+                    response.headers[0]![1] = 'changed';
+                    if (!isH2) throws(() => response.upgrade(), /Response already ended/);
+                    await rejects(response.write('late'), /Response already ended/);
+                    await ending;
+                    return;
+                }
+                default:
+                    response.status = 201;
+                    response.statusText = 'Streamed Metadata';
+                    response.headers.push(['x-head', 'streamed']);
+                    await response.write('stream');
+                    await response.end('ed');
+            }
+        }, { hostname, port: 0, protocols: [version] });
+        const tcp = new streams.TCP();
+        let connection: ProtocolConnection | undefined;
+        try {
+            server.listen();
+            await server.acceptLoop();
+            const port = server.config.port;
+            await tcp.connect({ ip: hostname, port });
+            connection = await client.connect(new TcpSocket(tcp), { hostname, port, secure: false });
+            for (const [url, status, head, body] of [
+                ['/hints', 202, 'hints', 'hints'],
+                ['/prepared', 203, 'prepared', 'prepared'],
+                ['/explicit', 206, 'explicit', 'explicit'],
+                ['/return', 202, 'return', ''],
+                ['/bodyless', 204, 'bodyless', ''],
+                ['/snapshot-write', 201, 'snapshot-write', 'snapshot'],
+                ['/snapshot-end', 202, 'snapshot-end', 'finished'],
+                ['/sentinel', 201, 'streamed', 'streamed'],
+            ] as const) {
+                const response = await withTimeout(client.request(connection, {
+                    method: 'GET', httpVersion, url, body: null, headers: [['host', hostname]],
+                }), 3000, url);
+                strictEqual(response.status, status, url);
+                const headers = new Headers(response.headers);
+                strictEqual(headers.get('x-head'), head, url);
+                strictEqual(headers.get('link'), null, url);
+                strictEqual(response.body ? dec(response.body) : '', body, url);
+                if (!isH2) {
+                    if (url === '/hints') strictEqual(response.statusText, 'Accepted Metadata');
+                    if (url === '/prepared') strictEqual(response.statusText, 'Prepared Metadata');
+                    if (url === '/return') strictEqual(headers.get('content-length'), '0');
+                }
+            }
+        } finally {
+            if (connection) connection.destroy();
+            else tcp.close();
+            await server.shutdown();
+        }
+    });
+}
+
 Deno.test('http h1: split coded responses validate their frame before reporting completion', () => {
     const source = enc('compressed response payload'.repeat(500));
     for (const coding of codecs) {
