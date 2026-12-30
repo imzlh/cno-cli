@@ -179,7 +179,7 @@ function readTextHead(path: string, max = BIN_HEAD_BYTES): string | null {
         for (let i = 0; i < Math.min(n, 512); i++) {
             if (buf[i] === 0) return null;
         }
-        return engine.decodeString(buf.buffer.slice(0, n));
+        return engine.decodeString(buf.subarray(0, n));
     } catch {
         return null;
     } finally {

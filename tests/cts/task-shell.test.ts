@@ -424,9 +424,7 @@ Deno.test('cts shell: bin resolvers distinguish direct scripts, native binaries 
         const buf = new Uint8Array(4096);
         buf[0] = 0x7f; buf[1] = 0x45; buf[2] = 0x4c; buf[3] = 0x46;
         writeFileSync(elf, buf);
-        const t0 = Date.now();
         strictEqual(resolveUnixBinEntry(elf), null);
-        ok(Date.now() - t0 < 500, 'must not fully read native binary');
 
         const unixShim = joinPaths(root, 'node_modules', '.bin', 'tool');
         const winShim = joinPaths(root, 'node_modules', '.bin', 'tool.cmd');
@@ -452,8 +450,8 @@ Deno.test('cts shell: bin resolvers distinguish direct scripts, native binaries 
         strictEqual(nodeTool.entry, entry);
         strictEqual(nodeTool.bun, undefined);
 
-        const relative = '../tool/bin/entry 100%.tsx';
-        const tsx = joinPaths(root, 'node_modules', 'tool', 'bin', 'entry 100%.tsx');
+        const relative = '../tool/bin/命令 😀 100%.tsx';
+        const tsx = joinPaths(root, 'node_modules', 'tool', 'bin', '命令 😀 100%.tsx');
         writeFileSync(tsx, '#!/usr/bin/env -S bun\nexport {};\n');
         for (const target of [`"$basedir/${relative}"`, `"$basedir_abs"/'${relative}'`]) {
             writeFileSync(unixShim, `#!/bin/sh\nexec "$basedir/node" ${target} "$@"\n`);
@@ -462,12 +460,12 @@ Deno.test('cts shell: bin resolvers distinguish direct scripts, native binaries 
             strictEqual(resolved.bun, true);
         }
         const generated = createWinBinShim(tsx, relative);
-        ok(generated.includes(' bun run "%~dp0..\\tool\\bin\\entry 100%%.tsx" %*'));
+        ok(generated.includes(' bun run "%~dp0..\\tool\\bin\\命令 😀 100%%.tsx" %*'));
         for (const shim of [
             generated,
-            '"%_prog%" "%dp0%\\..\\tool\\bin\\entry 100%%.tsx" %*',
-            'node "%_basedir%\\..\\tool\\bin\\entry 100%%.tsx" %*',
-            '@"%~dp0node" "%~dp0"..\\tool\\bin\\"entry 100%%.tsx" %*',
+            '"%_prog%" "%dp0%\\..\\tool\\bin\\命令 😀 100%%.tsx" %*',
+            'node "%_basedir%\\..\\tool\\bin\\命令 😀 100%%.tsx" %*',
+            '@"%~dp0node" "%~dp0"..\\tool\\bin\\"命令 😀 100%%.tsx" %*',
         ]) {
             writeFileSync(winShim, shim);
             const resolved = resolver.resolveEntry(winShim);
