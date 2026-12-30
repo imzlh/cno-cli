@@ -270,6 +270,16 @@ Deno.test('buffer: indexOf and includes handle strings buffers and empty needles
     strictEqual(b.lastIndexOf('', -99), 0);
     ok(b.includes(Buffer.from('abc'), 1));
     ok(!b.includes('ac'));
+    const needle = Buffer.alloc(131, 97);
+    needle[129] = 98;
+    const repeated = Buffer.alloc(512, 97);
+    repeated.set(needle, 96);
+    strictEqual(repeated.indexOf(needle), 96);
+    strictEqual(repeated.lastIndexOf(needle), 96);
+    strictEqual(repeated.indexOf(needle, 97), -1);
+    strictEqual(repeated.lastIndexOf(needle, 95), -1);
+    strictEqual(repeated.subarray(64, 300).indexOf(needle), 32);
+    strictEqual(repeated.subarray(64, 300).lastIndexOf(needle), 32);
 });
 
 Deno.test('buffer: hex decoding stops at invalid pairs and truncates odd length', () => {

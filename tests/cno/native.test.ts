@@ -42,6 +42,21 @@ Deno.test('CNO native algorithm: byte transforms encodings and search helpers', 
     strictEqual(algorithm.bytesIndexOf(bytes(1, 2, 3, 2), bytes(2, 3)), 1);
     strictEqual(algorithm.bytesIndexOf(bytes(1, 2, 3), 3), 2);
     strictEqual(algorithm.bytesLastIndexOf(bytes(1, 2, 3, 2), 2), 3);
+
+    for (const reverse of [false, true]) {
+        const search = reverse ? algorithm.bytesLastIndexOf : algorithm.bytesIndexOf;
+        const haystack = new Uint8Array(32768).fill(97);
+        const needle = new Uint8Array(1024).fill(97);
+        needle[needle.length - 2] = 98;
+        strictEqual(search(haystack, needle), -1);
+        haystack.set(needle, reverse ? 0 : haystack.length - needle.length);
+        strictEqual(search(haystack, needle), reverse ? 0 : haystack.length - needle.length);
+
+        const detached = new Uint8Array(128).fill(97);
+        const offset = { valueOf() { detached.buffer.transfer(); return 0; } };
+        throws(() => Reflect.apply(search, algorithm, [detached, needle, offset]), TypeError);
+        strictEqual(detached.buffer.detached, true);
+    }
 });
 
 Deno.test('CNO native bjson: stable value round-trips and rejects unsafe shapes', () => {
