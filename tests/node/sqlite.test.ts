@@ -985,29 +985,36 @@ Deno.test('sqlite: BigInt binds in range and throws outside it', () => withDatab
         '-9223372036854775808');
 }));
 
-Deno.test('sqlite: errors carry ERR_SQLITE_ERROR with errcode and errstr', () => withDatabase(new DatabaseSync(':memory:'), db => {
-    db.exec('CREATE TABLE u (k TEXT UNIQUE)');
-    db.prepare('INSERT INTO u VALUES (?)').run('dup');
-
-    // Before: the binding threw a bare Error with only `message` and a
-    // non-enumerable `errno`, so `err.code` was undefined on every failure and
-    // the standard `if (err.code === ...)` branch silently never matched.
-    throws(() => db.prepare('INSERT INTO u VALUES (?)').run('dup'), {
-        code: 'ERR_SQLITE_ERROR',
-        errcode: 2067,
-        errstr: 'constraint failed',
-    });
-
-    const isSqliteError = (err: unknown) => (err as { code?: string })?.code === 'ERR_SQLITE_ERROR';
-    throws(() => db.exec('SELEKT 1'), isSqliteError);
-    throws(() => db.exec('SELECT * FROM nope'), isSqliteError);
-    db.exec('CREATE TABLE nn (a NOT NULL)');
-    throws(() => db.prepare('INSERT INTO nn VALUES (?)').run(null), isSqliteError);
-    // An unbindable value is an argument error, not a sqlite error.
-    throws(
-        () => db.prepare('SELECT ?').get(undefined),
-        (err: unknown) => (err as { code?: string })?.code === 'ERR_INVALID_ARG_TYPE',
-    );
+Deno.test('sqlite: native failures preserve extended codes and argument error boundaries', () => withDatabase(new DatabaseSync(':memory:'), db => {
+    db.exec('CREATE TABLE u (k INTEGER PRIMARY KEY, v TEXT UNIQUE, nn TEXT NOT NULL, ck INTEGER CHECK (ck > 5));'
+        + 'CREATE TABLE child (id INTEGER, parent INTEGER REFERENCES u(k));');
+    db.exec("INSERT INTO u (k, v, nn, ck) VALUES (1, 'a', 'x', 10)");
+    db.exec('PRAGMA foreign_keys = ON');
+    const failures = [
+        [() => db.exec("INSERT INTO u (k, v, nn, ck) VALUES (2, 'a', 'y', 10)"), 2067, 'constraint failed'],
+        [() => db.exec("INSERT INTO u (k, v, nn, ck) VALUES (1, 'b', 'y', 10)"), 1555, 'constraint failed'],
+        [() => db.exec("INSERT INTO u (k, v, nn, ck) VALUES (3, 'c', NULL, 10)"), 1299, 'constraint failed'],
+        [() => db.exec("INSERT INTO u (k, v, nn, ck) VALUES (4, 'd', 'y', 1)"), 275, 'constraint failed'],
+        [() => db.exec('INSERT INTO child (id, parent) VALUES (1, 999)'), 787, 'constraint failed'],
+        [() => db.exec('SELECT FROM WHERE'), 1, 'SQL logic error'],
+        [() => db.exec('SELEKT 1'), 1, 'SQL logic error'],
+        [() => db.exec('SELECT * FROM nope'), 1, 'SQL logic error'],
+        [() => db.exec('SELECT nope FROM u'), 1, 'SQL logic error'],
+        [() => db.prepare("INSERT INTO u (k, v, nn, ck) VALUES (2, ?, 'y', 10)").run('a'), 2067, 'constraint failed'],
+        [() => db.prepare("INSERT INTO u (k, v, nn, ck) VALUES (3, 'c', ?, 10)").run(null), 1299, 'constraint failed'],
+    ] as const;
+    for (const [invoke, errcode, errstr] of failures) {
+        throws(invoke, error => {
+            const actual = error as Error & { code: string; errcode: number; errstr: string };
+            strictEqual(actual.code, 'ERR_SQLITE_ERROR');
+            strictEqual(actual.errcode, errcode);
+            strictEqual(actual.errstr, errstr);
+            if (errcode === 2067) strictEqual(actual.message, 'UNIQUE constraint failed: u.v');
+            deepStrictEqual(Object.keys(actual).sort(), ['code', 'errcode', 'errstr']);
+            return true;
+        });
+    }
+    throws(() => db.prepare('SELECT ?').get(undefined), { code: 'ERR_INVALID_ARG_TYPE' });
 }));
 
 Deno.test('sqlite: an int64 past 2**53 is never returned silently wrong', () => withDatabase(new DatabaseSync(':memory:'), db => {
