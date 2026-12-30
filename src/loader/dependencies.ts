@@ -74,7 +74,7 @@ function isImportScannable(localPath: string, fileKind?: FileKind): boolean {
         : fileKind === 'source' || fileKind === 'wasm';
 }
 
-type ScanQueueItem = { request: StaticImportRequest; parent: string; occurrence: number; seed?: PackageSeed };
+type ScanQueueItem = { request: StaticImportRequest; parent: string; occurrence: number; seed: PackageSeed | undefined };
 
 export class DepScanner {
     private readonly seen = new Set<string>();
@@ -118,12 +118,12 @@ export class DepScanner {
         let pending = 0;
         const wakeWaiters: Array<() => void> = [];
 
-        const enqueue = (request: StaticImportRequest, parent: string, occurrence: number, seed?: PackageSeed) => {
+        const enqueue = (item: ScanQueueItem) => {
             if (queueHead === queue.length) {
                 queue.length = 0;
                 queueHead = 0;
             }
-            queue.push({ request, parent, occurrence, seed });
+            queue.push(item);
             pending++;
             wakeWaiters.pop()?.();
         };
@@ -131,7 +131,7 @@ export class DepScanner {
         let occurrence = 0;
         for (const specifier of specifiers) {
             if (packagesOnly && !specifier.startsWith('npm:')) continue;
-            enqueue({ specifier, operation: ModuleOperation.StaticImport }, parent, occurrence++);
+            enqueue({ request: { specifier, operation: ModuleOperation.StaticImport }, parent, occurrence: occurrence++, seed: undefined });
             this.scannedParents.add(parent);
         }
         if (packages?.size) {
@@ -139,13 +139,13 @@ export class DepScanner {
             this.scannedParents.add(manifest);
             let index = 0;
             for (const [specifier, seed] of packages) {
-                enqueue({ specifier, operation: ModuleOperation.StaticImport }, manifest, index++, seed);
+                enqueue({ request: { specifier, operation: ModuleOperation.StaticImport }, parent: manifest, occurrence: index++, seed });
             }
         }
         if (preloads) {
             this.scannedParents.add(preloads.parent);
             for (const [index, specifier] of preloads.specifiers.entries()) {
-                enqueue({ specifier, operation: ModuleOperation.DynamicImport }, preloads.parent, index);
+                enqueue({ request: { specifier, operation: ModuleOperation.DynamicImport }, parent: preloads.parent, occurrence: index, seed: undefined });
             }
         }
 
@@ -227,7 +227,7 @@ export class DepScanner {
                     });
 
                     const children = this.parseOne(identity, info.localPath, fileKind, info.lang);
-                    for (const child of children) enqueue(child.request, child.parent, child.occurrence);
+                    for (const child of children) enqueue(child);
                 }
             } catch (e) {
                 this.errs.push({
@@ -333,7 +333,7 @@ export class DepScanner {
             // Keep all other bun:* names intact: they are runtime imports and
             // retain the resolver's fail-closed unknown-builtin behavior.
             if (!isCompileTimeOnlyImport(spec)) {
-                out.push({ request, parent: specPath, occurrence });
+                out.push({ request, parent: specPath, occurrence, seed: undefined });
             }
         }
         return out;
