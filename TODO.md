@@ -2,6 +2,15 @@
 
 ## Maintenance update (2026-12-30)
 
+- HTTP request chunks now reject invalid values before committing output, accept
+  foreign Uint8Array views, and treat null/undefined end chunks as empty. Early
+  header flushing selects streaming synchronously, preventing immediate end
+  from racing a buffered request. Refreshed adapter/client lifecycle and
+  HTTPS/request-backpressure files pass 4/4; root/cno type-checks pass.
+- Buffer backing identity, strict H1 request framing, H1/H2 response-head
+  snapshots, unread H2 connection credit, and physical DATA completion pass the
+  rebuilt H2-enabled focused group, 11/11 files. The additional stream backing
+  group passes 3/3. These local results do not establish Windows/macOS parity.
 - Fork-owned `uv_fs_interrupt_open()` and `uv_fs_open_is_pending()` now own
   async-open/backend checks; circu.js no longer inspects libuv's private work
   callbacks. Signal ingress no longer performs lazy environment lookup or stdio

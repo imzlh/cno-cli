@@ -1,5 +1,6 @@
-import { strictEqual, ok } from 'node:assert';
+import { strictEqual, ok, throws } from 'node:assert';
 import * as http from 'node:http';
+import { runInNewContext } from 'node:vm';
 import { listen, close, withServer } from '../_helpers/network.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
 
@@ -27,6 +28,68 @@ function get(url: string): Promise<{ status: number; statusMessage: string; body
         }).once('error', reject);
     });
 }
+
+Deno.test({ name: 'http: ClientRequest validates chunks before committing buffered or streamed output', timeout: 15000 }, async () => {
+    let coercions = 0;
+    const invalid = [
+        [null, 'ERR_STREAM_NULL_VALUES'],
+        [undefined, 'ERR_INVALID_ARG_TYPE'],
+        [1, 'ERR_INVALID_ARG_TYPE'],
+        [{ toString() { coercions++; return 'coerced'; } }, 'ERR_INVALID_ARG_TYPE'],
+        [new Uint16Array([0x1234]), 'ERR_INVALID_ARG_TYPE'],
+        [new DataView(new ArrayBuffer(2)), 'ERR_INVALID_ARG_TYPE'],
+        [new ArrayBuffer(2), 'ERR_INVALID_ARG_TYPE'],
+    ] as const;
+    const foreign = runInNewContext('new Uint8Array([0, 0x61, 0x62, 0]).subarray(1, 3)') as Uint8Array;
+    strictEqual(foreign instanceof Uint8Array, false);
+    const server = http.createServer((request, response) => {
+        let body = '';
+        request.setEncoding('utf8');
+        request.on('data', chunk => { body += chunk; });
+        request.once('end', () => response.end(body));
+    });
+    await withServer(server, async port => {
+        for (const mode of ['buffered', 'write', 'flushed']) {
+            for (const finalChunk of [null, undefined, foreign]) {
+                const completed = Promise.withResolvers<string>();
+                const ended = Promise.withResolvers<void>();
+                const request = http.request({ hostname: '127.0.0.1', port, method: 'POST' }, response => {
+                    let body = '';
+                    response.setEncoding('utf8');
+                    response.on('data', chunk => { body += chunk; });
+                    response.once('end', () => completed.resolve(body));
+                    response.once('error', completed.reject);
+                });
+                request.once('error', completed.reject);
+                let invalidCallbacks = 0;
+                let endCallbacks = 0;
+                try {
+                    if (mode === 'write') request.write('prefix');
+                    else if (mode === 'flushed') request.flushHeaders();
+                    for (const [chunk, code] of invalid) {
+                        throws(() => request.write(chunk, () => { invalidCallbacks++; }), { code });
+                        if (chunk !== null && chunk !== undefined) {
+                            throws(() => request.end(chunk, () => { invalidCallbacks++; }), { code });
+                        }
+                        strictEqual(request.writableEnded, false);
+                        strictEqual(request.destroyed, false);
+                    }
+                    request.end(finalChunk, () => { endCallbacks++; ended.resolve(); });
+                    const [body] = await withTimeout(Promise.all([completed.promise, ended.promise]), 3000, mode);
+                    strictEqual(body, (mode === 'write' ? 'prefix' : '') + (finalChunk === foreign ? 'ab' : ''));
+                    strictEqual(invalidCallbacks, 0);
+                    strictEqual(endCallbacks, 1);
+                    strictEqual(request.writableEnded, true);
+                    strictEqual(coercions, 0);
+                } catch (error) {
+                    throw new Error(`Request chunk validation failed in ${mode}/${finalChunk === foreign ? 'foreign' : String(finalChunk)}`, { cause: error });
+                } finally {
+                    request.destroy();
+                }
+            }
+        }
+    });
+});
 
 for (const body of [undefined, 'payload']) {
     Deno.test({ name: `http: res.end(${body === undefined ? 'callback' : 'data, callback'}) delivers its body and calls back once`, timeout: 10000 }, async () => {
