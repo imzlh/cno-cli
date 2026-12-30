@@ -839,6 +839,11 @@ Deno.test('fs upstream: glob supports sync callback and async iterator forms', (
         fs.globSync('src/**', { cwd: root }).sort(),
         ['src', join('src', 'a.ts'), join('src', 'b.js'), join('src', 'nested'), join('src', 'nested', 'c.ts')].sort(),
     );
+    const exclude = ['missing/**', join(root, 'missing', '**'), '**/a.ts', join(root, 'src', 'nested', '**')];
+    deepStrictEqual(fs.globSync('src/**/*.{ts,js}', { cwd: root, exclude }), [join('src', 'b.js')]);
+    const filtered: string[] = [];
+    for await (const match of fsp.glob('src/**/*.{ts,js}', { cwd: root, exclude })) filtered.push(match as string);
+    deepStrictEqual(filtered, [join('src', 'b.js')]);
 
     if (Deno.build.os !== 'windows') {
         fs.symlinkSync('src', join(root, 'source-link'));
