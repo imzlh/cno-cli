@@ -12,10 +12,9 @@
   temporary Wine `ReadDirectoryChangesW` interception forwarded real requests
   and proved six before/after rearm values (the old source mis-submits twice;
   fixed source passes three serial runs). Linux watcher tests pass three serial
-  runs, public
-  fs-watch files pass 2/2 (30 cases), and 10 focused CI checks pass. Native
-  Windows runtime acceptance remains outstanding; the Wine argument probe is
-  not claimed as Windows subtree-delivery acceptance.
+  runs; public fs-watch files pass 2/2 (30 cases), and 10 focused CI checks pass.
+  Native Windows runtime acceptance remains outstanding; the Wine argument
+  probe is not claimed as Windows subtree-delivery acceptance.
 - Linux asynchronous open now scopes the reserved interrupt signal to its
   operation and restores the pool worker's prior mask. Earlier work callbacks
   can no longer force FIFO teardown onto pathname wakeup by blocking that signal.
