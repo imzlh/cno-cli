@@ -1000,6 +1000,37 @@ Deno.test('fs upstream: Dirent names honor readdir encoding', () => withTempDir(
         fsp.readdir(root, { encoding: 'bogus' as BufferEncoding }),
         { code: 'ERR_INVALID_ARG_VALUE' },
     );
+
+    const names = ['az', 'space name', '中🙂'];
+    for (const name of names.slice(1)) fs.writeFileSync(join(root, name), 'x');
+    const entries = fs.readdirSync(Buffer.from(root), { encoding: 'buffer', withFileTypes: true });
+    deepStrictEqual(entries.map(entry => entry.name.toString()).sort(), [...names].sort());
+    const changed = entries.find(entry => entry.name.toString() === '中🙂')!;
+    const sibling = entries.find(entry => entry.name.toString() === 'space name')!;
+    ok(Buffer.isBuffer(changed.parentPath));
+    ok(Buffer.isBuffer(sibling.parentPath));
+    const changedParent = changed.parentPath;
+    const siblingParent = sibling.parentPath;
+    changed.name.fill(0);
+    strictEqual(sibling.name.toString(), 'space name');
+    strictEqual(changedParent.toString(), root);
+    strictEqual(siblingParent.toString(), root);
+    const nameBacking = changed.name.buffer;
+    ok(nameBacking instanceof ArrayBuffer);
+    nameBacking.transfer();
+    strictEqual(sibling.name.toString(), 'space name');
+    strictEqual(changedParent.toString(), root);
+    changedParent.fill(0);
+    strictEqual(siblingParent.toString(), root);
+    const parentBacking = changedParent.buffer;
+    ok(parentBacking instanceof ArrayBuffer);
+    parentBacking.transfer();
+    strictEqual(sibling.name.toString(), 'space name');
+    strictEqual(siblingParent.toString(), root);
+    deepStrictEqual(fs.readdirSync(root).sort(), [...names].sort());
+    const later = await fsp.readdir(root, { encoding: 'buffer', withFileTypes: true });
+    deepStrictEqual(later.map(entry => entry.name.toString()).sort(), [...names].sort());
+    ok(later.every(entry => entry.parentPath === root && entry.isFile()));
 }));
 
 Deno.test('fs upstream: disposable temp directories remove recursively and idempotently', () => withTempDir('fs-disposable-temp', async (root) => {
