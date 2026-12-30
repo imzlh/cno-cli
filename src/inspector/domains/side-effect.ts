@@ -40,7 +40,9 @@ const DANGEROUS_CALLEES = new Set([
 /** Scan a JS expression for a top-level `await` keyword (not inside a nested function). */
 export function containsAwait(expr: string): boolean {
 	try {
-		const tokens = parse(`(${expr})`, false, false, false).tokens
+		const source = `(${expr})`
+		if (!source.includes('await')) return false
+		const tokens = parse(source, false, false, false).tokens
 		for (const tok of tokens) {
 			if (tok.contextualKeyword === ContextualKeyword._await && tok.identifierRole == null) {
 				return true

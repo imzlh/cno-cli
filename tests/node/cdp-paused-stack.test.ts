@@ -155,12 +155,16 @@ async function runPauseOnce(): Promise<PausedFrame> {
 		strictEqual(top.location?.scriptId, expected.filePath)
 		strictEqual((top.location?.lineNumber ?? -999) + 1, expected.line)
 
-		const local = await session.command('Debugger.evaluateOnCallFrame', {
-			callFrameId: top.callFrameId,
-			expression: 'sentinel',
-			returnByValue: true,
-		}) as { result?: { value?: unknown } }
-		strictEqual(local.result?.value, 42, `paused evaluation must read the user frame local: ${JSON.stringify(local)}`)
+		for (const expression of ['sentinel', 'sentinel + "await".length - 5', '/* await */ sentinel']) {
+			const local = await session.command('Debugger.evaluateOnCallFrame', {
+				callFrameId: top.callFrameId, expression, returnByValue: true,
+			}) as { result?: { value?: unknown } }
+			strictEqual(local.result?.value, 42, expression + ': ' + JSON.stringify(local))
+		}
+		const rejected = await session.command('Debugger.evaluateOnCallFrame', {
+			callFrameId: top.callFrameId, expression: 'await Promise.resolve(sentinel)', returnByValue: true,
+		}) as { exceptionDetails?: { text?: string } }
+		ok(rejected.exceptionDetails?.text?.includes('Cannot evaluate `await` expression while paused'))
 		await session.command('Debugger.setVariableValue', {
 			callFrameId: top.callFrameId, scopeNumber: 0, variableName: 'sentinel', newValue: { value: 43 },
 		})
