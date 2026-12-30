@@ -2,6 +2,16 @@
 
 ## Maintenance update (2026-12-30)
 
+- Worker pipes now notify terminal closure after queued messages for resets,
+  truncated frames and invalid frames as well as clean EOF. Late close listeners
+  retain the terminal error; recoverable clone errors remain nonterminal. Node
+  workers use failure as the abnormal-close fallback without replacing reported
+  exit codes. The native regression drains the valid frame before injecting
+  terminal input; it fails against the old transport and passes three serial
+  runs after the fix. A 150-exit stress probe and four public Worker files (122
+  cases) pass. Root/CNO type checks and 10 focused CI checks pass locally.
+  Validation is Linux/musl only, with the deterministic socket-reset case
+  Linux-only; remote CI and other platforms remain unverified.
 - FIFO cancellation now recovers its own interrupt reservation when another
   thread forks during signal-handler installation or before pool publication.
   Linux wraps the two native publication boundaries in the existing conflict
