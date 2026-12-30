@@ -184,21 +184,43 @@ Deno.test({
     strictEqual((await output).toString(), 'split-brotli-payload');
 });
 
-Deno.test('zlib upstream: flush, reset, and params are functional', async () => {
+Deno.test('zlib upstream: flush, reset, params and close retain completed output', async () => {
+    const input = Buffer.alloc(131072);
+    let state = 42;
+    for (let index = 0; index < input.length; index++) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        input[index] = state >>> 24;
+    }
+    const expected = Buffer.from(input);
     const deflate = zlib.createDeflate();
     const compressed = collectOutput(deflate);
-    deflate.write('first');
+    const retained: Array<{ chunk: Buffer; snapshot: Buffer }> = [];
+    deflate.on('data', (chunk: Buffer) => retained.push({ chunk, snapshot: Buffer.from(chunk) }));
+    deflate.write(input.subarray(0, 65536));
     await new Promise<void>(resolve => deflate.flush(zlib.constants.Z_SYNC_FLUSH, resolve));
+    ok(retained.length > 0);
     await new Promise<void>(resolve => deflate.params(1, zlib.constants.Z_DEFAULT_STRATEGY, resolve));
-    deflate.end('-second');
-    strictEqual(zlib.inflateSync(await compressed).toString(), 'first-second');
+    deflate.end(input.subarray(65536));
+    const output = await compressed;
+    input.fill(0);
+    deflate.close();
+    ok(zlib.inflateSync(output).equals(expected));
+    ok(retained.length > 1);
+    for (const { chunk, snapshot } of retained) ok(chunk.equals(snapshot));
 
     const reusable = zlib.createDeflate();
-    reusable._processChunk(Buffer.from('discarded'), zlib.constants.Z_NO_FLUSH);
+    const discarded = reusable._processChunk(expected, zlib.constants.Z_SYNC_FLUSH);
+    const beforeReset = Buffer.from(discarded);
     reusable.reset();
-    const head = reusable._processChunk(Buffer.from('kept'), zlib.constants.Z_NO_FLUSH);
-    const tail = reusable._processChunk(Buffer.alloc(0), zlib.constants.Z_FINISH);
-    strictEqual(zlib.inflateSync(Buffer.concat([head, tail])).toString(), 'kept');
+    const head = reusable._processChunk(expected.subarray(0, 65536), zlib.constants.Z_SYNC_FLUSH);
+    const beforeFinish = Buffer.from(head);
+    const tail = reusable._processChunk(expected.subarray(65536), zlib.constants.Z_FINISH);
+    reusable.reset();
+    reusable.close();
+    ok(discarded.length > 0 && head.length > 0 && tail.length > 0);
+    ok(discarded.equals(beforeReset));
+    ok(head.equals(beforeFinish));
+    ok(zlib.inflateSync(Buffer.concat([head, tail])).equals(expected));
 });
 
 Deno.test('zlib upstream: callback is required, validates options synchronously and fires asynchronously', async () => {
