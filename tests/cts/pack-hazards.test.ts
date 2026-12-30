@@ -13,12 +13,17 @@ import {
 } from '../../cts/src/pack/format.ts';
 import { hasExpectedContent } from '../../cts/src/pack/integrity.ts';
 import { sizeBucketForModule, summarizePackSizes } from '../../src/loader/pack-size.ts';
-import { stripSourceMappingURL, stripSourceMappingURLBytes } from '../../src/loader/pack-sourcemap.ts';
+import { stripSourceMappingURLBytes } from '../../src/loader/pack-sourcemap.ts';
 import { PayloadKind } from '../../cts/src/model/module';
 import { schemeId } from '../../cts/src/utils/path.ts';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
+
+function stripSource(text: string, lang: string, filename = 'fixture.ts'): { text: string; removed: number } {
+    const result = stripSourceMappingURLBytes(encoder.encode(text), lang, filename);
+    return { text: decoder.decode(result.bytes), removed: result.removed };
+}
 
 async function runCno(args: string[], cwd: string, cacheDir?: string): Promise<{ code: number; output: string }> {
     const execPath = Deno.execPath().replace(/ \(deleted\)$/, '');
@@ -128,29 +133,29 @@ Deno.test({
             ['TSX', 'const x: unknown = <div>\n/*# sourceMappingURL=KEEP */\n</div>;'],
             ['JSX', 'const x = <div>\n//# sourceMappingURL=KEEP\n</div>;'],
         ]) {
-            const stripped = stripSourceMappingURL(source!, lang!);
+            const stripped = stripSource(source!, lang!);
             strictEqual(stripped.text, source);
             strictEqual(stripped.removed, 0);
         }
         const annotated = 'const x = `A${1/*# sourceMappingURL=REMOVE */}B`;\r\n'
             + '/*@ sourceMappingURL=REMOVE\r\n\u2028\u2029*/console.log(x);//# sourceMappingURL=REMOVE\n';
-        const stripped = stripSourceMappingURL(annotated, 'js');
+        const stripped = stripSource(annotated, 'js');
         strictEqual(stripped.text, 'const x = `A${1 }B`;\r\n \r\n\u2028\u2029console.log(x); \n');
         strictEqual(stripped.removed, 3);
 
         const typedAnnotation = 'const value: number = 1;\n//# sourceMappingURL=REMOVE\n';
-        const typedStripped = stripSourceMappingURL(typedAnnotation, 'TS');
+        const typedStripped = stripSource(typedAnnotation, 'TS', join(projectDir, 'upper.TS'));
         strictEqual(typedStripped.text, 'const value: number = 1;\n \n');
         strictEqual(typedStripped.removed, 1);
         const typedBytesStripped = stripSourceMappingURLBytes(encoder.encode(typedAnnotation), 'TS', join(projectDir, 'upper.TS'));
         strictEqual(decoder.decode(typedBytesStripped.bytes), 'const value: number = 1;\n \n');
         strictEqual(typedBytesStripped.removed, 1);
         const tsxAnnotation = 'const value: unknown = <div />;\n/*# sourceMappingURL=REMOVE */\n';
-        const tsxStripped = stripSourceMappingURL(tsxAnnotation, 'TSX');
+        const tsxStripped = stripSource(tsxAnnotation, 'TSX');
         strictEqual(tsxStripped.text, 'const value: unknown = <div />;\n \n');
         strictEqual(tsxStripped.removed, 1);
         const jsxAnnotation = 'const value = <div />;\n//# sourceMappingURL=REMOVE\n';
-        const jsxStripped = stripSourceMappingURL(jsxAnnotation, 'JSX');
+        const jsxStripped = stripSource(jsxAnnotation, 'JSX');
         strictEqual(jsxStripped.text, 'const value = <div />;\n \n');
         strictEqual(jsxStripped.removed, 1);
         const invalidTypedBytes = new Uint8Array([0xe9, ...encoder.encode('\n//# sourceMappingURL=REMOVE\n')]);

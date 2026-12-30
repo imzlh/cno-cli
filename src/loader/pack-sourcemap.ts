@@ -68,12 +68,6 @@ function applyAnnotationEdits(text: string, edits: readonly AnnotationEdit[]): s
     return parts.join('');
 }
 
-/** Remove map annotations only from real comments, retaining token boundaries and lines. */
-export function stripSourceMappingURL(text: string, lang: string): StripResult {
-    const edits = annotationEdits(text, lang);
-    return { text: applyAnnotationEdits(text, edits), removed: edits.length };
-}
-
 export function stripSourceMappingURLBytes(bytes: Uint8Array, lang: string, filename: string): { bytes: Uint8Array; removed: number } {
     if (algorithm.bytesIndexOf(bytes, ANNOTATION_BYTES) === -1) return { bytes, removed: 0 };
     const isTypeScript = isTypeScriptLanguage(lang);
