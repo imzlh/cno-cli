@@ -1,4 +1,4 @@
-import { strictEqual, deepStrictEqual } from 'node:assert';
+import { strictEqual, deepStrictEqual, throws } from 'node:assert';
 import * as querystring from 'node:querystring';
 
 // --- 1. stringify basic ---------------------------------------------------
@@ -84,6 +84,44 @@ Deno.test('querystring: escape and unescape round-trip punctuation and UTF-8 cod
         const escaped = querystring.escape(input);
         strictEqual(escaped, expected, input);
         strictEqual(querystring.unescape(escaped), input, input);
+    }
+
+    for (const [input, expected] of [
+        ['\ud800A', '%F0%90%81%81'],
+        ['\udc00A', '%F0%90%81%81'],
+        ['a\ud800b', 'a%F0%90%81%A2'],
+    ] as const) {
+        strictEqual(querystring.escape(input), expected, input);
+    }
+    for (const input of ['\ud800', '\udc00', 'a\udfff']) {
+        throws(() => querystring.escape(input), { name: 'URIError', code: 'ERR_INVALID_URI' });
+    }
+
+    const originalIsWellFormed = String.prototype.isWellFormed;
+    try {
+        String.prototype.isWellFormed = () => {
+            throw new Error('isWellFormed must not be called');
+        };
+        strictEqual(querystring.escape('plain'), 'plain');
+    } finally {
+        String.prototype.isWellFormed = originalIsWellFormed;
+    }
+
+    for (const reason of [new Error('coercion failed'), new URIError('coercion failed')]) {
+        let coercions = 0;
+        const value = {
+            toString() {
+                coercions++;
+                throw reason;
+            },
+        };
+        let caught = false;
+        throws(() => querystring.escape(value as unknown as string), error => {
+            caught = true;
+            return error === reason;
+        });
+        strictEqual(caught, true);
+        strictEqual(coercions, 1);
     }
 });
 
