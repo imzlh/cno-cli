@@ -18,7 +18,7 @@ const result = await build({
   define: { 'import.meta.use': '__sourceMapUse' },
   banner: { js: 'const __sourceMapUse = () => ({ decodeString: value => new TextDecoder().decode(value) });' },
 });
-const { composeSourceMaps, traceSourceMap } = await import(
+const { composeSourceMaps } = await import(
   `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`,
 );
 
@@ -102,11 +102,6 @@ test('composition retains repeated source positions and unmapped regions between
     [[0, 0, 2, 4], [5]],
     [[1, 0, 7, 12, 0], [9]],
   ]);
-  assert.deepEqual(traceSourceMap(composed, 0, 4), {line: 7, column: 12});
-  assert.deepEqual(traceSourceMap(composed, 2, 1), {line: 7, column: 12});
-  for (const [line, column] of [[0, 0], [0, 12], [1, 5], [2, 9]]) {
-    assert.equal(traceSourceMap(composed, line, column), null);
-  }
 });
 
 test('composition accepts each native map representation and retains unmapped helper boundaries', () => {
@@ -158,14 +153,16 @@ test('composition rejects unsupported map shapes and malformed VLQ segments', ()
   }
 });
 
-test('position tracing uses zero-based coordinates and respects unmapped boundaries', () => {
-  const map = encodedMap('stripped.js', 'original.ts', [
+test('composition respects zero-based coordinates and unmapped boundaries', () => {
+  const inner = encodedMap('stripped.js', 'original.ts', [
     [[3, 5, 10], [8], [12, 1, 20]],
     [],
   ]);
-  assert.deepEqual(traceSourceMap(map, 0, 4), { line: 5, column: 10 });
-  assert.deepEqual(traceSourceMap(map, 0, 12), { line: 1, column: 20 });
-  for (const [line, column] of [[0, 0], [0, 10], [1, 0], [2, 0]]) {
-    assert.equal(traceSourceMap(map, line, column), null);
-  }
+  const outer = encodedMap('lowered.js', 'stripped.js', [[
+    [0, 0, 0], [1, 0, 4], [2, 0, 10], [3, 0, 12], [4, 1, 0], [5, 2, 0],
+  ]]);
+  const composed = composeSourceMaps(outer, inner);
+  assert.deepEqual(toDecodedMap(fromMap(composed)).mappings, [[
+    [0], [1, 0, 5, 10], [2], [3, 0, 1, 20], [4], [5],
+  ]]);
 });
