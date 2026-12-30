@@ -20,7 +20,6 @@ const asyncfs = import.meta.use('asyncfs');
 const engine = import.meta.use('engine');
 const process = import.meta.use('process');
 const console = import.meta.use('console');
-const algorithm = import.meta.use('algorithm');
 const { signals } = import.meta.use('signals');
 import.meta.use('streams');
 
@@ -78,7 +77,7 @@ function commandEnv(session: ShellSession, shimDir: string | null): Record<strin
 async function collectStderr(pipe: CModuleProcess.Pipe | null): Promise<string> {
     if (!pipe) return '';
     const buffer = new Uint8Array(64 * 1024);
-    const chunks: Uint8Array[] = [];
+    let bytes: Uint8Array | undefined;
     let total = 0;
     try {
         for (;;) {
@@ -86,15 +85,15 @@ async function collectStderr(pipe: CModuleProcess.Pipe | null): Promise<string> 
             if (length === 0) break;
             if (total >= STDERR_CAP) continue;
             const take = Math.min(length, STDERR_CAP - total);
-            chunks.push(buffer.slice(0, take));
+            bytes ??= new Uint8Array(STDERR_CAP);
+            bytes.set(buffer.subarray(0, take), total);
             total += take;
         }
     } finally {
         pipe.close();
     }
-    if (total === 0) return '';
-    const bytes = algorithm.bytesConcat(chunks);
-    return engine.decodeString(bytes).replace(/\s+$/, '');
+    if (!bytes) return '';
+    return engine.decodeString(bytes.subarray(0, total)).replace(/\s+$/, '');
 }
 
 function commandDiagnostic(argv: string[], code: number, stderr: string): string {

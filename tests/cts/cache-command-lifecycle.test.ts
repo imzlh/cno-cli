@@ -86,8 +86,12 @@ Deno.test({ name: 'cache command: runs remaining lifecycle scripts after a failu
                     }
                     const output = engine.encodeString('lifecycle-stdout-discarded' + 'x'.repeat(65536));
                     for (let index = 0; index < 64; index++) writeAll(1, output);
-                    writeAll(2, engine.encodeString('x'.repeat(7000) + 'lifecycle-stderr-kept'
-                        + 'y'.repeat(131072) + 'lifecycle-stderr-truncated'));
+                    const retained = 'x'.repeat(7000) + 'lifecycle-stderr-kept';
+                    const stderr = engine.encodeString(retained + 'y'.repeat(8191 - retained.length)
+                        + 'é' + 'y'.repeat(131072) + 'lifecycle-stderr-truncated');
+                    for (let offset = 0; offset < stderr.length; offset += 127) {
+                        writeAll(2, stderr.subarray(offset, offset + 127));
+                    }
                 ` : ''}
                 ${code === 0
                     ? `fs.writeFile(${JSON.stringify(okMarker)}, engine.encodeString('ran'));`
@@ -118,6 +122,7 @@ Deno.test({ name: 'cache command: runs remaining lifecycle scripts after a failu
         strictEqual(/install fail-b@1\.0\.0 exited with code 9/.test(result.output), true, result.output);
         strictEqual(result.output.includes('lifecycle-stdout-discarded'), false, result.output);
         strictEqual(result.output.includes('lifecycle-stderr-kept'), true, result.output);
+        strictEqual(result.output.includes('y'.repeat(64) + '\ufffd'), true, result.output);
         strictEqual(result.output.includes('lifecycle-stderr-truncated'), false, result.output);
         strictEqual(result.output.length < 8192, true, result.output);
         strictEqual(existsSync(okMarker), true, result.output);
