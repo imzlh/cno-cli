@@ -1,11 +1,7 @@
 {
-    // Visit https://aka.ms/tsconfig to read more about this file
     "compilerOptions": {
-        // File Layout
         "rootDir": "./",
         "outDir": "./dist",
-        // Environment Settings
-        // See also https://aka.ms/tsconfig/module
         "module": "esnext",
         "target": "esnext",
         "moduleResolution": "bundler",
@@ -23,26 +19,15 @@
             "@cnojs/quic": ["./ext-quic/"],
             "cts": ["./cts/src/main.ts"]
         },
-        // Other Outputs
         "sourceMap": true,
         "declaration": true,
         "declarationMap": true,
-        // Stricter Typechecking Options
         "noUncheckedIndexedAccess": false,
         "exactOptionalPropertyTypes": false,
-        // Style Options
-        // "noImplicitReturns": true,
-        // "noImplicitOverride": true,
-        // "noUnusedLocals": true,
-        // "noUnusedParameters": true,
-        // "noFallthroughCasesInSwitch": true,
-        // "noPropertyAccessFromIndexSignature": true,
-        // Recommended Options
         "strict": true,
         "jsx": "react-jsx",
         "verbatimModuleSyntax": false,
         "isolatedModules": false,
-        // "noUncheckedSideEffectImports": true,
         "moduleDetection": "force",
         "skipLibCheck": true,
         "allowJs": true
