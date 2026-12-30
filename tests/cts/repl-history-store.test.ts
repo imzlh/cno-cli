@@ -138,12 +138,16 @@ Deno.test('HistoryStore: indexed history reloads and prunes across reopen', asyn
     });
 });
 
-Deno.test('REPL colorizer: non-spanning syntax is reported as invalid', () => {
+Deno.test('REPL colorizer: incomplete syntax and comment boundaries preserve lexer state', () => {
     const colorizer = new JSColorizer();
     ok(colorizer.colorize("'unterminated").invalid);
     ok(colorizer.colorize('/unterminated').invalid);
     ok(colorizer.colorize('({]').invalid);
     strictEqual(colorizer.colorize('/* unterminated').state, '/');
+    strictEqual(colorizer.colorize('/*/').state, '/');
+    strictEqual(colorizer.colorize('/**/').state, '');
+    deepStrictEqual(colorizer.colorize('//\r\n1').styles, ['comment', 'comment', 'comment', 'default', 'number']);
+    deepStrictEqual(colorizer.colorize('//\u20281').styles, ['comment', 'comment', 'comment', 'comment']);
     strictEqual(colorizer.colorize('`unterminated').state, '`');
 });
 

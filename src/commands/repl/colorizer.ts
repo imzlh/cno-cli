@@ -120,21 +120,15 @@ export class JSColorizer {
     #parseBlockComment() {
         this.#currentStyle = 'comment';
         this.#pushState('/');
-        let closed = false;
-        for (this.#index++; this.#index < this.#length; this.#index++) {
-            if (this.#str[this.#index] === '*' && this.#str[this.#index + 1] === '/') {
-                this.#index += 2;
-                this.#popState();
-                closed = true;
-                break;
-            }
-        }
-        if (!closed) this.#index = this.#length;
+        const end = this.#str.indexOf('*/', this.#index + 1);
+        this.#index = end === -1 ? this.#length : end + 2;
+        if (end !== -1) this.#popState();
     }
 
     #parseLineComment() {
         this.#currentStyle = 'comment';
-        for (this.#index++; this.#index < this.#length && this.#str[this.#index] !== '\n'; this.#index++);
+        const end = this.#str.indexOf('\n', this.#index + 1);
+        this.#index = end === -1 ? this.#length : end;
     }
 
     #parseLiteral(delim: string) {
