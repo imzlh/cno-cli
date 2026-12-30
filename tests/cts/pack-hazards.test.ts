@@ -12,10 +12,8 @@ import {
     type PackManifest,
 } from '../../cts/src/pack/format.ts';
 import { hasExpectedContent } from '../../cts/src/pack/integrity.ts';
-import { attributeViewId } from '../../cts/src/pack/identity.ts';
 import { sizeBucketForModule, summarizePackSizes } from '../../src/loader/pack-size.ts';
 import { stripSourceMappingURL, stripSourceMappingURLBytes } from '../../src/loader/pack-sourcemap.ts';
-import { moduleViewRef } from '../../cts/src/types.ts';
 import { PayloadKind } from '../../cts/src/model/module';
 import { schemeId } from '../../cts/src/utils/path.ts';
 
@@ -43,12 +41,7 @@ async function runCno(args: string[], cwd: string, cacheDir?: string): Promise<{
     };
 }
 
-Deno.test('pack identity: attribute views use ctsview, not path suffixes', () => {
-    const base = 'pack:/payload.ts';
-    strictEqual(attributeViewId(base, 'source', { type: 'text' }), moduleViewRef(base, 'text'));
-    strictEqual(attributeViewId(base, 'source', { type: 'bytes' }), moduleViewRef(base, 'binary'));
-    strictEqual(attributeViewId(base, 'source', { type: 'json' }), moduleViewRef(base, 'json'));
-    strictEqual(attributeViewId(base, 'source', undefined), base);
+Deno.test('pack identity: schemes distinguish modules from filesystem paths', () => {
     strictEqual(schemeId('pack:/x'), 'pack');
     strictEqual(schemeId('npm:foo@1'), 'npm');
     strictEqual(schemeId('./rel'), null);

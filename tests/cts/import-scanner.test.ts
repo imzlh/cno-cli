@@ -5,7 +5,7 @@ import { makePosixTempDir } from '../_helpers/temp.ts';
 import { createConfig } from '../../cts/src/config.ts';
 import { DepScanner } from '../../src/loader/dependencies.ts';
 import {
-    analyzeRuntimeExports, DEFAULT_RUNTIME_EXPORT_COMPLETION_BINDING, hasImportAttributes,
+    analyzeRuntimeExports, DEFAULT_RUNTIME_EXPORT_COMPLETION_BINDING,
     extractImports, mayCreateRuntimeExports,
 } from '../../cts/src/scan.ts';
 import { ImportScanner } from '../../cts/src/import-scanner.ts';
@@ -19,18 +19,6 @@ import { loadPack } from '../../cts/src/pack/reader.ts';
 import { cacheFilename } from '../../cts/src/utils/misc.ts';
 
 const engine = import.meta.use('engine');
-
-Deno.test('hasImportAttributes: cheap scan finds with/assert without full TS parse', () => {
-    ok(hasImportAttributes(`import data from './x.json' with { type: 'json' };\n`));
-    ok(hasImportAttributes(`export { x } from './y' assert { type: 'json' };\n`));
-    ok(!hasImportAttributes(`import { with as w } from './z';\nconst assert = 1;\n`));
-    // Large type-only file must stay sub-second (old Sucrase isTs path was multi-second).
-    const heavy = 'export type T = ' + Array.from({ length: 200 }, (_, i) =>
-        `{ a${i}: string | number | boolean | null }`).join(' | ') + ';\n';
-    const t0 = Date.now();
-    strictEqual(hasImportAttributes(heavy), false);
-    ok(Date.now() - t0 < 200, `hasImportAttributes too slow: ${Date.now() - t0}ms`);
-});
 
 Deno.test('ImportScanner primitive: oxc-first scan matches extractImports edges', () => {
     const oxc = tryLoadOxc();

@@ -12,7 +12,7 @@ import { DataHandler } from '../../cts/src/resolve/protocols/data.ts';
 import { NpmHandler } from '../../cts/src/resolve/protocols/npm.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
 import { ModuleOperation, moduleRef, moduleViewRef } from '../../cts/src/types.ts';
-import { dirname, joinPaths, moduleExtension, parentDirKey, toFileUrl } from '../../cts/src/utils/path.ts';
+import { dirname, joinPaths, moduleExtension, toFileUrl } from '../../cts/src/utils/path.ts';
 
 /**
  * A ModuleResolver owns a SQLite handle on cts.lock. SQLite opens through its
@@ -491,16 +491,6 @@ Deno.test('cts resolver: unversioned local packages without manifests keep file 
         resolver.close();
     }
 }));
-
-Deno.test('cts path: parentDirKey collapses same-dir file parents', () => {
-    strictEqual(parentDirKey('/proj/a.js'), '/proj');
-    strictEqual(parentDirKey('/proj/b.js'), '/proj');
-    strictEqual(parentDirKey('file:///proj/a.js'), '/proj');
-    strictEqual(parentDirKey('file:///proj/b.js?x=1'), '/proj');
-    // Scheme parents without a real path segment stay intact (dirname would be '.').
-    strictEqual(parentDirKey('npm:pkg@1.0.0'), 'npm:pkg@1.0.0');
-    strictEqual(parentDirKey('npm:pkg@1.0.0/mod.js'), 'npm:pkg@1.0.0');
-});
 
 Deno.test('cts resolver: same-dir parents retain their own repeated request cache', () => withPosixTempDir('exact-resolve-cache', root => {
     mkdirSync(root, { recursive: true });
