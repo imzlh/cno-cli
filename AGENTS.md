@@ -427,6 +427,7 @@ only a missing *value* is graceful, a missing bus is a broken install.
 | `cno.runtime` | `applyLocation` | webapi location → CLI `--location` re-apply |
 | `cno.inspector` | `bridge` / `networkHooks` | CLI inspector → node `inspector`, node network debug |
 | `cno.node` | `httpInternals` | bootstrap → node `http.Server` binding |
+| `cno.events` | `eventTargetInspection` | canonical Web bootstrap → Web target registration and Node listener snapshots |
 | `cno.http` | `createBunHttpClient` | Deno HTTP bootstrap → `Bun.fetch` proxy and TLS configuration |
 | `cno.http` | `stopBunServer` | Deno server adapter → `Bun.serve` drain and force-close controls |
 | `cno.bun` | `fileBodyStream` | BunFile → Web Request/Response borrowed-descriptor body ownership |

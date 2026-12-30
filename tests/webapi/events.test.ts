@@ -68,6 +68,16 @@ Deno.test('EventTarget upstream: prototype methods reject invalid receivers', ()
     throws(() => EventTarget.prototype.addEventListener.call(receiver, 'test', null), TypeError);
     throws(() => EventTarget.prototype.removeEventListener.call(receiver, 'test', null), TypeError);
     throws(() => EventTarget.prototype.dispatchEvent.call(receiver, new Event('test')), TypeError);
+
+    const forged = Object.create(EventTarget.prototype);
+    let coercions = 0;
+    const type = { toString() { coercions++; return 'test'; } };
+    for (const listener of [null, () => {}]) {
+        throws(() => EventTarget.prototype.addEventListener.call(forged, type as unknown as string, listener), TypeError);
+        throws(() => EventTarget.prototype.removeEventListener.call(forged, type as unknown as string, listener), TypeError);
+    }
+    strictEqual(coercions, 0);
+    throws(() => EventTarget.prototype.dispatchEvent.call(forged, new Event('test')), TypeError);
 });
 
 Deno.test({ name: 'Event source imports preserve globals and own ResourceTiming/XHR events', timeout: 15000 }, async () => {
@@ -90,6 +100,26 @@ Deno.test({ name: 'Event source imports preserve globals and own ResourceTiming/
         notStrictEqual(events.EventTarget, globalThis.EventTarget);
         const target = new events.EventTarget();
         strictEqual(target.dispatchEvent(new events.Event('source')), true);
+        let sourceCalls = 0;
+        const sourceListener = () => { sourceCalls++; };
+        const controller = new AbortController();
+        target.addEventListener('source', sourceListener, { signal: controller.signal });
+        target.dispatchEvent(new events.Event('source'));
+        strictEqual(sourceCalls, 1);
+        const nodeEvents = await import('node:events');
+        const otherNodeEvents = await import(${JSON.stringify(new URL('../../cno/src/node/events/mod.ts', import.meta.url).href)});
+        for (const owner of [nodeEvents, otherNodeEvents]) {
+            let rejected = false;
+            try { owner.getEventListeners(target, 'source'); }
+            catch (error) { rejected = error instanceof TypeError; }
+            strictEqual(rejected, true);
+            strictEqual(owner.getEventListeners(controller.signal, 'abort').length, 1);
+        }
+        controller.abort();
+        target.dispatchEvent(new events.Event('source'));
+        strictEqual(sourceCalls, 1);
+        strictEqual(nodeEvents.getEventListeners(controller.signal, 'abort').length, 0);
+        assertGlobals();
 
         // Performance intentionally installs its own globals; isolate those in this child.
         await import(${JSON.stringify(new URL('../../cno/src/webapi/performance.ts', import.meta.url).href)});

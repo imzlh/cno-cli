@@ -12,6 +12,10 @@ for (const completion of ['remove', 'once', 'abort'] as const) {
             once: completion === 'once',
         });
         deepStrictEqual(getEventListeners(target, 'ready'), [listener]);
+        strictEqual(getEventListeners(controller.signal, 'abort').length, 1);
+        const snapshot = getEventListeners(target, 'ready');
+        snapshot.length = 0;
+        deepStrictEqual(getEventListeners(target, 'ready'), [listener]);
         if (completion === 'remove') target.removeEventListener('ready', listener);
         else if (completion === 'once') target.dispatchEvent(new Event('ready'));
         else {
@@ -44,6 +48,20 @@ Deno.test('events: tracking survives loading another module copy', async () => {
     target.addEventListener('once', once, { signal: controller.signal, once: true });
     const other = await import('../../cno/src/node/events/mod.ts');
     strictEqual(other.getEventListeners(target, 'once').length, 1);
+    const captured = { handleEvent() {} };
+    target.addEventListener('captures', captured, false);
+    target.addEventListener('captures', captured, true);
+    target.addEventListener('captures', captured, true);
+    const snapshot = other.getEventListeners(target, 'captures');
+    strictEqual(snapshot.length, 2);
+    strictEqual(snapshot[0], captured);
+    strictEqual(snapshot[1], captured);
+    snapshot.length = 0;
+    strictEqual(getEventListeners(target, 'captures').length, 2);
+    target.removeEventListener('captures', captured, false);
+    strictEqual(other.getEventListeners(target, 'captures')[0], captured);
+    target.removeEventListener('captures', captured, true);
+    strictEqual(other.getEventListeners(target, 'captures').length, 0);
     target.removeEventListener('removed', removed);
     target.dispatchEvent(new Event('once'));
     strictEqual(getEventListeners(target, 'removed').length, 0);
