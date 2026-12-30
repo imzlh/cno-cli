@@ -254,6 +254,8 @@ Deno.test('cts pkg: package maps preserve declaration order and explicit blocks'
                 },
                 './private': null,
                 './feature/*': './specific/*',
+                './feature/*.js': './typed/*.mjs',
+                './*long-item.js': './short-prefix/*.js',
                 './double/*': './generated/*/*.js',
                 './*': './fallback/*',
                 './extensionless': './extensionless',
@@ -280,6 +282,9 @@ Deno.test('cts pkg: package maps preserve declaration order and explicit blocks'
                 '#with-suffix': './with-suffix.js?mode=x#frag',
                 '#many**': './fallback/*.js',
                 '#*': './fallback/*.js',
+                '#feature/*': './specific/*',
+                '#feature/*.js': './typed/*.mjs',
+                '#*long-item.js': './short-prefix/*.js',
             },
         }));
 
@@ -287,7 +292,8 @@ Deno.test('cts pkg: package maps preserve declaration order and explicit blocks'
         const ctx = createCtx(root)!;
         strictEqual(resolveExports(ctx, '.')?.path, joinPaths(root, 'default.js'));
         strictEqual(resolveExports(ctx, './private'), null, 'exact null must block wildcard fallback');
-        strictEqual(resolveExports(ctx, './feature/item.js')?.path, joinPaths(root, 'specific/item.js'));
+        strictEqual(resolveExports(ctx, './feature/item')?.path, joinPaths(root, 'specific/item'));
+        strictEqual(resolveExports(ctx, './feature/long-item.js')?.path, joinPaths(root, 'typed/long-item.mjs'));
         strictEqual(resolveExports(ctx, './double/item')?.path, joinPaths(root, 'generated/item/item.js'));
         strictEqual(resolveExports(ctx, './extensionless')?.path, joinPaths(root, 'extensionless'));
         strictEqual(resolveExports(ctx, './sync')?.path, joinPaths(root, 'sync.js'));
@@ -308,6 +314,8 @@ Deno.test('cts pkg: package maps preserve declaration order and explicit blocks'
         strictEqual(resolveImports(ctx, '#with-suffix')?.specifierSuffix, '?mode=x#frag');
         strictEqual(resolveImports(ctx, '#many-value')?.path, joinPaths(root, 'fallback/many-value.js'),
             'valid fallback wildcard must win after rejecting a multi-wildcard key');
+        strictEqual(resolveImports(ctx, '#feature/item')?.path, joinPaths(root, 'specific/item'));
+        strictEqual(resolveImports(ctx, '#feature/long-item.js')?.path, joinPaths(root, 'typed/long-item.mjs'));
     } finally {
         clearPkgCache();
         rmSync(root, { recursive: true, force: true });
