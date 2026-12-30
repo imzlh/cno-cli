@@ -2,6 +2,15 @@
 
 ## Maintenance update (2026-12-30)
 
+- POSIX PTY and raw-fork children now use fork-owned libuv process adoption
+  instead of 10 ms exit polling. Deferred initial reaping preserves UV_RUN_ONCE
+  responsiveness; cached status supports mixed ordinary/PTY waitSync reentry.
+  Terminal ECHILD rejects once without retrying a possibly reused PID, and
+  close/teardown transfer reap ownership explicitly. Native adoption, runtime
+  and usage targets pass three serial runs each on Linux/musl; the rebuilt
+  staged process/timer group passes 6/6 files (122 cases), and 10 focused CI
+  checks pass. Native CI now gates adoption on non-Windows platforms. macOS/BSD
+  execution remains unverified; Windows ConPTY retains its existing timer.
 - Windows child resource capture now runs before libuv closes the process
   handle. Normal async exit, waitSync, ConPTY and sync spawn share the same
   duration/RSS conversion; failed queries do not publish partial async usage.

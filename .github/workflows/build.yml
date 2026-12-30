@@ -196,7 +196,14 @@ jobs:
           cmake --build build --config Release --target process_usage_test 2>&1 | tee process-usage-build.log
           ctest --test-dir build -C Release -R '^process_usage_test$' --no-tests=error --output-on-failure 2>&1 | tee process-usage-test.log
 
-      - name: Check native process lifecycle
+      - name: Check native adopted process lifecycle
+        if: inputs.run-tests && runner.os != 'Windows'
+        shell: bash
+        run: |
+          cmake --build build --config Release --target process_adoption_test 2>&1 | tee process-adoption-build.log
+          ctest --test-dir build -C Release -R '^process_adoption_test$' --no-tests=error --output-on-failure 2>&1 | tee process-adoption-test.log
+
+      - name: Check native process runtime lifecycle
         if: inputs.run-tests && runner.os == 'Linux'
         shell: bash
         run: |
