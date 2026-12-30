@@ -60,14 +60,8 @@ try {
 	console.error(`connect: ${wsUrl}`)
 
 	const ws = await openWebSocket(wsUrl)
-	const cdp = createCdpClient(ws)
 	const events = []
-	const allEvents = []
-
-	ws.addEventListener('message', event => {
-		const msg = JSON.parse(String(event.data))
-		if (!msg.method) return
-		allEvents.push(msg)
+	const cdp = createCdpClient(ws, msg => {
 		if (isInterestingEvent(msg)) {
 			events.push(msg)
 			console.error(`event: ${msg.method}`)
@@ -91,7 +85,7 @@ try {
 		stdout,
 		stderr,
 		events,
-		scriptParsedForSample: allEvents.filter(e =>
+		scriptParsedForSample: events.filter(e =>
 			e.method === 'Debugger.scriptParsed' &&
 			String(e.params?.url ?? '').includes('console-sample.ts')
 		),
@@ -163,19 +157,19 @@ async function fetchInspectorJson(host, port) {
 }
 
 function openWebSocket(url) {
-	return new Promise(async (resolve, reject) => {
-		await new Promise(resolve => setTimeout(resolve, 3000));
+	return new Promise((resolve, reject) => {
 		const ws = new WebSocket(url)
 		ws.addEventListener('open', () => resolve(ws), { once: true })
 		ws.addEventListener('error', reject, { once: true })
 	})
 }
 
-function createCdpClient(ws) {
+function createCdpClient(ws, onEvent) {
 	let id = 0
 	const pending = new Map()
 	ws.addEventListener('message', event => {
 		const msg = JSON.parse(String(event.data))
+		if (msg.method) onEvent(msg)
 		if (!msg.id) return
 		const item = pending.get(msg.id)
 		if (!item) return
