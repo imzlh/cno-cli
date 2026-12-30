@@ -29,11 +29,15 @@
   handlers/watchers retain their delivery, and the selected reservation is
   reused during pool initialization. The old archive fails the native-handler
   conflict regression;
-  six cancellation CTests pass three serial runs each, including real asyncfs
-  teardown and SQPOLL. Rebuilt Worker/filesystem files pass 3/3 (105 cases), and
-  10 focused CI checks pass. Native workflows and Linux release gates include
-  conflict coverage. Complete signal exhaustion, glibc and macOS/BSD execution
-  remain unverified; the general FIFO teardown item remains open.
+  The seven-test Linux cancellation group passes two serial runs, including
+  real asyncfs teardown and SQPOLL; the exhaustion lane also passes three extra
+  serial runs. Rebuilt Worker/filesystem files pass 3/3 (105 cases), and 10
+  focused CI checks pass. Native workflows and Linux release gates include
+  conflict and exhaustion coverage. Linux now occupies every realtime signal
+  before pool initialization and verifies reader/writer teardown through the
+  unchanged-FIFO peer-open fallback. Signal-free fallback after unlink or
+  replacement, glibc and macOS/BSD execution remain unverified; the general
+  FIFO teardown item remains open.
 - HTTP/1 request/response head limits now count exact wire bytes, including
   whitespace, empty values, delimiters and split methods, without charging body
   or tunnel bytes. CONNECT buffering is bounded before accumulation; leading
@@ -50,7 +54,8 @@
   passes five serial runs. That portable test exercises asynchronous open
   cancellation but cannot prove the kernel syscall was entered before signal
   delivery on every platform; the more specific `/proc` syscall-entry proof
-  remains Linux-only. Complete signal exhaustion, glibc, macOS/BSD execution,
+  remains Linux-only. Signal exhaustion covers Linux's unchanged-FIFO fallback;
+  signal-free cancellation after path replacement, glibc, macOS/BSD execution
   and broader pathname-replacement cancellation still need validation, so the
   Worker teardown item below remains open.
 - Unix targeted signal ingress now retains a coalesced delivery when the loop
@@ -690,9 +695,10 @@ itself; keep unsupported boundaries explicit.
   native conflict lanes pass three local serial runs. Fork coverage now includes
   initialized pools and two interrupted-initialization publication boundaries;
   the child reclaims its inherited reservation and the parent remains usable.
-  Complete signal
-  exhaustion, timed-out pathname fallback, glibc, macOS/BSD execution, and
-  interruption of opens that remain on
+  Complete Linux realtime-signal exhaustion now has a native regression for
+  same-path reader/writer teardown through the opposite-end FIFO fallback.
+  Signal-free cancellation after path unlink/replacement, timed-out pathname
+  fallback, glibc, macOS/BSD execution and interruption of opens that remain on
   io_uring are unverified locally, so this is not yet a general cancellation
   guarantee. Release Linux CI now schedules this native group on x86_64 and
   arm64 glibc/musl targets when runtime tests are enabled; those remote results
