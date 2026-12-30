@@ -95,6 +95,34 @@ Deno.test('util: isDeepStrictEqual compares nested built-in values', () => {
     strictEqual(isDeepStrictEqual(new Set([1, 2]), new Set([2, 1])), true);
     strictEqual(isDeepStrictEqual(new Map([[1, 'a']]), new Map([[1, 'b']])), false);
 
+    for (const collection of [
+        (values: object[]) => new Set(values),
+        (values: object[]) => new Map(values.map(value => [value, true])),
+    ]) {
+        const actualValues = [{ value: 1 }, { value: 2 }];
+        const expectedValues = [{ value: 2 }, { value: 1 }];
+        const actual = collection(actualValues);
+        const expected = collection(expectedValues);
+        strictEqual(isDeepStrictEqual(actual, expected), true);
+        deepStrictEqual([...actual.keys()], actualValues);
+        deepStrictEqual([...expected.keys()], expectedValues);
+        strictEqual([...actual.keys()][0], actualValues[0]);
+        strictEqual([...expected.keys()][0], expectedValues[0]);
+
+        const retained = { value: 1 };
+        const mutated = collection([retained]);
+        const mutating = Object.defineProperty({}, 'value', {
+            enumerable: true,
+            get() { mutated.clear(); return 1; },
+        });
+        strictEqual(isDeepStrictEqual(collection([mutating]), mutated), true);
+        strictEqual(mutated.size, 0);
+
+        const reason = Object.freeze({ collectionGetter: true });
+        const throwing = Object.defineProperty({}, 'value', { enumerable: true, get() { throw reason; } });
+        throws(() => isDeepStrictEqual(collection([throwing]), collection([{ value: 1 }])), error => error === reason);
+    }
+
     for (const createValue of [() => ({}), () => new Uint8Array([1, 2])]) {
         const symbol = Symbol('enumerable key');
         const actual = Object.assign(createValue(), { first: 1, [symbol]: { value: 2 }, last: 3 });
