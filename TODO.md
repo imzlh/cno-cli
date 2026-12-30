@@ -647,7 +647,10 @@ itself; keep unsupported boundaries explicit.
   that the busy exit listener was entered; the TLA regression now gates each
   timer behind explicit phase handshakes. Reservation-failure/timed-out pathname
   fallback, glibc, macOS/BSD execution, and interruption of opens that remain on
-  io_uring are unverified, so this is not yet a general cancellation guarantee.
+  io_uring are unverified locally, so this is not yet a general cancellation
+  guarantee. Release Linux CI now schedules this native group on x86_64 and
+  arm64 glibc/musl targets when runtime tests are enabled; those remote results
+  are pending. QEMU cross targets remain protocol-only.
 
 - [x] Forward direct `SIGTERM` from `cno task` to its spawned runtime.
   `runTaskChild()` installs a SIGTERM guard, forwards to the direct child, and

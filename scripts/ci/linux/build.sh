@@ -105,6 +105,7 @@ if [ "$CNO_WITH_BROTLI" = false ]; then
 fi
 
 set -- -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_TESTING=ON \
     -DCNO_RELEASE=ON -DBUILD_SHARED_LIBS=OFF \
     -DCNO_EMBED_EXT_H2=ON -DCNO_EMBED_EXT_QUIC=ON \
     -DCNO_WITH_BROTLI="$CNO_WITH_BROTLI" -DCNO_WITH_ZSTD="$CNO_WITH_ZSTD" \
@@ -188,6 +189,18 @@ fi
 cmake --build "$build" --target protocol_runtime_test --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 LD_LIBRARY_PATH="$build/stage/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     ctest --test-dir "$build" -R '^protocol_runtime_test$' --output-on-failure
+if [ "$run_tests" = true ]; then
+    case "$target" in
+        x86_64|arm64)
+            cmake --build "$build" --target \
+                threadpool_open_interrupt_test asyncfs_runtime_test worker_runtime_test \
+                asyncfs_fifo_interrupt_test --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
+            LD_LIBRARY_PATH="$build/stage/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+                ctest --test-dir "$build" --output-on-failure \
+                -R '^(threadpool_open_interrupt_test|asyncfs_runtime_test|worker_runtime_test|asyncfs_fifo_interrupt_test|asyncfs_fifo_interrupt_sqpoll_test)$'
+            ;;
+    esac
+fi
 if [ "$run_tests" = true ]; then
     if [ "$libc" = musl ]; then
         sh scripts/ci/linux/smoke.sh "$build/stage"
