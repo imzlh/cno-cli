@@ -82,7 +82,7 @@ Deno.test('bun: inspect.table formats common builtins in cells', () => {
 
 Deno.test('bun: inspect.table discovers proxy columns once', () => {
     const events: string[] = [];
-    const row = new Proxy({ a: 1 }, {
+    const row = new Proxy<Record<string, number>>({ a: 1, b: 2 }, {
         ownKeys(target) {
             events.push('ownKeys');
             return Reflect.ownKeys(target);
@@ -93,12 +93,17 @@ Deno.test('bun: inspect.table discovers proxy columns once', () => {
         },
         get(target, key, receiver) {
             events.push(`get:${String(key)}`);
+            if (key === 'a') {
+                delete target.b;
+                target.c = 3;
+            }
             return Reflect.get(target, key, receiver);
         },
     });
-    strictEqual(inspectTable([row]),
-        '┌───┬───┐\n│   │ a │\n├───┼───┤\n│ 0 │ 1 │\n└───┴───┘\n');
-    strictEqual(events.join(','), 'ownKeys,descriptor:a,get:a');
+    strictEqual(inspectTable([row, row]),
+        '┌───┬───┬───────────┐\n│   │ a │ b         │\n├───┼───┼───────────┤\n' +
+        '│ 0 │ 1 │ undefined │\n│ 1 │ 1 │ undefined │\n└───┴───┴───────────┘\n');
+    strictEqual(events.join(','), 'ownKeys,descriptor:a,descriptor:b,get:a,get:b,get:a,get:b');
 });
 
 Deno.test('bun: inspect.table formats cross-realm builtins', () => {
