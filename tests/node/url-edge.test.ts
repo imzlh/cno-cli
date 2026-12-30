@@ -71,6 +71,16 @@ Deno.test('url: pathToFileURL encodes the Node file-URL set, including ~', () =>
     strictEqual(url.pathToFileURL('C:\\a%b', { windows: true }).href, 'file:///C:/a%25b');
     strictEqual(url.pathToFileURL('C:\\a[b]|c', { windows: true }).href, 'file:///C:/a%5Bb%5D%7Cc');
     strictEqual(url.pathToFileURL('/a\\b', { windows: false }).href, 'file:///a%5Cb');
+    const run = '中😀%~[]|^ ?#'.repeat(128);
+    const encoded = '%E4%B8%AD%F0%9F%98%80%25%7E%5B%5D%7C%5E%20%3F%23'.repeat(128);
+    strictEqual(url.pathToFileURL(`/tmp/${run}/tail`, { windows: false }).href, `file:///tmp/${encoded}/tail`);
+    strictEqual(url.pathToFileURL(`C:/${run}/tail`, { windows: true }).href, `file:///C:/${encoded}/tail`);
+    for (const [input, expected] of [
+        [String.fromCharCode(0xd800, 0x78, 0xdc00), '%EF%BF%BDx%EF%BF%BD'],
+        [String.fromCharCode(0xd800, 0xd800, 0xdc00), '%EF%BF%BD%F0%90%80%80'],
+    ]) {
+        strictEqual(url.pathToFileURL(`/tmp/${input}`, { windows: false }).href, `file:///tmp/${expected}`);
+    }
 });
 
 Deno.test('url: pathToFileURL handles UNC paths and rejects malformed ones', () => {
