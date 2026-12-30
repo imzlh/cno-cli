@@ -1,9 +1,5 @@
 import { ok } from 'node:assert';
 
-// cwd is project root. This file: tests/cts/loader.test.ts
-// Import base = file directory (tests/cts/), NOT cwd.
-// tests/cts/ → ../ → tests/ → ../ → project root → cts/src/resolve/builtins.ts
-
 Deno.test('cts: isBuiltinSpecifier detects node: prefix', async () => {
     const { isBuiltinSpecifier } = await import('../../cts/src/resolve/builtins.ts');
     ok(isBuiltinSpecifier('node:fs'));

@@ -2,10 +2,6 @@ import { deepStrictEqual, strictEqual } from 'node:assert';
 
 const punycode = require('node:punycode');
 
-// ============================================================================
-// punycode — RFC 3492 Bootstring encoding
-// ============================================================================
-
 Deno.test('punycode: encode and decode preserve payloads, astral points and the ASCII delimiter', () => {
     for (const [input, encoded] of [['hello', 'hello-'], ['中文', 'fiq228c'], ['', '']]) {
         strictEqual(punycode.encode(input), encoded);

@@ -10,8 +10,6 @@ Deno.test('os: userInfo supports buffer encoding', () => {
     ok(u.shell === null || Buffer.isBuffer(u.shell));
 });
 
-// --- os: availableParallelism / cpus().length -------------------------------
-
 Deno.test('os: availableParallelism is a positive integer', () => {
     const parallelism = os.availableParallelism();
     ok(Number.isInteger(parallelism) && parallelism > 0);
@@ -74,8 +72,6 @@ Deno.test('util: transferableAbortController returns abort controller with signa
     strictEqual(controller.signal.reason, 'stop');
 });
 
-// --- os: cidr is derived from the netmask, not hardcoded ---------------------
-
 Deno.test('os: networkInterfaces returns interface arrays with netmask-derived cidr', () => {
     const interfaces = os.networkInterfaces();
     ok(Object.keys(interfaces).length > 0, 'must have at least one interface family');
@@ -100,8 +96,6 @@ Deno.test('os: networkInterfaces returns interface arrays with netmask-derived c
     }
 });
 
-// --- os: constants.errno holds platform errno, not libuv codes --------------
-
 Deno.test('os: constants.errno uses platform values', () => {
     const { errno } = os.constants;
     // libuv would report -4092/4092 for EACCES; Node reports the platform value.
@@ -119,8 +113,6 @@ Deno.test('os: constants.errno uses platform values', () => {
         ok(value > 0 && value < 4000, `${name}=${value} looks like a libuv code`);
     }
 });
-
-// --- os: Symbol.toPrimitive on the zero-arg getters -------------------------
 
 Deno.test('os: getters coerce to their value like Node', () => {
     // freemem/uptime change between the two reads, so only assert that the

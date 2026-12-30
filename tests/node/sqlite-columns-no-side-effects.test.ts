@@ -1,28 +1,6 @@
 import { deepStrictEqual, strictEqual } from 'node:assert';
 import { DatabaseSync } from 'node:sqlite';
 
-// ============================================================================
-// node:sqlite — StatementSync.columns() must not EXECUTE the statement
-//
-// columns() is metadata-only in Node: it reads the column list off the prepared
-// statement without stepping it. cno derived the metadata by calling get(),
-// which steps the statement, so a metadata call ran the statement's side
-// effects. Measured against Node v24.18.0 with one script run under both:
-//
-//   prepare('INSERT INTO t VALUES(99)').columns()
-//       node: rows after = 0     cno (before): rows after = 1
-//   prepare('DELETE FROM t').columns()   on a 3-row table
-//       node: rows after = 3     cno (before): rows after = 0   <- all rows gone
-//
-// A DELETE losing every row to a call that is documented to inspect metadata is
-// silent data destruction: it throws nothing and returns the [] Node also
-// returns for a non-row statement, so no caller can notice.
-//
-// The native statement binding exposes sqlite3_column_count/name directly, so
-// this remains metadata-only for every SQL spelling and also works when a SELECT
-// currently has no rows. Rich origin/type metadata remains a separate gap.
-// ============================================================================
-
 Deno.test('sqlite: columns() on INSERT, DELETE, UPDATE and WITH DELETE does not modify rows', () => {
     const cases = [
         ['INSERT INTO t VALUES (99)', '', null],
@@ -47,7 +25,6 @@ Deno.test('sqlite: columns() on INSERT, DELETE, UPDATE and WITH DELETE does not 
     }
 });
 
-// The gate must not cost the SELECT path its metadata.
 Deno.test('sqlite: columns() reports SELECT names without consuming rows', () => {
     const db = new DatabaseSync(':memory:');
     try {
@@ -63,7 +40,6 @@ Deno.test('sqlite: columns() reports SELECT names without consuming rows', () =>
             Object.assign(Object.create(null), { a: 2, bee: 'y' }),
             Object.assign(Object.create(null), { a: 3, bee: 'z' }),
         ]);
-        // a leading comment must not hide the SELECT from the gate
         deepStrictEqual(
             db.prepare('-- leading comment\nSELECT a FROM t').columns().map((c: { name: string }) => c.name),
             ['a'],
@@ -72,7 +48,6 @@ Deno.test('sqlite: columns() reports SELECT names without consuming rows', () =>
             db.prepare('/* block */ SELECT b FROM t').columns().map((c: { name: string }) => c.name),
             ['b'],
         );
-        // WITH wrapping a plain SELECT is a read and must keep working
         deepStrictEqual(
             db.prepare('WITH cte AS (SELECT a FROM t) SELECT a FROM cte').columns().map((c: { name: string }) => c.name),
             ['a'],
@@ -95,76 +70,31 @@ Deno.test('sqlite: columns() reports empty-query metadata without invoking a UDF
     }
 });
 
-// ============================================================================
-// EXPECTED-RED, REBUILD-GATED: columns() reports only `name`, not Node's five
-// keys. Measured on this machine, same script both runtimes:
-//
-//   SELECT a FROM t   (a INTEGER in table t)
-//     node: { column: 'a', database: 'main', name: 'a', table: 't', type: 'INTEGER' }
-//     cno : { name: 'a' }
-//   SELECT a + 1 AS calc FROM t
-//     node: { column: null, database: null, name: 'calc', table: null, type: null }
-//     cno : { name: 'calc' }
-//   Object.keys(cols[0])
-//     node: ['column','database','name','table','type']    cno: ['name']
-//
-// The four missing fields are sqlite3_column_origin_name / _table_name /
-// _database_name / _decltype. None is reachable from JS today, and they are NOT
-// derivable from a column name -- deriving them would mean parsing the SQL, i.e.
-// guessing, which is the same mistake that made the int64 path return two
-// different wrong answers. So this cannot be closed in the TS layer.
-//
-// A native `columnMetadata()` returning Node's exact shape is now written
-// (circu.js/src/mod_sqlite3.c, registered next to `columnNames`) and
-// mod.ts:columns() prefers it when present, but it is NOT in build/stage/cno.exe
-// yet -- that binary is Aug 11 09:56 and predates it, so `typeof
-// stmt.columnMetadata` is 'undefined' and columns() falls back to the
-// name-only `columnNames()` path. This flips green on the next rebuild with no
-// edit to any assertion.
-//
-// The linked SQLite does support the metadata APIs: sqlite 3.53.3 from vcpkg,
-// verified by compiling and RUNNING a standalone C probe against
-// E:/vcpkg/installed/x64-windows/debug/lib/sqlite3.lib, which printed
-// origin=a table=t db=main for a table column and all-null for an expression --
-// matching node exactly. CMake gates the three flag-dependent accessors on a
-// link check (SQLITE_HAS_COLUMN_METADATA -> TJS_SQLITE_HAS_COLUMN_METADATA).
-// ============================================================================
 Deno.test({
     name: 'sqlite: columns() reports Node\'s full five-key metadata',
-    ignore: true, // needs native columnMetadata() linked into cno.exe
+    ignore: true,
     fn: () => {
-        // Node's columns() entries are `[Object: null prototype] {...}` and
-        // deepStrictEqual compares prototypes, so the expected values must be
-        // null-prototype too. Asserting plain object literals here fails against
-        // real node's own output -- measured, not assumed.
         const bare = (o: object) => Object.assign(Object.create(null), o);
         const db = new DatabaseSync(':memory:');
         try {
             db.exec('CREATE TABLE t (a INTEGER, b VARCHAR(9), c)');
-            // A real table column carries its origin and declared type.
             deepStrictEqual(db.prepare('SELECT a FROM t').columns(), [
                 bare({ column: 'a', database: 'main', name: 'a', table: 't', type: 'INTEGER' }),
             ]);
-            // An alias renames `name` but leaves `column` as the origin.
             deepStrictEqual(db.prepare('SELECT b AS lbl FROM t').columns(), [
                 bare({ column: 'b', database: 'main', name: 'lbl', table: 't', type: 'VARCHAR(9)' }),
             ]);
-            // A column with no declared type: origin present, type null.
             deepStrictEqual(db.prepare('SELECT c FROM t').columns(), [
                 bare({ column: 'c', database: 'main', name: 'c', table: 't', type: null }),
             ]);
-            // An expression has no origin at all -- every field but name is null,
-            // and the keys are still present.
             deepStrictEqual(db.prepare('SELECT a + 1 AS calc FROM t').columns(), [
                 bare({ column: null, database: null, name: 'calc', table: null, type: null }),
             ]);
-            // Node's exact key set and order.
             deepStrictEqual(
                 Object.keys(db.prepare('SELECT a FROM t').columns()[0] as object),
                 ['column', 'database', 'name', 'table', 'type'],
             );
             strictEqual(Object.getPrototypeOf(db.prepare('SELECT a FROM t').columns()[0]), null);
-            // The no-side-effects guarantee must survive the richer path.
             db.exec('INSERT INTO t VALUES (1, \'x\', 2)');
             const del = db.prepare('DELETE FROM t');
             deepStrictEqual(del.columns(), []);
