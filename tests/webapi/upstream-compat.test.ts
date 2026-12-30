@@ -296,8 +296,11 @@ Deno.test('webapi upstream: Headers record and sequence construction preserve co
         headers.append('X-Deno', 'foo');
         headers.append('x-deno', 'bar');
         strictEqual(headers.get('x-deno'), 'foo, bar');
+        headers.append('x-deno', 'qux');
+        strictEqual(headers.get('x-deno'), 'foo, bar, qux');
         headers.set('x-deno', 'baz');
         strictEqual(headers.get('X-Deno'), 'baz');
+        strictEqual([...headers.entries()].filter(([name]) => name === 'x-deno').length, 1);
     }
 });
 

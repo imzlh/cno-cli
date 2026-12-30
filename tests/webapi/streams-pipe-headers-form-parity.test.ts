@@ -192,15 +192,6 @@ Deno.test('Headers: lookups are case-insensitive', () => {
     ok(h.has('x-CUSTOM'));
 });
 
-Deno.test('Headers: append combines, set replaces', () => {
-    const h = new Headers();
-    h.append('x-m', 'a'); h.append('x-m', 'b'); h.append('x-m', 'c');
-    strictEqual(h.get('x-m'), 'a, b, c', 'append must comma-join');
-    h.set('x-m', 'z');
-    strictEqual(h.get('x-m'), 'z', 'set must replace every value');
-    strictEqual([...h.entries()].filter(([k]) => k === 'x-m').length, 1);
-});
-
 Deno.test('Headers: delete is case-insensitive', () => {
     const h = new Headers({ a: '1', b: '2', c: '3' });
     h.delete('B');

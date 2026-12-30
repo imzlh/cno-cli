@@ -79,15 +79,6 @@ Deno.test('Response: consumed bodies release the combined byte result', async ()
     strictEqual(response.bodyUsed, true);
 });
 
-Deno.test({ name: 'Response.clone: a null body clones to a null body', timeout: 10000 }, async () => {
-    const r = new Response(null);
-    const c = r.clone();
-    strictEqual(c.body, null);
-    strictEqual(r.body, null);
-    strictEqual(await c.text(), '');
-    strictEqual(await r.text(), '');
-});
-
 Deno.test({ name: 'Response.body: a direct tee still marks the body used', timeout: 10000 }, async () => {
     const r = new Response('PAYLOAD');
     const [a, b] = r.body!.tee();
@@ -139,6 +130,10 @@ Deno.test('Body: stream consumption is shared while clone branches remain indepe
         for (const source of [null, streamOf('PAYLOAD')]) {
             const body = construct(source);
             if (!source) {
+                const clone = body.clone();
+                strictEqual(clone.body, null);
+                strictEqual(body.body, null);
+                strictEqual(await clone.text(), '');
                 strictEqual(await body.text(), '');
                 strictEqual(await body.text(), '');
                 strictEqual(body.bodyUsed, false);
