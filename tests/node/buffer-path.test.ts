@@ -2,6 +2,7 @@ import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import * as path from 'node:path';
 import * as buffer from 'node:buffer';
 import { Buffer } from 'node:buffer';
+import { runInNewContext } from 'node:vm';
 
 Deno.test('path: join collapses separators and dots and defaults empty paths to dot', () => {
     strictEqual(path.posix.join('/a', 'b', '..', 'c'), '/a/c');
@@ -83,15 +84,42 @@ Deno.test('buffer: ascii and latin1 encode code units like Node', () => {
     strictEqual(Buffer.from([0xe9]).toString('latin1'), 'é');
 });
 
-Deno.test('buffer: Buffer.from ArrayBuffer view shares memory', () => {
-    const ab = new ArrayBuffer(4);
-    const bytes = new Uint8Array(ab);
-    bytes.set([1, 2, 3, 4]);
-    const b = Buffer.from(ab, 1, 2);
-    strictEqual(b.length, 2);
-    strictEqual(b[0], 2);
-    b[0] = 9;
-    strictEqual(bytes[1], 9);
+Deno.test('buffer: raw buffer views share backing memory across realms without accepting spoofs', () => {
+    const foreign = runInNewContext('new ArrayBuffer(4)') as ArrayBuffer;
+    strictEqual(foreign instanceof ArrayBuffer, false);
+    const backings: ArrayBufferLike[] = [new ArrayBuffer(4), foreign];
+    if (typeof SharedArrayBuffer === 'function') {
+        backings.push(new SharedArrayBuffer(4));
+        backings.push(runInNewContext('new SharedArrayBuffer(4)') as SharedArrayBuffer);
+    }
+    for (const backing of backings) {
+        const bytes = new Uint8Array(backing);
+        bytes.set([1, 2, 3, 4]);
+        const view = Buffer.from(backing, 1, 2);
+        strictEqual(view.buffer, backing);
+        strictEqual(view.byteOffset, 1);
+        deepStrictEqual([...view], [2, 3]);
+        view[0] = 9;
+        strictEqual(bytes[1], 9);
+        bytes[2] = 8;
+        strictEqual(view[1], 8);
+        strictEqual(Buffer.byteLength(backing), 4);
+        strictEqual(buffer.isUtf8(backing), true);
+        strictEqual(buffer.isAscii(backing), true);
+        const copied = Buffer.from(bytes);
+        bytes[0] = 7;
+        strictEqual(copied[0], 1);
+    }
+    for (const value of [
+        Object.create(ArrayBuffer.prototype),
+        { byteLength: 4, [Symbol.toStringTag]: 'ArrayBuffer', constructor: { name: 'ArrayBuffer' } },
+        new Proxy(foreign, {}),
+    ]) {
+        throws(() => Buffer.from(value), TypeError);
+        throws(() => Buffer.byteLength(value as ArrayBuffer), TypeError);
+        throws(() => buffer.isUtf8(value as ArrayBuffer), TypeError);
+        throws(() => buffer.isAscii(value as ArrayBuffer), TypeError);
+    }
 });
 
 Deno.test('buffer: Buffer.from copies Uint8Array and Buffer inputs while isBuffer distinguishes views', () => {
@@ -141,6 +169,15 @@ Deno.test('buffer upstream: Buffer.copyBytesFrom copies typed array backing byte
     throws(() => Buffer.copyBytesFrom(new DataView(new ArrayBuffer(4)) as any), TypeError);
     throws(() => Buffer.copyBytesFrom(view, '1' as unknown as number), TypeError);
     throws(() => Buffer.copyBytesFrom(view, 0, '1' as unknown as number), TypeError);
+    const foreign = runInNewContext(`[
+        new Uint16Array(new Uint8Array([0, 0, 0x12, 0x34, 0, 0]).buffer, 2, 1),
+        new DataView(new ArrayBuffer(4)),
+    ]`) as [Uint16Array, DataView];
+    const copied = Buffer.copyBytesFrom(foreign[0]);
+    deepStrictEqual([...copied], [0x12, 0x34]);
+    foreign[0][0] = 0;
+    deepStrictEqual([...copied], [0x12, 0x34]);
+    throws(() => Buffer.copyBytesFrom(foreign[1] as unknown as Uint16Array), TypeError);
 });
 
 Deno.test('buffer: Buffer.write writes at offset', () => {
