@@ -6,7 +6,7 @@ import { createConfig } from '../../cts/src/config.ts';
 import { DepScanner } from '../../src/loader/dependencies.ts';
 import {
     analyzeRuntimeExports, DEFAULT_RUNTIME_EXPORT_COMPLETION_BINDING,
-    extractImports, mayCreateRuntimeExports,
+    extractImportRequests, requestSpecifiers,
 } from '../../cts/src/scan.ts';
 import { ImportScanner } from '../../cts/src/import-scanner.ts';
 import { LockStore } from '../../cts/src/lock.ts';
@@ -20,7 +20,7 @@ import { cacheFilename } from '../../cts/src/utils/misc.ts';
 
 const engine = import.meta.use('engine');
 
-Deno.test('ImportScanner primitive: oxc-first scan matches extractImports edges', () => {
+Deno.test('ImportScanner primitive: oxc-first scan matches fallback request specifiers', () => {
     const oxc = tryLoadOxc();
     ok(oxc, 'oxc extension required for this gate');
     const root = makePosixTempDir('import-scanner');
@@ -42,7 +42,7 @@ Deno.test('ImportScanner primitive: oxc-first scan matches extractImports edges'
         ok(deps.includes('./a.js'));
         ok(deps.includes('./b.js'));
         // require may or may not appear depending on oxc scan; sucrase path keeps it.
-        const sucrase = extractImports(source, true).sort();
+        const sucrase = requestSpecifiers(extractImportRequests(source, true)).sort();
         for (const d of deps) ok(sucrase.includes(d) || d.endsWith('.js'), `unexpected dep ${d}`);
         deepStrictEqual(
             deps.filter(d => d === './a.js' || d === './b.js'),
@@ -53,14 +53,14 @@ Deno.test('ImportScanner primitive: oxc-first scan matches extractImports edges'
     }
 });
 
-Deno.test('extractImports cooks string specifiers and only scans global require calls', () => {
+Deno.test('import scan cooks string specifiers and only scans global require calls', () => {
     const escaped = String.raw`
         import '\u002e/static.js';
         export * from "\x2e/export.js";
         import('\u{2e}/dynamic.js');
         require('.\x2fcommon.cjs');
     `;
-    deepStrictEqual(extractImports(escaped).sort(), [
+    deepStrictEqual(requestSpecifiers(extractImportRequests(escaped)).sort(), [
         './common.cjs',
         './dynamic.js',
         './export.js',
@@ -81,54 +81,54 @@ Deno.test('extractImports cooks string specifiers and only scans global require 
         }
         require('./global.js');
     `;
-    deepStrictEqual(extractImports(shadowed), ['./global.js']);
+    deepStrictEqual(requestSpecifiers(extractImportRequests(shadowed)), ['./global.js']);
 
-    deepStrictEqual(extractImports(`
+    deepStrictEqual(requestSpecifiers(extractImportRequests(`
         require('./top-level.js');
         const require = () => {};
-    `), []);
-    deepStrictEqual(extractImports(`
+    `)), []);
+    deepStrictEqual(requestSpecifiers(extractImportRequests(`
         import require from './loader.js';
         require('./local.js');
-    `), ['./loader.js']);
+    `)), ['./loader.js']);
 });
 
 Deno.test('runtime export capability follows lexical module and exports references', () => {
-    strictEqual(mayCreateRuntimeExports('exports.answer = 42;'), true);
-    strictEqual(mayCreateRuntimeExports('module.exports = { answer: 42 };'), true);
-    strictEqual(mayCreateRuntimeExports('function add(exports) { return exports.answer; }'), false);
-    strictEqual(mayCreateRuntimeExports('function read() { const module = {}; return module.id; }'), false);
-    strictEqual(mayCreateRuntimeExports('function read() { const module = {}; { return module.id; } }'), false);
-    strictEqual(mayCreateRuntimeExports('function read() { { var module = {}; } return module.id; }'), false);
-    strictEqual(mayCreateRuntimeExports('function read() { const module = {}; } module.id;'), true);
-    strictEqual(mayCreateRuntimeExports('const exports = {}; export const answer = exports.answer;'), false);
-    strictEqual(mayCreateRuntimeExports('const value = eval("exports.answer = 42");'), true);
-    strictEqual(mayCreateRuntimeExports('(eval)("exports.answer = 42");'), true);
-    strictEqual(mayCreateRuntimeExports('((eval))("exports.answer = 42");'), true);
-    strictEqual(mayCreateRuntimeExports('new (eval)("exports.answer = 42");'), false);
-    strictEqual(mayCreateRuntimeExports('new ((eval))("exports.answer = 42");'), false);
-    strictEqual(mayCreateRuntimeExports('(0, eval)("exports.answer = 42");'), false);
-    strictEqual(mayCreateRuntimeExports('eval?.("exports.answer = 42");'), false);
-    strictEqual(mayCreateRuntimeExports('function read(eval) { eval("exports.x = 1"); } const indirect = eval;'), false);
-    strictEqual(mayCreateRuntimeExports('const value = object.exports; export { value };'), false);
+    strictEqual(analyzeRuntimeExports('exports.answer = 42;').openExports, true);
+    strictEqual(analyzeRuntimeExports('module.exports = { answer: 42 };').openExports, true);
+    strictEqual(analyzeRuntimeExports('function add(exports) { return exports.answer; }').openExports, false);
+    strictEqual(analyzeRuntimeExports('function read() { const module = {}; return module.id; }').openExports, false);
+    strictEqual(analyzeRuntimeExports('function read() { const module = {}; { return module.id; } }').openExports, false);
+    strictEqual(analyzeRuntimeExports('function read() { { var module = {}; } return module.id; }').openExports, false);
+    strictEqual(analyzeRuntimeExports('function read() { const module = {}; } module.id;').openExports, true);
+    strictEqual(analyzeRuntimeExports('const exports = {}; export const answer = exports.answer;').openExports, false);
+    strictEqual(analyzeRuntimeExports('const value = eval("exports.answer = 42");').openExports, true);
+    strictEqual(analyzeRuntimeExports('(eval)("exports.answer = 42");').openExports, true);
+    strictEqual(analyzeRuntimeExports('((eval))("exports.answer = 42");').openExports, true);
+    strictEqual(analyzeRuntimeExports('new (eval)("exports.answer = 42");').openExports, false);
+    strictEqual(analyzeRuntimeExports('new ((eval))("exports.answer = 42");').openExports, false);
+    strictEqual(analyzeRuntimeExports('(0, eval)("exports.answer = 42");').openExports, false);
+    strictEqual(analyzeRuntimeExports('eval?.("exports.answer = 42");').openExports, false);
+    strictEqual(analyzeRuntimeExports('function read(eval) { eval("exports.x = 1"); } const indirect = eval;').openExports, false);
+    strictEqual(analyzeRuntimeExports('const value = object.exports; export { value };').openExports, false);
 });
 
 Deno.test('runtime export capability decodes escaped host and binding identifiers', () => {
-    strictEqual(mayCreateRuntimeExports('\\u0065xports.answer = 42;'), true);
-    strictEqual(mayCreateRuntimeExports('const \\u0065xports = {}; \\u0065xports.answer = 42;'), false);
-    strictEqual(mayCreateRuntimeExports('const \\u006dodule = {}; module.exports = 42;'), false);
-    strictEqual(mayCreateRuntimeExports('\\u0065val(\'exports.answer = 42\');'), true);
-    strictEqual(mayCreateRuntimeExports('const \\u0065val = () => {}; \\u0065val(\'exports.answer = 42\');'), false);
-    strictEqual(mayCreateRuntimeExports('exp\\u006frts.answer = 42;'), true);
-    strictEqual(mayCreateRuntimeExports('mod\\u0075le.exports = 42;'), true);
-    strictEqual(mayCreateRuntimeExports('const exp\\u006frts = {}; exp\\u006frts.answer = 42;'), false);
-    strictEqual(mayCreateRuntimeExports('const mod\\u0075le = {}; mod\\u0075le.exports = 42;'), false);
+    strictEqual(analyzeRuntimeExports('\\u0065xports.answer = 42;').openExports, true);
+    strictEqual(analyzeRuntimeExports('const \\u0065xports = {}; \\u0065xports.answer = 42;').openExports, false);
+    strictEqual(analyzeRuntimeExports('const \\u006dodule = {}; module.exports = 42;').openExports, false);
+    strictEqual(analyzeRuntimeExports('\\u0065val(\'exports.answer = 42\');').openExports, true);
+    strictEqual(analyzeRuntimeExports('const \\u0065val = () => {}; \\u0065val(\'exports.answer = 42\');').openExports, false);
+    strictEqual(analyzeRuntimeExports('exp\\u006frts.answer = 42;').openExports, true);
+    strictEqual(analyzeRuntimeExports('mod\\u0075le.exports = 42;').openExports, true);
+    strictEqual(analyzeRuntimeExports('const exp\\u006frts = {}; exp\\u006frts.answer = 42;').openExports, false);
+    strictEqual(analyzeRuntimeExports('const mod\\u0075le = {}; mod\\u0075le.exports = 42;').openExports, false);
 });
 
 Deno.test('runtime export capability respects declaration scopes for repeated names', () => {
-    strictEqual(mayCreateRuntimeExports('function read() { { let module = {}; module.exports = 1; } }'), false);
-    strictEqual(mayCreateRuntimeExports('function read() { { let module = {}; } module.exports = 1; }'), true);
-    strictEqual(mayCreateRuntimeExports('function read() { var exports = {}; } exports.answer = 42;'), true);
+    strictEqual(analyzeRuntimeExports('function read() { { let module = {}; module.exports = 1; } }').openExports, false);
+    strictEqual(analyzeRuntimeExports('function read() { { let module = {}; } module.exports = 1; }').openExports, true);
+    strictEqual(analyzeRuntimeExports('function read() { var exports = {}; } exports.answer = 42;').openExports, true);
 });
 
 Deno.test('runtime export analysis chooses a binding clear of original and emitted names', () => {
@@ -167,7 +167,7 @@ Deno.test('ImportScanner retains OXC runtime export facts when the completion na
 Deno.test('runtime export capability indexes scopes in large generated JavaScript', () => {
     const source = Array.from({ length: 1600 }, (_, index) =>
         `function read${index}() { const module = {}; return module.id; }`).join('\n');
-    strictEqual(mayCreateRuntimeExports(source), false);
+    strictEqual(analyzeRuntimeExports(source).openExports, false);
 });
 
 Deno.test('ImportScanner strict mode preserves parse failures', () => {

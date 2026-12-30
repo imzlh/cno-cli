@@ -3,7 +3,8 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makePosixTempDir } from '../_helpers/temp.ts';
 import {
-    extractImports,
+    extractImportRequests,
+    requestSpecifiers,
     isScannablePath,
     isTsLikePath,
     isWasmPath,
@@ -34,7 +35,7 @@ function sorted(values: string[]): string[] {
 }
 
 Deno.test('cts scan: extracts runtime imports and skips type-only references', () => {
-    const imports = extractImports(`
+    const imports = requestSpecifiers(extractImportRequests(`
         import './side-effect';
         import value, { named } from './value';
         import json from './config.json' with { type: 'json' };
@@ -53,7 +54,7 @@ Deno.test('cts scan: extracts runtime imports and skips type-only references', (
         const cjs = require('./cjs');
         const computedCjs = require('./prefix/' + name);
         const ignored = require(name);
-    `);
+    `));
 
     deepStrictEqual(sorted(imports), sorted([
         './side-effect',
@@ -71,14 +72,14 @@ Deno.test('cts scan: extracts runtime imports and skips type-only references', (
 });
 
 Deno.test('cts scan: dedupes imports and ignores invalid source', () => {
-    deepStrictEqual(extractImports('const x = 1;'), []);
-    deepStrictEqual(extractImports('import {'), []);
-    throws(() => extractImports('import {', true, true));
-    deepStrictEqual(extractImports(`
+    deepStrictEqual(requestSpecifiers(extractImportRequests('const x = 1;')), []);
+    deepStrictEqual(requestSpecifiers(extractImportRequests('import {')), []);
+    throws(() => requestSpecifiers(extractImportRequests('import {', true, true)));
+    deepStrictEqual(requestSpecifiers(extractImportRequests(`
         import './same';
         export * from './same';
         require('./same');
-    `), ['./same']);
+    `)), ['./same']);
 });
 
 Deno.test('cts scan: finds from-clause after a long named import list', () => {
@@ -87,7 +88,7 @@ Deno.test('cts scan: finds from-clause after a long named import list', () => {
     // pack edge table (compile then failed with "no static edge").
     const names = Array.from({ length: 50 }, (_, i) => `CODE_${i}`).join(', ');
     const source = `import { ${names} } from "./constants.js";\nimport { x } from "./errors.js";\n`;
-    deepStrictEqual(sorted(extractImports(source, false)), sorted([
+    deepStrictEqual(sorted(requestSpecifiers(extractImportRequests(source, false))), sorted([
         './constants.js',
         './errors.js',
     ]));
