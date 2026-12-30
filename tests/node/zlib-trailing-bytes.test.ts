@@ -1,89 +1,55 @@
 import { rejects, strictEqual, throws } from 'node:assert';
 import * as zlib from 'node:zlib';
+import { collectOutput } from '../_helpers/node-stream';
 
-// Trailing bytes after a complete gzip member. Node's member walk stops as soon as
-// the first byte after a finished member is NUL (`node_zlib.cc`: `next_in[0] != 0x00`)
-// and discards the whole remainder regardless of what it holds. cno previously
-// required *every* trailing byte to be zero, so NUL-padded gzip payloads that Node
-// decodes fine failed with `Z_DATA_ERROR: incorrect header check`.
+const first = zlib.gzipSync('AAA');
+const second = zlib.gzipSync('BBB');
+const padding = Buffer.from([0, 1, 2, 3]);
+const invalid = Buffer.from([1, 2, 3]);
 
-const A = zlib.gzipSync(Buffer.from('AAA'));
-const B = zlib.gzipSync(Buffer.from('BBB'));
-
-// Feeds discrete writes into a gunzip stream, stopping as soon as it ends or errors.
-function gunzipWrites(writes: Buffer[]): Promise<string> {
-    return new Promise((resolve, reject) => {
-        const z = zlib.createGunzip();
-        const chunks: Buffer[] = [];
-        let done = false;
-        z.on('data', (c: Buffer) => chunks.push(c));
-        z.on('end', () => { if (!done) { done = true; resolve(Buffer.concat(chunks).toString()); } });
-        z.on('error', (e: Error) => { if (!done) { done = true; reject(e); } });
-        (async () => {
-            for (const w of writes) {
-                if (done) return;
-                z.write(w);
-                await new Promise((r) => setTimeout(r, 5));
-            }
-            if (!done) z.end();
-        })();
-    });
+async function gunzipWrites(writes: Buffer[]): Promise<string> {
+    const stream = zlib.createGunzip();
+    const output = collectOutput(stream);
+    let index = 0;
+    function writeNext(error?: Error | null): void {
+        if (error || stream.destroyed || stream.readableEnded) return;
+        if (index === writes.length) stream.end();
+        else stream.write(writes[index++], writeNext);
+    }
+    writeNext();
+    return (await output).toString();
 }
 
-Deno.test('zlib: gunzipSync ignores non-zero trailing bytes after a NUL', () => {
-    // [0, 1, 2, 3]: first byte NUL, rest non-zero. Node yields 'AAA'.
-    strictEqual(zlib.gunzipSync(Buffer.concat([A, Buffer.from([0, 1, 2, 3])])).toString(), 'AAA');
-    strictEqual(zlib.unzipSync(Buffer.concat([A, Buffer.from([0, 1, 2, 3])])).toString(), 'AAA');
+Deno.test('zlib: only a leading NUL in the trailer stops the gzip member walk', () => {
+    for (const decode of [zlib.gunzipSync, zlib.unzipSync]) {
+        strictEqual(decode(Buffer.concat([first, second])).toString(), 'AAABBB');
+        strictEqual(decode(Buffer.concat([first, padding])).toString(), 'AAA');
+        for (const size of [1, 4]) {
+            strictEqual(decode(Buffer.concat([first, Buffer.alloc(size), second])).toString(), 'AAA');
+        }
+        throws(() => decode(Buffer.concat([first, invalid])), { code: 'Z_DATA_ERROR' });
+    }
 });
 
-Deno.test('zlib: a NUL after a member discards even a valid following member', () => {
-    // The NUL terminates the walk, so B is dropped rather than decoded.
-    strictEqual(zlib.gunzipSync(Buffer.concat([A, Buffer.from([0]), B])).toString(), 'AAA');
-    strictEqual(zlib.gunzipSync(Buffer.concat([A, Buffer.alloc(4), B])).toString(), 'AAA');
-});
-
-Deno.test('zlib: adjacent gzip members still both decode', () => {
-    // No NUL separator, so the walk continues into B.
-    strictEqual(zlib.gunzipSync(Buffer.concat([A, B])).toString(), 'AAABBB');
-    strictEqual(zlib.unzipSync(Buffer.concat([A, B])).toString(), 'AAABBB');
-});
-
-Deno.test('zlib: non-zero trailing bytes are still an error', () => {
-    // First trailing byte non-zero: Node treats it as a new member and fails.
-    throws(() => zlib.gunzipSync(Buffer.concat([A, Buffer.from([1, 2, 3])])), { code: 'Z_DATA_ERROR' });
-});
-
-Deno.test('zlib: gunzip stream ignores trailing bytes after a NUL', async () => {
-    strictEqual(await gunzipWrites([A, Buffer.from([0, 1, 2, 3])]), 'AAA');
-    strictEqual(await gunzipWrites([Buffer.concat([A, Buffer.from([0]), B])]), 'AAA');
-});
-
-Deno.test('zlib: gunzip stream drops later chunks once a NUL closed the stream', async () => {
-    // The discard spans write boundaries: B arrives in its own chunk and is dropped.
-    strictEqual(await gunzipWrites([A, Buffer.from([0]), B]), 'AAA');
-    strictEqual(await gunzipWrites([A, Buffer.alloc(4), Buffer.alloc(4)]), 'AAA');
-});
-
-Deno.test('zlib: gunzip stream still decodes adjacent members across writes', async () => {
-    strictEqual(await gunzipWrites([A, B]), 'AAABBB');
-});
-
-Deno.test('zlib: gunzip stream still rejects non-zero trailing bytes', async () => {
-    await rejects(gunzipWrites([A, Buffer.from([1, 2, 3])]), { code: 'Z_DATA_ERROR' });
+Deno.test('zlib: gunzip honors padding across completed writes', async () => {
+    strictEqual(await gunzipWrites([first, second]), 'AAABBB');
+    strictEqual(await gunzipWrites([first, padding]), 'AAA');
+    strictEqual(await gunzipWrites([Buffer.concat([first, Buffer.from([0]), second])]), 'AAA');
+    strictEqual(await gunzipWrites([first, Buffer.from([0]), second]), 'AAA');
+    strictEqual(await gunzipWrites([first, Buffer.alloc(4), Buffer.alloc(4)]), 'AAA');
+    await rejects(gunzipWrites([first, invalid]), { code: 'Z_DATA_ERROR' });
 });
 
 Deno.test('zlib: truncated input is still reported, not treated as padding', async () => {
-    // Guards the fix against over-accepting: these must all stay errors.
-    throws(() => zlib.gunzipSync(A.subarray(0, A.length - 3)), { code: 'Z_BUF_ERROR' });
-    await rejects(gunzipWrites([A.subarray(0, A.length - 3)]), { code: 'Z_BUF_ERROR' });
-    // A truncated second member after a NUL is discarded, matching Node.
-    strictEqual(zlib.gunzipSync(Buffer.concat([A, Buffer.alloc(2), B.subarray(0, 8)])).toString(), 'AAA');
-    // A truncated second member with no NUL separator is an error.
-    await rejects(gunzipWrites([A, B.subarray(0, 8)]), { code: 'Z_BUF_ERROR' });
+    const truncated = first.subarray(0, -3);
+    const header = second.subarray(0, 8);
+    throws(() => zlib.gunzipSync(truncated), { code: 'Z_BUF_ERROR' });
+    await rejects(gunzipWrites([truncated]), { code: 'Z_BUF_ERROR' });
+    strictEqual(zlib.gunzipSync(Buffer.concat([first, Buffer.alloc(2), header])).toString(), 'AAA');
+    await rejects(gunzipWrites([first, header]), { code: 'Z_BUF_ERROR' });
 });
 
 Deno.test('zlib: a leading NUL is not padding and must still fail', async () => {
-    // trailingIsPadding must only apply *after* a finished member.
-    await rejects(gunzipWrites([Buffer.from([0]), A]), { code: 'Z_DATA_ERROR' });
+    await rejects(gunzipWrites([Buffer.from([0]), first]), { code: 'Z_DATA_ERROR' });
     throws(() => zlib.gunzipSync(Buffer.alloc(16)), { code: 'Z_DATA_ERROR' });
 });

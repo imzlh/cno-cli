@@ -20,21 +20,22 @@ async function withDeadline<T>(promise: Promise<T>): Promise<T> {
     }
 }
 
-Deno.test('timers/promises: return waits for a pending next and releases its abort listener', async () => {
-    const ac = new AbortController();
-    const iterator = setInterval(1, 'tick', { signal: ac.signal });
-    try {
-        const next = iterator.next();
-        const returned = iterator.return!();
-        const results = await withDeadline(Promise.all([next, returned]));
-        deepStrictEqual(results, [
-            { done: false, value: 'tick' },
-            { done: true, value: undefined },
-        ]);
-        strictEqual(getEventListeners(ac.signal, 'abort').length, 0);
-        deepStrictEqual(await iterator.next(), { done: true, value: undefined });
-    } finally {
-        ac.abort();
+Deno.test('timers/promises: return drains pending next calls and releases its abort listener', async () => {
+    for (const count of [1, 2]) {
+        const controller = new AbortController();
+        const iterator = setInterval(1, 'tick', { signal: controller.signal });
+        try {
+            const pending = Array.from({ length: count }, () => iterator.next());
+            const results = await withDeadline(Promise.all([...pending, iterator.return!()]));
+            deepStrictEqual(results, [
+                ...pending.map(() => ({ done: false, value: 'tick' })),
+                { done: true, value: undefined },
+            ]);
+            strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
+            deepStrictEqual(await iterator.next(), { done: true, value: undefined });
+        } finally {
+            controller.abort();
+        }
     }
 });
 
@@ -49,24 +50,6 @@ Deno.test('timers/promises: throw settles after a pending next and releases its 
         deepStrictEqual(result, { done: false, value: 'tick' });
         strictEqual(getEventListeners(ac.signal, 'abort').length, 0);
         deepStrictEqual(await iterator.next(), { done: true, value: undefined });
-    } finally {
-        ac.abort();
-    }
-});
-
-Deno.test('timers/promises: concurrent next calls drain before return without stranding a timer', async () => {
-    const ac = new AbortController();
-    const iterator = setInterval(1, 'tick', { signal: ac.signal });
-    try {
-        const first = iterator.next();
-        const second = iterator.next();
-        const returned = iterator.return!();
-        deepStrictEqual(await withDeadline(Promise.all([first, second, returned])), [
-            { done: false, value: 'tick' },
-            { done: false, value: 'tick' },
-            { done: true, value: undefined },
-        ]);
-        strictEqual(getEventListeners(ac.signal, 'abort').length, 0);
     } finally {
         ac.abort();
     }
