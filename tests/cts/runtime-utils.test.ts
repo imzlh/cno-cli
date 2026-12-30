@@ -175,20 +175,9 @@ Deno.test('cno utils args: eval metadata preserves exact Node execArgv spelling'
     }
 });
 
-// cno/src/utils/path.ts is the NATIVE path layer (systemPathSplit is
-// `isPosixCompatible ? '/' : '\\'`), distinct from cts/src/utils/path.ts which is
-// the POSIX-internal layer. Asserting '/' here was a TEST BUG: it hardcoded the
-// POSIX branch of a deliberately platform-dependent constant, so it could only
-// ever pass on POSIX. Measured on Windows 11 (cno run):
-//   systemPathSplit -> "\\"   normalize('C:/a/./b/../c') -> "C:\\a\\c"
-//   join('C:/tmp','a','..','b') -> "C:\\tmp\\b"
-// dirname()/getExtension() are separator-agnostic (they scan for both / and \),
-// so those expectations are platform-independent and unchanged.
 Deno.test('cno utils path: normalize join dirname and extension cover common paths', () => {
     strictEqual(systemPathSplit, isPosixCompatible ? '/' : '\\');
     strictEqual(toPosixPath('a\\b\\c'), 'a/b/c');
-    // Use a drive-absolute path on Windows: a driveless rooted path hits a
-    // separate known bug (see the root-preservation test below).
     strictEqual(
         normalize(isPosixCompatible ? '/a/./b/../c' : 'C:/a/./b/../c'),
         isPosixCompatible ? '/a/c' : 'C:\\a\\c',
