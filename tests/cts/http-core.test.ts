@@ -465,6 +465,52 @@ Deno.test('http h1: client request drains StreamPoll with chunked framing', asyn
     ok(wire.endsWith('2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n'));
 });
 
+Deno.test('http h1: request framing accepts only one unambiguous chunked coding', async () => {
+    const cases: Array<{ headers: [string, string][]; accepted: boolean }> = [
+        { headers: [['Transfer-Encoding', 'chunked']], accepted: true },
+        { headers: [['tRaNsFeR-eNcOdInG', '  ChUnKeD  ']], accepted: true },
+        ...['gzip, chunked', 'chunked, gzip', 'chunked, chunked', '', ',chunked', 'chunked,']
+            .map(value => ({ headers: [['Transfer-Encoding', value] as [string, string]], accepted: false })),
+        { headers: [['Transfer-Encoding', 'chunked'], ['Transfer-Encoding', 'chunked']], accepted: false },
+        { headers: [['Transfer-Encoding', 'chunked'], ['Content-Length', '0']], accepted: false },
+    ];
+    for (const { headers, accepted } of cases) {
+        const client = await fakeH1Client();
+        try {
+            const response = h1.client.request(client.connection, {
+                method: 'POST', url: '/upload', headers: [['host', 'example.test'], ...headers],
+                httpVersion: '1.1', body: async () => null,
+            });
+            if (accepted) {
+                strictEqual((await response).status, 200);
+                ok(dec(concat(client.writes)).endsWith('0\r\n\r\n'));
+            } else {
+                await rejects(response, /Transfer-Encoding/);
+                strictEqual(client.writes.length, 0);
+            }
+        } finally {
+            client.connection.close();
+        }
+
+        const head = headers.map(([name, value]) => `${name}: ${value}\r\n`).join('');
+        const server = fakeH1Server(`POST / HTTP/1.1\r\nHost: local\r\n${head}\r\n0\r\n\r\n`);
+        let dispatched = false;
+        try {
+            const handling = server.connection.handleRequest(async () => { dispatched = true; });
+            const keepAlive = await handling.catch(error => {
+                if (accepted) throw new Error(`Accepted transfer coding failed: ${JSON.stringify(head)}`, { cause: error });
+                ok(error instanceof Error && /^Parse error:/.test(error.message), head);
+                return false;
+            });
+            strictEqual(keepAlive, accepted, head);
+            strictEqual(dispatched, accepted, head);
+            ok(dec(concat(server.writes)).startsWith(accepted ? 'HTTP/1.1 200 OK\r\n' : 'HTTP/1.1 400 Bad Request\r\n'), head);
+        } finally {
+            server.connection.close();
+        }
+    }
+});
+
 Deno.test('http h1: ProtocolStream sends request data and validates Content-Length', async () => {
     const { connection, writes } = await fakeH1Client();
     const stream = connection.createStream();
