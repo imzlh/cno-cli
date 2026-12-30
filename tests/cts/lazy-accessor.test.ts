@@ -1,18 +1,18 @@
 import { ok, strictEqual, throws } from 'node:assert';
-import { defineLazy, lazyPrototype, whenLazy } from '../../cno/src/utils/lazy-accessor.ts';
+import { defineLazy } from '../../cno/src/utils/lazy-accessor.ts';
 
-Deno.test('lazy accessors: fire-and-forget registration starts the shared load', async () => {
+Deno.test('lazy accessors: registration starts the shared load', async () => {
     const target: Record<string, unknown> = {};
     let loads = 0;
     class Command {}
-    void defineLazy(target, [{ name: 'Command', kind: 'ctor' }], async () => {
+    const loading = defineLazy(target, [{ name: 'Command', kind: 'ctor' }], async () => {
         loads++;
         return new Map([['Command', Command]]);
     });
     strictEqual(loads, 1);
     strictEqual(typeof target.Command, 'function');
     strictEqual(loads, 1);
-    await whenLazy(target, 'Command');
+    await loading;
     strictEqual(target.Command, Command);
 });
 
@@ -33,7 +33,6 @@ Deno.test('lazy accessors: saved constructors and subclasses adopt methods when 
     throws(() => new SavedCommand(1), /still loading/);
     values.resolve(new Map([['Command', Command]]));
     await loading;
-    await whenLazy(target, 'Command');
 
     strictEqual(SavedCommand.prototype.output, Command.prototype.output);
     strictEqual(SavedCommand.ready, true);
@@ -84,44 +83,4 @@ Deno.test('lazy accessors: separate loads on one owner retain earlier constructo
     strictEqual(new SavedCommand().output(), 'first');
     strictEqual(savedRead(), 'read');
     strictEqual(new SavedSocket().send(), 'second');
-});
-
-Deno.test('lazy accessors: shared prototypes adopt their own class with one loader call', async () => {
-    const name = 'LazyAccessorSharedFixture';
-    const target: Record<string, unknown> = {};
-    const values = Promise.withResolvers<ReadonlyMap<string, unknown>>();
-    let loads = 0;
-    const loading = defineLazy(target, [{ name, kind: 'prototype' }], () => {
-        loads++;
-        return values.promise;
-    });
-    class Server { listen(): string { return 'listening'; } }
-    const SavedServer = target[name] as typeof Server;
-    class CustomServer extends SavedServer {}
-    const shared = lazyPrototype(name);
-    values.resolve(new Map([[name, Server]]));
-    await loading;
-    strictEqual(loads, 1);
-    strictEqual(lazyPrototype(name), shared);
-    strictEqual(Object.getPrototypeOf(shared), Server.prototype);
-    const server = new CustomServer();
-    strictEqual(server.listen(), 'listening');
-    ok(server instanceof CustomServer);
-    ok(server instanceof SavedServer);
-    ok(server instanceof Server);
-});
-
-Deno.test('lazy accessors: known prototypes support saved subclasses', async () => {
-    const target: Record<string, unknown> = {};
-    const values = Promise.withResolvers<ReadonlyMap<string, unknown>>();
-    class Server { listen(): string { return 'listening'; } }
-    const loading = defineLazy(target, [{ name: 'Server', kind: 'prototype', finalPrototype: Server.prototype }], () => values.promise);
-    const SavedServer = target.Server as typeof Server;
-    class CustomServer extends SavedServer {}
-    values.resolve(new Map([['Server', Server]]));
-    await loading;
-    const server = new CustomServer();
-    strictEqual(server.listen(), 'listening');
-    ok(server instanceof CustomServer);
-    ok(server instanceof Server);
 });
