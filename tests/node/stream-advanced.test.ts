@@ -2,6 +2,7 @@ import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
 import { once } from 'node:events';
 import { Stream, Readable, Writable, Duplex, Transform, PassThrough, pipeline, compose, getDefaultHighWaterMark, setDefaultHighWaterMark, isDisturbed, isReadable } from 'node:stream';
 import { setImmediate as nextTurn } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
 import { collectOutput } from '../_helpers/node-stream';
 import { withTimeout } from '../_helpers/timeout';
 
@@ -866,6 +867,35 @@ Deno.test('stream upstream: Writable validates chunks and counts queued bytes', 
         () => objectWritable.write(null),
         (error: unknown) => error instanceof TypeError && Reflect.get(error, 'code') === 'ERR_STREAM_NULL_VALUES',
     );
+
+    const views = runInNewContext(`([
+        new Uint8Array(new ArrayBuffer(6), 1, 3),
+        new Uint16Array(new ArrayBuffer(8), 2, 2),
+        new DataView(new ArrayBuffer(6), 1, 3),
+    ])`) as ArrayBufferView[];
+    if (typeof SharedArrayBuffer === 'function') {
+        views.push(new Uint8Array(new SharedArrayBuffer(6), 1, 3));
+    }
+    const received: Buffer[] = [];
+    const destination = new Writable({
+        write(chunk, _encoding, callback) { received.push(chunk); callback(); },
+    });
+    try {
+        for (const view of views) {
+            const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+            bytes.fill(1);
+            destination.write(view);
+            const chunk = received.at(-1)!;
+            strictEqual(chunk.buffer, view.buffer);
+            strictEqual(chunk.byteOffset, view.byteOffset);
+            strictEqual(chunk.byteLength, view.byteLength);
+            bytes[0] = 2;
+            strictEqual(chunk[0], 2);
+        }
+        strictEqual(received.length, views.length);
+    } finally {
+        destination.destroy();
+    }
 });
 
 Deno.test("stream: 'readable' can prepend text without disturbing a split UTF-8 sequence", async () => {
