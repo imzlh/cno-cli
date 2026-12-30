@@ -182,6 +182,13 @@ jobs:
           cmake --build build --config Release --target evaluation_test 2>&1 | tee evaluation-build.log
           ctest --test-dir build -C Release -R '^evaluation_test$' --no-tests=error --output-on-failure 2>&1 | tee evaluation-test.log
 
+      - name: Check native targeted signal delivery
+        if: inputs.run-tests && runner.os != 'Windows'
+        shell: bash
+        run: |
+          cmake --build build --config Release --target signal_ingress_overflow_test 2>&1 | tee signal-ingress-build.log
+          ctest --test-dir build -C Release -R '^signal_ingress_overflow_test$' --no-tests=error --output-on-failure 2>&1 | tee signal-ingress-test.log
+
       - name: Check native FIFO cancellation
         if: inputs.run-tests && runner.os == 'Linux'
         shell: bash

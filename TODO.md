@@ -2,6 +2,16 @@
 
 ## Maintenance update (2026-12-30)
 
+- Unix targeted signal ingress now retains a coalesced delivery when the loop
+  signal pipe is full, keeping suspended Evaluation cancellation from losing
+  its loop-side notification. Pending state uses existing private handle slots;
+  stop/close balance counters, and fork resets/rebuilds under the signal lock.
+  The old implementation fails the overflow regression. Final native overflow
+  and Evaluation targets pass three serial runs each, including repeated
+  ingress, stop/restart, real child fork and pending close. Rebuilt staged
+  REPL/signal files pass 2/2 (7 cases), and 10 focused CI checks pass. CI now
+  gates the native regression on non-Windows platforms; macOS/BSD and remote
+  CI execution remain unverified by this Linux/musl validation.
 - Windows filesystem watcher recursion now survives IOCP rearming and a
   recursive→nonrecursive restart: it stores the public start option separately
   from `UV_HANDLE_ACTIVE` (`4`). The Windows native regression covers
