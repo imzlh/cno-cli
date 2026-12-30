@@ -19,12 +19,6 @@ interface AnnotationEdit {
     replacement: string;
 }
 
-export interface StripResult {
-    text: string;
-    /** Number of annotations removed; 0 means the text was already clean. */
-    removed: number;
-}
-
 function annotationEdits(text: string, lang: string): AnnotationEdit[] {
     if (text.indexOf('sourceMappingURL') === -1) return [];
 
