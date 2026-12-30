@@ -635,10 +635,20 @@ itself; keep unsupported boundaries explicit.
   for 0400/0200 reader/writer FIFOs with unchanged, unlinked or replaced paths.
   Descriptor cleanup, restored signal masks and pool reuse pass without the
   rescue endpoint on Alpine/musl.
-  The rebuilt Worker/filesystem group passes 4/4 files (88 cases); four related
-  native targets pass three serial runs each. Reservation-failure/timed-out
-  pathname fallback, glibc, macOS/BSD execution, and explicit io_uring behavior
-  remain unverified, so this is not yet a general cancellation guarantee.
+  POSIX async opens now explicitly select the fork's thread-pool entry point,
+  including when an embedder enables SQPOLL. Separate native lanes verify that
+  ordinary opens actually use io_uring while asyncfs retains thread-pool
+  interruption; default and SQPOLL cancellation, path replacement and pool
+  reuse each pass three serial local Linux/musl runs. CI includes the optional
+  SQPOLL lane and skips it only when the ring backend is unavailable.
+  All six related native targets pass three serial runs each. Rebuilt filesystem
+  files pass 2/2 (52 cases), and the blocked-FIFO Worker regression passes in
+  isolation. The full Worker file still fails busy-exit-listener termination,
+  also reproduced with the pre-policy executable. Its pending-TLA case failed
+  in the group but passes in isolation. Reservation-failure/timed-out
+  pathname fallback, glibc, macOS/BSD execution, and interruption of opens that
+  remain on io_uring are unverified, so this is not yet a general cancellation
+  guarantee.
 
 - [x] Forward direct `SIGTERM` from `cno task` to its spawned runtime.
   `runTaskChild()` installs a SIGTERM guard, forwards to the direct child, and
