@@ -2,6 +2,20 @@
 
 ## Maintenance update (2026-12-30)
 
+- Windows filesystem watcher recursion now survives IOCP rearming and a
+  recursive→nonrecursive restart: it stores the public start option separately
+  from `UV_HANDLE_ACTIVE` (`4`). The Windows native regression covers
+  nonrecursive, recursive and restarted nonrecursive delivery. Windows libuv
+  plus the complete native regression translation unit compile with MinGW;
+  the existing native watcher gate still runs on every CI platform. Wine 11.21
+  did not deliver the recursive event for a pre-existing nested directory. A
+  temporary Wine `ReadDirectoryChangesW` interception forwarded real requests
+  and proved six before/after rearm values (the old source mis-submits twice;
+  fixed source passes three serial runs). Linux watcher tests pass three serial
+  runs, public
+  fs-watch files pass 2/2 (30 cases), and 10 focused CI checks pass. Native
+  Windows runtime acceptance remains outstanding; the Wine argument probe is
+  not claimed as Windows subtree-delivery acceptance.
 - Linux asynchronous open now scopes the reserved interrupt signal to its
   operation and restores the pool worker's prior mask. Earlier work callbacks
   can no longer force FIFO teardown onto pathname wakeup by blocking that signal.
