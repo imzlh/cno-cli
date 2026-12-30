@@ -39,17 +39,21 @@ Deno.test('evaluator: a non-persisted script is consumed by its first run', asyn
     ok(second.exceptionDetails, 'a consumed scriptId must not run twice');
 });
 
-Deno.test('evaluator: repeated compiles do not grow the script table without bound', () => {
+Deno.test('evaluator: repeated compiles evict the oldest persisted scripts', async () => {
     const { evaluator } = newEvaluator();
-    // CDP has no releaseScript command, so persisted compiled modules need a bounded cache.
-    const ids = new Set<string>();
-    for (let i = 0; i < 400; i++) {
-        const compiled = compile(evaluator, `${i} + 1`);
-        if (compiled.scriptId) ids.add(compiled.scriptId);
+    const ids = Array.from({ length: 400 }, (_entry, index) => {
+        const { scriptId } = compile(evaluator, `${index} + 1`);
+        ok(scriptId, 'every compile must succeed');
+        return scriptId;
+    });
+    strictEqual(new Set(ids).size, 400, 'every compile must get its own id');
+    const evicted = await evaluator.runScript({ scriptId: ids[143] });
+    strictEqual(evicted.exceptionDetails?.text, `unknown scriptId: ${ids[143]}`);
+    for (const index of [144, 399]) {
+        const retained = await evaluator.runScript({ scriptId: ids[index] });
+        strictEqual(retained.exceptionDetails, undefined);
+        strictEqual(retained.result.value, index + 1);
     }
-    strictEqual(ids.size, 400, 'every compile must get its own id');
-    const live = evaluator.compiledScriptCount();
-    ok(live <= 256, `compiled scripts must be bounded, held ${live} after 400 compiles`);
 });
 
 // ------------------------------------------------- released-handle contract

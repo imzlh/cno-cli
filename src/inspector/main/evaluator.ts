@@ -175,11 +175,6 @@ export class Evaluator {
 		return this.errorResult(new Error(`Cannot run script while paused: ${q.scriptId}`))
 	}
 
-	/** Retained compiled-script count. For tests asserting the table stays bounded. */
-	compiledScriptCount(): number {
-		return this.compiledScripts.size
-	}
-
 	/** Resolve a CDP CallArgument to a real JS value (objectId / unserializable / literal). */
 	resolveArgument(a: RpcCallArgument): unknown {
 		if (a.objectId) return this.serializer.resolve(a.objectId)
