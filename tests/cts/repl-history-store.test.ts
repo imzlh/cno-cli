@@ -101,7 +101,9 @@ Deno.test('HistoryStore: indexed history reloads and prunes across reopen', asyn
             database.exec(`
                 CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, line TEXT NOT NULL, ts INTEGER NOT NULL);
                 CREATE INDEX history_id_desc ON history(id DESC);
-                INSERT INTO history(line, ts) VALUES('1', 1), ('2', 2), ('3', 3), ('4', 4);
+                INSERT INTO history(id, line, ts) VALUES
+                    (-100, 'old negative', 0), (-7, '1', 1), (0, 'old zero', 0),
+                    (3, '2', 2), (19, '3', 3), (500, '4', 4);
             `);
         } finally {
             database.close();

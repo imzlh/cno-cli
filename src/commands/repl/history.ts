@@ -132,12 +132,9 @@ export class HistoryStore {
     #pruneDb(): void {
         if (!this.#db) return;
         try {
-            // Nested SELECT required: SQLite rejects DELETE…ORDER BY LIMIT directly.
             this.#db.exec(
-                `DELETE FROM history WHERE id NOT IN (
-                    SELECT id FROM (
-                        SELECT id FROM history ORDER BY id DESC LIMIT ${this.#limit}
-                    )
+                `DELETE FROM history WHERE id <= (
+                    SELECT id FROM history ORDER BY id DESC LIMIT 1 OFFSET ${this.#limit}
                 )`,
             );
         } catch { /* best-effort */ }
