@@ -1,4 +1,5 @@
 import { ok, rejects, strictEqual, throws } from 'node:assert';
+import { watch as watchNodeFs } from 'node:fs';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { withTempDir } from '../_helpers/temp.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
@@ -142,6 +143,82 @@ Deno.test({ name: 'deno fs upstream: watchFs reports create and remove kinds', t
     });
 });
 
+Deno.test({ name: 'deno fs: watchFs preserves queued Linux event kinds beside Node watchers', ignore: Deno.build.os !== 'linux', timeout: 10000 }, async () => {
+    await withTempDir('deno-watchfs-history', async root => {
+        const transient = join(root, 'transient.txt');
+        const recreated = join(root, 'recreated.txt');
+        const original = join(root, 'original.txt');
+        const renamed = join(root, 'renamed.txt');
+        const barrier = join(root, 'history-barrier.txt');
+        Deno.writeTextFileSync(recreated, 'before');
+        Deno.writeTextFileSync(original, 'before');
+        const nodeEvents: Array<{ kind: string; name: string | null }> = [];
+        const nodeBarrier = Promise.withResolvers<void>();
+        const legacy = watchNodeFs(root, (kind, filename) => {
+            const name = filename === null ? null : filename.toString();
+            nodeEvents.push({ kind, name });
+            if (name === basename(barrier)) nodeBarrier.resolve();
+        });
+        legacy.once('error', nodeBarrier.reject);
+        try {
+            await withWatcher(Deno.watchFs(root, { recursive: false }), join(root, 'watch-ready'), async watcher => {
+                Deno.writeTextFileSync(transient, 'transient');
+                Deno.removeSync(transient);
+                Deno.removeSync(recreated);
+                Deno.writeTextFileSync(recreated, 'after');
+                Deno.renameSync(original, renamed);
+                Deno.writeTextFileSync(barrier, 'barrier');
+                const [seen] = await Promise.all([
+                    eventsThrough(watcher, basename(barrier)),
+                    withTimeout(nodeBarrier.promise, 3000, 'Node watcher barrier'),
+                ]);
+                const expectations: Array<[string, Deno.FsEvent['kind'][]]> = [
+                    [transient, ['create', 'modify', 'remove']],
+                    [recreated, ['remove', 'create', 'modify']],
+                    [original, ['rename']],
+                    [renamed, ['rename']],
+                ];
+                for (const [path, expected] of expectations) {
+                    const kinds = seen.filter(event => event.paths.includes(path)).map(event => event.kind);
+                    let matched = 0;
+                    for (const kind of kinds) {
+                        if (kind === expected[matched]) matched++;
+                    }
+                    strictEqual(matched, expected.length, `${basename(path)} event order: ${kinds.join(',')}`);
+                }
+                ok(nodeEvents.every(event => event.kind === 'rename' || event.kind === 'change'));
+                ok(nodeEvents.some(event => event.name === basename(transient) && event.kind === 'rename'));
+                ok(nodeEvents.some(event => event.name === basename(transient) && event.kind === 'change'));
+            });
+        } finally {
+            legacy.close();
+        }
+    });
+});
+
+Deno.test({ name: 'deno fs upstream: recursive watchFs replaces moved-out directory subscriptions', ignore: Deno.build.os !== 'linux', timeout: 10000 }, async () => {
+    await withTempDir('deno-watchfs-directory-history', async temporary => {
+        const root = join(temporary, 'watched');
+        const nested = join(root, 'nested');
+        const moved = join(temporary, 'moved-out');
+        Deno.mkdirSync(nested, { recursive: true });
+        await withWatcher(Deno.watchFs(root), join(nested, 'watch-ready'), async watcher => {
+            Deno.renameSync(nested, moved);
+            Deno.mkdirSync(nested);
+            Deno.writeTextFileSync(join(root, 'parent-barrier.txt'), 'barrier');
+            await eventsThrough(watcher, 'parent-barrier.txt');
+
+            const visible = join(nested, 'replacement-child.txt');
+            Deno.writeTextFileSync(join(moved, 'detached-child.txt'), 'outside');
+            Deno.writeTextFileSync(visible, 'inside');
+            Deno.writeTextFileSync(join(nested, 'replacement-barrier.txt'), 'barrier');
+            const seen = await eventsThrough(watcher, 'replacement-barrier.txt');
+            ok(seen.some(event => event.paths.includes(visible) && event.kind === 'create'));
+            ok(seen.every(event => event.paths.every(path => basename(path) !== 'detached-child.txt')));
+        });
+    });
+});
+
 Deno.test({ name: 'deno fs upstream: watchFs supports multiple roots and iterator return', timeout: 10000 }, async () => {
     await withTempDir('deno-watchfs-multi', async (root) => {
         const file = join(root, 'watched.txt');
@@ -162,7 +239,7 @@ Deno.test({ name: 'deno fs upstream: watchFs supports multiple roots and iterato
 
             Deno.removeSync(file);
             const removed = await nextMatchingEvent(
-                watcher, event => event.paths.includes(file), 3000, 'file watcher did not report removal',
+                watcher, event => event.kind === 'remove' && event.paths.includes(file), 3000, 'file watcher did not report removal',
             );
             strictEqual(removed.kind, 'remove');
             strictEqual(removed.paths[0], file);
@@ -208,8 +285,10 @@ Deno.test({ name: 'deno fs upstream: watchFs handles delayed events and terminal
             emit: Parameters<typeof fswatch.watch>[1],
             _recursive?: boolean,
             errorCallback?: ErrorCallback,
+            detailed?: boolean,
         ): ReturnType<typeof fswatch.watch> => {
             if (!errorCallback) throw new Error('Deno.watchFs did not provide the native error callback');
+            strictEqual(detailed, true);
             const nativeWatcher = {
                 emit,
                 closeCalls: 0,
@@ -248,6 +327,41 @@ Deno.test({ name: 'deno fs upstream: watchFs handles delayed events and terminal
                 strictEqual((await nextEvent(delayed)).kind, 'create');
                 nativeWatchers[2]!.emit('child.txt', 'change');
                 strictEqual((await nextEvent(delayed)).paths[0], join(nested, 'child.txt'));
+
+                const {
+                    CREATE: createDetail, REMOVE: removeDetail,
+                    MOVE_FROM: moveFromDetail, MOVE_TO: moveToDetail,
+                    MODIFY: modifyDetail, DIRECTORY: directoryDetail, SELF: selfDetail,
+                } = fswatch;
+                nativeWatchers[0]!.emit(basename(root), 'change', modifyDetail | selfDetail);
+                const self = await nextEvent(delayed);
+                strictEqual(self.kind, 'modify');
+                strictEqual(self.paths[0], root);
+                for (const [event, detail, kind] of [
+                    ['rename', createDetail, 'create'],
+                    ['change', modifyDetail, 'modify'],
+                    ['rename', removeDetail, 'remove'],
+                    ['rename', moveFromDetail, 'rename'],
+                    ['rename', moveToDetail, 'rename'],
+                ] as const) {
+                    nativeWatchers[0]!.emit('transient.txt', event, detail);
+                    const observed = await nextEvent(delayed);
+                    strictEqual(observed.kind, kind);
+                    strictEqual(observed.paths[0], transient);
+                }
+
+                Deno.removeSync(nested);
+                Deno.mkdirSync(nested);
+                nativeWatchers[0]!.emit('nested', 'rename', removeDetail | directoryDetail);
+                strictEqual((await nextEvent(delayed)).kind, 'remove');
+                strictEqual(nativeWatchers[2]!.closeCalls, 1);
+                nativeWatchers[0]!.emit('nested', 'rename', createDetail | directoryDetail);
+                strictEqual((await nextEvent(delayed)).kind, 'create');
+                nativeWatchers[2]!.emit('detached-child.txt', 'change', modifyDetail);
+                nativeWatchers[3]!.emit('replacement.txt', 'rename', createDetail);
+                const replacement = await nextEvent(delayed);
+                strictEqual(replacement.kind, 'create');
+                strictEqual(replacement.paths[0], join(nested, 'replacement.txt'));
             } finally {
                 delayed.close();
             }

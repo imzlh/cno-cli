@@ -196,6 +196,13 @@ jobs:
           cmake --build build --config Release --target process_runtime_test 2>&1 | tee process-build.log
           ctest --test-dir build -C Release -R '^process_runtime_test$' --no-tests=error --output-on-failure 2>&1 | tee process-test.log
 
+      - name: Check native file watcher lifecycle
+        if: inputs.run-tests
+        shell: bash
+        run: |
+          cmake --build build --config Release --target fswatch_runtime_test 2>&1 | tee fswatch-build.log
+          ctest --test-dir build -C Release -R '^fswatch_runtime_test$' --no-tests=error --output-on-failure 2>&1 | tee fswatch-test.log
+
       - name: Report native build diagnostics
         if: failure() && steps.native-build.outcome == 'failure'
         run: node scripts/ci/report-build-errors.mjs native-build.log

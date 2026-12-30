@@ -2,6 +2,16 @@
 
 ## Maintenance update (2026-12-30)
 
+- Linux file watchers now opt into fork-owned event details without changing
+  legacy Node callbacks, handle size, or shared-inode listener behavior. Deno
+  watchers retain historical create/modify/remove kinds after delayed dispatch,
+  report separate move endpoints, and replace stale recursive subscriptions.
+  Rebuilt watcher files pass 2/2 (29 cases); the native watcher lifecycle target
+  passes three serial runs, including restart reset, loop-fork rearm, SELF
+  mapping and callback-driven close. Root/cno type-checks and 27 focused CI
+  cases pass (one skip). CI now runs native watcher lifecycle on every native
+  platform. Detailed events remain Linux-only; non-Linux execution, real child
+  fork acceptance, rename pairing and overflow/lossless delivery are unverified.
 - Fork-owned child resource capture now retains per-process wait4 statistics
   before libuv exit callbacks, without changing the ordinary reaping owner.
   Native async/sync waits, PTY and raw-fork children expose stable fresh
@@ -574,10 +584,12 @@ itself; keep unsupported boundaries explicit.
 
 - [x] Map `Deno.watchFs()` events for files and directories. Single-file
   watchers now retain the watched pathname, deletion events report `remove`,
-  and recursive registration ignores symlinks to directories. Native rename
-  notifications do not identify the old/new path pair, so same-path file
-  replacement may report either `remove` or `rename`; tests follow observed
-  Deno behavior without claiming full rename-pair parity.
+  and recursive registration ignores symlinks to directories. Fork-owned Linux
+  event details preserve queued create/modify/remove kinds independently of
+  current path state; recursive replacement retires stale inode subscriptions.
+  Move endpoints remain separate rename events rather than paired paths. Other
+  backends retain the existing heuristic; queue overflow/lossless delivery and
+  cross-platform detailed-event parity are not established.
 
 Heimdall targets under 100 MB of resident memory for the gateway and eview
 desktop together. Track library compatibility and observable runtime behavior here.
