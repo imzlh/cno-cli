@@ -213,6 +213,24 @@ Deno.test({ name: 'assert: Map and Set entries are matched as multisets', timeou
     assert.deepStrictEqual(new Map([[{ a: 1 }, 'v']]), new Map([[{ a: 1 }, 'v']]));
     assert.deepStrictEqual(new Set([{ a: 1 }]), new Set([{ a: 1 }]));
     assert.deepStrictEqual(new Set([NaN]), new Set([NaN]));
+    const primitiveValues = Array.from({ length: 256 }, (_, index) => index);
+    assert.deepStrictEqual(new Set(primitiveValues), new Set(primitiveValues.toReversed()));
+
+    const first = new Set([1, 2]);
+    const second = new Set([1, 2]);
+    second.has = () => { throw new Error('comparison consulted the original Set'); };
+    second[Symbol.iterator] = function* () { yield 2; yield 1; second.clear(); };
+    assert.deepStrictEqual(first, second);
+    strictEqual(second.size, 0);
+
+    const duplicates = new Set<unknown>([1, 2]);
+    duplicates[Symbol.iterator] = function* () { yield 1; yield 1; };
+    mustFail('a snapshot identity is consumed only once', () =>
+        assert.deepStrictEqual(duplicates, new Set([1, '1'])));
+    assert.deepEqual(duplicates, new Set([1, '1']));
+    const repeatedRight = new Set<unknown>([1, 2]);
+    repeatedRight[Symbol.iterator] = function* () { yield 1; yield 1; };
+    assert.deepStrictEqual(duplicates, repeatedRight);
 });
 
 Deno.test({ name: 'assert: cyclic structures compare by cycle shape, without overflowing', timeout: 10000 }, () => {
