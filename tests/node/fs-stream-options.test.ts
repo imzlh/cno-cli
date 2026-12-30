@@ -1,21 +1,3 @@
-/**
- * fs stream / metadata parity guards.
- *
- * Compatibility baselines: Node v24.18.0 on Windows and v24.22.3 on Linux.
- * The headline regressions this file locks down:
- *
- *  1. A ReadStream whose consumer attached one macrotask late (setTimeout 0 /
- *     setImmediate) hung forever: zero bytes, no 'end', no 'close', no error.
- *     The open() callback re-entered the read path while an in-flight readChunk
- *     still held the `reading` flag, so the queued read was dropped. A
- *     synchronous consumer never saw it.
- *  2. `fs.utimesSync(p, 1614834367, 1614834367)` (Node's documented *seconds*
- *     form) stamped 1970-01-19 instead of 2021-03-04 across all eight utimes
- *     entry points, because a Date produced ms and a number produced seconds
- *     from the same helper while callers divided uniformly by 1000.
- *  3. `encoding: 'hex' | 'base64' | 'ucs2'` was applied twice, so a read stream
- *     returned hex-of-hex.
- */
 import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
 import type { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -603,15 +585,17 @@ Deno.test('fs FileHandle: readableWebStream and readLines', () => withTempDir('f
         }
     }
 
-    for (const { name, content, expected } of [
+    const longLine = 'x'.repeat(256 * 1024);
+    for (const { name, content, expected, highWaterMark } of [
         { name: 'lines.txt', content: 'a\nb\r\nc\n', expected: ['a', 'b', 'c'] },
-        { name: 'nl.txt', content: 'x\ny', expected: ['x', 'y'] },
+        { name: 'long.txt', content: longLine + '\ny', expected: [longLine, 'y'], highWaterMark: 4096 },
+        { name: 'split.txt', content: '\uFEFFa\rb\u2028c\u2029拉\r\n\n🙂', expected: ['\uFEFFa', 'b', 'c', '拉', '', '🙂'], highWaterMark: 1 },
     ]) {
         const file = join(root, name);
         fs.writeFileSync(file, content);
         const lineHandle = await fsp.open(file, 'r');
         const seen: string[] = [];
-        for await (const line of lineHandle.readLines()) seen.push(line);
+        for await (const line of lineHandle.readLines(highWaterMark ? { highWaterMark } : undefined)) seen.push(line);
         deepStrictEqual(seen, expected, name);
     }
 }));
