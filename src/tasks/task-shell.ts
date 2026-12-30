@@ -246,10 +246,13 @@ export function parseTaskScript(script: string): TaskPipeline[] | null {
 }
 
 /** Expand one word to zero or more arguments (unquoted `$VAR` word-splits). */
-export function expandWord(word: Word, env: Record<string, string | undefined>): string[] {
+export function expandWord(
+    word: Word,
+    env: Record<string, string | undefined>,
+    out: string[] = [],
+): string[] {
     let currentArg = '';
     let hasArg = word.quoted;
-    const out: string[] = [];
 
     for (const part of word.parts) {
         if (part.kind === 'lit') {
@@ -284,7 +287,7 @@ export function expandWord(word: Word, env: Record<string, string | undefined>):
 /** Expand a command's words into a concrete argv. */
 export function expandArgv(cmd: TaskCommand, env: Record<string, string | undefined>): string[] {
     const argv: string[] = [];
-    for (const word of cmd.words) argv.push(...expandWord(word, env));
+    for (const word of cmd.words) expandWord(word, env, argv);
     return argv;
 }
 

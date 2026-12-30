@@ -857,12 +857,12 @@ async function execCommand(
     forwardedArgs: string[] = [],
     bun?: BunfigRunOptions,
 ): Promise<number> {
-    const fullScript = shellCommand(cmd, extraArgs);
+    const fullScript = isWindows || bun?.shell === 'bun' ? shellCommand(cmd, extraArgs) : undefined;
     // cmd.exe expands %NAME% even inside quotes. Our internal subset supports
     // the portable $NAME syntax only, so keep percent-based task scripts on
     // the real platform shell instead of treating the marker as plain text.
-    const requiresWindowsShell = isWindows && fullScript.includes('%');
-    if ((isWindows || bun?.shell === 'bun') && !requiresWindowsShell) {
+    const requiresWindowsShell = isWindows && (fullScript?.includes('%') ?? false);
+    if (fullScript !== undefined && !requiresWindowsShell) {
         const internal = parseTaskScript(fullScript);
         if (internal) return executeInternalTaskShell(internal, env, cwd, resolver, forwardedArgs, bun);
     }
@@ -871,14 +871,11 @@ async function execCommand(
     const last = segments[segments.length - 1];
     if (last) last.args.push(...extraArgs);
     if (needsShell || requiresWindowsShell || hasShellOnlySyntax(segments, session.env)) {
-        return runSystemShell(fullScript, session, forwardedArgs, bun);
+        return runSystemShell(fullScript ?? shellCommand(cmd, extraArgs), session, forwardedArgs, bun);
     }
     if (!segments.length) return 0;
 
-    const executeSegment = async (
-        seg: (typeof segments)[number],
-        fallbackScript: string,
-    ): Promise<number> => {
+    const executeSegment = async (seg: (typeof segments)[number]): Promise<number> => {
         const allArgs = seg.args;
         const applied = applyShellBuiltin([seg.bin, ...allArgs], session);
         if (applied !== null) return applied;
@@ -909,6 +906,9 @@ async function execCommand(
             return rawExec(binArgs, session.env, session.cwd);
         }
 
+        const fallbackScript = segments.length === 1
+            ? fullScript ?? shellCommand(cmd, extraArgs)
+            : shellCommand(quoteShellArg(seg.bin, true), seg.args);
         return runSystemShell(fallbackScript, session, forwardedArgs, bun);
     };
 
@@ -924,10 +924,7 @@ async function execCommand(
                 (previousOp === '||' && prevCode !== 0);
             if (!shouldRun) continue;
         }
-        const fallbackScript = segments.length === 1
-            ? fullScript
-            : shellCommand(quoteShellArg(seg.bin, true), seg.args);
-        session.status = prevCode = await executeSegment(seg, fallbackScript);
+        session.status = prevCode = await executeSegment(seg);
         if (session.exitCode !== undefined) return session.exitCode;
     }
     return prevCode;

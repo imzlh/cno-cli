@@ -32,6 +32,16 @@ Deno.test('cts task shell parser: preserves ordered words, operators, and expans
     strictEqual(expandRedirectTarget(first.redirect, { OUTPUT: 'out file.txt' }), 'out file.txt');
     strictEqual(pipelines[0]?.op, '&&');
     deepStrictEqual(expandArgv(pipelines[1]?.commands[0]!, {}), ['echo', 'done']);
+    const combined = parseTaskScript('echo x$MORE-y "$EMPTY" $EMPTY$MORE"$VALUE"');
+    ok(combined);
+    deepStrictEqual(expandArgv(combined[0]!.commands[0]!, { MORE: ' a b ', EMPTY: '', VALUE: 'two words' }),
+        ['echo', 'x', 'a', 'b', '-y', '', '', 'a', 'b', 'two words']);
+    const wide = parseTaskScript('echo $FIELDS');
+    ok(wide);
+    const expanded = expandArgv(wide[0]!.commands[0]!, { FIELDS: 'value '.repeat(65_536) });
+    strictEqual(expanded.length, 65_537);
+    strictEqual(expanded[0], 'echo');
+    ok(expanded.slice(1).every(argument => argument === 'value'));
 
     for (const script of [
         'echo first\necho second',
@@ -995,18 +1005,29 @@ Deno.test({
 });
 
 Deno.test({
-    name: 'cts task: deno run forwarding preserves empty and escaped arguments',
+    name: 'cts task: direct and shell forwarding preserve empty and escaped arguments',
     ignore: Deno.build.os === 'windows',
     fn() {
         return withPosixTempDir('task-deno-run-args', async (root) => {
             writeFileSync(join(root, 'args.ts'), 'console.log(JSON.stringify(Deno.args));\n');
+            const executable = Deno.execPath().replace(/ \(deleted\)$/, '').replace(/'/g, "'\\''");
             writeFileSync(join(root, 'deno.json'), JSON.stringify({
-                tasks: { args: String.raw`deno run args.ts '' "" 'a\b'` },
+                tasks: {
+                    args: String.raw`deno run args.ts '' "" 'a\b'`,
+                    whole: String.raw`deno run args.ts '' "" 'a\b' $FORWARDED`,
+                    segment: String.raw`true && env TASK_FORWARD=ready '${executable}' run args.ts '' "" 'a\b'`,
+                },
             }));
 
             const result = await runCnoTask(['task', '-q', 'args'], root);
             strictEqual(result.code, 0, result.stderr);
             deepStrictEqual(JSON.parse(result.stdout.trim()), ['', '', String.raw`a\b`]);
+            const extra = ['', 'two words', "quote'and\"", '$VALUE', '%NAME%', '^&|<>', 'trailing\\'];
+            for (const name of ['args', 'whole', 'segment']) {
+                const forwarded = await runCnoTask(['task', '-q', name, ...extra], root, { FORWARDED: '' });
+                strictEqual(forwarded.code, 0, forwarded.stderr);
+                deepStrictEqual(JSON.parse(forwarded.stdout.trim()), ['', '', String.raw`a\b`, ...extra]);
+            }
         });
     },
 });
