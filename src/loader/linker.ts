@@ -218,7 +218,6 @@ function collectStoreGraph(
     storeRoot: string,
     includeOptional: boolean,
 ): { packages: InstallPackage[]; missing: string[] } {
-    const out: InstallPackage[] = [];
     const missing: string[] = [];
     const seen = new Set<string>();
     const queue: InstallPackage[] = [];
@@ -241,7 +240,6 @@ function collectStoreGraph(
         if (seen.has(id)) continue;
         seen.add(id);
         const pkg = { ...cv, storeDir: dir, dependencies: new Map() };
-        if (includeOptional) out.push(pkg);
         queue.push(pkg);
     }
 
@@ -266,11 +264,10 @@ function collectStoreGraph(
             if (seen.has(id)) continue;
             seen.add(id);
             const child = { ...cv, storeDir: depDir, dependencies: new Map() };
-            if (includeOptional) out.push(child);
             queue.push(child);
         }
     }
-    return { packages: out, missing };
+    return { packages: includeOptional ? queue : [], missing };
 }
 
 /** pnpm-like key: `@scope/name@1.0.0` → `@scope+name@1.0.0`. */
