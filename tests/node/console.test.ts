@@ -95,11 +95,52 @@ Deno.test('console: named and default timers log elapsed time and extra argument
     match(stdout.read(), /^t: \d+\.\d+ms mid\nt: \d+\.\d+ms\ndefault: \d+\.\d+ms\ndefault: \d+\.\d+ms\n$/);
 });
 
-Deno.test('console: inspectOptions.depth reaches log, error, warn and dir', () => {
+Deno.test('console: inspectOptions reach each formatter without a separate key probe', () => {
     const stdout = captureOutput();
     const c = new Console({ stdout: stdout.stream, stderr: stdout.stream, inspectOptions: { depth: 0 } });
     for (const method of ['log', 'error', 'warn', 'dir'] as const) c[method]({ a: { b: 1 } });
     strictEqual(stdout.read(), '{ a: [Object] }\n'.repeat(4));
+
+    for (const inherited of [false, true]) {
+        const options = Object.defineProperty({}, 'numericSeparator', { value: true });
+        const target = captureOutput();
+        const numeric = new Console({ stdout: target.stream, inspectOptions: inherited ? Object.create(options) : options });
+        for (const method of ['log', 'error', 'warn'] as const) numeric[method]('%d %i %f %s', 1234567, 1234567, 12345.6789, 1234567n);
+        strictEqual(target.read(), '1_234_567 1_234_567 12_345.678_9 1_234_567n\n'.repeat(3));
+
+        const reason = Object.freeze({ numericOption: true });
+        const failing = Object.defineProperty({}, 'numericSeparator', { get() { throw reason; } });
+        const console = new Console({ stdout: discardOutput(), inspectOptions: inherited ? Object.create(failing) : failing });
+        let caught = false;
+        try { console.log('%d', 1234567); }
+        catch (error) { caught = true; strictEqual(error, reason); }
+        strictEqual(caught, true);
+    }
+
+    const options: { numericSeparator?: boolean } = {};
+    const dynamicOutput = captureOutput();
+    const dynamic = new Console({ stdout: dynamicOutput.stream, inspectOptions: options });
+    dynamic.log('%d', 1234567);
+    options.numericSeparator = true;
+    dynamic.log('%d', 1234567);
+    delete options.numericSeparator;
+    dynamic.log('%d', 1234567);
+    strictEqual(dynamicOutput.read(), '1234567\n1_234_567\n1234567\n');
+
+    const reason = Object.freeze({ keys: true });
+    let keyProbes = 0;
+    const plainOutput = captureOutput();
+    const plain = new Console({ stdout: plainOutput.stream, inspectOptions: new Proxy({}, {
+        ownKeys() { keyProbes++; throw reason; },
+    }) });
+    plain.log('plain');
+    strictEqual(plainOutput.read(), 'plain\n');
+    strictEqual(keyProbes, 0);
+    let caught = false;
+    try { plain.log({ inspected: true }); }
+    catch (error) { caught = true; strictEqual(error, reason); }
+    strictEqual(caught, true);
+    strictEqual(keyProbes, 1);
 });
 
 Deno.test('console: inspectOptions.compact reaches console.log', () => {
