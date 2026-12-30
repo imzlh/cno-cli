@@ -110,13 +110,18 @@ Deno.test('cts pack sources and cleanup stay with their owning resolver', async 
     });
 });
 
-Deno.test('cts resource cleanup continues after failures and remains idempotent', () => {
+Deno.test('cts resource cleanup preserves LIFO order, isolates errors and releases late registrations', () => {
     const resources = new ResourceManager();
-    let released = 0;
-    resources.register(() => released++);
-    resources.register(() => { throw new Error('owned cleanup failed'); });
+    const released: string[] = [];
+    resources.register(() => released.push('first'));
+    resources.register(() => {
+        resources.release();
+        resources.register(() => released.push('during'));
+        throw new Error('owned cleanup failed');
+    });
+    resources.register(() => released.push('last'));
     resources.release();
     resources.release();
-    strictEqual(released, 1);
-    strictEqual(resources.released, true);
+    resources.register(() => { released.push('late'); throw new Error('late cleanup failed'); });
+    deepStrictEqual(released, ['last', 'during', 'first', 'late']);
 });
