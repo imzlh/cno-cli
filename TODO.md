@@ -2,6 +2,17 @@
 
 ## Maintenance update (2026-12-30)
 
+- FIFO cancellation now recovers its own interrupt reservation when another
+  thread forks during signal-handler installation or before pool publication.
+  Linux wraps the two native publication boundaries in the existing conflict
+  test; the old implementation fails and the fixed one passes. Portable lanes
+  also fork initialized pools, rearm inherited loops, preserve occupied signal
+  delivery and verify parent reuse after child shutdown. Ten native CTests pass
+  three serial runs each; the Worker file (52 cases), REPL/signal pair (7 cases)
+  and 10 focused CI checks pass. A combined run had one Worker natural-exit
+  timeout; isolated and full-file retries pass. The first REPL attempt omitted
+  the staged OXC extension; copying it alongside the binary restores the test.
+  This is Linux/musl evidence, not remote CI or cross-platform acceptance.
 - Open interruption now selects another unclaimed signal when the preferred
   signal already has a native handler or libuv watcher. Linux searches available
   realtime signals; other POSIX systems try `SIGUSR1` after `SIGUSR2`. Existing
@@ -666,7 +677,10 @@ itself; keep unsupported boundaries explicit.
   that the busy exit listener was entered; the TLA regression now gates each
   timer behind explicit phase handshakes. Preferred-signal conflicts now select
   an unclaimed signal while retaining native handlers and libuv watchers;
-  native conflict lanes pass three local serial runs. Complete signal
+  native conflict lanes pass three local serial runs. Fork coverage now includes
+  initialized pools and two interrupted-initialization publication boundaries;
+  the child reclaims its inherited reservation and the parent remains usable.
+  Complete signal
   exhaustion, timed-out pathname fallback, glibc, macOS/BSD execution, and
   interruption of opens that remain on
   io_uring are unverified locally, so this is not yet a general cancellation
