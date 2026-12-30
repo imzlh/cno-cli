@@ -1,8 +1,6 @@
 import { strictEqual, deepStrictEqual, throws } from 'node:assert';
 import * as querystring from 'node:querystring';
 
-// --- 1. stringify basic ---------------------------------------------------
-
 Deno.test('querystring: stringify handles values and custom separators', () => {
     strictEqual(querystring.stringify({ a: '1', b: '2' }), 'a=1&b=2');
     strictEqual(querystring.stringify({ a: '1', b: '2' }, ';', ':'), 'a:1;b:2');
@@ -16,8 +14,6 @@ Deno.test('querystring: stringify handles values and custom separators', () => {
     strictEqual(querystring.stringify(undefined), '');
     strictEqual(querystring.stringify('abc' as unknown as Record<string, unknown>), '');
 });
-
-// --- 6. parse basic -------------------------------------------------------
 
 Deno.test('querystring: parse preserves repeated, empty and bare keys in a null-prototype object', () => {
     for (const [input, expected] of [
@@ -35,15 +31,11 @@ Deno.test('querystring: parse preserves repeated, empty and bare keys in a null-
     }
 });
 
-// --- 10. parse with custom sep and eq -------------------------------------
-
 Deno.test('querystring: parse with custom sep and eq', () => {
     const o = querystring.parse('a:1;b:2', ';', ':');
     strictEqual(o.a, '1');
     strictEqual(o.b, '2');
 });
-
-// --- 13. unescape does NOT decode + as space ------------------------------
 
 // Verified against real Node v24.18.0: qsUnescape is decodeURIComponent with a
 // Buffer fallback and never maps '+'. Only parse() rewrites '+' before decoding.
@@ -70,8 +62,6 @@ Deno.test('querystring: stringify and parse falsy separators use defaults', () =
     const parsed = querystring.parse('a=1&b=2', '', '');
     deepStrictEqual(Object.entries(parsed), [['a', '1'], ['b', '2']]);
 });
-
-// --- 23. escape keeps extra RFC 2396 punctuation unescaped -----------------
 
 Deno.test('querystring: escape and unescape round-trip punctuation and UTF-8 code points', () => {
     for (const [input, expected] of [
@@ -157,8 +147,6 @@ Deno.test('querystring: parse non-strings as empty null-prototype object', () =>
     strictEqual(Object.keys(parsed).length, 0);
 });
 
-// --- regressions: measured against real Node v24.18.0 ----------------------
-
 // Node's unescape fallback is unescapeBuffer(s).toString(): every UTF-16 code
 // unit is truncated to one byte and joins the SAME byte stream as the
 // percent-decoded bytes before a single UTF-8 decode. So a literal U+4E2D
@@ -227,4 +215,28 @@ Deno.test('querystring: unescapeBuffer truncates and honours decodeSpaces', () =
     deepStrictEqual([...querystring.unescapeBuffer('%2')], [0x25, 0x32]);
     // Literals above U+00FF are truncated to their low byte.
     deepStrictEqual([...querystring.unescapeBuffer('中')], [0x2d]);
+
+    const decode = (querystring as typeof querystring & {
+        unescapeBuffer(str: string, decodeSpaces?: boolean): Uint8Array;
+    }).unescapeBuffer;
+    const literal = String.fromCharCode(0x100, 0x1ff, 0x4e2d, 0xd800, 0x78, 0xdc00, 0xd83d, 0xde42);
+    const expected = [0x00, 0xff, 0x2d, 0x00, 0x78, 0x00, 0x3d, 0x42];
+    const first = decode(literal);
+    const second = decode(literal, true);
+    deepStrictEqual([...first], expected);
+    deepStrictEqual([...second], expected);
+    strictEqual(first === second, false);
+    first.fill(0);
+    deepStrictEqual([...second], expected);
+    second.fill(1);
+    deepStrictEqual([...decode(literal)], expected);
+
+    let coercions = 0;
+    const value = { toString() { coercions++; return literal; } };
+    deepStrictEqual([...decode(value as unknown as string)], expected);
+    strictEqual(coercions, 1);
+    const reason = Object.freeze({ coercion: true });
+    const failing = { toString() { coercions++; throw reason; } };
+    throws(() => decode(failing as unknown as string), error => error === reason);
+    strictEqual(coercions, 2);
 });
