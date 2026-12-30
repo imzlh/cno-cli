@@ -142,11 +142,49 @@ Deno.test('fs.promises.FileHandle: fd metadata and encoded readFile share the ha
     strictEqual(await fh.readFile('utf8'), '12345');
 }));
 
-Deno.test('fs.promises.FileHandle: readFile starts at the current offset without zero padding', () => withOpenFile('fd-readfile-offset.txt', 'abcdef', 'r', async (fh) => {
-    const prefix = Buffer.alloc(2);
-    strictEqual((await fh.read(prefix, 0, prefix.length, null)).bytesRead, 2);
-    strictEqual(await fh.readFile('utf8'), 'cdef');
-}));
+Deno.test('fs.promises.FileHandle: readFile starts at the current offset without zero padding', async () => {
+    await withOpenFile('fd-readfile-offset.txt', 'abcdef', 'r', async (fh) => {
+        const prefix = Buffer.alloc(2);
+        strictEqual((await fh.read(prefix, 0, prefix.length, null)).bytesRead, 2);
+        strictEqual(await fh.readFile('utf8'), 'cdef');
+    });
+    const content = '0123456789abcdef'.repeat(12288) + 'tail';
+    await withFile('fd-readfile-chunks.txt', content, async path => {
+        const handle = await open(path, 'r');
+        let output: Buffer;
+        try {
+            await handle.read(Buffer.alloc(7), 0, 7, null);
+            output = await handle.readFile();
+            strictEqual((await handle.readFile()).length, 0);
+        } finally {
+            await handle.close();
+        }
+        const later = await readFile(path);
+        later.fill(0);
+        strictEqual(output.toString(), content.slice(7));
+        output.fill(0);
+        strictEqual(await readFile(path, 'utf8'), content);
+    });
+
+    const parts = ['short', '-reads', '-tail'];
+    const native = nativeFileHandle({
+        async read(buffer) {
+            const part = parts.shift();
+            if (part === undefined) return null;
+            buffer.fill(255);
+            buffer.set(Buffer.from(part));
+            return part.length;
+        },
+    });
+    const stat = await native.stat();
+    native.stat = async () => ({ ...stat, size: 0 });
+    const handle = createFileHandle(42, native);
+    try {
+        strictEqual((await handle.readFile()).toString(), 'short-reads-tail');
+    } finally {
+        await handle.close();
+    }
+});
 
 Deno.test('fs.promises.FileHandle: writev writes multiple buffers and reports bytesWritten', () => withFile('writev.txt', 'abcdef', async (path) => {
     const fh = await open(path, 'r+');
