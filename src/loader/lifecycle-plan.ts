@@ -47,7 +47,7 @@ export function planLifecycleScript(script: string, opts: LifecyclePlanOptions, 
     const { segments, needsShell } = scanShellCommand(script);
     if (needsShell) return shellPlan(script, opts);
     if (!segments.length) return [];
-    if (segments.some(seg => !seg.bin || seg.bin.includes('=') || shellBuiltinNeedsShell([seg.bin, ...seg.args], env))) {
+    if (segments.some(seg => !seg.bin || seg.bin.includes('=') || shellBuiltinNeedsShell(seg.bin, seg.args, env))) {
         return shellPlan(script, opts);
     }
 

@@ -27,8 +27,7 @@ export function isShellBuiltinName(name: string): boolean {
     return INTERPRETED_BUILTINS.has(name) || SHELL_ONLY_BUILTINS.has(name);
 }
 
-export function shellBuiltinNeedsShell(argv: string[], env?: Record<string, string>): boolean {
-    const [name, ...args] = argv;
+export function shellBuiltinNeedsShell(name: string, args: readonly string[], env?: Record<string, string>): boolean {
     if (SHELL_ONLY_BUILTINS.has(name)) return true;
     if (name === 'cd') {
         return args.length > 1 || (args[0]?.startsWith('-') ?? false) || !!env?.CDPATH;
@@ -60,17 +59,17 @@ function defaultIsDirectory(path: string): boolean {
 }
 
 export function applyShellBuiltin(
-    argv: string[],
+    argv: readonly string[],
     session: ShellSession,
     opts?: BuiltinApplyOptions,
 ): number | null {
-    const [name, ...args] = argv;
+    const name = argv[0];
     if (!INTERPRETED_BUILTINS.has(name)) return null;
     if (name === 'true' || name === ':') return 0;
     if (name === 'false') return 1;
 
     if (name === 'exit') {
-        const raw = args[0];
+        const raw = argv[1];
         const code = raw === undefined ? session.status ?? 0 :
             /^[+-]?\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) & 0xff : 2;
         session.exitCode = code;
@@ -78,8 +77,8 @@ export function applyShellBuiltin(
     }
 
     if (name === 'cd') {
-        if (args.length > 1) return 1;
-        const target = args[0] ?? session.env.HOME ?? (isWindows ? session.env.USERPROFILE : undefined);
+        if (argv.length > 2) return 1;
+        const target = argv[1] ?? session.env.HOME ?? (isWindows ? session.env.USERPROFILE : undefined);
         if (!target) return 1;
         const path = resolvePath(target, session.cwd);
         const next = isWindows ? toPosixPath(path) : path;
@@ -90,7 +89,8 @@ export function applyShellBuiltin(
     }
 
     if (name === 'export') {
-        for (const arg of args) {
+        for (let index = 1; index < argv.length; index++) {
+            const arg = argv[index];
             const equals = arg.indexOf('=');
             const key = equals < 0 ? arg : arg.slice(0, equals);
             if (!isEnvName(key)) return 1;
@@ -99,7 +99,8 @@ export function applyShellBuiltin(
         return 0;
     }
 
-    for (const key of args) {
+    for (let index = 1; index < argv.length; index++) {
+        const key = argv[index];
         if (!isEnvName(key)) return 1;
         delete session.env[key];
     }

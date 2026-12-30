@@ -498,7 +498,7 @@ function hasShellOnlySyntax(segments: CommandSegment[], env: Record<string, stri
         if (seg.op && seg.op !== '&&' && seg.op !== '||' && seg.op !== ';') return true;
         if (i === segments.length - 1 && seg.op && seg.op !== ';') return true;
 
-        if (!seg.bin || seg.bin.includes('=') || shellBuiltinNeedsShell([seg.bin, ...seg.args], env)) return true;
+        if (!seg.bin || seg.bin.includes('=') || shellBuiltinNeedsShell(seg.bin, seg.args, env)) return true;
     }
     return false;
 }
