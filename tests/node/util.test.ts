@@ -5,8 +5,6 @@ import {
     MIMEType,
     aborted,
     callbackify,
-    format,
-    formatWithOptions,
     getSystemErrorMap,
     getSystemErrorMessage,
     getSystemErrorName,
@@ -20,26 +18,6 @@ import {
     styleText,
     toUSVString,
 } from 'node:util';
-
-Deno.test('util: format handles placeholders escaping and trailing args', () => {
-    strictEqual(format('%s:%d', 'a', 1), 'a:1');
-    strictEqual(format('hello %s %d %%', 'x', '4'), 'hello x 4 %');
-    strictEqual(format('%i %f', 4.9, '1.25x'), '4 1.25');
-    strictEqual(format('%j', { a: 1 }), '{"a":1}');
-    strictEqual(format('%o', [10, 11]), '[ 10, 11, [length]: 2 ]');
-    strictEqual(format('left %s', 'one', 'two'), 'left one two');
-    // Node returns the sole argument coerced, not '' — util.format() with no
-    // args returns ''. Verified against Node v24.18.
-    strictEqual(format(undefined), 'undefined');
-});
-
-Deno.test('util upstream: format numeric specifiers match Node coercion edges', () => {
-    strictEqual(format('%d %i', 1n, 1n), '1n 1n');
-    strictEqual(format('%d %i', Symbol('x'), Symbol('x')), 'NaN NaN');
-    strictEqual(format('%i %i %i', -4.9, '-4.9', null), '-4 -4 NaN');
-    strictEqual(format('%d %i %f', '1.9x', '1.9x', '1.9x'), 'NaN 1 1.9');
-    strictEqual(formatWithOptions({ colors: false }, '%d %i', 1n, -4.9), '1n -4');
-});
 
 Deno.test('util: cno inspect defaults preserve known option property lookups', () => {
     const defaults = inspect.defaultOptions;

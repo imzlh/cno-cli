@@ -245,15 +245,28 @@ test('util.inspectDiff: produces Node-shaped + actual / - expected bodies', (t) 
     assert.strictEqual(eq.identical, true);
 });
 
-test('format: specifier handling matches Node', () => {
-    assert.strictEqual(util.format('%s', 42), '42');
-    assert.strictEqual(util.format('%d', 'abc'), 'NaN');
-    assert.strictEqual(util.format('%i', 3.9), '3');
-    assert.strictEqual(util.format('%j', { a: 1 }), '{"a":1}');
-    // `%%` is only collapsed when there is at least one argument.
-    assert.strictEqual(util.format('100%%'), '100%%');
-    assert.strictEqual(util.format('100%%', 1), '100% 1');
-    assert.strictEqual(util.format('%s %s', 'a'), 'a %s');
-    assert.strictEqual(util.format('%s', 'a', 'b', 'c'), 'a b c');
-    assert.strictEqual(util.format('%q', 1), '%q 1');
+test('format: placeholders, escapes and trailing arguments', () => {
+    const { format } = util;
+    assert.strictEqual(format(), '');
+    assert.strictEqual(format(undefined), 'undefined');
+    assert.strictEqual(format('%s:%d', 42, 'abc'), '42:NaN');
+    assert.strictEqual(format('hello %s %d %%', 'x', '4'), 'hello x 4 %');
+    assert.strictEqual(format('%j', { a: 1 }), '{"a":1}');
+    assert.strictEqual(format('100%%'), '100%%');
+    assert.strictEqual(format('100%%', 1), '100% 1');
+    assert.strictEqual(format('%s %s %%', 'a'), 'a %s %');
+    assert.strictEqual(format('left %s', 'a', 'b', 'c'), 'left a b c');
+    assert.strictEqual(format('%q', 1), '%q 1');
+    assert.strictEqual(format('%c', 'style', 2), ' 2');
+    assert.strictEqual(format('%s', { toString: () => 'own' }), 'own');
+    assert.strictEqual(format('%s', Object.create({ [Symbol.toPrimitive]: () => 'inherited' })), 'inherited');
+});
+
+test('format: numeric specifiers preserve distinct coercion rules', () => {
+    const { format, formatWithOptions } = util;
+    assert.strictEqual(format('%d %i %f', 1n, 1n, 1n), '1n 1n 1');
+    assert.strictEqual(format('%d %i %f', Symbol('x'), Symbol('x'), Symbol('x')), 'NaN NaN NaN');
+    assert.strictEqual(format('%i %i %i %i', -4.9, '-4.9', null, '0x10'), '-4 -4 NaN 16');
+    assert.strictEqual(format('%d %i %f', '1.9x', '1.9x', '1.9x'), 'NaN 1 1.9');
+    assert.strictEqual(formatWithOptions({ colors: false }, '%d %i', 1n, 4.9), '1n 4');
 });
