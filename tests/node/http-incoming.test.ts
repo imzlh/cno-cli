@@ -80,6 +80,35 @@ Deno.test({ name: 'http: incoming headers preserve casing, order, distinct value
     });
 });
 
+Deno.test({ name: 'http: split extension methods count exact request-head bytes', timeout: 10000 }, async () => {
+    const lines = ['M-SEARCH / HTTP/1.1', 'Host:a', 'Connection: close', '', ''];
+    const wireBytes = Buffer.byteLength(lines.join('\r\n'));
+    const request = async (maxHeaderSize: number) => {
+        let method = '';
+        let handled = false;
+        const server = http.createServer({ maxHeaderSize }, (incoming, response) => {
+            method = incoming.method ?? '';
+            handled = true;
+            response.end('ok');
+        });
+        let raw = '';
+        await withServer(server, async port => {
+            raw = await sendRawHttpSegments(port, ['M-', 'SEAR', lines.join('\r\n').slice(6)]);
+        });
+        return { raw, method, handled };
+    };
+
+    const allowed = await request(wireBytes);
+    ok(allowed.raw.startsWith('HTTP/1.1 200'), allowed.raw);
+    strictEqual(allowed.raw.endsWith('ok'), true);
+    strictEqual(allowed.method, 'M-SEARCH');
+    strictEqual(allowed.handled, true);
+
+    const rejected = await request(wireBytes - 1);
+    ok(rejected.raw.startsWith('HTTP/1.1 431'), rejected.raw);
+    strictEqual(rejected.handled, false);
+});
+
 Deno.test({ name: 'http: server accumulates header field and value across TCP chunks', timeout: 10000 }, async () => {
     const server = http.createServer((req, res) => {
         strictEqual(req.headers['x-fragmented-header'], 'alpha-beta');

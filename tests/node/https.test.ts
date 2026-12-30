@@ -654,6 +654,38 @@ Deno.test({ name: 'https: oversized request headers return 431 before dispatch',
     });
 });
 
+Deno.test({ name: 'https: maxHeaderSize counts exact request bytes with OWS and split TLS writes', timeout: 15000 }, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
+    for (const field of ['X:', 'X:   ', 'X:a', 'X:   alpha  ']) {
+        const request = `GET / HTTP/1.1\r\nHost: local\r\n${field}\r\nConnection: close\r\n\r\n`;
+        const exactSize = Buffer.byteLength(request);
+        for (const [limit, expected] of [[exactSize, 200], [exactSize - 1, 431]] as const) {
+            let handled = false;
+            const server = https.createServer({ cert, key, maxHeaderSize: limit }, (_req, res) => {
+                handled = true;
+                strictEqual(_req.headers.x, field.slice(2).trimStart());
+                res.end('ok');
+            });
+            await withHttpsServer(server, async port => {
+                const response = await new Promise<string>((resolve, reject) => {
+                    const socket = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+                        const split = request.indexOf(':') + 2;
+                        socket.write(request.slice(0, split));
+                        setTimeout(() => socket.end(request.slice(split)), 5);
+                    });
+                    let received = '';
+                    socket.setEncoding('utf8');
+                    socket.on('data', (chunk: string) => { received += chunk; });
+                    socket.once('end', () => resolve(received));
+                    socket.once('error', reject);
+                });
+                ok(response.startsWith(`HTTP/1.1 ${expected}`), `${field} limit ${limit} expected ${expected}: ${JSON.stringify(response)}`);
+                strictEqual(handled, expected === 200, `${field} dispatch at limit ${limit}`);
+            });
+        }
+    }
+});
+
 Deno.test({ name: 'https: maxHeadersCount rejects excess request headers', timeout: 10000 }, async () => {
     const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
     let handled = false;

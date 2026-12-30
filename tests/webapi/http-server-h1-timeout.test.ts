@@ -43,6 +43,102 @@ Deno.test('http h1: maxHeaderSize counts request-line and field delimiters', asy
     }
 });
 
+Deno.test('http h1: maxHeaderSize counts exact field whitespace at the boundary', async () => {
+    for (const [head, chunks, expectedHeader] of [
+        ['GET / HTTP/1.1\r\nHost:a\r\n\r\n', ['GET / HTTP/1.1\r\nHost:a\r\n\r\n'], ['host', 'a']],
+        ['GET / HTTP/1.1\r\nHost:   a\r\n\r\n', ['GET / HTTP/1.1\r\nHost: ', '  a\r\n\r\n'], ['host', 'a']],
+        ['GET / HTTP/1.1\r\nX:\r\n\r\n', ['GET / HTTP/1.1\r\nX:', '\r\n\r\n'], ['x', '']],
+        ['GET / HTTP/1.1\r\nX:   \r\n\r\n', ['GET / HTTP/1.1\r\nX:', '   \r\n\r\n'], ['x', '']],
+        ['\r\n\r\nGET / HTTP/1.1\r\nHost:a\r\n\r\n', ['\r\n\r\n', 'GET / HTTP/1.1\r\nHost:a\r\n\r\n'], ['host', 'a']],
+    ] as const) {
+        const request = async (maxHeaderSize: number) => {
+            let handled = false;
+            let header: string | null = null;
+            const server = new SourceServer(async (_request, response) => {
+                handled = true;
+                const [name] = expectedHeader;
+                header = _request.headers.find(([key]) => key.toLowerCase() === name)?.[1] ?? null;
+                await response.end('ok');
+            }, {
+                hostname,
+                port: 0,
+                protocols: [HttpVersion.HTTP11],
+                maxHeaderSize,
+                maxRequestsPerConnection: 1,
+            });
+            let connection: Deno.TcpConn | undefined;
+            try {
+                server.listen();
+                await server.acceptLoop();
+                const address = server.address();
+                ok(address && 'port' in address);
+                connection = await Deno.connect({ hostname, port: address.port });
+                const response = readToClose(connection);
+                for (const chunk of chunks) await connection.write(new TextEncoder().encode(chunk));
+                const raw = await withTimeout(response, 1000, 'header-size boundary response');
+                return { raw, handled, header };
+            } finally {
+                connection?.close();
+                await server.shutdown();
+            }
+        };
+
+        const allowed = await request(new TextEncoder().encode(head).byteLength);
+        ok(allowed.raw.startsWith('HTTP/1.1 200'), allowed.raw);
+        strictEqual(allowed.handled, true);
+        strictEqual(allowed.header, expectedHeader[1]);
+
+        const rejected = await request(new TextEncoder().encode(head).byteLength - 1);
+        ok(rejected.raw.startsWith('HTTP/1.1 431'), rejected.raw);
+        strictEqual(rejected.handled, false);
+    }
+});
+
+Deno.test('http h1: split extension methods count and preserve their wire bytes', async () => {
+    const head = 'M-SEARCH / HTTP/1.1\r\nHost:a\r\n\r\n';
+    const wireBytes = new TextEncoder().encode(head).byteLength;
+    const chunks = ['M-', 'SEAR', 'CH / HTTP/1.1\r\nHost:a\r\n\r\n'];
+    const request = async (maxHeaderSize: number) => {
+        let method = '';
+        let handled = false;
+        const server = new SourceServer(async (request, response) => {
+            method = request.method;
+            handled = true;
+            await response.end('ok');
+        }, {
+            hostname,
+            port: 0,
+            protocols: [HttpVersion.HTTP11],
+            maxHeaderSize,
+            maxRequestsPerConnection: 1,
+        });
+        let connection: Deno.TcpConn | undefined;
+        try {
+            server.listen();
+            await server.acceptLoop();
+            const address = server.address();
+            ok(address && 'port' in address);
+            connection = await Deno.connect({ hostname, port: address.port });
+            const response = readToClose(connection);
+            for (const chunk of chunks) await connection.write(new TextEncoder().encode(chunk));
+            const raw = await withTimeout(response, 1000, 'extension method response');
+            return { raw, method, handled };
+        } finally {
+            connection?.close();
+            await server.shutdown();
+        }
+    };
+
+    const allowed = await request(wireBytes);
+    ok(allowed.raw.startsWith('HTTP/1.1 200'), allowed.raw);
+    strictEqual(allowed.method, 'M-SEARCH');
+    strictEqual(allowed.handled, true);
+
+    const rejected = await request(wireBytes - 1);
+    ok(rejected.raw.startsWith('HTTP/1.1 431'), rejected.raw);
+    strictEqual(rejected.handled, false);
+});
+
 async function readToClose(connection: Deno.TcpConn): Promise<string> {
     const decoder = new TextDecoder();
     const buffer = new Uint8Array(4096);

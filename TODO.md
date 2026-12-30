@@ -2,6 +2,14 @@
 
 ## Maintenance update (2026-12-30)
 
+- HTTP/1 request/response head limits now count exact wire bytes, including
+  whitespace, empty values, delimiters and split methods, without charging body
+  or tunnel bytes. CONNECT buffering is bounded before accumulation; leading
+  empty lines cannot disable limits. Gzip supports concatenated members across
+  chunk boundaries with one output budget, and socket read modes reject overlap.
+  The refreshed focused group passes 11/11 files; native parser cases pass 8/8,
+  native H2/protocol checks pass 2/2, and root/CNO/HTTP type checks pass locally.
+  These Linux/musl results do not establish remote CI or other-platform parity.
 - POSIX thread-pool open interruption now reserves Linux's internal realtime
   signal or `SIGUSR2` on other POSIX systems, subject to the existing signal
   availability and lock-free requirements. A new Unix CTest interrupts FIFO

@@ -31,6 +31,7 @@ import { withTimeout } from '../_helpers/timeout.ts';
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
 const streams = import.meta.use('streams');
+const error = import.meta.use('error');
 
 /** Records every socket.write in call order, with a controllable delay. */
 class StubTransport implements SocketTransport {
@@ -90,6 +91,58 @@ function mk(tls: boolean, pipeOver?: Record<string, unknown>): { s: TcpSocket; t
     if (tls) s.sslPipe = stubPipe(pipeOver) as never;
     return { s, t };
 }
+
+Deno.test({ name: 'read modes reject overlap and allow callback replacement', timeout: 10000 }, async () => {
+    let finishRead!: (length: number) => void;
+    const readResult = new Promise<number>(resolve => { finishRead = resolve; });
+    const transport = {
+        onread: null,
+        startRead() {},
+        stopRead() {},
+        read() { return readResult; },
+        write(data: Uint8Array) { return Promise.resolve(data.byteLength); },
+        close() { finishRead(0); },
+    } as unknown as SocketTransport;
+    const socket = new TcpSocket(transport);
+    const pendingRead = socket.read();
+    let callbackStartError: unknown;
+    try {
+        socket.onReadable(() => {});
+    } catch (caught) {
+        callbackStartError = caught;
+    }
+    ok(callbackStartError instanceof Error);
+    strictEqual(Reflect.get(callbackStartError, 'code'), error.errno.EALREADY);
+    socket.close();
+    strictEqual(await pendingRead, null);
+
+    const callbackSocket = mk(false);
+    let firstCallbackCalls = 0;
+    let replacementCalls = 0;
+    callbackSocket.s.onReadable(() => { firstCallbackCalls++; });
+    const readDuringCallback = await callbackSocket.s.read().then(
+        () => null,
+        caught => caught,
+    );
+    ok(readDuringCallback instanceof Error);
+    strictEqual(Reflect.get(readDuringCallback, 'code'), error.errno.EALREADY);
+    const handshakeDuringCallback = await callbackSocket.s.clientHandshake({} as CModuleSSL.Context).then(
+        () => null,
+        caught => caught,
+    );
+    ok(handshakeDuringCallback instanceof Error);
+    strictEqual(Reflect.get(handshakeDuringCallback, 'code'), error.errno.EALREADY);
+
+    callbackSocket.s.onReadable(() => { replacementCalls++; });
+    const onread = callbackSocket.t.onread as (
+        data: Uint8Array | null | undefined,
+        err?: CModuleError.Error,
+    ) => void;
+    onread(enc('read'));
+    strictEqual(firstCallbackCalls, 0);
+    strictEqual(replacementCalls, 1);
+    callbackSocket.s.close();
+});
 
 /* ── ordering: the queue's entire reason for existing ──────────── */
 

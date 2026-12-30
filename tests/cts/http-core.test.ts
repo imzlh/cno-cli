@@ -924,6 +924,9 @@ for (const { version, client } of [h1, h2]) {
                 await check('zstd, br, gzip;q=0.8, deflate;q=0.2', codecs[0]);
                 await check('gzip', null, '/fixed');
                 await check('identity, gzip;q=0.3', null);
+                await check('gzip;q=0.3', null);
+                await check('gzip;q=0.3, identity;q=0', 'gzip');
+                await check('gzip;q=0, identity;q=0', null);
                 for (const coding of codecs) await check(coding, coding);
             } finally {
                 if (connection) connection.destroy();
@@ -1114,12 +1117,19 @@ Deno.test('http h1: split coded responses validate their frame before reporting 
 
 Deno.test('http: negotiate available content codings by weight before server preference', () => {
     deepStrictEqual(parseAcceptEncoding('deflate, gzip;q=0.8, BR, gzip, ZsTd'), codecs);
-    deepStrictEqual(parseAcceptEncoding('gzip ; q=0.4, deflate\t; q=0.8'), ['deflate', 'gzip']);
-    deepStrictEqual(parseAcceptEncoding('*;q=0.5, br;q=0, gzip;q=0'), codecs.filter(name => name !== 'br' && name !== 'gzip'));
+    deepStrictEqual(parseAcceptEncoding('gzip ; q=0.4, deflate\t; q=0.8'), []);
+    deepStrictEqual(parseAcceptEncoding('*;q=0.5, br;q=0, gzip;q=0'), []);
+    deepStrictEqual(parseAcceptEncoding('gzip;q=0.3'), []);
+    deepStrictEqual(parseAcceptEncoding('gzip;q=0.3, identity;q=0'), ['gzip']);
+    deepStrictEqual(parseAcceptEncoding('gzip;q=0.3, identity;q=0.8'), []);
+    deepStrictEqual(parseAcceptEncoding('gzip;q=0.3, identity;q=0.2, identity;q=0.8'), []);
+    deepStrictEqual(parseAcceptEncoding('gzip;q=0.3, gzip;q=0.8, identity;q=0.5'), ['gzip']);
+    deepStrictEqual(parseAcceptEncoding('*;q=0'), []);
+    deepStrictEqual(parseAcceptEncoding('*;q=0, identity;q=0.8'), []);
     deepStrictEqual(parseAcceptEncoding('deflate;q=0.3, identity;q=0.7, gzip;q=0.8'), ['gzip']);
     deepStrictEqual(parseAcceptEncoding('gzip;q=1.01, deflate;q=0.1234, br;q=NaN, zstd;q=-1'), []);
     deepStrictEqual(parseAcceptEncoding('gzip;q=0, deflate;q=0'), []);
-    strictEqual(pickEncoding(parseAcceptEncoding('gzip;q=0.8, deflate;q=0.9')), 'deflate');
+    strictEqual(pickEncoding(parseAcceptEncoding('gzip;q=0.8, deflate;q=0.9')), null);
     strictEqual(pickEncoding(parseAcceptEncoding('deflate, gzip')), 'gzip');
     strictEqual(pickEncoding([]), null);
     for (const coding of ['br', 'zstd', 'unknown']) {
@@ -1189,6 +1199,52 @@ Deno.test('http: streaming and one-shot content codings share output limit and c
     const decoded = concat([reader.decompress(raw.subarray(0, 1)), reader.decompress(raw.subarray(1)), reader.finish()]);
     strictEqual(dec(decoded), 'payload');
     strictEqual(dec(createDecompressor('deflate')!(raw)), 'payload');
+});
+
+Deno.test('http gzip: concatenated members decode across every split boundary', () => {
+    const first = createCompressor('gzip')!(enc('first member'));
+    const second = createCompressor('gzip')!(enc('second member'));
+    const wire = concat([first, second]);
+    const expected = 'first membersecond member';
+    strictEqual(dec(createDecompressor('gzip', expected.length)!(wire)), expected);
+    throws(() => createDecompressor('gzip', expected.length - 1)!(wire), /exceeds/);
+
+    for (let split = 0; split <= wire.byteLength; split++) {
+        const decoder = new StreamingDecompressor('gzip', expected.length);
+        const decoded = concat([
+            decoder.decompress(wire.subarray(0, split)),
+            decoder.decompress(wire.subarray(split)),
+            decoder.finish(),
+        ]);
+        strictEqual(dec(decoded), expected, `split ${split}`);
+    }
+
+    const trailing = new Uint8Array(first.byteLength + 3);
+    trailing.set(first);
+    trailing.set([1, 2, 3], first.byteLength);
+    strictEqual(dec(createDecompressor('gzip')!(trailing)), 'first member');
+    const trailingDecoder = new StreamingDecompressor('gzip');
+    strictEqual(dec(concat([
+        trailingDecoder.decompress(first),
+        trailingDecoder.decompress(trailing.subarray(first.byteLength)),
+        trailingDecoder.finish(),
+    ])), 'first member');
+
+    for (const suffix of [[0x1f], [0x1f, 0x8b]]) {
+        const partial = concat([first, new Uint8Array(suffix)]);
+        throws(() => createDecompressor('gzip')!(partial), Error);
+        const decoder = new StreamingDecompressor('gzip');
+        decoder.decompress(first);
+        for (const byte of suffix) decoder.decompress(new Uint8Array([byte]));
+        throws(() => decoder.finish(), Error);
+    }
+
+    const parser = new HttpResponseParser();
+    parser.feed(concat([
+        enc(`HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${wire.byteLength}\r\n\r\n`),
+        wire,
+    ]));
+    strictEqual(dec(concat(parser.getBodyChunks())), expected);
 });
 
 Deno.test('http protocol: ALPN helpers map supported protocol versions', () => {
