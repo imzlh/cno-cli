@@ -61,14 +61,13 @@ Deno.test('FileOutput.write puts bytes on a real file fd', async () => {
         const path = join(dir, 'out.txt');
         await withFd(path, 'w', (fd) => {
             const out = new FileOutput(fd);
-            strictEqual(out.fd, fd);
             const n = out.write(engine.encodeString('hello '));
             strictEqual(n, 6, 'write returns the byte count');
             out.write(engine.encodeString('world\n'));
-            out.close();  // must not close the fd we still own
-            out.write(engine.encodeString('after-close\n'));
+            sfs.write(fd, engine.encodeString('owner-write\n'));
+            out.write(engine.encodeString('after-owner-write\n'));
         });
-        strictEqual(Deno.readTextFileSync(path), 'hello world\nafter-close\n');
+        strictEqual(Deno.readTextFileSync(path), 'hello world\nowner-write\nafter-owner-write\n');
     });
 });
 

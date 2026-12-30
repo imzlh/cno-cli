@@ -28,16 +28,8 @@ export class FileOutput implements ReplOutputHandle {
         this.#fd = fd;
     }
 
-    get fd(): number {
-        return this.#fd;
-    }
-
     write(buffer: Uint8Array): number {
         return sfs.write(this.#fd, buffer);
-    }
-
-    close(): void {
-        // The process owns the file descriptor.
     }
 }
 
@@ -48,19 +40,14 @@ export class FileInput implements ReplInputHandle {
     readonly #fd: number;
     #buf = new Uint8Array(CHUNK_SIZE);
     #reading = false;
-    #closed = false;
     #pumping = false;
 
     constructor(fd: number) {
         this.#fd = fd;
     }
 
-    get fd(): number {
-        return this.#fd;
-    }
-
     startRead(): void {
-        if (this.#reading || this.#closed) return;
+        if (this.#reading) return;
         this.#reading = true;
         if (this.#pumping) return;
         this.#pumping = true;
@@ -72,15 +59,10 @@ export class FileInput implements ReplInputHandle {
         this.#reading = false;
     }
 
-    close(): void {
-        this.#closed = true;
-        this.#reading = false;
-    }
-
     async #pump(): Promise<void> {
         try {
             await Promise.resolve();
-            while (this.#reading && !this.#closed) {
+            while (this.#reading) {
                 let n: number | null;
                 try {
                     n = sfs.read(this.#fd, this.#buf);
@@ -89,7 +71,7 @@ export class FileInput implements ReplInputHandle {
                     this.onread?.(undefined, err as CModuleError.Error);
                     return;
                 }
-                if (!this.#reading || this.#closed) return;
+                if (!this.#reading) return;
                 if (n === null || n <= 0) {
                     this.#reading = false;
                     this.onread?.(null, undefined);
