@@ -186,7 +186,7 @@ export class Serializer {
 			return preview;
 	}
 
-	getProperties(objectId: string, group = 'default'): GetPropertiesResponse {
+	getProperties(objectId: string, group = 'default', accessorPropertiesOnly = false): GetPropertiesResponse {
 			const obj = this.resolve(objectId);
 			const out: PropertyDescriptor[] = [];
 			if (obj === undefined || obj === null) return { result: out };
@@ -197,7 +197,7 @@ export class Serializer {
 				try {
 					d = Object.getOwnPropertyDescriptor(obj, name);
 				} catch {}
-				if (!d) continue;
+				if (!d || (accessorPropertiesOnly && !d.get && !d.set)) continue;
 				const pd: PropertyDescriptor = { name, configurable: !!d.configurable, enumerable: !!d.enumerable, isOwn: true };
 			if ('value' in d) {
 				pd.value = this.serialize(d.value, group);

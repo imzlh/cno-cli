@@ -77,7 +77,7 @@ Deno.test('cdp memory: collection really reclaims unreachable cycles', () => {
     }
 });
 
-Deno.test('cdp memory: counters include observer references and retained stream previews', () => {
+Deno.test('cdp memory: counters track returned properties and retained stream previews', () => {
     const { handlers, serializer, hooks } = mainHandlers();
     serializer.add({ retained: true }, 'memory-test');
     hooks.enableStreamingForRequest('live-fetch', 'fetch');
@@ -115,6 +115,57 @@ Deno.test('cdp memory: counters include observer references and retained stream 
     hooks.teardown();
     const after = handlers.getMemoryUsage!({}) as { inspector: Record<string, number> };
     for (const [name, value] of Object.entries(after.inspector)) strictEqual(value, 0, `${name} must clear after teardown`);
+
+    let metadataReads = 0;
+    let getterCalls = 0;
+    const properties = Object.create(null);
+    for (let index = 0; index < 600; index++) {
+        properties['data' + index] = Object.defineProperty({}, 'constructor', {
+            get() { metadataReads++; return Object; },
+        });
+    }
+    const getValue = () => { getterCalls++; return 3; };
+    const setValue = (_value: unknown) => { getterCalls++; };
+    Object.defineProperties(properties, {
+        computed: { configurable: true, enumerable: true, get: getValue },
+        assigned: { set: setValue },
+        inert: { get: undefined, set: undefined },
+    });
+    const remote = serializer.serialize(properties, 'accessors');
+    const request = { objectId: remote.objectId!, accessorPropertiesOnly: true };
+    const selected = handlers.getProperties!(request) as ReturnType<Serializer['getProperties']>;
+    deepStrictEqual(selected.result.map(property => property.name), ['computed', 'assigned']);
+    strictEqual(serializer.resolve(selected.result[0].get!.objectId!), getValue);
+    strictEqual(serializer.resolve(selected.result[1].set!.objectId!), setValue);
+    strictEqual(metadataReads, 0);
+    strictEqual(getterCalls, 0);
+    deepStrictEqual(serializer.memoryUsage(), { objectCount: 3, objectGroupCount: 1 });
+    serializer.releaseGroup('accessors');
+    deepStrictEqual(serializer.memoryUsage(), { objectCount: 0, objectGroupCount: 0 });
+    deepStrictEqual((handlers.getProperties!(request) as ReturnType<Serializer['getProperties']>).result, []);
+
+    const ordinary = serializer.serialize({ child: properties.data0, empty: undefined }, 'ordinary');
+    const all = handlers.getProperties!({ objectId: ordinary.objectId!, accessorPropertiesOnly: false }) as ReturnType<Serializer['getProperties']>;
+    deepStrictEqual(all.result.map(property => property.name), ['child', 'empty']);
+    strictEqual(serializer.resolve(all.result[0].value!.objectId!), properties.data0);
+    strictEqual(all.result[1].value!.type, 'undefined');
+    ok(metadataReads > 0);
+    serializer.releaseGroup('ordinary');
+    deepStrictEqual(serializer.memoryUsage(), { objectCount: 0, objectGroupCount: 0 });
+
+    const manyAccessors = Object.create(null);
+    for (let index = 0; index < 510; index++) {
+        Object.defineProperty(manyAccessors, 'accessor' + index, { get: getValue });
+    }
+    const capped = serializer.serialize(manyAccessors, 'capped');
+    const cappedResult = handlers.getProperties!({ objectId: capped.objectId!, accessorPropertiesOnly: true }) as ReturnType<Serializer['getProperties']>;
+    strictEqual(cappedResult.result.length, 500);
+    strictEqual(cappedResult.result[0].name, 'accessor0');
+    strictEqual(cappedResult.result[499].name, 'accessor499');
+    strictEqual(getterCalls, 0);
+    deepStrictEqual(serializer.memoryUsage(), { objectCount: 501, objectGroupCount: 1 });
+    serializer.releaseGroup('capped');
+    deepStrictEqual(serializer.memoryUsage(), { objectCount: 0, objectGroupCount: 0 });
 });
 
 Deno.test('cdp memory: heap total reports allocated memory instead of an unlimited heap limit', () => {

@@ -31,10 +31,7 @@ export function createRpcHandlers(
 
 		getProperties: (q) => {
 			const group = q.objectGroup ?? serializer.groupOf(q.objectId) ?? 'runtime'
-			let { result } = serializer.getProperties(q.objectId, group)
-			if (q.accessorPropertiesOnly) {
-				result = result.filter(p => p.get != null || p.set != null)
-			}
+			const { result } = serializer.getProperties(q.objectId, group, q.accessorPropertiesOnly)
 			const internalProperties: { name: string; value: unknown }[] = []
 			try {
 				const obj = serializer.resolve(q.objectId)
