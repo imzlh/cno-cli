@@ -2,6 +2,17 @@
 
 ## Maintenance update (2026-12-30)
 
+- Open interruption now selects another unclaimed signal when the preferred
+  signal already has a native handler or libuv watcher. Linux searches available
+  realtime signals; other POSIX systems try `SIGUSR1` after `SIGUSR2`. Existing
+  handlers/watchers retain their delivery, and the selected reservation is
+  reused during pool initialization. The old archive fails the native-handler
+  conflict regression;
+  six cancellation CTests pass three serial runs each, including real asyncfs
+  teardown and SQPOLL. Rebuilt Worker/filesystem files pass 3/3 (105 cases), and
+  10 focused CI checks pass. Native workflows and Linux release gates include
+  conflict coverage. Complete signal exhaustion, glibc and macOS/BSD execution
+  remain unverified; the general FIFO teardown item remains open.
 - HTTP/1 request/response head limits now count exact wire bytes, including
   whitespace, empty values, delimiters and split methods, without charging body
   or tunnel bytes. CONNECT buffering is bounded before accumulation; leading
@@ -18,7 +29,7 @@
   passes five serial runs. That portable test exercises asynchronous open
   cancellation but cannot prove the kernel syscall was entered before signal
   delivery on every platform; the more specific `/proc` syscall-entry proof
-  remains Linux-only. Signal-reservation conflicts, glibc, macOS/BSD execution,
+  remains Linux-only. Complete signal exhaustion, glibc, macOS/BSD execution,
   and broader pathname-replacement cancellation still need validation, so the
   Worker teardown item below remains open.
 - Unix targeted signal ingress now retains a coalesced delivery when the loop
@@ -653,8 +664,11 @@ itself; keep unsupported boundaries explicit.
   files pass 2/2 (52 cases), and the full Worker file passes all 52 cases. The
   termination regression separates startup from the join deadline and confirms
   that the busy exit listener was entered; the TLA regression now gates each
-  timer behind explicit phase handshakes. Reservation-failure/timed-out pathname
-  fallback, glibc, macOS/BSD execution, and interruption of opens that remain on
+  timer behind explicit phase handshakes. Preferred-signal conflicts now select
+  an unclaimed signal while retaining native handlers and libuv watchers;
+  native conflict lanes pass three local serial runs. Complete signal
+  exhaustion, timed-out pathname fallback, glibc, macOS/BSD execution, and
+  interruption of opens that remain on
   io_uring are unverified locally, so this is not yet a general cancellation
   guarantee. Release Linux CI now schedules this native group on x86_64 and
   arm64 glibc/musl targets when runtime tests are enabled; those remote results

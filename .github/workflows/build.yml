@@ -194,14 +194,14 @@ jobs:
         shell: bash
         run: |
           cmake --build build --config Release --target threadpool_open_interrupt_test 2>&1 | tee threadpool-open-interrupt-build.log
-          ctest --test-dir build -C Release -R '^threadpool_open_interrupt_test$' --no-tests=error --output-on-failure 2>&1 | tee threadpool-open-interrupt-test.log
+          ctest --test-dir build -C Release -R '^threadpool_open_interrupt(_conflict|_watcher)?_test$' --no-tests=error --output-on-failure 2>&1 | tee threadpool-open-interrupt-test.log
 
       - name: Check native FIFO cancellation
         if: inputs.run-tests && runner.os == 'Linux'
         shell: bash
         run: |
           cmake --build build --config Release --target asyncfs_runtime_test worker_runtime_test asyncfs_fifo_interrupt_test 2>&1 | tee cancellation-build.log
-          ctest --test-dir build -C Release -R '^(asyncfs_runtime_test|worker_runtime_test|asyncfs_fifo_interrupt_test|asyncfs_fifo_interrupt_sqpoll_test)$' --no-tests=error --output-on-failure 2>&1 | tee cancellation-test.log
+          ctest --test-dir build -C Release -R '^(asyncfs_runtime_test|worker_runtime_test|asyncfs_fifo_interrupt(_conflict|_sqpoll)?_test)$' --no-tests=error --output-on-failure 2>&1 | tee cancellation-test.log
 
       - name: Check native child resource usage
         if: inputs.run-tests
