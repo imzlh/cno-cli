@@ -734,7 +734,20 @@ Deno.test({ name: 'net: object path form connects to Unix sockets', timeout: 100
 });
 
 Deno.test('net: IP validators and SocketAddress reject malformed input', () => {
-    strictEqual(net.isIPv4('01.2.3.4'), false);
+    for (const address of ['0.0.0.0', '9.10.99.100', '199.200.249.250', '255.255.255.255']) {
+        strictEqual(net.isIPv4(address), true, address);
+        strictEqual(net.isIP(address), 4, address);
+    }
+    for (const address of ['01.2.3.4', '256.0.0.1', '1.2.3', '1.2.3.4.5', '1..3.4',
+        '1.2.3.4\n', '1.2.3.4\r', '1.2.3.4\r\n', '1.2.3.4\u2028', '1.2.3.4\u2029']) {
+        strictEqual(net.isIPv4(address), false, JSON.stringify(address));
+        strictEqual(net.isIP(address), 0, JSON.stringify(address));
+    }
+    const noCoercion = { [Symbol.toPrimitive]() { throw new Error('must not coerce an IP address'); } };
+    for (const address of [new String('1.2.3.4'), noCoercion]) {
+        strictEqual(Reflect.apply(net.isIPv4, net, [address]), false);
+        strictEqual(Reflect.apply(net.isIP, net, [address]), 0);
+    }
     strictEqual(net.isIPv6('1:2:3'), false);
     strictEqual(net.isIPv6('1::2::3'), false);
     strictEqual(net.isIPv6('192.0.2.1::'), false);
