@@ -467,6 +467,46 @@ Deno.test('stream.web: writableToWeb owns Node lifecycle and backpressure', asyn
     const turn = () => new Promise<void>(resolve => setImmediate(resolve));
     const listenerCounts = (source: Writable) => ['drain', 'finish', 'close'].map(event => source.listenerCount(event));
     const isAbort = (error: unknown): boolean => error instanceof Error && error.name === 'AbortError';
+    for (const objectMode of [false, true]) {
+        const source = new Writable({
+            objectMode,
+            highWaterMark: 8,
+            write(_chunk, _encoding, callback) { callback(); },
+        });
+        const sizedWriter = Writable.toWeb(source).getWriter();
+        strictEqual(sizedWriter.desiredSize, 8);
+        const first = sizedWriter.write(objectMode ? { byteLength: 100 } : Buffer.from('ab'));
+        const second = sizedWriter.write(objectMode ? { length: 100 } : '✓✓');
+        strictEqual(sizedWriter.desiredSize, objectMode ? 6 : 4);
+        await Promise.all([first, second]);
+        strictEqual(sizedWriter.desiredSize, 8);
+        await sizedWriter.close();
+        sizedWriter.releaseLock();
+        deepStrictEqual(listenerCounts(source), [0, 0, 0]);
+    }
+    for (const objectMode of [false, true]) {
+        const chunks: unknown[] = [];
+        const source = new Writable({
+            objectMode,
+            write(chunk, _encoding, callback) { chunks.push(chunk); callback(); },
+        });
+        const bufferWriter = Writable.toWeb(source).getWriter();
+        const buffers: (ArrayBuffer | SharedArrayBuffer)[] = [Uint8Array.of(65, 66).buffer];
+        if (typeof SharedArrayBuffer === 'function') {
+            const shared = new SharedArrayBuffer(2);
+            new Uint8Array(shared).set([67, 68]);
+            buffers.push(shared);
+        }
+        for (const buffer of buffers) await bufferWriter.write(buffer);
+        await bufferWriter.close();
+        strictEqual(chunks.length, buffers.length);
+        for (let index = 0; index < buffers.length; index++) {
+            if (objectMode) strictEqual(chunks[index], buffers[index]);
+            else deepStrictEqual(chunks[index], Buffer.from(buffers[index]));
+        }
+        bufferWriter.releaseLock();
+        deepStrictEqual(listenerCounts(source), [0, 0, 0]);
+    }
     const completed = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
     const attached: unknown[] = [];
     completed.on('newListener', event => attached.push(event));
