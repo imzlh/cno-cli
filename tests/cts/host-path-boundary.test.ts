@@ -50,6 +50,8 @@ Deno.test('host boundary: upward searches stop at UNC and extended roots', () =>
 
     strictEqual(pathRoot('//?/UNC/server/share/project'), '//?/UNC/server/share');
     strictEqual(dirname('//?/UNC/server/share'), '//?/UNC/server/share');
+    strictEqual(normalizePath('//?/UNC/server/share/../../x'), '//?/UNC/server/share/x');
+    strictEqual(normalizePath('//?/unc/server/share/../../x'), '//?/unc/server/share/x');
     strictEqual(pathRoot('//?/C:/project'), '//?/C:');
     strictEqual(dirname('//?/C:/project'), '//?/C:');
 
