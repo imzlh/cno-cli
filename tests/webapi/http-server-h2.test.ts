@@ -177,6 +177,42 @@ Deno.test({
     }
 });
 
+Deno.test({
+    name: 'http h2: completed unread uploads recycle the connection window',
+    ignore: !h2Available(),
+    timeout: 20000,
+}, async () => {
+    const payload = Buffer.alloc(32 * 1024, 0x62);
+    const server = new SourceServer(async (_request, response) => {
+        await response.end('ok');
+    }, { hostname: '127.0.0.1', port: 0, protocols: [HttpVersion.HTTP2] });
+    let session: ReturnType<typeof http2.connect> | undefined;
+    try {
+        server.listen();
+        await server.acceptLoop();
+        const address = server.address();
+        ok(address && 'port' in address);
+        const activeSession = session = http2.connect(`http://127.0.0.1:${address.port}`);
+        await once(activeSession, 'connect');
+
+        const collect = (stream: ReturnType<typeof activeSession.request>) => new Promise<string>((resolve, reject) => {
+            const chunks: Buffer[] = [];
+            stream.on('data', chunk => chunks.push(Buffer.from(chunk)));
+            stream.once('end', () => resolve(Buffer.concat(chunks).toString()));
+            stream.once('error', reject);
+        });
+        for (let index = 0; index < 4; index++) {
+            const request = activeSession.request({ ':method': 'POST', ':path': `/unread-${index}` });
+            const body = collect(request);
+            request.end(payload);
+            strictEqual(await body, 'ok');
+        }
+    } finally {
+        session?.destroy();
+        await server.shutdown();
+    }
+});
+
 for (const cancelUpload of [false, true]) {
     Deno.test({ name: `http h2: graceful shutdown preserves the last response (${cancelUpload ? 'cancelled upload' : 'GET'})`, ignore: !h2Available(), timeout: 10000 }, async () => {
         const payload = 'tail-response'.repeat(16384);
