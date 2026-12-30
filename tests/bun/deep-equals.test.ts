@@ -113,6 +113,25 @@ Deno.test('bun: deepEquals own properties and strict prototypes', () => {
         Object.create(Object.create({ constructor: class B {} })),
         true,
     ), false);
+    for (const strict of [false, true]) {
+        const reads: string[] = [];
+        const right: Record<string, unknown> = {
+            get extra() { reads.push('right:extra'); return undefined; },
+            get first() { reads.push('right:first'); return 1; },
+            second: undefined,
+        };
+        const left = {
+            get first() {
+                reads.push('left:first');
+                delete right.second;
+                right.added = 2;
+                return 1;
+            },
+            second: undefined,
+        };
+        strictEqual(deepEquals(left, right, strict), !strict);
+        strictEqual(reads.join(','), 'left:first,right:first' + (strict ? '' : ',right:extra'));
+    }
 });
 
 Deno.test('bun: deepEquals byte windows and strict typed-array properties', () => {
