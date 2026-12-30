@@ -5,6 +5,7 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 
 const zlib = import.meta.use('zlib');
+const algorithm = import.meta.use('algorithm');
 
 // Minimal ustar header builder (512 bytes).
 function ustarHeader(opts: {
@@ -44,12 +45,13 @@ function ustarHeader(opts: {
 function buildUstarGz(entries: Array<{
     name: string;
     prefix?: string;
-    body: string;
+    body: string | Uint8Array;
+    type?: string;
 }>): Uint8Array {
     const parts: Uint8Array[] = [];
     for (const e of entries) {
-        const body = new TextEncoder().encode(e.body);
-        parts.push(ustarHeader({ name: e.name, prefix: e.prefix, size: body.byteLength }));
+        const body = typeof e.body === 'string' ? new TextEncoder().encode(e.body) : e.body;
+        parts.push(ustarHeader({ name: e.name, prefix: e.prefix, size: body.byteLength, type: e.type }));
         const pad = (512 - (body.byteLength % 512)) % 512;
         parts.push(body);
         if (pad) parts.push(new Uint8Array(pad));
@@ -66,7 +68,7 @@ function buildUstarGz(entries: Array<{
     return new Uint8Array(zlib.gzip(raw));
 }
 
-Deno.test('unTarGz: ustar prefix joins with name for paths >100 bytes', async () => {
+Deno.test('unTarGz: metadata names preserve byte spelling and apply once', async () => {
     // Dynamic import keeps test independent of cts path layout in stage binary.
     const { unTarGz } = await import('../../cts/src/utils/misc.ts');
     const prefix = 'package/esm/vs/editor/contrib/colorPicker/browser/standaloneColorPicker';
@@ -86,4 +88,35 @@ Deno.test('unTarGz: ustar prefix joins with name for paths >100 bytes', async ()
     const deep = files.find((f) => f.path.endsWith(name));
     ok(deep, 'deep file present');
     strictEqual(new TextDecoder().decode(deep!.content), 'export const x = 1;\n');
+
+    const latinFiles = unTarGz(buildUstarGz([
+        { name: 'file-\x80\xff', prefix: 'dir-\x81\x9f', body: new Uint8Array([0, 0x80, 0xff]) },
+        { name: 'next', body: 'stable' },
+    ]));
+    strictEqual(latinFiles[0]!.path, 'dir-\x81\x9f/file-\x80\xff');
+    deepStrictEqual([...latinFiles[0]!.content], [0, 0x80, 0xff]);
+    strictEqual(latinFiles[0]!.content.buffer.byteLength, 3);
+    latinFiles[0]!.content[0] = 65;
+    strictEqual(new TextDecoder().decode(latinFiles[1]!.content), 'stable');
+
+    const longName = 'package/' + 'directory/'.repeat(14000) + 'file-\x80\xff.js';
+    for (const type of ['L', 'x', 'x-no-newline', 'x-embedded-nul']) {
+        const selectedName = type === 'x-embedded-nul' ? 'pax-\x80\0kept\xff' : longName;
+        let metadata = selectedName + '\0discarded';
+        if (type !== 'L') {
+            const record = 'path=' + selectedName + (type === 'x-no-newline' ? '' : '\n');
+            let length = record.length + 2;
+            while (String(length).length + 1 + record.length !== length) length = String(length).length + 1 + record.length;
+            metadata = '10 note=x\n' + length + ' ' + record;
+        }
+        const entries = unTarGz(buildUstarGz([
+            { name: 'metadata', type: type === 'L' ? 'L' : 'x', body: algorithm.latin1EncodeLoose(metadata) },
+            { name: 'short', body: 'payload' },
+            { name: 'following', body: 'stable' },
+        ]));
+        deepStrictEqual(entries.map(entry => entry.path), [selectedName, 'following'], type);
+        strictEqual(new TextDecoder().decode(entries[0]!.content), 'payload', type);
+        strictEqual(entries[0]!.content.buffer.byteLength, 7, type);
+        strictEqual(new TextDecoder().decode(entries[1]!.content), 'stable', type);
+    }
 });
