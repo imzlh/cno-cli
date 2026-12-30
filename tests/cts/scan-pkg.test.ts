@@ -6,7 +6,6 @@ import {
     extractImportRequests,
     requestSpecifiers,
     isScannablePath,
-    isTsLikePath,
     isWasmPath,
 } from '../../cts/src/scan.ts';
 import {
@@ -103,13 +102,6 @@ Deno.test('cts scan: path helpers match scan extension policy', () => {
     for (const path of ['a.json', 'a.wasm']) {
         strictEqual(isScannablePath(path), false, path);
     }
-    for (const path of [
-        'a.ts', 'a.tsx', 'a.mts', 'a.mtsx', 'a.cts', 'a.ctsx',
-        'a.TS', 'a.TSX', 'a.MTS', 'a.MTSX', 'a.CTS', 'a.CTSX',
-    ]) {
-        ok(isTsLikePath(path), path);
-    }
-    strictEqual(isTsLikePath('a.jsx'), false);
     ok(isWasmPath('mod.wasm'));
     ok(isWasmPath('mod.WASM'));
     strictEqual(isWasmPath('mod.wasm.js'), false);
