@@ -10,10 +10,16 @@ Deno.test({
             stdout: 'null',
             stderr: 'null',
         }).spawn();
+        child.unref();
+        child.unref();
+        child.ref();
+        child.ref();
         const status = child.status;
         strictEqual(child.status, status);
         deepStrictEqual(await status, { code: 4, success: false, signal: null });
         deepStrictEqual(await child.status, { code: 4, success: false, signal: null });
+        child.unref();
+        child.ref();
         throws(() => child.kill(), /already terminated/);
         await child[Symbol.asyncDispose]();
     },
