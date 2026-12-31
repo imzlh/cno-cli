@@ -1,10 +1,6 @@
 import { strictEqual, ok } from 'node:assert';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 
-// ============================================================================
-// Web API — Storage (localStorage / sessionStorage)
-// ============================================================================
-
 const runIsolatedStorageEval = async (source: string) => {
     const dir = Deno.makeTempDirSync({ prefix: 'cno-storage-' });
     try {
@@ -38,6 +34,7 @@ Deno.test('webapi: localStorage retries initialization and supports key indices 
         const keys = [localStorage.key(0), localStorage.key(1)].sort();
         if (keys[0] !== 'k1' || keys[1] !== 'k2') throw new Error('unexpected keys ' + keys);
         if (localStorage.key(2) !== null) throw new Error('out-of-range key should be null');
+        if (localStorage.key('1') !== localStorage.key(1)) throw new Error('key index was not coerced');
         localStorage.clear();
         if (localStorage.length !== 0) throw new Error('clear did not empty storage');
         if (localStorage.getItem('k1') !== null) throw new Error('k1 remained');
@@ -116,10 +113,19 @@ Deno.test('webapi upstream: storage proxy hides implementation fields', () => ru
         console.log('ok');
     `));
 
-Deno.test('webapi upstream: localStorage quota rejects oversize writes atomically', () => runIsolatedStorageEval(`
+Deno.test('webapi upstream: localStorage quota rejects oversize inserts and replacements atomically', () => runIsolatedStorageEval(`
         localStorage.clear();
         const bigValue = 'v'.repeat(11 * 1024 * 1024);
         const bigKey = 'k'.repeat(11 * 1024 * 1024);
+        localStorage.setItem('existing', 'original');
+        try {
+            localStorage.setItem('existing', bigValue);
+            throw new Error('oversize replacement was accepted');
+        } catch (error) {
+            if (error.name !== 'QuotaExceededError') throw error;
+        }
+        if (localStorage.getItem('existing') !== 'original') throw new Error('failed replacement changed data');
+        localStorage.removeItem('existing');
 
         for (const [key, value, probe] of [
             ['k', bigValue, 'k'],
