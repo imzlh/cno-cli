@@ -110,6 +110,7 @@ export class Hooks {
 	private readonly pendingIntercepts = new Map<string, (result: InterceptResult | null) => void>()
 	private readonly installedBindings = new Set<string>()
 	private readonly scripts = new Map<string, ScriptRecord>()
+	private readonly frameScripts = new Map<string, string>()
 	// Chunks accumulate here until the Done event, which carries the whole body;
 	// per-chunk pipe writes saturate the socket buffer.
 	private readonly bodySources = {
@@ -128,11 +129,14 @@ export class Hooks {
 			normalizedSpecPath: normalizeScriptPath(specPath),
 			normalizedSourcePath: normalizeScriptPath(sourcePath),
 		}
+		if (this.scripts.has(specPath)) this.frameScripts.clear()
 		this.scripts.set(specPath, script)
+		if (this.frameScripts.size) this.indexFramePaths(specPath, script)
 		const url = script.url = devtoolsScriptUrl(specPath, sourcePath)
 		const str = readScriptText(sourcePath)
 		const length = str.length
-		const endLine = (str.match(/\n/g) ?? []).length
+		let endLine = 0
+		for (let pos = str.indexOf('\n'); pos !== -1; pos = str.indexOf('\n', pos + 1)) endLine++
 		this.safeEmit(WorkerEvent.ScriptParsed, { scriptId: specPath, url, sourcePath, length, endLine } satisfies ScriptParsedPayload)
 	}
 
@@ -177,16 +181,19 @@ export class Hooks {
 		return readScriptText(scriptId)
 	}
 
-	/** Map a physical file to the scriptId/url announced via scriptParsed. */
+	private indexFramePaths(specPath: string, script: ScriptRecord): void {
+		this.frameScripts.getOrInsert(script.normalizedSpecPath, specPath)
+		this.frameScripts.getOrInsert(script.normalizedSourcePath, specPath)
+	}
+
 	frameLocationFor(file: string): { scriptId: string; url: string } {
-		const normalized = normalizeScriptPath(file)
-		for (const [specPath, script] of this.scripts) {
-			if (file === specPath || file === script.sourcePath ||
-				script.normalizedSpecPath === normalized || script.normalizedSourcePath === normalized) {
-				return { scriptId: specPath, url: script.url ?? devtoolsScriptUrl(specPath, script.sourcePath) }
-			}
+		if (!this.frameScripts.size) {
+			for (const [specPath, script] of this.scripts) this.indexFramePaths(specPath, script)
 		}
-		return { scriptId: file, url: devtoolsScriptUrl(file, file) }
+		const scriptId = this.frameScripts.get(normalizeScriptPath(file))
+		if (scriptId === undefined) return { scriptId: file, url: devtoolsScriptUrl(file, file) }
+		const script = this.scripts.get(scriptId)!
+		return { scriptId, url: script.url ?? devtoolsScriptUrl(scriptId, script.sourcePath) }
 	}
 
 	private normalizeNetworkCallFrames(callFrames?: HookNetworkCallFrame[]): ConsoleCallFrame[] | undefined {
@@ -471,6 +478,7 @@ export class Hooks {
 		}
 		this.installedBindings.clear()
 		this.scripts.clear()
+		this.frameScripts.clear()
 		for (const state of Object.values(this.bodySources)) {
 			state.buffers.clear()
 			state.totals.clear()
