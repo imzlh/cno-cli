@@ -2,7 +2,9 @@ import { getTierLimits } from '../../../cno/src/utils/memory-tier'
 import {
 	captureUserNetworkCallFrames,
 	getFetchHook,
+	getFetchInterceptHook,
 	getServeHook,
+	getWebSocketHook,
 	setFetchHook,
 	setFetchInterceptHook,
 	setServeHook,
@@ -10,12 +12,14 @@ import {
 	type FetchDataInfo,
 	type FetchFinishedInfo,
 	type FetchHook,
+	type FetchInterceptHook,
 	type FetchRequestInfo,
 	type FetchResponseInfo,
 	type NetworkCallFrame as HookNetworkCallFrame,
 	type InterceptResult,
 	type ServeHook,
 	type ServeResponseInfo,
+	type WebSocketHook,
 	type WSFrameInfo,
 } from '../../../cno/src/utils/network-hooks'
 import { getMemoryFile } from '../../../cts/src/utils/memfs'
@@ -48,6 +52,7 @@ import type { Serializer } from './remote-object'
 import { readEnv } from '../../env'
 
 const engine = import.meta.use('engine')
+const evbus = import.meta.use('evbus')
 const fs = import.meta.use('fs')
 const algorithm = import.meta.use('algorithm')
 const sourcemap = import.meta.use('sourcemap') as SourceMapLookup
@@ -123,6 +128,7 @@ export class Hooks {
 		serve: createBodySourceState(),
 	}
 	private lastBufferCleanupTime = 0
+	private detachNetwork?: () => void
 	private consoleOriginals: Record<string, ConsoleMethod> | null = null
 
 	readonly scriptInitHook = (specPath: string, localPath?: string): void => {
@@ -173,6 +179,8 @@ export class Hooks {
 	}
 
 	installAll(): void {
+		if (this.detachNetwork) return
+		evbus.get<{ retire(): void }>('cno.inspector', 'networkHooks')?.retire?.()
 		this.installNetwork()
 		this.installConsole()
 	}
@@ -320,11 +328,11 @@ export class Hooks {
 		return normalized.length > 0 ? normalized : undefined
 	}
 
-	private networkHook(source: NetworkSource): FetchHook & ServeHook {
+	private networkHook(source: NetworkSource, active: () => boolean): FetchHook & ServeHook {
 		const event = source === 'fetch' ? WorkerEvent.NetFetch : WorkerEvent.NetServe
 		return {
 			onRequest: (i: FetchRequestInfo) =>
-				this.safeEmit(event, {
+				active() && this.safeEmit(event, {
 					ev: NetworkEventKind.Req,
 					requestId: i.requestId,
 					timestamp: i.timestamp,
@@ -336,7 +344,7 @@ export class Hooks {
 					...(source === 'fetch' ? { source, resourceType: i.resourceType } : { source }),
 				} satisfies NetworkRequest),
 			onResponse: (i: FetchResponseInfo & ServeResponseInfo) =>
-				this.safeEmit(event, {
+				active() && this.safeEmit(event, {
 					ev: NetworkEventKind.Res,
 					requestId: i.requestId,
 					timestamp: i.timestamp,
@@ -346,9 +354,9 @@ export class Hooks {
 						? { source, headers: i.headers, requestHeaders: i.requestHeaders, connection: i.connection }
 						: { source, statusText: i.statusText, headers: i.headers }),
 				} satisfies NetworkResponse),
-			onData: (i: FetchDataInfo) => this.handleBodyData(source, i),
+			onData: (data: FetchDataInfo) => active() && this.handleBodyData(source, data),
 			onFinished: (i: FetchFinishedInfo) =>
-				this.finishBody({
+				active() && this.finishBody({
 					ev: NetworkEventKind.Done,
 					requestId: i.requestId,
 					timestamp: i.timestamp,
@@ -360,16 +368,9 @@ export class Hooks {
 	}
 
 	private installNetwork(): void {
-		import.meta.use('evbus').set('cno.inspector', 'networkHooks', {
-			getFetchHook,
-			getServeHook,
-			captureCallFrames: captureUserNetworkCallFrames,
-		})
-		setFetchHook(this.networkHook('fetch'))
-		setServeHook(this.networkHook('serve'))
-
+		const active = () => this.detachNetwork === detach
 		const emitFrame = (i: WSFrameInfo, ev: NetWSKind.Recv | NetWSKind.Sent): void => {
-			this.safeEmit(WorkerEvent.NetWs, {
+			if (active()) this.safeEmit(WorkerEvent.NetWs, {
 				ev,
 				source: i.source,
 				requestId: i.requestId,
@@ -380,9 +381,9 @@ export class Hooks {
 			} satisfies NetWSFrame)
 		}
 
-		setWebSocketHook({
+		const websocket: WebSocketHook = {
 			onCreated: (i) =>
-				this.safeEmit(WorkerEvent.NetWs, {
+				active() && this.safeEmit(WorkerEvent.NetWs, {
 					ev: NetWSKind.Created,
 					source: i.source,
 					requestId: i.requestId,
@@ -392,7 +393,7 @@ export class Hooks {
 					timestamp: i.timestamp,
 				} satisfies NetWSCreated),
 			onHandshake: (i) =>
-				this.safeEmit(WorkerEvent.NetWs, {
+				active() && this.safeEmit(WorkerEvent.NetWs, {
 					ev: NetWSKind.Handshake,
 					source: i.source,
 					requestId: i.requestId,
@@ -403,7 +404,7 @@ export class Hooks {
 			onFrameReceived: (i) => emitFrame(i, NetWSKind.Recv),
 			onFrameSent: (i) => emitFrame(i, NetWSKind.Sent),
 			onClosed: (i) =>
-				this.safeEmit(WorkerEvent.NetWs, {
+				active() && this.safeEmit(WorkerEvent.NetWs, {
 					ev: NetWSKind.Closed,
 					source: i.source,
 					requestId: i.requestId,
@@ -411,10 +412,11 @@ export class Hooks {
 					reason: i.reason,
 					timestamp: i.timestamp,
 				} satisfies NetWSClosed),
-		})
+		}
 
-		setFetchInterceptHook({
+		const intercept: FetchInterceptHook = {
 			onRequest: ({ requestId, url, method, headers, postData, resourceType }) => {
+				if (!active()) return Promise.resolve(null)
 				const { promise, resolve } = Promise.withResolvers<InterceptResult | null>()
 				this.pendingIntercepts.set(requestId, resolve)
 				const sent = this.safeEmit(WorkerEvent.FetchIntercept, {
@@ -424,12 +426,29 @@ export class Hooks {
 				return promise
 			},
 			cancelRequest: (requestId) => {
+				if (!active()) return
 				this.resolveIntercept(requestId, null)
 				this.safeEmit(WorkerEvent.FetchInterceptCanceled, {
 					requestId,
 				} satisfies FetchInterceptCanceledPayload)
 			},
-		})
+		}
+		const fetch = this.networkHook('fetch', active)
+		const serve = this.networkHook('serve', active)
+		const bridge = { getFetchHook, getServeHook, captureCallFrames: captureUserNetworkCallFrames, retire: () => this.teardown() }
+		const detach = () => {
+			if (getFetchHook() === fetch) setFetchHook(null)
+			if (getServeHook() === serve) setServeHook(null)
+			if (getWebSocketHook() === websocket) setWebSocketHook(null)
+			if (getFetchInterceptHook() === intercept) setFetchInterceptHook(null)
+			if (evbus.get('cno.inspector', 'networkHooks') === bridge) evbus.delete('cno.inspector', 'networkHooks')
+		}
+		this.detachNetwork = detach
+		setFetchHook(fetch)
+		setServeHook(serve)
+		setWebSocketHook(websocket)
+		setFetchInterceptHook(intercept)
+		evbus.set('cno.inspector', 'networkHooks', bridge)
 	}
 
 	resolveIntercept(requestId: string, result: InterceptResult | null): void {
@@ -543,6 +562,9 @@ export class Hooks {
 
 	teardown(): void {
 		const errors: unknown[] = []
+		const detach = this.detachNetwork
+		this.detachNetwork = undefined
+		try { detach?.() } catch (error) { errors.push(error) }
 		this.releasePendingIntercepts()
 		for (const name of this.installedBindings) {
 			try { this.removeBinding(name) } catch (error) { errors.push(error) }
@@ -573,11 +595,6 @@ export class Hooks {
 				}
 			} catch (error) { errors.push(error) }
 		}
-		setFetchHook(null)
-		setWebSocketHook(null)
-		setServeHook(null)
-		try { setFetchInterceptHook(null) } catch (error) { errors.push(error) }
-		try { import.meta.use('evbus').delete('cno.inspector', 'networkHooks') } catch (error) { errors.push(error) }
 		if (errors.length > 0) throw new AggregateError(errors, 'Inspector hook cleanup failed')
 	}
 

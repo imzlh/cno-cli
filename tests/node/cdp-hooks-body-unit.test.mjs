@@ -25,7 +25,12 @@ function fixture({ preview = 16, budget = 8 } = {}) {
     const allocations = [];
     const copies = [];
     const control = { budget: String(budget), throwEmit: false };
-    const bus = { set() {}, delete() {} };
+    const channels = new Map();
+    const bus = {
+        get: (namespace, key) => channels.get(namespace + ':' + key),
+        set: (namespace, key, value) => channels.set(namespace + ':' + key, value),
+        delete: (namespace, key) => channels.delete(namespace + ':' + key),
+    };
     const trackedUint8Array = new Proxy(Uint8Array, {
         construct(target, args) {
             const input = args[0];
@@ -57,6 +62,8 @@ function fixture({ preview = 16, budget = 8 } = {}) {
             setFetchInterceptHook: hook => { callbacks.intercept = hook; },
             getFetchHook: () => callbacks.fetch,
             getServeHook: () => callbacks.serve,
+            getWebSocketHook: () => callbacks.websocket,
+            getFetchInterceptHook: () => callbacks.intercept,
             captureUserNetworkCallFrames: () => undefined,
         },
         '../../../cts/src/utils/memfs': {},

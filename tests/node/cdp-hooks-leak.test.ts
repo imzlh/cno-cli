@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Hooks } from '../../src/inspector/main/hooks';
-import { getFetchHook, getFetchInterceptHook, getServeHook } from '../../cno/src/utils/network-hooks';
+import { getFetchHook, getFetchInterceptHook, getServeHook, getWebSocketHook, setFetchInterceptHook } from '../../cno/src/utils/network-hooks';
 import { WorkerEvent, type ScriptParsedPayload } from '../../src/inspector/shared/wire';
 import type { MainEndpoint } from '../../src/inspector/transport/main-endpoint';
 import { Serializer } from '../../src/inspector/main/remote-object';
@@ -37,16 +37,40 @@ Deno.test('hooks: streaming hands off fetch and serve history once and finishes 
     }
 });
 
-Deno.test('hooks: a double console install still tears down cleanly', () => {
+Deno.test('hooks: reinstall and replacement preserve ownership and retire pending work', async () => {
     const original = globalThis.console.log;
-    const hooks = newHooks();
+    const events: unknown[] = [];
+    const hooks = newHooks((event, payload) => { events.push([event, payload]); return true; });
+    const replacement = newHooks();
     try {
         hooks.installAll();
         const wrapped = globalThis.console.log;
         ok(wrapped !== original);
         hooks.installAll();
         strictEqual(globalThis.console.log, wrapped);
+        const retired = { fetch: getFetchHook()!, serve: getServeHook()!, websocket: getWebSocketHook()!, intercept: getFetchInterceptHook()! };
+        const request = { requestId: 'old', url: 'http://example.test/', method: 'GET', headers: {}, timestamp: 1 };
+        const pending = retired.intercept.onRequest!(request);
+        strictEqual(hooks.memoryUsage().pendingIntercepts, 1);
+        replacement.installAll();
+        strictEqual(await withTimeout(pending), null);
+        const active = [getFetchHook(), getServeHook(), getWebSocketHook(), getFetchInterceptHook()];
+        events.length = 0;
+        for (const observer of [retired.fetch, retired.serve]) {
+            observer.onRequest!(request);
+            observer.onData!({ ...request, data: new Uint8Array([1]) });
+            observer.onFinished!({ ...request, success: true });
+        }
+        retired.websocket.onClosed!({ ...request, source: 'fetch', code: 1000, reason: '' });
+        retired.intercept.cancelRequest!('old');
+        strictEqual(await retired.intercept.onRequest!(request), null);
+        deepStrictEqual(events, []);
+        for (const count of Object.values(hooks.memoryUsage())) strictEqual(count, 0);
+        hooks.teardown();
+        deepStrictEqual([getFetchHook(), getServeHook(), getWebSocketHook(), getFetchInterceptHook()], active);
+        ok(globalThis.console.log !== original);
     } finally {
+        replacement.teardown();
         hooks.teardown();
     }
     strictEqual(globalThis.console.log, original);
@@ -118,6 +142,71 @@ Deno.test('hooks: script aliases retain source ownership and teardown clears own
             hooks.teardown();
         }
     });
+});
+
+Deno.test({ name: 'hooks: delayed serve responses and upgrades retain their request session', timeout: 15000 }, async () => {
+    for (const upgrade of [false, true]) {
+        const previousEvents: WorkerEvent[] = [];
+        const currentEvents: WorkerEvent[] = [];
+        const observer = (events: WorkerEvent[]): MainEndpoint['emit'] => (event, payload) => {
+            if ((event === WorkerEvent.NetServe || event === WorkerEvent.NetWs)
+                && Reflect.get(payload as object, 'source') === 'serve') events.push(event);
+            return true;
+        };
+        const previous = newHooks(observer(previousEvents));
+        const current = newHooks(observer(currentEvents));
+        const entered = Promise.withResolvers<void>();
+        const released = Promise.withResolvers<void>();
+        let holding = true;
+        const server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} }, async request => {
+            if (holding) {
+                entered.resolve();
+                await released.promise;
+            }
+            if (!upgrade) return new Response('ok');
+            const result = Deno.upgradeWebSocket(request);
+            result.socket.onopen = () => result.socket.close(1000, 'done');
+            return result.response;
+        });
+        const request = async () => {
+            const url = '127.0.0.1:' + (server.addr as Deno.NetAddr).port + '/';
+            if (!upgrade) {
+                strictEqual(await (await fetch('http://' + url)).text(), 'ok');
+                return;
+            }
+            const closed = Promise.withResolvers<CloseEvent>();
+            const socket = new WebSocket('ws://' + url);
+            socket.onerror = () => closed.reject(new Error('WebSocket handshake failed'));
+            socket.onclose = event => closed.resolve(event);
+            try {
+                strictEqual((await withTimeout(closed.promise, 3000, 'upgrade completion')).code, 1000);
+            } finally {
+                socket.close();
+            }
+        };
+        try {
+            previous.installAll();
+            setFetchInterceptHook(null);
+            const pending = request();
+            await withTimeout(Promise.race([entered.promise, pending]), 3000, 'request handler');
+            current.installAll();
+            setFetchInterceptHook(null);
+            previousEvents.length = 0;
+            released.resolve();
+            await withTimeout(pending, 4000, 'retired request completion');
+            deepStrictEqual(previousEvents, []);
+            deepStrictEqual(currentEvents, []);
+            holding = false;
+            await request();
+            ok(currentEvents.includes(WorkerEvent.NetServe), 'the replacement still observes new requests');
+            if (upgrade) ok(currentEvents.includes(WorkerEvent.NetWs), 'the replacement observes new upgraded sockets');
+        } finally {
+            released.resolve();
+            current.teardown();
+            previous.teardown();
+            await server.shutdown();
+        }
+    }
 });
 
 Deno.test('hooks: interceptions settle on reply, cancellation, failed delivery and disconnect', async () => {

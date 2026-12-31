@@ -426,6 +426,7 @@ only a missing *value* is graceful, a missing bus is a broken install.
 | `cno.runtime` | `blobUrlResolver` | CLI → cts `blob:` protocol |
 | `cno.runtime` | `applyLocation` | webapi location → CLI `--location` re-apply |
 | `cno.inspector` | `bridge` / `networkHooks` | CLI inspector → node `inspector`, node network debug |
+| `cno.inspector` | `requestSequence` | Canonical Web bootstrap → shared network request identities across module copies |
 | `cno.node` | `httpInternals` | bootstrap → node `http.Server` binding |
 | `cno.events` | `eventTargetInspection` | canonical Web bootstrap → Web target registration and Node listener snapshots |
 | `cno.http` | `createBunHttpClient` | Deno HTTP bootstrap → `Bun.fetch` proxy and TLS configuration |
