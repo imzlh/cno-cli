@@ -1,10 +1,9 @@
 import { strictEqual, deepStrictEqual, ok, throws, rejects } from 'node:assert';
-import { getEventListeners } from 'node:events';
+import { getEventListeners, once } from 'node:events';
 import { Readable, Writable, Duplex, Transform, PassThrough } from 'node:stream';
+import { setImmediate } from 'node:timers';
+import { setImmediate as tick } from 'node:timers/promises';
 import { withTimeout } from '../_helpers/timeout';
-
-const tick = () => new Promise<void>((r) => { setImmediate(r); });
-const sleep = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); });
 
 Deno.test('stream helpers: forEach visits every item and resolves undefined', async () => {
     const seen: unknown[] = [];
@@ -32,54 +31,45 @@ Deno.test('stream helpers: chained filter+map+drop+take', async () => {
     deepStrictEqual(out, [40]);
 });
 
-Deno.test('stream helpers: map concurrency emits in INPUT order with inverted delays', async () => {
-    for (const concurrency of [1, 2, 5]) {
+Deno.test('stream helpers: map caps in-flight callbacks', async () => {
+    const values = [1, 2, 3, 4, 5, 6, 7, 8];
+    for (const concurrency of [undefined, 1, 2, 4, 16]) {
+        let active = 0;
+        let peak = 0;
+        const result = await Readable.from(values).map(async (value, options) => {
+            ok(options?.signal);
+            peak = Math.max(peak, ++active);
+            await tick();
+            active--;
+            return value;
+        }, concurrency === undefined ? undefined : { concurrency }).toArray();
+        strictEqual(peak, Math.min(concurrency ?? 1, values.length), `concurrency=${concurrency}`);
+        deepStrictEqual(result, values);
+    }
+});
+
+Deno.test('stream helpers: concurrent map, filter and flatMap preserve input order', async () => {
+    const values = [0, 1, 2];
+    const options = { concurrency: values.length };
+    for (const operation of ['map', 'filter', 'flatMap']) {
+        const source = Readable.from(values);
+        const gates = values.map(() => Promise.withResolvers<void>());
         const finished: number[] = [];
-        const out = await Readable.from([1, 2, 3, 4, 5]).map(async (x) => {
-            await sleep((6 - (x as number)) * 20);
-            finished.push(x as number);
-            return (x as number) * 10;
-        }, { concurrency }).toArray();
-        deepStrictEqual(out, [10, 20, 30, 40, 50], `input order at concurrency=${concurrency}`);
-        if (concurrency === 5) deepStrictEqual(finished, [5, 4, 3, 2, 1], 'completion order is reversed');
-    }
-});
-
-Deno.test('stream helpers: filter and flatMap preserve input order under concurrency', async () => {
-    for (const concurrency of [1, 3]) {
-        const f = Readable.from([1, 2, 3, 4, 5, 6]).filter(async (x) => {
-            await sleep((7 - (x as number)) * 15);
-            return (x as number) % 2 === 0;
-        }, { concurrency });
-        deepStrictEqual(await f.toArray(), [2, 4, 6], `filter order at concurrency=${concurrency}`);
-
-        const fm = Readable.from([1, 2, 3]).flatMap(async function* (x) {
-            await sleep((4 - (x as number)) * 20);
-            yield x;
-            yield (x as number) * 100;
-        }, { concurrency });
-        deepStrictEqual(await fm.toArray(), [1, 100, 2, 200, 3, 300], `flatMap order at concurrency=${concurrency}`);
-    }
-});
-
-for (const [concurrency, expected] of [[1, 1], [2, 2], [4, 4], [16, 8], [undefined, 1]] as const) {
-    const name = concurrency === undefined ? 'default concurrency is 1' : `concurrency caps in-flight callbacks at concurrency=${concurrency}`;
-    Deno.test(`stream helpers: ${name}`, async () => {
-        let cur = 0;
-        let max = 0;
-        const source = Readable.from(concurrency === undefined ? [1, 2, 3, 4] : [1, 2, 3, 4, 5, 6, 7, 8]);
-        const mapper = async (x: unknown) => {
-            cur++;
-            max = Math.max(max, cur);
-            await sleep(concurrency === undefined ? 10 : 15);
-            cur--;
-            return x;
+        const visit = async (value: number) => {
+            await gates[value + 1]?.promise;
+            finished.push(value);
+            gates[value].resolve();
+            return value;
         };
-        await (concurrency === undefined ? source.map(mapper) : source.map(mapper, { concurrency })).toArray();
-        // 16 over 8 items can only reach 8.
-        strictEqual(max, expected, `max in-flight at concurrency=${concurrency ?? 'default'}`);
-    });
-}
+        const stream = operation === 'map' ? source.map(visit, options)
+            : operation === 'filter' ? source.filter(async value => await visit(value) !== 1, options)
+            : source.flatMap(async value => [value, (await visit(value)) + 10], options);
+        const result = await withTimeout(stream.toArray());
+        deepStrictEqual(finished, [2, 1, 0], operation);
+        const expected = operation === 'map' ? values : operation === 'filter' ? [0, 2] : [0, 10, 1, 11, 2, 12];
+        deepStrictEqual(result, expected, operation);
+    }
+});
 
 Deno.test('stream helpers: break out of a for-await over map destroys the source', async () => {
     const src = Readable.from([1, 2, 3, 4, 5]);
@@ -201,52 +191,40 @@ Deno.test('stream helpers: reduce releases its external AbortSignal listener', a
     strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
 });
 
-Deno.test('stream helpers: map callback receives (value, { signal })', async () => {
-    const seen: Array<[unknown, boolean]> = [];
-    await Readable.from(['a', 'b']).map((v, opts) => {
-        seen.push([v, !!(opts && (opts as { signal?: unknown }).signal)]);
-        return v;
-    }).toArray();
-    deepStrictEqual(seen, [['a', true], ['b', true]]);
-});
-
-Deno.test('stream helpers: aborting mid-flight rejects with ABORT_ERR and destroys source', async () => {
-    const ac = new AbortController();
-    const src = Readable.from([1, 2, 3]);
-    const p = src.map(async (x) => { await sleep(200); return x; }, { signal: ac.signal }).toArray();
-    setTimeout(() => ac.abort(), 20);
-    await rejects(() => p, (e: Error & { code?: string }) => e.code === 'ABORT_ERR' && e.name === 'AbortError');
-    await tick();
-    strictEqual(src.destroyed, true);
+Deno.test('stream helpers: abort reaches pending callbacks and destroys the source', async () => {
+    for (const operation of ['map', 'forEach', 'reduce']) {
+        const source = Readable.from([1, 2, 3]);
+        const controller = new AbortController();
+        const options = { signal: controller.signal };
+        const closed = new Promise<void>(resolve => source.once('close', resolve));
+        let aborted = 0;
+        async function waitForAbort(_value: unknown, opts?: { signal?: AbortSignal }) {
+            const signal = opts?.signal;
+            ok(signal && !signal.aborted);
+            queueMicrotask(() => controller.abort());
+            await once(signal, 'abort');
+            aborted++;
+        }
+        const pending = operation === 'map' ? source.map(waitForAbort, options).toArray()
+            : operation === 'forEach' ? source.forEach(waitForAbort, options)
+            : source.reduce<unknown>((_acc, value, opts) => waitForAbort(value, opts), undefined, options);
+        await rejects(withTimeout(pending), { name: 'AbortError', code: 'ABORT_ERR' }, operation);
+        strictEqual(aborted, 1, operation);
+        await withTimeout(closed);
+        strictEqual(source.destroyed, true, operation);
+    }
 });
 
 Deno.test('stream helpers: pre-aborted signal rejects every op', async () => {
-    const mkAborted = () => { const ac = new AbortController(); ac.abort(); return ac.signal; };
-    const isAbort = (e: Error & { code?: string }) => e.code === 'ABORT_ERR';
-    await rejects(() => Readable.from([1, 2, 3]).map((x) => x, { signal: mkAborted() }).toArray(), isAbort);
-    await rejects(() => Readable.from([1, 2, 3]).take(2, { signal: mkAborted() }).toArray(), isAbort);
-    await rejects(() => Readable.from([1, 2, 3]).drop(1, { signal: mkAborted() }).toArray(), isAbort);
-    await rejects(() => Readable.from([1, 2, 3]).toArray({ signal: mkAborted() }), isAbort);
-    await rejects(() => Readable.from([1, 2, 3]).find(() => true, { signal: mkAborted() }), isAbort);
-    await rejects(() => Readable.from([1, 2, 3]).forEach(() => {}, { signal: mkAborted() }), isAbort);
-});
-
-Deno.test('stream helpers: abort rejects forEach and reduce', async () => {
-    {
-        const ac = new AbortController();
-        const p = Readable.from([1, 2, 3]).forEach(async () => { await sleep(200); }, { signal: ac.signal });
-        setTimeout(() => ac.abort(), 20);
-        await rejects(() => p, (e: Error & { code?: string }) => e.code === 'ABORT_ERR');
-    }
-    {
-        const ac = new AbortController();
-        const p = Readable.from([1, 2, 3]).reduce(async (a, x) => {
-            await sleep(200);
-            return (a as number) + (x as number);
-        }, 0, { signal: ac.signal });
-        setTimeout(() => ac.abort(), 20);
-        await rejects(() => p, (e: Error & { code?: string }) => e.code === 'ABORT_ERR');
-    }
+    const options = { signal: AbortSignal.abort() };
+    const source = () => Readable.from([1, 2, 3]);
+    const abort = { code: 'ABORT_ERR' };
+    await rejects(source().map(value => value, options).toArray(), abort);
+    await rejects(source().take(2, options).toArray(), abort);
+    await rejects(source().drop(1, options).toArray(), abort);
+    await rejects(source().toArray(options), abort);
+    await rejects(source().find(() => true, options), abort);
+    await rejects(source().forEach(() => {}, options), abort);
 });
 
 Deno.test('stream helpers: map/filter/flatMap throw SYNCHRONOUSLY on a bad fn', () => {
@@ -415,7 +393,7 @@ Deno.test('stream helpers: async iterator EOF closes a half-open Duplex', async 
     const readOnly = new Duplex({
         writable: false,
         read() { this.push(null); },
-        destroy(_error, callback) { setTimeout(() => callback(cleanupFailure), 5); },
+        destroy(_error, callback) { setImmediate(() => callback(cleanupFailure)); },
     });
     await rejects(
         () => readOnly[Symbol.asyncIterator]().next(),
@@ -489,8 +467,6 @@ Deno.test('stream helpers: iterator() and iterator({destroyOnReturn:true}) destr
         strictEqual(src.destroyed, true, `destroyed with options=${JSON.stringify(options)}`);
     }
 });
-
-// --- 11. object mode vs byte mode, and Duplex/Transform ---------------------
 
 Deno.test('stream helpers: byte-mode source yields Buffers and derives an object-mode stream', async () => {
     const src = new Readable({ read() { this.push('ab'); this.push(null); } });
