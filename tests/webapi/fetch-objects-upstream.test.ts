@@ -1,17 +1,5 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
-import { decodeUtf8 } from '../_helpers/bytes.ts';
-
-const intArrayCtors = [
-    Int8Array,
-    Int16Array,
-    Int32Array,
-    Uint8Array,
-    Uint16Array,
-    Uint32Array,
-    Uint8ClampedArray,
-    Float32Array,
-    Float64Array,
-];
+import { concatBytes, decodeUtf8, encodeUtf8 } from '../_helpers/bytes.ts';
 
 Deno.test('webapi fetch upstream: Headers iteration callbacks and Set-Cookie edge cases', () => {
     const headers = new Headers({
@@ -135,31 +123,27 @@ Deno.test('webapi fetch upstream: Headers init is robust against RegExp prototyp
 });
 
 Deno.test('webapi fetch upstream: Body reads typed arrays and URLSearchParams', async () => {
-    const buffer = new TextEncoder().encode('ahoyhoy8').buffer;
-    for (const Ctor of intArrayCtors) {
-        const body = new Request('http://foo/', {
-            body: new Ctor(buffer as ArrayBuffer),
-            method: 'POST',
-        });
-        strictEqual(decodeUtf8(await body.arrayBuffer()), 'ahoyhoy8');
+    const buffer = encodeUtf8('ahoyhoy8').buffer;
+    for (const View of [Int8Array, Int16Array, Int32Array, Uint8Array, Uint16Array, Uint32Array, Uint8ClampedArray, Float32Array, Float64Array]) {
+        const request = new Request('http://foo/', { body: new View(buffer as ArrayBuffer), method: 'POST' });
+        strictEqual(await request.text(), 'ahoyhoy8');
     }
-
     const params = new URLSearchParams({ hello: 'world' });
-    strictEqual(await new Request('http://foo/', {
-        body: params,
-        method: 'POST',
-    }).text(), 'hello=world');
+    const request = new Request('http://foo/', { body: params, method: 'POST' });
+    params.set('hello', 'changed');
+    strictEqual(await request.text(), 'hello=world');
 });
 
 Deno.test('webapi fetch upstream: Body parses multipart non-ASCII names filenames and extra headers', async () => {
     const boundary = '----01230123';
     const payload = [
         `--${boundary}`,
-        `Content-Disposition: form-data; name="文字"`,
+        'X-Other: ignored\u2028Content-Disposition: form-data; name="ignored"',
+        'Content-Disposition: form-data; other="x; name="; name="文字"',
         '',
         '文字',
         `--${boundary}`,
-        `Content-Disposition: form-data; name="file"; filename="文字"`,
+        'Content-Disposition: form-data; filename="文字\u2029Content-Type: ignored"; name=file',
         'Content-Length: 1',
         'Content-Type: application/octet-stream',
         'last-modified: Wed, 04 Oct 2023 20:28:45 GMT',
@@ -169,86 +153,93 @@ Deno.test('webapi fetch upstream: Body parses multipart non-ASCII names filename
     ].join('\r\n');
 
     const body = new Request('http://foo/', {
-        body: new TextEncoder().encode(payload),
-        headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+        body: payload,
+        headers: { 'content-type': `Multipart/Form-Data; boundary=${boundary}` },
         method: 'POST',
     });
     const formData = await body.formData();
     strictEqual(formData.get('文字'), '文字');
     const file = formData.get('file');
     ok(file instanceof File);
-    strictEqual(file.name, '文字');
-    strictEqual(file.size, 1);
+    strictEqual(file.name, '文字\u2029Content-Type: ignored');
     strictEqual(file.type, 'application/octet-stream');
     strictEqual(await file.text(), 'y');
 });
 
 Deno.test('webapi fetch upstream: Body parses quoted multipart boundaries', async () => {
-    const { Response: PolyfillResponse } = await import('../../cno/src/webapi/fetch/response.ts');
     const boundary = 'quoted-boundary';
     const payload = [
         `--${boundary}`,
-        'Content-Disposition: form-data; name="field"',
+        'Content-Disposition: form-data; name="field; filename="; type="text"',
         '',
         'value',
+        `--${boundary}--not-a-delimiter`,
         `--${boundary}--`,
         '',
     ].join('\r\n');
 
     for (const contentType of [
         `multipart/form-data; boundary="${boundary}"`,
-        `multipart/form-data; charset=UTF-8; boundary="${boundary}"`,
+        `multipart/form-data; other="x; boundary=wrong"; boundary="${boundary}"`,
         `multipart/form-data; boundary="${boundary}"; charset=UTF-8`,
     ]) {
-        const formData = await new PolyfillResponse(payload, { headers: { 'content-type': contentType } }).formData();
-        strictEqual(formData.get('field'), 'value');
+        const formData = await new Response(payload, { headers: { 'content-type': contentType } }).formData();
+        strictEqual(formData.get('field; filename='), `value\r\n--${boundary}--not-a-delimiter`);
     }
 
     for (const contentType of [
+        'x-multipart/form-data; boundary=quoted-boundary',
         'multipart/form-data; boundary=""',
         'multipart/form-data; boundary=',
         'multipart/form-data; boundary = quoted-boundary',
         'multipart/form-data; boundary="unterminated',
+        'multipart/form-data; charset="utf-8; boundary=quoted-boundary"',
     ]) {
-        await rejects(() => new PolyfillResponse(payload, { headers: { 'content-type': contentType } }).formData(), TypeError);
+        await rejects(() => new Response(payload, { headers: { 'content-type': contentType } }).formData(), TypeError);
     }
 
     const input = new FormData();
     input.append('field', 'value');
     const contentType = `multipart/form-data; boundary="${boundary}"; charset=UTF-8`;
-    const response = new PolyfillResponse(input, { headers: { 'content-type': contentType } });
+    const response = new Response(input, { headers: { 'content-type': contentType } });
     strictEqual(response.headers.get('content-type'), contentType);
+    strictEqual((await response.formData()).get('field'), 'value');
+    const missing = new Response(input, { headers: { 'content-type': 'multipart/form-data' } });
+    strictEqual(missing.headers.get('content-type'), 'multipart/form-data');
+    await rejects(missing.formData(), TypeError);
 });
 
-Deno.test('webapi fetch upstream: Body round-trips multipart non-ASCII FormData', async () => {
+Deno.test('webapi fetch upstream: Request snapshots FormData and normalizes only text fields', async () => {
     const input = new FormData();
-    input.append('文字', '文字');
-    input.append('file', new File([], '文字'));
-
-    const body = new Request('http://foo/', {
-        body: input,
-        method: 'POST',
-    });
-    const formData = await body.formData();
-    strictEqual(formData.get('文字'), '文字');
-    const file = formData.get('file');
+    input.append('file', new File(['a\nb'], '文字'));
+    input.append('文字', 'first\nsecond\rthird\r\n');
+    input.append('empty', new File([], ''));
+    const body = new Request('http://foo/', { body: input, method: 'POST' });
+    input.set('文字', 'changed');
+    const parsed = await body.formData();
+    strictEqual(parsed.get('文字'), 'first\r\nsecond\r\nthird\r\n');
+    const file = parsed.get('file');
     ok(file instanceof File);
     strictEqual(file.name, '文字');
+    strictEqual(await file.text(), 'a\nb');
+    const empty = parsed.get('empty');
+    ok(empty instanceof File);
+    strictEqual(empty.name, '');
+    await rejects(body.formData(), TypeError);
 });
 
 Deno.test('webapi fetch upstream: Body consumes large multi-chunk streams', async () => {
-    const parts = Array.from({ length: 4096 }, () => new Uint8Array([1]));
     let index = 0;
-    const stream = new ReadableStream<Uint8Array>({
+    const body = new ReadableStream<Uint8Array>({
         pull(controller) {
-            const chunk = parts[index++];
-            if (chunk) controller.enqueue(chunk);
-            else controller.close();
+            if (index === 4096) controller.close();
+            else controller.enqueue(Uint8Array.of(index++));
         },
     });
-    const request = new Request('http://foo/', { body: stream, method: 'POST', duplex: 'half' });
-    strictEqual((await request.arrayBuffer()).byteLength, parts.length);
-    await rejects(() => request.arrayBuffer(), TypeError);
+    const init = { body, method: 'POST', duplex: 'half' };
+    const request = new Request('http://foo/', init);
+    deepStrictEqual(await request.bytes(), Uint8Array.from({ length: 4096 }, (_, offset) => offset));
+    await rejects(request.arrayBuffer(), TypeError);
 });
 
 Deno.test('webapi fetch upstream: Request validates and normalizes HTTP methods', () => {
@@ -312,11 +303,7 @@ Deno.test('webapi fetch upstream: Request applies header overrides and keeps rep
         deepStrictEqual([...withHeaders.headers], [['x-replacement', 'yes']]);
 
         const failure = new Error('headers getter failed');
-        throws(() => new Request(input, {
-            get headers() {
-                throw failure;
-            },
-        }), error => error === failure);
+        throws(() => new Request(input, { get headers(): never { throw failure; } }), error => error === failure);
     }
     strictEqual(original.headers.get('x-replacement'), null);
     strictEqual(await original.text(), 'foo');
@@ -373,20 +360,14 @@ Deno.test('webapi fetch upstream: Body tracks direct reader use', async () => {
 });
 
 Deno.test('webapi fetch upstream: Response accepts iterable bodies and boxed strings', async () => {
-    const iterable = (function* () {
-        yield new Uint8Array([1, 2, 3]);
-        yield new Uint8Array([4, 5]);
-    })();
-    deepStrictEqual(await new Response(iterable).bytes(), new Uint8Array([1, 2, 3, 4, 5]));
-
-    const asyncIterable = (async function* () {
-        yield new Uint8Array([6, 7]);
-        yield new Uint8Array([8, 9, 10]);
-    })();
-    deepStrictEqual(await new Response(asyncIterable).bytes(), new Uint8Array([6, 7, 8, 9, 10]));
-
+    const parts = [Uint8Array.of(1, 2, 3), Uint8Array.of(4, 5)];
+    const asyncParts = (async function* () { yield* parts; })();
+    for (const body of [parts.values(), asyncParts]) {
+        const response = Reflect.construct(Response, [body]);
+        deepStrictEqual(await response.bytes(), Uint8Array.of(1, 2, 3, 4, 5));
+    }
     strictEqual(await new Response(Object('hello')).text(), 'hello');
-    strictEqual(await new Request('http://foo/', { method: 'POST', body: Object('hello') as BodyInit }).text(), 'hello');
+    strictEqual(await new Request('http://foo/', { method: 'POST', body: Object('hello') }).text(), 'hello');
 });
 
 Deno.test('webapi fetch upstream: Response blob reader preserves bytes and consumes body', async () => {
@@ -547,41 +528,30 @@ Deno.test('webapi fetch upstream: Request parses and normalizes its URL', () => 
     strictEqual(copied.url, original.url);
 });
 
-Deno.test('webapi fetch upstream: formData decodes malformed bytes as U+FFFD', async () => {
-    const boundary = 'boundary1';
-    const encoder = new TextEncoder();
-    const head = encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="k"\r\n\r\n`);
-    const tail = encoder.encode(`\r\n--${boundary}--\r\n`);
-    const wtf8 = new Uint8Array([0xed, 0xa0, 0x80]);
-    const body = new Uint8Array(head.length + wtf8.length + tail.length);
-    body.set(head, 0);
-    body.set(wtf8, head.length);
-    body.set(tail, head.length + wtf8.length);
+Deno.test('webapi fetch upstream: formData joins raw and escaped bytes before UTF-8 decoding', async () => {
+    const multipart = concatBytes([
+        encodeUtf8('--part\r\nContent-Disposition: form-data; name="k"\r\n\r\n'),
+        Uint8Array.of(0xed, 0xa0, 0x80),
+        encodeUtf8('\r\n--part--\r\n'),
+    ]);
+    const response = new Response(multipart, { headers: { 'content-type': 'multipart/form-data; boundary=part' } });
+    strictEqual((await response.formData()).get('k'), '���');
 
-    const multipart = await new Response(body, {
-        headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
-    }).formData();
-    strictEqual(multipart.get('k'), '���');
-
-    // Percent-escapes decode to bytes first, so a malformed sequence is not Latin-1.
-    const urlencoded = await new Response('k=%ED%A0%80', {
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    }).formData();
-    strictEqual(urlencoded.get('k'), '���');
-    // Well-formed multi-byte escapes still round-trip.
-    strictEqual(new URLSearchParams('k=%F0%9F%98%80').get('k'), '😀');
+    const headers = { 'content-type': 'Application/X-Www-Form-Urlencoded; charset=utf-8' };
+    const mixed = concatBytes([encodeUtf8('?k=%ED%A0%80&%C3'), Uint8Array.of(0xa9, 61, 0xc3), encodeUtf8('%A9&?k=+%2B')]);
+    deepStrictEqual([...await new Response(mixed, { headers }).formData()], [['?k', '���'], ['é', 'é'], ['?k', ' +']]);
+    const valid = new Response('\uFEFFkey=%F0%9F%98%80&flag&&k=a=b', { headers });
+    deepStrictEqual([...await valid.formData()], [['\uFEFFkey', '😀'], ['flag', ''], ['k', 'a=b']]);
 });
 
 Deno.test('webapi fetch upstream: string bodies encode lone surrogates as U+FFFD', async () => {
-    const bytes = new Uint8Array(await new Response('a\ud800b').arrayBuffer());
-    deepStrictEqual([...bytes], [0x61, 0xef, 0xbf, 0xbd, 0x62]);
-
-    const request = new Request('http://a.com/', { method: 'POST', body: 'a\ud800b' });
-    deepStrictEqual([...new Uint8Array(await request.arrayBuffer())], [0x61, 0xef, 0xbf, 0xbd, 0x62]);
-
-    // Blob parts take the same path.
-    deepStrictEqual([...new Uint8Array(await new Blob(['a\ud800b']).arrayBuffer())], [0x61, 0xef, 0xbf, 0xbd, 0x62]);
-    strictEqual(new Blob(['a\ud800b']).size, 5);
+    const text = 'a\ud800b';
+    const request = new Request('http://a.com/', { method: 'POST', body: text });
+    const blob = new Blob([text]);
+    for (const source of [request, new Response(text), blob]) {
+        deepStrictEqual(await source.bytes(), Uint8Array.of(0x61, 0xef, 0xbf, 0xbd, 0x62));
+    }
+    strictEqual(blob.size, 5);
 });
 
 Deno.test('webapi fetch compatibility: Request and Response survive transparent proxies', async () => {
