@@ -3,28 +3,6 @@ import { performance, PerformanceObserver } from 'node:perf_hooks';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/**
- * `performance.eventLoopUtilization()` is a permanent zero stub:
- * `cno/src/webapi/performance.ts:502-504` returns a fresh
- * `{ idle: 0, active: 0, utilization: 0 }` every call.
- *
- * Measured against node v24.18.0 (/d/tmp/ag-diag/p-elu.mjs) across a 150 ms busy
- * spin followed by a 150 ms sleep:
- *   node -> idle climbs to 164.205, active 0.143   (any-nonzero-at-all: true)
- *   cno  -> idle 0.000, active 0.000 at every sample (any-nonzero-at-all: false)
- *
- * This is the dangerous shape: an APM agent reads `utilization: 0` forever, which
- * means "the event loop is never busy" -- indistinguishable from a healthy process,
- * so loop saturation is never reported. Nothing throws.
- *
- * Values are inherently variable, so this asserts only *relationships*: that some
- * accounting accumulates at all, and that idle grows across a sleep. Absolute
- * numbers are deliberately not asserted.
- *
- * ACTION: `cno/src/webapi/**` is baked into the binary, so this needs a rebuild
- * after wiring the real uv loop timers. Drop `ignore: true` then.
- * ---------------------------------------------------------------------------
- */
 Deno.test({
     name: 'perf_hooks: eventLoopUtilization accumulates real time (needs rebuild)',
     ignore: true,
@@ -39,14 +17,6 @@ Deno.test({
     },
 });
 
-/**
- * A `gc` PerformanceObserver never fires in cno. `observe({ entryTypes: ['gc'] })`
- * is accepted without throwing (measured: both node and cno accept it), then no
- * entry is ever delivered -- a silently dead observer rather than a loud rejection.
- * Measured over 40 x 50k-element allocations plus an explicit gc() where available:
- *   node -> at least one 'gc' entry      cno -> none
- * ACTION: needs GC-event plumbing from the engine. Unskip after that lands.
- */
 Deno.test({
     name: 'perf_hooks: a gc PerformanceObserver receives entries (needs engine support)',
     ignore: true,
@@ -71,12 +41,6 @@ Deno.test({
     },
 });
 
-/**
- * `performance.nodeTiming.nodeStart` and `.uvMetricsInfo` are undefined in cno where
- * node v24.18.0 reports a number and an object, and `.loopStart` is not > 0.
- * Startup-profiling tools read these directly.
- * ACTION: `cno/src/webapi/**` is baked; needs a rebuild. Unskip then.
- */
 Deno.test({
     name: 'perf_hooks: nodeTiming exposes nodeStart, loopStart and uvMetricsInfo (needs rebuild)',
     ignore: true,
@@ -89,12 +53,6 @@ Deno.test({
     },
 });
 
-/**
- * `performance.toJSON()` must include nodeTiming and eventLoopUtilization, not just
- * timeOrigin. Measured: node -> `eventLoopUtilization,nodeTiming,timeOrigin`,
- * cno -> `timeOrigin`.
- * ACTION: `cno/src/webapi/**` is baked; needs a rebuild. Unskip then.
- */
 Deno.test({
     name: 'perf_hooks: performance.toJSON includes nodeTiming and ELU (needs rebuild)',
     ignore: true,
@@ -104,13 +62,6 @@ Deno.test({
     },
 });
 
-// --- what holds today, pinned -----------------------------------------------
-
-/**
- * `performance.now()` must be monotonic and finer-grained than the ~15.6 ms Windows
- * timer floor. Measured: 20 000 samples yield >100 distinct values, a smallest
- * non-zero delta below 1 ms, and fractional values -- matching node.
- */
 Deno.test('perf_hooks: now() is monotonic with sub-millisecond resolution', () => {
     const samples: number[] = [];
     for (let i = 0; i < 20_000; i++) samples.push(performance.now());
@@ -162,32 +113,10 @@ Deno.test('perf_hooks: mark and measure entries land in getEntries', () => {
     strictEqual(performance.getEntriesByName('pm-meas').length, 0);
     performance.clearMarks();
     performance.clearMeasures();
-    // Asserted per-type rather than on getEntries().length, because cno adds a
-    // browser-style `navigation` entry that node does not have -- see the skipped
-    // test below.
     strictEqual(performance.getEntriesByType('mark').length, 0, 'all marks cleared');
     strictEqual(performance.getEntriesByType('measure').length, 0, 'all measures cleared');
 });
 
-/**
- * `performance.getEntries()` must not contain a `navigation` entry. Navigation
- * timing is a browser concept; node v24.18.0 has no such entry, and
- * `PerformanceObserver.supportedEntryTypes` reflects that.
- *
- * Measured (/d/tmp/ag-diag/p-clear.mjs) after one mark/measure round plus
- * clearMarks() + clearMeasures():
- *   node -> before: `mark:a,measure:m,mark:b`              after: EMPTY
- *   cno  -> before: `navigation:navigation,mark:a,...`     after: `navigation:navigation`
- *
- * So any code that iterates `performance.getEntries()` sees a spurious entry it
- * cannot clear. Related, same root: cno advertises
- * `supportedEntryTypes = mark,measure,navigation,resource,paint,frame,function`
- * where node reports `dns,function,gc,http,http2,mark,measure,net,resource` -- cno
- * claims three browser types it should not and omits five node types it should have.
- *
- * ACTION: `cno/src/webapi/performance.ts` is baked into the binary, so this needs a
- * rebuild. Drop `ignore: true` then.
- */
 Deno.test({
     name: 'perf_hooks: getEntries has no browser navigation entry (needs rebuild)',
     ignore: true,
@@ -197,51 +126,4 @@ Deno.test({
         const types = performance.getEntries().map((e) => e.entryType);
         strictEqual(types.includes('navigation'), false, `unexpected navigation entry: ${types.join(',')}`);
     },
-});
-
-Deno.test('perf_hooks: a PerformanceObserver delivers marks and measures', async () => {
-    performance.clearMarks();
-    performance.clearMeasures();
-    const seen: string[] = [];
-    const obs = new PerformanceObserver((list) => {
-        for (const e of list.getEntries()) seen.push(`${e.entryType}:${e.name}`);
-    });
-    obs.observe({ entryTypes: ['mark', 'measure'] });
-    try {
-        performance.mark('po-a');
-        performance.mark('po-b');
-        performance.measure('po-m', 'po-a', 'po-b');
-        await sleep(80);
-        ok(seen.includes('mark:po-a'), `expected mark:po-a, saw ${seen.join(',')}`);
-        ok(seen.includes('mark:po-b'), `expected mark:po-b, saw ${seen.join(',')}`);
-        ok(seen.includes('measure:po-m'), `expected measure:po-m, saw ${seen.join(',')}`);
-    } finally {
-        obs.disconnect();
-    }
-
-    // disconnect must stop delivery
-    seen.length = 0;
-    performance.mark('po-after-disconnect');
-    await sleep(60);
-    strictEqual(seen.length, 0, 'a disconnected observer must receive nothing');
-});
-
-Deno.test('perf_hooks: buffered: true replays marks made before observe()', async () => {
-    performance.clearMarks();
-    performance.mark('buf-1');
-    performance.mark('buf-2');
-    await sleep(20);
-
-    let seen = 'NOT_CALLED';
-    const obs = new PerformanceObserver((list) => {
-        seen = list.getEntries().map((e) => e.name).join(',');
-    });
-    obs.observe({ type: 'mark', buffered: true });
-    try {
-        await sleep(80);
-        strictEqual(seen, 'buf-1,buf-2', 'buffered observe must replay earlier entries');
-    } finally {
-        obs.disconnect();
-        performance.clearMarks();
-    }
 });

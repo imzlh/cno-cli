@@ -2,6 +2,7 @@ import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import * as perfHooks from 'node:perf_hooks';
 import type { PerformanceObserverInit } from 'node:perf_hooks';
 import { setTimeout } from 'node:timers';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 const {
     performance,
@@ -120,43 +121,85 @@ Deno.test({ name: 'perf_hooks: measure throws for missing marks', timeout: 10000
 });
 
 Deno.test({ name: 'perf_hooks: timerify wraps function and emits function entry', timeout: 10000 }, async () => {
-    const seen: Array<{ name: string; type: string; detail?: unknown }> = [];
+    const observed = Promise.withResolvers<PerformanceEntry>();
     const obs = new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) {
-            seen.push({ name: entry.name, type: entry.entryType, detail: (entry as PerformanceEntry & { detail?: unknown }).detail });
+            if (entry.name === 'add') observed.resolve(entry);
         }
     });
     obs.observe({ entryTypes: ['function'] });
     try {
-        function add(a: number, b: number) {
-            return a + b;
+        function add(left: number, right: number) {
+            return left + right;
         }
         const wrapped = performance.timerify(add);
         strictEqual(wrapped.name, 'timerified add');
         strictEqual(wrapped(2, 3), 5);
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        const entry = await withTimeout(observed.promise, 1000, 'timerified function entry');
+        strictEqual(entry.entryType, 'function');
+        deepStrictEqual((entry as PerformanceEntry & { detail: unknown }).detail, [2, 3]);
     } finally {
         obs.disconnect();
     }
-    ok(seen.some((entry) => entry.name === 'add' && entry.type === 'function' && Array.isArray(entry.detail) && entry.detail[0] === 2 && entry.detail[1] === 3));
 });
 
-Deno.test({ name: 'perf_hooks upstream: observer takeRecords and disconnect semantics', timeout: 10000 }, () => {
+Deno.test('perf_hooks: buffered records are deferred and replay only the requested type', async () => {
     performance.clearMarks();
-    const seen: string[] = [];
-    const obs = new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) seen.push(entry.name);
+    performance.clearMeasures();
+    const delivered = Promise.withResolvers<string[]>();
+    const obs = new PerformanceObserver(list => delivered.resolve(list.getEntries().map(entry => entry.name)));
+    try {
+        const mark = performance.mark('buffer-mark', { startTime: 5 });
+        performance.measure('buffer-measure', { start: 0, duration: 2 });
+        obs.observe({ type: 'mark', buffered: true });
+        deepStrictEqual(obs.takeRecords(), [mark]);
+        obs.observe({ type: 'measure', buffered: true });
+        deepStrictEqual(obs.takeRecords().map(entry => entry.name), ['buffer-measure']);
+        obs.observe({ type: 'mark', buffered: true });
+        performance.mark('buffer-live', { startTime: 6 });
+        deepStrictEqual(await withTimeout(delivered.promise, 1000, 'buffered observer'), ['buffer-mark', 'buffer-live']);
+        deepStrictEqual(obs.takeRecords(), []);
+    } finally {
+        obs.disconnect();
+        performance.clearMarks();
+        performance.clearMeasures();
+    }
+});
+
+Deno.test('perf_hooks: observer callbacks drain their queue before reentrant marks', async () => {
+    performance.clearMarks();
+    performance.clearMeasures();
+    const delivered = Promise.withResolvers<void>();
+    const batches: string[][] = [];
+    let taken: string[] = [];
+    const obs = new PerformanceObserver((list, observer) => {
+        batches.push(list.getEntries().map(entry => entry.name));
+        if (batches.length === 1) {
+            performance.mark('reentrant-taken');
+            taken = observer.takeRecords().map(entry => entry.name);
+            performance.mark('reentrant-next');
+        } else delivered.resolve();
     });
-
-    obs.observe({ entryTypes: ['mark'], buffered: true });
-    performance.mark('take-record-a');
-    performance.mark('take-record-b');
-    deepStrictEqual(obs.takeRecords().map((entry) => entry.name), ['take-record-a', 'take-record-b']);
-    deepStrictEqual(obs.takeRecords(), []);
-
-    obs.disconnect();
-    performance.mark('take-record-c');
-    deepStrictEqual(obs.takeRecords(), []);
-    deepStrictEqual(seen, []);
-    performance.clearMarks();
+    try {
+        obs.observe({ entryTypes: ['mark', 'measure'] });
+        performance.mark('take-record-a');
+        performance.mark('take-record-b');
+        deepStrictEqual(obs.takeRecords().map(entry => entry.name), ['take-record-a', 'take-record-b']);
+        deepStrictEqual(obs.takeRecords(), []);
+        performance.mark('reentrant-first');
+        performance.measure('reentrant-measure', { start: 0, duration: 1 });
+        await withTimeout(delivered.promise, 1000, 'reentrant observer');
+        deepStrictEqual(taken, ['reentrant-taken']);
+        deepStrictEqual(batches, [['reentrant-measure', 'reentrant-first'], ['reentrant-next']]);
+        performance.mark('disconnected-before');
+        obs.disconnect();
+        performance.mark('disconnected-after');
+        deepStrictEqual(obs.takeRecords(), []);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        deepStrictEqual(batches, [['reentrant-measure', 'reentrant-first'], ['reentrant-next']]);
+    } finally {
+        obs.disconnect();
+        performance.clearMarks();
+        performance.clearMeasures();
+    }
 });
