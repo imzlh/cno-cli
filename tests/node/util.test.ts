@@ -73,6 +73,13 @@ Deno.test('util: isDeepStrictEqual compares nested built-in values', () => {
     strictEqual(isDeepStrictEqual(new Set([1, 2]), new Set([2, 1])), true);
     strictEqual(isDeepStrictEqual(new Map([[1, 'a']]), new Map([[1, 'b']])), false);
 
+    const firstKey = { id: 1 };
+    const secondKey = { id: 1 };
+    strictEqual(isDeepStrictEqual(
+        new Map([[firstKey, 'one'], [secondKey, 'two']]),
+        new Map([[firstKey, 'two'], [secondKey, 'one']]),
+    ), true);
+
     for (const collection of [
         (values: object[]) => new Set(values),
         (values: object[]) => new Map(values.map(value => [value, true])),
@@ -140,10 +147,15 @@ Deno.test('util: isDeepStrictEqual compares nested built-in values', () => {
     strictEqual(isDeepStrictEqual(actualCycle, expectedCycle), false);
 
     const entries = Array.from({ length: 2048 }, (_, index) => [`key_${index}`, { value: index }] as const);
+    const reversed = entries.toReversed().map(([key, value]): [string, { value: number }] => [key, { ...value }]);
+    const actualMap = new Map(entries);
+    const expectedMap = new Map(reversed);
     const actualWide = Object.fromEntries(entries);
-    const expectedWide = Object.fromEntries(entries.toReversed().map(([key, value]) => [key, { ...value }]));
+    const expectedWide = Object.fromEntries(reversed);
+    strictEqual(isDeepStrictEqual(actualMap, expectedMap), true);
     strictEqual(isDeepStrictEqual(actualWide, expectedWide), true);
     expectedWide.key_2047.value = -1;
+    strictEqual(isDeepStrictEqual(actualMap, expectedMap), false);
     strictEqual(isDeepStrictEqual(actualWide, expectedWide), false);
 });
 
