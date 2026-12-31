@@ -23,6 +23,21 @@ Deno.test('FileReader: event attributes keep their registration position when re
     strictEqual(reader.readyState, FileReader.DONE);
     reader.abort();
     strictEqual(reader.result, null);
+    for (const afterRegistration of [false, true]) {
+        const target = new FileReader();
+        const register = target.addEventListener;
+        let attempts = 0;
+        let calls = 0;
+        target.addEventListener = function (type, listener, options) {
+            attempts++;
+            if (afterRegistration || attempts > 1) register.call(this, type, listener, options);
+            if (attempts === 1) throw new Error('registration failed');
+        };
+        throws(() => { target.onload = () => calls++; }, /registration failed/);
+        target.onload = () => calls++;
+        target.dispatchEvent(new ProgressEvent('load'));
+        strictEqual(calls, 1);
+    }
 });
 
 Deno.test('FileReader: each representation uses Blob bytes and text keeps the Web encoding labels', async () => {
