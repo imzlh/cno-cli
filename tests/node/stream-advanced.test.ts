@@ -3,7 +3,6 @@ import { once } from 'node:events';
 import { Stream, Readable, Writable, Duplex, Transform, PassThrough, pipeline, compose, getDefaultHighWaterMark, setDefaultHighWaterMark, isDisturbed, isReadable } from 'node:stream';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
-import { collectOutput } from '../_helpers/node-stream';
 import { withTimeout } from '../_helpers/timeout';
 
 Deno.test('stream: consumption disturbs a readable and EOF ends it', async () => {
@@ -23,17 +22,32 @@ Deno.test('stream: compose chains transforms and preserves their trailing flush 
     });
     const bang = new Transform({
         transform(chunk: Buffer, _e, cb) { cb(null, Buffer.from(chunk.toString() + '!')); },
-        flush(callback) { callback(null, '?'); },
+        flush(callback) { setImmediate(() => callback(null, '?')); },
     });
+    strictEqual(compose(upper), upper);
     const combined = compose(upper, bang);
-    const output = collectOutput(combined, upper, bang);
-    combined.write('hi');
-    combined.end();
-    strictEqual((await output).toString(), 'HI!?');
+    const events: string[] = [];
+    const closed = once(combined, 'close');
+    combined.on('data', chunk => events.push(String(chunk)));
+    combined.on('finish', () => events.push('finish'));
+    combined.end('hi');
+    await withTimeout(closed);
+    deepStrictEqual(events, ['HI!', '?', 'finish']);
 });
 
-Deno.test('stream: compose requires at least two streams', () => {
-    throws(() => compose(new PassThrough()));
+Deno.test('stream: compose validates before piping and closes every stage on early exit', async () => {
+    const source = new Readable({ objectMode: true, read() {} });
+    const middle = new PassThrough({ objectMode: true });
+    throws(() => compose(source, middle, source as never), { code: 'ERR_INVALID_ARG_VALUE' });
+    strictEqual(source.listenerCount('data'), 0);
+    const sink = new Writable({ objectMode: true, write(_value, _encoding, done) { done(); } });
+    const combined = compose(source, middle, sink);
+    strictEqual(combined.writable, false);
+    strictEqual(combined.readable, false);
+    const closed = once(combined, 'close');
+    middle.destroy();
+    await rejects(withTimeout(closed), { code: 'ERR_STREAM_PREMATURE_CLOSE' });
+    ok(source.destroyed && sink.destroyed);
 });
 
 Deno.test('stream: pipeline callback receives error on transform failure', async () => {
