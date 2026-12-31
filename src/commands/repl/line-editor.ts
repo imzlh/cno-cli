@@ -1,17 +1,15 @@
-import type { TokenStyle } from './types';
-import { COLOR, STYLE_MAP } from './types';
+import { COLOR, STYLE_MAP, type TokenStyle } from './types';
 import type { JSColorizer } from './colorizer';
 import type { CompletionEngine } from './completion';
 import type { HistoryStore } from './history';
-import { openReplInput } from './file-stdio';
-import type { ReplInputHandle } from './file-stdio';
+import { openReplInput, type ReplInputHandle } from './file-stdio';
 
-type KeyCommand = () => EditorCommandResult | void;
+export enum EditorAction {
+    Cancel,
+    Exit,
+}
 
-export type EditorCommandResult =
-    | { type: 'continue' }
-    | { type: 'submit'; value: string }
-    | { type: 'exit' };
+type KeyCommand = () => string | EditorAction | void;
 
 export interface LineEditorHost {
     readonly config: { ps1: string; ps2: string; colors: boolean; showTime: boolean };
@@ -19,8 +17,6 @@ export interface LineEditorHost {
     readonly colorizer: JSColorizer;
     readonly completer: CompletionEngine;
     readonly multilineText: string;
-
-    ctrlC(): void;
 
     print(str: string): void;
     writeSync(data: Uint8Array): void;
@@ -74,14 +70,13 @@ export class LineEditor {
     }
 
     get stdin(): RawInput { return this.#stdin; }
-    get command(): string { return this.#cmd; }
+    get hasInput(): boolean { return this.#cmd.length > 0 || this.#editorMode || this.#pasteBuffer !== undefined; }
 
     beginLine(): void {
         this.clearLine();
         this.#host.history.resetCursor();
         this.#inputRows = 0;
         this.#cursorRow = 0;
-        // Start fresh on a new line — no matter where external output left the cursor
         this.#printPrompt();
         this.#host.flush();
     }
@@ -89,6 +84,7 @@ export class LineEditor {
     clearLine(): void {
         this.#cmd = '';
         this.#cursorPos = 0;
+        this.#lastCommand = '';
     }
 
     enterEditorMode(): void {
@@ -113,14 +109,10 @@ export class LineEditor {
         const rowsToStart = Math.max(this.#cursorRow, this.#inputRows);
         if (rowsToStart > 0) this.#host.print(`\x1b[${rowsToStart}A`);
         this.#host.print('\r\x1b[J' + message);
-        this.clearLine();
-        this.#host.history.resetCursor();
-        this.#inputRows = 0;
-        this.#cursorRow = 0;
-        this.#host.flush();
+        this.beginLine();
     }
 
-    *readInput(input: string): Generator<EditorCommandResult> {
+    *readInput(input: string): Generator<string | EditorAction> {
         let index = 0;
         while (index < input.length) {
             if (this.#pasteBuffer !== undefined) {
@@ -169,8 +161,8 @@ export class LineEditor {
             const previous = this.#cmd;
             const result = command();
             this.#lastCommand = key === '\t' && this.#cmd !== previous ? '' : key;
-            if (result) yield result;
-            else this.render();
+            if (result === undefined) this.render();
+            else yield result;
         }
     }
 
@@ -178,16 +170,13 @@ export class LineEditor {
         return new Map<string, KeyCommand>([
             ['\x01', () => { this.#cursorPos = 0; }],                    // ^A
             ['\x02', () => this.#moveCursor(-1)],                         // ^B
-            ['\x03', () => {                                              // ^C
-                this.#host.ctrlC();
-                return { type: 'continue' } as const;
-            }],
+            ['\x03', () => EditorAction.Cancel],
             ['\x04', () => {                                              // ^D
                 if (this.#editorMode) {
                     this.#editorMode = false;
                     return this.#submitLine();
                 }
-                if (this.#cmd.length === 0) return { type: 'exit' } as const;
+                if (this.#cmd.length === 0) return EditorAction.Exit;
                 this.#deleteChar(1);
             }],
             ['\x05', () => { this.#cursorPos = this.#cmd.length; }],      // ^E
@@ -236,7 +225,7 @@ export class LineEditor {
         ]);
     }
 
-    #submitLine(): EditorCommandResult | void {
+    #submitLine(): string | void {
         if (this.#editorMode) {
             this.#insert('\n');
             return;
@@ -246,9 +235,7 @@ export class LineEditor {
         this.render();
         this.#host.print('\n');
         this.#host.flush();
-        this.#inputRows = 0;
-        this.#cursorRow = 0;
-        return { type: 'submit', value: this.#cmd } as const;
+        return this.#cmd;
     }
 
     #moveCursor(delta: number): void {

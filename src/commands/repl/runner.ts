@@ -2,10 +2,8 @@ import { COLOR } from './types';
 import { JSColorizer } from './colorizer';
 import { CompletionEngine } from './completion';
 import { HistoryStore } from './history';
-import { openReplOutput } from './file-stdio';
-import type { ReplOutputHandle } from './file-stdio';
-import { LineEditor } from './line-editor';
-import type { EditorCommandResult, LineEditorHost } from './line-editor';
+import { openReplOutput, type ReplOutputHandle } from './file-stdio';
+import { EditorAction, LineEditor, type LineEditorHost } from './line-editor';
 import { readEnv } from '../../env';
 import { joinPaths } from '../../../cts/src/utils/path';
 
@@ -51,37 +49,26 @@ export class CnoRepl implements LineEditorHost {
         ps1: string; ps2: string; banner: string;
         showTime: boolean; hexMode: boolean; colors: boolean;
     };
-    #editor!: LineEditor;
+    readonly #editor: LineEditor;
+    readonly #transform: (code: string) => string;
 
-    #transform: (code: string) => string;
-
-    // State
     #multilineExpr = '';
-    #running = true;
-    #evaluating = false;
+    #session?: PromiseWithResolvers<void>;
+    #cmdQueue?: Promise<void>;
     #evaluation: CModuleEngine.Evaluation | undefined;
     #lastEmptyCtrlCAt = 0;
 
-    // Terminal
-    #stdout: CModuleStreams.Pipe | CModuleStreams.Stream | ReplOutputHandle;
-    /** stdin is a TTY — governs echo and the `.editor` directive. */
-    #isatty: boolean = false;
-    /** stdout TTY state controls color independently of interactive input. */
-    #stdoutIsatty: boolean = false;
+    readonly #stdout: ReplOutputHandle;
+    readonly #isatty: boolean;
+    readonly #stdoutIsatty: boolean;
     #reading = false;
-    #processingInput = false;
     #sigintHandle: CModuleSignals.SignalHandler | undefined;
-
-    // Input handling
-    #readlineResolver: ((value: string | null) => void) | null = null;
-    #pendingLines: string[] = [];
-    #inputResumeResolver: (() => void) | null = null;
 
     /** Code lines evaluated in this session, for `.save`. */
     #sessionLines: string[] = [];
 
     constructor(opts: CnoReplOptions = {}) {
-        this.#transform = opts.transform ?? ((c) => c);
+        this.#transform = opts.transform ?? (code => code);
         this.#history = opts.history ?? new HistoryStore({
             path: opts.historyPath ?? null,
             limit: opts.historyLimit,
@@ -94,14 +81,9 @@ export class CnoRepl implements LineEditorHost {
             hexMode: false,
             colors: true,
         };
-        // Redirected stdio needs the fd shim; Pipe.open() accepts pipes only.
-        let output: CModuleStreams.TTY | undefined;
-        if (os.guessHandle(os.STDOUT_FILENO) === 'tty') {
-            this.#stdout = output = new streams.TTY(os.STDOUT_FILENO, false);
-            this.#stdoutIsatty = true;
-        } else {
-            this.#stdout = openReplOutput(os.STDOUT_FILENO);
-        }
+        this.#stdoutIsatty = os.guessHandle(os.STDOUT_FILENO) === 'tty';
+        const output = this.#stdoutIsatty ? new streams.TTY(os.STDOUT_FILENO, false) : undefined;
+        this.#stdout = output ?? openReplOutput(os.STDOUT_FILENO);
 
         this.#isatty = os.guessHandle(os.STDIN_FILENO) === 'tty';
         this.#editor = new LineEditor(this, { tty: this.#isatty, output });
@@ -109,93 +91,39 @@ export class CnoRepl implements LineEditorHost {
             console.warn('stdin is not a TTY, some features may not work');
         }
 
-        // Keep Ctrl+C under REPL control while a read is active.
         const sig = import.meta.use('signals');
         let debounce = 0;
         let targetedDebounce = 0;
         this.#sigintHandle = sig.signal(sig.signals.SIGINT, (targeted) => {
-            if (targeted && !this.#evaluating) return;
-            if (!targeted && this.#evaluating) return;
+            if (!this.#session || targeted !== !!this.#evaluation) return;
             const now = Date.now();
-            if (targeted) {
-                if (now - targetedDebounce < 300) {
-                    this.cleanup();
-                    os.exit(130);
-                    return;
-                }
-                targetedDebounce = now;
-                return;
-            }
-            if (now - debounce < 300) {
-                // Double-press within 300ms: force exit
+            if (now - (targeted ? targetedDebounce : debounce) < 300) {
                 this.cleanup();
                 os.exit(130);
                 return;
             }
-            debounce = now;
-            if (this.#running && !this.#evaluating) {
-                this.#stopReadingQuietly();
+            if (targeted) {
+                targetedDebounce = now;
+                return;
             }
+            debounce = now;
+            this.#stopReading();
             this.ctrlC();
+            this.#startReading();
         }, true);
         if ((os.platform === 'windows' || os.platform === 'win32') && this.#isatty)
             this.#editor.reapplyCbreak();
-
-        // Cleanup on exit (TTY restore + close history DB)
-        this.#exitCallback = () => {
-            this.#history.close();
-            this.#settleExitCode();
-            this.#sigintHandle?.close();
-            if (this.#isatty) {
-                try {
-                    sfs.write(os.STDOUT_FILENO, engine.encodeString('\x1b[?2004l'));
-                } catch {}
-                try {
-                    this.#editor.setTerminalMode(streams.TTY_MODE_NORMAL);
-                } catch {}
-            }
-        };
     }
 
     async start(): Promise<void> {
         this.print(this.#config.banner);
         if (this.#isatty) this.print('\x1b[?2004h');
         this.flush();
-        this.#readInput();
-        await this.#readLineLoop();
-    }
-
-    async #readLineLoop(): Promise<void> {
-        while (this.#running) {
-            try {
-                const line = await this.#readLine();
-                if (line !== null) await this.#handleCommand(line);
-            } catch (e) {
-                // Directives such as `.load` can fail independently of eval.
-                // Keep the interactive session alive after reporting them.
-                this.#printError(e);
-            } finally {
-                // Pause input after each submitted line until evaluation ends.
-                this.#releaseInputQueue();
-            }
-        }
-    }
-
-    async #readLine(): Promise<string | null> {
+        const session = this.#session = Promise.withResolvers<void>();
         this.#editor.beginLine();
-        this.#startReadingQuietly();
-        if (!this.#running) return null;
-        const queued = this.#pendingLines.shift();
-        if (queued !== undefined) return queued;
-        return new Promise((resolve) => {
-            this.#readlineResolver = resolve;
-        });
+        this.#readInput();
+        return session.promise;
     }
-
-    // Pending async command queue — ensures onread callbacks are serialised
-    #cmdQueue: Promise<void> = Promise.resolve();
-
-    // LineEditorHost surface
 
     get config() { return this.#config; }
     get history() { return this.#history; }
@@ -204,53 +132,46 @@ export class CnoRepl implements LineEditorHost {
     get multilineText() { return this.#multilineExpr; }
 
     ctrlC(): void {
-        if (this.#evaluating) {
-            this.#evaluation?.cancel();
+        if (this.#evaluation) {
+            this.#evaluation.cancel();
             return;
         }
-        this.handleCtrlC();
+        if (!this.#session) return;
+        const hasInput = this.#editor.hasInput || this.#multilineExpr.length > 0;
+        const now = Date.now();
+        if (!hasInput && now - this.#lastEmptyCtrlCAt < 1000) {
+            this.print('\n');
+            this.flush();
+            this.cleanup();
+            os.exit(130);
+            return;
+        }
+        this.#lastEmptyCtrlCAt = hasInput ? 0 : now;
+        this.#multilineExpr = '';
+        this.#editor.cancelInput(hasInput ? '^C\n' : '^C (again to exit)\n');
     }
 
-    #releaseInputQueue(): void {
-        const resolver = this.#inputResumeResolver;
-        this.#inputResumeResolver = null;
-        resolver?.();
-    }
-
-    #waitForInputQueue(): Promise<void> {
-        if (!this.#running) return Promise.resolve();
-        return new Promise((resolve) => { this.#inputResumeResolver = resolve; });
-    }
-
-    #stopReadingQuietly(): void {
+    #stopReading(): void {
         if (!this.#reading) return;
         this.#editor.stdin.stopRead();
         this.#reading = false;
     }
 
-    #startReadingQuietly(): void {
-        if (!this.#running || this.#reading || this.#processingInput) return;
+    #startReading(): void {
+        if (!this.#session || this.#reading || this.#cmdQueue) return;
+        this.#reading = true;
         try {
             this.#editor.stdin.startRead();
-            this.#reading = true;
-        } catch (err) {
-            if (this.#isTerminalDisconnect(err)) {
-                this.#finishInput();
-                return;
-            }
-            throw err;
+        } catch (reason) {
+            this.#reading = false;
+            this.#finishInput(reason);
         }
     }
 
-    #finishInput(): void {
-        this.#running = false;
-        if (this.#readlineResolver) {
-            const resolver = this.#readlineResolver;
-            this.#readlineResolver = null;
-            resolver(null);
-        }
-        this.#releaseInputQueue();
-        this.#stopReadingQuietly();
+    #finishInput(reason?: unknown): void {
+        if (reason !== undefined && !this.#isTerminalDisconnect(reason)) this.#session?.reject(reason);
+        else this.#session?.resolve();
+        this.#session = undefined;
     }
 
     #isTerminalDisconnect(err: unknown): boolean {
@@ -261,76 +182,54 @@ export class CnoRepl implements LineEditorHost {
     #readInput(): void {
         const decoder = new text.Decoder(undefined, { ignoreBOM: true });
         this.#editor.stdin.onread = (res: null | undefined | Uint8Array, err: undefined | CModuleError.Error) => {
-            if (!res) {
-                // A detached POSIX PTY reports EIO instead of EOF.
-                if (!err || this.#isTerminalDisconnect(err)) {
-                    // Preserve ordering with data callbacks already queued.
-                    this.#cmdQueue = this.#cmdQueue
-                        .then(() => this.#finishInput())
-                        .catch((e) => this.#printError(e));
-                    return;
-                }
-                console.error('Failed to read from console:', err ?? 'EOF');
+            if (!res && err && !this.#isTerminalDisconnect(err)) {
+                console.error('Failed to read from console:', err);
                 this.cleanup();
                 os.exit(1);
-                throw 0;    // fallback
+                return;
             }
-            const input = decoder.decode(res, { stream: true });
-            // Keep one input chunk in flight while submitted code awaits.
-            this.#stopReadingQuietly();
-            this.#processingInput = true;
-            this.#cmdQueue = this.#cmdQueue.then(async () => {
-                if (!this.#running) return;
-                for (const result of this.#editor.readInput(input)) {
-                    await this.#executeCommand(result);
-                    if (!this.#running) break;
-                }
-            }).catch((e) => {
-                this.#printError(e);
-                this.#releaseInputQueue();
-            }).finally(() => {
-                this.#processingInput = false;
-                this.#startReadingQuietly();
-            });
+            this.#stopReading();
+            const input = res ? decoder.decode(res, { stream: true }) : null;
+            const pending = (this.#cmdQueue ?? Promise.resolve())
+                .then(() => this.#consumeInput(input))
+                .catch(reason => this.#printError(reason))
+                .finally(() => {
+                    if (this.#cmdQueue !== pending) return;
+                    this.#cmdQueue = undefined;
+                    this.#startReading();
+                });
+            this.#cmdQueue = pending;
         };
-        this.#startReadingQuietly();
+        this.#startReading();
     }
 
-    async #executeCommand(result: EditorCommandResult): Promise<void> {
-        switch (result.type) {
-            case 'submit':
-                this.#recordSubmittedLine(result.value);
-                this.#editor.clearLine();
-                const resume = this.#waitForInputQueue();
-                if (this.#readlineResolver) {
-                    const resolver = this.#readlineResolver;
-                    this.#readlineResolver = null;
-                    resolver(result.value);
-                } else {
-                    this.#pendingLines.push(result.value);
-                }
-                await resume;
-                break;
-            case 'continue':
-                break;
-            case 'exit':
-                this.#editor.clearLine();
+    async #consumeInput(input: string | null): Promise<void> {
+        if (!this.#session) return;
+        if (input === null) return this.#finishInput();
+        for (const line of this.#editor.readInput(input)) {
+            if (line === EditorAction.Cancel) {
+                this.ctrlC();
+                continue;
+            }
+            if (line === EditorAction.Exit) {
                 this.#finishInput();
                 this.cleanup();
-                break;
+                return;
+            }
+            try {
+                await this.#handleCommand(line);
+            } catch (reason) {
+                this.#printError(reason);
+            }
+            if (!this.#session) return;
+            this.#editor.beginLine();
         }
     }
 
-    #recordSubmittedLine(line: string): void {
-        // Pure meta directives (.q / .help / …) are not worth replaying.
-        if (!line.length || /^\.[a-z]+\s*$/i.test(line)) return;
-        this.#history.append(line);
-        // `.save` writes the code evaluated in THIS session (node's
-        // semantics), which is not the same as the persistent history.
-        if (!/^\.[a-z]+(\s|$)/i.test(line)) this.#sessionLines.push(line);
-    }
-
     async #handleCommand(line: string): Promise<void> {
+        if (!line) return;
+        if (!/^\.[a-z]+\s*$/i.test(line)) this.#history.append(line);
+        if (!/^\.[a-z]+(\s|$)/i.test(line)) this.#sessionLines.push(line);
         if (line === '?') {
             this.#showHelp();
             return;
@@ -341,8 +240,6 @@ export class CnoRepl implements LineEditorHost {
             await this.#handleDirective(directive, line.slice(directive.length + 1));
             return;
         }
-
-        if (!line) return;
 
         if (this.#multilineExpr) {
             line = this.#multilineExpr + '\n' + line;
@@ -381,7 +278,7 @@ export class CnoRepl implements LineEditorHost {
                 this.flush();
                 return;
             case 'q': case 'exit':
-                this.#running = false;
+                this.#finishInput();
                 this.cleanup();
                 return;
             case 'save': {
@@ -432,7 +329,6 @@ export class CnoRepl implements LineEditorHost {
         let evaluation: CModuleEngine.Evaluation | undefined;
         try {
             this.#sigintHandle?.ref();
-            this.#evaluating = true;
             const expression = kind === EvaluationKind.Expression;
             const code = expression ? () => this.#transform(expr) : `await import(${JSON.stringify(expr)});`;
             const filename = expression ? '<eval>' : joinPaths(os.cwd, '<repl>');
@@ -465,7 +361,6 @@ export class CnoRepl implements LineEditorHost {
             }
         } finally {
             this.#evaluation = undefined;
-            this.#evaluating = false;
             this.#sigintHandle?.unref();
             engine.gc.run();
         }
@@ -532,39 +427,19 @@ export class CnoRepl implements LineEditorHost {
         }
     }
 
-    #exitCallback: (() => void) | null = null;
-
-    /** Restore terminal state (TTY mode, bracketed paste). Call before exit. */
     cleanup(): void {
-        if (this.#exitCallback) {
-            this.#exitCallback();
-            this.#exitCallback = null;
-        }
+        const handle = this.#sigintHandle;
+        if (!handle) return;
+        this.#sigintHandle = undefined;
+        this.#history.close();
+        this.#settleExitCode();
+        handle.close();
+        if (!this.#isatty) return;
+        try {
+            sfs.write(os.STDOUT_FILENO, engine.encodeString('\x1b[?2004l'));
+        } catch {}
+        try {
+            this.#editor.setTerminalMode(streams.TTY_MODE_NORMAL);
+        } catch {}
     }
-
-    handleCtrlC(): void {
-        if (this.#readlineResolver) {
-            const hasInput = this.#editor.command.length > 0 || this.#multilineExpr.length > 0;
-            const now = Date.now();
-            if (!hasInput && now - this.#lastEmptyCtrlCAt < 1000) {
-                this.print('\n');
-                this.flush();
-                this.cleanup();
-                os.exit(130);
-                return;
-            }
-            this.#lastEmptyCtrlCAt = hasInput ? 0 : now;
-
-            const resolver = this.#readlineResolver;
-            this.#readlineResolver = null;
-            this.#cancelCurrentInput(hasInput ? '^C\n' : '^C (again to exit)\n');
-            resolver(null);
-        }
-    }
-
-    #cancelCurrentInput(message: string): void {
-        this.#editor.cancelInput(message);
-        this.#multilineExpr = '';
-    }
-
 }

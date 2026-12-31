@@ -277,8 +277,11 @@ test('REPL editor separates split bracketed paste from editor submission and can
         }),
     });
     const session = repl.start();
-    const bytes = new TextEncoder().encode('.editor\n\x1b[200~"🍒"\r\n\x1b[201~+ "!"\n\x04.editor\nignored\x036*7\n.q\n');
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode('.editor\n\x1b[200~"🍒"\r\n\x1b[201~+ "!"\n\x04.editor\nignored');
     for (const byte of bytes) input.onread(Uint8Array.of(byte), undefined);
+    input.onread(encoder.encode('\x036*'), undefined);
+    input.onread(encoder.encode('7\n.q\n'), undefined);
     await session;
     assert.deepEqual(submitted, ['"🍒"\n+ "!"\n', '6*7']);
 });
@@ -368,15 +371,13 @@ for (const mode of ['file', 'tty']) {
         let evalCount = 0;
         const evaluation = new Promise(resolve => { release = resolve; });
         const chunks = [
-            new TextEncoder().encode('await slow()\n'),
+            new TextEncoder().encode('await slow()\n2+2\n'),
             new TextEncoder().encode('1+1\n'),
         ];
         let reads = 0;
-        let input;
         class TTY {
             size = { width: 80, height: 24 };
             mode = 0;
-            constructor(fd, readable) { if (fd === 0 && readable) input = this; }
             setRaw() {}
             startRead() {
                 const chunk = chunks[reads++];
@@ -424,9 +425,10 @@ for (const mode of ['file', 'tty']) {
         const session = repl.start();
         await new Promise(resolve => setImmediate(resolve));
         assert.equal(reads, 1, `${mode}: input must stop after the line whose evaluation is pending`);
-        if (mode === 'tty') assert.ok(input, 'interactive input handle must be installed');
+        assert.equal(evalCount, 1, 'the next line in the same chunk must wait for evaluation');
         release();
         await session;
+        assert.equal(evalCount, 3, 'EOF must follow the last submitted line');
         assert.equal(reads, 3, `${mode}: second chunk and EOF must be reachable after evaluation`);
     });
 }
