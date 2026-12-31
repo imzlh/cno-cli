@@ -82,6 +82,7 @@ function fixture({ preview = 16, budget = 8 } = {}) {
         emit(ev, params) {
             if (control.throwEmit) throw new Error('worker gone');
             events.push({ ev, params });
+            return true;
         },
     }, {});
     hooks.installNetwork();
@@ -178,17 +179,15 @@ for (const source of ['fetch', 'serve']) {
         assert.ok(f.events.every(({ ev, params }) => ev === event && params.ev === wire.NetworkEventKind.Data && params.timestamp === 200));
 
         assert.deepEqual([...f.hooks.enableStreamingForRequest('body', source)], [1, 2, 3, 4]);
-        state.dropped.add('body'); // Live streaming takes precedence if both flags are present.
+        assert.equal(state.dropped.has('body'), false);
         f.resetCopies();
         const live = f.data(source, 'body', [7, 8, 9]);
         live.fill(255);
         assert.deepEqual(f.copies, [3]);
         assert.deepEqual([...f.events.at(-1).params.data], [7, 8, 9]);
         assert.equal(f.finish(source, 'body').totalBytes, 25);
-        assert.equal(state.totals.size, 0);
         assert.equal(state.live.size, 0);
         assert.equal(state.dropped.size, 0);
-        assert.equal(f.hooks.streamRegisteredAt.size, 0);
     });
 
     test(`hooks ${source}: capacity evicts other requests FIFO before the current buffer`, () => {
@@ -204,6 +203,9 @@ for (const source of ['fetch', 'serve']) {
         assert.deepEqual([...state.buffers.keys()], ['current']);
         assert.equal(state.bytes, 7);
         f.resetCopies();
+        f.data(source, 'oversized', new Uint8Array(9));
+        assert.equal(state.bytes, 7, 'a chunk that cannot fit must not evict other bodies');
+        assert.equal(f.finish(source, 'oversized').totalBytes, 9);
         f.data(source, 'current', [12, 13]);
         assert.deepEqual(f.copies, [], 'capacity rejection must not copy incoming bytes');
         assert.equal(state.buffers.size, 0, 'capacity drops do not leave preview placeholders');
@@ -212,31 +214,26 @@ for (const source of ['fetch', 'serve']) {
         assert.equal(f.finish(source, 'current').totalBytes, 9);
     });
 
-    test(`hooks ${source}: handoff owns single chunks and merges multiple chunks only once`, () => {
-        for (const [name, chunks, completed] of [
-            ['empty', []],
-            ['single', [new Uint8Array([1, 2])]],
-            ['multi', [new Uint8Array([1, 2]), new Uint8Array([3])]],
-            ['completed', [new Uint8Array([99])], new Uint8Array([4, 5])],
-            ['empty completed', [new Uint8Array([99])], new Uint8Array(0)],
+    test(`hooks ${source}: streaming hands off an owned history once, in one allocation`, () => {
+        for (const [chunks, expected] of [
+            [[], []], [[[1, 2]], [1, 2]], [[[1, 2], [3]], [1, 2, 3]],
+            [[[4, 5], [6, 7]], [4, 5]], [[[1, 2, 3, 4]], []],
         ]) {
-            const f = fixture();
-            const state = f.states[source];
-            const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
-            state.buffers.set('handoff', { chunks, total, createdAt: f.clock.now });
-            state.bytes = total;
-            if (completed !== undefined) state.completed.set('handoff', { data: completed, createdAt: f.clock.now });
-            const originals = completed !== undefined ? [completed] : chunks;
-            const expected = originals.flatMap(chunk => [...chunk]);
-            const data = f.hooks.takeBodyBuffer(state, 'handoff');
-            assert.deepEqual([...data], expected, name);
-            assert.equal(f.copies.length, originals.length === 1 ? 1 : 0, name);
-            assert.deepEqual(f.allocations, [expected.length], `${name}: exactly one owned output allocation`);
-            for (const original of originals) assert.notEqual(data.buffer, original.buffer, name);
+            const session = fixture({ preview: 3 });
+            const state = session.states[source];
+            for (const chunk of chunks) session.data(source, 'handoff', chunk);
+            const retained = state.completed.get('handoff')?.data;
+            const originals = retained ? [retained] : state.buffers.get('handoff')?.chunks ?? [];
+            session.resetCopies();
+            const data = session.hooks.enableStreamingForRequest('handoff', source);
+            assert.deepEqual([...data], expected);
+            assert.deepEqual(session.allocations, [expected.length]);
+            for (const original of originals) assert.notEqual(data.buffer, original.buffer);
             assert.equal(state.buffers.size, 0);
             assert.equal(state.completed.size, 0);
             assert.equal(state.bytes, 0);
-            assert.equal(f.hooks.takeBodyBuffer(state, 'handoff').byteLength, 0);
+            assert.equal(session.hooks.enableStreamingForRequest('handoff', source).byteLength, 0);
+            assert.equal(session.finish(source, 'handoff').totalBytes, chunks.flat().length);
         }
     });
 
@@ -259,62 +256,62 @@ for (const source of ['fetch', 'serve']) {
         assert.equal(done.totalBytes, 3);
     });
 
-    test(`hooks ${source}: TTL cutoffs, cleanup throttle and shared stream timestamps stay intact`, () => {
-        const f = fixture();
-        const state = f.states[source];
-        for (const [id, age, total] of [['old', 120_001, 1], ['boundary', 120_000, 1], ['truncated', 30_001, 0], ['trunc-boundary', 30_000, 0]]) {
-            state.buffers.set(id, { chunks: total ? [new Uint8Array(total)] : [], total, createdAt: f.clock.now - age });
-            state.bytes += total;
-            state.totals.set(id, total + 1);
-            state.dropped.add(id);
-        }
-        for (const [id, age] of [['old', 120_001], ['boundary', 120_000], ['truncated', 30_001]]) {
-            state.completed.set(id, { data: new Uint8Array(1), createdAt: f.clock.now - age });
-        }
-        f.hooks.enableStreamingForRequest('lost');
-        f.hooks.streamRegisteredAt.set('lost', f.clock.now - 120_001);
-        f.hooks.enableStreamingForRequest('guarded', source);
-        f.hooks.streamRegisteredAt.set('guarded', f.clock.now - 120_001);
-        const other = f.states[source === 'fetch' ? 'serve' : 'fetch'];
-        other.buffers.set('guarded', { chunks: [new Uint8Array(1)], total: 1, createdAt: f.clock.now });
-        other.bytes = 1;
-        f.hooks.cleanupStaleBodyBuffers();
-        assert.deepEqual([...state.buffers.keys()], ['boundary', 'trunc-boundary']);
-        assert.deepEqual([...state.totals.keys()], ['boundary', 'trunc-boundary']);
-        assert.deepEqual([...state.dropped], ['boundary', 'trunc-boundary']);
-        assert.equal(state.bytes, 1);
-        assert.deepEqual([...state.completed.keys()], ['boundary', 'truncated']);
-        assert.ok(!f.states.fetch.live.has('lost') && !f.states.serve.live.has('lost'));
-        assert.ok(state.live.has('guarded'), 'another source buffer protects the shared stream timestamp');
-        assert.ok(f.hooks.streamRegisteredAt.has('guarded'));
-        f.clock.now += 29_999;
-        f.hooks.cleanupStaleBodyBuffers();
-        assert.equal(state.buffers.size, 2, 'cleanup is throttled for strictly less than 30 s');
-        f.clock.now++;
-        f.hooks.cleanupStaleBodyBuffers();
+    test(`hooks ${source}: cleanup follows activity and reclaims dropped bodies without Done`, () => {
+        const session = fixture({ preview: 4, budget: 3 });
+        const state = session.states[source];
+        session.data(source, 'truncated', [1]);
+        session.data(source, 'truncated', [2, 3, 4, 5]);
+        session.data(source, 'dropped', [1, 2, 3, 4]);
+        session.data(source, 'buffered', [1]);
+        session.hooks.enableStreamingForRequest('live', source);
+        session.clock.now += 30_000;
+        session.finish(source, 'tick');
+        assert.ok(state.buffers.has('truncated'));
+        session.clock.now += 29_999;
+        session.finish(source, 'tick');
+        assert.ok(state.buffers.has('truncated'));
+        session.clock.now++;
+        session.data(source, 'live', [1, 2]);
+        assert.ok(!state.buffers.has('truncated'));
+        assert.equal(state.completed.size, 1);
+        session.clock.now += 60_000;
+        session.data(source, 'buffered', [2]);
+        assert.equal(state.dropped.size, 2);
+        session.clock.now += 30_000;
+        session.data(source, 'live', [3]);
+        assert.deepEqual([...session.events.at(-1).params.data], [3]);
+        assert.equal(state.dropped.size, 0);
+        assert.equal(state.completed.size, 0);
+        assert.equal(session.finish(source, 'live').totalBytes, 3);
+        assert.equal(state.bytes, 2);
+        session.clock.now += 120_001;
+        session.hooks.enableStreamingForRequest('new', source);
         assert.equal(state.buffers.size, 0);
         assert.equal(state.bytes, 0);
-        assert.deepEqual([...state.completed.keys()], ['truncated']);
     });
 }
 
-test('hooks streaming source selection and legacy combined history stay independent', () => {
-    const f = fixture();
-    f.data('fetch', 'same', [1, 2]);
-    f.data('serve', 'same', [3, 4]);
-    assert.deepEqual([...f.hooks.enableStreamingForRequest('same')], [1, 2, 3, 4]);
-    assert.equal(f.states.fetch.bytes + f.states.serve.bytes, 0);
-    assert.ok(f.states.fetch.live.has('same') && f.states.serve.live.has('same'));
-    f.clock.now++;
-    assert.equal(f.hooks.enableStreamingForRequest('same').byteLength, 0);
-    assert.equal(f.hooks.streamRegisteredAt.get('same'), f.clock.now);
-    f.hooks.enableStreamingForRequest('fetch-only', 'fetch');
-    assert.ok(!f.states.serve.live.has('fetch-only'));
-    f.hooks.enableStreamingForRequest('serve-only', 'serve');
-    assert.ok(!f.states.fetch.live.has('serve-only'));
-    f.finish('fetch', 'same');
-    assert.ok(f.states.serve.live.has('same'));
-    assert.ok(!f.hooks.streamRegisteredAt.has('same'), 'Done retains the existing shared timestamp deletion semantics');
+test('hooks streaming keeps legacy combined history and expires each source independently', () => {
+    const { data, hooks, states, finish, clock } = fixture();
+    data('fetch', 'same', [1, 2]);
+    data('serve', 'same', [3, 4]);
+    assert.deepEqual([...hooks.enableStreamingForRequest('same')], [1, 2, 3, 4]);
+    assert.equal(hooks.enableStreamingForRequest('same').byteLength, 0);
+    assert.equal(states.fetch.bytes + states.serve.bytes, 0);
+    assert.equal(finish('fetch', 'same').totalBytes, 2);
+    assert.ok(states.serve.live.has('same'));
+    hooks.enableStreamingForRequest('only', 'fetch');
+    assert.ok(!states.serve.live.has('only'));
+    for (let index = 0; index < 500; index++) {
+        hooks.enableStreamingForRequest(String(index), 'serve');
+        data('fetch', String(index), new Uint8Array(9));
+    }
+    assert.equal(states.fetch.live.size, 1);
+    assert.equal(states.serve.live.size, 501);
+    clock.now += 120_001;
+    data('fetch', 'same', [9]);
+    assert.equal(states.fetch.live.size + states.serve.live.size + states.fetch.dropped.size, 0);
+    assert.deepEqual(bytesOf(finish('fetch', 'same').body), [[9]]);
 });
 
 test('hooks pending-byte limit still reads changing environment values with the same fallback', () => {
@@ -325,25 +322,27 @@ test('hooks pending-byte limit still reads changing environment values with the 
     }
 });
 
-test('hooks keep cleanup reliable when the worker is gone and teardown drains both sources', () => {
-    const f = fixture();
-    f.control.throwEmit = true;
+test('hooks release failed interceptions and teardown drains both sources', async () => {
+    const { callbacks, hooks, states, data, finish, control } = fixture();
+    const pending = callbacks.intercept.onRequest({ requestId: 'pending' });
+    control.throwEmit = true;
+    const undelivered = callbacks.intercept.onRequest({ requestId: 'no-worker' });
+    assert.equal(hooks.memoryUsage().pendingIntercepts, 1);
+    assert.equal(await undelivered, null);
     for (const source of ['fetch', 'serve']) {
-        f.hooks.enableStreamingForRequest('live', source);
-        assert.doesNotThrow(() => f.data(source, 'live', [1, 2]));
-        assert.doesNotThrow(() => f.finish(source, 'live'));
-        f.data(source, 'pending', [3]);
-        f.states[source].completed.set('completed', { data: new Uint8Array(2), createdAt: f.clock.now });
-        f.states[source].dropped.add('dropped');
+        hooks.enableStreamingForRequest('live', source);
+        data(source, 'live', [1, 2]);
+        finish(source, 'live');
+        data(source, 'truncated', [3]);
+        data(source, 'truncated', new Uint8Array(16));
+        data(source, 'pending', [4]);
+        hooks.enableStreamingForRequest('still-open', source);
     }
-    let resumed = 0;
-    f.hooks.pendingIntercepts.set('pending', result => { assert.equal(result, null); resumed++; });
-    assert.doesNotThrow(() => f.hooks.teardown());
-    assert.equal(resumed, 1);
-    for (const value of Object.values(f.hooks.memoryUsage())) assert.equal(value, 0);
-    for (const state of Object.values(f.states)) {
+    hooks.teardown();
+    assert.equal(await pending, null);
+    for (const count of Object.values(hooks.memoryUsage())) assert.equal(count, 0);
+    for (const state of Object.values(states)) {
         for (const [name, value] of Object.entries(state)) assert.equal(name === 'bytes' ? value : value.size, 0);
     }
-    assert.equal(f.hooks.streamRegisteredAt.size, 0);
-    assert.ok(Object.values(f.callbacks).every(hook => hook === null));
+    assert.ok(Object.values(callbacks).every(hook => hook === null));
 });

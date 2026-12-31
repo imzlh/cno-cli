@@ -3,159 +3,62 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Hooks } from '../../src/inspector/main/hooks';
-import { getFetchInterceptHook } from '../../cno/src/utils/network-hooks';
+import { getFetchHook, getFetchInterceptHook, getServeHook } from '../../cno/src/utils/network-hooks';
 import { WorkerEvent, type ScriptParsedPayload } from '../../src/inspector/shared/wire';
 import type { MainEndpoint } from '../../src/inspector/transport/main-endpoint';
-import type { Serializer } from '../../src/inspector/main/remote-object';
+import { Serializer } from '../../src/inspector/main/remote-object';
 import { withTempDir } from '../_helpers/temp.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
-interface BodySourceState {
-    live: Set<string>;
-    dropped: Set<string>;
-    totals: Map<string, number>;
-    buffers: Map<string, { chunks: Uint8Array[]; total: number; createdAt: number }>;
-    completed: Map<string, unknown>;
-    bytes: number;
+function newHooks(emit: MainEndpoint['emit'] = () => true): Hooks {
+    return new Hooks({ emit } as MainEndpoint, new Serializer());
 }
 
-/** The private shape these tests measure. */
-interface HooksInternals {
-    bodySources: { fetch: BodySourceState; serve: BodySourceState };
-    pendingIntercepts: Map<string, (result: unknown) => void>;
-    streamRegisteredAt: Map<string, number>;
-    lastBufferCleanupTime: number;
-    cleanupStaleBodyBuffers(): void;
-    installNetwork(): void;
-    resolveIntercept(requestId: string, result: unknown): void;
-    teardown(): void;
-}
-
-function newHooks(): { hooks: Hooks; priv: HooksInternals } {
-    const endpoint = {
-        notify: () => true,
-        notifyQuietly: () => true,
-        call: () => ({}),
-    } as unknown as MainEndpoint;
-    const serializer = { serialize: () => ({ type: 'undefined' }) } as unknown as Serializer;
-    const hooks = new Hooks(endpoint, serializer);
-    return { hooks, priv: hooks as unknown as HooksInternals };
-}
-
-/** Force the 30 s-throttled reaper to run now. */
-function runReaper(priv: HooksInternals): void {
-    priv.lastBufferCleanupTime = 0;
-    priv.cleanupStaleBodyBuffers();
-}
-
-Deno.test('hooks: the reaper reclaims live-streamed ids that hold no body buffer', () => {
-    // A lost Done event must not retain streamed ids after their body buffers are released.
-    const { hooks, priv } = newHooks();
-    for (let i = 0; i < 500; i++) hooks.enableStreamingForRequest(`req-${i}`, 'fetch');
-
-    strictEqual(priv.bodySources.fetch.live.size, 500, 'ids were registered');
-    strictEqual(priv.bodySources.fetch.buffers.size, 0, 'streaming means no buffer is retained');
-
-    // Age them past the 120 s stale cutoff, then reap.
-    for (const id of priv.streamRegisteredAt.keys()) priv.streamRegisteredAt.set(id, Date.now() - 200_000);
-    runReaper(priv);
-
-    strictEqual(priv.bodySources.fetch.live.size, 0,
-        `reaper must reclaim stale streamed ids, ${priv.bodySources.fetch.live.size} left`);
-    strictEqual(priv.streamRegisteredAt.size, 0, 'timestamp map must drain too');
-});
-
-Deno.test('hooks: the reaper does not evict a still-fresh streamed id', () => {
-    const { hooks, priv } = newHooks();
-    hooks.enableStreamingForRequest('fresh', 'fetch');
-    runReaper(priv);
-    ok(priv.bodySources.fetch.live.has('fresh'), 'a live streaming request must survive the reaper');
-});
-
-Deno.test('hooks: enableStreamingForRequest no longer poisons the other source', () => {
-    const { hooks, priv } = newHooks();
-    hooks.enableStreamingForRequest('a-fetch-id', 'fetch');
-    ok(priv.bodySources.fetch.live.has('a-fetch-id'), 'correct set marked');
-    ok(!priv.bodySources.serve.live.has('a-fetch-id'),
-        'a fetch id must NOT be marked live-streamed as a serve request');
-
-    hooks.enableStreamingForRequest('a-serve-id', 'serve');
-    ok(priv.bodySources.serve.live.has('a-serve-id'), 'correct set marked');
-    ok(!priv.bodySources.fetch.live.has('a-serve-id'),
-        'a serve id must NOT be marked live-streamed as a fetch request');
-});
-
-Deno.test('hooks: an omitted source still works and stays reclaimable', () => {
-    // Back-compat: without `source` the old both-sets behaviour is kept, but the
-    // registration timestamp means the reaper can still reclaim it.
-    const { hooks, priv } = newHooks();
-    hooks.enableStreamingForRequest('unknown-source');
-    ok(priv.bodySources.fetch.live.has('unknown-source'));
-    ok(priv.bodySources.serve.live.has('unknown-source'));
-    priv.streamRegisteredAt.set('unknown-source', Date.now() - 200_000);
-    runReaper(priv);
-    strictEqual(priv.bodySources.fetch.live.size, 0, 'reclaimed from the fetch set');
-    strictEqual(priv.bodySources.serve.live.size, 0, 'reclaimed from the serve set');
-});
-
-Deno.test('hooks: enabling fetch streaming returns and releases buffered history', () => {
-    const { hooks, priv } = newHooks();
-    const first = new TextEncoder().encode('alpha-');
-    const second = new TextEncoder().encode('beta');
-    priv.bodySources.fetch.buffers.set('history', {
-        chunks: [first, second],
-        total: first.byteLength + second.byteLength,
-        createdAt: Date.now(),
-    });
-    priv.bodySources.fetch.bytes = first.byteLength + second.byteLength;
-
-    const buffered = hooks.enableStreamingForRequest('history', 'fetch');
-    strictEqual(new TextDecoder().decode(buffered), 'alpha-beta');
-    strictEqual(priv.bodySources.fetch.buffers.has('history'), false, 'the handed-off bytes must not remain retained');
-    strictEqual(priv.bodySources.fetch.bytes, 0);
-    ok(priv.bodySources.fetch.live.has('history'));
-});
-
-Deno.test('hooks: completed truncated history is handed off exactly once', () => {
-    const { hooks, priv } = newHooks();
-    priv.bodySources.fetch.completed.set('completed', {
-        data: new TextEncoder().encode('prefix'),
-        createdAt: Date.now(),
-    });
-
-    strictEqual(
-        new TextDecoder().decode(hooks.enableStreamingForRequest('completed', 'fetch')),
-        'prefix',
-    );
-    strictEqual(hooks.enableStreamingForRequest('completed', 'fetch').byteLength, 0);
-    strictEqual(priv.bodySources.fetch.completed.has('completed'), false);
+Deno.test('hooks: streaming hands off fetch and serve history once and finishes independently', () => {
+    const hooks = newHooks();
+    hooks.installAll();
+    try {
+        const fetch = getFetchHook()!;
+        const serve = getServeHook()!;
+        const request = { requestId: 'shared', timestamp: 1 };
+        for (const text of ['alpha', '-']) fetch.onData!({ ...request, data: new TextEncoder().encode(text) });
+        serve.onData!({ ...request, data: new TextEncoder().encode('beta') });
+        strictEqual(new TextDecoder().decode(hooks.enableStreamingForRequest('shared')), 'alpha-beta');
+        strictEqual(hooks.enableStreamingForRequest('shared', 'serve').byteLength, 0);
+        fetch.onFinished!({ ...request, success: true });
+        const usage = hooks.memoryUsage();
+        strictEqual(usage.fetchBodyBufferBytes + usage.serveBodyBufferBytes, 0);
+        strictEqual(usage.liveFetchStreamCount, 0);
+        strictEqual(usage.liveServeStreamCount, 1);
+        serve.onFinished!({ ...request, success: true });
+        strictEqual(hooks.memoryUsage().liveServeStreamCount, 0);
+    } finally {
+        hooks.teardown();
+    }
 });
 
 Deno.test('hooks: a double console install still tears down cleanly', () => {
-    // Reinstalling must preserve the original console methods needed by teardown.
-    const realLog = globalThis.console.log;
-    const { hooks } = newHooks();
-    const priv2 = hooks as unknown as { installConsole(): void; teardown(): void };
-
-    priv2.installConsole();
-    const afterFirst = globalThis.console.log;
-    ok(afterFirst !== realLog, 'the first install must wrap console.log');
-
-    priv2.installConsole();
-    priv2.teardown();
-
-    strictEqual(globalThis.console.log, realLog,
-        'teardown must restore the REAL console.log, not a surviving wrapper');
+    const original = globalThis.console.log;
+    const hooks = newHooks();
+    try {
+        hooks.installAll();
+        const wrapped = globalThis.console.log;
+        ok(wrapped !== original);
+        hooks.installAll();
+        strictEqual(globalThis.console.log, wrapped);
+    } finally {
+        hooks.teardown();
+    }
+    strictEqual(globalThis.console.log, original);
 });
 
 Deno.test('hooks: script aliases retain source ownership and teardown clears owned state', async () => {
     await withTempDir('inspector-scripts', root => {
-        const { hooks, priv } = newHooks();
         const emitted: ScriptParsedPayload[] = [];
-        const endpoint = Reflect.get(hooks, 'endpoint') as MainEndpoint;
-        endpoint.emit = (event, payload) => {
+        const hooks = newHooks((event, payload) => {
             if (event === WorkerEvent.ScriptParsed) emitted.push(payload as ScriptParsedPayload);
             return true;
-        };
+        });
         const first = join(root, 'first source.ts');
         const second = join(root, 'second.ts');
         const replacement = join(root, 'replacement.ts');
@@ -205,11 +108,7 @@ Deno.test('hooks: script aliases retain source ownership and teardown clears own
             throws(() => register(invalidId, first), URIError);
             strictEqual(hooks.getScriptSource(invalidId), 'first');
             throws(() => hooks.frameLocationFor(invalidId), URIError);
-            for (let index = 0; index < 100; index++) hooks.enableStreamingForRequest(`d-${index}`, 'fetch');
-            strictEqual(priv.bodySources.fetch.live.size, 100);
             hooks.teardown();
-            strictEqual(priv.bodySources.fetch.live.size, 0);
-            strictEqual(priv.streamRegisteredAt.size, 0);
             strictEqual(hooks.getScriptSource(canonical), '');
             strictEqual(hooks.getScriptSource(first), 'first');
             deepStrictEqual(hooks.frameLocationFor(replacement), { scriptId: replacement, url: pathToFileURL(replacement).href });
@@ -221,66 +120,36 @@ Deno.test('hooks: script aliases retain source ownership and teardown clears own
     });
 });
 
-Deno.test('hooks: releasing pending interceptions resumes every request exactly once', () => {
-    const { hooks } = newHooks();
-    const pending = (hooks as unknown as {
-        pendingIntercepts: Map<string, (result: unknown) => void>;
-        releasePendingIntercepts(): void;
+Deno.test('hooks: interceptions settle on reply, cancellation, failed delivery and disconnect', async () => {
+    const canceled: string[] = [];
+    const fulfilled = { action: 'continue' } as const;
+    const hooks = newHooks((event, payload) => {
+        const { requestId } = payload as { requestId: string };
+        if (event === WorkerEvent.FetchInterceptCanceled) canceled.push(requestId);
+        if (event === WorkerEvent.FetchIntercept && requestId === 'replied') hooks.resolveIntercept(requestId, fulfilled);
+        return requestId !== 'dropped';
     });
-    const results: unknown[] = [];
-
-    pending.pendingIntercepts.set('first', (result) => results.push(result));
-    pending.pendingIntercepts.set('second', (result) => results.push(result));
-
-    pending.releasePendingIntercepts();
-    strictEqual(results.length, 2);
-    strictEqual(results[0], null);
-    strictEqual(results[1], null);
-    strictEqual(pending.pendingIntercepts.size, 0);
-
-    pending.releasePendingIntercepts();
-    strictEqual(results.length, 2, 'releasing an already-empty map must be idempotent');
-});
-
-Deno.test('hooks: canceling an interception resolves its waiter and notifies worker cleanup', async () => {
-    const { hooks, priv } = newHooks();
-    const emitted: Array<{ event: number; params: unknown }> = [];
-    const endpoint = Reflect.get(hooks, 'endpoint') as { emit(event: number, params: unknown): void };
-    endpoint.emit = (event, params) => emitted.push({ event, params });
-
-    priv.installNetwork();
+    hooks.installAll();
     try {
-        const interceptHook = getFetchInterceptHook();
-        ok(interceptHook?.onRequest);
-        const waiting = interceptHook.onRequest({
-            requestId: 'cancel-me',
-            url: 'https://example.test/',
-            method: 'GET',
-            headers: {},
-        });
-        strictEqual(priv.pendingIntercepts.size, 1);
-
-        interceptHook.cancelRequest?.('cancel-me');
-        strictEqual(await waiting, null, 'cancel must settle the native hook promise');
-        strictEqual(priv.pendingIntercepts.size, 0, 'cancel must remove the main-thread waiter');
-        strictEqual(emitted.filter(({ event }) => event === WorkerEvent.FetchInterceptCanceled).length, 1);
-
-        const settledResult = { action: 'fulfill', responseCode: 200, responseHeaders: [], body: new Uint8Array() };
-        const raced = interceptHook.onRequest({
-            requestId: 'result-raced-abort',
-            url: 'https://example.test/race',
-            method: 'GET',
-            headers: {},
-        });
-        priv.resolveIntercept('result-raced-abort', settledResult);
-        interceptHook.cancelRequest?.('result-raced-abort');
-        strictEqual(await raced, settledResult);
-        strictEqual(
-            emitted.filter(({ event }) => event === WorkerEvent.FetchInterceptCanceled).length,
-            2,
-            'worker cleanup must still be sent if the result already left the main pending map',
-        );
+        const hook = getFetchInterceptHook()!;
+        const request = (requestId: string) => hook.onRequest!({ requestId, url: 'https://example.test/', method: 'GET', headers: {} });
+        const waiting = request('cancel');
+        strictEqual(hooks.memoryUsage().pendingIntercepts, 1);
+        hook.cancelRequest!('cancel');
+        strictEqual(await withTimeout(waiting), null);
+        const replied = request('replied');
+        hook.cancelRequest!('replied');
+        strictEqual(await withTimeout(replied), fulfilled);
+        deepStrictEqual(canceled, ['cancel', 'replied']);
+        strictEqual(await withTimeout(request('dropped')), null);
+        strictEqual(hooks.memoryUsage().pendingIntercepts, 0);
+        const pending = Promise.all([request('first'), request('second')]);
+        strictEqual(hooks.memoryUsage().pendingIntercepts, 2);
+        hooks.releasePendingIntercepts();
+        hooks.releasePendingIntercepts();
+        deepStrictEqual(await withTimeout(pending), [null, null]);
+        strictEqual(hooks.memoryUsage().pendingIntercepts, 0);
     } finally {
-        priv.teardown();
+        hooks.teardown();
     }
 });

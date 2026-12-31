@@ -1,8 +1,3 @@
-/**
- * main/hooks.ts — bridge native main-thread signals into worker events via
- * shared/wire.ts payloads. The script-init hook is exposed, not auto-installed.
- */
-
 import { getTierLimits } from '../../../cno/src/utils/memory-tier'
 import {
 	captureUserNetworkCallFrames,
@@ -19,7 +14,6 @@ import {
 	type FetchResponseInfo,
 	type NetworkCallFrame as HookNetworkCallFrame,
 	type InterceptResult,
-	type ServeDataInfo,
 	type ServeHook,
 	type ServeResponseInfo,
 	type WSFrameInfo,
@@ -68,19 +62,21 @@ interface ScriptRecord {
 	url?: string
 }
 
-interface BodyBufferState {
-	chunks: Uint8Array[]
+interface BodyProgress {
 	total: number
-	createdAt: number
+	updatedAt: number
+}
+
+interface BodyBuffer extends BodyProgress {
+	chunks: Uint8Array[]
 }
 
 interface BodySourceState {
-	buffers: Map<string, BodyBufferState>
+	buffers: Map<string, BodyBuffer>
 	completed: Map<string, { data: Uint8Array; createdAt: number }>
-	totals: Map<string, number>
+	live: Map<string, BodyProgress>
+	dropped: Map<string, BodyProgress>
 	bytes: number
-	live: Set<string>
-	dropped: Set<string>
 }
 
 function readScriptText(path: string): string {
@@ -96,10 +92,9 @@ function createBodySourceState(): BodySourceState {
 	return {
 		buffers: new Map(),
 		completed: new Map(),
-		totals: new Map(),
+		live: new Map(),
+		dropped: new Map(),
 		bytes: 0,
-		live: new Set(),
-		dropped: new Set(),
 	}
 }
 
@@ -117,8 +112,6 @@ export class Hooks {
 		serve: createBodySourceState(),
 	}
 	private lastBufferCleanupTime = 0
-	/** Streaming drops the body buffer, so these ids need their own reaper map. */
-	private readonly streamRegisteredAt = new Map<string, number>()
 	private consoleOriginals: Record<string, ConsoleMethod> | null = null
 
 	readonly scriptInitHook = (specPath: string, localPath?: string): void => {
@@ -166,7 +159,6 @@ export class Hooks {
 		this.installConsole()
 	}
 
-	// ── script ──────────────────────────────────────────────────────
 	getScriptSource(scriptId: string): string {
 		const direct = this.scripts.get(scriptId)
 		if (direct?.sourcePath) return readScriptText(direct.sourcePath)
@@ -221,7 +213,6 @@ export class Hooks {
 		return normalized.length > 0 ? normalized : undefined
 	}
 
-	// ── network ─────────────────────────────────────────────────────
 	private networkHook(source: NetworkSource): FetchHook & ServeHook {
 		const event = source === 'fetch' ? WorkerEvent.NetFetch : WorkerEvent.NetServe
 		return {
@@ -315,21 +306,16 @@ export class Hooks {
 				} satisfies NetWSClosed),
 		})
 
-		// Fetch interception blocks the native fetch until DevTools resolves it
-		// (continueRequest / fulfillRequest / failRequest) via fetchInterceptResult.
 		setFetchInterceptHook({
-			onRequest: (info) =>
-				new Promise<InterceptResult | null>((resolve) => {
-					this.safeEmit(WorkerEvent.FetchIntercept, {
-						requestId: info.requestId,
-						url: info.url,
-						method: info.method,
-						headers: info.headers,
-						postData: info.postData ?? undefined,
-						resourceType: info.resourceType,
-					} satisfies FetchInterceptPayload)
-					this.pendingIntercepts.set(info.requestId, resolve)
-				}),
+			onRequest: ({ requestId, url, method, headers, postData, resourceType }) => {
+				const { promise, resolve } = Promise.withResolvers<InterceptResult | null>()
+				this.pendingIntercepts.set(requestId, resolve)
+				const sent = this.safeEmit(WorkerEvent.FetchIntercept, {
+					requestId, url, method, headers, postData: postData ?? undefined, resourceType,
+				} satisfies FetchInterceptPayload)
+				if (!sent) this.resolveIntercept(requestId, null)
+				return promise
+			},
 			cancelRequest: (requestId) => {
 				this.resolveIntercept(requestId, null)
 				this.safeEmit(WorkerEvent.FetchInterceptCanceled, {
@@ -339,7 +325,6 @@ export class Hooks {
 		})
 	}
 
-	/** Resolve a pending interception (called from the fetchInterceptResult RPC). */
 	resolveIntercept(requestId: string, result: InterceptResult | null): void {
 		const resolve = this.pendingIntercepts.get(requestId)
 		if (!resolve) return
@@ -347,38 +332,27 @@ export class Hooks {
 		resolve(result)
 	}
 
-	/** Release every request paused by Fetch interception. */
 	releasePendingIntercepts(): void {
 		for (const resolve of this.pendingIntercepts.values()) resolve(null)
 		this.pendingIntercepts.clear()
 	}
 
-	/**
-	 * `source` must be exact: marking both sets leaks the wrong-source entry,
-	 * which has no Done event to clear it. Optional for older workers.
-	 */
-	enableStreamingForRequest(requestId: string, source?: 'fetch' | 'serve'): Uint8Array {
-		let fetchData: Uint8Array<ArrayBufferLike> = new Uint8Array(0)
-		let serveData: Uint8Array<ArrayBufferLike> = new Uint8Array(0)
-		if (source !== 'serve') {
-			fetchData = this.takeBodyBuffer(this.bodySources.fetch, requestId)
-			this.bodySources.fetch.live.add(requestId)
-			this.bodySources.fetch.dropped.delete(requestId)
-		}
-		if (source !== 'fetch') {
-			serveData = this.takeBodyBuffer(this.bodySources.serve, requestId)
-			this.bodySources.serve.live.add(requestId)
-			this.bodySources.serve.dropped.delete(requestId)
-		}
-		// Streaming drops the body buffer, so the id is absent from the two maps
-		// the reaper iterates; record it so a lost Done event is still reclaimable.
-		this.streamRegisteredAt.set(requestId, Date.now())
-		if (fetchData.byteLength === 0) return serveData
-		if (serveData.byteLength === 0) return fetchData
-		return this.mergeChunks([fetchData, serveData])
+	enableStreamingForRequest(requestId: string, source?: NetworkSource): Uint8Array {
+		const now = Date.now()
+		const chunks = source
+			? this.startStreaming(this.bodySources[source], requestId, now)
+			: this.startStreaming(this.bodySources.fetch, requestId, now)
+				.concat(this.startStreaming(this.bodySources.serve, requestId, now))
+		this.cleanupStaleBodyBuffers(now)
+		return chunks.length === 1 ? new Uint8Array(chunks[0]) : algorithm.bytesConcat(chunks)
 	}
 
-	// ── console ─────────────────────────────────────────────────────
+	private startStreaming(state: BodySourceState, requestId: string, updatedAt: number): Uint8Array[] {
+		const { chunks, total } = this.takeBody(state, requestId)
+		state.live.set(requestId, { total, updatedAt })
+		return chunks ?? []
+	}
+
 	private installConsole(): void {
 		// Without this guard a second install captures the FIRST install's wrappers
 		// as originals, so teardown restores a wrapper and the hook becomes permanent.
@@ -447,7 +421,6 @@ export class Hooks {
 		return callFrames
 	}
 
-	// ── bindings ────────────────────────────────────────────────────
 	installBinding(name: string): void {
 		if (!name || this.installedBindings.has(name)) return
 		const installed = Reflect.set(globalThis, name, (payload: unknown) => {
@@ -464,14 +437,9 @@ export class Hooks {
 		this.installedBindings.delete(name)
 	}
 
-	// ── teardown ────────────────────────────────────────────────────
 	teardown(): void {
 		const errors: unknown[] = []
-		// Resolve all pending intercepts so native hooks don't hang.
 		this.releasePendingIntercepts()
-		// Delete the properties, not just forget the names: clearing the set alone
-		// left every Runtime.addBinding function alive on globalThis after detach,
-		// each closing over a dead endpoint. removeBinding() already does this.
 		for (const name of this.installedBindings) {
 			try { this.removeBinding(name) } catch (error) { errors.push(error) }
 		}
@@ -480,13 +448,11 @@ export class Hooks {
 		this.frameScripts.clear()
 		for (const state of Object.values(this.bodySources)) {
 			state.buffers.clear()
-			state.totals.clear()
 			state.bytes = 0
 			state.live.clear()
 			state.dropped.clear()
 			state.completed.clear()
 		}
-		this.streamRegisteredAt.clear()
 		if (this.consoleOriginals) {
 			const originals = this.consoleOriginals
 			this.consoleOriginals = null
@@ -507,164 +473,123 @@ export class Hooks {
 		if (errors.length > 0) throw new AggregateError(errors, 'Inspector hook cleanup failed')
 	}
 
-	private safeEmit(ev: WorkerEvent, params: unknown): void {
+	private safeEmit(ev: WorkerEvent, params: unknown): boolean {
 		try {
-			this.endpoint.emit(ev, params)
+			return this.endpoint.emit(ev, params)
 		} catch {
-			/* worker gone */
+			return false
 		}
 	}
 
-	private handleBodyData(source: 'fetch' | 'serve', i: FetchDataInfo | ServeDataInfo): void {
+	private handleBodyData(source: NetworkSource, { requestId, data, timestamp }: FetchDataInfo): void {
 		const state = this.bodySources[source]
-		state.totals.set(i.requestId, (state.totals.get(i.requestId) ?? 0) + i.data.byteLength)
-		const live = state.live.has(i.requestId)
-		if (!live && !state.dropped.has(i.requestId)) {
-			let buf = state.buffers.get(i.requestId)
-			if (!buf) {
-				buf = { chunks: [], total: 0, createdAt: Date.now() }
-				state.buffers.set(i.requestId, buf)
+		const now = Date.now()
+		const live = state.live.get(requestId)
+		const progress = live ?? state.dropped.get(requestId)
+		let buffer = progress ? undefined : state.buffers.get(requestId)
+		if (progress) progress.updatedAt = now
+		else if (buffer) buffer.updatedAt = now
+		this.cleanupStaleBodyBuffers(now)
+		if (!progress) {
+			if (!buffer) {
+				buffer = { chunks: [], total: 0, updatedAt: now }
+				state.buffers.set(requestId, buffer)
 			}
-			if (buf.total + i.data.byteLength > inspectorPreviewBodyBytes) {
-				this.evictOldestBody(state.completed)
-				state.completed.set(i.requestId, { data: this.mergeChunks(buf.chunks), createdAt: Date.now() })
-				state.dropped.add(i.requestId)
-				state.bytes = Math.max(0, state.bytes - buf.total)
-				// Preview truncation keeps a zero-byte placeholder for the 30 s reaper.
-				buf.chunks = []
-				buf.total = 0
-			} else if (this.ensureBodyCapacity(state, i.requestId, i.data.byteLength)) {
-				// Own only bytes that will be retained or forwarded, never a dropped chunk.
-				const copy = new Uint8Array(i.data)
-				buf.chunks.push(copy)
-				buf.total += copy.byteLength
-				state.bytes += copy.byteLength
+			const truncated = buffer.total + data.byteLength > inspectorPreviewBodyBytes
+			if (!truncated && this.ensureBodyCapacity(state, buffer, data.byteLength)) {
+				buffer.chunks.push(new Uint8Array(data))
+				buffer.total += data.byteLength
+				state.bytes += data.byteLength
 				return
 			}
+			this.dropRequestBody(state, requestId, buffer, data.byteLength, truncated)
+		} else {
+			progress.total += data.byteLength
 		}
 		this.safeEmit(source === 'fetch' ? WorkerEvent.NetFetch : WorkerEvent.NetServe, {
 			ev: NetworkEventKind.Data,
-			source,
-			requestId: i.requestId,
-			timestamp: i.timestamp,
-			data: live ? new Uint8Array(i.data) : new Uint8Array(0),
-			byteLength: i.data.byteLength,
+			source, requestId, timestamp,
+			data: live ? new Uint8Array(data) : new Uint8Array(0),
+			byteLength: data.byteLength,
 		})
 	}
 
-	private finishBody(payload: NetworkDone): void {
-		const state = this.bodySources[payload.source]
-		const requestId = payload.requestId
-		const buf = state.buffers.get(requestId)
+	private takeBody(state: BodySourceState, requestId: string) {
+		const buffer = state.buffers.get(requestId)
 		const completed = state.completed.get(requestId)
-		this.dropBodyBuffer(state, requestId)
+		const total = (state.live.get(requestId) ?? state.dropped.get(requestId) ?? buffer)?.total ?? 0
+		if (buffer) {
+			state.bytes -= buffer.total
+			state.buffers.delete(requestId)
+		}
 		state.completed.delete(requestId)
-		const totalBytes = state.totals.get(requestId) ?? buf?.total ?? 0
-		state.totals.delete(requestId)
 		state.live.delete(requestId)
 		state.dropped.delete(requestId)
-		this.streamRegisteredAt.delete(requestId)
-		this.cleanupStaleBodyBuffers()
-		payload.body = completed ? [completed.data] : buf?.chunks
-		payload.totalBytes = totalBytes
+		return { chunks: completed ? [completed.data] : buffer?.chunks, total }
+	}
+
+	private finishBody(payload: NetworkDone): void {
+		const { chunks, total } = this.takeBody(this.bodySources[payload.source], payload.requestId)
+		this.cleanupStaleBodyBuffers(Date.now())
+		payload.body = chunks
+		payload.totalBytes = total
 		this.safeEmit(payload.source === 'fetch' ? WorkerEvent.NetFetch : WorkerEvent.NetServe, payload)
 	}
 
 	private maxPendingBodyBytes(): number {
-		const raw = readEnv('CNO_INSPECTOR_PENDING_BODY_MAX_BYTES') ?? undefined
-		if (!raw) return maxPendingBodyBytes
+		const raw = readEnv('CNO_INSPECTOR_PENDING_BODY_MAX_BYTES')
 		const parsed = Number(raw)
 		return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : maxPendingBodyBytes
 	}
 
-	private dropBodyBuffer(state: BodySourceState, requestId: string): void {
-		const existing = state.buffers.get(requestId)
-		if (!existing) return
-		state.bytes = Math.max(0, state.bytes - existing.total)
-		state.buffers.delete(requestId)
-	}
-
-	private takeBodyBuffer(state: BodySourceState, requestId: string): Uint8Array<ArrayBufferLike> {
-		const completed = state.completed.get(requestId)?.data
-		const active = state.buffers.get(requestId)
-		const chunks = completed ? [completed] : active?.chunks ?? []
-		// A multi-chunk merge already owns its bytes; only the single-chunk path aliases.
-		const data = chunks.length === 1 ? new Uint8Array(chunks[0]) : this.mergeChunks(chunks)
-		state.completed.delete(requestId)
-		this.dropBodyBuffer(state, requestId)
-		return data
-	}
-
-	private dropRequestBody(state: BodySourceState, requestId: string): void {
-		state.dropped.add(requestId)
-		const buf = state.buffers.get(requestId)
-		if (buf && buf.chunks.length > 0) {
-			this.evictOldestBody(state.completed)
-			state.completed.set(requestId, { data: this.mergeChunks(buf.chunks), createdAt: Date.now() })
+	private dropRequestBody(state: BodySourceState, id: string, buffer: BodyBuffer, incoming = 0, truncated = false): void {
+		const { chunks, total, updatedAt } = buffer
+		if (truncated || chunks.length) {
+			const data = chunks.length === 1 ? chunks[0] : algorithm.bytesConcat(chunks)
+			if (state.completed.size >= MAX_COMPLETED_BODIES) state.completed.delete(state.completed.keys().next().value!)
+			state.completed.set(id, { data, createdAt: Date.now() })
 		}
-		this.dropBodyBuffer(state, requestId)
+		state.bytes -= total
+		state.dropped.set(id, { total: total + incoming, updatedAt })
+		if (truncated) {
+			buffer.chunks = []
+			buffer.total = 0
+		} else {
+			state.buffers.delete(id)
+		}
 	}
 
-	private ensureBodyCapacity(state: BodySourceState, requestId: string, incomingBytes: number): boolean {
-		const maxBytes = this.maxPendingBodyBytes()
-		// Never evict requestId itself: the caller already holds its buffer and
-		// would keep appending to an orphaned object, permanently inflating
-		// state.bytes with bytes no drop path can ever subtract.
-		for (const id of state.buffers.keys()) {
-			if (state.bytes + incomingBytes <= maxBytes) break
-			if (id === requestId) continue
-			this.dropRequestBody(state, id)
+	private ensureBodyCapacity(state: BodySourceState, current: BodyBuffer, incoming: number): boolean {
+		const limit = this.maxPendingBodyBytes() - incoming
+		if (state.bytes <= limit) return true
+		if (current.total > limit) return false
+		for (const [id, buffer] of state.buffers) {
+			if (buffer === current || !buffer.total) continue
+			this.dropRequestBody(state, id, buffer)
+			if (state.bytes <= limit) return true
 		}
-		if (state.bytes + incomingBytes <= maxBytes) return true
-		this.dropRequestBody(state, requestId)
 		return false
 	}
 
-	/** Evict buffers pending over 120 s and lost truncated placeholders after 30 s. */
-	private cleanupStaleBodyBuffers(): void {
-		const now = Date.now()
+	private cleanupStaleBodyBuffers(now: number): void {
 		if (now - this.lastBufferCleanupTime < 30_000) return
 		this.lastBufferCleanupTime = now
-		const staleCutoff = now - 120_000
-		const truncCutoff = now - 30_000
-		const states = Object.values(this.bodySources)
-		for (const state of states) {
-			for (const [id, buf] of state.buffers) {
-				if (buf.createdAt < staleCutoff || (buf.total === 0 && buf.createdAt < truncCutoff)) {
-					this.dropBodyBuffer(state, id)
-					state.totals.delete(id)
-					state.live.delete(id)
-					state.dropped.delete(id)
+		const cutoff = now - 120_000
+		for (const state of Object.values(this.bodySources)) {
+			for (const [id, buffer] of state.buffers) {
+				if (buffer.updatedAt < (buffer.total ? cutoff : now - 30_000)) {
+					state.bytes -= buffer.total
+					state.buffers.delete(id)
 				}
 			}
 			for (const [id, entry] of state.completed) {
-				if (entry.createdAt < staleCutoff) state.completed.delete(id)
+				if (entry.createdAt < cutoff) state.completed.delete(id)
 			}
-		}
-		// Live-streamed ids hold no body buffer, so the loops above never see them;
-		// sweep them by registration timestamp or a lost Done event pins them.
-		for (const [id, at] of this.streamRegisteredAt) {
-			if (at >= staleCutoff) continue
-			if (this.bodySources.fetch.buffers.has(id) || this.bodySources.serve.buffers.has(id)) continue
-			this.streamRegisteredAt.delete(id)
-			for (const state of states) {
-				state.live.delete(id)
-				state.dropped.delete(id)
-				state.totals.delete(id)
+			for (const pending of [state.live, state.dropped]) {
+				for (const [id, progress] of pending) {
+					if (progress.updatedAt < cutoff) pending.delete(id)
+				}
 			}
-		}
-	}
-
-	private mergeChunks(chunks: Uint8Array[]): Uint8Array {
-		const first = chunks[0]
-		if (chunks.length === 1 && first !== undefined) return first
-		return algorithm.bytesConcat(chunks)
-	}
-
-	private evictOldestBody(map: Map<string, unknown>): void {
-		if (map.size >= MAX_COMPLETED_BODIES) {
-			const oldest = map.keys().next().value
-			if (oldest !== undefined) map.delete(oldest)
 		}
 	}
 }
