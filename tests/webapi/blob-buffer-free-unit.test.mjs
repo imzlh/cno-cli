@@ -166,7 +166,7 @@ test('nested lazy Blob storage uses its actual payload length and does not leak 
     const mixed = new Blob([new Uint8Array(65536), blob]);
     allocations.length = 0;
     const head = mixed.slice(0, 7);
-    assert.deepEqual(allocations, [7]);
+    assert.deepEqual(allocations, [], 'slices retain private immutable storage without copying');
     assert.equal(reads, 2, 'slicing an earlier part must not read later files');
     const tail = mixed.slice(-1);
     source.fill(0);

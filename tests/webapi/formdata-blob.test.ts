@@ -64,6 +64,18 @@ Deno.test('Blob: nested byte ranges use clamped bounds and preserve arbitrary by
     strictEqual(nested.slice(Infinity).size, 0);
     strictEqual(nested.slice(0, 1, 'K').type, '');
     throws(() => Reflect.apply(nested.slice, nested, [1n]), TypeError);
+    const sliced = nested.slice(1, -1);
+    for (const read of [
+        () => sliced.bytes(),
+        async () => new Uint8Array(await sliced.arrayBuffer()),
+        async () => (await sliced.stream().getReader().read()).value!,
+    ]) {
+        const result = await read();
+        deepStrictEqual(result, expected.slice(1, -1));
+        result.fill(0);
+    }
+    deepStrictEqual(await sliced.bytes(), expected.slice(1, -1));
+    deepStrictEqual(await nested.bytes(), expected);
 });
 
 Deno.test('Blob composition honors subclass byte storage', async () => {
