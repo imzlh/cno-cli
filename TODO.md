@@ -13,13 +13,14 @@
   catch/finally/rejection classification; uncaptured arrow receivers, async
   stacks and separate Worker targets are not complete. Expanding exception
   metadata requires scope discussion before implementation.
-- Runtime.addBinding/removeBinding still operate on the main host global and
-  discard execution-context selectors. Extending bindings to arbitrary and
-  future Contexts needs a native context initialization hook plus a revocable
-  per-context callback registry; checkpoint-only reconciliation would miss the
-  first synchronous script. Runtime.queryObjects now supports retained fallback
-  objects and optional application adapters; heap-wide native enumeration is
-  still unavailable.
+- Runtime bindings now preserve ID/name selectors, target native realms, report
+  CDP Context IDs, and revoke saved callbacks on removal/disconnect/close.
+  Unscoped future Contexts install through compile hooks and debug safepoints;
+  a strict guarantee for precompiled code without either boundary still needs
+  an engine lifecycle hook and scope discussion. Runtime.queryObjects supports
+  deduplicated retained descendants, target-realm Arrays and application adapters;
+  heap-wide native enumeration remains unavailable and needs a separate GC/API
+  design discussion before implementation.
 - Linux SQPOLL now preserves blocking one-way FIFO opens and supports targeted
   interruption through the fork's loop-thread `uv_fs_interrupt_open()`. The
   request and its cancel command share one lifetime; only the original result

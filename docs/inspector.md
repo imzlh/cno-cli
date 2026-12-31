@@ -87,7 +87,9 @@ memory tier; a response can contain fewer than 500 descriptors when retaining
 all returned handles would exceed the object-store budget.
 Runtime.queryObjects uses the retained object store for fallback Contexts and
 an optional application adapter for page-owned realms; it does not enumerate
-unretained heap objects.
+unretained heap objects. Retained results are identity-deduplicated, include
+indirect prototype descendants, skip Proxy chains without invoking traps, and
+use the target native realm's Array. Prototype traversal is bounded to 500 levels.
 
 When changing pause/resume behavior, check both:
 
@@ -223,6 +225,19 @@ allocated in the selected realm; object-ID arguments retain their exact identity
 Application supplied contexts own their object and property adapters; those
 adapters should provide equivalent prototype and Symbol descriptors when the
 page realm exposes them.
+
+Runtime.addBinding accepts either executionContextId or executionContextName.
+Names match current and subsequently registered contexts, including duplicate
+names. Omitting both selectors targets current and future native contexts.
+Functions belong to their target realm, accept exactly one primitive string,
+and report that realm's CDP executionContextId. Removing a binding, disconnecting,
+or closing the inspector revokes callbacks without deleting application globals;
+saved functions from an earlier registration remain inert after reattachment.
+Explicit contexts without a native identity reject binding installation.
+Future native contexts receive unscoped bindings at the existing compile hook
+or first debug safepoint. Bytecode without either boundary and contexts created
+inside suppressed debugger hooks are not covered by a universal initialization
+guarantee; that requires a separate engine lifecycle change.
 
 New contexts and scripts are announced at event-loop checkpoints and before
 pauses. The compile hook records native data only: it does not invoke JS from

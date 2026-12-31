@@ -81,8 +81,14 @@ export interface RpcParams {
 	getHeapUsage: Record<string, never>
 	getMemoryUsage: Record<string, never>
 	collectGarbage: Record<string, never>
-	addBinding: { name: string }
-	removeBinding: { name: string }
+	addBinding: {
+		name: string
+		executionContextId?: number
+		executionContextName?: string
+		connectionId?: number
+		bindingGeneration?: number
+	}
+	removeBinding: { name: string; connectionId?: number; bindingGeneration?: number }
 	fetchInterceptResult: { requestId: string; result: InterceptResult | null }
 	streamResourceContent: { requestId: string; source: 'fetch' | 'serve' }
 

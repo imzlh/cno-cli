@@ -55,7 +55,7 @@ class ContextObjectStore {
 	private readonly serializer = new Serializer()
 	private readonly prefix: string
 
-	constructor(contextId: number) {
+	constructor(contextId: number, private readonly nativeContextId?: number) {
 		this.prefix = 'cno.ctx.' + contextId + ':'
 	}
 
@@ -87,7 +87,9 @@ class ContextObjectStore {
 	queryObjects = (prototypeObjectId: string, objectGroup = 'runtime'): RemoteObject => {
 		const local = this.localId(prototypeObjectId)
 		if (local === null) throw new Error('Could not find object with given prototype id')
-		return this.rewrite(this.serializer.queryObjects(local, objectGroup))
+		const objects = this.nativeContextId === undefined ? [] : native.parseInContext(this.nativeContextId, '[]')
+		if (!Array.isArray(objects)) throw new TypeError('Expected a context-owned Array')
+		return this.rewrite(this.serializer.queryObjects(local, objectGroup, objects))
 	}
 
 	releaseObject = (objectId: string): void => {
@@ -266,7 +268,7 @@ export class InspectorContextRegistry {
     const id = nextContextId++
     let uniqueId = requestedUniqueId || 'cno-context-' + id
     while (this.uniqueIds.has(uniqueId)) uniqueId += '-'
-    const localStore = adapter.remoteObject ? null : new ContextObjectStore(id)
+    const localStore = adapter.remoteObject ? null : new ContextObjectStore(id, nativeContextId)
     const namespace = localStore ?? new ContextObjectNamespace(id, adapter)
     const releaseObjects = (objects: Iterable<string>, groups: Iterable<string>): void => {
       const retainedGroups = [...groups]

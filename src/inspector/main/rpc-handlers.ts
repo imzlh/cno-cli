@@ -101,7 +101,10 @@ export function createRpcHandlers(
 				const result = context.queryObjects(q.prototypeObjectId, group)
 				const publish = (object: RemoteObject) => {
 					registry.assertLive(context)
-					return { objects: registry.trackObject(context, object, group) }
+					if (object.objectId && (registry.contextForObject(object.objectId) !== context || registry.groupOf(object.objectId) !== group)) {
+						throw new CDPError(CdpErrorCode.ServerError, 'Query result was released before delivery')
+					}
+					return { objects: object }
 				}
 				return result && typeof result === 'object' && typeof Reflect.get(result, 'then') === 'function'
 					? Promise.resolve(result as PromiseLike<RemoteObject>).then(publish)
@@ -155,11 +158,11 @@ export function createRpcHandlers(
 		},
 
 		addBinding: (q) => {
-			hooks.installBinding(q.name)
+			hooks.installBinding(q.name, q)
 			return {}
 		},
 		removeBinding: (q) => {
-			hooks.removeBinding(q.name)
+			hooks.removeBinding(q.name, q.connectionId, q.bindingGeneration)
 			return {}
 		},
 

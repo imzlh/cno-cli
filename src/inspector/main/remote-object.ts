@@ -245,21 +245,32 @@ export class Serializer {
 		return response;
 	}
 
-	queryObjects(prototypeObjectId: string, group = 'runtime'): RemoteObject {
+	queryObjects(prototypeObjectId: string, group = 'runtime', objects: unknown[] = []): RemoteObject {
 		const prototype = this.resolve(prototypeObjectId);
 		if (prototype === undefined || prototype === null
 			|| (typeof prototype !== 'object' && typeof prototype !== 'function')) {
 			throw new Error('Could not find object with given prototype id');
 		}
-		const objects: unknown[] = [];
-		for (const entry of this.store.values()) {
+		const candidates = new Set<object>();
+		for (const entry of [...this.store.values()]) {
 			const value = entry.value;
 			if (value === null || (typeof value !== 'object' && typeof value !== 'function')) continue;
-			try {
-				if (Object.getPrototypeOf(value) === prototype) objects.push(value);
-			} catch {}
+			candidates.add(value);
 		}
-		return this.serialize(objects, group, { preview: true });
+		for (const value of candidates) {
+			const chain = new Set<object>();
+			let current: object | null = value;
+			let matched = false;
+			while (current && !engine.isProxy(current) && !chain.has(current) && chain.size < MAX_PROPS) {
+				chain.add(current);
+				try { current = Object.getPrototypeOf(current); } catch { break; }
+				if (current === prototype) matched = true;
+			}
+			if (matched && current === null) {
+				Object.defineProperty(objects, objects.length, { value, configurable: true, enumerable: true, writable: true });
+			}
+		}
+		return { type: 'object', subtype: 'array', className: 'Array', description: 'Array(' + objects.length + ')', objectId: this.add(objects, group) };
 	}
 }
 

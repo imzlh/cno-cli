@@ -201,7 +201,7 @@ Deno.test('inspector discovers a native Context before its first pause', () => {
     }
 });
 
-Deno.test('inspector queryObjects stays inside a fallback Context store', () => {
+Deno.test('inspector queryObjects retains distinct non-Proxy descendants in its Context store', async () => {
     const endpoint = { emit: () => true } as MainEndpoint;
     const serializer = new Serializer();
     const hooks = new Hooks(endpoint, serializer);
@@ -213,17 +213,32 @@ Deno.test('inspector queryObjects stays inside a fallback Context store', () => 
     const prototype = { kind: 'prototype' };
     const first = Object.create(prototype);
     const second = Object.create(prototype);
+    const descendant = Object.create(second);
+    let prototypeTraps = 0;
+    const proxy = new Proxy(Object.create(prototype), {
+        getPrototypeOf() { prototypeTraps++; return prototype; },
+    });
     const unrelated = {};
     const prototypeRemote = registry.trackObject(context, context.remoteObject!(prototype, 'prototype'), 'prototype');
     const firstRemote = registry.trackObject(context, context.remoteObject!(first, 'objects'), 'objects');
     const secondRemote = registry.trackObject(context, context.remoteObject!(second, 'objects'), 'objects');
+    registry.trackObject(context, context.remoteObject!(first, 'objects'), 'objects');
+    registry.trackObject(context, context.remoteObject!(descendant, 'objects'), 'objects');
+    registry.trackObject(context, context.remoteObject!(proxy, 'objects'), 'objects');
+    registry.trackObject(context, context.remoteObject!(Object.create(proxy), 'objects'), 'objects');
+    Object.defineProperty(descendant, 'constructor', { value: new Proxy(function QueryConstructor() {}, {
+        getOwnPropertyDescriptor() { prototypeTraps++; throw new Error('query constructor trap'); },
+    }) });
     registry.trackObject(context, context.remoteObject!(unrelated, 'objects'), 'objects');
-    const response = handlers.queryObjects!({ prototypeObjectId: prototypeRemote.objectId!, objectGroup: 'objects' });
+    prototypeTraps = 0;
+    const response = await handlers.queryObjects!({ prototypeObjectId: prototypeRemote.objectId!, objectGroup: 'objects' });
     const objects = context.resolveObject(response.objects.objectId!);
     ok(Array.isArray(objects));
-    strictEqual(objects.length, 2);
+    strictEqual(objects.length, 3);
     strictEqual(objects[0], first);
     strictEqual(objects[1], second);
+    strictEqual(objects[2], descendant);
+    strictEqual(prototypeTraps, 0);
     strictEqual(registry.contextForObject(firstRemote.objectId!), context);
     strictEqual(registry.contextForObject(secondRemote.objectId!), context);
     registry.releaseObjectGroup('objects');
@@ -244,11 +259,67 @@ Deno.test('inspector queryObjects stays inside a fallback Context store', () => 
         releaseObject: () => {},
     });
     const customPrototype = registry.trackObject(custom, custom.remoteObject!(customRawPrototype), 'custom');
-    const customResponse = handlers.queryObjects!({ prototypeObjectId: customPrototype.objectId!, objectGroup: 'custom' });
+    const customResponse = await handlers.queryObjects!({ prototypeObjectId: customPrototype.objectId!, objectGroup: 'custom' });
     strictEqual(customResponse.objects.objectId, 'cno.ctx.' + custom.id + ':result');
     strictEqual(registry.contextForObject(customResponse.objects.objectId), custom);
     custom.dispose();
+    const sandbox = new engine.Sandbox();
+    const nativeContextId = debug.getContextId(sandbox.global);
+    registry.reconcile();
+    const nativeContext = registry.contextForNativeContext(nativeContextId)!;
+    const nativePrototype = sandbox.call('globalThis.queryPrototype = {}; queryPrototype');
+    const nativeInstance = sandbox.call('Object.create(queryPrototype)');
+    const nativePrototypeRemote = registry.trackObject(nativeContext, nativeContext.remoteObject!(nativePrototype, 'native'), 'native');
+    registry.trackObject(nativeContext, nativeContext.remoteObject!(nativeInstance, 'native'), 'native');
+    const nativeResponse = await handlers.queryObjects!({ prototypeObjectId: nativePrototypeRemote.objectId!, objectGroup: 'native' });
+    const nativeObjects = nativeContext.resolveObject!(nativeResponse.objects.objectId!);
+    strictEqual(sandbox.call<(value: unknown) => boolean>('value => value instanceof Array')(nativeObjects), true);
+    ok(Array.isArray(nativeObjects));
+    strictEqual(nativeObjects[0], nativeInstance);
+    nativeContext.dispose();
+    registry.disposeAll();
     hooks.teardown();
+});
+
+Deno.test('inspector queryObjects does not resurrect released asynchronous adapter results', async () => {
+    const endpoint = { emit: () => true } as MainEndpoint;
+    const serializer = new Serializer();
+    const hooks = new Hooks(endpoint, serializer);
+    const registry = new InspectorContextRegistry();
+    const handlers = createRpcHandlers(serializer, new Evaluator(serializer, registry), hooks,
+        new PauseController(endpoint, serializer, () => false, () => ({ scriptId: '', url: '' })), registry);
+    const raw = new Map<string, object>([['prototype', {}], ['result', []]]);
+    let pending = Promise.withResolvers<{ type: 'object'; objectId: string }>();
+    const context = registry.register({
+        name: 'async-query', origin: '', auxData: {}, evaluate: () => undefined,
+        remoteObject: () => ({ type: 'object', objectId: 'prototype' }),
+        resolveObject: objectId => raw.get(objectId),
+        queryObjects: () => pending.promise,
+        releaseObject: objectId => { raw.delete(objectId); },
+    });
+    const prototype = registry.trackObject(context, context.remoteObject!(raw.get('prototype'), 'prototype'), 'prototype');
+    try {
+        for (const phase of ['pending', 'published'] as const) {
+            pending = Promise.withResolvers<{ type: 'object'; objectId: string }>();
+            raw.set('result', []);
+            const completion = handlers.queryObjects!({ prototypeObjectId: prototype.objectId!, objectGroup: 'results' });
+            const rejected = rejects(Promise.resolve(completion));
+            if (phase === 'pending') registry.releaseObjectGroup('results');
+            pending.resolve({ type: 'object', objectId: 'result' });
+            if (phase === 'published') {
+                await Promise.resolve();
+                await Promise.resolve();
+                registry.releaseObjectGroup('results');
+            }
+            await rejected;
+            strictEqual(raw.has('result'), false);
+            strictEqual(registry.contextForObject('cno.ctx.' + context.id + ':result'), null);
+            strictEqual(registry.contextForObject(prototype.objectId!), context);
+        }
+    } finally {
+        registry.disposeAll();
+        hooks.teardown();
+    }
 });
 
 Deno.test('inspector context promotion preserves scripts and invalidates old context objects', () => {
@@ -907,6 +978,140 @@ Deno.test('Runtime routes selectors and emits context lifecycle events', async (
         && event.params.executionContextId === 2));
     strictEqual(runtime.setHostState(snapshot), false);
     await rejects(dispatcher.dispatch('Runtime.evaluate', { uniqueContextId: 'page-1', expression: '1' }), CDPError);
+});
+
+Deno.test('Runtime bindings preserve selectors and transactional session subscriptions', async () => {
+    const dispatcher = new CDPDispatcher();
+    const calls: Array<{ method: string; params: unknown }> = [];
+    const bindings: Array<{ name: string; payload: string; executionContextId: number }> = [];
+    let operation: () => Promise<unknown> = () => Promise.resolve({});
+    const rpc = {
+        call(method: string, params: unknown) {
+            calls.push({ method, params });
+            return operation();
+        },
+        notify() {},
+        isPaused: () => false,
+    } as unknown as WorkerEndpoint;
+    const runtime = new RuntimeDomain(dispatcher, (method, params) => {
+        if (method === 'Runtime.bindingCalled') bindings.push(params as typeof bindings[number]);
+    }, rpc);
+    runtime.setHostState({
+        contexts: [
+            { id: 1, uniqueId: '1', origin: '', name: 'cno', auxData: { isDefault: false } },
+            { id: 2, uniqueId: 'page-1', origin: '', name: 'page', auxData: { isDefault: true } },
+        ],
+    });
+    for (const params of [
+        { name: 'emit' },
+        { name: 'emit', executionContextId: 2 },
+        { name: 'emit', executionContextName: 'future-page' },
+        { name: 'emit', executionContextName: '' },
+    ]) {
+        await dispatcher.dispatch('Runtime.addBinding', params);
+        deepStrictEqual(calls.at(-1), { method: 'addBinding', params });
+    }
+    const validCalls = calls.length;
+    for (const params of [
+        { name: 'emit', executionContextId: 2, executionContextName: 'page' },
+        { name: 'emit', executionContextId: 0 },
+        { name: 'emit', executionContextId: -1 },
+        { name: 'emit', executionContextId: 1.5 },
+        { name: 'emit', executionContextId: '2' },
+        { name: 'emit', executionContextName: null },
+        { name: 'emit', executionContextName: 2 },
+    ]) await rejects(dispatcher.dispatch('Runtime.addBinding', params), CDPError);
+    strictEqual(calls.length, validCalls);
+    runtime.onBindingCalled('emit', 'page', 2);
+    runtime.onBindingCalled('emit', 'gone', 99);
+    deepStrictEqual(bindings, [{ name: 'emit', payload: 'page', executionContextId: 2 }]);
+
+    operation = () => Promise.reject(new Error('native install failed'));
+    await rejects(dispatcher.dispatch('Runtime.addBinding', { name: 'failed' }), /native install failed/);
+    runtime.onBindingCalled('failed', 'not subscribed', 2);
+    await rejects(dispatcher.dispatch('Runtime.removeBinding', { name: 'emit' }), /native install failed/);
+    runtime.onBindingCalled('emit', 'retained', 2);
+    strictEqual(bindings.at(-1)?.payload, 'retained');
+    strictEqual(bindings.length, 2);
+
+    const pending = Promise.withResolvers<unknown>();
+    operation = () => pending.promise;
+    const adding = dispatcher.dispatch('Runtime.addBinding', { name: 'pending', executionContextId: 2 });
+    runtime.onBindingCalled('pending', 'before reply', 2);
+    strictEqual(bindings.at(-1)?.payload, 'before reply');
+    runtime.setConnected(false);
+    pending.resolve({});
+    await adding;
+    runtime.onBindingCalled('pending', 'detached', 2);
+    runtime.onBindingCalled('emit', 'detached', 2);
+    strictEqual(bindings.length, 3);
+
+    operation = () => Promise.resolve({});
+    await dispatcher.dispatch('Runtime.addBinding', { name: 'emit' });
+    const removal = Promise.withResolvers<unknown>();
+    operation = () => removal.promise;
+    const removing = dispatcher.dispatch('Runtime.removeBinding', { name: 'emit' });
+    runtime.onBindingCalled('emit', 'removing', 2);
+    strictEqual(bindings.length, 3);
+    operation = () => Promise.resolve({});
+    await dispatcher.dispatch('Runtime.addBinding', { name: 'emit', executionContextName: 'page' });
+    removal.resolve({});
+    await removing;
+    runtime.onBindingCalled('emit', 'replacement', 2);
+    strictEqual(bindings.at(-1)?.payload, 'replacement');
+    strictEqual(bindings.length, 4);
+});
+
+Deno.test('Runtime binding events reject queued generations from an earlier addBinding', async () => {
+    const dispatcher = new CDPDispatcher();
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const events: Record<string, unknown>[] = [];
+    const rpc = {
+        call: (method: string, params: Record<string, unknown>) => {
+            calls.push({ method, params });
+            return Promise.resolve({});
+        },
+        notify: () => {},
+        isPaused: () => false,
+    } as unknown as WorkerEndpoint;
+    const runtime = new RuntimeDomain(dispatcher, (method, params) => {
+        if (method === 'Runtime.bindingCalled') events.push(params as Record<string, unknown>);
+    }, rpc);
+    const session = { connectionId: 41, isCurrent: () => true };
+    await dispatcher.dispatch('Runtime.addBinding', { name: 'generation' }, session);
+    const firstGeneration = calls.at(-1)!.params.bindingGeneration as number;
+    await dispatcher.dispatch('Runtime.addBinding', { name: 'generation' }, session);
+    const secondGeneration = calls.at(-1)!.params.bindingGeneration as number;
+    strictEqual(secondGeneration > firstGeneration, true);
+    runtime.onBindingCalled('generation', 'stale', 1, 41, firstGeneration);
+    runtime.onBindingCalled('generation', 'current', 1, 41, secondGeneration);
+    deepStrictEqual(events, [{ name: 'generation', payload: 'current', executionContextId: 1 }]);
+    runtime.onBindingCalled('generation', 'other-connection', 1, 42, secondGeneration);
+    strictEqual(events.length, 1);
+});
+
+Deno.test('Runtime binding rollback drops a failed chain of overlapping add/remove commands', async () => {
+    const dispatcher = new CDPDispatcher();
+    const pending: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
+    const events: unknown[] = [];
+    const rpc = {
+        call: () => new Promise<unknown>((resolve, reject) => pending.push({ resolve, reject })),
+        notify: () => {},
+        isPaused: () => false,
+    } as unknown as WorkerEndpoint;
+    const runtime = new RuntimeDomain(dispatcher, (_method, params) => events.push(params), rpc);
+    const first = dispatcher.dispatch('Runtime.addBinding', { name: 'overlap' });
+    const second = dispatcher.dispatch('Runtime.removeBinding', { name: 'overlap' });
+    const third = dispatcher.dispatch('Runtime.removeBinding', { name: 'overlap' });
+    runtime.onBindingCalled('overlap', 'provisional', 1);
+    pending[1]!.reject(new Error('remove 1 failed'));
+    pending[0]!.reject(new Error('add failed'));
+    pending[2]!.reject(new Error('remove 2 failed'));
+    await rejects(first, /add failed/);
+    await rejects(second, /remove 1 failed/);
+    await rejects(third, /remove 2 failed/);
+    runtime.onBindingCalled('overlap', 'after rollback', 1);
+    strictEqual(events.length, 0);
 });
 
 Deno.test('application Runtime commands overlay built-ins while preserving lifecycle preludes', async () => {

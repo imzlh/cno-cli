@@ -69,6 +69,7 @@ function fixture({ preview = 16, budget = 8 } = {}) {
         '../../../cts/src/utils/memfs': {},
         '../../../cts/src/utils/path': {},
         '../shared/native': { native: {} },
+        '../shared/errors': {},
         '../shared/console-utils': {},
         '../shared/user-files': {},
         '../shared/wire': wire,

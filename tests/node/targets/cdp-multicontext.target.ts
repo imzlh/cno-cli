@@ -5,6 +5,8 @@ const url = 'file:///cno-multicontext-debug.js'
 
 function pageSource(index: number): string {
 	return `
+cdpAllBinding('startup:${index}')
+${index === 0 ? "cdpNamedBinding('registered startup')" : ''}
 globalThis.pageValue = ${40 + index}
 function pageWork() {
 	let secret = ${42 + index}

@@ -172,7 +172,13 @@ export function bootstrapDebugWorker(): void {
 			}
 			case WorkerEvent.BindingCalled: {
 				const payload = params as BindingCalledPayload
-				runtimeDomain.onBindingCalled(payload.name, payload.payload, payload.executionContextId)
+				runtimeDomain.onBindingCalled(
+					payload.name,
+					payload.payload,
+					payload.executionContextId,
+					payload.connectionId,
+					payload.bindingGeneration,
+				)
 				break
 			}
 			case WorkerEvent.NetFetch:

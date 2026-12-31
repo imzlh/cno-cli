@@ -236,6 +236,8 @@ Deno.test({ name: 'cdp: secondary Context frames and scripts stay isolated', tim
 		const client = session = await WsSession.connect(await target.discoverWsUrl())
 		await client.command('Debugger.enable')
 		await client.command('Runtime.enable')
+		await client.command('Runtime.addBinding', { name: 'cdpAllBinding' })
+		await client.command('Runtime.addBinding', { name: 'cdpNamedBinding', executionContextName: 'registered page' })
 		await client.command('Runtime.runIfWaitingForDebugger')
 
 		const evaluate = async (selector: { callFrameId: string } | { contextId: number } | { uniqueContextId: string }, expression: string) => {
@@ -258,6 +260,58 @@ Deno.test({ name: 'cdp: secondary Context frames and scripts stay isolated', tim
 		ok(first.scriptId !== second.scriptId)
 		const { context: automatic } = await client.waitFor('Runtime.executionContextCreated', (params) =>
 			params.context.id === second.executionContextId) as { context: ExecutionContextDescription }
+		for (const [index, context] of [registered, automatic].entries()) {
+			const startup = await client.waitFor('Runtime.bindingCalled', (params) =>
+				params.name === 'cdpAllBinding' && params.executionContextId === context.id)
+			strictEqual(startup.payload, 'startup:' + index)
+		}
+		const namedStartup = await client.waitFor('Runtime.bindingCalled', (params) => params.name === 'cdpNamedBinding')
+		strictEqual(namedStartup.executionContextId, registered.id)
+		strictEqual(namedStartup.payload, 'registered startup')
+		strictEqual(await evaluate({ contextId: automatic.id }, 'typeof cdpNamedBinding'), 'undefined')
+		strictEqual(await evaluate({ contextId: 1 }, 'typeof cdpNamedBinding'), 'undefined')
+		await evaluate({ contextId: 1 }, 'cdpAllBinding("host event")')
+		const hostBinding = await client.waitFor('Runtime.bindingCalled', (params) => params.name === 'cdpAllBinding')
+		strictEqual(hostBinding.executionContextId, 1)
+		strictEqual(hostBinding.payload, 'host event')
+
+		await client.command('Runtime.addBinding', { name: 'cdpScopedBinding', executionContextId: registered.id })
+		strictEqual(await evaluate({ contextId: automatic.id }, 'typeof cdpScopedBinding'), 'undefined')
+		strictEqual(await evaluate({ contextId: 1 }, 'typeof cdpScopedBinding'), 'undefined')
+		strictEqual(await evaluate({ contextId: registered.id }, `
+			Object.getPrototypeOf(cdpScopedBinding) === Function.prototype &&
+			cdpScopedBinding.constructor === Function && cdpScopedBinding instanceof Function
+		`), true)
+		strictEqual(await evaluate({ contextId: registered.id }, `(() => {
+			globalThis.bindingCoercions = 0
+			try {
+				cdpScopedBinding({ toString() { bindingCoercions++; return 'converted' } })
+				return false
+			} catch (error) {
+				return error instanceof TypeError && bindingCoercions === 0
+			}
+		})()`), true)
+		await evaluate({ contextId: registered.id }, 'cdpScopedBinding("scoped event")')
+		const scopedBinding = await client.waitFor('Runtime.bindingCalled', (params) => params.name === 'cdpScopedBinding')
+		strictEqual(scopedBinding.executionContextId, registered.id)
+		strictEqual(scopedBinding.payload, 'scoped event')
+		await rejects(client.command('Runtime.addBinding', {
+			name: 'cdpUnknownBinding', executionContextId: Math.max(registered.id, automatic.id) + 1000,
+		}), ProtocolError)
+		strictEqual(await evaluate({ contextId: 1 }, 'typeof cdpUnknownBinding'), 'undefined')
+
+		await evaluate({ contextId: registered.id }, 'globalThis.savedScopedBinding = cdpScopedBinding; cdpScopedBinding = 42')
+		await client.command('Runtime.removeBinding', { name: 'cdpScopedBinding' })
+		strictEqual(await evaluate({ contextId: registered.id }, 'cdpScopedBinding'), 42)
+		await client.command('Runtime.addBinding', { name: 'cdpScopedBinding', executionContextId: registered.id })
+		await evaluate({ contextId: registered.id }, 'savedScopedBinding("stale generation"); cdpScopedBinding("replacement event")')
+		const replacement = await client.waitFor('Runtime.bindingCalled', (params) => params.name === 'cdpScopedBinding')
+		strictEqual(replacement.executionContextId, registered.id)
+		strictEqual(replacement.payload, 'replacement event')
+		await evaluate({ contextId: registered.id }, 'globalThis.latestScopedBinding = cdpScopedBinding')
+		await client.command('Runtime.removeBinding', { name: 'cdpScopedBinding' })
+		strictEqual(await evaluate({ contextId: registered.id }, 'cdpScopedBinding === latestScopedBinding'), true)
+
 		const { scriptSource } = await client.command<{ scriptSource: string }>('Debugger.getScriptSource', { scriptId: second.scriptId })
 		ok(scriptSource.includes('let secret = 43'))
 		strictEqual(second.isModule, false)
@@ -282,6 +336,10 @@ Deno.test({ name: 'cdp: secondary Context frames and scripts stay isolated', tim
 			strictEqual(await evaluate({ contextId: 1 }, 'globalThis.pageValue'), -1)
 			strictEqual(await evaluate({ contextId: context.id }, 'globalThis.pageValue'), 40 + index)
 			strictEqual(await evaluate({ uniqueContextId: context.uniqueId }, 'globalThis.pageValue'), 40 + index)
+			await evaluate({ contextId: context.id }, `cdpAllBinding('paused:${index}')`)
+			const binding = await client.waitFor('Runtime.bindingCalled', (params) => params.name === 'cdpAllBinding')
+			strictEqual(binding.executionContextId, context.id)
+			strictEqual(binding.payload, 'paused:' + index)
 			const called = await client.command<EvaluateResponse>('Runtime.callFunctionOn', {
 				executionContextId: context.id, returnByValue: true,
 				functionDeclaration: 'function(data) { return data instanceof Object && data.nested instanceof Array && this === globalThis }',

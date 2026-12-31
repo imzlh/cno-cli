@@ -103,6 +103,140 @@ Deno.test('debug context compilation and argument parsing preserve realm ownersh
 	throws(() => debug.compileInContext(contextId, '42'), TypeError)
 })
 
+Deno.test('debug bindings keep target realm identity and accept only one primitive string', () => {
+	const sandbox = new engine.Sandbox()
+	const other = new engine.Sandbox()
+	const contextId = debug.getContextId(sandbox.global)
+	const hostContextId = debug.getContextId()
+	const name = '__cno_native_scoped_binding__'
+	const calls: Array<{ name: string; payload: string; contextId: number; callbackContextId: number }> = []
+	try {
+		debug.installBinding(name, (name, payload, contextId) => {
+			calls.push({ name, payload, contextId, callbackContextId: debug.getContextId() })
+		}, contextId)
+		strictEqual(Reflect.has(globalThis, name), false)
+		strictEqual(other.call('typeof ' + name), 'undefined')
+		strictEqual(sandbox.call(`
+			Object.getPrototypeOf(${name}) === Function.prototype &&
+			${name}.constructor === Function && ${name} instanceof Function
+		`), true)
+		strictEqual(sandbox.call(`
+			globalThis.coercions = 0;
+			const invalidCalls = [
+				() => ${name}(),
+				() => ${name}(undefined),
+				() => ${name}(42),
+				() => ${name}({ toString() { coercions++; return 'converted' } }),
+				() => ${name}(new String('boxed')),
+				() => ${name}('first', 'second'),
+			];
+			invalidCalls.every(invoke => {
+				try { invoke(); return false }
+				catch (error) { return Object.getPrototypeOf(error) === TypeError.prototype }
+			}) && coercions === 0
+		`), true)
+		strictEqual(calls.length, 0)
+		const binding = sandbox.call<(payload: string) => void>(name)
+		strictEqual(binding('page\0event'), undefined)
+		deepStrictEqual(calls, [{ name, payload: 'page\0event', contextId, callbackContextId: hostContextId }])
+		sandbox.call(name + ' = 42')
+		debug.removeBinding(name, contextId)
+		strictEqual(sandbox.call(name), 42)
+		strictEqual(binding('removed'), undefined)
+		strictEqual(calls.length, 1)
+	} finally {
+		debug.removeBinding(name)
+		debug.stop()
+	}
+})
+
+Deno.test('debug bindings cover future contexts and revoke escaped callbacks on remove, stop and disposal', () => {
+	const name = '__cno_native_future_binding__'
+	const hostContextId = debug.getContextId()
+	const calls: Array<{ payload: string; contextId: number }> = []
+	const callback = (_name: string, payload: string, contextId: number) => { calls.push({ payload, contextId }) }
+	try {
+		debug.installBinding(name, callback)
+		const hostBinding = Reflect.get(globalThis, name) as (payload: string) => void
+		hostBinding('host')
+		let sandbox: CModuleEngine.Sandbox | null = new engine.Sandbox()
+		const contextId = debug.getContextId(sandbox.global)
+		strictEqual(sandbox.call(name + '("first statement")'), undefined)
+		const escaped = sandbox.call<(payload: string) => void>(name)
+		deepStrictEqual(calls, [{ payload: 'host', contextId: hostContextId }, { payload: 'first statement', contextId }])
+		sandbox = null
+		engine.gc.run()
+		strictEqual(debug.getContextIds().includes(contextId), false)
+		escaped('disposed')
+		strictEqual(calls.length, 2)
+		debug.removeBinding(name)
+		strictEqual(Reflect.get(globalThis, name), hostBinding)
+		hostBinding('removed')
+		strictEqual(calls.length, 2)
+		debug.installBinding(name, callback)
+		const replacement = Reflect.get(globalThis, name) as (payload: string) => void
+		notStrictEqual(replacement, hostBinding)
+		hostBinding('old generation')
+		replacement('new generation')
+		strictEqual(calls.length, 3)
+		strictEqual(calls.at(-1)?.payload, 'new generation')
+		debug.stop()
+		replacement('stopped')
+		strictEqual(calls.length, 3)
+	} finally {
+		debug.removeBinding(name)
+		debug.stop()
+		Reflect.deleteProperty(globalThis, name)
+	}
+})
+
+Deno.test('debug bindings permit reentrant revocation and reject unknown contexts without installing', () => {
+	const sandbox = new engine.Sandbox()
+	const contextId = debug.getContextId(sandbox.global)
+	const name = '__cno_native_reentrant_binding__'
+	const calls: string[] = []
+	try {
+		const unknownContextId = Math.max(...debug.getContextIds()) + 1
+		throws(() => debug.installBinding(name, () => {}, unknownContextId), TypeError)
+		for (const invalidId of [-1, 1.5, NaN, Infinity, '1', null]) {
+			throws(() => debug.installBinding(name, () => {}, invalidId as number))
+		}
+		strictEqual(Reflect.has(globalThis, name), false)
+		strictEqual(sandbox.call('typeof ' + name), 'undefined')
+		sandbox.call(`Object.defineProperty(globalThis, ${JSON.stringify(name)}, { value: 42, configurable: false })`)
+		throws(() => debug.installBinding(name, () => {}))
+		strictEqual(Reflect.has(globalThis, name), false)
+		strictEqual(sandbox.call(name), 42)
+		const activeName = name + '_active'
+		debug.installBinding(activeName, () => { throw new Error('callback failure') }, contextId)
+		strictEqual(sandbox.call(activeName + '("ignored")'), undefined)
+		debug.removeBinding(activeName)
+		const nulName = name + '\0suffix'
+		debug.installBinding(nulName, (bindingName, payload) => { calls.push(bindingName + payload) }, contextId)
+		sandbox.call(`globalThis[${JSON.stringify(nulName)}]('nul')`)
+		deepStrictEqual(calls, [nulName + 'nul'])
+		debug.removeBinding(nulName)
+		calls.length = 0
+		const replacementSandbox = new engine.Sandbox()
+		const replacementContextId = debug.getContextId(replacementSandbox.global)
+		debug.installBinding(name, (_name, payload) => {
+			calls.push(payload)
+			debug.removeBinding(name, replacementContextId)
+			debug.installBinding(name, (_name, payload) => { calls.push('replacement:' + payload) }, replacementContextId)
+		}, replacementContextId)
+		const escaped = replacementSandbox.call<(payload: string) => void>(name)
+		escaped('first')
+		escaped('old callback')
+		const replacement = replacementSandbox.call<(payload: string) => void>(name)
+		notStrictEqual(replacement, escaped)
+		replacement('second')
+		deepStrictEqual(calls, ['first', 'replacement:second'])
+	} finally {
+		debug.removeBinding(name)
+		debug.stop()
+	}
+})
+
 Deno.test('sandbox exceptions survive cross-context debugger evaluation without duplicate pauses', () => {
 	const mainContextId = debug.getContextId()
 	const sandbox = new engine.Sandbox()

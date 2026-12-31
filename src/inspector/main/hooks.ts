@@ -25,6 +25,8 @@ import {
 import { getMemoryFile } from '../../../cts/src/utils/memfs'
 import { toFileUrl } from '../../../cts/src/utils/path'
 import { native } from '../shared/native'
+import { CDPError, CdpErrorCode } from '../shared/errors'
+import type { RpcParams } from '../shared/rpc-contract'
 import { remapConsoleFrameDetailed, type SourceMapLookup } from '../shared/console-utils'
 import { isUserFile, normalizeScriptPath } from '../shared/user-files'
 import {
@@ -112,9 +114,19 @@ function createBodySourceState(): BodySourceState {
 
 type ConsoleMethod = (...args: never[]) => void
 
+interface BindingRegistration {
+	all: boolean
+	contextIds: Set<number>
+	contextNames: Set<string>
+	nativeIds: Set<number>
+	connectionId?: number
+	bindingGeneration?: number
+	callback: (name: string, payload: string, nativeContextId: number) => void
+}
+
 export class Hooks {
 	private readonly pendingIntercepts = new Map<string, (result: InterceptResult | null) => void>()
-	private readonly installedBindings = new Set<string>()
+	private readonly installedBindings = new Map<string, BindingRegistration>()
 	private readonly scripts = new Map<string, ScriptRecord>()
 	private readonly frameScripts = new Map<string, string>()
 	private readonly contextualScripts = new Map<string, ContextScriptRecord>()
@@ -156,7 +168,12 @@ export class Hooks {
 		} satisfies ScriptParsedPayload)
 	}
 
-	constructor(private readonly endpoint: MainEndpoint, private readonly serializer: Serializer) {}
+	constructor(
+		private readonly endpoint: MainEndpoint,
+		private readonly serializer: Serializer,
+		private readonly contexts?: InspectorContextRegistry,
+		private readonly publishContexts?: () => void,
+	) {}
 
 	memoryUsage() {
 		let completedFetchBodyBytes = 0
@@ -544,20 +561,145 @@ export class Hooks {
 		return callFrames
 	}
 
-	installBinding(name: string): void {
-		if (!name || this.installedBindings.has(name)) return
-		const installed = Reflect.set(globalThis, name, (payload: unknown) => {
-			const str = typeof payload === 'string' ? payload : String(payload)
-			this.safeEmit(WorkerEvent.BindingCalled, { name, payload: str } satisfies BindingCalledPayload)
-		})
-		if (!installed) throw new TypeError(`Cannot install inspector binding: ${name}`)
-		this.installedBindings.add(name)
+	installBinding(name: string, selector: Omit<RpcParams['addBinding'], 'name'> = {}): void {
+		const { executionContextId, executionContextName, connectionId, bindingGeneration } = selector
+		if (executionContextId !== undefined && executionContextName !== undefined) {
+			throw new CDPError(CdpErrorCode.InvalidParams, 'Binding context selectors are mutually exclusive')
+		}
+		if (executionContextId !== undefined && (!Number.isSafeInteger(executionContextId) || executionContextId < 1)) {
+			throw new CDPError(CdpErrorCode.InvalidParams, 'executionContextId must be a positive safe integer')
+		}
+		if (executionContextName !== undefined && typeof executionContextName !== 'string') {
+			throw new CDPError(CdpErrorCode.InvalidParams, 'executionContextName must be a string')
+		}
+		this.contexts?.reconcile()
+		if (executionContextId !== undefined) {
+			if (!this.contexts && executionContextId !== 1) throw new CDPError(CdpErrorCode.ServerError, 'Unknown execution context')
+			this.contexts?.select({ contextId: executionContextId })
+		}
+		let registration = this.installedBindings.get(name)
+		if (registration && connectionId !== undefined && registration.connectionId !== undefined && registration.connectionId !== connectionId) {
+			native.removeBinding(name)
+			this.installedBindings.delete(name)
+			registration = undefined
+		}
+		if (!registration) {
+			const created: BindingRegistration = {
+				all: false, contextIds: new Set(), contextNames: new Set(), nativeIds: new Set(),
+				connectionId, bindingGeneration,
+				callback: (bindingName, payload, nativeContextId) => {
+					if (this.installedBindings.get(name) !== created) return
+					this.contexts?.reconcile()
+					const mainNativeId = this.contexts?.mainNativeId ?? native.getContextId()
+					const context = this.contexts?.contextForNativeContext(nativeContextId)
+					if (nativeContextId !== mainNativeId && !context) return
+					const executionContextId = context?.id ?? 1
+					if (!created.all && !created.contextIds.has(executionContextId) && !created.contextNames.has(context?.name ?? 'cno')) return
+					this.publishContexts?.()
+					this.safeEmit(WorkerEvent.BindingCalled, {
+						name: bindingName,
+						payload,
+						executionContextId,
+						...(created.connectionId !== undefined ? { connectionId: created.connectionId } : {}),
+						...(created.bindingGeneration !== undefined ? { bindingGeneration: created.bindingGeneration } : {}),
+					} satisfies BindingCalledPayload)
+				},
+			}
+			registration = created
+		}
+		const candidate: BindingRegistration = {
+			...registration,
+			all: registration.all || (executionContextId === undefined && executionContextName === undefined),
+			contextIds: new Set(registration.contextIds),
+			contextNames: new Set(registration.contextNames),
+		}
+		if (executionContextId !== undefined) candidate.contextIds.add(executionContextId)
+		if (executionContextName !== undefined) candidate.contextNames.add(executionContextName)
+		const targets = [...this.bindingTargets(candidate)].filter(nativeId => !registration.nativeIds.has(nativeId))
+		const originals = new Map<number, { global: object; descriptor?: PropertyDescriptor }>()
+		for (const nativeId of targets) {
+			if (nativeId === 0) continue
+			const global = native.evalInContext(nativeId, 'this', '<inspector>') as object
+			const descriptor = Object.getOwnPropertyDescriptor(global, name)
+			if ((descriptor && !descriptor.configurable) || (!descriptor && !Object.isExtensible(global))) {
+				throw new CDPError(CdpErrorCode.ServerError, 'Cannot install inspector binding on this global')
+			}
+			originals.set(nativeId, { global, descriptor })
+		}
+		const installed: number[] = []
+		try {
+			for (const nativeId of targets) {
+				native.installBinding(name, registration.callback, nativeId)
+				installed.push(nativeId)
+			}
+		} catch (error) {
+			for (const nativeId of installed.reverse()) {
+				native.removeBinding(name, nativeId)
+				const original = originals.get(nativeId)
+				if (!original) continue
+				if (original.descriptor) Reflect.defineProperty(original.global, name, original.descriptor)
+				else Reflect.deleteProperty(original.global, name)
+			}
+			throw error
+		}
+		registration.all = candidate.all
+		registration.contextIds = candidate.contextIds
+		registration.contextNames = candidate.contextNames
+		registration.connectionId = connectionId ?? registration.connectionId
+		registration.bindingGeneration = bindingGeneration ?? registration.bindingGeneration
+		for (const nativeId of installed) registration.nativeIds.add(nativeId)
+		this.installedBindings.set(name, registration)
 	}
 
-	removeBinding(name: string): void {
-		if (!this.installedBindings.has(name)) return
-		if (!Reflect.deleteProperty(globalThis, name)) throw new TypeError(`Cannot remove inspector binding: ${name}`)
+	private bindingTargets(registration: BindingRegistration, strict = true): Set<number> {
+		if (registration.all) return new Set([0])
+		const targets = new Set<number>()
+		if (registration.contextIds.has(1) || registration.contextNames.has('cno')) targets.add(this.contexts?.mainNativeId ?? native.getContextId())
+		for (const context of this.contexts?.list() ?? []) {
+			if (!registration.contextIds.has(context.id) && !registration.contextNames.has(context.name)) continue
+			const record = this.contexts!.select({ contextId: context.id })!
+			if (record.nativeContextId === undefined) {
+				if (strict) throw new CDPError(CdpErrorCode.ServerError, 'Bindings are not supported by this execution context')
+				continue
+			}
+			targets.add(record.nativeContextId)
+		}
+		return targets
+	}
+
+	reconcileBindings(): void {
+		for (const [name, registration] of this.installedBindings) {
+			const targets = this.bindingTargets(registration, false)
+			for (const nativeId of targets) {
+				if (registration.nativeIds.has(nativeId)) continue
+				try {
+					native.installBinding(name, registration.callback, nativeId)
+					registration.nativeIds.add(nativeId)
+				} catch {}
+			}
+			if (registration.all) continue
+			for (const nativeId of registration.nativeIds) {
+				if (targets.has(nativeId)) continue
+				native.removeBinding(name, nativeId)
+				registration.nativeIds.delete(nativeId)
+			}
+		}
+	}
+
+	removeBinding(name: string, connectionId?: number, bindingGeneration?: number): void {
+		const registration = this.installedBindings.get(name)
+		if (!registration) return
+		if (connectionId !== undefined && registration.connectionId !== connectionId) return
+		if (bindingGeneration !== undefined && registration.bindingGeneration !== bindingGeneration) return
+		native.removeBinding(name)
 		this.installedBindings.delete(name)
+	}
+
+	clearBindings(connectionId?: number): void {
+		for (const [name, registration] of this.installedBindings) {
+			if (connectionId !== undefined && registration.connectionId !== connectionId) continue
+			this.removeBinding(name, connectionId)
+		}
 	}
 
 	teardown(): void {
@@ -566,7 +708,7 @@ export class Hooks {
 		this.detachNetwork = undefined
 		try { detach?.() } catch (error) { errors.push(error) }
 		this.releasePendingIntercepts()
-		for (const name of this.installedBindings) {
+		for (const name of this.installedBindings.keys()) {
 			try { this.removeBinding(name) } catch (error) { errors.push(error) }
 		}
 		this.installedBindings.clear()

@@ -141,6 +141,7 @@ export class Inspector {
 			remoteObject: options.remoteObject,
 			resolveObject: options.resolveObject,
 			getProperties: options.getProperties,
+			queryObjects: options.queryObjects,
 			callFunctionOn: options.callFunctionOn,
 			awaitPromise: options.awaitPromise,
 			releaseObject: options.releaseObject,
@@ -246,6 +247,7 @@ export class Inspector {
 
 	private contextSnapshot() {
 		const contexts = this.getExecutionContexts()
+		this.hooks?.reconcileBindings()
 		const scripts = this.hooks?.drainScripts(this.contextRegistry)
 		return { contexts, contextRevision: ++this.contextRevision, scripts: scripts?.length ? scripts : undefined }
 	}
@@ -383,7 +385,7 @@ export class Inspector {
 			this.endpoint = endpoint
 			const serializer = new Serializer()
 			const evaluator = new Evaluator(serializer, this.contextRegistry)
-			const hooks = new Hooks(endpoint, serializer)
+			const hooks = new Hooks(endpoint, serializer, this.contextRegistry, () => this.emitHostState())
 			const pause = new PauseController(
 				endpoint,
 				serializer,
@@ -432,6 +434,7 @@ export class Inspector {
 						for (const waiter of this.runtimeReadyWaiters) waiter.reject(error)
 						this.runtimeReadyWaiters.clear()
 						hooks.releasePendingIntercepts()
+						hooks.clearBindings(connectionId)
 					}
 					return {}
 				},

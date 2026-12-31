@@ -27,7 +27,10 @@ const DEFAULT_CONTEXT: ExecutionContextDescription = {
 
 export class RuntimeDomain {
 	private enabled = false
-	private activeBindings = new Set<string>()
+	private activeBindings = new Map<string, { active: boolean; connectionId?: number; bindingGeneration?: number }>()
+	private bindingOperations = new Map<string, Array<{ registration: { active: boolean; connectionId?: number; bindingGeneration?: number }; status: 'pending' | 'success' | 'failure' }>>()
+	private bindingBases = new Map<string, { active: boolean; connectionId?: number; bindingGeneration?: number } | undefined>()
+	private nextBindingGeneration = 1
 	private consoleBacklog: ConsolePayload[] = []
 	private contexts = new Map<number, ExecutionContextDescription>([[DEFAULT_CONTEXT.id, DEFAULT_CONTEXT]])
 	private uniqueContexts = new Map<string, number>([[DEFAULT_CONTEXT.uniqueId, DEFAULT_CONTEXT.id]])
@@ -170,20 +173,92 @@ export class RuntimeDomain {
 			'Runtime.setCustomObjectFormatterEnabled',
 		)
 
-		dispatcher.register('Runtime.addBinding', (p) => {
+		dispatcher.register('Runtime.addBinding', (p, session) => {
 			const name = requiredString(p, 'name')
-			this.activeBindings.add(name)
-			return this.rpc.call('addBinding', { name })
+			const { executionContextId, executionContextName } = p
+			if (executionContextId !== undefined && executionContextName !== undefined) {
+				throw new CDPError(CdpErrorCode.InvalidParams, 'executionContextId and executionContextName are mutually exclusive')
+			}
+			if (executionContextId !== undefined && (typeof executionContextId !== 'number' || !Number.isInteger(executionContextId) || executionContextId <= 0)) {
+				throw new CDPError(CdpErrorCode.InvalidParams, "CDP param 'executionContextId' must be a positive integer")
+			}
+			if (executionContextName !== undefined && typeof executionContextName !== 'string') {
+				throw new CDPError(CdpErrorCode.InvalidParams, "CDP param 'executionContextName' must be a string")
+			}
+			const connectionId = session?.connectionId
+			const bindingGeneration = connectionId === undefined ? undefined : this.nextBindingGeneration++
+			return this.updateBinding(name, true, { connectionId, bindingGeneration }, () => this.rpc.call('addBinding', {
+				name,
+				...(executionContextId !== undefined ? { executionContextId } : {}),
+				...(executionContextName !== undefined ? { executionContextName } : {}),
+				...(connectionId !== undefined ? { connectionId } : {}),
+				...(bindingGeneration !== undefined ? { bindingGeneration } : {}),
+			}))
 		})
-		dispatcher.register('Runtime.removeBinding', (p) => {
+		dispatcher.register('Runtime.removeBinding', (p, session) => {
 			const name = requiredString(p, 'name')
-			this.activeBindings.delete(name)
-			return this.rpc.call('removeBinding', { name })
+			const previous = this.activeBindings.get(name)
+			const connectionId = previous?.connectionId ?? session?.connectionId
+			const bindingGeneration = previous?.bindingGeneration
+			return this.updateBinding(name, false, { connectionId, bindingGeneration }, () => this.rpc.call('removeBinding', {
+				name,
+				...(connectionId !== undefined ? { connectionId } : {}),
+				...(bindingGeneration !== undefined ? { bindingGeneration } : {}),
+			}))
 		})
 	}
 
-	onBindingCalled(name: string, payload: string, executionContextId?: number): void {
-		if (!this.activeBindings.has(name)) return
+	private async updateBinding(
+		name: string,
+		active: boolean,
+		identity: { connectionId?: number; bindingGeneration?: number },
+		operation: () => Promise<unknown>,
+	): Promise<unknown> {
+		let operations = this.bindingOperations.get(name)
+		if (!operations) {
+			operations = []
+			this.bindingOperations.set(name, operations)
+			this.bindingBases.set(name, this.activeBindings.get(name))
+		}
+		const entry: {
+			registration: { active: boolean; connectionId?: number; bindingGeneration?: number }
+			status: 'pending' | 'success' | 'failure'
+		} = { registration: { active, ...identity }, status: 'pending' }
+		operations.push(entry)
+		this.recomputeBinding(name)
+		try {
+			const result = await operation()
+			entry.status = 'success'
+			this.recomputeBinding(name)
+			return result
+		} catch (error) {
+			entry.status = 'failure'
+			this.recomputeBinding(name)
+			throw error
+		}
+	}
+
+	private recomputeBinding(name: string): void {
+		const operations = this.bindingOperations.get(name)
+		if (!operations) return
+		let state = this.bindingBases.get(name)
+		for (const operation of operations) {
+			if (operation.status === 'failure') continue
+			state = operation.registration.active ? { ...operation.registration } : undefined
+		}
+		if (state) this.activeBindings.set(name, state)
+		else this.activeBindings.delete(name)
+		if (operations.every(operation => operation.status !== 'pending')) {
+			this.bindingOperations.delete(name)
+			this.bindingBases.delete(name)
+		}
+	}
+
+	onBindingCalled(name: string, payload: string, executionContextId?: number, connectionId?: number, bindingGeneration?: number): void {
+		const registration = this.activeBindings.get(name)
+		if (!registration?.active) return
+		if (registration.connectionId !== undefined && connectionId !== registration.connectionId) return
+		if (registration.bindingGeneration !== undefined && bindingGeneration !== registration.bindingGeneration) return
 		const id = executionContextId ?? DEFAULT_CONTEXT.id
 		if (!this.contexts.has(id)) return
 		this.event('Runtime.bindingCalled', { name, payload, executionContextId: id })
@@ -213,6 +288,9 @@ export class RuntimeDomain {
 
 	setConnected(connected: boolean): void {
 		if (connected) return
+		this.activeBindings.clear()
+		this.bindingOperations.clear()
+		this.bindingBases.clear()
 		// `enabled` is per-session state in V8: leaving it set would emit into a
 		// dead sink and drop everything a reattaching frontend missed.
 		this.enabled = false

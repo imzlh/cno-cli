@@ -116,6 +116,8 @@ export interface BindingCalledPayload {
 	name: string
 	payload: string
 	executionContextId?: number
+	connectionId?: number
+	bindingGeneration?: number
 }
 
 export interface FetchInterceptPayload {
