@@ -190,7 +190,7 @@ Deno.test('ImportScanner strict mode preserves parse failures', () => {
     }
 });
 
-Deno.test('DepScanner: full graph reports malformed source instead of caching an empty graph', async () => {
+Deno.test('DepScanner: full graph errors and prior results retain ownership across repeated scans', async () => {
     const root = makePosixTempDir('dep-full-graph-parse');
     const main = join(root, 'main.ts');
     const cfg = createConfig({ cacheDir: join(root, 'cache'), enableOxc: false, silent: true });
@@ -198,11 +198,18 @@ Deno.test('DepScanner: full graph reports malformed source instead of caching an
     try {
         writeFileSync(main, 'import {');
         resolver = new ModuleResolver(cfg, root, true);
-        const result = await new DepScanner(
+        const scanner = new DepScanner(
             resolver, cfg, null, null, { fullGraph: true },
-        ).scanFromSpecifiers([main], root);
+        );
+        const result = await scanner.scanFromSpecifiers([main], root);
         strictEqual(result.errors.length, 1);
         ok((result.errors[0]?.error.length ?? 0) > 0);
+        const snapshot = JSON.stringify(result);
+        const next = join(root, 'next.ts');
+        writeFileSync(next, 'export const value = 42;');
+        strictEqual((await scanner.scanFromSpecifiers([next], root)).visited, 1);
+        strictEqual((await scanner.scanFromSpecifiers([], root)).visited, 0);
+        strictEqual(JSON.stringify(result), snapshot);
     } finally {
         resolver?.lockStore.close();
         Deno.removeSync(root, { recursive: true });

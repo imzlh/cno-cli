@@ -78,10 +78,10 @@ type ScanQueueItem = { request: StaticImportRequest; parent: string; occurrence:
 
 export class DepScanner {
     private readonly seen = new Set<string>();
-    private readonly errs: ScanResult['errors'] = [];
-    private readonly found: ScanResult['modules'] = [];
-    private readonly edges: ScanResult['edges'] = [];
-    private readonly resolutions: ScanResult['resolutions'] = [];
+    private errs: ScanResult['errors'] = [];
+    private found: ScanResult['modules'] = [];
+    private edges: ScanResult['edges'] = [];
+    private resolutions: ScanResult['resolutions'] = [];
     private readonly scannedParents = new Set<string>();
     private readonly scannedRequests = new Map<string, readonly ImportRequest[]>();
     private readonly importScanner: ImportScanner;
@@ -100,10 +100,10 @@ export class DepScanner {
     /** Concurrent BFS from an explicit specifier set, without batch barriers. */
     async scanFromSpecifiers(specifiers: readonly string[], parentDir: string, packagesOnly = false): Promise<ScanResult> {
         this.seen.clear();
-        this.errs.length = 0;
-        this.found.length = 0;
-        this.edges.length = 0;
-        this.resolutions.length = 0;
+        this.errs = [];
+        this.found = [];
+        this.edges = [];
+        this.resolutions = [];
         this.scannedParents.clear();
         this.scannedRequests.clear();
         const { packages } = this.options;
@@ -293,10 +293,10 @@ export class DepScanner {
             : left.parentSpecPath > right.parentSpecPath ? 1 : left.occurrence - right.occurrence);
         return {
             visited: this.seen.size,
-            errors: [...this.errs],
+            errors: this.errs,
             modules: this.found,
-            edges: [...this.edges],
-            resolutions: [...this.resolutions],
+            edges: this.edges,
+            resolutions: this.resolutions,
             scannedParents: [...this.scannedParents],
             scannedRequests: [...this.scannedRequests].map(([parentSpecPath, requests]) => ({ parentSpecPath, requests })),
         };
