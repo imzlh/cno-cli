@@ -1,9 +1,9 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
+import { decodeUtf8 } from '../_helpers/bytes';
 import { withTempDir } from '../_helpers/temp';
-
-const decoder = new TextDecoder();
+import { withTimeout } from '../_helpers/timeout';
 
 function resultLine(text: string): unknown {
     const line = text.trim().split(/\r?\n/).findLast((value) => value.startsWith('RESULT '));
@@ -11,23 +11,32 @@ function resultLine(text: string): unknown {
     return JSON.parse(line.slice('RESULT '.length));
 }
 
-function spawnStdinChild(source: string): Deno.ChildProcess {
-    return new Deno.Command(Deno.execPath(), {
+async function runStdinChild(source: string, input?: Uint8Array): Promise<unknown> {
+    const child = new Deno.Command(Deno.execPath(), {
         args: ['eval', source],
         stdin: 'piped',
         stdout: 'piped',
         stderr: 'piped',
     }).spawn();
-}
-
-async function readStdinResult(child: Deno.ChildProcess): Promise<{ result: unknown; stderr: string }> {
-    const [stdout, stderr, status] = await Promise.all([
-        child.stdout.text(),
-        child.stderr.text(),
-        child.status,
-    ]);
-    strictEqual(status.code, 0, stderr);
-    return { result: resultLine(stdout), stderr };
+    try {
+        if (input) {
+            const ready = child.stdout.getReader();
+            const { done, value } = await withTimeout(ready.read(), 3000, 'pending stdin read');
+            ready.releaseLock();
+            if (done) throw new Error('stdin child exited before becoming ready: ' + await child.stderr.text());
+            deepStrictEqual(value, new Uint8Array([1]));
+            const writer = child.stdin.getWriter();
+            await writer.write(input);
+            await writer.close();
+        }
+        const output = await withTimeout(child.output(), 5000, 'stdin child');
+        const stderr = decodeUtf8(output.stderr);
+        strictEqual(output.code, 0, stderr);
+        strictEqual(stderr, '');
+        return resultLine(decodeUtf8(output.stdout));
+    } finally {
+        await child[Symbol.asyncDispose]();
+    }
 }
 
 async function runInPty(source: string): Promise<unknown> {
@@ -38,8 +47,8 @@ async function runInPty(source: string): Promise<unknown> {
         stdout: 'piped',
         stderr: 'piped',
     }).output();
-    strictEqual(output.code, 0, decoder.decode(output.stderr));
-    return resultLine(decoder.decode(output.stdout));
+    strictEqual(output.code, 0, decodeUtf8(output.stderr));
+    return resultLine(decodeUtf8(output.stdout));
 }
 
 Deno.test('deno stdio: read-only facade getters preserve stream identity and locking', () => {
@@ -113,19 +122,12 @@ Deno.test('deno FsFile: readable rejects when the descriptor is not readable', a
 });
 
 Deno.test({ name: 'deno stdio: closing stdin interrupts a pending read', timeout: 10000 }, async () => {
-    const child = spawnStdinChild(`
-            const pending = Deno.stdin.read(new Uint8Array(1));
-            await new Promise(resolve => setTimeout(resolve, 30));
-            Deno.stdin.close();
-            try {
-                await pending;
-                console.log('RESULT ' + JSON.stringify('resolved'));
-            } catch (error) {
-                console.log('RESULT ' + JSON.stringify(error.name));
-            }
+    const result = await runStdinChild(`
+        const pending = Deno.stdin.read(new Uint8Array(1));
+        Deno.stdin.close();
+        console.log('RESULT ' + JSON.stringify(await pending.catch(error => error.name)));
     `);
-
-    strictEqual((await readStdinResult(child)).result, 'Interrupted');
+    strictEqual(result, 'Interrupted');
 });
 
 for (const withFdReads of [false, true]) {
@@ -133,27 +135,15 @@ for (const withFdReads of [false, true]) {
         name: `deno stdio: readable cancel ${withFdReads ? 'interrupts all pending fd reads' : 'stops an active web read'}`,
         timeout: 10000,
     }, async () => {
-        const child = spawnStdinChild(`
-                const settle = async promise => {
-                    try { return await promise; }
-                    catch (error) { return error.name; }
-                };
-                const direct = ${withFdReads} ? [
-                    settle(Deno.stdin.read(new Uint8Array(1))),
-                    settle(Deno.stdin.read(new Uint8Array(1))),
-                ] : [];
-                const reader = Deno.stdin.readable.getReader();
-                const pending = reader.read();
-                await new Promise(resolve => setTimeout(resolve, 30));
-                await reader.cancel('done');
-                console.log('RESULT ' + JSON.stringify({
-                    direct: await Promise.all(direct),
-                    web: await settle(pending),
-                }));
+        const result = await runStdinChild(`
+            const direct = Array.from({ length: ${withFdReads ? 2 : 0} }, () =>
+                Deno.stdin.read(new Uint8Array(1)).catch(error => error.name));
+            const reader = Deno.stdin.readable.getReader();
+            const pending = reader.read();
+            await Promise.resolve();
+            await reader.cancel('done');
+            console.log('RESULT ' + JSON.stringify({ direct: await Promise.all(direct), web: await pending }));
         `);
-
-        const { result, stderr } = await readStdinResult(child);
-        strictEqual(stderr, '');
         deepStrictEqual(result, {
             direct: withFdReads ? ['Interrupted', 'Interrupted'] : [],
             web: { done: true },
@@ -256,9 +246,10 @@ Deno.test({ name: 'deno stdio: writable close owns stdout and empty writes stay 
         stderr: 'piped',
     }).output();
 
-    strictEqual(output.code, 0, decoder.decode(output.stderr));
-    strictEqual(decoder.decode(output.stdout), '');
-    deepStrictEqual(resultLine(decoder.decode(output.stderr)), {
+    const stderr = decodeUtf8(output.stderr);
+    strictEqual(output.code, 0, stderr);
+    strictEqual(decodeUtf8(output.stdout), '');
+    deepStrictEqual(resultLine(stderr), {
         empty: 'BadResource',
         nonempty: 'BadResource',
         secondClose: 'BadResource',
@@ -271,51 +262,38 @@ Deno.test({ name: 'deno stdio: writable close owns stdout and empty writes stay 
     });
 });
 
-for (const windows of [false, true]) {
-    for (const stream of ['stdout', 'stdin'] as const) {
-        Deno.test({
-            name: `deno stdio: redirected ${stream} shares ${stream === 'stdout' ? 'the operating-system file cursor' : 'its cursor with node fs'}${windows ? ' (Windows)' : ''}`,
-            ignore: (Deno.build.os === 'windows') !== windows,
-            fn: () => withTempDir('stdio-redirect', async (dir) => {
-                const path = join(dir, `${stream}.txt`);
-                const redirect = stream === 'stdout' ? '>' : '<';
-                const source = stream === 'stdout'
-                    ? `console.log('A'); Deno.stdout.writeSync(new TextEncoder().encode('B')); console.log('C')`
-                    : `
-                        import { readSync } from 'node:fs';
-                        const first = new Uint8Array(1);
-                        const second = new Uint8Array(1);
-                        Deno.stdin.readSync(first);
-                        readSync(0, second, 0, 1, null);
-                        console.log(String.fromCharCode(first[0], second[0]));
-                    `;
-                if (stream === 'stdin') Deno.writeTextFileSync(path, 'abc');
-                let command: Deno.Command;
-                if (windows) {
-                    const script = join(dir, 'stdio-script.mjs');
-                    const wrapper = join(dir, 'stdio-wrapper.cmd');
-                    // cmd needs a wrapper to preserve quoting around the executable and redirection paths.
-                    Deno.writeTextFileSync(script, source);
-                    Deno.writeTextFileSync(wrapper, `@echo off\r\n"${Deno.execPath()}" run "${script}" ${redirect} "${path}"\r\n`);
-                    command = new Deno.Command('cmd', {
-                        args: ['/d', '/s', '/c', wrapper], stdout: 'piped', stderr: 'piped',
-                    });
-                } else {
-                    command = new Deno.Command('/bin/sh', {
-                        args: ['-c', `exec "$1" eval "$2" ${redirect} "$3"`, 'stdio-test', Deno.execPath(), source, path],
-                        stdout: 'piped', stderr: 'piped',
-                    });
-                }
-                const child = await command.output();
-                strictEqual(child.code, 0, decoder.decode(child.stderr));
-                strictEqual(
-                    stream === 'stdout' ? Deno.readTextFileSync(path) : decoder.decode(child.stdout),
-                    stream === 'stdout' ? 'A\nBC\n' : 'ab\n',
-                );
-            }),
-        });
-    }
-}
+Deno.test('deno stdio: redirected stdin and stdout share file cursors with node fs and console', () =>
+    withTempDir('stdio-redirect', async (dir) => {
+        const input = join(dir, 'stdin.txt');
+        const output = join(dir, 'stdout.txt');
+        Deno.writeTextFileSync(input, 'abc');
+        const source = `
+            import { readSync } from 'node:fs';
+            const first = new Uint8Array(1);
+            const second = new Uint8Array(1);
+            Deno.stdin.readSync(first);
+            readSync(0, second, 0, 1, null);
+            console.log(String.fromCharCode(first[0], second[0]));
+            Deno.stdout.writeSync(new Uint8Array([66]));
+            console.log('C');
+        `;
+        let command: Deno.Command;
+        if (Deno.build.os === 'windows') {
+            const script = join(dir, 'stdio-script.mjs');
+            const wrapper = join(dir, 'stdio-wrapper.cmd');
+            // cmd needs a wrapper to preserve quoting around the executable and redirection paths.
+            Deno.writeTextFileSync(script, source);
+            Deno.writeTextFileSync(wrapper, `@echo off\r\n"${Deno.execPath()}" run "${script}" < "${input}" > "${output}"\r\n`);
+            command = new Deno.Command('cmd', { args: ['/d', '/s', '/c', wrapper] });
+        } else {
+            command = new Deno.Command('/bin/sh', {
+                args: ['-c', 'exec "$1" eval "$2" < "$3" > "$4"', 'stdio-test', Deno.execPath(), source, input, output],
+            });
+        }
+        const child = await command.output();
+        strictEqual(child.code, 0, decodeUtf8(child.stderr));
+        strictEqual(Deno.readTextFileSync(output), 'ab\nBC\n');
+    }));
 
 Deno.test({
     name: 'deno FsFile: /dev/full preserves ENOSPC for zero and nonzero writes',
@@ -515,35 +493,17 @@ Deno.test({
     name: 'deno stdio: sync stdin reads can block alongside pending async reads',
     timeout: 10000,
     fn: async () => {
-        const child = spawnStdinChild(`
-                const asyncBuffer = new Uint8Array(1);
-                const syncBuffer = new Uint8Array(1);
-                const pending = Deno.stdin.read(asyncBuffer);
-                await new Promise(resolve => setTimeout(resolve, 30));
-                const result = {};
-                try {
-                    result.syncCount = Deno.stdin.readSync(syncBuffer);
-                    result.syncByte = syncBuffer[0];
-                } catch (error) {
-                    result.syncError = { name: error.name, code: error.code };
-                }
-                try {
-                    result.asyncCount = await pending;
-                    result.asyncByte = asyncBuffer[0];
-                } catch (error) {
-                    result.asyncError = { name: error.name, code: error.code };
-                }
-                console.log('RESULT ' + JSON.stringify(result));
-        `);
-        const writer = child.stdin.getWriter();
-        await new Promise(resolve => setTimeout(resolve, 100));
-        await writer.write(new TextEncoder().encode('ab'));
-        await writer.close();
-        const result = (await readStdinResult(child)).result as Record<string, unknown>;
-        strictEqual(result.syncCount, 1);
-        strictEqual(result.asyncCount, 1);
-        deepStrictEqual([result.syncByte, result.asyncByte].sort(), [97, 98]);
-        strictEqual(result.syncError, undefined);
-        strictEqual(result.asyncError, undefined);
+        const result = await runStdinChild(`
+            const asyncBuffer = new Uint8Array(1);
+            const syncBuffer = new Uint8Array(1);
+            const pending = Deno.stdin.read(asyncBuffer);
+            Deno.stdout.writeSync(new Uint8Array([1]));
+            const syncCount = Deno.stdin.readSync(syncBuffer);
+            const asyncCount = await pending;
+            console.log('RESULT ' + JSON.stringify({
+                syncCount, asyncCount, bytes: [syncBuffer[0], asyncBuffer[0]].sort(),
+            }));
+        `, new Uint8Array([97, 98]));
+        deepStrictEqual(result, { syncCount: 1, asyncCount: 1, bytes: [97, 98] });
     },
 });

@@ -2,90 +2,60 @@
 import { strictEqual } from 'node:assert';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 
-async function runSignalEval(code: string, stdout: string): Promise<void> {
-    const output = await new Deno.Command(Deno.execPath(), {
-        args: ['eval', `
-            const fail = setTimeout(() => {
-                console.error('signal test timed out');
-                Deno.exit(70);
-            }, 1500);
-            try {
-                ${code}
-            } finally {
-                clearTimeout(fail);
-            }
-        `],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).output();
+async function runSignalEval(source: string, expected: string): Promise<void> {
+    const output = await new Deno.Command(Deno.execPath(), { args: ['eval', source] }).output();
     strictEqual(output.code, 0, decodeUtf8(output.stderr));
     strictEqual(output.signal, null);
-    strictEqual(decodeUtf8(output.stdout), stdout);
+    strictEqual(decodeUtf8(output.stdout), expected);
 }
 
-const waitFor = `
-    async function waitFor(predicate) {
-        while (!predicate()) await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-`;
-
 Deno.test({
-    name: 'deno signal upstream: duplicate and re-added listeners receive repeated self signals once',
+    name: 'deno signal upstream: repeated signals preserve listener uniqueness, re-registration and order',
     ignore: Deno.build.os === 'windows',
     timeout: 10000,
 }, async () => {
     await runSignalEval(`
-        ${waitFor}
-        let count = 0;
-        const listener = () => count++;
-        Deno.addSignalListener('SIGUSR1', listener);
-        Deno.addSignalListener('SIGUSR1', listener);
-        for (let i = 1; i <= 3; i++) {
-            Deno.kill(Deno.pid, 'SIGUSR1');
-            await waitFor(() => count === i);
+        const deadline = setTimeout(() => {
+            console.error('signal test timed out');
+            Deno.exit(70);
+        }, 1500);
+        let received;
+        const send = signal => new Promise(resolve => {
+            received = resolve;
+            Deno.kill(Deno.pid, signal);
+        });
+        try {
+            let count = 0;
+            const listener = () => { count++; received(); };
+            Deno.addSignalListener('SIGUSR1', listener);
+            Deno.addSignalListener('SIGUSR1', listener);
+            for (let attempt = 0; attempt < 3; attempt++) await send('SIGUSR1');
+            Deno.removeSignalListener('SIGUSR1', listener);
+            Deno.addSignalListener('SIGUSR1', listener);
+            Deno.removeSignalListener('SIGUSR1', listener);
+            Deno.addSignalListener('SIGUSR1', listener);
+            await send('SIGUSR1');
+            Deno.removeSignalListener('SIGUSR1', listener);
+
+            let text = '';
+            const first = () => { text += '0'; received(); };
+            const second = () => { text += '1'; };
+            Deno.addSignalListener('SIGUSR2', first);
+            Deno.addSignalListener('SIGUSR2', second);
+            await send('SIGUSR2');
+            Deno.removeSignalListener('SIGUSR2', second);
+            await send('SIGUSR2');
+            Deno.removeSignalListener('SIGUSR2', first);
+            console.log(count, text);
+        } finally {
+            clearTimeout(deadline);
         }
-        Deno.removeSignalListener('SIGUSR1', listener);
-        Deno.addSignalListener('SIGUSR1', listener);
-        Deno.removeSignalListener('SIGUSR1', listener);
-        Deno.addSignalListener('SIGUSR1', listener);
-        Deno.kill(Deno.pid, 'SIGUSR1');
-        await waitFor(() => count === 4);
-        Deno.removeSignalListener('SIGUSR1', listener);
-        console.log(count);
-    `, '4\n');
-});
-
-Deno.test({
-    name: 'deno signal upstream: multiple listeners and removal are ordered per signal',
-    ignore: Deno.build.os === 'windows',
-    timeout: 10000,
-}, async () => {
-    await runSignalEval(`
-        ${waitFor}
-        let text = '';
-        const first = () => { text += '0'; };
-        const second = () => { text += '1'; };
-        Deno.addSignalListener('SIGUSR2', first);
-        Deno.addSignalListener('SIGUSR2', second);
-        Deno.kill(Deno.pid, 'SIGUSR2');
-        await waitFor(() => text.length === 2);
-        Deno.removeSignalListener('SIGUSR2', second);
-        Deno.kill(Deno.pid, 'SIGUSR2');
-        await waitFor(() => text.length === 3);
-        Deno.removeSignalListener('SIGUSR2', first);
-        console.log(text);
-    `, '010\n');
+    `, '4 010\n');
 });
 
 Deno.test({
     name: 'deno signal upstream: subprocess can exit while listening',
     timeout: 10000,
 }, async () => {
-    const output = await new Deno.Command(Deno.execPath(), {
-        args: ['eval', "Deno.addSignalListener('SIGINT', () => {})"],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).output();
-    strictEqual(output.code, 0, decodeUtf8(output.stderr));
-    strictEqual(output.signal, null);
+    await runSignalEval("Deno.addSignalListener('SIGINT', () => {})", '');
 });

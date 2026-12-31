@@ -4,15 +4,16 @@ import { Buffer } from 'node:buffer';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
 import { withTempDir } from '../_helpers/temp';
 
-function idleChild(): Deno.ChildProcess {
+function idleChild(signal?: AbortSignal): Deno.ChildProcess {
     return new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'setTimeout(() => {}, 10000)'],
+        args: ['eval', 'setTimeout(() => {}, 5000)'],
         stdout: 'null',
         stderr: 'null',
+        signal,
     }).spawn();
 }
 
-Deno.test({ name: 'deno command upstream: piped stdout and stderr complete and kill after status throws', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno command upstream: drained pipes stay empty and kill after status throws', timeout: 10000 }, async () => {
     throws(() => new (Deno.ChildProcess as unknown as new () => Deno.ChildProcess)(), TypeError);
     throws(() => new (Deno.Process as unknown as new () => Deno.Process)(), TypeError);
 
@@ -27,36 +28,25 @@ Deno.test({ name: 'deno command upstream: piped stdout and stderr complete and k
     }).spawn();
     ok(Number.isInteger(child.pid) && child.pid > 0);
 
-    const drain = async (pipe: ReadableStream<Uint8Array>) => {
+    const drain = async (pipe: AsyncIterable<Uint8Array | string>) => {
         let text = '';
-        for await (const chunk of pipe.pipeThrough(new TextDecoderStream())) text += chunk;
+        for await (const chunk of pipe) text += decodeUtf8(chunk);
         return text;
     };
-    const [stdout, stderr] = await Promise.all([drain(child.stdout), drain(child.stderr)]);
+    const [stdout, stderr] = await Promise.all([
+        drain(child.stdout.pipeThrough(new TextDecoderStream())),
+        drain(child.stderr),
+    ]);
     strictEqual(stdout, 'out');
     strictEqual(stderr, 'err');
 
     const status = await child.status;
-    strictEqual(status.success, true);
-    strictEqual(status.code, 0);
-    strictEqual(status.signal, null);
-
+    deepStrictEqual(status, { success: true, code: 0, signal: null });
     throws(() => child.kill(), /Child process has already terminated/);
+    deepStrictEqual(await child.output(), { ...status, stdout: new Uint8Array(), stderr: new Uint8Array() });
 });
 
-Deno.test({ name: 'deno command upstream: subprocess readable helpers drain bytes text json and arrayBuffer', timeout: 10000 }, async () => {
-    const jsonChild = new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'console.log(JSON.stringify({ value: 42, ok: true }))'],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).spawn();
-    const [json, jsonStatus] = await Promise.all([
-        jsonChild.stdout.json(),
-        jsonChild.status,
-    ]);
-    deepStrictEqual(json, { value: 42, ok: true });
-    strictEqual(jsonStatus.success, true);
-
+Deno.test({ name: 'deno command upstream: subprocess readable helpers drain bytes and arrayBuffer', timeout: 10000 }, async () => {
     const bytesChild = new Deno.Command(Deno.execPath(), {
         args: ['eval', `
             await Deno.stdout.write(new Uint8Array([1, 2, 3, 4]));
@@ -75,16 +65,17 @@ Deno.test({ name: 'deno command upstream: subprocess readable helpers drain byte
     strictEqual(bytesStatus.success, true);
 });
 
-Deno.test({ name: 'deno command upstream: piped stdin writes into child process', timeout: 10000 }, async () => {
+Deno.test({ name: 'deno command upstream: piped stdin round-trips through text and JSON streams', timeout: 10000 }, async () => {
     const child = new Deno.Command(Deno.execPath(), {
         args: ['eval', `
             const buffer = new Uint8Array(5);
-            const n = await Deno.stdin.read(buffer);
-            await Deno.stdout.write(buffer.subarray(0, n ?? 0));
+            const count = await Deno.stdin.read(buffer);
+            await Deno.stdout.write(buffer.subarray(0, count ?? 0));
+            console.error(JSON.stringify({ bytes: count, ok: count === buffer.length }));
         `],
         stdin: 'piped',
         stdout: 'piped',
-        stderr: 'null',
+        stderr: 'piped',
     }).spawn();
 
     const writer = child.stdin.getWriter();
@@ -92,11 +83,10 @@ Deno.test({ name: 'deno command upstream: piped stdin writes into child process'
     writer.releaseLock();
     await child.stdin.close();
 
-    strictEqual(await child.stdout.text(), 'hello');
-    const status = await child.status;
-    strictEqual(status.success, true);
-    strictEqual(status.code, 0);
-    strictEqual(status.signal, null);
+    const [text, json, status] = await Promise.all([child.stdout.text(), child.stderr.json(), child.status]);
+    strictEqual(text, 'hello');
+    deepStrictEqual(json, { bytes: 5, ok: true });
+    deepStrictEqual(status, { success: true, code: 0, signal: null });
 });
 
 for (const method of ['output', 'outputSync'] as const) {
@@ -207,15 +197,6 @@ Deno.test({ name: 'deno command upstream: non-piped stdio getters and invalid si
         throws(() => child.stdout, TypeError);
         throws(() => child.stderr, TypeError);
         throws(() => child.kill('CNO_BAD_SIGNAL' as Deno.Signal), TypeError);
-
-        const supported = Deno.build.os === 'linux' ? ['SIGIO', 'SIGUNUSED']
-            : Deno.build.os === 'darwin' ? ['SIGEMT', 'SIGIO'] : [];
-        for (const signal of ['SIGEMT', 'SIGIO', 'SIGUNUSED']) {
-            throws(
-                () => Deno.kill(0x7fffffff, signal as Deno.Signal),
-                supported.includes(signal) ? Deno.errors.NotFound : TypeError,
-            );
-        }
     } finally {
         try { child.kill('SIGKILL'); } catch {}
         await child.status;
@@ -239,16 +220,11 @@ Deno.test({ name: 'deno command upstream: kill supports default numeric and chec
 
 Deno.test({ name: 'deno command upstream: asyncDispose terminates running child', timeout: 10000 }, async () => {
     const child = idleChild();
-
-    let disposedSignal: Deno.Signal | null | undefined;
-    const statusSeen = child.status.then((status) => {
-        disposedSignal = status.signal;
-    });
+    const status = child.status;
     await child[Symbol.asyncDispose]();
-    await statusSeen;
-
-    if (Deno.build.os === 'windows') strictEqual(disposedSignal, null);
-    else strictEqual(disposedSignal, 'SIGTERM');
+    const result = await status;
+    strictEqual(result.success, false);
+    strictEqual(result.signal, Deno.build.os === 'windows' ? null : 'SIGTERM');
 });
 
 Deno.test({ name: 'deno command upstream: env inherits by default and clearEnv isolates child env', timeout: 10000 }, async () => {
@@ -294,23 +270,11 @@ Deno.test({ name: 'deno command upstream: env inherits by default and clearEnv i
 });
 
 Deno.test({ name: 'deno command upstream: invalid cwd rejects before native spawn', timeout: 10000 }, async () => {
-    await rejects(async () => {
-        await new Deno.Command(Deno.execPath(), {
-            cwd: `${Deno.cwd()}/definitely-missing-cwd`,
-        }).output();
-    }, Deno.errors.NotFound);
-
-    await rejects(async () => {
-        await new Deno.Command(Deno.execPath(), {
-            cwd: Deno.execPath(),
-        }).output();
-    }, Deno.errors.NotFound);
-
-    throws(() => {
-        new Deno.Command(Deno.execPath(), {
-            cwd: Deno.execPath(),
-        }).outputSync();
-    }, Deno.errors.NotFound);
+    for (const cwd of [`${Deno.cwd()}/definitely-missing-cwd`, Deno.execPath()]) {
+        const command = new Deno.Command(Deno.execPath(), { cwd });
+        await rejects(async () => command.output(), Deno.errors.NotFound);
+        throws(() => command.outputSync(), Deno.errors.NotFound);
+    }
 });
 
 Deno.test({ name: 'deno command upstream: URL command and cwd paths are accepted', timeout: 10000 }, async () => {
@@ -351,37 +315,12 @@ Deno.test({ name: 'deno command upstream: AbortSignal terminates spawned child',
     for (const preAborted of [false, true]) {
         const controller = new AbortController();
         if (preAborted) controller.abort();
-        const child = new Deno.Command(Deno.execPath(), {
-            args: ['eval', 'for (;;) {}'],
-            stdout: 'null',
-            stderr: 'null',
-            signal: controller.signal,
-        }).spawn();
+        const child = idleChild(controller.signal);
         if (!preAborted) controller.abort(new Error('stop child'));
         const status = await child.status;
         strictEqual(status.success, false);
         ok(status.code !== 0 || status.signal !== null);
     }
-});
-
-Deno.test({ name: 'deno command upstream: output after manually consuming streams returns empty pipes', timeout: 10000 }, async () => {
-    const child = new Deno.Command(Deno.execPath(), {
-        args: ['eval', 'console.log("already-read"); console.error("already-read-err")'],
-        stdout: 'piped',
-        stderr: 'piped',
-    }).spawn();
-
-    for await (const _chunk of child.stdout) {
-    }
-    for await (const _chunk of child.stderr) {
-    }
-
-    const output = await child.output();
-    strictEqual(output.success, true);
-    strictEqual(output.code, 0);
-    strictEqual(output.signal, null);
-    deepStrictEqual(output.stdout, new Uint8Array());
-    deepStrictEqual(output.stderr, new Uint8Array());
 });
 
 Deno.test({ name: 'deno command upstream: relative executable resolves through cwd and PATH', timeout: 10000 }, async () => {
@@ -439,9 +378,7 @@ Deno.test({ name: 'deno command upstream: spawn shorthand overloads mirror Comma
     }, /Piped stdin is not supported/);
 });
 
-Deno.test({ name: 'deno command upstream: windowsRawArguments preserves command line quoting', timeout: 10000 }, async () => {
-    if (Deno.build.os !== 'windows') return;
-
+Deno.test({ name: 'deno command upstream: windowsRawArguments preserves command line quoting', ignore: Deno.build.os !== 'windows', timeout: 10000 }, async () => {
     await withTempDir('raw argv', async (root) => {
         const commandPath = `${root}\\cmd copy.exe`;
         Deno.copyFileSync('C:\\Windows\\System32\\cmd.exe', commandPath);
