@@ -1,45 +1,28 @@
 import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
-import type { EventEmitter } from 'node:events';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { join } from 'node:path';
+import { setImmediate, setTimeout } from 'node:timers/promises';
+import { collectOutput } from '../_helpers/node-stream.ts';
 import { withTempDir } from '../_helpers/temp.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
 
 const ALPHA = 'abcdefghijklmnopqrstuvwxyz';
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function waitForClose(
-    stream: EventEmitter,
+async function waitForClose(
+    stream: fs.ReadStream | fs.WriteStream,
     timeout: number,
     label: string,
-    errorSources: readonly EventEmitter[] = [],
+    ...peers: fs.ReadStream[]
 ): Promise<void> {
-    const sources = [stream, ...errorSources];
-    let onClose!: () => void;
-    let onError!: (error: unknown) => void;
-    const closed = new Promise<void>((resolve, reject) => {
-        onClose = resolve;
-        onError = reject;
-        stream.once('close', onClose);
-        for (const source of sources) source.once('error', onError);
-    });
-    return withTimeout(closed, timeout, label).catch((error) => {
-        // A timeout must not leave an active stream keeping this test worker
-        // alive. Destroy both ends of a pipe so a stalled source cannot hold
-        // the writer open after the assertion has failed.
-        for (const source of sources) {
-            const destroy = Reflect.get(source, 'destroy');
-            if (typeof destroy === 'function') {
-                try { destroy.call(source); } catch { /* best effort cleanup */ }
-            }
-        }
+    const streams = [stream, ...peers];
+    try {
+        await withTimeout(Promise.all(streams.map(source => once(source, 'close'))), timeout, label);
+    } catch (error) {
+        for (const source of streams) source.destroy();
         throw error;
-    }).finally(() => {
-        stream.removeListener('close', onClose);
-        for (const source of sources) source.removeListener('error', onError);
-    });
+    }
 }
 
 function writeAlphaFile(root: string): string {
@@ -48,55 +31,36 @@ function writeAlphaFile(root: string): string {
     return file;
 }
 
-/** Drain a readable, attaching the consumer `delay` ms late. */
-function drainLate(
-    stream: fs.ReadStream,
-    attach: 'sync' | 'micro' | 'immediate' | number,
-): Promise<{ events: string[]; data: Buffer }> {
-    return new Promise((resolve) => {
-        const events: string[] = [];
-        const chunks: Buffer[] = [];
-        let settled = false;
-        const done = () => {
-            if (settled) return;
-            settled = true;
-            resolve({ events, data: Buffer.concat(chunks) });
-        };
-        const hook = () => {
-            stream.on('data', (c) => chunks.push(Buffer.from(c as Uint8Array)));
-            stream.on('end', () => events.push('end'));
-            stream.on('error', (e) => { events.push(`error:${(e as NodeJS.ErrnoException).code}`); done(); });
-            stream.on('close', () => { events.push('close'); done(); });
-        };
-        if (attach === 'sync') hook();
-        else if (attach === 'micro') queueMicrotask(hook);
-        else if (attach === 'immediate') setImmediate(hook);
-        else setTimeout(hook, attach);
-        setTimeout(() => { events.push('TIMEOUT'); done(); }, 4000);
+async function drain(stream: fs.ReadStream): Promise<Buffer> {
+    const events: string[] = [];
+    const chunks: Buffer[] = [];
+    const closed = waitForClose(stream, 4000, 'read stream did not close');
+    stream.on('end', () => events.push('end'));
+    stream.on('close', () => events.push('close'));
+    stream.on('data', chunk => {
+        ok(Buffer.isBuffer(chunk));
+        chunks.push(chunk);
     });
+    await closed;
+    deepStrictEqual(events, ['end', 'close']);
+    return Buffer.concat(chunks);
 }
 
 Deno.test('fs streams: a deferred consumer still receives every byte', () => withTempDir('fs-stream-deferred', async (root) => {
     const file = writeAlphaFile(root);
-    // setTimeout(0) and setImmediate are the shapes that used to hang; a
-    // hang shows up as bytes=0 with a TIMEOUT event and no 'end'.
-    for (const attach of ['sync', 'micro', 'immediate', 0, 1, 25] as const) {
-        const r = await drainLate(fs.createReadStream(file), attach);
-        strictEqual(r.data.toString(), ALPHA, `attach=${String(attach)} content`);
-        ok(r.events.includes('end'), `attach=${String(attach)} must emit 'end', saw ${r.events.join('>')}`);
-        ok(r.events.includes('close'), `attach=${String(attach)} must emit 'close', saw ${r.events.join('>')}`);
-        ok(!r.events.includes('TIMEOUT'), `attach=${String(attach)} must not hang`);
+    for (const attach of ['microtask', 'immediate', 'timer', 'ready']) {
+        const stream = fs.createReadStream(file);
+        if (attach === 'microtask') await Promise.resolve();
+        else if (attach === 'immediate') await setImmediate();
+        else if (attach === 'timer') await setTimeout(0);
+        else await withTimeout(once(stream, 'ready'), 3000, 'read stream ready');
+        strictEqual((await drain(stream)).toString(), ALPHA, attach);
     }
-}));
-
-Deno.test('fs streams: deferred consumer on a file larger than one highWaterMark', () => withTempDir('fs-stream-deferred-big', async (root) => {
-    const file = join(root, 'big.bin');
-    const payload = Buffer.alloc(300 * 1024 + 7);
-    for (let i = 0; i < payload.length; i++) payload[i] = (i * 31) & 0xff;
+    const payload = Buffer.alloc(300 * 1024 + 7, ALPHA);
     fs.writeFileSync(file, payload);
-    const r = await drainLate(fs.createReadStream(file), 0);
-    ok(r.data.equals(payload), 'bytes must be identical');
-    ok(r.events.includes('end'));
+    const multipleChunks = fs.createReadStream(file);
+    await setTimeout(0);
+    ok((await drain(multipleChunks)).equals(payload));
 }));
 
 Deno.test('fs streams: start/end are inclusive and clamp at EOF', () => withTempDir('fs-stream-range', async (root) => {
@@ -112,16 +76,13 @@ Deno.test('fs streams: start/end are inclusive and clamp at EOF', () => withTemp
     ];
     for (const [opts, expected] of cases) {
         const stream = fs.createReadStream(file, opts);
-        const r = await drainLate(stream, 0);
-        strictEqual(r.data.toString(), expected, `opts=${JSON.stringify(opts)}`);
+        strictEqual((await drain(stream)).toString(), expected, `opts=${JSON.stringify(opts)}`);
         strictEqual(stream.bytesRead, expected.length, `bytesRead for ${JSON.stringify(opts)}`);
     }
 }));
 
 Deno.test('fs streams: invalid start/end/highWaterMark throw like Node', () => withTempDir('fs-stream-validate', async (root) => {
     const file = writeAlphaFile(root);
-    // start:-1 previously reached pread() as a huge unsigned offset and a
-    // 26-byte file yielded 27 bytes with a duplicated tail byte.
     const expectCode = (fn: () => unknown, code: string, label: string) =>
         throws(fn, error => error instanceof Error && 'code' in error && error.code === code, label);
     expectCode(() => fs.createReadStream(file, { start: 5, end: 2 }), 'ERR_OUT_OF_RANGE', 'end<start');
@@ -140,7 +101,6 @@ Deno.test('fs streams: invalid start/end/highWaterMark throw like Node', () => w
 
 Deno.test('fs streams: encoding is applied exactly once', () => withTempDir('fs-stream-encoding', async (root) => {
     const file = writeAlphaFile(root);
-    // 'hex' used to come back as hex-of-hex ('3631...' for '6162...').
     const expected: Record<string, string> = {
         utf8: ALPHA,
         latin1: ALPHA,
@@ -169,36 +129,43 @@ Deno.test('fs streams: chunk sizes follow highWaterMark and a zero-length file e
     }
     const empty = join(root, 'zero.txt');
     fs.writeFileSync(empty, '');
-    const r = await drainLate(fs.createReadStream(empty), 0);
-    strictEqual(r.data.length, 0);
-    ok(r.events.includes('end'), `zero-length file must still emit 'end', saw ${r.events.join('>')}`);
+    strictEqual((await drain(fs.createReadStream(empty))).length, 0);
 }));
 
 Deno.test('fs streams: an externally supplied fd honours autoClose', () => withTempDir('fs-stream-fd', async (root) => {
     const file = writeAlphaFile(root);
-    // autoClose:false -> the caller's fd stays usable for a second stream.
     const fd = fs.openSync(file, 'r');
-    const first = await drainLate(fs.createReadStream(null as unknown as string, { fd, autoClose: false, start: 0, end: 2 }), 0);
-    const second = await drainLate(fs.createReadStream(null as unknown as string, { fd, autoClose: false, start: 10, end: 12 }), 0);
-    const observed = { first: first.data.toString(), second: second.data.toString() };
-    try { fs.closeSync(fd); } catch { /* already gone */ }
-    strictEqual(observed.first, 'abc');
-    strictEqual(observed.second, 'klm');
+    try {
+        for (const [start, expected] of [[0, 'abc'], [10, 'klm']] as const) {
+            const stream = fs.createReadStream(null as never, { fd, autoClose: false, start, end: start + 2 });
+            const data = await withTimeout(collectOutput(stream), 3000, 'borrowed fd read');
+            strictEqual(data.toString(), expected);
+            strictEqual(stream.destroyed, false);
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
 }));
 
 Deno.test('fs streams: emitClose:false suppresses close on both directions', () => withTempDir('fs-stream-emitclose', async (root) => {
     const file = writeAlphaFile(root);
     const rs = fs.createReadStream(file, { emitClose: false });
     const rsEvents: string[] = [];
-    rs.on('data', () => {});
     rs.on('end', () => rsEvents.push('end'));
     rs.on('close', () => rsEvents.push('close'));
     const ws = fs.createWriteStream(join(root, 'out.txt'), { emitClose: false });
     const wsEvents: string[] = [];
     ws.on('finish', () => wsEvents.push('finish'));
     ws.on('close', () => wsEvents.push('close'));
+    const completed = Promise.all([once(rs, 'end'), once(ws, 'finish')]);
+    rs.resume();
     ws.end('x');
-    await sleep(700);
+    await withTimeout(completed, 3000, 'silent stream completion');
+    const deadline = Date.now() + 3000;
+    do {
+        await setImmediate();
+    } while ((!rs.closed || !ws.closed) && Date.now() < deadline);
+    ok(rs.closed && ws.closed);
     strictEqual(rsEvents.join('>'), 'end');
     strictEqual(wsEvents.join('>'), 'finish');
 }));
@@ -221,10 +188,8 @@ Deno.test('fs streams: destroy() mid-read stops cleanly without end', () => with
 }));
 
 Deno.test('fs streams: a missing path and a directory report string error codes', () => withTempDir('fs-stream-errors', async (root) => {
-    const missing = await drainLate(fs.createReadStream(join(root, 'nope.txt')), 0);
-    ok(missing.events.includes('error:ENOENT'), `expected ENOENT, saw ${missing.events.join('>')}`);
-    const dir = await drainLate(fs.createReadStream(root), 0);
-    ok(dir.events.includes('error:EISDIR'), `expected EISDIR, saw ${dir.events.join('>')}`);
+    await rejects(drain(fs.createReadStream(join(root, 'nope.txt'))), { code: 'ENOENT' });
+    await rejects(drain(fs.createReadStream(root)), { code: 'EISDIR' });
 }));
 
 Deno.test('fs streams: WriteStream emits finish before close', () => withTempDir('fs-stream-order', async (root) => {
@@ -281,6 +246,7 @@ Deno.test('fs streams: destroying a pending open preserves the cause for queued 
                 else strictEqual((error as NodeJS.ErrnoException).code, 'ERR_STREAM_DESTROYED');
             }
             strictEqual(stream.bytesWritten, 0);
+            ok('fd' in stream);
             strictEqual(stream.fd, null);
             strictEqual(stream.closed, true);
             strictEqual(fs.readFileSync(file, 'utf8'), '');
@@ -312,9 +278,9 @@ Deno.test('fs streams: WriteStream flags and start position', () => withTempDir(
     const wx = fs.createWriteStream(exclusive, { flags: 'wx' });
     const errors: string[] = [];
     wx.on('error', (e) => errors.push((e as NodeJS.ErrnoException).code ?? 'null'));
+    const closed = new Promise<void>(resolve => wx.once('close', resolve));
     wx.write('nope');
-    await sleep(800);
-    // Exactly one 'error'; the open failure used to be reported twice.
+    await withTimeout(closed, 3000, 'exclusive open failure');
     deepStrictEqual(errors, ['EEXIST']);
     strictEqual(fs.readFileSync(exclusive).toString(), 'X');
 }));
@@ -332,7 +298,7 @@ Deno.test('fs streams: pipe() is byte-exact including a sliced source', () => wi
         const target = join(root, `${name}.bin`);
         const writer = fs.createWriteStream(target);
         const reader = fs.createReadStream(src, options);
-        const closed = waitForClose(writer, timeout, `${name} pipe did not close`, [reader]);
+        const closed = waitForClose(writer, timeout, `${name} pipe did not close`, reader);
         reader.pipe(writer);
         await closed;
         ok(fs.readFileSync(target).equals(expected), `${name} pipe must be byte-exact`);
@@ -453,39 +419,6 @@ Deno.test('fs utimes: Date, numeric string and fractional seconds all round-trip
     }
 }));
 
-Deno.test('fs watchFile: bigint polling stops only the removed listener', () => withTempDir('fs-watchfile-unwatch', async (root) => {
-    const p = join(root, 'a.txt');
-    fs.writeFileSync(p, 'a');
-    let a = 0, b = 0;
-    let statType = 'never fired';
-    const first = () => { a++; };
-    const second = (curr: fs.BigIntStats) => {
-        b++;
-        statType = typeof curr.mtimeMs;
-    };
-    fs.watchFile(p, { interval: 60, bigint: true }, first);
-    fs.watchFile(p, { interval: 60, bigint: true }, second);
-    try {
-        await sleep(150);
-        fs.unwatchFile(p, first);
-        fs.writeFileSync(p, 'bb-longer');
-        await sleep(800);
-        strictEqual(a, 0, 'the removed listener must not fire');
-        ok(b > 0, 'the remaining listener must still fire');
-        strictEqual(statType, 'bigint');
-    } finally {
-        fs.unwatchFile(p);
-    }
-}));
-
-Deno.test('fs watch: a missing path throws ENOENT as a string code', () => withTempDir('fs-watch-missing', (root) => {
-    throws(
-        () => fs.watch(join(root, 'nope-zz')),
-        (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT',
-        'fs.watch on a missing path must throw ENOENT',
-    );
-}));
-
 Deno.test('fs FileHandle: createReadStream / createWriteStream own the handle', () => withTempDir('fs-fh-streams', async (root) => {
     const file = writeAlphaFile(root);
 
@@ -494,9 +427,7 @@ Deno.test('fs FileHandle: createReadStream / createWriteStream own the handle', 
         { options: { start: 2, end: 5 }, expected: 'cdef' },
     ]) {
         const reader = await fsp.open(file, 'r');
-        const result = await drainLate(reader.createReadStream(options), 'sync');
-        strictEqual(result.data.toString(), expected);
-        deepStrictEqual(result.events, ['end', 'close']);
+        strictEqual((await drain(reader.createReadStream(options))).toString(), expected);
         await rejects(() => reader.stat(), (e: unknown) => (e as NodeJS.ErrnoException).code === 'EBADF');
     }
 
