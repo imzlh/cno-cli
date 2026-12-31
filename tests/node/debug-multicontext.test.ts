@@ -161,6 +161,7 @@ Deno.test('debug bindings cover future contexts and revoke escaped callbacks on 
 		hostBinding('host')
 		let sandbox: CModuleEngine.Sandbox | null = new engine.Sandbox()
 		const contextId = debug.getContextId(sandbox.global)
+		strictEqual(typeof Reflect.get(sandbox.global, name), 'function')
 		strictEqual(sandbox.call(name + '("first statement")'), undefined)
 		const escaped = sandbox.call<(payload: string) => void>(name)
 		deepStrictEqual(calls, [{ payload: 'host', contextId: hostContextId }, { payload: 'first statement', contextId }])
