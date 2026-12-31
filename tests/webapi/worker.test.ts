@@ -1105,8 +1105,11 @@ for (const mode of ['list', 'options', 'multiple', 'transfer only']) {
             const [first, second] = transfer;
             const payload = mode === 'transfer only' ? { tag: mode } : { tag: mode, first, second };
             const ready = nextMessage(worker, () => {
-                if (mode === 'options') worker.postMessage(payload, { transfer });
-                else worker.postMessage(payload, transfer);
+                if (mode === 'options') {
+                    let reads = 0;
+                    worker.postMessage(payload, { get transfer() { reads++; return transfer; } });
+                    strictEqual(reads, 1);
+                } else worker.postMessage(payload, transfer);
                 throws(() => worker.postMessage(null, [first]), { name: 'DataCloneError' });
             });
             const relays = channels.map(({ port1, port2 }, index) => nextMessage(worker, () => {

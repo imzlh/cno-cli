@@ -590,21 +590,19 @@ Deno.test({ name: 'worker_threads: transfer preserves shared view backing across
     overlap[1] = 123;
     second[2] = 0x4567;
     await withEvalWorker(src, async (worker) => {
-        const reply: any = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-            worker.postMessage({ first, overlap, direct: firstBuffer, second }, [firstBuffer, secondBuffer]);
+        const transfer = [firstBuffer, secondBuffer];
+        const reply = await nextWorkerMessage(worker, () => {
+            worker.postMessage({
+                first, overlap, second,
+                get direct() { transfer.length = 0; return firstBuffer; },
+            }, transfer);
             strictEqual(firstBuffer.byteLength, 0);
             strictEqual(secondBuffer.byteLength, 0);
         });
-        ok(reply.firstSharesOverlap);
-        ok(reply.firstSharesDirect);
-        ok(reply.buffersDiffer);
-        strictEqual(reply.firstOffset, 2);
-        strictEqual(reply.overlapOffset, 6);
-        strictEqual(reply.secondOffset, 4);
-        strictEqual(reply.overlapValue, 123);
-        strictEqual(reply.secondValue, 0x4567);
+        deepStrictEqual(reply, {
+            firstSharesOverlap: true, firstSharesDirect: true, buffersDiffer: true,
+            firstOffset: 2, overlapOffset: 6, secondOffset: 4, overlapValue: 123, secondValue: 0x4567,
+        });
     });
 });
 
@@ -978,24 +976,25 @@ Deno.test({ name: 'worker_threads: workerData transferList detaches source Array
     }
 });
 
-Deno.test({ name: 'worker_threads: workerData transfers a MessagePort for bidirectional RPC', timeout: 15000 }, async () => {
+Deno.test({ name: 'worker_threads: workerData preserves a bidirectional port in Error.cause', timeout: 15000 }, async () => {
     const channel = new MessageChannel();
     const src = `
         const { parentPort, workerData, MessagePort } = require('node:worker_threads');
-        if (!(workerData.port instanceof MessagePort)) throw new Error('workerData.port is not a MessagePort');
-        workerData.port.on('message', (value) => workerData.port.postMessage({ reply: value }));
+        const port = workerData.cause;
+        if (!(port instanceof MessagePort)) throw new Error('missing port in error cause');
+        port.on('message', value => port.postMessage({ reply: value }));
         parentPort.postMessage('workerData-port-ready');
     `;
     const worker = new Worker(src, {
         eval: true,
-        workerData: { port: channel.port2 },
+        workerData: new Error('wrapped', { cause: channel.port2 }),
         transferList: [channel.port2],
     });
     try {
         strictEqual(await nextWorkerMessage(worker), 'workerData-port-ready');
         const reply = new Promise<unknown>((resolve) => channel.port1.once('message', resolve));
         channel.port1.postMessage('tsx-worker-rpc');
-        deepStrictEqual(await reply, { reply: 'tsx-worker-rpc' });
+        deepStrictEqual(await withTimeout(reply, 3000, 'workerData port reply'), { reply: 'tsx-worker-rpc' });
     } finally {
         await worker.terminate();
         channel.port1.close();

@@ -423,7 +423,11 @@ Deno.test('worker_threads: onmessage event exposes transferred ports in order', 
                 second.port2.postMessage('second');
             };
         });
-        main.port2.postMessage({ first: first.port1, second: second.port1 }, [first.port1, second.port1]);
+        const transfer = [first.port1, second.port1];
+        main.port2.postMessage({
+            get first() { transfer.reverse(); return first.port1; },
+            second: second.port1,
+        }, transfer);
         strictEqual((await got).sort().join(','), 'first,second');
     } finally {
         main.port1.close();

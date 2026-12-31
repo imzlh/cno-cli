@@ -137,8 +137,11 @@ for (const mode of ['list', 'options', 'transfer only']) {
                 throws(() => main.port1.postMessage(payload, [extra.port1, extra.port1]), invalid);
             }
             const event = await receive(main.port2, () => {
-                if (mode === 'options') main.port1.postMessage(payload, { transfer });
-                else main.port1.postMessage(mode === 'list' ? payload : { tag: 'transfer-only' }, transfer);
+                if (mode === 'options') {
+                    let reads = 0;
+                    main.port1.postMessage(payload, { get transfer() { reads++; return transfer; } });
+                    strictEqual(reads, 1);
+                } else main.port1.postMessage(mode === 'list' ? payload : { tag: 'transfer-only' }, transfer);
             });
             moved = event.ports[0];
             strictEqual(event.ports.length, 1);
