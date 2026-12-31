@@ -1,5 +1,7 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
+import { createServer, type Socket } from 'node:net';
+import { XMLHttpRequest as ObservedXHR } from '../../cno/src/webapi/fetch/xhr.ts';
 import {
     setFetchHook,
     setFetchInterceptHook,
@@ -257,9 +259,7 @@ Deno.test({ name: 'XMLHttpRequest: reopening isolates local, intercepted and nat
         }
     }
 
-    const { XMLHttpRequest: ObservedXHR } = await import('../../cno/src/webapi/fetch/xhr.ts');
-    const sockets = new Set<import('node:net').Socket>();
-    const { createServer } = await import('node:net');
+    const sockets = new Set<Socket>();
     const started = Promise.withResolvers<void>();
     const server = createServer(socket => {
         sockets.add(socket);

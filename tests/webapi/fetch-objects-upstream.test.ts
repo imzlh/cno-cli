@@ -273,29 +273,34 @@ Deno.test('webapi fetch upstream: Request validates and normalizes HTTP methods'
 });
 
 Deno.test('webapi fetch upstream: fetch supports data and blob local protocols', async () => {
-    const text = await fetch('data:text/plain;charset=utf-8,hello%20fetch');
-    strictEqual(text.status, 200);
-    strictEqual(text.url, 'data:text/plain;charset=utf-8,hello%20fetch');
+    const url = 'data:;charset=utf-8,hello%20fetch?%23';
+    const text = await fetch(url + '#ignored');
+    strictEqual(text.url, url);
     strictEqual(text.headers.get('content-type'), 'text/plain;charset=utf-8');
-    strictEqual(await text.text(), 'hello fetch');
-
-    const binary = await fetch('data:application/octet-stream;base64,AQID/w==');
-    strictEqual(binary.headers.get('content-type'), 'application/octet-stream');
-    deepStrictEqual(await binary.bytes(), new Uint8Array([1, 2, 3, 255]));
-
-    const defaultType = await fetch('data:,plain');
-    strictEqual(defaultType.headers.get('content-type'), 'text/plain;charset=US-ASCII');
-    strictEqual(await defaultType.text(), 'plain');
+    strictEqual(await text.text(), 'hello fetch?#');
+    throws(() => text.headers.set('x-extra', '1'), TypeError);
+    const binary = await fetch('data:; BASE64,AQID%2Fw%3D%3D');
+    strictEqual(binary.headers.get('content-type'), 'text/plain;charset=US-ASCII');
+    deepStrictEqual(await binary.bytes(), Uint8Array.of(1, 2, 3, 255));
+    await rejects(fetch('data:;base64,AA==!'), TypeError);
+    strictEqual(await (await fetch('data:text/plain;base64;charset=utf-8,SGk=')).text(), 'SGk=');
+    const parameters = await fetch('data:TEXT/PLAIN;bad"name=";charset=wrong";other="x;y";CHARSET=UTF-8,hi');
+    strictEqual(parameters.headers.get('content-type'), 'text/plain;other="x;y";charset=UTF-8');
+    strictEqual((await fetch(url, { method: 'HEAD' })).body, null);
+    deepStrictEqual(await (await fetch('data:,%00%ff+')).bytes(), Uint8Array.of(0, 255, 43));
 
     const blobUrl = URL.createObjectURL(new Blob(['blob-body'], { type: 'text/plain' }));
     try {
-        const blob = await fetch(blobUrl);
-        strictEqual(blob.status, 200);
+        const blob = await fetch(blobUrl + '#ignored');
+        strictEqual(blob.url, blobUrl);
+        strictEqual(blob.headers.get('content-length'), '9');
         strictEqual(blob.headers.get('content-type'), 'text/plain');
         strictEqual(await blob.text(), 'blob-body');
+        await rejects(fetch(blobUrl, { method: 'POST' }), TypeError);
     } finally {
         URL.revokeObjectURL(blobUrl);
     }
+    await rejects(fetch(blobUrl), TypeError);
 });
 
 Deno.test('webapi fetch upstream: Request applies header overrides and keeps replacement body independent', async () => {
@@ -597,11 +602,13 @@ Deno.test('webapi fetch upstream: file URL returns the local file body', async (
     const file = Deno.makeTempFileSync({ prefix: 'cno-fetch-file-', suffix: '.txt' });
     try {
         await Deno.writeTextFile(file, 'fetch-file-oracle-ok\n');
-        const response = await fetch(new URL(`file:///${file.replace(/\\/g, '/')}`));
-        strictEqual(response.ok, true);
+        const url = new URL(`file:///${file.replace(/\\/g, '/')}`);
+        const response = await fetch(url.href + '#ignored');
+        strictEqual(response.url, url.href);
         strictEqual(response.status, 200);
         strictEqual(response.statusText, 'OK');
         strictEqual(await response.text(), 'fetch-file-oracle-ok\n');
+        await rejects(fetch(url, { method: 'HEAD' }), TypeError);
     } finally {
         Deno.removeSync(file);
     }
