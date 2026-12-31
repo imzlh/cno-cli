@@ -43,11 +43,11 @@ Deno.test('webapi: EventSource constructor attributes and close state', () => {
 });
 
 Deno.test({ name: 'EventSource: close cancels a pending secure handshake', timeout: 5000 }, async () => {
-    let accepted: Socket | null = null;
+    const accepted: { socket?: Socket } = {};
     let receiveClientHello!: () => void;
     const clientHello = new Promise<void>(resolve => { receiveClientHello = resolve; });
     const server = createServer(socket => {
-        accepted = socket;
+        accepted.socket = socket;
         socket.on('error', () => {});
         socket.once('data', receiveClientHello);
     });
@@ -59,13 +59,13 @@ Deno.test({ name: 'EventSource: close cancels a pending secure handshake', timeo
     const eventSource = new EventSource(`https://127.0.0.1:${port}/`);
     try {
         await withTimeout(clientHello, 2000, 'EventSource client hello');
-        const peerClosed = new Promise<void>(resolve => accepted?.once('close', resolve));
+        const peerClosed = new Promise<void>(resolve => accepted.socket?.once('close', resolve));
         eventSource.close();
         await withTimeout(peerClosed, 1000, 'EventSource cancellation');
         strictEqual(eventSource.readyState, EventSource.CLOSED);
     } finally {
         eventSource.close();
-        accepted?.destroy();
+        accepted.socket?.destroy();
         await new Promise<void>(resolve => server.close(() => resolve()));
     }
 });
@@ -86,6 +86,7 @@ Deno.test({ name: 'EventSource upstream: custom and default events preserve data
             'data: second:line',
             '',
             'data: {"key":"value"}',
+            '',
             '',
         ].join('\n'), {
             headers: { 'content-type': contentType },
@@ -169,5 +170,81 @@ Deno.test('EventSource: retired socket callbacks cannot affect its replacement o
     } finally {
         source.close();
         setRawConnectionHook(null);
+    }
+});
+
+Deno.test({ name: 'EventSource: streaming delimiters, block state and EOF share one parser', timeout: 15000 }, async () => {
+    const engine = import.meta.use('engine');
+    const maxData = 'x'.repeat(1024 * 1024);
+    const scenarios: Array<{
+        chunks: string[];
+        messages: Array<[string, string, string]>;
+        initialBody?: boolean;
+        reconnect?: boolean;
+        lastId?: string;
+        closed?: boolean;
+    }> = [
+        { chunks: ['data: alpha\r\r'], messages: [['message', 'alpha', '']] },
+        { chunks: ['id: kept\r', '\n\r', '\nevent: ignored\r\n\r\ndata: é😀\r', '\n\r', '\n'], messages: [['message', 'é😀', 'kept']] },
+        { chunks: ['data:\ndata:\n\n'], messages: [['message', '\n', '']] },
+        { chunks: ['data: unfinished'], messages: [], initialBody: true },
+        { chunks: ['data: unfinished\n'], messages: [] },
+        { chunks: ['retry: 0\nid: kept\n\n'], messages: [], reconnect: true, lastId: 'kept' },
+        { chunks: ['retry: 0\n\nid: lost\ndata: unfinished\n'], messages: [], reconnect: true },
+        { chunks: ['retry: 0\nid: kept\n\nid:\n\n'], messages: [], reconnect: true },
+        { chunks: ['data: ' + maxData, '\n\n'], messages: [['message', maxData, '']] },
+        { chunks: ['data: ' + maxData + '\ndata:\n'], messages: [], closed: true },
+        { chunks: ['id: ' + maxData + 'xxxxxxx\n\n'], messages: [], closed: true },
+    ];
+    for (const scenario of scenarios) {
+        const finished = Promise.withResolvers<void>();
+        const messages: Array<[string, string, string]> = [];
+        const requests: string[] = [];
+        let attempts = 0;
+        setRawConnectionHook(async () => {
+            const attempt = ++attempts;
+            let headerRead = false;
+            let readable: (chunk: Uint8Array | null) => void;
+            const chunks = scenario.chunks.map(chunk => engine.encodeString(chunk));
+            const contentLength = chunks.reduce((total, chunk) => total + chunk.length, 0);
+            return { socket: {
+                async write(request: Uint8Array) { requests.push(engine.decodeString(request)); },
+                close() {},
+                stopReading() {},
+                onReadable(callback: (chunk: Uint8Array | null) => void) {
+                    readable = callback;
+                    if (!headerRead) {
+                        headerRead = true;
+                        const head = engine.encodeString(attempt > 1 ? 'HTTP/1.1 204 No Content\r\n\r\n' :
+                            'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ' + contentLength + '\r\n\r\n');
+                        const first = scenario.initialBody ? chunks.shift()! : new Uint8Array(0);
+                        const initial = new Uint8Array(head.length + first.length);
+                        initial.set(head);
+                        initial.set(first, head.length);
+                        queueMicrotask(() => readable(initial));
+                    } else queueMicrotask(() => {
+                        for (const chunk of chunks) readable(chunk);
+                        readable(null);
+                    });
+                },
+            } as unknown as TcpSocket };
+        });
+        const source = new SourceEventSource('http://eventsource.test/');
+        source.addEventListener('message', event => {
+            const message = event as MessageEvent;
+            messages.push([message.type, message.data, message.lastEventId]);
+        });
+        source.onerror = () => {
+            if (!scenario.reconnect || source.readyState === SourceEventSource.CLOSED) finished.resolve();
+        };
+        try {
+            await withTimeout(finished.promise, 1000, 'scripted SSE completion');
+            deepStrictEqual(messages, scenario.messages);
+            strictEqual(source.readyState, scenario.closed || scenario.reconnect ? SourceEventSource.CLOSED : SourceEventSource.CONNECTING);
+            if (scenario.reconnect) strictEqual(requests[1]?.match(/^last-event-id: *(.*)$/im)?.[1]?.trim(), scenario.lastId);
+        } finally {
+            source.close();
+            setRawConnectionHook(null);
+        }
     }
 });
