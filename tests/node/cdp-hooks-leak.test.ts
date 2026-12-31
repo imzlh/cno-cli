@@ -194,8 +194,8 @@ Deno.test({ name: 'hooks: delayed serve responses and upgrades retain their requ
             previousEvents.length = 0;
             released.resolve();
             await withTimeout(pending, 4000, 'retired request completion');
-            deepStrictEqual(previousEvents, []);
-            deepStrictEqual(currentEvents, []);
+            strictEqual(previousEvents.length, 0);
+            strictEqual(currentEvents.length, 0);
             holding = false;
             await request();
             ok(currentEvents.includes(WorkerEvent.NetServe), 'the replacement still observes new requests');
