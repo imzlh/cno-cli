@@ -17,8 +17,10 @@
  * Ports are OS-assigned so concurrent test files do not compete for fixed ports.
  */
 
-import { ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { connect } from 'node:net';
+import { TargetDomain } from '../../src/inspector/domains/target';
+import { CDPDispatcher } from '../../src/inspector/worker/dispatcher';
 import { startServer, type ServerHandle } from '../../src/inspector/worker/server';
 
 const HOST = '127.0.0.1';
@@ -285,6 +287,47 @@ for (const path of ['/json', '/json/list']) {
         strictEqual(ep.connections, 2, 'a DevTools frontend can actually attach');
     });
 }
+
+Deno.test('cdp endpoint: page discovery follows live Target updates without replacing the socket', async () => {
+    const dispatcher = new CDPDispatcher();
+    const events: Array<{ method: string; params: unknown }> = [];
+    const target = new TargetDomain(dispatcher, (method, params) => events.push({ method, params }));
+    const entryUrl = 'file:///host.ts';
+    target.setEntryUrl(entryUrl);
+    const handle = await startServer({ port: 0, entryUrl, getTarget: () => target.getTarget(), onConnect() {} });
+    const port = Number(new URL(handle.wsUrl).port);
+    try {
+        let connected = true;
+        await dispatcher.dispatch('Target.setDiscoverTargets', { discover: true }, { isCurrent: () => connected });
+        const page = { type: 'page', url: 'https://example.test/path', title: 'Eview page', description: 'Preview' } as const;
+        target.setTarget(page);
+        target.setTarget({ ...page });
+        const listed = JSON.parse((await get(port, '/json/list')).body)[0];
+        const info = await dispatcher.dispatch('Target.getTargetInfo', {});
+        deepStrictEqual(events.map(({ method }) => method), ['Target.targetCreated', 'Target.targetInfoChanged']);
+        deepStrictEqual(events[1].params, info);
+        deepStrictEqual(info, { targetInfo: {
+            targetId: listed.id, type: page.type, title: page.title, url: page.url,
+            attached: true, canAccessOpener: false, browserContextId: '',
+        } });
+        for (const [key, value] of Object.entries(page)) strictEqual(listed[key], value);
+        const frontend = new URL(listed.devtoolsFrontendUrl);
+        strictEqual(frontend.pathname, '/bundled/inspector.html');
+        strictEqual(frontend.searchParams.has('v8only'), false);
+        strictEqual(frontend.searchParams.get('ws'), handle.wsUrl.slice('ws://'.length));
+        connected = false;
+        target.setTarget(null);
+        strictEqual(events.length, 2);
+        const restored = JSON.parse((await get(port, '/json')).body)[0];
+        strictEqual(restored.type, 'node');
+        strictEqual(restored.title, 'cno');
+        strictEqual(restored.url, entryUrl);
+        strictEqual(restored.webSocketDebuggerUrl, handle.wsUrl);
+        strictEqual(new URL(restored.devtoolsFrontendUrl).searchParams.get('v8only'), 'true');
+    } finally {
+        handle.close();
+    }
+});
 
 endpointTest('wildcard discovery uses the reachable authority and preserves target identity', async (ep) => {
     const bound = new URL(ep.handle.wsUrl);

@@ -1,6 +1,7 @@
 /** CDP value shapes that cross the wire. */
 
 import { isRecord } from '../../../cts/src/utils/misc';
+import type { CdpErrorPayload } from './errors';
 
 export { isRecord };
 
@@ -20,7 +21,7 @@ export interface CDPMessage {
 	method?: string;
 	params?: unknown;
 	result?: unknown;
-	error?: { code: number; message: string };
+	error?: CdpErrorPayload;
 	sessionId?: string;
 }
 
@@ -37,7 +38,11 @@ export function parseCDPMessage(raw: string): CDPMessage | null {
 	if ('result' in value) message.result = value.result;
 	if (typeof value.sessionId === 'string') message.sessionId = value.sessionId;
 	if (isRecord(value.error) && typeof value.error.code === 'number' && typeof value.error.message === 'string') {
-		message.error = { code: value.error.code, message: value.error.message };
+		message.error = {
+			code: value.error.code,
+			message: value.error.message,
+			...(value.error.data === undefined ? {} : { data: value.error.data }),
+		};
 	}
 	return message;
 }
@@ -130,6 +135,7 @@ export interface CallFrame {
 }
 
 export interface ExceptionDetails {
+	executionContextId?: number;
 	exceptionId: number;
 	text: string;
 	lineNumber: number;

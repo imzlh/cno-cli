@@ -3,6 +3,7 @@
 import { Server, type HttpRequest, type HttpResponse } from '@cnojs/http/server';
 import { createWebSocketFromConnection } from '../../../cno/src/webapi/websocket';
 import { log } from '../../../cts/src/utils/log';
+import type { TargetDomain } from '../domains/target';
 
 const engine = import.meta.use('engine');
 const nativeCrypto = import.meta.use('crypto');
@@ -13,6 +14,7 @@ export interface ServerOptions {
 	port: number
 	host?: string
 	entryUrl: string
+	getTarget?: TargetDomain['getTarget']
 	onConnect: (ws: WebSocket) => void
 	/** Bearer required on the websocket upgrade. */
 	token?: string
@@ -175,14 +177,23 @@ export function startServer(opts: ServerOptions): Promise<ServerHandle> {
 		if (path === '/json' || path === '/json/list' || path === '/json/version') {
 			const wsRef = `${authorities[0] ?? host}${wsTarget}`
 			const webSocketDebuggerUrl = `ws://${wsRef}`
-			await respondJson(res, path === '/json/version'
-				? { ...versionInfo, webSocketDebuggerUrl }
-				: [{
-					...listEntry,
-					// Keep ws last so its token query remains part of the DevTools websocket URL.
-					devtoolsFrontendUrl: `devtools://devtools/bundled/js_app.html?experiments=true&v8only=true&ws=${wsRef}`,
-					webSocketDebuggerUrl,
-				}])
+			if (path === '/json/version') {
+				await respondJson(res, { ...versionInfo, webSocketDebuggerUrl })
+				return
+			}
+			const target = opts.getTarget?.()
+			const frontend = target?.type === 'page'
+				? 'inspector.html?experiments=true'
+				: 'js_app.html?experiments=true&v8only=true'
+			await respondJson(res, [{
+				description: target?.description ?? 'cno',
+				id: target?.targetId ?? targetId,
+				title: target?.title ?? 'cno',
+				type: target?.type ?? 'node',
+				url: target?.url ?? entryUrl,
+				devtoolsFrontendUrl: `devtools://devtools/bundled/${frontend}&ws=${wsRef}`,
+				webSocketDebuggerUrl,
+			}])
 			return
 		}
 
@@ -199,13 +210,6 @@ export function startServer(opts: ServerOptions): Promise<ServerHandle> {
 	const boundPort = address.port
 	const host = `${hostname.includes(':') ? `[${hostname}]` : hostname}:${boundPort}`
 	const wsUrl = `ws://${host}${wsTarget}`
-	const listEntry = {
-		description: 'cno',
-		id: targetId,
-		title: 'cno',
-		type: 'node',
-		url: entryUrl,
-	}
 	const versionInfo = {
 		Browser: 'cno/1.0',
 		'Protocol-Version': '1.3',

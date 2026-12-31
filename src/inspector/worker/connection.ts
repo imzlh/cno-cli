@@ -11,6 +11,7 @@ import type { DebuggerDomain } from '../domains/debugger'
 import type { FetchDomain } from '../domains/fetch'
 import type { NetworkDomain } from '../domains/network'
 import type { RuntimeDomain } from '../domains/runtime'
+import type { DomainEvent } from '../shared/wire'
 
 const engine = import.meta.use('engine');
 
@@ -21,26 +22,36 @@ export class CdpChannel {
 	private sink: CdpSink | null = null
 	private socket: WebSocket | null = null
 	private session: object | null = null
+	private currentConnectionId = 0
+	private nextConnectionId = 1
 
 	setSink(sink: CdpSink): void {
 		this.sink = sink
 	}
 	/** Install `ws` as the owner and return its session plus any displaced socket. */
-	takeSocket(ws: WebSocket): { superseded: WebSocket | null; context: CDPSessionContext } {
+	takeSocket(ws: WebSocket): { superseded: WebSocket | null; supersededConnectionId: number; context: CDPSessionContext } {
 		const previous = this.socket === ws ? null : this.socket
+		const previousConnectionId = this.currentConnectionId
 		const session = {}
+		const connectionId = this.nextConnectionId++
 		this.session = session
 		this.socket = ws
+		this.currentConnectionId = connectionId
 		// Clear the old sink before the displaced session is released. Domain
 		// teardown may emit events, which must never reach the replacement.
 		this.sink = null
-		return { superseded: previous, context: { isCurrent: () => this.session === session } }
+		return {
+			superseded: previous,
+			supersededConnectionId: previousConnectionId,
+			context: { isCurrent: () => this.session === session, connectionId },
+		}
 	}
 	detach(ws: WebSocket, sink: CdpSink): void {
 		if (this.socket !== ws || this.sink !== sink) return
 		this.session = null
 		this.sink = null
 		this.socket = null
+		this.currentConnectionId = 0
 	}
 	isActive(sink: CdpSink): boolean {
 		return this.sink === sink
@@ -48,6 +59,22 @@ export class CdpChannel {
 	/** Stable, bound emitter handed to every domain. */
 	readonly emit: EmitEvent = (method: string, params: unknown): void => {
 		this.sink?.({ method, params: isRecord(params) ? params : {} })
+	}
+
+	emitForConnection(connectionId: number, method: string, params: unknown, sessionId?: string): void {
+		if (connectionId <= 0 || connectionId !== this.currentConnectionId || !this.sink) return
+		this.sink({
+			method,
+			params: isRecord(params) ? params : {},
+			sessionId,
+		})
+	}
+
+	emitDomainEvent(connectionId: number, domainName: string, event: DomainEvent): void {
+		const method = event.method.startsWith(domainName + '.')
+			? event.method
+			: domainName + '.' + event.method
+		this.emitForConnection(connectionId, method, event.params, event.sessionId)
 	}
 }
 
@@ -69,30 +96,30 @@ export function handleDevToolsConnection(ws: WebSocket, deps: ConnectionDeps): v
 	 * Return every domain to its detached state; `enabled` and pause state are
 	 * per-session and must not survive the client that created them.
 	 */
-	const releaseSession = (): void => {
+	const releaseSession = (connectionId = context.connectionId): void => {
 		debuggerDomain.setConnected(false)
 		runtimeDomain.setConnected(false)
 		consoleDomain.setConnected(false)
 		networkDomain.setConnected(false)
 		fetchDomain.setConnected(false)
-		rpc.notify('setConnected', { connected: false })
+		rpc.notify('setConnected', { connected: false, connectionId })
 	}
 
 	// Only one client can own the domains; drop the previous socket instead of
 	// leaving it half-attached (its commands would be silently ignored forever).
-	const { superseded, context } = channel.takeSocket(ws)
+	const { superseded, supersededConnectionId, context } = channel.takeSocket(ws)
 	const thisSend: CdpSink = (msg) => {
 		if (context.isCurrent() && channel.isActive(thisSend)) ws.send(JSON.stringify(msg))
 	}
 	if (superseded) {
-		releaseSession()
+		releaseSession(supersededConnectionId)
 		try { superseded.close() } catch { /* already gone */ }
 	}
 	channel.setSink(thisSend)
 
 	debuggerDomain.setConnected(true)
 	runtimeDomain.setConnected(true)
-	rpc.notify('setConnected', { connected: true })
+	rpc.notify('setConnected', { connected: true, connectionId: context.connectionId })
 
 	ws.onmessage = (ev): void => {
 		if (!channel.isActive(thisSend)) return
@@ -128,8 +155,11 @@ export function handleDevToolsConnection(ws: WebSocket, deps: ConnectionDeps): v
 			return
 		}
 		const normalizedParams: CdpParams = isRecord(params) ? params : {}
+		const commandContext: CDPSessionContext = sessionId
+			? { ...context, sessionId }
+			: context
 		dispatcher
-			.dispatch(method, normalizedParams, context)
+			.dispatch(method, normalizedParams, commandContext)
 			.then((result) => {
 				thisSend({ id, result: result ?? {}, sessionId })
 			})

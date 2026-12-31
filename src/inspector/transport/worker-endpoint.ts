@@ -4,6 +4,7 @@
 import { log } from '../../../cts/src/utils/log';
 import { errMsg } from '../../../cts/src/utils/misc';
 import { isRecord } from '../shared/cdp';
+import { CDPError, type CdpErrorPayload } from '../shared/errors';
 import { ChannelRecv, ExceptionBreakMode, native, type DebugChannelWorker, type StepCode } from '../shared/native';
 import { RPC_TRANSPORT, type RpcMethod, type RpcParams } from '../shared/rpc-contract';
 import { PipeKind, isWorkerEvent, type WorkerEvent } from '../shared/wire';
@@ -12,6 +13,16 @@ const timers = import.meta.use('timers');
 
 type Pipe = CModuleWorker.MessagePipe;
 type Pending = { resolve: (value: unknown) => void; reject: (error: unknown) => void };
+
+function isCdpErrorPayload(value: unknown): value is CdpErrorPayload {
+	return isRecord(value) && typeof value.code === 'number' && typeof value.message === 'string';
+}
+
+function decodeRpcError(value: unknown): Error | null {
+	if (typeof value === 'string' && value.length > 0) return new Error(value);
+	if (isCdpErrorPayload(value)) return new CDPError(value.code, value.message, value.data);
+	return null;
+}
 
 export class WorkerEndpoint {
 	private nextPipeId = 1;
@@ -67,7 +78,8 @@ export class WorkerEndpoint {
 			if (!pending) return;
 			this.pipePending.delete(id);
 			const error = Reflect.get(msg, 'error');
-			if (typeof error === 'string' && error.length > 0) pending.reject(new Error(error));
+			const decodedError = decodeRpcError(error);
+			if (decodedError) pending.reject(decodedError);
 			else pending.resolve(Reflect.get(msg, 'result'));
 		} else if (kind === PipeKind.Event) {
 			const method = Reflect.get(msg, 'method');
@@ -134,7 +146,8 @@ export class WorkerEndpoint {
 					this.channelPending.delete(message.id);
 					const payload = isRecord(message.payload) ? message.payload : {};
 					const error = payload.error;
-					if (typeof error === 'string' && error.length > 0) pending.reject(new Error(error));
+					const decodedError = decodeRpcError(error);
+					if (decodedError) pending.reject(decodedError);
 					else pending.resolve(payload.result);
 				} else if (message.kind === ChannelRecv.Event && isWorkerEvent(message.type)) {
 					try { this.onEvent?.(message.type, message.payload); } catch {}

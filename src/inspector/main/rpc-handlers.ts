@@ -3,11 +3,14 @@
  */
 
 import { FrameOffset, native } from '../shared/native'
+import { CDPError, CdpErrorCode } from '../shared/errors'
+import type { PropertyDescriptor } from '../shared/cdp'
 import type { RpcHandlerTable } from '../transport/main-endpoint'
 import type { Serializer } from './remote-object'
 import type { Evaluator } from './evaluator'
 import type { Hooks } from './hooks'
 import type { PauseController } from './pause-controller'
+import type { InspectorContextRegistry } from './context-registry'
 
 const engine = import.meta.use('engine')
 const os = import.meta.use('os')
@@ -17,6 +20,7 @@ export function createRpcHandlers(
 	evaluator: Evaluator,
 	hooks: Hooks,
 	pauseController: PauseController,
+	contexts?: InspectorContextRegistry,
 ): RpcHandlerTable {
 	return {
 		getScriptSource: (q) => {
@@ -27,9 +31,32 @@ export function createRpcHandlers(
 		awaitPromise: (q) => q.paused ? evaluator.awaitPromiseSync() : evaluator.awaitPromise(q),
 		compileScript: (q) => evaluator.compileScript(q),
 		runScript: (q) => q.paused ? evaluator.runScriptSync(q) : evaluator.runScript(q),
-		globalLexicalScopeNames: () => ({ names: Object.keys(engine.getGlobalLexVar()) }),
+		globalLexicalScopeNames: async (q) => {
+			const context = contexts?.select(q)
+			if (context) {
+				if (!context.globalLexicalScopeNames) return { names: [] }
+				return { names: await context.globalLexicalScopeNames() }
+			}
+			return { names: Object.keys(engine.getGlobalLexVar()) }
+		},
 
 		getProperties: (q) => {
+			const context = contexts?.contextForObject(q.objectId)
+			if (context) {
+				if (!context.getProperties) {
+					throw new CDPError(CdpErrorCode.ServerError, 'getProperties is not supported by this execution context')
+				}
+				const properties = context.getProperties(q.objectId, {
+					ownProperties: q.ownProperties,
+					accessorPropertiesOnly: q.accessorPropertiesOnly,
+					generatePreview: q.generatePreview,
+					objectGroup: q.objectGroup,
+				})
+				if (properties && typeof properties === 'object' && typeof Reflect.get(properties, 'then') === 'function') {
+					return Promise.resolve(properties).then((value) => contexts!.trackProperties(context, value, q.objectGroup))
+				}
+				return contexts!.trackProperties(context, properties as { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] }, q.objectGroup)
+			}
 			const group = q.objectGroup ?? serializer.groupOf(q.objectId) ?? 'runtime'
 			const { result } = serializer.getProperties(q.objectId, group, q.accessorPropertiesOnly)
 			const internalProperties: { name: string; value: unknown }[] = []
@@ -51,12 +78,14 @@ export function createRpcHandlers(
 			const group = q.objectGroup ?? serializer.groupOf(q.prototypeObjectId) ?? 'runtime'
 			return { objects: serializer.serialize([], group, { preview: true }) }
 		},
-		releaseObject: (q) => {
-			serializer.release(q.objectId)
+		releaseObject: async (q) => {
+			if (!(await contexts?.releaseObject(q.objectId))) serializer.release(q.objectId)
 			return {}
 		},
-		releaseObjectGroup: (q) => {
-			serializer.releaseGroup(q.objectGroup ?? q.groupName ?? 'runtime')
+		releaseObjectGroup: async (q) => {
+			const group = q.objectGroup ?? q.groupName ?? 'runtime'
+			await contexts?.releaseObjectGroup(group)
+			serializer.releaseGroup(group)
 			return {}
 		},
 		setVariableValue: (q) => {

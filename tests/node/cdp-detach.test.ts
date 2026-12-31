@@ -51,19 +51,19 @@ Deno.test('console detach: attach preserves the backlog and detach resumes buffe
     const emitted: string[] = [];
     const domain = new ConsoleDomain(dispatcher, (method) => emitted.push(method));
 
-    domain.onConsole('log', [{ type: 'string', value: 'early' }], 1);
+    domain.onConsole({ method: 'log', args: [{ type: 'string', value: 'early' }], timestamp: 1 });
     domain.setConnected(true);
     strictEqual(emitted.length, 0);
     await dispatcher.dispatch('Console.enable', {});
     strictEqual(emitted.length, 1, 'early output must be replayed on enable');
-    domain.onConsole('log', [{ type: 'string', value: 'attached' }], 2);
+    domain.onConsole({ method: 'log', args: [{ type: 'string', value: 'attached' }], timestamp: 2 });
     strictEqual(emitted.length, 2);
 
     // `enabled` is per-session state in V8. Left set after a detach, every message
     // emitted while nobody is attached goes to a dead sink and is lost, so the next
     // frontend opens on an empty console.
     domain.setConnected(false);
-    domain.onConsole('log', [{ type: 'string', value: 'detached' }], 3);
+    domain.onConsole({ method: 'log', args: [{ type: 'string', value: 'detached' }], timestamp: 3 });
     strictEqual(emitted.length, 2, 'a detached console must not emit');
 
     await dispatcher.dispatch('Console.enable', {});

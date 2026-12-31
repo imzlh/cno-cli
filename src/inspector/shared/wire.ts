@@ -2,6 +2,7 @@
 
 import type { RpcMethod } from './rpc-contract'
 import type { RemoteObject } from './cdp'
+import type { CdpErrorPayload } from './errors'
 import type {
 	FetchConnectionInfo,
 	NetworkCallFrame,
@@ -22,7 +23,7 @@ export enum PipeKind {
 
 export type PipeMsg =
 	| { kind: PipeKind.RpcReq; id: number; method: RpcMethod; params: unknown }
-	| { kind: PipeKind.RpcRes; id: number; result?: unknown; error?: string }
+	| { kind: PipeKind.RpcRes; id: number; result?: unknown; error?: string | CdpErrorPayload }
 	| { kind: PipeKind.Event; method: WorkerEvent; params: unknown }
 
 /** Main-thread worker event names. Single source of truth for emitter & router. */
@@ -37,6 +38,32 @@ export enum WorkerEvent {
 	FetchIntercept = 8,
 	NetServe = 9,
 	FetchInterceptCanceled = 10,
+	HostState = 11,
+	DomainEvent = 12,
+}
+
+export type TargetMetadata = CNO.InspectorTarget
+
+export interface ExecutionContextDescription {
+	id: number
+	uniqueId: string
+	origin: string
+	name: string
+	auxData: Record<string, unknown>
+}
+
+export interface HostState {
+	target: TargetMetadata | null
+	contexts: ExecutionContextDescription[]
+	domains: { name: string; id: number; commands: string[] }[]
+}
+
+export interface DomainEvent {
+	connectionId: number
+	sessionId?: string
+	domainId: number
+	method: string
+	params: Record<string, unknown>
 }
 
 export function isWorkerEvent(value: unknown): value is WorkerEvent {
@@ -74,6 +101,7 @@ export type ConsoleArg = RemoteObject
 export type ConsoleCallFrame = NetworkCallFrame
 
 export interface ConsolePayload {
+	executionContextId?: number
 	method: string
 	args: ConsoleArg[]
 	timestamp: number
@@ -83,6 +111,7 @@ export interface ConsolePayload {
 export interface BindingCalledPayload {
 	name: string
 	payload: string
+	executionContextId?: number
 }
 
 export interface FetchInterceptPayload {

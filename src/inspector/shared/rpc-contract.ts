@@ -8,17 +8,30 @@ import type { InterceptResult } from '../../../cno/src/utils/network-hooks'
 
 export type PauseOnExceptionsState = 'none' | 'caught' | 'uncaught' | 'all'
 
+export interface ContextSelector {
+	contextId?: number
+	uniqueContextId?: string
+}
+
 // ── parameter shapes (one entry per method) ────────────────────────────────
 export interface RpcParams {
 	// lifecycle (pipe)
 	ready: { wsUrl?: string }
-	setConnected: { connected: boolean }
+	setConnected: { connected: boolean; connectionId?: number }
 	runtimeReady: Record<string, never>
 	workerError: { message: string; stack?: string; phase?: string }
 
 	// inspect (pipe while running, channel while paused)
 	getScriptSource: { scriptId: string }
-	evaluate: {
+	domainCommand: {
+		domainId: number
+		method: string
+		params: Record<string, unknown>
+		connectionId: number
+		sessionId?: string
+		paused: boolean
+	}
+	evaluate: ContextSelector & {
 		expression: string
 		callFrameId?: string | number
 		objectGroup?: string
@@ -35,7 +48,7 @@ export interface RpcParams {
 		generatePreview?: boolean
 		objectGroup?: string
 	}
-	callFunctionOn: {
+	callFunctionOn: ContextSelector & {
 		objectId?: string
 		functionDeclaration: string
 		arguments?: RpcCallArgument[]
@@ -60,11 +73,11 @@ export interface RpcParams {
 		newValue: RpcCallArgument
 		callFrameId?: string | number
 	}
-	compileScript: { expression: string; sourceURL?: string; persistScript?: boolean }
-	runScript: { scriptId: string; objectGroup?: string; returnByValue?: boolean; generatePreview?: boolean; awaitPromise?: boolean; paused?: boolean }
+	compileScript: ContextSelector & { expression: string; sourceURL?: string; persistScript?: boolean }
+	runScript: ContextSelector & { scriptId: string; objectGroup?: string; returnByValue?: boolean; generatePreview?: boolean; awaitPromise?: boolean; paused?: boolean }
 	releaseObject: { objectId: string }
 	releaseObjectGroup: { objectGroup?: string; groupName?: string }
-	globalLexicalScopeNames: Record<string, never>
+	globalLexicalScopeNames: ContextSelector
 	getHeapUsage: Record<string, never>
 	getMemoryUsage: Record<string, never>
 	collectGarbage: Record<string, never>
@@ -92,6 +105,7 @@ export const RPC_TRANSPORT: Record<RpcMethod, RpcTransport> = {
 	runtimeReady: 'lifecycle',
 	workerError: 'lifecycle',
 
+	domainCommand: 'inspect',
 	getScriptSource: 'inspect',
 	evaluate: 'inspect',
 	getProperties: 'inspect',

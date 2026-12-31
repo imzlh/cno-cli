@@ -347,7 +347,7 @@ Deno.test('cdp: Console.enable does not replay already emitted live messages', a
     const domain = new ConsoleDomain(dispatcher, (method, params) => events.push({ method, params }));
 
     await dispatcher.dispatch('Console.enable', {});
-    domain.onConsole('log', [{ type: 'string', value: 'live' }], 1);
+    domain.onConsole({ method: 'log', args: [{ type: 'string', value: 'live' }], timestamp: 1 });
     await dispatcher.dispatch('Console.disable', {});
     await dispatcher.dispatch('Console.enable', {});
 

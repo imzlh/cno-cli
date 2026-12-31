@@ -12,6 +12,8 @@ import type {
 	RemoteObjectType,
 } from '../shared/cdp';
 
+const engine = import.meta.use('engine');
+
 const MAX_PREVIEW_PROPS = 5;
 const MAX_STR = 100;
 const MAX_PROPS = 500; // cap getProperties to avoid oversized WS frames
@@ -216,16 +218,16 @@ type PropertyDescriptorRaw = TypedPropertyDescriptor<unknown> & { value?: unknow
 function objectSubtype(value: unknown): RemoteObjectSubtype | undefined {
 	try {
 		if (Array.isArray(value)) return 'array';
-		if (value instanceof Error) return 'error';
-		if (value instanceof RegExp) return 'regexp';
-		if (value instanceof Date) return 'date';
-		if (value instanceof Map) return 'map';
-		if (value instanceof Set) return 'set';
+		if (engine.isError(value)) return 'error';
+		if (engine.isRegExp(value)) return 'regexp';
+		if (engine.isDate(value)) return 'date';
+		if (engine.isMap(value)) return 'map';
+		if (engine.isSet(value)) return 'set';
 		if (typeof WeakMap !== 'undefined' && value instanceof WeakMap) return 'weakmap';
 		if (typeof WeakSet !== 'undefined' && value instanceof WeakSet) return 'weakset';
-		if (value instanceof Promise) return 'promise';
+		if (engine.isPromise(value)) return 'promise';
 		if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(value)) return 'typedarray';
-		if (typeof ArrayBuffer !== 'undefined' && value instanceof ArrayBuffer) return 'arraybuffer';
+		if (engine.isArrayBuffer(value)) return 'arraybuffer';
 	} catch { /* revoked proxies and prototype traps are still inspectable by id */ }
 	return undefined;
 }
@@ -283,11 +285,12 @@ function describeObject(value: unknown, subtype: RemoteObjectSubtype | undefined
 	try {
 		if (subtype === 'array' && Array.isArray(value)) return `${className}(${value.length})`;
 		if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(value)) return `${className}(${value.byteLength})`;
-		if (subtype === 'error' && value instanceof Error) {
-			const name = safeString(value.name || className || 'Error');
-			const message = typeof value.message === 'string' ? value.message : safeString(value.message);
+		if (subtype === 'error' && engine.isError(value)) {
+			const error = value as Error;
+			const name = safeString(error.name || className || 'Error');
+			const message = typeof error.message === 'string' ? error.message : safeString(error.message);
 			const title = message ? `${name}: ${message}` : name;
-			const stack = typeof value.stack === 'string' ? value.stack.trim() : '';
+			const stack = typeof error.stack === 'string' ? error.stack.trim() : '';
 			return !stack ? title : stack.startsWith(title) ? stack : `${title}\n${stack}`;
 		}
 		if (subtype === 'regexp') return String(value);

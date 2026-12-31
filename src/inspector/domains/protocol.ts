@@ -8,10 +8,7 @@ import type { WorkerEndpoint } from '../transport/worker-endpoint';
 
 export function registerProtocolHandlers(dispatcher: CDPDispatcher, rpc: WorkerEndpoint): void {
 	dispatcher.register('Schema.getDomains', () => ({
-		domains: [
-			'Runtime', 'Debugger', 'Console', 'Network', 'Fetch',
-			'Target', 'Schema', 'Log', 'Profiler', 'HeapProfiler', 'CNO',
-		].map((name) => ({ name, version: '1.3' })),
+		domains: dispatcher.domainNames().map((name) => ({ name, version: '1.3' })),
 	}))
 
 	dispatcher.registerNoop(

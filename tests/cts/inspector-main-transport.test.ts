@@ -2,7 +2,8 @@ import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import { Serializer } from '../../src/inspector/main/remote-object.ts';
 import { MainEndpoint } from '../../src/inspector/transport/main-endpoint.ts';
 import { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint.ts';
-import { Step } from '../../src/inspector/shared/native.ts';
+import { CDPError, CdpErrorCode } from '../../src/inspector/shared/errors.ts';
+import { ChannelRecv, Step } from '../../src/inspector/shared/native.ts';
 import { PipeKind, WorkerEvent, type PipeMsg } from '../../src/inspector/shared/wire.ts';
 
 const debug = import.meta.use('debug');
@@ -11,12 +12,17 @@ class FakePipe {
     peer: FakePipe | null = null;
     sent: unknown[] = [];
     rejectResults = false;
+    rejectErrors = false;
     onmessage: ((msg: unknown) => void) | null = null;
     onmessageerror: ((err: unknown) => void) | null = null;
 
     postMessage(message: unknown): void {
         if (this.rejectResults && message && typeof message === 'object' && Reflect.has(message, 'result')) {
             throw new Error('result is not cloneable');
+        }
+        if (this.rejectErrors && message && typeof message === 'object' && Reflect.has(message, 'error')) {
+            const error = Reflect.get(message, 'error');
+            if (error && typeof error === 'object' && Reflect.has(error, 'data')) throw new Error('error data is not cloneable');
         }
         this.sent.push(message);
         queueMicrotask(() => this.peer?.onmessage?.(message));
@@ -63,6 +69,35 @@ Deno.test('inspector pipe rpc: server errors reject pending client calls', async
 
     await rejects(async () => client.call('evaluate', {} as any), { message: 'handler failed' });
     client.dispose();
+});
+
+Deno.test('inspector pipe rpc: CDP errors preserve code and data', async () => {
+    const [workerPipe, mainPipe] = pipePair();
+    const client = new WorkerEndpoint(workerPipe as unknown as CModuleWorker.MessagePipe, fakeWorkerChannel());
+    const server = new MainEndpoint(mainPipe as unknown as CModuleWorker.MessagePipe, fakeMainChannel());
+    server.registerMany({ evaluate: () => { throw new CDPError(CdpErrorCode.InvalidParams, 'bad params', { field: 'x' }); } });
+
+    await rejects(async () => client.call('evaluate', {} as any), (error: unknown) => {
+        return error instanceof CDPError && error.code === CdpErrorCode.InvalidParams
+            && error.message === 'bad params' && error.data && typeof error.data === 'object'
+            && Reflect.get(error.data, 'field') === 'x';
+    });
+    client.dispose();
+});
+
+Deno.test('inspector pipe rpc: non-transferable CDP error data falls back to code and message', async () => {
+    const pipe = new FakePipe();
+    pipe.rejectErrors = true;
+    const server = new MainEndpoint(pipe as unknown as CModuleWorker.MessagePipe, fakeMainChannel());
+    server.registerMany({ evaluate: () => { throw new CDPError(CdpErrorCode.InternalError, 'broken', { callback: () => {} }); } });
+
+    const response = pipe.onmessage!({ kind: PipeKind.RpcReq, id: 1, method: 'evaluate', params: {} });
+    await response;
+    deepStrictEqual(pipe.sent, [{
+        kind: PipeKind.RpcRes,
+        id: 1,
+        error: { code: CdpErrorCode.InternalError, message: 'broken' },
+    }]);
 });
 
 Deno.test('inspector pipe rpc: server rejects unknown methods before dispatch', async () => {
@@ -132,6 +167,56 @@ Deno.test('inspector channel rpc: invalid methods and asynchronous handlers repl
         { id: 2, response: { error: 'invalid inspect request' } },
         { id: 3, response: { error: 'rpc method evaluate returned a Promise during pause (must be synchronous)' } },
     ]);
+});
+
+Deno.test('inspector channel rpc: CDP errors preserve code and data', () => {
+    const requests = [
+        { kind: debug.REQ_INSPECT, id: 1, method: 'evaluate', params: {} },
+        { kind: debug.REQ_RESUME, step: Step.None },
+    ];
+    const replies: unknown[] = [];
+    const channel = {
+        waitRequest: () => requests.shift()!,
+        reply: (id: number, response: unknown) => { replies.push({ id, response }); return true; },
+    } as unknown as CModuleDebug.DebugChannelMain;
+    const server = new MainEndpoint(new FakePipe() as unknown as CModuleWorker.MessagePipe, channel);
+    server.registerMany({ evaluate: () => { throw new CDPError(CdpErrorCode.InvalidParams, 'bad params', { field: 'x' }); } });
+
+    strictEqual(server.serviceWhilePaused(), Step.None);
+    deepStrictEqual(replies, [{
+        id: 1,
+        response: { error: { code: CdpErrorCode.InvalidParams, message: 'bad params', data: { field: 'x' } } },
+    }]);
+});
+
+Deno.test('inspector channel rpc: worker decodes CDP errors', async () => {
+    let received = false;
+    const pipe = new FakePipe();
+    const channel = {
+        send: () => true,
+        waitRecv: () => {},
+        recv: () => {
+            if (received) return null;
+            received = true;
+            return {
+                kind: ChannelRecv.Reply,
+                id: 1,
+                payload: { error: { code: CdpErrorCode.InvalidParams, message: 'bad params', data: { field: 'x' } } },
+            };
+        },
+        stop: () => {},
+    } as unknown as CModuleDebug.DebugChannelWorker;
+    const endpoint = new WorkerEndpoint(pipe as unknown as CModuleWorker.MessagePipe, channel);
+    endpoint.setPaused(true);
+    try {
+        await rejects(endpoint.call('evaluate', { expression: '1' }), (error: unknown) => {
+            return error instanceof CDPError && error.code === CdpErrorCode.InvalidParams
+                && error.message === 'bad params' && error.data && typeof error.data === 'object'
+                && Reflect.get(error.data, 'field') === 'x';
+        });
+    } finally {
+        endpoint.dispose();
+    }
 });
 
 Deno.test('inspector serializer: release object and group are idempotent', () => {

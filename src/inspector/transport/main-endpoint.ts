@@ -2,10 +2,30 @@ import { log } from '../../../cts/src/utils/log';
 import { errMsg } from '../../../cts/src/utils/misc';
 import { isRpcMethod, type RpcMethod, type RpcParams } from '../shared/rpc-contract';
 import { isRecord } from '../shared/cdp';
+import { CDPError, type CdpErrorPayload, formatCdpError } from '../shared/errors';
 import { native, Step, type DebugChannelMain, type StepCode } from '../shared/native';
 import { PipeKind, WorkerEvent } from '../shared/wire';
 
 type Pipe = CModuleWorker.MessagePipe;
+type RpcError = string | CdpErrorPayload;
+
+function isCdpErrorPayload(value: unknown): value is CdpErrorPayload {
+	return isRecord(value) && typeof value.code === 'number' && typeof value.message === 'string';
+}
+
+function encodeRpcError(error: unknown): RpcError {
+	if (error instanceof CDPError) return formatCdpError(error);
+	if (isRecord(error) && typeof error.code === 'number' && typeof error.message === 'string') {
+		const payload: CdpErrorPayload = { code: error.code, message: error.message };
+		if (error.data !== undefined) payload.data = error.data;
+		return payload;
+	}
+	return errMsg(error);
+}
+
+function withoutErrorData(error: CdpErrorPayload): CdpErrorPayload {
+	return { code: error.code, message: error.message };
+}
 
 /** A handler for a single RPC method, strongly typed by its params. */
 export type RpcHandler<M extends RpcMethod> = (params: RpcParams[M]) => unknown | Promise<unknown>;
@@ -64,7 +84,7 @@ export class MainEndpoint {
 			}
 			const id = Reflect.get(req, 'id');
 			const method = Reflect.get(req, 'method');
-			let response: { result?: unknown; error?: string };
+			let response: { result?: unknown; error?: RpcError };
 			if (typeof id !== 'number' || typeof method !== 'string' || !isRpcMethod(method)) {
 				log.debug('debug', () => `channel.service: invalid inspect request, req keys=${Object.keys(req).join(',')}`);
 				response = { error: 'invalid inspect request' };
@@ -75,10 +95,16 @@ export class MainEndpoint {
 						throw new Error(`rpc method ${method} returned a Promise during pause (must be synchronous)`);
 					}
 					response = { result };
-				} catch (error) { response = { error: errMsg(error) }; }
+				} catch (error) { response = { error: encodeRpcError(error) }; }
 			}
 			if (typeof id === 'number') {
-				try { this.dc.reply(id, response); } catch {}
+				try {
+					this.dc.reply(id, response);
+				} catch {
+					if (isCdpErrorPayload(response.error) && response.error.data !== undefined) {
+						try { this.dc.reply(id, { error: withoutErrorData(response.error) }); } catch {}
+					}
+				}
 			}
 		}
 	}
@@ -104,7 +130,16 @@ export class MainEndpoint {
 				this.reply({ kind: PipeKind.RpcRes, id, error: `rpc result for ${method} is not transferable` });
 			});
 		} catch (error) {
-			this.reply({ kind: PipeKind.RpcRes, id, error: errMsg(error) });
+			const responseError = encodeRpcError(error);
+			this.reply({ kind: PipeKind.RpcRes, id, error: responseError }, () => {
+				if (isCdpErrorPayload(responseError) && responseError.data !== undefined) {
+					this.reply({
+						kind: PipeKind.RpcRes,
+						id,
+						error: withoutErrorData(responseError),
+					});
+				}
+			});
 		}
 	}
 

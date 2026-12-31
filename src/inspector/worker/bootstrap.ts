@@ -15,8 +15,10 @@ import {
 	WorkerEvent,
 	type BindingCalledPayload,
 	type ConsolePayload,
+	type DomainEvent,
 	type FetchInterceptPayload,
 	type FetchInterceptCanceledPayload,
+	type HostState,
 	type NetworkEvent,
 	type NetWSEvent,
 	type PipeMsg,
@@ -109,6 +111,38 @@ export function bootstrapDebugWorker(): void {
 	const targetDomain = new TargetDomain(dispatcher, emit)
 	registerProtocolHandlers(dispatcher, endpoint)
 	targetDomain.setEntryUrl(entryUrl)
+	const domainNames = new Map<number, string>()
+	const externalDomainNames = new Set<string>()
+	const applyHostState = (state: HostState): void => {
+		targetDomain.setTarget(state.target ?? null)
+		runtimeDomain.setHostState(state)
+		domainNames.clear()
+		const nextNames = new Set<string>()
+		for (const domain of state.domains) {
+			const installed = dispatcher.registerExternalDomain(domain.name, domain.commands, (command, params, session) => {
+				if (!session?.connectionId) {
+					throw new Error('Application domain command requires an attached CDP connection')
+				}
+				return endpoint.call('domainCommand', {
+					domainId: domain.id,
+					method: command,
+					params,
+					connectionId: session.connectionId,
+					sessionId: session.sessionId,
+					paused: endpoint.isPaused(),
+				})
+			})
+			if (installed) {
+				domainNames.set(domain.id, domain.name)
+				nextNames.add(domain.name)
+			}
+		}
+		for (const name of externalDomainNames) {
+			if (!nextNames.has(name)) dispatcher.unregisterExternalDomain(name)
+		}
+		externalDomainNames.clear()
+		for (const name of nextNames) externalDomainNames.add(name)
+	}
 
 	endpoint.onEvent = (event: WorkerEvent, params: unknown): void => {
 		switch (event) {
@@ -124,7 +158,7 @@ export function bootstrapDebugWorker(): void {
 			}
 			case WorkerEvent.Console: {
 				const payload = params as ConsolePayload
-				consoleDomain.onConsole(payload.method, payload.args, payload.timestamp, payload.callFrames)
+				consoleDomain.onConsole(payload)
 				// Runtime owns its own half of console forwarding: it must be gated on
 				// Runtime.enable and buffered until then. See RuntimeDomain.onConsole.
 				runtimeDomain.onConsole(payload)
@@ -132,7 +166,7 @@ export function bootstrapDebugWorker(): void {
 			}
 			case WorkerEvent.BindingCalled: {
 				const payload = params as BindingCalledPayload
-				runtimeDomain.onBindingCalled(payload.name, payload.payload)
+				runtimeDomain.onBindingCalled(payload.name, payload.payload, payload.executionContextId)
 				break
 			}
 			case WorkerEvent.NetFetch:
@@ -152,6 +186,17 @@ export function bootstrapDebugWorker(): void {
 				fetchDomain.onInterceptCanceled((params as FetchInterceptCanceledPayload).requestId)
 				break
 			}
+			case WorkerEvent.HostState: {
+				if (isRecord(params)) applyHostState(params as unknown as HostState)
+				break
+			}
+			case WorkerEvent.DomainEvent: {
+				if (!isRecord(params)) break
+				const event = params as unknown as DomainEvent
+				const name = domainNames.get(event.domainId)
+				if (name) channel.emitDomainEvent(event.connectionId, name, event)
+				break
+			}
 		}
 	}
 
@@ -159,6 +204,7 @@ export function bootstrapDebugWorker(): void {
 		port: workerData.port,
 		host: workerData.host,
 		entryUrl,
+		getTarget: targetDomain.getTarget.bind(targetDomain),
 		onConnect: (ws) =>
 			handleDevToolsConnection(ws, {
 				channel,

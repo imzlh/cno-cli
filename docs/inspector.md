@@ -117,6 +117,56 @@ Discovery semantics are separate from whether WebSocket attach works. If a test
 or frontend cares about target `type`, `url`, or WebSocket URL shape, inspect
 the worker server and target domain together.
 
+## Application Extensions
+
+The bridge published on `cno.inspector` is also available as `CNO.inspector`.
+An application can provide its own target metadata, execution contexts, and CDP
+domains without accessing the worker or the WebSocket transport directly:
+
+```ts
+const page = CNO.inspector.registerContext({
+  name: 'page',
+  origin: 'https://example.test',
+  evaluate: (expression) => evaluateInPageRealm(expression),
+  remoteObject: (value, group) => serializePageObject(value, group),
+  resolveObject: (objectId) => resolvePageObject(objectId),
+  getProperties: (objectId, options) => getPageProperties(objectId, options),
+  callFunctionOn: (source, objectId, args) => callPageFunction(source, objectId, args),
+  awaitPromise: (objectId) => awaitPagePromise(objectId),
+  releaseObject: (objectId) => releasePageObject(objectId),
+  releaseObjectGroup: (group) => releasePageObjectGroup(group),
+})
+
+const domain = CNO.inspector.registerDomain('PageHost', {
+  getState: () => ({ ready: true }),
+  reload: async ({ hard }) => reloadPage({ hard: hard === true }),
+})
+
+CNO.inspector.setTarget({
+  type: 'page',
+  title: 'Example',
+  url: 'https://example.test/',
+})
+```
+
+Context callbacks execute on the main runtime thread. A context owns its
+`executionContextId` and stable `uniqueContextId`; disposing the returned handle
+emits `Runtime.executionContextDestroyed` and removes buffered console entries.
+The worker rejects unknown or conflicting context selectors instead of routing
+them to the default CNO context.
+
+The application domain handler also executes on the main thread. `emit()` sends
+an event only to the current DevTools connection, and `InspectorSession.isCurrent()`
+must be checked before retaining asynchronous work. Built-in CDP domains cannot
+be replaced by application registrations.
+
+For non-primitive values from another QuickJS `JSContext`, implement
+`remoteObject` and `resolveObject` in the registration. Add `getProperties`,
+`callFunctionOn`, `awaitPromise`, and release callbacks when the page exposes
+those operations.
+CNO does not serialize cross-context objects through the main context's object
+store.
+
 ## Task Re-entry
 
 Prefix flags such as `--inspect-wait` cross command shortcuts such as

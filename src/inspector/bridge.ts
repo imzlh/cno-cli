@@ -1,4 +1,5 @@
 import type { Inspector } from './main/inspector'
+import type { PropertyDescriptor, RemoteObject } from './shared/cdp'
 
 // Published on the evbus `cno.inspector` channel; node:inspector discovers it
 // there. The native module ships with the pinned circu.js core.
@@ -12,12 +13,73 @@ export interface OpenInspectorOptions {
 	wait?: boolean
 }
 
+export interface InspectorTarget {
+	type?: 'node' | 'page'
+	title?: string
+	url?: string
+	description?: string
+}
+
+export interface InspectorContextOptions {
+	name: string
+	uniqueId?: string
+	origin?: string
+	auxData?: Record<string, unknown>
+	evaluate(expression: string, sourceURL?: string): unknown | PromiseLike<unknown>
+	compile?(expression: string, sourceURL?: string): unknown | PromiseLike<unknown>
+	globalLexicalScopeNames?(): string[] | PromiseLike<string[]>
+	remoteObject?(value: unknown, objectGroup?: string): RemoteObject
+	resolveObject?(objectId: string): unknown
+	getProperties?(objectId: string, options?: {
+		ownProperties?: boolean
+		accessorPropertiesOnly?: boolean
+		generatePreview?: boolean
+		objectGroup?: string
+	}): { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] } | PromiseLike<{ result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] }>
+	callFunctionOn?(functionDeclaration: string, objectId: string | undefined, arguments_: unknown[]): unknown | PromiseLike<unknown>
+	awaitPromise?(objectId: string): unknown | PromiseLike<unknown>
+	releaseObject?(objectId: string): void | PromiseLike<void>
+	releaseObjectGroup?(objectGroup: string): void | PromiseLike<void>
+}
+
+export interface InspectorContextHandle {
+	readonly id: number
+	readonly uniqueId: string
+	console(method: string, ...args: unknown[]): void
+	remoteObject(value: unknown, objectGroup?: string): { type: string; objectId?: string }
+	resolveObject(objectId: string): unknown
+	dispose(): void
+}
+
+export interface InspectorSession {
+	readonly sessionId?: string
+	isCurrent(): boolean
+	emit(event: string, params?: Record<string, unknown>): boolean
+}
+
+export type InspectorHandler = (
+	params: Record<string, unknown>,
+	session: InspectorSession,
+) => object | void | PromiseLike<object | void>
+
+export interface InspectorDomainHandle {
+	emit(event: string, params?: Record<string, unknown>, sessionId?: string): boolean
+	dispose(): void
+}
+
 export interface InspectorBridge {
 	open(options?: OpenInspectorOptions): Promise<string>
 	close(): Promise<void>
 	url(): string | undefined
 	waitForDebugger(): Promise<void>
 	isActive(): boolean
+	setTarget(target: InspectorTarget | null): void
+	registerContext(options: InspectorContextOptions): InspectorContextHandle
+	registerDomain(name: string, commands: Record<string, InspectorHandler>, onDetach?: () => void): InspectorDomainHandle
+	readonly ProtocolError: new (code: number, message: string, data?: unknown) => Error & {
+		readonly code: number
+		readonly data?: unknown
+	}
 }
 
 export interface InspectorBridgeInstallOptions {
@@ -31,16 +93,50 @@ export interface InstalledInspectorBridge extends InspectorBridge {
 	dispose(): Promise<void>
 }
 
+interface ContextRegistration {
+	options: InspectorContextOptions
+	handle: InspectorContextHandle | null
+	disposed: boolean
+}
+
+interface DomainRegistration {
+	name: string
+	commands: Record<string, InspectorHandler>
+	onDetach?: () => void
+	handle: InspectorDomainHandle | null
+	disposed: boolean
+}
+
 export function installInspectorBridge(options: InspectorBridgeInstallOptions): InstalledInspectorBridge {
 	let opening: Promise<Inspector> | null = null
 	let closing: Promise<void> | null = null
 	let disposed = false
 	let localInspector: Inspector | null = null
+	const contexts: ContextRegistration[] = []
+	const domains: DomainRegistration[] = []
+	let pendingTarget: InspectorTarget | null = null
 
 	const current = (): Inspector | null => options.getCurrentInspector ? options.getCurrentInspector() : localInspector
 	const publish = (inspector: Inspector | null): void => {
 		localInspector = inspector
 		options.setCurrentInspector?.(inspector)
+	}
+
+	const mountRegistrations = (inspector: Inspector): void => {
+		if (pendingTarget) inspector.setTarget(pendingTarget)
+		for (const entry of contexts) {
+			if (!entry.disposed && !entry.handle) entry.handle = inspector.registerContext(entry.options)
+		}
+		for (const entry of domains) {
+			if (!entry.disposed && !entry.handle) {
+				entry.handle = inspector.registerDomain(entry.name, entry.commands, entry.onDetach)
+			}
+		}
+	}
+
+	const unmountRegistrations = (): void => {
+		for (const entry of contexts) entry.handle = null
+		for (const entry of domains) entry.handle = null
 	}
 
 	const ensureOpen = async (openOptions: OpenInspectorOptions = {}): Promise<Inspector> => {
@@ -66,10 +162,12 @@ export function installInspectorBridge(options: InspectorBridgeInstallOptions): 
 			try {
 				await inspector.attach()
 				if (disposed || closing || current() !== inspector) throw new Error('Inspector bridge is closed')
+				mountRegistrations(inspector)
 				options.onOpen?.(inspector)
 				return inspector
 			} catch (error) {
 				try { await inspector.detach() } catch { /* preserve the attach failure */ }
+				unmountRegistrations()
 				if (current() === inspector) publish(null)
 				throw error
 			}
@@ -87,10 +185,27 @@ export function installInspectorBridge(options: InspectorBridgeInstallOptions): 
 			try { await inspector?.detach() }
 			finally {
 				try { await pending } catch { /* opening owns its failure */ }
+				unmountRegistrations()
 				if (current() === inspector) publish(null)
 			}
 		})().finally(() => { closing = null })
 		return closing
+	}
+
+	const requireContextHandle = (entry: ContextRegistration): InspectorContextHandle => {
+		if (disposed || entry.disposed) throw new Error('Inspector bridge is closed')
+		const inspector = current()
+		if (inspector && !entry.handle) entry.handle = inspector.registerContext(entry.options)
+		if (!entry.handle) throw new Error('Inspector is not active')
+		return entry.handle
+	}
+
+	const requireDomainHandle = (entry: DomainRegistration): InspectorDomainHandle => {
+		if (disposed || entry.disposed) throw new Error('Inspector bridge is closed')
+		const inspector = current()
+		if (inspector && !entry.handle) entry.handle = inspector.registerDomain(entry.name, entry.commands, entry.onDetach)
+		if (!entry.handle) throw new Error('Inspector is not active')
+		return entry.handle
 	}
 
 	const bridge: InstalledInspectorBridge = {
@@ -102,6 +217,8 @@ export function installInspectorBridge(options: InspectorBridgeInstallOptions): 
 		close,
 		dispose(): Promise<void> {
 			disposed = true
+			for (const entry of contexts) entry.disposed = true
+			for (const entry of domains) entry.disposed = true
 			if (evbus.get(INSPECTOR_NAMESPACE, INSPECTOR_BRIDGE_KEY) === bridge) {
 				evbus.delete(INSPECTOR_NAMESPACE, INSPECTOR_BRIDGE_KEY)
 			}
@@ -116,6 +233,68 @@ export function installInspectorBridge(options: InspectorBridgeInstallOptions): 
 		},
 		isActive(): boolean {
 			return current() != null
+		},
+		setTarget(target: InspectorTarget | null): void {
+			if (disposed) throw new Error('Inspector bridge is closed')
+			pendingTarget = target ? { ...target } : null
+			current()?.setTarget(pendingTarget)
+		},
+		registerContext(contextOptions: InspectorContextOptions): InspectorContextHandle {
+			if (disposed) throw new Error('Inspector bridge is closed')
+			const entry: ContextRegistration = { options: contextOptions, handle: null, disposed: false }
+			contexts.push(entry)
+			const mounted = current()
+			if (mounted) entry.handle = mounted.registerContext(contextOptions)
+			return {
+				get id() { return requireContextHandle(entry).id },
+				get uniqueId() { return requireContextHandle(entry).uniqueId },
+				console(method: string, ...args: unknown[]): void {
+					const handle = requireContextHandle(entry)
+					handle.console(method, ...args)
+				},
+				remoteObject(value: unknown, objectGroup?: string) {
+					return requireContextHandle(entry).remoteObject(value, objectGroup)
+				},
+				resolveObject(objectId: string): unknown {
+					return requireContextHandle(entry).resolveObject(objectId)
+				},
+				dispose(): void {
+					if (entry.disposed) return
+					entry.disposed = true
+					entry.handle?.dispose()
+					entry.handle = null
+					const index = contexts.indexOf(entry)
+					if (index >= 0) contexts.splice(index, 1)
+				},
+			}
+		},
+		registerDomain(name: string, commands: Record<string, InspectorHandler>, onDetach?: () => void): InspectorDomainHandle {
+			if (disposed) throw new Error('Inspector bridge is closed')
+			if (!name || name.includes('.')) throw new TypeError('Inspector domain name must be a non-empty identifier')
+			const entry: DomainRegistration = { name, commands, onDetach, handle: null, disposed: false }
+			domains.push(entry)
+			const mounted = current()
+			if (mounted) entry.handle = mounted.registerDomain(name, commands, onDetach)
+			return {
+				emit(event: string, params?: Record<string, unknown>, sessionId?: string): boolean {
+					if (entry.disposed) return false
+					return entry.handle?.emit(event, params, sessionId) ?? false
+				},
+				dispose(): void {
+					if (entry.disposed) return
+					entry.disposed = true
+					entry.handle?.dispose()
+					entry.handle = null
+					const index = domains.indexOf(entry)
+					if (index >= 0) domains.splice(index, 1)
+				},
+			}
+		},
+		ProtocolError: class ProtocolError extends Error {
+			readonly name = 'ProtocolError'
+			constructor(readonly code: number, message: string, readonly data?: unknown) {
+				super(message)
+			}
 		},
 	}
 	evbus.set(INSPECTOR_NAMESPACE, INSPECTOR_BRIDGE_KEY, bridge)

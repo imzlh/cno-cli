@@ -3,13 +3,26 @@
 import { log } from '../../../cts/src/utils/log'
 import { errMsg } from '../../../cts/src/utils/misc'
 import type { ModuleInfo } from '../../../cts/src/types'
+import { CDPError, CdpErrorCode } from '../shared/errors'
+import type { ContextSelector } from '../shared/rpc-contract'
 import { type DebugChannelMain, native } from '../shared/native'
+import { WorkerEvent, type ConsolePayload, type DomainEvent, type ExecutionContextDescription, type HostState } from '../shared/wire'
+import type {
+	InspectorContextHandle,
+	InspectorContextOptions,
+	InspectorDomainHandle,
+	InspectorHandler,
+	InspectorSession,
+	InspectorTarget,
+} from '../bridge'
 import { MainEndpoint } from '../transport/main-endpoint'
 import { Evaluator } from './evaluator'
 import { Hooks } from './hooks'
 import { PauseController } from './pause-controller'
 import { Serializer } from './remote-object'
 import { createRpcHandlers } from './rpc-handlers'
+import { InspectorContextRegistry, type InspectorContextRecord } from './context-registry'
+import { primitiveRemoteObject, type RemoteObject } from '../shared/cdp'
 
 const worker = import.meta.use('worker')
 const console = import.meta.use('console')
@@ -38,6 +51,27 @@ export interface InspectorOptions {
 	waitForClient?: boolean
 }
 
+interface DomainRecord {
+	id: number
+	name: string
+	commands: Record<string, InspectorHandler>
+	onDetach?: () => void
+	disposed: boolean
+}
+
+const DEFAULT_CONTEXT: ExecutionContextDescription = {
+	id: 1,
+	uniqueId: '1',
+	origin: '',
+	name: 'cno',
+	auxData: { isDefault: true },
+}
+
+const BUILTIN_DOMAINS = new Set([
+	'Runtime', 'Debugger', 'Console', 'Network', 'Fetch', 'Target', 'Schema',
+	'Log', 'Profiler', 'HeapProfiler', 'CNO',
+])
+
 export class Inspector {
 	private readonly port: number
 	private readonly host: string
@@ -49,6 +83,14 @@ export class Inspector {
 	private worker: CModuleWorker.Worker | null = null
 	private serializer: Serializer | null = null
 	private hooks: Hooks | null = null
+	private endpoint: MainEndpoint | null = null
+	private readonly contextRegistry = new InspectorContextRegistry()
+	private readonly domains = new Map<number, DomainRecord>()
+	private nextDomainId = 1
+	private target: InspectorTarget | null = null
+	private connectionId = 0
+	private nextConnectionId = 1
+	private readonly contextConsoleBacklog = new Map<number, ConsolePayload[]>()
 
 	/** Live DevTools connection state — read by the pause controller. */
 	private connected = false
@@ -76,6 +118,188 @@ export class Inspector {
 		this.entryFile = opts.entryFile
 		this.breakOnStart = opts.breakOnStart ?? false
 		this.waitForClient = opts.waitForClient ?? false
+	}
+
+	/** Register an application owned JS realm for Runtime executionContext APIs. */
+	registerContext(options: InspectorContextOptions): InspectorContextHandle {
+		if (!options || typeof options.name !== 'string' || typeof options.evaluate !== 'function') {
+			throw new TypeError('Inspector context requires a name and evaluate callback')
+		}
+		const record = this.contextRegistry.register({
+			name: options.name,
+			origin: options.origin ?? '',
+			auxData: options.auxData ?? {},
+			evaluate: options.evaluate,
+			compile: options.compile,
+			globalLexicalScopeNames: options.globalLexicalScopeNames,
+			remoteObject: options.remoteObject,
+			resolveObject: options.resolveObject,
+			getProperties: options.getProperties,
+			callFunctionOn: options.callFunctionOn,
+			awaitPromise: options.awaitPromise,
+		}, options.uniqueId)
+		const handle: InspectorContextHandle = {
+			get id() { return record.id },
+			get uniqueId() { return record.uniqueId },
+			console: (method, ...args) => this.emitContextConsole(record, method, args),
+			remoteObject: (value, objectGroup) => this.serializeContextValue(record, value, objectGroup),
+			resolveObject: (objectId) => this.resolveContextObject(record, objectId),
+			dispose: () => {
+				record.dispose()
+				this.contextConsoleBacklog.delete(record.id)
+				this.emitHostState()
+			},
+		}
+		this.emitHostState()
+		return handle
+	}
+
+	/** Register a host supplied CDP domain. Handlers execute on the main thread. */
+	registerDomain(name: string, commands: Record<string, InspectorHandler>, onDetach?: () => void): InspectorDomainHandle {
+		if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) {
+			throw new TypeError('Inspector domain name must be an identifier')
+		}
+		if (BUILTIN_DOMAINS.has(name)) throw new Error('Inspector domain is reserved: ' + name)
+		if ([...this.domains.values()].some((domain) => domain.name === name && !domain.disposed)) {
+			throw new Error('Inspector domain is already registered: ' + name)
+		}
+		for (const command of Object.keys(commands)) {
+			if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(command) || typeof commands[command] !== 'function') {
+				throw new TypeError('Inspector domain command is invalid: ' + command)
+			}
+		}
+		const record: DomainRecord = { id: this.nextDomainId++, name, commands: { ...commands }, onDetach, disposed: false }
+		this.domains.set(record.id, record)
+		this.emitHostState()
+		return {
+			emit: (event, params, sessionId) => this.emitDomainEvent(record, event, params, sessionId),
+			dispose: () => {
+				if (record.disposed) return
+				record.disposed = true
+					try { record.onDetach?.() } catch { /* application cleanup is isolated */ }
+				this.domains.delete(record.id)
+				this.emitHostState()
+			},
+		}
+	}
+
+	setTarget(target: InspectorTarget | null): void {
+		this.target = target ? { ...target } : null
+		this.emitHostState()
+	}
+
+	getTarget(): InspectorTarget | null {
+		return this.target ? { ...this.target } : null
+	}
+
+	getExecutionContexts(): ExecutionContextDescription[] {
+		return [DEFAULT_CONTEXT, ...this.contextRegistry.list()]
+	}
+
+	selectContext(selector: ContextSelector = {}): InspectorContextRecord | null {
+		return this.contextRegistry.select(selector)
+	}
+
+	getDomains(): Array<{ name: string; id: number; commands: string[] }> {
+		return [...this.domains.values()]
+			.filter((domain) => !domain.disposed)
+			.map((domain) => ({ name: domain.name, id: domain.id, commands: Object.keys(domain.commands) }))
+	}
+
+	async dispatchDomainCommand(
+		domainId: number,
+		method: string,
+		params: Record<string, unknown>,
+		connectionId: number,
+		sessionId?: string,
+	): Promise<unknown> {
+		const domain = this.domains.get(domainId)
+		if (!domain || domain.disposed) throw new CDPError(CdpErrorCode.MethodNotFound, 'Unknown inspector domain: ' + domainId)
+		if (!this.connected || connectionId !== this.connectionId) {
+			throw new CDPError(CdpErrorCode.ServerError, 'Inspector session is no longer current')
+		}
+		const handler = Object.prototype.hasOwnProperty.call(domain.commands, method) ? domain.commands[method] : undefined
+		if (typeof handler !== 'function') throw new CDPError(CdpErrorCode.MethodNotFound, 'Unknown CDP method: ' + domain.name + '.' + method)
+		const session: InspectorSession = {
+			sessionId,
+			isCurrent: () => this.connectionId === connectionId && this.connected,
+			emit: (event, eventParams) => this.emitDomainEvent(domain, event, eventParams, sessionId, connectionId),
+		}
+		return (await handler(params, session)) ?? {}
+	}
+
+	private hostState(): HostState {
+		return {
+			target: this.getTarget(),
+			contexts: this.getExecutionContexts(),
+			domains: this.getDomains(),
+		}
+	}
+
+	private emitHostState(): void {
+		if (!this.endpoint) return
+		try { this.endpoint.emit(WorkerEvent.HostState, this.hostState()) } catch { /* worker may be stopping */ }
+	}
+
+	private emitContextConsole(record: InspectorContextRecord, method: string, values: unknown[]): void {
+		if (!this.contextRegistry.isLive(record.id)) return
+		const args = values.map((value) => this.serializeContextValue(record, value, 'console'))
+		const payload: ConsolePayload = {
+			executionContextId: record.id,
+			method,
+			args,
+			timestamp: Date.now(),
+		}
+		if (!this.endpoint) {
+			const backlog = this.contextConsoleBacklog.get(record.id) ?? []
+			backlog.push(payload)
+			if (backlog.length > 300) backlog.shift()
+			this.contextConsoleBacklog.set(record.id, backlog)
+			return
+		}
+		try { this.endpoint.emit(WorkerEvent.Console, payload) } catch { /* worker may be stopping */ }
+	}
+
+	private flushContextConsole(): void {
+		if (!this.endpoint) return
+		for (const backlog of this.contextConsoleBacklog.values()) {
+			for (const payload of backlog) {
+				try { this.endpoint.emit(WorkerEvent.Console, payload) } catch { return }
+			}
+		}
+		this.contextConsoleBacklog.clear()
+	}
+
+	private serializeContextValue(record: InspectorContextRecord, value: unknown, objectGroup = 'runtime'): RemoteObject {
+		const custom = record.remoteObject?.(value, objectGroup)
+		if (custom) return this.contextRegistry.trackObject(record, custom, objectGroup)
+		return primitiveRemoteObject(value) ?? { type: 'object', description: String(value) }
+	}
+
+	private resolveContextObject(record: InspectorContextRecord, objectId: string): unknown {
+		if (!this.contextRegistry.isLive(record.id)) return undefined
+		const custom = record.resolveObject?.(objectId)
+		if (custom !== undefined) return custom
+		return this.serializer?.resolve(objectId)
+	}
+
+	private emitDomainEvent(
+		record: DomainRecord,
+		event: string,
+		params: Record<string, unknown> | undefined,
+		sessionId?: string,
+		connectionId = this.connectionId,
+	): boolean {
+		if (record.disposed || !this.endpoint || !this.connected || connectionId === 0 || connectionId !== this.connectionId) return false
+		const payload: DomainEvent = {
+			connectionId,
+			sessionId,
+			domainId: record.id,
+			method: event,
+			params: params ?? {},
+		}
+		try { return this.endpoint.emit(WorkerEvent.DomainEvent, payload) }
+		catch { return false }
 	}
 
 	async attach(): Promise<void> {
@@ -133,8 +357,9 @@ export class Inspector {
 					if (isCurrent()) this.handleWorkerClosed(generation, debugWorker!)
 				},
 			})
+			this.endpoint = endpoint
 			const serializer = new Serializer()
-			const evaluator = new Evaluator(serializer)
+			const evaluator = new Evaluator(serializer, this.contextRegistry)
 			const hooks = new Hooks(endpoint, serializer)
 			const pause = new PauseController(endpoint, serializer, () => this.connected, (file) => hooks.frameLocationFor(file))
 			this.serializer = serializer
@@ -147,8 +372,15 @@ export class Inspector {
 					if (this.readyReject === readyReject) this.readyReject = null
 					return {}
 				},
-				setConnected: ({ connected }) => {
+				setConnected: ({ connected, connectionId }) => {
 					if (!isCurrent()) return {}
+					if (!connected && connectionId !== undefined && connectionId !== this.connectionId) return {}
+					const wasConnected = this.connected
+					if (connected) {
+						this.connectionId = connectionId ?? this.nextConnectionId++
+					} else if (connectionId === undefined || connectionId === this.connectionId) {
+						this.connectionId = 0
+					}
 					this.connected = connected
 					if (connected) {
 						this.everConnected = true
@@ -157,6 +389,11 @@ export class Inspector {
 						this.connectedWaiters.clear()
 					}
 					if (!connected) {
+						if (wasConnected) {
+							for (const domain of this.domains.values()) {
+								try { domain.onDetach?.() } catch { /* application cleanup is isolated */ }
+							}
+						}
 						this.runtimeReady = false
 						const error = new Error('DevTools client disconnected before the debugger became ready')
 						if (this.everConnected) this.disconnectError = error
@@ -166,6 +403,13 @@ export class Inspector {
 					}
 					return {}
 				},
+				domainCommand: (q) => this.dispatchDomainCommand(
+					q.domainId,
+					q.method,
+					q.params,
+					q.connectionId,
+					q.sessionId,
+				),
 				runtimeReady: () => {
 					if (!isCurrent()) return {}
 					this.runtimeReady = true
@@ -181,10 +425,13 @@ export class Inspector {
 					void this.beginStop(generation, debugWorker, workerError)
 					return {}
 				},
-				...createRpcHandlers(serializer, evaluator, hooks, pause),
+				...createRpcHandlers(serializer, evaluator, hooks, pause, this.contextRegistry),
 			})
+			this.emitHostState()
 			this.inspectorUrl = (await ready).wsUrl
 			if (!isCurrent()) throw new Error('Inspector stopped while waiting for worker ready')
+			this.emitHostState()
+			this.flushContextConsole()
 			console.info(`Debugger listening on ${this.inspectorUrl}`)
 			console.info(`Visit chrome://inspect to connect to the debugger.`)
 			if (!isLoopbackHost(this.host)) {
@@ -343,7 +590,13 @@ export class Inspector {
 			this.state = 'stopping'
 			this.stopInfrastructure()
 			this.rejectWaiters(error)
+			if (this.connected) {
+				for (const domain of this.domains.values()) {
+					try { domain.onDetach?.() } catch { /* application cleanup is isolated */ }
+				}
+			}
 			this.connected = false
+			this.connectionId = 0
 			this.runtimeReady = false
 			this.inspectorUrl = ''
 			this.scriptInitHook = undefined
@@ -388,12 +641,14 @@ export class Inspector {
 	private reset(generation: number, debugWorker: CModuleWorker.Worker | null): void {
 		if (generation !== this.generation || (debugWorker !== null && this.worker !== debugWorker)) return
 		this.worker = null
+		this.endpoint = null
 		this.dc = null
 		this.serializer = null
 		this.hooks = null
 		const terminationError = new Error('Inspector stopped before the requested state was reached')
 		this.rejectWaiters(terminationError)
 		this.connected = false
+		this.connectionId = 0
 		this.runtimeReady = false
 		this.state = 'idle'
 		this.disconnectError = null

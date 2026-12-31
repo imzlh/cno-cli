@@ -130,7 +130,7 @@ Deno.test('console forward: the level mapping is preserved', async () => {
 Deno.test('console forward: independent subscriptions discard shared history without disabling live output', async () => {
     const { domain: runtime, consoleDomain, dispatcher, events, calls } = newRuntime();
     const publish = (payload: ConsolePayload) => {
-        consoleDomain.onConsole(payload.method, payload.args, payload.timestamp, payload.callFrames);
+        consoleDomain.onConsole(payload);
         runtime.onConsole(payload);
     };
     publish({ method: 'log', args: [{ type: 'object', objectId: 'obj:discarded' }], timestamp: 0 });
@@ -156,4 +156,22 @@ Deno.test('console forward: independent subscriptions discard shared history wit
     deepStrictEqual(calls, Array.from({ length: 2 }, () => ({
         method: 'releaseObjectGroup', params: { objectGroup: 'console' },
     })));
+});
+
+Deno.test('console forward: dropped contexts cannot replay stale object handles', async () => {
+    const { consoleDomain, dispatcher, events } = newRuntime();
+    const write = (executionContextId?: number) => consoleDomain.onConsole({
+        method: 'log', timestamp: 1, executionContextId,
+        args: [{ type: 'object', objectId: `obj:${executionContextId ?? 1}` }],
+    });
+    write();
+    write(2);
+    write(3);
+    consoleDomain.clearContext(2);
+    await dispatcher.dispatch('Console.enable', {});
+    write(4);
+    deepStrictEqual(events.map(({ params }) => {
+        const message = params.message as { executionContextId: number; parameters: Array<{ objectId: string }> };
+        return [message.executionContextId, message.parameters[0].objectId];
+    }), [[1, 'obj:1'], [3, 'obj:3'], [4, 'obj:4']]);
 });

@@ -10,6 +10,7 @@ import type {
 } from '../shared/cdp'
 import type { RpcParams } from '../shared/rpc-contract'
 import type { Serializer } from './remote-object'
+import type { InspectorContextRecord, InspectorContextRegistry } from './context-registry'
 
 const engine = import.meta.use('engine')
 const nativeConsole = import.meta.use('console')
@@ -37,15 +38,25 @@ async function evalWithCompletion(expression: string, sourceURL = '<devtools>'):
 }
 
 export class Evaluator {
-	private readonly compiledScripts = new Map<string, { mod: CModuleEngine.Module; persist: boolean }>()
+	private readonly compiledScripts = new Map<string, {
+		mod?: CModuleEngine.Module
+		run?: () => unknown | PromiseLike<unknown>
+		context?: InspectorContextRecord
+		persist: boolean
+	}>()
 	/** CDP never releases scripts, so bound the number of pinned engine modules. */
 	private static readonly MAX_COMPILED_SCRIPTS = 256
 
-	constructor(private readonly serializer: Serializer) {}
+	constructor(
+		private readonly serializer: Serializer,
+		private readonly contexts?: InspectorContextRegistry,
+	) {}
 
 	/** Synchronous evaluate — the paused service loop rejects Promises. */
 	evaluateSync(q: RpcParams['evaluate']): EvaluateResponse {
 		const group = q.objectGroup ?? 'backtrace'
+		const context = this.contexts?.select(q)
+		if (context) return this.evaluateContextSync(context, q, group)
 		try {
 			const level = Number(q.callFrameId ?? 0) || 0
 			// FrameOffset.PausedEval: service loop + evaluateSync (see shared/native).
@@ -58,6 +69,8 @@ export class Evaluator {
 
 	async evaluate(q: RpcParams['evaluate']): Promise<EvaluateResponse> {
 		const group = q.objectGroup ?? 'runtime'
+		const context = this.contexts?.select(q)
+		if (context) return this.evaluateContext(context, q, group)
 		try {
 			let val = (await evalWithCompletion(q.expression)).value
 			if (q.awaitPromise && isThenable(val)) val = await val
@@ -69,6 +82,29 @@ export class Evaluator {
 
 	async callFunctionOn(q: RpcParams['callFunctionOn']): Promise<EvaluateResponse> {
 		const group = q.objectGroup ?? this.groupFromObject(q.objectId) ?? 'runtime'
+		const selectedContext = this.contexts?.select(q)
+		const objectContext = q.objectId ? this.contexts?.contextForObject(q.objectId) : null
+		if (selectedContext && objectContext && selectedContext !== objectContext) {
+			return this.errorResult(new Error('objectId belongs to another execution context'), selectedContext.id)
+		}
+		if (q.objectId && selectedContext && !objectContext) {
+			return this.errorResult(new Error('objectId belongs to the default execution context'), selectedContext.id)
+		}
+		if (q.objectId && !selectedContext && this.hasContextSelector(q) && objectContext) {
+			return this.errorResult(new Error('objectId belongs to another execution context'), objectContext.id)
+		}
+		const context = selectedContext ?? objectContext
+		if (context) {
+			if (!context.callFunctionOn) return this.errorResult(new Error('callFunctionOn is not supported by this execution context'), context.id, context)
+			try {
+				const args = (q.arguments ?? []).map((argument) => this.resolveContextArgument(context, argument))
+				let value = await context.callFunctionOn(q.functionDeclaration, q.objectId, args)
+				if (q.awaitPromise && isThenable(value)) value = await value
+				return this.contextResult(context, value, group, q)
+			} catch (error) {
+				return this.errorResult(error, context.id, context)
+			}
+		}
 		try {
 			const target = this.resolveReceiver(q.objectId)
 			const args = (q.arguments ?? []).map((a) => this.resolveArgument(a))
@@ -84,6 +120,29 @@ export class Evaluator {
 
 	callFunctionOnSync(q: RpcParams['callFunctionOn']): EvaluateResponse {
 		const group = q.objectGroup ?? this.groupFromObject(q.objectId) ?? 'runtime'
+		const selectedContext = this.contexts?.select(q)
+		const objectContext = q.objectId ? this.contexts?.contextForObject(q.objectId) : null
+		if (selectedContext && objectContext && selectedContext !== objectContext) {
+			return this.errorResult(new Error('objectId belongs to another execution context'), selectedContext.id)
+		}
+		if (q.objectId && selectedContext && !objectContext) {
+			return this.errorResult(new Error('objectId belongs to the default execution context'), selectedContext.id)
+		}
+		if (q.objectId && !selectedContext && this.hasContextSelector(q) && objectContext) {
+			return this.errorResult(new Error('objectId belongs to another execution context'), objectContext.id)
+		}
+		const context = selectedContext ?? objectContext
+		if (context) {
+			if (!context.callFunctionOn) return this.errorResult(new Error('callFunctionOn is not supported while paused in a registered execution context'), context.id, context)
+			try {
+				const args = (q.arguments ?? []).map((argument) => this.resolveContextArgument(context, argument))
+				const value = context.callFunctionOn(q.functionDeclaration, q.objectId, args)
+				if (isThenable(value)) throw new Error('Cannot await an asynchronous execution context while paused')
+				return this.contextResult(context, value, group, q)
+			} catch (error) {
+				return this.errorResult(error, context.id, context)
+			}
+		}
 		try {
 			const target = this.resolveReceiver(q.objectId)
 			const args = (q.arguments ?? []).map((a) => this.resolveArgument(a))
@@ -99,6 +158,16 @@ export class Evaluator {
 
 	async awaitPromise(q: RpcParams['awaitPromise']): Promise<EvaluateResponse> {
 		const group = q.objectGroup ?? this.groupFromObject(q.promiseObjectId) ?? 'runtime'
+		const context = this.contexts?.contextForObject(q.promiseObjectId)
+		if (context) {
+			if (!context.awaitPromise) return this.errorResult(new Error('awaitPromise is not supported by this execution context'), context.id, context)
+			try {
+				const value = await context.awaitPromise(q.promiseObjectId)
+				return this.contextResult(context, value, group, q)
+			} catch (error) {
+				return this.errorResult(error, context.id, context)
+			}
+		}
 		try {
 			const promise = this.serializer.resolve(q.promiseObjectId)
 			if (!isThenable(promise)) {
@@ -119,6 +188,10 @@ export class Evaluator {
 		return objectId ? this.serializer.groupOf(objectId) : undefined
 	}
 
+	private hasContextSelector(q: { contextId?: number; uniqueContextId?: string }): boolean {
+		return q.contextId !== undefined || q.uniqueContextId !== undefined
+	}
+
 	/**
 	 * An unknown objectId is an error, as node answers. `has()` distinguishes
 	 * "not in the store" from "stored value IS undefined".
@@ -131,8 +204,24 @@ export class Evaluator {
 		return this.serializer.resolve(objectId)
 	}
 
-	compileScript(q: RpcParams['compileScript']): CompileScriptResponse {
+	async compileScript(q: RpcParams['compileScript']): Promise<CompileScriptResponse> {
 		const sourceURL = q.sourceURL || '<compiled>'
+		const context = this.contexts?.select(q)
+		if (context) {
+			if (!context.compile) return { exceptionDetails: compileError(new Error('compileScript is not supported by this execution context'), context.id) }
+			try {
+				const compiled = await context.compile(q.expression, sourceURL)
+				const run = typeof compiled === 'function'
+					? () => Reflect.apply(compiled, undefined, [])
+					: () => compiled
+				const scriptId = 'script:' + (++nextCompiledScriptId)
+				this.evictCompiledScript()
+				this.compiledScripts.set(scriptId, { run, context, persist: !!q.persistScript })
+				return { scriptId }
+			} catch (error) {
+				return { exceptionDetails: compileError(error, context.id) }
+			}
+		}
 		try {
 			// The completion value must be reachable after eval(); a statement body
 			// fails to compile, which is accepted (DevTools uses Runtime.evaluate).
@@ -155,8 +244,28 @@ export class Evaluator {
 	async runScript(q: RpcParams['runScript']): Promise<EvaluateResponse> {
 		const group = q.objectGroup ?? 'runtime'
 		const entry = this.compiledScripts.get(q.scriptId)
+		const selectedContext = this.contexts?.select(q)
+		if (entry?.context && this.hasContextSelector(q) && entry.context !== selectedContext) {
+			return this.errorResult(
+				new Error('script belongs to another execution context'),
+				selectedContext?.id ?? entry.context.id,
+			)
+		}
+		if (!entry?.context && selectedContext) {
+			return this.errorResult(new Error('script belongs to the default execution context'), selectedContext.id)
+		}
+		if (entry?.context && !this.contexts?.isLive(entry.context.id)) {
+			return this.errorResult(new Error('execution context for script is gone'), entry.context.id)
+		}
 		if (!entry) return this.errorResult(new Error(`unknown scriptId: ${q.scriptId}`))
 		try {
+			if (entry.run) {
+				let val = await entry.run()
+				if (q.awaitPromise && isThenable(val)) val = await val
+				if (!entry.persist) this.compiledScripts.delete(q.scriptId)
+				return this.contextResult(entry.context!, val, group, q)
+			}
+			if (!entry.mod) return this.errorResult(new Error('compiled script has no executable body'))
 			// No evalTracked: this raw engine.Module is not in esmCache, so nothing
 			// can re-enter it mid-evaluation.
 			await entry.mod.eval()
@@ -167,11 +276,13 @@ export class Evaluator {
 			if (!entry.persist) this.compiledScripts.delete(q.scriptId)
 			return this.result(val, group, q)
 		} catch (e) {
-			return this.errorResult(e)
+			return this.errorResult(e, entry.context?.id, entry.context)
 		}
 	}
 
 	runScriptSync(q: RpcParams['runScript']): EvaluateResponse {
+		const context = this.contexts?.select(q)
+		if (context) return this.errorResult(new Error('runScript is not supported while paused in a registered execution context'), context.id, context)
 		return this.errorResult(new Error(`Cannot run script while paused: ${q.scriptId}`))
 	}
 
@@ -198,14 +309,90 @@ export class Evaluator {
 		return a.value
 	}
 
-	private errorResult(e: unknown): EvaluateResponse {
+	private resolveContextArgument(context: InspectorContextRecord, argument: RpcCallArgument): unknown {
+		if (argument.objectId) {
+			if (!context.resolveObject) throw new Error('objectId arguments require resolveObject in this execution context')
+			return context.resolveObject(argument.objectId)
+		}
+		if (argument.unserializableValue !== undefined) {
+			const value = argument.unserializableValue
+			if (value === 'Infinity') return Infinity
+			if (value === '-Infinity') return -Infinity
+			if (value === '-0') return -0
+			if (value === 'NaN') return NaN
+			if (value.endsWith('n')) return BigInt(value.slice(0, -1))
+			throw new Error('Unknown unserializableValue: ' + value)
+		}
+		return argument.value
+	}
+
+	private errorResult(e: unknown, executionContextId?: number, context?: InspectorContextRecord): EvaluateResponse {
 		const message = exceptionMessage(e)
 		const thrown = Error.isError(e) ? e : new Error(message)
-		const exception = this.serializer.serialize(thrown, 'runtime', { preview: true })
+		let exception
+		try {
+			exception = context?.remoteObject
+			? this.contexts!.trackObject(context, context.remoteObject(thrown, 'runtime'), 'runtime')
+				: this.serializer.serialize(thrown, 'runtime', { preview: true })
+		} catch {
+			exception = this.serializer.serialize(new Error(message), 'runtime', { preview: true })
+		}
 		return {
 			result: exception,
-			exceptionDetails: { text: message, exceptionId: 1, lineNumber: 0, columnNumber: 0, exception },
+			exceptionDetails: { executionContextId, text: message, exceptionId: 1, lineNumber: 0, columnNumber: 0, exception },
 		}
+	}
+
+	private evaluateContextSync(
+		context: InspectorContextRecord,
+		q: RpcParams['evaluate'],
+		group: string,
+	): EvaluateResponse {
+		try {
+			const value = context.evaluate(q.expression, '<devtools>')
+			if (isThenable(value)) throw new Error('Cannot await an asynchronous execution context while paused')
+			return this.contextResult(context, value, group, q)
+		} catch (error) {
+			return this.errorResult(error, context.id, context)
+		}
+	}
+
+	private async evaluateContext(
+		context: InspectorContextRecord,
+		q: RpcParams['evaluate'],
+		group: string,
+	): Promise<EvaluateResponse> {
+		try {
+			let value = await context.evaluate(q.expression, '<devtools>')
+			if (q.awaitPromise && isThenable(value)) value = await value
+			return this.contextResult(context, value, group, q)
+		} catch (error) {
+			return this.errorResult(error, context.id, context)
+		}
+	}
+
+	private contextResult(
+		context: InspectorContextRecord,
+		value: unknown,
+		group: string,
+		options: { returnByValue?: boolean; generatePreview?: boolean },
+	): EvaluateResponse {
+		const result = options.returnByValue
+			? primitiveRemoteObject(value) ?? { type: 'object', value: jsonSafeValue(value) }
+			: this.contexts!.trackObject(
+				context,
+				context.remoteObject
+					? context.remoteObject(value, group)
+					: primitiveRemoteObject(value) ?? { type: 'object', description: safeString(value) },
+				group,
+			)
+		return { result }
+	}
+
+	private evictCompiledScript(): void {
+		if (this.compiledScripts.size < Evaluator.MAX_COMPILED_SCRIPTS) return
+		const oldest = this.compiledScripts.keys().next().value
+		if (oldest !== undefined) this.compiledScripts.delete(oldest)
 	}
 
 	private result(
@@ -263,10 +450,10 @@ function exceptionMessage(value: unknown): string {
 	return safeString(value)
 }
 
-function compileError(e: unknown): ExceptionDetails {
+function compileError(e: unknown, executionContextId?: number): ExceptionDetails {
 	const message = exceptionMessage(e)
 	// Match common error formats: "at line:col", "SyntaxError at :line:col", "file:line:col"
 	const m = message.match(/:(\d+)(?::\d+)?(?:\s|$)/)
 	const lineNumber = m ? Number(m[1]) : 0
-	return { text: message, exceptionId: 1, lineNumber, columnNumber: 0 }
+	return { executionContextId, text: message, exceptionId: 1, lineNumber, columnNumber: 0 }
 }

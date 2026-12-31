@@ -1,6 +1,5 @@
-/** Target CDP domain (worker); cno exposes one fixed target. */
-
 import { isRecord, parseCDPMessage, type CDPMessage } from '../shared/cdp'
+import type { TargetMetadata } from '../shared/wire'
 import {
 	CDPError,
 	CdpErrorCode,
@@ -13,14 +12,16 @@ import { optionalString, requiredString } from './params'
 
 const TARGET_ID = 'cno-debug-1'
 const SESSION_ID = 'cno-session-1'
-const TARGET_TYPE = 'node'
 
 export class TargetDomain {
 	private entryUrl = 'file://'
+	private target: TargetMetadata | null = null
+	private discovering?: () => boolean
 
 	constructor(private readonly dispatcher: CDPDispatcher, private readonly event: EmitEvent) {
-		dispatcher.register('Target.setDiscoverTargets', (p) => {
-			if (p.discover === true) this.event('Target.targetCreated', { targetInfo: this.makeTarget() })
+		dispatcher.register('Target.setDiscoverTargets', (p, session) => {
+			this.discovering = p.discover === true ? () => session?.isCurrent() ?? true : undefined
+			if (this.discovering?.()) this.event('Target.targetCreated', { targetInfo: this.makeTarget() })
 			return {}
 		})
 		dispatcher.register('Target.setAutoAttach', (p) => {
@@ -65,6 +66,34 @@ export class TargetDomain {
 		this.entryUrl = url
 	}
 
+	setTarget(target: TargetMetadata | null): void {
+		if (!this.discovering?.()) {
+			this.target = target
+			return
+		}
+		const previous = this.getTarget()
+		this.target = target
+		const current = this.getTarget()
+		if (
+			current.title !== previous.title
+			|| current.type !== previous.type
+			|| current.url !== previous.url
+			|| current.description !== previous.description
+		) {
+			this.event('Target.targetInfoChanged', { targetInfo: this.makeTarget() })
+		}
+	}
+
+	getTarget() {
+		return {
+			targetId: TARGET_ID,
+			type: this.target?.type ?? 'node',
+			title: this.target?.title ?? 'cno',
+			url: this.target?.url ?? this.entryUrl,
+			description: this.target?.description ?? 'cno',
+		}
+	}
+
 	private async dispatchNestedMessage(raw: string, session?: CDPSessionContext): Promise<CDPMessage | null> {
 		let message: CDPMessage | null
 		try {
@@ -92,11 +121,12 @@ export class TargetDomain {
 	}
 
 	private makeTarget() {
+		const { targetId, type, title, url } = this.getTarget()
 		return {
-			targetId: TARGET_ID,
-			type: TARGET_TYPE,
-			title: 'cno',
-			url: this.entryUrl,
+			targetId,
+			type,
+			title,
+			url,
 			attached: true,
 			canAccessOpener: false,
 			browserContextId: '',

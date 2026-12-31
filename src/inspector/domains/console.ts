@@ -2,7 +2,7 @@
 
 import type { CDPDispatcher, EmitEvent } from '../worker/dispatcher'
 import type { RemoteObject } from '../shared/cdp'
-import type { ConsoleCallFrame, ConsolePayload } from '../shared/wire'
+import type { ConsolePayload } from '../shared/wire'
 import { buildConsoleStackTrace } from '../shared/console-utils'
 import { getMemoryTier } from '../../../cno/src/utils/memory-tier'
 
@@ -18,8 +18,9 @@ const MAX_BACKLOG = { low: 100, normal: 300, high: 500 }[getMemoryTier()] ?? 300
 export class ConsoleDomain {
 	private enabled = false
 	private backlog: ConsolePayload[] = []
-	readonly clearMessages = () => {
-		this.backlog.length = 0
+	readonly clearMessages = (executionContextId?: number) => {
+		if (executionContextId === undefined) this.backlog.length = 0
+		else this.clearContext(executionContextId)
 		return {}
 	}
 
@@ -27,7 +28,7 @@ export class ConsoleDomain {
 		dispatcher.register('Console.enable', () => {
 			this.enabled = true
 			// Replay backlog then clear it — avoids duplicates on reconnect.
-			for (const entry of this.backlog) this.emitMessage(entry.method, entry.args, entry.timestamp, entry.callFrames)
+			for (const entry of this.backlog) this.emitMessage(entry)
 			this.backlog.length = 0
 			return {}
 		})
@@ -35,7 +36,7 @@ export class ConsoleDomain {
 			this.enabled = false
 			return {}
 		})
-		dispatcher.register('Console.clearMessages', this.clearMessages)
+		dispatcher.register('Console.clearMessages', () => this.clearMessages())
 	}
 
 	/** Detach: `enabled` is per-session, so resume buffering rather than drop. */
@@ -43,16 +44,20 @@ export class ConsoleDomain {
 		if (!connected) this.enabled = false
 	}
 
-	onConsole(method: string, args: RemoteObject[], timestamp: number, callFrames?: ConsoleCallFrame[]): void {
+	clearContext(executionContextId: number): void {
+		this.backlog = this.backlog.filter(entry => entry.executionContextId !== executionContextId)
+	}
+
+	onConsole(payload: ConsolePayload): void {
 		if (this.enabled) {
-			this.emitMessage(method, args, timestamp, callFrames)
+			this.emitMessage(payload)
 			return
 		}
 		if (this.backlog.length >= MAX_BACKLOG) this.backlog.shift()
-		this.backlog.push({ method, args, timestamp, callFrames })
+		this.backlog.push(payload)
 	}
 
-	private emitMessage(method: string, args: RemoteObject[], timestamp: number, callFrames?: ConsoleCallFrame[]): void {
+	private emitMessage({ method, args, timestamp, callFrames, executionContextId = 1 }: ConsolePayload): void {
 		const level = CDP_LEVEL[method] ?? 'log'
 
 		// The deprecated Console domain still drives the right-side location
@@ -72,7 +77,7 @@ export class ConsoleDomain {
 				url,
 				line: topFrame ? topFrame.lineNumber + 1 : undefined,
 				column: topFrame ? topFrame.columnNumber + 1 : undefined,
-				executionContextId: 1,
+				executionContextId,
 				parameters: args,
 				stackTrace,
 			},
