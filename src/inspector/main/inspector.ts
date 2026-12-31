@@ -23,6 +23,7 @@ import { createRpcHandlers } from './rpc-handlers'
 import { InspectorContextRegistry, type InspectorContextRecord } from './context-registry'
 import { primitiveRemoteObject, type RemoteObject } from '../shared/cdp'
 
+const evbus = import.meta.use('evbus')
 const worker = import.meta.use('worker')
 const console = import.meta.use('console')
 const timers = import.meta.use('timers')
@@ -78,7 +79,14 @@ export class Inspector {
 	private serializer: Serializer | null = null
 	private hooks: Hooks | null = null
 	private endpoint: MainEndpoint | null = null
-	private readonly contextRegistry = new InspectorContextRegistry()
+	private evaluator: Evaluator | null = null
+	private contextRevision = 0
+	private unsubscribeScripts?: CModuleEvBus.Unsubscribe
+	private readonly contextRegistry = new InspectorContextRegistry(id => {
+		this.evaluator?.disposeContext(id)
+		this.hooks?.disposeContext(id)
+		this.contextConsoleBacklog.delete(id)
+	}, (previousId, id) => this.hooks?.replaceContext(previousId, id))
 	private readonly domains = new Map<number, DomainRecord>()
 	private nextDomainId = 1
 	private target: InspectorTarget | null = null
@@ -120,9 +128,11 @@ export class Inspector {
 		}
 		const record = this.contextRegistry.register({
 			name: options.name,
+			nativeContextId: options.nativeContextId,
 			origin: options.origin ?? '',
 			auxData: options.auxData ?? {},
 			evaluate: options.evaluate,
+			getScriptSource: options.getScriptSource,
 			compile: options.compile,
 			globalLexicalScopeNames: options.globalLexicalScopeNames,
 			remoteObject: options.remoteObject,
@@ -130,6 +140,8 @@ export class Inspector {
 			getProperties: options.getProperties,
 			callFunctionOn: options.callFunctionOn,
 			awaitPromise: options.awaitPromise,
+			releaseObject: options.releaseObject,
+			releaseObjectGroup: options.releaseObjectGroup,
 		}, options.uniqueId)
 		const handle: InspectorContextHandle = {
 			get id() { return record.id },
@@ -140,7 +152,6 @@ export class Inspector {
 			resolveObject: (objectId) => this.resolveContextObject(record, objectId),
 			dispose: () => {
 				record.dispose()
-				this.contextConsoleBacklog.delete(record.id)
 				this.emitHostState()
 			},
 		}
@@ -186,7 +197,11 @@ export class Inspector {
 	}
 
 	getExecutionContexts(): ExecutionContextDescription[] {
-		return [DEFAULT_CONTEXT, ...this.contextRegistry.list()]
+		const defaultContext = this.target?.type === 'page'
+			? { ...DEFAULT_CONTEXT, auxData: { isDefault: false } }
+			: DEFAULT_CONTEXT
+		this.contextRegistry.reconcile()
+		return [defaultContext, ...this.contextRegistry.list()]
 	}
 
 	selectContext(selector: ContextSelector = {}): InspectorContextRecord | null {
@@ -199,13 +214,13 @@ export class Inspector {
 			.map((domain) => ({ name: domain.name, id: domain.id, commands: Object.keys(domain.commands) }))
 	}
 
-	async dispatchDomainCommand(
+	dispatchDomainCommand(
 		domainId: number,
 		method: string,
 		params: Record<string, unknown>,
 		connectionId: number,
 		sessionId?: string,
-	): Promise<unknown> {
+	): unknown {
 		const domain = this.domains.get(domainId)
 		if (!domain || domain.disposed) throw new CDPError(CdpErrorCode.MethodNotFound, 'Unknown inspector domain: ' + domainId)
 		if (!this.connected || connectionId !== this.connectionId) {
@@ -218,13 +233,23 @@ export class Inspector {
 			isCurrent: () => this.connectionId === connectionId && this.connected,
 			emit: (event, eventParams) => this.emitDomainEvent(domain, event, eventParams, sessionId, connectionId),
 		}
-		return (await handler(params, session)) ?? {}
+		const result = handler(params, session)
+		if (result && typeof Reflect.get(result, 'then') === 'function') {
+			return Promise.resolve(result).then(value => value ?? {})
+		}
+		return result ?? {}
+	}
+
+	private contextSnapshot() {
+		const contexts = this.getExecutionContexts()
+		const scripts = this.hooks?.drainScripts(this.contextRegistry)
+		return { contexts, contextRevision: ++this.contextRevision, scripts: scripts?.length ? scripts : undefined }
 	}
 
 	private hostState(): HostState {
 		return {
 			target: this.getTarget(),
-			contexts: this.getExecutionContexts(),
+			...this.contextSnapshot(),
 			domains: this.getDomains(),
 		}
 	}
@@ -235,7 +260,7 @@ export class Inspector {
 	}
 
 	private emitContextConsole(record: InspectorContextRecord, method: string, values: unknown[]): void {
-		if (!this.contextRegistry.isLive(record.id)) return
+		if (!this.contextRegistry.isLive(record)) return
 		const args = values.map((value) => this.serializeContextValue(record, value, 'console'))
 		const payload: ConsolePayload = {
 			executionContextId: record.id,
@@ -270,10 +295,8 @@ export class Inspector {
 	}
 
 	private resolveContextObject(record: InspectorContextRecord, objectId: string): unknown {
-		if (!this.contextRegistry.isLive(record.id)) return undefined
-		const custom = record.resolveObject?.(objectId)
-		if (custom !== undefined) return custom
-		return this.serializer?.resolve(objectId)
+		if (this.contextRegistry.contextForObject(objectId) !== record) return undefined
+		return record.resolveObject?.(objectId)
 	}
 
 	private emitDomainEvent(
@@ -354,7 +377,15 @@ export class Inspector {
 			const serializer = new Serializer()
 			const evaluator = new Evaluator(serializer, this.contextRegistry)
 			const hooks = new Hooks(endpoint, serializer)
-			const pause = new PauseController(endpoint, serializer, () => this.connected, (file) => hooks.frameLocationFor(file))
+			const pause = new PauseController(
+				endpoint,
+				serializer,
+				() => this.connected,
+				(file, executionContextId) => hooks.frameLocationFor(file, executionContextId),
+				this.contextRegistry,
+				() => this.contextSnapshot(),
+			)
+			this.evaluator = evaluator
 			this.serializer = serializer
 			this.hooks = hooks
 
@@ -376,6 +407,7 @@ export class Inspector {
 					}
 					this.connected = connected
 					if (connected) {
+						this.emitHostState()
 						this.everConnected = true
 						this.disconnectError = null
 						for (const waiter of this.connectedWaiters) waiter.resolve()
@@ -441,11 +473,12 @@ export class Inspector {
 			// Hooks must be live before the entry module is loaded.
 			hooks.installAll()
 			this.scriptInitHook = hooks.scriptInitHook
+			this.unsubscribeScripts = evbus.on('cno.inspector', 'scriptsChanged', () => this.emitHostState())
 
 			// onBreak runs at the next safepoint; the worker triggers it via dc.interrupt().
 			native.start(
-				(r: number, fp: string | undefined, fn: string | undefined, l: number, c: number, thrown?: unknown) =>
-					pause.onBreak(r, fp ?? '', fn ?? '', l, c, thrown),
+				(reason, file, func, line, column, thrown, contextId, stackDepth) =>
+					pause.onBreak(reason, file ?? '', func ?? '', line, column, thrown, contextId, stackDepth),
 			)
 
 			if (this.breakOnStart || this.waitForClient) {
@@ -539,6 +572,8 @@ export class Inspector {
 	}
 
 	private stopInfrastructure(): void {
+		this.unsubscribeScripts?.()
+		this.unsubscribeScripts = undefined
 		try {
 			native.stop()
 		} catch {
@@ -637,6 +672,7 @@ export class Inspector {
 		this.endpoint = null
 		this.dc = null
 		this.serializer = null
+		this.evaluator = null
 		this.hooks = null
 		const terminationError = new Error('Inspector stopped before the requested state was reached')
 		this.rejectWaiters(terminationError)

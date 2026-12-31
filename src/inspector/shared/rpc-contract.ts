@@ -33,7 +33,7 @@ export interface RpcParams {
 	}
 	evaluate: ContextSelector & {
 		expression: string
-		callFrameId?: string | number
+		callFrameId?: string
 		objectGroup?: string
 		generatePreview?: boolean
 		returnByValue?: boolean
@@ -71,7 +71,7 @@ export interface RpcParams {
 		scopeNumber: number
 		variableName: string
 		newValue: RpcCallArgument
-		callFrameId?: string | number
+		callFrameId: string
 	}
 	compileScript: ContextSelector & { expression: string; sourceURL?: string; persistScript?: boolean }
 	runScript: ContextSelector & { scriptId: string; objectGroup?: string; returnByValue?: boolean; generatePreview?: boolean; awaitPromise?: boolean; paused?: boolean }

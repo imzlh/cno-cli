@@ -2,7 +2,7 @@
 
 import { fileUrlToPath, toPosixPath } from '../../../cts/src/utils/path'
 
-const INTERNAL_PREFIXES = ['<core>', '<devtools>', '<compiled>', '<eval>', 'node:'];
+const INTERNAL_PREFIXES = ['<core>', '<devtools>', '<inspector>', '<compiled>', '<eval>', 'node:'];
 
 export function normalizeScriptPath(path: string): string {
 	if (path.startsWith('file:')) {

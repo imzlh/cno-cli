@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { registerProtocolHandlers } from '../../src/inspector/domains/protocol';
 import { Evaluator } from '../../src/inspector/main/evaluator';
 import { Hooks } from '../../src/inspector/main/hooks';
@@ -142,7 +142,9 @@ Deno.test('cdp memory: counters track returned properties and retained stream pr
     deepStrictEqual(serializer.memoryUsage(), { objectCount: 3, objectGroupCount: 1 });
     serializer.releaseGroup('accessors');
     deepStrictEqual(serializer.memoryUsage(), { objectCount: 0, objectGroupCount: 0 });
-    deepStrictEqual((handlers.getProperties!(request) as ReturnType<Serializer['getProperties']>).result, []);
+    throws(() => handlers.getProperties!(request), (error: unknown) =>
+        error instanceof CDPError && error.code === CdpErrorCode.ServerError
+        && error.message === 'Could not find object with given id');
 
     const ordinary = serializer.serialize({ child: properties.data0, empty: undefined }, 'ordinary');
     const all = handlers.getProperties!({ objectId: ordinary.objectId!, accessorPropertiesOnly: false }) as ReturnType<Serializer['getProperties']>;

@@ -154,11 +154,11 @@ Context callbacks execute on the main runtime thread. A context owns its
 emits `Runtime.executionContextDestroyed` and removes buffered console entries.
 The worker rejects unknown or conflicting context selectors instead of routing
 them to the default CNO context.
-An application-owned domain can call \`context.matches(params)\` before acting on
-\`Runtime\` selectors; omitted selectors match only contexts marked
-\`auxData.isDefault\`.
+An application-owned domain can call `context.matches(params)` before acting on
+`Runtime` selectors; omitted selectors match only contexts marked
+`auxData.isDefault`.
 For example, a page Runtime handler can reject a selector mismatch with
-\`throw new inspector.ProtocolError(-32000, 'Command targets another execution context')\`.
+`throw new inspector.ProtocolError(-32000, 'Command targets another execution context')`.
 
 The application domain handler also executes on the main thread. `emit()` sends
 an event only to the current DevTools connection, and `InspectorSession.isCurrent()`
@@ -174,7 +174,64 @@ those operations. If these object callbacks are omitted, CNO supplies a
 context-local, namespaced object store that keeps values out of the main
 context's object ID space. Application-owned Domain handlers still need to
 validate context selectors in their own command parameters; the context handle's
-\`matches()\` method performs that check without exposing registry internals.
+`matches()` method performs that check without exposing registry internals.
+
+## Native Context Debugging
+
+The inspector observes all live QuickJS contexts in its runtime, including
+`engine.Sandbox` and application-created page realms. Native context IDs are
+runtime-local, monotonic identities; they are not CDP execution context IDs.
+To give an application realm its own name, object adapters, and source provider,
+register its native identity:
+
+```ts
+const debug = import.meta.use('debug')
+const page = CNO.inspector.registerContext({
+  name: 'page',
+  nativeContextId: debug.getContextId(sandbox.global),
+  evaluate: (source, filename) => sandbox.call(source, filename),
+  getScriptSource: (filename) => readCapturedSource(filename),
+})
+```
+
+`getScriptSource` receives the exact native filename, not a parsed CDP script ID.
+It should return the source or throw when unavailable. Source and script IDs
+belong to a context; equal filenames in different contexts remain distinct.
+URL breakpoints apply to every matching context, while a script-ID breakpoint
+applies only to its script. Paused call-frame IDs are opaque, valid only for the
+current pause, and must not be decoded by clients. Frame evaluation and variable
+updates use the frame's own realm, not the host's global environment.
+
+New contexts and scripts are announced at event-loop checkpoints and before
+pauses. The compile hook records native data only: it does not invoke JS from
+the parser or GC finalizers. Capture is enabled only while the inspector is
+active, with at most 256 pending scripts and an 8 MiB native queue. The fallback
+source cache retains at most 256 scripts and 4 Mi UTF-16 code units. Applications
+needing older sources should supply `getScriptSource`. Contexts and code compiled
+before attach can still pause, but their original source is not reconstructed.
+Pending captures replace older entries for the same context and filename. Queue
+overflow evicts the oldest captures and invalidates fallback source text rather
+than presenting an outdated source as the current script.
+
+Disposing an application registration invalidates its selectors, objects,
+compiled expressions, and script IDs; automatic discovery does not resurrect
+that realm. Native hosts must call `JS_InvalidateDebugContext(ctx)` when a realm
+becomes logically inaccessible, even if its physical destruction is delayed.
+`JS_FreeContext` invalidates the identity when its last native reference is freed.
+
+While paused, source/object/domain callbacks must complete synchronously.
+The service loop rejects asynchronous results without driving the event loop.
+Promise values can be inspected but not awaited until execution resumes.
+Workers run separate QuickJS runtimes and are not combined into this target.
+Async stacks, frame restart, live editing, and full DevTools coverage are not
+provided by this context bridge.
+Lexical visibility follows statement and loop-control safepoints. An arrow
+function that never captured `this` cannot recover its lexical receiver during
+debug evaluation; it reports an unavailable binding instead of substituting the
+call receiver. Use `setVariableValue` for uncaptured frame-local updates.
+Exception mode `uncaught` still observes per-frame unwind, not a proven unhandled
+exception for the entire runtime. Precise catch/finally and Promise-rejection
+classification requires a separate exception-metadata change.
 
 ## Task Re-entry
 
@@ -202,6 +259,7 @@ cmake --build build
 build/stage/cno test tests/cts/kernel-lifecycle.test.ts
 build/stage/cno test tests/node/inspect-flags.test.ts
 build/stage/cno test tests/node/inspector.test.ts
+build/stage/cno test tests/node/debug-multicontext.test.ts tests/node/cdp-paused-stack.test.ts --concurrency=1
 ```
 
 Add more CDP-specific tests when changing protocol payloads, paused object

@@ -1,8 +1,11 @@
-import { ok, strictEqual } from 'node:assert'
+import { ok, rejects, strictEqual } from 'node:assert'
 import { fileURLToPath } from 'node:url'
-import { type CdpProcess, sleep, startCdpProcess } from '../_helpers/cdp-process.ts'
+import type { CallFrame, EvaluateResponse, GetPropertiesResponse } from '../../src/inspector/shared/cdp.ts'
+import type { ExecutionContextDescription, ScriptParsedPayload } from '../../src/inspector/shared/wire.ts'
+import { type CdpProcess, startCdpProcess } from '../_helpers/cdp-process.ts'
 
 const PORT = 9241
+const MULTI_CONTEXT_PORT = 9242
 
 const WS_BUDGET_MS = 15_000
 const STDOUT_BUDGET_MS = 30_000
@@ -11,12 +14,16 @@ const TEST_TIMEOUT_MS = 120_000
 
 // Native separators must match the file path parsed from the target's stack.
 const TARGET = fileURLToPath(new URL('./targets/cdp-pause-stack.target.ts', import.meta.url))
+const MULTI_CONTEXT_TARGET = fileURLToPath(new URL('./targets/cdp-multicontext.target.ts', import.meta.url))
+
+class ProtocolError extends Error {}
 
 class WsSession {
 	private readonly ws: WebSocket
 	private nextId = 1
 	private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>()
 	private readonly notifications: Array<{ method: string; params: any }> = []
+	private readonly waiters = new Set<(method: string, params: any) => boolean>()
 
 	private constructor(ws: WebSocket) {
 		this.ws = ws
@@ -26,11 +33,13 @@ class WsSession {
 				const pending = this.pending.get(msg.id)
 				if (!pending) return
 				this.pending.delete(msg.id)
-				if (msg.error) pending.reject(new Error(msg.error.message || 'protocol error'))
+				if (msg.error) pending.reject(new ProtocolError(msg.error.message || 'protocol error'))
 				else pending.resolve(msg.result)
 				return
 			}
-			if (typeof msg.method === 'string') this.notifications.push({ method: msg.method, params: msg.params })
+			if (typeof msg.method !== 'string') return
+			for (const waiter of this.waiters) if (waiter(msg.method, msg.params)) return
+			this.notifications.push({ method: msg.method, params: msg.params })
 		})
 	}
 
@@ -51,7 +60,7 @@ class WsSession {
 	}
 
 	/** Every command carries its own deadline; an unanswered one otherwise hangs until the harness kills the test. */
-	command(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+	command<Result = unknown>(method: string, params: Record<string, unknown> = {}): Promise<Result> {
 		return new Promise((resolve, reject) => {
 			const id = this.nextId++
 			const timer = setTimeout(() => {
@@ -67,17 +76,23 @@ class WsSession {
 		})
 	}
 
-	async waitFor(method: string): Promise<any> {
-		const deadline = Date.now() + WS_BUDGET_MS
-		while (Date.now() < deadline) {
-			const index = this.notifications.findIndex((item) => item.method === method)
-			if (index !== -1) {
-				const [found] = this.notifications.splice(index, 1)
-				return found?.params
+	async waitFor(method: string, predicate: (params: any) => boolean = () => true): Promise<any> {
+		const index = this.notifications.findIndex((item) => item.method === method && predicate(item.params))
+		if (index !== -1) return this.notifications.splice(index, 1)[0]?.params
+		return new Promise((resolve, reject) => {
+			const waiter = (event: string, params: any) => {
+				if (event !== method || !predicate(params)) return false
+				this.waiters.delete(waiter)
+				clearTimeout(timer)
+				resolve(params)
+				return true
 			}
-			await sleep(20)
-		}
-		throw new Error(`no ${method} notification within ${WS_BUDGET_MS}ms`)
+			const timer = setTimeout(() => {
+				this.waiters.delete(waiter)
+				reject(new Error(`no ${method} notification within ${WS_BUDGET_MS}ms`))
+			}, WS_BUDGET_MS)
+			this.waiters.add(waiter)
+		})
 	}
 
 	close(): void {
@@ -212,4 +227,119 @@ Deno.test({ name: 'cdp: paused top frame matches Error.stack call site', timeout
 	strictEqual(cached.line, cold.line)
 	strictEqual(cached.scriptId, cold.scriptId)
 	strictEqual(cached.functionName, cold.functionName)
+})
+
+Deno.test({ name: 'cdp: secondary Context frames and scripts stay isolated', timeout: TEST_TIMEOUT_MS }, async () => {
+	const target = startCdpProcess(MULTI_CONTEXT_TARGET, MULTI_CONTEXT_PORT, 'inspect-wait')
+	let session: WsSession | null = null
+	try {
+		const client = session = await WsSession.connect(await target.discoverWsUrl())
+		await client.command('Debugger.enable')
+		await client.command('Runtime.enable')
+		await client.command('Runtime.runIfWaitingForDebugger')
+
+		const evaluate = async (selector: { callFrameId: string } | { contextId: number } | { uniqueContextId: string }, expression: string) => {
+			const method = 'callFrameId' in selector ? 'Debugger.evaluateOnCallFrame' : 'Runtime.evaluate'
+			const response = await client.command<EvaluateResponse>(method, { ...selector, expression, returnByValue: true })
+			ok(!response.exceptionDetails, expression + ': ' + response.exceptionDetails?.text)
+			return response.result.value
+		}
+		const setLocal = (callFrameId: string, variableName: string, value: number) =>
+			client.command('Debugger.setVariableValue', { callFrameId, scopeNumber: 0, variableName, newValue: { value } })
+
+		const { context: registered } = await client.waitFor('Runtime.executionContextCreated', (params) =>
+			params.context.uniqueId === 'cdp-test-page') as { context: ExecutionContextDescription }
+		const url = 'file:///cno-multicontext-debug.js'
+		const first = await client.waitFor('Debugger.scriptParsed', (params) =>
+			params.url === url && params.executionContextId === registered.id) as ScriptParsedPayload
+		const second = await client.waitFor('Debugger.scriptParsed', (params) =>
+			params.url === url && params.executionContextId !== registered.id) as ScriptParsedPayload
+		ok(second.executionContextId && second.executionContextId > 1)
+		ok(first.scriptId !== second.scriptId)
+		const { context: automatic } = await client.waitFor('Runtime.executionContextCreated', (params) =>
+			params.context.id === second.executionContextId) as { context: ExecutionContextDescription }
+		const { scriptSource } = await client.command<{ scriptSource: string }>('Debugger.getScriptSource', { scriptId: second.scriptId })
+		ok(scriptSource.includes('let secret = 43'))
+		strictEqual(second.isModule, false)
+		strictEqual(second.length, scriptSource.length)
+		strictEqual(second.endLine, scriptSource.split('\n').length - 1)
+		const lineNumber = scriptSource.split('\n').findIndex(line => line.includes('secret += details.offset'))
+		ok(lineNumber >= 0)
+		const { breakpointId } = await client.command<{ breakpointId: string }>('Debugger.setBreakpoint', {
+			location: { scriptId: second.scriptId, lineNumber },
+		})
+		await client.command('Debugger.setPauseOnExceptions', { state: 'all' })
+		await client.command('Pages.run')
+
+		let previous: CallFrame | undefined
+		for (const [index, context] of [registered, automatic].entries()) {
+			const { callFrames, hitBreakpoints } = await client.waitFor('Debugger.paused') as { callFrames: CallFrame[]; hitBreakpoints: string[] }
+			const top = callFrames[0]
+			ok(top?.callFrameId)
+			strictEqual(top.functionName, 'pageWork')
+			strictEqual(top.location.scriptId, index === 0 ? first.scriptId : second.scriptId)
+			strictEqual(top.executionContextId, context.id)
+			strictEqual(await evaluate({ contextId: 1 }, 'globalThis.pageValue'), -1)
+			strictEqual(await evaluate({ contextId: context.id }, 'globalThis.pageValue'), 40 + index)
+			strictEqual(await evaluate({ uniqueContextId: context.uniqueId }, 'globalThis.pageValue'), 40 + index)
+
+			if (!previous) {
+				strictEqual(hitBreakpoints.length, 0)
+				strictEqual(context.name, 'registered page')
+				strictEqual(await evaluate({ contextId: context.id }, 'globalThis.registeredId'), context.id)
+				const source = await client.command<{ scriptSource: string }>('Debugger.getScriptSource', { scriptId: first.scriptId })
+				ok(source.scriptSource.includes('let secret = 42'))
+			} else {
+				strictEqual(top.location.lineNumber, lineNumber)
+				strictEqual(hitBreakpoints.length, 1)
+				strictEqual(hitBreakpoints[0], breakpointId)
+				ok(previous.callFrameId !== top.callFrameId)
+				await client.waitFor('Runtime.executionContextDestroyed', (params) => params.executionContextId === previous?.executionContextId)
+				await rejects(client.command('Debugger.getScriptSource', { scriptId: first.scriptId }), ProtocolError)
+				await rejects(evaluate({ uniqueContextId: 'cdp-test-page' }, 'globalThis.pageValue'), ProtocolError)
+				await rejects(evaluate({ contextId: previous.executionContextId! }, 'globalThis.pageValue'), ProtocolError)
+				strictEqual(await evaluate({ contextId: 1 }, 'globalThis.firstResult'), 66)
+			}
+
+			const invalid = previous?.callFrameId ?? 'not-a-frame'
+			await rejects(evaluate({ callFrameId: invalid }, 'secret'), ProtocolError)
+			await rejects(setLocal(invalid, 'secret', 999), ProtocolError)
+			const frame = { callFrameId: top.callFrameId }
+			strictEqual(await evaluate(frame, 'secret + details.offset'), 52 + index)
+			const localScope = top.scopeChain.find(scope => scope.type === 'local')
+			ok(localScope?.object.objectId)
+			const locals = await client.command<GetPropertiesResponse>('Runtime.getProperties', { objectId: localScope.object.objectId })
+			const detailsId = locals.result.find(property => property.name === 'details')?.value?.objectId
+			ok(detailsId)
+			const details = await client.command<GetPropertiesResponse>('Runtime.getProperties', { objectId: detailsId })
+			strictEqual(details.result.find(property => property.name === 'offset')?.value?.value, 10)
+			await setLocal(top.callFrameId, 'secret', 50 + index)
+			strictEqual(await evaluate(frame, 'secret'), 50 + index)
+
+			const caller = callFrames.find(entry => entry.functionName === 'runPage')
+			ok(caller)
+			strictEqual(caller.executionContextId, 1)
+			const callerFrame = { callFrameId: caller.callFrameId }
+			strictEqual(await evaluate(callerFrame, 'callerValue + globalThis.pageValue'), 4)
+			await setLocal(caller.callFrameId, 'callerValue', 6)
+			strictEqual(await evaluate(callerFrame, 'callerValue'), 6)
+			previous = top
+			if (index === 0) await client.command('Debugger.resume')
+			else {
+				await client.command('Debugger.stepOver')
+				const next = await client.waitFor('Debugger.paused') as { callFrames: CallFrame[]; reason: string }
+				strictEqual(next.reason, 'step')
+				const stepped = next.callFrames[0]
+				ok(stepped)
+				strictEqual(stepped.location.scriptId, second.scriptId)
+				strictEqual(await evaluate({ callFrameId: stepped.callFrameId }, 'secret'), 61)
+				await rejects(setLocal(top.callFrameId, 'secret', 999), ProtocolError)
+				await rejects(client.command('Runtime.getProperties', { objectId: detailsId }), ProtocolError)
+			}
+		}
+	} finally {
+		try { await session?.command('Debugger.resume') } catch {}
+		session?.close()
+		await target.stop()
+	}
 })

@@ -92,6 +92,7 @@ export class MainEndpoint {
 				try {
 					const result = this.dispatch(method, Reflect.get(req, 'params'));
 					if (result && (typeof result === 'object' || typeof result === 'function') && typeof Reflect.get(result, 'then') === 'function') {
+						void Promise.resolve(result).catch(() => {});
 						throw new Error(`rpc method ${method} returned a Promise during pause (must be synchronous)`);
 					}
 					response = { result };

@@ -37,20 +37,6 @@ export const ChannelRecv = {
 	Reply: native.RES_REPLY,
 } as const;
 
-/** Kinds returned by DebugChannelMain.waitRequest() (worker → main queue). */
-/**
- * JS stack levels between `current_stack_frame` and user code for frame APIs.
- * Do not collapse to one constant.
- */
-export const FrameOffset = {
-	/** From PauseController.buildCallFrame (inside onBreak). */
-	OnBreak: 4,
-	/** From setVariableValue while serviceWhilePaused is blocked. */
-	PausedSetVariable: 6,
-	/** From evaluateSync while serviceWhilePaused is blocked. */
-	PausedEval: 7,
-} as const;
-
 // ── Derived native value types (kept in lock-step with the C API) ──────────────
 
 export type DebugChannelMain = CModuleDebug.DebugChannelMain;

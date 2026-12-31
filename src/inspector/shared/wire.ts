@@ -55,6 +55,8 @@ export interface ExecutionContextDescription {
 export interface HostState {
 	target: TargetMetadata | null
 	contexts: ExecutionContextDescription[]
+	contextRevision?: number
+	scripts?: ScriptParsedPayload[]
 	domains: { name: string; id: number; commands: string[] }[]
 }
 
@@ -89,7 +91,9 @@ export enum NetWSKind {
 //  simple event payloads 
 export interface ScriptParsedPayload {
 	scriptId: string
+	isModule?: boolean
 	url: string
+	executionContextId?: number
 	sourcePath?: string
 	length: number
 	endLine: number

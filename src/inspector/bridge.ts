@@ -23,9 +23,11 @@ export interface InspectorTarget {
 export interface InspectorContextOptions {
 	name: string
 	uniqueId?: string
+	nativeContextId?: number
 	origin?: string
 	auxData?: Record<string, unknown>
 	evaluate(expression: string, sourceURL?: string): unknown | PromiseLike<unknown>
+	getScriptSource?(scriptId: string): string | PromiseLike<string>
 	compile?(expression: string, sourceURL?: string): unknown | PromiseLike<unknown>
 	globalLexicalScopeNames?(): string[] | PromiseLike<string[]>
 	remoteObject?(value: unknown, objectGroup?: string): RemoteObject

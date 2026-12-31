@@ -2,6 +2,7 @@
 
 import { isRecord } from '../../../cts/src/utils/misc';
 import type { CdpErrorPayload } from './errors';
+import type { ExecutionContextDescription, ScriptParsedPayload } from './wire';
 
 export { isRecord };
 
@@ -126,6 +127,8 @@ export interface Scope {
 
 export interface CallFrame {
 	callFrameId: string;
+	executionContextId?: number;
+	sourcePath?: string;
 	functionName: string;
 	location: Location;
 	url: string;
@@ -164,6 +167,9 @@ export interface CompileScriptResponse {
 /** Payload of the WorkerEvent.PAUSED event emitted from the trace handler. */
 export interface PausedEvent {
 	callFrames: CallFrame[];
+	contexts?: ExecutionContextDescription[];
+	contextRevision?: number;
+	scripts?: ScriptParsedPayload[];
 	reason: string;
 	hitFilename: string;
 	hitLine: number;

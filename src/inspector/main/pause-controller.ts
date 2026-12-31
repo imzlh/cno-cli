@@ -3,207 +3,132 @@
 import { log } from '../../../cts/src/utils/log'
 import type { CallFrame, PausedEvent, Scope } from '../shared/cdp'
 import { remapConsoleFrameDetailed, type SourceMapLookup } from '../shared/console-utils'
-import { BreakReason, FrameOffset, Step, native, type StepCode } from '../shared/native'
+import { CDPError, CdpErrorCode } from '../shared/errors'
+import { BreakReason, Step, native, type StepCode } from '../shared/native'
 import { isUserFile } from '../shared/user-files'
-import { WorkerEvent } from '../shared/wire'
+import { WorkerEvent, type HostState } from '../shared/wire'
 import type { MainEndpoint } from '../transport/main-endpoint'
+import type { InspectorContextRecord, InspectorContextRegistry } from './context-registry'
 import type { Serializer } from './remote-object'
 
 const BACKTRACE_GROUP = 'backtrace'
 const sourcemap = import.meta.use('sourcemap') as SourceMapLookup
 
-interface TopFrame {
-	file: string
-	func: string
-	line: number
-	column: number
+export interface PausedFrame {
+	depth: number
+	context: InspectorContextRecord | null
+	scopeCount: number
 }
 
 export class PauseController {
 	private lastStepMode: StepCode = Step.None
-	private scopeChainLengths = new Map<string, number>()
+	private epoch = 0
+	private readonly frames = new Map<string, PausedFrame>()
 
 	constructor(
 		private readonly endpoint: MainEndpoint,
 		private readonly serializer: Serializer,
 		private readonly isConnected: () => boolean,
-		/** Physical file → the scriptId/url announced by Debugger.scriptParsed. */
-		private readonly frameLocation: (file: string) => { scriptId: string; url: string },
-	) { }
+		private readonly frameLocation: (file: string, executionContextId: number) => { scriptId: string; url: string },
+		private readonly contexts?: InspectorContextRegistry,
+		private readonly snapshot?: () => Pick<HostState, 'contexts' | 'contextRevision' | 'scripts'>,
+	) {}
 
-	/** Native onBreak callback. Returns 0 to continue execution. */
-	onBreak(reason: number, file: string, func: string, line: number, column: number, thrown?: unknown): number {
+	onBreak(reason: number, file: string, func: string, line: number, column: number, thrown?: unknown,
+		contextId = native.getContextId(), stackDepth = native.getStackDepth() - 2): number {
 		if (!this.isConnected()) return 0
-
-		log.debug('debug', () => `onBreak: reason=${reason} file=${file} line=${line} col=${column}`)
-		this.serializer.releaseGroup(BACKTRACE_GROUP)
-		this.scopeChainLengths.clear()
-
-		const top: TopFrame = { file, func, line, column }
-		const preferTopHint = top.line > 0 && isUserFile(top.file)
-		const depth = native.getStackDepth()
-		const callFrames: CallFrame[] = []
-		for (let level = 0; level < depth; level++) {
-			try {
-				const frame = this.buildCallFrame(level, top, preferTopHint)
-				if (frame) callFrames.push(frame)
-			} catch { }
-		}
-
-		if (callFrames.length === 0) {
-			log.debug('debug', () => 'onBreak: no call frames')
-			this.continueSteppingIfNeeded(reason)
+		if (file && !isUserFile(file)) {
+			if (reason === BreakReason.Step && this.lastStepMode !== Step.None) native.step(this.lastStepMode)
 			return 0
 		}
-
-		const firstUserFrame = callFrames.findIndex(frame => !!frame && isUserFile(frame.url || frame.location.scriptId))
-		if (firstUserFrame < 0) {
-			log.debug('debug', () => `onBreak: skipped internal pause reason=${reason}`)
-			this.continueSteppingIfNeeded(reason)
-			return 0
-		}
-		if (firstUserFrame > 0) callFrames.splice(0, firstUserFrame)
-
-		const hit = callFrames[0]
-		const hitFilename = hit?.url || hit?.location?.scriptId || file
-		const hitLine = (hit?.location?.lineNumber ?? line - 1) + 1
-
-		const payload: PausedEvent = {
-			callFrames,
-			reason: reasonString(reason),
-			hitFilename,
-			hitLine,
-			data: this.pauseData(reason, thrown),
-		}
-		// A dropped Paused event means no resume ever arrives and serviceWhilePaused()
-		// freezes the process; an unkillable hang is worse than a lost stop.
-		const delivered = this.endpoint.emit(WorkerEvent.Paused, payload)
-		if (delivered === false) {
-			log.debug('debug', () => 'onBreak: Paused event was DROPPED (ring full) — resuming instead of blocking')
-			return 0
-		}
-
-		const step = this.endpoint.serviceWhilePaused()
-		log.debug('debug', () => `onBreak: resumed step=${step}`)
-		if (step > Step.None) {
-			this.lastStepMode = step
-			native.step(step)
+		this.epoch++
+		try {
+			const snapshot = this.snapshot?.()
+			const callFrames: CallFrame[] = []
+			for (let depth = stackDepth; depth > 0; depth--) {
+				const level = native.getStackDepth() - depth
+				let info: ReturnType<typeof native.getFrameInfo>
+				try { info = native.getFrameInfo(level) } catch { continue }
+				if (!info) continue
+				const top = depth === stackDepth && info.contextId === contextId && line > 0 && file
+				const sourcePath = top ? file : info.file
+				if (!isUserFile(sourcePath)) continue
+				const context = this.contexts?.contextForNativeContext(info.contextId) ?? null
+				if (!context && this.contexts && info.contextId !== this.contexts.mainNativeId) {
+					if (depth === stackDepth) return 0
+					continue
+				}
+				const mapped = remapConsoleFrameDetailed(sourcePath, top ? line : info.line, top ? column : info.column,
+					context ? undefined : sourcemap)
+				const executionContextId = context?.id ?? 1
+				const location = this.frameLocation(mapped.filePath, executionContextId)
+				const name = info.func?.name || (top ? func : '')
+				const local: Record<string, unknown> = Object.create(null)
+				const closure: Record<string, unknown> = Object.create(null)
+				let hasClosure = false
+				for (const variable of native.getLocalVariables(level)) {
+					if (variable.isUninitialized) continue
+					if (variable.isClosure) {
+						closure[variable.name] = variable.value
+						hasClosure = true
+					} else if (!Object.hasOwn(local, variable.name)) local[variable.name] = variable.value
+				}
+				const scopeChain: Scope[] = [
+					{ type: 'local', name: name || '(anonymous)', object: this.remoteObject(context, local) },
+				]
+				if (hasClosure) scopeChain.push({ type: 'closure', object: this.remoteObject(context, closure) })
+				scopeChain.push({ type: 'global', object: this.remoteObject(context, info.globalObject) })
+				const callFrameId = this.epoch + ':' + callFrames.length
+				const frame: CallFrame = {
+					callFrameId, executionContextId, sourcePath, functionName: name, url: location.url, scopeChain,
+					location: {
+						scriptId: location.scriptId,
+						lineNumber: Math.max(0, mapped.lineNumber),
+						columnNumber: Math.max(0, mapped.columnNumber),
+					},
+				}
+				try { frame.this = this.remoteObject(context, native.evalInFrame(level, 'this')) } catch {}
+				this.frames.set(callFrameId, { depth, context, scopeCount: scopeChain.length })
+				callFrames.push(frame)
+			}
+			const hit = callFrames[0]
+			if (!hit) {
+				if (reason === BreakReason.Step && this.lastStepMode !== Step.None) native.step(this.lastStepMode)
+				return 0
+			}
+			const payload: PausedEvent = {
+				...snapshot,
+				callFrames,
+				reason: reasonString(reason),
+				hitFilename: hit.url,
+				hitLine: hit.location.lineNumber + 1,
+				data: reason === BreakReason.Exception ? this.remoteObject(this.frame(hit.callFrameId).context, thrown) : undefined,
+			}
+			if (this.endpoint.emit(WorkerEvent.Paused, payload) === false) return 0
+			this.lastStepMode = this.endpoint.serviceWhilePaused()
+			if (this.lastStepMode !== Step.None) native.step(this.lastStepMode)
+		} catch (error) {
+			log.debug('debug', () => 'Skipped inspector pause: ' + error)
+		} finally {
+			this.frames.clear()
+			this.serializer.releaseGroup(BACKTRACE_GROUP)
+			this.contexts?.releaseObjectGroup(BACKTRACE_GROUP)
 		}
 		return 0
 	}
 
-	private buildCallFrame(level: number, top: TopFrame, preferTopHint: boolean): CallFrame | null {
-		let locals: ReturnType<typeof native.getLocalVariables> = []
-		let thisVal: unknown
-		let hasThisVal = false
-		let frameInfo: ReturnType<typeof native.getFrameInfo> | null = null
-		try {
-			locals = native.getLocalVariables(level + FrameOffset.OnBreak)
-		} catch (e) {
-			log.debug('debug', () => `getLocalVariables(${level}) threw: ${e}`)
+	frame(id: string): PausedFrame {
+		const frame = this.frames.get(id)
+		if (!frame || (frame.context && !this.contexts?.isLive(frame.context))) {
+			throw new CDPError(CdpErrorCode.ServerError, 'Could not find call frame with given id')
 		}
-		try {
-			thisVal = native.evalInFrame(level + FrameOffset.OnBreak, 'this')
-			hasThisVal = true
-		} catch { }
-		try {
-			frameInfo = native.getFrameInfo(level + FrameOffset.OnBreak)
-		} catch { }
-
-		const localObj: Record<string, unknown> = Object.create(null)
-		const closureObj: Record<string, unknown> = Object.create(null)
-		let hasClosure = false
-		for (const v of locals) {
-			if (v.isUninitialized) continue  // TDZ: declared in bytecode but not yet reached at this PC
-			if (v.isClosure) {
-				closureObj[v.name] = v.value
-				hasClosure = true
-			} else {
-				localObj[v.name] = v.value
-			}
-		}
-
-		const useTopHint = level === 0 && preferTopHint
-		let fFile = useTopHint ? top.file : ''
-		let fLine = useTopHint ? top.line : 0
-		let fCol = useTopHint ? top.column : 0
-		let frameName = useTopHint ? top.func : ''
-
-		if (frameInfo) {
-			// Exception pauses can arrive without a usable top-level source hint,
-			// so fall back to getFrameInfo in that case.
-			if (level > 0 || !useTopHint) {
-				if (frameInfo.file) fFile = frameInfo.file
-				if (frameInfo.line != null) fLine = frameInfo.line
-				if (frameInfo.column != null) fCol = frameInfo.column
-			}
-			const fn = frameInfo.func?.name
-			if (fn && fn !== '<eval>') frameName = fn
-		}
-
-		let mapped = remapConsoleFrameDetailed(fFile, fLine, fCol, sourcemap)
-		if (!mapped.found && frameInfo && useTopHint) {
-			mapped = remapConsoleFrameDetailed(frameInfo.file, frameInfo.line, frameInfo.column, sourcemap)
-		}
-		fFile = mapped.filePath
-		fLine = mapped.lineNumber + 1
-		fCol = mapped.columnNumber + 1
-
-		const scopeChain: Scope[] = [
-			{
-				type: 'local',
-				name: frameName || '(anonymous)',
-				object: this.serializer.serialize(localObj, BACKTRACE_GROUP),
-			},
-		]
-		if (hasClosure) {
-			scopeChain.push({ type: 'closure', object: this.serializer.serialize(closureObj, BACKTRACE_GROUP) })
-		}
-		scopeChain.push({ type: 'global', object: this.serializer.serialize(globalThis, BACKTRACE_GROUP) })
-
-		const id = String(level)
-		this.scopeChainLengths.set(id, scopeChain.length)
-
-		// scriptParsed announces scriptId=specPath (e.g. npm:foo@1/index.js);
-		// using the physical path here would never match, so DevTools could not
-		// resolve the frame to a script for any non-local module.
-		const loc = this.frameLocation(fFile)
-
-		const callFrame: CallFrame = {
-			callFrameId: id,
-			functionName: frameName,
-			location: {
-				scriptId: loc.scriptId,
-				lineNumber: fLine - 1,
-				columnNumber: fCol - 1,
-			},
-			url: loc.url,
-			scopeChain,
-		}
-		if (hasThisVal && thisVal !== undefined) {
-			callFrame.this = this.serializer.serialize(thisVal, BACKTRACE_GROUP)
-		}
-		return callFrame
+		return frame
 	}
 
-	private continueSteppingIfNeeded(reason: number): void {
-		if (reason === BreakReason.Step && this.lastStepMode > Step.None) {
-			native.step(this.lastStepMode)
-		}
-	}
-
-	private pauseData(reason: number, thrown: unknown) {
-		if (reason !== BreakReason.Exception) return undefined
-		return this.serializer.serialize(thrown, BACKTRACE_GROUP, { preview: true })
-	}
-
-	/** Map CDP scope index [local, closure?, global] to the C-layer scope number. */
-	normalizeScope(callFrameId: string, cdpScopeNumber: number): number {
-		const len = this.scopeChainLengths.get(callFrameId)
-		if (len == null) return cdpScopeNumber
-		if (cdpScopeNumber === 0) return 0
-		if (cdpScopeNumber === len - 1) return 2
-		return 1
+	private remoteObject(context: InspectorContextRecord | null, value: unknown) {
+		if (!context) return this.serializer.serialize(value, BACKTRACE_GROUP)
+		const object = context.remoteObject!(value, BACKTRACE_GROUP)
+		return this.contexts!.trackObject(context, object, BACKTRACE_GROUP)
 	}
 }
 

@@ -2,6 +2,17 @@
 
 ## Maintenance update (2026-12-31)
 
+- Inspector debugging now covers live contexts within one QuickJS runtime,
+  including automatic discovery, application promotion, realm-owned frames,
+  context-scoped scripts and bounded source capture. Native context/scope tests
+  pass 9 cases; Inspector tests pass 24 files, loader checks pass 5 files,
+  Node-hosted hooks/cache/pack checks pass 17 cases, and QuickJS api-test and
+  root type-check pass. Both eview native/CDP CTests and independent WebSocket
+  debugger/breakpoint/step checks pass on Linux/musl. Remaining boundaries:
+  uncaught exceptions still use per-frame unwind rather than full-runtime
+  catch/finally/rejection classification; uncaptured arrow receivers, async
+  stacks and separate Worker targets are not complete. Expanding exception
+  metadata requires scope discussion before implementation.
 - Linux SQPOLL now preserves blocking one-way FIFO opens and supports targeted
   interruption through the fork's loop-thread `uv_fs_interrupt_open()`. The
   request and its cancel command share one lifetime; only the original result

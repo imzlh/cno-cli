@@ -2,6 +2,7 @@ import { CDPError, CdpErrorCode } from '../shared/errors'
 import type { PropertyDescriptor, RemoteObject } from '../shared/cdp'
 import type { ContextSelector } from '../shared/rpc-contract'
 import type { ExecutionContextDescription } from '../shared/wire'
+import { native } from '../shared/native'
 import { Serializer } from './remote-object'
 
 /** Host supplied execution context. The callbacks run on the main thread. */
@@ -9,7 +10,9 @@ export interface InspectorContextAdapter {
   name: string
   origin: string
   auxData: Record<string, unknown>
+  nativeContextId?: number
   evaluate(expression: string, sourceURL: string): unknown | PromiseLike<unknown>
+  getScriptSource?(scriptId: string): string | PromiseLike<string>
   compile?(expression: string, sourceURL: string): unknown | PromiseLike<unknown>
   globalLexicalScopeNames?(): string[] | PromiseLike<string[]>
   remoteObject?(value: unknown, objectGroup?: string): RemoteObject
@@ -29,6 +32,7 @@ export interface InspectorContextAdapter {
 export interface InspectorContextRecord extends InspectorContextAdapter {
   readonly id: number
   readonly uniqueId: string
+  readonly nativeContextId?: number
   readonly description: ExecutionContextDescription
   dispose(): void
 }
@@ -168,49 +172,97 @@ function isThenableValue(value: unknown): value is PromiseLike<unknown> {
 export class InspectorContextRegistry {
   private readonly contexts = new Map<number, InspectorContextRecord>()
   private readonly uniqueIds = new Map<string, number>()
+  private readonly nativeContexts = new Map<number, InspectorContextRecord>()
+  private readonly excluded = new Set<number>()
+  private readonly discovered = new Set<number>()
   private readonly objectContexts = new Map<string, number>()
   private readonly objectGroups = new Map<string, string>()
   private nextId = DEFAULT_CONTEXT_ID + 1
+  readonly mainNativeId = native.getContextId()
 
-  constructor() {
+  constructor(
+    private readonly onDispose?: (id: number) => void,
+    private readonly onReplace?: (previousId: number, id: number) => void,
+  ) {
     this.uniqueIds.set(DEFAULT_CONTEXT_UNIQUE_ID, DEFAULT_CONTEXT_ID)
   }
 
-  register(adapter: InspectorContextAdapter, requestedUniqueId?: string): InspectorContextRecord {
-    const id = this.nextId++
-    const uniqueId = requestedUniqueId || 'cno-context-' + id
-    if (uniqueId === DEFAULT_CONTEXT_UNIQUE_ID || this.uniqueIds.has(uniqueId)) {
-      throw new CDPError(CdpErrorCode.InvalidParams, 'Execution context uniqueId is already registered: ' + uniqueId)
+  reconcile(): void {
+    const live = new Set(native.getContextIds())
+    for (const [id, record] of this.nativeContexts) {
+      if (!live.has(id)) record.dispose()
     }
-    const hasObjectCallbacks = !!(
-      adapter.remoteObject || adapter.resolveObject || adapter.getProperties
-      || adapter.callFunctionOn || adapter.awaitPromise
-    )
-    const localStore = hasObjectCallbacks ? null : new ContextObjectStore(id)
-    const namespace = localStore || !adapter.remoteObject || !adapter.resolveObject
-      ? null
-      : new ContextObjectNamespace(id, adapter)
-    const effectiveAdapter: InspectorContextAdapter = localStore
-      ? {
-        ...adapter,
-        remoteObject: localStore.remoteObject,
-        resolveObject: localStore.resolveObject,
-        getProperties: adapter.getProperties ?? localStore.getProperties,
-        releaseObject: adapter.releaseObject ?? localStore.releaseObject,
-        releaseObjectGroup: adapter.releaseObjectGroup ?? localStore.releaseObjectGroup,
+    for (const id of this.excluded) if (!live.has(id)) this.excluded.delete(id)
+    for (const nativeContextId of live) {
+      if (nativeContextId === this.mainNativeId || this.excluded.has(nativeContextId) || this.nativeContexts.has(nativeContextId)) continue
+      const record = this.add({
+        name: 'Context ' + nativeContextId,
+        origin: '',
+        auxData: {},
+        nativeContextId,
+        evaluate: (expression, sourceURL) => native.evalInContext(nativeContextId, expression, sourceURL),
+        globalLexicalScopeNames: () => Object.getOwnPropertyNames(native.getGlobalLexVar(nativeContextId)),
+      })
+      this.discovered.add(record.id)
+    }
+  }
+
+  register(adapter: InspectorContextAdapter, requestedUniqueId?: string): InspectorContextRecord {
+    const nativeId = adapter.nativeContextId
+    if (nativeId !== undefined) {
+      if (nativeId === this.mainNativeId || !native.getContextIds().includes(nativeId)) {
+        throw new CDPError(CdpErrorCode.InvalidParams, 'nativeContextId must identify a live non-default context')
       }
-	  : namespace
-		? {
-			...adapter,
-			remoteObject: namespace.remoteObject,
-			resolveObject: namespace.resolveObject,
-			getProperties: adapter.getProperties ? namespace.getProperties : undefined,
-			callFunctionOn: adapter.callFunctionOn ? namespace.callFunctionOn : undefined,
-			awaitPromise: adapter.awaitPromise ? namespace.awaitPromise : undefined,
-			releaseObject: adapter.releaseObject ? namespace.releaseObject : undefined,
-			releaseObjectGroup: adapter.releaseObjectGroup ? namespace.releaseObjectGroup : undefined,
-		}
-      : adapter
+      const previous = this.nativeContexts.get(nativeId)
+      if (previous && !this.discovered.has(previous.id)) {
+        throw new CDPError(CdpErrorCode.InvalidParams, 'Native context is already registered: ' + nativeId)
+      }
+    }
+    if (requestedUniqueId && this.uniqueIds.has(requestedUniqueId)) {
+      throw new CDPError(CdpErrorCode.InvalidParams, 'Execution context uniqueId is already registered: ' + requestedUniqueId)
+    }
+    const previous = nativeId === undefined ? undefined : this.nativeContexts.get(nativeId)
+    const record = this.add(adapter, requestedUniqueId)
+    if (previous) {
+      this.onReplace?.(previous.id, record.id)
+      previous.dispose()
+    }
+    if (nativeId !== undefined) this.excluded.delete(nativeId)
+    return record
+  }
+
+  private add(adapter: InspectorContextAdapter, requestedUniqueId?: string): InspectorContextRecord {
+    const nativeContextId = adapter.nativeContextId
+    const id = this.nextId++
+    let uniqueId = requestedUniqueId || 'cno-context-' + id
+    while (this.uniqueIds.has(uniqueId)) uniqueId += '-'
+    const localStore = adapter.remoteObject ? null : new ContextObjectStore(id)
+    const namespace = localStore ?? new ContextObjectNamespace(id, adapter)
+    const effectiveAdapter: InspectorContextAdapter = {
+      ...adapter,
+      remoteObject: namespace.remoteObject,
+      resolveObject: namespace.resolveObject,
+      getProperties: localStore || adapter.getProperties ? namespace.getProperties : undefined,
+      releaseObject: namespace.releaseObject,
+      releaseObjectGroup: namespace.releaseObjectGroup,
+    }
+    if (namespace instanceof ContextObjectNamespace) {
+      if (adapter.callFunctionOn) effectiveAdapter.callFunctionOn = namespace.callFunctionOn
+      if (adapter.awaitPromise) effectiveAdapter.awaitPromise = namespace.awaitPromise
+    } else if (nativeContextId !== undefined) {
+      effectiveAdapter.callFunctionOn ??= (declaration, objectId, args) => {
+        const receiver = objectId === undefined ? native.evalInContext(nativeContextId, 'this', '<devtools>') : namespace.resolveObject(objectId)
+        if (objectId !== undefined && receiver === undefined) throw new Error('Could not find object with given id')
+        const fn = native.evalInContext(nativeContextId, '(' + declaration + '\n)', '<devtools>')
+        if (typeof fn !== 'function') throw new TypeError('Expected a function declaration')
+        return Reflect.apply(fn, receiver, args)
+      }
+      effectiveAdapter.awaitPromise ??= (objectId) => {
+        const promise = namespace.resolveObject(objectId)
+        if (!isThenableValue(promise)) throw new TypeError('Expected a Promise')
+        return promise
+      }
+    }
     const description: ExecutionContextDescription = {
       id,
       uniqueId,
@@ -223,12 +275,18 @@ export class InspectorContextRegistry {
       ...effectiveAdapter,
       id,
       uniqueId,
+      nativeContextId,
       description,
       dispose: () => {
         if (disposed) return
         disposed = true
         this.contexts.delete(id)
         this.uniqueIds.delete(uniqueId)
+        if (nativeContextId !== undefined) {
+          if (this.nativeContexts.get(nativeContextId) === record) this.nativeContexts.delete(nativeContextId)
+          if (!this.discovered.delete(id)) this.excluded.add(nativeContextId)
+        }
+        this.onDispose?.(id)
         for (const [objectId, contextId] of this.objectContexts) {
           if (contextId === id) {
             this.objectContexts.delete(objectId)
@@ -240,19 +298,16 @@ export class InspectorContextRegistry {
     }
     this.contexts.set(id, record)
     this.uniqueIds.set(uniqueId, id)
+    if (nativeContextId !== undefined) this.nativeContexts.set(nativeContextId, record)
     return record
-  }
-
-  registerContext(adapter: InspectorContextAdapter, requestedUniqueId?: string): InspectorContextRecord {
-    return this.register(adapter, requestedUniqueId)
   }
 
   list(): ExecutionContextDescription[] {
     return [...this.contexts.values()].map((context) => context.description)
   }
 
-  listContexts(): ExecutionContextDescription[] {
-    return this.list()
+  contextForNativeContext(nativeContextId: number): InspectorContextRecord | null {
+    return this.nativeContexts.get(nativeContextId) ?? null
   }
 
   select(selector: ContextSelector = {}): InspectorContextRecord | null {
@@ -285,19 +340,15 @@ export class InspectorContextRegistry {
     return byId ?? byUnique ?? null
   }
 
-  resolve(selector: ContextSelector = {}): InspectorContextRecord | null {
-    return this.select(selector)
-  }
-
-  isLive(id: number): boolean {
-    return this.contexts.has(id)
+  isLive(record: InspectorContextRecord): boolean {
+    return this.contexts.get(record.id) === record
   }
 
   matches(
     context: InspectorContextRecord,
     selector: ContextSelector = {},
   ): boolean {
-    if (!this.isLive(context.id)) return false
+    if (!this.isLive(context)) return false
     const hasId = selector.contextId !== undefined
     const hasUniqueId = selector.uniqueContextId !== undefined
     if (!hasId && !hasUniqueId) return context.auxData.isDefault === true
@@ -310,6 +361,7 @@ export class InspectorContextRegistry {
   }
 
   trackObject(context: InspectorContextRecord, object: RemoteObject, objectGroup = 'runtime'): RemoteObject {
+    if (!this.isLive(context)) throw this.unknown({ contextId: context.id })
     if (object.objectId) {
       const existing = this.objectContexts.get(object.objectId)
       if (existing !== undefined && existing !== context.id) {
@@ -336,29 +388,37 @@ export class InspectorContextRegistry {
     return properties
   }
 
-  async releaseObject(objectId: string): Promise<boolean> {
+  groupOf(objectId: string): string | undefined {
+    return this.objectGroups.get(objectId)
+  }
+
+  releaseObject(objectId: string): boolean {
     const context = this.contextForObject(objectId)
     if (!context) return false
     this.objectContexts.delete(objectId)
     this.objectGroups.delete(objectId)
-    try { await context.releaseObject?.(objectId) } catch { /* release is best effort */ }
+    try {
+      const pending = context.releaseObject?.(objectId)
+      if (pending) void Promise.resolve(pending).catch(() => {})
+    } catch {}
     return true
   }
 
-  async releaseObjectGroup(objectGroup: string): Promise<void> {
-    const ids: string[] = []
-    for (const [objectId, group] of this.objectGroups) if (group === objectGroup) ids.push(objectId)
+  releaseObjectGroup(objectGroup: string): void {
     const contexts = new Set<InspectorContextRecord>()
-    for (const objectId of ids) {
+    for (const [objectId, group] of this.objectGroups) {
+      if (group !== objectGroup) continue
       const context = this.contextForObject(objectId)
-      if (!context) continue
-      contexts.add(context)
+      if (context) contexts.add(context)
       this.objectContexts.delete(objectId)
       this.objectGroups.delete(objectId)
     }
-    await Promise.all([...contexts].map(async (context) => {
-      try { await context.releaseObjectGroup?.(objectGroup) } catch { /* release is best effort */ }
-    }))
+    for (const context of contexts) {
+      try {
+        const pending = context.releaseObjectGroup?.(objectGroup)
+        if (pending) void Promise.resolve(pending).catch(() => {})
+      } catch {}
+    }
   }
 
   contextForObject(objectId: string): InspectorContextRecord | null {

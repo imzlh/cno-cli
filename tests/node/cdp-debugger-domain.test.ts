@@ -1,4 +1,4 @@
-import { ok, rejects, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
 import { DebuggerDomain } from '../../src/inspector/domains/debugger';
 import { CDPDispatcher, CDPError, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
 import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
@@ -11,6 +11,7 @@ interface Harness {
     events: Emitted[];
     /** Every rpc.call made, in order, as `method` strings. */
     calls: string[];
+    controls: Array<{ method: string; url: string; line: number; col?: number }>;
     /** Every rpc.beginResume, counted. */
     resumes: number;
     /** Every rpc.setPaused argument, in order — the transport-mode flips. */
@@ -25,7 +26,7 @@ interface Harness {
  */
 const GRACE_MS = 2000;
 
-function newDomain(opts: { failCalls?: Set<string> } = {}): Harness {
+function newDomain(opts: { failCalls?: Set<string>; onEvent?: (event: Emitted) => void; onResume?: () => void } = {}): Harness {
     const dispatcher = new CDPDispatcher();
     const events: Emitted[] = [];
     const calls: string[] = [];
@@ -33,24 +34,30 @@ function newDomain(opts: { failCalls?: Set<string> } = {}): Harness {
         dispatcher,
         events,
         calls,
+        controls: [] as Harness['controls'],
         resumes: 0,
         pausedFlips: [] as boolean[],
     };
     const rpc = {
-        call: (method: string) => {
+        call: (method: string, params: { url: string; line: number; col?: number }) => {
             calls.push(method);
+            if (method === 'addBreakpoint' || method === 'removeBreakpoint') harness.controls.push({ method, ...params });
             if (opts.failCalls?.has(method)) return Promise.reject(new Error(`rpc ${method} failed`));
             return Promise.resolve({});
         },
         notify: () => {},
         setPaused: (v: boolean) => { harness.pausedFlips.push(v); },
-        beginResume: () => { harness.resumes++; },
+        beginResume: () => { harness.resumes++; opts.onResume?.(); },
         signalInterrupt: () => {},
         isPaused: () => false,
     } as unknown as WorkerEndpoint;
     const domain = new DebuggerDomain(
         dispatcher,
-        (method: string, params: unknown) => { events.push({ method, params: params as Record<string, unknown> }); },
+        (method: string, params: unknown) => {
+            const event = { method, params: params as Record<string, unknown> };
+            events.push(event);
+            opts.onEvent?.(event);
+        },
         rpc,
     );
     return Object.assign(harness, {
@@ -62,6 +69,73 @@ function newDomain(opts: { failCalls?: Set<string> } = {}): Harness {
 function addScript(h: Harness, scriptId: string, url: string): void {
     h.domain.onScriptParsed({ scriptId, url, length: 10, endLine: 5 } as Parameters<DebuggerDomain['onScriptParsed']>[0]);
 }
+
+Deno.test({ name: 'debugger: URL breakpoints span contexts, script breakpoints share only native sites', timeout: 5000 }, async () => {
+    let resumed = Promise.withResolvers<void>();
+    let paused = Promise.withResolvers<Emitted>();
+    const harness = newDomain({
+        onEvent(event) { if (event.method === 'Debugger.paused') paused.resolve(event); },
+        onResume() { resumed.resolve(); },
+    });
+    const { dispatcher, domain, controls, events } = harness;
+    const contexts = [2, 3, 4].map(id => ({ id, uniqueId: 'realm-' + id, name: 'page', origin: '', auxData: {} }));
+    const url = 'https://page.test/index.html#inline-1';
+    const location = (scriptId: string) => ({ scriptId, lineNumber: 3, columnNumber: 0 });
+    const pause = (id: number, reason: string) => domain.onPaused({
+        hitFilename: url, hitLine: 4, reason,
+        callFrames: [{ callFrameId: 'opaque', location: location('script-' + id), url, sourcePath: url,
+            executionContextId: id, functionName: 'run', scopeChain: [] }],
+    });
+    domain.setConnected(true);
+    domain.setContexts(contexts);
+    await dispatcher.dispatch('Debugger.enable', {});
+    const pending = await dispatcher.dispatch('Debugger.setBreakpointByUrl', { url, lineNumber: 3 }) as {
+        breakpointId: string; locations: unknown[];
+    };
+    deepStrictEqual(pending.locations, []);
+    for (const id of [2, 3]) {
+        domain.onScriptParsed({ scriptId: 'script-' + id, url, sourcePath: url, executionContextId: id, length: 20, endLine: 6 });
+    }
+    deepStrictEqual(events.filter(event => event.method === 'Debugger.breakpointResolved').map(event => event.params), [
+        { breakpointId: pending.breakpointId, location: location('script-2') },
+        { breakpointId: pending.breakpointId, location: location('script-3') },
+    ]);
+    const scoped = await dispatcher.dispatch('Debugger.setBreakpoint', { location: location('script-2') }) as { breakpointId: string };
+    pause(4, 'breakpoint');
+    deepStrictEqual((await paused.promise).params.hitBreakpoints, [pending.breakpointId]);
+    strictEqual(harness.scriptParsed().at(-1)?.params.executionContextId, 4);
+    await dispatcher.dispatch('Debugger.resume', {});
+    const another = await dispatcher.dispatch('Debugger.setBreakpointByUrl', { url, lineNumber: 3 }) as {
+        breakpointId: string; locations: unknown[];
+    };
+    deepStrictEqual(another.locations, [location('script-2'), location('script-3'), location('script-4')]);
+    await dispatcher.dispatch('Debugger.removeBreakpoint', { breakpointId: pending.breakpointId });
+    await dispatcher.dispatch('Debugger.removeBreakpoint', { breakpointId: another.breakpointId });
+    strictEqual(controls.length, 1);
+    strictEqual(controls[0].url, url);
+    strictEqual(controls[0].line, 4);
+    events.length = 0;
+    paused = Promise.withResolvers<Emitted>();
+    resumed = Promise.withResolvers<void>();
+    pause(3, 'breakpoint');
+    await resumed.promise;
+    strictEqual(events.length, 0);
+    strictEqual(harness.pausedFlips.at(-1), false);
+    pause(3, 'other');
+    deepStrictEqual((await paused.promise).params.hitBreakpoints, []);
+    await dispatcher.dispatch('Debugger.resume', {});
+    paused = Promise.withResolvers<Emitted>();
+    pause(2, 'breakpoint');
+    deepStrictEqual((await paused.promise).params.hitBreakpoints, [scoped.breakpointId]);
+    await dispatcher.dispatch('Debugger.resume', {});
+    domain.setContexts(contexts.slice(1));
+    deepStrictEqual(controls.slice(1), [{ method: 'removeBreakpoint', url, line: 4 }]);
+    await rejects(() => dispatcher.dispatch('Debugger.setBreakpoint', { location: location('script-2') }), CDPError);
+    await dispatcher.dispatch('Debugger.disable', {});
+    events.length = 0;
+    await dispatcher.dispatch('Debugger.enable', {});
+    deepStrictEqual(harness.scriptParsed().map(event => event.params.executionContextId), [3, 4]);
+});
 
 Deno.test('debugger: enable replays scripts once, again after disable or reconnect', async () => {
     const h = newDomain();

@@ -2,7 +2,7 @@
  * Main-thread inspection RPC handlers; lifecycle handlers live in Inspector.
  */
 
-import { FrameOffset, native } from '../shared/native'
+import { native } from '../shared/native'
 import { CDPError, CdpErrorCode } from '../shared/errors'
 import type { PropertyDescriptor } from '../shared/cdp'
 import type { RpcHandlerTable } from '../transport/main-endpoint'
@@ -23,19 +23,30 @@ export function createRpcHandlers(
 	contexts?: InspectorContextRegistry,
 ): RpcHandlerTable {
 	return {
-		getScriptSource: (q) => {
-			return { scriptSource: hooks.getScriptSource(q.scriptId) }
+		getScriptSource: ({ scriptId }) => {
+			const scoped = hooks.contextScript(scriptId)
+			if (!scoped) {
+				if (scriptId.startsWith('cno-context:')) throw new CDPError(CdpErrorCode.ServerError, 'Unknown context script')
+				return { scriptSource: hooks.getScriptSource(scriptId) }
+			}
+			const context = contexts?.select({ contextId: scoped.executionContextId })
+			const source = context?.getScriptSource ? context.getScriptSource(scoped.sourcePath) : scoped.source
+			if (source === undefined) throw new CDPError(CdpErrorCode.ServerError, 'Script source unavailable in this context')
+			if (typeof source === 'string') return { scriptSource: source }
+			return Promise.resolve(source).then(scriptSource => ({ scriptSource }))
 		},
-		evaluate: (q) => q.paused ? evaluator.evaluateSync(q) : evaluator.evaluate(q),
+		evaluate: (q) => q.paused
+			? evaluator.evaluateSync(q, q.callFrameId === undefined ? undefined : pauseController.frame(q.callFrameId))
+			: evaluator.evaluate(q),
 		callFunctionOn: (q) => q.paused ? evaluator.callFunctionOnSync(q) : evaluator.callFunctionOn(q),
 		awaitPromise: (q) => q.paused ? evaluator.awaitPromiseSync() : evaluator.awaitPromise(q),
 		compileScript: (q) => evaluator.compileScript(q),
 		runScript: (q) => q.paused ? evaluator.runScriptSync(q) : evaluator.runScript(q),
-		globalLexicalScopeNames: async (q) => {
+		globalLexicalScopeNames: (q) => {
 			const context = contexts?.select(q)
 			if (context) {
-				if (!context.globalLexicalScopeNames) return { names: [] }
-				return { names: await context.globalLexicalScopeNames() }
+				const result = context.globalLexicalScopeNames?.() ?? []
+				return Array.isArray(result) ? { names: result } : Promise.resolve(result).then(names => ({ names }))
 			}
 			return { names: Object.keys(engine.getGlobalLexVar()) }
 		},
@@ -46,17 +57,19 @@ export function createRpcHandlers(
 				if (!context.getProperties) {
 					throw new CDPError(CdpErrorCode.ServerError, 'getProperties is not supported by this execution context')
 				}
+				const objectGroup = q.objectGroup ?? contexts!.groupOf(q.objectId)
 				const properties = context.getProperties(q.objectId, {
 					ownProperties: q.ownProperties,
 					accessorPropertiesOnly: q.accessorPropertiesOnly,
 					generatePreview: q.generatePreview,
-					objectGroup: q.objectGroup,
+					objectGroup,
 				})
 				if (properties && typeof properties === 'object' && typeof Reflect.get(properties, 'then') === 'function') {
-					return Promise.resolve(properties).then((value) => contexts!.trackProperties(context, value, q.objectGroup))
+					return Promise.resolve(properties).then((value) => contexts!.trackProperties(context, value, objectGroup))
 				}
-				return contexts!.trackProperties(context, properties as { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] }, q.objectGroup)
+				return contexts!.trackProperties(context, properties as { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] }, objectGroup)
 			}
+			if (!serializer.has(q.objectId)) throw new CDPError(CdpErrorCode.ServerError, 'Could not find object with given id')
 			const group = q.objectGroup ?? serializer.groupOf(q.objectId) ?? 'runtime'
 			const { result } = serializer.getProperties(q.objectId, group, q.accessorPropertiesOnly)
 			const internalProperties: { name: string; value: unknown }[] = []
@@ -78,21 +91,24 @@ export function createRpcHandlers(
 			const group = q.objectGroup ?? serializer.groupOf(q.prototypeObjectId) ?? 'runtime'
 			return { objects: serializer.serialize([], group, { preview: true }) }
 		},
-		releaseObject: async (q) => {
-			if (!(await contexts?.releaseObject(q.objectId))) serializer.release(q.objectId)
+		releaseObject: (q) => {
+			if (!contexts?.releaseObject(q.objectId)) serializer.release(q.objectId)
 			return {}
 		},
-		releaseObjectGroup: async (q) => {
+		releaseObjectGroup: (q) => {
 			const group = q.objectGroup ?? q.groupName ?? 'runtime'
-			await contexts?.releaseObjectGroup(group)
+			contexts?.releaseObjectGroup(group)
 			serializer.releaseGroup(group)
 			return {}
 		},
 		setVariableValue: (q) => {
-			const level = Number(q.callFrameId ?? 0) || 0
-			const scope = pauseController.normalizeScope(String(q.callFrameId ?? '0'), q.scopeNumber ?? 0)
-			// FrameOffset.PausedSetVariable: service loop only (no evaluateSync).
-			native.setVariable(FrameOffset.PausedSetVariable + level, q.variableName, evaluator.resolveArgument(q.newValue), scope)
+			const frame = pauseController.frame(q.callFrameId)
+			if (!Number.isInteger(q.scopeNumber) || q.scopeNumber < 0 || q.scopeNumber >= frame.scopeCount) {
+				throw new CDPError(CdpErrorCode.InvalidParams, 'Invalid scope number')
+			}
+			const scope = q.scopeNumber === frame.scopeCount - 1 ? 2 : q.scopeNumber
+			const value = evaluator.resolveArgument(q.newValue, frame.context)
+			native.setVariable(native.getStackDepth() - frame.depth, q.variableName, value, scope)
 			return {}
 		},
 

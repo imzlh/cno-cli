@@ -10,8 +10,8 @@ import { isRecord } from '../shared/cdp'
 import { isSideEffectFree, sideEffectException } from './side-effect'
 import { Step, type StepCode } from '../shared/native'
 import type { PauseOnExceptionsState, RpcParams } from '../shared/rpc-contract'
-import type { ScriptParsedPayload } from '../shared/wire'
-import { normalizeScriptPath } from '../shared/user-files'
+import type { ExecutionContextDescription, ScriptParsedPayload } from '../shared/wire'
+import { isUserFile, normalizeScriptPath } from '../shared/user-files'
 import type { WorkerEndpoint } from '../transport/worker-endpoint'
 import { CDPError, CdpErrorCode, type CDPDispatcher, type EmitEvent, type CDPSessionContext } from '../worker/dispatcher'
 import { requiredString } from './params'
@@ -26,20 +26,26 @@ const INITIAL_PAUSE_SETTLE_MS = 50
 const UNENABLED_PAUSE_GRACE_MS = 2000
 
 interface KnownScript extends ScriptParsedPayload {
-	normalizedUrl: string
-	normalizedScriptId: string
-	normalizedSourcePath?: string
+	paths: string[]
+	aliases: string[]
 }
 
 interface CdpBreakpoint {
-	/** Primary path sent to native (prefer engine module name = scriptId). */
-	url: string
-	/** Alternate native path (localPath) when ESM name ≠ CJS filename. */
-	altUrl?: string
-	matchUrl: string
-	matchAltUrl?: string
+	url?: string
+	matchUrl?: string
+	scripts: Set<string>
 	line: number
 	col?: number
+}
+
+type NativeBreakpoint = RpcParams['addBreakpoint']
+
+function breakpointPath(path: string): string {
+	return path.startsWith('file:') && /[?#]/.test(path) ? path : normalizeScriptPath(path)
+}
+
+function breakpointLocation(scriptId: string, bp: CdpBreakpoint) {
+	return { scriptId, lineNumber: bp.line - 1, columnNumber: bp.col === undefined ? 0 : bp.col - 1 }
 }
 
 interface ResumeOwner {
@@ -63,9 +69,11 @@ export class DebuggerDomain {
 	private pauseOnExceptionsState: PauseOnExceptionsState = 'none'
 	private breakpointsActive = true
 	private nextBpId = 1
+	private contexts?: Map<number, string>
 	private knownScripts = new Map<string, KnownScript>()
 	private cdpBreakpoints = new Map<string, CdpBreakpoint>()
-	private pendingPausedEvent: PausedEvent | null = null
+	private nativeBreakpoints = new Map<string, NativeBreakpoint>()
+	private pendingPausedEvent: (PausedEvent & { hitBreakpoints: string[] }) | null = null
 	private pendingPausedTimer: number | null = null
 	/** Bounds a pause held because Debugger is not enabled yet. See onPaused. */
 	private unenabledPauseTimer: number | null = null
@@ -96,11 +104,8 @@ export class DebuggerDomain {
 			if (session && !session.isCurrent()) return {}
 			this.enabled = false
 			this.clearPendingPaused()
-			for (const bp of this.cdpBreakpoints.values()) {
-				await this.removeNativeBreakpoint(bp)
-				if (session && !session.isCurrent()) return {}
-			}
 			this.cdpBreakpoints.clear()
+			this.syncNativeBreakpoints()
 			if (this.pauseOnExceptionsState !== 'none') {
 				this.pauseOnExceptionsState = 'none'
 				await this.rpc.call('setExceptionBreakpoint', { state: 'none' })
@@ -125,15 +130,10 @@ export class DebuggerDomain {
 		dispatcher.register('Debugger.stepInto', (_p, session) => this.doResume(Step.Into, session))
 		dispatcher.register('Debugger.stepOut', (_p, session) => this.doResume(Step.Out, session))
 
-		dispatcher.register('Debugger.setBreakpointsActive', async (p) => {
+		dispatcher.register('Debugger.setBreakpointsActive', (p) => {
 			const active = p.active === true
-			// BPs set while inactive stay only in cdpBreakpoints — install on re-enable.
-			if (active && !this.breakpointsActive) {
-				for (const bp of this.cdpBreakpoints.values()) {
-					await this.installNativeBreakpoint(bp)
-				}
-			}
 			this.breakpointsActive = active
+			if (active) this.syncNativeBreakpoints()
 			return this.rpc.call('setBreakpointsActive', { active })
 		})
 
@@ -148,28 +148,33 @@ export class DebuggerDomain {
 			const rawUrl = q.url ?? this.urlFromRegex(q.urlRegex)
 			if (!rawUrl) return { breakpointId: '', locations: [] }
 			const lineNumber = this.requireLineNumber(q.lineNumber)
-			const columnNumber = q.columnNumber
-			const resolved = this.resolveScriptPath(rawUrl)
-			const breakpointId = this.addBreakpoint(resolved, lineNumber, columnNumber)
-			return {
-				breakpointId,
-				locations: [{ scriptId: resolved.scriptId, lineNumber, columnNumber: columnNumber ?? 0 }],
+			const matchUrl = breakpointPath(rawUrl)
+			const bp: CdpBreakpoint = {
+				url: rawUrl, matchUrl, scripts: new Set(), line: lineNumber + 1,
+				col: q.columnNumber && q.columnNumber > 0 ? q.columnNumber + 1 : undefined,
 			}
+			const locations = []
+			for (const script of this.knownScripts.values()) {
+				if (!script.aliases.includes(matchUrl)) continue
+				bp.scripts.add(script.scriptId)
+				locations.push(breakpointLocation(script.scriptId, bp))
+			}
+			return { breakpointId: this.addBreakpoint(bp), locations }
 		})
 		dispatcher.register('Debugger.setBreakpoint', (p) => {
 			const loc = this.parseLocation(p.location)
 			this.requireLineNumber(loc.lineNumber)
-			const resolved = this.resolveScriptPath(loc.scriptId)
-			const breakpointId = this.addBreakpoint(resolved, loc.lineNumber, loc.columnNumber)
+			const script = this.knownScripts.get(loc.scriptId)
+			if (!script) throw new CDPError(CdpErrorCode.ServerError, 'Could not find script with given id')
+			const breakpointId = this.addBreakpoint({
+				scripts: new Set([script.scriptId]), line: loc.lineNumber + 1,
+				col: loc.columnNumber && loc.columnNumber > 0 ? loc.columnNumber + 1 : undefined,
+			})
 			return { breakpointId, actualLocation: loc }
 		})
-		dispatcher.register('Debugger.removeBreakpoint', async (p) => {
+		dispatcher.register('Debugger.removeBreakpoint', (p) => {
 			const id = requiredString(p, 'breakpointId')
-			const bp = this.cdpBreakpoints.get(id)
-			if (bp) {
-				this.cdpBreakpoints.delete(id)
-				await this.removeNativeBreakpoint(bp)
-			}
+			if (this.cdpBreakpoints.delete(id)) this.syncNativeBreakpoints()
 			return {}
 		})
 
@@ -183,7 +188,11 @@ export class DebuggerDomain {
 			return this.rpc.call('setExceptionBreakpoint', { state })
 		})
 
-		dispatcher.register('Debugger.getScriptSource', (p) => this.rpc.call('getScriptSource', { scriptId: requiredString(p, 'scriptId') }))
+		dispatcher.register('Debugger.getScriptSource', (p) => {
+			const scriptId = requiredString(p, 'scriptId')
+			if (!this.knownScripts.has(scriptId)) throw new CDPError(CdpErrorCode.ServerError, 'Could not find script with given id')
+			return this.rpc.call('getScriptSource', { scriptId })
+		})
 
 		dispatcher.register('Debugger.evaluateOnCallFrame', (p) => {
 			// Node answers {"code":-32000,"message":"Can only perform operation while
@@ -198,7 +207,7 @@ export class DebuggerDomain {
 			if (q.throwOnSideEffect && !isSideEffectFree(q.expression)) return sideEffectException()
 			return this.rpc.call('evaluate', {
 				expression: q.expression,
-				callFrameId: q.callFrameId,
+				callFrameId: requiredString(p, 'callFrameId'),
 				objectGroup: q.objectGroup ?? 'backtrace',
 				returnByValue: q.returnByValue,
 				generatePreview: q.generatePreview,
@@ -218,7 +227,7 @@ export class DebuggerDomain {
 				scopeNumber: q.scopeNumber,
 				variableName: q.variableName,
 				newValue: q.newValue,
-				callFrameId: q.callFrameId,
+				callFrameId: requiredString(p, 'callFrameId'),
 			})
 		})
 
@@ -317,72 +326,60 @@ export class DebuggerDomain {
 		return url
 	}
 
-	/**
-	 * Map a DevTools url/scriptId to native breakpoint paths.
-	 * ESM frames use scriptId (module name); CJS frames use localPath/sourcePath.
-	 */
-	private resolveScriptPath(rawUrl: string): { scriptId: string; altPath?: string } {
-		const normalized = normalizeScriptPath(rawUrl)
-		for (const script of this.knownScripts.values()) {
-			if (
-				script.normalizedUrl === normalized
-				|| script.normalizedScriptId === normalized
-				|| (script.normalizedSourcePath !== undefined && script.normalizedSourcePath === normalized)
-			) {
-				const alt = script.sourcePath
-					&& normalizeScriptPath(script.sourcePath) !== normalizeScriptPath(script.scriptId)
-					? script.sourcePath
-					: undefined
-				return { scriptId: script.scriptId, altPath: alt }
-			}
-		}
-		return { scriptId: normalized }
-	}
-
-	private addBreakpoint(
-		resolved: { scriptId: string; altPath?: string },
-		lineNumber: number,
-		columnNumber?: number,
-	): string {
+	private addBreakpoint(breakpoint: CdpBreakpoint): string {
 		const id = `bp-${this.nextBpId++}`
-		const url = resolved.scriptId
-		const altUrl = resolved.altPath
-		const line = lineNumber + 1
-		const col = columnNumber != null && columnNumber > 0 ? columnNumber + 1 : undefined
-		const matchUrl = normalizeScriptPath(url)
-		const matchAltUrl = altUrl ? normalizeScriptPath(altUrl) : undefined
-		const breakpoint: CdpBreakpoint = {
-			url,
-			altUrl: matchAltUrl && matchAltUrl !== matchUrl ? altUrl : undefined,
-			matchUrl,
-			matchAltUrl: matchAltUrl && matchAltUrl !== matchUrl ? matchAltUrl : undefined,
-			line,
-			col,
-		}
 		this.cdpBreakpoints.set(id, breakpoint)
-		if (this.breakpointsActive) this.installNativeBreakpointSafely(breakpoint)
+		if (this.breakpointsActive) this.syncNativeBreakpoints()
 		return id
 	}
 
-	/**
-	 * The rejection MUST be swallowed: the worker's `unhandledrejection` listener
-	 * reports a worker crash and aborts the session.
-	 */
-	private installNativeBreakpointSafely(bp: CdpBreakpoint): void {
-		this.installNativeBreakpoint(bp).catch((e: unknown) => {
-			log.debug('debug', () => `addBreakpoint ${bp.url}:${bp.line} failed: ${e instanceof Error ? e.message : String(e)}`)
-		})
+	private syncNativeBreakpoints(): void {
+		const needed = new Map<string, NativeBreakpoint>()
+		for (const bp of this.cdpBreakpoints.values()) {
+			const add = (url: string) => {
+				const key = bp.line + ':' + url
+				const entry = needed.get(key)
+				if (!entry) needed.set(key, { url, line: bp.line, col: bp.col })
+				else if (entry.col !== bp.col) entry.col = undefined
+			}
+			if (bp.url) add(bp.url)
+			if (bp.matchUrl && bp.matchUrl !== bp.url) add(bp.matchUrl)
+			for (const scriptId of bp.scripts) {
+				const script = this.knownScripts.get(scriptId)
+				if (script) for (const path of script.paths) add(path)
+			}
+		}
+		for (const [key, bp] of this.nativeBreakpoints) {
+			if (needed.has(key)) continue
+			this.nativeBreakpoints.delete(key)
+			this.rpc.call('removeBreakpoint', { url: bp.url, line: bp.line }).catch((error: unknown) => {
+				if (!this.nativeBreakpoints.has(key)) this.nativeBreakpoints.set(key, bp)
+				log.debug('debug', () => `removeBreakpoint ${bp.url}:${bp.line} failed: ${error}`)
+			})
+		}
+		if (!this.breakpointsActive) return
+		for (const [key, bp] of needed) {
+			const installed = this.nativeBreakpoints.get(key)
+			if (installed && installed.col === bp.col) continue
+			this.installNativeBreakpoint(bp).catch((error: unknown) => {
+				log.debug('debug', () => `addBreakpoint ${bp.url}:${bp.line} failed: ${error}`)
+			})
+		}
 	}
 
-	private async installNativeBreakpoint(bp: CdpBreakpoint): Promise<void> {
-		await this.rpc.call('addBreakpoint', { url: bp.url, line: bp.line, col: bp.col })
-		// CJS debug frames use localPath; ESM uses module name — register both.
-		if (bp.altUrl) await this.rpc.call('addBreakpoint', { url: bp.altUrl, line: bp.line, col: bp.col })
-	}
-
-	private async removeNativeBreakpoint(bp: CdpBreakpoint): Promise<void> {
-		await this.rpc.call('removeBreakpoint', { url: bp.url, line: bp.line })
-		if (bp.altUrl) await this.rpc.call('removeBreakpoint', { url: bp.altUrl, line: bp.line })
+	private async installNativeBreakpoint(bp: NativeBreakpoint): Promise<void> {
+		const key = bp.line + ':' + bp.url
+		const previous = this.nativeBreakpoints.get(key)
+		this.nativeBreakpoints.set(key, bp)
+		try {
+			await this.rpc.call('addBreakpoint', bp)
+		} catch (error) {
+			if (this.nativeBreakpoints.get(key) === bp) {
+				if (previous) this.nativeBreakpoints.set(key, previous)
+				else this.nativeBreakpoints.delete(key)
+			}
+			throw error
+		}
 	}
 
 	private parseLocation(location: unknown): { scriptId: string; lineNumber: number; columnNumber?: number } {
@@ -414,21 +411,43 @@ export class DebuggerDomain {
 		this.enabled = false
 	}
 
-	onScriptParsed(data: ScriptParsedPayload): void {
-		const sourcePath = data.sourcePath && data.sourcePath !== data.scriptId ? data.sourcePath : undefined
-		const script: KnownScript = {
-			scriptId: data.scriptId,
-			url: data.url,
-			sourcePath,
-			length: data.length,
-			endLine: data.endLine,
-			normalizedUrl: normalizeScriptPath(data.url),
-			normalizedScriptId: normalizeScriptPath(data.scriptId),
-			normalizedSourcePath: sourcePath ? normalizeScriptPath(sourcePath) : undefined,
+	setContexts(contexts: readonly ExecutionContextDescription[]): void {
+		const next = new Map(contexts.map(context => [context.id, context.uniqueId]))
+		let changed = false
+		for (const [scriptId, script] of this.knownScripts) {
+			const id = script.executionContextId ?? 1
+			const previous = this.contexts?.get(id)
+			if (id === 1 || (next.has(id) && (previous === undefined || previous === next.get(id)))) continue
+			this.knownScripts.delete(scriptId)
+			for (const [breakpointId, bp] of this.cdpBreakpoints) {
+				if (!bp.scripts.delete(scriptId)) continue
+				if (!bp.url) this.cdpBreakpoints.delete(breakpointId)
+				changed = true
+			}
 		}
-		this.knownScripts.set(data.scriptId, script)
-		// Not enabled yet: knownScripts is replayed wholesale on Debugger.enable.
+		this.contexts = next
+		if (changed) this.syncNativeBreakpoints()
+	}
+
+	onScriptParsed(data: ScriptParsedPayload): void {
+		const executionContextId = data.executionContextId ?? 1
+		if (executionContextId !== 1 && this.contexts && !this.contexts.has(executionContextId)) return
+		const paths = executionContextId === 1 ? [data.scriptId] : [data.sourcePath || data.url]
+		if (data.sourcePath && data.sourcePath !== paths[0]) paths.push(data.sourcePath)
+		const aliases = [data.url, ...paths].map(breakpointPath)
+		const script: KnownScript = { ...data, executionContextId, paths, aliases }
+		this.knownScripts.set(script.scriptId, script)
 		if (this.enabled) this.emitScriptParsed(script)
+		let changed = false
+		for (const [breakpointId, bp] of this.cdpBreakpoints) {
+			if (!bp.matchUrl || !aliases.includes(bp.matchUrl) || bp.scripts.has(script.scriptId)) continue
+			bp.scripts.add(script.scriptId)
+			changed = true
+			if (this.enabled) this.event('Debugger.breakpointResolved', {
+				breakpointId, location: breakpointLocation(script.scriptId, bp),
+			})
+		}
+		if (changed) this.syncNativeBreakpoints()
 	}
 
 	private emitScriptParsed(script: KnownScript): void {
@@ -440,9 +459,9 @@ export class DebuggerDomain {
 			startColumn: 0,
 			endLine: script.endLine ?? 0,
 			endColumn: 0,
-			executionContextId: 1,
+			executionContextId: script.executionContextId ?? 1,
 			hash: '',
-			isModule: !!script.url && !script.url.startsWith('eval:'),
+			isModule: script.isModule ?? (!!script.url && !script.url.startsWith('eval:')),
 			length: script.length ?? 0,
 		})
 	}
@@ -459,7 +478,27 @@ export class DebuggerDomain {
 		}
 		this.paused = true
 		this.rpc.setPaused(true)
-		this.pendingPausedEvent = p
+		this.registerPausedFrameScripts(p)
+		const top = p.callFrames?.[0]
+		const scriptId = top?.location.scriptId
+		const script = this.knownScripts.get(scriptId)
+		const hitPath = breakpointPath(p.hitFilename)
+		const hitBreakpoints: string[] = []
+		for (const [id, bp] of this.cdpBreakpoints) {
+			if (bp.line !== p.hitLine) continue
+			if (bp.col !== undefined && top?.location.columnNumber !== bp.col - 1) continue
+			if (bp.scripts.has(scriptId) || bp.matchUrl === hitPath) {
+				hitBreakpoints.push(id)
+			}
+		}
+		if (p.reason === 'breakpoint' && !hitBreakpoints.length && script?.paths.some(path =>
+			this.nativeBreakpoints.has(p.hitLine + ':' + path))) {
+			void this.doResume(Step.None, undefined, true).catch((error: unknown) => {
+				log.debug('debug', () => 'resume outside breakpoint scope failed: ' + error)
+			})
+			return
+		}
+		this.pendingPausedEvent = { ...p, hitBreakpoints }
 		if (!this.enabled) {
 			// Hold until Debugger.enable flushes it, bounded so a frontend that
 			// never enables Debugger cannot freeze the debuggee.
@@ -467,6 +506,21 @@ export class DebuggerDomain {
 			return
 		}
 		this.flushPendingPausedSoon()
+	}
+
+	private registerPausedFrameScripts(paused: PausedEvent): void {
+		for (const frame of paused.callFrames ?? []) {
+			if (!frame.executionContextId || frame.executionContextId === 1) continue
+			if (this.knownScripts.has(frame.location.scriptId) || !isUserFile(frame.sourcePath || frame.url)) continue
+			this.onScriptParsed({
+				scriptId: frame.location.scriptId,
+				url: frame.url,
+				sourcePath: frame.sourcePath,
+				executionContextId: frame.executionContextId,
+				length: 0,
+				endLine: frame.location.lineNumber,
+			})
+		}
 	}
 
 	/**
@@ -493,21 +547,10 @@ export class DebuggerDomain {
 		this.unenabledPauseTimer = null
 	}
 
-	private emitPaused(p: PausedEvent): void {
+	private emitPaused(p: PausedEvent & { hitBreakpoints: string[] }): void {
 		const reason = p.reason ?? 'other'
-		const hitBreakpoints: string[] = []
-		// hitFilename is the frame's devtools url; breakpoints are keyed on the
-		// scriptId (specPath). For non-file modules (npm:/jsr:) the two differ, so
-		// compare against both or hitBreakpoints is always empty there.
-		const hitFiles = new Set<string>([normalizeScriptPath(p.hitFilename)])
-		const topScriptId = p.callFrames?.[0]?.location?.scriptId
-		if (topScriptId) hitFiles.add(normalizeScriptPath(topScriptId))
-		for (const [id, bp] of this.cdpBreakpoints) {
-			const pathHit = hitFiles.has(bp.matchUrl)
-				|| (bp.matchAltUrl !== undefined && hitFiles.has(bp.matchAltUrl))
-			if (pathHit && bp.line === p.hitLine) hitBreakpoints.push(id)
-		}
-		const callFrames: CallFrame[] = p.callFrames ?? []
+		const hitBreakpoints = p.hitBreakpoints
+		const callFrames = p.callFrames.map(({ sourcePath, ...frame }) => frame)
 		const payload: {
 			callFrames: CallFrame[]
 			reason: string

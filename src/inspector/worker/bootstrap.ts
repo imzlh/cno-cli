@@ -103,9 +103,9 @@ export function bootstrapDebugWorker(): void {
 	const channel = new CdpChannel()
 	const emit = channel.emit
 
-	const debuggerDomain = new DebuggerDomain(dispatcher, emit, endpoint)
 	const consoleDomain = new ConsoleDomain(dispatcher, emit)
 	const runtimeDomain = new RuntimeDomain(dispatcher, emit, endpoint, consoleDomain.clearMessages)
+	const debuggerDomain = new DebuggerDomain(dispatcher, emit, endpoint)
 	const networkDomain = new NetworkDomain(dispatcher, emit, endpoint)
 	const fetchDomain = new FetchDomain(dispatcher, emit, endpoint)
 	const targetDomain = new TargetDomain(dispatcher, emit)
@@ -113,9 +113,13 @@ export function bootstrapDebugWorker(): void {
 	targetDomain.setEntryUrl(entryUrl)
 	const domainNames = new Map<number, string>()
 	const externalDomainNames = new Set<string>()
+	const applyContexts = (state: Pick<HostState, 'contexts' | 'contextRevision' | 'scripts'>): void => {
+		if (runtimeDomain.setHostState(state)) debuggerDomain.setContexts(state.contexts)
+		if (state.scripts) for (const script of state.scripts) debuggerDomain.onScriptParsed(script)
+	}
 	const applyHostState = (state: HostState): void => {
 		targetDomain.setTarget(state.target ?? null)
-		runtimeDomain.setHostState(state)
+		applyContexts(state)
 		domainNames.clear()
 		const nextNames = new Set<string>()
 		for (const domain of state.domains) {
@@ -147,8 +151,10 @@ export function bootstrapDebugWorker(): void {
 	endpoint.onEvent = (event: WorkerEvent, params: unknown): void => {
 		switch (event) {
 			case WorkerEvent.Paused: {
+				const paused = params as PausedEvent
 				endpoint.setPaused(true)
-				debuggerDomain.onPaused(params as PausedEvent)
+				if (paused.contexts) applyContexts({ ...paused, contexts: paused.contexts })
+				debuggerDomain.onPaused(paused)
 				break
 			}
 			case WorkerEvent.ScriptParsed: {

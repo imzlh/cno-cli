@@ -4,15 +4,14 @@
  */
 
 import type { RuntimeAwaitPromiseParams } from '../shared/cdp'
-import type { RpcParams } from '../shared/rpc-contract'
+import type { ContextSelector, RpcParams } from '../shared/rpc-contract'
 import type { WorkerEndpoint } from '../transport/worker-endpoint'
 import type { CDPDispatcher, EmitEvent } from '../worker/dispatcher'
 import { optionalString, requiredString } from './params'
 import { isSideEffectFree, sideEffectException } from './side-effect'
 import { buildConsoleStackTrace, consoleAPICalledType } from '../shared/console-utils'
 import { getMemoryTier } from '../../../cno/src/utils/memory-tier'
-import type { ConsolePayload } from '../shared/wire'
-import type { ExecutionContextDescription, HostState } from '../shared/wire'
+import type { ConsolePayload, ExecutionContextDescription, HostState } from '../shared/wire'
 import { CDPError, CdpErrorCode } from '../shared/errors'
 
 /** Messages held until `Runtime.enable`, bounded to avoid leaking. */
@@ -32,6 +31,7 @@ export class RuntimeDomain {
 	private consoleBacklog: ConsolePayload[] = []
 	private contexts = new Map<number, ExecutionContextDescription>([[DEFAULT_CONTEXT.id, DEFAULT_CONTEXT]])
 	private uniqueContexts = new Map<string, number>([[DEFAULT_CONTEXT.uniqueId, DEFAULT_CONTEXT.id]])
+	private contextRevision = -1
 
 	constructor(
 		dispatcher: CDPDispatcher,
@@ -65,19 +65,16 @@ export class RuntimeDomain {
 
 		dispatcher.register('Runtime.evaluate', (p) => {
 			const q = p as unknown as RpcParams['evaluate']
-			this.requireContext(q)
+			const selector = this.contextSelector(q)
 			if (q.throwOnSideEffect && !isSideEffectFree(q.expression)) return sideEffectException()
-			const isPaused = this.rpc.isPaused()
 			return this.rpc.call('evaluate', {
-				contextId: q.contextId,
-				uniqueContextId: q.uniqueContextId,
+				...selector,
 				expression: q.expression,
 				objectGroup: q.objectGroup,
 				generatePreview: q.generatePreview,
 				returnByValue: q.returnByValue,
 				awaitPromise: q.awaitPromise,
-				paused: isPaused,
-				callFrameId: 0,
+				paused: this.rpc.isPaused(),
 			})
 		})
 
@@ -99,12 +96,11 @@ export class RuntimeDomain {
 
 		dispatcher.register('Runtime.callFunctionOn', (p) => {
 			const q = p as unknown as RpcParams['callFunctionOn']
-			this.requireContext(q)
+			const selector = this.contextSelector(q, q.objectId === undefined)
 			if (q.throwOnSideEffect && !isSideEffectFree(q.functionDeclaration)) return sideEffectException()
 			const isPaused = this.rpc.isPaused()
 			return this.rpc.call('callFunctionOn', {
-				contextId: q.contextId,
-				uniqueContextId: q.uniqueContextId,
+				...selector,
 				objectId: q.objectId,
 				functionDeclaration: q.functionDeclaration,
 				arguments: q.arguments,
@@ -122,10 +118,8 @@ export class RuntimeDomain {
 			// missing one compiled `export default (undefined)` and answered with a
 			// usable-looking scriptId.
 			requiredString(p, 'expression')
-			this.requireContext(q)
 			return this.rpc.call('compileScript', {
-				contextId: q.contextId,
-				uniqueContextId: q.uniqueContextId,
+				...this.contextSelector(q),
 				expression: q.expression,
 				sourceURL: q.sourceURL,
 				persistScript: q.persistScript,
@@ -133,10 +127,8 @@ export class RuntimeDomain {
 		})
 		dispatcher.register('Runtime.runScript', (p) => {
 			const q = p as unknown as RpcParams['runScript']
-			this.requireContext(q)
 			return this.rpc.call('runScript', {
-				contextId: q.contextId,
-				uniqueContextId: q.uniqueContextId,
+				...this.contextSelector(q, false),
 				scriptId: q.scriptId,
 				objectGroup: q.objectGroup,
 				returnByValue: q.returnByValue,
@@ -148,11 +140,7 @@ export class RuntimeDomain {
 
 		dispatcher.register('Runtime.globalLexicalScopeNames', (p) => {
 			const q = p as RpcParams['globalLexicalScopeNames']
-			this.requireContext(q)
-			return this.rpc.call('globalLexicalScopeNames', {
-				contextId: q.contextId,
-				uniqueContextId: q.uniqueContextId,
-			})
+			return this.rpc.call('globalLexicalScopeNames', this.contextSelector(q))
 		})
 		dispatcher.register('Runtime.getHeapUsage', () => this.rpc.call('getHeapUsage', {}))
 		dispatcher.register('Runtime.getIsolateId', () => ({ id: 'cno-isolate-1' }))
@@ -232,100 +220,35 @@ export class RuntimeDomain {
 		this.rpc.notify('releaseObjectGroup', { objectGroup: 'runtime' })
 	}
 
-	/** Replace the host supplied execution-context registry. */
-	setHostState(state: HostState): void {
-		const next = new Map<number, ExecutionContextDescription>()
-		const nextUnique = new Map<string, number>()
-		next.set(DEFAULT_CONTEXT.id, DEFAULT_CONTEXT)
-		nextUnique.set(DEFAULT_CONTEXT.uniqueId, DEFAULT_CONTEXT.id)
-		for (const raw of state.contexts) {
-			if (!Number.isInteger(raw.id) || raw.id <= 0 || typeof raw.uniqueId !== 'string' || raw.uniqueId.length === 0) continue
-			if (raw.id === DEFAULT_CONTEXT.id) continue
-			if (next.has(raw.id) || nextUnique.has(raw.uniqueId)) continue
-			const context: ExecutionContextDescription = {
-				id: raw.id,
-				uniqueId: raw.uniqueId,
-				origin: raw.origin ?? '',
-				name: raw.name ?? '',
-				auxData: raw.auxData ?? {},
-			}
+	setHostState(state: HostState | Pick<HostState, 'contexts' | 'contextRevision'>): boolean {
+		if (state.contextRevision === undefined ? this.contextRevision >= 0 : state.contextRevision <= this.contextRevision) return false
+		if (state.contextRevision !== undefined) this.contextRevision = state.contextRevision
+		const host = state.contexts.find(context => context.id === DEFAULT_CONTEXT.id) ?? DEFAULT_CONTEXT
+		const next = new Map<number, ExecutionContextDescription>([[host.id, host]])
+		const nextUnique = new Map<string, number>([[host.uniqueId, host.id]])
+		for (const context of state.contexts) {
+			if (!Number.isInteger(context.id) || context.id <= 0 || !context.uniqueId) continue
+			if (next.has(context.id) || nextUnique.has(context.uniqueId)) continue
 			next.set(context.id, context)
 			nextUnique.set(context.uniqueId, context.id)
 		}
 		const previousContexts = this.contexts
+		this.contexts = next
+		this.uniqueContexts = nextUnique
 		for (const [id, previous] of previousContexts) {
-			const current = next.get(id)
-			if (!current || current.uniqueId !== previous.uniqueId) {
-				this.consoleBacklog = this.consoleBacklog.filter(entry => entry.executionContextId !== id)
-				this.clearConsoleEntries?.(id)
-				if (this.enabled) this.event('Runtime.executionContextDestroyed', { executionContextId: id })
+			if (next.get(id)?.uniqueId === previous.uniqueId) continue
+			this.consoleBacklog = this.consoleBacklog.filter(entry => entry.executionContextId !== id)
+			this.clearConsoleEntries?.(id)
+			if (this.enabled) this.event('Runtime.executionContextDestroyed', {
+				executionContextId: id,
+				executionContextUniqueId: previous.uniqueId,
+			})
+		}
+		if (this.enabled) {
+			for (const [id, current] of next) {
+				if (previousContexts.get(id)?.uniqueId !== current.uniqueId) this.emitContextCreated(current)
 			}
 		}
-		if (!this.enabled) {
-			this.contexts = next
-			this.uniqueContexts = nextUnique
-			return
-		}
-		this.contexts = next
-		this.uniqueContexts = nextUnique
-		for (const [id, current] of next) {
-			const previous = previousContexts.get(id)
-			if (!previous || previous.uniqueId !== current.uniqueId) this.emitContextCreated(current)
-		}
-	}
-
-	/** Replace the host supplied execution-context registry. */
-	setContexts(contexts: readonly ExecutionContextDescription[]): void {
-		const next = new Map<number, ExecutionContextDescription>()
-		const nextUnique = new Map<string, number>()
-		next.set(DEFAULT_CONTEXT.id, DEFAULT_CONTEXT)
-		nextUnique.set(DEFAULT_CONTEXT.uniqueId, DEFAULT_CONTEXT.id)
-		for (const context of contexts) {
-			if (!Number.isInteger(context.id) || context.id <= 0 || context.id === DEFAULT_CONTEXT.id) continue
-			if (typeof context.uniqueId !== 'string' || context.uniqueId.length === 0) continue
-			if (next.has(context.id) || nextUnique.has(context.uniqueId)) continue
-			const normalized: ExecutionContextDescription = {
-				id: context.id,
-				uniqueId: context.uniqueId,
-				origin: context.origin ?? '',
-				name: context.name ?? '',
-				auxData: context.auxData ?? {},
-			}
-			next.set(normalized.id, normalized)
-			nextUnique.set(normalized.uniqueId, normalized.id)
-		}
-		if (this.enabled) this.event('Runtime.executionContextsCleared', {})
-		this.contexts = next
-		this.uniqueContexts = nextUnique
-		if (this.enabled) this.emitAllContexts()
-	}
-
-	/** Add one context and emit its lifecycle event when Runtime is enabled. */
-	addContext(context: ExecutionContextDescription): boolean {
-		if (!Number.isInteger(context.id) || context.id <= 0 || this.contexts.has(context.id)) return false
-		if (!context.uniqueId || this.uniqueContexts.has(context.uniqueId)) return false
-		const normalized: ExecutionContextDescription = {
-			id: context.id,
-			uniqueId: context.uniqueId,
-			origin: context.origin ?? '',
-			name: context.name ?? '',
-			auxData: context.auxData ?? {},
-		}
-		this.contexts.set(normalized.id, normalized)
-		this.uniqueContexts.set(normalized.uniqueId, normalized.id)
-		if (this.enabled) this.emitContextCreated(normalized)
-		return true
-	}
-
-	/** Remove a context; the default CNO context is process owned. */
-	removeContext(contextId: number): boolean {
-		if (contextId === DEFAULT_CONTEXT.id || !this.contexts.has(contextId)) return false
-		const context = this.contexts.get(contextId)!
-		this.contexts.delete(contextId)
-		this.uniqueContexts.delete(context.uniqueId)
-		this.consoleBacklog = this.consoleBacklog.filter(entry => entry.executionContextId !== contextId)
-		this.clearConsoleEntries?.(contextId)
-		if (this.enabled) this.event('Runtime.executionContextDestroyed', { executionContextId: contextId })
 		return true
 	}
 
@@ -337,24 +260,36 @@ export class RuntimeDomain {
 		this.event('Runtime.executionContextCreated', { context })
 	}
 
-	private requireContext(selector: { contextId?: number; uniqueContextId?: string }): ExecutionContextDescription {
-		if (selector.contextId !== undefined && (!Number.isInteger(selector.contextId) || selector.contextId <= 0)) {
+	private contextSelector(selector: ContextSelector & { executionContextId?: number }, useDefault = true): ContextSelector {
+		const { contextId, executionContextId, uniqueContextId } = selector
+		if (contextId !== undefined && executionContextId !== undefined && contextId !== executionContextId) {
+			throw new CDPError(CdpErrorCode.InvalidParams, 'contextId and executionContextId identify different execution contexts')
+		}
+		const id = contextId === undefined ? executionContextId : contextId
+		if (id !== undefined && (!Number.isInteger(id) || id <= 0)) {
 			throw new CDPError(CdpErrorCode.InvalidParams, "CDP param 'contextId' must be a positive integer")
 		}
-		if (selector.uniqueContextId !== undefined && typeof selector.uniqueContextId !== 'string') {
+		if (uniqueContextId !== undefined && typeof uniqueContextId !== 'string') {
 			throw new CDPError(CdpErrorCode.InvalidParams, "CDP param 'uniqueContextId' must be a string")
 		}
-		const byId = selector.contextId === undefined ? undefined : this.contexts.get(selector.contextId)
-		const byUnique = selector.uniqueContextId === undefined ? undefined : this.uniqueContexts.get(selector.uniqueContextId)
-		if (selector.contextId !== undefined && byId === undefined) {
-			throw new CDPError(CdpErrorCode.ServerError, 'Cannot find execution context with id ' + selector.contextId)
+		if (id === undefined && uniqueContextId === undefined) {
+			if (useDefault && this.contexts.get(DEFAULT_CONTEXT.id)?.auxData.isDefault === false) {
+				for (const context of this.contexts.values()) {
+					if (context.auxData.isDefault === true) return { contextId: context.id }
+				}
+			}
+			return {}
 		}
-		if (selector.uniqueContextId !== undefined && byUnique === undefined) {
-			throw new CDPError(CdpErrorCode.ServerError, 'Cannot find execution context with unique id ' + selector.uniqueContextId)
+		if (id !== undefined && !this.contexts.has(id)) {
+			throw new CDPError(CdpErrorCode.ServerError, 'Cannot find execution context with id ' + id)
 		}
-		if (byId !== undefined && byUnique !== undefined && byId.id !== byUnique) {
+		const byUnique = uniqueContextId === undefined ? undefined : this.uniqueContexts.get(uniqueContextId)
+		if (uniqueContextId !== undefined && byUnique === undefined) {
+			throw new CDPError(CdpErrorCode.ServerError, 'Cannot find execution context with unique id ' + uniqueContextId)
+		}
+		if (id !== undefined && byUnique !== undefined && id !== byUnique) {
 			throw new CDPError(CdpErrorCode.InvalidParams, 'contextId and uniqueContextId identify different execution contexts')
 		}
-		return byId ?? (byUnique === undefined ? DEFAULT_CONTEXT : this.contexts.get(byUnique)!)
+		return { contextId: id, uniqueContextId }
 	}
 }

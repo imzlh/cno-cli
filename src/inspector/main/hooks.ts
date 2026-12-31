@@ -43,6 +43,7 @@ import {
 	type ScriptParsedPayload,
 } from '../shared/wire'
 import type { MainEndpoint } from '../transport/main-endpoint'
+import type { InspectorContextRegistry } from './context-registry'
 import type { Serializer } from './remote-object'
 import { readEnv } from '../../env'
 
@@ -60,6 +61,12 @@ interface ScriptRecord {
 	normalizedSpecPath: string
 	normalizedSourcePath: string
 	url?: string
+}
+
+interface ContextScriptRecord {
+	executionContextId: number
+	sourcePath: string
+	parsed?: ScriptParsedPayload
 }
 
 interface BodyProgress {
@@ -105,6 +112,10 @@ export class Hooks {
 	private readonly installedBindings = new Set<string>()
 	private readonly scripts = new Map<string, ScriptRecord>()
 	private readonly frameScripts = new Map<string, string>()
+	private readonly contextualScripts = new Map<string, ContextScriptRecord>()
+	private readonly pendingScripts = new Set<string>()
+	private readonly sources = new Map<string, string>()
+	private sourceUnits = 0
 	// Chunks accumulate here until the Done event, which carries the whole body;
 	// per-chunk pipe writes saturate the socket buffer.
 	private readonly bodySources = {
@@ -129,7 +140,14 @@ export class Hooks {
 		const length = str.length
 		let endLine = 0
 		for (let pos = str.indexOf('\n'); pos !== -1; pos = str.indexOf('\n', pos + 1)) endLine++
-		this.safeEmit(WorkerEvent.ScriptParsed, { scriptId: specPath, url, sourcePath, length, endLine } satisfies ScriptParsedPayload)
+		this.safeEmit(WorkerEvent.ScriptParsed, {
+			scriptId: specPath,
+			url,
+			sourcePath,
+			length,
+			endLine,
+			executionContextId: 1,
+		} satisfies ScriptParsedPayload)
 	}
 
 	constructor(private readonly endpoint: MainEndpoint, private readonly serializer: Serializer) {}
@@ -177,7 +195,96 @@ export class Hooks {
 		this.frameScripts.getOrInsert(script.normalizedSourcePath, specPath)
 	}
 
-	frameLocationFor(file: string): { scriptId: string; url: string } {
+	contextScript(scriptId: string) {
+		const script = this.contextualScripts.get(scriptId)
+		return script && { ...script, source: this.sources.get(scriptId) }
+	}
+
+	drainScripts(contexts: InspectorContextRegistry): ScriptParsedPayload[] {
+		const { scripts: captured, overflowed } = native.drainScripts()
+		if (overflowed) {
+			this.sources.clear()
+			this.sourceUnits = 0
+		}
+		for (const { contextId, file, source, isModule } of captured) {
+			const context = contexts.contextForNativeContext(contextId)
+			if (!context || !isUserFile(file)) continue
+			const { scriptId, url } = this.frameLocationFor(file, context.id)
+			if (!context.getScriptSource) {
+				this.forgetSource(scriptId)
+				this.sources.set(scriptId, source)
+				this.sourceUnits += source.length
+				while (this.sources.size > 256 || this.sourceUnits > 4 * 1024 * 1024) {
+					const oldest = this.sources.keys().next().value
+					if (oldest === undefined) break
+					this.forgetSource(oldest)
+				}
+			}
+			let endLine = 0
+			for (let pos = source.indexOf('\n'); pos !== -1; pos = source.indexOf('\n', pos + 1)) endLine++
+			this.contextualScripts.get(scriptId)!.parsed = {
+				scriptId, url, sourcePath: file, executionContextId: context.id, isModule, length: source.length, endLine,
+			}
+			this.pendingScripts.add(scriptId)
+		}
+		const scripts: ScriptParsedPayload[] = []
+		for (const scriptId of this.pendingScripts) {
+			const script = this.contextualScripts.get(scriptId)?.parsed
+			if (script) scripts.push(script)
+		}
+		this.pendingScripts.clear()
+		return scripts
+	}
+
+	replaceContext(previousId: number, id: number): void {
+		for (const [scriptId, entry] of this.contextualScripts) {
+			if (entry.executionContextId !== previousId) continue
+			const source = this.sources.get(scriptId)
+			this.contextualScripts.delete(scriptId)
+			this.pendingScripts.delete(scriptId)
+			this.forgetSource(scriptId)
+			const location = this.frameLocationFor(entry.sourcePath, id)
+			if (entry.parsed) {
+				this.contextualScripts.get(location.scriptId)!.parsed = { ...entry.parsed, ...location, executionContextId: id }
+				this.pendingScripts.add(location.scriptId)
+			}
+			if (source !== undefined) {
+				this.sources.set(location.scriptId, source)
+				this.sourceUnits += source.length
+			}
+		}
+	}
+
+	private forgetSource(scriptId: string): void {
+		this.sourceUnits -= this.sources.get(scriptId)?.length ?? 0
+		this.sources.delete(scriptId)
+	}
+
+	disposeContext(id: number): void {
+		for (const [scriptId, entry] of this.contextualScripts) {
+			if (entry.executionContextId !== id) continue
+			this.contextualScripts.delete(scriptId)
+			this.pendingScripts.delete(scriptId)
+			this.forgetSource(scriptId)
+		}
+	}
+
+	frameLocationFor(file: string, executionContextId = 1): { scriptId: string; url: string } {
+		if (executionContextId !== 1) {
+			const scriptId = 'cno-context:' + executionContextId + ':' + file
+			if (!this.contextualScripts.has(scriptId)) {
+				if (this.contextualScripts.size >= 4096) {
+					const oldest = this.contextualScripts.keys().next().value
+					if (oldest !== undefined) {
+						this.contextualScripts.delete(oldest)
+						this.pendingScripts.delete(oldest)
+						this.forgetSource(oldest)
+					}
+				}
+				this.contextualScripts.set(scriptId, { executionContextId, sourcePath: file })
+			}
+			return { scriptId, url: devtoolsScriptUrl(file, file) }
+		}
 		if (!this.frameScripts.size) {
 			for (const [specPath, script] of this.scripts) this.indexFramePaths(specPath, script)
 		}
@@ -391,9 +498,6 @@ export class Hooks {
 		try {
 			const depth = native.getStackDepth()
 			for (let level = CONSOLE_HOOK_OFFSET; level < depth && callFrames.length < 32; level++) {
-				// getFrameInfo THROWS for a non-JS frame rather than returning null
-				// (mod_debug.c), so catch per frame: one native frame must not discard
-				// every frame already collected below it.
 				let info: ReturnType<typeof native.getFrameInfo> | null = null
 				try {
 					info = native.getFrameInfo(level)
@@ -446,6 +550,10 @@ export class Hooks {
 		this.installedBindings.clear()
 		this.scripts.clear()
 		this.frameScripts.clear()
+		this.contextualScripts.clear()
+		this.pendingScripts.clear()
+		this.sources.clear()
+		this.sourceUnits = 0
 		for (const state of Object.values(this.bodySources)) {
 			state.buffers.clear()
 			state.bytes = 0
