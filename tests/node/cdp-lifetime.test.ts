@@ -8,12 +8,16 @@
  * second wedges DevTools with no error shown.
  */
 
-import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
+import { deepStrictEqual, notStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { Serializer } from '../../src/inspector/main/remote-object';
 import { Inspector } from '../../src/inspector/main/inspector';
+import { installInspectorBridge } from '../../src/inspector/bridge';
 import { MainEndpoint } from '../../src/inspector/transport/main-endpoint';
 import { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
 import { PipeKind } from '../../src/inspector/shared/wire';
+import type { InspectorContextRegistry } from '../../src/inspector/main/context-registry';
+
+const engine = import.meta.use('engine');
 
 Deno.test('serializer: many distinct groups do not accumulate once released', () => {
     const serializer = new Serializer();
@@ -140,6 +144,127 @@ Deno.test('inspector: stopping rejects a new attach and lifecycle waiters', asyn
     await rejects(() => inspector.attach(), /already stopping/);
     await rejects(() => inspector.waitForConnection(), /Inspector is stopping/);
     await rejects(() => inspector.waitForDebugger(), /Inspector is stopping/);
+});
+
+Deno.test('inspector: shutdown revokes all context handles and releases custom and fallback stores', async () => {
+    for (const active of [false, true]) {
+        for (const forced of [false, true]) {
+            const inspector = new Inspector({ port: 0, entryFile: 'entry.ts' });
+            const sandbox = new engine.Sandbox();
+            const discovered = inspector.getExecutionContexts().filter(context => context.id !== 1);
+            ok(discovered.length > 0);
+            const released: string[] = [];
+            const observations: Array<{ live: boolean; rejected: boolean }> = [];
+            const custom = inspector.registerContext({
+                name: 'custom', evaluate: () => undefined,
+                remoteObject: value => ({ type: 'object', objectId: String(value) }),
+                releaseObject(id) {
+                    released.push(id);
+                    let rejected = false;
+                    try { inspector.registerContext({ name: 'reentrant', evaluate: () => undefined }); }
+                    catch (error) { rejected = error instanceof Error && /stopping/.test(error.message); }
+                    observations.push({ live: custom.matches({ contextId: custom.id }), rejected });
+                    inspector.getExecutionContexts();
+                    inspector.forceStop();
+                    if (id === 'runtime') throw new Error('host cleanup failed');
+                },
+            });
+            const fallback = inspector.registerContext({ name: 'fallback', evaluate: () => undefined });
+            const object = fallback.remoteObject({ retained: true });
+            custom.remoteObject('runtime', 'runtime');
+            custom.console('log', 'console');
+            strictEqual((Reflect.get(inspector, 'contextConsoleBacklog') as Map<number, unknown>).size, 1);
+            if (active) Reflect.set(inspector, 'state', 'active');
+            if (forced) inspector.forceStop();
+            else await inspector.detach();
+            deepStrictEqual(released, ['runtime', 'console']);
+            deepStrictEqual(observations, [{ live: false, rejected: true }, { live: false, rejected: true }]);
+            strictEqual(custom.matches({ contextId: custom.id }), false);
+            strictEqual(fallback.matches({ contextId: fallback.id }), false);
+            strictEqual(fallback.resolveObject(object.objectId!), undefined);
+            throws(() => custom.remoteObject('new'));
+            throws(() => fallback.remoteObject({}));
+            strictEqual((Reflect.get(inspector, 'contextConsoleBacklog') as Map<number, unknown>).size, 0);
+            deepStrictEqual((Reflect.get(inspector, 'contextRegistry') as InspectorContextRegistry).list(), []);
+            strictEqual(typeof sandbox.global, 'object');
+            await inspector.detach();
+            inspector.forceStop();
+            deepStrictEqual(released, ['runtime', 'console']);
+        }
+    }
+});
+
+Deno.test('inspector: reopening retains registrations without reusing context or object identities', async () => {
+    const bus = import.meta.use('evbus');
+    const published = bus.get('cno.inspector', 'bridge');
+    const bridge = installInspectorBridge({ entryFile: import.meta.url });
+    const keepAlive = setInterval(() => {}, 1000);
+    const context = bridge.registerContext({ name: 'page', evaluate: () => undefined });
+    const released: string[] = [];
+    let reopening: Promise<string> | undefined;
+    let reentrantClose: Promise<void> | undefined;
+    const custom = bridge.registerContext({
+        name: 'custom', evaluate: () => undefined,
+        remoteObject: () => ({ type: 'object', objectId: 'same' }),
+        releaseObject(id) {
+            released.push(id);
+            reentrantClose ??= bridge.close();
+            reopening ??= bridge.open({ port: 0 });
+        },
+    });
+    try {
+        await bridge.open({ port: 0 });
+        const previousId = context.id;
+        const previousUniqueId = context.uniqueId;
+        const previous = context.remoteObject({ value: 1 });
+        const previousCustom = custom.remoteObject({ value: 1 });
+        const raw = new Set<string>();
+        const cleanup = Promise.withResolvers<void>();
+        const delayed = bridge.registerContext({
+            name: 'delayed', evaluate: () => undefined,
+            remoteObject() { raw.add('same'); return { type: 'object', objectId: 'same' }; },
+            releaseObject: () => cleanup.promise.then(() => { raw.clear(); }),
+        });
+        delayed.remoteObject({ value: 1 });
+        const stopped = bridge.close();
+        strictEqual(bridge.url(), undefined);
+        strictEqual(context.matches({ contextId: previousId }), false);
+        strictEqual(context.matches({ uniqueContextId: previousUniqueId }), false);
+        strictEqual(context.resolveObject(previous.objectId!), undefined);
+        throws(() => context.remoteObject({ value: 'closed' }));
+        strictEqual(reentrantClose, stopped);
+        let didStop = false;
+        void stopped.then(() => { didStop = true; });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        strictEqual(didStop, false);
+        deepStrictEqual([...raw], ['same']);
+        cleanup.resolve();
+        await stopped;
+        deepStrictEqual(released, ['same']);
+        ok(reopening);
+        ok((await reopening).startsWith('ws://'));
+        strictEqual(bridge.isActive(), true);
+        const value = { value: 2 };
+        const next = context.remoteObject(value);
+        const nextCustom = custom.remoteObject(value);
+        delayed.remoteObject(value);
+        deepStrictEqual([...raw], ['same']);
+        notStrictEqual(context.id, previousId);
+        notStrictEqual(context.uniqueId, previousUniqueId);
+        notStrictEqual(next.objectId, previous.objectId);
+        notStrictEqual(nextCustom.objectId, previousCustom.objectId);
+        strictEqual(context.matches({ contextId: previousId }), false);
+        strictEqual(context.matches({ uniqueContextId: previousUniqueId }), false);
+        strictEqual(context.resolveObject(previous.objectId!), undefined);
+        strictEqual(context.resolveObject(next.objectId!), value);
+        await bridge.close();
+        deepStrictEqual(released, ['same', 'same']);
+    } finally {
+        await bridge.dispose();
+        clearInterval(keepAlive);
+        if (published === undefined) bus.delete('cno.inspector', 'bridge');
+        else bus.set('cno.inspector', 'bridge', published);
+    }
 });
 
 Deno.test('inspector: stale worker callbacks cannot stop or reap a newer session', () => {

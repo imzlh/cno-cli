@@ -154,6 +154,11 @@ Context callbacks execute on the main runtime thread. A context owns its
 emits `Runtime.executionContextDestroyed` and removes buffered console entries.
 The worker rejects unknown or conflicting context selectors instead of routing
 them to the default CNO context.
+Closing the inspector revokes mounted contexts and their objects; bridge
+registrations remount with fresh context IDs and generated unique IDs on reopen.
+Group cleanup uses per-object release callbacks when no group callback is supplied.
+New references to a releasing group are rejected until cleanup and prior adapter operations settle.
+Normal close waits for this drain before remounting registrations; force-stop stays synchronous.
 An application-owned domain can call `context.matches(params)` before acting on
 `Runtime` selectors; omitted selectors match only contexts marked
 `auxData.isDefault`.
@@ -218,6 +223,7 @@ compiled expressions, and script IDs; automatic discovery does not resurrect
 that realm. Native hosts must call `JS_InvalidateDebugContext(ctx)` when a realm
 becomes logically inaccessible, even if its physical destruction is delayed.
 `JS_FreeContext` invalidates the identity when its last native reference is freed.
+Inspection rejects invalidated native contexts before the next discovery checkpoint.
 
 While paused, source/object/domain callbacks must complete synchronously.
 The service loop rejects asynchronous results without driving the event loop.

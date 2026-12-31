@@ -74,6 +74,14 @@ export function createRpcHandlers(
 				if (properties && typeof properties === 'object' && typeof Reflect.get(properties, 'then') === 'function') {
 					return Promise.resolve(properties).then((value) => {
 						contexts!.assertLive(context)
+						if (contexts!.contextForObject(q.objectId) !== context) {
+							for (const descriptor of [...value.result, ...value.internalProperties ?? []]) {
+								for (const object of [descriptor.value, descriptor.get, descriptor.set]) {
+									if (object?.objectId) contexts!.releaseObject(object.objectId)
+								}
+							}
+							throw new CDPError(CdpErrorCode.ServerError, 'Could not find object with given id')
+						}
 						return value
 					})
 				}

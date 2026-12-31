@@ -93,6 +93,7 @@ export class Inspector {
 	private connectionId = 0
 	private nextConnectionId = 1
 	private readonly contextConsoleBacklog = new Map<number, ConsolePayload[]>()
+	private clearingContexts = false
 
 	/** Live DevTools connection state — read by the pause controller. */
 	private connected = false
@@ -123,6 +124,7 @@ export class Inspector {
 
 	/** Register an application owned JS realm for Runtime executionContext APIs. */
 	registerContext(options: InspectorContextOptions): InspectorContextHandle {
+		if (this.clearingContexts || this.state === 'stopping') throw new Error('Inspector is stopping')
 		if (!options || typeof options.name !== 'string' || typeof options.evaluate !== 'function') {
 			throw new TypeError('Inspector context requires a name and evaluate callback')
 		}
@@ -200,7 +202,7 @@ export class Inspector {
 		const defaultContext = this.target?.type === 'page'
 			? { ...DEFAULT_CONTEXT, auxData: { isDefault: false } }
 			: DEFAULT_CONTEXT
-		this.contextRegistry.reconcile()
+		if (!this.clearingContexts && this.state !== 'stopping') this.contextRegistry.reconcile()
 		return [defaultContext, ...this.contextRegistry.list()]
 	}
 
@@ -321,6 +323,7 @@ export class Inspector {
 	}
 
 	async attach(): Promise<void> {
+		if (this.clearingContexts) throw new Error('Inspector is stopping')
 		const state = this.state
 		if (state !== 'idle') throw new Error(`Inspector is already ${state}`)
 		const generation = this.generation + 1
@@ -547,21 +550,27 @@ export class Inspector {
 	}
 
 	async detach(): Promise<void> {
+		if (this.clearingContexts) return
 		const state = this.state
 		if (state === 'idle') {
+			this.disposeContextRegistrations()
 			this.rejectWaiters(new Error('Inspector stopped before the requested state was reached'))
+			await this.contextRegistry.waitForCleanup()
 			return
 		}
 		const promise = this.beginStop(this.generation, this.worker, new Error('Inspector detached'))
 		if (promise) await promise
+		await this.contextRegistry.waitForCleanup()
 	}
 
 	/**
 	 * Synchronous force-stop for the Ctrl-C/TTY shutdown path.
 	 */
 	forceStop(): void {
+		if (this.clearingContexts) return
 		const state = this.state
 		if (state === 'idle') {
+			this.disposeContextRegistrations()
 			this.rejectWaiters(new Error('Inspector stopped before the requested state was reached'))
 			return
 		}
@@ -583,11 +592,25 @@ export class Inspector {
 		}
 		try { this.dc?.stop() } catch { /* runtime may already be shutting down */ }
 		this.serializer?.releaseGroup('backtrace')
+		this.disposeContextRegistrations()
 		try {
 			this.hooks?.teardown()
 		} catch (error) {
 			// Cleanup failures must not strand lifecycle waiters or skip worker.stop().
 			try { console.error('Inspector hook cleanup failed:', error) } catch { /* diagnostics are best effort */ }
+		}
+	}
+
+	private disposeContextRegistrations(): void {
+		if (this.clearingContexts) return
+		this.clearingContexts = true
+		try {
+			this.contextRegistry.disposeAll()
+		} catch (error) {
+			try { console.error('Inspector context cleanup failed:', error) } catch {}
+		} finally {
+			this.contextConsoleBacklog.clear()
+			this.clearingContexts = false
 		}
 	}
 

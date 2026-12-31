@@ -190,6 +190,234 @@ Deno.test('inspector context disposal releases only its adapter objects despite 
     deepStrictEqual(released.slice(-2), ['group:one', 'group:two']);
 });
 
+Deno.test('inspector release commands honor partial adapter cleanup capabilities and group isolation', async () => {
+    const registry = new InspectorContextRegistry();
+    const released: string[] = [];
+    const observations: boolean[] = [];
+    const individual = registry.register({
+        name: 'individual', origin: '', auxData: {}, evaluate: () => undefined,
+        remoteObject: value => ({ type: 'object', objectId: String(value) }),
+        releaseObject(id) {
+            released.push('individual:' + id);
+            observations.push(registry.releaseObject(first.objectId!));
+            if (id === 'same') throw new Error('already released');
+        },
+    });
+    const grouped = registry.register({
+        name: 'grouped', origin: '', auxData: {}, evaluate: () => undefined,
+        remoteObject: value => ({ type: 'object', objectId: String(value) }),
+        releaseObjectGroup(group) {
+            released.push('grouped:' + group);
+            observations.push(registry.releaseObject(siblingOther.objectId!));
+            grouped.dispose();
+        },
+    });
+    const first = registry.trackObject(individual, individual.remoteObject!('same'), 'backtrace');
+    const second = registry.trackObject(individual, individual.remoteObject!('other'), 'backtrace');
+    const retained = registry.trackObject(individual, individual.remoteObject!('retained'), 'runtime');
+    const sibling = registry.trackObject(grouped, grouped.remoteObject!('same'), 'runtime');
+    const siblingOther = registry.trackObject(grouped, grouped.remoteObject!('other'), 'runtime');
+    registry.releaseObjectGroup('backtrace');
+    deepStrictEqual(released, ['individual:same', 'individual:other']);
+    strictEqual(registry.contextForObject(first.objectId!), null);
+    strictEqual(registry.contextForObject(second.objectId!), null);
+    strictEqual(registry.contextForObject(retained.objectId!), individual);
+    strictEqual(registry.contextForObject(sibling.objectId!), grouped);
+    strictEqual(registry.releaseObject(sibling.objectId!), true);
+    deepStrictEqual(released, ['individual:same', 'individual:other']);
+    strictEqual(registry.contextForObject(siblingOther.objectId!), grouped);
+    strictEqual(registry.releaseObject(siblingOther.objectId!), true);
+    deepStrictEqual(released, ['individual:same', 'individual:other', 'grouped:runtime']);
+    strictEqual(registry.releaseObject(siblingOther.objectId!), false);
+    strictEqual(registry.contextForObject(retained.objectId!), individual);
+    individual.dispose();
+    grouped.dispose();
+    deepStrictEqual(released, ['individual:same', 'individual:other', 'grouped:runtime', 'individual:retained']);
+    deepStrictEqual(observations, [false, false, false, false]);
+    for (const grouped of [false, true]) {
+        let sandbox: CModuleEngine.Sandbox | null = new engine.Sandbox();
+        let added: ReturnType<InspectorContextRegistry['trackObject']> | undefined;
+        let rejected = false;
+        const live = registry.register({
+            name: 'live', origin: '', auxData: {}, evaluate: () => undefined,
+            remoteObject: value => ({ type: 'object', objectId: String(value) }),
+            releaseObject: grouped ? undefined : id => { released.push('live:' + id); },
+            releaseObjectGroup: grouped ? group => { released.push('live:' + group); } : undefined,
+        });
+        const dead = registry.register({
+            name: 'dead', origin: '', auxData: {}, nativeContextId: debug.getContextId(sandbox.global),
+            evaluate: () => undefined,
+            remoteObject: () => ({ type: 'object', objectId: 'dead' }),
+            releaseObject(id) {
+                released.push('dead:' + id);
+                try { added = registry.trackObject(live, live.remoteObject!('new', 'same-group'), 'same-group'); }
+                catch (error) { rejected = error instanceof CDPError; }
+            },
+        });
+        registry.trackObject(dead, dead.remoteObject!({}), 'same-group');
+        registry.trackObject(live, live.remoteObject!('existing'), 'same-group');
+        sandbox = null;
+        engine.gc.run();
+        registry.releaseObjectGroup('same-group');
+        deepStrictEqual(released.slice(-2), ['dead:dead', grouped ? 'live:same-group' : 'live:existing']);
+        strictEqual(added, undefined);
+        strictEqual(rejected, true);
+        registry.disposeAll();
+        strictEqual(released.at(-1), grouped ? 'live:same-group' : 'live:existing');
+    }
+    for (const asynchronous of [false, true]) {
+        for (const individual of [false, true]) {
+            const pending = Promise.withResolvers<void>();
+            const finished = Promise.withResolvers<void>();
+            const raw = new Set<string>();
+            const blocked: boolean[] = [];
+            const context = registry.register({
+                name: 'releasing', origin: '', auxData: {}, evaluate: () => undefined,
+                remoteObject(value) {
+                    const objectId = String(value);
+                    raw.add(objectId);
+                    return { type: 'object', objectId };
+                },
+                resolveObject: objectId => raw.has(objectId) ? objectId : undefined,
+                releaseObjectGroup() {
+                    try { registry.trackObject(context, context.remoteObject!('reentrant', 'owned'), 'owned'); blocked.push(false); }
+                    catch (error) { blocked.push(error instanceof CDPError); }
+                    registry.releaseObjectGroup('owned');
+                    if (asynchronous) return pending.promise.then(() => { raw.clear(); finished.resolve(); });
+                    raw.clear();
+                },
+            });
+            const first = registry.trackObject(context, context.remoteObject!('first', 'owned'), 'owned');
+            if (individual) registry.releaseObject(first.objectId!);
+            else registry.releaseObjectGroup('owned');
+            deepStrictEqual(blocked, [true]);
+            strictEqual(registry.contextForObject(first.objectId!), null);
+            if (asynchronous) {
+                throws(() => context.remoteObject!('while-releasing', 'owned'), CDPError);
+                pending.resolve();
+                await finished.promise;
+                await Promise.resolve();
+            }
+            deepStrictEqual([...raw], []);
+            const next = registry.trackObject(context, context.remoteObject!('next', 'owned'), 'owned');
+            strictEqual(registry.contextForObject(next.objectId!), context);
+            strictEqual(context.resolveObject!(next.objectId!), 'next');
+            registry.disposeAll();
+        }
+    }
+});
+
+Deno.test('inspector released object groups drain pending adapter operations before reuse', async () => {
+    const registry = new InspectorContextRegistry();
+    for (const individual of [false, true]) {
+        let first = true;
+        const raw = new Set<string>();
+        const context = registry.register({
+            name: 'self-release', origin: '', auxData: {}, evaluate: () => undefined,
+            remoteObject(value) {
+                const objectId = String(value);
+                raw.add(objectId);
+                if (first) { first = false; registry.releaseObjectGroup('owned'); }
+                return { type: 'object', objectId };
+            },
+            resolveObject: objectId => raw.has(objectId) ? objectId : undefined,
+            releaseObject: individual ? objectId => { raw.delete(objectId); } : undefined,
+            releaseObjectGroup: individual ? undefined : () => { raw.clear(); },
+        });
+        throws(() => context.remoteObject!('first', 'owned'), CDPError);
+        deepStrictEqual([...raw], []);
+        const next = registry.trackObject(context, context.remoteObject!('next', 'owned'), 'owned');
+        strictEqual(registry.contextForObject(next.objectId!), context);
+        strictEqual(context.resolveObject!(next.objectId!), 'next');
+        context.dispose();
+    }
+    for (const individual of [false, true]) {
+        for (const asynchronous of [false, true]) {
+            const raw = new Set<string>();
+            const properties = Promise.withResolvers<{ result: [{ name: string; value: { type: 'object'; objectId: string } }] }>();
+            const failure = Promise.withResolvers<{ result: [] }>();
+            const released = Promise.withResolvers<void>();
+            const completed = Promise.withResolvers<void>();
+            let calls = 0;
+            const context = registry.register({
+                name: 'pending-properties', origin: '', auxData: {}, evaluate: () => undefined,
+                remoteObject(value) {
+                    const objectId = String(value);
+                    raw.add(objectId);
+                    return { type: 'object', objectId };
+                },
+                resolveObject: objectId => raw.has(objectId) ? objectId : undefined,
+                getProperties() { return ++calls === 1 ? properties.promise : failure.promise; },
+                releaseObject: individual ? objectId => { raw.delete(objectId); } : undefined,
+                releaseObjectGroup: individual ? undefined : () => {
+                    if (asynchronous) return released.promise.then(() => { raw.clear(); completed.resolve(); });
+                    raw.clear();
+                },
+            });
+            const root = registry.trackObject(context, context.remoteObject!('root', 'owned'), 'owned');
+            const pendingProperties = Promise.resolve(context.getProperties!(root.objectId!, { objectGroup: 'owned' }));
+            const rejectedProperties = Promise.resolve(context.getProperties!(root.objectId!, { objectGroup: 'owned' }));
+            void pendingProperties.catch(() => {});
+            void rejectedProperties.catch(() => {});
+            registry.releaseObjectGroup('owned');
+            strictEqual(registry.contextForObject(root.objectId!), null);
+            if (asynchronous && !individual) {
+                released.resolve();
+                await completed.promise;
+                await Promise.resolve();
+            }
+            throws(() => context.remoteObject!('premature', 'owned'), CDPError);
+            raw.add('child');
+            properties.resolve({ result: [{ name: 'child', value: { type: 'object', objectId: 'child' } }] });
+            await rejects(pendingProperties, CDPError);
+            throws(() => context.remoteObject!('still-pending', 'owned'), CDPError);
+            failure.reject(new Error('host property read failed'));
+            await rejects(rejectedProperties, /host property read failed/);
+            await Promise.resolve();
+            await Promise.resolve();
+            deepStrictEqual([...raw], []);
+            const next = registry.trackObject(context, context.remoteObject!('child', 'owned'), 'owned');
+            strictEqual(registry.contextForObject(next.objectId!), context);
+            strictEqual(context.resolveObject!(next.objectId!), 'child');
+            if (individual) {
+                const removing = Promise.withResolvers<void>();
+                const originalRelease = context.releaseObject!;
+                context.releaseObject = objectId => removing.promise.then(() => originalRelease(objectId));
+                registry.releaseObject(next.objectId!);
+                let drained = false;
+                const cleanup = registry.waitForCleanup().then(() => { drained = true; });
+                await Promise.resolve();
+                strictEqual(drained, false);
+                throws(() => context.remoteObject!('child', 'owned'), CDPError);
+                removing.resolve();
+                await cleanup;
+                deepStrictEqual([...raw], []);
+                const reused = registry.trackObject(context, context.remoteObject!('child', 'owned'), 'owned');
+                strictEqual(registry.contextForObject(reused.objectId!), context);
+            }
+            context.dispose();
+        }
+    }
+    const retained = new Set<string>();
+    const failing = Promise.withResolvers<{ result: [] }>();
+    const context = registry.register({
+        name: 'failed-properties', origin: '', auxData: {}, evaluate: () => undefined,
+        remoteObject: () => ({ type: 'object', objectId: 'root' }),
+        getProperties: () => failing.promise,
+        releaseObjectGroup: () => { retained.clear(); },
+    });
+    const root = registry.trackObject(context, context.remoteObject!({}, 'owned'), 'owned');
+    const response = Promise.resolve(context.getProperties!(root.objectId!, { objectGroup: 'owned' }));
+    void response.catch(() => {});
+    registry.releaseObjectGroup('owned');
+    retained.add('allocated-before-reject');
+    failing.reject(new Error('failed'));
+    await rejects(response, /failed/);
+    await registry.waitForCleanup();
+    deepStrictEqual([...retained], []);
+    context.dispose();
+});
+
 Deno.test('inspector source, lexical and property callbacks cannot publish after context revocation', async () => {
     const endpoint = { emit: () => true } as MainEndpoint;
     const serializer = new Serializer();
@@ -289,7 +517,109 @@ Deno.test('inspector source, lexical and property callbacks cannot publish after
     context.dispose();
     await rejects(Promise.resolve(response), CDPError);
     deepStrictEqual(released, ['root', 'child']);
+    const settling = Promise.withResolvers<{ result: [{ name: string; value: { type: 'object'; objectId: string } }] }>();
+    const grouped = registry.register({
+        name: 'settling-group', origin: '', auxData: {}, evaluate: () => undefined,
+        remoteObject: () => ({ type: 'object', objectId: 'group-root' }),
+        getProperties: () => settling.promise,
+        releaseObject(id) { released.push(id); },
+    });
+    const groupObject = registry.trackObject(grouped, grouped.remoteObject!({}), 'settling');
+    const groupResponse = handlers.getProperties!({ objectId: groupObject.objectId! });
+    settling.resolve({ result: [{ name: 'child', value: { type: 'object', objectId: 'group-child' } }] });
+    await Promise.resolve();
+    await Promise.resolve();
+    registry.releaseObjectGroup('settling');
+    await rejects(Promise.resolve(groupResponse), CDPError);
+    deepStrictEqual(released.slice(-2), ['group-root', 'group-child']);
+    const late = Promise.withResolvers<{ result: [{ name: string; value: { type: 'object'; objectId: string } }] }>();
+    const owner = registry.register({
+        name: 'released-root', origin: '', auxData: {}, evaluate: () => undefined,
+        remoteObject: () => ({ type: 'object', objectId: 'released-root' }),
+        getProperties: () => late.promise,
+        releaseObject(id) { released.push(id); },
+    });
+    const parent = registry.trackObject(owner, owner.remoteObject!({}, 'late'), 'late');
+    const orphan = handlers.getProperties!({ objectId: parent.objectId! });
+    registry.releaseObject(parent.objectId!);
+    late.resolve({ result: [{ name: 'child', value: { type: 'object', objectId: 'unpublished-child' } }] });
+    await rejects(Promise.resolve(orphan), CDPError);
+    deepStrictEqual(released.slice(-2), ['released-root', 'unpublished-child']);
+    strictEqual(registry.contextForObject('cno.ctx.' + owner.id + ':unpublished-child'), null);
+    const between = Promise.withResolvers<{ result: [{ name: string; value: { type: 'object'; objectId: string } }] }>();
+    const handoff = registry.register({
+        name: 'released-handoff', origin: '', auxData: {}, evaluate: () => undefined,
+        remoteObject: () => ({ type: 'object', objectId: 'handoff-root' }),
+        getProperties: () => between.promise,
+        releaseObject(id) { released.push(id); },
+    });
+    const handoffObject = registry.trackObject(handoff, handoff.remoteObject!({}, 'handoff'), 'handoff');
+    const handoffResponse = handlers.getProperties!({ objectId: handoffObject.objectId! });
+    between.resolve({ result: [{ name: 'child', value: { type: 'object', objectId: 'handoff-child' } }] });
+    await Promise.resolve();
+    await Promise.resolve();
+    registry.releaseObject(handoffObject.objectId!);
+    await rejects(Promise.resolve(handoffResponse), CDPError);
+    deepStrictEqual(released.slice(-2), ['handoff-root', 'handoff-child']);
+    strictEqual(registry.contextForObject('cno.ctx.' + handoff.id + ':handoff-child'), null);
     hooks.teardown();
+});
+
+Deno.test('inspector rejects completions when native contexts are destroyed before reconciliation', async () => {
+    const registry = new InspectorContextRegistry();
+    const evaluator = new Evaluator(new Serializer(), registry);
+    for (const asynchronous of [false, true]) {
+        let sandbox: CModuleEngine.Sandbox | null = new engine.Sandbox();
+        const nativeContextId = debug.getContextId(sandbox.global);
+        const pending = Promise.withResolvers<number>();
+        const released: string[] = [];
+        const context = registry.register({
+            name: 'native-lifetime', origin: '', auxData: {}, nativeContextId,
+            evaluate() {
+                if (asynchronous) return pending.promise;
+                sandbox = null;
+                engine.gc.run();
+                return 42;
+            },
+            remoteObject: () => ({ type: 'object', objectId: 'retained' }),
+            releaseObject(id) { released.push(id); },
+        });
+        const object = registry.trackObject(context, context.remoteObject!({}));
+        const response = asynchronous
+            ? evaluator.evaluate({ contextId: context.id, expression: '42', returnByValue: true, awaitPromise: true })
+            : evaluator.evaluateSync({ contextId: context.id, expression: '42', returnByValue: true });
+        if (asynchronous) {
+            sandbox = null;
+            engine.gc.run();
+            pending.resolve(42);
+        }
+        strictEqual(debug.getContextIds().includes(nativeContextId), false);
+        strictEqual(registry.isLive(context), false);
+        ok((await response).exceptionDetails);
+        registry.reconcile();
+        strictEqual(registry.contextForObject(object.objectId!), null);
+        deepStrictEqual(released, ['retained']);
+    }
+    let sandbox: CModuleEngine.Sandbox | null = new engine.Sandbox();
+    const nativeContextId = debug.getContextId(sandbox.global);
+    let calls = 0;
+    const released: string[] = [];
+    const context = registry.register({
+        name: 'destroyed-native', origin: '', auxData: {}, nativeContextId,
+        evaluate() { calls++; return 42; },
+        callFunctionOn() { calls++; return 42; },
+        awaitPromise() { calls++; return Promise.resolve(42); },
+        remoteObject: () => ({ type: 'object', objectId: 'retained' }),
+        releaseObject(id) { released.push(id); },
+    });
+    const object = registry.trackObject(context, context.remoteObject!({}));
+    sandbox = null;
+    engine.gc.run();
+    throws(() => evaluator.evaluateSync({ contextId: context.id, expression: '42' }), CDPError);
+    ok((await evaluator.callFunctionOn({ objectId: object.objectId!, functionDeclaration: 'function() {}' })).exceptionDetails);
+    ok((await evaluator.awaitPromise({ promiseObjectId: object.objectId! })).exceptionDetails);
+    strictEqual(calls, 0);
+    deepStrictEqual(released, ['retained']);
 });
 
 Deno.test('inspector invalidates cached source when a native script batch overflows', () => {

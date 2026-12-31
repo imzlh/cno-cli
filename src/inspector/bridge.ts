@@ -184,14 +184,16 @@ export function installInspectorBridge(options: InspectorBridgeInstallOptions): 
 		const inspector = current()
 		const pending = opening
 		if (!inspector && !pending) return Promise.resolve()
-		closing = (async () => {
+		const stopped = Promise.withResolvers<void>()
+		closing = stopped.promise.finally(() => { closing = null })
+		void (async () => {
 			try { await inspector?.detach() }
 			finally {
 				try { await pending } catch { /* opening owns its failure */ }
 				unmountRegistrations()
 				if (current() === inspector) publish(null)
 			}
-		})().finally(() => { closing = null })
+		})().then(stopped.resolve, stopped.reject)
 		return closing
 	}
 

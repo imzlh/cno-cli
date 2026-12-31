@@ -39,6 +39,16 @@ export interface InspectorContextRecord extends InspectorContextAdapter {
 
 const DEFAULT_CONTEXT_ID = 1
 const DEFAULT_CONTEXT_UNIQUE_ID = '1'
+let nextContextId = DEFAULT_CONTEXT_ID + 1
+
+interface ObjectGroupState {
+  context: InspectorContextRecord
+  name: string
+  operations: number
+  pending: number
+  releasing: boolean
+  dirty: boolean
+}
 
 class ContextObjectStore {
 	private readonly serializer = new Serializer()
@@ -177,7 +187,8 @@ export class InspectorContextRegistry {
   private readonly discovered = new Set<number>()
   private readonly objectContexts = new Map<string, number>()
   private readonly objectGroups = new Map<string, string>()
-  private nextId = DEFAULT_CONTEXT_ID + 1
+  private readonly objectGroupStates = new Map<number, Map<string, ObjectGroupState>>()
+  private readonly cleanupWaiters = new Set<() => void>()
   readonly mainNativeId = native.getContextId()
 
   constructor(
@@ -233,42 +244,57 @@ export class InspectorContextRegistry {
 
   private add(adapter: InspectorContextAdapter, requestedUniqueId?: string): InspectorContextRecord {
     const nativeContextId = adapter.nativeContextId
-    const id = this.nextId++
+    const id = nextContextId++
     let uniqueId = requestedUniqueId || 'cno-context-' + id
     while (this.uniqueIds.has(uniqueId)) uniqueId += '-'
     const localStore = adapter.remoteObject ? null : new ContextObjectStore(id)
     const namespace = localStore ?? new ContextObjectNamespace(id, adapter)
     const releaseObjects = (objects: Iterable<string>, groups: Iterable<string>): void => {
-      if (localStore) {
-        localStore.dispose()
-        return
-      }
-      const releases = adapter.releaseObject ? objects : groups
-      for (const key of releases) {
-        try {
-          const pending = adapter.releaseObject ? namespace.releaseObject(key) : namespace.releaseObjectGroup(key)
-          if (pending) void Promise.resolve(pending).catch(() => {})
-        } catch {}
+      const retainedGroups = [...groups]
+      if (localStore || adapter.releaseObject) {
+        for (const objectId of objects) {
+          const group = retainedGroups[0] ?? 'runtime'
+          const state = this.objectGroupState(record, group)
+          state.releasing = true
+          this.runObjectCleanup(state, () => namespace.releaseObject(objectId))
+        }
+      } else {
+        for (const group of retainedGroups) {
+          const state = this.objectGroupState(record, group)
+          state.releasing = true
+          state.dirty = true
+          this.settleObjectGroup(state)
+        }
       }
     }
     const effectiveAdapter: InspectorContextAdapter = {
       ...adapter,
       remoteObject: (value, objectGroup = 'runtime') => {
-        this.assertLive(record)
-        const object = namespace.remoteObject(value, objectGroup)
-        if (!this.isLive(record)) {
-          releaseObjects(object.objectId ? [object.objectId] : [], object.objectId ? [objectGroup] : [])
-          this.assertLive(record)
+        const operation = this.beginObjectOperation(record, objectGroup)
+        let failed = true
+        try {
+          const object = namespace.remoteObject(value, objectGroup)
+          if (!this.isLive(record) || operation.releasing) {
+            releaseObjects(object.objectId ? [object.objectId] : [], object.objectId ? [objectGroup] : [])
+            failed = false
+            this.assertObjectGroup(record, objectGroup)
+          }
+          failed = false
+          return object
+        } finally {
+          this.endObjectOperation(operation, failed)
         }
-        return object
       },
       resolveObject: namespace.resolveObject,
       getProperties: localStore || adapter.getProperties ? (objectId, options) => {
         this.assertLive(record)
+        const owned = this.contextForObject(objectId) === record
         const objectGroup = options?.objectGroup ?? this.groupOf(objectId) ?? 'runtime'
-        const properties = namespace.getProperties(objectId, options)
+        const operation = this.beginObjectOperation(record, objectGroup)
+        let failed = true
         const publish = (value: { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] }) => {
-          if (!this.isLive(record)) {
+          const missing = owned && this.contextForObject(objectId) !== record
+          if (!this.isLive(record) || operation.releasing || missing) {
             const objects = new Set<string>()
             const collect = (descriptor: PropertyDescriptor): void => {
               if (descriptor.value?.objectId) objects.add(descriptor.value.objectId)
@@ -278,14 +304,34 @@ export class InspectorContextRegistry {
             for (const descriptor of value.result) collect(descriptor)
             for (const descriptor of value.internalProperties ?? []) collect(descriptor)
             releaseObjects(objects, objects.size ? [objectGroup] : [])
-            this.assertLive(record)
+            failed = false
+            this.assertObjectGroup(record, objectGroup)
+            if (missing) throw new CDPError(CdpErrorCode.ServerError, 'Could not find object with given id')
           }
           return this.trackProperties(record, value, objectGroup)
         }
-        return isThenableValue(properties) ? Promise.resolve(properties).then(publish) : publish(properties)
+        let asynchronous = false
+        try {
+          const properties = namespace.getProperties(objectId, options)
+          if (isThenableValue(properties)) {
+            asynchronous = true
+            return Promise.resolve(properties).then(publish).then(value => {
+              this.endObjectOperation(operation)
+              return value
+            }, error => {
+              this.endObjectOperation(operation, failed)
+              throw error
+            })
+          }
+          const value = publish(properties)
+          failed = false
+          return value
+        } finally {
+          if (!asynchronous) this.endObjectOperation(operation, failed)
+        }
       } : undefined,
-      releaseObject: namespace.releaseObject,
-      releaseObjectGroup: namespace.releaseObjectGroup,
+      releaseObject: localStore || adapter.releaseObject ? namespace.releaseObject : undefined,
+      releaseObjectGroup: localStore || adapter.releaseObjectGroup ? namespace.releaseObjectGroup : undefined,
     }
     if (namespace instanceof ContextObjectNamespace) {
       if (adapter.callFunctionOn) effectiveAdapter.callFunctionOn = namespace.callFunctionOn
@@ -323,6 +369,7 @@ export class InspectorContextRegistry {
         disposed = true
         this.contexts.delete(id)
         this.uniqueIds.delete(uniqueId)
+        for (const state of this.objectGroupStates.get(id)?.values() ?? []) state.releasing = true
         if (nativeContextId !== undefined) {
           if (this.nativeContexts.get(nativeContextId) === record) this.nativeContexts.delete(nativeContextId)
           if (!this.discovered.delete(id)) this.excluded.add(nativeContextId)
@@ -387,15 +434,83 @@ export class InspectorContextRegistry {
         throw new CDPError(CdpErrorCode.InvalidParams, 'contextId and uniqueContextId identify different contexts')
       }
     }
-    return byId ?? byUnique ?? null
+    const context = byId ?? byUnique ?? null
+    if (context) this.assertLive(context)
+    return context
   }
 
   isLive(record: InspectorContextRecord): boolean {
     return this.contexts.get(record.id) === record
+      && (record.nativeContextId === undefined || native.getContextIds().includes(record.nativeContextId))
   }
 
   assertLive(record: InspectorContextRecord): void {
     if (!this.isLive(record)) throw this.unknown({ contextId: record.id })
+  }
+
+  private assertObjectGroup(context: InspectorContextRecord, objectGroup: string): void {
+    this.assertLive(context)
+    if (this.objectGroupStates.get(context.id)?.get(objectGroup)?.releasing) {
+      throw new CDPError(CdpErrorCode.ServerError, 'Remote object group is being released')
+    }
+  }
+
+  private objectGroupState(context: InspectorContextRecord, objectGroup: string): ObjectGroupState {
+    let groups = this.objectGroupStates.get(context.id)
+    if (!groups) this.objectGroupStates.set(context.id, groups = new Map())
+    let state = groups.get(objectGroup)
+    if (!state) {
+      state = { context, name: objectGroup, operations: 0, pending: 0, releasing: false, dirty: false }
+      groups.set(objectGroup, state)
+    }
+    return state
+  }
+
+  private beginObjectOperation(context: InspectorContextRecord, objectGroup: string): ObjectGroupState {
+    this.assertObjectGroup(context, objectGroup)
+    const state = this.objectGroupState(context, objectGroup)
+    state.operations++
+    return state
+  }
+
+  private endObjectOperation(state: ObjectGroupState, failed = false): void {
+    state.operations--
+    if (failed && state.releasing && state.context.releaseObjectGroup) state.dirty = true
+    this.settleObjectGroup(state)
+  }
+
+  private runObjectCleanup(state: ObjectGroupState, cleanup: () => void | PromiseLike<void>): void {
+    state.pending++
+    const finish = (): void => {
+      state.pending--
+      this.settleObjectGroup(state)
+    }
+    try {
+      const pending = cleanup()
+      if (pending) {
+        void Promise.resolve(pending).then(finish, finish)
+        return
+      }
+    } catch {}
+    finish()
+  }
+
+  private settleObjectGroup(state: ObjectGroupState): void {
+    if (state.pending) return
+    if (state.dirty && state.context.releaseObjectGroup) {
+      state.dirty = false
+      this.runObjectCleanup(state, () => state.context.releaseObjectGroup!(state.name))
+      return
+    }
+    if (state.operations) return
+    const groups = this.objectGroupStates.get(state.context.id)
+    if (groups?.get(state.name) !== state) return
+    groups.delete(state.name)
+    if (!groups.size) this.objectGroupStates.delete(state.context.id)
+    if (!this.objectGroupStates.size) {
+      for (const resolve of this.cleanupWaiters) resolve()
+      this.cleanupWaiters.clear()
+    }
   }
 
   matches(
@@ -415,7 +530,7 @@ export class InspectorContextRegistry {
   }
 
   trackObject(context: InspectorContextRecord, object: RemoteObject, objectGroup = 'runtime'): RemoteObject {
-    this.assertLive(context)
+    this.assertObjectGroup(context, objectGroup)
     if (object.objectId) {
       const existing = this.objectContexts.get(object.objectId)
       if (existing !== undefined && existing !== context.id) {
@@ -432,7 +547,7 @@ export class InspectorContextRegistry {
     properties: { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] },
     objectGroup = 'runtime',
   ): { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] } {
-    this.assertLive(context)
+    this.assertObjectGroup(context, objectGroup)
     const track = (descriptor: PropertyDescriptor): void => {
       if (descriptor.value) this.trackObject(context, descriptor.value, objectGroup)
       if (descriptor.get) this.trackObject(context, descriptor.get, objectGroup)
@@ -440,7 +555,7 @@ export class InspectorContextRegistry {
     }
     for (const descriptor of properties.result) track(descriptor)
     for (const descriptor of properties.internalProperties ?? []) track(descriptor)
-    this.assertLive(context)
+    this.assertObjectGroup(context, objectGroup)
     return properties
   }
 
@@ -451,35 +566,94 @@ export class InspectorContextRegistry {
   releaseObject(objectId: string): boolean {
     const context = this.contextForObject(objectId)
     if (!context) return false
+    const group = this.objectGroups.get(objectId)
     this.objectContexts.delete(objectId)
     this.objectGroups.delete(objectId)
     try {
-      const pending = context.releaseObject?.(objectId)
-      if (pending) void Promise.resolve(pending).catch(() => {})
+      if (!context.releaseObject && group !== undefined) {
+        for (const [retainedId, retainedGroup] of this.objectGroups) {
+          if (retainedGroup === group && this.objectContexts.get(retainedId) === context.id) return true
+        }
+      }
+      if (!context.releaseObject) {
+        if (group !== undefined) this.releaseContextGroup(context, group)
+        return true
+      }
+      const state = this.objectGroupState(context, group ?? 'runtime')
+      state.releasing = true
+      this.runObjectCleanup(state, () => context.releaseObject!(objectId))
     } catch {}
     return true
   }
 
   releaseObjectGroup(objectGroup: string): void {
-    const contexts = new Set<InspectorContextRecord>()
+    const contexts = new Map<InspectorContextRecord, string[]>()
     for (const [objectId, group] of this.objectGroups) {
       if (group !== objectGroup) continue
-      const context = this.contextForObject(objectId)
-      if (context) contexts.add(context)
+      const contextId = this.objectContexts.get(objectId)
+      const context = contextId === undefined ? undefined : this.contexts.get(contextId)
+      if (context) {
+        const objects = contexts.get(context)
+        if (objects) objects.push(objectId)
+        else contexts.set(context, [objectId])
+      }
       this.objectContexts.delete(objectId)
       this.objectGroups.delete(objectId)
     }
-    for (const context of contexts) {
-      try {
-        const pending = context.releaseObjectGroup?.(objectGroup)
-        if (pending) void Promise.resolve(pending).catch(() => {})
-      } catch {}
+    for (const groups of this.objectGroupStates.values()) {
+      const state = groups.get(objectGroup)
+      if (state && !contexts.has(state.context)) contexts.set(state.context, [])
     }
+    const states = new Map<InspectorContextRecord, ObjectGroupState>()
+    for (const context of contexts.keys()) {
+      const state = this.objectGroupState(context, objectGroup)
+      if (!state.releasing && context.releaseObjectGroup) state.dirty = true
+      state.releasing = true
+      state.pending++
+      states.set(context, state)
+    }
+    for (const [context, objects] of contexts) {
+      const state = states.get(context)!
+      if (!context.releaseObjectGroup) {
+        for (const key of objects) this.runObjectCleanup(state, () => context.releaseObject?.(key))
+      }
+      state.pending--
+      this.settleObjectGroup(state)
+    }
+  }
+
+  private releaseContextGroup(context: InspectorContextRecord, objectGroup: string): void {
+    if (!context.releaseObjectGroup) return
+    const state = this.objectGroupState(context, objectGroup)
+    if (!state.releasing) state.dirty = true
+    state.releasing = true
+    for (const [objectId, group] of this.objectGroups) {
+      if (group !== objectGroup || this.objectContexts.get(objectId) !== context.id) continue
+      this.objectContexts.delete(objectId)
+      this.objectGroups.delete(objectId)
+    }
+    this.settleObjectGroup(state)
+  }
+
+  disposeAll(): void {
+    for (const context of [...this.contexts.values()]) {
+      try { context.dispose() } catch {}
+    }
+  }
+
+  waitForCleanup(): Promise<void> {
+    return this.objectGroupStates.size
+      ? new Promise(resolve => this.cleanupWaiters.add(resolve))
+      : Promise.resolve()
   }
 
   contextForObject(objectId: string): InspectorContextRecord | null {
     const contextId = this.objectContexts.get(objectId)
-    return contextId === undefined ? null : this.contexts.get(contextId) ?? null
+    const context = contextId === undefined ? undefined : this.contexts.get(contextId)
+    if (!context) return null
+    if (this.isLive(context)) return context
+    try { context.dispose() } catch {}
+    return null
   }
 
   private unknown(selector: ContextSelector): CDPError {
