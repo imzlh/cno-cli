@@ -1,11 +1,7 @@
 import { deepStrictEqual, notStrictEqual, strictEqual, ok, throws } from 'node:assert';
+import { withTimeout } from '../_helpers/timeout.ts';
+
 const engine = import.meta.use('engine');
-
-// ============================================================================
-// basic: queueMicrotask / timers / structuredClone / atob / btoa
-// ============================================================================
-
-// --- 1. queueMicrotask defers and passes no arguments ---------------------
 
 Deno.test('queueMicrotask: defers after current work and passes no arguments', async () => {
     let order = 'a';
@@ -34,93 +30,51 @@ Deno.test('WeakRef: temporary targets can be collected after their job', async (
     throws(() => new WeakRef(null as unknown as object), TypeError);
 });
 
-// --- 3-4. setTimeout delay and arguments ---------------------------------
-
-Deno.test('setTimeout: fires after delay and forwards arguments', async () => {
-    const start = Date.now();
-    const [elapsed, ...args] = await new Promise<[number, number, string]>((resolve) => {
-        setTimeout((a: number, b: string) => resolve([Date.now() - start, a, b]), 30, 42, 'hi');
-    });
-    ok(elapsed >= 25, `elapsed must be >= ~30ms, got ${elapsed}`);
-    deepStrictEqual(args, [42, 'hi']);
-});
-
-// --- 6. setInterval fires multiple times ----------------------------------
-
-Deno.test('setInterval: fires multiple times', async () => {
-    // Windows may clamp timers to ~16 ms; wait for the third fire with a generous failure deadline.
-    let count = 0;
-    const fired = new Promise<void>((resolve) => {
-        const id = setInterval(() => {
-            count++;
-            if (count >= 3) {
-                clearInterval(id);
-                resolve();
-            }
-        }, 5);
-    });
-    let timer: number | undefined;
-    const timedOut = new Promise<'timeout'>((resolve) => {
-        timer = setTimeout(() => resolve('timeout'), 2000) as unknown as number;
-    });
+Deno.test('setTimeout: honors delay and forwards arguments with globalThis as the receiver', async () => {
+    const start = performance.now();
+    const fired = Promise.withResolvers<{ receiver: unknown; args: unknown[]; elapsed: number }>();
+    const timer = setTimeout(function(this: unknown, ...args: unknown[]) {
+        fired.resolve({ receiver: this, args, elapsed: performance.now() - start });
+    }, 30, 42, 'hi');
     try {
-        const outcome = await Promise.race([fired, timedOut]);
-        strictEqual(outcome, undefined, `setInterval stopped repeating after ${count} fires`);
+        const { receiver, args, elapsed } = await withTimeout(fired.promise);
+        strictEqual(receiver, globalThis);
+        deepStrictEqual(args, [42, 'hi']);
+        ok(elapsed >= 25, 'timeout fired after ' + elapsed + 'ms');
     } finally {
         clearTimeout(timer);
     }
 });
 
-Deno.test('timers upstream: string callbacks execute in global scope', async () => {
-    const global = globalThis as typeof globalThis & {
-        timeoutStringValue?: number;
-        timeoutStringResolve?: () => void;
-        intervalStringValue?: number;
-        intervalStringResolve?: () => void;
-    };
-
+Deno.test('setInterval: repeats until cleared', async () => {
+    const fired = Promise.withResolvers<void>();
+    let count = 0;
+    const timer = setInterval(() => {
+        if (++count === 3) fired.resolve();
+    }, 5);
     try {
-        await new Promise<void>((resolve) => {
-            global.timeoutStringValue = 0;
-            global.timeoutStringResolve = resolve;
-            setTimeout('globalThis.timeoutStringValue = 42; globalThis.timeoutStringResolve();', 1);
-        });
-        strictEqual(global.timeoutStringValue, 42);
-
-        await new Promise<void>((resolve) => {
-            global.intervalStringValue = 0;
-            global.intervalStringResolve = resolve;
-            const id = setInterval(
-                'globalThis.intervalStringValue += 10; if (globalThis.intervalStringValue >= 20) globalThis.intervalStringResolve();',
-                1,
-            );
-            Promise.resolve().then(async () => {
-                while ((global.intervalStringValue ?? 0) < 20) await new Promise((r) => setTimeout(r, 1));
-                clearInterval(id);
-            });
-        });
-        ok((global.intervalStringValue ?? 0) >= 20);
+        await withTimeout(fired.promise, 2000, 'third interval callback');
     } finally {
-        Reflect.deleteProperty(global, 'timeoutStringValue');
-        Reflect.deleteProperty(global, 'timeoutStringResolve');
-        Reflect.deleteProperty(global, 'intervalStringValue');
-        Reflect.deleteProperty(global, 'intervalStringResolve');
+        clearInterval(timer);
     }
 });
 
-Deno.test('timers: global timeout callback receives globalThis', async () => {
-    let capturedThis: unknown;
-    await new Promise<void>((resolve) => {
-        setTimeout(function() {
-            capturedThis = this;
-            resolve();
-        }, 1);
-    });
-    // DIVERGENCE (open): Node v24.18.0 invokes the callback with the Timeout
-    // object as the receiver, measured. cno passes globalThis for the global
-    // timers (node:timers already passes its Timeout). Asserted as-is so this
-    // stays a live record rather than silently drifting.
-    strictEqual(capturedThis, globalThis);
+Deno.test('timers upstream: string callbacks execute in global scope', async () => {
+    const timeout = Promise.withResolvers<number>();
+    const interval = Promise.withResolvers<number>();
+    const state = { timeout: timeout.resolve, interval: interval.resolve, count: 0 };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let repeat: ReturnType<typeof setInterval> | undefined;
+    try {
+        Reflect.set(globalThis, '__timerProbe', state);
+        timer = setTimeout('globalThis.__timerProbe.timeout(42)', 1);
+        repeat = setInterval('if (++globalThis.__timerProbe.count === 2) globalThis.__timerProbe.interval(globalThis.__timerProbe.count)', 1);
+        deepStrictEqual(await withTimeout(Promise.all([timeout.promise, interval.promise])), [42, 2]);
+    } finally {
+        clearTimeout(timer);
+        clearInterval(repeat);
+        Reflect.deleteProperty(globalThis, '__timerProbe');
+    }
 });
 
 Deno.test('timers upstream: distinct clear functions, ToNumber and BigInt validation', () => {
@@ -195,20 +149,10 @@ Deno.test('timers upstream: nested microtasks run before following timer turns',
 
 Deno.test('timers upstream: queueMicrotask ignores global Date overrides', async () => {
     const OriginalDate = Date;
+    let overrideCalled = false;
+    const override = () => { overrideCalled = true; return 0; };
     try {
-        let overrideCalled = false;
-        const markOverride = () => {
-            overrideCalled = true;
-            return 0;
-        };
-        const DateOverride = () => {
-            markOverride();
-        };
-        globalThis.Date = DateOverride as unknown as DateConstructor;
-        globalThis.Date.now = markOverride;
-        globalThis.Date.UTC = markOverride;
-        globalThis.Date.parse = markOverride;
-
+        globalThis.Date = Object.assign(override, { now: override, UTC: override, parse: override }) as unknown as DateConstructor;
         await new Promise<void>((resolve) => queueMicrotask(resolve));
         strictEqual(overrideCalled, false);
     } finally {
@@ -640,8 +584,6 @@ Deno.test('structuredClone: Error reads stack once and ignores message/cause acc
     strictEqual(cloned.stack, undefined);
     strictEqual(Object.prototype.hasOwnProperty.call(cloned, 'cause'), false);
 });
-
-// --- 11. atob/btoa round-trip ---------------------------------------------
 
 Deno.test('atob/btoa: known vectors cover every padding length', () => {
     for (const [binary, encoded] of [['f', 'Zg=='], ['fo', 'Zm8='], ['foo', 'Zm9v']] as const) {

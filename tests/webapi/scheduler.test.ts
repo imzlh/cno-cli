@@ -1,9 +1,5 @@
 import { deepStrictEqual, rejects, strictEqual, ok, throws } from 'node:assert';
 
-// ============================================================================
-// Web API — Scheduler (scheduler.postTask)
-// ============================================================================
-
 Deno.test('scheduler upstream: postTask runs asynchronously and resolves async callbacks', async () => {
     const order: string[] = [];
     const task = scheduler.postTask(async () => {
@@ -18,43 +14,24 @@ Deno.test('scheduler upstream: postTask runs asynchronously and resolves async c
 });
 
 Deno.test('scheduler upstream: postTask propagates thrown and rejected callback errors', async () => {
-    await rejects(
-        scheduler.postTask(() => {
-            throw new Error('sync-fail');
-        }),
-        /sync-fail/,
-    );
-    await rejects(
-        scheduler.postTask(async () => {
-            throw new Error('async-fail');
-        }),
-        /async-fail/,
-    );
+    const failure = new Error('callback failed');
+    for (const callback of [() => { throw failure; }, async () => { throw failure; }]) {
+        await rejects(scheduler.postTask(callback), error => error === failure);
+    }
 });
 
-Deno.test('webapi: scheduler.postTask with delay', async () => {
-    const start = Date.now();
-    await scheduler.postTask(() => {}, { delay: 50 });
-    ok(Date.now() - start >= 40, 'should wait ~50ms');
-});
-
-Deno.test('webapi: scheduler.postTask with AbortSignal rejects', async () => {
-    const ac = new AbortController();
-    ac.abort();
-    await rejects(() => scheduler.postTask(() => {}, { signal: ac.signal }), ac.signal.reason);
-});
-
-Deno.test('scheduler upstream: delayed postTask aborts before callback runs', async () => {
-    const ac = new AbortController();
-    let ran = false;
-    const task = scheduler.postTask(() => {
-        ran = true;
-    }, { delay: 50, signal: ac.signal });
-    ac.abort('stop-task');
-
-    await rejects(task, 'stop-task');
-    await new Promise((resolve) => setTimeout(resolve, 70));
-    strictEqual(ran, false);
+Deno.test('scheduler upstream: pre-abort and delayed cancellation preserve the reason and skip the callback', async () => {
+    const calls: string[] = [];
+    const signal = AbortSignal.abort();
+    await rejects(scheduler.postTask(() => calls.push('pre-aborted'), { signal }), error => error === signal.reason);
+    const controller = new AbortController();
+    const pending = scheduler.postTask(() => calls.push('canceled'), { delay: 30, signal: controller.signal });
+    controller.abort('stop-task');
+    await rejects(pending, error => error === 'stop-task');
+    const start = performance.now();
+    await scheduler.postTask(() => calls.push('ran'), { delay: 50 });
+    ok(performance.now() - start >= 40, 'scheduled task ran before the delay');
+    deepStrictEqual(calls, ['ran']);
 });
 
 Deno.test('scheduler upstream: postTask validates callback priority and delay', () => {
@@ -64,27 +41,22 @@ Deno.test('scheduler upstream: postTask validates callback priority and delay', 
     throws(() => scheduler.postTask(() => {}, { delay: Infinity }), TypeError);
 });
 
-Deno.test('scheduler upstream: TaskController validates priority and exposes web shape', () => {
+Deno.test('scheduler upstream: TaskController validates priorities and dispatches only the first abort', () => {
     throws(() => new TaskController({ priority: 'urgent' as TaskPriority }), TypeError);
-    strictEqual(new TaskController().signal.priority, 'user-visible');
-    strictEqual(new TaskController({ priority: 'background' }).signal.priority, 'background');
-    const tc = new TaskController({ priority: 'user-blocking' });
-    strictEqual(Object.prototype.toString.call(tc), '[object TaskController]');
-    strictEqual(Object.prototype.toString.call(tc.signal), '[object TaskSignal]');
-    strictEqual(tc.signal.priority, 'user-blocking');
-    tc.abort();
-    strictEqual(tc.signal.aborted, true);
-});
-
-Deno.test('scheduler upstream: TaskSignal forwards abort events reason and throwIfAborted', () => {
-    const tc = new TaskController();
-    const events: Event[] = [];
-    tc.signal.addEventListener('abort', (event) => events.push(event));
-    tc.abort('task-stop');
-    tc.abort('ignored');
-
-    strictEqual(tc.signal.aborted, true);
-    strictEqual(tc.signal.reason, 'task-stop');
-    strictEqual(events.length, 1);
-    throws(() => tc.signal.throwIfAborted(), error => error === 'task-stop');
+    for (const priority of [undefined, 'background', 'user-blocking'] as const) {
+        const controller = priority ? new TaskController({ priority }) : new TaskController();
+        const { signal } = controller;
+        ok('priority' in signal);
+        strictEqual(signal.priority, priority ?? 'user-visible');
+        strictEqual(Object.prototype.toString.call(controller), '[object TaskController]');
+        strictEqual(Object.prototype.toString.call(signal), '[object TaskSignal]');
+        let events = 0;
+        signal.addEventListener('abort', () => { events++; });
+        controller.abort('task-stop');
+        controller.abort('ignored');
+        strictEqual(signal.aborted, true);
+        strictEqual(signal.reason, 'task-stop');
+        strictEqual(events, 1);
+        throws(() => signal.throwIfAborted(), error => error === 'task-stop');
+    }
 });

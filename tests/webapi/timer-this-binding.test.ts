@@ -1,5 +1,6 @@
-import { strictEqual } from 'node:assert';
+import { deepStrictEqual, strictEqual } from 'node:assert';
 import * as timers from 'node:timers';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 const globalTimers = globalThis as unknown as Pick<typeof timers,
     'setTimeout' | 'setInterval' | 'setImmediate' | 'clearTimeout' | 'clearInterval' | 'clearImmediate'>;
@@ -27,37 +28,34 @@ for (const [name, facade] of [['global', globalTimers], ['node:timers', timers]]
     });
 }
 
-Deno.test('timers this-binding: queueMicrotask accepts every receiver', () => {
-    for (const receiver of receivers) Reflect.apply(globalThis.queueMicrotask, receiver, [() => {}]);
+Deno.test('timers this-binding: queueMicrotask runs once per arbitrary receiver', async () => {
+    const seen: unknown[] = [];
+    for (const receiver of receivers) Reflect.apply(globalThis.queueMicrotask, receiver, [() => seen.push(receiver)]);
+    await Promise.resolve();
+    deepStrictEqual(seen, receivers);
 });
 
 Deno.test('timers this-binding: global Immediate callback receives its handle', async () => {
-    let handle: unknown;
-    const receiver = await new Promise<unknown>((resolve) => {
-        handle = globalThis.setImmediate(function(this: unknown) {
-            resolve(this);
-        });
-    });
-    strictEqual(receiver, handle);
+    const fired = Promise.withResolvers<unknown>();
+    const handle = globalTimers.setImmediate(function(this: unknown) { fired.resolve(this); });
+    try {
+        strictEqual(await withTimeout(fired.promise), handle);
+    } finally {
+        globalTimers.clearImmediate(handle);
+    }
 });
 
 Deno.test('timers this-binding: timers fire through explicit and method receivers', async () => {
     const table = { setTimeout: globalTimers.setTimeout };
     for (const receiver of [null, undefined, globalThis, table]) {
-        let handle: ReturnType<typeof globalTimers.setTimeout> | undefined;
-        let deadline: ReturnType<typeof globalTimers.setTimeout> | undefined;
+        const fired = Promise.withResolvers<void>();
+        const handle = receiver === table
+            ? table.setTimeout(fired.resolve, 1)
+            : globalTimers.setTimeout.call(receiver, fired.resolve, 1);
         try {
-            const fired = await new Promise<boolean>((resolve) => {
-                deadline = globalTimers.setTimeout(() => resolve(false), 2000);
-                const callback = () => resolve(true);
-                handle = receiver === table
-                    ? table.setTimeout(callback, 1)
-                    : globalTimers.setTimeout.call(receiver, callback, 1);
-            });
-            strictEqual(fired, true, 'timer scheduled through an explicit receiver never fired');
+            await withTimeout(fired.promise, 2000, 'explicit receiver timeout');
         } finally {
             globalTimers.clearTimeout(handle);
-            globalTimers.clearTimeout(deadline);
         }
     }
 });
