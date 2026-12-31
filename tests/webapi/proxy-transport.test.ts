@@ -4,9 +4,9 @@ import { createServer as createTlsServer } from 'node:tls';
 import { connectHttp, connectTcp } from '../../cno/src/utils/http.ts';
 import { setRawConnectionHook } from '../../cno/src/utils/network-hooks.ts';
 import { createProxyConnector, shouldBypassProxy, type ProxyConfig, type ProxyType } from '../../cno/src/utils/proxy.ts';
-import { close as closeServer } from '../_helpers/network';
+import { close as closeServer, SocketReader } from '../_helpers/network';
 import { withTimeout } from '../_helpers/timeout';
-import { SocketReader, connectUpstream, handleHttpProxySocket, handleTargetSocket, listenServer, probeLoopbackAccess, type HttpProxyRequests, type ListeningServer } from '../_helpers/proxy-fixture';
+import { connectUpstream, handleHttpProxySocket, handleTargetSocket, listenServer, probeLoopbackAccess, type HttpProxyRequests, type ListeningServer } from '../_helpers/proxy-fixture';
 
 const ssl = import.meta.use('ssl');
 const LOOPBACK_ACCESSIBLE = await probeLoopbackAccess();
@@ -136,12 +136,8 @@ async function startSocks4Proxy(): Promise<(ListeningServer & { requests: Socks4
             const destinationIp = Array.from(head.subarray(4, 8)).join('.');
             const remoteDns = head[4] === 0 && head[5] === 0 && head[6] === 0 && head[7] !== 0;
             const userBytes = await reader.readUntil(Buffer.from([0]));
-            let hostBytes = Buffer.alloc(0);
-            let host = destinationIp;
-            if (remoteDns) {
-                hostBytes = await reader.readUntil(Buffer.from([0]));
-                host = hostBytes.subarray(0, -1).toString();
-            }
+            const hostBytes = remoteDns ? await reader.readUntil(Buffer.from([0])) : Buffer.alloc(0);
+            const host = remoteDns ? hostBytes.subarray(0, -1).toString() : destinationIp;
             frame.request = toHex(Buffer.concat([head, userBytes, hostBytes]));
             const port = head.readUInt16BE(2);
             requests.push({ host, port, userId: userBytes.subarray(0, -1).toString(), destinationIp, remoteDns });

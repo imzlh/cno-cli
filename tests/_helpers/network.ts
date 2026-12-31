@@ -1,4 +1,54 @@
-import type { Server } from 'node:net';
+import type { Server, Socket } from 'node:net';
+
+export class SocketReader {
+    private buffer: Buffer = Buffer.alloc(0);
+    private waiters: Array<() => void> = [];
+    private error: Error | null = null;
+
+    constructor(private readonly socket: Socket) {
+        socket.on('data', this.onData);
+        socket.on('error', error => { this.error = error; this.wake(); });
+        socket.on('close', () => { this.error ??= new Error('socket closed'); this.wake(); });
+    }
+
+    private wake(): void { for (const waiter of this.waiters.splice(0)) waiter(); }
+
+    private async waitFor(predicate: () => boolean): Promise<void> {
+        while (!predicate()) {
+            if (this.error) throw this.error;
+            await new Promise<void>(resolve => this.waiters.push(resolve));
+        }
+    }
+
+    async read(size: number): Promise<Buffer> {
+        await this.waitFor(() => this.buffer.length >= size);
+        const result = this.buffer.subarray(0, size);
+        this.buffer = this.buffer.subarray(size);
+        return result;
+    }
+
+    async readUntil(marker: Buffer): Promise<Buffer> {
+        let index = -1;
+        await this.waitFor(() => (index = this.buffer.indexOf(marker)) >= 0);
+        const end = index + marker.length;
+        const result = this.buffer.subarray(0, end);
+        this.buffer = this.buffer.subarray(end);
+        return result;
+    }
+
+    /** Detach from socket and return any unread bytes (e.g. TLS ClientHello after CONNECT). */
+    takeRest(): Buffer {
+        this.socket.removeListener('data', this.onData);
+        const rest = this.buffer;
+        this.buffer = Buffer.alloc(0);
+        return rest;
+    }
+
+    private onData = (chunk: Buffer) => {
+        this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk;
+        this.wake();
+    };
+}
 
 export function listen(server: Server, port = 0, host = '127.0.0.1'): Promise<void> {
     return new Promise((resolve, reject) => {

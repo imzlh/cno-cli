@@ -1,403 +1,192 @@
-/**
- * End-to-end CDP over a REAL WebSocket against the working-tree inspector.
- *
- * Every other cdp-* test either stops at the 101 handshake (cdp-endpoint) or calls
- * the dispatcher/domains directly (cdp-protocol, cdp-detach). Nothing drove actual
- * CDP frames through `startServer` -> `createWebSocketFromConnection` ->
- * `handleDevToolsConnection`, so the whole wire path was untested: frame decoding,
- * the malformed-message replies in `connection.ts`, and whether a second client can
- * attach after the first one leaves.
- *
- * These import from the working tree, so they are meaningful without a rebuild.
- * Frames are hand-rolled over node:net rather than using a WebSocket client,
- * because the tests need to send deliberately malformed payloads and to split one
- * frame across two TCP segments — neither is expressible through a WS client API.
- *
- * Reference behaviour is MEASURED against real node v24.18.0 and cited per test.
- */
-
-import { ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { connect, type Socket } from 'node:net';
-import { startServer, type ServerHandle } from '../../src/inspector/worker/server';
+import { setImmediate } from 'node:timers';
+import { DebuggerDomain } from '../../src/inspector/domains/debugger';
+import { registerProtocolHandlers } from '../../src/inspector/domains/protocol';
+import { RuntimeDomain } from '../../src/inspector/domains/runtime';
+import type { CDPMessage } from '../../src/inspector/shared/cdp';
 import { CdpChannel, handleDevToolsConnection } from '../../src/inspector/worker/connection';
 import { CDPDispatcher } from '../../src/inspector/worker/dispatcher';
-import { registerProtocolHandlers } from '../../src/inspector/domains/protocol';
-import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
+import { startServer } from '../../src/inspector/worker/server';
 import { createConnectionDeps } from '../_helpers/cdp-connection';
+import { SocketReader } from '../_helpers/network';
+import { withTimeout } from '../_helpers/timeout';
 
-const HOST = '127.0.0.1';
+const algorithm = import.meta.use('algorithm');
+const mask = Buffer.from([0x12, 0x34, 0x56, 0x78]);
 
-// ---------------------------------------------------------------- WS framing
-
-/** RFC 6455 client frame. Client->server payloads MUST be masked. */
-function encodeFrame(payload: string, opcode = 0x1): Buffer {
-    const body = Buffer.from(payload, 'utf8');
-    const len = body.length;
-    let header: Buffer;
-    if (len < 126) {
-        header = Buffer.from([0x80 | opcode, 0x80 | len]);
-    } else if (len < 65536) {
-        header = Buffer.alloc(4);
-        header[0] = 0x80 | opcode;
-        header[1] = 0x80 | 126;
-        header.writeUInt16BE(len, 2);
-    } else {
-        header = Buffer.alloc(10);
-        header[0] = 0x80 | opcode;
-        header[1] = 0x80 | 127;
-        // High 4 bytes stay zero: no test payload approaches 4 GiB.
-        header.writeUInt32BE(len, 6);
-    }
-    const mask = Buffer.from([0x12, 0x34, 0x56, 0x78]);
-    const masked = Buffer.alloc(len);
-    for (let i = 0; i < len; i++) masked[i] = body[i]! ^ mask[i % 4]!;
-    return Buffer.concat([header, mask, masked]);
+function encodeFrame(command: object | string): Buffer {
+    const body = Buffer.from(typeof command === 'string' ? command : JSON.stringify(command));
+    const size = body.length;
+    const header = size < 126 ? 2 : size < 65536 ? 4 : 10;
+    const frame = Buffer.alloc(header + 4 + size);
+    frame[0] = 0x81;
+    frame[1] = 0x80 | (header === 2 ? size : header === 4 ? 126 : 127);
+    if (header === 4) frame.writeUInt16BE(size, 2);
+    if (header === 10) frame.writeUInt32BE(size, 6);
+    frame.set(mask, header);
+    algorithm.wsMaskInto(body, mask, frame, header + 4);
+    return frame;
 }
 
-interface DecodedFrame {
-    opcode: number;
-    payload: string;
-}
-
-/**
- * Pull every complete server frame out of `buf`, returning the frames and the
- * unconsumed tail. Server->client frames are never masked.
- */
-function decodeFrames(buf: Buffer): { frames: DecodedFrame[]; rest: Buffer } {
-    const frames: DecodedFrame[] = [];
-    let off = 0;
-    for (;;) {
-        if (buf.length - off < 2) break;
-        const b0 = buf[off]!;
-        const b1 = buf[off + 1]!;
-        const opcode = b0 & 0x0f;
-        const masked = (b1 & 0x80) !== 0;
-        let len = b1 & 0x7f;
-        let cursor = off + 2;
-        if (len === 126) {
-            if (buf.length - cursor < 2) break;
-            len = buf.readUInt16BE(cursor);
-            cursor += 2;
-        } else if (len === 127) {
-            if (buf.length - cursor < 8) break;
-            // Node's readUInt32BE pair avoids BigInt; payloads here are far under 4 GiB.
-            len = buf.readUInt32BE(cursor + 4);
-            cursor += 8;
-        }
-        if (masked) cursor += 4;
-        if (buf.length - cursor < len) break;
-        frames.push({ opcode, payload: buf.slice(cursor, cursor + len).toString('utf8') });
-        off = cursor + len;
-    }
-    return { frames, rest: buf.slice(off) };
-}
-
-// ---------------------------------------------------------------- harness
-
-interface Harness {
-    port: number;
-    handle: ServerHandle;
-    /** Sockets handed to handleDevToolsConnection, in arrival order. */
-    connections: number;
-    /** setConnected(false) receipts, so a test can prove a detach ran. */
-    detached: string[];
-}
-
-/**
- * Start a real endpoint whose onConnect runs the real `handleDevToolsConnection`
- * over a real dispatcher. Domains are stubs (the point is the wire, not the
- * domains), but protocol handlers are real so there is a command with a known reply.
- */
-async function withHarness(fn: (h: Harness) => Promise<void>): Promise<void> {
-    const dispatcher = new CDPDispatcher();
-    const channel = new CdpChannel();
-    const h: Harness = { port: 0, handle: null as unknown as ServerHandle, connections: 0, detached: [] };
-    registerProtocolHandlers(dispatcher, {
-        call: () => ({}),
-    } as unknown as WorkerEndpoint);
-    const deps = createConnectionDeps(channel, dispatcher, h.detached);
-    const handle = await startServer({
-        port: 0,
-        host: HOST,
-        entryUrl: 'file:///test/entry.ts',
-        onConnect: (ws) => { h.connections++; handleDevToolsConnection(ws, deps); },
-    });
-    h.handle = handle;
-    h.port = Number(new URL(handle.wsUrl).port);
-    try {
-        await fn(h);
-    } finally {
-        try { handle.close(); } catch { /* already down */ }
-    }
-}
-
-/** A live CDP socket: raw TCP, upgraded, with frames decoded as they arrive. */
 class WireClient {
-    private socket: Socket;
-    private buf = Buffer.alloc(0);
-    private upgraded = false;
-    private frames: DecodedFrame[] = [];
-    closed = false;
+    private readonly reader: SocketReader;
 
-    private constructor(socket: Socket) {
-        this.socket = socket;
+    constructor(readonly socket: Socket) {
+        this.reader = new SocketReader(socket);
     }
 
-    static async open(port: number, wsUrl: string): Promise<WireClient> {
-        const url = new URL(wsUrl);
-        const socket = connect({ host: HOST, port });
-        const client = new WireClient(socket);
-        await new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('upgrade timed out')), 8000);
-            socket.on('error', (e) => { clearTimeout(timer); reject(e); });
-            socket.on('close', () => { client.closed = true; });
-            socket.on('data', (chunk: Buffer) => {
-                client.buf = Buffer.concat([client.buf, chunk]);
-                if (!client.upgraded) {
-                    const split = client.buf.indexOf('\r\n\r\n');
-                    if (split === -1) return;
-                    const head = client.buf.slice(0, split).toString();
-                    if (!head.startsWith('HTTP/1.1 101')) {
-                        clearTimeout(timer);
-                        reject(new Error(`upgrade refused: ${head.split('\r\n')[0]}`));
-                        return;
-                    }
-                    client.upgraded = true;
-                    client.buf = client.buf.slice(split + 4);
-                    clearTimeout(timer);
-                    resolve();
-                }
-                const { frames, rest } = decodeFrames(client.buf);
-                client.buf = rest;
-                client.frames.push(...frames);
-            });
-            socket.on('connect', () => {
-                socket.write([
-                    `GET ${url.pathname}${url.search} HTTP/1.1`,
-                    `Host: ${HOST}:${port}`,
-                    'Upgrade: websocket',
-                    'Connection: Upgrade',
-                    'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
-                    'Sec-WebSocket-Version: 13',
-                ].join('\r\n') + '\r\n\r\n');
-            });
+    async upgrade(url: URL): Promise<void> {
+        this.socket.write([
+            'GET ' + url.pathname + url.search + ' HTTP/1.1',
+            'Host: ' + url.host,
+            'Upgrade: websocket',
+            'Connection: Upgrade',
+            'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+            'Sec-WebSocket-Version: 13', '', '',
+        ].join('\r\n'));
+        const head = await this.reader.readUntil(Buffer.from('\r\n\r\n'));
+        ok(head.toString().startsWith('HTTP/1.1 101'), head.toString());
+    }
+
+    async frame(opcode: number): Promise<Buffer> {
+        const header = await this.reader.read(2);
+        strictEqual(header[0], 0x80 | opcode);
+        let size = header[1]!;
+        ok(size < 128, 'server frames must not be masked');
+        if (size === 126) size = (await this.reader.read(2)).readUInt16BE();
+        else if (size === 127) size = Number((await this.reader.read(8)).readBigUInt64BE());
+        return this.reader.read(size);
+    }
+
+    async receive(): Promise<CDPMessage> {
+        return JSON.parse((await this.frame(1)).toString());
+    }
+
+    async enableRuntime(): Promise<void> {
+        this.socket.write(encodeFrame({ id: 2, method: 'Runtime.enable' }));
+        strictEqual((await this.receive()).method, 'Runtime.executionContextCreated');
+        deepStrictEqual(await this.receive(), { id: 2, result: {} });
+    }
+}
+
+type SessionTest = (client: WireClient, open: () => Promise<WireClient>, detached: Promise<void>) => Promise<void>;
+
+function wireTest(name: string, run: SessionTest): void {
+    Deno.test({ name: 'cdp wire: ' + name, timeout: 25_000 }, async () => {
+        const dispatcher = new CDPDispatcher();
+        const channel = new CdpChannel();
+        const deps = createConnectionDeps(channel, dispatcher);
+        const detached = Promise.withResolvers<void>();
+        deps.rpc.notify = (method, params) => {
+            if (method === 'setConnected' && 'connected' in params && !params.connected && params.connectionId === 1) {
+                detached.resolve();
+            }
+        };
+        deps.debuggerDomain = new DebuggerDomain(dispatcher, channel.emit, deps.rpc);
+        deps.runtimeDomain = new RuntimeDomain(dispatcher, channel.emit, deps.rpc);
+        registerProtocolHandlers(dispatcher, deps.rpc);
+        const server = await startServer({
+            port: 0, host: '127.0.0.1', entryUrl: 'file:///test/entry.ts',
+            onConnect: socket => handleDevToolsConnection(socket, deps),
         });
-        return client;
-    }
-
-    send(text: string): void {
-        this.socket.write(encodeFrame(text));
-    }
-
-    /** Send one frame as two TCP segments, splitting mid-payload. */
-    sendSplit(text: string, firstBytes: number): void {
-        const frame = encodeFrame(text);
-        this.socket.write(frame.slice(0, firstBytes));
-        // A real network split is not instantaneous; make the two reads distinct.
-        return void setTimeout(() => this.socket.write(frame.slice(firstBytes)), 60);
-    }
-
-    sendRaw(bytes: Buffer): void {
-        this.socket.write(bytes);
-    }
-
-    /** Wait until `count` text frames have arrived, or time out. */
-    async expect(count: number, ms = 6000): Promise<Array<Record<string, unknown>>> {
-        const deadline = Date.now() + ms;
-        while (this.textFrames().length < count && Date.now() < deadline) {
-            await new Promise((r) => setTimeout(r, 25));
-        }
-        return this.messages();
-    }
-
-    private textFrames(): DecodedFrame[] {
-        return this.frames.filter((f) => f.opcode === 0x1);
-    }
-
-    messages(): Array<Record<string, unknown>> {
-        return this.textFrames().map((f) => JSON.parse(f.payload) as Record<string, unknown>);
-    }
-
-    byId(id: number): Record<string, unknown> | undefined {
-        return this.messages().find((m) => m.id === id);
-    }
-
-    close(): void {
-        this.socket.destroy();
-    }
-}
-
-function errorOf(msg: Record<string, unknown> | undefined): { code: number; message: string } {
-    if (!msg) throw new Error('expected a reply, got none');
-    const err = msg.error as { code: number; message: string } | undefined;
-    if (!err) throw new Error(`expected an error reply, got ${JSON.stringify(msg).slice(0, 200)}`);
-    return err;
-}
-
-function wireTest(name: string, run: (client: WireClient) => Promise<void>, timeout = 25_000): void {
-    Deno.test({ name, timeout }, () => withHarness(async (h) => {
-        const client = await WireClient.open(h.port, h.handle.wsUrl);
+        const sockets: Socket[] = [];
+        const open = async () => {
+            const url = new URL(server.wsUrl);
+            const socket = connect({ host: url.hostname, port: Number(url.port) });
+            sockets.push(socket);
+            const client = new WireClient(socket);
+            await client.upgrade(url);
+            return client;
+        };
         try {
-            await run(client);
+            await withTimeout(open().then(client => run(client, open, detached.promise)), 20_000, name);
         } finally {
-            client.close();
+            for (const socket of sockets) socket.destroy();
+            server.close();
         }
-    }));
+    });
 }
 
-// ---------------------------------------------------------------- tests
-
-wireTest('cdp wire: malformed JSON gets a parse error, not a dropped socket', async (client) => {
-    client.send('{not json');
-    await client.expect(1);
-    const err = errorOf(client.messages()[0]);
-    // cno answers JSON-RPC ParseError (-32700) with id:null. Real node instead
-    // answers {"id":0,"error":{"code":-32601,"message":"'' wasn't found"}}
-    // (MEASURED, node v24.18) because it parses into a struct that defaults both
-    // id and method. cno's shape is the more correct JSON-RPC one; what matters
-    // for parity is that SOMETHING comes back and the socket stays up.
-    strictEqual(err.code, -32700);
-    strictEqual(client.messages()[0]!.id, null);
-
-    // The socket must remain usable after a parse error.
-    client.send(JSON.stringify({ id: 2, method: 'Schema.getDomains' }));
-    await client.expect(2);
-    ok(client.byId(2)?.result, 'the socket must survive a malformed frame');
-    ok(!client.closed, 'a parse error must not close the connection');
+wireTest('malformed JSON gets a parse error, not a dropped socket', async client => {
+    client.socket.write(encodeFrame('{not json'));
+    const reply = await client.receive();
+    strictEqual(reply.error?.code, -32700);
+    strictEqual(reply.id, null);
+    await client.enableRuntime();
 });
 
-wireTest('cdp wire: unknown methods and bad params answer per-id', async (client) => {
-    client.send(JSON.stringify({ id: 1, method: 'Nope.missing' }));
-    client.send(JSON.stringify({ id: 2, method: 'Schema.getDomains', params: 'not-an-object' }));
-    client.send(JSON.stringify({ id: 3 })); // id but no method
-    await client.expect(3);
-
-    strictEqual(errorOf(client.byId(1)).code, -32601, 'MethodNotFound, same as node');
-    // node answers -32600 "Message may have object 'params' property" here
-    // (MEASURED); cno answers -32602 InvalidParams. Both reject, code differs.
-    strictEqual(errorOf(client.byId(2)).code, -32602);
-    // node: {"id":7,"error":{"code":-32601,"message":"'' wasn't found"}} (MEASURED)
-    strictEqual(errorOf(client.byId(3)).code, -32600);
-    ok(!client.closed);
+wireTest('unknown methods and bad params answer per-id', async client => {
+    client.socket.write(encodeFrame({ id: 1, method: 'Nope.missing' }));
+    client.socket.write(encodeFrame({ id: 2, method: 'Schema.getDomains', params: 'not-an-object' }));
+    client.socket.write(encodeFrame({ id: 3 }));
+    const codes = new Map<CDPMessage['id'], number | undefined>();
+    for (let index = 0; index < 3; index++) {
+        const reply = await client.receive();
+        codes.set(reply.id, reply.error?.code);
+    }
+    deepStrictEqual(codes, new Map([[1, -32601], [2, -32602], [3, -32600]]));
 });
 
-wireTest('cdp wire: missing and invalid ids are reported, not dropped', async (client) => {
-    // parseCDPMessage only keeps `id` when it is a number or null, so a string id
-    // arrives as absent. Node also refuses these (MEASURED: id:"1" and id:1.5 both
-    // answer an error). Either way the client must not be left hanging.
-    client.send(JSON.stringify({ method: 'Schema.getDomains' }));
-    client.send(JSON.stringify({ id: '7', method: 'Schema.getDomains' }));
-    client.send(JSON.stringify({ id: null, method: 'Schema.getDomains' }));
-    await client.expect(3);
-    const msgs = client.messages();
-    strictEqual(msgs.length, 3, 'every missing or invalid id must be answered');
-    for (const msg of msgs) {
-        const error = errorOf(msg);
-        strictEqual(error.code, -32600);
-        ok(error.message.toLowerCase().includes('id'), `message should name the id: ${error.message}`);
+wireTest('missing and invalid ids are reported, not dropped', async client => {
+    for (const id of [undefined, '7', null]) {
+        client.socket.write(encodeFrame({ id, method: 'Schema.getDomains' }));
+        const reply = await client.receive();
+        strictEqual(reply.error?.code, -32600);
+        ok(reply.error?.message.toLowerCase().includes('id'));
     }
 });
 
-wireTest('cdp wire: a duplicate id gets two replies, like node', async (client) => {
-    // MEASURED, node v24.18: two Runtime.evaluate commands both sent as id 2 get
-    // two separate id-2 replies. CDP has no duplicate-id detection; the client owns
-    // its id space. Pinning this so nobody "fixes" it into a dropped reply.
-    client.send(JSON.stringify({ id: 5, method: 'Schema.getDomains' }));
-    client.send(JSON.stringify({ id: 5, method: 'Schema.getDomains' }));
-    await client.expect(2);
-    const both = client.messages().filter((m) => m.id === 5);
-    strictEqual(both.length, 2, 'both duplicate-id commands must be answered');
+wireTest('coalesced frames dispatch even with duplicate ids', async client => {
+    const ids = [11, 12, 11];
+    client.socket.write(Buffer.concat(ids.map(id => encodeFrame({ id, method: 'Schema.getDomains' }))));
+    const received = [];
+    while (received.length < ids.length) {
+        const reply = await client.receive();
+        ok(reply.result);
+        received.push(reply.id);
+    }
+    deepStrictEqual(received.sort(), [11, 11, 12]);
 });
 
-wireTest('cdp wire: a frame split across two TCP segments is reassembled', async (client) => {
-    // The wire is a byte stream: a CDP frame arriving as two reads is normal, not
-    // exceptional. Nothing tested this, and a naive parser that treats one read as
-    // one frame would answer a parse error here (or hang).
-    const payload = JSON.stringify({ id: 9, method: 'Schema.getDomains' });
-    client.sendSplit(payload, 8); // mid-payload, after the header and mask
-    await client.expect(1, 8000);
-    const reply = client.byId(9);
-    if (!reply) throw new Error(`split frame was not reassembled; got ${JSON.stringify(client.messages())}`);
-    ok(reply.result, 'a split frame must dispatch normally');
-});
-
-wireTest('cdp wire: two commands in one TCP segment both dispatch', async (client) => {
-    // The mirror of the split case: coalesced writes must not lose the second frame.
-    const a = encodeFrame(JSON.stringify({ id: 11, method: 'Schema.getDomains' }));
-    const b = encodeFrame(JSON.stringify({ id: 12, method: 'Schema.getDomains' }));
-    client.sendRaw(Buffer.concat([a, b]));
-    await client.expect(2, 8000);
-    ok(client.byId(11), 'first coalesced frame must dispatch');
-    ok(client.byId(12), 'second coalesced frame must dispatch');
-});
-
-wireTest('cdp wire: an oversized payload does not kill the session', async (client) => {
-    // 2 MiB of expression, i.e. a 64-bit-length frame. MEASURED: node v24.18
-    // accepts a 2 MiB Runtime.evaluate and replies normally. The failure mode to
-    // catch is the worker wedging or the socket dropping with no reply.
-    const huge = 'x'.repeat(2 * 1024 * 1024);
-    client.send(JSON.stringify({ id: 21, method: 'Schema.getDomains', params: { pad: huge } }));
-    await client.expect(1, 20_000);
-    const reply = client.byId(21);
-    if (!reply) throw new Error('a 2 MiB frame produced no reply at all');
-    ok(reply.result ?? reply.error, 'a huge frame must get either a result or an error');
-
-    client.send(JSON.stringify({ id: 22, method: 'Schema.getDomains' }));
-    await client.expect(2, 8000);
-    ok(client.byId(22), 'the session must still work after a huge frame');
-}, 30_000);
-
-Deno.test({ name: 'cdp wire: a second client can attach after the first leaves', timeout: 30_000 }, async () => {
-    await withHarness(async (h) => {
-        const first = await WireClient.open(h.port, h.handle.wsUrl);
-        strictEqual(h.connections, 1, 'the upgrade must reach handleDevToolsConnection');
-        first.send(JSON.stringify({ id: 1, method: 'Schema.getDomains' }));
-        await first.expect(1);
-        const reply = first.byId(1);
-        if (!reply) throw new Error('no reply to Schema.getDomains');
-        const result = reply.result as { domains: Array<{ name: string }> };
-        ok(result.domains.some((d) => d.name === 'Runtime'), 'the real dispatcher must answer');
-        ok(result.domains.some((d) => d.name === 'Debugger'));
-        // Browser/Page/DOM identity was intentionally dropped; stay Node-shaped.
-        ok(!result.domains.some((d) => d.name === 'Page'));
-
-        // Hard close: no WS close handshake, exactly like a crashed frontend. This is
-        // the case the `ws.onerror = detach` change exists for.
-        first.close();
-        await new Promise((r) => setTimeout(r, 900));
-        ok(h.detached.length > 0, `the first session must be released, got ${JSON.stringify(h.detached)}`);
-
-        const second = await WireClient.open(h.port, h.handle.wsUrl);
-        strictEqual(h.connections, 2, 'a second upgrade must be accepted');
-        second.send(JSON.stringify({ id: 1, method: 'Schema.getDomains' }));
-        await second.expect(1);
-        ok(second.byId(1), 'the second session must be able to dispatch commands');
-        second.close();
+wireTest('a frame split mid-payload is reassembled', async client => {
+    const frame = encodeFrame({ id: 9, method: 'Schema.getDomains' });
+    client.socket.write(frame.subarray(0, 8), () => {
+        setImmediate(() => client.socket.write(frame.subarray(8)));
     });
+    const reply = await client.receive();
+    strictEqual(reply.id, 9);
+    ok(reply.result);
 });
 
-Deno.test({ name: 'cdp wire: a superseding client takes over and the old socket goes quiet', timeout: 30_000 }, async () => {
-    await withHarness(async (h) => {
-        const first = await WireClient.open(h.port, h.handle.wsUrl);
-        first.send(JSON.stringify({ id: 1, method: 'Schema.getDomains' }));
-        await first.expect(1);
+wireTest('a 2 MiB frame does not kill the session', async client => {
+    client.socket.write(encodeFrame({ id: 21, method: 'Schema.getDomains', params: { pad: 'x'.repeat(2 * 1024 * 1024) } }));
+    const reply = await client.receive();
+    strictEqual(reply.id, 21);
+    ok(reply.result);
+    await client.enableRuntime();
+});
 
-        // Second client attaches while the first is still open.
-        const second = await WireClient.open(h.port, h.handle.wsUrl);
-        strictEqual(h.connections, 2);
-        await new Promise((r) => setTimeout(r, 500));
-        // takeSocket/dropSink must have released the displaced session.
-        ok(h.detached.length > 0, 'the displaced session must be released');
+wireTest('a second client can attach after an abrupt disconnect', async (first, open, detached) => {
+    first.socket.write(encodeFrame({ id: 1, method: 'Schema.getDomains' }));
+    const reply = await first.receive();
+    strictEqual(reply.id, 1);
+    const result = reply.result as { domains: { name: string }[] };
+    const names = result.domains.map(domain => domain.name);
+    ok(names.includes('Runtime'));
+    ok(names.includes('Debugger'));
+    ok(!names.includes('Page'));
+    await first.enableRuntime();
+    first.socket.destroy();
+    await detached;
+    const second = await open();
+    await second.enableRuntime();
+});
 
-        const before = first.messages().length;
-        first.send(JSON.stringify({ id: 99, method: 'Schema.getDomains' }));
-        await new Promise((resolve) => setTimeout(resolve, 900));
-        strictEqual(first.messages().length, before, 'a superseded socket must not be served');
-
-        second.send(JSON.stringify({ id: 2, method: 'Schema.getDomains' }));
-        await second.expect(1);
-        ok(second.byId(2), 'the new owner must be served');
-        first.close();
-        second.close();
-    });
+wireTest('a superseding client closes the old socket and gets its own context', async (first, open, detached) => {
+    await first.enableRuntime();
+    const second = await open();
+    await detached;
+    await first.frame(8);
+    await second.enableRuntime();
 });

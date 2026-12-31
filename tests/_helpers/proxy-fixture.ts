@@ -2,56 +2,7 @@ import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { setTimeout } from 'node:timers';
-
-export class SocketReader {
-    private buffer = Buffer.alloc(0);
-    private waiters: Array<() => void> = [];
-    private error: Error | null = null;
-
-    constructor(private readonly socket: Socket) {
-        socket.on('data', this.onData);
-        socket.on('error', error => { this.error = error; this.wake(); });
-        socket.on('close', () => { this.error ??= new Error('socket closed'); this.wake(); });
-    }
-
-    private wake(): void { for (const waiter of this.waiters.splice(0)) waiter(); }
-
-    private async waitFor(predicate: () => boolean): Promise<void> {
-        while (!predicate()) {
-            if (this.error) throw this.error;
-            await new Promise<void>(resolve => this.waiters.push(resolve));
-        }
-    }
-
-    async read(size: number): Promise<Buffer> {
-        await this.waitFor(() => this.buffer.length >= size);
-        const result = this.buffer.subarray(0, size);
-        this.buffer = this.buffer.subarray(size);
-        return result;
-    }
-
-    async readUntil(marker: Buffer): Promise<Buffer> {
-        let index = -1;
-        await this.waitFor(() => (index = this.buffer.indexOf(marker)) >= 0);
-        const end = index + marker.length;
-        const result = this.buffer.subarray(0, end);
-        this.buffer = this.buffer.subarray(end);
-        return result;
-    }
-
-    /** Detach from socket and return any unread bytes (e.g. TLS ClientHello after CONNECT). */
-    takeRest(): Buffer {
-        this.socket.removeListener('data', this.onData);
-        const rest = this.buffer;
-        this.buffer = Buffer.alloc(0);
-        return rest;
-    }
-
-    private onData = (chunk: Buffer) => {
-        this.buffer = Buffer.concat([this.buffer, chunk]);
-        this.wake();
-    };
-}
+import { SocketReader } from './network';
 
 export interface ListeningServer { server: Server; port: number; }
 
