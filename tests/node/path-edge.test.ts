@@ -47,7 +47,35 @@ Deno.test('path: only posix.parse treats root /.. as a dot extension', () => {
     strictEqual(posix.format({ root, name, ext }), '/..');
 });
 
-Deno.test('path.win32.resolve normalizes separators without dot segments', () => {
+Deno.test('path: normalize and join keep unresolved parents and respect root boundaries', () => {
+    strictEqual(posix.normalize('../a/b/../../.././'), '../../');
+    strictEqual(posix.normalize('/../a/.../../b/../../..'), '/');
+    strictEqual(win32.normalize('..\\a/b\\../../.././'), '..\\..\\');
+    strictEqual(win32.normalize('C:/foo\\bar/../../..'), 'C:\\');
+    strictEqual(win32.join('', '//server', 'share', '..', 'file'), '\\\\server\\share\\file');
+    strictEqual(win32.join('//', 'server', 'share', '..', 'file'), '\\server\\file');
+    strictEqual(posix.join('foo.bar', '', '..hidden', 'C:\\name'), 'foo.bar/..hidden/C:\\name');
+});
+
+Deno.test('path.posix.resolve reads cwd only for relative inputs', () => {
+    const original = process.cwd;
+    let calls = 0;
+    try {
+        process.cwd = () => {
+            calls++;
+            return '/cwd/raw\\name';
+        };
+        strictEqual(posix.resolve('ignored', '/root', '', 'child'), '/root/child');
+        strictEqual(posix.relative('/root', '/child'), '../child');
+        strictEqual(calls, 0);
+        strictEqual(posix.resolve('child'), process.platform === 'win32' ? '/cwd/raw/name/child' : '/cwd/raw\\name/child');
+        strictEqual(calls, 1);
+    } finally {
+        process.cwd = original;
+    }
+});
+
+Deno.test('path.win32.resolve normalizes separators and dot segments', () => {
     for (const [input, expected] of [
         ['C:/foo/', 'C:\\foo'],
         ['C:/foo//bar', 'C:\\foo\\bar'],
@@ -62,7 +90,6 @@ Deno.test('path.win32.resolve normalizes separators without dot segments', () =>
     strictEqual(win32.resolve('C:/foo/', 'bar/'), 'C:\\foo\\bar');
     strictEqual(win32.relative('C:/foo/', 'C:/foo/bar/'), 'bar');
     strictEqual(posix.resolve(), posix.resolve(''));
-    strictEqual(posix.resolve('ignored', '/root', '', 'child'), '/root/child');
 });
 
 Deno.test('path: win32 dirname preserves drive, UNC and device root boundaries', () => {
