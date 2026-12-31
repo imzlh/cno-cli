@@ -293,6 +293,22 @@ export class InspectorContextRegistry {
     return this.contexts.has(id)
   }
 
+  matches(
+    context: InspectorContextRecord,
+    selector: ContextSelector = {},
+  ): boolean {
+    if (!this.isLive(context.id)) return false
+    const hasId = selector.contextId !== undefined
+    const hasUniqueId = selector.uniqueContextId !== undefined
+    if (!hasId && !hasUniqueId) return context.auxData.isDefault === true
+    if (hasId && (!Number.isInteger(selector.contextId) || selector.contextId !== context.id)) return false
+    if (hasUniqueId && (
+      typeof selector.uniqueContextId !== 'string'
+      || selector.uniqueContextId !== context.uniqueId
+    )) return false
+    return true
+  }
+
   trackObject(context: InspectorContextRecord, object: RemoteObject, objectGroup = 'runtime'): RemoteObject {
     if (object.objectId) {
       const existing = this.objectContexts.get(object.objectId)

@@ -45,6 +45,7 @@ export interface InspectorContextOptions {
 export interface InspectorContextHandle {
 	readonly id: number
 	readonly uniqueId: string
+	matches(selector?: { contextId?: number; uniqueContextId?: string }): boolean
 	console(method: string, ...args: unknown[]): void
 	remoteObject(value: unknown, objectGroup?: string): { type: string; objectId?: string }
 	resolveObject(objectId: string): unknown
@@ -255,6 +256,16 @@ export function installInspectorBridge(options: InspectorBridgeInstallOptions): 
 			return {
 				get id() { return requireContextHandle(entry).id },
 				get uniqueId() { return requireContextHandle(entry).uniqueId },
+				matches(selector): boolean {
+					if (entry.disposed) return false
+					const handle = entry.handle
+					if (!handle) {
+						const hasId = selector?.contextId !== undefined
+						const hasUniqueId = selector?.uniqueContextId !== undefined
+						return !hasId && !hasUniqueId && entry.options.auxData?.isDefault === true
+					}
+					return handle.matches(selector)
+				},
 				console(method: string, ...args: unknown[]): void {
 					const handle = requireContextHandle(entry)
 					handle.console(method, ...args)

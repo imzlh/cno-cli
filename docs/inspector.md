@@ -154,6 +154,11 @@ Context callbacks execute on the main runtime thread. A context owns its
 emits `Runtime.executionContextDestroyed` and removes buffered console entries.
 The worker rejects unknown or conflicting context selectors instead of routing
 them to the default CNO context.
+An application-owned domain can call \`context.matches(params)\` before acting on
+\`Runtime\` selectors; omitted selectors match only contexts marked
+\`auxData.isDefault\`.
+For example, a page Runtime handler can reject a selector mismatch with
+\`throw new inspector.ProtocolError(-32000, 'Command targets another execution context')\`.
 
 The application domain handler also executes on the main thread. `emit()` sends
 an event only to the current DevTools connection, and `InspectorSession.isCurrent()`
@@ -168,7 +173,8 @@ For non-primitive values from another QuickJS `JSContext`, implement
 those operations. If these object callbacks are omitted, CNO supplies a
 context-local, namespaced object store that keeps values out of the main
 context's object ID space. Application-owned Domain handlers still need to
-validate any context selectors in their own command parameters.
+validate context selectors in their own command parameters; the context handle's
+\`matches()\` method performs that check without exposing registry internals.
 
 ## Task Re-entry
 

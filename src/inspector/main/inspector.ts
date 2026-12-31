@@ -134,6 +134,7 @@ export class Inspector {
 		const handle: InspectorContextHandle = {
 			get id() { return record.id },
 			get uniqueId() { return record.uniqueId },
+			matches: (selector) => this.contextRegistry.matches(record, selector),
 			console: (method, ...args) => this.emitContextConsole(record, method, args),
 			remoteObject: (value, objectGroup) => this.serializeContextValue(record, value, objectGroup),
 			resolveObject: (objectId) => this.resolveContextObject(record, objectId),

@@ -21,9 +21,23 @@ Deno.test('inspector context registry namespaces fallback and custom object ids'
     const page = registry.register({
         name: 'page',
         origin: 'https://example.test',
-        auxData: { type: 'page' },
+        auxData: { isDefault: true, type: 'page' },
         evaluate: () => pageObject,
     });
+    ok(registry.matches(page));
+    ok(registry.matches(page, { contextId: page.id }));
+    ok(registry.matches(page, { uniqueContextId: page.uniqueId }));
+    strictEqual(registry.matches(page, { contextId: page.id + 1 }), false);
+    strictEqual(registry.matches(page, { uniqueContextId: 'not-page' }), false);
+    const isolated = registry.register({
+        name: 'isolated',
+        origin: '',
+        auxData: {},
+        evaluate: () => undefined,
+    });
+    strictEqual(registry.matches(isolated), false);
+    isolated.dispose();
+    strictEqual(registry.matches(isolated, { contextId: isolated.id }), false);
 
     const fallback = page.remoteObject!(pageObject, 'runtime');
     ok(fallback.objectId?.startsWith('cno.ctx.' + page.id + ':'));
