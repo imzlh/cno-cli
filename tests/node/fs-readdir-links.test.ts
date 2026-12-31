@@ -1,23 +1,3 @@
-/**
- * Recursive readdir/opendir across the three Windows link kinds.
- *
- * Every expectation here was measured against real node v24.18.0 on Windows 11.
- * The two headline facts, because they are counter-intuitive:
- *
- *  1. A junction and a directory symlink are INDISTINGUISHABLE at the dirent
- *     level. Node reports `isDirectory()===false, isSymbolicLink()===true` for
- *     both (libuv tests FILE_ATTRIBUTE_REPARSE_POINT before
- *     FILE_ATTRIBUTE_DIRECTORY). So the dirent type cannot be used to decide
- *     whether to descend.
- *  2. Node uses TWO DIFFERENT descend gates and they disagree with each other:
- *       - readdirSync / readdir(cb), both with and without withFileTypes, and
- *         fsp.readdir WITHOUT withFileTypes -> descend into anything that
- *         *resolves* to a directory, so junctions AND directory symlinks are
- *         walked.
- *       - fsp.readdir WITH withFileTypes, and every opendir form -> descend
- *         only into real directories, so no reparse point is ever walked.
- */
-
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
@@ -149,8 +129,6 @@ async function drain(dir: fs.Dir): Promise<fs.Dirent[]> {
     for await (const entry of dir) out.push(entry);
     return out;
 }
-
-// ---------------------------------------------------------------------------
 
 Deno.test({
     name: 'fs links: a junction and a directory symlink are both reported as symlinks, never directories',
@@ -422,49 +400,42 @@ Deno.test('fs opendir: disposal is idempotent after disposal, explicit close, an
         fs.mkdirSync(join(root, 'entry'));
         fs.writeFileSync(join(root, 'entry', 'nested'), 'entry');
         const closedError = { code: 'ERR_DIR_CLOSED' };
-        const openDirectories = [
-            () => fs.opendirSync(root),
-            () => fs.opendirSync(root, { recursive: true }),
-            () => fsp.opendir(root),
-            () => fsp.opendir(root, { recursive: true }),
-            () => opendirCb(root),
-            () => opendirCb(root, { recursive: true }),
-        ];
-
-        for (const open of openDirectories) {
-            for (const boundary of ['dispose', 'sync-dispose', 'sync-close', 'close', 'iterator', 'unstarted-iterator'] as const) {
-                const dir = await open();
-                try {
-                    if (boundary === 'dispose') {
-                        await Promise.all([dir[Symbol.asyncDispose](), dir[Symbol.asyncDispose]()]);
-                    } else if (boundary === 'sync-dispose') {
-                        strictEqual(dir[Symbol.dispose](), undefined);
-                        await rejects(dir.read(), closedError);
-                    } else if (boundary === 'sync-close') {
-                        strictEqual(dir.closeSync(), undefined);
-                    } else if (boundary === 'close') {
-                        const closing = dir.close();
-                        await Promise.all([closing, dir[Symbol.asyncDispose]()]);
-                    } else if (boundary === 'unstarted-iterator') {
-                        const iterator = dir[Symbol.asyncIterator]();
-                        await iterator.return?.();
-                    } else {
-                        let entries = 0;
-                        for await (const entry of dir) {
-                            strictEqual(entry.name, 'entry');
-                            entries++;
-                            break;
-                        }
-                        strictEqual(entries, 1);
+        for (const recursive of [false, true]) {
+            const dispose = [
+                (dir: fs.Dir) => Promise.all([dir[Symbol.asyncDispose](), dir[Symbol.asyncDispose]()]),
+                (dir: fs.Dir) => strictEqual(dir[Symbol.dispose](), undefined),
+                (dir: fs.Dir) => strictEqual(dir.closeSync(), undefined),
+                (dir: fs.Dir) => Promise.all([dir.close(), dir[Symbol.asyncDispose]()]),
+                (dir: fs.Dir) => dir[Symbol.asyncIterator]().return!(),
+                async (dir: fs.Dir) => {
+                    for await (const entry of dir) {
+                        strictEqual(entry.name, 'entry');
+                        return;
                     }
-                    await dir[Symbol.asyncDispose]();
-                    await dir[Symbol.asyncDispose]();
-                    dir[Symbol.dispose]();
-                    throws(() => dir.closeSync(), closedError);
-                    await rejects(dir.read(), closedError);
-                    await rejects(dir.close(), closedError);
-                } finally {
-                    try { await dir.close(); } catch {}
+                    throw new Error('missing directory entry');
+                },
+                async (dir: fs.Dir) => {
+                    const iterator = dir[Symbol.asyncIterator]();
+                    strictEqual(iterator[Symbol.asyncIterator](), iterator);
+                    const names = [];
+                    for await (const entry of iterator) names.push(entry.name);
+                    deepStrictEqual(names, recursive ? ['entry', 'nested'] : ['entry']);
+                    deepStrictEqual(await iterator.next(), { done: true, value: undefined });
+                },
+            ];
+            for (const open of [fs.opendirSync, fsp.opendir, opendirCb]) {
+                for (const close of dispose) {
+                    const dir = await open(root, { recursive });
+                    try {
+                        await close(dir);
+                        await rejects(dir.read(), closedError);
+                        await dir[Symbol.asyncDispose]();
+                        dir[Symbol.dispose]();
+                        throws(() => dir.closeSync(), closedError);
+                        await rejects(dir.close(), closedError);
+                    } finally {
+                        await dir[Symbol.asyncDispose]();
+                    }
                 }
             }
         }
