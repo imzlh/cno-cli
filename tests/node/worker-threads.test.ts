@@ -1,132 +1,28 @@
 import { deepStrictEqual, strictEqual, ok, throws, rejects } from 'node:assert';
+import { once } from 'node:events';
 import process from 'node:process';
+import { setImmediate as tick } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { MessageChannel, MessagePort, Worker, getEnvironmentData, isMainThread, isMarkedAsUntransferable, markAsUncloneable, markAsUntransferable, moveMessagePortToContext, postMessageToThread, receiveMessageOnPort, setEnvironmentData, threadId } from 'node:worker_threads';
-import { ADD_WASM } from '../_helpers/wasm.ts';
+import { decodeUtf8 } from '../_helpers/bytes.ts';
+import { nextWorkerMessage, nextWorkerMessages, withEvalWorker } from '../_helpers/node-worker.ts';
+import { withTempDir } from '../_helpers/temp.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
-
-function nextWorkerMessage<T>(worker: Worker, start?: () => void): Promise<T> {
-    return new Promise((resolve, reject) => {
-        let settled = false;
-        const cleanup = () => {
-            worker.off('message', onMessage);
-            worker.off('error', onError);
-            worker.off('exit', onExit);
-        };
-        const finish = (complete: () => void) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            complete();
-        };
-        const onMessage = (value: T) => finish(() => resolve(value));
-        const onError = (error: Error) => finish(() => reject(error));
-        const onExit = (code: number) => finish(() => reject(
-            new Error(`worker exited with code ${code} before sending a message`),
-        ));
-        worker.on('message', onMessage);
-        worker.on('error', onError);
-        worker.on('exit', onExit);
-        try {
-            start?.();
-        } catch (error) {
-            finish(() => reject(error));
-        }
-    });
-}
-
-function nextWorkerMessages<T>(worker: Worker, count: number): Promise<T[]> {
-    if (count <= 0) return Promise.resolve([]);
-    return new Promise((resolve, reject) => {
-        const messages: T[] = [];
-        let settled = false;
-        const cleanup = () => {
-            worker.off('message', onMessage);
-            worker.off('error', onError);
-            worker.off('exit', onExit);
-        };
-        const finish = (complete: () => void) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            complete();
-        };
-        const onMessage = (value: T) => {
-            messages.push(value);
-            if (messages.length === count) finish(() => resolve(messages));
-        };
-        const onError = (error: Error) => finish(() => reject(error));
-        const onExit = (code: number) => finish(() => reject(
-            new Error(`worker exited with code ${code} before sending ${count} messages`),
-        ));
-        worker.on('message', onMessage);
-        worker.on('error', onError);
-        worker.on('exit', onExit);
-    });
-}
-
-async function withEvalWorker(source: string, run: (worker: Worker) => Promise<void>): Promise<void> {
-    const worker = new Worker(source, { eval: true });
-    try {
-        await run(worker);
-    } finally {
-        await worker.terminate();
-    }
-}
-
-// worker_threads: the edge cases are (1) MessageChannel two-way round-trip,
-// (2) postMessage between ports with onmessage, (3) isMainThread/threadId
-// contract, (4) Worker + parentPort ping-pong, (5) workerData passthrough.
-
-Deno.test({ name: 'worker_threads: isMainThread is true on main, threadId >= 0', timeout: 10000 }, () => {
-    ok(isMainThread, 'must be main thread');
-    ok(Number.isInteger(threadId) && threadId >= 0, 'threadId must be a non-negative integer');
-});
+import { ADD_WASM } from '../_helpers/wasm.ts';
 
 Deno.test({ name: 'worker_threads: a closed native parentPort drops later messages', timeout: 10000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
         parentPort.postMessage('ready');
         parentPort.close();
-        parentPort.postMessage('late');
-    `, async (worker) => {
-    const messages: unknown[] = [];
-    const exited = new Promise<{ kind: 'exit'; code: number } | { kind: 'error'; error: Error }>(resolve => {
-        worker.once('exit', code => resolve({ kind: 'exit', code }));
-        worker.once('error', error => resolve({ kind: 'error', error }));
-    });
-    worker.on('message', message => messages.push(message));
-    const ready = new Promise<void>((resolve, reject) => {
-        const onMessage = (message: unknown) => {
-            if (message !== 'ready') return;
-            worker.off('message', onMessage);
-            worker.off('error', onError);
-            resolve();
-        };
-        const onError = (error: Error) => {
-            worker.off('message', onMessage);
-            reject(error);
-        };
-        worker.on('message', onMessage);
-        worker.on('error', onError);
-    });
-    await withTimeout(ready, 5000, 'worker did not send its ready message');
-    const outcome = await withTimeout(exited, 5000, 'worker did not exit after parentPort.close()');
-    if (outcome.kind === 'error') throw outcome.error;
-    strictEqual(outcome.code, 0);
-    deepStrictEqual(messages, ['ready']);
-}));
-
-Deno.test({ name: 'worker_threads: a closed native parentPort still commits ArrayBuffer transfers', timeout: 10000 }, () => withEvalWorker(`
-        const { parentPort } = require('node:worker_threads');
         const buffer = new ArrayBuffer(4);
-        parentPort.close();
-        parentPort.postMessage({ dropped: true }, [buffer]);
-        process.exitCode = buffer.byteLength === 0 ? 0 : 42;
-    `, async (worker) => {
-    const exitCode = await new Promise<number>((resolve, reject) => {
-        worker.once('exit', resolve);
-        worker.once('error', reject);
-    });
-    strictEqual(exitCode, 0, 'closed native ports must commit valid transfers');
+        parentPort.postMessage({ late: true }, [buffer]);
+        if (buffer.byteLength !== 0) throw new Error('closed port did not transfer');
+    `, async worker => {
+    const messages: unknown[] = [];
+    worker.on('message', message => messages.push(message));
+    const [code] = await withTimeout(once(worker, 'exit'), 5000, 'parentPort.close()');
+    strictEqual(code, 0);
+    deepStrictEqual(messages, ['ready']);
 }));
 
 Deno.test({ name: 'worker_threads: explicit parentPort ref survives listener removal', timeout: 10000 }, () => withEvalWorker(`
@@ -142,22 +38,8 @@ Deno.test({ name: 'worker_threads: explicit parentPort ref survives listener rem
         };
         parentPort.on('message', onMessage);
     `, async (worker) => {
-    const outcome = await withTimeout(new Promise<
-        { kind: 'messages'; values: unknown[] } | { kind: 'exit'; code: number }
-    >((resolve, reject) => {
-        const values: unknown[] = [];
-        worker.on('message', (message: unknown) => {
-            values.push(message);
-            if (values.length === 2) resolve({ kind: 'messages', values });
-        });
-        worker.once('exit', code => resolve({ kind: 'exit', code }));
-        worker.once('error', reject);
-        worker.postMessage('remove-listener');
-    }), 5000, 'worker did not stay alive after parentPort.ref()');
-    if (outcome.kind === 'exit') {
-        throw new Error(`worker exited with code ${outcome.code} before its unreferenced timer ran`);
-    }
-    deepStrictEqual(outcome.values, [
+    const replies = nextWorkerMessages(worker, 2, () => worker.postMessage('remove-listener'));
+    deepStrictEqual(await withTimeout(replies, 5000, 'ref after listener removal'), [
         { message: 'explicit-ref-retained', hasRef: true },
         'alive-after-unref-timer',
     ], 'removing the listener must not undo parentPort.ref()');
@@ -166,24 +48,11 @@ Deno.test({ name: 'worker_threads: explicit parentPort ref survives listener rem
 Deno.test({ name: 'worker_threads: MessagePort echo (reply on same channel)', timeout: 10000 }, async () => {
     const { port1, port2 } = new MessageChannel();
     try {
-        const reply = new Promise<any>((resolve, reject) => {
-            port2.onmessage = (ev) => {
-                // echo back with a tag
-                port2.postMessage({ ...ev.data, replied: true });
-            };
-            port1.onmessage = (ev) => resolve(ev.data);
-            port1.onmessageerror = () => reject(new Error('echo reply could not be deserialized'));
-            port2.onmessageerror = () => reject(new Error('echo request could not be deserialized'));
-            port1.postMessage({ ping: 1 });
-        });
-        const r = await withTimeout(reply, 5000, 'MessagePort echo did not reply');
-        strictEqual(r.ping, 1);
-        ok(r.replied, 'port2 must have tagged the reply');
+        port2.onmessage = event => port2.postMessage({ echo: event.data });
+        const reply = once(port1, 'message');
+        port1.postMessage({ ping: 1 });
+        deepStrictEqual(await withTimeout(reply, 5000, 'port echo'), [{ echo: { ping: 1 } }]);
     } finally {
-        port1.onmessage = null;
-        port1.onmessageerror = null;
-        port2.onmessage = null;
-        port2.onmessageerror = null;
         port1.close();
         port2.close();
     }
@@ -215,7 +84,7 @@ Deno.test({ name: 'worker_threads: closing a local MessagePort drops queued mess
         port2.on('message', (value) => received.push(value));
         port1.postMessage('queued');
         port2.close();
-        await new Promise((resolve) => setImmediate(resolve));
+        await tick();
         strictEqual(received.length, 0);
     } finally {
         port1.close();
@@ -236,7 +105,7 @@ Deno.test({ name: 'worker_threads: closing during a MessagePort drain preserves 
         });
         port1.postMessage(0);
         port1.postMessage(1);
-        await new Promise<void>((resolve) => setImmediate(resolve));
+        await tick();
         deepStrictEqual(received, [0, 1, 2]);
     } finally {
         port1.close();
@@ -264,104 +133,60 @@ Deno.test({ name: 'worker_threads: Worker ping-pong via parentPort', timeout: 10
 
 Deno.test({ name: 'worker_threads: pre-ready postMessage queue does not drop bursts', timeout: 15000 }, async () => {
     const count = 1030;
-    const src = `
-        const { parentPort } = require('node:worker_threads');
-        // Delay listener installation so the native pipe and the JS port both
-        // have to retain the complete startup burst.
-        parentPort.ref();
-        setTimeout(() => {
-            let seen = 0;
-            let expected = 0;
-            parentPort.on('message', (value) => {
-                if (value !== expected) {
-                    parentPort.postMessage({ error: 'message order mismatch' });
-                    return;
-                }
-                seen++;
-                expected++;
-                if (seen === ${count}) parentPort.postMessage({ seen, first: 0, last: value });
-            });
-        }, 50);
-    `;
-    await withEvalWorker(src, async (worker) => {
-        const received = new Promise<{ seen: number; first: number; last: number }>((resolve, reject) => {
-            worker.once('message', (value: { error?: string; seen?: number; first?: number; last?: number }) => {
-                if (value.error) reject(new Error(value.error));
-                else resolve(value as { seen: number; first: number; last: number });
-            });
-            worker.once('error', reject);
-            worker.once('exit', (code: number) => reject(new Error(`worker exited before draining burst (${code})`)));
+    const release = new Int32Array(new SharedArrayBuffer(4));
+    const source = `
+        const { parentPort, workerData } = require('node:worker_threads');
+        Atomics.wait(workerData, 0, 0);
+        let seen = 0;
+        parentPort.on('message', value => {
+            if (value !== seen) throw new Error('Out of order at ' + seen + ': ' + value);
+            if (++seen === ${count}) parentPort.postMessage(seen);
         });
-        // Queue the whole burst synchronously, before the worker can report ready.
-        // A bounded or silently dropping pre-ready queue loses messages past 1024.
-        for (let i = 0; i < count; i++) worker.postMessage(i);
-        const result = await received;
-        strictEqual(result.seen, count);
-        strictEqual(result.first, 0);
-        strictEqual(result.last, count - 1);
-    });
+    `;
+    await withEvalWorker(source, async worker => {
+        const received = nextWorkerMessage(worker, () => {
+            try {
+                for (let index = 0; index < count; index++) worker.postMessage(index);
+            } finally {
+                Atomics.store(release, 0, 1);
+                Atomics.notify(release, 0);
+            }
+        });
+        strictEqual(await withTimeout(received, 10000, 'startup burst'), count);
+    }, { workerData: release });
 });
 
-Deno.test({ name: 'worker_threads: Worker can import WebAssembly modules', timeout: 10000 }, async () => {
-    const dir = Deno.makeTempDirSync({ prefix: 'cno-node-worker-wasm-' });
-    const wasmFile = `${dir}/add.wasm`;
-    const workerFile = `${dir}/worker.ts`;
-    Deno.writeFileSync(wasmFile, ADD_WASM);
-    Deno.writeTextFileSync(workerFile, `
+Deno.test({ name: 'worker_threads: Worker can import WebAssembly modules', timeout: 10000 }, () => withTempDir('worker-wasm', async dir => {
+    Deno.writeFileSync(dir + '/add.wasm', ADD_WASM);
+    const file = dir + '/worker.ts';
+    Deno.writeTextFileSync(file, `
         import { parentPort } from 'node:worker_threads';
         import wasm, { add } from './add.wasm';
-
-        parentPort!.postMessage({
-            named: add(30, 12),
-            defaultExport: wasm.add(7, 8),
-        });
+        parentPort!.postMessage([add(30, 12), wasm.add(7, 8)]);
     `);
-    const worker = new Worker(workerFile);
+    const worker = new Worker(file);
     try {
-        const reply = await nextWorkerMessage<{ named: number; defaultExport: number }>(worker);
-        strictEqual(reply.named, 42);
-        strictEqual(reply.defaultExport, 15);
+        deepStrictEqual(await nextWorkerMessage(worker), [42, 15]);
     } finally {
         await worker.terminate();
-        Deno.removeSync(dir, { recursive: true });
     }
-});
+}));
 
-Deno.test({ name: 'worker_threads upstream: worker keeps independent dynamic import cache', timeout: 10000 }, async () => {
-    const dir = Deno.makeTempDirSync({ prefix: 'cno-node-worker-cache-' });
-    const modFile = `${dir}/mod.mjs`;
-    const workerFile = `${dir}/worker.ts`;
-    try {
-        Deno.writeTextFileSync(modFile, 'export default true;\n');
-        const mainImport = await import(`file://${modFile}`);
-        strictEqual(mainImport.default, true);
-
-        Deno.writeTextFileSync(workerFile, `
-            import { parentPort } from 'node:worker_threads';
-            import fs from 'node:fs/promises';
-            await fs.writeFile(${JSON.stringify(modFile)}, 'export default false;\\n');
-            const mod = await import(${JSON.stringify(`file://${modFile}`)});
-            parentPort!.postMessage(mod.default);
-        `);
-
-        const worker = new Worker(workerFile);
-        try {
-            const value = await new Promise<boolean>((resolve, reject) => {
-                worker.once('message', resolve);
-                worker.once('error', reject);
-                // Without an 'exit' handler a worker that dies before posting can only end
-                // as the outer harness timeout, which reports nothing about the cause.
-                worker.once('exit', (code: number) =>
-                    reject(new Error(`worker exited (code=${code}) before posting a message`)));
-            });
-            strictEqual(value, false);
-        } finally {
-            await worker.terminate();
-        }
-    } finally {
-        Deno.removeSync(dir, { recursive: true });
-    }
-});
+Deno.test({ name: 'worker_threads upstream: worker keeps independent dynamic import cache', timeout: 10000 }, () => withTempDir('worker-cache', async dir => {
+    const file = dir + '/mod.mjs';
+    const url = pathToFileURL(file).href;
+    Deno.writeTextFileSync(file, 'export default true;');
+    const first = await import(url);
+    strictEqual(first.default, true);
+    Deno.writeTextFileSync(file, 'export default false;');
+    await withEvalWorker(`
+        const { parentPort } = require('node:worker_threads');
+        parentPort.postMessage((await import(${JSON.stringify(url)})).default);
+    `, async worker => {
+        strictEqual(await nextWorkerMessage(worker), false);
+        strictEqual(await import(url), first);
+    });
+}));
 
 Deno.test({ name: 'worker_threads: Worker WebAssembly API is available inside eval worker', timeout: 10000 }, () => withEvalWorker(`
         const { parentPort } = require('node:worker_threads');
@@ -379,9 +204,6 @@ Deno.test({ name: 'worker_threads: Worker WebAssembly API is available inside ev
     strictEqual(reply.value, 29);
 }));
 
-// Real Node v24.18.0 resolves terminate() with 1 for a live worker, and undefined for
-// an already-exited worker or a second call — never 0. Verified on win32:
-//   alive.terminate() -> 1 | second terminate() -> undefined | exited.terminate() -> undefined
 Deno.test({ name: 'worker_threads: Worker terminate resolves with exit code 1 for a live worker', timeout: 10000 }, async () => {
     const worker = new Worker(`
         const { parentPort } = require('node:worker_threads');
@@ -464,20 +286,16 @@ Deno.test({ name: 'worker_threads: listener errors do not strand queued messages
         try { child.kill('SIGKILL'); } catch { /* child already exited */ }
     }, 5000);
     const result = await child.output().finally(() => clearTimeout(deadline));
-    const stderr = new TextDecoder().decode(result.stderr);
-    strictEqual(timedOut, false, `worker join timed out: ${stderr}`);
+    const stderr = decodeUtf8(result.stderr);
+    strictEqual(timedOut, false, 'worker join timed out: ' + stderr);
     strictEqual(result.code, 0, stderr);
-    strictEqual(new TextDecoder().decode(result.stdout).trim(), 'exit-listener-join-complete', stderr);
+    strictEqual(decodeUtf8(result.stdout).trim(), 'exit-listener-join-complete', stderr);
 });
 
-Deno.test({ name: 'worker_threads: terminate on an exited worker resolves undefined', timeout: 10000 }, async () => {
-    const worker = new Worker('', { eval: true });
-    await new Promise<void>((resolve, reject) => {
-        worker.once('exit', () => resolve());
-        worker.once('error', reject);
-    });
+Deno.test({ name: 'worker_threads: terminate on an exited worker resolves undefined', timeout: 10000 }, () => withEvalWorker('', async worker => {
+    deepStrictEqual(await once(worker, 'exit'), [0]);
     strictEqual(await worker.terminate(), undefined);
-});
+}));
 
 Deno.test({ name: 'worker_threads: an uncaught error stops a worker waiting for its parent', timeout: 10000 }, async () => {
     const worker = new Worker(`
@@ -490,43 +308,15 @@ Deno.test({ name: 'worker_threads: an uncaught error stops a worker waiting for 
     const events: unknown[] = [];
     worker.on('message', (value: unknown) => events.push(value));
     worker.on('error', (err: Error) => events.push([err.name, err.message]));
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-        const code = await new Promise<number>((resolve, reject) => {
-            worker.once('exit', resolve);
-            timer = setTimeout(() => reject(new Error('failed worker never exited')), 5000);
-        });
+        const exited = new Promise<number>(resolve => worker.once('exit', resolve));
+        const code = await withTimeout(exited, 5000, 'failed worker exit');
         deepStrictEqual(events, ['ready', ['TypeError', 'worker failed']]);
         strictEqual(code, 1);
         strictEqual(await worker.terminate(), undefined);
     } finally {
-        clearTimeout(timer);
         await worker.terminate();
     }
-});
-
-Deno.test({ name: 'worker_threads: Worker postMessage transfer detaches source ArrayBuffer', timeout: 10000 }, async () => {
-    const src = `
-        const { parentPort } = require('node:worker_threads');
-        parentPort.on('message', (value) => {
-            parentPort.postMessage({
-                isUint8Array: value instanceof Uint8Array,
-                length: value.length,
-                third: value[2],
-            });
-        });
-    `;
-    const buffer = new ArrayBuffer(4);
-    new Uint8Array(buffer).set([1, 2, 3, 4]);
-    await withEvalWorker(src, async (worker) => {
-        const reply = await nextWorkerMessage<{ isUint8Array: boolean; length: number; third: number }>(
-            worker, () => worker.postMessage(new Uint8Array(buffer), [buffer]),
-        );
-        ok(reply.isUint8Array);
-        strictEqual(reply.length, 4);
-        strictEqual(reply.third, 3);
-        strictEqual(buffer.byteLength, 0);
-    });
 });
 
 Deno.test({ name: 'worker_threads: large ArrayBuffer transfer detaches synchronously and round-trips bytes', timeout: 15000 }, async () => {
@@ -549,13 +339,12 @@ Deno.test({ name: 'worker_threads: large ArrayBuffer transfer detaches synchrono
     bytes[size >>> 1] = 93;
     bytes[size - 1] = 241;
     await withEvalWorker(src, async (worker) => {
-        const messages = nextWorkerMessages<{
+        const [received, detached] = await nextWorkerMessages<{
             buffer?: ArrayBuffer; length?: number; first?: number; middle?: number; last?: number; workerDetached?: number;
-        }>(worker, 2);
-        worker.postMessage({ buffer }, [buffer]);
-        strictEqual(buffer.byteLength, 0, 'the sender must detach before postMessage returns');
-
-        const [received, detached] = await messages;
+        }>(worker, 2, () => {
+            worker.postMessage({ buffer }, [buffer]);
+            strictEqual(buffer.byteLength, 0, 'the sender must detach before postMessage returns');
+        });
         ok(received.buffer instanceof ArrayBuffer);
         strictEqual(received.buffer.byteLength, size);
         strictEqual(received.length, size);
@@ -606,51 +395,21 @@ Deno.test({ name: 'worker_threads: transfer preserves shared view backing across
     });
 });
 
-Deno.test({ name: 'worker_threads: Worker postMessage duplicate transfer throws before detach', timeout: 10000 }, () => withEvalWorker(`
-        const { parentPort } = require('node:worker_threads');
-        parentPort.on('message', () => {});
-    `, async (worker) => {
-    const buffer = new ArrayBuffer(4);
-    throws(
-        () => worker.postMessage({ buffer }, [buffer, buffer]),
-        { name: 'DataCloneError' },
-        'duplicate transfer list entries must throw',
-    );
+Deno.test({ name: 'worker_threads: transfer validation and serialization fail atomically without poisoning the pipe', timeout: 10000 }, () => withEvalWorker(`
+    const { parentPort } = require('node:worker_threads');
+    parentPort.on('message', bytes => parentPort.postMessage(bytes));
+`, async worker => {
+    const bytes = Uint8Array.of(1, 2, 77, 4);
+    const buffer = bytes.buffer;
+    const invalid = { name: 'DataCloneError' };
+    throws(() => worker.postMessage({ buffer }, [buffer, buffer]), invalid);
+    throws(() => Reflect.apply(worker.postMessage, worker, [{ buffer }, [buffer, {}]]), invalid);
+    throws(() => worker.postMessage({ buffer, notCloneable() {} }, [buffer]), invalid);
     strictEqual(buffer.byteLength, 4);
+    const reply = await nextWorkerMessage(worker, () => worker.postMessage(bytes, [buffer]));
+    strictEqual(buffer.byteLength, 0);
+    deepStrictEqual(reply, Uint8Array.of(1, 2, 77, 4));
 }));
-
-for (const serializationFailure of [false, true]) {
-    const name = serializationFailure
-        ? 'serialization failure does not detach transfers or poison the pipe'
-        : 'invalid transfer list is atomic and leaves the pipe usable';
-    Deno.test({ name: `worker_threads: ${name}`, timeout: 10000 }, async () => {
-        const src = `
-            const { parentPort } = require('node:worker_threads');
-            parentPort.on('message', (value) => parentPort.postMessage(value));
-        `;
-        await withEvalWorker(src, async (worker) => {
-            const buffer = new ArrayBuffer(8);
-            const index = serializationFailure ? 5 : 3;
-            const value = serializationFailure ? 109 : 77;
-            const tag = serializationFailure ? 'after-serialization-error' : 'after-invalid-transfer';
-            new Uint8Array(buffer)[index] = value;
-            throws(() => {
-                if (serializationFailure) {
-                    // The serializer sees the transferable before reaching the function.
-                    // A later failure must roll the whole operation back without detaching it.
-                    worker.postMessage({ buffer, notCloneable() {} }, [buffer]);
-                } else worker.postMessage({ buffer }, [buffer, {}]);
-            }, { name: 'DataCloneError' });
-            strictEqual(buffer.byteLength, 8, 'validation failure must not detach an earlier transfer entry');
-            strictEqual(new Uint8Array(buffer)[index], value);
-
-            const reply = await nextWorkerMessage<{ tag: string }>(
-                worker, () => worker.postMessage({ tag }),
-            );
-            strictEqual(reply.tag, tag);
-        });
-    });
-}
 
 for (const fromOnline of [false, true]) {
     const name = fromOnline
@@ -695,18 +454,15 @@ Deno.test({ name: 'worker_threads: Worker postMessage preserves shared backing b
         });
     `;
     const buffer = new ArrayBuffer(8);
-    const a = new Uint8Array(buffer, 0, 4);
-    const b = new Uint8Array(buffer, 2, 4);
-    a.set([1, 2, 3, 4]);
-    b.set([5, 6], 2);
-    await withEvalWorker(src, async (worker) => {
-        const reply = await nextWorkerMessage<{
-            sameBuffer: boolean; aOffset: number; bOffset: number; bFourth: number;
-        }>(worker, () => worker.postMessage({ a, b }));
-        ok(reply.sameBuffer);
-        strictEqual(reply.aOffset, 0);
-        strictEqual(reply.bOffset, 2);
-        strictEqual(reply.bFourth, 6);
+    const first = new Uint8Array(buffer, 0, 4);
+    const second = new Uint8Array(buffer, 2, 4);
+    second[3] = 6;
+    await withEvalWorker(src, async worker => {
+        const reply = await nextWorkerMessage(worker, () => {
+            worker.postMessage({ a: first, b: second });
+            second[3] = 42;
+        });
+        deepStrictEqual(reply, { sameBuffer: true, aOffset: 0, bOffset: 2, bFourth: 6 });
         strictEqual(buffer.byteLength, 8);
     });
 });
@@ -766,33 +522,16 @@ for (const source of ['Worker postMessage', 'workerData'] as const) {
         };
         const worker = new Worker(src, { eval: true, workerData: source === 'workerData' ? data : undefined });
         try {
-            const reply = await nextWorkerMessage<{
-                isDate: boolean; dateTime: number; isRegExp: boolean;
-                regexSource: string; regexFlags: string; regexLastIndex: number;
-                isTypeError: boolean; errorName: string; errorMessage: string;
-                errorHasCode: boolean; errorCause: string; instanceProtoIsObject: boolean;
-                instanceValue: number; symbolCount: number; circular: boolean;
-                mapKeyMatchesRef: boolean; setHasRef: boolean;
-            }>(worker, () => {
+            const reply = await nextWorkerMessage(worker, () => {
                 if (source === 'Worker postMessage') worker.postMessage(data);
             });
-            ok(reply.isDate);
-            strictEqual(reply.dateTime, 123456);
-            ok(reply.isRegExp);
-            strictEqual(reply.regexSource, 'node-worker');
-            strictEqual(reply.regexFlags, 'gy');
-            strictEqual(reply.regexLastIndex, 0);
-            ok(reply.isTypeError);
-            strictEqual(reply.errorName, 'TypeError');
-            strictEqual(reply.errorMessage, 'bad main payload');
-            strictEqual(reply.errorHasCode, false);
-            strictEqual(reply.errorCause, 'nested');
-            ok(reply.instanceProtoIsObject);
-            strictEqual(reply.instanceValue, 33);
-            strictEqual(reply.symbolCount, 0);
-            ok(reply.circular);
-            ok(reply.mapKeyMatchesRef);
-            ok(reply.setHasRef);
+            deepStrictEqual(reply, {
+                isDate: true, dateTime: 123456, isRegExp: true, regexSource: 'node-worker',
+                regexFlags: 'gy', regexLastIndex: 0, isTypeError: true, errorName: 'TypeError',
+                errorMessage: 'bad main payload', errorHasCode: false, errorCause: 'nested',
+                instanceProtoIsObject: true, instanceValue: 33, symbolCount: 0,
+                circular: true, mapKeyMatchesRef: true, setHasRef: true,
+            });
         } finally {
             await worker.terminate();
         }
@@ -931,13 +670,12 @@ Deno.test({ name: 'worker_threads: setEnvironmentData is visible to new workers'
         const { parentPort, getEnvironmentData } = require('node:worker_threads');
         parentPort.postMessage(getEnvironmentData('cno-env-key'));
     `;
-    const worker = new Worker(src, { eval: true });
     try {
-        const msg = await nextWorkerMessage<{ a: number }>(worker);
-        strictEqual(msg.a, 1);
+        await withEvalWorker(src, async worker => {
+            deepStrictEqual(await nextWorkerMessage(worker), { a: 1 });
+        });
     } finally {
         setEnvironmentData('cno-env-key', undefined);
-        await worker.terminate();
     }
 });
 
@@ -956,51 +694,44 @@ Deno.test({ name: 'worker_threads: workerData transferList detaches source Array
     const buffer = new ArrayBuffer(8);
     const view = new Uint8Array(buffer, 2, 3);
     view.set([91, 92, 93]);
-    const worker = new Worker(src, {
-        eval: true,
-        workerData: { view },
-        transferList: [buffer],
-    });
-    try {
-        const msg = await nextWorkerMessage<{
-            isUint8Array: boolean; byteOffset: number; length: number; second: number; bufferLength: number;
-        }>(worker);
-        ok(msg.isUint8Array);
-        strictEqual(msg.byteOffset, 2);
-        strictEqual(msg.length, 3);
-        strictEqual(msg.second, 92);
-        strictEqual(msg.bufferLength, 8);
+    await withEvalWorker(src, async worker => {
         strictEqual(buffer.byteLength, 0);
-    } finally {
-        await worker.terminate();
-    }
+        deepStrictEqual(await nextWorkerMessage(worker), {
+            isUint8Array: true, byteOffset: 2, length: 3, second: 92, bufferLength: 8,
+        });
+    }, { workerData: { view }, transferList: [buffer] });
 });
 
-Deno.test({ name: 'worker_threads: workerData preserves a bidirectional port in Error.cause', timeout: 15000 }, async () => {
-    const channel = new MessageChannel();
-    const src = `
-        const { parentPort, workerData, MessagePort } = require('node:worker_threads');
-        const port = workerData.cause;
-        if (!(port instanceof MessagePort)) throw new Error('missing port in error cause');
-        port.on('message', value => port.postMessage({ reply: value }));
-        parentPort.postMessage('workerData-port-ready');
-    `;
-    const worker = new Worker(src, {
-        eval: true,
-        workerData: new Error('wrapped', { cause: channel.port2 }),
-        transferList: [channel.port2],
+for (const source of ['workerData', 'postMessage']) {
+    Deno.test({ name: 'worker_threads: ' + source + ' preserves a bidirectional port in Error.cause', timeout: 15000 }, async () => {
+        const channel = new MessageChannel();
+        const payload = new Error('wrapped', { cause: channel.port2 });
+        const transferList = [channel.port2];
+        const worker = new Worker(`
+            const { parentPort, workerData, MessagePort } = require('node:worker_threads');
+            function serve({ cause: port }) {
+                if (!(port instanceof MessagePort)) throw new Error('missing port in error cause');
+                port.on('message', value => port.postMessage({ reply: value }));
+                parentPort.postMessage('ready');
+            }
+            if (workerData) serve(workerData);
+            else parentPort.once('message', serve);
+        `, source === 'workerData' ? { eval: true, workerData: payload, transferList } : { eval: true });
+        try {
+            const ready = await nextWorkerMessage(worker, () => {
+                if (source === 'postMessage') worker.postMessage(payload, transferList);
+            });
+            strictEqual(ready, 'ready');
+            const reply = once(channel.port1, 'message');
+            channel.port1.postMessage('rpc');
+            deepStrictEqual(await withTimeout(reply, 3000, 'port reply'), [{ reply: 'rpc' }]);
+        } finally {
+            await worker.terminate();
+            channel.port1.close();
+            channel.port2.close();
+        }
     });
-    try {
-        strictEqual(await nextWorkerMessage(worker), 'workerData-port-ready');
-        const reply = new Promise<unknown>((resolve) => channel.port1.once('message', resolve));
-        channel.port1.postMessage('tsx-worker-rpc');
-        deepStrictEqual(await withTimeout(reply, 3000, 'workerData port reply'), { reply: 'tsx-worker-rpc' });
-    } finally {
-        await worker.terminate();
-        channel.port1.close();
-        channel.port2.close();
-    }
-});
+}
 
 Deno.test({ name: 'worker_threads: closing one transferred port notifies its peer route', timeout: 15000 }, async () => {
     const channel = new MessageChannel();
@@ -1026,8 +757,7 @@ Deno.test({ name: 'worker_threads: closing one transferred port notifies its pee
     });
     try {
         strictEqual(await withTimeout(nextWorkerMessage(worker), 5000, 'worker did not start'), 'ready');
-        const replies = nextWorkerMessages<unknown>(worker, 2);
-        worker.postMessage('close');
+        const replies = nextWorkerMessages(worker, 2, () => worker.postMessage('close'));
         deepStrictEqual(await withTimeout(
             replies,
             5000,
@@ -1073,71 +803,44 @@ Deno.test({ name: 'worker_threads: postMessage on a closed transferred port is a
 Deno.test({ name: 'worker_threads: workerData transfer preserves queued port messages', timeout: 25000 }, async () => {
     const channel = new MessageChannel();
     const queuedPort = new MessageChannel();
-    channel.port1.postMessage('queued-before-transfer', [queuedPort.port2]);
-    const src = `
-        // Let the Web Worker pipe queue the transferred-port frame before Node subscribes.
-        await new Promise((resolve) => setTimeout(resolve, 250));
+    channel.port1.postMessage('before', [queuedPort.port2]);
+    const worker = new Worker(`
         const { parentPort, workerData } = require('node:worker_threads');
-        const received = [];
-        let transferredPort;
-        workerData.port.onmessage = (event) => {
-            received.push(event.data);
-            transferredPort ??= event.ports[0];
-            if (received.length === 1) {
-                parentPort.postMessage({ received, port: transferredPort }, [transferredPort]);
-            }
-        };
-    `;
-    const worker = new Worker(src, {
+        parentPort.postMessage('ready');
+        parentPort.once('message', () => {
+            const received = [];
+            let port;
+            workerData.port.onmessage = event => {
+                received.push(event.data);
+                if (received.length === 1) port = event.ports[0];
+                else parentPort.postMessage({ received, port }, [port]);
+            };
+        });
+    `, {
         eval: true,
         workerData: { port: channel.port2 },
         transferList: [channel.port2],
     });
+    let returned: MessagePort | undefined;
     try {
-        const result = await withTimeout(
-            nextWorkerMessage<{ received: unknown[]; port: MessagePort }>(worker),
-            10000,
-            'worker did not deliver the message queued on workerData.port before transfer',
-        );
-        deepStrictEqual(result.received, ['queued-before-transfer']);
-        ok(result.port instanceof MessagePort, 'queued event.ports must survive the worker transfer');
-        const reply = new Promise<unknown>((resolve) => result.port.once('message', resolve));
+        strictEqual(await nextWorkerMessage(worker), 'ready');
+        const result = await withTimeout(nextWorkerMessage<{ received: string[]; port: MessagePort }>(worker, () => {
+            channel.port1.postMessage('after');
+            worker.postMessage('start');
+        }), 10000, 'queued port messages');
+        returned = result.port;
+        deepStrictEqual(result.received, ['before', 'after']);
+        ok(returned instanceof MessagePort);
+        const reply = once(returned, 'message');
         queuedPort.port1.postMessage('queued-event-port-round-trip');
-        strictEqual(await withTimeout(
-            reply,
-            10000,
-            'the MessagePort from queued event.ports did not complete its round-trip',
-        ), 'queued-event-port-round-trip');
+        deepStrictEqual(await withTimeout(reply, 10000, 'queued event.ports'), ['queued-event-port-round-trip']);
     } finally {
         await worker.terminate();
+        returned?.close();
         channel.port1.close();
         channel.port2.close();
         queuedPort.port1.close();
         queuedPort.port2.close();
-    }
-});
-
-Deno.test({ name: 'worker_threads: Worker.postMessage transfers a MessagePort', timeout: 15000 }, async () => {
-    const channel = new MessageChannel();
-    const src = `
-        const { parentPort, MessagePort } = require('node:worker_threads');
-        parentPort.on('message', ({ port }) => {
-            if (!(port instanceof MessagePort)) throw new Error('message port is not a MessagePort');
-            port.on('message', (value) => port.postMessage({ reply: value }));
-        });
-        parentPort.postMessage('worker-postmessage-port-ready');
-    `;
-    const worker = new Worker(src, { eval: true });
-    try {
-        strictEqual(await nextWorkerMessage(worker), 'worker-postmessage-port-ready');
-        worker.postMessage({ port: channel.port2 }, [channel.port2]);
-        const reply = new Promise<unknown>((resolve) => channel.port1.once('message', resolve));
-        channel.port1.postMessage('postmessage-worker-rpc');
-        deepStrictEqual(await reply, { reply: 'postmessage-worker-rpc' });
-    } finally {
-        await worker.terminate();
-        channel.port1.close();
-        channel.port2.close();
     }
 });
 
@@ -1159,20 +862,16 @@ Deno.test({ name: 'worker_threads: transferred MessagePorts return to their orig
             : { eval: true });
         let returned: MessagePort | undefined;
         try {
-            const returnedPromise = nextWorkerMessage<{ port: MessagePort }>(worker);
-            if (transferSource === 'event.ports') {
-                worker.postMessage({ port: channel.port2 }, [channel.port2]);
-            }
-            returned = (await returnedPromise).port;
-            ok(returned instanceof MessagePort, `${transferSource} must return a MessagePort`);
-
-            const toReturnedPort = new Promise<unknown>((resolve) => returned!.once('message', resolve));
-            channel.port1.postMessage(`${transferSource}: origin to returned port`);
-            strictEqual(await toReturnedPort, `${transferSource}: origin to returned port`);
-
-            const toOriginalPeer = new Promise<unknown>((resolve) => channel.port1.once('message', resolve));
-            returned.postMessage(`${transferSource}: returned port to origin`);
-            strictEqual(await toOriginalPeer, `${transferSource}: returned port to origin`);
+            const result = await nextWorkerMessage<{ port: MessagePort }>(worker, () => {
+                if (transferSource === 'event.ports') worker.postMessage({ port: channel.port2 }, [channel.port2]);
+            });
+            returned = result.port;
+            ok(returned instanceof MessagePort);
+            const forward = once(returned, 'message');
+            const reverse = once(channel.port1, 'message');
+            channel.port1.postMessage('forward');
+            returned.postMessage('reverse');
+            deepStrictEqual(await withTimeout(Promise.all([forward, reverse]), 5000, transferSource), [['forward'], ['reverse']]);
         } finally {
             await worker.terminate();
             channel.port1.close();
@@ -1200,15 +899,9 @@ Deno.test({ name: 'worker_threads: a forwarded MessagePort can return through an
         workerB.postMessage(fromA, [fromA]);
         returned = await fromB;
 
-        const reply = new Promise<unknown>((resolve, reject) => {
-            const timeout = setTimeout(() => reject(new Error('forwarded port did not reach Worker A')), 3000);
-            returned!.once('message', (value) => {
-                clearTimeout(timeout);
-                resolve(value);
-            });
-        });
+        const reply = once(returned, 'message');
         returned.postMessage('round-trip');
-        deepStrictEqual(await reply, { fromA: 'round-trip' });
+        deepStrictEqual(await withTimeout(reply, 3000, 'forwarded port reply'), [{ fromA: 'round-trip' }]);
     } finally {
         await Promise.all([workerA.terminate(), workerB.terminate()]);
         returned?.close();
@@ -1243,13 +936,13 @@ Deno.test({ name: 'worker_threads: transferred MessagePorts continue across anot
     });
     try {
         strictEqual(await nextWorkerMessage(worker), 'onward-ready');
-        const reply = new Promise<unknown>((resolve) => channel.port1.once('message', resolve));
+        const reply = once(channel.port1, 'message');
         channel.port1.postMessage('through-two-workers');
-        deepStrictEqual(await reply, { onward: 'through-two-workers' });
+        deepStrictEqual(await withTimeout(reply, 5000, 'nested worker reply'), [{ onward: 'through-two-workers' }]);
 
-        const closed = new Promise<void>((resolve) => channel.port1.once('close', resolve));
+        const closed = once(channel.port1, 'close');
         channel.port1.postMessage('close-onward-port');
-        await closed;
+        await withTimeout(closed, 5000, 'nested worker close');
     } finally {
         await worker.terminate();
         channel.port1.close();
@@ -1276,7 +969,8 @@ Deno.test({ name: 'worker_threads: receiveMessageOnPort polls worker transport w
         transferList: [channel.port2],
     });
     try {
-        strictEqual(Atomics.wait(signalView, 0, 0, 5000), 'ok');
+        Atomics.wait(signalView, 0, 0, 5000);
+        strictEqual(Atomics.load(signalView, 0), 1, 'worker did not publish its messages');
         const undefinedMessage = receiveMessageOnPort(channel.port1);
         ok(undefinedMessage, 'a received undefined payload is still a message');
         strictEqual(undefinedMessage.message, undefined);
@@ -1304,11 +998,11 @@ Deno.test({ name: 'worker_threads: parallel workers route workerData MessagePort
         transferList: [channel.port2],
     }));
     try {
-        const replies = channels.map((channel) => new Promise<unknown>((resolve) => channel.port1.once('message', resolve)));
-        channels.forEach((channel, index) => channel.port1.postMessage(`worker-${index}`));
-        deepStrictEqual(await Promise.all(replies), [
-            { index: 0, value: 'worker-0' },
-            { index: 1, value: 'worker-1' },
+        const replies = channels.map(({ port1 }) => once(port1, 'message'));
+        channels.forEach((channel, index) => channel.port1.postMessage('worker-' + index));
+        deepStrictEqual(await withTimeout(Promise.all(replies), 10000, 'parallel port replies'), [
+            [{ index: 0, value: 'worker-0' }],
+            [{ index: 1, value: 'worker-1' }],
         ]);
     } finally {
         await Promise.all(workers.map((worker) => worker.terminate()));
@@ -1336,21 +1030,10 @@ Deno.test({ name: 'worker_threads: large workerData transfer preserves bytes and
     bytes[0] = 19;
     bytes[size >>> 1] = 101;
     bytes[size - 1] = 227;
-    const worker = new Worker(src, {
-        eval: true,
-        workerData: { buffer },
-        transferList: [buffer],
-    });
-    try {
+    await withEvalWorker(src, async worker => {
         strictEqual(buffer.byteLength, 0, 'workerData transfer must detach before construction returns');
-        const msg = await nextWorkerMessage<{ length: number; first: number; middle: number; last: number }>(worker);
-        strictEqual(msg.length, size);
-        strictEqual(msg.first, 19);
-        strictEqual(msg.middle, 101);
-        strictEqual(msg.last, 227);
-    } finally {
-        await worker.terminate();
-    }
+        deepStrictEqual(await nextWorkerMessage(worker), { length: size, first: 19, middle: 101, last: 227 });
+    }, { workerData: { buffer }, transferList: [buffer] });
 });
 
 Deno.test({ name: 'worker_threads: failed workerData serialization leaves transfer attached', timeout: 10000 }, () => {
@@ -1406,9 +1089,8 @@ Deno.test({ name: 'worker_threads: Worker exposes threadName and resourceLimits'
         const { parentPort, threadId, isMainThread, threadName, resourceLimits } = require('node:worker_threads');
         parentPort.postMessage({ threadId, isMainThread, threadName, resourceLimits });
     `;
-    // 8 MB cannot hold the polyfill bootstrap, so the worker would die before
-    // reporting anything; the point here is that the limits are carried across
-    // the boundary, which any runnable value proves.
+    ok(isMainThread);
+    ok(Number.isInteger(threadId) && threadId >= 0);
     const worker = new Worker(src, {
         eval: true,
         name: 'named-worker',
@@ -1449,40 +1131,20 @@ Deno.test({ name: 'worker_threads: structuredClone deep-clones objects and trans
     strictEqual(buffer.byteLength, 0);
 });
 
-Deno.test({ name: 'worker_threads: markAsUntransferable flags objects for introspection', timeout: 10000 }, () => {
-    const obj = {};
-    strictEqual(isMarkedAsUntransferable(obj), false);
-    strictEqual(markAsUntransferable(obj), undefined);
-    strictEqual(isMarkedAsUntransferable(obj), true);
-});
-
-Deno.test({ name: 'worker_threads: markAsUncloneable rejects postMessage payloads', timeout: 10000 }, () => {
+Deno.test('worker_threads: clone and transfer restrictions apply to nested payloads without detaching', () => {
     const { port1, port2 } = new MessageChannel();
     try {
         const value = { blocked: true };
-        markAsUncloneable(value);
-        throws(
-            () => port1.postMessage(value),
-            { name: 'DataCloneError' },
-            'marked object must not be cloned',
-        );
-    } finally {
-        port1.close();
-        port2.close();
-    }
-});
-
-Deno.test({ name: 'worker_threads: markAsUntransferable rejects transfer without detaching', timeout: 10000 }, () => {
-    const { port1, port2 } = new MessageChannel();
-    try {
         const buffer = new ArrayBuffer(4);
-        markAsUntransferable(buffer);
-        throws(
-            () => port1.postMessage({ buffer }, [buffer]),
-            { name: 'DataCloneError' },
-            'marked object must not be transferred',
-        );
+        markAsUncloneable(value);
+        throws(() => port1.postMessage({ buffer, value }, [buffer]), { name: 'DataCloneError' });
         strictEqual(buffer.byteLength, 4);
+        strictEqual(isMarkedAsUntransferable(buffer), false);
+        markAsUntransferable(buffer);
+        strictEqual(isMarkedAsUntransferable(buffer), true);
+        throws(() => port1.postMessage({ buffer }, [buffer]), { name: 'DataCloneError' });
+        strictEqual(buffer.byteLength, 4);
+        strictEqual(receiveMessageOnPort(port2), undefined);
     } finally {
         port1.close();
         port2.close();
@@ -1494,11 +1156,9 @@ Deno.test({ name: 'worker_threads: moveMessagePortToContext returns a working Me
     try {
         const moved = moveMessagePortToContext(port1, {});
         strictEqual(moved, port1);
-        const got = new Promise<string>((resolve) => {
-            moved.on('message', (value) => resolve(value as string));
-        });
+        const got = once(moved, 'message');
         port2.postMessage('hello');
-        strictEqual(await got, 'hello');
+        deepStrictEqual(await withTimeout(got, 3000, 'moved port'), ['hello']);
     } finally {
         port1.close();
         port2.close();
@@ -1518,22 +1178,11 @@ Deno.test({ name: 'worker_threads: process.exit in worker is not catchable', tim
         });
     `, async (worker) => {
     const messages: unknown[] = [];
-    const ready = new Promise<void>((resolve, reject) => {
-        worker.on('message', (message) => {
-            messages.push(message);
-            if (message === 'ready') {
-                worker.postMessage('exit-now');
-                resolve();
-            }
-        });
-        worker.once('error', reject);
+    worker.on('message', message => {
+        messages.push(message);
+        if (message === 'ready') worker.postMessage('exit-now');
     });
-    const exited = new Promise<number>((resolve, reject) => {
-        worker.once('exit', resolve);
-        worker.once('error', reject);
-    });
-
-    await withTimeout(ready, 5000, 'worker did not reach process.exit trigger');
-    strictEqual(await withTimeout(exited, 5000, 'process.exit did not terminate worker'), 0);
+    const [code] = await withTimeout(once(worker, 'exit'), 5000, 'process.exit');
+    strictEqual(code, 0);
     deepStrictEqual(messages, ['ready'], 'process.exit must skip both catch and following code');
 }));
