@@ -428,6 +428,10 @@ Deno.test('cts pkg: import subpaths are exact while require probes extensions an
         strictEqual(resolveMain(importCtx)?.path, joinPaths(root, 'module-entry.js'));
         strictEqual(resolveMain(requireCtx)?.path, joinPaths(root, 'main-entry.cjs'));
         strictEqual(resolveSubpath(importCtx, './sub'), null);
+        strictEqual(resolveSubpath(importCtx, './directory')?.path, joinPaths(root, 'directory/wrong.js'));
+        strictEqual(resolveSubpath(importCtx, './created-later'), null);
+        write(root, 'created-later');
+        strictEqual(resolveSubpath(importCtx, './created-later')?.path, joinPaths(root, 'created-later'));
         strictEqual(resolveSubpath(requireCtx, './sub')?.path, joinPaths(root, 'sub/index.js'));
         strictEqual(resolveSubpath(importCtx, './module-entry'), null);
         strictEqual(resolveSubpath(requireCtx, './module-entry')?.path, joinPaths(root, 'module-entry.js'));
