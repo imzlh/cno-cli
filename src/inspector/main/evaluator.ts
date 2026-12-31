@@ -303,8 +303,27 @@ export class Evaluator {
 
 	runScriptSync(q: RpcParams['runScript']): EvaluateResponse {
 		const context = this.contexts?.select(q)
-		if (context) return this.errorResult(new Error('runScript is not supported while paused in a registered execution context'), context.id, context)
-		return this.errorResult(new Error(`Cannot run script while paused: ${q.scriptId}`))
+		const entry = this.compiledScripts.get(q.scriptId)
+		if (entry?.context && this.hasContextSelector(q) && entry.context !== context) {
+			return this.errorResult(new Error('script belongs to another execution context'), context?.id ?? entry.context.id)
+		}
+		if (!entry?.context && context) {
+			return this.errorResult(new Error('script belongs to the default execution context'), context.id)
+		}
+		if (!entry?.context || !entry.run) return this.errorResult(new Error(`Cannot run script while paused: ${q.scriptId}`))
+		const group = q.objectGroup ?? 'runtime'
+		try {
+			this.contexts!.assertLive(entry.context)
+			const value = entry.run()
+			if (q.awaitPromise && isThenable(value)) {
+				void Promise.resolve(value).catch(() => {})
+				throw new Error('Cannot await a promise while paused')
+			}
+			if (!entry.persist) this.compiledScripts.delete(q.scriptId)
+			return this.contextResult(entry.context, value, group, q)
+		} catch (error) {
+			return this.errorResult(error, entry.context.id, entry.context, group)
+		}
 	}
 
 	/** Resolve a CDP CallArgument to a real JS value (objectId / unserializable / literal). */
@@ -337,6 +356,11 @@ export class Evaluator {
 			// Unknown unserializable value — warn and return undefined.
 			nativeConsole.warn(`unknown unserializableValue: ${u}`)
 			return undefined
+		}
+		if (context?.nativeContextId !== undefined && a.value !== null && typeof a.value === 'object') {
+			const value = native.parseInContext(context.nativeContextId, JSON.stringify(a.value))
+			this.contexts!.assertLive(context)
+			return value
 		}
 		return a.value
 	}

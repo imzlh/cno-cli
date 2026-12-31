@@ -206,6 +206,10 @@ URL breakpoints apply to every matching context, while a script-ID breakpoint
 applies only to its script. Paused call-frame IDs are opaque, valid only for the
 current pause, and must not be decoded by clients. Frame evaluation and variable
 updates use the frame's own realm, not the host's global environment.
+Native contexts provide script compilation and global lexical names when an
+application omits those adapters. Compiled scripts execute in their original
+realm, including synchronous runs while paused. JSON-valued call arguments are
+allocated in the selected realm; object-ID arguments retain their exact identity.
 
 New contexts and scripts are announced at event-loop checkpoints and before
 pauses. The compile hook records native data only: it does not invoke JS from
@@ -214,6 +218,7 @@ active, with at most 256 pending scripts and an 8 MiB native queue. The fallback
 source cache retains at most 256 scripts and 4 Mi UTF-16 code units. Applications
 needing older sources should supply `getScriptSource`. Contexts and code compiled
 before attach can still pause, but their original source is not reconstructed.
+Historical `scriptParsed` metadata is not replayed for code compiled before attach.
 Pending captures replace older entries for the same context and filename. Queue
 overflow evicts the oldest captures and invalidates fallback source text rather
 than presenting an outdated source as the current script.

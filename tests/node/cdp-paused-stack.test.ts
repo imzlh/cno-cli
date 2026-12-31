@@ -282,6 +282,25 @@ Deno.test({ name: 'cdp: secondary Context frames and scripts stay isolated', tim
 			strictEqual(await evaluate({ contextId: 1 }, 'globalThis.pageValue'), -1)
 			strictEqual(await evaluate({ contextId: context.id }, 'globalThis.pageValue'), 40 + index)
 			strictEqual(await evaluate({ uniqueContextId: context.uniqueId }, 'globalThis.pageValue'), 40 + index)
+			const called = await client.command<EvaluateResponse>('Runtime.callFunctionOn', {
+				executionContextId: context.id, returnByValue: true,
+				functionDeclaration: 'function(data) { return data instanceof Object && data.nested instanceof Array && this === globalThis }',
+				arguments: [{ value: { nested: [] } }],
+			})
+			strictEqual(called.exceptionDetails, undefined)
+			strictEqual(called.result.value, true)
+			const compiled = await client.command<{ scriptId: string }>('Runtime.compileScript', {
+				executionContextId: context.id, persistScript: true,
+				expression: 'globalThis.compiledValue = pageValue + 1; compiledValue',
+				sourceURL: 'file:///native-paused-compile.js',
+			})
+			ok(compiled.scriptId)
+			strictEqual(await evaluate({ contextId: context.id }, 'typeof compiledValue'), 'undefined')
+			const run = await client.command<EvaluateResponse>('Runtime.runScript', {
+				scriptId: compiled.scriptId, executionContextId: context.id, returnByValue: true,
+			})
+			strictEqual(run.exceptionDetails, undefined)
+			strictEqual(run.result.value, 41 + index)
 
 			if (!previous) {
 				strictEqual(hitBreakpoints.length, 0)

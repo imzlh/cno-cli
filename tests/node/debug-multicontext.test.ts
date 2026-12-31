@@ -71,6 +71,38 @@ let offset = 2;
 	}
 })
 
+Deno.test('debug context compilation and argument parsing preserve realm ownership and invalidation', () => {
+	let sandbox: CModuleEngine.Sandbox | null = new engine.Sandbox()
+	const contextId = debug.getContextId(sandbox.global)
+	const initialContexts = debug.getContextIds()
+	const json = '{"nested":{},"items":[{},42],"__proto__":{"marker":7},"text":"line\u2028break"}'
+	const parsed = debug.parseInContext(contextId, json)
+	const verify = sandbox.call<(value: unknown) => boolean>(`(value) =>
+		value instanceof Object && value.nested instanceof Object && value.items instanceof Array &&
+		value.items[0] instanceof Object && value.items[1] === 42 &&
+		Object.getPrototypeOf(value) === Object.prototype &&
+		Object.hasOwn(value, '__proto__') && value.__proto__.marker === 7 &&
+		value.text.length === 10`)
+	strictEqual(verify(parsed), true)
+	const syntaxError = (error: unknown) => Error.isError(error) && error.name === 'SyntaxError'
+	throws(() => debug.parseInContext(contextId, '{'), syntaxError)
+	throws(() => debug.compileInContext(contextId, 'globalThis.runs = 99; {'), syntaxError)
+	strictEqual(sandbox.call('typeof runs'), 'undefined')
+	const run = debug.compileInContext(contextId, 'globalThis.runs = (globalThis.runs || 0) + 1; ({ runs, realm: globalThis })', 'compiled-context.js')
+	strictEqual(sandbox.call('typeof runs'), 'undefined')
+	deepStrictEqual(debug.getContextIds(), initialContexts)
+	const first = run() as { runs: number; realm: object }
+	strictEqual(first.runs, 1)
+	strictEqual(first.realm, sandbox.global)
+	strictEqual((run() as { runs: number }).runs, 2)
+	sandbox = null
+	engine.gc.run()
+	strictEqual(debug.getContextIds().includes(contextId), false)
+	throws(run, TypeError)
+	throws(() => debug.parseInContext(contextId, json), TypeError)
+	throws(() => debug.compileInContext(contextId, '42'), TypeError)
+})
+
 Deno.test('sandbox exceptions survive cross-context debugger evaluation without duplicate pauses', () => {
 	const mainContextId = debug.getContextId()
 	const sandbox = new engine.Sandbox()

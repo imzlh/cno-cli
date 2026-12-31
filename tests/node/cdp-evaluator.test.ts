@@ -1,4 +1,4 @@
-import { ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { Evaluator } from '../../src/inspector/main/evaluator';
 import { Serializer } from '../../src/inspector/main/remote-object';
 import { InspectorContextRegistry, type InspectorContextRecord } from '../../src/inspector/main/context-registry';
@@ -102,6 +102,70 @@ Deno.test('evaluator: revoked contexts cannot publish synchronous, awaited or se
     const fallback = await evaluator.evaluate({ contextId: record.id, expression: 'object' });
     ok(fallback.exceptionDetails);
     strictEqual(record.resolveObject!('cno.ctx.' + record.id + ':obj:1'), undefined, 'fallback serialization must not repopulate a disposed store');
+});
+
+Deno.test('evaluator: native contexts compile once and receive realm-owned by-value arguments', async () => {
+    const engine = import.meta.use('engine');
+    const debug = import.meta.use('debug');
+    let sandbox: CModuleEngine.Sandbox | null = new engine.Sandbox();
+    const nativeContextId = debug.getContextId(sandbox.global);
+    const registry = new InspectorContextRegistry();
+    const evaluator = new Evaluator(new Serializer(), registry);
+    registry.reconcile();
+    const automatic = registry.contextForNativeContext(nativeContextId)!;
+    ok(automatic);
+    const sibling = new engine.Sandbox();
+    const registered = registry.register({
+        name: 'registered', origin: '', auxData: {}, nativeContextId: debug.getContextId(sibling.global),
+        evaluate: (expression, sourceURL) => sibling.call(expression, sourceURL),
+    });
+    try {
+        const declaration = `function(value, reference, absent, negativeZero, infinite, huge) {
+            value.items.push(7);
+            return [value instanceof Object, value.nested instanceof Object, value.items instanceof Array,
+                value.__proto__.marker, Object.getPrototypeOf(value) === Object.prototype,
+                reference === globalThis, absent === undefined, Object.is(negativeZero, -0),
+                infinite === Infinity, huge === 42n, this === globalThis];
+        }`;
+        const value = JSON.parse('{"nested":{},"items":[],"__proto__":{"marker":9}}');
+        const reference = await evaluator.evaluate({ contextId: automatic.id, expression: 'globalThis' });
+        const options = {
+            contextId: automatic.id, functionDeclaration: declaration, returnByValue: true,
+            arguments: [{ value }, { objectId: reference.result.objectId }, {},
+                { unserializableValue: '-0' }, { unserializableValue: 'Infinity' }, { unserializableValue: '42n' }],
+        };
+        for (const response of [await evaluator.callFunctionOn(options), evaluator.callFunctionOnSync(options)]) {
+            strictEqual(response.exceptionDetails, undefined);
+            strictEqual(JSON.stringify(response.result.value), '[true,true,true,9,true,true,true,true,true,true,true]');
+        }
+        deepStrictEqual(value.items, []);
+        const source = 'globalThis.runs = (globalThis.runs || 0) + 1; runs';
+        const compiled = await evaluator.compileScript({ contextId: automatic.id, expression: source, sourceURL: 'native-runtime.js', persistScript: true });
+        ok(compiled.scriptId);
+        strictEqual(sandbox.call('typeof runs'), 'undefined');
+        const first = await evaluator.runScript({ contextId: automatic.id, scriptId: compiled.scriptId, returnByValue: true });
+        strictEqual(first.exceptionDetails, undefined);
+        strictEqual(first.result.value, 1);
+        const second = evaluator.runScriptSync({ uniqueContextId: automatic.uniqueId, scriptId: compiled.scriptId, returnByValue: true });
+        strictEqual(second.exceptionDetails, undefined);
+        strictEqual(second.result.value, 2);
+        const rejected = await evaluator.compileScript({ contextId: automatic.id, expression: 'runs = 99; {' });
+        ok(rejected.exceptionDetails);
+        strictEqual(sandbox.call('runs'), 2);
+        const wrong = evaluator.runScriptSync({ contextId: 1, scriptId: compiled.scriptId });
+        ok(wrong.exceptionDetails);
+        const siblingCompiled = await evaluator.compileScript({ contextId: registered.id, expression: 'let lexical = 42; lexical', persistScript: true });
+        ok(siblingCompiled.scriptId);
+        strictEqual(evaluator.runScriptSync({ scriptId: siblingCompiled.scriptId }).result.value, 42);
+        ok((await registered.globalLexicalScopeNames!()).includes('lexical'));
+        ok(evaluator.runScriptSync({ contextId: automatic.id, scriptId: siblingCompiled.scriptId }).exceptionDetails);
+        sandbox = null;
+        engine.gc.run();
+        const stale = evaluator.runScriptSync({ scriptId: compiled.scriptId });
+        ok(stale.exceptionDetails);
+    } finally {
+        registry.disposeAll();
+    }
 });
 
 Deno.test('evaluator: runScript on an unknown scriptId is an error, not a crash', async () => {

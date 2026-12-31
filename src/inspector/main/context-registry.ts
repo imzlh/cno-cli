@@ -333,14 +333,20 @@ export class InspectorContextRegistry {
       releaseObject: localStore || adapter.releaseObject ? namespace.releaseObject : undefined,
       releaseObjectGroup: localStore || adapter.releaseObjectGroup ? namespace.releaseObjectGroup : undefined,
     }
+    if (nativeContextId !== undefined) {
+      effectiveAdapter.compile ??= (expression, sourceURL) => native.compileInContext(nativeContextId, expression, sourceURL)
+      effectiveAdapter.globalLexicalScopeNames ??= () => Object.getOwnPropertyNames(native.getGlobalLexVar(nativeContextId))
+    }
     if (namespace instanceof ContextObjectNamespace) {
       if (adapter.callFunctionOn) effectiveAdapter.callFunctionOn = namespace.callFunctionOn
       if (adapter.awaitPromise) effectiveAdapter.awaitPromise = namespace.awaitPromise
     } else if (nativeContextId !== undefined) {
       effectiveAdapter.callFunctionOn ??= (declaration, objectId, args) => {
         const receiver = objectId === undefined ? native.evalInContext(nativeContextId, 'this', '<devtools>') : namespace.resolveObject(objectId)
+        this.assertLive(record)
         if (objectId !== undefined && receiver === undefined) throw new Error('Could not find object with given id')
         const fn = native.evalInContext(nativeContextId, '(' + declaration + '\n)', '<devtools>')
+        this.assertLive(record)
         if (typeof fn !== 'function') throw new TypeError('Expected a function declaration')
         return Reflect.apply(fn, receiver, args)
       }

@@ -620,6 +620,24 @@ Deno.test('inspector rejects completions when native contexts are destroyed befo
     ok((await evaluator.awaitPromise({ promiseObjectId: object.objectId! })).exceptionDetails);
     strictEqual(calls, 0);
     deepStrictEqual(released, ['retained']);
+    for (const paused of [false, true]) {
+        let target: CModuleEngine.Sandbox | null = new engine.Sandbox();
+        const targetId = debug.getContextId(target.global);
+        let calls = 0;
+        target.global.revoke = () => { target = null; engine.gc.run(); };
+        target.global.probe = () => { calls++; };
+        registry.reconcile();
+        const record = registry.contextForNativeContext(targetId)!;
+        ok(record);
+        const options = {
+            contextId: record.id, functionDeclaration: '(revoke(), function() { probe(); return 42; })', returnByValue: true,
+        };
+        const response = paused ? evaluator.callFunctionOnSync(options) : await evaluator.callFunctionOn(options);
+        strictEqual(debug.getContextIds().includes(targetId), false);
+        ok(response.exceptionDetails);
+        strictEqual(calls, 0, 'a revoked declaration must not invoke its returned function');
+        registry.reconcile();
+    }
 });
 
 Deno.test('inspector invalidates cached source when a native script batch overflows', () => {
