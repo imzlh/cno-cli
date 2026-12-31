@@ -1,7 +1,6 @@
 import { strictEqual, ok } from 'node:assert';
 import { Transformer } from '../../cts/src/source/transform.ts';
 import { OxcTranspiler } from '../../cts/src/oxc.ts';
-import { normalizeBinField, getBinMap } from '../../cts/src/resolve/pkg.ts';
 
 const engine = import.meta.use('engine');
 
@@ -106,22 +105,4 @@ Deno.test('cts: decorator transforms pass their source language directly to OXC'
         ok(output.includes('import unused = require("./side-effect.js")'), output);
         strictEqual(kind, filename.endsWith('.cts') ? 'cts' : filename.endsWith('.tsx') ? 'tsx' : 'ts');
     }
-});
-
-Deno.test('cts: normalizeBinField accepts string bin', () => {
-    const m = normalizeBinField('mypkg', './bin/cli.js');
-    strictEqual(m['mypkg'], './bin/cli.js');
-});
-
-Deno.test('cts: normalizeBinField string bin uses unscoped command name', () => {
-    const m = normalizeBinField('@babel/parser', './bin/babel-parser.js');
-    strictEqual(m['parser'], './bin/babel-parser.js');
-    strictEqual(m['@babel/parser'], undefined);
-});
-
-Deno.test('cts: getBinMap reads bin field from package.json', () => {
-    const pkg = { name: 'p', bin: { cli: './c.js', srv: './s.js' } } as Parameters<typeof getBinMap>[0];
-    const m = getBinMap(pkg);
-    strictEqual(m['cli'], './c.js');
-    strictEqual(m['srv'], './s.js');
 });

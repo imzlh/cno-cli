@@ -139,13 +139,6 @@ Deno.test('cli: kernel options in the command region are retained but inactive',
     deepStrictEqual(unknownFlags(cli), []);
 });
 
-Deno.test('cli: prefix command flags are not mixed into command args', () => {
-    const cli = parseArgv(['--reload', 'run', '--inspect', 'main.ts']);
-    deepStrictEqual(cli.kernelArgs, ['--reload']);
-    deepStrictEqual(cli.commandArgs, ['--inspect']);
-    deepStrictEqual(cli.rawArgs.actionArgs, ['--inspect']);
-});
-
 Deno.test('cli: value flags consume their value before the entry file', () => {
     const run = parseArgv(['run', '--config', 'deno.json', '--cache-dir', '.cache', 'main.ts', '--user']);
     strictEqual(run.cmd, 'run');

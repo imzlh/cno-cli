@@ -324,6 +324,7 @@ Deno.test('cts bin resolver: resolves npm specifier bins from an explicit cache 
         strictEqual(resolver.resolve('npm:@denotest/bin@1.0.0/cli-esm', root)?.entry, joinPaths(binDir, 'cli.mjs'));
         strictEqual(resolver.resolve('npm:@denotest/bin@1.0.0/cli-no-ext', root)?.entry, joinPaths(binDir, 'cli-no-ext'));
         strictEqual(resolver.resolve('npm:@denotest/single-bin@1.0.0', root)?.entry, joinPaths(singleDir, 'main.mjs'));
+        strictEqual(resolver.resolve('npm:@denotest/single-bin@1.0.0/single-bin', root)?.entry, joinPaths(singleDir, 'main.mjs'));
         strictEqual(resolver.resolve('npm:@denotest/special-chars-in-bin-name@1.0.0/\\foo"', root)?.entry, joinPaths(specialDir, 'main.mjs'));
         strictEqual(resolver.resolve('npm:@denotest/esm-basic@1.0.0', root), null);
         strictEqual(resolver.resolve('npm:@denotest/bin@1.0.0/missing', root), null);

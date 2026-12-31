@@ -1,5 +1,3 @@
-// Regression tests for flags that were parsed and advertised but had no
-// consumer. See applyMaxOldSpaceSize / flagsToConfig for the measurements.
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { join } from 'node:path';
 import { flagsFromOptions, missingFlagValues, parseArgv, unknownFlags } from '../../src/cli';
@@ -32,31 +30,27 @@ function withoutCtsMemoryLimit<T>(fn: () => T): T {
 
 const MB = 1024 * 1024;
 
-Deno.test('max-old-space-size: CLI flag becomes a real memory cap', () => {
-    withoutCtsMemoryLimit(() => {
-        const cfg: Partial<ConfigOptions> = {};
-        applyMaxOldSpaceSize(cfg, { 'max-old-space-size': '64' });
-        strictEqual(cfg.memoryLimit, 64 * MB);
-    });
-});
-
 Deno.test('kernel config: NODE_OPTIONS defaults precede explicit prefix options', async () => {
     await withoutCtsMemoryLimit(async () => {
         const previous = Deno.env.get('NODE_OPTIONS');
         try {
-            for (const option of ['--max-old-space-size=32', '--max-old-space-size 32']) {
-                Deno.env.set('NODE_OPTIONS', `${option} --conditions=environment`);
+            for (const separator of ['=', ' ']) {
+                Deno.env.set('NODE_OPTIONS', `--max-old-space-size${separator}32 --conditions=environment`);
                 const inherited = await prepareKernel(parseArgv(['run', 'main.ts']));
                 strictEqual(inherited.config.memoryLimit, 32 * MB);
                 deepStrictEqual(inherited.config.conditions, ['environment']);
 
-                const cli = parseArgv([
-                    '--max-old-space-size=48', '--conditions=prefix',
-                    'run', '--max-old-space-size=96', '--conditions=ignored', 'main.ts',
-                ]);
-                const explicit = await prepareKernel(cli);
-                strictEqual(explicit.config.memoryLimit, 48 * MB);
-                deepStrictEqual(explicit.config.conditions, ['environment', 'prefix']);
+                for (const prefix of [['--max-old-space-size=48'], ['--max-old-space-size', '48']]) {
+                    const cli = parseArgv([
+                        ...prefix, '--conditions=prefix',
+                        'run', '--max-old-space-size=96', '--conditions=ignored', 'main.ts',
+                    ]);
+                    const explicit = await prepareKernel(cli);
+                    strictEqual(explicit.config.memoryLimit, 48 * MB);
+                    deepStrictEqual(explicit.config.conditions, ['environment', 'prefix']);
+                    deepStrictEqual(cli.rawArgs.internalArgs, [...prefix, '--conditions=prefix']);
+                    strictEqual(cli.rawArgs.entry, 'main.ts');
+                }
 
                 const v8 = await prepareKernel(parseArgv(['--v8-flags=--max-old-space-size=24', 'run', 'main.ts']));
                 strictEqual(v8.config.memoryLimit, 24 * MB);
@@ -376,16 +370,6 @@ Deno.test('cli: --cwd requires a value and belongs to run/task command regions',
     deepStrictEqual(run.scriptArgs, ['--cwd', 'script-value']);
     deepStrictEqual(unknownFlags(run), []);
     deepStrictEqual(missingFlagValues(parseArgv(['run', '--cwd'])), ['cwd']);
-});
-
-Deno.test('cli: max-old-space-size accepts both = and space forms', () => {
-    const eq = parseArgv(['--max-old-space-size=64', 'main.ts']);
-    strictEqual(flagsFromOptions(eq.kernelOptions)['max-old-space-size'], '64');
-    ok(eq.rawArgs.internalArgs.includes('--max-old-space-size=64'));
-
-    const spaced = parseArgv(['--max-old-space-size', '64', 'main.ts']);
-    strictEqual(flagsFromOptions(spaced.kernelOptions)['max-old-space-size'], '64');
-    strictEqual(spaced.rawArgs.entry, 'main.ts');
 });
 
 Deno.test('flagsToConfig: import map and cts tuning flags reach the config', async () => {
