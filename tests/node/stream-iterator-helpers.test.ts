@@ -1,6 +1,7 @@
 import { strictEqual, deepStrictEqual, ok, throws, rejects } from 'node:assert';
 import { getEventListeners, once } from 'node:events';
 import { Readable, Writable, Duplex, Transform, PassThrough } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { setImmediate } from 'node:timers';
 import { setImmediate as tick } from 'node:timers/promises';
 import { withTimeout } from '../_helpers/timeout';
@@ -599,6 +600,8 @@ Deno.test('stream helpers: Duplex.from and compose bound read-ahead and close th
 });
 
 Deno.test('stream helpers: Duplex.from over the supported body types', async () => {
+    const transform = new PassThrough();
+    strictEqual(Duplex.from(transform), transform);
     const duplex = Duplex.from([1, 2, 3]);
     deepStrictEqual(await duplex.map((x) => (x as number) * 5).toArray(), [5, 10, 15]);
     deepStrictEqual(await Duplex.from(new Set([1, 2])).toArray(), [1, 2]);
@@ -673,12 +676,23 @@ Deno.test('stream helpers: Duplex.from pairs forward completion and teardown err
     await rejects(withTimeout(pending), { code: 'ERR_STREAM_PREMATURE_CLOSE' });
 });
 
-Deno.test('stream helpers: Duplex.from(Transform) round-trips a write', async () => {
-    const d = Duplex.from(new PassThrough({ objectMode: true }));
-    const p = d.toArray();
-    d.write('q');
-    d.end();
-    deepStrictEqual((await p).map(String), ['q']);
+Deno.test('stream helpers: async sinks release upstream on early return and distinguish drained input', async () => {
+    async function takeOne(input: AsyncIterable<unknown>) {
+        for await (const value of input) {
+            strictEqual(value, 1);
+            return;
+        }
+    }
+    for (const composed of [false, true]) {
+        for (const length of [2, 64]) {
+            const source = Readable.from(Array.from({ length }, (_, index) => index + 1));
+            const done = withTimeout<unknown>(composed ? once(source.compose(takeOne), 'close')
+                : pipeline(source, Duplex.from(takeOne)));
+            if (length === 2) await done;
+            else await rejects(done, { name: 'AbortError', code: 'ABORT_ERR' });
+            strictEqual(source.destroyed, true);
+        }
+    }
 });
 
 Deno.test('stream helpers: Duplex.from rejects invalid bodies', () => {
