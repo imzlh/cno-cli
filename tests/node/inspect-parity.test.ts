@@ -1,9 +1,3 @@
-/**
- * util.inspect / util.format parity regressions.
- *
- * Every expectation here was measured against real Node v24.18.0 by
- * differential fuzzing; each one is a case that cno previously got wrong.
- */
 import { test } from 'node:test';
 import assert from 'node:assert';
 import util from 'node:util';
@@ -193,25 +187,27 @@ test('inspect: a revoked proxy renders as <Revoked Proxy>', () => {
     assert.strictEqual(util.inspect({ p: r.proxy }), '{ p: <Revoked Proxy> }');
 });
 
-test('util.diff: reports Myers line operations', () => {
-    const d = (util as unknown as {
-        diff: (a: string | string[], b: string | string[]) => [number, string][];
-    }).diff;
-    // Node short-circuits only on reference equality, so two equal arrays still
-    // produce a no-op entry, while two equal strings return [].
-    assert.deepStrictEqual(d('a', 'a'), []);
-    assert.deepStrictEqual(d(['a'], ['a']), [[0, 'a']]);
-    assert.deepStrictEqual(d(['a', 'b'], ['a', 'c']), [[0, 'a'], [1, 'b'], [-1, 'c']]);
-    assert.deepStrictEqual(d(['a', 'b', 'a'], ['b', 'a', 'b']), [[1, 'a'], [0, 'b'], [0, 'a'], [-1, 'b']]);
-    assert.deepStrictEqual(d([], ['a', 'b']), [[-1, 'a'], [-1, 'b']]);
-    assert.deepStrictEqual(d(['a', 'b'], []), [[1, 'a'], [1, 'b']]);
+test('util.diff: compares UTF-16 units and whole array entries in input order', () => {
+    const { diff } = util;
+    assert.deepStrictEqual(diff('a', 'a'), []);
+    assert.deepStrictEqual(diff('😃\n', '😇\n'), [[0, '\ud83d'], [1, '\ude03'], [-1, '\ude07'], [0, '\n']]);
+    assert.deepStrictEqual(diff('ab', ['ab']), [[1, 'a'], [1, 'b'], [-1, 'ab']]);
+    assert.deepStrictEqual(diff(['a'], ['a']), [[0, 'a']]);
+    assert.deepStrictEqual(diff(['a', 'b'], ['a', 'c']), [[0, 'a'], [1, 'b'], [-1, 'c']]);
+    assert.deepStrictEqual(diff(['a', 'b', 'a'], ['b', 'a', 'b']), [[1, 'a'], [0, 'b'], [0, 'a'], [-1, 'b']]);
+    assert.deepStrictEqual(diff([], ['a', 'b']), [[-1, 'a'], [-1, 'b']]);
+    assert.deepStrictEqual(diff(['a', 'b'], []), [[1, 'a'], [1, 'b']]);
+    assert.throws(() => diff('ab', ['a', 2 as never]), { code: 'ERR_INVALID_ARG_TYPE', message: /expected\[1\]/ });
 
     const actual = Array.from({ length: 4096 }, (_, index) => String(index));
     const expected = actual.slice();
     expected[2048] = 'changed';
     const operations = actual.map(line => [0, line] as [number, string]);
     operations.splice(2048, 1, [1, actual[2048]], [-1, 'changed']);
-    assert.deepStrictEqual(d(actual, expected), operations);
+    assert.deepStrictEqual(diff(actual, expected), operations);
+    const skew = diff(['0', '1023'], actual.slice(0, 1024));
+    assert.strictEqual(skew.length, 1024);
+    assert.deepStrictEqual(skew.slice(-2), [[-1, '1022'], [0, '1023']]);
 });
 
 test('util.inspectDiff: produces Node-shaped + actual / - expected bodies', (t) => {
