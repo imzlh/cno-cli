@@ -138,8 +138,6 @@ function announcedIds(s: Session): string[] {
 // ── 1. the whole path works, and every id is well-formed ─────────────
 
 networkTest('network e2e: requestIds are well-formed and lifecycle events follow announcement', async (s) => {
-    // The contract the domain's `announced` set exists to enforce, checked over
-    // real traffic rather than synthesised hook calls.
     await s.send('Network.enable');
     await s.until('several finished requests', (e) =>
         e.filter((x) => x.method === 'Network.loadingFinished').length >= 4);

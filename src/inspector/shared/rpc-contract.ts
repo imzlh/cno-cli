@@ -84,7 +84,7 @@ export interface RpcParams {
 	addBinding: { name: string }
 	removeBinding: { name: string }
 	fetchInterceptResult: { requestId: string; result: InterceptResult | null }
-	streamResourceContent: { requestId: string; source?: 'fetch' | 'serve' }
+	streamResourceContent: { requestId: string; source: 'fetch' | 'serve' }
 
 	// control (channel; valid running or paused)
 	addBreakpoint: { url: string; line: number; col?: number }
