@@ -190,7 +190,7 @@ test('REPL editor repaints full-source syntax with shared output width and its f
     };
     const { LineEditor } = await fixture('src/commands/repl/line-editor.ts', { __test_use__: name => native[name] });
     const editor = new LineEditor(host, { tty: true, output });
-    for (const byte of new TextEncoder().encode('abcdef')) editor.readByte(byte);
+    assert.deepEqual(Array.from(editor.readInput('abcdef')), []);
     assert.ok(printed.endsWith('\x1b[3G'));
     width = 5;
     editor.render();
@@ -200,7 +200,7 @@ test('REPL editor repaints full-source syntax with shared output width and its f
         assert.ok(printed.endsWith('\x1b[2G'));
     }
     const redirected = new LineEditor(host, { tty: true });
-    for (const byte of new TextEncoder().encode('abcdef')) redirected.readByte(byte);
+    assert.deepEqual(Array.from(redirected.readInput('abcdef')), []);
     assert.ok(printed.endsWith('\x1b[7G'));
     const reads = sizeReads;
     new LineEditor(host, { tty: false, output }).beginLine();
@@ -210,11 +210,10 @@ test('REPL editor repaints full-source syntax with shared output width and its f
     const colored = new LineEditor({
         ...host, colorizer: new JSColorizer(), multilineText: '(',
         config: { ...host.config, colors: true },
-        pstate: '(', braceLevel: 1,
     }, { tty: true });
     for (const [input, expected] of [[') )', '\x1b[31m)'], [').help', '\x1b[90mhelp']]) {
         colored.clearLine();
-        for (const byte of new TextEncoder().encode(input)) colored.readByte(byte);
+        assert.deepEqual(Array.from(colored.readInput(input)), []);
         printed = '';
         colored.render();
         assert.ok(printed.includes(expected), printed);
@@ -245,6 +244,7 @@ async function replFixture(t, { startRead, stopRead, evaluationFactory, now = ()
             },
         },
         streams: { TTY, TTY_MODE_NORMAL: 0 },
+        text: { Decoder: TextDecoder },
         signals: {
             signals: { SIGINT: 2 },
             signal(_number, callback) { signal = callback; return { close() {}, ref() {}, unref() {} }; },
@@ -268,6 +268,20 @@ async function replFixture(t, { startRead, stopRead, evaluationFactory, now = ()
     t.after(() => repl.cleanup());
     return { repl, input, interrupt: (targeted = false) => signal(targeted) };
 }
+
+test('REPL editor separates split bracketed paste from editor submission and cancellation', { timeout: 1000 }, async t => {
+    const submitted = [];
+    const { repl, input } = await replFixture(t, {
+        evaluationFactory: () => ({
+            run(source) { submitted.push(source()); return { value: undefined }; },
+        }),
+    });
+    const session = repl.start();
+    const bytes = new TextEncoder().encode('.editor\n\x1b[200~"🍒"\r\n\x1b[201~+ "!"\n\x04.editor\nignored\x036*7\n.q\n');
+    for (const byte of bytes) input.onread(Uint8Array.of(byte), undefined);
+    await session;
+    assert.deepEqual(submitted, ['"🍒"\n+ "!"\n', '6*7']);
+});
 
 test('REPL ignores delayed idle SIGINT during evaluation without poisoning debounce', { timeout: 1000 }, async t => {
     let resolveEvaluation;
@@ -380,6 +394,7 @@ for (const mode of ['file', 'tty']) {
                 exit(code) { throw new Error(`unexpected exit: ${code}`); },
             },
             streams: { TTY, TTY_MODE_NORMAL: 0 },
+            text: { Decoder: TextDecoder },
             signals: { signals: { SIGINT: 2 }, signal() { return { close() {}, ref() {}, unref() {} }; } },
             console: { log() {}, warn() {}, error() {} },
             engine: {

@@ -5,7 +5,7 @@ import { HistoryStore } from './history';
 import { openReplOutput } from './file-stdio';
 import type { ReplOutputHandle } from './file-stdio';
 import { LineEditor } from './line-editor';
-import type { KeyCommand, LineEditorHost } from './line-editor';
+import type { EditorCommandResult, LineEditorHost } from './line-editor';
 import { readEnv } from '../../env';
 import { joinPaths } from '../../../cts/src/utils/path';
 
@@ -15,6 +15,7 @@ const engine = import.meta.use('engine');
 const console = import.meta.use('console');
 const sfs = import.meta.use('fs');
 const error = import.meta.use('error');
+const text = import.meta.use('text');
 
 // Eval'd REPL code sees the raw native console module, not the webapi facade
 // that the inspector console hook patches on globalThis.
@@ -193,7 +194,6 @@ export class CnoRepl implements LineEditorHost {
 
     // Pending async command queue — ensures onread callbacks are serialised
     #cmdQueue: Promise<void> = Promise.resolve();
-    #syncKeyCmds: Array<{ cmd: KeyCommand; input: string }> = [];
 
     // LineEditorHost surface
 
@@ -202,10 +202,6 @@ export class CnoRepl implements LineEditorHost {
     get colorizer() { return this.#colorizer; }
     get completer() { return this.#completer; }
     get multilineText() { return this.#multilineExpr; }
-
-    get syncKeyCommands() {
-        return this.#syncKeyCmds;
-    }
 
     ctrlC(): void {
         if (this.#evaluating) {
@@ -263,6 +259,7 @@ export class CnoRepl implements LineEditorHost {
     }
 
     #readInput(): void {
+        const decoder = new text.Decoder(undefined, { ignoreBOM: true });
         this.#editor.stdin.onread = (res: null | undefined | Uint8Array, err: undefined | CModuleError.Error) => {
             if (!res) {
                 // A detached POSIX PTY reports EIO instead of EOF.
@@ -278,23 +275,16 @@ export class CnoRepl implements LineEditorHost {
                 os.exit(1);
                 throw 0;    // fallback
             }
-            const bytes = res.slice(); // copy before async gap
+            const input = decoder.decode(res, { stream: true });
             // Keep one input chunk in flight while submitted code awaits.
             this.#stopReadingQuietly();
             this.#processingInput = true;
             this.#cmdQueue = this.#cmdQueue.then(async () => {
-                for (const byte of bytes) {
+                if (!this.#running) return;
+                for (const result of this.#editor.readInput(input)) {
+                    await this.#executeCommand(result);
                     if (!this.#running) break;
-                    this.#editor.readByte(byte);
-                    // Flush key commands before the next byte so a piped
-                    // "line\\n.q\\n" chunk does not glue into one #cmd.
-                    while (this.#syncKeyCmds.length > 0 && this.#running) {
-                        const item = this.#syncKeyCmds.shift();
-                        if (!item) break;
-                        await this.#executeCommand(item.cmd, item.input);
-                    }
                 }
-                if (!this.#running) this.#stopReadingQuietly();
             }).catch((e) => {
                 this.#printError(e);
                 this.#releaseInputQueue();
@@ -306,13 +296,10 @@ export class CnoRepl implements LineEditorHost {
         this.#startReadingQuietly();
     }
 
-    async #executeCommand(cmd: KeyCommand, input: string): Promise<void> {
-        const result = this.#editor.executeKeyCommand(cmd, input);
-
-        switch (result?.type) {
+    async #executeCommand(result: EditorCommandResult): Promise<void> {
+        switch (result.type) {
             case 'submit':
                 this.#recordSubmittedLine(result.value);
-                // Clear so more bytes in this onread chunk start a fresh line.
                 this.#editor.clearLine();
                 const resume = this.#waitForInputQueue();
                 if (this.#readlineResolver) {
@@ -327,18 +314,9 @@ export class CnoRepl implements LineEditorHost {
             case 'continue':
                 break;
             case 'exit':
-                this.#running = false;
                 this.#editor.clearLine();
-                if (this.#readlineResolver) {
-                    const resolver = this.#readlineResolver;
-                    this.#readlineResolver = null;
-                    resolver(null);
-                }
-                this.#releaseInputQueue();
+                this.#finishInput();
                 this.cleanup();
-                break;
-            default:
-                this.#editor.render();
                 break;
         }
     }
@@ -403,9 +381,6 @@ export class CnoRepl implements LineEditorHost {
                 this.flush();
                 return;
             case 'q': case 'exit':
-                // `.exit` is the name node and deno both use; `.q` predates it
-                // here and stays as an alias. Omitting `.exit` meant the most
-                // widely known way to leave a REPL printed "Unknown directive".
                 this.#running = false;
                 this.cleanup();
                 return;
@@ -430,9 +405,6 @@ export class CnoRepl implements LineEditorHost {
                 return;
             }
             case 'editor': {
-                // node's `.editor`: read raw lines until ^D, then evaluate the
-                // whole block as one expression. Reusing paste mode keeps the
-                // existing submit path (and its brace tracking) intact.
                 if (!this.#isatty) {
                     // Without a terminal there is no way to signal ^D distinctly
                     // from EOF, so node also refuses. Say so instead of hanging.
@@ -440,7 +412,7 @@ export class CnoRepl implements LineEditorHost {
                     this.flush();
                     return;
                 }
-                this.#editor.setPasteMode(true);
+                this.#editor.enterEditorMode();
                 this.print('// Entering editor mode (^D to finish, ^C to cancel)\n');
                 this.flush();
                 return;

@@ -6,16 +6,13 @@ import type { HistoryStore } from './history';
 import { openReplInput } from './file-stdio';
 import type { ReplInputHandle } from './file-stdio';
 
-export type KeyCommand = () => EditorCommandResult | void;
+type KeyCommand = () => EditorCommandResult | void;
 
 export type EditorCommandResult =
     | { type: 'continue' }
     | { type: 'submit'; value: string }
     | { type: 'exit' };
 
-/**
- * Editor-side access to the session: presentation state, output and history.
- */
 export interface LineEditorHost {
     readonly config: { ps1: string; ps2: string; colors: boolean; showTime: boolean };
     readonly history: HistoryStore;
@@ -23,7 +20,6 @@ export interface LineEditorHost {
     readonly completer: CompletionEngine;
     readonly multilineText: string;
 
-    readonly syncKeyCommands: Array<{ cmd: KeyCommand; input: string }>;
     ctrlC(): void;
 
     print(str: string): void;
@@ -56,12 +52,9 @@ export class LineEditor {
 
     #keyMap: Map<string, KeyCommand>;
     #lastCommand = '';
-    #utf8Remaining = 0;
-    #utf8Acc = 0;
-    #escState: 'normal' | 'esc' | 'csi' | 'osc' | 'paste' = 'normal';
     #escBuffer = '';
-    #pasteBuffer = '';
-    #inPasteMode = false;
+    #pasteBuffer: string | undefined;
+    #editorMode = false;
 
     constructor(host: LineEditorHost, opts: LineEditorOptions) {
         this.#host = host;
@@ -98,9 +91,8 @@ export class LineEditor {
         this.#cursorPos = 0;
     }
 
-    setPasteMode(on: boolean): void {
-        this.#inPasteMode = on;
-        if (!on) this.#pasteBuffer = '';
+    enterEditorMode(): void {
+        this.#editorMode = true;
     }
 
     setTerminalMode(mode: number): void {
@@ -114,6 +106,10 @@ export class LineEditor {
 
     /** Erase the current input, then write `message` in its place. */
     cancelInput(message: string): void {
+        this.#escBuffer = '';
+        this.#pasteBuffer = undefined;
+        this.#editorMode = false;
+        this.#quoteFlag = false;
         const rowsToStart = Math.max(this.#cursorRow, this.#inputRows);
         if (rowsToStart > 0) this.#host.print(`\x1b[${rowsToStart}A`);
         this.#host.print('\r\x1b[J' + message);
@@ -124,124 +120,58 @@ export class LineEditor {
         this.#host.flush();
     }
 
-    readByte(byte: number): void {
-        // UTF-8 decode
-        if ((byte & 0x80) === 0) {
-            this.#handleChar(byte);
-        } else if ((byte & 0xe0) === 0xc0) {
-            this.#utf8Remaining = 1;
-            this.#utf8Acc = byte & 0x1f;
-        } else if ((byte & 0xf0) === 0xe0) {
-            this.#utf8Remaining = 2;
-            this.#utf8Acc = byte & 0x0f;
-        } else if ((byte & 0xf8) === 0xf0) {
-            this.#utf8Remaining = 3;
-            this.#utf8Acc = byte & 0x07;
-        } else if ((byte & 0xc0) === 0x80 && this.#utf8Remaining > 0) {
-            this.#utf8Acc = (this.#utf8Acc << 6) | (byte & 0x3f);
-            if (--this.#utf8Remaining === 0) {
-                this.#handleChar(this.#utf8Acc);
+    *readInput(input: string): Generator<EditorCommandResult> {
+        let index = 0;
+        while (index < input.length) {
+            if (this.#pasteBuffer !== undefined) {
+                const marker = '\x1b[201~';
+                const previous = this.#pasteBuffer.length;
+                this.#pasteBuffer += input.slice(index);
+                const end = this.#pasteBuffer.indexOf(marker, previous - marker.length + 1);
+                if (end < 0) return;
+                this.#insert(this.#pasteBuffer.slice(0, end).replaceAll('\r', ''));
+                this.#pasteBuffer = undefined;
+                index += end + marker.length - previous;
+                this.render();
+                continue;
             }
-        } else {
-            this.#utf8Remaining = 0;
-            this.#handleChar(byte);
-        }
-    }
 
-    #handleChar(code: number): void {
-        const char = String.fromCodePoint(code);
-
-        // Bracketed paste: buffer raw bytes until the end marker; content is
-        // inserted verbatim instead of being interpreted as key commands.
-        if (this.#escState === 'paste') {
-            this.#pasteBuffer += char;
-            const pasteEnd = '\x1b[201~';
-            if (this.#pasteBuffer.endsWith(pasteEnd)) {
-                const content = this.#pasteBuffer.slice(0, -pasteEnd.length);
-                this.#escState = 'normal';
-                this.#inPasteMode = false;
-                // Insert the pasted content, stripping \r from Windows CRLF
-                this.#insert(content.replace(/\r/g, ''));
-                this.#update();
-            }
-            return;
-        }
-
-        switch (this.#escState) {
-            case 'normal':
-                if (char === '\x1b') {
-                    this.#escState = 'esc';
-                    this.#escBuffer = char;
-                } else {
-                    this.#processChar(char);
-                }
-                break;
-
-            case 'esc':
-                this.#escBuffer += char;
-                if (char === '[') {
-                    this.#escState = 'csi';
-                } else if (char === 'O') {
-                    this.#escState = 'osc';
-                } else {
-                    this.#processEscSequence(this.#escBuffer);
-                    this.#escState = 'normal';
-                }
-                break;
-
-            case 'csi':
-            case 'osc':
-                this.#escBuffer += char;
-                if (this.#escBuffer === '\x1b[200~') {
-                    this.#escState = 'paste';
-                    this.#inPasteMode = true;
+            const start = index;
+            let key = String.fromCodePoint(input.codePointAt(index)!);
+            index += key.length;
+            if (this.#escBuffer) {
+                const single = this.#escBuffer === '\x1b';
+                this.#escBuffer += key;
+                if (single ? key === '[' || key === 'O' : !/[a-zA-Z~]/.test(key)) continue;
+                key = this.#escBuffer;
+                this.#escBuffer = '';
+                if (key === '\x1b[200~') {
                     this.#pasteBuffer = '';
-                    return;
+                    continue;
                 }
-                if ((char >= 'A' && char <= 'Z') || (char >= 'a' && char <= 'z') || char === '~') {
-                    this.#processEscSequence(this.#escBuffer);
-                    this.#escState = 'normal';
-                }
-                break;
-        }
-    }
+                if (key.startsWith('\x1bO')) key = '\x1b[' + key.slice(2);
+            } else if (key === '\x1b') {
+                this.#escBuffer = key;
+                continue;
+            } else if (this.#quoteFlag || (key >= ' ' && key !== '\x7f')) {
+                while (index < input.length && input.charCodeAt(index) >= 32 && input.charCodeAt(index) !== 127) index++;
+                this.#insert(input.slice(start, index));
+                this.#quoteFlag = false;
+                this.render();
+                continue;
+            }
 
-    #processChar(char: string): void {
-        if (this.#quoteFlag) {
-            this.#insert(char);
-            this.#quoteFlag = false;
-            this.#update();
-            return;
+            const command = this.#keyMap.get(key) ?? this.#keyMap.get(key.slice(1));
+            if (!command) {
+                this.#alert();
+                continue;
+            }
+            const previous = this.#cmd;
+            const result = command();
+            this.#lastCommand = key === '\t' && this.#cmd !== previous ? '' : key;
+            if (result) yield result;
+            else this.render();
         }
-
-        const cmd = this.#keyMap.get(char);
-        if (cmd) {
-            this.#host.syncKeyCommands.push({ cmd, input: char });
-        } else if (char >= ' ') {
-            this.#insert(char);
-            this.#update();
-        } else {
-            this.#alert();
-        }
-    }
-
-    #processEscSequence(seq: string): void {
-        // SS3 (application keypad) cursor keys \x1bO<X> map onto the CSI form \x1b[<X>.
-        const key = seq.startsWith('\x1bO') ? '\x1b[' + seq.slice(2) : seq;
-        const cmd = this.#keyMap.get(key) ?? this.#keyMap.get(key.slice(1));
-        if (cmd) {
-            this.#host.syncKeyCommands.push({ cmd, input: seq });
-        } else {
-            this.#alert();
-        }
-    }
-
-    /** Run a key command, remembering it for the "show completions" retry. */
-    executeKeyCommand(cmd: KeyCommand, input: string): EditorCommandResult | void {
-        const previousValue = this.#cmd;
-        const result = cmd();
-        this.#lastCommand = input === '\t' && this.#cmd !== previousValue ? '' : input;
-        return result;
     }
 
     #createKeyMap(): Map<string, KeyCommand> {
@@ -253,6 +183,10 @@ export class LineEditor {
                 return { type: 'continue' } as const;
             }],
             ['\x04', () => {                                              // ^D
+                if (this.#editorMode) {
+                    this.#editorMode = false;
+                    return this.#submitLine();
+                }
                 if (this.#cmd.length === 0) return { type: 'exit' } as const;
                 this.#deleteChar(1);
             }],
@@ -303,13 +237,13 @@ export class LineEditor {
     }
 
     #submitLine(): EditorCommandResult | void {
-        if (this.#inPasteMode) {
+        if (this.#editorMode) {
             this.#insert('\n');
             return;
         }
         // Move cursor to end of input, then newline — so prompt clears from correct position
         this.#cursorPos = this.#cmd.length;
-        this.#update();
+        this.render();
         this.#host.print('\n');
         this.#host.flush();
         this.#inputRows = 0;
@@ -467,12 +401,7 @@ export class LineEditor {
         this.#termCursorX = this.#displayWidth(prompt) % this.#termWidth;
     }
 
-    /** Repaint the line in place, as after a key command. */
     render(): void {
-        this.#update();
-    }
-
-    #update(): void {
         // Piped input has no cursor to repaint.
         if (!this.#tty) return;
 
