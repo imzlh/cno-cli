@@ -328,7 +328,7 @@ export class BinResolver {
 
 function realpathQuiet(path: string): string {
     try {
-        if (fs.exists(path)) return toPosixPath(fs.realpath(path));
+        return toPosixPath(fs.realpath(path));
     } catch { /* keep original */ }
     return toPosixPath(path);
 }
