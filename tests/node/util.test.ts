@@ -482,6 +482,12 @@ Deno.test('util: MIMEType validates essence and keeps parseable first parameters
     strictEqual(mime.params.get('empty'), null);
     strictEqual(mime.params.get('bad name'), null);
     strictEqual(mime.toString(), 'text/plain;foo="a;b"');
+
+    const quoted = new MIMEType('text/plain;bad name=";a=wrong";a="first"junk;a=second;empty="";empty=x;tail="open\\');
+    deepStrictEqual([...quoted.params], [['a', 'first'], ['empty', ''], ['tail', 'open\\']]);
+    strictEqual(new MIMEType('text/plain;value= leading\u00a0 ').params.get('value'), ' leading\u00a0');
+    strictEqual(new MIMEType('text/plain;\u212a=wrong;k=right').params.get('k'), 'right');
+    throws(() => new MIMEType('text/plain\u00a0'), TypeError);
 });
 
 Deno.test('util: MIMEParams validates runtime updates and serializes quoted values', () => {
@@ -498,7 +504,10 @@ Deno.test('util: MIMEParams validates runtime updates and serializes quoted valu
     strictEqual(params.toString(), 'charset=UTF-8;title="hello world";semi="a;b"');
 
     throws(() => params.set('bad name', 'x'), TypeError);
-    throws(() => params.set('ok', 'line\nbreak'), TypeError);
+    for (const value of ['line\nbreak', '\u0000', '\u007f', '\u0100']) {
+        throws(() => params.set('ok', value), TypeError);
+    }
+    throws(() => params.set('\u212a', 'invalid'), TypeError);
     throws(() => Reflect.apply(params.set, params, ['missing-value']), TypeError);
     throws(() => Reflect.apply(params.get, params, []), TypeError);
 });

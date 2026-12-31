@@ -196,6 +196,8 @@ Deno.test('webapi fetch upstream: Body parses quoted multipart boundaries', asyn
     for (const contentType of [
         `multipart/form-data; boundary="${boundary}"`,
         `multipart/form-data; other="x; boundary=wrong"; boundary="${boundary}"`,
+        `multipart/form-data; bad name=";boundary=wrong"; boundary=${boundary}`,
+        `multipart/form-data; =";boundary=wrong"; boundary=${boundary}`,
         `multipart/form-data; boundary="${boundary}"; charset=UTF-8`,
     ]) {
         const formData = await new Response(payload, { headers: { 'content-type': contentType } }).formData();
@@ -286,6 +288,8 @@ Deno.test('webapi fetch upstream: fetch supports data and blob local protocols',
     strictEqual(await (await fetch('data:text/plain;base64;charset=utf-8,SGk=')).text(), 'SGk=');
     const parameters = await fetch('data:TEXT/PLAIN;bad"name=";charset=wrong";other="x;y";CHARSET=UTF-8,hi');
     strictEqual(parameters.headers.get('content-type'), 'text/plain;other="x;y";charset=UTF-8');
+    const quoted = await fetch('data:text/plain;value="first"junk;value=second;empty="";tail="open\\,hi');
+    strictEqual(quoted.headers.get('content-type'), 'text/plain;value=first;empty="";tail="open\\\\"');
     strictEqual((await fetch(url, { method: 'HEAD' })).body, null);
     deepStrictEqual(await (await fetch('data:,%00%ff+')).bytes(), Uint8Array.of(0, 255, 43));
 
