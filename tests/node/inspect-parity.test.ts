@@ -101,6 +101,12 @@ test('inspect: a null-prototype typed array reports its real subclass', () => {
     assert.strictEqual(util.inspect(t), '[Uint8Array(2): null prototype] [ 1, 2 ]');
 });
 
+test('inspect: DataView keeps the maximum array-index key as a property', () => {
+    const view = new DataView(new ArrayBuffer(1));
+    (view as unknown as Record<string, unknown>)['4294967295'] = 1;
+    assert.ok(util.inspect(view).includes("'4294967295': 1"));
+});
+
 test('inspect: an empty-item run is not clipped by maxArrayLength', () => {
     const s = new Set();
     s.add(new Array(11));

@@ -157,6 +157,13 @@ Deno.test('util: isDeepStrictEqual compares nested built-in values', () => {
     expectedWide.key_2047.value = -1;
     strictEqual(isDeepStrictEqual(actualMap, expectedMap), false);
     strictEqual(isDeepStrictEqual(actualWide, expectedWide), false);
+
+    const dataViewA = new DataView(new ArrayBuffer(2));
+    const dataViewB = new DataView(new ArrayBuffer(2));
+    Object.defineProperty(dataViewA, '4294967295', { value: 1, enumerable: true });
+    strictEqual(isDeepStrictEqual(dataViewA, dataViewB), false);
+    Object.defineProperty(dataViewB, '4294967295', { value: 1, enumerable: true });
+    strictEqual(isDeepStrictEqual(dataViewA, dataViewB), true);
 });
 
 Deno.test('util: inherits wires prototype chain and super_ marker', () => {
