@@ -268,7 +268,7 @@ Deno.test('inspector serializer: previews and property descriptors include own d
     ok(remote.preview?.properties.some((prop) => prop.name === 'a' && prop.value === '1'));
     ok(remote.preview?.properties.some((prop) => prop.name === 'computed' && prop.value === '3'));
 
-    const props = serializer.getProperties(remote.objectId!, 'props').result;
+    const props = serializer.getProperties(remote.objectId!, 'props', false, true).result;
     const names = props.map((prop) => prop.name).sort();
     deepStrictEqual(names, ['a', 'b', 'computed']);
     const computed = props.find((prop) => prop.name === 'computed')!;

@@ -1,5 +1,5 @@
 import type { Inspector } from './main/inspector'
-import type { PropertyDescriptor, RemoteObject } from './shared/cdp'
+import type { GetPropertiesResponse, RemoteObject } from './shared/cdp'
 
 // Published on the evbus `cno.inspector` channel; node:inspector discovers it
 // there. The native module ships with the pinned circu.js core.
@@ -37,7 +37,7 @@ export interface InspectorContextOptions {
 		accessorPropertiesOnly?: boolean
 		generatePreview?: boolean
 		objectGroup?: string
-	}): { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] } | PromiseLike<{ result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] }>
+	}): GetPropertiesResponse | PromiseLike<GetPropertiesResponse>
 	callFunctionOn?(functionDeclaration: string, objectId: string | undefined, arguments_: unknown[]): unknown | PromiseLike<unknown>
 	awaitPromise?(objectId: string): unknown | PromiseLike<unknown>
 	releaseObject?(objectId: string): void | PromiseLike<void>

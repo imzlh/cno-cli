@@ -320,7 +320,7 @@ Deno.test('serializer: ids are never reused after release', () => {
 Deno.test('serializer: getProperties on a released id is empty, not an error', () => {
     const serializer = new Serializer();
     const id = serializer.add({ a: 1, b: 2 }, 'grp');
-    strictEqual(serializer.getProperties(id, 'grp').result.length, 2);
+    strictEqual(serializer.getProperties(id, 'grp', false, true).result.length, 2);
 
     serializer.release(id);
     // Scope-object requests can race release of the backtrace group on resume.

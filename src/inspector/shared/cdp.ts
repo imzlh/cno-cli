@@ -90,6 +90,7 @@ export interface ObjectPreview {
 
 export interface PropertyDescriptor {
 	name: string;
+	symbol?: RemoteObject;
 	value?: RemoteObject;
 	writable?: boolean;
 	configurable?: boolean;
@@ -157,6 +158,7 @@ export interface EvaluateResponse {
 
 export interface GetPropertiesResponse {
 	result: PropertyDescriptor[];
+	internalProperties?: PropertyDescriptor[];
 }
 
 export interface CompileScriptResponse {

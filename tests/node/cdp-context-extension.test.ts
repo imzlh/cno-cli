@@ -7,6 +7,7 @@ import { Serializer } from '../../src/inspector/main/remote-object';
 import { Evaluator } from '../../src/inspector/main/evaluator';
 import { PauseController } from '../../src/inspector/main/pause-controller';
 import { createRpcHandlers } from '../../src/inspector/main/rpc-handlers';
+import type { GetPropertiesResponse } from '../../src/inspector/shared/cdp';
 import type { MainEndpoint } from '../../src/inspector/transport/main-endpoint';
 import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
 
@@ -56,19 +57,120 @@ Deno.test('inspector context registry namespaces fallback and custom object ids'
     strictEqual(properties.result[0]?.value?.value, 42);
 
     const raw = { node: true };
+    const rawKey = Symbol('custom');
     const custom = registry.register({
         name: 'custom',
         origin: '',
         auxData: {},
         evaluate: () => raw,
         remoteObject: () => ({ type: 'object', objectId: 'obj:1' }),
-        resolveObject: (objectId) => objectId === 'obj:1' ? raw : undefined,
+        resolveObject: (objectId) => objectId === 'obj:1' ? raw : objectId === 'symbol:1' ? rawKey : undefined,
+        getProperties: () => ({ result: [{
+            name: 'Symbol(custom)', symbol: { type: 'symbol', objectId: 'symbol:1' },
+            value: { type: 'boolean', value: true },
+        }] }),
     });
     const customObject = custom.remoteObject!(raw);
     strictEqual(customObject.objectId, 'cno.ctx.' + custom.id + ':obj:1');
     strictEqual(custom.resolveObject!(customObject.objectId!), raw);
     registry.trackObject(custom, customObject);
     strictEqual(registry.contextForObject(customObject.objectId!), custom);
+    const customProperties = custom.getProperties!(customObject.objectId!);
+    const symbol = customProperties.result[0].symbol;
+    ok(symbol?.objectId);
+    strictEqual(symbol.objectId, 'cno.ctx.' + custom.id + ':symbol:1');
+    strictEqual(registry.contextForObject(symbol.objectId), custom);
+    strictEqual(custom.resolveObject!(symbol.objectId), rawKey);
+});
+
+Deno.test('inspector native context properties retain prototypes, symbols and release ownership', async () => {
+    const endpoint = { emit: () => true } as MainEndpoint;
+    const serializer = new Serializer();
+    const hooks = new Hooks(endpoint, serializer);
+    const registry = new InspectorContextRegistry();
+    const evaluator = new Evaluator(serializer, registry);
+    const handlers = createRpcHandlers(serializer, evaluator, hooks,
+        new PauseController(endpoint, serializer, () => false, () => ({ scriptId: '', url: '' })), registry);
+    const sandbox = new engine.Sandbox();
+    sandbox.call(`
+        globalThis.getterCalls = 0;
+        globalThis.sharedKey = Symbol('same');
+        globalThis.otherKey = Symbol('same');
+        globalThis.parent = Object.create(null);
+        Object.defineProperties(parent, {
+            inherited: { value: 21, enumerable: true },
+            shadow: { get() { ++getterCalls; return 99; }, enumerable: true },
+            computed: { get() { ++getterCalls; return 9; }, enumerable: true },
+            inert: { get: undefined, set: undefined, enumerable: true },
+        });
+        parent[sharedKey] = 'parent-symbol';
+        parent[otherKey] = 'other-symbol';
+        globalThis.inspected = Object.create(parent);
+        Object.defineProperty(inspected, 'shadow', { value: 7, enumerable: true });
+        inspected.own = 42;
+        inspected[sharedKey] = 'own-symbol';
+    `, 'context-properties.js');
+    registry.reconcile();
+    const context = registry.contextForNativeContext(debug.getContextId(sandbox.global))!;
+    ok(context);
+    try {
+        const root = await evaluator.evaluate({ contextId: context.id, expression: 'inspected', objectGroup: 'properties' });
+        ok(root.result.objectId);
+        const objectId = root.result.objectId;
+        const own = await handlers.getProperties!({ objectId, ownProperties: true }) as GetPropertiesResponse;
+        const all = await handlers.getProperties!({ objectId, ownProperties: false }) as GetPropertiesResponse;
+        strictEqual(own.result.find(property => property.name === 'inherited'), undefined);
+        strictEqual(all.result.find(property => property.name === 'inherited')?.value?.value, 21);
+        strictEqual(all.result.find(property => property.name === 'inherited')?.isOwn, false);
+        strictEqual(all.result.find(property => property.name === 'own')?.isOwn, true);
+        strictEqual(all.result.filter(property => property.name === 'shadow').length, 1);
+        strictEqual(all.result.find(property => property.name === 'shadow')?.value?.value, 7);
+        const symbols = all.result.filter(property => property.symbol);
+        strictEqual(symbols.length, 2);
+        const shared = symbols.find(property => property.isOwn)!;
+        ok(shared?.symbol?.objectId);
+        strictEqual(shared.value?.value, 'own-symbol');
+        strictEqual(symbols.find(property => !property.isOwn)?.value?.value, 'other-symbol');
+        notStrictEqual(symbols[0].symbol!.objectId, symbols[1].symbol!.objectId);
+        const prototype = own.internalProperties?.find(property => property.name === '[[Prototype]]')?.value;
+        ok(prototype?.objectId);
+        const childIds = [...symbols.map(property => property.symbol!.objectId!), prototype.objectId];
+        for (const id of childIds) {
+            ok(id.startsWith('cno.ctx.' + context.id + ':'));
+            strictEqual(registry.contextForObject(id), context);
+        }
+        const called = await evaluator.callFunctionOn({
+            objectId, returnByValue: true,
+            functionDeclaration: "function(key, prototype) { return key === sharedKey && prototype === Object.getPrototypeOf(this) && this[key] === 'own-symbol'; }",
+            arguments: [{ objectId: shared.symbol.objectId }, { objectId: prototype.objectId }],
+        });
+        strictEqual(called.exceptionDetails, undefined);
+        strictEqual(called.result.value, true);
+        const accessors = await handlers.getProperties!({ objectId, accessorPropertiesOnly: true }) as GetPropertiesResponse;
+        deepStrictEqual(accessors.result.map(property => property.name), ['computed', 'inert']);
+        strictEqual(accessors.result[0].get?.type, 'function');
+        strictEqual(accessors.result[0].set?.type, 'undefined');
+        strictEqual(accessors.result[1].get?.type, 'undefined');
+        strictEqual(accessors.result[1].set?.type, 'undefined');
+        strictEqual(accessors.internalProperties, undefined);
+        strictEqual(sandbox.call('getterCalls'), 0);
+        const parent = await handlers.getProperties!({ objectId: prototype.objectId, ownProperties: true }) as GetPropertiesResponse;
+        strictEqual(parent.internalProperties?.length ?? 0, 0);
+        const retained = await evaluator.evaluate({ contextId: context.id, expression: '({ retained: true })', objectGroup: 'retained' });
+        ok(retained.result.objectId);
+        registry.releaseObjectGroup('properties');
+        for (const id of [objectId, ...childIds]) {
+            strictEqual(registry.contextForObject(id), null);
+            strictEqual(context.resolveObject!(id), undefined);
+        }
+        strictEqual(registry.contextForObject(retained.result.objectId), context);
+        context.dispose();
+        strictEqual(registry.contextForObject(retained.result.objectId), null);
+        strictEqual(context.resolveObject!(retained.result.objectId), undefined);
+    } finally {
+        registry.disposeAll();
+        hooks.teardown();
+    }
 });
 
 Deno.test('inspector context promotion preserves scripts and invalidates old context objects', () => {
@@ -475,6 +577,7 @@ Deno.test('inspector source, lexical and property callbacks cannot publish after
                     name: 'late', value: { type: 'object' as const, objectId: 'late' },
                     get: { type: 'function' as const, objectId: 'getter' },
                     set: { type: 'function' as const, objectId: 'setter' },
+                    symbol: { type: 'symbol' as const, objectId: 'symbol' },
                 }],
                 internalProperties: [{ name: '[[Prototype]]', value: { type: 'object' as const, objectId: 'late' } }],
             };
@@ -498,7 +601,7 @@ Deno.test('inspector source, lexical and property callbacks cannot publish after
                 pending.resolve(properties);
                 await rejects(Promise.resolve(response), CDPError);
             } else throws(request, CDPError);
-            deepStrictEqual(released, grouped ? ['group:owned', 'group:owned'] : ['root', 'late', 'getter', 'setter']);
+            deepStrictEqual(released, grouped ? ['group:owned', 'group:owned'] : ['root', 'symbol', 'late', 'getter', 'setter']);
         }
     }
     const released: string[] = [];

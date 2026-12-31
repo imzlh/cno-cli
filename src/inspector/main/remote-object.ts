@@ -188,29 +188,61 @@ export class Serializer {
 			return preview;
 	}
 
-	getProperties(objectId: string, group = 'default', accessorPropertiesOnly = false): GetPropertiesResponse {
-			const obj = this.resolve(objectId);
-			const out: PropertyDescriptor[] = [];
-			if (obj === undefined || obj === null) return { result: out };
-			const names = safePropertyNames(obj);
-			for (const name of names) {
-				if (out.length >= MAX_PROPS) break;
-				let d: PropertyDescriptorRaw | undefined;
-				try {
-					d = Object.getOwnPropertyDescriptor(obj, name);
-				} catch {}
-				if (!d || (accessorPropertiesOnly && !d.get && !d.set)) continue;
-				const pd: PropertyDescriptor = { name, configurable: !!d.configurable, enumerable: !!d.enumerable, isOwn: true };
-			if ('value' in d) {
-				pd.value = this.serialize(d.value, group);
-				pd.writable = !!d.writable;
-			} else {
-				if (d.get) pd.get = this.serialize(d.get, group);
-				if (d.set) pd.set = this.serialize(d.set, group);
+	getProperties(objectId: string, group = 'default', accessorPropertiesOnly = false, ownProperties = false): GetPropertiesResponse {
+		const value = this.resolve(objectId);
+		const response: GetPropertiesResponse = { result: [] };
+		if (value === undefined || value === null) return response;
+		const object = Object(value);
+		const seen = new Set<PropertyKey>();
+		const prototypes = new Set<object>();
+		const descriptors: Array<{ key: PropertyKey; owner: object; descriptor: PropertyDescriptorRaw }> = [];
+		let current: object | null = object;
+		while (current && !prototypes.has(current) && prototypes.size < MAX_PROPS && descriptors.length < MAX_PROPS) {
+			prototypes.add(current);
+			let keys: PropertyKey[] = [];
+			try { keys = Reflect.ownKeys(current); } catch {}
+			for (const key of keys) {
+				if (descriptors.length >= MAX_PROPS) break;
+				if (seen.has(key)) continue;
+				let descriptor: PropertyDescriptorRaw | undefined;
+				try { descriptor = Object.getOwnPropertyDescriptor(current, key); } catch {}
+				if (!descriptor) continue;
+				seen.add(key);
+				if (accessorPropertiesOnly && 'value' in descriptor) continue;
+				descriptors.push({ key, owner: current, descriptor });
 			}
-			out.push(pd);
+			let prototype: object | null = null;
+			try { prototype = Object.getPrototypeOf(current); } catch {}
+			if (ownProperties) break;
+			current = prototype;
 		}
-		return { result: out };
+		const prototype = !accessorPropertiesOnly ? safeGetPrototype(object) : null;
+		let available = MAX_STORE_SIZE - this.store.size;
+		if (prototype && available > 0) {
+			response.internalProperties = [{ name: '[[Prototype]]', value: this.serialize(prototype, group) }];
+			available--;
+		}
+		for (const { key, owner, descriptor } of descriptors) {
+			const symbol = typeof key === 'symbol' ? key : undefined;
+			const handles = (symbol ? 1 : 0) + ('value' in descriptor
+				? remoteHandleCount(descriptor.value)
+				: remoteHandleCount(descriptor.get) + remoteHandleCount(descriptor.set));
+			if (handles > available) break;
+			const property: PropertyDescriptor = {
+				name: String(key), configurable: !!descriptor.configurable, enumerable: !!descriptor.enumerable, isOwn: owner === object,
+			};
+			if (symbol) property.symbol = this.serialize(symbol, group);
+			if ('value' in descriptor) {
+				property.value = this.serialize(descriptor.value, group);
+				property.writable = !!descriptor.writable;
+			} else {
+				property.get = this.serialize(descriptor.get, group);
+				property.set = this.serialize(descriptor.set, group);
+			}
+			response.result.push(property);
+			available -= handles;
+		}
+		return response;
 	}
 }
 
@@ -239,15 +271,27 @@ function objectSubtype(value: unknown): RemoteObjectSubtype | undefined {
 
 function classNameOf(value: unknown): string {
 	try {
-		const ctor = value && (typeof value === 'object' || typeof value === 'function')
-			? Reflect.get(value, 'constructor')
-			: undefined;
-		const c = ctor && (typeof ctor === 'object' || typeof ctor === 'function')
-			? Reflect.get(ctor, 'name')
-			: undefined;
-		if (typeof c === 'string' && c) return c;
+		let current = Object(value) as object | null;
+		let depth = 0;
+		while (current && depth++ < MAX_PROPS) {
+			const constructor = Object.getOwnPropertyDescriptor(current, 'constructor');
+			if (constructor) {
+				if (!('value' in constructor) || typeof constructor.value !== 'function') return 'Object';
+				const name = Object.getOwnPropertyDescriptor(constructor.value, 'name');
+				return name && 'value' in name && typeof name.value === 'string' && name.value ? name.value : 'Object';
+			}
+			current = Object.getPrototypeOf(current);
+		}
 	} catch {}
-	return safeClassTag(value);
+	return 'Object';
+}
+
+function remoteHandleCount(value: unknown): number {
+	return value !== null && (typeof value === 'object' || typeof value === 'function' || typeof value === 'symbol') ? 1 : 0;
+}
+
+function safeGetPrototype(value: object): object | null {
+	try { return Object.getPrototypeOf(value) } catch { return null }
 }
 
 function safePropertyNames(value: unknown, enumerable = false): string[] {
@@ -275,14 +319,6 @@ function safePropertyValue(value: object | Function, key: string): { ok: true; v
 		return { ok: true, value: (value as Indexable)[key] };
 	} catch {
 		return { ok: false };
-	}
-}
-
-function safeClassTag(value: unknown): string {
-	try {
-		return Object.prototype.toString.call(value).slice(8, -1);
-	} catch {
-		return 'Object';
 	}
 }
 

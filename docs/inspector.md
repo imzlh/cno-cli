@@ -79,6 +79,13 @@ Remote objects are stored and released by object group. Paused-scope objects
 need to remain valid while execution is paused and be released when the runtime
 resumes.
 
+Runtime.getProperties on built-in context stores follows the prototype chain
+when ownProperties is omitted or false, preserves nearest-property shadowing,
+and returns Symbol descriptors and [[Prototype]] handles. Accessor inspection
+reads descriptors without invoking getters. Results are bounded by the active
+memory tier; a response can contain fewer than 500 descriptors when retaining
+all returned handles would exceed the object-store budget.
+
 When changing pause/resume behavior, check both:
 
 - domain state transitions in `DebuggerDomain`
@@ -210,6 +217,9 @@ Native contexts provide script compilation and global lexical names when an
 application omits those adapters. Compiled scripts execute in their original
 realm, including synchronous runs while paused. JSON-valued call arguments are
 allocated in the selected realm; object-ID arguments retain their exact identity.
+Application supplied contexts own their object and property adapters; those
+adapters should provide equivalent prototype and Symbol descriptors when the
+page realm exposes them.
 
 New contexts and scripts are announced at event-loop checkpoints and before
 pauses. The compile hook records native data only: it does not invoke JS from

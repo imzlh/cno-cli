@@ -4,7 +4,7 @@
 
 import { native } from '../shared/native'
 import { CDPError, CdpErrorCode } from '../shared/errors'
-import type { PropertyDescriptor } from '../shared/cdp'
+import type { GetPropertiesResponse } from '../shared/cdp'
 import type { RpcHandlerTable } from '../transport/main-endpoint'
 import type { Serializer } from './remote-object'
 import type { Evaluator } from './evaluator'
@@ -76,7 +76,7 @@ export function createRpcHandlers(
 						contexts!.assertLive(context)
 						if (contexts!.contextForObject(q.objectId) !== context) {
 							for (const descriptor of [...value.result, ...value.internalProperties ?? []]) {
-								for (const object of [descriptor.value, descriptor.get, descriptor.set]) {
+								for (const object of [descriptor.symbol, descriptor.value, descriptor.get, descriptor.set]) {
 									if (object?.objectId) contexts!.releaseObject(object.objectId)
 								}
 							}
@@ -86,25 +86,11 @@ export function createRpcHandlers(
 					})
 				}
 				contexts!.assertLive(context)
-				return properties as { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] }
+				return properties as GetPropertiesResponse
 			}
 			if (!serializer.has(q.objectId)) throw new CDPError(CdpErrorCode.ServerError, 'Could not find object with given id')
 			const group = q.objectGroup ?? serializer.groupOf(q.objectId) ?? 'runtime'
-			const { result } = serializer.getProperties(q.objectId, group, q.accessorPropertiesOnly)
-			const internalProperties: { name: string; value: unknown }[] = []
-			try {
-				const obj = serializer.resolve(q.objectId)
-				if (obj != null && typeof obj === 'object') {
-					const proto = Object.getPrototypeOf(obj)
-					if (proto != null) {
-						internalProperties.push({
-							name: '[[Prototype]]',
-							value: serializer.serialize(proto, group, { preview: true }),
-						})
-					}
-				}
-			} catch {}
-			return { result, internalProperties }
+			return serializer.getProperties(q.objectId, group, q.accessorPropertiesOnly, q.ownProperties)
 		},
 		queryObjects: (q) => {
 			const group = q.objectGroup ?? serializer.groupOf(q.prototypeObjectId) ?? 'runtime'

@@ -1,5 +1,5 @@
 import { CDPError, CdpErrorCode } from '../shared/errors'
-import type { PropertyDescriptor, RemoteObject } from '../shared/cdp'
+import type { GetPropertiesResponse, PropertyDescriptor, RemoteObject } from '../shared/cdp'
 import type { ContextSelector } from '../shared/rpc-contract'
 import type { ExecutionContextDescription } from '../shared/wire'
 import { native } from '../shared/native'
@@ -22,7 +22,7 @@ export interface InspectorContextAdapter {
     accessorPropertiesOnly?: boolean
     generatePreview?: boolean
     objectGroup?: string
-  }): { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] } | PromiseLike<{ result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] }>
+  }): GetPropertiesResponse | PromiseLike<GetPropertiesResponse>
   callFunctionOn?(functionDeclaration: string, objectId: string | undefined, arguments_: unknown[]): unknown | PromiseLike<unknown>
   awaitPromise?(objectId: string): unknown | PromiseLike<unknown>
   releaseObject?(objectId: string): void | PromiseLike<void>
@@ -72,12 +72,15 @@ class ContextObjectStore {
 		accessorPropertiesOnly?: boolean
 		generatePreview?: boolean
 		objectGroup?: string
-	}): { result: PropertyDescriptor[] } => {
+	}): GetPropertiesResponse => {
 		const local = this.localId(objectId)
 		if (local === null) return { result: [] }
 		const group = options?.objectGroup ?? this.serializer.groupOf(local) ?? 'runtime'
-		const result = this.serializer.getProperties(local, group, options?.accessorPropertiesOnly).result
-		return { result: result.map((descriptor) => this.rewriteDescriptor(descriptor)) }
+		const properties = this.serializer.getProperties(local, group, options?.accessorPropertiesOnly, options?.ownProperties)
+		return {
+			result: properties.result.map((descriptor) => this.rewriteDescriptor(descriptor)),
+			...(properties.internalProperties ? { internalProperties: properties.internalProperties.map((descriptor) => this.rewriteDescriptor(descriptor)) } : {}),
+		}
 	}
 
 	releaseObject = (objectId: string): void => {
@@ -104,6 +107,7 @@ class ContextObjectStore {
 	private rewriteDescriptor(descriptor: PropertyDescriptor): PropertyDescriptor {
 		return {
 			...descriptor,
+			...(descriptor.symbol ? { symbol: this.rewrite(descriptor.symbol) } : {}),
 			...(descriptor.value ? { value: this.rewrite(descriptor.value) } : {}),
 			...(descriptor.get ? { get: this.rewrite(descriptor.get) } : {}),
 			...(descriptor.set ? { set: this.rewrite(descriptor.set) } : {}),
@@ -157,9 +161,10 @@ class ContextObjectNamespace {
 		return object.objectId ? { ...object, objectId: this.prefix + object.objectId } : object
 	}
 
-	private rewriteProperties(properties: { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] }) {
+	private rewriteProperties(properties: GetPropertiesResponse) {
 		const rewrite = (descriptor: PropertyDescriptor): PropertyDescriptor => ({
 			...descriptor,
+			...(descriptor.symbol ? { symbol: this.wrap(descriptor.symbol) } : {}),
 			...(descriptor.value ? { value: this.wrap(descriptor.value) } : {}),
 			...(descriptor.get ? { get: this.wrap(descriptor.get) } : {}),
 			...(descriptor.set ? { set: this.wrap(descriptor.set) } : {}),
@@ -292,11 +297,12 @@ export class InspectorContextRegistry {
         const objectGroup = options?.objectGroup ?? this.groupOf(objectId) ?? 'runtime'
         const operation = this.beginObjectOperation(record, objectGroup)
         let failed = true
-        const publish = (value: { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] }) => {
+        const publish = (value: GetPropertiesResponse) => {
           const missing = owned && this.contextForObject(objectId) !== record
           if (!this.isLive(record) || operation.releasing || missing) {
             const objects = new Set<string>()
             const collect = (descriptor: PropertyDescriptor): void => {
+              if (descriptor.symbol?.objectId) objects.add(descriptor.symbol.objectId)
               if (descriptor.value?.objectId) objects.add(descriptor.value.objectId)
               if (descriptor.get?.objectId) objects.add(descriptor.get.objectId)
               if (descriptor.set?.objectId) objects.add(descriptor.set.objectId)
@@ -550,11 +556,12 @@ export class InspectorContextRegistry {
 
   trackProperties(
     context: InspectorContextRecord,
-    properties: { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] },
+    properties: GetPropertiesResponse,
     objectGroup = 'runtime',
-  ): { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] } {
+  ): GetPropertiesResponse {
     this.assertObjectGroup(context, objectGroup)
     const track = (descriptor: PropertyDescriptor): void => {
+      if (descriptor.symbol) this.trackObject(context, descriptor.symbol, objectGroup)
       if (descriptor.value) this.trackObject(context, descriptor.value, objectGroup)
       if (descriptor.get) this.trackObject(context, descriptor.get, objectGroup)
       if (descriptor.set) this.trackObject(context, descriptor.set, objectGroup)

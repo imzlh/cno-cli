@@ -189,9 +189,14 @@ Deno.test('cdp memory: counters track returned properties and retained stream pr
     const remote = serializer.serialize(properties, 'accessors');
     const request = { objectId: remote.objectId!, accessorPropertiesOnly: true };
     const selected = handlers.getProperties!(request) as ReturnType<Serializer['getProperties']>;
-    deepStrictEqual(selected.result.map(property => property.name), ['computed', 'assigned']);
+    deepStrictEqual(selected.result.map(property => property.name), ['computed', 'assigned', 'inert']);
     strictEqual(serializer.resolve(selected.result[0].get!.objectId!), getValue);
     strictEqual(serializer.resolve(selected.result[1].set!.objectId!), setValue);
+    strictEqual(selected.result[0].set!.type, 'undefined');
+    strictEqual(selected.result[1].get!.type, 'undefined');
+    strictEqual(selected.result[2].get!.type, 'undefined');
+    strictEqual(selected.result[2].set!.type, 'undefined');
+    strictEqual(selected.internalProperties, undefined);
     strictEqual(metadataReads, 0);
     strictEqual(getterCalls, 0);
     deepStrictEqual(serializer.memoryUsage(), { objectCount: 3, objectGroupCount: 1 });
@@ -202,12 +207,47 @@ Deno.test('cdp memory: counters track returned properties and retained stream pr
         && error.message === 'Could not find object with given id');
 
     const ordinary = serializer.serialize({ child: properties.data0, empty: undefined }, 'ordinary');
-    const all = handlers.getProperties!({ objectId: ordinary.objectId!, accessorPropertiesOnly: false }) as ReturnType<Serializer['getProperties']>;
+    const all = handlers.getProperties!({ objectId: ordinary.objectId!, ownProperties: true, accessorPropertiesOnly: false }) as ReturnType<Serializer['getProperties']>;
     deepStrictEqual(all.result.map(property => property.name), ['child', 'empty']);
     strictEqual(serializer.resolve(all.result[0].value!.objectId!), properties.data0);
     strictEqual(all.result[1].value!.type, 'undefined');
-    ok(metadataReads > 0);
+    strictEqual(serializer.resolve(all.internalProperties![0].value!.objectId!), Object.prototype);
+    strictEqual(metadataReads, 0, 'property inspection must not invoke constructor getters');
     serializer.releaseGroup('ordinary');
+    deepStrictEqual(serializer.memoryUsage(), { objectCount: 0, objectGroupCount: 0 });
+
+    const symbol = Symbol('shared');
+    const ownSymbol = Symbol('shared');
+    const root = Object.create(null);
+    Object.defineProperties(root, {
+        hidden: { get: getValue },
+        inherited: { value: 7, enumerable: true },
+        inert: { get: undefined, set: undefined },
+    });
+    root[symbol] = 'shadowed symbol';
+    const prototype = Object.create(root);
+    Object.defineProperty(prototype, 'hidden', { value: 'shadowed accessor' });
+    const target = Object.create(prototype);
+    Object.defineProperty(target, 'own', { value: 42, writable: false });
+    target[symbol] = 'nearest symbol';
+    target[ownSymbol] = 'other symbol';
+    const inherited = serializer.serialize(target, 'inheritance');
+    const inheritedProperties = handlers.getProperties!({ objectId: inherited.objectId! }) as ReturnType<Serializer['getProperties']>;
+    const named = inheritedProperties.result.filter(property => !property.symbol);
+    deepStrictEqual(named.map(property => [property.name, property.isOwn]), [
+        ['own', true], ['hidden', false], ['inherited', false], ['inert', false],
+    ]);
+    strictEqual(named[0].writable, false);
+    const symbols = inheritedProperties.result.filter(property => property.symbol);
+    strictEqual(symbols.length, 2);
+    deepStrictEqual(symbols.map(property => serializer.resolve(property.symbol!.objectId!)), [symbol, ownSymbol]);
+    deepStrictEqual(symbols.map(property => property.value!.value), ['nearest symbol', 'other symbol']);
+    strictEqual(serializer.resolve(inheritedProperties.internalProperties![0].value!.objectId!), prototype);
+    const accessorProperties = handlers.getProperties!({ objectId: inherited.objectId!, accessorPropertiesOnly: true }) as ReturnType<Serializer['getProperties']>;
+    deepStrictEqual(accessorProperties.result.map(property => property.name), ['inert']);
+    strictEqual(accessorProperties.internalProperties, undefined);
+    strictEqual(getterCalls, 0);
+    serializer.releaseGroup('inheritance');
     deepStrictEqual(serializer.memoryUsage(), { objectCount: 0, objectGroupCount: 0 });
 
     const manyAccessors = Object.create(null);
@@ -223,6 +263,26 @@ Deno.test('cdp memory: counters track returned properties and retained stream pr
     deepStrictEqual(serializer.memoryUsage(), { objectCount: 501, objectGroupCount: 1 });
     serializer.releaseGroup('capped');
     deepStrictEqual(serializer.memoryUsage(), { objectCount: 0, objectGroupCount: 0 });
+
+    const bounded = new Serializer();
+    for (let index = 0; index < 9000; index++) bounded.add({ index }, 'filler');
+    const symbolTarget = Object.create(null);
+    for (let index = 0; index < 500; index++) {
+        const key = Symbol('bounded-' + index);
+        Object.defineProperty(symbolTarget, key, { get() { return index; }, set(_value) {} });
+    }
+    const symbolRoot = bounded.serialize(symbolTarget, 'bounded');
+    const boundedProperties = bounded.getProperties(symbolRoot.objectId!, 'bounded', true);
+    ok(boundedProperties.result.length > 0 && boundedProperties.result.length < 500);
+    for (const property of boundedProperties.result) {
+        ok(property.symbol?.objectId && bounded.has(property.symbol.objectId));
+        ok(property.get?.objectId && bounded.has(property.get.objectId));
+        ok(property.set?.objectId && bounded.has(property.set.objectId));
+    }
+    ok(bounded.has(symbolRoot.objectId!));
+    bounded.releaseGroup('bounded');
+    bounded.releaseGroup('filler');
+    deepStrictEqual(bounded.memoryUsage(), { objectCount: 0, objectGroupCount: 0 });
 });
 
 Deno.test('cdp memory: heap total reports allocated memory instead of an unlimited heap limit', () => {
