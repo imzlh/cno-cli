@@ -1,5 +1,14 @@
 # TODO
 
+## Maintenance update (2026-12-31)
+
+- POSIX pool workers now publish the interrupt target before releasing the
+  dequeue lock. A failed queued cancellation can no longer race a missing
+  active thread during Worker teardown. The Linux regression stops the worker
+  at unlock and requires a single interrupt attempt; the old code fails there.
+  Nine native tests pass three serial runs each, both staged Worker and FsFile
+  files pass, and 10 focused CI checks pass locally on Alpine/musl.
+
 ## Maintenance update (2026-12-30)
 
 - Worker pipes now notify terminal closure after queued messages for resets,
