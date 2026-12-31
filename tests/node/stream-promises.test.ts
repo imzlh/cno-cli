@@ -250,22 +250,16 @@ Deno.test('stream.promises: pipeline preserves failures when destroy only emits 
     }
 });
 
-Deno.test('stream.promises: finished resolves for writable finish', async () => {
-    const stream = new PassThrough();
-    // finished() on a Duplex waits for BOTH sides by default, so an unread
-    // readable half would keep the promise pending forever (verified against
-    // Node v24). Scope the wait to the writable side.
-    const done = finished(stream, { readable: false });
-    stream.end('payload');
-    await done;
-});
-
-Deno.test('stream.promises: finished rejects on stream error', async () => {
+Deno.test('stream.promises: writable-only completion is independent of a later readable error', async () => {
     const stream = new PassThrough();
     const reason = new Error('finish-error');
-    const rejected = rejects(finished(stream), (error: unknown) => error === reason);
+    const both = finished(stream);
+    const written = finished(stream, { readable: false });
+    stream.end('payload');
+    await withTimeout(written);
+    strictEqual(stream.readableEnded, false);
     stream.destroy(reason);
-    await rejected;
+    await rejects(withTimeout(both), error => error === reason);
 });
 
 Deno.test('stream.promises: finished supports Web ReadableStream through both imports', async () => {
