@@ -29,6 +29,7 @@ function fixture(platform = 'linux') {
         text: { Decoder: TextDecoder },
         fs: {},
         asyncfs: {},
+        evbus: { get: () => undefined },
         engine: {
             encodeString(input) {
                 assert.ok(input.isWellFormed(), 'the native encoder must receive sanitized text');

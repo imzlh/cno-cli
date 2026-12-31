@@ -1,130 +1,107 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { withTimeout } from '../_helpers/timeout.ts';
 
-Deno.test('webapi upstream: FileReader reads Blob text with ordered events and rejects concurrent reads', async () => {
-    await new Promise<void>((resolve) => {
-        const reader = new FileReader();
-        strictEqual(reader.readyState, FileReader.EMPTY);
-        const calls: string[] = [];
-
-        reader.addEventListener('loadstart', () => calls.push('listener-loadstart'));
-        reader.addEventListener('progress', (event) => {
-            strictEqual(reader.readyState, FileReader.LOADING);
-            strictEqual((event as ProgressEvent).lengthComputable, true);
-            calls.push('listener-progress');
-        });
-        reader.addEventListener('load', () => calls.push('listener-load'));
-        reader.addEventListener('loadend', () => calls.push('listener-loadend-1'));
-        reader.onloadend = (event) => {
-            calls.push('onloadend');
-            strictEqual(reader.readyState, FileReader.DONE);
-            strictEqual(reader.result, 'Hello World');
-            strictEqual(event.lengthComputable, true);
-        };
-        reader.addEventListener('loadend', () => {
-            calls.push('listener-loadend-2');
-            deepStrictEqual(calls, [
-                'listener-loadstart',
-                'listener-progress',
-                'listener-load',
-                'listener-loadend-1',
-                'onloadend',
-                'listener-loadend-2',
-            ]);
-            resolve();
-        });
-
-        reader.readAsText(new Blob(['Hello World']));
-        throws(() => reader.readAsText(new Blob(['second'])), /InvalidStateError/);
-    });
-});
-
-Deno.test('webapi upstream: FileReader skips first loadend when load starts another read', async () => {
+Deno.test('FileReader: event attributes keep their registration position when replaced or cleared', async () => {
     const reader = new FileReader();
-    await new Promise<void>((resolve) => {
-        const seen: string[] = [];
-
-        reader.onload = () => {
-            seen.push(String(reader.result));
-            if (reader.result === 'First load') {
-                reader.readAsText(new Blob(['Second load']));
-            }
-        };
-        reader.onloadend = () => {
-            deepStrictEqual(seen, ['First load', 'Second load']);
-            strictEqual(reader.result, 'Second load');
-            resolve();
-        };
-
-        reader.readAsText(new Blob(['First load']));
-    });
+    const events: Array<[string, number]> = [];
+    const calls: string[] = [];
+    for (const name of ['loadstart', 'progress', 'load', 'loadend']) {
+        reader.addEventListener(name, event => events.push([name, (event as ProgressEvent).loaded]));
+    }
+    reader.onload = () => calls.push('old');
+    reader.addEventListener('load', () => calls.push('listener'));
+    reader.onload = null;
+    reader.onload = () => calls.push('new');
+    const finished = Promise.withResolvers<void>();
+    reader.onloadend = () => finished.resolve();
+    reader.readAsText(new Blob(['Hello World']));
+    throws(() => reader.readAsText(new Blob(['second'])), { name: 'InvalidStateError' });
+    await withTimeout(finished.promise, 1000, 'FileReader completion');
+    deepStrictEqual(calls, ['new', 'listener']);
+    deepStrictEqual(events, [['loadstart', 0], ['progress', 11], ['load', 11], ['loadend', 11]]);
+    strictEqual(reader.result, 'Hello World');
+    strictEqual(reader.readyState, FileReader.DONE);
+    reader.abort();
+    strictEqual(reader.result, null);
 });
 
-Deno.test('webapi upstream: FileReader reads ArrayBuffer and data URL', async () => {
-    await new Promise<void>((resolve) => {
+Deno.test('FileReader: each representation uses Blob bytes and text keeps the Web encoding labels', async () => {
+    const blob = new Blob([Uint8Array.of(0, 65, 255)], { type: 'application/test' });
+    const cases = [
+        ['readAsArrayBuffer', undefined, Uint8Array.of(0, 65, 255)],
+        ['readAsBinaryString', undefined, '\x00A\xff'],
+        ['readAsDataURL', undefined, 'data:application/test;base64,AEH/'],
+        ['readAsText', undefined, '\x00A�'],
+        ['readAsText', 'latin1', '\x00Aÿ'],
+    ] as const;
+    for (const [method, encoding, expected] of cases) {
         const reader = new FileReader();
-        reader.onloadend = () => {
+        const finished = Promise.withResolvers<void>();
+        reader.onloadend = () => finished.resolve();
+        Reflect.apply(reader[method], reader, [blob, encoding]);
+        await withTimeout(finished.promise, 1000, method);
+        strictEqual(reader.error, null);
+        if (expected instanceof Uint8Array) {
             ok(reader.result instanceof ArrayBuffer);
-            strictEqual(new TextDecoder().decode(reader.result), 'Hello World');
-            resolve();
-        };
-        reader.readAsArrayBuffer(new Blob(['Hello World']));
-    });
-
-    await new Promise<void>((resolve) => {
-        const reader = new FileReader();
-        reader.onloadend = (event) => {
-            strictEqual(reader.result, 'data:application/octet-stream;base64,SGVsbG8gV29ybGQ=');
-            strictEqual(event.lengthComputable, true);
-            resolve();
-        };
-        reader.readAsDataURL(new Blob(['Hello World']));
-    });
+            deepStrictEqual(new Uint8Array(reader.result), expected);
+        } else strictEqual(reader.result, expected);
+    }
 });
 
-Deno.test('webapi upstream: FileReader reads binary string', async () => {
-    await new Promise<void>((resolve) => {
+Deno.test('FileReader: reentrant reads suppress the previous loadend', async () => {
+    const failure = new DOMException('file unavailable', 'NotFoundError');
+    class FailedBlob extends Blob {
+        async arrayBuffer(): Promise<ArrayBuffer> { throw failure; }
+    }
+    for (const event of ['load', 'abort', 'error'] as const) {
         const reader = new FileReader();
-        reader.onloadend = () => {
-            strictEqual(reader.result, '\x00A\xff');
-            resolve();
-        };
-        reader.readAsBinaryString(new Blob([new Uint8Array([0, 65, 255])]));
-    });
+        const results: Array<string | ArrayBuffer | null> = [];
+        const ends: Array<string | ArrayBuffer | null> = [];
+        const finished = Promise.withResolvers<void>();
+        reader.addEventListener(event, () => {
+            if (reader.result === 'second') return;
+            if (event === 'error') strictEqual(reader.error, failure);
+            results.push(reader.result);
+            reader.readAsText(new Blob(['second']));
+        });
+        reader.onloadend = () => { ends.push(reader.result); finished.resolve(); };
+        reader.readAsText(event === 'error' ? new FailedBlob() : new Blob(['first']));
+        if (event === 'abort') reader.abort();
+        await withTimeout(finished.promise, 1000, event + ' reentry');
+        deepStrictEqual(results, [event === 'load' ? 'first' : null]);
+        deepStrictEqual(ends, ['second']);
+        strictEqual(reader.readyState, FileReader.DONE);
+        strictEqual(reader.error, null);
+    }
 });
 
-Deno.test('webapi upstream: FileReader abort before read is a no-op', async () => {
+Deno.test('FileReader: abort is silent before reading and prevents stale completion', async () => {
     const reader = new FileReader();
-    let fired = false;
-    reader.onabort = () => { fired = true; };
-    reader.onloadend = () => { fired = true; };
-
+    const events: string[] = [];
+    for (const name of ['load', 'abort', 'loadend']) reader.addEventListener(name, () => events.push(name));
     reader.abort();
     strictEqual(reader.readyState, FileReader.EMPTY);
     strictEqual(reader.result, null);
     strictEqual(reader.error, null);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    strictEqual(fired, false);
-});
-
-Deno.test('webapi upstream: FileReader abort cancels load and emits abort loadend', async () => {
-    await new Promise<void>((resolve) => {
-        const reader = new FileReader();
-        const calls: string[] = [];
-
-        reader.onload = () => calls.push('load');
-        reader.onabort = () => calls.push('abort');
-        reader.onloadend = (event) => {
-            calls.push('loadend');
-            deepStrictEqual(calls, ['abort', 'loadend']);
-            strictEqual(reader.readyState, FileReader.DONE);
-            strictEqual(reader.result, null);
-            strictEqual(event.lengthComputable, false);
-            resolve();
-        };
-
-        reader.readAsDataURL(new Blob(['Hello World']));
-        reader.abort();
-    });
+    deepStrictEqual(events, []);
+    const requested = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<ArrayBuffer>();
+    class DeferredBlob extends Blob {
+        arrayBuffer(): Promise<ArrayBuffer> { requested.resolve(); return pending.promise; }
+    }
+    reader.readAsDataURL(new DeferredBlob());
+    await withTimeout(requested.promise, 1000, 'FileReader starts reading');
+    reader.abort();
+    deepStrictEqual(events, ['abort', 'loadend']);
+    strictEqual(reader.result, null);
+    strictEqual(reader.readyState, FileReader.DONE);
+    pending.resolve(Uint8Array.of(65).buffer);
+    const finished = Promise.withResolvers<void>();
+    reader.onloadend = () => finished.resolve();
+    reader.readAsText(new Blob(['next']));
+    await withTimeout(finished.promise, 1000, 'FileReader after abort');
+    deepStrictEqual(events, ['abort', 'loadend', 'load', 'loadend']);
+    strictEqual(reader.result, 'next');
 });
 
 Deno.test('webapi upstream: ImageData constructs unorm8 data with defaults', () => {
