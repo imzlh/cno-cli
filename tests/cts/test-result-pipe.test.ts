@@ -152,36 +152,32 @@ Deno.test({ name: 'test runner preserves child reports and validates natural exi
 
 Deno.test('test discovery preserves extension scope and honors cno-host false markers', async () => {
     await withTempDir('test-host-marker', async (root) => {
-        const skipped = join(root, 'node_only.test.ts');
-        const bomSkipped = join(root, 'bom_node_only.test.ts');
-        const discovered = join(root, 'portable.test.ts');
-        const exactBoundary = join(root, 'exact_boundary.test.ts');
-        const bomExactBoundary = join(root, 'bom_exact_boundary.test.ts');
-        const bomBeyondBoundary = join(root, 'bom_beyond_boundary.test.ts');
-        const lateMarker = join(root, 'late_marker.test.ts');
-        const markerWithSuffix = join(root, 'marker_suffix.test.ts');
-        const newlineBoundary = join(root, 'newline_boundary.test.ts');
-        const continuedBoundary = join(root, 'continued_boundary.test.ts');
-        const explicitMjs = join(root, 'node_host.test.mjs');
         const marker = '// @cno-host: false';
-        const boundaryPrefix = ' '.repeat(1024 - marker.length);
-        const bomBoundaryPrefix = ' '.repeat(1024 - 3 - marker.length);
-        await Deno.writeTextFile(skipped, '// @cno-host: false\nthrow new Error("node host only");\n');
-        await Deno.writeTextFile(bomSkipped, '\uFEFF// @cno-host: false\nthrow new Error("BOM_HOST_MARKER_FILE_WAS_RUN");\n');
-        await Deno.writeTextFile(discovered, '// @cno-host: true\nDeno.test("portable", () => {});\n');
-        await Deno.writeTextFile(exactBoundary, boundaryPrefix + marker);
-        await Deno.writeTextFile(bomExactBoundary, `\uFEFF${bomBoundaryPrefix}${marker}`);
-        await Deno.writeTextFile(bomBeyondBoundary, `\uFEFF ${bomBoundaryPrefix}${marker}`);
-        await Deno.writeTextFile(newlineBoundary, `${boundaryPrefix}${marker}\n`);
-        await Deno.writeTextFile(lateMarker, `${' '.repeat(1024)}\n// @cno-host: false\n`);
-        await Deno.writeTextFile(markerWithSuffix, '// @cno-host: false for now\n');
-        await Deno.writeTextFile(continuedBoundary, `${boundaryPrefix}${marker} for now\n`);
-        await Deno.writeTextFile(explicitMjs, 'throw new Error("explicit node host test");\n');
-
-        deepStrictEqual(collectTests([root]), [bomBeyondBoundary, continuedBoundary, lateMarker, markerWithSuffix, discovered].map(posix));
-        deepStrictEqual(collectTests([skipped]), [posix(skipped)]);
-        deepStrictEqual(collectTests([bomSkipped]), [posix(bomSkipped)]);
-        deepStrictEqual(collectTests([explicitMjs]), [posix(explicitMjs)]);
+        const boundary = marker.padStart(1024);
+        const bomBoundary = '\uFEFF' + marker.padStart(1021);
+        const included = {
+            'bom_beyond_boundary.test.ts': '\uFEFF ' + marker.padStart(1021),
+            'continued_boundary.test.ts': boundary + ' for now\n',
+            'late_marker.test.ts': ' '.repeat(1024) + '\n' + marker,
+            'marker_suffix.test.ts': marker + ' for now\n',
+            'portable.test.ts': '// @cno-host: true\n',
+        };
+        const explicit = {
+            'node_only.test.ts': marker + '\n',
+            'bom_node_only.test.ts': '\uFEFF' + marker + '\n',
+            'exact_boundary.test.ts': boundary,
+            'bom_exact_boundary.test.ts': bomBoundary,
+            'newline_boundary.test.ts': boundary + '\n',
+            'node_host.test.mjs': '',
+        };
+        for (const [name, source] of Object.entries({ ...included, ...explicit })) {
+            await Deno.writeTextFile(join(root, name), source);
+        }
+        const paths = (names: string[]) => names.map(name => posix(join(root, name)));
+        const discovered = paths(Object.keys(included));
+        const named = paths(Object.keys(explicit));
+        deepStrictEqual(collectTests([root]), discovered);
+        deepStrictEqual(collectTests([root, ...named, root, ...named]), [...discovered, ...named]);
     });
 });
 
@@ -222,14 +218,20 @@ Deno.test('test discovery excludes repeated paths and glob patterns', async () =
                 else throw error;
             }
             if (linked) {
-                deepStrictEqual(collectTests([skipDir], [skipAlias]), []);
+                const aliased = join(skipAlias, 'throws.test.ts');
+                deepStrictEqual(collectTests([skipAlias, skipDir, skip]), [posix(aliased)]);
                 deepStrictEqual(collectTests([skipAlias], [skipDir]), []);
-                deepStrictEqual(collectTests([skipDir], ['skip-alias/*.test.ts']), []);
-                deepStrictEqual(collectTests([skipDir], [join(skipAlias, '*.test.ts')]), []);
-                deepStrictEqual(collectTests([skipDir], ['skip-alias/**']), []);
-                deepStrictEqual(collectTests([root], ['skip-alias/*.test.ts']), [keep, deep, slow, similar].map(posix));
-                deepStrictEqual(collectTests([root], [join(skipAlias, '*.test.ts')]), [keep, deep, slow, similar].map(posix));
-                deepStrictEqual(collectTests([root], ['skip-alias/**']), [keep, deep, slow, similar].map(posix));
+                for (const pattern of [skipAlias, 'skip-alias/*.test.ts', join(skipAlias, '*.test.ts'), 'skip-alias/**']) {
+                    deepStrictEqual(collectTests([skipDir], [pattern]), []);
+                    deepStrictEqual(collectTests([root], [pattern]), [keep, deep, slow, similar].map(posix));
+                }
+                if (Deno.build.os !== 'windows') {
+                    const shortcut = join(root, 'alias.test.ts');
+                    await Deno.symlink(skip, shortcut);
+                    await Deno.symlink(root, join(nestedDir, 'parent'));
+                    deepStrictEqual(collectTests([root, skip]), [shortcut, keep, deep, slow, similar].map(posix));
+                    deepStrictEqual(collectTests([root], [shortcut]), [keep, deep, slow, similar].map(posix));
+                }
             }
 
             const outside = join(root, '..', `${root.split(/[\\/]/).pop()}-outside`);

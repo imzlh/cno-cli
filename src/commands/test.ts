@@ -68,11 +68,14 @@ function isCnoHostTest(path: string, bytes: Uint8Array): boolean {
         fd = fs.open(path, 'r');
         let count = 0;
         while (count < bytes.byteLength) {
-            const read = fs.read(fd, bytes.subarray(count));
+            const read = fs.read(fd, count ? bytes.subarray(count) : bytes);
             if (read <= 0) break;
             count += read;
         }
-        let header = engine.decodeString(bytes.subarray(0, Math.min(count, HOST_MARKER_BYTES)));
+        const end = Math.min(count, HOST_MARKER_BYTES);
+        const marker = bytes.indexOf(0x40);
+        if (marker < 0 || marker >= end) return true;
+        let header = engine.decodeString(bytes.subarray(0, end));
         if (header.startsWith('\uFEFF')) header = header.slice(1);
         // Prevent the probe boundary from masquerading as the end of a marker line.
         if (count > HOST_MARKER_BYTES) {
@@ -134,8 +137,8 @@ export async function settleChild(
     return waitWithin(exit, delays[2]);
 }
 
-function realPath(path: string): string {
-    try { return normalizePath(fs.realpath(path)); } catch { return normalizePath(path); }
+function tryRealPath(path: string): string | undefined {
+    try { return normalizePath(fs.realpath(path)); } catch { return undefined; }
 }
 
 function globSource(pattern: string): string {
@@ -183,7 +186,7 @@ function compileExclusions(patterns: string[], base: string): RegExp[] {
             prefix = normalizePath(joinPaths(base, prefix));
         }
         const suffix = wildcard < 0 ? '' : globSource(normalized.slice(split + 1));
-        for (const target of new Set([prefix, realPath(prefix)])) {
+        for (const target of new Set([prefix, tryRealPath(prefix) ?? prefix])) {
             const source = suffix ? escapeRegExp(joinPaths(target, '/')) + suffix : escapeRegExp(target);
             const boundary = !suffix && target.endsWith('/') ? '' : '(?:/|$)';
             matchers.push(new RegExp('^' + source + boundary, isWindows ? 'i' : ''));
@@ -201,19 +204,7 @@ function isBunTestSource(path: string, config: Partial<ConfigOptions>): boolean 
 export function collectTests(rawPaths: string[], excludePatterns: string[] = [], bun?: TestInvocation['bun']): string[] {
     const posixCwd = cwd();
     const exclusions = compileExclusions(excludePatterns, posixCwd);
-    const ignores = bun?.exclude.map(compileGlobPattern);
-    const identity = (path: string, root = false): string | undefined => {
-        if (!root && ignores?.length) {
-            const relative = relativePath(posixCwd, path) ?? path;
-            if (ignores.some(pattern => pattern.match(relative, true))) return;
-        }
-        const real = realPath(path);
-        if (exclusions.length) {
-            const lexical = normalizePath(path);
-            if (exclusions.some(pattern => pattern.test(lexical) || (real !== lexical && pattern.test(real)))) return;
-        }
-        return isWindows ? real.toLowerCase() : real;
-    };
+    const ignores = bun?.exclude.map(compileGlobPattern) ?? [];
     const explicit = !bun || rawPaths.some(path => isAbsolute(path) || /^\.{1,2}[/\\]/.test(path));
     const filters = explicit ? [] : rawPaths.map(toPosixPath);
     const roots = explicit && rawPaths.length
@@ -226,58 +217,12 @@ export function collectTests(rawPaths: string[], excludePatterns: string[] = [],
 
     const header = new Uint8Array(HOST_MARKER_BYTES + 1);
     const testFile = bun ? BUN_TEST_RE : DENO_TEST_RE;
+    const isCandidate = ({ isFile, name }: CModuleFS.DirEnt) => isFile ? testFile.test(name) : !!bun || !SKIP_DIRS.has(name);
+    const visited = new Set<string>();
     const seen = new Set<string>();
     const out: string[] = [];
-    const push = (file: string, explicit: boolean): void => {
-        if (bun && !isBunTestSource(file, bun.config)) return;
-        if (filters.length) {
-            const relative = relativePath(posixCwd, file) ?? file;
-            if (!filters.some(pattern => relative.includes(pattern))) return;
-        }
-        const key = identity(file);
-        if (key === undefined || seen.has(key)) return;
-        if (!explicit && !isCnoHostTest(file, header)) return;
-        seen.add(key);
-        out.push(file);
-    };
-    const walk = (root: string): void => {
-        const visited = new Set<string>();
-        type Entry = { path: string; directory: boolean };
-        const pending: Queue<Entry> | Entry[] = bun ? new Queue() : [];
-        pending.push({ path: root, directory: true });
-        while (pending.length) {
-            const item = pending instanceof Queue ? pending.shift()! : pending.pop()!;
-            if (!item.directory) {
-                push(item.path, false);
-                continue;
-            }
-            const key = identity(item.path, item.path === root);
-            if (key === undefined || visited.has(key)) continue;
-            visited.add(key);
-            let entries: CModuleFS.DirEnt[];
-            try {
-                entries = fs.readdir(item.path, true);
-            } catch (error) {
-                if (isNotFound(error)) continue;
-                throw error;
-            }
-            entries.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
-            if (!bun) entries.reverse();
-            for (const entry of entries) {
-                const { name } = entry;
-                if (!bun && SKIP_DIRS.has(name)) continue;
-                if (entry.isFile && !testFile.test(name)) continue;
-                const path = joinPaths(item.path, name);
-                const stat = entry.isFile || entry.isDirectory ? entry : statOrNull(path);
-                if (stat?.isDirectory) {
-                    if (bun && (name.startsWith('.') || name.toLowerCase() === 'node_modules')) continue;
-                    pending.push({ path, directory: true });
-                } else if (stat?.isFile && testFile.test(name)) {
-                    pending.push({ path, directory: false });
-                }
-            }
-        }
-    };
+    type Entry = { path: string; isFile: boolean; canonical?: string };
+    const pending: Queue<Entry> | Entry[] = bun ? new Queue() : [];
     for (const root of roots) {
         const stat = statOrNull(root);
         if (!stat && bun && roots.length === 1) {
@@ -286,10 +231,55 @@ export function collectTests(rawPaths: string[], excludePatterns: string[] = [],
                 : `error: Failed to scan non-existent root directory for tests: "${root}"`);
             throw new CliExit(1);
         }
-        if (stat?.isFile) {
-            push(root, true);
-        } else if (stat?.isDirectory) {
-            walk(root);
+        if (!stat?.isFile && !stat?.isDirectory) continue;
+        visited.clear();
+        pending.push({ path: root, isFile: stat.isFile });
+        while (pending.length) {
+            const { path, isFile, canonical } = pending instanceof Queue ? pending.shift()! : pending.pop()!;
+            if (isFile && bun && !isBunTestSource(path, bun.config)) continue;
+            if ((isFile && filters.length) || (ignores.length && (isFile || path !== root))) {
+                const relative = relativePath(posixCwd, path) ?? path;
+                if (isFile && filters.length && !filters.some(pattern => relative.includes(pattern))) continue;
+                if (ignores.some(pattern => pattern.match(relative, true))) continue;
+            }
+            const resolved = canonical ?? tryRealPath(path);
+            const real = resolved ?? normalizePath(path);
+            if (exclusions.length) {
+                const lexical = real === path ? path : normalizePath(path);
+                if (exclusions.some(pattern => pattern.test(lexical) || (real !== lexical && pattern.test(real)))) continue;
+            }
+            const key = isWindows ? real.toLowerCase() : real;
+            if (isFile) {
+                if (seen.has(key) || (path !== root && !isCnoHostTest(path, header))) continue;
+                seen.add(key);
+                out.push(path);
+                continue;
+            }
+            if (visited.has(key)) continue;
+            visited.add(key);
+            let entries: CModuleFS.DirEnt[];
+            try {
+                entries = fs.readdir(path, true).filter(isCandidate);
+            } catch (error) {
+                if (isNotFound(error)) continue;
+                throw error;
+            }
+            entries.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
+            if (!bun) entries.reverse();
+            for (const entry of entries) {
+                const { name } = entry;
+                const child = joinPaths(path, name);
+                const known = entry.isFile || entry.isDirectory;
+                const info = known ? entry : statOrNull(child);
+                if (info?.isDirectory) {
+                    if (bun && (name.startsWith('.') || name.toLowerCase() === 'node_modules')) continue;
+                } else if (!info?.isFile || (!known && !testFile.test(name))) continue;
+                let childReal: string | undefined;
+                if (known && resolved && !name.includes('\\')) {
+                    childReal = resolved === path ? child : joinPaths(resolved, name);
+                }
+                pending.push({ path: child, isFile: info.isFile, canonical: childReal });
+            }
         }
     }
     return out;
