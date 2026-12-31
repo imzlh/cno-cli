@@ -123,15 +123,26 @@ Deno.test('stream helpers: some/every/find results without a match', async () =>
     strictEqual(await Readable.from([]).find(() => true), undefined);
 });
 
-Deno.test('stream helpers: throwing and rejecting mappers destroy the source', async () => {
-    for (const mapper of [
-        (value: unknown) => { if (value === 2) throw new Error('boom'); return value; },
-        async (value: unknown) => { if (value === 2) throw new Error('boom'); return value; },
-    ]) {
-        const src = Readable.from([1, 2, 3]);
-        await rejects(() => src.map(mapper).toArray(), (error: Error) => error.message === 'boom');
+Deno.test('stream helpers: concurrent mapper failures follow input order and destroy the source', async () => {
+    for (const sync of [true, false]) {
+        const source = Readable.from([1, 2, 3]);
+        const head = Promise.withResolvers<number>();
+        Object.defineProperty(head.promise, 'then', { value: () => { throw new Error('unexpected then'); } });
+        const failure = new Error('boom');
+        const seen: unknown[] = [];
+        const mapped = source.map(value => {
+            if (value === 1) return head.promise;
+            setImmediate(() => head.resolve(1));
+            if (sync) throw failure;
+            return Promise.reject(failure);
+        }, { concurrency: 2, highWaterMark: 0 });
+        const consume = async () => {
+            for await (const chunk of mapped) seen.push(chunk);
+        };
+        await rejects(withTimeout(consume()), error => error === failure);
         await tick();
-        strictEqual(src.destroyed, true);
+        deepStrictEqual(seen, [1]);
+        strictEqual(source.destroyed, true);
     }
 });
 
