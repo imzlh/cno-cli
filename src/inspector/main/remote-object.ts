@@ -244,6 +244,23 @@ export class Serializer {
 		}
 		return response;
 	}
+
+	queryObjects(prototypeObjectId: string, group = 'runtime'): RemoteObject {
+		const prototype = this.resolve(prototypeObjectId);
+		if (prototype === undefined || prototype === null
+			|| (typeof prototype !== 'object' && typeof prototype !== 'function')) {
+			throw new Error('Could not find object with given prototype id');
+		}
+		const objects: unknown[] = [];
+		for (const entry of this.store.values()) {
+			const value = entry.value;
+			if (value === null || (typeof value !== 'object' && typeof value !== 'function')) continue;
+			try {
+				if (Object.getPrototypeOf(value) === prototype) objects.push(value);
+			} catch {}
+		}
+		return this.serialize(objects, group, { preview: true });
+	}
 }
 
 type PropertyDescriptorRaw = TypedPropertyDescriptor<unknown> & { value?: unknown; writable?: boolean };

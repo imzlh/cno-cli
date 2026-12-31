@@ -4,7 +4,7 @@
 
 import { native } from '../shared/native'
 import { CDPError, CdpErrorCode } from '../shared/errors'
-import type { GetPropertiesResponse } from '../shared/cdp'
+import type { GetPropertiesResponse, RemoteObject } from '../shared/cdp'
 import type { RpcHandlerTable } from '../transport/main-endpoint'
 import type { Serializer } from './remote-object'
 import type { Evaluator } from './evaluator'
@@ -93,8 +93,25 @@ export function createRpcHandlers(
 			return serializer.getProperties(q.objectId, group, q.accessorPropertiesOnly, q.ownProperties)
 		},
 		queryObjects: (q) => {
-			const group = q.objectGroup ?? serializer.groupOf(q.prototypeObjectId) ?? 'runtime'
-			return { objects: serializer.serialize([], group, { preview: true }) }
+			const context = contexts?.contextForObject(q.prototypeObjectId)
+			const group = q.objectGroup ?? contexts?.groupOf(q.prototypeObjectId) ?? serializer.groupOf(q.prototypeObjectId) ?? 'runtime'
+			if (context) {
+				const registry = contexts!
+				if (!context.queryObjects) throw new CDPError(CdpErrorCode.ServerError, 'queryObjects is not supported by this execution context')
+				const result = context.queryObjects(q.prototypeObjectId, group)
+				const publish = (object: RemoteObject) => {
+					registry.assertLive(context)
+					return { objects: registry.trackObject(context, object, group) }
+				}
+				return result && typeof result === 'object' && typeof Reflect.get(result, 'then') === 'function'
+					? Promise.resolve(result as PromiseLike<RemoteObject>).then(publish)
+					: publish(result as RemoteObject)
+			}
+			if (q.prototypeObjectId.startsWith('cno.ctx.')) {
+				throw new CDPError(CdpErrorCode.ServerError, 'Cannot find object with given prototype id')
+			}
+			if (!serializer.has(q.prototypeObjectId)) throw new CDPError(CdpErrorCode.ServerError, 'Cannot find object with given prototype id')
+			return { objects: serializer.queryObjects(q.prototypeObjectId, group) }
 		},
 		releaseObject: (q) => {
 			if (!contexts?.releaseObject(q.objectId)) serializer.release(q.objectId)

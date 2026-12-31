@@ -38,6 +38,7 @@ export interface InspectorContextOptions {
 		generatePreview?: boolean
 		objectGroup?: string
 	}): GetPropertiesResponse | PromiseLike<GetPropertiesResponse>
+	queryObjects?(prototypeObjectId: string, objectGroup?: string): RemoteObject | PromiseLike<RemoteObject>
 	callFunctionOn?(functionDeclaration: string, objectId: string | undefined, arguments_: unknown[]): unknown | PromiseLike<unknown>
 	awaitPromise?(objectId: string): unknown | PromiseLike<unknown>
 	releaseObject?(objectId: string): void | PromiseLike<void>

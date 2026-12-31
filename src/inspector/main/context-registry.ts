@@ -23,6 +23,7 @@ export interface InspectorContextAdapter {
     generatePreview?: boolean
     objectGroup?: string
   }): GetPropertiesResponse | PromiseLike<GetPropertiesResponse>
+  queryObjects?(prototypeObjectId: string, objectGroup?: string): RemoteObject | PromiseLike<RemoteObject>
   callFunctionOn?(functionDeclaration: string, objectId: string | undefined, arguments_: unknown[]): unknown | PromiseLike<unknown>
   awaitPromise?(objectId: string): unknown | PromiseLike<unknown>
   releaseObject?(objectId: string): void | PromiseLike<void>
@@ -83,6 +84,12 @@ class ContextObjectStore {
 		}
 	}
 
+	queryObjects = (prototypeObjectId: string, objectGroup = 'runtime'): RemoteObject => {
+		const local = this.localId(prototypeObjectId)
+		if (local === null) throw new Error('Could not find object with given prototype id')
+		return this.rewrite(this.serializer.queryObjects(local, objectGroup))
+	}
+
 	releaseObject = (objectId: string): void => {
 		const local = this.localId(objectId)
 		if (local !== null) this.serializer.release(local)
@@ -136,6 +143,13 @@ class ContextObjectNamespace {
 		const result = this.adapter.getProperties(raw, options)
 		if (isThenableValue(result)) return Promise.resolve(result).then((value) => this.rewriteProperties(value))
 		return this.rewriteProperties(result)
+	}
+
+	queryObjects = (prototypeObjectId: string, objectGroup = 'runtime') => {
+		const raw = this.unwrap(prototypeObjectId)
+		if (raw === null || !this.adapter.queryObjects) throw new Error('queryObjects is not supported by this execution context')
+		const result = this.adapter.queryObjects(raw, objectGroup)
+		return isThenableValue(result) ? Promise.resolve(result).then(value => this.wrap(value)) : this.wrap(result)
 	}
 
 	callFunctionOn = (functionDeclaration: string, objectId: string | undefined, arguments_: unknown[]) =>
@@ -331,6 +345,32 @@ export class InspectorContextRegistry {
           }
           const value = publish(properties)
           failed = false
+          return value
+        } finally {
+          if (!asynchronous) this.endObjectOperation(operation, failed)
+        }
+      } : undefined,
+      queryObjects: localStore || adapter.queryObjects ? (prototypeObjectId, objectGroup = 'runtime') => {
+        this.assertLive(record)
+        const operation = this.beginObjectOperation(record, objectGroup)
+        let asynchronous = false
+        let failed = true
+        const publish = (object: RemoteObject) => {
+          if (!this.isLive(record) || operation.releasing) {
+            releaseObjects(object.objectId ? [object.objectId] : [], object.objectId ? [objectGroup] : [])
+            failed = false
+            this.assertObjectGroup(record, objectGroup)
+          }
+          failed = false
+          return this.trackObject(record, object, objectGroup)
+        }
+        try {
+          const result = namespace.queryObjects(prototypeObjectId, objectGroup)
+          if (isThenableValue(result)) {
+            asynchronous = true
+            return Promise.resolve(result).then(publish).finally(() => this.endObjectOperation(operation, failed))
+          }
+          const value = publish(result)
           return value
         } finally {
           if (!asynchronous) this.endObjectOperation(operation, failed)

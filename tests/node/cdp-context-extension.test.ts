@@ -173,6 +173,84 @@ Deno.test('inspector native context properties retain prototypes, symbols and re
     }
 });
 
+Deno.test('inspector discovers a native Context before its first pause', () => {
+    let paused: { callFrames: Array<{ executionContextId: number }> } | undefined;
+    const endpoint = {
+        emit: (_event: number, payload: { callFrames: Array<{ executionContextId: number }> }) => {
+            paused = payload;
+            return true;
+        },
+        serviceWhilePaused: () => 0,
+    } as unknown as MainEndpoint;
+    const registry = new InspectorContextRegistry();
+    const serializer = new Serializer();
+    const controller = new PauseController(endpoint, serializer, () => true,
+        (_file, executionContextId) => ({ scriptId: 'context:' + executionContextId, url: 'context.js' }), registry);
+    const sandbox = new engine.Sandbox();
+    const nativeContextId = debug.getContextId(sandbox.global);
+    debug.start((...args) => controller.onBreak(...args));
+    try {
+        strictEqual(sandbox.call('debugger; 42', 'first-context-pause.js'), 42);
+        ok(paused);
+        const context = registry.contextForNativeContext(nativeContextId);
+        ok(context);
+        strictEqual(paused.callFrames[0].executionContextId, context.id);
+    } finally {
+        debug.stop();
+        registry.disposeAll();
+    }
+});
+
+Deno.test('inspector queryObjects stays inside a fallback Context store', () => {
+    const endpoint = { emit: () => true } as MainEndpoint;
+    const serializer = new Serializer();
+    const hooks = new Hooks(endpoint, serializer);
+    const registry = new InspectorContextRegistry();
+    const evaluator = new Evaluator(serializer, registry);
+    const handlers = createRpcHandlers(serializer, evaluator, hooks,
+        new PauseController(endpoint, serializer, () => false, () => ({ scriptId: '', url: '' })), registry);
+    const context = registry.register({ name: 'query-page', origin: '', auxData: {}, evaluate: () => undefined });
+    const prototype = { kind: 'prototype' };
+    const first = Object.create(prototype);
+    const second = Object.create(prototype);
+    const unrelated = {};
+    const prototypeRemote = registry.trackObject(context, context.remoteObject!(prototype, 'prototype'), 'prototype');
+    const firstRemote = registry.trackObject(context, context.remoteObject!(first, 'objects'), 'objects');
+    const secondRemote = registry.trackObject(context, context.remoteObject!(second, 'objects'), 'objects');
+    registry.trackObject(context, context.remoteObject!(unrelated, 'objects'), 'objects');
+    const response = handlers.queryObjects!({ prototypeObjectId: prototypeRemote.objectId!, objectGroup: 'objects' });
+    const objects = context.resolveObject(response.objects.objectId!);
+    ok(Array.isArray(objects));
+    strictEqual(objects.length, 2);
+    strictEqual(objects[0], first);
+    strictEqual(objects[1], second);
+    strictEqual(registry.contextForObject(firstRemote.objectId!), context);
+    strictEqual(registry.contextForObject(secondRemote.objectId!), context);
+    registry.releaseObjectGroup('objects');
+    strictEqual(registry.contextForObject(firstRemote.objectId!), null);
+    strictEqual(registry.contextForObject(secondRemote.objectId!), null);
+    strictEqual(registry.contextForObject(response.objects.objectId!), null);
+    strictEqual(registry.contextForObject(prototypeRemote.objectId!), context);
+    context.dispose();
+    const customRawPrototype = { custom: true };
+    const custom = registry.register({
+        name: 'query-custom', origin: '', auxData: {}, evaluate: () => undefined,
+        remoteObject: value => ({ type: 'object', objectId: value === customRawPrototype ? 'prototype' : 'result' }),
+        resolveObject: objectId => objectId === 'prototype' ? customRawPrototype : objectId === 'result' ? [customRawPrototype] : undefined,
+        queryObjects: objectId => {
+            strictEqual(objectId, 'prototype');
+            return { type: 'object', objectId: 'result' };
+        },
+        releaseObject: () => {},
+    });
+    const customPrototype = registry.trackObject(custom, custom.remoteObject!(customRawPrototype), 'custom');
+    const customResponse = handlers.queryObjects!({ prototypeObjectId: customPrototype.objectId!, objectGroup: 'custom' });
+    strictEqual(customResponse.objects.objectId, 'cno.ctx.' + custom.id + ':result');
+    strictEqual(registry.contextForObject(customResponse.objects.objectId), custom);
+    custom.dispose();
+    hooks.teardown();
+});
+
 Deno.test('inspector context promotion preserves scripts and invalidates old context objects', () => {
     const hooks = new Hooks({ emit: () => true } as MainEndpoint, new Serializer());
     const registry = new InspectorContextRegistry(

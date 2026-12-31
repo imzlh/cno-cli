@@ -43,6 +43,7 @@ export class PauseController {
 		}
 		const epoch = ++nextPauseEpoch
 		try {
+			this.contexts?.reconcile()
 			const snapshot = this.snapshot?.()
 			const callFrames: CallFrame[] = []
 			for (let depth = stackDepth; depth > 0; depth--) {

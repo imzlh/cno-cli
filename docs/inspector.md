@@ -85,6 +85,9 @@ and returns Symbol descriptors and [[Prototype]] handles. Accessor inspection
 reads descriptors without invoking getters. Results are bounded by the active
 memory tier; a response can contain fewer than 500 descriptors when retaining
 all returned handles would exceed the object-store budget.
+Runtime.queryObjects uses the retained object store for fallback Contexts and
+an optional application adapter for page-owned realms; it does not enumerate
+unretained heap objects.
 
 When changing pause/resume behavior, check both:
 
