@@ -1,4 +1,4 @@
-import { ok, strictEqual, throws } from 'node:assert';
+import { strictEqual, throws } from 'node:assert';
 import { ModuleOperation } from '../../cts/src/types.ts';
 import { PayloadKind } from '../../cts/src/model/module.ts';
 import {
@@ -213,12 +213,12 @@ Deno.test('pack v5 integrity: writer verifies supplied digests', () => {
 });
 
 Deno.test('pack v5 integrity: duplicate manifest keys are rejected', () => {
-    const fx = fixture();
-    const raw = parseRaw(fx.bytes);
-    const json = JSON.stringify(raw.manifest);
+    const { manifest, blob } = parseRaw(fixture().bytes);
+    const json = JSON.stringify(manifest);
     const duplicate = json.replace('"pack:/b.ts":{', '"pack:/b.ts":{},"pack:/b.ts":{');
-    ok(duplicate !== json);
-    throws(() => loadAll(rawWriteJson(duplicate, raw.blob)), /repeats the key "pack:\/b\.ts"/);
+    throws(() => decodePack(rawWriteJson(duplicate, blob)), /repeats the key "pack:\/b\.ts"/);
+    const escaped = json.replace('"attributes":{}', String.raw`"attributes":{"type":"\"}\\", "\u0074ype" : "text"}`);
+    throws(() => decodePack(rawWriteJson(escaped, blob)), /repeats the key "type"/);
 });
 
 Deno.test('pack v5 integrity: recomputed digests do not establish authenticity', () => {
