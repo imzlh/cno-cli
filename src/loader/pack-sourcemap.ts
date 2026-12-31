@@ -64,31 +64,9 @@ function applyAnnotationEdits(text: string, edits: readonly AnnotationEdit[]): s
 
 export function stripSourceMappingURLBytes(bytes: Uint8Array, lang: string, filename: string): { bytes: Uint8Array; removed: number } {
     if (algorithm.bytesIndexOf(bytes, ANNOTATION_BYTES) === -1) return { bytes, removed: 0 };
-    const isTypeScript = isTypeScriptLanguage(lang);
-    const validUtf8 = algorithm.bytesIsUtf8(bytes);
-    if (isTypeScript && !validUtf8) rejectNonUtf8(bytes, filename);
+    if (isTypeScriptLanguage(lang) && !algorithm.bytesIsUtf8(bytes)) rejectNonUtf8(bytes, filename);
     const text = engine.decodeString(bytes);
     const edits = annotationEdits(text, lang);
     if (edits.length === 0) return { bytes, removed: 0 };
-    if (!validUtf8) {
-        return { bytes: engine.encodeString(applyAnnotationEdits(text, edits)), removed: edits.length };
-    }
-    let codeOffset = 0;
-    let byteOffset = 0;
-    const byteOffsetAt = (end: number): number => {
-        while (codeOffset < end) {
-            const codePoint = text.codePointAt(codeOffset)!;
-            codeOffset += codePoint > 0xffff ? 2 : 1;
-            byteOffset += codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
-        }
-        return byteOffset;
-    };
-    const parts: Uint8Array[] = [];
-    let copied = 0;
-    for (const edit of edits) {
-        parts.push(bytes.subarray(copied, byteOffsetAt(edit.start)), engine.encodeString(edit.replacement));
-        copied = byteOffsetAt(edit.end);
-    }
-    parts.push(bytes.subarray(copied));
-    return { bytes: algorithm.bytesConcat(parts), removed: edits.length };
+    return { bytes: engine.encodeString(applyAnnotationEdits(text, edits)), removed: edits.length };
 }
