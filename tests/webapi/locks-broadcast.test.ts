@@ -2,6 +2,7 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { writeFileSync, unlinkSync } from 'node:fs';
 import { Worker as ThreadWorker } from 'node:worker_threads';
 import { createPipeRefLease } from '../../cno/src/utils/worker-pipe-ref.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 Deno.test('worker pipe leases aggregate and make transitions and release idempotent', () => {
     const calls: string[] = [];
@@ -153,18 +154,41 @@ Deno.test('BroadcastChannel: delivers to same-name peers but not the sender', as
         a.onmessage = () => { senderCount++; };
         other.onmessage = () => { otherCount++; };
 
-        const got = new Promise<{ nested: { value: number } }>((resolve) => {
-            b.onmessage = (event) => resolve(event.data);
-        });
+        const got = Promise.withResolvers<{ nested: { value: number } }>();
+        const calls: string[] = [];
+        b.onmessage = () => calls.push('old');
+        b.addEventListener('message', () => calls.push('listener'));
+        b.onmessage = null;
+        b.onmessage = function (event) {
+            strictEqual(this, b);
+            strictEqual(event.target, b);
+            calls.push('current');
+            got.resolve(event.data);
+        };
         const payload = { nested: { value: 1 } };
         a.postMessage(payload);
         payload.nested.value = 2;
 
-        const data = await got;
+        const data = await withTimeout(got.promise, 1000, 'broadcast delivery');
         strictEqual(data.nested.value, 1);
-        await new Promise((resolve) => setTimeout(resolve, 5));
+        deepStrictEqual(calls, ['current', 'listener']);
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
         strictEqual(senderCount, 0);
         strictEqual(otherCount, 0);
+
+        for (const type of ['message', 'messageerror'] as const) {
+            const key = type === 'message' ? 'onmessage' : 'onmessageerror';
+            calls.length = 0;
+            b[key] = () => calls.push('old');
+            const replace = () => { b[key] = () => calls.push('replacement'); };
+            b.addEventListener(type, replace);
+            b.dispatchEvent(new Event(type));
+            b.dispatchEvent(new MessageEvent(type));
+            deepStrictEqual(calls, type === 'message'
+                ? ['old', 'listener', 'replacement', 'listener']
+                : ['old', 'replacement']);
+            b.removeEventListener(type, replace);
+        }
     } finally {
         a.close();
         b.close();
@@ -178,10 +202,19 @@ Deno.test('BroadcastChannel: close prevents delivery and postMessage throws afte
     try {
         let count = 0;
         b.onmessage = () => { count++; };
-        b.close();
         a.postMessage('ignored');
-        await new Promise((resolve) => setTimeout(resolve, 5));
+        let closes = 0;
+        b.addEventListener('close', () => {
+            closes++;
+            strictEqual(Reflect.get(b, 'closed'), true);
+            b.close();
+            throws(() => b.postMessage('closing'), { name: 'InvalidStateError' });
+        });
+        b.close();
+        b.close();
+        await new Promise<void>(resolve => queueMicrotask(resolve));
         strictEqual(count, 0);
+        strictEqual(closes, 1);
 
         a.postMessage('notification');
         a.close();
