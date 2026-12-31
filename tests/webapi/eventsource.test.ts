@@ -1,11 +1,11 @@
 import { createServer } from 'node:net';
-import { strictEqual, ok } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok } from 'node:assert';
 import type { Socket } from 'node:net';
+import { EventSource as SourceEventSource } from '../../cno/src/webapi/sse.ts';
+import { setRawConnectionHook } from '../../cno/src/utils/network-hooks.ts';
+import type { TcpSocket } from '@cnojs/http/socket';
 import { withTimeout } from '../_helpers/timeout.ts';
-
-// ============================================================================
-// Web API — EventSource (SSE)
-// ============================================================================
+import { setTimeout, clearTimeout } from 'node:timers';
 
 async function waitForMessage(eventSource: EventSource): Promise<MessageEvent> {
     return await new Promise((resolve, reject) => {
@@ -116,5 +116,58 @@ Deno.test({ name: 'EventSource upstream: custom and default events preserve data
             controller.abort();
             try { await server.finished; } catch {}
         }
+    }
+});
+
+Deno.test('EventSource: retired socket callbacks cannot affect its replacement or reenter close', async () => {
+    const engine = import.meta.use('engine');
+    const opened = Promise.withResolvers<void>();
+    const reopened = Promise.withResolvers<void>();
+    const sockets: ControlledSocket[] = [];
+    class ControlledSocket {
+        closed = 0;
+        readable?: (bytes: Uint8Array | null) => void;
+        failed?: (error: Error) => void;
+        async write() {}
+        stopReading() {}
+        close() { this.closed++; this.failed?.(new Error('closed')); }
+        onReadable(readable: (bytes: Uint8Array | null) => void, failed: (error: Error) => void) {
+            const initial = !this.readable;
+            this.readable = readable;
+            this.failed = failed;
+            if (initial) queueMicrotask(() => this.readable?.(engine.encodeString('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nretry: 0\n\n')));
+        }
+    }
+    setRawConnectionHook(async () => {
+        const socket = new ControlledSocket();
+        sockets.push(socket);
+        return { socket: socket as unknown as TcpSocket };
+    });
+    const source = new SourceEventSource('http://eventsource.test/');
+    const messages: unknown[] = [];
+    let errors = 0;
+    source.onopen = () => { if (sockets.length === 1) opened.resolve(); else reopened.resolve(); };
+    source.onerror = () => { errors++; };
+    source.onmessage = event => messages.push(event.data);
+    try {
+        await withTimeout(opened.promise, 1000, 'initial SSE connection');
+        const old = sockets[0]!;
+        old.readable?.(null);
+        await withTimeout(reopened.promise, 1000, 'replacement SSE connection');
+        const current = sockets[1]!;
+        current.readable?.(engine.encodeString('data: current\n\n'));
+        old.readable?.(engine.encodeString('data: stale\n\n'));
+        old.failed?.(new Error('late failure'));
+        deepStrictEqual(messages, ['current']);
+        strictEqual(errors, 1);
+        strictEqual(current.closed, 0);
+        strictEqual(source.readyState, SourceEventSource.OPEN);
+        source.close();
+        source.close();
+        strictEqual(current.closed, 1);
+        strictEqual(errors, 1);
+    } finally {
+        source.close();
+        setRawConnectionHook(null);
     }
 });
