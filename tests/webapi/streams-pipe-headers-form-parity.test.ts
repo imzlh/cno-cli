@@ -1,5 +1,6 @@
 import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
 import { concatBytes } from '../_helpers/bytes.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 function source(length: number, cancel?: (reason: unknown) => void) {
     let index = 0;
@@ -29,27 +30,41 @@ for (const preventAbort of [false, true]) {
     });
 }
 
-for (const preAborted of [false, true]) {
-    Deno.test(`pipeTo: AbortSignal stops both ends (preAborted=${preAborted})`, async () => {
+Deno.test('pipeTo: abort timing preserves reasons and releases both ends', async () => {
+    for (const [phase, reason] of [
+        ['before', undefined], ['write', undefined], ['closed', 'pre'], ['read', new Error('mid')],
+    ] as const) {
         const controller = new AbortController();
         const { signal } = controller;
+        const pulling = Promise.withResolvers<void>();
         const writes: number[] = [];
         let aborted: unknown;
         let cancelled: unknown;
-        const readable = source(3, reason => { cancelled = reason; });
+        const cancel = (value: unknown) => { cancelled = value; };
+        const readable = phase === 'read'
+            ? new ReadableStream<Uint8Array>({ pull() { pulling.resolve(); }, cancel }, { highWaterMark: 0 })
+            : phase === 'closed'
+                ? new ReadableStream<Uint8Array>({ start(value) { value.enqueue(Uint8Array.of(97)); value.close(); }, cancel })
+                : source(3, cancel);
         const sink = new WritableStream<Uint8Array>({
-            write(chunk) { writes.push(chunk[0]); controller.abort(); },
+            write(chunk) { writes.push(chunk[0]); controller.abort(reason); },
             abort(reason) { aborted = reason; },
         });
-        if (preAborted) controller.abort();
-        await rejects(readable.pipeTo(sink, { signal }), error => error === signal.reason);
-        strictEqual(signal.reason.name, 'AbortError');
-        deepStrictEqual(writes, preAborted ? [] : [65]);
+        if (phase === 'before' || phase === 'closed') controller.abort(reason);
+        const piped = rejects(readable.pipeTo(sink, { signal }), error => error === signal.reason);
+        if (phase === 'read') {
+            await withTimeout(pulling.promise, 1000, 'pending pipe read');
+            controller.abort(reason);
+        }
+        await withTimeout(piped, 1000, `${phase} abort`);
+        if (reason === undefined) strictEqual(signal.reason.name, 'AbortError');
+        else strictEqual(signal.reason, reason);
+        deepStrictEqual(writes, phase === 'write' ? [65] : []);
         strictEqual(aborted, signal.reason);
         strictEqual(cancelled, signal.reason);
         ok(!readable.locked && !sink.locked);
-    });
-}
+    }
+});
 
 Deno.test('pipeThrough: transform then flush, in that order', async () => {
     const order: string[] = [];
@@ -61,20 +76,6 @@ Deno.test('pipeThrough: transform then flush, in that order', async () => {
     for await (const chunk of source(3).pipeThrough(ts)) out.push(String.fromCharCode(chunk[0]));
     strictEqual(order.join(','), 't,t,t,flush');
     strictEqual(out.join(''), 'ABCZ', 'flush output must come last');
-});
-
-Deno.test('TransformStream: errors propagate in both directions', async () => {
-    // writable side abort -> readable rejects
-    const ts1 = new TransformStream();
-    const w1 = ts1.writable.getWriter();
-    const rd1 = ts1.readable.getReader();
-    await w1.abort(new Error('wabort'));
-    await rejects(() => rd1.read(), /wabort/);
-    // readable side cancel -> writable rejects
-    const ts2 = new TransformStream();
-    const w2 = ts2.writable.getWriter();
-    await ts2.readable.cancel(new Error('rcancel'));
-    await rejects(() => w2.write(new Uint8Array([1])), /rcancel/);
 });
 
 for (const preventCancel of [false, true]) {

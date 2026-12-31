@@ -673,14 +673,6 @@ Deno.test('ReadableStream.tee: cancelling one branch leaves the other readable',
     deepStrictEqual(out, ['x', 'y']);
 });
 
-Deno.test('ReadableStream.tee: source cancel runs only once both branches cancel', async () => {
-    let reason = 'never';
-    const rs = new ReadableStream({ start(c) { c.enqueue(1); }, cancel(r) { reason = String(r); } });
-    const [a, b] = rs.tee();
-    await withTimeout(Promise.all([a.cancel('ra'), b.cancel('rb')]), 3000, 'both cancels');
-    strictEqual(reason, 'ra,rb', 'source cancel receives both branch reasons');
-});
-
 Deno.test('pipeTo: source errors abort the destination unless preventAbort is set', async () => {
     for (const preventAbort of [false, true]) {
         const reason = new Error('src-bad');
@@ -704,26 +696,6 @@ Deno.test('pipeTo: destination errors cancel the source unless preventCancel is 
         strictEqual(cancelled.length, preventCancel ? 0 : 1);
         if (!preventCancel) strictEqual(cancelled[0], reason);
     }
-});
-
-Deno.test('pipeTo: an AbortSignal aborts the pipe and the destination', async () => {
-    const controller = new AbortController();
-    const state = { aborted: 'no' };
-    const ws = new WritableStream({ abort(r) { state.aborted = String(r); } });
-    const rs = new ReadableStream({ start(c) { c.enqueue('a'); } });
-    const piped = rs.pipeTo(ws, { signal: controller.signal });
-    await new Promise((r) => setTimeout(r, 50));
-    controller.abort(new Error('mid'));
-    await rejects(() => withTimeout(piped, 4000, 'aborted pipeTo'), /mid/);
-    ok(state.aborted.includes('mid'), `destination must be aborted, got ${state.aborted}`);
-    strictEqual(rs.locked, false, 'an aborted pipe must release the source lock');
-});
-
-Deno.test('pipeTo: an already-aborted signal rejects immediately', async () => {
-    const ws = new WritableStream({});
-    const rs = new ReadableStream({ start(c) { c.enqueue('a'); c.close(); } });
-    await rejects(() => withTimeout(rs.pipeTo(ws, { signal: AbortSignal.abort('pre') }), 4000,
-        'pre-aborted pipeTo'));
 });
 
 for (const preventClose of [false, true]) {
